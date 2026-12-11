@@ -37,6 +37,7 @@ pub mod nav;
 pub mod perception;
 pub mod podium;
 pub mod ragdoll;
+mod roofs;
 pub mod scratch;
 pub mod solver;
 mod source_gate;
@@ -923,6 +924,43 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
     })
 }
 
+/// What the sector last made by `make_sector` draws on top at one of its columns (`cx`, `cz` in its cells, 0..64), at
+/// one of that column's 8 x 8 sub-columns (`sub` = sx + 8 sz): the top of the highest solid cell or finer cell, in
+/// eighths of the sector's cells from its floor, plus one, in the high 16 bits, and that cell's kind in the low 16, or
+/// 0 where the column is all air. Only cells under `below` (in the sector's cells) are read, so what hangs over a road
+/// (a crown, a wire) is not its top. For checks that read what each level of detail draws (sf/check-streets.mjs, #1114).
+#[unsafe(no_mangle)]
+pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
+    use tree::{at, SIDE};
+    INSTANCE.with_borrow(|i| {
+        let s = &i.scratch;
+        let (cx, cz, sub) = (cx as usize, cz as usize, sub as usize);
+        if cx >= SIDE || cz >= SIDE || sub >= 64 || s.cells.len() != tree::CELLS {
+            return 0;
+        }
+        for y in (0..SIDE.min(below as usize)).rev() {
+            let n = at(cx, y, cz);
+            let cell = s.cells[n];
+            if cell == 0 {
+                continue;
+            }
+            if cell & kinds::FINE == 0 {
+                return ((y * 8 + 8 + 1) << 16 | cell as usize) as u32;
+            }
+            let Some(block) = s.fine_of.get(&(n as u32)).and_then(|&b| s.fine.get(b as usize)) else {
+                return ((y * 8 + 8 + 1) << 16 | (cell & !kinds::FINE) as usize) as u32;
+            };
+            for sy in (0..8).rev() {
+                let k = block[sub % 8 + 8 * (sub / 8) + 64 * sy];
+                if k != 0 {
+                    return ((y * 8 + sy + 1 + 1) << 16 | k as usize) as u32;
+                }
+            }
+        }
+        0
+    })
+}
+
 /// Makes a sector of cells finer than the world's (#259, an experiment): one 2^`fine`-th each way of the sector of the
 /// world's own cells it lies in, every cell of that written 2^`fine` times each way. `sx`, `sy`, `sz` count sectors of
 /// the finer cells. It holds no more shape than the world's cells do: it is what a finer box round the eye would hold
@@ -999,6 +1037,16 @@ pub extern "C" fn bay_cooked() -> *const u8 {
 /// the same packs.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_load() -> i32 {
+    load_bay(true)
+}
+
+/// Takes a pack for a possible relocation without changing the active edit-pruning focus.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_load_staged() -> i32 {
+    load_bay(false)
+}
+
+fn load_bay(update_focus: bool) -> i32 {
     let held = bay::load();
     // Invalidate `make_finer`'s cached parent sector so it never serves pre-load cells.
     // What sleeps over a fine pack that has come stands on the ground as it now is (sleep.rs `ground_came`, #370).
@@ -1006,13 +1054,13 @@ pub extern "C" fn bay_load() -> i32 {
     INSTANCE.with_borrow_mut(|i| {
         i.finer_of = None;
         if let Some((lo, hi, gstep)) = bay::came() {
-            if gstep <= 10 {
+            if update_focus && gstep <= 10 {
                 i.last_focus_xz = Some([lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])]);
             }
             if let Some(b) = i.bodies.as_mut() {
                 b.ground_came(lo, hi, Some(gstep));
             }
-            if gstep <= 10 {
+            if update_focus && gstep <= 10 {
                 prune_phone_ground_edits(i);
             }
         }
@@ -1100,6 +1148,33 @@ pub extern "C" fn bay_landmarks(on: i32) {
 pub extern "C" fn bay_style(on: i32) {
     bay::style(on != 0);
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
+/// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roofs(on: i32) {
+    bay::roofs(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
+/// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
+    bay::roof_kind(pack_idx, bldg_idx)
+}
+
+/// Diagnostic: cells the parapet of a fitted flat roof rises (`0` = no ring, #1108), or `-1` for any other building.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    bay::roof_parapet(pack_idx, bldg_idx)
+}
+
+/// Diagnostic: number of kept clean rooftop boxes in loaded pack `pack_idx` (#1108), or `-1` if out of bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {
+    bay::roof_boxes_count(pack_idx)
 }
 
 /// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
@@ -1213,6 +1288,22 @@ pub extern "C" fn surface4_at(x: i32, z: i32) -> i32 {
 pub extern "C" fn paving_at(x: i32, z: i32) -> i32 {
     let (_, paved, sort) = city::footing(x, z);
     sort + if paved { 8 } else { 0 }
+}
+
+/// What stands on one column of the Bay for the street-mound check (bay.rs `street_probe`, #1115): eight numbers
+/// (raw class, drawn class, ground cell, what stands, its top, trunk here, surveyed trunk near, ground kind), or null
+/// off the Bay.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_street_probe(x: i32, z: i32) -> *const i32 {
+    if !bay::on() {
+        return std::ptr::null();
+    }
+    let v = bay::street_probe(x, z);
+    STREET_PROBE.with_borrow_mut(|o| { *o = v; o.as_ptr() })
+}
+
+thread_local! {
+    static STREET_PROBE: std::cell::RefCell<[i32; 8]> = const { std::cell::RefCell::new([0; 8]) };
 }
 
 /// What the ground's top is made of at a column by the land's own rule, before anything was done to it: its kind.
@@ -1502,6 +1593,12 @@ pub extern "C" fn bodies_tried() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
+}
+
+/// Number of rigid-body substeps actually taken by the latest advance.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_steps() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| b.last_dt > 0.0).map_or(0, |b| b.steps))
 }
 
 /// Sets alight what can burn within `radius` cells of a point. Returns how many cells caught.
@@ -2015,6 +2112,34 @@ pub extern "C" fn living_traits(id: u32, sport: f32, heavy: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_traits(id, sport, heavy) as u32)
 }
 
+/// Tells a whole living vehicle its intact mass (kg), middle of mass (in its grid's cells, as its feet are) and the
+/// moment about each of its own axes through that middle (kg·m²), #1149. A mass or moment of 0 or less, or a middle
+/// with any coordinate not finite, is left as its cells give it. They are fitted as a weight over its cells
+/// (`bodies::ballast`), so a cut still shifts its middle by what it took. Returns 1 if it took them.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix: f32, iy: f32, iz: f32) -> u32 {
+    let given = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
+    let spec = bodies::ballast::MassSpec {
+        mass: given(mass),
+        com: [cx, cy, cz].iter().all(|v| v.is_finite()).then_some([cx, cy, cz]),
+        moments: [ix, iy, iz].iter().any(|&v| given(v).is_some()).then(|| [ix, iy, iz].map(|v| given(v).unwrap_or(f32::NAN))),
+    };
+    // The `BORN` it tells is kept for the next delivery, as `bodies_hang_tick`'s records are.
+    INSTANCE.with_borrow_mut(|i| {
+        let clear = !i.out_pending;
+        let b = moving(i);
+        if clear {
+            b.out.clear();
+        }
+        let before = b.out.len();
+        let took = b.set_mass_spec(id, spec);
+        if b.out.len() > before {
+            i.out_pending = true;
+        }
+        took as u32
+    })
+}
+
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
 /// whether to roll over once and whether to jump. Returns 1 if there is such a thing.
 #[unsafe(no_mangle)]
@@ -2066,6 +2191,76 @@ pub extern "C" fn living_follow(id: u32, lead: u32, gap: f32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn living_wear(id: u32, wear: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).set_wear(id, wear) as u32)
+}
+
+thread_local! {
+    static LIVING_DAMAGE_OUT: RefCell<[u32; bodies::LIVING_DAMAGE_WORDS]> =
+        const { RefCell::new([0u32; bodies::LIVING_DAMAGE_WORDS]) };
+}
+
+/// Reads a rolling vehicle's physical damage snapshot (`LIVING_DAMAGE_WORDS` u32 words) into `living_damage_ptr()`.
+/// Returns `LIVING_DAMAGE_WORDS` if found, 0 otherwise (#1151).
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_get(id: u32) -> u32 {
+    let Some(words) = INSTANCE.with_borrow_mut(|i| moving(i).damage_snapshot(id)) else {
+        return 0;
+    };
+    LIVING_DAMAGE_OUT.with_borrow_mut(|out| *out = words);
+    bodies::LIVING_DAMAGE_WORDS as u32
+}
+
+/// Pointer to the `LIVING_DAMAGE_WORDS` u32 words written by the last `living_damage_get`.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_ptr() -> *const u32 {
+    LIVING_DAMAGE_OUT.with_borrow(|out| out.as_ptr())
+}
+
+/// Restores a rolling vehicle's physical damage snapshot from `count` u32 words written into `edits_room` (#1151).
+/// Returns 1 on success, 0 if invalid or not a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_damage_set(id: u32, count: usize) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let words: Vec<u32> = i.edits.iter().take(count).map(|&w| w as u32).collect();
+        reclaim_edits_scratch(&mut i.edits);
+        if words.len() != count {
+            return 0;
+        }
+        let clear = !i.out_pending;
+        let (ok, grew) = {
+            let b = moving(i);
+            if clear {
+                b.out.clear();
+            }
+            let len_before = b.out.len();
+            let ok = b.restore_damage(id, &words);
+            (ok, b.out.len() > len_before)
+        };
+        if grew {
+            i.out_pending = true;
+        }
+        ok as u32
+    })
+}
+
+/// Replays a durable structural cut (`cut_kind` 1=sphere, 2=plane, 3=capsule) on a rolling vehicle using 8 f32
+/// parameters written into `edits_room` in `orig_born` local coarse coordinates, without spawning duplicate debris (#1151).
+/// Returns how many words were emitted into `bodies_words` (`BORN` + `SKIN_CLIP`), or 0 if nothing was cut.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_restore_cut(id: u32, cut_kind: u32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.edits.len() < 8 {
+            reclaim_edits_scratch(&mut i.edits);
+            return 0;
+        }
+        let mut params = [0.0f32; 8];
+        for (slot, &w) in params.iter_mut().zip(i.edits.iter().take(8)) {
+            *slot = f32::from_bits(w as u32);
+        }
+        reclaim_edits_scratch(&mut i.edits);
+        let b = begin_out(i);
+        b.restore_cut(id, cut_kind, params);
+        b.out.len()
+    })
 }
 
 /// A living thing lives no more: it is a loose body, and cells again where it comes to lie. Returns 1 if there was one.
@@ -2661,6 +2856,130 @@ pub extern "C" fn bake_indices_room(count: usize) -> *mut u32 {
     INSTANCE.with_borrow_mut(|i| {
         i.bake_buf.indices.resize(count, 0);
         i.bake_buf.indices.as_mut_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_tri_kinds_room(count: usize) -> *mut u16 {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.tri_kinds.resize(count, 0);
+        i.bake_buf.tri_kinds.as_mut_ptr()
+    })
+}
+
+/// Poses and fits `bake_buf.verts` + `bake_buf.indices` into the fine rest coordinate frame
+/// without rasterizing 2.5 cm fine voxels (#1213).
+/// `flags`: bit 0 = flip_front, bit 1 = symmetrize, bit 2 = largest_component_only.
+/// Writes `posed_verts`, `normal_axes`, `size`, and `metrics`. Returns `1` on success, `0` on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_pose(
+    long: usize,
+    pad: usize,
+    up_axis: usize,
+    flags: u32,
+    fit_tall: f64,
+    fit_wide: f64,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        if let Some(why) = bake::source_size_error(i.bake_buf.verts.len() / 3, i.bake_buf.indices.len() / 3) {
+            i.bake_buf.error = why;
+            return 0;
+        }
+        let spec = bake::BakeSpec {
+            long,
+            pad,
+            up_axis,
+            flip_front: (flags & 1) != 0,
+            symmetrize: (flags & 2) != 0,
+            fit_tall,
+            fit_wide,
+            bilateral_iters: 0,
+            crease_cos: 0.72,
+            paint_kind: 0,
+        };
+        let Some(out) = bake::pose_selected_mesh(&i.bake_buf.verts, &i.bake_buf.indices, &spec, (flags & 4) != 0) else {
+            return 0;
+        };
+        i.bake_buf.size = out.size;
+        i.bake_buf.posed_verts = out.posed_verts;
+        i.bake_buf.normal_axes = out.normal_axes;
+        let m = out.metrics;
+        i.bake_buf.metrics = [
+            out.size[0] as f64,
+            out.size[1] as f64,
+            out.size[2] as f64,
+            m.raw_tall_ratio,
+            m.raw_wide_ratio,
+            m.final_tall_ratio,
+            m.final_wide_ratio,
+            m.yaw_deg,
+            if m.front_was_plus { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            m.dropped_slivers as f64,
+            m.bad_edges as f64,
+            0.0,
+        ];
+        1
+    })
+}
+
+/// Directly voxelizes `bake_buf.verts` + `bake_buf.indices` (with optional `bake_buf.tri_kinds`)
+/// onto a 10 cm coarse core grid `[cw, ch, cd]` (`Body.cells`, #1213).
+/// Each vertex maps to coarse coordinates via `v * scale + [ox, oy, oz]`.
+/// `flags`: bit 0 = symmetrize across Z, bit 1 = keep single largest 6-connected component.
+/// Writes cells into `fine_buf.out_cells`, `fine_buf.out_size`, and coarse metrics into `bake_buf.metrics[0..8]`.
+/// Returns `1` on success, `0` on invalid input.
+#[unsafe(no_mangle)]
+pub extern "C" fn bake_coarse_core(
+    cw: usize,
+    ch: usize,
+    cd: usize,
+    scale: f32,
+    ox: f32,
+    oy: f32,
+    oz: f32,
+    mirror_z: f32,
+    flags: u32,
+    paint_kind: u32,
+    interior_kind: u32,
+) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        i.bake_buf.error.clear();
+        let Some(out) = bake::voxelize_coarse_mesh(
+            &i.bake_buf.verts,
+            &i.bake_buf.indices,
+            &i.bake_buf.tri_kinds,
+            [cw, ch, cd],
+            scale,
+            [ox, oy, oz],
+            mirror_z,
+            (flags & 1) != 0,
+            (flags & 2) != 0,
+            (flags & 4) != 0,
+            paint_kind as u16,
+            interior_kind as u16,
+        ) else {
+            i.bake_buf.error = "coarse core voxelization failed (empty or invalid mesh/grid)".to_string();
+            return 0;
+        };
+        i.fine_buf.out_size = out.size;
+        i.fine_buf.out_cells = out.cells;
+        i.fine_buf.filled = out.filled;
+        i.bake_buf.metrics[0] = out.size[0] as f64;
+        i.bake_buf.metrics[1] = out.size[1] as f64;
+        i.bake_buf.metrics[2] = out.size[2] as f64;
+        i.bake_buf.metrics[3] = out.filled as f64;
+        i.bake_buf.metrics[4] = if out.leaky { 1.0 } else { 0.0 };
+        i.bake_buf.metrics[5] = out.components_before as f64;
+        i.bake_buf.metrics[6] = out.components_after as f64;
+        i.bake_buf.metrics[7] = out.dropped_cells as f64;
+        1
     })
 }
 
@@ -5658,6 +5977,19 @@ mod tests {
     }
 
     #[test]
+    fn mover_reports_executed_rigid_body_substeps() {
+        world_forget();
+        let _ = living_figure(700, ground_at(700, 4070) + 30, 4070, 4, 14, 3);
+        let _ = bodies_advance(bodies::STEP * 0.5);
+        assert_eq!(bodies_last_steps(), 0);
+        let _ = bodies_advance(bodies::STEP * 1.75);
+        assert_eq!(bodies_last_steps(), 2);
+        let _ = bodies_flush();
+        assert_eq!(bodies_last_steps(), 0);
+        world_forget();
+    }
+
+    #[test]
     fn wasm_hang_tick_preserves_words_across_flush_and_reports_last_dt() {
         world_forget();
         let g = ground_at(700, 4070);
@@ -5826,9 +6158,11 @@ mod tests {
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
         check_invalidation("bay_style", &|| { bay_style(1); });
+        check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
         bay_style(0);
+        bay_roofs(1);
         bay::clear();
         world_forget();
     }
@@ -6437,6 +6771,49 @@ mod tests {
         });
     }
 
+    #[test]
+    fn staged_bay_load_keeps_player_edits_until_focus_moves() {
+        world_forget();
+        bay_begin();
+        world_budget(2, 16, 48, 1200);
+        world_set_focus(200, 200);
+        for k in 0..400 {
+            let x = 200 + (k % 20) * 64 - 640;
+            let z = 200 + (k / 20) * 64 - 640;
+            let words = [1, 1, x, x + 4, 240, z, 8];
+            let ptr = edits_room(words.len());
+            unsafe {
+                std::ptr::copy_nonoverlapping(words.as_ptr(), ptr, words.len());
+            }
+            world_edit(-1);
+        }
+        let header = [0x3159_4142i32, 0, 0, 2500, 2500, 2, 3200, 200, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut pack = Vec::new();
+        pack.extend(header.into_iter().flat_map(i32::to_le_bytes));
+        pack.extend([100i16; 4].into_iter().flat_map(i16::to_le_bytes));
+        let ptr = bay_room(pack.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(pack.as_ptr(), ptr, pack.len());
+        }
+        assert_eq!(bay_load_staged(), 1);
+        let intact = || {
+            INSTANCE.with_borrow(|i| {
+                i.bodies.as_ref().unwrap().ground.edits.iter()
+                    .filter(|e| matches!(e, Edit::Runs(r) if !r.is_empty())).count()
+            })
+        };
+        assert_eq!(INSTANCE.with_borrow(|i| i.last_focus_xz), Some([200, 200]));
+        assert_eq!(intact(), 400, "staging must preserve nearby collision edits");
+        world_set_focus(3200, 200);
+        assert!(intact() < 400, "a committed move can prune distant edits");
+        bay::clear();
+        world_forget();
+        INSTANCE.with_borrow_mut(|i| {
+            i.budget = None;
+            i.keep_limit = None;
+        });
+    }
+
     /// Finding 3 (#541): When Pass 2 phone pruning removes local `Runs` rubble under a sleeping body,
     /// `prune_phone_ground_edits` must wake that sleeper so no body remains asleep floating in mid-air.
     #[test]
@@ -6504,6 +6881,51 @@ mod tests {
             i.budget = None;
             i.keep_limit = None;
         });
+    }
+
+    /// #1149 review: the `BORN` a car told its weight is re-announced with rides out on the next delivery, and is not
+    /// cleared by the step that follows before the page has read it.
+    #[test]
+    fn a_car_told_its_weight_is_born_again_in_the_next_delivery() {
+        world_forget();
+        let id = INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let size = [20usize, 8, 10];
+            let mut cells = vec![0; size[0] * size[1] * size[2]];
+            for y in 1..size[1] {
+                for z in 0..size[2] {
+                    for x in 0..size[0] {
+                        if x == 0 || y == 1 || z == 0 || x == size[0] - 1 || y == size[1] - 1 || z == size[2] - 1 {
+                            cells[x + size[0] * (z + size[2] * y)] = kinds::kind(kinds::STEEL, kinds::OWN);
+                        }
+                    }
+                }
+            }
+            let ground = ground_at(60, 1820);
+            let id = b.spawn(cells, size, [60, ground + 2, 1820], false);
+            let mut motor = vec![0.0, 1.0, 50.0, 200.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+            for (x, z, front) in [(4.0, 1.0, false), (4.0, 9.0, false), (16.0, 1.0, true), (16.0, 9.0, true)] {
+                motor.extend([x, 2.0, z, 4.0, front as u32 as f32, !front as u32 as f32]);
+            }
+            assert!(b.motor(id, &motor));
+            id
+        });
+        let _ = bodies_advance(1.0 / 60.0);
+        assert_eq!(living_mass(id, 900.0, 11.0, 3.0, 5.0, 0.0, 0.0, 0.0), 1);
+        let _ = bodies_advance(1.0 / 60.0);
+        INSTANCE.with_borrow(|i| {
+            let out = &i.bodies.as_ref().unwrap().out;
+            let (mut k, mut told) = (0, None);
+            while k + 1 < out.len() {
+                if out[k] == bodies::BORN && out[k + 2] == id {
+                    told = Some(f32::from_bits(out[k + 2 + 5]));
+                }
+                k += 2 + out[k + 1] as usize;
+            }
+            let x = told.expect("the step after living_mass delivers its BORN");
+            assert!((x - 11.0).abs() < 0.05, "told its new middle: {x}");
+        });
+        world_forget();
     }
 
     #[test]

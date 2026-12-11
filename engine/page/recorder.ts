@@ -13,6 +13,7 @@ import {
   buildFeedbackFormData,
   createFeedbackQueue,
   encodeFeedbackUpload,
+  selectPriorityAnomalies,
   type FeedbackQueue,
   type QueuedFeedbackRecord,
 } from './feedback-queue.ts'
@@ -71,6 +72,7 @@ export interface PedestrianSnap {
   pace?: number
   down?: number
   name?: string
+  inCar?: boolean
 }
 
 export interface MemorySample {
@@ -108,6 +110,8 @@ export interface VehicleSnap {
   stuck: number
   blocked: boolean
   living: boolean
+  /** Longitudinal hull crush allowance in 10 cm cells for damaged living cars (avoids false overlap alerts, #1141). */
+  crushCells?: number
 }
 
 const VALID_TRAFFIC_WAITS = new Set(['lights', 'stop sign', 'bus stop', 'blast', 'person', 'queue'])
@@ -488,7 +492,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       events: trace.events.slice(-10),
       edits: trace.edits.slice(-10),
       diagnostics: undefined,
-      anomalies: trace.anomalies.slice(-40).map((a) => trimAnomaly(a, 'compact')),
+      anomalies: selectPriorityAnomalies(trace.anomalies, 40).map((a) => trimAnomaly(a, 'compact')),
     }),
     () => ({
       version: trace.version,
@@ -503,7 +507,7 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
       keyframes: [],
       events: trace.events.slice(-5),
       edits: [],
-      anomalies: trace.anomalies.slice(-20).map((a) => trimAnomaly(a, 'compact')),
+      anomalies: selectPriorityAnomalies(trace.anomalies, 20).map((a) => trimAnomaly(a, 'compact')),
       ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-5) } } : {}),
     }),
   ]
@@ -526,10 +530,16 @@ export function fitBeaconPayload(trace: SessionTrace, maxBytes = 60_000): { body
     keyframes: [],
     events: [],
     edits: [],
-    anomalies: trace.anomalies.slice(-5).map((a) => trimAnomaly(a, 'compact')),
+    anomalies: selectPriorityAnomalies(trace.anomalies, 5).map((a) => trimAnomaly(a, 'compact')),
+    ...(trace.previousCrash ? { previousCrash: { ...trace.previousCrash, events: trace.previousCrash.events.slice(-3) } } : {}),
   }
   body = JSON.stringify(minimal)
   bytes = utf8Bytes(body)
+  // An envelope over the cap is refused whole, so the earlier crash goes before the rest does.
+  if (bytes > maxBytes && minimal.previousCrash) {
+    body = JSON.stringify({ ...minimal, previousCrash: undefined })
+    bytes = utf8Bytes(body)
+  }
   return { body, bytes, trimmed: true }
 }
 
@@ -672,6 +682,7 @@ export function detectPedestrianGlitches(
     const p = peds[i]
     if (!p || !Array.isArray(p.at) || p.at.length < 3) continue
     if (excludeSeed !== undefined && p.seed === excludeSeed) continue
+    if (p.inCar) continue
     const [x, y, z] = p.at
     if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
       findings.push({
@@ -1407,7 +1418,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       wrappedAliveListeners.set(deps.alive, listeners)
       const aliveObj = deps.alive as unknown as {
         place?: (thing: { id: number }, at: readonly [number, number, number], rot: readonly [number, number, number, number]) => void
-        mount?: (thing: { id: number } | null) => void
+        mount?: (thing: { id: number } | null, opts?: unknown) => void
       }
       if (typeof aliveObj.place === 'function') {
         const origPlace = aliveObj.place
@@ -1418,9 +1429,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       }
       if (typeof aliveObj.mount === 'function') {
         const origMount = aliveObj.mount
-        aliveObj.mount = function (thing) {
+        aliveObj.mount = function (thing, opts) {
           for (const fn of listeners!) fn({ thingId: thing?.id, target: null, reason: 'mount' })
-          return origMount.call(this, thing)
+          return origMount.call(this, thing, opts)
         }
       }
     }
@@ -1716,6 +1727,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const heading = Math.atan2(w.front[2], w.front[0])
       const long = t.motor.front < 2 ? t.size[0] : t.size[2]
       const wide = t.motor.front < 2 ? t.size[2] : t.size[0]
+      const dmg = deps.alive.damage?.(t)
+      // Actual longitudinal hull shortening from front/rear crush (cells; capped to core hull max 2.35 cells).
+      const crushCells = dmg && dmg.hoodDamage > 0 ? Math.min(2.35, dmg.hoodDamage * 2.35) : 0
       out.push({
         id: -t.id, // negative IDs distinguish core living bodies from street.ts vehicles
         kind: 'living',
@@ -1725,7 +1739,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         heading: r3(heading),
         v: r1(Math.abs(t.state?.speed ?? 0)),
         long, wide,
-        road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true,
+        road: '', lane: 0, s: 0, wait: '', stuck: 0, blocked: false, living: true, crushCells,
       })
     }
     let livingCount = out.length
@@ -2389,7 +2403,10 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           const b = checkable[j]
           if (Math.abs(a.x - b.x) > 120 || Math.abs(a.z - b.z) > 120 || Math.abs(a.y - b.y) > 25) continue
           if (a.kind === 'parked' && b.kind === 'parked') continue
-          const pen = obbPenetration(a.x, a.z, a.heading, a.long * 0.5, a.wide * 0.5, b.x, b.z, b.heading, b.long * 0.5, b.wide * 0.5)
+          // Core hull shortening applies to front/rear faces (longitudinal axis only, cells); side bounds stay full width.
+          const aHalfLong = Math.max(2, a.long * 0.5 - (a.crushCells ?? 0) * 0.5)
+          const bHalfLong = Math.max(2, b.long * 0.5 - (b.crushCells ?? 0) * 0.5)
+          const pen = obbPenetration(a.x, a.z, a.heading, aHalfLong, a.wide * 0.5, b.x, b.z, b.heading, bHalfLong, b.wide * 0.5)
           if (pen >= OVERLAP_MIN_CELLS) {
             const pairKey = a.id < b.id ? `${a.id}:${b.id}` : `${b.id}:${a.id}`
             activePairs.add(pairKey)
@@ -2913,7 +2930,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
               kmh: r1(tel?.kmh ?? Math.abs(riding.state?.speed ?? 0) * 0.36),
               gear: tel?.gear ?? 0, rpm: r2(tel?.rpm ?? 0), slip: r2(tel?.slip ?? 0),
               drifting: !!tel?.drifting, surface: tel?.surface ?? 'paved',
-              dents: dmg?.dentCount ?? 0,
+              dents: dmg?.impactCount ?? 0,
             } : null,
             perf: {
               frameMs: r1(p.frameMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),

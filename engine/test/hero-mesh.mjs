@@ -8,7 +8,9 @@ import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
 import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
-import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, mechanicalOwnership, vehicleHero } from '../page/hero-vehicle.ts'
+import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, vehicleHero, mechanicalOwnership } from '../page/hero-vehicle.ts'
+import { coatOf } from '../page/paint.ts'
+import { createStreetAndKept } from '../page/main/street-kept.ts'
 import { palette } from '../page/march.ts'
 import { createVehicleWorkbenchAdapter, emitWorkbenchLamps } from '../page/workbench-vehicle.ts'
 import { HERO_SUBROLES, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, inspectHeroTopology, packHeroMesh, reduceHeroExterior, validateHeroMesh } from '../sf/hero-mesh.mjs'
@@ -40,9 +42,8 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
-import { CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS } from '../page/crash-field.ts'
-import { ENGINE_FIRE, VehicleDeformation } from '../page/deform.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
 import { outsideAir, outsideAirJs } from '../page/car-sculpt.ts'
@@ -57,20 +58,23 @@ const tetra = [
 const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
 const corners = faces.flatMap((face) => face.flatMap((id) => tetra[id]))
 
-// One dent at the origin; its field pushes the origin 2.765 fine cells along +z and leaves everything past 10 cells still.
-const deformDent = () => ({ dentCount: 1, front: 0, dents: [{ center: [0, 0, 0], radius: 10, depth: 3, dir: [0, 0, 1] }] })
+// One impact at [40, 20, 0] pushing along +z into an 80x40x40 box; crash_field.rs crushes the middle along +z.
+const deformDent = () => {
+  const t = new VehicleDeformation()
+  return t.recordImpact(1, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [80, 40, 40] }, front: 0 }, [40, 20, 0], [0, 0, -1], 120, 12000, { min: [35, 18, 28], max: [45, 22, 36] })
+}
 const deformMesh = (positions, indices) => ({ positions: Float32Array.from(positions), indices: Uint32Array.from(indices), labels: new Uint8Array(indices.length / 3) })
-// A large flat source face whose centroid is the dent's centre and whose corners are all outside it.
-const bigFace = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0], [0, 1, 2])
+// A large flat source face whose centroid is the impact's centre [40, 20, 0] and whose corners are outside its core.
+const bigFace = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0], [0, 1, 2])
 
-test('the deform gate reads the dent field at a large flat source face, not the face\'s own blend', () => {
-  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside a dent, so their blend
+test('the deform gate reads the crash field at a large flat source face, not the face\'s own blend', () => {
+  // #584: the Marconi Polygon's flat panels are large source faces whose corners sit outside an impact, so their blend
   // of warped corners stays flat while the field pushes their middle in. A reduced mesh that follows the field passes.
   const state = deformDent()
   // A dense grid, shifted by a fraction of a step so no sample lands on one of its vertices: the reduced mesh is read
   // by interpolation, as a baked car's is.
   const n = 48, step = 0.75, positions = [], indices = []
-  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(-17.71 + i * step, -17.63 + j * step, 0)
+  for (let j = 0; j <= n; j++) for (let i = 0; i <= n; i++) positions.push(22.29 + i * step, 2.37 + j * step, 0)
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const a = j * (n + 1) + i
     indices.push(a, a + 1, a + n + 2, a, a + n + 2, a + n + 1)
@@ -80,25 +84,23 @@ test('the deform gate reads the dent field at a large flat source face, not the 
   const flat = heroDeformError(bigFace, bigFace, state)
   assert.ok(flat.deformedSurface > 1, `the undented face itself fails: ${JSON.stringify(flat)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the dent: ${JSON.stringify(error)}`)
+  assert.ok(error.sourceLinear > 1, `the source face's own blend misses the crash field: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate sees a reduced face that carries the dent past its support', () => {
-  // The cold review of #584: fan the big face around a vertex at the dent's centre. The field is right at that vertex
-  // (a check of centroids alone reads 0), but halfway to the corner (30, -10, 0), 15.8 cells out where the field is
-  // still, the fan moves the surface 1.38 cells; just outside the dent's rim it moves it 1.9.
-  const fan = deformMesh([-30, -10, 0, 30, -10, 0, 0, 20, 0, 0, 0, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
+test('the deform gate sees a reduced face that carries the crush past its support', () => {
+  // The cold review of #584: fan the big face around a vertex at the impact's centre. The field is right at that vertex
+  // (a check of centroids alone reads near 0), while halfway to the corner where the field fades, the fan drags the surface.
+  const fan = deformMesh([10, 10, 0, 70, 10, 0, 40, 40, 0, 40, 20, 0], [3, 0, 1, 3, 1, 2, 3, 2, 0])
   const error = heroDeformError(bigFace, fan, deformDent())
   assert.ok(error.deformedSurface >= 0.5, `the fan fails: ${JSON.stringify(error)}`)
-  assert.ok(error.deformedSurface > 1.5, `measured just outside the rim: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
-  assert.ok(error.centroids < 0.01, `the centroid alone reads nothing: ${JSON.stringify(error)}`)
+  assert.ok(error.centroids < 0.5, `the centroid alone misses the rim: ${JSON.stringify(error)}`)
 })
 
-test('the deform gate takes a long face that crosses a dent with its centre outside it', () => {
-  // A sliver from x -40 to 40 through the dent: its centroid (13.3, 0, 0) is past the dent's radius plus two cells,
-  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by 2.7 cells.
-  const sliver = deformMesh([-40, 0, 0, 40, 0.5, 0, 40, -0.5, 0], [0, 1, 2])
+test('the deform gate takes a long face that crosses an impact with its centre outside it', () => {
+  // A sliver from x 0 to 80 through the impact: its centroid (53.3, 20, 0) is past the impact's core,
+  // so a check that picks faces by centroid saw no sample and passed. Undented, it misses the field by >1 cell.
+  const sliver = deformMesh([0, 20, 0, 80, 20.5, 0, 80, 19.5, 0], [0, 1, 2])
   const error = heroDeformError(sliver, sliver, deformDent())
   assert.ok(error.deformedSurface > 1, `the undented sliver fails: ${JSON.stringify(error)}`)
   assert.equal(error.status, 'measured')
@@ -106,12 +108,12 @@ test('the deform gate takes a long face that crosses a dent with its centre outs
 })
 
 test('the deform gate reports no samples as its own state, and skips zero-area faces', () => {
-  // Far from the dent nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
-  const far = deformMesh([100, 0, 0, 110, 0, 0, 100, 10, 0], [0, 1, 2])
+  // Far from the impact nothing is compared, which is not a pass at zero error; nor is a face with no area over it.
+  const far = deformMesh([140, 20, 0, 150, 20, 0, 140, 30, 0], [0, 1, 2])
   const none = heroDeformError(far, far, deformDent())
   assert.equal(none.status, 'unsampled', JSON.stringify(none))
   assert.equal(none.deformedSurface, undefined)
-  const zero = deformMesh([-5, 0, 0, 0, 0, 0, 5, 0, 0], [0, 1, 2])
+  const zero = deformMesh([35, 20, 0, 40, 20, 0, 45, 20, 0], [0, 1, 2])
   const skipped = heroDeformError(zero, bigFace, deformDent())
   assert.deepEqual([skipped.status, skipped.samples, skipped.degenerate], ['unsampled', 0, 1], JSON.stringify(skipped))
   // The bake's gate passes a measurement under half a cell and nothing else.
@@ -1091,8 +1093,12 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     assert.ok(seenParts.has(part), `missing authored partId ${part}`)
     assert.ok(hero.parts[part] > 0, `empty triangle count for partId ${part}`)
   }
-  assert.ok(bake.record.looks.every(({ palette }) => !palette.includes(1292)), 'all looks avoid the reserved steel kind')
-  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.looks[0].size)
+  assert.deepEqual(bake.record.looks, [], 'reviewed hero bake emits no 2.5 cm fine voxel skin')
+  assert.equal(bake.record.detail, undefined, 'reviewed hero bake emits no fine detail atlas')
+  assert.equal(bake.record.mechanical, undefined, 'reviewed hero bake emits no fine mechanical bitset')
+  assert.ok(!bake.record.body.palette.includes(1292), 'coarse core avoids the reserved steel kind')
+  assert.ok(bake.record.heroRestBox?.size?.length === 3, 'reviewed hero bake publishes heroRestBox')
+  assertRearReflectorsMatchMask(bake.heroBytes, bake.record.heroRestBox.size)
   assert.ok(hero.byteLength <= MAX_HMS_BYTES)
   assert.ok(hero.immutableBytes <= MAX_HMS_BYTES)
   assert.ok(hero.triangles >= 12_000 && hero.triangles <= MAX_HMS_TRIANGLES)
@@ -1115,7 +1121,7 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
   assert.ok(maxSilErr <= 0.5, `five-view silhouette distance ${maxSilErr} exceeds 0.5 (${JSON.stringify(hero.silhouette)})`)
   assert.ok(hero.deform.deformedSurface <= 0.5, 'crashed-fl surface distance')
   // Front/Rear Left-Right Material Symmetry Gate (<= 8% relative imbalance across MID).
-  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.looks[0].size)
+  const symmetry = measureLeftRightMaterialSymmetry(bake.heroBytes, bake.record.heroRestBox.size)
   t.diagnostic(`symmetry=${JSON.stringify(symmetry)}`)
   for (const zone of ['front', 'rear']) {
     for (const mat of ['CHROME_METAL', 'TRIM_MATTE', 'LAMP']) {
@@ -1127,25 +1133,10 @@ test('Richter K3 publishes a bounded HMS1 from its reviewed body and four wheels
     }
   }
   assertHeroLod1(t, bake)
-  assert.equal(bake.record.looks[1].per, 9, 'close cockpit uses finer steering rim samples')
-  const { encoding, low, size, bits } = bake.record.mechanical
-  assert.equal(encoding, 'deflate-z-bitset')
-  const owned = inflateRawSync(Buffer.from(bits,'base64'))
-  const [w,h,d] = bake.record.looks[0].size
-  const cells = unrun(bake.record.looks[0].runs, w*h*d, bake.record.looks[0].palette)
-  for (const [x,y,z] of [[24,55,66],[24,57,65],[21,52,68]]) {
-    assert.notEqual(cells[x + w*(z + d*y)], 2316, 'rear pane sightline clears voxel pillar steel')
-  }
-  const row = Math.ceil(size[2]/8)
-  assert.equal(owned.length,size[0]*size[1]*row)
-  let count = 0
-  for (let x=0; x<size[0]; x++) for (let y=0; y<size[1]; y++) for (let z=0; z<size[2]; z++) {
-    if (!(owned[(x*size[1]+y)*row + (z>>3)] & (1<<(z%8)))) continue
-    const at = x+low[0] + w * (z+low[2] + d*(y+low[1]))
-    assert.ok(cells[at] && cells[at]!==1292)
-    count++
-  }
-  assert.equal(count,bake.stats.chassisCells)
+  assert.equal(bake.stats.coarseOnly, true, 'reviewed hero bake uses direct 10 cm coarse-core path (#1213)')
+  assert.ok(bake.stats.coarseCells >= 2500 && bake.stats.coarseCells < 7500, `coarse core populates 2-cell hollow-cabin 10 cm body cells directly from the mesh (got ${bake.stats.coarseCells})`)
+  assert.equal(bake.stats.surfaceCorners, 0, 'no 2.5 cm smooth surface corners emitted')
+  assert.equal(bake.stats.cabinCells, 0, 'no 2.5 cm/1.1 cm voxel cabin emitted')
 })
 
 // ── Crash stage 2 (#584): the rig's input from a mesh, the shader's rigid parts, hinge, seams and lamp, cold-crash soot ──
@@ -1413,23 +1404,37 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 784 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig and carved dirty AABB')
+  assert.equal(HERO_INSTANCE_BYTES, 448 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform and windscreen frit bounds (zero legacy Deform structs)')
+  // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
+  assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
+  assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
+  assert.doesNotMatch(src, /forwardN > \.3/)
+  assert.doesNotMatch(src, /\.874\*size\.y|\.614\*size\.y/)
   // Current and previous position share crashMove, so a rigid kidney never smears under TAA.
-  assert.match(src, /if \(crash\) \{ bent = crashMove\(p, n, tags\); \}/)
-  assert.match(src, /if \(crash\) \{ prevP = bent\.pos; \}/)
-  assert.doesNotMatch(src, /crashPosition\(/)
+  assert.match(src, /if \(crashActive\(\)\) \{ bent = crashMove\(p, n, tags\); \}/)
+  assert.match(src, /prev = view\.prevVP \* \(obj\.prevWorldMat \* vec4f\(bent\.pos, 1\)\);/)
+  assert.doesNotMatch(src, /crashPosition\(|deformSmooth\(|deformPosition\(/)
   // A rigid group's normal turns with its rotation, not with the field's gradient.
   assert.match(src, /return DeformResult\(obj\.crash\.xyz \+ moved \* obj\.crash\.w, r \* n, 0\.0, 0\.0\);/)
   // The hood lifts by t (0 at the hinge) times the corners' lifts, which the core caps.
   assert.match(src, /let t = clamp\(\(along - hood\.x\) \/ span, 0\.0, 1\.0\);/)
   assert.match(src, /let lift = t \* mix\(hood\.z, hood\.w, s\);/)
   // An opened front panel's inner face draws as dark primed steel instead of letting the eye through the car.
-  assert.match(src, /&& !crashOpened\(in\)\) \{ return false; \}/)
+  assert.match(src, /&& !crashOpened\(in\)\) \{ return 0u; \}/)
   assert.match(src, /let matteBack = !front && \(\(obj\.sizeMode\.w & 4u\) != 0u \|\| m\.charAmt > 0\.5 \|\| openedBack\);/)
-  // Damaged hero cars skip 27-tap supportedCell outside the carved dirty AABB and fast-path strict interior cells (#957).
+  // Option A-Lean (#1141): 27-297 tap supportedCell and 3D baseline texture are deleted; Early-Z solid entry points have zero discard.
   assert.match(src, /liveDirtyLo: vec4f, liveDirtyHi: vec4f/)
   assert.match(src, /obj\.liveDirtyLo\.w > 0\.5 && \(any\(in\.rest < obj\.liveDirtyLo\.xyz\) \|\| any\(in\.rest > obj\.liveDirtyHi\.xyz\)\)/)
-  assert.match(src, /if \(all\(origin >= vec3i\(0\)\) && all\(origin < size\) && all\(p > vec3f\(origin\)\) && textureLoad\(baseline, origin, 0\)\.r != 0u\)/)
+  assert.doesNotMatch(src, /fn supportedCell\(/)
+  assert.doesNotMatch(src, /var baseline: texture_3d<u32>/)
+  for (const fn of ['colourSolid', 'colourVelSolid', 'auxSolid']) {
+    const idx = src.indexOf(`@fragment fn ${fn}(`)
+    assert.ok(idx >= 0, `missing Early-Z solid entry point ${fn}`)
+    const nextFrag = src.indexOf('@fragment fn ', idx + 12)
+    const body = nextFrag > idx ? src.slice(idx, nextFrag) : src.slice(idx, idx + 400)
+    assert.doesNotMatch(body, /\bdiscard\b/, `${fn} must contain zero discard for Early-Z`)
+    assert.doesNotMatch(body, /occStatus|textureLoad\(occupancy/, `${fn} must never sample occupancy`)
+  }
 })
 
 test('each car\'s lamp signature packs into parts.y with zero as the old look, and the shader reads every style (#584)', async () => {
@@ -1468,9 +1473,9 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.equal(ENGINE_FIRE, 0.78)
   const living = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
   // The blow's heat deposit (the only one outside a fire) waits for the engine to burn.
-  const deposit = living.indexOf('w.piece.hero.skin.heat.deposit(at')
+  const deposit = living.indexOf('w.piece.hero.skin.heat.owe(at')
   const gate = living.lastIndexOf('if (w.piece.hero && speed > 50', deposit)
-  assert.ok(gate > 0 && deposit - gate < 400, 'the blow deposit sits under its gate')
+  assert.ok(gate > 0 && deposit > gate && deposit - gate < 400, 'the blow deposit sits under its gate')
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const overlays = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8')
   assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) smoke\.draw\(/)
@@ -1795,13 +1800,16 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
     // Verify repairLook restores partMask, planes, and skin via synchronous fork without re-calling loadSkin.
     const loadsBeforeRepair = loadCalls
     const forksBeforeRepair = forkCalls
+    heroPiece.opening = { face: [8, 2, 2], axis: 0, sign: 1, large: true, cabin: new Float64Array(6), removed: new Set(), walls: new Uint32Array(0) }
     alive.heard({ age: 0, words: new Int32Array(0), bodies: 1, burning: 0, flowing: false, released: false, ms: 0, tried: 0, repaired: thing.id }, emptyTold)
     assert.equal(loadCalls, loadsBeforeRepair, 'repairLook fast-paths already-loaded orig.hero without re-fetching')
     assert.equal(forkCalls, forksBeforeRepair + 2, 'repairLook synchronously forks fresh exterior + cockpit skins')
     assert.equal(alive.heroStatus(thing).status, 'ready')
-    assert.ok(refits.length >= 2 && refits.at(-1) === extCells, 'repairLook restores original exterior cells')
+    assert.equal(refits.length, 0, 'coarse mesh car never runs 2.5 cm voxel refitLook on damage or repair (#1141)')
+    assert.equal(heroPiece.hero.live, undefined, 'repairLook clears carved coarse occupancy')
     assert.equal(heroPiece.hero.partMask, undefined, 'repairLook clears heroPartMask on the primary hero binding')
     assert.equal(heroPiece.hero.planes?.length ?? 0, 0, 'repairLook clears heroPlanes on the primary hero binding')
+    assert.equal(heroPiece.opening, undefined, 'repairLook clears the torn engine opening, so the next hit cuts a new one (#1296)')
     alive.forget()
   } finally {
     globalThis.document = prevDoc
@@ -1899,15 +1907,13 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     assert.ok(precompiledLabels.some((l) => l.includes('/false/true/beauty/true/0/false')), 'warmReady precompiles cap=true')
 
     const baselineTextures = texCreated.filter((t) => t.label === 'hero-r8uint' && t.size[0] === 4)
-    assert.equal(baselineTextures.length, 1, 'shared baseline creates exactly 1 hero-r8uint 3D texture across exterior, sub-mesh, and lod1')
-    assert.equal(heroBaselineTextureCount(mockDevice), 1)
+    assert.equal(baselineTextures.length, 0, 'coarse-core mesh cars allocate zero GPU 3D baseline textures (#1141)')
+    assert.equal(heroBaselineTextureCount(mockDevice), 0)
+    assert.equal(extSkin.bytes.baseline, 0, 'archetype baseline GPU bytes must be 0')
     extSkin.release()
-    assert.equal(heroBaselineTextureCount(mockDevice), 1, 'shared hero-r8uint survives until all skins release')
-    assert.equal(baselineTextures[0].destroyed, false)
     subSkin.release()
     lod1Skin.release()
-    assert.equal(heroBaselineTextureCount(mockDevice), 0, 'last skin release frees shared hero-r8uint texture')
-    assert.equal(baselineTextures[0].destroyed, true)
+    assert.equal(heroBaselineTextureCount(mockDevice), 0)
 
     // Crash-field rebuild budget (1 car/frame, prioritizing nearest to view.eye) + texture reuse on matching dims.
     const skinNear = await renderer.loadSkin('near', 1, { descriptor: { version: 1, url: '/a.hms', sha256: shaA, byteLength: hmsA.byteLength }, baseline })
@@ -1977,6 +1983,26 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     assert.equal(bindGroupCreates - bgBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new bind groups')
     assert.equal(viewCreates - viewsBeforeSteady, 0, 'steady-state hero prepare() allocates 0 new texture views')
 
+    // #1296: after a reframe the old grid is in the old coordinates. A car whose rebuild waits for the one-car budget is
+    // drawn in its rest pose, as the CPU reads it, never bent by the old grid.
+    const stride = Math.ceil(HERO_INSTANCE_BYTES / mockDevice.limits.minUniformBufferOffsetAlignment) * mockDevice.limits.minUniformBufferOffsetAlignment / 4
+    let crashFlags = []
+    mockDevice.queue.writeBuffer = (_buffer, _offset, data, _from, count) => {
+      if (count === stride * 2) crashFlags = [data[81], data[stride + 81]]
+    }
+    const frameFlags = () => {
+      renderer.prepare(view, target, temporal, [
+        { skin: skinFar, worldMat: matAt(100), deform: deformFar },
+        { skin: skinNear, worldMat: matAt(2), deform: deformNear },
+      ]).discard()
+      return crashFlags
+    }
+    assert.deepEqual(frameFlags(), [1, 1], 'both dented cars draw their crash grid before the reframe')
+    tracker.reframeVehicle(1, 1, [1, 0, 0])
+    tracker.reframeVehicle(2, 1, [1, 0, 0])
+    assert.deepEqual(frameFlags(), [0, 1], 'the far car, its rebuild deferred, draws rest pose; the near car has its new grid')
+    assert.deepEqual(frameFlags(), [1, 1], 'the far car draws its new grid the next frame')
+
     renderer.destroy()
   } finally {
     globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
@@ -2045,7 +2071,7 @@ test('far cars on their coarse skin cost one draw a pass each and keep every ran
     }
     const opaque = passOf(), glass = passOf(), aux = passOf()
     frame.recordOpaque(opaque)
-    frame.recordGlass(glass, {}, new Set(instances.map((x) => x.skin)), 1)
+    frame.recordGlass(glass, new Set(instances.map((x) => x.skin)), 1)
     frame.recordAux(aux)
     frame.discard()
     const perCar = (opaque.draws + glass.draws + aux.draws) / CARS
@@ -2070,10 +2096,95 @@ test('far cars on their coarse skin cost one draw a pass each and keep every ran
   }
 })
 
+test('see-through glass blends in the pass that drew the scene: no copy, a multiply then an add a range (#1155)', async () => {
+  // Near cars' panes read a full-screen copy of the scene in two passes of their own (`hero-glass`, #957). They now
+  // draw at the tail of the overlay pass: each pane range a multiply by its per-channel transmittance (the solar tint)
+  // then an add of its reflection, src0 + src1 * dst in two hardware blends, with TAA's velocity target beside them.
+  const prevGpuDefs = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  try {
+    const descs = new Map(), sceneBindings = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {}, popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}),
+      createBindGroup: (d) => { if (d.entries.map((e) => e.binding).join() === '0,1,2,3') sceneBindings.push(d); return {} },
+      createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
+      createTexture: (desc) => ({ ...desc, createView: () => ({ label: desc.label }), destroy() {} }),
+      createRenderPipeline: (desc) => { descs.set(desc.label, desc); return { label: desc.label } },
+      createRenderPipelineAsync: async (desc) => { descs.set(desc.label, desc); return { label: desc.label } },
+      queue: { writeBuffer() {}, writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve() },
+    }
+    // Four ranges, one triangle each: body, glass, trim, glass.
+    const layers = [0, 1, 2, 1]
+    const vertices = [], tags = [], ranges = [], indices = []
+    layers.forEach((layer, r) => {
+      ranges.push(indices.length, 3, layer, 0)
+      for (let k = 0; k < 3; k++) {
+        indices.push(vertices.length / 8)
+        vertices.push(r * 2 + (k === 1), k === 2 ? 1 : 0, 0, 0, 0, -1, k === 1 ? .1 : 0, k === 2 ? .1 : 0)
+        tags.push(layer, 0, 0, 0)
+      }
+    })
+    const packed = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags), ranges: Uint32Array.from(ranges),
+      indices: Uint16Array.from(indices), atlas: new Uint8Array(128 * 128 * 4) })
+    const charts = [...new Set(layers)].map((layer) => [layer, 0, layer * .1, .05, .08, .9])
+    const sha = createHash('sha256').update(packed).digest('hex')
+    const payload = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength)
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const baseline = { size: [4, 4, 4], kinds: new Uint16Array(64).fill(0x010c) }
+    const parent = await renderer.loadSkin('model:near', 1, { descriptor: { version: 1, url: '/near.hms', sha256: sha, byteLength: packed.byteLength }, baseline, charts })
+    const instances = [0, 1].map((i) => ({ skin: renderer.forkSkin(parent, `near:${i}`, 1), worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 6 * i, 0, 20, 1] }))
+    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    const frame = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, instances)
+    const passOf = () => {
+      const p = { pipelines: [], setPipeline(pipeline) { p.current = pipeline.label }, setBindGroup() {}, setIndexBuffer() {}, setVertexBuffer() {},
+        setScissorRect() {}, drawIndexed() { p.pipelines.push(p.current) }, draw() { p.pipelines.push(p.current) } }
+      return p
+    }
+    const opaque = passOf(), glass = passOf()
+    frame.recordOpaque(opaque)
+    const skins = new Set(instances.map((x) => x.skin))
+    assert.doesNotThrow(() => { frame.recordGlass(glass, skins, 1); frame.recordGlass(glass, skins, 2) }, 'glass needs no copy of the scene behind it')
+    frame.discard()
+    const panes = instances.length * layers.filter((l) => l === 1).length
+    assert.equal(glass.pipelines.length, 2 * 2 * panes, `each pane range draws twice on each side (${glass.pipelines.join(', ')})`)
+    for (let i = 0; i < glass.pipelines.length; i += 2) {
+      assert.ok(glass.pipelines[i].endsWith('/glass1') && glass.pipelines[i + 1].endsWith('/glass2'), `the multiply comes first, the add right after (${glass.pipelines[i]}, ${glass.pipelines[i + 1]})`)
+    }
+    const half = glass.pipelines.length / 2
+    assert.ok(glass.pipelines.slice(0, half).every((l) => l.includes('/solid/front/')) && glass.pipelines.slice(half).every((l) => l.includes('/solid/back/')),
+      'side 1 draws the far panes (front faces culled), side 2 the near ones')
+    assert.ok(opaque.pipelines.every((l) => !/\/glass\d$/.test(l)), 'the opaque draws stay unblended')
+    const multiply = descs.get(glass.pipelines[0]), add = descs.get(glass.pipelines[1])
+    assert.deepEqual(multiply.fragment.targets[0].blend, GLASS_BLEND[1], 'stage 1 multiplies the target by the pane\'s transmittance')
+    assert.deepEqual(GLASS_BLEND[1].color, { srcFactor: 'zero', dstFactor: 'src', operation: 'add' })
+    assert.deepEqual(add.fragment.targets[0].blend, GLASS_BLEND[2], 'stage 2 adds the reflection')
+    assert.deepEqual(GLASS_BLEND[2].color, { srcFactor: 'one', dstFactor: 'one', operation: 'add' })
+    assert.equal(multiply.fragment.constants.GLASS_STAGE, 1); assert.equal(add.fragment.constants.GLASS_STAGE, 2)
+    assert.equal(multiply.fragment.targets.length, 2, 'the velocity target rides beside the colour (why not dual-source blending)')
+    assert.equal(multiply.fragment.targets[1].writeMask, 0, 'the multiply leaves motion alone')
+    assert.ok(add.fragment.targets[1].writeMask === undefined, 'the add writes the pane\'s motion')
+    assert.ok(!multiply.depthStencil.depthWriteEnabled && multiply.depthStencil.depthCompare === 'less', 'the multiply only tests depth')
+    assert.ok(add.depthStencil.depthWriteEnabled && add.depthStencil.depthCompare === 'less', 'the add passes where the multiply did, never where it failed, and lays the pane\'s depth')
+    assert.ok(!/opaqueScene|textureLoad\(opaqueScene/.test(HERO_SHADER) && sceneBindings.length === 0, 'the shader reads no scene texture and no bind group carries one')
+    renderer.destroy()
+  } finally {
+    Object.assign(globalThis, prevGpuDefs)
+  }
+})
+
 test('pieces bentMeshStale skips bent.mesh rebuilds when piece.hero is active (#929)', () => {
   const hero = { skin: {}, original: {}, front: 0, planes: [] }
-  const d1 = { revision: 1, dentCount: 1 }
-  const d2 = { revision: 2, dentCount: 2 }
+  const d1 = { revision: 1, impactCount: 1 }
+  const d2 = { revision: 2, impactCount: 2 }
   assert.equal(bentMeshStale({ hero, nose: undefined, state: undefined, revision: undefined }, hero, d1, undefined), false, 'active hero ignores initial dent state transition')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, hero, d2, undefined), false, 'active hero ignores subsequent dent revision increments')
   assert.equal(bentMeshStale({ hero, nose: undefined, state: d1, revision: 1 }, undefined, d1, undefined), true, 'switching to voxel fallback rebuilds bent.mesh')
@@ -2184,19 +2295,21 @@ test('wasmOutsideAir matches JS BFS, stripWindowGlass fast-path returns exact di
     ps.prepare(to, cam, [0, 1, 0])
     assert.equal(faceBufCreates - beforeHeroPrep, 1, 'two intact hero cars of the same model share 1 hero-filtered GPU buffer')
 
-    // Two distinct dirty non-hero cars: prepare() uploads at most 1 per frame, second uploads on frame 2.
+    // Two tiny dirty non-hero cars take one turn each after the first frame discovers the work.
     const bornB = { faces: Uint32Array.of(2 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
     const bornC = { faces: Uint32Array.of(3 | (2 << 10) | (2 << 20), 1 | (12 << 16)), low: [0, 0, 0], size, com: [0, 0, 0] }
     const d1 = ps.add(bornB, true)
     const d2 = ps.add(bornC, true)
     d1.pos = [14, 5, 0]; d2.pos = [16, 5, 0]
-    d1.deform = { dentCount: 1, revision: 1, dents: [{ center: [2, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
-    d2.deform = { dentCount: 1, revision: 1, dents: [{ center: [3, 2, 2], radius: 3, depth: 1, dir: [1, 0, 0] }], front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), maxCrushCells: 0 }
+    d1.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([2, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
+    d2.deform = { impactCount: 1, revision: 1, impacts: Float32Array.from([3, 2, 2, 1, 0, 0, 80, 6000]), front: 0, health: 1, hoodDamage: 0, glassCrack: new Float64Array(4), cornerDamage: new Float32Array(4), scuff: 0, cabin: new Float64Array(6), fineSize: new Float64Array(size), per: 1 }
     const beforeDirtyPrep = faceBufCreates
     ps.prepare(to, cam, [0, 1, 0])
-    assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'dirty bent uploads are budgeted to at most 1 per frame')
+    assert.equal(faceBufCreates - beforeDirtyPrep, 0, 'the first frame queues the rebuild')
     ps.prepare(to, cam, [0, 1, 0])
-    assert.equal(faceBufCreates - beforeDirtyPrep, 2, 'second dirty bent piece uploads on the next frame')
+    assert.equal(faceBufCreates - beforeDirtyPrep, 1, 'one dirty bent piece uploads on the second frame')
+    ps.prepare(to, cam, [0, 1, 0])
+    assert.equal(faceBufCreates - beforeDirtyPrep, 2, 'the other piece uploads on the third frame')
     p1.destroy(); p2.destroy(); d1.destroy(); d2.destroy()
   } finally {
     globalThis.GPUShaderStage = prevGpuDefs.GPUShaderStage
@@ -2303,5 +2416,500 @@ test('decodeSurfaceMask downscales 2048x2048 masks during createImageBitmap on p
     setHeroSurfaceMaskTier(prevTier > 0 && prevTier <= PHONE_SURFACE_MASK_SIDE)
     globalThis.createImageBitmap = prevCreateBitmap
     globalThis.OffscreenCanvas = prevOffscreen
+  }
+})
+
+test('Option A-Lean (#1141): Early-Z solid pipeline for intact/crumpled cars, coarse 10 cm heatGrid/occupancy, and non-planar crater rim tagging', async () => {
+  const prevG = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+    GPUColorWrite: globalThis.GPUColorWrite,
+  }
+  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage = { UNIFORM: 1, VERTEX: 2, INDEX: 4, COPY_DST: 8, STORAGE: 16 }
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
+  globalThis.GPUColorWrite = { ALL: 15 }
+  try {
+    const { packHeroMesh } = await import('../sf/hero-mesh.mjs')
+    const { createHash } = await import('node:crypto')
+    const { HeroHeat } = await import('../page/hero-mesh.ts')
+    const atlas = new Uint8Array(128 * 128 * 4).fill(128)
+    const packed = packHeroMesh({
+      vertices: Float32Array.of(
+        4, 4, 4, 0, 0, -1, 0, 0,
+        24, 4, 4, 0, 0, -1, 1, 0,
+        24, 16, 4, 0, 0, -1, 1, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const buf = packed.buffer.slice(packed.byteOffset, packed.byteOffset + packed.byteLength)
+    const sha = createHash('sha256').update(new Uint8Array(buf)).digest('hex')
+    const pipelines = []
+    const texWrites = []
+    const texCreated = []
+    const mockDevice = {
+      limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
+      lost: new Promise(() => {}),
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createBindGroupLayout: (d) => d,
+      createPipelineLayout: (d) => d,
+      createSampler: () => ({}),
+      createBuffer: (d) => ({ size: d.size, label: d.label, destroy() {} }),
+      createTexture: (d) => {
+        const t = { label: d.label, size: d.size, format: d.format, createView: () => ({ tex: t }), destroy() {} }
+        texCreated.push(t)
+        return t
+      },
+      createBindGroup: (d) => d,
+      createRenderPipeline: (d) => {
+        const p = { label: d.label, fragEntry: d.fragment?.entryPoint, cullMode: d.primitive?.cullMode }
+        pipelines.push(p)
+        return p
+      },
+      createRenderPipelineAsync: async (d) => mockDevice.createRenderPipeline(d),
+      queue: {
+        writeBuffer() {},
+        writeTexture(dst, data) {
+          texWrites.push({ label: dst.texture.label, size: dst.texture.size, bytes: Uint8Array.from(data) })
+        },
+        onSubmittedWorkDone: async () => {},
+      },
+    }
+    const renderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => buf }), 'rgba16float')
+    // Coarse 10 cm body (49x15x20 = 14,700 cells) backing a 196x60x80 HMS1 rest grid (per = 4).
+    const coarseSize = [49, 15, 20]
+    const restSize = [196, 60, 80]
+    const coarseKinds = new Uint16Array(49 * 15 * 20).fill(12)
+    const skin = await renderer.loadSkin('coarse-car', 1, {
+      descriptor: { version: 1, url: '/coarse.hms', sha256: sha, byteLength: buf.byteLength },
+      baseline: { size: coarseSize, kinds: coarseKinds, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    assert.equal(skin.bytes.baseline, 0, 'zero GPU 3D baseline bytes allocated')
+    assert.deepEqual(skin.heat.size, [49, 15, 20], 'lineage HeroHeat shrinks to coarse 10 cm resolution (64x smaller)')
+    assert.equal(skin.heat.scale, 4)
+    skin.heat.deposit([98, 30, 40], 12, 2, 1)
+    assert.ok(skin.heat.at([98, 30, 40]) > 0.5, 'coarse HeroHeat accepts rest-space coordinates')
+    assert.ok(skin.heat instanceof HeroHeat)
+
+    const usedPipes = []
+    const pass = {
+      setPipeline(p) { usedPipes.push(p) },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      draw() {},
+    }
+    const dummy = {}
+    const view = {
+      vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
+      ambient: [0.2, 0.2, 0.2, 1], tubeAnchor: [0, 0, 0], tubeLights: dummy, knobs: dummy,
+    }
+    const target = { width: 64, height: 64, format: 'rgba16float' }
+    const temporal = { ndcJitter: [0, 0], writeVelocity: true, main: true }
+    const worldMat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+    // 1. Intact car draws strictly through Early-Z solid pipeline with zero discard and hardware backface culling.
+    const intactFrame = renderer.prepare(view, target, temporal, [{ skin, worldMat }])
+    intactFrame.recordOpaque(pass)
+    assert.ok(intactFrame.drawn.solidCalls > 0 && intactFrame.drawn.carvedCalls === 0, 'intact car uses Early-Z solid pipeline')
+    assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVelSolid')
+    assert.equal(usedPipes.at(-1)?.cullMode, 'back')
+    intactFrame.discard()
+
+    // 2. Actively carved car switches to carved pipeline, encodes 6-face + diagonal crater rim masks,
+    //    and generates a non-empty 3D CUT_CORE carve collar + chassis backing buffer (#1141, #1146).
+    const carvedCoarse = coarseKinds.slice()
+    carvedCoarse[(2 * 20 + 1) * 49 + 4] = 0 // single 10 cm crater cell inside the triangle footprint (rest x=16..20, y=8..12, z=4..8)
+    const carvedFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+    }])
+    carvedFrame.recordOpaque(pass)
+    assert.ok(carvedFrame.drawn.carvedCalls >= 2 && carvedFrame.drawn.solidCalls === 0,
+      'non-planar carved car draws exterior + 3D CUT_CORE carve cap/backing on carved pipeline')
+    assert.equal(usedPipes.at(-1)?.fragEntry, 'colourVel')
+    const occWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
+    assert.ok(occWrite, 'coarse occupancy uploaded on demand')
+    assert.deepEqual(occWrite.size, coarseSize, 'live occupancy texture stays at coarse 10 cm resolution')
+    // WebGPU 3D texture layout is (z * height + y) * width + x (`writeVolume` transposes y-z-x -> z-y-x).
+    const texAt = (x, y, z) => (z * coarseSize[1] + y) * coarseSize[0] + x
+    // -X face neighbor (3, 2, 1) borders carved (4, 2, 1) on its +X face -> bit 1 (rim) + bit 3 (+X mask = 2 << 2 = 8) = 10.
+    assert.equal(occWrite.bytes[texAt(3, 2, 1)], 2 | (2 << 2),
+      'face neighbor of non-planar carved cell carries rim bit + exact 6-face mask')
+    // Diagonal 26-connected neighbor (3, 1, 1) of carved (4, 2, 1) carries diagonal rim tag 3 | ((+X | +Y) << 2).
+    assert.equal(occWrite.bytes[texAt(3, 1, 1)], 3 | ((2 | 8) << 2),
+      'diagonal 26-connected neighbor of non-planar carved cell carries diagonal rim tag + direction mask')
+    // Far intact cell stays 1.
+    assert.equal(occWrite.bytes[texAt(24, 7, 10)], 1,
+      'far intact cell stays 1u with zero false rim tagging')
+    carvedFrame.discard()
+
+    // 2b. Capsule carve (non-planar laser/beam trench) also builds non-empty CUT_CORE cap geometry and 6-face rim masks (#1146).
+    const capCoarse = coarseKinds.slice()
+    for (let x = 2; x <= 5; x++) capCoarse[(2 * 20 + 1) * 49 + x] = 0
+    const capFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat, live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
+    }])
+    capFrame.recordOpaque(pass)
+    assert.ok(capFrame.drawn.carvedCalls >= 2 && capFrame.drawn.triangles > 10,
+      'capsule-carved coarse car draws 3D non-planar carve collar & chassis backing')
+    capFrame.discard()
+
+    // 3. Removing a glass cell (kind 11) never paints crater soot (2u) or spawns non-planar carve caps.
+    const glassPacked = packHeroMesh({
+      vertices: Float32Array.of(
+        5, 4, 4, 0, 0, -1, 0, 0,
+        24, 4, 4, 0, 0, -1, 1, 0,
+        24, 16, 4, 0, 0, -1, 1, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const glassBuf = glassPacked.buffer.slice(glassPacked.byteOffset, glassPacked.byteOffset + glassPacked.byteLength)
+    const glassSha = createHash('sha256').update(new Uint8Array(glassBuf)).digest('hex')
+    const glassRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => glassBuf }), 'rgba16float')
+    const glassBaseline = coarseKinds.slice()
+    glassBaseline[(10 * 20 + 10) * 49 + 24] = 11 // MAT_GLASS
+    const glassSkin = await glassRenderer.loadSkin('coarse-glass-car', 1, {
+      descriptor: { version: 1, url: '/coarse-glass.hms', sha256: glassSha, byteLength: glassBuf.byteLength },
+      baseline: { size: coarseSize, kinds: glassBaseline, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    const shattered = glassBaseline.slice()
+    shattered[(10 * 20 + 10) * 49 + 24] = 0
+    const glassFrame = glassRenderer.prepare(view, target, temporal, [{
+      skin: glassSkin, worldMat, live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 },
+    }])
+    glassFrame.recordOpaque(pass)
+    const glassOccWrite = texWrites.filter((w) => w.label === 'hero-r8uint').at(-1)
+    assert.ok(glassOccWrite && glassOccWrite.bytes.every((b) => (b & 2) === 0),
+      'shattering a glass cell leaves zero crater rim bits on neighboring cells')
+    assert.equal(glassFrame.drawn.carvedCalls, 1,
+      'shattering glass alone never emits spurious non-planar CUT_CORE carve caps')
+    glassFrame.discard()
+
+    // 3b. Adding a cut plane that owns all carved cells invalidates cached rim tags on the SAME revision and clears all rim bits.
+    const occWritesBeforePlane = texWrites.filter((w) => w.label === 'hero-r8uint').length
+    const planeFrame = renderer.prepare(view, target, temporal, [{
+      skin, worldMat,
+      live: { kinds: capCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 },
+      planes: [[1, 0, 0, -25 * 4]],
+    }])
+    const occWritesAfterPlane = texWrites.filter((w) => w.label === 'hero-r8uint')
+    assert.equal(occWritesAfterPlane.length, occWritesBeforePlane + 1, 'changing cut planes uploads a fresh occupancy texture on the same revision')
+    const planeOccWrite = occWritesAfterPlane.at(-1)
+    assert.ok(planeOccWrite.bytes.every((b) => (b & 2) === 0), 'planar Cleave plane owning all carved cells clears all non-planar rim bits')
+    planeFrame.discard()
+
+    // 3c. Non-planar structural carve opens engineBay sub-mesh visibility, while shattering glass alone (including shifted rest-box origin) keeps it hidden (#1146).
+    const { heroSubMeshInstances } = await import('../page/hero-vehicle.ts')
+    const subPiece = (more) => ({
+      cell: 1, rot: [0, 0, 0, 1], pos: [0, 0, 0], born: { com: [0, 0, 0], size: restSize },
+      hero: {
+        skin, subs: [{ sub: { slot: 'engineBay', id: 'bay', visibility: 'engineBay' }, skin }],
+        original: { kinds: glassBaseline, size: coarseSize }, front: 0, planes: [], ...more,
+      },
+    })
+    assert.equal(heroSubMeshInstances(subPiece({}), [0, 0, 0]).length, 0, 'intact hood keeps engineBay sub-mesh hidden')
+    assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: shattered, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 1 } }), [0, 0, 0]).length, 0,
+      'shattering glass alone never exposes engineBay sub-mesh while body panels stay intact (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: glassBaseline, size: coarseSize, origin: [-1, 0, 0] },
+      live: { kinds: shattered, size: coarseSize, origin: [-1, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 0,
+      'shattering glass alone with a shifted heroRestBox.low origin still keeps engineBay hidden (#1146)')
+    // Fractional origin crop (`1.9 - 0.9 = 0.9999999999999999` in IEEE 754) rounds before indexing so structural carves are detected.
+    const fracOrig = new Uint16Array(4 * 2 * 1).fill(12)
+    fracOrig[0] = 11; fracOrig[4] = 11
+    const fracLive = new Uint16Array(3 * 2 * 1).fill(12)
+    fracLive[0] = 0 // removed steel cell at original (1, 0, 0)
+    assert.equal(heroSubMeshInstances(subPiece({
+      original: { kinds: fracOrig, size: [4, 2, 1], origin: [0.9, 0, 0] },
+      live: { kinds: fracLive, size: [3, 2, 1], origin: [1.9, 0, 0], scale: 0.25, revision: 1 },
+    }), [0, 0, 0]).length, 1,
+      'fractional origin crop rounds relative offsets before indexing and detects removed structural cells (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({ live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 1,
+      'non-planar structural carve exposes engineBay sub-mesh behind carved holes (#1146)')
+    assert.equal(heroSubMeshInstances(subPiece({ ejected: true, live: { kinds: carvedCoarse, size: coarseSize, origin: [0, 0, 0], scale: 0.25, revision: 2 } }), [0, 0, 0]).length, 0,
+      'ejected plane-less carved debris chunk still carries zero sub-meshes')
+
+    // 3d. A small triangle below maxSubEdge whose 3 vertices are all covered still emits a 3D collar (even with backWall=false)
+    // when an edge clips across a removed cell corner (#1146).
+    const clipPacked = packHeroMesh({
+      vertices: Float32Array.of(
+        0.9, 1.2, 0.5, 0, 0, -1, 0, 0,
+        1.2, 0.9, 0.5, 0, 0, -1, 1, 0,
+        0.9, 0.9, 0.5, 0, 0, -1, 0, 1,
+      ),
+      tags: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+      ranges: Uint32Array.of(0, 3, 0, 0),
+      indices: Uint16Array.of(0, 1, 2),
+      atlas,
+    })
+    const clipBuf = clipPacked.buffer.slice(clipPacked.byteOffset, clipPacked.byteOffset + clipPacked.byteLength)
+    const clipSha = createHash('sha256').update(new Uint8Array(clipBuf)).digest('hex')
+    const clipRenderer = await createHeroRenderer(mockDevice, async () => ({ ok: true, status: 200, arrayBuffer: async () => clipBuf }), 'rgba16float')
+    const clipSize = [2, 2, 2]
+    const clipBase = new Uint16Array(8).fill(12)
+    const clipSkin = await clipRenderer.loadSkin('corner-clip', 1, {
+      descriptor: { version: 1, url: '/clip.hms', sha256: clipSha, byteLength: clipBuf.byteLength },
+      baseline: { size: clipSize, kinds: clipBase, restSize: clipSize, per: 1, origin: [0, 0, 0] },
+    })
+    const clipLive = clipBase.slice()
+    // Remove cell (1, 1, 0) and (1, 1, 1); triangle edge (0.9,1.2) -> (1.2,0.9) crosses (1.05,1.05) inside (1,1,0).
+    clipLive[(1 * 2 + 0) * 2 + 1] = 0
+    clipLive[(1 * 2 + 1) * 2 + 1] = 0
+    const clipFrame = clipRenderer.prepare(view, target, temporal, [{
+      skin: clipSkin, worldMat, live: { kinds: clipLive, size: clipSize, origin: [0, 0, 0], scale: 1, revision: 1 },
+    }])
+    clipFrame.recordOpaque(pass)
+    assert.ok(clipFrame.drawn.carvedCalls >= 2 && clipFrame.drawn.triangles > 1,
+      'small corner-clipping triangle emits 3D collar cap even when all three vertices are covered and backWall is false')
+    clipFrame.discard()
+    clipSkin.release()
+    clipRenderer.destroy()
+
+    // 4. Ejected opaqueGlass skins skip the backface-culled merged solid pipeline so inner faces stay visible.
+    const ejectedSkin = await renderer.loadSkin('coarse-car-ejected', 1, {
+      descriptor: { version: 1, url: '/coarse.hms', sha256: sha, byteLength: buf.byteLength },
+      baseline: { size: coarseSize, kinds: coarseKinds, restSize, per: 4, origin: [0, 0, 0] },
+    })
+    const ejectedFrame = renderer.prepare(view, target, temporal, [{ skin: ejectedSkin, worldMat, opaqueGlass: true, ejected: true }])
+    ejectedFrame.recordOpaque(pass)
+    assert.equal(usedPipes.at(-1)?.cullMode, 'none', 'ejected opaqueGlass keeps cullMode none instead of backface-culled merged solid')
+    ejectedFrame.discard()
+    ejectedSkin.release()
+
+    glassSkin.release()
+    glassRenderer.destroy()
+    renderer.destroy()
+
+    // 5. Beauty and shadow passes share one single owner for crash-field & rig vertex deformation (#1141).
+    const { HERO_CRASH_MOVE_WGSL, HERO_SHADER, HERO_SHADOW_WGSL } = await import('../page/hero-mesh.ts')
+    assert.ok(HERO_CRASH_MOVE_WGSL.includes('fn crashMove(') && HERO_CRASH_MOVE_WGSL.includes('fn rigGroup('),
+      'HERO_CRASH_MOVE_WGSL owns crashMove and rigGroup')
+    assert.ok(HERO_SHADER.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADER includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.ok(HERO_SHADOW_WGSL.includes(HERO_CRASH_MOVE_WGSL),
+      'HERO_SHADOW_WGSL includes HERO_CRASH_MOVE_WGSL verbatim')
+    assert.equal(HERO_SHADOW_WGSL.split('fn crashMove(').length - 1, 1,
+      'HERO_SHADOW_WGSL defines crashMove exactly once via shared HERO_CRASH_MOVE_WGSL')
+    assert.equal(HERO_SHADOW_WGSL.includes('shadowCrashPos'), false,
+      'HERO_SHADOW_WGSL keeps zero duplicate shadowCrashPos copy')
+    assert.ok(HERO_SHADER.includes(`let coarse = (mode & ${1 << 18}u) != 0u;`),
+      'liverySecondary checks COARSE_SKIN rather than OPAQUE_GLASS so full-skin opaqueGlass cars keep per-part livery')
+  } finally {
+    Object.assign(globalThis, prevG)
+  }
+})
+
+test('heroWindscreenFrit measures each car\'s own raked windscreen without clipping high windscreens or side glass (#1137)', () => {
+  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+  // Build a Marconi-Polygon-like high shallow-raked windscreen (y 48..70 out of 76 = 0.63..0.92, forwardN ~0.30),
+  // plus side windows (|nz| ~0.97) and a rear window (nx ~-0.35), packed through packHeroMesh.
+  const size = [228, 76, 96]
+  const verts = [], tags = [], idx = []
+  const addQuad = (pts, n) => {
+    const base = verts.length / 8
+    for (let i = 0; i < 4; i++) {
+      verts.push(pts[i][0], pts[i][1], pts[i][2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+      tags.push(1, 0, 0, 11) // layer GLASS, part GLASS_FIXED
+    }
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  }
+  const [nySteps, nzSteps] = [10, 12]
+  const y0 = 48.5, y1 = 70.1, xFoot = 196.5, xHead = 130.5, hwFoot = 33.8, hwHead = 29.7
+  for (let iy = 0; iy < nySteps; iy++) {
+    for (let iz = 0; iz < nzSteps; iz++) {
+      const pt = (u, v) => {
+        const y = y0 + (y1 - y0) * v
+        const x = xFoot + (xHead - xFoot) * v
+        const hw = hwFoot + (hwHead - hwFoot) * v
+        return [x, y, 48 + (u * 2 - 1) * hw]
+      }
+      // Subtle normal ripple across the old 0.30 cliff (0.27..0.33), exactly as on the Polygon's upper windscreen.
+      const nx = 0.27 + 0.06 * ((iy + iz) % 2)
+      const ny = Math.sqrt(1 - nx * nx)
+      addQuad([pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+        pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)], [nx, ny, 0])
+    }
+  }
+  // Side glass + rear glass that must never receive windscreen frit.
+  addQuad([[130, 50, 14], [190, 50, 14], [190, 66, 18], [130, 66, 18]], [0.02, 0.24, -0.97])
+  addQuad([[130, 50, 82], [190, 50, 82], [190, 66, 78], [130, 66, 78]], [0.02, 0.24, 0.97])
+  addQuad([[20, 44, 24], [20, 44, 72], [42, 58, 68], [42, 58, 28]], [-0.35, 0.94, 0])
+  const packed = packHeroMesh({
+    vertices: new Float32Array(verts), tags: new Uint8Array(tags),
+    ranges: new Uint32Array([0, idx.length, 1, 0]), indices: new Uint16Array(idx),
+    atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const dv = new DataView(packed.buffer, packed.byteOffset, packed.byteLength)
+  const vCount = dv.getUint32(8, true), rCount = dv.getUint32(16, true)
+  const vOff = 32 + rCount * 16
+  const mesh = { vertices: new Uint8Array(packed.buffer, packed.byteOffset + vOff, vCount * 20) }
+
+  const frit = heroWindscreenFrit(mesh, size, false, false)
+  assert.ok(frit, 'measures windscreen frit bounds for a real windscreen')
+  assert.ok(Math.abs(frit.yFoot - y0) < 1.0, `yFoot ${frit.yFoot} matches ${y0}`)
+  assert.ok(Math.abs(frit.yHeader - y1) < 1.0, `yHeader ${frit.yHeader} matches ${y1}`)
+  assert.ok(Math.abs(frit.halfWFoot - hwFoot) < 1.5, `halfWFoot ${frit.halfWFoot} matches ${hwFoot}`)
+  assert.ok(Math.abs(frit.halfWHeader - hwHead) < 1.5, `halfWHeader ${frit.halfWHeader} matches ${hwHead}`)
+  assert.ok(frit.rake > 2.8 && frit.rake < 3.6, `rake ${frit.rake} reflects shallow Polygon angle`)
+
+  // Mirror the WGSL shader frit evaluation: upper windscreen interior above 0.874*size.y (y=67.5) stays clear (0 frit)
+  // regardless of forwardN crossing 0.30, while the actual header edge (y=69.9) gets frit, and side/rear glass stay 0.
+  const evalFrit = (x, y, z, nx, nz) => {
+    const wsMask = smoothstep(0.04, 0.14, nx) * smoothstep(0.55, 0.35, Math.abs(nz))
+      * smoothstep(frit.alongMin - 2, frit.alongMin + 1, x)
+    if (wsMask <= 0) return 0
+    const lat = Math.abs(z - size[2] * 0.5)
+    const tY = Math.max(0, Math.min(1, (y - frit.yFoot) / Math.max(frit.yHeader - frit.yFoot, 1)))
+    const hw = frit.halfWFoot + (frit.halfWHeader - frit.halfWFoot) * tY
+    const edge = Math.min(Math.min((y - frit.yFoot) * frit.rake / 4.0, (frit.yHeader - y) * frit.rake / 3.2), (hw - lat) / 2.4)
+    return (1 - smoothstep(1.0, 1.6, edge)) * wsMask
+  }
+  // Upper interior (y = 67.5 > 0.874 * 76 = 66.4!) with forwardN = 0.33 (above old 0.3 cliff): must stay clear!
+  assert.equal(evalFrit(140, 67.5, 48, 0.33, 0), 0, 'upper windscreen interior above 0.874*H stays clear')
+  assert.equal(evalFrit(140, 67.5, 34, 0.33, 0), 0, 'upper windscreen off-center interior stays clear')
+  // Actual header perimeter (y = 69.9) gets ceramic frit.
+  assert.ok(evalFrit(132, 69.9, 48, 0.30, 0) > 0.8, 'actual windscreen header edge receives frit')
+  // Side glass & rear glass stay 0.
+  assert.equal(evalFrit(160, 58, 16, 0.02, -0.97), 0, 'side glass receives zero windscreen frit')
+  assert.equal(evalFrit(30, 52, 48, -0.35, 0), 0, 'rear glass receives zero windscreen frit')
+
+  // Reversed (-X, frontNegative=true) and Z-facing (+Z, frontZ=true) cars measure the same windscreen bounds,
+  // and gently bowed upper corners stay inside alongMin without pulling in side windows.
+  const buildOriented = (transformPos, transformNorm, bow = 0) => {
+    const ov = [], ot = [], oi = []
+    for (let iy = 0; iy < nySteps; iy++) {
+      for (let iz = 0; iz < nzSteps; iz++) {
+        const pt = (u, v) => {
+          const y = y0 + (y1 - y0) * v
+          const latFrac = Math.abs(u * 2 - 1)
+          const x = xFoot + (xHead - xFoot) * v - bow * v * latFrac * latFrac
+          const hw = hwFoot + (hwHead - hwFoot) * v
+          return transformPos([x, y, 48 + (u * 2 - 1) * hw])
+        }
+        const n = transformNorm([0.30, Math.sqrt(1 - 0.09), 0])
+        const base = ov.length / 8
+        for (const [i, p] of [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+          pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)].entries()) {
+          ov.push(p[0], p[1], p[2], n[0], n[1], n[2], (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+          ot.push(1, 0, 0, 11)
+        }
+        oi.push(base, base + 1, base + 2, base, base + 2, base + 3)
+      }
+    }
+    const p = packHeroMesh({
+      vertices: new Float32Array(ov), tags: new Uint8Array(ot),
+      ranges: new Uint32Array([0, oi.length, 1, 0]), indices: new Uint16Array(oi),
+      atlas: new Uint8Array(128 * 128 * 4),
+    })
+    const pdv = new DataView(p.buffer, p.byteOffset, p.byteLength)
+    return { vertices: new Uint8Array(p.buffer, p.byteOffset + 32 + 16, pdv.getUint32(8, true) * 20) }
+  }
+  const negMesh = buildOriented(([x, y, z]) => [size[0] - x, y, z], ([nx, ny, nz]) => [-nx, ny, nz], 3)
+  const negFrit = heroWindscreenFrit(negMesh, size, false, true)
+  assert.ok(negFrit, 'measures frontNegative (-X) windscreen')
+  assert.ok(Math.abs(negFrit.yFoot - y0) < 1.0 && Math.abs(negFrit.yHeader - y1) < 1.0, 'frontNegative y bounds match')
+  assert.ok(negFrit.alongMin <= xHead - 2.0, `bowed upper corners included in alongMin (${negFrit.alongMin} <= ${xHead - 2})`)
+
+  const zSize = [size[2], size[1], size[0]]
+  const zMesh = buildOriented(([x, y, z]) => [z, y, x], ([nx, ny, nz]) => [nz, ny, nx])
+  const zFrit = heroWindscreenFrit(zMesh, zSize, true, false)
+  assert.ok(zFrit, 'measures frontZ (+Z) windscreen')
+  assert.ok(Math.abs(zFrit.yFoot - y0) < 1.0 && Math.abs(zFrit.yHeader - y1) < 1.0, 'frontZ y bounds match')
+  assert.ok(Math.abs(zFrit.halfWFoot - hwFoot) < 1.5 && Math.abs(zFrit.halfWHeader - hwHead) < 1.5, 'frontZ width bounds match')
+
+  // Tiny 2-triangle test pane returns null (no spurious frit on unit test quads).
+  const tinyVerts = Float32Array.of(0, 0, 0, 0.4, 0.9, 0, 0, 0, 10, 0, 0, 0.4, 0.9, 0, 1, 0, 10, 10, 10, 0.4, 0.9, 0, 1, 1)
+  const tinyPacked = packHeroMesh({
+    vertices: tinyVerts, tags: Uint8Array.of(1, 0, 0, 11, 1, 0, 0, 11, 1, 0, 0, 11),
+    ranges: Uint32Array.of(0, 3, 1, 0), indices: Uint16Array.of(0, 1, 2), atlas: new Uint8Array(128 * 128 * 4),
+  })
+  const tdv = new DataView(tinyPacked.buffer, tinyPacked.byteOffset, tinyPacked.byteLength)
+  const tinyMesh = { vertices: new Uint8Array(tinyPacked.buffer, tinyPacked.byteOffset + 32 + 16, tdv.getUint32(8, true) * 20) }
+  assert.equal(heroWindscreenFrit(tinyMesh, size, false, false), null, 'tiny synthetic glass quad skips windscreen frit')
+})
+
+test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId instead of clearing POLISHED_BIT to white (#930)', async () => {
+  const prevLocation = globalThis.location
+  globalThis.location = { href: 'http://localhost/', hostname: 'localhost' }
+  try {
+    const hvMod = await import('../page/hero-vehicle.ts')
+    const { decodeKept } = createStreetAndKept({
+      query: new URLSearchParams('boards=0'),
+      far: null,
+      me: {},
+      getHeroVehicleMod: () => hvMod,
+      setHeroVehicleMod: () => {},
+    })
+    // RLE single run of 8 cells with paint role + red factory palette entry + POLISHED_BIT (128)
+    const kept = {
+      size: [2, 2, 2],
+      body: {
+        palette: [0, (20 << 8) | 12 | 128],
+        roles: ['air', 'paint'],
+        runs: Buffer.from([8, 1]).toString('base64'),
+      },
+      heroMesh: { url: 'abc.hms', sha256: 'abc', bytes: 100 },
+      heroCharts: [{ part: 0, chart: 0, bounds: [0, 0, 1, 1] }],
+      motor: { type: 'car', front: [0, 0, -1], power: 1, grip: 1 },
+    }
+    const pink = coatOf({ colour: '#ff69b4', finish: 3 })
+    const painted = await decodeKept('http://localhost/cars/suv.json', kept, pink.colour << 8, pink.matte, { hex: pink.hex, finish: pink.finish })
+    assert.ok(painted.hero, 'hero payload exists for mesh car')
+    assert.equal(painted.hero.paintMaterialId, 3, 'Brushed finish sets paintMaterialId 3')
+    assert.ok(painted.hero.tint && painted.hero.tint[0] > 0.9 && painted.hero.tint[1] < 0.25 && painted.hero.tint[2] > 0.4,
+      `pink brushed keeps pink tint rather than falling back to white (got ${JSON.stringify(painted.hero.tint)})`)
+
+    // Factory colour + Satin (finish 2, matte=true) with undefined paint keeps factory appearance + livery intact while overriding finish
+    // and preserves ALPINE_WHITE tint so OEM_MATERIALS[id].baseColor does not tint a factory-white car red (#930).
+    const factorySatin = coatOf({ colour: '', finish: 2 })
+    const keptWhite = await decodeKept('http://localhost/cars/suv.json', kept, undefined, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })
+    assert.equal(keptWhite.hero.paintMaterialId, 2, 'finish-only sets paintMaterialId 2')
+    assert.deepEqual(keptWhite.hero.tint, [0.80, 0.81, 0.82, 1], 'finish-only with Factory colour preserves ALPINE_WHITE tint')
+
+    const factoryGloss = coatOf({ colour: '', finish: 4 })
+    const keptGlossWhite = await decodeKept('http://localhost/cars/suv.json', kept, undefined, factoryGloss.matte, { hex: factoryGloss.hex, finish: factoryGloss.finish })
+    assert.equal(keptGlossWhite.hero.paintMaterialId, 4, 'finish-only Gloss sets paintMaterialId 4')
+    assert.deepEqual(keptGlossWhite.hero.tint, [0.80, 0.81, 0.82, 1], 'Gloss finish with Factory colour preserves ALPINE_WHITE tint')
+
+    // Coated factory colour + Satin (finish 2, matte=true) preserves coat palette colour instead of stripping POLISHED_BIT
+    const satined = await decodeKept('http://localhost/cars/suv.json', kept, 20 << 8, factorySatin.matte, { hex: factorySatin.hex, finish: factorySatin.finish })
+    assert.equal(satined.hero.paintMaterialId, 2, 'Satin finish sets paintMaterialId 2')
+    assert.ok(satined.hero.tint && satined.hero.tint[0] > satined.hero.tint[1] * 2, 'factory red stays red when matte/satin')
+
+    // Distinct material IDs for every OEM finish (Metallic=0, Pearl=1, Satin=2, Brushed=3, Gloss=4)
+    for (const id of [0, 1, 2, 3, 4]) {
+      const c = coatOf({ colour: '#2266cc', finish: id })
+      const out = await decodeKept('http://localhost/cars/suv.json', kept, c.colour << 8, c.matte, { hex: c.hex, finish: c.finish })
+      assert.equal(out.hero.paintMaterialId, id, `finish ${id} sets paintMaterialId=${id}`)
+    }
+
+    // Valet-summoned mesh car ('color' in car -> buildCar) forwards matte + respray { hex, finish } to loadFleetCar (#930).
+    let fleetArgs = null
+    const valSummon = createCarSummon({
+      land: { ground_at: () => 400, feet_at: () => 400, top_at: () => 7, world_kind: () => 0 },
+      alive: { vanish() {}, spawn: async () => 1, mount() {}, place() {}, where: () => ({ at: [0, 0, 0], front: [0, 0, -1], yaw: 0 }) },
+      hud: { notice() {} },
+      origin: () => ({ x: 1000, z: 2000, yaw: 0 }),
+      street: () => null,
+      loadFleetCar: async (model, paint, matte, respray) => {
+        fleetArgs = { model, paint, matte, respray }
+        return painted
+      },
+    })
+    await valSummon.remake({ model: 'suv', color: 'Red', respray: coatOf({ colour: '#ff69b4', finish: 3 }) }, { x: 1000, y: 400, z: 2000, yaw: 0 })
+    assert.deepEqual(fleetArgs, { model: 'suv', paint: 12 | (coatOf({ colour: '#ff69b4', finish: 3 }).colour << 8), matte: true, respray: { hex: '#ff69b4', finish: 3 } })
+  } finally {
+    globalThis.location = prevLocation
   }
 })

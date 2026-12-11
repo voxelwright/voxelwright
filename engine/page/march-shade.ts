@@ -10,7 +10,7 @@
 import type { World } from './world.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, warmWindowWgsl } from './style.ts'
-import { ASPHALT_LOOK_WGSL } from './asphalt-look.ts'
+import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
@@ -24,14 +24,24 @@ import {
   SHADER_PROBE_FIND_WGSL,
   SHADER_PROBE_STRUCTS_WGSL,
   SKY_LUT_WGSL,
+  STYLE_C_WATER_NORMAL_WGSL,
+  STYLE_C_WATER_REFL,
   WIRE_SHADOW_WGSL,
   clusterGoboBindings,
   dynamicShadowBindings,
   skyLutBindings,
+  wgslF32,
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
+import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
 
+/**
+ * Style C distant hillsides (#1288), in 10 cm cells: from `midFrom` (1.2 km) to `midTo` (2.2 km) hillside terrain
+ * (earth, rock, grass, sand, leaves) blends into the macro folds at every hour, as it already did by day from 3.2 km.
+ * Within the band the folds also lift the sun map's coarse self-shadow and the screen-space AO.
+ */
+export const STYLE_C_HILL = { midFrom: 12000, midTo: 22000 } as const
 /** `?stepwalls=0` (#255): a far wall's steps lit a face at a time, as they were (for A/B at one camera). */
 const STEP_WALLS = new URLSearchParams(globalThis.location?.search ?? '').get('stepwalls') !== '0'
 /**
@@ -122,7 +132,7 @@ struct ShadeExtra {
   hover: vec4u,
   // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
   skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
   skyReflect: vec4f,
 }
 
@@ -168,10 +178,14 @@ ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${skyLutBindings(3, 3)}
+${STYLE_C_WATER_NORMAL_WGSL}
+${ASPHALT_WET_WGSL}
 ${deps.WATER_CAUSTICS_WGSL}
 ${deps.WATER_CAUSTICS_BINDING}
 ${WIRE_SHADOW_WGSL}
 ${wireShadowBindings(3, 9)}
+${VOLUMETRIC_CLOUDS_WGSL}
+${volumetricCloudsBindings(3, 12)}
 
 override MIRRORS: bool = true;
 override SPLIT_REFL: bool = false;
@@ -185,6 +199,7 @@ override USE_CLUSTER_GOBO: bool = false;
 override USE_GI: bool = false;
 override USE_RESTIR: bool = false;
 override USE_WATER_CAUSTICS: bool = false;
+override USE_VOL_CLOUDS: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
 // Debug only (#704, scripts/frame-ledger.mjs \`march\`): parts of shading left out for costing them, as bits. The
@@ -917,6 +932,30 @@ fn skyBasePhys(rd: vec3f) -> vec3f {
   phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
   return mix(analytic, phys, lutBlend);
 }
+// Style C Bay water sky reflection (#1159): matches march-trace's reflSkyWaterBasePhys so open Bay water has
+// zero step seam at the reflection trace cutoff and split/inline paths agree.
+fn skyWaterBasePhys(rd: vec3f) -> vec3f {
+  let liftRd = normalize(vec3f(rd.x, max(rd.y, 0.14), rd.z));
+  let analytic = skyBaseRaw(liftRd) * g.skyGain.y * 0.90;
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skyExposures.y * 0.90;
+  var phys = sampleSkyView(liftRd, physSun) * expo;
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  let dayFade = shadeExtra.skyOvercast.w;
+  let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+  phys = mix(phys, vec3f(lum * 0.80, lum * 1.02, lum * 1.14), 0.24 * dayFade);
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(liftRd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
 
 // Analytical backlit translucent magenta V-wall cyclorama standing on the podium floor in nfs-neon (garage ref B).
 // Evaluates cleanly BOTH above and below the horizon so the wall reaches y = 0.0 seamlessly with zero mid-air cutoff!
@@ -1133,7 +1172,8 @@ fn evalClusteredLocalLights(
     let att = (win * win) / (srcR * srcR + d2);
     let ndl = dot(n, L);
     if (ndl <= -0.04) { continue; }
-    let diff = pow(max(ndl, 0.0), 0.72);
+    var diff = max(ndl, 0.0);
+    if (!FAST_SHADE) { diff = pow(diff, 0.72); }
     var rad = l.colorType.rgb * (att * spot);
     if (USE_CLUSTER_GOBO) {
       rad *= sampleClusterGobo(l, clusterGobos[li], p);
@@ -1144,7 +1184,7 @@ fn evalClusteredLocalLights(
       rad *= vis;
     }
     sum += albedo * rad * diff;
-    if (quality >= 1u && ndl > 0.0) {
+    if (!FAST_SHADE && quality >= 1u && ndl > 0.0) {
       let hv = normalize(L - rd);
       let ndh = max(dot(n, hv), 0.0);
       let specBoost = select(1.0, 1.15, l.extra.w > 0.5);
@@ -1381,13 +1421,35 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     // draws in as it rises is a ledge a cell or two deep every few storeys: lit as ground, each was a bright line
     // across a wall in shade, #255.)
     let ledge = ${world.options.surveyedWalls && STEP_WALLS ? 'hit.level > 2u && !(solidNear(c + vec3i(n) * 2 - vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) * 3 - vec3i(0, 1, 0), hit.level))' : 'false'};
-    if (!kerb && !ledge && !solidNear(c + vec3i(0, 1, 0), hit.level) && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
-      at = (vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin;
+    let aboveK = kindNear(c + vec3i(0, 1, 0), hit.level);
+    // On a fine-carved curb or graded road column, the cell above holds the fine curb/road top, not a wall over the road (#1114).
+    let clearAbove = aboveK == 0u || ((hit.kind & 64u) != 0u && stuff == 6u && (aboveK & 64u) != 0u && ((aboveK & 15u) == 6u || (aboveK & 15u) == 7u));
+    if (!kerb && !ledge && clearAbove && solidNear(c + vec3i(n) - vec3i(0, 1, 0), hit.level)) {
+      at = select((vec3f(c) + vec3f(0.5, 1.0, 0.5)) / lvh.scale + lvh.boxMin, p + vec3f(0.0, 0.15 / lvh.scale, 0.0), (hit.kind & 64u) != 0u && stuff == 6u);
       n = vec3f(0.0, 1.0, 0.0);
       face = n;
       slope = true;
       tread = hit.level <= 2u;
     }
+    ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
+      // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
+      let kRing = array<vec2i, 8>(vec2i(2,0), vec2i(2,2), vec2i(0,2), vec2i(-2,2), vec2i(-2,0), vec2i(-2,-2), vec2i(0,-2), vec2i(2,-2));
+      var kOut = vec2f(0.0);
+      var kRoad = false;
+      var kPave = false;
+      for (var i = 0u; i < 8u; i++) {
+        let mk = kindNear(c + vec3i(kRing[i].x, -2, kRing[i].y), hit.level) & 15u;
+        if (mk == 6u) { kOut += normalize(vec2f(kRing[i])); kRoad = true; }
+        else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
+      }
+      if (kRoad && kPave && length(kOut) > 1.2 && dot(kOut, n.xz) > 0.0) {
+        let kn = normalize(kOut);
+        n = vec3f(kn.x, 0.0, kn.y);
+        face = n;
+        at = p + n * (0.25 / lvh.scale);
+        slope = true;
+      }
+    }` : ''}
   }
   ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
     let c = hit.cell - lvh.cells;
@@ -1471,6 +1533,71 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
+  // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
+  // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
+  // ${STYLE_C_HILL.midTo / 10} m (the Marin ridge behind the north approach in fog-dawn read as alternating dark-teal
+  // and olive rectangles). Nothing nearer than ${STYLE_C_HILL.midFrom / 10} m is touched: street and park trees keep their own shading.
+  var farHillW = 0.0;
+  var hillFold = 0.5;
+  var hillFoldN = vec3f(0.0, 1.0, 0.0);
+  if (shadeExtra.skyReflect.z > 0.001 && hit.t > ${wgslF32(STYLE_C_HILL.midFrom)} && (stuff == 1u || stuff == 2u || stuff == 3u || stuff == 4u || stuff == 13u)) {
+    let dayHillW = smoothstep(32000.0, 48000.0, hit.t) * smoothstep(0.25, 0.65, g.day);
+    let midHillW = smoothstep(${wgslF32(STYLE_C_HILL.midFrom)}, ${wgslF32(STYLE_C_HILL.midTo)}, hit.t);
+    farHillW = max(dayHillW, midHillW) * shadeExtra.skyReflect.z;
+    let wq = (p.xz + shadeExtra.anchorInfo.xz) * 0.00042;
+    let fold0 = noise2(wq) * 0.7 + noise2(wq * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    let foldX = noise2(wq + vec2f(0.3, 0.0)) * 0.7 + noise2((wq + vec2f(0.3, 0.0)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    let foldZ = noise2(wq + vec2f(0.0, 0.3)) * 0.7 + noise2((wq + vec2f(0.0, 0.3)) * 2.3 + vec2f(5.1, 2.7)) * 0.3;
+    hillFold = smoothstep(0.30, 0.70, fold0);
+    hillFoldN = normalize(vec3f(-(foldX - fold0) * 2.2, 1.0, -(foldZ - fold0) * 2.2));
+  }
+  if (stuff == 3u && shadeExtra.skyReflect.z > 0.001) {
+    // Style C (#1159): smooth hillside lawn with stationary irregular sunlit olive patches (no per-cell stippling, matching C-03).
+    let warmA = noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw);
+    let warmB = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
+    let warmG = smoothstep(0.28, 0.78, warmA * 0.65 + warmB * 0.35);
+    let patchG = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy + vec2f(7.3, 1.9)) - 0.5;
+    let tuftG = noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) - 0.5;
+    let coolHill = vec3f(0.105, 0.195, 0.046);
+    let warmOlive = vec3f(0.255, 0.300, 0.068);
+    var cleanGrass = mix(coolHill, warmOlive, clamp(warmG * 0.76 + patchG * 0.32 + 0.10, 0.0, 1.0)) * (0.94 + patchG * 0.12 + tuftG * 0.05);
+    // Converge distant hillside grass (>800 m, e.g. Angel Island) into broad warm-olive sunlit folds and cooler olive shade (W-01).
+    let farHillG = smoothstep(8000.0, 22000.0, hit.t);
+    let hillFoldG = mix(smoothstep(0.28, 0.74, warmA), hillFold, farHillW);
+    let hillOliveG = mix(vec3f(0.042, 0.095, 0.022), vec3f(0.150, 0.215, 0.024), hillFoldG);
+    cleanGrass = mix(cleanGrass, hillOliveG, farHillG * 0.94);
+    albedo = mix(albedo, max(cleanGrass, vec3f(0.035, 0.072, 0.018)), shadeExtra.skyReflect.z);
+    // Soften vertical 10 cm grass terrace risers so low dawn sun never paints diagonal rows of bright yellow dots on slopes,
+    // and flatten coarse >2 km hillside step normals so distant slopes show broad olive folds without blue shadow flecks.
+    if (n.y < 0.88) {
+      let riserTilt = mix(0.84, 0.98, farHillG);
+      n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), riserTilt * shadeExtra.skyReflect.z));
+    }
+  } else if (stuff == 13u && shadeExtra.skyReflect.z > 0.001) {
+    // Style C (#1159): warm natural olive-leaf greens without vivid lime peaks or crushed near-black undersides (W-01/C-03).
+    let olive = vec3f(albedo.r * 1.24 + albedo.g * 0.10, albedo.g * 0.93, albedo.b * 0.78);
+    let leafLum = dot(olive, vec3f(0.2126, 0.7152, 0.0722));
+    var balanced = max(mix(olive, vec3f(leafLum), 0.16), vec3f(0.042, 0.082, 0.024));
+    // Converge distant hillside canopy (>800 m) toward broad warm-olive sunlit folds and deeper shaded folds.
+    let farHillL = smoothstep(8000.0, 22000.0, hit.t);
+    let hillFoldL = mix(smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw)), hillFold, farHillW);
+    let hillOliveL = mix(vec3f(0.034, 0.078, 0.018), vec3f(0.125, 0.185, 0.022), hillFoldL);
+    balanced = mix(balanced, hillOliveL, farHillL * 0.94);
+    albedo = mix(albedo, balanced, shadeExtra.skyReflect.z);
+    if (farHillL > 0.01 && n.y < 0.88) {
+      n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), 0.98 * farHillL * shadeExtra.skyReflect.z));
+    }
+  } else if ((stuff == 1u || stuff == 2u || stuff == 4u) && shadeExtra.skyReflect.z > 0.001 && hit.t > 14000.0) {
+    // Distant bare/rock/soil hillside coarse faces (>1.4 km, e.g. Angel Island): blend stray flecks into broad olive hillside folds.
+    let farHillE = smoothstep(14000.0, 24000.0, hit.t) * shadeExtra.skyReflect.z;
+    let hillFoldE = mix(smoothstep(0.28, 0.74, noise2(p.xz * 0.006 + shadeExtra.patDeep4.zw)), hillFold, farHillW);
+    let hillOliveE = mix(vec3f(0.040, 0.088, 0.020), vec3f(0.140, 0.200, 0.024), hillFoldE);
+    albedo = mix(albedo, hillOliveE, farHillE * 0.92);
+    if (n.y < 0.88) {
+      n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), 0.98 * farHillE));
+    }
+  }
   // (test/autotile.mjs switches the trims off by this line's first words: keep them.)
   if (AUTOTILE && !slope && (SHADE_CUT & 4u) == 0u && faced && hit.level == 0u) { albedo = autotile(albedo, paintKind, hit.cell, hit.level, n, qc, 1.0 / (max(hit.t, 1.0) * g.pixel)); }
   if (seawallWater) { albedo *= 0.84; }
@@ -1509,16 +1636,20 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var asphRough = -1.0;
-  ${world.options.surveyedWalls ? `if (stuff == 6u && !bwSmooth && n.y > 0.5) {
+  ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
     let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
     albedo = asph.albedo;
     n = asph.n;
     asphRough = asph.rough;
   }` : ''}
+  if (farHillW > 0.0) {
+    let blendedN = mix(n, hillFoldN, farHillW);
+    n = select(hillFoldN, normalize(blendedN), dot(blendedN, blendedN) > 1e-4);
+  }
   var direct = max(dot(n, g.sun), 0.0);
   var sunVisOut = 1.0;
-  if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0) {
+  if ((SHADE_CUT & 8u) == 0u && shadows > 0u && direct > 0.0 && farHillW < 0.999) {
     var sunny = -1.0;
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
@@ -1552,6 +1683,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       let wireVis = sampleCatenaryWireShadow(select(p, at, bwSmooth), geomN);
       sunVis *= wireVis;
     }
+    // Style C (#1159): fade coarse-level sun-map self-occlusion on distant hillsides; the macro folds carry the shade.
+    sunVis = mix(sunVis, 1.0, farHillW);
     sunVisOut = sunVis;
     direct *= sunVis;
   }
@@ -1559,22 +1692,31 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
   var aoScalar = 1.0;
-  if (USE_GTAO) {
-    if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
-      let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-      let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
-      aoScalar = ao;
-      ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
-      specAo = mix(ao, 1.0, 0.25);
+  if (farHillW < 0.999) {
+    if (USE_GTAO) {
+      if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
+        let linZ = max(hit.t * dot(rd, g.forward), NEAR);
+        let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        aoScalar = ao;
+        ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
+        specAo = mix(ao, 1.0, 0.25);
+      }
+    } else {
+      if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
+        let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
+        directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
+      }
+      aoScalar = select(directOpen, bwAo, bwSmooth);
+      ambientAo = vec3f(aoScalar);
+      specAo = aoScalar;
     }
-  } else {
-    if (!FAST_SHADE && shadows == 1u && faced && !slope && (g.flags & 32u) == 0u && wide > 1.5${world.options.bricks ? ' && (hit.kind & 64u) == 0u' : ''}) {
-      let o = openness(p, hit.n, hit, ground && hit.n.y > 0.5);
-      directOpen = mix(1.0, 0.1 + 0.9 * o * o, clamp(wide - 1.5, 0.0, 1.0));
+    if (farHillW > 0.0) {
+      // Screen-space AO at ~6 km reads coarse voxel steps as speckle; distant Style C hillsides keep only macro shade.
+      ambientAo = mix(ambientAo, vec3f(1.0), farHillW);
+      specAo = mix(specAo, 1.0, farHillW);
+      aoScalar = mix(aoScalar, 1.0, farHillW);
+      directOpen = mix(directOpen, 1.0, farHillW);
     }
-    aoScalar = select(directOpen, bwAo, bwSmooth);
-    ambientAo = vec3f(aoScalar);
-    specAo = aoScalar;
   }
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).
   var grimeRough = 0.0;
@@ -1646,7 +1788,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         }
         let trans = exp(-thick * 0.42) * exitSun;
         let backLobe = pow(clamp(dot(rd, g.sun), 0.0, 1.0), 3.0) * 1.15 + 0.28 + 0.25 * max(-dot(geomN, g.sun), 0.0);
-        let sssAdd = g.lightSun.rgb * (albedo * vec3f(1.35, 1.55, 0.45)) * trans * backLobe * g.day * 1.05;
+        let sssTint = mix(vec3f(1.35, 1.55, 0.45), vec3f(1.15, 1.25, 0.74), shadeExtra.skyReflect.z);
+        let sssAdd = g.lightSun.rgb * (albedo * sssTint) * trans * backLobe * g.day * 1.05;
         ${useF16 ? 'col += vec3<f16>(min(max(sssAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += max(sssAdd, vec3f(0.0));'}
       }
     } else if (stuff == 9u && hit.level <= 1u && dot(geomN, g.sun) < 0.15 && geomN.y < 0.5) {
@@ -2119,10 +2262,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let shown = select(vec3f(0.0, select(0.0, 0.3, hitValid), 0.0), vec3f(0.3, 0.0, 0.0), differ > 0u);
     return Drawn(vec4f(shown, 1.0), vec2f(0.0), vec4f(1.0, 1.0, 1.0, 0.0), vec4f(0.0), select(1.0, depthOf(max(hit.t, 0.0), rd), hitValid));
   }`}
-  // Fast pure-sky early exit (zero material/lighting/reflection work).
+  // Fast pure-sky early exit (zero material/lighting/reflection work; folds volumetric clouds inline behind USE_VOL_CLOUDS, #1182).
   if (!hasPane && hit.t < 0.0) {
     var col = sky(rd, select(1.0, 0.0, shadeExtra.atmoInfo.y > 0.5));
     if (FOGGY) { col = inFog(col, rd, 1e7); }
+    if (USE_VOL_CLOUDS && shadeExtra.atmoInfo.y > 0.5) {
+      col = compositeVolumetricCloudsSky(col, at.xy / g.res, shadeExtra.skyOvercast.z, rd.y);
+    }
     ${probe ? `let ps = u32(probeSlot);
     let skyCol = max(col, vec3f(0.0));
     let pRow = i32(ps);
@@ -2152,6 +2298,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   var visT = hit.t;
   var demodAlbedo = vec3f(1.0);
   var reactive = 0.0;
+  // Style C (#1159): share of the pixel's far Bay water that pales toward the horizon after aerial perspective.
+  var waterPaleW = 0.0;
   var useReflVel = false;
   var reflVirtT = -1.0;
   var lights = shadows;
@@ -2246,9 +2394,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u;
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
+      // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.
+      var wetNight = 0.0;
       var effRough = lp.rough;
       let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
       let isRoughSpec = !glass && !isWater && !onPodiumFloor && (polished || (stuff == 12u && hit.t < 2400.0)) && across >= 2.0;
+      let waterStyle = select(0.0, shadeExtra.skyReflect.y, isWater);
+      let waterDay = waterStyle * clamp(g.day * 1.4, 0.0, 1.0);
+      var waterCrest = 0.0;
+      var waterSpark = 0.0;
       if (glass) {
         let fine = hit.cell * i32(1u << hit.level);
         let lot = inBlock(fine);
@@ -2270,20 +2424,46 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            effRough = mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle);
-            let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle);
+            wetNight = asphWetNight(stuff, wp.localWet, g.day);
+            effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
+            let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);
           }
         }
         if (isWater) {
-          let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
-            + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
-          n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
-          effRough = 0.06;
+          if (waterStyle > 0.001) {
+            let ws = evalStyleCWater(p, n, hit.t);
+            n = ws.normal;
+            waterCrest = ws.crest;
+            waterSpark = ws.spark;
+            effRough = 0.06;
+          } else {
+            let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - 0.5
+              + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - 0.5) * 0.5;
+            n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / hit.t, 0.0, 1.0));
+            effRough = 0.06;
+          }
         }
         let fresnel = 0.04 + 0.96 * pow(1.0 - max(dot(-rd, n), 0.0), 5.0);
         mirror = clamp(mirror * (0.25 + 0.75 * fresnel), 0.0, 1.0);
-        ask = (isWater && hit.t < 6000.0)
+        if (waterDay > 0.001) {
+          // Painterly coastal turquoise-to-azure depth/angle gradient (C-02/DR-03/W-01: calm turquoise water, zero mottling).
+          let ndvFlat = clamp(-rd.y, 0.0, 1.0);
+          let depthGrad = clamp(smoothstep(250.0, 4800.0, hit.t) * 0.64 + (1.0 - smoothstep(0.04, 0.36, ndvFlat)) * 0.36, 0.0, 1.0);
+          let nearTurq = vec3f(0.056, 0.172, 0.200);
+          let farAzure = vec3f(0.048, 0.130, 0.198);
+          let baseBody = mix(nearTurq, farAzure, depthGrad);
+          let litScale = clamp(dot(own, vec3f(0.2126, 0.7152, 0.0722)) / max(dot(lp.albedo, vec3f(0.2126, 0.7152, 0.0722)), 0.02), 0.18, 4.5);
+          let waveSlope = 0.68 + 0.64 * smoothstep(-0.48, 0.48, waterCrest);
+          let styledOwn = baseBody * waveSlope * litScale;
+          own = mix(own, styledOwn, waterDay);
+          mirror = mix(mirror, clamp(0.22 + 0.34 * fresnel, 0.22, 0.54), waterDay);
+          // Gentle horizon paling (applied after aerial perspective below): stays active even when mirrors are disabled (C-02/DR-03).
+          let farDistW = smoothstep(2400.0, 11000.0, hit.t);
+          let horizonGrazW = smoothstep(0.048, 0.010, max(-rd.y, 0.0)) * smoothstep(1600.0, 3400.0, hit.t);
+          waterPaleW = max(waterPaleW, max(farDistW, horizonGrazW * 0.80) * waterDay * dot(keep, vec3f(0.3333)));
+        }
+        ask = (isWater && hit.t < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, waterStyle > 0.001))
           || (!isWater && wp.localWet > 0.01 && across >= 1.2 && hit.t < 3200.0)
           || (!isWater && (mirror > 0.0 || isRoughSpec) && across >= 2.0);
       }
@@ -2310,21 +2490,37 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             }
           }
         } else if (ask && !FAST_SHADE) { skyShown = false; }
-        if (skyShown || !LAZY_MIRROR_SKY) { seen = sky(safe, reflectCloud) * 0.8; }
+        if (skyShown || !LAZY_MIRROR_SKY) {
+          if (waterDay >= 0.999) {
+            seen = max(skyWaterBasePhys(safe), vec3f(0.0));
+          } else {
+            seen = sky(safe, reflectCloud) * 0.8;
+            if (waterDay > 0.001) { seen = mix(seen, max(skyWaterBasePhys(safe), vec3f(0.0)), waterDay); }
+          }
+        }
         if (!SPLIT_REFL && ask && !FAST_SHADE) {
           let traceDir = select(safe, select(ggxSampleDir(rd, n, effRough, vec2u(px), 0u), safe, effRough < 0.08), !isWater && !glass);
           let safeDir = select(traceDir, vec3f(0.00001), abs(traceDir) < vec3f(0.00001));
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
-          let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
+          let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
           let farHit = shadeTrace(p + n * (0.06 / scale), safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
-          let skySeen = sky(safeDir, reflectCloud);
+          var skySeen = vec3f(0.0);
+          if (waterDay >= 0.999) {
+            skySeen = max(skyWaterBasePhys(safeDir), vec3f(0.0));
+          } else {
+            skySeen = sky(safeDir, reflectCloud);
+            if (waterDay > 0.001) { skySeen = mix(skySeen, max(skyWaterBasePhys(safeDir), vec3f(0.0)), waterDay); }
+          }
           seen = skySeen;
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
             let reflCol = air(litReflect(p, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
-              let waterFade = (1.0 - smoothstep(1800.0, 5600.0, hit.t)) * (1.0 - smoothstep(2400.0, 7200.0, farHit.t));
+              let styleWater = waterStyle > 0.001;
+              let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
+              let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
+              let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, hit.t)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, farHit.t));
               seen = mix(skySeen, reflCol, waterFade);
             } else {
               seen = reflCol;
@@ -2335,7 +2531,34 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           add += seen * mirror;
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isWater || wp.localWet > 0.01) {
-          add = mix(own, seen, mirror);
+          // Keep mirror weight continuous across reflection boundaries (no sharp diagonal step at shed rooflines) while modulating ripples cleanly.
+          let waveMod = select(1.0, 0.68 + 0.64 * smoothstep(-0.38, 0.40, waterCrest), isWater && waterDay > 0.001);
+          if (wetNight > 0.0) {
+            // Style C wet night (#1082): the overcast sky and haze a soaked road mirrors are dimmed against the open sky in
+            // the same direction, the lights it mirrors are lifted, and its own lamp sheens are not buried under the
+            // mirror. Same on every path (split, inline, sky only past the trace's 320 m), so nothing steps at a cutoff.
+            // A pixel with no traced hit (reflT < 0) shows sky, whichever sky function drew it (the split pass's
+            // reflSky is whitened and on the reflected exposure), so it is its own reference: always the sky's share.
+            let lumWet = vec3f(0.2126, 0.7152, 0.0722);
+            let wetSkyLum = select(dot(sky(safe, reflectCloud), lumWet), dot(seen, lumWet), reflT < 0.0);
+            seen = asphWetSeen(seen, wetSkyLum, wetNight);
+            add = own * asphWetOwn(mirror, wp.puddle, wetNight) + seen * waveMod * mirror;
+          } else {
+            add = mix(own, seen * waveMod, mirror);
+          }
+          if (isWater && waterDay > 0.001) {
+            // Style C (#1159, #1288): reflections of piers, wharves, bridge footings and towers read darker and stronger,
+            // weighted by how much darker the reflection is than the open sky in the same direction (continuous: no
+            // reflT >= 0 edge). Soft within ~30 m (the shed's edge at the eye), strong past ~120 m of the water's or the
+            // reflected thing's distance (a Bay Bridge tower 2 km off, seen in water near the eye), gone where traces end.
+            let lumW = vec3f(0.2126, 0.7152, 0.0722);
+            let openSky = max(dot(max(skyWaterBasePhys(safe), vec3f(0.0)), lumW), 1e-4);
+            let occluded = clamp(1.0 - dot(seen, lumW) / openSky, 0.0, 1.0);
+            let occDist = max(hit.t, reflT);
+            let occW = mix(${wgslF32(STYLE_C_WATER_REFL.occludedNear)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFar)}, smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedTo)}, occDist))
+              * (1.0 - smoothstep(${wgslF32(STYLE_C_WATER_REFL.occludedFadeFrom)}, ${wgslF32(STYLE_C_WATER_REFL.occludedFadeTo)}, hit.t));
+            add = mix(add, seen * waveMod * 0.86, occluded * occW * waterDay);
+          }
           ${probe ? 'probeEnv += seen * mirror;' : ''}
         } else if (isRoughSpec) {
           let rF0 = mix(vec3f(0.04), lp.albedo, lp.metallic);
@@ -2356,6 +2579,21 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let rise = flat.y - g.sun.y;
           let glint = 0.35 + 1.3 * noise2(p.xz * 0.05 + shadeExtra.patGlint.xy) * noise2(p.zx * 0.21 + shadeExtra.patGlint.zw);
           add += mix(vec3f(0.8, 0.86, 1.0) * 0.25 * shadeExtra.gtaoInfo.w, g.lightSun.rgb * 3.6, g.day) * pow(max(toward, 0.0), 300.0) * exp(-rise * rise * 5.0) * glint;
+          if (waterDay > 0.001) {
+            // Style C (#1159): separated crisp sun-glint highlights on fine sunlit wave crests (matching C-02 & DR-03).
+            let clearDay = waterDay * (1.0 - shadeExtra.skyOvercast.x * 0.85);
+            let distFadeW = 1.0 - smoothstep(2600.0, 7200.0, hit.t);
+            let Hw = normalize(g.sun - rd);
+            let ndhW = max(dot(n, Hw), 0.0);
+            let sunDirXZ = normalize(g.sun.xz + vec2f(0.0001, 0.0));
+            let viewDirXZ = normalize(rd.xz + vec2f(0.0001, 0.0));
+            let sunLane = 0.28 + 0.72 * smoothstep(-0.18, 0.42, dot(viewDirXZ, sunDirXZ));
+            let crestMask = smoothstep(0.04, 0.36, waterCrest);
+            let facetGlint = smoothstep(0.46, 0.88, ndhW) * waterSpark;
+            let sunGlint = facetGlint * 1.95 * (0.40 + 0.60 * crestMask) * sunLane * clearDay * distFadeW;
+            let directSpec = pow(ndhW, 48.0) * 1.85 * (0.12 + 1.55 * waterSpark) * (0.30 + 0.70 * crestMask) * clearDay * distFadeW;
+            add += g.lightSun.rgb * vec3f(1.0, 0.98, 0.94) * min(sunGlint + directSpec, 1.85);
+          }
         }
         if (!hasPane && ((glass && mirror > 0.55 && lamp < 0.25) || (!glass && wp.puddle > 0.45 && mirror > 0.45))) {
           useReflVel = true;
@@ -2433,6 +2671,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         col = mix(hazed, phys, apBlend);
       } else {
         col = hazed;
+      }
+      if (waterPaleW > 0.0) {
+        let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
+        let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.05 + vec3f(0.006, 0.012, 0.018);
+        col = mix(col, mistTarget, waterPaleW * 0.38);
       }
     }
   }

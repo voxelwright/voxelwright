@@ -374,6 +374,51 @@ export function clusterBoxes<T extends { box: readonly [number, number, number, 
   return clusters
 }
 
+// A snapshot comes from a link anyone can make. The page walks every sector column an edit's box reaches (World.touch),
+// and the solver indexes every sector its numbers reach, whatever box came with them, so both are bounded before either
+// is believed (#81). A blast reaches 243 cells and a built or fallen thing a few hundred.
+const SNAPSHOT_FAR = 1 << 24, SNAPSHOT_SPAN = 4096
+/** The most blocks of 16 cells a side (the smallest sector, #397) all of a snapshot's boxes may reach between them. */
+const SNAPSHOT_BLOCKS = 1 << 25
+/** The most rows a snapshot may hold: each is applied, indexed and on a phone scanned on its own, however little it reaches. */
+const SNAPSHOT_ROWS = 20_000
+const blocks = (lo: number, hi: number) => Math.ceil((hi - lo) / 16) + 1
+
+/** The box that holds both what a row declares and what the core works out from its numbers (bodies/mod.rs `reach`). */
+function reachedBy(row: readonly number[]): number[] {
+  const box = row.slice(0, 6), tag = row[6]
+  const take = (x: number, y: number, z: number) => {
+    box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.min(box[2], z)
+    box[3] = Math.max(box[3], x); box[4] = Math.max(box[4], y); box[5] = Math.max(box[5], z)
+  }
+  if (tag === 0) {
+    const r = row[10] * 3 + 2
+    take(row[7] - r, row[8] - r, row[9] - r); take(row[7] + r + 1, row[8] + r + 1, row[9] + r + 1)
+  } else if (tag === 5) {
+    for (let i = 8; i < row.length; i += 7) { take(row[i], row[i + 2], row[i + 4]); take(row[i + 1], row[i + 3], row[i + 5]) }
+  } else {
+    // Tags 3 and 4 count cells 4 or 8 to one of the world's.
+    const per = tag === 3 ? 4 : tag === 4 ? 8 : 1
+    for (let i = 8; i < row.length; i += 5) {
+      const y = Math.floor(row[i + 2] / per), z = Math.floor(row[i + 3] / per)
+      take(Math.floor(row[i] / per), y, z); take(Math.ceil(row[i + 1] / per), y + 1, z + 1)
+    }
+  }
+  return box
+}
+
+/** All of a snapshot's rows, refused as a whole when between them they reach more of the world than a page can walk at once. */
+export function readSnapshotEdits(list: readonly unknown[]): Edit[] {
+  if (list.length > SNAPSHOT_ROWS) throw new Error('Snapshot has too many edits')
+  let reached = 0
+  return list.map((row) => {
+    const edit = readSnapshotEdit(row), b = reachedBy(row as number[])
+    reached += blocks(b[0], b[3]) * blocks(b[1], b[4]) * blocks(b[2], b[5])
+    if (reached > SNAPSHOT_BLOCKS) throw new Error('Snapshot edits reach too far')
+    return edit
+  })
+}
+
 /** Snapshot rows keep the original edit boundaries, including the bounds used for sector invalidation. */
 export function readSnapshotEdit(row: unknown): Edit {
   if (!Array.isArray(row) || row.length < 8 || !row.every(n => typeof n === 'number' && (n | 0) === n))
@@ -383,5 +428,8 @@ export function readSnapshotEdit(row: unknown): Edit {
   if (x > x1 || y > y1 || z > z1 || tag < 0 || tag > 5 ||
       (tag === 0 ? length !== 6 || row[10] < 0 : count < 0 || length !== 2 + count * (tag === 5 ? 7 : 5)))
     throw new Error('Invalid snapshot edit bounds or length')
+  const b = reachedBy(row)
+  if (b.some(n => Math.abs(n) > SNAPSHOT_FAR) || [0, 1, 2].some(a => b[a + 3] - b[a] > SNAPSHOT_SPAN))
+    throw new Error('Snapshot edit too large')
   return { box: [x, y, z, x1, y1, z1], words: Int32Array.from(row.slice(6)) }
 }

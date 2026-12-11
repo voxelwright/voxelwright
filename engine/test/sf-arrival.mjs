@@ -16,16 +16,61 @@ import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { fileURLToPath } from 'node:url'
+import { arg, CHROME, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { SEAT_REACH, SWOOP_CLEAR } from '../page/homecoming.ts'
 
+/**
+ * Only the billboards module itself: `boards.js` (unbundled, `--code`) or its hashed chunk (`c-boards-<hash>.js`,
+ * sf/bundle.mjs). Never `boards-gate.js`, which street-kept.ts imports statically, so aborting it takes tier2 down.
+ */
+export const BOARDS_MODULE = /\/(?:c-)?boards(?:-[0-9a-f]{6,})?\.js(?:\?.*)?$/
+
+const raceTimeout = (promise, ms) => new Promise((done) => {
+  let settled = false
+  const timer = setTimeout(() => { if (!settled) { settled = true; done('timeout') } }, ms)
+  timer.unref?.()
+  Promise.resolve(promise).then(
+    () => { if (!settled) { settled = true; clearTimeout(timer); done('ok') } },
+    () => { if (!settled) { settled = true; clearTimeout(timer); done('err') } },
+  )
+})
+
+/**
+ * Tears down open browser contexts, CDP sessions, HTTP server, Chromium process, and GPU turn with bounded
+ * timeouts so a stalled Chromium/WebGPU shutdown never hangs the process until the outer 300 s alarm (#1071).
+ */
+export async function closeSafely({ browser = null, contexts = [], cdpSessions = [], site = null, back = null, timeoutMs = 5_000 } = {}) {
+  for (const cdp of [...cdpSessions]) {
+    await raceTimeout(cdp?.detach?.(), Math.min(1_000, timeoutMs))
+  }
+  for (const ctx of [...contexts]) {
+    await raceTimeout(ctx?.close?.(), Math.min(2_000, timeoutMs))
+  }
+  try { site?.closeAllConnections?.() } catch { /* best-effort */ }
+  try { site?.server?.closeAllConnections?.() } catch { /* best-effort */ }
+  try { site?.stop?.() } catch { /* best-effort */ }
+  let browserClosed = true
+  if (browser) {
+    const res = await raceTimeout(browser.close(), timeoutMs)
+    if (res === 'timeout') {
+      browserClosed = false
+      try { browser.process?.()?.kill?.('SIGKILL') } catch { /* already gone */ }
+    }
+  }
+  try { back?.() } catch { /* best-effort */ }
+  return { browserClosed }
+}
+
+async function main() {
 const dist = arg('dist', join(here, 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'arrival'))
-/** Only these cases (`--only desk,phone`): desk, first, still, phone. */
+/** Only these cases (`--only desk,phone`): desk, first, still, phone, throttled. */
 const only = arg('only', null)?.split(',') ?? null
 const runs = (name) => !only || only.includes(name)
+/** Closes a scenario's context without waiting on a stalled one: what did not close stays listed for `cleanup`. */
+const shut = async (ctx) => { if ((await raceTimeout(ctx.close(), 2_000)) !== 'timeout') openContexts.delete(ctx) }
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
@@ -38,8 +83,21 @@ mkdirSync(shots, { recursive: true })
 // judged without a release build of its own.
 const site = has('code') ? await (await import('./sf-overlay.mjs')).overlay(dist, resolve(arg('code', here))) : await plain(dist, '127.0.0.1', 0)
 const back = await turn()
-for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const openContexts = new Set()
+const openCdp = new Set()
+let browser = null
+let cleaned = false
+const cleanup = async () => {
+  if (cleaned) return
+  cleaned = true
+  await closeSafely({ browser, contexts: openContexts, cdpSessions: openCdp, site, back })
+  openContexts.clear()
+  openCdp.clear()
+}
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.once(signal, () => { void cleanup().finally(() => process.exit(1)) })
+}
+browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 
 /** Washington Square (32 benches in places.json), and the coupe left on Union St beside it. Cells. */
 const PLACE = { x: 519_300, y: 0, z: 661_250, yaw: 1.4, realm: 'sf', release: null }
@@ -50,6 +108,7 @@ const saved = (records) => JSON.stringify({ v: 1, records: Object.fromEntries(Ob
 /** Opens the page with a save, watches the arrival, and saves a frame every `every` ms while it plays. */
 async function arrive(name, { records = null, viewport = { width: 1280, height: 720 }, reduced = false, every = 300, mobile = false } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(reduced ? { reducedMotion: 'reduce' } : {}) })
+  openContexts.add(ctx)
   // The eye's height on every frame while it comes down: it never goes back up (as it did when the body was set down, #711).
   await ctx.addInitScript(() => {
     const eyes = globalThis.__eyes = [], at = globalThis.__eyeAt = []
@@ -157,8 +216,8 @@ async function trip(r, where) {
 }
 
 try {
-  console.log('\nreturning, desk (1280x720): Washington Square with the blue coupe')
   if (runs('desk')) {
+    console.log('\nreturning, desk (1280x720): Washington Square with the blue coupe')
     const r = await arrive('desk', { records: { place: PLACE, car: CAR, visit: { first: Date.now() - 86_400_000, last: Date.now() - 3_600_000, count: 3 } } })
     const { got } = r
     check(got.landed && got.engaged && got.state === 'in', `the arrival lands in the realm (${got.state}, in ${(r.ms / 1000).toFixed(1)} s from ready)`)
@@ -184,29 +243,29 @@ try {
     const up = await r.page.evaluate(() => ({ sit: globalThis.engine.me.limbs?.move?.name ?? null }))
     check(up.sit === null, `walking off, they stand up (${up.sit})`)
     await trip(r, 'desk')
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
-  console.log('\nfirst visit, desk: no save')
   if (runs('first')) {
+    console.log('\nfirst visit, desk: no save')
     const r = await arrive('first', { every: 600 })
     const { got } = r
     const d = got.feet ? Math.hypot(got.feet[0] - FIRST.x, got.feet[2] - FIRST.z) : Infinity
     check(got.landed && got.goal.from === 'first' && got.car === 'none', `a first visit lands with no car (${got.goal.from}, ${got.car})`)
     check(d <= 1000, `at North Beach (${(d / 10).toFixed(1)} m from Columbus Ave)`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
-  console.log('\nreduced motion: still pictures')
   if (runs('still')) {
+    console.log('\nreduced motion: still pictures')
     const r = await arrive('still', { records: { place: PLACE }, reduced: true, every: 500 })
     check(r.got.landed && r.got.dropped === 2, `fewer drops (${r.got.dropped}), and it lands`)
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
-  console.log('\nreturning, phone upright (390x844)')
   if (runs('phone')) {
+    console.log('\nreturning, phone upright (390x844)')
     const r = await arrive('phone', { records: { place: PLACE, car: CAR }, viewport: { width: 390, height: 844 }, mobile: true })
     const d = r.got.feet ? Math.hypot(r.got.feet[0] - PLACE.x, r.got.feet[2] - PLACE.z) : Infinity
     const c = r.got.feet && r.got.carAt ? Math.hypot(r.got.feet[0] - r.got.carAt[0], r.got.feet[2] - r.got.carAt[2]) : Infinity
@@ -215,12 +274,13 @@ try {
     check(r.title.contrast >= 4.5, `the phone's title keeps 4.5:1 over a white wall (${r.title.contrast.toFixed(1)}:1 on ${r.title.plate})`)
     check(r.errors.length === 0, `no page errors (${r.errors.slice(0, 3).join(' | ')})`)
     await trip(r, 'phone')
-    await r.ctx.close()
+    await shut(r.ctx)
   }
 
-  console.log('\nthrottled phone (10 Mbit/s, 80 ms) with boards.js aborted: honest loader + resilient arrival')
   if (runs('throttled')) {
+    console.log('\nthrottled phone (10 Mbit/s, 80 ms) with boards.js aborted: honest loader + resilient arrival')
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true })
+    openContexts.add(ctx)
     await ctx.addInitScript(() => {
       const watch = globalThis.__loaderHonesty = { sawLoading: false, doneAt: null, mapReadyAtDone: false, exploreAtDone: null, veilAfterDone: 0 }
       const tick = () => {
@@ -240,34 +300,51 @@ try {
     const page = await ctx.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
-    await ctx.route('**/boards*.js', (r) => r.abort())
+    await ctx.route(BOARDS_MODULE, (r) => r.abort())
     const cdp = await ctx.newCDPSession(page)
+    openCdp.add(cdp)
     await cdp.send('Network.enable')
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 80, downloadThroughput: 10e6 / 8, uploadThroughput: 2e6 / 8 })
+    const t0 = Date.now()
     await page.goto(`${site.url}/sf/index.html`)
-    await page.waitForFunction(() => globalThis.engine?.homecoming?.landed === true && globalThis.engine?.explore?.state === 'in', null, { timeout: 60_000 })
+    // Cold load at 10 Mbit/s + 80 ms RTT (especially under `--code` unbundled ES module overlay) needs up to 120 s (#1071).
+    let landedInTime = true
+    try {
+      await page.waitForFunction(() => globalThis.engine?.homecoming?.landed === true && globalThis.engine?.explore?.state === 'in', null, { timeout: 120_000 })
+    } catch {
+      landedInTime = false
+    }
+    const elapsedS = ((Date.now() - t0) / 1000).toFixed(1)
     const res = await page.evaluate(() => ({
       honesty: globalThis.__loaderHonesty,
+      landed: Boolean(globalThis.engine?.homecoming?.landed),
       engaged: Boolean(globalThis.engine?.first?.engaged),
       state: globalThis.engine?.explore?.state ?? null,
+      mapReady: Boolean(globalThis.engine?.map?.ready),
+      seen: globalThis.engine?.seen ?? null,
+      behind: globalThis.engine?.behind?.() ?? null,
       veilLeft: !!document.getElementById('arrival-veil'),
       loadingLeft: !!document.getElementById('loading'),
     }))
+    check(landedInTime && res.landed && res.engaged && res.state === 'in',
+      `throttled phone: arrival lands cleanly when boards.js fails (${elapsedS} s, landed ${res.landed}, engaged ${res.engaged}, state ${res.state}, mapReady ${res.mapReady}, behind ${JSON.stringify(res.behind)})`)
     check(res.honesty.doneAt !== null && res.honesty.mapReadyAtDone && res.honesty.exploreAtDone === 'going',
       `throttled phone: #loading stays up until the 3D arrival map is drawn (doneAt ${res.honesty.doneAt} ms, mapReady ${res.honesty.mapReadyAtDone}, explore ${res.honesty.exploreAtDone})`)
     check(res.honesty.veilAfterDone === 0 && !res.veilLeft,
       `throttled phone: #arrival-veil is never left bare after #loading goes (veilAfterDone ${res.honesty.veilAfterDone}, veilLeft ${res.veilLeft})`)
-    check(res.engaged && res.state === 'in',
-      `throttled phone: arrival still completes when boards.js fails (engaged ${res.engaged}, state ${res.state})`)
     check(errors.length === 0, `throttled phone: no page errors (${errors.slice(0, 3).join(' | ')})`)
-    await ctx.close()
+    if ((await raceTimeout(cdp.detach().catch(() => {}), 1_000)) !== 'timeout') openCdp.delete(cdp)
+    await shut(ctx)
   }
 } finally {
-  await browser.close()
-  back()
-  site.stop()
+  await cleanup()
 }
 console.log(`\nframes in ${shots}`)
 if (failures.length) { console.log(`\n${failures.length} failed:\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nsf-arrival: all passed')
 process.exit(0)
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main()
+}

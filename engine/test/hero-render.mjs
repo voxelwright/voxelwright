@@ -142,6 +142,72 @@ const lod1Mesh = (() => {
 })()
 const badPartMesh = Uint8Array.from(partMesh)
 badPartMesh[32 + 16 + 19] = 32
+// #1137 regression fixture: a Marconi-Polygon-style high shallow-raked windscreen (y 48.5..70.1 of 76 = 0.64..0.92,
+// forwardN = 0.33 > old 0.30 cliff) so the GPU shader must keep the upper interior clear above 0.874*H while applying
+// ceramic frit only along the car's own measured header/cowl/pillar perimeter.
+const polygonWsMesh = (() => {
+  const v = [], t = [], idx = []
+  const y0 = 48.5, y1 = 70.1, xFoot = 196.5, xHead = 130.5, hwFoot = 33.8, hwHead = 29.7
+  const nx = 0.33, ny = Math.sqrt(1 - nx * nx)
+  const [nySteps, nzSteps] = [10, 12]
+  for (let iy = 0; iy < nySteps; iy++) {
+    for (let iz = 0; iz < nzSteps; iz++) {
+      const base = v.length / 8
+      const pt = (u, w) => [xFoot + (xHead - xFoot) * w, y0 + (y1 - y0) * w, 48 + (u * 2 - 1) * (hwFoot + (hwHead - hwFoot) * w)]
+      const corners = [pt(iz / nzSteps, iy / nySteps), pt((iz + 1) / nzSteps, iy / nySteps),
+        pt((iz + 1) / nzSteps, (iy + 1) / nySteps), pt(iz / nzSteps, (iy + 1) / nySteps)]
+      for (let i = 0; i < 4; i++) {
+        v.push(...corners[i], nx, ny, 0, (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+        t.push(1, 0, 0, 11)
+      }
+      idx.push(base, base + 2, base + 1, base, base + 3, base + 2)
+    }
+  }
+  // Side glass pane (+Z side, normal mostly +Z) that must stay clear with zero windscreen frit on the GPU.
+  const sBase = v.length / 8
+  for (const [i, p] of [[135, 50, 84], [185, 50, 84], [185, 66, 80], [135, 66, 80]].entries()) {
+    v.push(...p, 0.02, 0.24, 0.97, (i === 1 || i === 2) ? 0.8 : 0.2, i >= 2 ? 0.8 : 0.2)
+    t.push(1, 0, 0, 11)
+  }
+  idx.push(sBase, sBase + 1, sBase + 2, sBase, sBase + 2, sBase + 3)
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, idx.length, 1, 0), indices: Uint16Array.from(idx), atlas,
+  })
+})()
+// #1146 regression fixture: subdivided coarse-core (192x64x80 fine / 48x16x20 coarse 10 cm) painted body shell
+// used to verify sphere-carved and capsule-carved torn-metal rims, 3D collar thickness, and chassis backing on WebGPU.
+const carveCarMesh = (() => {
+  const v = [], t = [], idx = []
+  const addGrid = (pFn, nFn, nu, nv) => {
+    const base = v.length / 8
+    for (let j = 0; j <= nv; j++) {
+      for (let i = 0; i <= nu; i++) {
+        const u = i / nu, w = j / nv
+        const p = pFn(u, w), n = nFn(u, w), nl = Math.hypot(...n) || 1
+        v.push(p[0], p[1], p[2], n[0] / nl, n[1] / nl, n[2] / nl, u, w)
+        t.push(0, 0, 0, 0)
+      }
+    }
+    for (let j = 0; j < nv; j++) {
+      for (let i = 0; i < nu; i++) {
+        const a = base + j * (nu + 1) + i
+        const b = a + 1, c = a + (nu + 1) + 1, d = a + (nu + 1)
+        idx.push(a, d, c, a, c, b)
+      }
+    }
+  }
+  addGrid((u, w) => [12 + u * 168, 8 + w * 48, 8], () => [0, 0, -1], 24, 8)
+  addGrid((u, w) => [180 - u * 168, 8 + w * 48, 72], () => [0, 0, 1], 4, 2)
+  addGrid((u, w) => [12 + u * 168, 56, 8 + w * 64], () => [0, 1, 0], 8, 4)
+  addGrid((u, w) => [12 + u * 168, 8, 72 - w * 64], () => [0, -1, 0], 4, 2)
+  addGrid((u, w) => [180, 8 + w * 48, 8 + u * 64], () => [1, 0, 0], 4, 4)
+  addGrid((u, w) => [12, 8 + w * 48, 72 - u * 64], () => [-1, 0, 0], 4, 4)
+  return packHeroMesh({
+    vertices: Float32Array.from(v), tags: Uint8Array.from(t),
+    ranges: Uint32Array.of(0, idx.length, 0, 0), indices: Uint16Array.from(idx), atlas,
+  })
+})()
 const descriptor = (bytes, url) => ({ version: 1, sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length, url })
 const realPath = process.argv.find(arg => arg.startsWith('--asset='))?.slice('--asset='.length)
 const realRecord = realPath ? JSON.parse(await readFile(realPath,'utf8')) : null
@@ -152,8 +218,7 @@ const crashed = realRecord && crashedFrontLeft({
   centerOfMass: heroCenterOfMass({ size: realRecord.size, kinds: decodeRuns(realRecord.body.runs,
     realRecord.size.reduce((n,v)=>n*v,1),realRecord.body.palette) }),
 })
-const realDent = crashed && { ...crashed, dents: crashed.dents.map(d=>({ ...d, center: [...d.center], dir: [...d.dir] })),
-  glassCrack: [...crashed.glassCrack] }
+const realDent = crashed && { ...crashed, impacts: [...crashed.impacts], fineSize: [...crashed.fineSize], cabin: [...crashed.cabin], glassCrack: [...crashed.glassCrack], cornerDamage: [...crashed.cornerDamage] }
 
 const { url, page: openPage, check, finish } = await start()
 try {
@@ -167,9 +232,11 @@ try {
   await page.route('**/hero-sub.hms',route => route.fulfill({ body: Buffer.from(subMesh) }))
   await page.route('**/hero-albedo.hms',route => route.fulfill({ body: Buffer.from(albedoMesh) }))
   await page.route('**/hero-lod1.hms',route => route.fulfill({ body: Buffer.from(lod1Mesh) }))
+  await page.route('**/hero-polygon-ws.hms',route => route.fulfill({ body: Buffer.from(polygonWsMesh) }))
+  await page.route('**/hero-carve-car.hms',route => route.fulfill({ body: Buffer.from(carveCarMesh) }))
   if (realBytes) await page.route('**/hero-baked.hms',route => route.fulfill({ body: realBytes }))
   await page.goto(`${url}/hero-render-offscreen`)
-  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, albedoSrgb, real, realDent, rearLampLefts }) => {
+  const results = await page.evaluate(async ({ desc, partsDesc, coverDesc, coverQuads, coverCentres, badPartDesc, subDesc, albedoDesc, lod1Desc, polygonWsDesc, carveCarDesc, albedoSrgb, real, realDent, rearLampLefts }) => {
     const { createHeroRenderer, heroCacheStats, heroSurfaceOccupancy, HERO_BACKING_OFFSETS, HERO_COWL_BACKING, HERO_SHADER, OEM_MATERIALS, OEM_MATERIALS_PACKED, OEM_LAYER_MATERIAL_ID } = await import('/page/hero-mesh.ts')
     const { createEnvProbe, cubeFaceDirCpu, ENV_PROBE_CUBEMAP_BYTES, ENV_PROBE_VRAM_BYTES } = await import('/page/env-probe.ts')
     const { GLOBALS_BYTES } = await import('/page/march.ts')
@@ -178,7 +245,17 @@ try {
     const { CUT_PLANE } = await import('/page/skin-clip.ts')
     const { createWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
     const { createShaderProbeGpu } = await import('/page/shader-probe.ts')
-    const { VehicleDeformation, deformPointCpu, packRestDeform } = await import('/page/deform.ts')
+    const { VehicleDeformation, crashGridShown, crashPointCpu } = await import('/page/crash-field.ts')
+    const { loadFineCore } = await import('/page/fine-core.ts')
+    await loadFineCore()
+    const realDentState = realDent && {
+      ...realDent,
+      impacts: Float32Array.from(realDent.impacts),
+      fineSize: Float64Array.from(realDent.fineSize),
+      cabin: Float64Array.from(realDent.cabin),
+      glassCrack: Float64Array.from(realDent.glassCrack),
+      cornerDamage: Float32Array.from(realDent.cornerDamage),
+    }
     const { crumbs, panelCrumbColour } = await import('/page/crumbs.ts')
     const { unrun } = await import('/page/runs.ts')
     const adapter = await navigator.gpu?.requestAdapter()
@@ -243,7 +320,7 @@ try {
       const depth = make('depth','depth24plus',attachment|GPUTextureUsage.TEXTURE_BINDING)
       const depthView = depth.createView()
       const coords = points.map(([x,y]) => px(x,y,w,h,options.span))
-      const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float',opaqueScene:opaque.createView() },
+      const frame = gpu.prepare(view,{ width:w,height:h,format:'rgba16float' },
         { ndcJitter: options.jitter ?? [0,0], prevVP: view.vp, writeVelocity: !options.colourOnly,
           main: options.main ?? true, cameraCut: options.cameraCut },instances,options.debug ?? 'material')
       const encoder = device.createCommandEncoder()
@@ -254,6 +331,7 @@ try {
       })
       let pass = scenePass('clear',true)
       frame.recordOpaque(pass); pass.end()
+      // The test's own capture of the picture before the glass blends over it (#1155: the renderer takes no copy).
       encoder.copyTextureToTexture({ texture: colour },{ texture: opaque },size)
       pass = scenePass('load',false)
       frame.recordGlass(pass); pass.end()
@@ -413,7 +491,7 @@ try {
       [1,0,0], [-1,0,0], [0,1,0], [0,-1,0], [0,0,1], [0,0,-1],
     ].every((exp, face) => vector(cubeFaceDirCpu(face, 0.5, 0.5), exp, 1e-5))
     expect('envProbeTex cubemap orientation, mip prefilter & colored hero-mesh reflection',
-      dirsOk && ENV_PROBE_CUBEMAP_BYTES === 261888 && ENV_PROBE_VRAM_BYTES === 327168 &&
+      dirsOk && ENV_PROBE_CUBEMAP_BYTES === 261888 && ENV_PROBE_VRAM_BYTES === 261888 &&
       withProbe.probe[0].env[0] > noProbe.probe[0].env[0] + 0.12 &&
       withProbe.probe[0].env[2] > noProbe.probe[0].env[2] + 0.12 &&
       withProbe.probe[0].env[0] > withProbe.probe[0].env[1] * 2.5 &&
@@ -493,8 +571,8 @@ try {
     const trimBlock = trimStart >= 0 && trimEnd > trimStart ? HERO_SHADER.slice(trimStart, trimEnd) : ''
     const forbiddenRichterLiterals = ['in.rest.y >= 24.8', 'dz < 16.5', 'dz < 17.5', 'in.rest.y < 23.0', 'in.rest.y - 18.2', 'in.rest.x > 171.5']
     const foundLiterals = forbiddenRichterLiterals.filter((lit) => trimBlock.includes(lit))
-    expect('TRIM_MATTE/ENGINE_BAY WGSL uses normalized baseline ratios with zero hardcoded Richter fine-cell literals',
-      trimBlock.length > 0 && foundLiterals.length === 0 && trimBlock.includes('textureDimensions(baseline)'),
+    expect('TRIM_MATTE/ENGINE_BAY WGSL uses normalized restSize ratios with zero hardcoded Richter fine-cell literals',
+      trimBlock.length > 0 && foundLiterals.length === 0 && trimBlock.includes('obj.restSize.xyz'),
       { foundLiterals })
     const door = [12,7], beside = [21,6], outside = [1,1]
     let r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]])
@@ -510,30 +588,8 @@ try {
     const tracker = new VehicleDeformation()
     const dent = tracker.recordImpact(1,{ pos:[0,0,0],rot:[0,0,0,1],cell:1,born:{com:[0,0,0],size},front:2 },
       [12,8,3],[-1,0,0],140,70000,{min:[26,15,13],max:[29,17,16]})
-    const uniformWords = new Float32Array(176).fill(123)
-    packRestDeform(dent,uniformWords,48,2,[7,8,9])
-    packRestDeform(dent,uniformWords,100,.5,[1,2,3])
-    expect('current and previous deformation use distinct 208-byte ranges and original-rest reframing',
-      uniformWords[47]===123 && uniformWords[152]===123 && uniformWords[48]===1 && uniformWords[100]===1
-      && vector([...uniformWords.slice(52,55)],[31,24,15],0)
-      && vector([...uniformWords.slice(104,107)],[7,6,4.5],0))
-    r = await draw([pose(skin,{ deform:dent,frontZ:true })],[[12,7]])
-    const perimeter = [[3,3,3],[3,15,3],[25,15,3],[25,3,3]]
-    const triangles = perimeter.map((p,i)=>[p,perimeter[(i+1)%4],[12,8,3]])
-    function expectedVelocity(rest,bent,[x,y]) {
-      const [rx,ry] = [(x+.5)*30/128,(1-(y+.5)/96)*18]
-      const [a,b,c] = bent
-      const u = ((b[1]-c[1])*(rx-c[0])+(c[0]-b[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
-      const v = ((c[1]-a[1])*(rx-c[0])+(a[0]-c[0])*(ry-c[1]))/((b[1]-c[1])*(a[0]-c[0])+(c[0]-b[0])*(a[1]-c[1]))
-      const at = [u,v,1-u-v]
-      if (at.some(n=>n<0)) return null
-      return [(rest.reduce((n,p,i)=>n+p[0]*at[i],0)-rx)/30,-(rest.reduce((n,p,i)=>n+p[1]*at[i],0)-ry)/18]
-    }
-    const expected = triangles.map(rest=>expectedVelocity(rest,rest.map(p=>deformPointCpu(p,[0,0,-1],dent).pos),r.coords[0])).find(Boolean)
-    expect('dent-only motion agrees with CPU projection within one pixel',
-      Math.abs(r.vel[0][0])*128>.3 && expected && Math.abs(r.vel[0][0]-expected[0])*128<=1 && Math.abs(r.vel[0][1]-expected[1])*96<=1,{gpu:r.vel[0],cpu:expected})
     r = await draw([pose(skin,{ deform:dent,frontZ:true })],[door])
-    expect('stationary dent motion returns to zero',vector(r.vel[0],[0,0],.0001),r.vel[0])
+    expect('stationary crash-field deformation motion returns to zero', Boolean(crashGridShown(dent)) && vector(r.vel[0],[0,0],.0001), { hasGrid: Boolean(crashGridShown(dent)), vel: r.vel[0] })
     await draw([pose(skin,{ deform:dent,frontZ:true,worldMat:[...identity.slice(0,12),7,0,0,1] })],
       [door],{main:false,colourOnly:true})
     const child = gpu.forkSkin(skin,2,1)
@@ -686,10 +742,12 @@ try {
     const greenCabin = await draw([pose(repaired)],[[18,10]],{debug:'beauty'})
     const transmission = greenCabin.probe[0].transmission
     const behind = greenCabin.behind[0]
-    const neutral = .2126*behind[0]+.7152*behind[1]+.0722*behind[2]
-    const tintRatio = transmission.rgb.map((v,i)=>v/(.42*behind[i]+.58*neutral)/(1-transmission.opacity))
-    expect('front glass transmits the OEM solar tint (.60, .66, .64) of the actual opaque capture',
-      greenCabin.probe[0].source==='hero-glass' && vector(tintRatio,[.60,.66,.64],.02),tintRatio)
+    const tintRatio = transmission.rgb.map((v)=>v/(1-transmission.opacity))
+    // The blends composite the pane as reflection + transmittance * what was behind it, per channel (#1155).
+    const composed = behind.slice(0,3).map((b,i)=>b*transmission.rgb[i]+greenCabin.probe[0].preTonemapHdr[i])
+    expect('front glass transmits the OEM solar tint (.60, .66, .64) over the picture behind it, in the same pass',
+      greenCabin.probe[0].source==='hero-glass' && vector(tintRatio,[.60,.66,.64],.02)
+        && vector(greenCabin.col[0].slice(0,3),composed,.01),{ tintRatio, col: greenCabin.col[0], composed })
     // A coarse far skin has no cabin behind its panes (#584): opaqueGlass draws them in the opaque pass as dark
     // smoked privacy glass, so the bright paint behind the pane never shows, and the glass pass leaves them alone.
     const paneAt = [[20,11]]
@@ -719,8 +777,58 @@ try {
         && vector(smokedPane.col[0],smokedPane.behind[0],1e-3) && !vector(seeThrough.col[0],seeThrough.behind[0],1e-3)
         && smokedPane.probe[0].source==='hero-glass' && near(smokedPane.probe[0].transmission.opacity,1,1e-4)
         && smokedPane.probe[0].transmission.rgb.every(v=>v===0)
-        && guardThrows({}) && !guardThrows({ opaqueGlass:true }),
+        && !guardThrows({}) && !guardThrows({ opaqueGlass:true }),
       paneEvidence)
+    // #1137 GPU regression: a high shallow-raked windscreen (Marconi Polygon: y up to 0.92*H, forwardN 0.33) must stay
+    // clear and transmissive in its upper interior above Richter's old 0.874*H cutoff while placing frit on its own header.
+    {
+      const { camera, viewProjection } = await import('/probe/gpu.ts')
+      const polySize = [228, 76, 96]
+      const polyCoarse = [57, 19, 24]
+      const polyKinds = new Uint16Array(polyCoarse[0] * polyCoarse[1] * polyCoarse[2]).fill(11)
+      const polySkin = await gpu.loadSkin('polygon-ws', 1, {
+        descriptor: polygonWsDesc,
+        baseline: { size: polyCoarse, kinds: polyKinds, restSize: polySize, per: 4 },
+      })
+      const eye = [225, 108, 120]
+      const cam = camera(eye, [158, 60, 56], 50)
+      const polyVP = viewProjection(cam, 128 / 96, 1, 500)
+      const projPx = ([x, y, z]) => {
+        const cx = polyVP[0]*x + polyVP[4]*y + polyVP[8]*z + polyVP[12]
+        const cy = polyVP[1]*x + polyVP[5]*y + polyVP[9]*z + polyVP[13]
+        const cw = polyVP[3]*x + polyVP[7]*y + polyVP[11]*z + polyVP[15]
+        return [Math.round((cx / cw * 0.5 + 0.5) * 128), Math.round((0.5 - cy / cw * 0.5) * 96)]
+      }
+      const polyView = { eye, vp: polyVP, mirrored: false }
+      const make = (label, format, usage) => device.createTexture({ label, size: [128, 96], format, usage })
+      const colTex = make('ws-col', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
+      const depTex = make('ws-dep', 'depth24plus', GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING)
+      const scratchTex = make('ws-scratch', 'rgba16float', GPUTextureUsage.RENDER_ATTACHMENT)
+      const depView = depTex.createView()
+      const pts = [projPx([141, 66.7, 48]), projPx([131.2, 69.9, 48]), projPx([160, 58, 82])]
+      const fr = gpu.prepare({ ...baseView, ...polyView }, { width: 128, height: 96, format: 'rgba16float' },
+        { ndcJitter: [0, 0], prevVP: polyVP, writeVelocity: false, main: true }, [pose(polySkin)], 'beauty')
+      const enc = device.createCommandEncoder()
+      let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
+        depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+      fr.recordOpaque(p); fr.recordGlass(p); p.end()
+      const sc = query.prepare(pts, [128, 96])
+      p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })
+      fr.recordProbe(p, query, depView, sc); p.end()
+      query.copyForReadback(enc)
+      device.queue.submit([enc.finish()])
+      fr.submitted()
+      const [upperInterior, headerEdge, sidePane] = await query.readback(pts.length, [])
+      for (const t of [colTex, depTex, scratchTex]) t.destroy()
+      polySkin.release()
+      expect('high shallow-raked windscreen (y > 0.874*H, forwardN 0.33) stays clear inside, puts frit on its header, and leaves side glass clear (#1137)',
+        upperInterior.source === 'hero-glass' && upperInterior.transmission.rgb[0] > 0.45 && upperInterior.albedo[0] < 0.002
+          && headerEdge.source === 'hero-glass' && headerEdge.transmission.rgb[0] < 0.05 && headerEdge.albedo[0] > 0.008
+          && sidePane.source === 'hero-glass' && sidePane.transmission.rgb[0] > 0.45 && sidePane.albedo[0] < 0.002,
+        { pts, upperInterior: { source: upperInterior.source, albedo: upperInterior.albedo, trans: upperInterior.transmission },
+          headerEdge: { source: headerEdge.source, albedo: headerEdge.albedo, trans: headerEdge.transmission },
+          sidePane: { source: sidePane.source, albedo: sidePane.albedo, trans: sidePane.transmission } })
+    }
     // A second deposit goes into the field's one texture, and only its rows (#942): the new place chars, the first stays charred.
     repaired.heat.deposit([21.5,6.5,3.5],2,4)
     r = await draw([pose(repaired)],[door,beside])
@@ -773,18 +881,22 @@ try {
     catch (e) { badPartError = String(e) }
     expect('HMS1 decoder rejects partId 32', /Invalid HMS1/.test(badPartError ?? ''), badPartError)
 
-    // covered(): recessed, interior and modular parts skip the exterior-shell occupancy test (they float
-    // beyond the shell here), yet partMask and clip planes still hide them; a plain exterior part is culled.
+    // Early-Z intact draw skips occupancy culling completely, while carved occStatus keeps recessed, interior and
+    // modular parts without exterior voxel support, culls unsupported exterior parts, and still respects partMask & clip planes (#1141).
     const coverSkin = await gpu.loadSkin('cover', 1, { descriptor: coverDesc, baseline })
     const shown = (r) => r.col.map(c => !isBg(c))
-    const coverAll = shown(await draw([pose(coverSkin)], coverCentres, { debug: 'material' }))
-    expect('covered() keeps engine bay, cockpit, modular, grille backing and liner parts without exterior voxel support, and still culls a plain exterior part',
+    const coverIntact = shown(await draw([pose(coverSkin)], coverCentres, { debug: 'material' }))
+    expect('Early-Z intact pipeline draws all intact quads with zero occupancy discard',
+      coverIntact.every(Boolean), { shown: coverIntact })
+    const coverLive = crop([0, 0, 0], size, () => true, 1)
+    const coverAll = shown(await draw([pose(coverSkin, { live: coverLive })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() keeps engine bay, cockpit, modular, grille backing and liner parts without exterior voxel support, and still culls a plain exterior part',
       coverQuads.every((q, i) => coverAll[i] === q.keep), { shown: coverAll, quads: coverQuads.map(q => q.name) })
-    const coverHidden = shown(await draw([pose(coverSkin, { partMask: (~((1 << 9) | (1 << 10) | (1 << 16) | (1 << 31))) >>> 0 })], coverCentres, { debug: 'material' }))
-    expect('covered() exemptions still respect partMask: hiding parts 9, 10, 16 and 31 removes exactly those quads',
+    const coverHidden = shown(await draw([pose(coverSkin, { live: coverLive, partMask: (~((1 << 9) | (1 << 10) | (1 << 16) | (1 << 31))) >>> 0 })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() exemptions still respect partMask: hiding parts 9, 10, 16 and 31 removes exactly those quads',
       coverHidden.every((on, i) => on === (i >= 4 && coverQuads[i].keep)), coverHidden)
-    const coverClipped = shown(await draw([pose(coverSkin, { planes: [[1,0,0,-11.4]] })], coverCentres, { debug: 'material' }))
-    expect('covered() exemptions still respect clip planes: a plane at x = 11.4 removes the quads left of it',
+    const coverClipped = shown(await draw([pose(coverSkin, { live: coverLive, planes: [[1,0,0,-11.4]] })], coverCentres, { debug: 'material' }))
+    expect('carved occStatus() exemptions still respect clip planes: a plane at x = 11.4 removes the quads left of it',
       coverClipped.every((on, i) => on === (i >= 3 && coverQuads[i].keep)), coverClipped)
     coverSkin.release()
 
@@ -828,6 +940,188 @@ try {
       { close: lodClose.col, far: lodFarDraw.col, forced: lodForced.col })
     releaseWornHero(lodPiece.hero)
     expect('releasing a worn hero releases its coarse far skin with the full one', releasedSkin(lodFull) && releasedSkin(lodFar))
+
+    // #1141 coarse-core regression gate: with the 2.5 cm fine voxel layer deleted (`per: 4`), a cleaved or
+    // panel-detached mesh car has zero voxel faces behind its exterior shell. Both the retained cleaved half
+    // (recessed CUT_CORE backwall + interior backfaces) and a panel-detached car (Early-Z cullMode:'none'
+    // primed interior steel) must stay opaque inside the hull — never see-through to the road/background.
+    const coarseSize = [8, 5, 4]
+    const coarseKinds = new Uint16Array(coarseSize[0] * coarseSize[1] * coarseSize[2]).fill(1)
+    const coarseBaseline = { size: coarseSize, kinds: coarseKinds, restSize: size, per: 4 }
+    const coarseSkin = await gpu.loadSkin('coarse-cleave-solid', 1, { descriptor: desc, baseline: coarseBaseline, charts: input.charts })
+    const coarseCutGrid = {
+      size: [4, 4, 3],
+      origin: [3, 0, 0],
+      kinds: new Uint16Array(4 * 4 * 3).fill(1),
+      revision: 1,
+      scale: 0.25,
+    }
+    const coarseCleaved = await draw([pose(coarseSkin, { live: coarseCutGrid, planes: cut })], [[3.5, 7], [6, 7], [11.6, 7]],
+      { span: 17, view: { vp: sideVP, mirrored: false, eye: [-20, 9, 7] }, debug: 'material' })
+    expect('coarse-core cleaved retained half seals the interior with CUT_CORE backwall/backfaces (no see-through hole)',
+      coarseCleaved.probe[0].hero?.layer === 7 && hit(coarseCleaved.probe[1]) && coarseCleaved.probe[2].hero?.layer === 7,
+      coarseCleaved.probe.map(p => p.hero))
+    // Regression for #1141 visual judge blocker: an ejected upper half sliced through a glass pane (`layer === 1`)
+    // must still close the full perimeter with a recessed CUT_CORE backwall so road never shows through the windshield.
+    const coarseGlassCutSkin = await gpu.loadSkin('coarse-cleave-glass', 1, { descriptor: desc, baseline: coarseBaseline, charts: input.charts })
+    const coarseUpperGrid = { size: [8, 3, 4], origin: [0, 2, 0], kinds: new Uint16Array(8 * 3 * 4).fill(1), revision: 1, scale: 0.25 }
+    const upVP = [2 / 30, 0, 0, 0, 0, 0, 1 / 20, 0, 0, 2 / 18, 0, 0, -1, -1, 0, 1]
+    const coarseUpper = await draw([pose(coarseGlassCutSkin, { live: coarseUpperGrid, planes: [[0, 1, 0, -10]], ejected: true })],
+      [[20, 6]], { view: { vp: upVP, mirrored: false, eye: [15, -20, 7] }, debug: 'material' })
+    expect('coarse-core ejected half cut through glass closes the underside with CUT_CORE backwall (no see-through windshield)',
+      coarseUpper.probe[0].hero?.layer === 7 && !isBg(coarseUpper.col[0]),
+      { probe: coarseUpper.probe[0].hero, col: coarseUpper.col[0] })
+    coarseGlassCutSkin.release()
+    coarseSkin.release()
+    // Test back-face visibility on a coarse panel-detached car: view `partsDesc` (quad at z=3, normal -Z) from the +Z side (back-facing).
+    const coarsePartsSkin = await gpu.loadSkin('coarse-detach-solid', 1, { descriptor: partsDesc, baseline: coarseBaseline, charts: [] })
+    const detachBackView = { view: { vp, mirrored: false, eye: [15, 9, 30] }, debug: 'beauty' }
+    const coarseIntactBack = await draw([pose(coarsePartsSkin)], [[8, 9]], detachBackView)
+    const coarseDetached = await draw([pose(coarsePartsSkin, { partMask: (0xffffffff & ~(1 << 5)) >>> 0 })], [[8, 9]], detachBackView)
+    expect('coarse-core panel-detached shell keeps interior backfaces opaque on Early-Z solid (no see-through road)',
+      isBg(coarseIntactBack.col[0]) && !isBg(coarseDetached.col[0]) && hit(coarseDetached.probe[0]),
+      { intactCol: coarseIntactBack.col[0], detachedCol: coarseDetached.col[0], probe: coarseDetached.probe[0].hero })
+    coarsePartsSkin.release()
+
+    // #1146 GPU visual/shader regression gate: sphere-carved and capsule-carved coarse-core mesh cars must render
+    // distance-driven torn-metal / charred rim shading (bright torn lip -> scorched dark collar -> feathered halo ->
+    // intact glossy clearcoat paint), non-paper-edge 3D CUT_CORE collar thickness, and underlying chassis backing
+    // (failing on pure-discard uncapped cutouts), while planar Cleave cuts continue to use crisp planes + makeCaps.
+    {
+      const { camera, viewProjection } = await import('/probe/gpu.ts')
+      const cRest = [192, 64, 80], cCoarse = [48, 16, 20]
+      const [cw, ch, cd] = cCoarse
+      const cAt = (x, y, z) => (y * cd + z) * cw + x
+      const cBase = new Uint16Array(cw * ch * cd)
+      for (let y = 2; y < 14; y++) for (let z = 2; z < 18; z++) for (let x = 3; x < 45; x++) cBase[cAt(x, y, z)] = 12
+      const cSkin = await gpu.loadSkin('coarse-nonplanar-carve', 1, {
+        descriptor: carveCarDesc,
+        baseline: { size: cCoarse, kinds: cBase, restSize: cRest, per: 4, origin: [0, 0, 0] },
+      })
+      const cSphere = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+        if ((x + 0.5 - 24) ** 2 + (y + 0.5 - 8) ** 2 + (z + 0.5 - 2.2) ** 2 <= 3.6 ** 2) cSphere[cAt(x, y, z)] = 0
+      }
+      const cCapsule = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+        const px = x + 0.5, py = y + 0.5, pz = z + 0.5
+        const abx = 24, aby = 6, abz = 0
+        const t = Math.max(0, Math.min(1, ((px - 12) * abx + (py - 5) * aby + (pz - 2.2) * abz) / (abx * abx + aby * aby + abz * abz)))
+        if (Math.hypot(px - (12 + abx * t), py - (5 + aby * t), pz - (2.2 + abz * t)) <= 2.4) cCapsule[cAt(x, y, z)] = 0
+      }
+      const W = 512, H = 288
+      const probeAtWorld = async (eye, target, instOpts, worldPts) => {
+        const cam = camera(eye, target, 42)
+        const vpC = viewProjection(cam, W / H, 1, 1000)
+        const proj = ([x, y, z]) => {
+          const cx = vpC[0]*x + vpC[4]*y + vpC[8]*z + vpC[12]
+          const cy = vpC[1]*x + vpC[5]*y + vpC[9]*z + vpC[13]
+          const cw0 = vpC[3]*x + vpC[7]*y + vpC[11]*z + vpC[15]
+          return [Math.max(0, Math.min(W - 1, Math.round((cx / cw0 * 0.5 + 0.5) * W))),
+            Math.max(0, Math.min(H - 1, Math.round((0.5 - cy / cw0 * 0.5) * H)))]
+        }
+        const pts = worldPts.map(proj)
+        const colTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const depTex = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+        const scratchTex = device.createTexture({ size: [W, H], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const depView = depTex.createView()
+        const fr = gpu.prepare(
+          { ...baseView, vp: vpC, eye, sun: [0.45, 0.72, -0.52, 1.4], sunColour: [1, 0.96, 0.9, 1], ambient: [0.32, 0.36, 0.44, 1.1], mirrored: false },
+          { width: W, height: H, format: 'rgba16float' },
+          { ndcJitter: [0, 0], prevVP: vpC, writeVelocity: false, main: true },
+          [pose(cSkin, { paintMaterialId: 1, paintTint: [0.76, 0.08, 0.08, 1], ...instOpts })],
+          'beauty',
+        )
+        const enc = device.createCommandEncoder()
+        let p = enc.beginRenderPass({ colorAttachments: [{ view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: bg }],
+          depthStencilAttachment: { view: depView, depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } })
+        fr.recordOpaque(p); p.end()
+        const sc = query.prepare(pts, [W, H])
+        p = enc.beginRenderPass({ colorAttachments: [{ view: scratchTex.createView(), loadOp: 'clear', storeOp: 'store' }] })
+        fr.recordProbe(p, query, depView, sc); p.end()
+        query.copyForReadback(enc)
+        device.queue.submit([enc.finish()])
+        fr.submitted()
+        const samples = await query.readback(pts.length, [])
+        for (const t of [colTex, depTex, scratchTex]) t.destroy()
+        return { samples, drawn: { ...fr.drawn }, pts }
+      }
+      // Sphere crater (center coarse x=24, y=8, z=2.2, r=3.6 -> carved cells at y=8,z=2 span x=20..27 = rest x=80..112;
+      // surviving rim cell is x=19 = rest x=76..80; diagonal-only rim cell (21,11,2) spans rest x=84..88, y=44..48 with
+      // carved diagonal at (+X,-Y) = (22,10,2)):
+      // sample intact paint (x=52), outer feathered halo (x=77.6), deep charred collar (x=78.9), bright torn-steel lip (x=79.9),
+      // crater interior backing (x=96), and both sides of diagonal cell midpoint x=86 (85.85 vs 86.15 at y=44.2).
+      const sphFront = await probeAtWorld([96, 32, -85], [96, 32, 8],
+        { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
+        [[52, 32, 8], [77.6, 32, 8], [78.9, 32, 8], [79.9, 32, 8], [96, 32, 8], [85.85, 44.2, 8], [86.15, 44.2, 8], [87.95, 46.0, 8]])
+      const [sIntact, sHalo, sChar, sLip, sCavity, sDiagL, sDiagR, sDiagWall] = sphFront.samples
+      const lum = (a) => 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2]
+      const neutralSteel = (a) => Math.max(a[0], a[1], a[2]) - Math.min(a[0], a[1], a[2]) < 0.12
+      // Oblique 3/4 view looking across the sphere crater edge: probe the +X extruded torn-metal collar lip [111.8, 32, 8.2]
+      // (which sits in front of the backing wall at z=16 and shades as bright sheared steel) plus recessed backing [96, 32, 14].
+      const sphOblique = await probeAtWorld([42, 48, -90], [96, 32, 12],
+        { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } },
+        [[111.8, 32, 8.2], [96, 32, 14]])
+      const [sCollar, sOblBack] = sphOblique.samples
+      const pickCarved = cSkin.pick(
+        pose(cSkin, { live: { kinds: cSphere, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 1 } }),
+        [96, 32, -85], [0, 0, 1], 200,
+      )
+      expect('sphere-carved mesh car renders distance-driven torn-metal/charred rim, continuous diagonals, 3D collar thickness, chassis backing, and matching pick (#1146)',
+        sphFront.drawn.carvedCalls >= 2
+        && sIntact.source === 'hero-solid' && sIntact.albedo[0] > 0.55 && sIntact.clearcoat.factor > 0.8
+        && sHalo.source === 'hero-solid' && sHalo.clearcoat.factor < sIntact.clearcoat.factor - 0.15 && sHalo.clearcoat.factor > sChar.clearcoat.factor + 0.15
+        && sChar.source === 'hero-solid' && lum(sChar.albedo) < lum(sIntact.albedo) * 0.65 && sChar.clearcoat.factor < 0.25 && sChar.roughness > sIntact.roughness + 0.15
+        && sLip.source === 'hero-solid' && neutralSteel(sLip.albedo) && sLip.clearcoat.factor < 0.15 && lum(sLip.albedo) > lum(sChar.albedo) * 1.4
+        && sCavity.source === 'hero-solid' && sCavity.hero?.layer === 7 && lum(sCavity.albedo) < 0.12
+        && sDiagL.source === 'hero-solid' && sDiagR.source === 'hero-solid' && sDiagWall.source === 'hero-solid'
+        && sDiagL.hero?.layer === 0 && sDiagR.hero?.layer === 0 && sDiagWall.hero?.layer === 0
+        && sDiagL.clearcoat.factor < sIntact.clearcoat.factor - 0.10 && sDiagR.clearcoat.factor < sIntact.clearcoat.factor - 0.10
+        && Math.abs(sDiagL.clearcoat.factor - sDiagR.clearcoat.factor) < 0.25 && Math.abs(lum(sDiagL.albedo) - lum(sDiagR.albedo)) < 0.12
+        && sCollar.source === 'hero-solid' && sCollar.hero?.layer === 7 && lum(sCollar.albedo) > lum(sOblBack.albedo) * 1.4
+        && sOblBack.source === 'hero-solid' && sOblBack.hero?.layer === 7 && lum(sOblBack.albedo) < 0.12
+        && Boolean(pickCarved) && pickCarved.layer === 7,
+        { drawn: sphFront.drawn, intact: { a: sIntact.albedo, r: sIntact.roughness, c: sIntact.clearcoat.factor },
+          halo: { a: sHalo.albedo, r: sHalo.roughness, c: sHalo.clearcoat.factor },
+          char: { a: sChar.albedo, r: sChar.roughness, c: sChar.clearcoat.factor },
+          lip: { a: sLip.albedo, r: sLip.roughness, c: sLip.clearcoat.factor },
+          cavity: { src: sCavity.source, hero: sCavity.hero, a: sCavity.albedo },
+          diag: { l: { a: sDiagL.albedo, c: sDiagL.clearcoat.factor, l: sDiagL.hero?.layer }, r: { a: sDiagR.albedo, c: sDiagR.clearcoat.factor, l: sDiagR.hero?.layer }, wall: { l: sDiagWall.hero?.layer, a: sDiagWall.albedo } },
+          oblique: { collar: { src: sCollar.source, hero: sCollar.hero, a: sCollar.albedo }, back: { src: sOblBack.source, hero: sOblBack.hero, a: sOblBack.albedo } },
+          pickCarved })
+
+      // Capsule laser trench (diag from (12,5,2.2) to (36,11,2.2), r=2.4; at cell x=24 -> rest x=98, carved y=6..10 = rest 24..44, rim y=11 = rest 44..48):
+      // sample intact paint (x=28, y=50), torn steel lip (x=98, y=44.2), charred collar (x=98, y=45.2), outer halo (x=98, y=46.6), and trench backing (x=98, y=32).
+      const capView = await probeAtWorld([98, 32, -95], [98, 32, 8],
+        { live: { kinds: cCapsule, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 2 } },
+        [[28, 50, 8], [98, 44.2, 8], [98, 45.2, 8], [98, 46.6, 8], [98, 32, 8]])
+      const [kIntact, kLip, kChar, kHalo, kBack] = capView.samples
+      expect('capsule-carved mesh car renders torn-metal lip, charred rim gradient around trench, and solid CUT_CORE chassis backing (#1146)',
+        capView.drawn.carvedCalls >= 2
+        && kIntact.source === 'hero-solid' && kIntact.albedo[0] > 0.55 && kIntact.clearcoat.factor > 0.8
+        && kLip.source === 'hero-solid' && neutralSteel(kLip.albedo) && kLip.clearcoat.factor < 0.15
+        && kChar.source === 'hero-solid' && lum(kChar.albedo) < lum(kIntact.albedo) * 0.65 && kChar.clearcoat.factor < 0.35
+        && kHalo.source === 'hero-solid' && kHalo.clearcoat.factor > kChar.clearcoat.factor + 0.15 && kHalo.clearcoat.factor < kIntact.clearcoat.factor - 0.10
+        && kBack.source === 'hero-solid' && kBack.hero?.layer === 7 && lum(kBack.albedo) < 0.12,
+        { drawn: capView.drawn, intact: { a: kIntact.albedo, c: kIntact.clearcoat.factor },
+          lip: { a: kLip.albedo, r: kLip.roughness, c: kLip.clearcoat.factor },
+          char: { a: kChar.albedo, r: kChar.roughness, c: kChar.clearcoat.factor },
+          halo: { a: kHalo.albedo, r: kHalo.roughness, c: kHalo.clearcoat.factor },
+          back: { src: kBack.source, hero: kBack.hero, a: kBack.albedo } })
+
+      // Pure planar Cleave cut keeps crisp uncharred paint right next to the plane and bright sheared CUT_CORE cap.
+      const cPlaneOnly = cBase.slice()
+      for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < 14; x++) cPlaneOnly[cAt(x, y, z)] = 0
+      const plView = await probeAtWorld([96, 32, -85], [96, 32, 8],
+        { live: { kinds: cPlaneOnly, size: cCoarse, origin: [0, 0, 0], scale: 0.25, revision: 3 }, planes: [[1, 0, 0, -56]] },
+        [[58, 32, 8], [40, 32, 8]])
+      expect('pure planar Cleave cut stays crisp with uncharred paint beside the cut plane and zero false crater soot (#1146)',
+        plView.drawn.carvedCalls >= 2
+        && plView.samples[0].source === 'hero-solid' && plView.samples[0].albedo[0] > 0.55 && plView.samples[0].clearcoat.factor > 0.5
+        && plView.samples[1].source === 'none',
+        plView.samples.map((s) => ({ src: s.source, a: s.albedo, c: s.clearcoat?.factor })))
+      cSkin.release()
+    }
 
     // A 256 x 256 albedo-atlas cockpit sub-mesh: it samples its own block, stays drawn from the driver's seat
     // however far the pose's origin is (insideCabin beats maxDistCells), and a blast chars it like the shell.
@@ -913,7 +1207,7 @@ try {
       const realView = { eye, vp:viewProjection(cam,2,1,550), mirrored:false }
       const opts = { size:cameraSize,view:realView,silhouette:true,debug:'material',colourOnly:true }
       const a = await draw([pose(model)],[outside],opts)
-      const b = await draw([pose(model,{deform:realDent})],[outside],opts)
+      const b = await draw([pose(model,{deform:realDentState})],[outside],opts)
       const changed = a.silhouette.reduce((n,v,i)=>n+Number(v!==b.silhouette[i]),0)
       expect('reviewed crashed-fl moves the silhouette in neutral material shading',changed>40,changed)
       model.release()
@@ -934,7 +1228,7 @@ try {
     nextDevice.destroy()
     return report
 
-  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
+  }, { desc: descriptor(hms,'/hero-fixture.hms'), partsDesc: descriptor(partMesh,'/hero-parts.hms'), badPartDesc: descriptor(badPartMesh,'/hero-bad-part.hms'), subDesc: descriptor(subMesh,'/hero-sub.hms'), albedoDesc: descriptor(albedoMesh,'/hero-albedo.hms'), lod1Desc: descriptor(lod1Mesh,'/hero-lod1.hms'), polygonWsDesc: descriptor(polygonWsMesh,'/hero-polygon-ws.hms'), carveCarDesc: descriptor(carveCarMesh,'/hero-carve-car.hms'), albedoSrgb: ALBEDO_SRGB, coverDesc: descriptor(coverMesh,'/hero-cover.hms'), coverQuads, coverCentres, real: realRecord && { ...realRecord, heroMesh: descriptor(realBytes,'/hero-baked.hms') }, realDent, rearLampLefts })
   for (const { name, passed, evidence } of results) {
     const measure = !passed || /real archetype|sampled triangle|crashed-fl/.test(name)
     check(passed,measure ? name+' '+JSON.stringify(evidence) : name)

@@ -2,7 +2,7 @@
 // charred wreck hulks, per-corner lamp knockout & one-eyed headlights, windshield shatter,
 // continuous missing-wheel rim sparks, mechanical chassis exposure, and full skin repair.
 // Drives REAL compiled `engine/page/core.wasm` + `engine/page/living.ts` + `engine/sf/chassis.mjs`
-// + `engine/page/skin-clip.ts` + `engine/page/deform.ts` + `engine/page/lights.ts` + `engine/page/puffs.ts`.
+// + `engine/page/skin-clip.ts` + `engine/page/crash-field.ts` + `engine/page/lights.ts` + `engine/page/puffs.ts`.
 //
 //   node engine/test/car-destruction.mjs
 import assert from 'node:assert/strict'
@@ -53,7 +53,7 @@ const { FINE_CAR_SPEC, living, numbers: motorNumbers } = await import('../page/l
 const { sculptCoupe } = await import('../page/car-sculpt.ts')
 const { CHASSIS_KINDS, buildMechanicalInterior } = await import('../sf/chassis.mjs')
 const { createToldScratch, readInto } = await import('../page/told.ts')
-const { deformPointCpu } = await import('../page/deform.ts')
+const { buildCrashField, crashPointCpu, showCrashGrid } = await import('../page/crash-field.ts')
 const { createLocalLights } = await import('../page/lights.ts')
 const { puffs } = await import('../page/puffs.ts')
 const { MAT_GLASS, panelCoarseBox } = await import('../page/skin-clip.ts')
@@ -473,9 +473,13 @@ console.log('\n2. Front-left crash -> hood V-buckle + single dead headlight + wi
     `alive.lights forwards lampMask=[${passedMask?.join(',')}] (one-eyed LocalLightSink emits only right headlight pz=${emittedHeads[0]?.toFixed(2)})`,
   )
 
-  // Verify longitudinal hood V-buckle in deformPointCpu
-  const deformedHood = deformPointCpu([142, 32, 36], [0, 1, 0], dmg, false)
-  check(deformedHood.pos[1] > 32, `deformPointCpu buckles upper hood upward (y: 32 -> ${deformedHood.pos[1].toFixed(2)})`)
+  // Verify crash_field.rs builds a valid grid and crushes the struck front-left nose ahead of the tyre envelope cleanly.
+  const builtDmg = buildCrashField(dmg, false)
+  check(Boolean(builtDmg), 'crash_field.rs builds displacement grid for struck car')
+  showCrashGrid(dmg, builtDmg)
+  const nosePt = [dmg.fineSize[0] - 2, Math.round(dmg.fineSize[1] * 0.45), 14]
+  const deformedCorner = crashPointCpu(dmg, nosePt, [1, 0, 0])
+  check(deformedCorner.pos[0] < nosePt[0] - 0.5, `crashPointCpu crushes struck FL nose inward (x: ${nosePt[0].toFixed(2)} -> ${deformedCorner.pos[0].toFixed(2)})`)
 
   // 2b. Two upper-cowl hits: 1st spiderweb-cracks (< 0.72), 2nd crosses 0.72 -> stripWindowGlass + fx.shatterGlass!
   const cowlHit = [where0.at[0] + 10, where0.at[1] + 2.5, where0.at[2]]
@@ -608,7 +612,7 @@ console.log('\n4. repair() restores intact original fine skin, zero dents, clean
 
   h.alive.repair(car)
   h.step(1 / 60)
-  check(h.alive.damage(car).dentCount === 0, 'repair() clears all deformation dents')
+  check(h.alive.damage(car).impactCount === 0, 'repair() clears all deformation impacts')
   check(h.alive.damage(car).cornerDamage[0] === 0, 'repair() clears cornerDamage[0]')
   // Mount before frame() so lampState computes active headlights & forwards healthy lampMask.
   h.alive.mount(car)

@@ -3,7 +3,7 @@
 // while this one goes on, and then goes over at once: what this page holds of the old world is put away, the
 // sectors that either world's edits reach are made again (world.ts `swap`), one arrives where the realm says and
 // it looks as the realm says. Nothing here names a realm: each is data the server lists.
-import { readSnapshotEdit, type Edit } from './edits.ts'
+import { readSnapshotEdits, type Edit } from './edits.ts'
 import type { Link, Realm } from './link.ts'
 import { save } from './save.ts'
 
@@ -161,11 +161,8 @@ async function collect(reader: ReadableStreamDefaultReader<Uint8Array>): Promise
   return result
 }
 export async function encodeWorldSnapshot(snapshot: WorldSnapshot): Promise<string> {
-  const wire = snapshot.edits.map(edit => {
-    const row = [...edit.box, ...edit.words]
-    readSnapshotEdit(row)
-    return row
-  })
+  const wire = snapshot.edits.map(edit => [...edit.box, ...edit.words])
+  readSnapshotEdits(wire)
   const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire })])
   if (json.size > SNAPSHOT_BYTES) throw new Error('Snapshot too large')
   const bytes = await collect(json.stream().pipeThrough(new CompressionStream('gzip')).getReader())
@@ -182,7 +179,7 @@ export async function decodeWorldSnapshot(payload: string): Promise<WorldSnapsho
   const json = await collect(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader())
   const data = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json)))
   if (!Array.isArray(data.edits)) throw new Error('Missing snapshot edits')
-  return { ...settings(data), edits: data.edits.map(readSnapshotEdit) }
+  return { ...settings(data), edits: readSnapshotEdits(data.edits) }
 }
 export const snapshotHash = async (snapshot: WorldSnapshot) => '#world=' + await encodeWorldSnapshot(snapshot)
 export function snapshotFromHash(hash: string) {

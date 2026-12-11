@@ -1,4 +1,4 @@
-// Police HUD (5-star wanted indicator, status/cooldown/bust bar, compact health bar, Busted/Wasted banner),
+// Police HUD (5-star wanted indicator, status/cooldown/bust bar, compact health bar, Busted banner),
 // minimap police & vision-cone layer, and the "Fixer" in-game phone app for clearing wanted level or routing
 // to the nearest respray garage.
 //
@@ -23,7 +23,7 @@ export interface PoliceHudView {
   healthPct: number
   healthTone: 'ok' | 'warn' | 'low'
   hint: string
-  banner: 'none' | 'busted' | 'wasted'
+  banner: 'none' | 'busted'
   bannerTitle: string
   bannerSub: string
   hitFlash: number
@@ -31,9 +31,9 @@ export interface PoliceHudView {
 
 export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
   const wanted = s.stars > 0 && s.phase !== 'clear'
-  const showStars = wanted && s.phase !== 'busted' && s.phase !== 'wasted'
-  const showHealth = s.phase !== 'busted' && s.phase !== 'wasted'
-  const banner: PoliceHudView['banner'] = s.phase === 'busted' ? 'busted' : s.phase === 'wasted' ? 'wasted' : 'none'
+  const showStars = wanted && s.phase !== 'busted'
+  const showHealth = s.phase !== 'busted'
+  const banner: PoliceHudView['banner'] = s.phase === 'busted' ? 'busted' : 'none'
 
   let statusLabel = ''
   let statusTone: PoliceHudView['statusTone'] = 'clear'
@@ -81,8 +81,8 @@ export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
     healthTone,
     hint,
     banner,
-    bannerTitle: banner === 'busted' ? 'BUSTED' : banner === 'wasted' ? 'WASTED' : '',
-    bannerSub: banner === 'busted' ? 'Released at SFPD Precinct · Wanted cleared' : banner === 'wasted' ? 'Recovered nearby · Wanted cleared' : '',
+    bannerTitle: banner === 'busted' ? 'BUSTED' : '',
+    bannerSub: banner === 'busted' ? 'Returning to a police station' : '',
     hitFlash: Math.max(0, Math.min(1, s.hitFlash)),
   }
 }
@@ -308,7 +308,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   bottom: max(18px, env(safe-area-inset-bottom));
-  width: var(--mm-w, min(164px, calc(100vw - 250px)));
+  width: var(--mm-w, min(188px, calc(calc(100vw / var(--hud-scale, 1)) - 250px)));
   height: 16px;
   display: flex;
   align-items: center;
@@ -456,7 +456,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 .police-hud .ph-banner[hidden] { display: none !important; }
 .police-hud .ph-banner-title {
-  font-size: clamp(46px, 9vmin, 88px);
+  font-size: clamp(46px, calc(9vmin / var(--hud-scale, 1)), 88px);
   font-weight: 900;
   letter-spacing: 0.14em;
   line-height: 1;
@@ -465,10 +465,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 .police-hud .ph-banner[data-kind="busted"] .ph-banner-title {
   color: #6ab0ff;
   text-shadow: 0 0 28px rgba(77, 141, 255, 0.75), 0 6px 24px rgba(0, 0, 0, 0.75);
-}
-.police-hud .ph-banner[data-kind="wasted"] .ph-banner-title {
-  color: #ff4d5e;
-  text-shadow: 0 0 28px rgba(255, 59, 74, 0.75), 0 6px 24px rgba(0, 0, 0, 0.75);
 }
 .police-hud .ph-banner-sub {
   font-size: 13px;
@@ -732,7 +728,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
     order: 25,
     iconSvg:
       '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M16 4l9 4v7.5c0 5.6-3.8 10.2-9 12.5-5.2-2.3-9-6.9-9-12.5V8l9-4z" fill="#4d8dff"/><path d="M16 9.5l1.6 3.3 3.6.5-2.6 2.5.6 3.6L16 17.7l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z" fill="#eef5ff"/></svg>',
-    mount(container) {
+    mount(container, ctx) {
       container.innerHTML = `
         <div class="fixer-app">
           <header><i aria-hidden="true">★</i><h2>SFPD Fixer</h2></header>
@@ -798,21 +794,26 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
             : s.stars > 4
               ? 'Too hot at 5★ (Respray or Evade)'
               : 'Call Fixer · Clear Wanted'
-        surrenderBtn.disabled = !wanted || s.phase === 'busted' || s.phase === 'wasted'
+        surrenderBtn.disabled = !wanted || s.phase === 'busted'
       }
 
       clearBtn.onclick = () => {
         const res = hooks.callFixer()
+        ctx?.sfx(res.ok ? 'scan' : 'spill')
         outEl.textContent = res.reason
         refresh()
       }
       garageBtn.onclick = async () => {
+        ctx?.sfx('tap')
         outEl.textContent = 'Finding nearest respray garage...'
         const res = await hooks.routeNearestGarage()
+        ctx?.sfx(res.ok ? 'order' : 'spill')
         outEl.textContent = res.ok ? `GPS routed to ${res.name ?? 'nearest garage'}.` : 'Map not ready yet.'
       }
       surrenderBtn.onclick = () => {
-        if (hooks.surrender()) outEl.textContent = 'Surrendering to SFPD...'
+        const ok = hooks.surrender()
+        ctx?.sfx(ok ? 'door' : 'spill')
+        if (ok) outEl.textContent = 'Surrendering to SFPD...'
         refresh()
       }
 

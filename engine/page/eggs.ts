@@ -50,6 +50,7 @@ import type { Crumbs } from './crumbs.ts'
 import type { Puffs } from './puffs.ts'
 import type { SfismEggKind } from './banner-fleet.ts'
 import { createBannerEggs } from './banner-eggs.ts'
+import { loadAudioPrefs, subscribeAudioPrefs, type AudioPrefs } from './sound/audio-prefs.ts'
 
 export interface EggsPage {
   device: GPUDevice
@@ -207,7 +208,7 @@ export function eggs(page: EggsPage) {
   const tell = (text: string) => { if (status.parentElement !== laidOn()) laidOn().append(status); status.textContent = text }
 
   // ── What is running, and the sky as it was before the first egg ──
-  let running: { egg: Egg; title?: string; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
+  let running: { egg: Egg; title?: string; picture: Picture | null; started: number; endsAt?: number; media?: HTMLVideoElement; youtube?: YouTubeSkylineSession; ytMeta?: { id: string; title: string; url: string; mode: 'egg' | 'iframe' }; abort?: AbortController; aspect?: number; blocked?: boolean; localMuted?: boolean; held?: boolean; waiting?: boolean; paused?: boolean } | null = null
   let fading: Picture | null = null
   let fadingYt: YouTubeSkylineSession | null = null
   let before: { hour: number | null; weather: Weather } | null = null
@@ -255,7 +256,7 @@ export function eggs(page: EggsPage) {
     // Its music is started inside the gesture, as a video is (`play`), and comes round again at its end. Its player is
     // the videos' own: Esc, “blue pill”, the phone again or Stop end it, and the music with it.
     const m = hasMedia ? element() : undefined
-    if (m) { m.muted = false; m.loop = true; void m.play().catch(() => {}) }
+    if (m) { syncEggMediaVolume(m); m.loop = true; void m.play().catch(() => {}) }
     const started = ++clock
     const current: NonNullable<typeof running> = { egg: 'matrix', picture: null, started: performance.now(), media: m }
     running = current
@@ -295,6 +296,26 @@ export function eggs(page: EggsPage) {
   // lets its sound play; its file comes after, whole, as a blob (a static host may not serve byte ranges).
   let media: HTMLVideoElement | null = null
   const files = new Map<string, Promise<string>>()
+  let currentAudioPrefs: AudioPrefs = loadAudioPrefs()
+  const syncEggMediaVolume = (m: HTMLVideoElement | null = media) => {
+    const hidden = typeof document !== 'undefined' && document.hidden
+    const gain = currentAudioPrefs.muted ? 0 : Math.max(0, Math.min(1, currentAudioPrefs.master * currentAudioPrefs.music))
+    const effMuted = Boolean(running?.localMuted || running?.blocked || currentAudioPrefs.muted || hidden)
+    if (running?.youtube) {
+      running.youtube.setVolume(gain)
+      running.youtube.setMuted(effMuted)
+    }
+    if (m) {
+      m.volume = gain
+      m.muted = effMuted
+    }
+    if (!player.hidden && (running?.media || running?.youtube)) showPlayer()
+  }
+  subscribeAudioPrefs((next) => {
+    currentAudioPrefs = next
+    syncEggMediaVolume()
+  })
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => syncEggMediaVolume())
   const element = () => {
     if (media) return media
     media = document.createElement('video')
@@ -304,6 +325,7 @@ export function eggs(page: EggsPage) {
     media.setAttribute('aria-hidden', 'true')
     media.style.display = 'none'
     document.body.append(media)
+    syncEggMediaVolume(media)
     media.addEventListener('ended', () => stop(false, true))
     return media
   }
@@ -342,7 +364,7 @@ export function eggs(page: EggsPage) {
   /** A tap again while its sound was held back: the sound, now. */
   const unblock = (current: NonNullable<typeof running>) => {
     current.blocked = false
-    current.media!.muted = false
+    syncEggMediaVolume(current.media ?? media)
     run(current)
     showPlayer()
     tell('Sound on.')
@@ -359,7 +381,7 @@ export function eggs(page: EggsPage) {
     if (running?.egg === egg && (running.title ?? TITLES(egg)) === label) return running.blocked ? unblock(running) : stop()
     stop(true, false, true)
     const m = element()
-    m.muted = false
+    syncEggMediaVolume(m)
     m.loop = false
     // Started inside the gesture before it has a file: some browsers let an element play sound later only if it was
     // first started from a tap.
@@ -465,6 +487,7 @@ export function eggs(page: EggsPage) {
     })
     current.youtube = session
     running = current
+    syncEggMediaVolume()
     march.screen.portal = true
     march.screen.sky = true
     page.setPortal?.(true)
@@ -485,7 +508,7 @@ export function eggs(page: EggsPage) {
     march.screen.portal = false
     page.setPortal?.(false)
     const m = element()
-    m.muted = false
+    syncEggMediaVolume(m)
     m.loop = false
     // Start inside the user gesture before the file arrives so sound & Web Audio Equalizer unlock on iOS/Chrome.
     wakeAudio()
@@ -780,21 +803,24 @@ export function eggs(page: EggsPage) {
   muteKey.addEventListener('click', () => {
     const yt = running?.youtube
     if (yt) {
-      const next = !yt.state.muted
+      const nextLocal = running!.blocked ? false : !(running!.localMuted ?? false)
+      running!.localMuted = nextLocal
       running!.blocked = false
-      yt.setMuted(next)
+      syncEggMediaVolume()
       showPlayer()
-      tell(next ? 'Muted.' : 'Sound on.')
+      tell(nextLocal ? 'Muted.' : currentAudioPrefs.muted ? 'Muted in Settings.' : 'Sound on.')
       return
     }
     if (!running?.media) return
     const m = running.media
-    m.muted = !m.muted
+    const nextLocal = running.blocked ? false : !(running.localMuted ?? false)
+    running.localMuted = nextLocal
     running.blocked = false
+    syncEggMediaVolume(m)
     // An unmute is a fresh tap: a video that started muted gets its sound here.
     if (!m.muted && m.paused && m.src && !running.paused && !running.waiting) run(running)
     showPlayer()
-    tell(m.muted ? 'Muted.' : 'Sound on.')
+    tell(nextLocal ? 'Muted.' : currentAudioPrefs.muted ? 'Muted in Settings.' : 'Sound on.')
   })
   pauseKey.addEventListener('click', () => {
     const r = running

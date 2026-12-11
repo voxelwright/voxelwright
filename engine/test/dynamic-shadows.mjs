@@ -10,7 +10,42 @@
 //           500-caster GPU performance via timestamp-query
 //
 //   node engine/test/dynamic-shadows.mjs [--headed]
+import { createHash } from 'node:crypto'
+import { packHeroMesh } from '../sf/hero-mesh.mjs'
 import { start } from './kit.mjs'
+
+const hmsAtlas = new Uint8Array(128 * 128 * 4)
+for (let i = 0; i < hmsAtlas.length; i += 4) hmsAtlas.set([128, 128, 128, 217], i)
+const hmsVerts = [], hmsTags = [], hmsIdx = []
+const addRoofQuad = (x0, x1, part) => {
+  // 2x2 subdivided slab (9 vertices, 8 triangles) so frontal crush bends the middle edge cleanly.
+  const xm = (x0 + x1) * 0.5
+  const base = hmsVerts.length / 8
+  const xs = [x0, xm, x1]
+  const zs = [0, 8, 16]
+  for (let zi = 0; zi < 3; zi++) {
+    for (let xi = 0; xi < 3; xi++) {
+      hmsVerts.push(xs[xi], 10, zs[zi], 0, 1, 0, xi * 0.5, zi * 0.5)
+      hmsTags.push(0, 0, 0, part)
+    }
+  }
+  for (let zi = 0; zi < 2; zi++) {
+    for (let xi = 0; xi < 2; xi++) {
+      const a = base + zi * 3 + xi
+      hmsIdx.push(a, a + 3, a + 4, a, a + 4, a + 1)
+    }
+  }
+}
+addRoofQuad(0, 16, 0)  // body half
+addRoofQuad(16, 32, 3) // detachable hood half
+const hmsBytes = packHeroMesh({
+  vertices: Float32Array.from(hmsVerts),
+  tags: Uint8Array.from(hmsTags),
+  ranges: Uint32Array.of(0, hmsIdx.length, 0, 0),
+  indices: Uint16Array.from(hmsIdx),
+  atlas: hmsAtlas,
+})
+const hmsSha = createHash('sha256').update(hmsBytes).digest('hex')
 
 const { url, page: open, check, finish } = await start()
 
@@ -21,9 +56,14 @@ try {
     contentType: 'text/html; charset=utf-8',
     body: '<!doctype html><html><head><meta charset="utf-8"><title>dynamic-shadows test</title></head><body></body></html>',
   }))
+  await page.route(`${url}/shadow-test-car.hms`, (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/octet-stream',
+    body: Buffer.from(hmsBytes),
+  }))
   await page.goto(`${url}/dynamic-shadows-test.html`)
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async ({ hmsSha, hmsLen }) => {
     const { openGpu, shader } = await import('/probe/gpu.ts')
     const {
       createDynamicShadows,
@@ -500,6 +540,80 @@ struct VsOut {
       }
     }
 
+    // ── TEST 5: HMS1 Mesh LOD Shadow Casters (#1141: vertex-only solid, partMask detach, cleaved planes) ──
+    const { createHeroRenderer } = await import('/page/hero-mesh.ts')
+    const { HERO_ALL_PARTS } = await import('/page/hero-limits.mjs')
+    const heroRenderer = await createHeroRenderer(device)
+    const hmsGrid = new Uint16Array(32 * 16 * 16)
+    hmsGrid.fill(1)
+    const hmsSkin = await heroRenderer.loadSkin('shadow-test-car', 1, {
+      descriptor: { version: 1, url: '/shadow-test-car.hms', sha256: hmsSha, byteLength: hmsLen },
+      baseline: { size: [32, 16, 16], kinds: hmsGrid },
+    })
+    const heroWorldMat = new Float32Array([
+      1, 0, 0, 0,
+      0, 1, 0, 0,
+      0, 0, 1, 0,
+      -16, 0, -8, 1, // places body x in [-16..0], hood x in [0..16], z in [-8..8], y = 10
+    ])
+    const runHeroShadowCheck = async (opts) => {
+      shadows.beginFrame()
+      shadows.updateView([0, 30, 0], [0, 1, 0])
+      const active = heroRenderer.castShadows(shadows, [{
+        skin: hmsSkin,
+        worldMat: heroWorldMat,
+        partMask: opts.partMask,
+        planes: opts.planes,
+        deform: opts.deform,
+      }])
+      const enc = device.createCommandEncoder()
+      shadows.render(enc, active ? (pass, cascade) => heroRenderer.recordShadow(pass, cascade) : undefined)
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+      const s = await evalProbes([
+        [[-8, 0, 0], UP],   // under body half (part 0)
+        [[8, 0, 0], UP],    // under hood half (part 3)
+        [[15.0, 0, 0], UP], // near front center of hood (x = 16 intact; pulls inward under frontal crumple)
+        [[40, 0, 0], UP],   // clear sunlit ground
+      ])
+      return { body: s[0], hood: s[1], frontEdge: s[2], lit: s[3], stats: heroRenderer.shadowStats() }
+    }
+    const { loadFineCore } = await import('/page/fine-core.ts')
+    await loadFineCore()
+    const { VehicleDeformation } = await import('/page/crash-field.ts')
+    const vdef = new VehicleDeformation()
+    const defBody = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { size: [32, 16, 16], com: [16, 0, 8] }, front: 0, maxCrushCells: 10 }
+    // Full-width frontal wall impacts pushing rest x = 32 inward (-X) across center and corners (with realistic 12-cell front crumple zone).
+    const cabin = { min: [4, 2, 2], max: [20, 14, 14] }
+    vdef.recordImpact(1, defBody, [16, 10, 0], [1, 0, 0], 300, 45000, cabin)
+    vdef.recordImpact(1, defBody, [16, 10, 0], [1, 0, 0], 300, 45000, cabin)
+    vdef.recordImpact(1, defBody, [16, 10, -7], [1, 0, 0], 300, 45000, cabin)
+    const crumpledDeform = vdef.recordImpact(1, defBody, [16, 10, 7], [1, 0, 0], 300, 45000, cabin)
+    const t5Intact = await runHeroShadowCheck({ partMask: HERO_ALL_PARTS })
+    const t5Crumpled = await runHeroShadowCheck({ partMask: HERO_ALL_PARTS, deform: crumpledDeform })
+    const t5Detached = await runHeroShadowCheck({ partMask: (HERO_ALL_PARTS & ~(1 << 3)) >>> 0 })
+    const t5Cleaved = await runHeroShadowCheck({ partMask: HERO_ALL_PARTS, planes: [[1, 0, 0, -16]] })
+    // Test 5e: Cascade 1 pure poly-mesh shadow at SF world coordinates (~42 m away, angled afternoon sun)
+    const c1Eye = [528000, 120, 685000]
+    const c1CarX = 528420, c1CarY = 100, c1CarZ = 685000
+    const c1Sun = [-0.754, 0.634, -0.169]
+    const c1WorldMat = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, c1CarX - 16, c1CarY, c1CarZ - 8, 1])
+    shadows.beginFrame()
+    shadows.updateView(c1Eye, c1Sun)
+    const c1Active = heroRenderer.castShadows(shadows, [{ skin: hmsSkin, worldMat: c1WorldMat, partMask: HERO_ALL_PARTS }])
+    const c1Enc = device.createCommandEncoder()
+    shadows.render(c1Enc, c1Active ? (pass, cascade) => heroRenderer.recordShadow(pass, cascade) : undefined)
+    device.queue.submit([c1Enc.finish()])
+    await device.queue.onSubmittedWorkDone()
+    // Shadow of roof at y = c1CarY + 10 cast along -c1Sun onto y = c1CarY lands at dx = +10 * 0.754 / 0.634 = +11.9, dz = +10 * 0.169 / 0.634 = +2.7
+    const c1Probes = await evalProbes([
+      [[c1CarX + 12, c1CarY, c1CarZ + 3], UP],  // cast shadow on ground from angled sun in Cascade 1
+      [[c1CarX - 40, c1CarY, c1CarZ], UP],      // sunlit ground
+    ])
+    const t5Cascade1 = { umbra: c1Probes[0], lit: c1Probes[1], stats: heroRenderer.shadowStats() }
+    hmsSkin.release()
+    heroRenderer.destroy()
+
     // Cleanup all resources.
     shadows.destroy()
     metaBuf.destroy()
@@ -539,8 +653,9 @@ struct VsOut {
         gpuC0Ms,
         gpuC1Ms,
       },
+      t5: { intact: t5Intact, crumpled: t5Crumpled, detached: t5Detached, cleaved: t5Cleaved, cascade1: t5Cascade1 },
     }
-  })
+  }, { hmsSha, hmsLen: hmsBytes.byteLength })
 
   // ── Assertions ─────────────────────────────────────────────────────────────
   check(result.faults.length === 0, `zero WebGPU faults (${result.faults.length})`)
@@ -576,6 +691,21 @@ struct VsOut {
     `Test 4 Cascade 1 (${(0.062 * result.t4.R1).toFixed(1)} m of ${result.t4.R1 / 10} m) & outer fade (${(0.125 * result.t4.R1).toFixed(1)} m): umbra=${result.t4.c1Umbra.toFixed(4)}, lit=${result.t4.c1Lit.toFixed(4)}, outside=${result.t4.outsideC1.toFixed(4)}`)
   check(result.t4.benchCasters === 500 && (!result.canTime || (result.t4.gpuTotalMs !== null && result.t4.gpuTotalMs > 0)),
     `Test 4 GPU performance (500 OBB casters, 2x1024^2): ${result.t4.gpuTotalMs !== null ? `${result.t4.gpuTotalMs.toFixed(3)} ms total (C0=${result.t4.gpuC0Ms.toFixed(3)} ms, C1=${result.t4.gpuC1Ms.toFixed(3)} ms)` : 'timestamp-query unavailable'}`)
+
+  // Test 5 (#1141 HMS1 mesh shadow caster)
+  check(result.t5.intact.body < 0.05 && result.t5.intact.hood < 0.05 && result.t5.intact.frontEdge < 0.05 && result.t5.intact.lit > 0.99
+    && result.t5.intact.stats.solidDraws > 0 && result.t5.intact.stats.carvedDraws === 0,
+    `Test 5a HMS1 intact mesh shadow (vertex-only solid): body=${result.t5.intact.body.toFixed(4)}, hood=${result.t5.intact.hood.toFixed(4)}, frontEdge=${result.t5.intact.frontEdge.toFixed(4)}, lit=${result.t5.intact.lit.toFixed(4)}, solidDraws=${result.t5.intact.stats.solidDraws}, carvedDraws=${result.t5.intact.stats.carvedDraws}`)
+  check(result.t5.crumpled.body < 0.05 && result.t5.crumpled.frontEdge > 0.70 && result.t5.crumpled.stats.solidDraws > 0 && result.t5.crumpled.stats.carvedDraws === 0,
+    `Test 5b HMS1 crumpled mesh shadow (shared deformation on vertex-only solid): body=${result.t5.crumpled.body.toFixed(4)}, frontEdge=${result.t5.crumpled.frontEdge.toFixed(4)} (pulled back from ${result.t5.intact.frontEdge.toFixed(4)}), solidDraws=${result.t5.crumpled.stats.solidDraws}`)
+  check(result.t5.detached.body < 0.05 && result.t5.detached.hood > 0.99 && result.t5.detached.lit > 0.99
+    && result.t5.detached.stats.solidDraws > 0 && result.t5.detached.stats.carvedDraws === 0,
+    `Test 5c HMS1 detached-panel shadow (partMask, vertex-only solid): body=${result.t5.detached.body.toFixed(4)}, hood=${result.t5.detached.hood.toFixed(4)}, solidDraws=${result.t5.detached.stats.solidDraws}`)
+  check(result.t5.cleaved.body > 0.99 && result.t5.cleaved.hood < 0.05 && result.t5.cleaved.lit > 0.99
+    && result.t5.cleaved.stats.carvedDraws > 0 && result.t5.cleaved.stats.solidDraws === 0,
+    `Test 5d HMS1 cleaved mesh shadow (analytic planes): body=${result.t5.cleaved.body.toFixed(4)}, hood=${result.t5.cleaved.hood.toFixed(4)}, carvedDraws=${result.t5.cleaved.stats.carvedDraws}`)
+  check(result.t5.cascade1.umbra < 0.05 && result.t5.cascade1.lit > 0.99 && result.t5.cascade1.stats.solidDraws === 1,
+    `Test 5e HMS1 Cascade 1 far shadow (42 m at SF coords, angled sun): umbra=${result.t5.cascade1.umbra.toFixed(4)}, lit=${result.t5.cascade1.lit.toFixed(4)}, solidDraws=${result.t5.cascade1.stats.solidDraws}`)
 
   await finish('dynamic-shadows')
 } catch (err) {

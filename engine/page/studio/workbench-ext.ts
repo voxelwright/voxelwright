@@ -211,7 +211,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
             for (const [id, label] of [['suv', 'SUV (Richter K3)'], ['saloon', 'Saloon (Marconi 3)']] as const) {
               const b = el('button', `st-btn sm ${asset?.id === id ? 'on' : ''}`, label)
               b.onclick = () => {
-                void wb.load({ id, url: `/workbench/asset/${id}.json?t=${Date.now()}`, provenanceUrl: `/workbench/asset/${id}.json` })
+                void wb.load({ id, url: `/workbench/asset/${id}.json?t=${Date.now()}` })
                   .then(() => wb.setCamera('three-quarter'))
                   .then(render)
                   .catch((err) => { statusOut.textContent = String(err) })
@@ -693,7 +693,7 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
           }
           if (act === 'setHuskDisplay') {
             if (!wb.setHuskDisplay) throw new Error('The husk car view is only available on ?stage=workbench')
-            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined)
+            const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined, Boolean(params.reload))
             return { huskDisplay: active }
           }
           return wb.action(act, params)

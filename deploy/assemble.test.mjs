@@ -26,6 +26,8 @@ test('assemble separates the personal site from the public realm', (t) => {
   const realm = `<html><head><title>San Francisco</title><link rel="icon" href="data:,"></head><body data-egg-media><script>${loader}</script><script type="application/json">{"to":"/blog/"}</script><script type="module" src="../page/main.js"></script></body></html>`
   put('realm/sf/index.html', realm)
   put('realm/sf/eggs/clip.mp4', 'clip')
+  put('realm/sf/husk/rove.bin', 'HSK1desk')
+  put('realm/sf/husk/rove.phone.bin', 'HSK1phone')
   put('realm/sf/races/courses.json', '{}')
   put('realm/sf/releases/p/manifest.json', '{"version":1}')
   put('realm/sf/releases/p/manifest.json.br', 'compressed release')
@@ -81,6 +83,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   assert.doesNotMatch(read('dist-world/404.html'), /<script/)
   assert.match(read('dist-world/index.html'), /<body data-egg-media>/)
   assert.equal(read('dist-world/eggs/clip.mp4'), 'clip')
+  assert.equal(read('dist-world/husk/rove.bin'), 'HSK1desk')
+  assert.equal(read('dist-world/husk/rove.phone.bin'), 'HSK1phone')
+  assert.match(read('dist-world/_headers'), /\/husk\/\*\n  Cache-Control: public, max-age=86400/)
   assert.equal(read('dist-world/releases/p/manifest.json'), '{"version":1}')
   assert.equal(read('dist-world/releases/p/manifest.json.br'), 'compressed release')
   assert.equal(existsSync(join(root, 'dist-world/releases/p/tiles/0/1_2.bay')), false, 'plain .bay skipped when .br exists')
@@ -131,6 +136,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   // security headers on everything; the CSP allows the page's inline scripts by hash and nothing inline otherwise
   const headers = read('dist-world/_headers')
   const all = headers.slice(headers.indexOf('/*\n'), headers.indexOf('/current.json'))
+  // The stored .br copies are static assets (#1113): they get the caching the Worker gives their plain addresses.
+  assert.match(headers, /^\/releases\/\*\n {2}Cache-Control: public, max-age=31536000, immutable$/m)
+  assert.match(headers, /^\/bay\/\*\n {2}Cache-Control: public, max-age=86400, stale-while-revalidate=604800$/m)
   const sha = (text) => `'sha256-${createHash('sha256').update(text).digest('base64')}'`
   const csp = all.match(/^ {2}Content-Security-Policy: (.+)$/m)[1]
   const gate = /<script>(\(function startRealm[\s\S]*?)<\/script>/.exec(index)?.[1]
@@ -221,7 +229,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     assert.equal(world.name, 'voxelwright')
     assert.deepEqual(world.domains, ['voxels.world', 'www.voxels.world', 'voxelwright.world', 'www.voxelwright.world'])
     assert.equal(world.entrypoint, './world-worker.mjs')
-    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '/weather', '/api/feedback', '/api/admin/*'])
+    assert.deepEqual(world.assets.runWorkerFirst, ['/releases/*', '/bay/*', '!/releases/*.br', '!/bay/*.br', '/weather', '/api/feedback', '/api/admin/*'])
     assert.equal(world.env.ASSETS.type, 'assets')
     assert.equal(world.env.FEEDBACK_DB.type, 'd1')
     assert.equal(world.env.FEEDBACK_DB.id, '3b394a2f-5733-4822-bc01-3be5bfc7e57d')
@@ -240,6 +248,8 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
     const publishScript = readFileSync(new URL('./publish.sh', import.meta.url), 'utf8')
     assert.match(publishScript, /publish voxelwright world https:\/\/voxels\.world dist-world/)
     assert.match(publishScript, /publish voxelwright-dev world-dev https:\/\/dev\.voxels\.world dist-world-dev/)
+    // Both realm Workers must show they can take a bug report before the deploy counts (#1187).
+    assert.match(publishScript, /--data '\{\}' "\$origin\/api\/feedback"[\s\S]*\n    \[\[ "\$status" == 400 \|\| "\$status" == 429 \]\]\n/)
   } finally {
     if (prevFeedbackStorage === undefined) delete process.env.FEEDBACK_STORAGE
     else process.env.FEEDBACK_STORAGE = prevFeedbackStorage
@@ -248,7 +258,7 @@ test('cloudflare.config.ts deploys zahynailo as assets-only and voxelwright with
   }
 })
 
-test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 and deploy.yml splits push vs manual prod release', async () => {
+test('cloudflare.config.ts world-dev binds its own feedback D1, never prod D1/R2, and deploy.yml splits push vs manual prod release', async () => {
   const prevDbId = process.env.DEV_FEEDBACK_DB_ID
   const prevDbName = process.env.DEV_FEEDBACK_DB_NAME
   const prevR2 = process.env.FEEDBACK_R2
@@ -263,9 +273,20 @@ test('cloudflare.config.ts world-dev isolates dev.voxels.world from prod D1/R2 a
     assert.deepEqual(devWorker.domains, ['dev.voxels.world'])
     assert.equal(devWorker.workersDev, false)
     assert.equal(devWorker.entrypoint, './world-worker.mjs')
-    assert.equal(devWorker.env.FEEDBACK_DB, undefined)
+    // Dev takes bug reports with nothing configured (#1187), into a database that is not production's.
+    const prodWorker = (await cloudflareConfig({ mode: 'world', isPreview: false })).worker
+    assert.equal(devWorker.env.FEEDBACK_DB.type, 'd1')
+    assert.equal(devWorker.env.FEEDBACK_DB.name, 'voxelwright-feedback-dev')
+    assert.match(devWorker.env.FEEDBACK_DB.id, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+    assert.notEqual(devWorker.env.FEEDBACK_DB.id, prodWorker.env.FEEDBACK_DB.id)
     assert.equal(devWorker.env.FEEDBACK_R2, undefined)
     assert.equal(devWorker.env.AI.type, 'ai')
+
+    // The deploy workflow passes unset repository variables as empty strings.
+    process.env.DEV_FEEDBACK_DB_ID = ''
+    process.env.DEV_FEEDBACK_DB_NAME = ''
+    const devWithEmptyVars = (await cloudflareConfig({ mode: 'world-dev', isPreview: false })).worker
+    assert.deepEqual(devWithEmptyVars.env.FEEDBACK_DB, devWorker.env.FEEDBACK_DB)
 
     process.env.DEV_FEEDBACK_DB_ID = 'dev-d1-uuid'
     process.env.DEV_FEEDBACK_DB_NAME = 'voxelwright-feedback-dev'

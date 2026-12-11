@@ -21,7 +21,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here } from './kit.mjs'
 import { CHASE_ROUTE } from '../page/intro/chase-route.ts'
-import { ENGINE_FIRE } from '../page/deform.ts'
+import { ENGINE_FIRE } from '../page/crash-field.ts'
 import { hudFaults } from './intro-hud.mjs'
 import { HANDOVER_M, M, PACK, PURSUIT_SPEED, ROADBLOCK_M, RETRY_M, k3Lane, laneOffset } from '../page/intro/chase.ts'
 

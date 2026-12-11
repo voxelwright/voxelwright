@@ -3,7 +3,7 @@ import { HERO_ALL_PARTS, HERO_PART_ID } from './hero-limits.mjs'
 import type { HeroChart, HeroCrop, HeroDescriptor, HeroInstance, HeroPlane, HeroSkin, HeroSurfaceMaskDescriptor } from './hero-mesh.ts'
 import { parseHeroLamps, parseHeroLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { palette } from './march.ts'
-import { CUT_PLANE } from './skin-clip.ts'
+import { coarsePlaneFromSkinClip, coarsePlaneToHeroPlane, detachedPanelsPartMask, PANEL_PART_MASKS, panelPartMask } from './vehicle-damage.ts'
 import type { SkinClip } from './told.ts'
 import type { Piece } from './pieces.ts'
 import type { FootProfile, WheelProfile } from './wheel-carve.ts'
@@ -83,6 +83,12 @@ export interface VehicleHero {
   lod1Charts?: readonly HeroChart[]
   /** The LOD0's per-pixel paint/trim, shut-line and gloss-trim mask (`record.heroSurfaceMask`). */
   surfaceMask?: HeroSurfaceMaskDescriptor
+  /** HMS1 rest-grid dimensions (`size`, `per`, `low`) read from record metadata without decoding 2.5 cm fine voxel runs (#1141). */
+  restBox?: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] }
+  /** Authored fine-rest subdivision per coarse cell (default 4), preserved across shared spawn fallback (#1151). */
+  finePer?: number
+  /** Authored fine-rest origin offset in coarse cells (default `[0, 0, 0]`), preserved across shared spawn fallback (#1151). */
+  fineLow?: readonly [number, number, number]
 }
 
 const SUB_SLOTS: readonly string[] = ['cockpit', 'engineBay', 'rim', 'boltOn'] satisfies readonly HeroSubMeshSlot[]
@@ -186,12 +192,24 @@ export function parseHeroWheels(feet: unknown, url: string): WheelProfile | unde
   return { feet: feet as FootProfile[] }
 }
 
+/** Validate `record.heroRestBox` (`{ size, per, low }`); anything malformed throws rather than silently falling back (#1213). */
+export function parseHeroRestBox(raw: unknown, url: string): VehicleHero['restBox'] {
+  if (raw === undefined) return undefined
+  const fail = (why: string) => new Error(`Invalid heroRestBox for ${url}: ${why}`)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw fail('not an object')
+  const { size, per, low } = raw as Record<string, unknown>
+  if (!Array.isArray(size) || size.length !== 3 || !size.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)) throw fail('size')
+  if (typeof per !== 'number' || !Number.isFinite(per) || per <= 0) throw fail('per')
+  if (!Array.isArray(low) || low.length !== 3 || !low.every(n => typeof n === 'number' && Number.isFinite(n))) throw fail('low')
+  return { size: [size[0], size[1], size[2]], per, low: [low[0], low[1], low[2]] }
+}
+
 /**
  * The hero of a car record `url` holds, in `paint` (every caller names it, so no spawn path forgets the livery rule),
  * finished as `heroPaintFinish` says from `outside`, the cells of its outside look as spawned (undefined when the
  * caller has none: a plain paint then keeps the hero's own white unless it is a named OEM finish).
  */
-export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
+export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: readonly HeroChart[]; mechanical?: unknown; heroWheels?: unknown; heroSubMeshes?: unknown; heroCockpit?: unknown; heroLod1?: unknown; heroLod1Charts?: unknown; heroSurfaceMask?: unknown; heroLivery?: unknown; heroLamps?: unknown; heroRestBox?: unknown }, url: string, paint: HeroPaint, outside: ArrayLike<number> | undefined): VehicleHero | undefined {
   if (doc.heroMesh === undefined) return undefined
   const descriptor = doc.heroMesh
   if (!descriptor || typeof descriptor.url !== 'string' || descriptor.url !== `${descriptor.sha256}.hms`) {
@@ -213,8 +231,10 @@ export function vehicleHero(doc: { heroMesh?: HeroDescriptor; heroCharts?: reado
   }
   const livery = parseHeroLivery(doc.heroLivery, url)
   const lamps = parseHeroLamps(doc.heroLamps, url)
+  const restBox = parseHeroRestBox(doc.heroRestBox, url)
   return { descriptor: { ...descriptor, url: new URL(descriptor.url, base).href }, ...(surfaceMask ? { surfaceMask } : {}),
     ...heroAppearance(livery, paint, outside), ...(livery ? { livery } : {}), ...(lamps ? { lamps } : {}),
+    ...(restBox ? { restBox } : {}),
     charts: doc.heroCharts, mechanical: doc.mechanical, wheels, ...(subMeshes?.length ? { subMeshes } : {}), ...(cockpit ? { cockpit } : {}),
     ...(lod1 ? { lod1, lod1Charts: doc.heroLod1Charts as HeroChart[] } : {}) }
 }
@@ -234,10 +254,28 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
     throw new Error('Invalid hero mechanical ownership')
   }
   const stride = Math.ceil(size[2] / 8)
+  const expected = size[0] * size[1] * stride
   const encoded = Uint8Array.from(atob(bits), c => c.charCodeAt(0))
-  const decoded = new Uint8Array(await new Response(new Blob([encoded]).stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer())
-  if (decoded.length !== size[0] * size[1] * stride) throw new Error('Invalid hero mechanical bitset length')
+  const reader = new Blob([encoded]).stream()
+    .pipeThrough(new DecompressionStream('deflate-raw'))
+    .getReader()
+  const decoded = new Uint8Array(expected)
+  let offset = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (offset + value.byteLength > expected) {
+        await reader.cancel().catch(() => {})
+        throw new Error('Invalid hero mechanical bitset length')
+      }
+      decoded.set(value, offset)
+      offset += value.byteLength
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (offset !== expected) throw new Error('Invalid hero mechanical bitset length')
   return (x, y, z) => {
     x -= low[0]; y -= low[1]; z -= low[2]
     return x >= 0 && y >= 0 && z >= 0 && x < size[0] && y < size[1] && z < size[2]
@@ -248,32 +286,14 @@ export async function mechanicalOwnership(data: unknown, extent: V3): Promise<(x
 export interface HeroOwnership {
   readonly size: V3
   readonly kinds: Uint16Array
+  /** Origin of `kinds` in the same rest-box coarse/fine frame as `hero.live.origin` (defaults to `[0, 0, 0]`). */
+  readonly origin?: V3
   readonly exteriorAir?: Uint8Array
   readonly cabinSill?: number
   readonly mechanical: (x: number, y: number, z: number) => boolean
 }
 
-/** Map breakaway `panelIdx` (0..5 in `skin-clip.ts`) to `HERO_PART_ID` bitmasks. */
-export const PANEL_PART_MASKS = [
-  1 << HERO_PART_ID.FRONT_BUMPER,                                // 0: frontBumper
-  1 << HERO_PART_ID.REAR_BUMPER,                                 // 1: rearBumper
-  1 << HERO_PART_ID.HOOD,                                        // 2: hood
-  1 << HERO_PART_ID.TAILGATE,                                    // 3: trunk / tailgate
-  (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_RL),     // 4: doorL
-  (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RR),     // 5: doorR
-] as const
-
-export function panelPartMask(panelIdx: number): number {
-  return PANEL_PART_MASKS[panelIdx] ?? 0
-}
-
-export function detachedPanelsPartMask(detachedBits: number): number {
-  let mask = 0
-  for (let p = 0; p < PANEL_PART_MASKS.length; p++) {
-    if ((detachedBits & (1 << p)) !== 0) mask |= PANEL_PART_MASKS[p]
-  }
-  return mask >>> 0
-}
+export { detachedPanelsPartMask, PANEL_PART_MASKS, panelPartMask }
 
 /** A sub-mesh skin forked for one piece, beside the piece's exterior skin. */
 export interface WornHeroSub {
@@ -356,32 +376,8 @@ export function selectHeroSkin(hero: Pick<WornHero, 'skin' | 'lod1' | 'hulk' | '
 
 /** Convert an island's coarse slit to an inward plane in the original fine rest grid. */
 export function clipHeroPlane(clip: SkinClip, shift: V3, per: number): HeroPlane | undefined {
-  if (clip.cutKind !== CUT_PLANE) return undefined
-  const [x, y, z, nx, ny, nz] = clip.params
-  const length = Math.hypot(nx, ny, nz)
-  if (!Number.isFinite(x + y + z + length) || length <= 1e-8) return undefined
-  const ux = nx / length, uy = ny / length, uz = nz / length
-  const half = Math.max(0, clip.params[6] ?? 0)
-  let side = 1
-  if (half > 0) {
-    // An oblique cut can leave an island whose bounding box straddles
-    // the slit. Use occupied coarse cell centers to find its side.
-    const [w, , d] = clip.size
-    const [ox, oy, oz] = clip.off
-    const offset = (ox + .5 - x)*ux + (oy + .5 - y)*uy + (oz + .5 - z)*uz
-    let signedSum = 0
-    for (let word = 0; word < clip.mask.length; word++) {
-      let bits = clip.mask[word]
-      while (bits !== 0) {
-        const i = word * 32 + 31 - Math.clz32(bits & -bits)
-        signedSum += offset + (i % w)*ux + Math.floor(i / (w*d))*uy + (Math.floor(i/w) % d)*uz
-        bits &= bits - 1
-      }
-    }
-    if (signedSum < 0) side = -1
-  }
-  return [side*ux, side*uy, side*uz,
-    -per * (side * ((x-shift[0])*ux + (y-shift[1])*uy + (z-shift[2])*uz) + half)]
+  const coarse = coarsePlaneFromSkinClip(clip)
+  return coarse ? coarsePlaneToHeroPlane(coarse, shift, per) : undefined
 }
 
 export interface HeroFaceCoverer {
@@ -492,25 +488,126 @@ export function heroFaceCovered(piece: Piece, x: number, y: number, z: number, a
   return !exteriorAir || exteriorAir[neighbor] !== 0 || y >= (cabinSill ?? 0)
 }
 
+/** Unpack a coarse 10 cm `SKIN_CLIP` bitmask into a byte occupancy array (`0` or `1`) in O(coarseCells) (#1141). */
+export function unpackCoarseMask(maskBits: Uint32Array, size: V3): Uint8Array<ArrayBuffer> {
+  const n = size[0] * size[1] * size[2]
+  const out = new Uint8Array(n)
+  for (let word = 0; word < maskBits.length; word++) {
+    let bits = maskBits[word]
+    const base = word * 32
+    while (bits !== 0) {
+      const bit = 31 - Math.clz32(bits & -bits)
+      const i = base + bit
+      if (i < n) out[i] = 1
+      bits &= bits - 1
+    }
+  }
+  return out
+}
+
+/** Cropped 10 cm coarse occupancy grid positioned in rest-box coarse units (`origin = clip.off - shift`, #1148). */
+export interface CoarseOccupancyGrid {
+  readonly kinds: Uint16Array
+  readonly size: V3
+  readonly origin: V3
+}
+
+/** Output of `remapCoarseClip`: cropped coarse material kinds aligned to the vehicle's uncropped rest frame. */
+export interface RemapCoarseClipResult {
+  readonly kinds: Uint16Array<ArrayBuffer>
+  readonly size: [number, number, number]
+  readonly origin: [number, number, number]
+  readonly anySolid: boolean
+}
+
 /**
- * The piece's hero occupancy is now `kinds`. `from` is the array `knownDirty` was measured from: on a first revision
- * cut from the intact kinds (`hero.original.kinds`, uncropped), the box goes with it as `base`, so a renderer that
- * filled those kinds ahead (`HeroRenderer.warmLive`) sends only the box (#958).
+ * Remaps one coarse 10 cm `SKIN_CLIP` bitmask into a cropped `CoarseOccupancyGrid` anchored in the original rest frame
+ * (`origin = clip.off - shift`), copying material kinds from `prev` (which lives in that same rest-box coarse frame)
+ * so repeated intersecting cuts keep exact rest-space backing registration (`#1148`).
+ * Cells inside `prev`'s bounds preserve `prev`'s material kind (including zeroed client-shattered glass); solid mask
+ * bits outside `prev`'s bounds or when `prev` is absent take `fallbackKind` (default `12` / steel).
  */
-export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, knownDirty?: HeroCrop['dirty'], from?: ArrayLike<number>) {
+export function remapCoarseClip(
+  clip: Pick<SkinClip, 'mask' | 'off' | 'size'>,
+  shift: V3,
+  prev?: CoarseOccupancyGrid,
+  fallbackKind = 12,
+): RemapCoarseClipResult {
+  const [mw, mh, md] = clip.size
+  const origin: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
+  if (mw <= 0 || mh <= 0 || md <= 0) {
+    return { kinds: new Uint16Array(0), size: [Math.max(0, mw), Math.max(0, mh), Math.max(0, md)], origin, anySolid: false }
+  }
+  const coarseMask = unpackCoarseMask(clip.mask, clip.size)
+  const kinds = new Uint16Array(mw * mh * md)
+  const prevKinds = prev?.kinds
+  const prevSize = prev?.size
+  const prevOrigin = prev?.origin
+  const hasPrev = Boolean(prevKinds && prevSize && prevOrigin && prevKinds.length === prevSize[0] * prevSize[1] * prevSize[2])
+  const pw = hasPrev ? prevSize![0] : 0
+  const ph = hasPrev ? prevSize![1] : 0
+  const pd = hasPrev ? prevSize![2] : 0
+  const dx = hasPrev ? Math.round(origin[0] - prevOrigin![0]) : 0
+  const dy = hasPrev ? Math.round(origin[1] - prevOrigin![1]) : 0
+  const dz = hasPrev ? Math.round(origin[2] - prevOrigin![2]) : 0
+  let anySolid = false
+  for (let y = 0; y < mh; y++) {
+    const py = y + dy
+    const yIn = hasPrev && py >= 0 && py < ph
+    const srcY = py * pd
+    for (let z = 0; z < md; z++) {
+      const pz = z + dz
+      const yzIn = yIn && pz >= 0 && pz < pd
+      const dstRow = (y * md + z) * mw
+      const srcRow = (srcY + pz) * pw
+      for (let x = 0; x < mw; x++) {
+        if (!coarseMask[dstRow + x]) continue
+        if (yzIn) {
+          const px = x + dx
+          if (px >= 0 && px < pw) {
+            const k = prevKinds![srcRow + px]
+            if (!k) continue
+            kinds[dstRow + x] = k
+            anySolid = true
+            continue
+          }
+        }
+        if (fallbackKind !== 0) {
+          kinds[dstRow + x] = fallbackKind
+          anySolid = true
+        }
+      }
+    }
+  }
+  return { kinds, size: [mw, mh, md], origin, anySolid }
+}
+
+/**
+ * The piece's hero occupancy is now `kinds`. Supports both coarse 10 cm occupancy (`scale = 1 / per`,
+ * `originOverride = clip.off - shift`, #1141) and legacy 1:1 occupancy grids.
+ */
+export function updateHeroOccupancy(
+  piece: Piece,
+  kinds: ArrayLike<number>,
+  size: V3,
+  knownDirty?: HeroCrop['dirty'],
+  from?: ArrayLike<number>,
+  scale?: number,
+  originOverride?: V3,
+) {
   const hero = piece.hero
   if (!hero || (!hero.live && kinds === hero.original.kinds)) return
-  const origin = piece.texOffset ?? [0, 0, 0]
+  const origin: V3 = originOverride ?? piece.texOffset ?? [0, 0, 0]
   const prev = hero.live
-  if (prev?.kinds === kinds && prev.origin === origin) return
+  if (prev?.kinds === kinds && prev.origin.every((n, i) => n === origin[i]) && prev.scale === scale) return
   let dirty: HeroCrop['dirty']
   if (!prev && knownDirty && from === hero.original.kinds && origin.every(n => n === 0)
       && size.every((n, i) => n === hero.original.size[i])) {
-    hero.live = { kinds, size, origin, revision: 1, dirty: knownDirty, base: from }
+    hero.live = { kinds, size, origin, ...(scale !== undefined ? { scale } : {}), revision: 1, dirty: knownDirty, base: from }
     return
   }
   const before = prev?.kinds
-  if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i])) {
+  if (before && prev.size.every((n, i) => n === size[i]) && prev.origin.every((n, i) => n === origin[i]) && prev.scale === scale) {
     if (knownDirty) {
       dirty = knownDirty
     } else {
@@ -526,7 +623,7 @@ export function updateHeroOccupancy(piece: Piece, kinds: Uint16Array, size: V3, 
       dirty = { low, size: [high[0] - low[0] + 1, high[1] - low[1] + 1, high[2] - low[2] + 1] }
     }
   }
-  hero.live = { kinds, size, origin, revision: (prev?.revision ?? 0) + 1, dirty }
+  hero.live = { kinds, size, origin, ...(scale !== undefined ? { scale } : {}), revision: (prev?.revision ?? 0) + 1, dirty }
 }
 
 /**
@@ -573,16 +670,21 @@ export function heroInstance(piece: HeroPosed, origin: V3, lod?: HeroLodOptions)
   const mask = piece.lampMask ?? [1, 1, 1, 1]
   const head = lamps?.[2] ?? 0, tail = lamps?.[0] ?? 0, reverse = lamps?.[1] ?? 0
   const running = piece.charred || piece.parked ? 0 : 0.23
-  const damaged = !piece.charred && (piece.deform?.dentCount ?? 0) > 0
+  const damaged = !piece.charred && (piece.deform?.impactCount ?? 0) > 0
   const lampOut = (idx: number, base: number) => (damaged && mask[idx] < 0.05 ? -1.0 : base * mask[idx])
   let zone = 0
   const crack = piece.deform?.glassCrack
   if (crack) for (let i = 1; i < crack.length; i++) if (crack[i] > crack[zone]) zone = i
   const center = piece.cracks?.[zone]
   const skin = lod ? selectHeroSkin(hero, lod) : hero.skin
+  const coarse = skin === hero.lod1
+  const hasCockpit = hasHeroCockpit(hero)
+  const openCabin = Boolean(lod?.insideCabin || hero.hulk || hero.ejected || piece.charred || hero.planes.length > 0
+    || ((hero.partMask ?? DOOR_BITS) & DOOR_BITS) !== DOOR_BITS)
   return {
-    // The coarse skin has no cabin behind its panes: they draw as opaque smoked glass, never see-through.
-    skin, opaqueGlass: skin === hero.lod1, wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
+    // A coarse far skin or a closed intact hero with no cockpit sub-mesh has nothing behind its panes:
+    // draw dark smoked privacy glass instead of a see-through void onto the road (#584, #1137).
+    skin, coarse, opaqueGlass: coarse || (!hasCockpit && !openCabin), wrecked: !!hero.hulk || !!piece.charred, ...(piece.strobes !== undefined ? { strobes: piece.strobes } : {}), worldMat: [...a, 0, ...b, 0, ...c, 0, ...translate, 1], deform: piece.deform,
     deformOrigin: crop, live: hero.live, planes: hero.planes, ejected: hero.ejected, hasEngineBay: hasHeroEngineBay(hero), partMask: hero.partMask, frontZ: hero.front >= 2, frontNegative: (hero.front & 1) !== 0,
     // A plain paint hides the livery's own kit (light bar, strobes); its grille and plates stay the car's.
     ...(hero.livery ? { livery: hero.livery, liveryOn: !!hero.liveryOn,
@@ -603,21 +705,25 @@ export interface HeroSubMeshLod {
   readonly slicedOrWreck: boolean
 }
 
-/** Default distance (world cells) inside which a cabin assembly shows through closed windows. */
-export const HERO_CABIN_SUB_DIST = 90
+/**
+ * Default distance (world cells) inside which a cabin assembly shows through closed windows: the whole near skin's
+ * reach, since its glass is see-through until the coarse far skin takes over with opaque panes (#1214). At 9 m the
+ * seats vanished while the car was still plainly see-through, leaving the driver floating in an empty shell.
+ */
+export const HERO_CABIN_SUB_DIST = HERO_LOD1_DIST
 
 /** Pure LOD rule for one mounted sub-mesh. */
 export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visibility' | 'maxDistCells'>, lod: HeroSubMeshLod): boolean {
   switch (sub.visibility ?? 'always') {
     case 'engineBay': return lod.hoodOpen || lod.slicedOrWreck
-    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
+    case 'cabin': return lod.insideCabin || lod.doorsOpen || lod.slicedOrWreck || lod.cameraDistCells <= (sub.maxDistCells ?? HERO_CABIN_SUB_DIST)
     case 'always':
     case 'wheel': return lod.cameraDistCells <= (sub.maxDistCells ?? Infinity)
   }
 }
 
 const HOOD_BIT = 1 << HERO_PART_ID.HOOD
-const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+export const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
 
 function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
   const out = new Array<number>(16)
@@ -635,6 +741,57 @@ function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
  * from `eye` (world cells), the hood and doors from the parent's hidden parts, and slicing from its planes. While the
  * exterior draws its coarse far skin (`selectHeroSkin` with the same distance, cabin and `forceLod`) it carries none.
  */
+const structuralCarveCache = new WeakMap<HeroCrop, { readonly rev: number; readonly orig: Uint16Array | undefined; readonly carved: boolean }>()
+
+/**
+ * True when `hero.live` has removed at least one non-glass (`(kind & 15) !== 11`) structural body cell from
+ * `hero.original`. Shattering glass alone (`breakWindow`) creates `hero.live` without opening the body shell, so
+ * engine-bay sub-meshes stay hidden behind an intact closed hood (#1146).
+ */
+function heroHasStructuralCarve(hero: WornHero): boolean {
+  const live = hero.live
+  if (!live) return false
+  const orig = hero.original
+  const origKinds = orig?.kinds
+  const cached = structuralCarveCache.get(live)
+  if (cached && cached.rev === live.revision && cached.orig === origKinds) return cached.carved
+  let carved = false
+  if (!origKinds?.length || !orig?.size) {
+    carved = true
+  } else {
+    const [ow, oh, od] = orig.size
+    const [lw, lh, ld] = live.size
+    const [oox, ooy, ooz] = orig.origin ?? [0, 0, 0]
+    const ox = Math.round(live.origin[0] - oox), oy = Math.round(live.origin[1] - ooy), oz = Math.round(live.origin[2] - ooz)
+    if (ow === lw && oh === lh && od === ld && ox === 0 && oy === 0 && oz === 0) {
+      for (let i = 0; i < origKinds.length; i++) {
+        const k = origKinds[i]
+        if (k !== 0 && (k & 15) !== 11 && live.kinds[i] === 0) { carved = true; break }
+      }
+    } else {
+      const oSlice = ow * od, lSlice = lw * ld
+      outer: for (let y = 0; y < oh; y++) {
+        const ly = y - oy
+        const yIn = ly >= 0 && ly < lh
+        for (let z = 0; z < od; z++) {
+          const lz = z - oz
+          const yzIn = yIn && lz >= 0 && lz < ld
+          const oRow = y * oSlice + z * ow
+          const lRow = yzIn ? ly * lSlice + lz * lw : 0
+          for (let x = 0; x < ow; x++) {
+            const k = origKinds[oRow + x]
+            if (k === 0 || (k & 15) === 11) continue
+            const lx = x - ox
+            if (!yzIn || lx < 0 || lx >= lw || live.kinds[lRow + lx] === 0) { carved = true; break outer }
+          }
+        }
+      }
+    }
+  }
+  structuralCarveCache.set(live, { rev: live.revision, orig: origKinds, carved })
+  return carved
+}
+
 export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
   lodState: Partial<HeroSubMeshLod> & { readonly eye?: V3; readonly forceLod?: 0 | 1 } = {}): HeroInstance[] {
   const hero = piece.hero
@@ -651,13 +808,14 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
     insideCabin: lodState.insideCabin ?? false,
     hoodOpen: lodState.hoodOpen ?? (mask & HOOD_BIT) === 0,
     doorsOpen: lodState.doorsOpen ?? (mask & DOOR_BITS) !== DOOR_BITS,
-    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || (piece.charred ?? 0) > 0),
+    slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || heroHasStructuralCarve(hero) || (piece.charred ?? 0) > 0),
   }
   const out: HeroInstance[] = []
   for (const { sub, skin } of hero.subs) {
     if (!computeHeroSubMeshVisible(sub, lod)) continue
-    out.push({ ...parent, skin, live: undefined, partMask: HERO_ALL_PARTS,
-      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat })
+    out.push({ ...parent, skin, coarse: false, opaqueGlass: false, live: undefined, partMask: HERO_ALL_PARTS,
+      worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
+      cabin: sub.visibility === 'cabin' })
   }
   return out
 }

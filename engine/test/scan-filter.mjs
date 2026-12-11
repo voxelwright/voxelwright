@@ -794,6 +794,10 @@ try {
   const fitted = fitBeaconPayload(hugeSnap, 60_000)
   const fittedBytes = new TextEncoder().encode(fitted.body).byteLength
   check(fitted.trimmed === true && fittedBytes <= 60_000, `fitBeaconPayload trims UTF-8 payload under 60 KB (${fittedBytes} bytes)`)
+  // A recovered crash must never push the last-resort envelope back over the cap (#1280 review).
+  const heavyCrash = { ...hugeSnap, anomalies: [], summary: hugeSnap.summary, keyframes: [], events: [], edits: [], previousCrash: { street: 'x'.repeat(5000), events: [] } }
+  const squeezed = fitBeaconPayload(heavyCrash, 4000)
+  check(squeezed.bytes <= 4000 && !JSON.parse(squeezed.body).previousCrash, `fitBeaconPayload drops previousCrash rather than overflow (${squeezed.bytes} bytes)`)
 
   // clear() drops recoveredCrashAnomaly and resets lifetime counters (#395 item 10)
   rec395.clear()

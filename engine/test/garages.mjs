@@ -32,6 +32,9 @@ console.log('paint')
   check(red === 20, `a red picked from its chip is that red (${red})`)
   const w = hexToPaint('#ffffff'), k = hexToPaint('#000000'), g = hexToPaint('#808080')
   check(w.every((v) => near(v, 1)) && k.every((v) => v === 0) && near(g[0], 0.2158605, 1e-5), 'a hex is linear light, as the podium takes it')
+  const pinkBrushed = coatOf({ colour: '#ff69b4', finish: 3 })
+  check(pinkBrushed.hex === '#ff69b4' && pinkBrushed.finish === 3 && pinkBrushed.matte === true && pinkBrushed.colour !== null, 'pink brushed preserves exact hex colour and finish id 3 (#930)')
+  check(FINISHES.filter(([id]) => id !== null).every(([id]) => coatOf({ colour: '', finish: id }).finish === id), 'each OEM paint finish preserves its material id through coatOf (#930)')
 }
 
 console.log('the save keeps it')

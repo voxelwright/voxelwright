@@ -55,7 +55,11 @@ specifications, and the probes in `engine/probe` and `engine/test`.
 - A layer of a texture array is drawn into through a view of that one layer (`dimension: '2d'`, `baseArrayLayer`), a tile of it with `setViewport` and `setScissorRect`. `r32float` can be drawn into and read with `textureLoad`.
 - Every `queue.writeBuffer` before a `submit` lands before any of that submit's passes: one uniform buffer written twice shows only the second to all of them. Passes that need different values need different buffers.
 - To write depth from a full-screen pass: return a struct with `@builtin(frag_depth)` and
-  give the pipeline a depth target with compare `always`.
+  give the pipeline a depth target with compare `always`. Whenever `fragment.targets` is non-empty
+  (even with `writeMask: 0`, e.g. seeding depth inside a pass that has color attachments), the return
+  struct must also declare matching `@location(0)`..`@location(N-1)` fields: Dawn accepts a bare
+  `@builtin(frag_depth) f32` return with `writeMask: 0` targets, but WebKit rejects it with
+  `GPUPipelineError: pipeline creation - color target pixel format(0) for location(92) is incompatible with shader output data type of 3` (#1267, guarded by `engine/test/webkit-gpu-lifecycle.mjs`).
 
 ## Serving TypeScript with no bundler
 

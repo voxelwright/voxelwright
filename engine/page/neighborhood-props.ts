@@ -96,6 +96,25 @@ export interface PropAsset {
   cell: number
 }
 
+export interface PropSolid {
+  halfWidth: number
+  halfDepth: number
+  height: number
+}
+
+interface CrateAsset extends PropAsset {
+  /** Stand footprint and height in world cells, centred at the prop origin on the sidewalk. */
+  solid: PropSolid
+}
+
+interface PatioAsset extends PropAsset {
+  table: PropSolid
+  pole: PropSolid
+  chair: PropSolid
+  /** Chair centers along local X, in world cells. */
+  seats: readonly [number, number]
+}
+
 function finish(g: Grid, com: [number, number, number] = [g.W / 2, 0, g.D / 2]): PropAsset {
   let filled = 0
   for (let i = 0; i < g.cells.length; i++) if (g.cells[i]) filled++
@@ -125,11 +144,11 @@ export interface PropKit {
   bollard: PropAsset
   deckPad: PropAsset
   marketStalls: PropAsset[]
-  cafePatios: PropAsset[]
+  cafePatios: PatioAsset[]
   aframe: PropAsset
   floristStand: PropAsset
   bookCart: PropAsset
-  groceryCrates: PropAsset
+  groceryCrates: CrateAsset
   bladeBracket: PropAsset
 }
 
@@ -386,43 +405,50 @@ export function neighborhoodPropKit(): PropKit {
     makeMarketStall(k(PLASTER, hue(4, 3))),
   ]
 
-  // 13. Café Bistro Table + 2 Chairs + Vibrant Patio Umbrella (4 colorways; 1.7 m x 2.45 m x 1.7 m, per=2)
-  const makeCafePatio = (umbrellaColor: number, stripeColor: number): PropAsset => {
-    const g = makeGrid(1.7, 2.45, 1.7, 2)
-    // Round bistro table in center
-    g.cylY(0.85, 0.85, 0.0, 0.08, 0.24, IRON)
-    g.cylY(0.85, 0.85, 0.08, 0.74, 0.04, IRON)
-    g.cylY(0.85, 0.85, 0.74, 0.79, 0.40, CREAM)
-    // Two coffee cups on table
-    g.box(0.68, 0.76, 0.79, 0.88, 0.80, 0.88, WHITE)
-    g.box(0.94, 1.02, 0.79, 0.88, 0.82, 0.90, WHITE)
-    // Two bistro chairs flanking table along X
-    for (const [cx, backX] of [[0.26, 0.10], [1.44, 1.56]] as const) {
-      g.box(cx - 0.18, cx + 0.18, 0.42, 0.48, 0.66, 1.04, CEDAR)
-      g.box(cx - 0.16, cx - 0.10, 0.0, 0.44, 0.68, 0.74, IRON)
-      g.box(cx + 0.10, cx + 0.16, 0.0, 0.44, 0.68, 0.74, IRON)
-      g.box(cx - 0.16, cx - 0.10, 0.0, 0.44, 0.96, 1.02, IRON)
-      g.box(cx + 0.10, cx + 0.16, 0.0, 0.44, 0.96, 1.02, IRON)
-      g.box(backX - 0.03, backX + 0.03, 0.46, 0.84, 0.68, 1.02, IRON)
+  // Bistro furniture for a standing adult: 74 cm table, 45 cm seat, 88 cm chair back and 2.1 m canopy clearance.
+  const makeCafePatio = (umbrellaColor: number, stripeColor: number): PatioAsset => {
+    const g = makeGrid(1.9, 2.50, 1.75, 2)
+    const centerX = g.W / g.s / 2, centerZ = g.D / g.s / 2
+    const seatOffset = 0.70, seatHalfWidth = 0.23, seatHalfDepth = 0.22
+    const tableRadius = 0.34, tableTop = 0.74, backTop = 0.88
+    g.cylY(centerX, centerZ, 0.0, 0.08, 0.24, IRON)
+    g.cylY(centerX, centerZ, 0.08, tableTop - 0.05, 0.04, IRON)
+    g.cylY(centerX, centerZ, tableTop - 0.05, tableTop, tableRadius, CREAM)
+    for (const dx of [-0.15, 0.15]) {
+      g.box(centerX + dx - 0.03, centerX + dx + 0.03, tableTop, 0.82, centerZ - 0.04, centerZ + 0.04, WHITE)
     }
-    // Umbrella pole & pitched octagonal canopy
-    g.cylY(0.85, 0.85, 0.78, 2.38, 0.035, CEDAR_DARK)
-    const cx = 0.85 * g.s, cz = 0.85 * g.s, maxR = 0.82 * g.s
+    for (const side of [-1, 1]) {
+      const cx = centerX + side * seatOffset
+      const backX = cx + side * (seatHalfWidth - 0.04)
+      g.box(cx - seatHalfWidth, cx + seatHalfWidth, 0.40, 0.45, centerZ - seatHalfDepth, centerZ + seatHalfDepth, CEDAR)
+      for (const dx of [-0.17, 0.17]) {
+        for (const dz of [-0.16, 0.16]) {
+          g.box(cx + dx - 0.03, cx + dx + 0.03, 0, 0.42, centerZ + dz - 0.03, centerZ + dz + 0.03, IRON)
+        }
+      }
+      g.box(backX - 0.03, backX + 0.03, 0.45, backTop, centerZ - 0.19, centerZ + 0.19, IRON)
+    }
+    const poleRadius = 0.045, poleTop = 2.45
+    g.cylY(centerX, centerZ, tableTop, poleTop, poleRadius, CEDAR_DARK)
+    const maxR = 0.83 * g.s
     for (let z = 0; z < g.D; z++) {
       for (let x = 0; x < g.W; x++) {
-        const dx = x + 0.5 - cx, dz = z + 0.5 - cz
+        const dx = x + 0.5 - g.W / 2, dz = z + 0.5 - g.D / 2
         const d = Math.hypot(dx, dz)
         if (d > maxR) continue
-        const drop = (d / maxR) * 0.40
-        const y = Math.round((2.40 - drop) * g.s)
-        const ang = Math.atan2(dz, dx)
-        const sector = Math.floor(((ang + Math.PI) / (Math.PI * 2)) * 8)
-        const col = sector % 2 === 0 ? umbrellaColor : stripeColor
-        g.set(x, y, z, col)
-        if (d > maxR - 1.2) g.set(x, y - 1, z, col)
+        const y = Math.round((2.45 - (d / maxR) * 0.29) * g.s)
+        const sector = Math.floor(((Math.atan2(dz, dx) + Math.PI) / (Math.PI * 2)) * 8)
+        g.set(x, y, z, sector % 2 === 0 ? umbrellaColor : stripeColor)
       }
     }
-    return finish(g)
+    const asset = finish(g)
+    return {
+      ...asset,
+      table: { halfWidth: tableRadius * 10, halfDepth: tableRadius * 10, height: tableTop * 10 },
+      pole: { halfWidth: poleRadius * 10, halfDepth: poleRadius * 10, height: poleTop * 10 },
+      chair: { halfWidth: seatHalfWidth * 10, halfDepth: seatHalfDepth * 10, height: backTop * 10 },
+      seats: [-seatOffset * 10, seatOffset * 10],
+    }
   }
   const cafePatios = [
     // Sunny yellow (Martha & Bros Coffee!), crimson, sage green, warm terracotta
@@ -497,15 +523,24 @@ export function neighborhoodPropKit(): PropKit {
   // 17. Grocery / Corner Store Produce Crate Stand (1.55 m x 1.05 m x 0.7 m, per=2)
   const groceryCrates = (() => {
     const g = makeGrid(1.55, 1.05, 0.7, 2)
-    g.box(0.06, 1.49, 0.0, 0.56, 0.06, 0.64, CEDAR_DARK)
+    const x0 = 0.06, x1 = 1.49, z0 = 0.06, z1 = 0.64, top = 0.94
+    g.box(x0, x1, 0.0, 0.56, z0, z1, CEDAR_DARK)
     const crates: [number, number][] = [
       [0.10, ORANGE_FRUIT], [0.46, APPLE_RED], [0.82, TURF], [1.18, LEMON],
     ]
     for (const [cx, fruit] of crates) {
       g.box(cx, cx + 0.32, 0.56, 0.78, 0.10, 0.60, OAK)
-      g.box(cx + 0.04, cx + 0.28, 0.70, 0.94, 0.14, 0.54, fruit)
+      g.box(cx + 0.04, cx + 0.28, 0.70, top, 0.14, 0.54, fruit)
     }
-    return finish(g)
+    const asset = finish(g)
+    return {
+      ...asset,
+      solid: {
+        halfWidth: (g.c(x1) - g.c(x0)) * asset.cell / 2,
+        halfDepth: (g.c(z1) - g.c(z0)) * asset.cell / 2,
+        height: g.c(top) * asset.cell,
+      },
+    }
   })()
 
   // 18. Wrought-Iron Projecting Blade Sign Bracket (0.95 m along x, 0.25 m tall, 0.14 m deep, per=2)

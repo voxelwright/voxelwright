@@ -2,7 +2,7 @@
 // bodies and the world as they meet it. The page tells it of each blast, which answers with
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
-import { dropped, near, need, open, setTaken } from './bay.ts'
+import { dropped, ground, holds, near, need, open, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { wasmView } from './wasm.ts'
 
@@ -62,6 +62,7 @@ interface Core {
   bodies_blast(x: number, y: number, z: number, radius: number, after: number, spark: number): number
   bodies_advance(dt: number): number
   bodies_last_dt?(): number
+  bodies_last_steps?(): number
   bodies_flush?(): number
   bodies_words(): number
   bodies_count(): number
@@ -83,6 +84,8 @@ interface Core {
   living_last(): number
   living_motor(id: number, count: number): number
   living_traits?(id: number, sport: number, heavy: number): number
+  /** A whole car's mass (kg), middle of mass (its grid's cells) and moments (kg·m²), #1149: a mass or moment of 0, or a middle not finite, keeps what its cells give. */
+  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number): number
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux?(id: number, boost: number, wetness: number, surfaceGrip: number): number
   living_repair(id: number): number
@@ -262,6 +265,37 @@ let queue: Promise<void> = Promise.resolve()
  */
 let dead = false
 
+export interface LandingGroundAsk {
+  id: number
+  x: number
+  z: number
+  radius: number
+  reply: MessagePort
+}
+
+// A recovery probe runs alongside ordinary steps. Keep its tiles until the page's
+// release arrives in the same FIFO as the figure or vehicle placement.
+const landingPins = new Map<number, () => void>()
+function finishLanding(id: number): void {
+  landingPins.get(id)?.()
+  landingPins.delete(id)
+}
+async function prepareLanding({ id, x, z, radius, reply }: LandingGroundAsk): Promise<void> {
+  const pins: object[] = []
+  let cancelled = false, settled = false, ok = false
+  landingPins.set(id, () => { cancelled = true; if (settled) unpin(pins) })
+  try {
+    const core = await ready, lowX = x - radius, lowZ = z - radius, highX = x + radius + 1, highZ = z + radius + 1
+    const why = await ground(core, lowX, lowZ, highX, highZ, 1, 2000, pins, 'staged')
+    ok = !why && holds(core, lowX, lowZ, highX, highZ, 1)
+  } catch { /* The page can retry without placing a body. */ }
+  settled = true
+  if (cancelled) unpin(pins)
+  else if (!ok) finishLanding(id)
+  reply.postMessage(ok && !cancelled)
+  reply.close()
+}
+
 async function handle(data: Ask): Promise<void> {
   if (dead) return
   const podium = (data as unknown as { podium?: boolean }).podium
@@ -401,8 +435,7 @@ async function handle(data: Ask): Promise<void> {
     // The call first, then the memory: making bodies may have grown it.
     const at = core.bodies_words()
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
-    const stepDt = isStep ? (typeof steppedSeconds === 'number' && Number.isFinite(steppedSeconds) ? steppedSeconds : (ask.tick !== undefined && ask.tick > 0 ? ask.tick : 0)) : 0
-    const steps = isStep ? (stepDt > 0 ? Math.max(1, Math.round(stepDt * 120)) : 0) : undefined
+    const steps = isStep ? core.bodies_last_steps?.() : undefined
     post({ words: wasmView(Uint32Array, core.memory, at, n).slice(), ms: performance.now() - t0, bodies: core.bodies_count(), tried: core.bodies_tried(), released, repaired, ...(isStep ? { step: true as const, steppedSeconds, steps } : {}), burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, hanging: core.bodies_hanging?.() ?? 0, ...unsupported(core), ...(ask.cleave ? { cleft: true as const, cleftCells: core.bodies_cleft_cells?.() ?? 0 } : {}) }, ask.age)
   } catch (failed) {
     // Out of memory, most likely: the page is told, so that a device can report it.
@@ -428,6 +461,14 @@ const unsupported = (core: Core): Pick<Answer, 'asleepUnsupported'> => {
   return { asleepUnsupported: { count, id: count && at ? at(0) : 0, at: count && at ? [at(1), at(2), at(3)] : [0, 0, 0], unjudged: core.bodies_asleep_unjudged?.() ?? 0 } }
 }
 
-self.onmessage = (e: MessageEvent<Ask>) => {
-  queue = queue.then(() => handle(e.data)).catch(() => {})
+self.onmessage = (e: MessageEvent<Ask | { prepareLanding: LandingGroundAsk } | { finishLanding: number }>) => {
+  const data = e.data
+  if ('prepareLanding' in data) {
+    void prepareLanding(data.prepareLanding)
+    return
+  }
+  queue = queue.then(() => {
+    if ('finishLanding' in data) finishLanding(data.finishLanding)
+    else return handle(data)
+  }).catch(() => {})
 }

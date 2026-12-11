@@ -1,20 +1,21 @@
 #!/usr/bin/env node
 // Repeatable combat, impact & vocal foley extractor from local Sonniss/Nox sound packs (#648, #860).
 //
-// Reads raw WAV entries directly from zip archives in `/home/pasha_knz/Downloads/` via a short-lived
+// Reads raw WAV entries directly from zip archives in `~/Downloads/` via a short-lived
 // temp directory (never commits or retains raw WAVs inside the repository), trims leading silence to
 // <5 ms onset transient, loudness-matches within strict -1 dBFS headroom (<= 0.891 linear), encodes
 // compact 44.1 kHz stereo MP3s under `engine/page/sound/ai/sfx/`, and updates `manifest.json` while
 // preserving all existing music, radio, stations, beds, engines, and fal.ai SFX entries.
 //
 // Usage:
-//   node engine/sound/packs/extract.mjs [--downloads /home/pasha_knz/Downloads] [--out engine/page/sound/ai]
+//   node engine/sound/packs/extract.mjs [--downloads ~/Downloads] [--out engine/page/sound/ai]
 //   node engine/sound/packs/extract.mjs --cue npc_hit_male
 //   node engine/sound/packs/extract.mjs --verify-only
 //   node engine/sound/packs/extract.mjs --dry-run
 
+import { installAudioFiles, replaceAudioManifest, withAudioBankWrite } from '../bank-write.mjs'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,27 +35,39 @@ const PRE_ENCODE_PEAK_CAP = 0.794
 export const MAX_ONSET_MS = 5.0
 
 const EXTRACT_PY = `
-import sys, zipfile
-archive_path, entry, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+import json, shutil, sys, zipfile
+archive_path, locator, out_path = sys.argv[1:]
+locator = json.loads(locator)
 with zipfile.ZipFile(archive_path) as zf:
-    with open(out_path, "wb") as dst:
-        dst.write(zf.read(entry))
+    if isinstance(locator, str):
+        member = zf.getinfo(locator)
+    else:
+        matches = [m for m in zf.infolist() if f"{m.CRC:08x}" == locator["crc"] and m.file_size == locator["bytes"]]
+        if len(matches) != 1:
+            raise ValueError(f"expected one WAV for CRC {locator['crc']}, got {len(matches)}")
+        member = matches[0]
+    with zf.open(member) as src, open(out_path, "wb") as dst:
+        shutil.copyfileobj(src, dst)
 `
 
 /** Extracts a single zip entry to a temporary path using Python zipfile (supports Zip64). */
-export function extractZipEntry(archivePath, entry, destPath) {
-  execFileSync('python3', ['-c', EXTRACT_PY, archivePath, entry, destPath], { stdio: 'pipe' })
+export function extractZipEntry(archivePath, locator, destPath) {
+  execFileSync('python3', ['-c', EXTRACT_PY, archivePath, JSON.stringify(locator), destPath], { stdio: 'pipe' })
 }
 
-/** Decodes an audio file (or slice) into interleaved 44.1 kHz stereo float32 PCM. */
-export function decodeStereoPcm(inputPath, { startSec = 0, readDurSec = 0, filter = '' } = {}) {
+export function stereoPcmArgs(inputPath, { startSec = 0, readDurSec = 0, filter = '' } = {}) {
   const args = ['-v', 'error']
   if (startSec > 0) args.push('-ss', startSec.toFixed(3))
   args.push('-i', inputPath)
   if (readDurSec > 0) args.push('-t', readDurSec.toFixed(3))
   const af = filter ? `highpass=f=24,${filter}` : 'highpass=f=24'
   args.push('-af', af, '-ac', '2', '-ar', String(SAMPLE_RATE), '-f', 'f32le', 'pipe:1')
-  const raw = execFileSync('ffmpeg', args, { maxBuffer: 64 * 1024 * 1024 })
+  return args
+}
+
+/** Decodes a bounded slice into interleaved 44.1 kHz stereo float32 PCM. */
+export function decodeStereoPcm(inputPath, options) {
+  const raw = execFileSync('ffmpeg', stereoPcmArgs(inputPath, options), { maxBuffer: 64 * 1024 * 1024 })
   return new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength >> 2)
 }
 
@@ -255,12 +268,6 @@ export function readFullManifest(outDir) {
   }
 }
 
-export function writeFullManifest(outDir, manifest) {
-  mkdirSync(outDir, { recursive: true })
-  manifest.generatedAt = new Date().toISOString()
-  writeFileSync(join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
-}
-
 export function extractPackCues({
   cues = PACK_SFX_CUES,
   downloadsDir = DEFAULT_DOWNLOADS_DIR,
@@ -272,10 +279,10 @@ export function extractPackCues({
   const selected = onlyCue ? cues.filter((c) => c.cue === onlyCue) : cues
   if (selected.length === 0) throw new Error(`No pack cues matched${onlyCue ? ` "${onlyCue}"` : ''}`)
 
-  const manifest = readFullManifest(outDir)
   const results = []
 
   if (verifyOnly) {
+    const manifest = readFullManifest(outDir)
     for (const c of selected) {
       const entry = manifest.sfx[c.cue]
       if (!entry || !Array.isArray(entry.files) || entry.files.length === 0) {
@@ -301,9 +308,13 @@ export function extractPackCues({
     return { extracted: 0, verified: 0, dryRun: true, results: [] }
   }
 
-  const work = mkdtempSync(join(tmpdir(), 'vw-pack-extract-'))
+  mkdirSync(outDir, { recursive: true })
+  const stage = mkdtempSync(join(outDir, '.combat-extract-'))
+  let work
   try {
+    work = mkdtempSync(join(tmpdir(), 'vw-pack-extract-'))
     const extractedCache = new Map()
+    const extracted = {}
     for (const c of selected) {
       const files = []
       let durSum = 0
@@ -331,7 +342,7 @@ export function extractPackCues({
           maxDurSec: sl.maxDurSec ?? 1.0,
         })
         const relOut = `sfx/${c.cue}_${v}.mp3`
-        const outPath = join(outDir, relOut)
+        const outPath = join(stage, relOut)
         const m = encodeAndVerifyMp3(trimmed, outPath, { bitrate: c.bitrate ?? '80k' })
         files.push(relOut)
         durSum += m.durationSec
@@ -340,16 +351,23 @@ export function extractPackCues({
           `  ${relOut.padEnd(32)} dur=${m.durationSec.toFixed(3)}s onset=${m.onsetMs.toFixed(2)}ms peak=${m.peakDb.toFixed(2)}dB rms=${m.rmsDb.toFixed(1)}dB`,
         )
       }
-      manifest.sfx[c.cue] = {
+      extracted[c.cue] = {
         files,
         duration: Number((durSum / files.length).toFixed(3)),
         source: c.source,
       }
     }
-    writeFullManifest(outDir, manifest)
+    withAudioBankWrite(outDir, () => {
+      const manifest = readFullManifest(outDir)
+      installAudioFiles(outDir, stage, results.map(({ file }) => file))
+      Object.assign(manifest.sfx, extracted)
+      manifest.generatedAt = new Date().toISOString()
+      replaceAudioManifest(outDir, manifest)
+    })
     return { extracted: results.length, verified: results.length, results }
   } finally {
-    rmSync(work, { recursive: true, force: true })
+    if (work) rmSync(work, { recursive: true, force: true })
+    rmSync(stage, { recursive: true, force: true })
   }
 }
 

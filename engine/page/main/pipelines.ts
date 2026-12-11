@@ -1,7 +1,7 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, type Source } from '../bay.ts'
+import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
@@ -36,8 +36,10 @@ import { save } from '../save.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { ProviderId, RadioState } from '../sound/radio.ts'
 import type { Sound } from '../sound/sound.ts'
+import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from '../sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { Space } from '../space.ts'
+import type { Street } from '../street.ts'
 import type { TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -49,6 +51,8 @@ import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import { SIDE, type World } from '../world.ts'
 import { M, type Core, type PlayHooks } from './types.ts'
+import { fetchStored } from '../stored.ts'
+import { carsPackFetch } from '../pack.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -57,7 +61,7 @@ export interface PipelinesDeps {
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
   >
   readonly controls: Input
   readonly over: Hud
@@ -126,6 +130,7 @@ export interface PipelinesDeps {
   readonly getFlames: () => Float32Array
   readonly getBodies: () => number
   readonly getPlayHooks: () => PlayHooks | null
+  readonly getStreetLife?: () => Pick<Street, 'people'> | null
   readonly getPillars: () => PillarsLoop | null
   readonly getFirst: () => First | null
   readonly getSyncRadioTriggers: () => ((st: RadioState) => void) | null
@@ -264,7 +269,6 @@ export interface PipelinesController {
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
   loadHeroRenderer(): Promise<HeroRenderer>
-  heroSceneCopy(encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView
   ensurePodiumRefl(): void
   applyHeroSurfaceMask(on: boolean): boolean
   bindSmokeSolidSampler(s: Puffs): void
@@ -280,6 +284,11 @@ export interface PipelinesController {
   readonly ENGINE_SOUNDS: readonly EngineSound[]
   engineSound: EngineSound
   setEngineSound(mode: EngineSound): void
+  readonly audio: {
+    get(): AudioPrefs
+    set(patch: AudioPrefsPatch): AudioPrefs
+    subscribe(fn: (prefs: AudioPrefs) => void): () => void
+  }
   startSound(): Promise<ReturnType<typeof rawHearingFn> | null>
   openRadioPicker(tab?: ProviderId): void
   silenceAudio(): void
@@ -493,10 +502,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let volCloudsGrowing: Promise<void> | null = null
   let restirOpening: Promise<void> | null = null
   let heroLoading: Promise<HeroRenderer> | undefined
-  const heroCopies: { texture: GPUTexture; view: GPUTextureView }[][] = [[], []]
-  void device.lost.then(() => {
-    for (const pool of heroCopies) for (const copy of pool) copy.texture.destroy()
-  })
 
   let firstPicturedResolve: (() => void) | null = null
   let nearPicturedResolve: (() => void) | null = null
@@ -518,6 +523,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const afterLoaderGone = LOCAL ? loaderDone.then(() => new Promise<void>((r) => setTimeout(r, 1000))) : nearPicture
   const afterDissolve = LOCAL ? Promise.race([afterLoaderGone, releasedEarly]) : nearPicture
 
+  // The world is heard once the loader has gone (#1271): the arrival sets the sound up behind the held loader, and a tap
+  // there started the city's beds, birds and all, before there was anything to see.
+  let loaderGone = false
+  void afterLoaderGone.then(() => { loaderGone = true })
+
   const vehicleAcoustics = query.get('acoustics') !== '0'
   // Settings -> Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine.
   // `?engines=sim` starts on Simulated for this visit; a choice made in Settings is kept.
@@ -529,6 +539,19 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   const soundEnabled = query.get('sound') !== '0'
   const soundQuery = new URLSearchParams(query)
   if (podiumHost) soundQuery.set('radio_providers', 'fm')
+  let audioPrefs: AudioPrefs = loadAudioPrefs()
+  const audioListeners = new Set<(prefs: AudioPrefs) => void>()
+  const setAudioPrefs = (patch: AudioPrefsPatch): AudioPrefs => {
+    const next = sanitizeAudioPrefs({ ...audioPrefs, ...patch }, audioPrefs)
+    audioPrefs = ctrl.soundVoice?.setVolume ? ctrl.soundVoice.setVolume(next) : saveAudioPrefs(next)
+    for (const fn of audioListeners) fn(audioPrefs)
+    return audioPrefs
+  }
+  const audio = {
+    get: () => audioPrefs,
+    set: setAudioPrefs,
+    subscribe: (fn: (prefs: AudioPrefs) => void) => { audioListeners.add(fn); return () => { audioListeners.delete(fn) } },
+  }
   let radioPickerPromise: Promise<RadioPicker> | null = null
   let soundPromise: Promise<ReturnType<typeof rawHearingFn> | null> | null = null
   let silenceAudioFn: (() => void) | null = null
@@ -721,6 +744,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           ctrl.volClouds = pass
           ctrl.volCloudsMax = [needW, needH]
           ctrl.volCloudsNeedsReset = true
+          march.setExternalPasses({ volClouds: pass })
           deps.onVolCloudsReset?.()
         },
         (e: unknown) => { console.warn('volClouds lazy init failed:', e); ctrl.volCloudsEnabled = false },
@@ -735,9 +759,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .then(({ createVolumetricClouds }) => createVolumetricClouds(device, nextMax))
       .then(
         (nextPass) => {
-          ctrl.volClouds?.destroy()
+          const oldPass = ctrl.volClouds
           ctrl.volClouds = nextPass
           ctrl.volCloudsMax = nextMax
+          march.setExternalPasses({ volClouds: nextPass })
+          oldPass?.destroy()
         },
         (e: unknown) => { console.warn('volClouds resize failed:', e) },
       )
@@ -756,6 +782,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       .finally(() => { restirOpening = null }))
   }
 
+  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const loadHeroRenderer = (): Promise<HeroRenderer> =>
     (heroLoading ??= Promise.all([import('../hero-mesh.ts'), import('../hero-vehicle.ts')])
       .then(([hm, hv]) => {
@@ -763,28 +790,10 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         ctrl.heroVehicleMod = hv
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
-        return hm.createHeroRenderer(device, fetch, gpu.sceneFormat)
+        // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
+        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
       .then((renderer) => (ctrl.heroRenderer = renderer)))
-
-  const heroSceneCopy = (encoder: GPUCommandEncoder, to: Offscreen, mirrored: boolean, index: number): GPUTextureView => {
-    const pool = heroCopies[Number(mirrored)]
-    let copy = pool[index]
-    const [width, height] = to.size
-    if (!copy || copy.texture.width < width || copy.texture.height < height) {
-      const old = copy
-      if (old) void device.queue.onSubmittedWorkDone().then(() => old.texture.destroy(), () => old.texture.destroy())
-      const texture = device.createTexture({
-        label: 'hero-behind-glass',
-        size: [width, height],
-        format: to.format,
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
-      })
-      pool[index] = copy = { texture, view: texture.createView() }
-    }
-    encoder.copyTextureToTexture({ texture: to.texture }, { texture: copy.texture }, [width, height])
-    return copy.view
-  }
 
   const ensurePodiumRefl = () => {
     if (!getPodiumActive() || ctrl.podiumRefl) return
@@ -1080,7 +1089,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (soundPromise) return soundPromise
     soundPromise = Promise.all([import('../sound/sound.ts'), import('../sound/world.ts')])
       .then(async ([{ sound }, { hearing: rawHearing }]) => {
-        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim' })
+        const voice = await sound({ vehicleAcoustics, simEngines: ctrl.engineSound === 'sim', audioPrefs })
+        voice.setVolume?.(audioPrefs)
         ctrl.soundVoice = voice
         const silence = () => { voice.silence?.() }
         silenceAudioFn = silence
@@ -1102,10 +1112,43 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           carId: 0,
           ambient: false,
         }
+        const sfPiers: readonly (readonly [number, number, number])[] = BAY_ON
+          ? [
+              [37.79553, -122.39344], // Ferry Building
+              [37.79753, -122.39572], // Pier 1.5
+              [37.79829, -122.39641], // Pier 3
+              [37.80580, -122.40180], // Pier 27
+              [37.80670, -122.40480], // Pier 33 / Pier 35
+              [37.80867, -122.40982], // Pier 39
+              [37.80850, -122.41850], // Fisherman's Wharf / Pier 45
+              [37.80890, -122.42120], // Hyde St Pier
+              [37.80680, -122.43750], // Marina Harbor
+              [37.78150, -122.38720], // South Beach Harbor / Pier 40
+            ].map(([lat, lon]) => {
+              const p = place(lat, lon)
+              return [p.x, 25, p.z] as const
+            })
+          : []
         const h = rawHearing(voice, {
           // (Read live: on the arrival the sound starts behind the held loader, before the pillars that probe the room may be up.)
           get acoustics() { return deps.getPillars()?.acoustics ?? null },
           ground: core.ground_at,
+          top: core.top_at,
+          afoot: () => deps.getPlayHooks()?.me.on === true,
+          entered: () => loaderGone && deps.getFirst()?.engaged !== false,
+          falls: () => ctrl.water?.landings ?? [],
+          piers: () => sfPiers,
+          crowd: (at) => {
+            const folk = deps.getStreetLife?.()?.people
+            if (!folk?.length) return 0
+            let n = 0
+            for (let i = 0; i < folk.length; i++) {
+              const p = folk[i].at
+              const dx = p[0] - at[0], dz = p[2] - at[2]
+              if (dx * dx + dz * dz <= 450 * 450) n++
+            }
+            return n
+          },
           paving: core.paving_at,
           rain: () => march.rain,
           under: () => march.under,
@@ -1292,7 +1335,6 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureVolCloudsSize,
     ensureRestirPass,
     loadHeroRenderer,
-    heroSceneCopy,
     ensurePodiumRefl,
     applyHeroSurfaceMask,
     bindSmokeSolidSampler,
@@ -1314,6 +1356,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ENGINE_SOUNDS,
     engineSound: initialEngineSound,
     setEngineSound,
+    audio,
     startSound,
     openRadioPicker,
     silenceAudio: () => { silenceAudioFn?.() },
@@ -1330,6 +1373,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     dynShadows: ctrl.dynShadows,
     catenaryWires: ctrl.catenaryWires,
     skyLut: ctrl.skyLut,
+    volClouds: ctrl.volClouds,
     gi: ctrl.giPass,
     glow: blit,
     taa: ctrl.taaPass,

@@ -12,8 +12,9 @@
 // only; repeatable) adds one baked car record kept outside the repository (sf/bake-mesh.mjs) to the build's street
 // cars beside the release's own, so a local run can show it (`?streetModel=<its id>`): the release's cars folder is
 // then a folder of links to its own files, with the record copied in and an index that lists both (#961).
-// `--husk <name>.bin` (with `--fast` only; repeatable) copies an HSK1 pack to `sf/husk/<name>.bin`, which
-// `?huskCar=<name>` draws over that model's nearest street cars (#961).
+// `--husk <id>[.phone].bin` (repeatable) and `--husk-dir <dir>` (repeatable) copy validated HSK1 desktop and phone
+// packs to `sf/husk/` and list them in `realm.husk` so the page renders those street models as their HSK1 meshes
+// by default (overridable by `?huskCars=0` or `?huskCar=`, #961). Works in both `--fast` and release builds.
 //
 // By default the page takes the combined release the data lane staged (`450-city-paint/sf`: tiles, names, graphs,
 // street life, cars and the far model), copying its pointer and the one release it names; that release must be the one
@@ -48,8 +49,15 @@ import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
+import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
+import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
+import { inspectHuskPackFile } from './husk-read.mjs'
+import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { findMissingValetPortraits } from './valet-podium.mjs'
+import { carColors, carModels } from '../page/summon.ts'
+import { meshFleet } from '../page/valet-models.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -67,8 +75,25 @@ const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
-const huskPacks = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
-if (huskPacks.length && !fast) { console.error('--husk goes with --fast: a release never carries a generated car\'s pack'); process.exit(1) }
+const huskPackArgs = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const huskDirs = process.argv.flatMap((a, i) => (a === '--husk-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const huskPacks = [...huskPackArgs]
+for (const dir of huskDirs) {
+  if (!existsSync(dir)) fail(`--husk-dir ${dir} does not exist`)
+  for (const name of readdirSync(dir).sort()) {
+    if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
+  }
+}
+const wheelPackArgs = process.argv.flatMap((a, i) => (a === '--wheel' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const wheelDirs = process.argv.flatMap((a, i) => (a === '--wheels-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const defaultWheelsDir = join(root, 'page', 'wheels')
+const wheelPacks = [...wheelPackArgs]
+for (const dir of [...(existsSync(defaultWheelsDir) ? [defaultWheelsDir] : []), ...wheelDirs]) {
+  if (!existsSync(dir)) fail(`--wheels-dir ${dir} does not exist`)
+  for (const name of readdirSync(dir).sort()) {
+    if (/\.bin$/i.test(name)) wheelPacks.push(join(dir, name))
+  }
+}
 // deploy/assemble.mjs ships engine/dist-sf as it finds it: a linked, uncompressed build must never land there.
 if (fast && (!arg('out', null) || out === resolve(root, 'dist-sf'))) { console.error('--fast needs an --out of its own (not dist-sf, which deploy/assemble.mjs ships)'); process.exit(1) }
 if (reuse && (reuse === out || reuse.startsWith(out + sep))) { console.error(`--reuse ${reuse} is inside --out ${out}, which the build clears first`); process.exit(1) }
@@ -86,7 +111,13 @@ const js = (text) => text.replace(NAMED, '$1$2$3.js')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 const put = (path, body) => { mkdirSync(dirname(join(out, path)), { recursive: true }); writeFileSync(join(out, path), body) }
 const fail = (why) => { console.error(why); process.exit(1) }
-rmSync(out, { recursive: true, force: true })
+if (process.argv.includes('--fresh-out')) {
+  if (!createFreshSfOutput(out)) {
+    fail(`Output already exists at ${out}. Use --no-build to check an existing build or select a new directory.`)
+  }
+} else {
+  rmSync(out, { recursive: true, force: true })
+}
 
 // The release pins both the producer indexes and every file they name. Keep their relative URLs.
 const streetManifest = arg('street-manifest', '')
@@ -130,8 +161,23 @@ while (todo.length) {
 }
 // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
 for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
+const missingPortraits = findMissingValetPortraits({
+  models: Object.keys(carModels),
+  mesh: meshFleet,
+  colors: Object.keys(carColors),
+  outDir: join(root, 'page/valet'),
+  rolesOutDir: join(root, 'test/fixtures/valet-roles'),
+})
+if (missingPortraits.missingFiles.length) {
+  const cmds = [
+    ...(missingPortraits.missingMeshIds.length ? [`node engine/sf/valet-podium.mjs ${missingPortraits.missingMeshIds.join(' ')}`] : []),
+    ...(missingPortraits.missingCellIds.length ? [`node engine/sf/valet-portraits.mjs ${missingPortraits.missingCellIds.join(' ')}`] : []),
+  ].join('; ')
+  fail(`Missing Valet portrait(s) or role fixture(s): ${missingPortraits.missingFiles.join(', ')}. Generate them with: ${cmds}`)
+}
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
+if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
@@ -149,6 +195,7 @@ if (esbuild) {
   coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
+  cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
   // they are, with .ts addresses written .js), the engine's renderer they draw with (blocks/renderer.ts and what it
@@ -182,11 +229,7 @@ if (esbuild) {
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
 if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
 
-// Copy pre-generated Google AI audio pack (page/sound/ai/) when present so static builds serve it at /page/sound/ai/.
-const aiSoundDir = join(root, 'page/sound/ai')
-if (existsSync(join(aiSoundDir, 'manifest.json'))) {
-  cpSync(aiSoundDir, join(out, 'page/sound/ai'), { recursive: true })
-}
+copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))
 // Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
 const shippedCharsDir = join(root, 'sf/characters')
 if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.endsWith('.chr') || f === 'manifest.json')) {
@@ -197,6 +240,17 @@ if (existsSync(shippedCharsDir) && readdirSync(shippedCharsDir).some((f) => f.en
     const hasPack = slug => existsSync(join(shippedCharsDir, `${slug}.chr`))
     realm.residentSkins = sfResidentRosterComplete(roster.residents.filter(hasPack)) || roster.specialists.some(hasPack)
     if (hasPack(SF_PLAYER_SKIN)) realm.playerAvatar = SF_PLAYER_SKIN
+  }
+}
+// Copy shipped normalized weapon GLBs (`sf/weapons/`) when present so static builds serve them at `/weapons/`.
+const shippedWeaponsDir = join(root, 'sf/weapons')
+if (existsSync(shippedWeaponsDir) && readdirSync(shippedWeaponsDir).some((f) => f.endsWith('.glb') || f === 'manifest.json')) {
+  const weaponsOut = join(out, 'weapons')
+  mkdirSync(weaponsOut, { recursive: true })
+  for (const name of readdirSync(shippedWeaponsDir)) {
+    if (name.endsWith('.glb') || name === 'manifest.json') {
+      cpSync(join(shippedWeaponsDir, name), join(weaponsOut, name))
+    }
   }
 }
 
@@ -223,7 +277,7 @@ if (staged) {
   if (!existsSync(pointerAt)) fail(`${pointerAt} is missing`)
   const named = JSON.parse(readFileSync(pointerAt, 'utf8'))
   const relManifest = join(staged, named.manifest)
-  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: stage it (sf/release.md)`)
+  if (!existsSync(relManifest)) fail(`${staged} holds no release ${named.release}: run 'node deploy/data.mjs fetch' to restore the pinned release, or stage it (sf/release.md)`)
   const relSrc = dirname(relManifest), relDst = join(out, 'sf', dirname(named.manifest))
   mkdirSync(dirname(join(out, 'sf', 'current.json')), { recursive: true })
   copyFileSync(pointerAt, join(out, 'sf', 'current.json'))
@@ -328,7 +382,7 @@ function addExtraCars(relDst, linkFrom) {
   const index = JSON.parse(readFileSync(join(carsSrc, 'index.json'), 'utf8'))
   for (const file of extraCars) {
     const record = JSON.parse(readFileSync(file, 'utf8')), id = basename(file, '.json')
-    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !Array.isArray(record.looks) || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
+    if (!/^[a-z0-9_-]{1,64}$/i.test(id) || !record.body?.runs || !record.motor) fail(`--extra-car ${file} is not a baked car record`)
     if (record.heroMesh || record.heroSubMeshes || record.heroLod1 || record.heroSurfaceMask) fail(`--extra-car ${file} has sidecars, which this does not copy`)
     if (index.cars.some((c) => c.id === id)) fail(`--extra-car ${id}: the release already has a car of that id`)
     rmSync(join(carsDst, `${id}.json`), { force: true })
@@ -438,8 +492,52 @@ const loader = loaderPage({ root, name: realm.name, release: pointer.release, pu
 realm.pinned = { version: pointer.version, release: pointer.release, manifest: pointer.manifest }
 const preloads = [
   `<link rel="preload" href="${coreAssetHref}" as="fetch" crossorigin fetchpriority="low">`,
-  `<link rel="preload" href="${pointer.manifest}" as="fetch" crossorigin fetchpriority="low">`,
+  `<link rel="preload" href="${pointer.manifest}.br" as="fetch" crossorigin fetchpriority="low">`,
 ].join('')
+// ── Shipped HSK1 mesh car packs (#961, --husk / --husk-dir): both --fast and release builds ──
+// Copied to `sf/husk/<id>[.phone].bin` and recorded in `realm.husk` BEFORE `sf/index.html` is written so the page
+// enables shipped models automatically without 404s (and phones only fetch models with a validated `.phone.bin`).
+if (huskPacks.length) {
+  const shipped = new Map()
+  const seenFiles = new Map()
+  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
+  for (const file of huskPacks) {
+    if (!existsSync(file)) fail(`--husk ${file} does not exist`)
+    const bytes = readFileSync(file)
+    let info
+    try { info = inspectHuskPackFile(basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
+    const key = `${info.id}:${info.variant}`
+    if (seenFiles.has(key)) fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
+    seenFiles.set(key, file)
+    copyFileSync(file, join(out, 'sf', 'husk', info.fileName))
+    let entry = shipped.get(info.id)
+    if (!entry) { entry = { id: info.id, desktop: false, phone: false }; shipped.set(info.id, entry) }
+    entry[info.variant] = true
+    console.log(`  --husk ${info.fileName}: ${(info.bytes / 1048576).toFixed(2)} MiB disk, ${(info.gpuBytes / 1e6).toFixed(2)} MB GPU (${file})`)
+  }
+  realm.husk = [...shipped.values()].sort((a, b) => a.id.localeCompare(b.id))
+  if (!fast) {
+    for (const entry of realm.husk) {
+      if (entry.desktop && !entry.phone) console.warn(`  warn --husk ${entry.id}: desktop pack shipped without ${entry.id}.phone.bin (phones will skip HSK1 for ${entry.id})`)
+    }
+  }
+}
+// ── Reusable WHL1 bespoke wheel asset library (#1094): copied to `sf/wheels/<id>.bin` and recorded in `realm.wheels` ──
+if (wheelPacks.length) {
+  const seenWheels = new Map()
+  mkdirSync(join(out, 'sf', 'wheels'), { recursive: true })
+  for (const file of wheelPacks) {
+    if (!existsSync(file)) fail(`--wheel ${file} does not exist`)
+    const bytes = readFileSync(file)
+    let info
+    try { info = inspectWheelPackFile(basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${e.message}`) }
+    if (seenWheels.has(info.id)) continue
+    seenWheels.set(info.id, info)
+    copyFileSync(file, join(out, 'sf', 'wheels', info.fileName))
+  }
+  realm.wheels = [...seenWheels.values()].sort((a, b) => a.id.localeCompare(b.id)).map((w) => w.id)
+  console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
+}
 // The engine's page with the realm's record in it (as the release made it), and its script beside it.
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
 put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
@@ -458,8 +556,9 @@ for (const k of realm.kept ?? []) {
   const releaseCar = !arg('car', null) ? join(out, 'sf', dirname(pointer.manifest), 'cars', basename(k.file)) : ''
   if (releaseCar && existsSync(releaseCar)) {
     const c = JSON.parse(readFileSync(releaseCar, 'utf8'))
-    const fine = wornLooks(c.looks ?? [])
-    if (c.heroMesh) {
+    const isHero = Boolean(c.heroMesh)
+    const fine = isHero ? [] : wornLooks(c.looks ?? [])
+    if (isHero) {
       const sidecar = c.heroMesh.url
       if (sidecar !== `${c.heroMesh.sha256}.hms` || !/^[a-f0-9]{64}\.hms$/.test(sidecar)) fail(`Invalid hero sidecar for ${k.file}`)
       copyFileSync(join(dirname(releaseCar), sidecar), join(out, 'sf', dirname(k.file), sidecar))
@@ -487,11 +586,23 @@ for (const k of realm.kept ?? []) {
       motor: c.motor,
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
-      ...(c.detail ? { detail: c.detail } : {}),
-      ...(c.heroMesh ? { heroMesh: c.heroMesh, heroCharts: c.heroCharts, mechanical: c.mechanical, heroWheels: c.heroWheels, ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}), ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}), ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}), ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}) } : {}),
-      fine,
+      ...(!isHero && c.detail ? { detail: c.detail } : {}),
+      ...(isHero ? {
+        heroMesh: c.heroMesh,
+        heroCharts: c.heroCharts,
+        ...(c.heroRestBox ? { heroRestBox: c.heroRestBox } : {}),
+        ...(c.mechanical ? { mechanical: c.mechanical } : {}),
+        heroWheels: c.heroWheels,
+        ...(c.heroSubMeshes ? { heroSubMeshes: c.heroSubMeshes } : {}),
+        ...(c.heroLod1 ? { heroLod1: c.heroLod1, heroLod1Charts: c.heroLod1Charts } : {}),
+        ...(c.heroSurfaceMask ? { heroSurfaceMask: c.heroSurfaceMask } : {}),
+        ...(c.heroCockpit ? { heroCockpit: c.heroCockpit } : {}),
+        ...(c.heroLivery ? { heroLivery: c.heroLivery } : {}),
+        ...(c.heroLamps ? { heroLamps: c.heroLamps } : {}),
+      } : {}),
+      ...(fine.length ? { fine } : {}),
     }))
-    console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${fine.length} fine looks${c.detail ? ', detail atlas' : ''})`)
+    console.log(`  kept ${k.file}: from release cars/${basename(k.file)} (${c.name}, ${isHero ? 'coarse-only hero mesh' : `${fine.length} fine looks${c.detail ? ', detail atlas' : ''}`})`)
   } else {
     const kept = spawnSync(process.execPath, [join(root, 'sf/kept.mjs'), arg('car', join(SHELF, '1cb43f52cfc96e74e974e0a7.json')), join(out, 'sf', k.file), '--name', 'Marconi 3'], { encoding: 'utf8' })
     if (kept.status !== 0) fail(kept.stderr)
@@ -546,17 +657,6 @@ if (landingScript) {
   const made = writeLanding({ out, page: readFileSync(join(out, 'sf/index.html'), 'utf8'), realm, script: landingScript, pointer, manifest, graphs: GRAPHS })
   console.log(`  the landing (landing/): ${made.files} files, ${made.mb} MB; ${made.code} code files, ${made.tiles} tiles (${made.tileMb} MB before gzip), ${made.names} squares of names`)
 } else console.log('  no landing: it needs the bundled page (esbuild)')
-
-// `--husk <name>.bin` (#961, with `--fast` only; repeatable): an HSK1 pack (sf/husk-pack.mjs) kept outside the
-// repository, copied to sf/husk/ (a --fast build compresses nothing) so the page's `?huskCar=<name>` draws street cars of model <name>
-// as its mesh (page/husk-car.ts). Never in a release: a release is not `--fast`.
-for (const file of huskPacks) {
-  const name = basename(file, '.bin')
-  if (!/^[a-z0-9_-]{1,80}$/i.test(name) || readFileSync(file).subarray(0, 4).toString('latin1') !== 'HSK1') fail(`--husk ${file} is not an HSK1 pack named <name>.bin`)
-  mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
-  copyFileSync(file, join(out, 'sf', 'husk', `${name}.bin`))
-  console.log(`  --husk ${name}: ${file} (open sf/index.html?streetModel=${name}&huskCar=${name})`)
-}
 
 // ── --fast: no Brotli, and what was linked counted apart ──
 if (fast) {

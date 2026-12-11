@@ -107,6 +107,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Stunts | `stunts.ts` (`createStuntEngine`, `stunts`); save `voxelwright.stunts.v1` (`save.prefs`) | no | no | `resetting` calls `stuntHud.reset()` before `alive.forget()`, discarding live runs |
 | Delivery | `delivery*.ts`; save `vw.doorsmash.v1` (`save.prefs`); phone on `KeyP` only when `!far` | no | no (`frame` advances `playMs` from `dt`; wall timestamps sync on resume) | no hook |
 | Combat tools | `combat-tools.ts`; `fight`, `carveCells`, `igniteCell` and `knock` in `main.ts` return when `far` (a warm one-time notice explains local-only weapons when picked/used in a shared world) | the rocket's crater only (see Authority) | no | `combat?.clear()` + `combat?.select(null)` |
+| Player health | `player-health.ts`; one lethal hit queues `main/recovery.ts` with the body's position | Shared contacts are confirmed by the world; health and recovery run on the struck page | Regeneration and recovery wait while paused | Health and pending recovery reset |
 | Tennis | `sports-court.ts`, `core/src/sports.rs`; off unless `FINE === 1`; the court ignores world cells (`useWorld` false) | no | no; `stepFight` passes `dt * worldRate` | `combat?.clear()` clears trails/racket |
 | Wand and spells | `wand.ts`, `spells.ts`; `KeyQ`, not while mounted | edits, blasts and fire: yes; the aim and the fireball's flight: no | no | `magic.clear()` empties in-flight fireballs |
 | The Cleave | `cleave.ts`; `cleft` in `main.ts` returns when `far` | no; stepped by frame `dt` in `stepSpells`, not scaled by `world.clock` | `cleave?.clear()` |
@@ -134,7 +135,8 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 - **The rocket.** `shockwaveBlast` in `main.ts` calls `fight` (returns under `far`) and then `strike`, which posts
   `{ blast }`: in a shared world the crater is made for everyone, without the shockwave and shrapnel.
 - **Bodies of people.** Someone at a page moves their own body; the world keeps a ghost box for them
-  (`BOX = [4, 17, 3]` cells in `blows.mjs`) and sends the page the push a blow would give (`onblow` in `main.ts`).
+  (`BOX = [4, 17, 3]` cells in `blows.mjs`) and sends the hit and push to the struck page (`onblow` in
+  `main/realms-making.ts`).
   A person who rides has no ghost ("it would stand inside what they ride and shove it about").
 - **Rules are the only path** for player-made game logic everyone shares. A plugin's `world.mjs` adds wants; its
   `page.ts` draws.
@@ -152,6 +154,9 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 | Blast × support | `support.rs` after `bodies_blast` | handled | `support.rs` tests (`a_house_with_its_ground_floor_blasted_out_comes_down_and_stays_down`) | world |
 | Blast × CHARGED cells | `go_up` in `bodies.rs` | handled | `engine/test/chain.mjs` | world |
 | Thrown thing × ghost | `heed` in `blows.mjs`; rules hear `struck` | handled; each thing strikes a person once, the same pair again after `AGAIN = 400` ms | `engine/test/blows.mjs`, `ghost.mjs`, `blows-swap.mjs` | world |
+| Fall or collision × player | A landing reports descent speed; a crash reports closing speed | Local damage uses the landing, solver or ambient traffic contact. Ground contact on foot is counted by the landing alone | `engine/test/player-recovery.mjs` | page; shared ghost contacts come from the world |
+| Blast × player | Solo strike and solver bursts; shared blast reports from `world.mjs` | Damage falls with distance. At zero health the same recovery handles the move | `engine/test/player-recovery.mjs`, `blows-swap.mjs` | page for solo, world for shared contacts |
+| Player cannon or rule hazard × ghost | `blows.mjs` reports cannon or thrown object hits to the struck page | The page's health owner handles the hit and ignores it during recovery. Scripted pushes only move the body | `engine/test/blows-swap.mjs`, `player-recovery.mjs` | world for the contact |
 | Held thing thrown × actor or seat | `heed`: `from?.thing` at `speed >= 30` puts them down 2500 ms | handled | `engine/test/hold.mjs` (thrown, landed); the knock-down: not checked | world |
 | Driven thing × ghost | ghosts meet "what drives" (`blows.mjs` header) | handled; riders have no ghost | `engine/test/blows.mjs` ("A car driven into her") | world |
 | Street car × pedestrian | `street.ts`: people are `obstacles` traffic waits for; `crashShocks` reach pedestrians; blasts `knock` in `main.ts` | page only, off when `far` | none found | page |

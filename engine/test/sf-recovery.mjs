@@ -1,0 +1,122 @@
+// Checks recovery landings against the shipped map and actual SF collision geometry.
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { place } from '../page/bay.ts'
+import { Route, START_M } from '../page/intro/chase.ts'
+import { parseMap } from '../page/nav-data.ts'
+import { CLEAR_AHEAD, clearAhead, facilityNear, findLanding, findOpenLanding, ON_FOOT_LANDING, openHeading, opensOnto, shoreNear } from '../page/player-recovery.ts'
+import { POLICE_STATIONS } from '../sf/map.mjs'
+import { arg, here } from './kit.mjs'
+
+const dist = resolve(here, arg('dist', 'dist-sf'))
+const pointer = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+const release = join(dist, 'sf', dirname(pointer.manifest))
+const level = JSON.parse(readFileSync(join(release, 'manifest.json'))).levels[0]
+const { instance: { exports: core } } = await WebAssembly.instantiate(readFileSync(join(here, 'page/core.wasm')))
+const give = (file, load) => {
+  const bytes = readFileSync(file)
+  const ptr = core.bay_room(bytes.length)
+  new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+  assert.ok(load() >= 0, `core rejected ${file}`)
+}
+core.bay_begin()
+for (const h of JSON.parse(readFileSync(join(dist, 'bay/heroes.json')))) {
+  if (h.only === 'night') continue
+  const at = place(...h.at), toward = place(...h.toward)
+  core.bay_hero(h.sort, at.x, at.z, Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6))
+}
+for (const [file, load] of [['marks-squares.bin', core.bay_marks], ['kerbs.bin', core.bay_kerbs], ['bridges.bin', core.bay_bridges]]) {
+  give(join(dist, 'bay', file), load)
+}
+const held = new Set()
+const ground = {
+  loaded(x, z, radius) {
+    for (let tz = Math.floor((z - radius) / level.size); tz <= Math.floor((z + radius) / level.size); tz++) {
+      for (let tx = Math.floor((x - radius) / level.size); tx <= Math.floor((x + radius) / level.size); tx++) {
+        const key = `${tx}_${tz}`, tile = level.tiles[key]
+        if (tile && !held.has(key)) { give(join(release, tile.path), core.bay_load); held.add(key) }
+      }
+    }
+    return true
+  },
+  ground: core.ground_at, feet: core.feet_at, under: core.world_under, kind: core.world_kind,
+  occupied(x, y, z, radius, height) {
+    const width = radius * 2 + 1
+    const ptr = core.world_solid_box(x - radius, y + 1, z - radius, 1, width, height, width)
+    assert.ok(ptr)
+    return new Uint8Array(core.memory.buffer, ptr, width * height * width).includes(1)
+  },
+}
+const map = parseMap(Uint8Array.from(readFileSync(join(dist, 'bay/map.bin'))).buffer)
+assert.ok(map)
+const start = place(37.7987, -122.4097)
+const hospital = facilityNear(map.places, 'hospital', start)
+assert.ok(hospital)
+// The stations travel in the map like any other place. A map built before they were added, or one that clipped some away, fails here.
+const stations = map.places.filter((p) => p.kind === 'police')
+assert.equal(stations.length, POLICE_STATIONS.length, `the built map holds ${stations.length} of ${POLICE_STATIONS.length} police stations; rebuild it with sf/build.mjs`)
+const nearest = facilityNear(map.places, 'police', start)
+assert.equal(nearest?.name, 'Central Station')
+const station = { x: nearest.x * 10, z: nearest.z * 10 }
+const water = place(37.8040, -122.3964)
+const coast = shoreNear(map, water)
+assert.ok(coast)
+for (const [label, center, from] of [
+  ['hospital', { x: hospital.x * 10, z: hospital.z * 10 }, null],
+  ['police station', station, null],
+  ['Bay shore', coast, water],
+]) {
+  const landing = findLanding(ground, center, from ?? center, ON_FOOT_LANDING, true)
+  assert.ok(landing && landing.y > 0, `no dry street-level landing at ${label}`)
+  console.log(`ok   ${label} has clear ground ${Math.round(Math.hypot(landing.x - center.x, landing.z - center.z)) / 10} m from its map point`)
+}
+// Arrival headings. Recovery used to keep the heading the player had before, which at the hospital and the
+// station is a blank wall and at the shore is the water. A player arrives facing open ground, or the check fails.
+const TURNS = 16
+const embarcadero = place(37.8000, -122.3930)
+const bank = shoreNear(map, embarcadero)
+assert.ok(bank)
+const arrivals = [
+  ['hospital', { x: hospital.x * 10, z: hospital.z * 10 }, null, ON_FOOT_LANDING],
+  ['police station', station, null, ON_FOOT_LANDING],
+  ['Bay shore on foot', coast, water, ON_FOOT_LANDING],
+  ['Bay shore in a car', bank, embarcadero, { radius: 34, height: 28, rise: 5 }],
+]
+for (const [label, center, from, body] of arrivals) {
+  const plain = findLanding(ground, center, from ?? center, body, true)
+  const land = findOpenLanding(ground, center, from ?? center, body, true)
+  assert.ok(land, `no landing at ${label}`)
+  console.log(`info ${label}: the nearest landing ${opensOnto(ground, plain, body, true) ? 'opens' : 'does not open'} onto ${CLEAR_AHEAD / 10} m of clear ground`)
+  assert.ok(opensOnto(ground, land, body, true), `${label}: no landing within reach opens onto ${CLEAR_AHEAD / 10} m of clear ground`)
+  const ahead = (yaw) => clearAhead(ground, land, yaw, body, true)
+  const turns = Array.from({ length: TURNS }, (_, i) => (i / TURNS) * Math.PI * 2)
+  const open = turns.filter((yaw) => ahead(yaw) >= CLEAR_AHEAD)
+  const walled = turns.filter((yaw) => ahead(yaw) < CLEAR_AHEAD)
+  console.log(`info ${label}: ${open.length}/${TURNS} headings are open for ${CLEAR_AHEAD / 10} m`)
+  // The check can fail here: a heading that has not been chosen can face a wall or the water.
+  assert.ok(walled.length > 0, `${label}: every heading is open, so this check could not catch a wall`)
+  assert.ok(open.length > 0, `${label}: no heading has ${CLEAR_AHEAD / 10} m of open ground`)
+  // A car put back on the shore with the heading it had in the water points at the water, and the check sees that.
+  if (from) {
+    const toWater = Math.atan2(from.x - land.x, -(from.z - land.z))
+    assert.ok(ahead(toWater) < CLEAR_AHEAD, `${label}: facing the water should not count as open ground`)
+    const away = openHeading(ground, land, toWater, body, true)
+    assert.ok(Math.cos(away - toWater) < 0.5, `${label}: still faces toward the water`)
+  }
+  // Whatever heading the player had, the one recovery picks leaves open ground ahead.
+  for (const before of [...walled, ...turns.slice(0, 4)]) {
+    const yaw = openHeading(ground, land, before, body, true)
+    assert.ok(ahead(yaw) >= CLEAR_AHEAD, `${label}: facing ${Math.round(yaw * 180 / Math.PI)} degrees leaves ${ahead(yaw) / 10} m, not ${CLEAR_AHEAD / 10} m`)
+  }
+  console.log(`ok   ${label} arrives facing ${CLEAR_AHEAD / 10} m of open ground from every start heading`)
+}
+const { x, z, layer } = new Route().spot(START_M * 10)
+ground.loaded(x, z, 50)
+const deck = core.bay_bridge_y(Math.round(x), Math.round(z), layer)
+assert.ok(deck > core.ground_at(Math.round(x), Math.round(z)) + 18)
+const car = { radius: 34, height: 28, rise: 5 }
+const elevated = findLanding(ground, { x, z }, { x, z }, car, true, car.radius, deck)
+assert.ok(elevated && Math.abs(elevated.y - deck) < 15, 'the car should recover on the bridge deck')
+console.log('ok   the Bay Bridge can clear a car on the same deck')
+console.log('sf-recovery: 8 checks passed')

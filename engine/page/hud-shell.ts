@@ -260,6 +260,73 @@ export function createEventQueue(limit = 2): EventQueue {
  * (`position: absolute` pinned at its last box, `data-exiting="1"`, `aria-hidden="true"`) so sibling elements
  * glide simultaneously instead of waiting for a dissolve gap. Removes immediately when `instant` or reduced motion.
  */
+/** The HUD's top-level roots, which take the HUD scale as CSS `zoom` on a desk (#1184, play-hud.ts). */
+export const HUD_ROOTS = '#minimap, #realm, #over, #where, #lobby-tag'
+/** Event on `window` when the HUD scale changes; the kit lays its canvases out again on it. */
+export const HUD_SCALE_EVENT = 'vx-zoom'
+
+/**
+ * The desktop HUD's scale (#1184): laid out for a window 730 px tall, it grows with the height up to 3x, never so far
+ * that less than 1300 px of layout is left across, times the player's UI scale. 1 by touch, where phones keep their own
+ * layouts. Worked out here as a number, not in CSS: dividing a length by a length in `calc()` needs Chrome 140,
+ * Firefox 158 or Safari 26, and the page writes positions with the same number the stylesheet zooms by.
+ */
+export function hudScaleFor(width: number, height: number, uiScale: number, fine: boolean): number {
+  if (!fine || !(width > 0) || !(height > 0)) return 1
+  const ui = Number.isFinite(uiScale) && uiScale > 0 ? uiScale : 1
+  return Math.round(Math.min(3, Math.max(1, Math.min(height / 730, width / 1300))) * ui * 1e4) / 1e4
+}
+
+/**
+ * How far in from each side the corner pieces stand with the 16:9 frame on, in screen px: half of what a window has
+ * past 16:9, so on an ultrawide screen the minimap and the keys sit where a 16:9 screen would have them. 0 with the
+ * frame off, by touch, and on a window no wider than 16:9.
+ */
+export function hudInsetFor(width: number, height: number, framed: boolean, fine: boolean): number {
+  if (!framed || !fine || !(width > 0) || !(height > 0)) return 0
+  return Math.max(0, Math.round((width - height * 16 / 9) / 2))
+}
+
+let hudScaleNow = 1, hudUiScale = 1, hudFramed = false
+
+/** Works the HUD scale out for the window as it is and writes it to `--hud-scale`; says so on `window` when it changed.
+ *  Writes `--hud-inset` too (the 16:9 frame), in the zoomed roots' own px, which is where play-hud.ts uses it. */
+export function updateHudScale(root: HTMLElement = document.documentElement): number {
+  const fine = typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches
+  const next = hudScaleFor(innerWidth, innerHeight, hudUiScale, fine)
+  const changed = next !== hudScaleNow || root.style.getPropertyValue('--hud-scale') === ''
+  hudScaleNow = next
+  const inset = `${Math.round(hudInsetFor(innerWidth, innerHeight, hudFramed, fine) / next * 100) / 100}px`
+  if (root.style.getPropertyValue('--hud-inset') !== inset) root.style.setProperty('--hud-inset', inset)
+  if (changed) {
+    root.style.setProperty('--hud-scale', String(next))
+    dispatchEvent(new Event(HUD_SCALE_EVENT))
+  }
+  return next
+}
+
+let hudScaleWatched = false
+/** Keeps `--hud-scale` up to date with the window's size and the kind of pointer. Once per page. */
+export function watchHudScale(): void {
+  if (hudScaleWatched || typeof window === 'undefined') return
+  hudScaleWatched = true
+  updateHudScale()
+  addEventListener('resize', () => updateHudScale(), { passive: true })
+  if (typeof matchMedia === 'function') matchMedia('(pointer: fine)').addEventListener?.('change', () => updateHudScale())
+}
+
+/**
+ * The CSS zoom an element is drawn at (the HUD scale, #1184): `currentCSSZoom` where the browser has it, else the HUD
+ * scale for an element inside a HUD root (Safari before 26.4 zooms without saying so), else 1. A screen-space length
+ * written into a zoomed element's style is divided by it; a length read from `offsetWidth` and used against screen
+ * coordinates is multiplied by it.
+ */
+export function hudZoom(el: Element): number {
+  const z = (el as Element & { currentCSSZoom?: number }).currentCSSZoom
+  if (typeof z === 'number' && z > 0 && Number.isFinite(z)) return z
+  return hudScaleNow !== 1 && el.closest(HUD_ROOTS) ? hudScaleNow : 1
+}
+
 export function popLayoutRemove(el: HTMLElement, durationMs = 150, instant = false): void {
   if (!el.isConnected) return
   const reduced = instant || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -353,6 +420,8 @@ export interface UiAccessPrefs {
   readonly reducedMotion: boolean
   readonly reducedTransparency: boolean
   readonly clickSfx: boolean
+  /** Keep the desktop HUD within a 16:9 frame on wider screens. */
+  readonly frame16x9: boolean
 }
 
 export const UI_ACCESS_PREF = 'vw.uiAccess.v1' as const
@@ -364,6 +433,7 @@ export const DEFAULT_UI_ACCESS: UiAccessPrefs = {
   reducedMotion: false,
   reducedTransparency: false,
   clickSfx: true,
+  frame16x9: false,
 }
 
 const VALID_VISION = new Set<ColorVisionMode>(['none', 'protanopia', 'deuteranopia', 'tritanopia'])
@@ -383,6 +453,7 @@ export function loadUiAccess(storage: StorageLike | null = save.prefs): UiAccess
       reducedMotion: Boolean(p.reducedMotion),
       reducedTransparency: Boolean(p.reducedTransparency),
       clickSfx: p.clickSfx === undefined ? true : Boolean(p.clickSfx),
+      frame16x9: Boolean(p.frame16x9),
     }
   } catch { return DEFAULT_UI_ACCESS }
 }
@@ -394,6 +465,9 @@ export function saveUiAccess(prefs: UiAccessPrefs, storage: StorageLike | null =
 
 export function applyUiAccess(prefs: UiAccessPrefs, root: HTMLElement = document.documentElement): void {
   root.style.setProperty('--vw-ui-scale', String(prefs.scale))
+  hudUiScale = prefs.scale
+  hudFramed = prefs.frame16x9
+  if (root === document.documentElement && hudScaleWatched) updateHudScale(root)
   if (prefs.vision === 'none') delete root.dataset.vxVision
   else root.dataset.vxVision = prefs.vision
   if (prefs.captions) root.dataset.vxCaptions = '1'
@@ -472,6 +546,26 @@ export function saveExperimentalTools(enabled: boolean, storage: StorageLike | n
   } catch { /* private mode */ }
 }
 
+export const EXPERIMENTAL_DRIVER_CAM_KEY = 'vw.experimentalDriverCam.v1' as const
+
+/** Loads the opt-in Experimental behind-the-wheel camera preference (off by default). */
+export function loadExperimentalDriverCam(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return false
+  try {
+    return storage.getItem(EXPERIMENTAL_DRIVER_CAM_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+
+/** Saves the opt-in Experimental behind-the-wheel camera preference for the user. */
+export function saveExperimentalDriverCam(enabled: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  try {
+    storage.setItem(EXPERIMENTAL_DRIVER_CAM_KEY, enabled ? 'true' : 'false')
+  } catch { /* private mode */ }
+}
+
 export type ZoomStage = 0 | 1 | 2
 
 /** Default magnification factor when aiming down sights (ADS) on non-scoped weapons. */
@@ -517,7 +611,7 @@ export function spreadToCrosshairGapPx(
 /** Tool names and weapon IDs that activate `'shooter'` HUD mode. */
 export const SHOOTER_WEAPON_NAMES: ReadonlySet<string> = new Set([
   'Rifle',
-  'Six-Seven Pistol',
+  '6.7 Pistol',
   'Deagle .50',
   'Mac-10',
   'AK47',

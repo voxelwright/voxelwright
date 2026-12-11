@@ -1,0 +1,296 @@
+// The Valet's portraits of its mesh cars (#938, #1260), photographed on the workbench podium: the three-quarter shot,
+// once per Valet colour in the tint the car spawns with (hero-vehicle.ts `heroPaintFinish`: a Valet car's paint is a
+// plain palette colour, carColors in summon.ts), cropped and written where the Valet page loads them
+// (page/valet/<id>-<Colour>.webp, 600 x 273). Beside them, the same view's role frame (lamps, glass, paint) goes to
+// test/fixtures/valet-roles/<id>.png, which test/valet-portraits.mjs reads the portraits against. Supports both HMS1
+// baked hero assets (`<id>.json`) and unified-pipeline HSK1 packs (`<id>.bin`). Cars with no mesh keep their cell
+// drawing (`sf/valet-portraits.mjs`).
+//
+//   node engine/sf/valet-podium.mjs [--assets <dir>] [--husk-dir <dir>] [--husk <file.bin>] [--missing] [--check] [id ...]
+//
+// Auto-starts a workbench daemon (and stops it when done) if none is running (`--no-auto-serve` disables). Requires
+// ImageMagick (`magick`) or `ffmpeg` (the check does not).
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { readPng } from './detail.mjs'
+import { DEFAULT_ASSETS_DIR } from './workbench.mjs'
+import { palette } from '../page/palette.ts'
+import { carColors } from '../page/summon.ts'
+import { meshFleet } from '../page/valet-models.ts'
+
+export const PORTRAIT = Object.freeze([600, 273])
+const here = fileURLToPath(new URL('.', import.meta.url))
+const workbench = join(here, 'workbench.mjs')
+const valetDir = fileURLToPath(new URL('../page/valet/', import.meta.url))
+const rolesDir = fileURLToPath(new URL('../test/fixtures/valet-roles/', import.meta.url))
+const view = ['--env', 'podium', '--scenario', 'pristine', '--preset', 'three-quarter', '--variant', 'white']
+const huskView = ['--env', 'podium', '--scenario', 'pristine', '--preset', 'three-quarter']
+
+/** The linear tint a Valet car in `colour` (a carColors name) spawns with: the palette's colour of its paint. */
+export function valetTint(colour) {
+  const rgb = palette(), i = carColors[colour]
+  return [rgb[i * 4], rgb[i * 4 + 1], rgb[i * 4 + 2]]
+}
+
+/** Whether a role-frame pixel is drawn in a role's flat colour (paint, trim, glass, lamp), not the grey podium or a tyre. */
+const roleColoured = (r, g, b) => Math.max(r, g, b) - Math.min(r, g, b) > 60
+
+/**
+ * The crop of a `width` x `height` frame the portrait is cut from: the car's box in the role frame, with room around
+ * it, at the portrait's shape, inside the frame.
+ */
+export function portraitCrop(role) {
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1
+  for (let y = 0; y < role.height; y++) for (let x = 0; x < role.width; x++) {
+    const i = (y * role.width + x) * 4
+    if (!roleColoured(role.data[i], role.data[i + 1], role.data[i + 2])) continue
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+  }
+  if (x1 < 0) throw new Error('no car in the role frame')
+  const aspect = PORTRAIT[0] / PORTRAIT[1]
+  let w = (x1 - x0 + 1) * 1.14, h = (y1 - y0 + 1) * 1.22
+  if (w / h < aspect) w = h * aspect; else h = w / aspect
+  w = Math.min(w, role.width); h = Math.min(h, role.height, w / aspect); w = h * aspect
+  // A little more floor under the car than sky over it.
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2 + h * 0.03
+  const x = Math.round(Math.max(0, Math.min(role.width - w, cx - w / 2)))
+  const y = Math.round(Math.max(0, Math.min(role.height - h, cy - h / 2)))
+  return { x, y, w: Math.round(w), h: Math.round(h) }
+}
+
+const hasCmd = (cmd, args) => {
+  try { execFileSync(cmd, args, { stdio: 'ignore' }); return true } catch { return false }
+}
+
+const wb = (...args) => execFileSync(process.execPath, [workbench, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+
+function encoderKind() {
+  if (hasCmd('magick', ['-version'])) return 'magick'
+  if (hasCmd('ffmpeg', ['-version'])) return 'ffmpeg'
+  throw new Error('valet-podium.mjs requires ImageMagick (`magick`) or `ffmpeg`')
+}
+
+function cut(encoder, png, crop, out, { nearest = false, quality = 84 } = {}) {
+  if (encoder === 'magick') {
+    const extra = nearest ? ['-filter', 'point'] : out.endsWith('.webp') ? ['-quality', String(quality)] : []
+    execFileSync('magick', [png, '-crop', `${crop.w}x${crop.h}+${crop.x}+${crop.y}`, '+repage', ...extra, '-resize', `${PORTRAIT[0]}x${PORTRAIT[1]}!`, out])
+    return
+  }
+  const flags = nearest ? 'neighbor' : 'lanczos'
+  const qArgs = out.endsWith('.webp') ? ['-quality', String(quality)] : []
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', png, '-vf', `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},scale=${PORTRAIT[0]}:${PORTRAIT[1]}:flags=${flags}`, ...qArgs, out])
+}
+
+/** Missing Valet portraits and role fixtures across `models` (and `mesh` models requiring role fixtures). */
+export function findMissingValetPortraits({
+  models,
+  mesh = [],
+  colors = Object.keys(carColors),
+  outDir = valetDir,
+  rolesOutDir = rolesDir,
+}) {
+  const meshSet = new Set(mesh)
+  const missingMeshIds = new Set()
+  const missingCellIds = new Set()
+  const missingFiles = []
+  for (const id of models) {
+    let missingAny = false
+    for (const colour of colors) {
+      const p = join(outDir, `${id}-${colour}.webp`)
+      if (!existsSync(p)) { missingAny = true; missingFiles.push(p) }
+    }
+    if (meshSet.has(id)) {
+      const role = join(rolesOutDir, `${id}.png`)
+      if (!existsSync(role)) { missingAny = true; missingFiles.push(role) }
+    }
+    if (missingAny) {
+      if (meshSet.has(id)) missingMeshIds.add(id)
+      else missingCellIds.add(id)
+    }
+  }
+  return { missingMeshIds: [...missingMeshIds], missingCellIds: [...missingCellIds], missingFiles }
+}
+
+function findSideCore(binPath, id) {
+  const dir = dirname(binPath)
+  for (const cand of [join(dir, `${id}.json`), join(dir, 'car-core.json')]) {
+    if (!existsSync(cand)) continue
+    try {
+      const parsed = JSON.parse(readFileSync(cand, 'utf8'))
+      if (Array.isArray(parsed?.size) && parsed?.motor) return cand
+    } catch { /* ignore non-core json */ }
+  }
+  return null
+}
+
+/** Resolves whether `id` is photographed from an HMS1 hero record (`<id>.json`) or an HSK1 pack (`<id>.bin`). */
+export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDirs = [], explicitHusk = null, explicitCore = null } = {}) {
+  if (explicitHusk) {
+    const binPath = resolve(explicitHusk)
+    if (!existsSync(binPath)) throw new Error(`no HSK1 pack at ${binPath}`)
+    const corePath = explicitCore ? resolve(explicitCore) : findSideCore(binPath, id)
+    return { kind: 'husk', binPath, corePath }
+  }
+  for (const dir of huskDirs) {
+    const binPath = join(resolve(dir), `${id}.bin`)
+    if (existsSync(binPath)) return { kind: 'husk', binPath, corePath: explicitCore ? resolve(explicitCore) : findSideCore(binPath, id) }
+  }
+  const hmsAsset = join(resolve(assets), `${id}.json`)
+  if (existsSync(hmsAsset)) {
+    const parsed = JSON.parse(readFileSync(hmsAsset, 'utf8'))
+    if (parsed?.heroMesh) return { kind: 'hms1', path: hmsAsset }
+  }
+  for (const cand of [join(resolve(assets), `${id}.bin`), join(resolve(assets), 'husk', `${id}.bin`)]) {
+    if (existsSync(cand)) return { kind: 'husk', binPath: cand, corePath: explicitCore ? resolve(explicitCore) : findSideCore(cand, id) }
+  }
+  if (existsSync(hmsAsset)) throw new Error(`${hmsAsset} has no heroMesh and no ${id}.bin was found`)
+  throw new Error(`no baked ${id} at ${hmsAsset} (or ${id}.bin in ${assets}): bake it or pass --husk / --husk-dir`)
+}
+
+export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
+  const huskDirs = []
+  let assets = DEFAULT_ASSETS_DIR, explicitHusk = null, explicitCore = null, explicitWheel = null
+  let outDir = valetDir, rolesOutDir = rolesDir
+  let missing = false, check = false, autoServe = true
+  const ids = []
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--assets' && argv[i + 1]) assets = resolve(argv[++i])
+    else if (a === '--husk-dir' && argv[i + 1]) huskDirs.push(resolve(argv[++i]))
+    else if (a === '--husk' && argv[i + 1]) explicitHusk = resolve(argv[++i])
+    else if (a === '--core' && argv[i + 1]) explicitCore = resolve(argv[++i])
+    else if (a === '--wheel' && argv[i + 1]) explicitWheel = resolve(argv[++i])
+    else if (a === '--out' && argv[i + 1]) outDir = resolve(argv[++i])
+    else if (a === '--roles-dir' && argv[i + 1]) rolesOutDir = resolve(argv[++i])
+    else if (a === '--missing') missing = true
+    else if (a === '--check') check = true
+    else if (a === '--no-auto-serve') autoServe = false
+    else if (a.startsWith('--')) throw new Error(`unknown option ${a}`)
+    else ids.push(a)
+  }
+  return { assets, huskDirs, explicitHusk, explicitCore, explicitWheel, outDir, rolesOutDir, missing, check, autoServe, ids }
+}
+
+function daemonRunning() {
+  try {
+    execFileSync(process.execPath, [workbench, 'check', '--no-start'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (e) { return e?.code === 'EPERM' }
+}
+
+/** Serializes podium workbench captures across concurrent processes using atomic lock-dir + rename stale reclamation. */
+async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
+  mkdirSync(scratch, { recursive: true })
+  const lockDir = join(scratch, 'valet-podium.lock.d')
+  const ownerFile = join(lockDir, 'owner.pid')
+  const deadline = Date.now() + timeoutMs
+  let acquired = false
+  while (!acquired) {
+    try {
+      mkdirSync(lockDir)
+      try {
+        writeFileSync(ownerFile, `${process.pid}\n`)
+      } catch (e) {
+        rmSync(lockDir, { recursive: true, force: true })
+        throw e
+      }
+      acquired = true
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e
+      const ownerRaw = (() => { try { return readFileSync(ownerFile, 'utf8').trim() } catch { return null } })()
+      const ownerPid = ownerRaw ? Number(ownerRaw) : 0
+      const lockAgeMs = (() => { try { return Date.now() - statSync(lockDir).mtimeMs } catch { return 0 } })()
+      const deadOwner = ownerPid > 0 && !pidAlive(ownerPid)
+      const emptyStale = (!ownerRaw || !Number.isInteger(ownerPid) || ownerPid <= 0) && lockAgeMs > 5_000
+      if (deadOwner || emptyStale) {
+        const reclaiming = join(scratch, `valet-podium.reclaim-${process.pid}-${Date.now()}`)
+        try {
+          renameSync(lockDir, reclaiming)
+          rmSync(reclaiming, { recursive: true, force: true })
+          continue
+        } catch { /* another contender won reclamation or lock changed */ }
+      }
+      if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lockDir} (held by pid ${ownerPid || 'unknown'})`)
+      await new Promise((r) => setTimeout(r, 200))
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    rmSync(lockDir, { recursive: true, force: true })
+  }
+}
+
+function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encoder }) {
+  const isHusk = target.kind === 'husk'
+  if (isHusk) wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(explicitWheel ? ['--wheel', explicitWheel] : []))
+  else wb('load', target.path, '--id', id, '--variant', 'white')
+  const shotView = isHusk ? huskView : view
+  // The shader's knobs as they ship, whatever a tuning session left on this daemon.
+  wb('knobs', '--reset')
+  // The role frame with the floor's reflection off, so only the car is drawn in role colours.
+  wb('light', 'nfs-white', '--gloss', '0')
+  const rolePng = join(tmp, `${id}-role.png`)
+  wb('shot', rolePng, ...shotView, '--debug', 'role')
+  const crop = portraitCrop(readPng(readFileSync(rolePng)))
+  // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
+  const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
+  cut(encoder, rolePng, crop, done[0][0], { nearest: true })
+  for (const colour of Object.keys(carColors)) {
+    const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
+    wb('shot', png, ...shotView, '--light', 'nfs-white', ...(isHusk ? ['--lamps', '1,0'] : []), '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
+    cut(encoder, png, crop, webp, { quality: 84 })
+    done.push([webp, join(outDir, `${id}-${colour}.webp`)])
+  }
+  wb('shot', join(tmp, 'reset.png'), ...shotView, '--light', 'nfs-white', ...(isHusk ? ['--lamps', '0,0'] : []))
+  mkdirSync(outDir, { recursive: true })
+  mkdirSync(rolesOutDir, { recursive: true })
+  for (const [from, to] of done) copyFileSync(from, to)
+  console.log(`${id} (${target.kind}): ${Object.keys(carColors).length} portraits from crop ${JSON.stringify(crop)}`)
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const opts = parseValetPodiumArgs(process.argv.slice(2))
+  const requestedIds = opts.ids.length ? opts.ids : [...meshFleet]
+  if (opts.explicitHusk && requestedIds.length !== 1) throw new Error('--husk applies to one vehicle id')
+  let ids = requestedIds
+  if (opts.missing) {
+    const missing = findMissingValetPortraits({ models: ids, mesh: ids, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir })
+    ids = missing.missingMeshIds
+  }
+  if (!ids.length) {
+    console.log('valet-podium: all mesh car portraits and role fixtures are present')
+  } else {
+    const encoder = encoderKind()
+    const targets = ids.map((id) => ({ id, target: resolvePortraitTarget(id, opts) }))
+    const scratch = fileURLToPath(new URL('../../.voxelwright/', import.meta.url))
+    await withPodiumLock(scratch, () => {
+      const tmp = mkdtempSync(join(scratch, 'valet-podium-'))
+      let startedDaemon = false
+      try {
+        if (!daemonRunning()) {
+          if (!opts.autoServe) throw new Error('no running workbench daemon: run `node engine/sf/workbench.mjs serve --detached` or drop --no-auto-serve')
+          wb('serve', '--detached')
+          startedDaemon = true
+        }
+        for (const { id, target } of targets) photograph(id, { target, explicitWheel: opts.explicitWheel, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir, tmp, encoder })
+      } finally {
+        if (startedDaemon) try { wb('stop') } catch { /* ignore stop errors */ }
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+  }
+  if (opts.check) {
+    const checkScript = fileURLToPath(new URL('../test/valet-portraits.mjs', import.meta.url))
+    execFileSync(process.execPath, [checkScript, '--dir', opts.outDir, '--roles-dir', opts.rolesOutDir, '--ids', requestedIds.join(',')], { stdio: 'inherit' })
+  }
+}

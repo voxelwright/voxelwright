@@ -439,7 +439,8 @@ try {
     const rt = e.street.cars(st.cx, st.cz, 400).find((c) => c.model === 'robotaxi' && c.service === serviceId && c.v < 5)
     if (!rt) return { ok: false, why: 'no parked robotaxi' }
     e.me.walk(false)
-    Object.assign(e.pose, { x: (rt.x + 22) / 10, y: e.ground((rt.x + 22) / 10, (rt.z + 18) / 10) + 1.8, z: (rt.z + 18) / 10 })
+    // Beside it, looking at it: F offers only a car within two metres that is looked at (#1277).
+    Object.assign(e.pose, { x: (rt.x + 17) / 10, y: e.ground((rt.x + 17) / 10, (rt.z + 14) / 10) + 1.8, z: (rt.z + 14) / 10, yaw: Math.atan2(-17, 14) })
     e.me.walk(true)
     await new Promise((r) => setTimeout(r, 900))
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyF', bubbles: true }))

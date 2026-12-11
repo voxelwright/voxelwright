@@ -1,0 +1,246 @@
+// Effects driven by contact and by where the listener is in the realm.
+import { cueOf, tagCues } from './ai.ts'
+import { HIT, MATERIALS, WORLD } from './kinds.ts'
+import { BUS, type Play, type Sound } from './sound.ts'
+import type { Patch } from './patch.ts'
+import type { Scene } from './world.ts'
+
+/** Contact position in cells and body speed in cells per second. */
+export type FootSound =
+  | { kind: 'step'; at: readonly [number, number, number]; speed: number }
+  | { kind: 'land'; at: readonly [number, number, number]; speed: number }
+
+const extra = {
+  stepGrass: { ...HIT.grass },
+  stepWood: { ...WORLD.step, pitch: 155 },
+  stepMetal: { ...WORLD.step, pitch: 260 },
+  stepSand: { ...WORLD.stepLoose, pitch: 70 },
+  stepSnow: { ...WORLD.stepLoose, pitch: 58 },
+  stepLeaves: { ...HIT.leaves },
+  stepMud: { ...WORLD.stepSoft, pitch: 55 },
+  stepWater: { ...HIT.water },
+  land: { ...WORLD.bodyBump },
+  landSoft: { ...HIT.earth },
+  landGrass: { ...HIT.grass },
+  landWood: { ...HIT.wood },
+  landMetal: { ...HIT.steel, ring: 0.22 },
+  landSand: { ...HIT.sand },
+  landSnow: { ...HIT.sand, pitch: 70 },
+  landWater: { ...HIT.water },
+  splash: { ...HIT.water },
+  landingVoice: { ...WORLD.bodyBump },
+  npcLaugh: { ...WORLD.stepSoft },
+  pass: { ...WORLD.stepLoose, pitch: 62, air: { from: 1100, to: 180, for: 0.65, gain: 0.7 } },
+  passTram: { ...WORLD.stepLoose, pitch: 82, air: { from: 950, to: 160, for: 0.75, gain: 0.7 } },
+  passTrain: { ...WORLD.stepLoose, pitch: 96, air: { from: 1300, to: 210, for: 0.85, gain: 0.75 } },
+  passTruck: { ...WORLD.stepLoose, pitch: 48, air: { from: 700, to: 110, for: 0.75, gain: 0.75 } },
+  dogBark: { ...WORLD.bodyBump, pitch: 240 },
+  thunder: { ...WORLD.boom, pitch: 37 },
+} satisfies Record<string, import('./patch.ts').Patch>
+tagCues(extra, (key) => 'world_' + key.replace(/[A-Z]/g, (ch) => '_' + ch.toLowerCase()))
+export const ENVIRONMENT_SFX = extra
+
+export type PassVehicleKind = 'car' | 'truck' | 'tram' | 'train'
+
+const HARD = [WORLD.step, extra.land] as const
+const SOFT = [WORLD.stepSoft, extra.landSoft] as const
+const LOOSE = [WORLD.stepLoose, extra.landSoft] as const
+const WATER = [extra.stepWater, extra.landWater] as const
+
+/** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
+function surface(scene: Scene, { at, kind }: FootSound) {
+  const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
+  if (MATERIALS[scene.kind(x, y, z) & 15] === 'water') return WATER
+  // The landing ray can reach 2.4 cells below the drawn feet. Include a cell for rounding.
+  const reach = kind === 'land' ? 4 : 2
+  let k = 0
+  for (let d = 1; d <= reach && !k; d++) k = scene.kind(x, y - d, z)
+  switch (MATERIALS[k & 15]) {
+    case 'grass': return [extra.stepGrass, extra.landGrass] as const
+    case 'wood': return [extra.stepWood, extra.landWood] as const
+    case 'steel': case 'lamp': return [extra.stepMetal, extra.landMetal] as const
+    case 'sand': return k >> 8 === 1 && y > 300
+      ? [extra.stepSnow, extra.landSnow] as const
+      : [extra.stepSand, extra.landSand] as const
+    case 'water': return WATER
+    case 'leaves': return [extra.stepLeaves, extra.landSoft] as const
+    case 'earth': return scene.rain() > 0.4
+      ? [extra.stepMud, extra.landSoft] as const
+      : (scene.paving(x, z) & 7) === 1 ? LOOSE : SOFT
+    case 'rock': return (scene.paving(x, z) & 7) === 1 ? LOOSE : HARD
+    default: return HARD
+  }
+}
+
+const unit = (n: number) => Math.min(1, Math.max(0, n))
+const directions = [[1, 0], [0, 1], [-1, 0], [0, -1], [0.707, 0.707], [-0.707, 0.707], [-0.707, -0.707], [0.707, -0.707]] as const
+/** Metres per second. Faster listener motion is treated as a relocation. */
+const TELEPORT_SPEED = 80
+const GRUNT_SPEED_CELLS_PER_SECOND = 85
+const LANDING_GAIN_SPEED_CELLS_PER_SECOND = 170
+const THUNDER_OFFSET_CELLS = 1100
+const THUNDER_HEIGHT_CELLS = 350
+const WATERFALL_RADIUS_CELLS = 280
+const PIER_RADIUS_CELLS = 1600
+/** Terrain sampling radii, in cells. */
+const TERRAIN_PROBES = [80, 220] as const
+/** Seconds between thunder sounds while the storm is active. */
+const stormDelay = () => 25 + 35 * Math.random()
+/** Seconds between distant neighborhood dog barks in calm weather. */
+const barkDelay = () => 24 + 34 * Math.random()
+// The daytime park bed is a recording of forest birds, and it was heard without end (#1271). It comes only where it is
+// really green (not by a few street trees), never at full, and in short spells with long quiet between.
+/** The share of green round the ears under which no bird sings. */
+const BIRDS_FROM = 0.45
+/** The most the birds' bed is played at, 0 to 1. */
+export const BIRDS_MOST = 0.35
+/** Seconds a spell of birdsong lasts, and the quiet after it. */
+const birdSpell = () => 10 + 6 * Math.random()
+const birdRest = () => 40 + 35 * Math.random()
+
+export function environmentSound(voice: Sound, scene: Scene) {
+  const play = (patch: Patch, how: Play) => voice.play(patch, { ...how, sampleOnly: true })
+  // Environment deadlines use elapsed scene time in seconds.
+  let clock = 0
+  let nextLook = 0
+  let nextPass = 0
+  let nextLaugh = 0
+  let nextBark = 0
+  let side = -1
+  let thunderIn = stormDelay()
+  let barkIn = barkDelay()
+  let singing = false
+  let birdsTurn = 0
+  let wet: boolean | undefined
+  let waterTime = 0
+  let lastSplash = -Infinity
+  let lastBuilt = 0
+  let lastGrown = 0
+  const levels = { amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0 }
+
+  return {
+    /** Puts the surroundings' beds away (the world is not to be heard, `Scene.entered`). */
+    quiet() {
+      for (const name of Object.keys(levels) as (keyof typeof levels)[]) levels[name] = 0
+      voice.ai?.setAmbience(levels)
+      nextLook = 0
+    },
+    feet(event: FootSound) {
+      if (scene.riding?.() || scene.under()) return
+      const [step, land] = surface(scene, event)
+      if (event.kind === 'step') {
+        side = -side
+        play(step, { force: Math.min(0.83, 0.35 + event.speed / 140), pan: side * 0.1, size: 0.94 + Math.random() * 0.12 })
+      } else {
+        play(land, { force: Math.min(0.95, 0.35 + event.speed / LANDING_GAIN_SPEED_CELLS_PER_SECOND) })
+        const cue = cueOf(extra.landingVoice)
+        if (event.speed > GRUNT_SPEED_CELLS_PER_SECOND && cue && voice.ai?.hasSample(cue)) play(extra.landingVoice, { force: 0.65 })
+      }
+    },
+    /** Vehicle position in cells, speed in kilometres per hour, and vehicle class. */
+    pass(at: readonly [number, number, number], kmh: number, kind: PassVehicleKind = 'car') {
+      if (!scene.afoot?.() || scene.riding?.() || scene.under() || clock < nextPass) return
+      nextPass = clock + 1.8
+      const patch = kind === 'tram' ? extra.passTram : kind === 'train' ? extra.passTrain : kind === 'truck' ? extra.passTruck : extra.pass
+      const base = kind === 'tram' ? 12 : 20
+      const reach = kind === 'train' || kind === 'truck' ? 22 : kind === 'tram' ? 18 : 15
+      play(patch, { at, force: 0.4 + 0.45 * unit((kmh - base) / 45), reach, travels: false, bus: BUS.ambient })
+    },
+    bark(at: readonly [number, number, number]) {
+      const cue = cueOf(extra.dogBark)
+      if (!cue || !voice.ai?.hasSample(cue) || clock < nextBark || scene.under()) return
+      nextBark = clock + 4
+      play(extra.dogBark, { at, force: 0.46 + 0.2 * Math.random(), reach: 14, travels: false, bus: BUS.ambient })
+    },
+    laugh(at: readonly [number, number, number]) {
+      const cue = cueOf(extra.npcLaugh)
+      if (!cue || !voice.ai?.hasSample(cue) || clock < nextLaugh) return
+      nextLaugh = clock + 1
+      play(extra.npcLaugh, { at, force: 0.52, reach: 7, travels: false, bus: BUS.ambient })
+    },
+    /** Eye in cells, delta in seconds, speed in metres per second, height above terrain in metres. */
+    frame(eye: readonly [number, number, number], dt: number, under: boolean, cabin: boolean, speed: number, high: number) {
+      if (dt <= 0) return
+      clock += dt
+      // Wait for a settled crossing so a bobbing camera and a spawn in water stay quiet.
+      if (wet === undefined || !scene.afoot?.() || scene.riding?.() || speed > TELEPORT_SPEED) {
+        wet = under
+        waterTime = 0
+      } else if (under !== wet) {
+        waterTime += dt
+        if (waterTime >= 0.14) {
+          wet = under
+          waterTime = 0
+          if (clock - lastSplash > 0.65) {
+            lastSplash = clock
+            play(extra.splash, { force: Math.min(0.8, 0.38 + speed / 20), size: under ? 1.1 : 0.85 })
+          }
+        }
+      } else waterTime = 0
+
+      const rain = scene.rain()
+      if (rain >= 0.7 && !under && (thunderIn -= dt) <= 0) {
+        thunderIn = stormDelay()
+        const side = Math.random() * Math.PI * 2
+        const at = [eye[0] + THUNDER_OFFSET_CELLS * Math.cos(side), eye[1] + THUNDER_HEIGHT_CELLS, eye[2] + THUNDER_OFFSET_CELLS * Math.sin(side)] as const
+        play(extra.thunder, { at, force: cabin ? 0.45 : 0.75, reach: 140, travels: false, bus: BUS.ambient })
+      }
+      if (rain < 0.7 && !under && high < 60 && (lastBuilt > 0.12 || lastGrown > 0.12) && (barkIn -= dt) <= 0) {
+        barkIn = barkDelay()
+        const angle = Math.random() * Math.PI * 2
+        const dist = 120 + 160 * Math.random()
+        const at = [eye[0] + dist * Math.cos(angle), eye[1], eye[2] + dist * Math.sin(angle)] as const
+        play(extra.dogBark, { at, force: cabin ? 0.28 : 0.5, reach: 14, travels: false, bus: BUS.ambient })
+      }
+
+      if (!voice.ai || clock < nextLook) return
+      nextLook = clock + 0.5
+      let urban = 0, green = 0, land = 0
+      if (!under && scene.top && high < 100) {
+        for (const radius of TERRAIN_PROBES) for (const [dx, dz] of directions) {
+          const x = Math.round(eye[0] + radius * dx), z = Math.round(eye[2] + radius * dz)
+          const kind = MATERIALS[scene.top(x, z) & 15]
+          if (kind === 'air' || kind === 'water') continue
+          land++
+          if (kind === 'grass' || kind === 'leaves') green++
+          else if (kind === 'asphalt' || kind === 'concrete' || kind === 'brick' || kind === 'roofing') urban++
+        }
+      }
+      const hour = scene.hour()
+      const night = 1 - unit(Math.min(hour - 5.5, 21 - hour) / 1.5)
+      const outdoors = under ? 0 : (1 - unit(high / 100)) * (cabin ? 0.45 : 1)
+      const built = unit(urban / Math.max(land, 1) * 1.6) * outdoors
+      const grown = unit(green / Math.max(land, 1) * 1.6) * outdoors * (1 - rain * 0.7)
+      lastBuilt = built
+      lastGrown = grown
+      let water = 0
+      if (outdoors > 0) for (const at of scene.falls?.() ?? []) {
+        const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
+        water = Math.max(water, unit(1 - d / WATERFALL_RADIUS_CELLS))
+      }
+      let boat = 0
+      if (outdoors > 0) for (const at of scene.piers?.() ?? []) {
+        const d = Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
+        boat = Math.max(boat, unit(1 - d / PIER_RADIUS_CELLS))
+      }
+      const busy = scene.crowd ? unit((scene.crowd(eye) - 2) / 14) * outdoors * (1 - rain * 0.75) : 0
+      // Playground chatter only carries in inhabited city parks/neighborhoods, never empty forested hills.
+      const crowdCount = scene.crowd ? scene.crowd(eye) : 0
+      const inhabited = unit((built * 1.4 + Math.min(1, crowdCount / 4) - 0.15) / 0.45)
+      const playChatter = unit((grown - 0.15) / 0.85) * inhabited * (1 - night) * (1 - rain * 0.85)
+      levels.amb_city = built * (1 - night)
+      levels.amb_city_night = built * night
+      if (clock >= birdsTurn) {
+        singing = !singing
+        birdsTurn = clock + (singing ? birdSpell() : birdRest())
+      }
+      levels.amb_park = singing ? unit((grown - BIRDS_FROM) / (1 - BIRDS_FROM)) * BIRDS_MOST * (1 - night) : 0
+      levels.amb_night = grown * night
+      levels.amb_water = water * outdoors
+      levels.amb_crowd = busy
+      levels.amb_playground = playChatter
+      levels.amb_boat = boat * outdoors
+      voice.ai.setAmbience(levels)
+    },
+  }
+}

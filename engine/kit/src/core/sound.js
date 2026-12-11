@@ -1,8 +1,9 @@
 // Mechanical press/release recordings; other cues are synthesized with Web Audio.
 // The output context opens on user activation. Restored consent can warm the recordings silently. Sounds are short, a little different each time, and quieter than speech.
 
-let ctx = null, master = null, switchFilter = null, on = false, listening = false;
+let ctx = null, master = null, switchFilter = null, on = false, listening = false, visListening = false;
 let treble = 0;
+let gainScale = 1;
 
 // Voice the recorded impact for the enclosure. Keep the attack time and the
 // two different strokes in the recording. A change never starts audio.
@@ -86,13 +87,26 @@ function ensure() {
   if (!AC) return null;
   ctx = new AC({ latencyHint: 'interactive' });
   master = ctx.createGain();
-  master.gain.value = 0.32;
+  master.gain.value = on ? 0.32 * gainScale : 0;
   master.connect(ctx.destination);
   switchFilter = ctx.createBiquadFilter();
   switchFilter.type = 'highshelf';
   switchFilter.frequency.value = 2450;
   switchFilter.gain.value = treble;
   switchFilter.connect(master);
+  if (!visListening && typeof document !== 'undefined') {
+    visListening = true;
+    const syncVis = () => {
+      if (!ctx) return;
+      if (document.hidden) {
+        if (ctx.state === 'running') void ctx.suspend().catch(() => {});
+      } else if (on && gainScale > 0 && ctx.state === 'suspended' && (navigator.userActivation?.hasBeenActive ?? false)) {
+        resuming = ctx.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', syncVis);
+    addEventListener('pagehide', () => { if (ctx?.state === 'running') void ctx.suspend().catch(() => {}); });
+  }
   return ctx;
 }
 
@@ -133,6 +147,14 @@ const CUES = {
   failed: (t) => { tock(t, 300, 0.12, 0.3, 0.7); tock(t + 0.13, 210, 0.18, 0.3, 0.7); },
 };
 
+/** Scale UI switch clicks by a multiplier in [0, 1] (paired with Master & SFX settings). */
+export function volume(scale) {
+  if (scale === undefined) return gainScale;
+  if (typeof scale === 'number' && Number.isFinite(scale)) gainScale = Math.max(0, Math.min(1, scale));
+  if (master && ctx) master.gain.setValueAtTime(on ? 0.32 * gainScale : 0, ctx.currentTime);
+  return gainScale;
+}
+
 /** Turn sound on or off. Call it from a click or key handler: browsers need the gesture. */
 export function sound(enable) {
   if (enable === undefined) return on;
@@ -143,8 +165,8 @@ export function sound(enable) {
     addEventListener('keydown', touched, { capture: true, passive: true });
   }
   if (on && ensure()) {
-    master.gain.setValueAtTime(0.32, ctx.currentTime);
-    if (ctx.state === 'suspended') resuming = ctx.resume().catch(() => {});
+    master.gain.setValueAtTime(0.32 * gainScale, ctx.currentTime);
+    if (ctx.state === 'suspended' && !document.hidden) resuming = ctx.resume().catch(() => {});
     void loadSamples(ctx);
   } else {
     muteRevision++;

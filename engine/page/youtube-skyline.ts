@@ -11,6 +11,7 @@
 // bathe downtown streets and neighboring facades in live video illumination (#601).
 import { shader } from '../probe/gpu.ts'
 import { save } from './save.ts'
+import { PUBLIC_RELEASE } from './local.ts'
 
 export interface ParsedYouTubeLink {
   readonly kind: 'video' | 'playlist'
@@ -35,6 +36,7 @@ export interface YouTubePlayerLike {
   pauseVideo(): void
   stopVideo?(): void
   seekTo(seconds: number, allowSeekAhead?: boolean): void
+  setVolume?(volume: number): void
   mute(): void
   unMute(): void
   isMuted?(): boolean
@@ -185,14 +187,15 @@ const ytEggCache = new Map<string, PreparedYouTubeEgg>()
 /**
  * Resolves the on-demand transcoder base URL:
  * - `?yt_egg=0` / `?yt_egg=off` disables it (forces IFrame portal mode)
- * - `?yt_egg=https://...` or `http://127.0.0.1:...` overrides the endpoint
+ * - `?yt_egg=https://...` or `http://127.0.0.1:...` overrides the endpoint, except in the public release, where a
+ *   shared link must not choose whose server hears what a visitor pastes and whose video fills the sky (#81)
  * - Automated headless browsers (`navigator.webdriver`) skip external network fetches unless `?yt_egg=` is explicitly given
  */
-export function ytEggBase(): string | null {
+export function ytEggBase(search?: string, publicRelease = PUBLIC_RELEASE): string | null {
   try {
-    const param = new URLSearchParams(location.search).get('yt_egg')?.trim()
+    const param = new URLSearchParams(search ?? location.search).get('yt_egg')?.trim()
     if (param === '0' || param === 'off' || param === 'false') return null
-    if (param && /^https?:\/\/[^/\s]+/i.test(param)) return param.replace(/\/+$/, '')
+    if (!publicRelease && param && /^https?:\/\/[^/\s]+/i.test(param)) return param.replace(/\/+$/, '')
   } catch { /* non-browser */ }
   if (typeof navigator !== 'undefined' && navigator.webdriver) return null
   return DEFAULT_YT_EGG_ORIGIN
@@ -385,6 +388,7 @@ export interface YouTubeSkylineSession {
   resume(): void
   seek(seconds: number): void
   setMuted(muted: boolean): void
+  setVolume(volume: number): void
   /** Silences and pauses immediately while keeping the last frame visible during fade-out. */
   freeze(): void
   destroy(): void
@@ -466,6 +470,7 @@ export function startYouTubeSkyline(
   let pollTimer = 0
   let wantPaused = false
   let wantMuted = false
+  let wantVolume = 100
   let state: YouTubeSkylineState = {
     source,
     ready: false,
@@ -531,6 +536,7 @@ export function startYouTubeSkyline(
     onReady: () => {
       if (destroyed || frozen) return
       setState({ ready: true })
+      try { player?.setVolume?.(wantVolume) } catch { /* ignore */ }
       if (wantMuted) player?.mute()
       if (!wantPaused) {
         try { player?.playVideo() } catch { /* ignore */ }
@@ -616,6 +622,11 @@ export function startYouTubeSkyline(
         }
       } catch { /* ignore */ }
       setState({ muted, blocked: muted ? state.blocked : false })
+    },
+    setVolume(volume) {
+      const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1
+      wantVolume = Math.round(clamped * 100)
+      try { player?.setVolume?.(wantVolume) } catch { /* ignore */ }
     },
     freeze() {
       frozen = true

@@ -203,6 +203,135 @@ fn crush_severing_tall_street_tree_releases_upper_trunk_and_canopy() {
     assert!(bodies.list.len() <= CRASH_LUMPS);
 }
 
+#[test]
+fn crush_severing_29m_palm_tree_and_phone_tier_far_leaves_no_floating_canopy() {
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let mut bodies = Bodies::new();
+        if tier == Tier::Phone {
+            bodies.set_budget(tier, 32, 48, 64);
+        }
+        // Mirror 488 Folsom St (#930): 26 m WOOD trunk (y = 2401..2660) with LEAVES crown starting at +22.4 m (2624..2688).
+        let cx = 760;
+        let cz = 4055;
+        let mut rows: Vec<Run> = Vec::new();
+        for z in cz - 24..=cz + 24 {
+            rows.push(Run { x0: cx - 24, x1: cx + 25, y: 2400, z, kind: kind(CONCRETE, OWN) });
+        }
+        for y in 2401..=2660 {
+            for z in cz - 1..=cz + 1 {
+                rows.push(Run { x0: cx - 1, x1: cx + 2, y, z, kind: kind(WOOD, OWN) });
+            }
+        }
+        for y in 2624..=2688 {
+            for z in cz - 20..=cz + 20 {
+                rows.push(Run { x0: cx - 20, x1: cx + 21, y, z, kind: kind(LEAVES, OWN) });
+            }
+        }
+        bodies.ground.push(Edit::Runs(rows), false, None);
+        bodies.crush([cx, 2410, cz], 500_000.0, true);
+        for _ in 0..160 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
+                break;
+            }
+        }
+        assert!(bodies.support_jobs.is_empty(), "{tier:?}: tree crush support job did not finish");
+        assert!(!bodies.ground.solid(cx, 2560, cz), "{tier:?}: severed upper palm trunk remained floating");
+        assert!(!bodies.ground.solid(cx, 2660, cz), "{tier:?}: severed palm canopy remained floating");
+        assert!(!bodies.ground.solid(cx + 19, 2650, cz + 19), "{tier:?}: wide overhanging palm leaves remained floating");
+    }
+}
+
+#[test]
+fn crush_phone_trunk_spared_and_allowance_shared_across_canopy_jobs() {
+    let mut bodies = Bodies::new();
+    bodies.set_budget(Tier::Phone, 32, 48, 64);
+    // Add one pre-existing persistent loose debris body and tighten body cap so the newly released
+    // tree trunk fills the last slot; the follow-up Phone canopy job must spare that trunk and share CRASH_LUMPS.
+    let cx = 760;
+    let cz = 4055;
+    let mut rows: Vec<Run> = Vec::new();
+    for z in cz - 24..=cz + 24 {
+        rows.push(Run { x0: cx - 24, x1: cx + 25, y: 2400, z, kind: kind(CONCRETE, OWN) });
+    }
+    for y in 2401..=2620 {
+        for z in cz - 1..=cz + 1 {
+            rows.push(Run { x0: cx - 1, x1: cx + 2, y, z, kind: kind(WOOD, OWN) });
+        }
+    }
+    for y in 2580..=2640 {
+        for z in cz - 20..=cz + 20 {
+            rows.push(Run { x0: cx - 20, x1: cx + 21, y, z, kind: kind(LEAVES, OWN) });
+        }
+    }
+    // Pre-seed unrelated loose debris far away and tighten Phone body_limit to 3 so trunk + burst fill the cap;
+    // the follow-up canopy job must spare the newly created trunk and honor shared CRASH_LUMPS.
+    bodies.set_budget(Tier::Phone, 32, 3, 64);
+    let lump = Body::new(bodies.next, vec![kind(BRICK, OWN); 64], [4, 4, 4], [cx + 200, 2410, cz + 200]).seat(bodies.origin);
+    bodies.next += 1;
+    let old_debris_id = lump.id;
+    bodies.list.push(lump);
+    bodies.ground.push(Edit::Runs(rows), false, None);
+    let before_crush_id = bodies.next;
+    bodies.crush([cx, 2410, cz], 500_000.0, true);
+    for _ in 0..160 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
+            break;
+        }
+    }
+    assert!(bodies.list.len() <= 3, "Phone body_limit respected ({})", bodies.list.len());
+    let created_ids: Vec<u32> = bodies.list.iter().map(|b| b.id).filter(|&id| id >= before_crush_id).collect();
+    assert!(!created_ids.is_empty(), "tree crush bodies spawned");
+    assert!(
+        created_ids.len() <= CRASH_LUMPS,
+        "shared fragment allowance across burst+trunk+canopy respected: {created_ids:?}"
+    );
+    // Because the newly spawned trunk (`min created id` or biggest created piece) was spared, it was not retired.
+    let trunk_id = bodies.list.iter().filter(|b| b.id >= before_crush_id).max_by_key(|b| b.count).unwrap().id;
+    assert!(bodies.list.iter().any(|b| b.id == trunk_id), "new trunk was spared from retirement by its canopy job");
+    let _ = old_debris_id;
+}
+
+#[test]
+fn intact_tree_next_to_blast_preserves_mixed_wood_leaves_crown_in_far() {
+    let mut bodies = Bodies::new();
+    let cx = 760;
+    let cz = 4055;
+    let mut rows: Vec<Run> = Vec::new();
+    for z in cz - 40..=cz + 40 {
+        rows.push(Run { x0: cx - 40, x1: cx + 41, y: 2400, z, kind: kind(CONCRETE, OWN) });
+    }
+    // Intact tree anchored on ground with trunk + wide crown spanning mixed WOOD/LEAVES coarse blocks
+    for y in 2401..=2450 {
+        rows.push(Run { x0: cx, x1: cx + 3, y, z: cz, kind: kind(WOOD, OWN) });
+        rows.push(Run { x0: cx, x1: cx + 3, y, z: cz + 1, kind: kind(WOOD, OWN) });
+    }
+    for y in 2442..=2468 {
+        for z in cz - 14..=cz + 14 {
+            rows.push(Run { x0: cx - 14, x1: cx + 15, y, z, kind: kind(LEAVES, OWN) });
+        }
+    }
+    // Separate brick pier nearby that receives a crush so ask_far scans the intact tree's coarse neighborhood
+    for y in 2401..=2445 {
+        for z in cz + 14..=cz + 22 {
+            rows.push(Run { x0: cx - 4, x1: cx + 5, y, z, kind: kind(BRICK, OWN) });
+        }
+    }
+    bodies.ground.push(Edit::Runs(rows), false, None);
+    bodies.crush([cx, 2406, cz + 18], 500_000.0, true);
+    for _ in 0..160 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if bodies.support_jobs.is_empty() && bodies.far.is_empty() {
+            break;
+        }
+    }
+    assert!(bodies.ground.solid(cx - 10, 2456, cz), "intact neighboring tree crown must stay preserved when coarse far scans");
+}
+
 /// Run alone on the target machine: cargo test --release car_crash_step_time -- --ignored --nocapture.
 /// Wall rebuilds/spawns are outside the timer; every advance, including collision and settlement, is inside.
 #[test]

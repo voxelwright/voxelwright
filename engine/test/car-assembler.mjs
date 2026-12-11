@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { LIST, ROUTES, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
+import { LIST, ROUTES, budgetFaults, listFaults, loadList, resolveNode, routeNodes } from '../sf/assemble/run.mjs'
 
 let noPython = false
 let path = LIST
@@ -67,12 +67,18 @@ assert.equal(resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'blender'
 assert.throws(() => resolveNode(reduceNode, { work: '/w', body: '/b', reduce: 'nope', route: 'twomesh' }, { python: 'py', blender: 'bl' }), /none of fast, blender/)
 console.log('  ok   a missing program, an input read too early, an output written twice and an optional input each fault; reduce picks fast or blender')
 
-const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck')
-const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m' }
+const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('twomesh'))
+const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m', route: 'twomesh' }
 assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'lampmask is off without --key-views')
 assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
-assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the painted one')
-console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car')
+assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the baked one')
+// #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
+const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
+const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-cabin.glb'), 'uncut: the car is the masked car with its cabin')
+assert.equal(resolveNode(interiorNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'interior is off without --key-views (no mask, no glass to fit)')
+assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).inputs.includes('{gates}/interiorgate.json'), 'the uncut gate reads the cabin row')
+console.log('  ok   lampmask runs only with --key-views, and then paintcheck takes the masked car (with its cabin on uncut)')
 
 // The uncut route (#1002): one sealed mesh, no second mesh. No node of it may read the glass mesh, the labels, the classes, the panes or the split,
 // and the two-mesh nodes (the cabin, panes and pane gates) must be off.
@@ -91,6 +97,19 @@ const ghost = copy(); ghost.nodes.find((n) => n.name === 'gate' && n.routes?.[0]
 assert.ok(listFaults(ghost).some((f) => f.includes('route nowhere is none of')), 'a route nobody runs must fault')
 assert.equal(resolveNode(list.nodes.find((n) => n.name === 'gate' && n.routes[0] === 'uncut'), { work: '/w', out: '/o', gates: '/g', route: 'twomesh' }, { python: 'py', blender: 'bl' }), null, 'an uncut node is off on the two-mesh route')
 console.log(`  ok   the uncut route runs ${uncut.length} nodes and reads no glass mesh, labels, classes, panes or split; its own reduce, wheels, pack, manifest and gates replace the two-mesh ones`)
+
+// Stage budgets (#976): the paint-normal step has one, of at most 20 s, on both routes, and the runner fails a run whose node went over.
+// The step it replaced (smoothshade + seamfair) took 134.1 s on the Rove (seamfair alone, knz-omarchy, December 9, 2026): that time must fault.
+for (const route of ROUTES) {
+  const n = routeNodes(list, route).find((x) => x.name === 'normals')
+  assert.ok(n && n.budgetS > 0 && n.budgetS <= 20, `the ${route} route's normals node has a budget of at most 20 s (budgetS ${n?.budgetS})`)
+  assert.ok(budgetFaults(list, route, { normals: { ms: 134100 } }).some((f) => f.includes('normals took 134.1 s, over its budget')), `seamfair's 134 s must fault on ${route}`)
+  assert.deepEqual(budgetFaults(list, route, { normals: { ms: 134100 } }, new Set(['gate'])), [], `a partial run excluding normals ignores its stale time on ${route}`)
+  assert.deepEqual(budgetFaults(list, route, { normals: { ms: 13300 } }), [], `the bake's 13.3 s passes on ${route}`)
+}
+const badBudget = copy(); badBudget.nodes.find((n) => n.name === 'normals').budgetS = '20'
+assert.ok(listFaults(badBudget).some((f) => f.includes('budgetS 20 is not a positive number')), 'a budget that is no number must fault')
+console.log('  ok   the normals node has a budget of at most 20 s on each route; the replaced step\'s 134.1 s faults it, 7.7 s passes')
 
 const readsViews = (l) => l.nodes.filter((n) => n.name !== 'views' && JSON.stringify([n.args, n.inputs, n.optional ?? []]).includes('{views}')).map((n) => n.name)
 const viewsFaults = (l) => [...(l.nodes[0]?.name === 'views' ? [] : ['the views node is not first']), ...readsViews(l).map((n) => `${n} reads {views}, not {work}/views`)]

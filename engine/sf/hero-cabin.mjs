@@ -142,7 +142,7 @@ export function heroSealClearance(exterior, size, seals) {
  * door tops (`windscreenApron`, default true), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
  * columns, `top` and `foot`, `dz` out from the centreline). A spec without seals throws: they are the car's own.
  */
-export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = undefined, spec }) {
+export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, screenAnchor = undefined, spec }) {
   const { panes, dPillarBaffles, windscreenApron = true } = spec ?? {}
   // `seals.columns` (a car without hand numbers): measured off this exterior, `inset` inside its skin.
   const seals = spec?.seals?.columns ? deriveHeroSeals(exterior, outside.size, spec.seals) : spec?.seals
@@ -294,11 +294,12 @@ export function buildHeroCabin(exterior, { eye, outside, seats, screenAnchor = u
     }
   }
   const size = outside.size.map((v) => v / outside.per)
-  const fit = fitCabin(size,0,seats,eye,[outside])
+  const gridForFit = coarse ?? outside
+  const fit = fitCabin(size, 0, seats, eye, [gridForFit])
   const per = outside.per
   const toFine = (p) => p.map((x, i) => (x - outside.low[i]) * per)
   // A modular cockpit's display anchor (`record.heroCockpit.screen`) is where the live screen stands.
-  const screen = computeCarPlayScreenLocal('suv', { eye, outside: { ...outside, cells: outside.kinds }, ...(screenAnchor ? { anchor: screenAnchor } : {}) })
+  const screen = computeCarPlayScreenLocal('suv', { eye, outside: { ...gridForFit, cells: gridForFit.kinds ?? gridForFit.cells }, ...(screenAnchor ? { anchor: screenAnchor } : {}) })
   const eyeFine = toFine(eye)
   // Shift the origin toward the display until the center ray is 40 cm long.
   const center = toFine(screen.center)

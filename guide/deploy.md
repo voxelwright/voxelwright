@@ -8,7 +8,7 @@ Two public Cloudflare Workers serve `voxels.world` and `zahynailo.dev`, alongsid
 | Worker | Domains | Assets folder | Worker code |
 | --- | --- | --- | --- |
 | `voxelwright` | voxels.world, www.voxels.world, voxelwright.world, www.voxelwright.world | `deploy/dist-world` | `worker.mjs` (entry point `world-worker.mjs`) for `/releases/*`, `/bay/*`, `/weather`, `/api/feedback`, and `/api/admin/*` |
-| `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; isolated from prod D1/R2 by default and serves `X-Robots-Tag: noindex, nofollow`) |
+| `voxelwright-dev` | dev.voxels.world | `deploy/dist-world-dev` | `worker.mjs` (entry point `world-worker.mjs`; its own feedback D1 and, by default, nothing of prod's, and serves `X-Robots-Tag: noindex, nofollow`) |
 | `voxelwright-audio` | audio.voxelwright.world | `deploy/dist-audio` | `audio-worker.mjs` for `/auth/*`, `/api/*`, `/audio/*`, `/staging/*` and `/mcp` (public listening from Cloudflare + Cloudflare Access gated edits proxied to the VPS origin) |
 | `zahynailo` | zahynailo.dev, www.zahynailo.dev | `deploy/dist` | none: static assets only |
 | `voxelwright-studio` | studio.voxelwright.world | `deploy/dist-studio` | none: static assets only (see [Studio](#studio)) |
@@ -68,6 +68,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | `/assets/*` | `public, max-age=31536000, immutable`: content-hashed ES module bundles, shared chunks, workers and `core-<hash>.wasm` |
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
 | `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
+| `/husk/*` | `public, max-age=86400, stale-while-revalidate=604800`: shipped `HSK1` street mesh packs served directly from static assets without invoking the Worker |
 
 [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) holds the security headers once (`securityHeaders`, `worldCsp`). Assembly writes them into `_headers` and the Worker sets them on every answer it makes. The CSP allows scripts from the realm itself, WebAssembly (`'wasm-unsafe-eval'`) and YouTube's player (the car radio). It allows no inline script except the page's own: assembly hashes each inline `<script>` of the published pages, after every rewrite, and lists each `'sha256-…'` in `script-src`. Styles may be inline. Images, media and workers may come from `blob:`; frames from YouTube; connections from the realm, the AI providers, any `https:` and `wss:` (a player's own provider and the lobbies). It forbids plugins and `<base>`, and only the realm and zahynailo.dev may frame it. A page that gains an inline script gets its hash at the next assembly; a script added to the page at run time is refused.
 
@@ -91,6 +92,12 @@ Every answer, the `404`, `406` and the weather's included, carries the security 
 
 Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries costs real visitors nothing.
 
+### Reading the copies without the Worker
+
+The `.br` copies are also static assets: `runWorkerFirst` in [cloudflare.config.ts](https://github.com/voxelwright/voxelwright/blob/main/deploy/cloudflare.config.ts) leaves out `!/releases/*.br` and `!/bay/*.br` (a `!` rule wins, and `*` matches across folders), so asking for one directly is free and runs no Worker. The edge sends their bytes as they are, without `Content-Encoding`, and `_headers` gives them the same `Cache-Control` as the table above.
+
+[stored.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/stored.ts) asks for the `.br` copy of each release and bay file and decodes it. Release car assets (car JSONs, `.hms` hero meshes, `.png` surface masks, and Valet mesh fleet records) are read first from the already-downloaded `cars.pack` via `carsPackFetch` in [pack.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/pack.ts) (#1112), falling back to `stored.ts` only when packing is off, a member is absent, or a memory-constrained device has already evicted `cars.pack` from its LRU cache (avoiding re-fetching a multi-megabyte pack for a single lazy mesh); `engine/test/sf-live.mjs` and `engine/test/sf.mjs` verify against every downloaded pack's VXPK index that no packed member is also requested individually. `stored.ts` uses `DecompressionStream('brotli')` where the browser has it (Safari 18.4 and later, Firefox 147 and later). Elsewhere (Chromium) it uses a Brotli decoder built as wasm from `engine/core/brotli`, 59 KB on the wire and fetched only by browsers that need it. The page's files are decoded in a worker, never on the page's thread (the [brotli-decoder skill](https://github.com/voxelwright/voxelwright/blob/main/.agents/skills/brotli-decoder/SKILL.md) has the measurements). A file without a copy (Brotli did not make it smaller), a copy that will not decode, a decoder that will not load, or a failed ask falls back to the plain address and the Worker. stored.ts stops asking for copies only on a host that has none (the page server): after three missing copies in a row whose plain files answer, and none ever found.
+
 ## The weather endpoint
 
 `GET /weather` (or `HEAD`; any other method gets `405` with `Allow: GET, HEAD`) answers San Francisco's weather now for the realm's "SF now" sky. The Worker reads the last eight observations from the National Weather Service's SFO station (`api.weather.gov/stations/KSFO`), takes the newest one that reports cloud layers, and answers:
@@ -103,9 +110,67 @@ Every WebGPU browser sends `Accept-Encoding: br`, so dropping the plain binaries
 
 ## Community pin-reporting
 
-`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores report metadata, compact sanitized `context_json` (preserving `sessionId`, deployed code `commit` from `build`, client viewport/settings plus the adapter (`gpu`: vendor, architecture, device, description), the resolution governor (`governor`), `targetFps` and the resolution setup (`resolution`), copied field by field and never the user agent, numeric session `summary`, looked-at `pick.material`/`pick.distanceM`/`pick.nearVehicle`, and up to the 12 most recent structured anomalies with `where` and `detail` fields within the 8 KiB cap), and `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, `voxelwright-feedback`, migrations `deploy/migrations/0001_feedback.sql` and `0002_feedback_triage.sql`) plus raw blobs in R2 (`FEEDBACK_R2`) when bound, and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, `FEEDBACK_DB` (by explicit UUID) and `AI` are bound on `world`, while `FEEDBACK_R2` stays behind `FEEDBACK_R2=on` (or `FEEDBACK_STORAGE=on`) until R2 is enabled on the Cloudflare account; if `FEEDBACK_DB` is unavailable, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI` defaulting to `@cf/ibm-granite/granite-4.0-h-micro`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`, while keeping `spot` chip reports (including comment-free `"This spot looks wrong"` submissions about a building or road) anchored to `spot_wrong` / `bay_geometry` rather than background session anomalies or `hud_ux`.
+`POST /api/feedback` accepts same-origin `multipart/form-data` (compact `meta` JSON, gzipped `trace`, and binary JPEG/WebP/PNG `screenshot`) or JSON submissions, stores report metadata, compact sanitized `context_json` (preserving `sessionId`, deployed code `commit` from `build`, client viewport/settings plus the adapter (`gpu`: vendor, architecture, device, description), the resolution governor (`governor`), `targetFps` and the resolution setup (`resolution`), copied field by field and never the user agent, numeric session `summary`, looked-at `pick.material`/`pick.distanceM`/`pick.nearVehicle`, and up to the 12 most recent structured anomalies with `where` and `detail` fields within the 8 KiB cap), and `(city_id, grid_cell)` hotspot rows in D1 (`FEEDBACK_DB`, `voxelwright-feedback`, migrations `deploy/migrations/0001_feedback.sql` and `0002_feedback_triage.sql`) plus raw blobs in R2 (`FEEDBACK_R2`) when bound, and returns `202 Accepted`. In `deploy/cloudflare.config.ts`, `FEEDBACK_DB` (by explicit UUID) and `AI` are bound on `world` and on `world-dev`, whose database is its own (`voxelwright-feedback-dev`; the variables `DEV_FEEDBACK_DB_ID` and `DEV_FEEDBACK_DB_NAME` override it), while `FEEDBACK_R2` stays behind `FEEDBACK_R2=on` (or `FEEDBACK_STORAGE=on`) until R2 is enabled on the Cloudflare account; if `FEEDBACK_DB` is unavailable, `/api/feedback` returns `503` and clients queue submissions offline in IndexedDB. Classification runs asynchronously inside `ctx.waitUntil(...)` via `deploy/jev-classifier.mjs` (`env.JEV_URL`, Cloudflare Workers AI `env.AI` defaulting to `@cf/ibm-granite/granite-4.0-h-micro`, or deterministic fallback), outputting `{ bucket, pipeline_system, canonical_issue, severity }`, while keeping `spot` chip reports (including comment-free `"This spot looks wrong"` submissions about a building or road) anchored to `spot_wrong` / `bay_geometry` rather than background session anomalies or `hud_ux`.
+
+What the endpoint can cost is bounded (`deploy/feedback-store.mjs`), whoever is asking:
+
+| Limit | Value | Past it |
+| --- | --- | --- |
+| Reports from one address (`FEEDBACK_LIMITER`, a rate limit binding; counted per Cloudflare location, so approximate) | 5 a minute | `429`, `Retry-After: 60`, before the body is read |
+| Reports stored in a UTC day (`FEEDBACK_DAILY_REPORTS`, counted in the D1 table `feedback_budget`, migration `0003`) | 500 | `429` with `Retry-After` until midnight; nothing is written |
+| Reports a day classified by a model (`FEEDBACK_DAILY_AI`) | 300 | The deterministic heuristic classifies |
+| Reports a day that keep a trace and screenshot in R2 (`FEEDBACK_DAILY_BLOBS`) | 75 | Only the D1 row is kept |
+
+A D1 write that is refused (a daily quota used up, or a full database) answers `503` with `Retry-After`, and tries to give its place in the day's budget back, unless one of its files already reached R2. An R2 upload that fails loses only that file: the report is still stored, without its key. The page keeps a report that got `429` or `503` and sends it again on a later visit or when the network returns. It keeps at most 20 reports and 25 MB (`FEEDBACK_QUEUE_MAX_ITEMS`, `FEEDBACK_QUEUE_MAX_BYTES`): a newer one pushes out the oldest, which is never sent. One address sending steadily can use up a day's 500 reports; the limit protects the bill, not the queue. Nothing prunes the database, which holds 500 MB on the Free plan, about 50,000 reports.
+
+Before turning R2 on, give the bucket a 30-day expiry, or its storage and bill only grow:
+
+```sh
+cd deploy
+npx wrangler r2 bucket lifecycle add voxelwright-feedback expire-reports --expire-days 30
+```
+
+Run it again with the dev bucket's name when `DEV_FEEDBACK_R2_NAME` gives `dev.voxels.world` one.
 
 All report text and classifier outputs are tagged `untrusted` (`trust_policy.never_feed_to_coding_agents: true`). `GET /api/admin/hotspots` and `PATCH /api/admin/hotspots` are gated by Cloudflare Zero Trust Access (`deploy/access.mjs`, Access application covering `voxels.world/api/admin/*` and `voxelwright.world/api/admin/*`) with `Cache-Control: no-store` and `X-Robots-Tag: noindex`. Instead of opening one raw GitHub issue per player click, [hotspots.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/hotspots.mjs) lets the owner review clustered `(city_id, grid_cell)` hotspots (`list`), promote verified clusters into one deduplicated GitHub issue (`promote`, wrapping untrusted player text for human triage), and mark them resolved for a release (`resolve` — automatically re-opening to `open` if a new report arrives in that grid cell later).
+
+## What traffic costs
+
+voxels.world earns nothing, so a viral week must not become a bill. Requests for static assets (the page, the engine's JavaScript and WebAssembly, fonts, pictures, audio, and the stored `.br` copies under `/releases/*` and `/bay/*`) are [free and unlimited](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/). Requests for plain `/releases/*`, `/bay/*`, `/weather` and `/api/*` run the Worker, and those are what is counted.
+
+Before #1113 (measured on voxels.world on December 9, 2026, with a new visitor in headless Chromium on a desktop-sized window):
+
+- At 25 Mbit/s and 40 ms: the player's surroundings after 4.5 MB on the wire, which took between 2 and 9 s over three runs on a desktop with an integrated GPU; the whole view at 17 to 21 s (28 MB). Streaming goes on after that, to about 57 MB and 650 requests 45 seconds later.
+- About **220 Worker requests** by the time the view around the player had settled (94–100 until the whole view after #1111). Standing still added none, and two minutes of walking (about 100 m) added two. Driving across the city loads more, which was not measured: the 1,000 in the table below is a guess for a long drive. (A visitor who saw every part of the city would ask for about 6,000 files.)
+
+After #1113 (measured on voxels.world on December 10, 2026, with `node engine/test/sf-live.mjs --url https://voxels.world/` on commit `b8fad5f6f`):
+
+- **1 Worker request** until the whole view (down from ~100–220), **97 stored `.br` copies** served as free static assets (`CF-Cache-Status: HIT`, no `Vary: Accept-Encoding`, no `Content-Encoding`), **81 of 81** release files Brotli, **4.76 MB** over the wire until the place is shown (8.1 s at 25 Mbit/s, 40 ms) and **27.94 MB** until whole. Streaming 15 s past whole fetched **219 `.br` copies** with **0 misses** and **0 additional Worker requests**; WebKit also decoded live `/releases/.../manifest.json.br` and `/bay/map.bin.br` natively through `DecompressionStream('brotli')`.
+- That sole remaining Worker request was the `<link rel="preload">` for plain `manifest.json` in `engine/sf/build.mjs` (which `stored.ts` did not reuse because it fetched `manifest.json.br`). Pointing the preload at `${pointer.manifest}.br` removes that duplicate 238 KB fetch and is expected to bring a default visit to **0 Worker requests** on the next deploy when Brotli decoding succeeds (not yet measured live; if decoding fails to load, `stored.ts` falls back to plain Worker routes for the session, and `/weather` under "SF now" or `/api/feedback` still use the Worker). `engine/test/sf-live.mjs` fails at 20 or more Worker requests until whole.
+
+### On the Workers Free plan
+
+The bill is always $0, and the risk is an outage instead. The account gets 100,000 Worker requests a day, shared by all its Workers (`voxelwright-audio` and the staging `voxelwright-dev` too). Before #1113, ~220 Worker requests per visit meant about **400 visitors a day** (or 100 who drove around for long), after which tiles answered `429` until midnight UTC. With tiles, packs, far faces, cars and bay files served as free static `.br` copies, normal visits when Brotli decoding succeeds are expected to spend 0 Worker requests (1 measured live before the preload fix, plus 1 for `/weather` under "SF now", cached 5 minutes in the browser; visitors whose decoder fails still fall back to plain Worker routes), so the Free plan is no longer capped by city streaming.
+
+### On Workers Paid
+
+An estimate of one month's bill for Worker requests (shown below for the pre-#1113 traffic profile as a ceiling if a fallback ever routed tiles back through the Worker), from the [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [Workers Logs](https://developers.cloudflare.com/observability/pricing/) prices read on December 9, 2026: $5, which includes 10 million requests and 30 million CPU milliseconds, then $0.30 per million requests and $0.02 per million CPU milliseconds.
+
+| Visits in the month | 250 Worker requests a visit | 1,000 Worker requests a visit |
+| --- | --- | --- |
+| 10,000 | $5 | $5 |
+| 100,000 | $10 | $35 |
+| 1,000,000 | $86 | $354 |
+
+It assumes 2 ms of CPU and 2 KB of log per request, neither measured. The `voxelwright` Worker logs one request in twenty (`headSamplingRate`); logging every one would make the last cell about $830.
+
+### Storage and models
+
+`/api/feedback` is the only way a visitor makes the Worker write or run a model, and [its daily limits](#community-pin-reporting) keep each below its free allowance in normal use: about 6,500 D1 rows written a day (100,000 free), about 900 Workers AI neurons (10,000 free), and, once R2 is on with its 30-day expiry, under 9 GB stored (10 GB free). The D1 figure is not a ceiling: while D1 refuses report rows but still accepts the budget's, every retry writes a claim and its refund without using a place, up to about 14,400 rows a day for each address sending 5 a minute.
+
+### What code cannot stop
+
+A request that reaches the Worker counts even when the answer is `429`. A flood aimed at those paths uses up the Free day, or adds to the Paid bill. The one hard stop is a [Workers spending limit](https://developers.cloudflare.com/workers/platform/spend-management/) (Paid; in the dashboard under **Billing**, **Spend Management**). When it trips, Worker paths answer error `1103` until the next billing period or until it is raised, and static assets stay up. It takes effect with some delay, and it covers Worker requests and CPU only. Changing the plan or setting the limit is the owner's call.
 
 ## The data bundle
 
@@ -140,7 +205,9 @@ npm --prefix deploy run ship
     `npm --prefix engine run core` with `--release` (the full-LTO build, not the fast local one), `node engine/sf/build.mjs`, `npm --prefix site run build` and `node deploy/assemble.mjs`. It uses `VOXELWRIGHT_EGG_MEDIA`, or `~/.village/engine/sf/eggs/media` when that folder exists, unless `--public` is passed.
   </Step>
   <Step title="Deploy">
-    `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
+    The public world deploy checks that the assembled game has every required Sonniss recording. Local builds read the private output of the [recording pack builder](https://github.com/voxelwright/voxelwright/blob/main/engine/sound/packs/README.md) or the directory set in `VOXELWRIGHT_RECORDED_SOUND`.
+
+    For a manual world deploy, run `node engine/sound/packs/game-bank.mjs deploy/dist-world/page/sound/ai` before uploading. After it passes, use `npx cf deploy --mode world --message <HEAD sha>` for voxelwright.world, then `npx cf deploy --message <HEAD sha>` for zahynailo.dev.
   </Step>
   <Step title="Check what is live">
     For voxelwright.world: `/current.json` names the pinned release, `/bay/map.bin` answers, `/weather` answers, then `engine/test/sf-live.mjs` runs. For zahynailo.dev: `/` and `/blog/` answer `200`.
@@ -171,6 +238,10 @@ Changing the workflow, the environment or the redirects changes what the public 
 
 [deploy.yml](https://github.com/voxelwright/voxelwright/blob/main/.github/workflows/deploy.yml) splits staging and production on `main`:
 
+The production workflow reads `SOUND_OVERLAY_TAG` to fetch the pinned recording inputs from the existing private media repository. The realm build embeds those recordings inside the game and production verifies the assembled bundle before publishing. CI staging builds use the bundled sounds in the checkout.
+
+To refresh the recording input, run `node engine/sound/packs/build-world.mjs --local` and verify it with `node engine/sound/packs/build-world.mjs --local --verify`. The processed bank is in `engine/.recorded-sound/`. Archive its manifest and clips as `recorded-sound.tar` with `manifest.json` at the root and its clip paths unchanged. Upload it to a release in the private media repository. Use a tag starting with `sound-overlay-` followed by the first 16 hexadecimal characters of the archive's SHA-256 digest. Point the `SOUND_OVERLAY_TAG` repository variable at that release. `EGG_OVERLAY_REPO` names the private repository, and the production `EGG_OVERLAY_TOKEN` secret gives the workflow read access. Both settings are shared with the [egg media overlay](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md#private-egg-media).
+
 - **Push to `main`** (when `vars.DEV_DEPLOY == 'on'`) or **`workflow_dispatch` with `target: dev`** runs in the `staging` environment, assembles with `node deploy/assemble.mjs --dev`, and calls `bash deploy/publish.sh dev` to deploy `voxelwright-dev` (`https://dev.voxels.world`) with live checks and rollback. It does not touch `voxels.world`, `zahynailo.dev`, or GitHub Releases.
 - **Manual `workflow_dispatch` with `target: production`** (the default) runs in the `production` environment, assembles both `dist/` and `dist-world/`, and calls `bash deploy/publish.sh production` to deploy `voxelwright` and `zahynailo` side by side, followed by the `release` job (`node deploy/release.mjs`, optionally passing `inputs.notes` via `--notes-file -`).
 
@@ -180,7 +251,8 @@ Both paths share the same cached build pipeline. It fetches the private egg medi
 
 1. `wrangler deployments status` shows the new commit on 100% of traffic.
 2. Pages answer `200`, retrying briefly while Cloudflare propagates the new Worker version: `/`, `/current.json` (matching the pinned release) and the pinned manifest for `voxels.world` / `dev.voxels.world`, and `/`, `/blog/` and `/blog/feed.xml` for `zahynailo.dev` (passing `CF-Access-Client-Id` / `CF-Access-Client-Secret` when configured).
-3. For world Workers (`voxelwright` and `voxelwright-dev`), the manifest arrives with `Content-Encoding: br` and the same length as its `.br` file in the assembled folder.
+3. For world Workers (`voxelwright` and `voxelwright-dev`), the plain manifest arrives from the Worker with `Content-Encoding: br` and the same length as its `.br` file in the assembled folder, and `<manifest>.br` itself arrives as a static asset (plain bytes, exact `.br` length, no `Content-Encoding` and no Worker `Vary: Accept-Encoding`).
+4. For world Workers, an empty report (`POST /api/feedback` with `{}`) gets `400`, or `429` if the runner has hit the per-address limit, retried briefly. Neither writes anything, and both show the Worker has its `FEEDBACK_DB`; without it the answer is `503` and the game keeps every bug report offline. It does not show that the database accepts writes.
 
 If a check fails after the upload, the script runs `wrangler rollback` for that Worker. Each outcome, and the traffic status after an error, goes to the Actions summary. In production, the two are independent: a failure on one rolls back only that Worker and leaves the other on its new version, and the step fails if either failed. `publish.sh` reads `GITHUB_SHA` and `GITHUB_STEP_SUMMARY` and uses GNU `stat`, so it runs only in Actions.
 

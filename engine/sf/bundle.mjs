@@ -20,6 +20,10 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
   const coreAsset = `core-${coreHash}.wasm`
   put(`assets/${coreAsset}`, coreBytes)
+  // The Brotli decoder (#1113, page/brotli.ts): fetched only where the browser has no DecompressionStream('brotli').
+  const brotliBytes = readFileSync(join(root, 'page/brotli.wasm'))
+  const brotliAsset = `brotli-${createHash('sha256').update(brotliBytes).digest('hex').slice(0, 8)}.wasm`
+  put(`assets/${brotliAsset}`, brotliBytes)
 
   const sheetHash = createHash('sha256').update(sheet).digest('hex').slice(0, 8)
   const sheetAsset = `voxelmorphism-${sheetHash}.css`
@@ -64,6 +68,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'far-unpack': 'page/far-unpack.ts',
     'sign-words': 'page/sign-words.ts',
     'bay-cook': 'page/bay-cook.ts',
+    'brotli-worker': 'page/brotli-worker.ts',
+    'husk-decode': 'page/husk-decode.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',
     'fonts-index': 'kit/src/core/fonts/index.js',
@@ -75,11 +81,13 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   }
   const tokenForPath = {
     'page/core.wasm': `./${coreAsset}`,
+    'page/brotli.wasm': `./${brotliAsset}`,
     'kit/voxelmorphism.css': `../kit/${sheetAsset}`,
     'page/sound/dsp.ts': `./${dspAsset}`,
     'page/sound/ai/manifest.json': '../page/sound/ai/manifest.json',
     ...Object.fromEntries(Object.entries(entries).map(([key, src]) => [src, `__VW_ASSET_${key}__`])),
   }
+  const unmapped = new Set()
   const rewritePlugin = {
     name: 'vw-strip-and-urls',
     setup(build) {
@@ -92,6 +100,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
         text = text.replace(/(new URL\(\s*['"`])(\.{1,2}\/[^'"`?$]+?\.(?:ts|js|mjs|wasm|css|json))(?=['"`$])/g, (match, lead, relPath) => {
           const resolved = relative(root, resolve(fromDir, relPath)).split(sep).join('/')
           const mapped = tokenForPath[resolved]
+          // A module started by address that is not an entry would ship as a 404 (a worker that never starts).
+          if (!mapped && /\.(?:ts|mjs)$/.test(relPath)) unmapped.add(`${relSelf} -> ${resolved}`)
           return mapped ? `${lead}${mapped}` : match
         })
         // Rewrite typeface.ts dynamic font glyph table addresses.
@@ -124,6 +134,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     define: { 'globalThis.VW_LANDING': 'false' },
     plugins: [rewritePlugin],
   })
+  if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   const resolvedTargets = {}
   for (const [outPath, info] of Object.entries(built.metafile.outputs)) {
     if (!info.entryPoint) continue
@@ -189,6 +200,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     mainChunks.sort()
   }
   const landingScript = landing ? await bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fail }) : null
+  if (unmapped.size) fail(`modules started by \`new URL(..., import.meta.url)\` that are not bundle entries (add them to sf/bundle.mjs's entries): ${[...unmapped].join(', ')}`)
   return { mainScriptHref: `../assets/${entryFiles.main}`, coreAsset, mainChunks, bundleCount: jsFiles().length, entryFiles, landingScript }
 }
 

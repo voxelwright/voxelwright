@@ -85,7 +85,15 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   const { cam, pose } = makeHarness()
   for (let i = 0; i < 60; i++) cam.frame(baseCtx())
   const portDist = pose.z - 100
-  check(portDist > 7.8 && portDist < 9.0 && pose.pitch < -0.10, `portrait phone close chase scales back cleanly (dist=${portDist.toFixed(2)} m, pitch=${pose.pitch.toFixed(3)} rad)`)
+  check(portDist > 5.4 && portDist < 6.5 && pose.pitch < -0.10, `portrait phone close chase frames tightly without drifting far (dist=${portDist.toFixed(2)} m, pitch=${pose.pitch.toFixed(3)} rad)`)
+
+  globalThis.innerWidth = 600
+  globalThis.innerHeight = 900
+  const tallWide = makeHarness()
+  for (let i = 0; i < 60; i++) tallWide.cam.frame(baseCtx())
+  const tallWideDist = tallWide.pose.z - 100
+  check(tallWideDist > 4.4 && tallWideDist < 5.4 && tallWideDist < portDist, `wide/tall mobile portrait pulls closer instead of zooming far out (dist=${tallWideDist.toFixed(2)} m)`)
+
   globalThis.innerWidth = 1280
   globalThis.innerHeight = 720
 }
@@ -271,7 +279,7 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   const road15Ndc = projectNdcY(pose, 80, crestGround(100, 85), 85)
   const road30Ndc = projectNdcY(pose, 80, crestGround(100, 70), 70)
   check(
-    pose.pitch < -0.32 && pose.y > 4.0 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
+    pose.pitch < -0.32 && pose.y > 3.6 && road15Ndc > roofNdc + 0.04 && road30Ndc > road15Ndc,
     `hill crest look-ahead reveals downhill road before car noses down (pitch=${pose.pitch.toFixed(3)}, eyeY=${pose.y.toFixed(2)} m, roof=${roofNdc.toFixed(3)}, r15=${road15Ndc.toFixed(3)}, r30=${road30Ndc.toFixed(3)})`,
   )
   globalThis.innerWidth = 1280
@@ -410,11 +418,17 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
 
 // 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
 {
-  const { buildDeliveryVehicle, defaultUpgrades } = await import('../page/delivery-vehicles.ts')
+  const { readFileSync } = await import('node:fs')
+  const { unrun } = await import('../page/runs.ts')
   const { sculptCoupe } = await import('../page/car-sculpt.ts')
   const { FINE_CAR_SPEC } = await import('../page/living.ts')
   const c = sculptCoupe(FINE_CAR_SPEC)
-  const looks = { prius: buildDeliveryVehicle('prius', defaultUpgrades()).fine[0], turbo: buildDeliveryVehicle('turbo', defaultUpgrades()).fine[0], coupe: { cells: c.cells, size: c.size } }
+  const loadValetFine = (id) => {
+    const m = JSON.parse(readFileSync(new URL(`../page/valet/${id}.json`, import.meta.url), 'utf8'))
+    const f = m.fine[0]
+    return { cells: unrun(f.runs, f.size[0] * f.size[1] * f.size[2], f.palette), size: f.size }
+  }
+  const looks = { saloon: loadValetFine('saloon'), coupe: { cells: c.cells, size: c.size } }
   for (const [name, f] of Object.entries(looks)) {
     // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
     const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells

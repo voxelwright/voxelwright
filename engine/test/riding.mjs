@@ -8,11 +8,26 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildDeliveryVehicle, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { buildDeliveryScooter, defaultUpgrades } from '../page/delivery-vehicles.ts'
+import { hasEntered } from '../page/hud-enter.ts'
 import { link } from '../page/link.ts'
 import * as live from '../page/living.ts'
 import * as wheels from '../page/wheels.ts'
 import { serve } from './kit.mjs'
+
+/** A 4-wheel AWD test car with rear axle at x=9.2 and front axle at x=35.0 (built from living.ts `car`). */
+function makeAwdCar(low) {
+  const base = live.car(low)
+  const [, , bd] = base.size
+  const foot = (x, z, front) => ({ at: [x, 3.1, z], reach: 5.8, steers: front, drives: true })
+  return {
+    ...base,
+    motor: {
+      ...base.motor,
+      feet: [foot(9.2, 1, false), foot(9.2, bd - 1, false), foot(35.0, 1, true), foot(35.0, bd - 1, true)],
+    },
+  }
+}
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -24,7 +39,7 @@ const element = () => {
     hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '',
     style: { setProperty() {}, removeProperty() {} },
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, checkVisibility: () => true,
     querySelector: () => element(), querySelectorAll: () => Array.from({ length: 12 }, element), firstChild: { data: '' },
   }
   return el
@@ -41,11 +56,11 @@ const said = (spawned) => ({ age: 0, words: new Int32Array(0), bodies: 1, burnin
 const filled = (kinds) => { let n = 0; for (const k of kinds) if (k) n++; return n }
 
 /** A living() on a flat road at `road` metres, with `walls` (cells) standing; the looks it is asked for are kept. */
-const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
+const harness = ({ road = 15.6, walls = () => false, world = null, body = () => null } = {}) => {
   const pieces = new Map(), looks = [], notices = [], sent = [], modes = []
   const pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const opts = {
-    body: () => null,
+    body,
     kind: (x, y, z) => (walls(x, y, z) ? 6 : y < road * M ? 6 : 0),
     send: (ask) => sent.push(ask), wake: () => {},
     piece: (id) => pieces.get(id),
@@ -74,14 +89,14 @@ const harness = ({ road = 15.6, walls = () => false, world = null } = {}) => {
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
 
 // 1. Two-wheelers: their whole sculpted look, and no car wheels drawn on them; a four-wheeled car still is carved.
-console.log('1. the scooter and the moped keep their look and their own wheels')
-for (const id of ['scooter', 'moped', 'prius']) {
+console.log('1. the scooter keeps its look and its own wheels; a four-wheel car is carved')
+for (const id of ['scooter', 'car']) {
   const h = harness()
-  const making = { ...buildDeliveryVehicle(id, defaultUpgrades()), low: low() }
+  const making = id === 'car' ? makeAwdCar(low()) : { ...buildDeliveryScooter(defaultUpgrades()), low: low() }
   await h.spawn(making, making.size.map((s) => s / 2), [x0 + 10, road * M + 6, z0 + 5])
   const kept = h.looks.length ? filled(h.looks[0]) : -1, had = filled(making.fine[0].cells)
   const car = typeof wheels.rollsOnCarWheels === 'function' && wheels.rollsOnCarWheels(making.motor, making.controls)
-  if (id === 'prius') check(car && kept > 0 && kept < had, `the Prius is drawn with 3D wheels in carved wells (${had} -> ${kept} cells)`)
+  if (id === 'car') check(car && kept > 0 && kept < had, `the four-wheel car is drawn with 3D wheels in carved wells (${had} -> ${kept} cells)`)
   else check(!car && kept === had, `the ${id} keeps all ${had} cells of its look (drawn: ${kept}) and gets no car wheels (${car})`)
 }
 
@@ -99,9 +114,10 @@ console.log('2. the 64-wheel budget goes to the ridden car first, then the neare
 
 // 3 and 4. The rider sits where the seat is with the body's middle of mass where the core put it; getting off.
 console.log('3, 4. on the seat, and off beside it')
-for (const id of ['scooter', 'moped']) {
+{
+  const id = 'scooter'
   const h = harness()
-  const making = { ...buildDeliveryVehicle(id, defaultUpgrades()), low: low() }
+  const making = { ...buildDeliveryScooter(defaultUpgrades()), low: low() }
   // The core's middle of mass is low and forward of the box's middle (the judge measured -22 cm and +13.6 cm on the scooter).
   const com = [making.size[0] / 2 + 1.4, making.size[1] / 2 - 2.2, making.size[2] / 2 - 0.2]
   const at = [x0 + com[0], road * M + com[1] + 0.5, z0 + com[2]]
@@ -118,7 +134,7 @@ for (const id of ['scooter', 'moped']) {
 {
   // A car whose front is along z (front 2): it is set down past half its width, and on the side away from a wall.
   const h = harness({ walls: (x) => x >= x0 - 25 && x < x0 - 5 })
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const motor = { ...making.motor, front: 2, feet: making.motor.feet.map((f) => ({ ...f, at: [f.at[2], f.at[1], f.at[0]] })) }
   const size = [making.size[2], making.size[1], making.size[0]]
   const turned = { ...making, motor, size, fine: undefined, cells: new Int32Array(size[0] * size[1] * size[2]) }
@@ -167,7 +183,7 @@ console.log('7. core-reported wheel steering angle')
     } },
   }, 'rgba8unorm', {})
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const thing = await h.spawn(making, making.size.map((s) => s / 2), [x0 + 22, road * M + 7, z0 + 9])
   // Simulate LIVE telemetry from core reporting steer_rad = 0.21 rad at top speed (vs steerInput = 1.0).
   h.alive.heard(said(0), {
@@ -301,7 +317,7 @@ console.log('7. core-reported wheel steering angle')
 console.log('9. wrecked notice when ridden vehicle breaks')
 {
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'beige SUV', low: low() }
+  const making = { ...makeAwdCar(low()), name: 'beige SUV' }
   const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
   const suv = await h.spawn(making, com, at)
   const bystander = await h.spawn({ ...making, name: 'parked saloon' }, com, [at[0] + 100, at[1], at[2]])
@@ -327,7 +343,7 @@ console.log('9. wrecked notice when ridden vehicle breaks')
 console.log('9b. a race keeps the driven car')
 {
   const h = harness()
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), name: 'racer', low: low() }
+  const making = { ...makeAwdCar(low()), name: 'racer' }
   const com = making.size.map((s) => s / 2), at = [x0 + com[0], road * M + com[1], z0 + com[2]]
   const car = await h.spawn(making, com, at)
   const other = await h.spawn({ ...making, name: 'spare' }, com, [at[0] + 100, at[1], at[2]])
@@ -367,7 +383,7 @@ for (const [answer, stays, words] of [['full', false, /Someone else is driving/]
   const asked = []
   const world = answer === null ? null : { ride: (ref, on) => { asked.push([ref, on]); return Promise.resolve(answer) }, drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
   const h = harness({ world })
-  const making = { ...buildDeliveryVehicle('prius', defaultUpgrades()), low: low() }
+  const making = makeAwdCar(low())
   const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
   thing.ref ??= 'kart-1'
   if (world) world.on = true
@@ -471,23 +487,68 @@ console.log('11. Repair reaches the mover and clears the paint on acknowledgemen
   const thing = await h.spawn(making, com, at)
   h.alive.hit(thing, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
   const state = h.alive.damage(thing)
-  check(state?.dentCount === 1, 'the car starts with a dent')
-  const center = [...state.dents[0].center], fine = making.fine[0]
+  check(state?.impactCount === 1, 'the car starts with a crash impact')
+  const center = [state.impacts[0], state.impacts[1], state.impacts[2]], fine = making.fine[0]
   const crop = [3, 0, 1], born = h.pieces.get(thing.id).born
   h.alive.heard(said(), { ...told, born: [{ ...born, carved: true, low: born.low.map((v, a) => v + crop[a]) }] })
   const rebased = h.alive.damage(thing)
-  check(rebased?.dentCount === 1 &&
-    rebased.dents[0].center.every((v, a) => Math.abs(v - (center[a] / fine.per + fine.low[a] - crop[a])) < 1e-8),
-  'a BORN update for a cropped car retains its dent in the new grid')
+  check(rebased?.impactCount === 1 &&
+    [0, 1, 2].every((a) => Math.abs(rebased.impacts[a] - (center[a] / fine.per + fine.low[a] - crop[a])) < 1e-5),
+  'a BORN update for a cropped car retains its impact in the new grid')
   const worn = await h.spawn(making, com, at)
   h.alive.hit(worn, [at[0] + 16, at[1], at[2]], [1, 0, 0], 105, 8000)
   h.alive.mount(worn)
   const mounted = h.modes.findLast(mode => mode.name === 'mounted')
   check(mounted?.key('KeyR', { repeat: false }) && h.sent.some(ask => ask.repair === worn.id),
     'KeyR sends the solver the id of the car to repair')
-  check(h.alive.damage(worn)?.dentCount === 1, 'the look waits for the repair acknowledgement')
+  check(h.alive.damage(worn)?.impactCount === 1, 'the look waits for the repair acknowledgement')
   h.alive.heard({ ...said(), repaired: worn.id }, told)
-  check(h.alive.damage(worn)?.dentCount === 0, 'the repair acknowledgement clears the dent')
+  check(h.alive.damage(worn)?.impactCount === 0, 'the repair acknowledgement clears the impact')
+}
+
+// 12. The line that names the key is put away only once the player is in (#1277): not by a seat the world refuses,
+// nor by one the game put them in itself.
+console.log('12. a first entry is a seat the player asked for and got')
+{
+  const seat = async (answer, opts) => {
+    const world = { ride: () => Promise.resolve(answer), drive() {}, onliving: null, fetch: () => Promise.reject(new Error('no')), base: '' }
+    const h = harness({ world })
+    const making = makeAwdCar(low())
+    const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
+    thing.ref ??= 'kart-1'
+    world.on = true
+    h.alive.mount(thing, opts)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  for (const answer of ['full', 'gone', 'down', 'unheard']) {
+    await seat(answer, { byPlayer: true })
+    check(!hasEntered(), `the world says ${answer}: not counted`)
+  }
+  await seat('ok', undefined)
+  check(!hasEntered(), 'a seat the game gave unasked: not counted')
+  await seat('ok', { byPlayer: true })
+  check(hasEntered(), 'a seat asked for and given: counted')
+}
+
+// 13. Reach is measured from the vehicle's box, wherever its middle of mass is (#1277).
+console.log('13. a vehicle is in reach by its body, not its middle of mass')
+{
+  const stood = [0, road * M, 0]
+  const h = harness({ body: () => stood })
+  const making = makeAwdCar(low())
+  const [w, , d] = making.size, alongX = making.motor.front < 2
+  const com = making.size.map((v) => v / 2)
+  com[alongX ? 0 : 2] -= 4
+  const at = [x0 + com[0], road * M + com[1], z0 + com[2]]
+  const thing = await h.spawn(making, com, at)
+  // 18 cells off the end of the box that is away from the mass, looking back at it: 22 from a box set about the mass.
+  const mid = [x0 + w / 2, road * M, z0 + d / 2]
+  stood[0] = alongX ? mid[0] + w / 2 + 18 : mid[0]
+  stood[2] = alongX ? mid[2] : mid[2] + d / 2 + 18
+  h.pose.x = stood[0] / M; h.pose.y = road + 1.7; h.pose.z = stood[2] / M
+  h.pose.yaw = alongX ? -Math.PI / 2 : 0
+  h.alive.frame(1 / 60)
+  check(h.alive.near === thing, `18 cells from its far end it can be got into (near: ${h.alive.near ? 'yes' : 'no'})`)
 }
 
 if (failures.length) {

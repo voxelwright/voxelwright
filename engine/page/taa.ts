@@ -29,6 +29,8 @@ import { VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import {
   DT_BLEND_WGSL,
   frameRatio,
+  usesNativeDemod,
+  type NativeDemodParams,
   type UpscaleMode,
   type UpscalePreset,
   type UpscalePresetSpec,
@@ -54,6 +56,8 @@ export {
   UPSCALE_PRESETS,
   upscaleJitter,
   upscaleJitterNdc,
+  usesNativeDemod,
+  type NativeDemodParams,
   type UpscaleMode,
   type UpscalePreset,
   type UpscalePresetSpec,
@@ -65,8 +69,8 @@ export interface TaaOptions {
   /**
    * Resolve through the prepared path (#704, default `true`): a render-size pass packs what each render texel offers
    * (colour, depth, face, plane tag, reactive, albedo) once, and the output-size pass reads only that. `false` keeps the
-   * legacy single pass (`?tsr=legacy`), which reads every raw buffer for every output pixel. Native 1:1 demodulation
-   * always takes the legacy pass.
+   * legacy single pass (`?tsr=legacy`), which reads every raw buffer for every output pixel. Unjittered 1:1
+   * demodulation (`usesNativeDemod`) takes the legacy pass; jittered TSR Native uses the prepared path (#1129).
    */
   prepared?: boolean
 }
@@ -2389,9 +2393,18 @@ export async function createTaa(
       const mode: 'tsr' | 'easu' = input.mode === 'easu' ? 'easu' : 'tsr'
       const hasVis = Boolean(input.vis0 && input.vis1)
       const hasSurfAux = Boolean(input.surfaceAux)
-      const demodMode = Boolean(
-        useDepthHistory && hasSurfAux && hasVis && mode === 'tsr' && renderW === outW && renderH === outH && !input.disableDemod,
-      )
+      const demodMode = usesNativeDemod({
+        depthHistory: useDepthHistory,
+        hasSurfAux,
+        hasVis,
+        mode,
+        renderW,
+        renderH,
+        outW,
+        outH,
+        jitter: input.jitter,
+        disableDemod: input.disableDemod,
+      })
 
       ensureCapacity(outW, outH)
 

@@ -2,7 +2,7 @@
 // arrival coordinates, World creation, opening frustum, and pass-flag setup extracted from `engine/page/main.ts`.
 import { openGpu, type Gpu } from '../../probe/gpu.ts'
 import { describe, environment, type Report } from '../../probe/tell.ts'
-import type { AdapterHints } from '../auto-detect.ts'
+import { isAppleMobileWebKit, type AdapterHints } from '../auto-detect.ts'
 import { resolveBootAutoDetect, type BootAutoDetectResult } from '../auto-detect-runtime.ts'
 import {
   BUDGET,
@@ -74,13 +74,15 @@ export const legacyFeaturesOf = (s: string | null): Partial<QualityFeatures> | u
         ? { shadows: true, mirrors: true, volumetrics: true, gi: true }
         : undefined
 
-/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` on non-phone tiers uses `BUDGET.driveMinRenderScale` even in Quality/guard mode (#941). */
+/** The governor's range for an upscaler and quality tier: Performance goes below `min` with TSR (#704), and `min`/`fastShade` (on desktop, iGPU, and phone, never XR) allows an emergency 0.35 floor (#941). */
 export function scaleRangeFor(mode: UpscaleMode, tier: QualityTier, fastShade: boolean, phone = DEVICE === 'phone') {
   const ultraFloor = tier === 'ultra' && !fastShade && !phone
   const baseMin = ultraFloor ? Math.max(BUDGET.minRenderScale, QUALITY_SPECS[tier].minRenderScale) : BUDGET.minRenderScale
-  const min = fastShade && !phone ? Math.min(baseMin, BUDGET.driveMinRenderScale) : baseMin
-  const lowFloor = !ultraFloor && (mode === 'tsr' || (fastShade && !phone))
-  const driveMin = lowFloor ? Math.min(min, BUDGET.driveMinRenderScale) : min
+  const canFastFloor = fastShade && BUDGET.minRenderScale <= 0.5
+  const fastFloor = canFastFloor ? Math.min(BUDGET.driveMinRenderScale, 0.35) : BUDGET.driveMinRenderScale
+  const min = canFastFloor ? Math.min(baseMin, fastFloor) : baseMin
+  const lowFloor = !ultraFloor && (mode === 'tsr' || canFastFloor)
+  const driveMin = lowFloor ? Math.min(min, fastFloor) : min
   return {
     min,
     max: BUDGET.maxRenderScale,
@@ -482,6 +484,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const adapterInfo = (gpu.adapter as GPUAdapter & { info?: GPUAdapterInfo }).info
   const adapterFallback = (gpu.adapter as GPUAdapter & { isFallbackAdapter?: boolean }).isFallbackAdapter
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
+  const appleMobileWebKit = isAppleMobileWebKit(navigator.userAgent ?? '', navigator.maxTouchPoints ?? 0, 'userAgentData' in navigator)
   const adapterHints: AdapterHints = {
     vendor: adapterInfo?.vendor,
     architecture: adapterInfo?.architecture,
@@ -490,6 +493,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     isFallbackAdapter: adapterFallback,
     hasCompute,
     canF16: gpu.canF16,
+    isAppleMobileWebKit: appleMobileWebKit,
     maxTextureDimension2D: gpu.adapter.limits.maxTextureDimension2D,
     maxBufferSize: gpu.adapter.limits.maxBufferSize,
     maxStorageBufferBindingSize: gpu.adapter.limits.maxStorageBufferBindingSize,

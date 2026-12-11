@@ -1,9 +1,9 @@
 ---
 title: Sound
-description: How the engine makes every sound as it plays, from small data patches and a synthesiser on the audio thread, and how the sound is judged with nobody listening.
+description: How the engine plays recorded samples and synthesized sounds, and how it checks the mix.
 ---
 
-Nothing the engine plays is a recording. Every sound is computed sample by sample while it plays, by one synthesiser that runs in an AudioWorklet. What to play is described by a **patch**: a small JSON object that says what is struck, plucked, blown or rubbed and what the thing is. A model can write one, a rule can send one, and the world's own materials are written the same way.
+The engine mixes recorded and generated samples with sounds made live by an AudioWorklet synthesizer. Feet, impacts, weather, cars and music use samples when available. The synthesizer plays instruments, custom sounds from rules, and fallback effects. A **patch** is a small JSON object that describes what is struck, plucked, blown or rubbed.
 
 The code lives in [engine/page/sound/](https://github.com/voxelwright/voxelwright/tree/main/engine/page/sound). The judge that scores how it sounds lives in [engine/ears/](https://github.com/voxelwright/voxelwright/tree/main/engine/ears).
 
@@ -19,30 +19,44 @@ flowchart LR
   C --> S[sound.ts: where, how loud, how late]
   S -- "notes, 12 numbers each" --> D[dsp.ts: the synthesiser, audio thread]
   W -- "bed levels (SET)" --> D
-  D --> O[speakers]
+  S --> A[ai.ts sampled sounds]
+  A --> L[shared master ceiling]
+  D --> L
+  L --> O[speakers]
 ```
 
-The main thread decides **what** and **where**. The audio thread decides **how it sounds**. They talk only through messages: a compiled patch under a number, a batch of notes, and levels to ease towards.
+The main thread chooses sounds, positions them and starts samples. For synthesized sounds it sends compiled patches, batches of notes and bed levels to the AudioWorklet.
 
 <Note>
 These hold everywhere in the sound code:
 
 - **A patch is data, never code.** `patch()` reads it as a stranger's: anything that is not exactly the form is refused with a reason, and every number has a range.
-- **The ceiling is in the synthesiser, after everything.** No patch, level or bug can make output louder than `CEILING` (-1 dBFS). A sample that is not a number silences and resets the synthesiser.
+- **The master output caps the combined mix at −1 dBFS.** The synthesizer also limits its own output and resets if a sample is non-finite.
 - **Nothing is allocated on the audio thread after the constructor.** Voices come from fixed pools; a full pool gives up its quietest voice.
 - **The sample rate is the device's.** Nothing may assume 48 kHz.
 </Note>
 
 ## How it starts
 
-`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects one `AudioWorkletNode` named `village-voice` straight to the output.
+`sound()` in [sound.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/sound.ts) makes one `AudioContext` with `latencyHint: 'interactive'`, loads `dsp.ts` as the worklet module and connects the `village-voice` worklet and the Web Audio samples to the shared master ceiling.
 
 - Browsers only allow sound after a gesture. The context is resumed by the first `pointerup`, `touchend`, `click` or `keydown` anywhere (or immediately if `navigator.userActivation.hasBeenActive` is already true when deferred audio finishes starting), and again after a call, a lock or an app switch has stopped it. A touch going down is not enough; its coming up is.
 - On an iPhone the ringer switch silences page audio unless the page says it is playing media, so `sound()` sets `navigator.audioSession.type = 'playback'` where it exists.
-- The page suspends the context while it is hidden. On fatal GPU loss, `main/fail-card.ts` calls `silenceAudio` (`voice.silence()` in `main/pipelines.ts`) so gesture and `visibilitychange` wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- The page suspends the context while it is hidden (`visibilitychange` hidden, `pagehide`, or `freeze`) and pauses active external streaming providers (`radio.ts`), resuming on foreground (`visibilitychange` visible / `pageshow`) or iOS interruption recovery (`statechange`) without mutating saved mute preferences. On fatal GPU loss, `main/fail-card.ts` calls `silenceAudio` (`voice.silence()` in `main/pipelines.ts`) so gesture and visibility wake listeners are removed, `out.gain` is muted, and the context stays suspended instead of resuming ambient beds over a stopped canvas.
+- User **Master**, **SFX**, and **Music** levels plus quick **Mute** live in Settings → Audio & System (`audio-prefs.ts`, persisted as `vw.audioPrefs.v1`) and scale `dsp.ts` buses, `ai.ts` buses, external radio providers, and Voxelmorphism kit switch clicks cleanly without overwriting internal radio or ducking gains. Paused simulation (`hearing.setPaused(true)`) releases sustained combat/cleave/siren/horn loops so nothing runs away in the background.
 - The picture never waits for sound. [pipelines.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/main/pipelines.ts) defers starting `sound()` until after the loader dissolve (`afterDissolve`) so `AudioContext` creation and audio prefetches never compete with cold launch or arrival; a worklet that fails to load leaves a silent page, not a broken one.
 
 `dsp.ts` has no runtime imports, so the same file runs in Node as `new Synth(rate).render(left, right)`. Sample-rate filter and envelope coefficients are precomputed in the constructor, and undriven modal resonators and unity-cutoff voices take fast paths. The checks and the benchmark render the exact code the page plays.
+
+## Recorded world sound
+
+Nothing of the world is heard until the loading screen has gone and, where the realm opens on its still first view, you have gone in. The radio is on its own bus: if you start it from the first view, it plays.
+
+Footsteps and landings follow the player’s body and the material it touches. The landing uses descent from the physics updates, so it can play even if the display skips the last part of the fall. Once a canopy carries the player, landing volume follows the glide. Rain, wind, surf and fire use field recordings. Insects at night follow green spaces. Birds by day are heard only where it is really green, such as a park, and not along a street with a few trees: quietly, in a spell of about ten to sixteen seconds, then not again for most of a minute or more. Moving water becomes audible near the base of falls, and entering or leaving water plays a splash. Hard landings can trigger a grunt, and a resident who laughs can play a short recorded laugh.
+
+The game build carries Sonniss recordings for city ambience by day and night, crowd and playground chatter, idling boats at the piers, passing vehicles (cars, trams, trains and freight trucks), gravel skids on loose ground, dog barks, thunder, concrete and steel impacts, and broken glass. The new environment effects stay quiet while their recordings load. Synthesized cues remain gaps in the launch sound audit.
+
+The bundled game carries processed Nox Sound recordings (including vehicle doors, ignition, engine stop, handbrake, electric windows, seat belt, trunk and windshield wipers). The public San Francisco build also carries the Sonniss recordings listed above. Passing vehicles, dog barks and thunder play from samples and stay quiet in synth mode. See the [pack build and licence notes](https://github.com/voxelwright/voxelwright/tree/main/engine/sound/packs).
 
 ## A patch
 
@@ -195,7 +209,7 @@ The limiter's look-ahead is why a key on an instrument leaves the synthesiser 3 
 | Glass turning to dust | the glass `BREAK` patch (`amount >= 1`, including single-cell bullet glass chips) | `told()` |
 | Each frame | rain, wind (stronger with height and speed), fire (louder and closer with more flames nearby), surf (the sea looked for in eight directions), the sea overhead | `frame()` |
 | Walking | a step every 75 cm with the eye at head height, hard, soft or loose by the ground's paving | `frame()` |
-| Driving | engine, tyre and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, shift, pop, landing); damped collisions from `carCrash()`; a two-note `horn()`; pausing (`setPaused(true)`) silences continuous vehicle/world beds, releases held horns/sirens, and hushes the world bus while keeping music/radio and head buses live | called from `engine/page/living.ts`, through the hooks `main/living-wiring.ts` / `main/tools-api.ts` hand it (paused from `main/frame-loop.ts`) |
+| Driving | engine, tyre (with gravel skid off-road) and road beds from `drive()`, whose `boost` sets the turbo whine; one-shots from `carEvent()` (door, start, stop, handbrake, window, seatbelt, trunk, wiper, shift, pop, thump); damped collisions from `carCrash()`; `horn()`, a recorded car horn that loops while held (`holdSample()`; the two-note synth covers until the clip has loaded), also used for short traffic honks; pausing (`setPaused(true)`) silences continuous vehicle/world beds, releases held horns/sirens, and hushes the world bus while keeping music/radio and head buses live | called from `engine/page/living.ts`, through the hooks `main/living-wiring.ts` / `main/tools-api.ts` hand it (paused from `main/frame-loop.ts`) |
 | Driving fast past something | a pass-by whoosh, and the radio | `radio.ts`, below |
 | A made thing | its own `hit` and `break` in place of its material's; one with a surface can be played | [things.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/sound/things.ts) |
 | A rule's sound | a kept word or the rule's own patch, placed where the rule says, or following someone | `sounded()`, `follows()` |
@@ -234,7 +248,7 @@ The place's music is off unless the page has `?music=1` (the car radio below is 
 
 Three things change while you drive.
 
-**The cabin.** In the driver's seat (V in landscape, unless the page is opened with `?seat=0`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
+**The cabin.** In the driver's seat (V in landscape when **Behind-the-wheel camera** is enabled in **Settings → Controls → Experimental** or via `?seat=1`; see [cameras](/gameplay#cameras)), `world.ts` sets the muffle low-pass to 3,400 Hz instead of 20,000 and the cover to 0.45, so rain, wind and surf play at 55%. Wind is cut by a further 40%. The muffle applies to the synthesized mix, including the FM stations.
 
 **The radio.** `radio.ts` works everywhere — on the main landing page, on foot, and while driving — and plays built-in and custom FM stations in turn on N (`STATIONS`): Radio Off, Bay Drive FM (synthwave, 116 BPM, Dorian), Twin Peaks Chill (Rhodes lo-fi, 86 BPM, Lydian, swung) and Fillmore Funk (funk bass and brass stabs, 108 BPM, Mixolydian). Each is a mood in `RADIO_MOODS`, composed by the same rules and search as the place's music. They are kept out of `MOODS`, which realm rules and the benchmark read, and `resolve()` finds both. The radio has a conductor of its own that plays pieces with no rest between them. A change of station plays a dial click and, on a station, a burst of static, then cuts to the new mood (`cut()` in `conductor.ts`). While a station plays, the place's music is paused.
 
@@ -354,8 +368,8 @@ When a pre-generated AI audio pack is present in `engine/page/sound/ai/manifest.
   - **Electric scooters** (`VoltZip E-Scooter`): brushless hub-motor whirr (`scooter_motor`), light 10-inch wheel asphalt buzz (`scooter_roll`), rental unlock/lock digital chirps (`world_scooter_unlock`/`lock`), metallic handlebar bell (`world_scooter_bell`), and light curb landing clack (`world_scooter_thump`).
   - **Autonomous robotaxis in SF traffic**: spatialized passing AVAS hum (`waymo_avas`) plus lifelike stuck-in-traffic cues (`world_waymo_stuck_chime`, `world_waymo_hazard_tick`, `world_waymo_lidar_scan`, `world_waymo_brake_sigh`, `world_waymo_support_beep`, `world_waymo_reverse`, and `world_waymo_yield`).
   - **Police & emergency sirens (CC0)**: spatialized `police_wail` and `police_yelp` siren loops (falling back to the `policeSiren` synth voice under `?audio=synth`), plus Audio Studio-editable `police_hilo`, `police_piercer`, `police_wail_alt`, `police_yelp_alt` beds and `police_airhorn` / `police_manual_blip` one-shots from Freesound pack `3714` (`guitarguy1985`, CC0).
-- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts lazy decoding in the background and returns `false` so `sound.ts` plays the AudioWorklet synth fallback immediately (never silent on slow decodes and never double-played late). Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
-- **Automatic fallback**: Playable instruments (`instrument.ts`), custom realm-rule patches (`plugins/sound`, `kept/`), custom realm-rule musical modes (`world.music({ mode })`), and any cue absent from `manifest.json` fall back transparently to `dsp.ts`.
+- **Same spatialization and ceiling**: Every AI sample and bed routes through Web Audio distance attenuation, stereo panning, speed-of-sound delay (`far / 343` s), distance low-pass, underwater/cabin muffle, Cleave/Time `worldHush`, music ducking, and a shared `-1 dBFS` master ceiling stage on `voice.out`. MP3 warmup is deferred until `AudioContext` unlocks so cold page load stays under the wire budget. Decoded PCM `AudioBuffer`s are split into two bounded LRU pools: streaming tracks/beds (`BUDGET.audioCacheBytes`: 16 MiB on phones, 48 MiB on tablets, 192 MiB on desktop) and a dedicated short-SFX pool (`sfxCache`: 4 MiB on phones, 12 MiB on tablets, 32 MiB on desktop). Stream eviction always drops idle tracks/beds oldest-first and never evicts the newly admitted buffer or any currently playing bed or track (temporarily exceeding the cap instead of silencing audio), while short one-shot SFX never share eviction pressure with music/beds/radio and never thrash; on a cold SFX miss, `playSfx` starts decoding in the background. The recorded-world one-shots stay quiet while their samples load. Older gameplay paths can still use synthesized effects. Phones also skip eager bed warmup and multi-variation SFX pre-decoding, lazy-loading each bed/clip on demand, and preload the next radio station track only when its decoded PCM fits alongside playing audio.
+- **Live synthesis**: `dsp.ts` plays instruments, custom realm-rule patches and modes, and legacy built-in effects when their samples are unavailable. New environmental cues use samples only.
 - **Generating or importing assets**:
   ```sh
   # Preview fal.ai ElevenLabs SFX v3 catalog (~$0.50 for all 16 seamless beds + 101 bespoke SFX)
@@ -467,6 +481,7 @@ All eight are in `npm run check` in `engine/`. To run one:
 ```sh
 cd engine
 node test/sound.mjs     # Node only
+node test/sound-audit.mjs # Node only: volume/mute routing, tab-blur suspend, iOS unlock, footsteps, sirens & pause cleanup
 node test/music.mjs     # Node only
 node test/judged.mjs    # Node and uv
 node test/heard.mjs     # the installed Chrome
@@ -487,6 +502,7 @@ node test/listen.mjs --out clip.webm   # not a check: records picture and sound 
 | `ai-audio` | Lyria 3 response parsing, Flow Music import & ffmpeg loop/onset slicing, Web Audio Google AI music/bed/SFX replacement, spatial delay, underwater muffle, `-1 dBFS` ceiling, and `?audio=synth` fallback |
 | `audio-workbench` | Audio Workbench catalog & prompt persistence, staged regeneration/upload/URL drafts, A/B waveform analysis, FM radio station & multi-track playlist CRUD, HTTP & stdio `voxelwright-audio` MCP, kit files served same-origin (and on `*.ts.net`) with nothing outside `kit/`, `blocks/` and `probe/`, and the Chrome web UI on kit parts with no part or canvas build-up over 20 cue switches; at 1440×900, 390×844 and 844×390 every view and sub-tab has no sideways scroll, no clipped tabs, selects or key banks, and no tab legend on its indicator, and landscape shows the list beside the detail |
 | `sound` | patches do what their words say (steel rings longer than brick, a bigger piece is lower, strings are in tune), the form refuses what is not a patch, nothing passes the ceiling, and what a block costs |
+| `sound-audit` | Master/SFX/Music volume scaling & Mute persistence (`vw.audioPrefs.v1`), iOS `audioSession` & interruption recovery, tab-hide suspend across `sound.ts`/`radio.ts`/`kit`, elevated/landing footsteps & water splash, unified street/police sirens, phone/garage SFX, and pause loop cleanup |
 | `sound-combat` | every combat, lightsaber, ballistic, and tennis patch validates as strict data, renders non-silent output under `CEILING` with zero NaN/Inf, and hits its spectral/modulation checks (`parryClash` brighter than `bluntHit`/`shockwaveBoom`, `saberUpdate` Doppler pitch/brightness modulation, open vs occluded shockwave, sweet-spot vs rim tennis pop) |
 | `acoustics` | compiled Wasm core 32–64 ray room probes (open sky vs concrete tunnel slap-echo vs concrete/wood/foliage rooms) and live wall-breach diffraction wired into `dsp.ts` `Synth` and `world.ts` `hearing()` at 44.1 and 48 kHz with zero NaNs and strict `CEILING` headroom |
 | `race-mix` (`ears/race-mix.mjs`) | a fixed ten-second race (cruise, tunnel, near miss, Zone, pursuit-breaker smash, recovery) rendered with the racing mix on and off, each tier measured as the synthesiser leaves it: the player's tier is identical sample for sample, the radio and city duck by what the matrix says and in tier order, each flag's attack and release are inside bounds, the low-pass dulls what it should, a tunnel crash keeps its RT60 and early reflections, the mix peaks under the ceiling with nothing dropped or reset, and the same race renders to the same samples |
@@ -504,7 +520,7 @@ The [game-sound skill](https://github.com/voxelwright/voxelwright/blob/main/.age
 
 ## Vehicle acoustics
 
-Vehicle acoustics are enabled by default. In landscape, press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
+Vehicle acoustics are enabled by default. In landscape (with **Behind-the-wheel camera** enabled in Settings or `?seat=1`), press V while driving to switch views. Drive the same narrow street in chase and cockpit views, then pass under a roof with walls on both sides. Damage a window while seated and compare the seal before and after repair. Add `acoustics=0` to the URL and reload for the original mix with the same seat camera. Both sampled vehicle beds and the procedural engine, road and exhaust pop use this path.
 
 Five rays read the edited 10 cm world around the driven vehicle when it moves (`> 4` cells or `> 0.12` rad, spaced at least `0.06 s`, or every `0.25 s` stationary, and immediately on entering or leaving a car; cabin `seal` still updates every frame). The four horizontal rays reach 12.5 m and the roof ray reaches 6.5 m. Up to four voxel faces return directional echoes whose pitch follows the changing mirror-to-ear distance. Glass, concrete, steel and rock return brighter echoes than brick or plaster. Opposing lateral walls within 10 m and a roof feed the echoes back into a tunnel tail.
 

@@ -1,0 +1,23 @@
+# The page's Brotli decoder (#1113): page/brotli.wasm, for browsers without DecompressionStream('brotli') (Chromium).
+# Its own crate, so the core stays the size it was and Safari and Firefox never download it. Built by ../build.mjs.
+[package]
+name = "village-brotli"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+brotli-decompressor = { version = "=5.0.3", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.fast-wasm]
+inherits = "release"

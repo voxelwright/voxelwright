@@ -19,6 +19,17 @@ export const FEEDBACK_CONTEXT_MAX_BYTES = 8192
 export const GRID_CELL_SIZE_CELLS = 250 // 25 m grid cell (1 cell = 10 cm)
 export const VALID_HOTSPOT_STATUSES = new Set(['open', 'promoted', 'resolved', 'ignored'])
 
+// Cost guardrails (#1090): the site earns nothing, so what all visitors together can make it spend in a UTC day is
+// bounded here, and what one address can send by the FEEDBACK_LIMITER binding (cloudflare.config.ts).
+// A stored report writes about 13 D1 rows (free: 100,000 a day) and about 10 KiB. The database holds 500 MB on the
+// free plan and nothing prunes it, so at this cap every day it fills in about 100 days.
+export const FEEDBACK_DAILY_REPORTS = 500
+// A Jev classification is about 3 Workers AI neurons (free: 10,000 a day). Past this the heuristic classifies.
+export const FEEDBACK_DAILY_AI = 300
+// A report's trace and screenshot are up to 4 MiB in R2. With the bucket expiring objects after 30 days
+// (deploy/README.md), this stays under the 10 GB free tier. Past it a report keeps only its D1 row.
+export const FEEDBACK_DAILY_BLOBS = 75
+
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS feedback_reports (
     id TEXT PRIMARY KEY,
@@ -80,7 +91,14 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_rank ON feedback_hotspots (city_id, max_severity_rank DESC, report_count DESC, last_report_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_hotspots_status ON feedback_hotspots (status, city_id, max_severity_rank DESC, report_count DESC)`,
+  `CREATE TABLE IF NOT EXISTS feedback_budget (day TEXT PRIMARY KEY, reports INTEGER NOT NULL)`,
 ]
+
+// One row a day. At the cap the upsert changes nothing and returns nothing, so a flood past it writes no rows.
+export const CLAIM_BUDGET_SQL = `INSERT INTO feedback_budget (day, reports) VALUES (?, 1)
+  ON CONFLICT(day) DO UPDATE SET reports = feedback_budget.reports + 1 WHERE feedback_budget.reports < ?
+  RETURNING reports`
+export const RELEASE_BUDGET_SQL = `UPDATE feedback_budget SET reports = reports - 1 WHERE day = ? AND reports > 0`
 
 const VALID_CATEGORIES = new Set(['spot', 'bug', 'feature', 'building', 'stuck', 'vehicle', 'perf', 'other'])
 
@@ -105,6 +123,29 @@ async function withSchema(db, fn) {
 export function resetSchemaCacheForTests() {
   schemaInitialized = false
 }
+
+/** Which report of its UTC day this one is (1 is the first), or null when the day's reports are used up. */
+export async function claimDailyReport(db, day, cap = FEEDBACK_DAILY_REPORTS) {
+  const res = await withSchema(db, () => db.prepare(CLAIM_BUDGET_SQL).bind(day, cap).all())
+  const n = Number(res?.results?.[0]?.reports)
+  return Number.isInteger(n) && n > 0 ? n : null
+}
+
+/** False only when the binding says this address is over its rate: absent (local, tests) or failing, it lets through. */
+async function underAddressRate(request, limiter) {
+  if (!limiter) return true
+  try {
+    const { success } = await limiter.limit({ key: request.headers.get('CF-Connecting-IP') || 'unknown' })
+    return success !== false
+  } catch {
+    return true // the daily budget still holds
+  }
+}
+
+// 429 and 503 are answers the page keeps the report for and sends again later (recorder.ts `sendQueuedRecord`).
+const later = (status, seconds, error) => ({ status, body: { error }, headers: { 'Retry-After': String(seconds) } })
+const secondsToUtcMidnight = (now) => Math.max(1, Math.ceil((Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) - now.getTime()) / 1000))
+const STORAGE_DOWN = 'Feedback storage is not answering'
 
 function cleanSlug(raw, max = 40, fallback = 'sf') {
   const s = String(raw ?? '')
@@ -566,6 +607,61 @@ function extractCodeCommit(meta, build) {
   return m ? m[1].slice(0, 12).toLowerCase() : undefined
 }
 
+const CRITICAL_ANOMALY_KINDS = new Set([
+  'unclean_exit',
+  'worker_lost',
+  'gpu_fault',
+  'device_lost',
+  'runtime_error',
+  'nan_state',
+])
+const HIGH_ANOMALY_KINDS = new Set(['memory_pressure'])
+
+function anomalyPriority(item) {
+  if (!item || typeof item !== 'object') return 0
+  const sev = typeof item.severity === 'string' ? item.severity.toLowerCase() : ''
+  const kind = typeof item.kind === 'string' ? item.kind.toLowerCase() : ''
+  if (sev === 'critical' || CRITICAL_ANOMALY_KINDS.has(kind)) return 3
+  if (sev === 'high' || HIGH_ANOMALY_KINDS.has(kind)) return 2
+  return 1
+}
+
+/** Keeps critical/high anomalies ahead of lower-severity repeats when capping (#1282), preserving order. */
+export function selectPriorityAnomalies(anomalies, limit) {
+  if (!Array.isArray(anomalies) || limit <= 0) return []
+  if (anomalies.length <= limit) return anomalies.slice()
+  const chosen = []
+  for (const tier of [3, 2, 1, 0]) {
+    for (let i = anomalies.length - 1; i >= 0 && chosen.length < limit; i--) {
+      if (anomalyPriority(anomalies[i]) === tier) chosen.push(i)
+    }
+  }
+  chosen.sort((a, b) => a - b)
+  return chosen.map((i) => anomalies[i])
+}
+
+function compactPreviousCrash(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out = {}
+  const sessionId = sanitizeUntrustedText(raw.sessionId ?? '', 64)
+  if (sessionId) out.sessionId = sessionId
+  const uptimeS = finiteNum(raw.uptimeS)
+  if (uptimeS !== undefined) out.uptimeS = uptimeS
+  const mode = sanitizeUntrustedText(raw.mode ?? '', 24)
+  if (mode) out.mode = mode
+  const street = sanitizeUntrustedText(raw.street ?? '', 100)
+  if (street) out.street = street
+  const graphics = sanitizeUntrustedText(raw.perf?.graphics ?? raw.graphics ?? '', 24)
+  if (graphics) out.graphics = graphics
+  const scale = finiteNum(raw.perf?.scale ?? raw.scale)
+  if (scale !== undefined) out.scale = scale
+  const events = Array.isArray(raw.events)
+    ? raw.events.slice(-4).map((e) => sanitizeUntrustedText(e?.kind ?? '', 40)).filter(Boolean)
+    : []
+  if (events.length) out.recentEvents = events
+  return Object.keys(out).length ? out : undefined
+}
+
 export function buildBoundedContextJson(meta, spatial, anomalies) {
   const pick = meta?.pick && typeof meta.pick === 'object'
     ? {
@@ -597,7 +693,8 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
   const commit = extractCodeCommit(meta, spatial.build)
   const summary = compactSummary(meta?.summary)
   const client = compactClient(meta?.meta)
-  const recent = Array.isArray(anomalies) ? anomalies.slice(-12) : []
+  const previousCrash = compactPreviousCrash(meta?.previousCrash)
+  const recent = selectPriorityAnomalies(anomalies, 12)
 
   const core = {
     version: typeof meta?.version === 'number' ? meta.version : 1,
@@ -610,13 +707,16 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
     ...(pick ? { pick } : {}),
     ...(client ? { client } : {}),
     ...(summary ? { summary } : {}),
+    ...(previousCrash ? { previousCrash } : {}),
   }
 
   const encoder = new TextEncoder()
   const candidates = [
     () => ({ ...core, anomalies: recent.map((a) => compactAnomaly(a, { includeDetail: true, allowNested: true })).filter(Boolean) }),
-    () => ({ ...core, anomalies: recent.slice(-8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
-    () => ({ ...core, anomalies: recent.slice(-6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 8).map((a) => compactAnomaly(a, { includeDetail: true, allowNested: false })).filter(Boolean) }),
+    () => ({ ...core, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
+    // The anomalies are what triage reads: the earlier crash's summary goes before they do.
+    () => ({ ...core, previousCrash: undefined, anomalies: selectPriorityAnomalies(recent, 6).map((a) => compactAnomaly(a, { includeDetail: false, allowNested: false })).filter(Boolean) }),
     () => ({ ...core, anomalies: [] }),
     () => ({ version: core.version, release: core.release, build: core.build, ...(commit ? { commit } : {}) }),
   ]
@@ -629,14 +729,18 @@ export function buildBoundedContextJson(meta, spatial, anomalies) {
 
 /**
  * Handles `POST /api/feedback`:
- * Validates multipart/JSON payload, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound),
- * schedules async Jev classification via `ctx.waitUntil`, and returns `202 Accepted` quickly.
+ * Checks the address's rate before reading the body, validates the multipart/JSON payload, claims one report of the
+ * day's budget, writes metadata + hotspot bump to D1 (and trace + screenshot to R2 when bound and in budget),
+ * schedules async classification via `ctx.waitUntil` (Jev in budget, the heuristic past it), and returns
+ * `202 Accepted` quickly.
  */
 export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = {}) {
   const db = env?.FEEDBACK_DB
-  const r2 = env?.FEEDBACK_R2 || null
   if (!db) {
     return { status: 503, body: { error: 'Feedback storage is not configured' } }
+  }
+  if (!(await underAddressRate(request, env.FEEDBACK_LIMITER))) {
+    return later(429, 60, 'Too many reports from this address; try again in a minute')
   }
 
   const parsed = await parseSubmission(request)
@@ -667,13 +771,21 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
   const id = makeReportId(now)
   const spatial = deriveCityAndCell(meta)
   const datePrefix = createdAt.slice(0, 10)
-  const traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
-  const shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
-
+  // The report is prepared before the claim: between the claim and the row only guarded writes run.
   const normalizedCategory = category || (hasPin ? 'spot' : 'other')
   const storedMessage = message || (normalizedCategory === 'spot' ? 'This spot looks wrong' : normalizedCategory === 'bug' ? 'Bug / glitch' : normalizedCategory === 'feature' ? 'Request a place / feature' : 'Pinned spot')
-  const anomalies = Array.isArray(meta?.anomalies) ? meta.anomalies.slice(-12) : []
+  const anomalies = selectPriorityAnomalies(meta?.anomalies, 12)
   const contextJson = buildBoundedContextJson(meta, spatial, anomalies)
+  let nth
+  try {
+    nth = await claimDailyReport(db, datePrefix)
+  } catch {
+    return later(503, 3600, STORAGE_DOWN)
+  }
+  if (nth === null) return later(429, secondsToUtcMidnight(now), 'Today’s reports are full; this one can be sent tomorrow')
+  const r2 = nth <= FEEDBACK_DAILY_BLOBS ? env.FEEDBACK_R2 || null : null
+  let traceKey = r2 && traceBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${traceBlob.ext}` : null
+  let shotKey = r2 && shotBlob ? `feedback/${spatial.city_id}/${datePrefix}/${id}.${shotBlob.ext}` : null
 
   const r2Meta = {
     cityId: spatial.city_id,
@@ -681,26 +793,25 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     trustLevel: 'untrusted',
   }
 
-  const writes = []
-  if (r2 && traceKey && traceBlob) {
-    writes.push(
-      r2.put(traceKey, traceBlob.bytes, {
-        httpMetadata: {
-          contentType: traceBlob.contentType,
-          ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
-        },
-        customMetadata: r2Meta,
-      }),
-    )
+  // The blobs go first, and one that fails only loses itself: the report's row is still written, without its key.
+  // Failing the request after the row was written would make the page send the report, and count it, twice.
+  const put = async (key, bytes, httpMetadata) => {
+    try {
+      await r2.put(key, bytes, { httpMetadata, customMetadata: r2Meta })
+      return key
+    } catch {
+      return null
+    }
   }
-  if (r2 && shotKey && shotBlob) {
-    writes.push(
-      r2.put(shotKey, shotBlob.bytes, {
-        httpMetadata: { contentType: shotBlob.contentType },
-        customMetadata: r2Meta,
-      }),
-    )
-  }
+  ;[traceKey, shotKey] = await Promise.all([
+    traceKey
+      ? put(traceKey, traceBlob.bytes, {
+        contentType: traceBlob.contentType,
+        ...(traceBlob.contentEncoding ? { contentEncoding: traceBlob.contentEncoding } : {}),
+      })
+      : null,
+    shotKey ? put(shotKey, shotBlob.bytes, { contentType: shotBlob.contentType }) : null,
+  ])
 
   const initialBucket = normalizedCategory === 'spot' || normalizedCategory === 'building'
     ? 'spot_wrong'
@@ -802,12 +913,19 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
     )
   }
 
-  writes.push(dbWrite())
-  await Promise.all(writes)
+  try {
+    await dbWrite()
+  } catch {
+    // Give the claimed place back, so a storage fault does not leave the day's reports spent once storage recovers;
+    // not when a blob was stored, which would let the day's uploads pass FEEDBACK_DAILY_BLOBS.
+    if (!traceKey && !shotKey) await db.prepare(RELEASE_BUDGET_SQL).bind(datePrefix).run().catch(() => {})
+    return later(503, 3600, STORAGE_DOWN)
+  }
 
   const asyncWork = runAsyncClassification({
     db,
-    env,
+    // With neither JEV_URL nor AI, classifyFeedbackWithJev answers with its heuristic.
+    env: nth <= FEEDBACK_DAILY_AI ? env : {},
     id,
     createdAt,
     reportContext: {
@@ -840,7 +958,7 @@ export async function ingestFeedback(request, env, { ctx, fetchImpl = fetch } = 
       grid_cell: spatial.grid_cell,
       traceKey,
       shotKey,
-      storage: { d1: true, r2: Boolean(r2) },
+      storage: { d1: true, r2: Boolean(traceKey || shotKey) },
     },
     asyncWork,
   }

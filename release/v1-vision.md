@@ -30,6 +30,7 @@ Owner bar (verbatim):
 > "As long as cars are instantly recognizable, owners of the cars can really feel them, the quality is consistent across the board (across car fleet, and across one car's qualities — e.g. good shape, poor material look, or good looking paint, and simplistic wheels) — we are good. Cars should not contrast with themselves and each other. The shape, consistency, material work and most importantly — the lighting — will do the work, even if we have less triangles given our constraints (but given that we have our bespoke engine that we shape into anything we need we have fewer constraints than many). Lighting is the most important — how it plays with the paint and coat, how taillights illuminate (both the animation and how it plays with its own car paint, asphalt, other cars and environment like smoke, same for front lights and other LEDs)."
 
 - **Fleet & intra-car consistency:** Every launch car uses the unified mesh car pipeline with matching material, wheel, glass, and reflection standards — verified in a side-by-side fleet lineup in both daylight and rainy night.
+- **Car architecture (Option A-Lean, `#1141`):** Keep the ~26 KiB **10 cm coarse voxel core** (`Body.cells`) as the authoritative structural substrate for systemic carving, Cleave, 6-connected CCA splitting, fire, and rubble settling, and **delete the 2.5 cm fine voxel layer for mesh cars** completely. Unify HMS1 + HSK1 mesh damage rendering (never swapping damaged cars back to voxel `pieces.ts`), move car dynamic shadows onto LOD2/L3 mesh casters, and split Early-Z intact/crumpled rendering (zero `discard`, zero occupancy fetches) from actively carved/cleaved cars.
 - **Bespoke reference-matched reusable wheels (decoupled so new cars & wheels run in parallel):** Upgrade the car pipeline (`#1094`) to generate bespoke wheels directly from each car's reference image and store them as decoupled, reusable wheel assets referenced by wheel ID (ready for future vehicle customization across other cars). Because uncut car bodies already keep open wheel wells + arch metadata, new car body work (`#1080`, `#1081`, `#1087`) proceeds in parallel and simply saves a wheel reference crop, then binds its bespoke wheel ID once `#1094` lands — zero body re-generation. Wheels must be rendered on par with the rest of the car in materials, shading, clearcoat/metallic alloy response, tire rubber, and lighting — never simplistic stand-in wheels that contrast with the body.
 - **Lighting priority:** Clearcoat + OEM paint response to sky/envProbe IBL; crisp animated taillights, brake lights, headlights, and LEDs that visibly cast bounce/glow onto car paint, asphalt, nearby cars, and smoke.
 - **Naming & IP hygiene (strict):** Never put real-world vehicle brand or model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata — stick strictly to in-game names (`toro_furia_60`, `toro_furia_classic`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`, etc.) everywhere in the repo. Describe vehicles by silhouette and archetype in specs/tickets, keep real-world reference photos only in private folders/docs, and **always ask the owner for reference photos before building** a new vehicle or wheel.
@@ -60,9 +61,10 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 
 ## Pillar 4 — Character Models & Animation (`v1:chars`)
 
-- **No voxel characters ever (hard rule):** Player characters and NPCs — just like cars — must **never** appear as voxels at any distance, crowd count, hit state, or ragdoll. Unlike cars (which shear to a 2.5 cm voxel core), characters have **no voxel internals either**. Remove the 45 m / >64-NPC voxel fallback (`#1097`) and keep every visible character as a Style C mesh (using mesh LODs / distance culling instead of voxel figures).
+- **No voxel characters ever (hard rule):** Player characters and NPCs — just like cars — must **never** appear as voxels at any distance, crowd count, hit state, or ragdoll. Unlike cars (which keep a 10 cm coarse voxel core underneath their mesh, `#1141`), characters have **no voxel internals either**. Remove the 45 m / >64-NPC voxel fallback (`#1097`) and keep every visible character as a Style C mesh (using mesh LODs / distance culling instead of voxel figures).
 - **Look & world integration:** Character models match Style C planar sculpted design (clean facets, matte-satin roughness) and sit convincingly in the world's lighting (real cast/received dynamic sun shadows, AO, GI, and matching materials — `#1065`, `#1066`, `#1078`).
 - **Animations & crowd feel:** Most common player and NPC interactions — locomotion (idle, walk, run, sprint, step-phase blends, strafing/backwards clips, smooth turn facing — `#1083`) and on-foot combat — are animated competently without jarring snaps; crowds have seeded height variety and staggered clip start phases (`#1097`).
+- **Real skeletal clips only (hard rule, 2026-12-10):** Never hand-code full-body procedural poses or quaternion animations in TypeScript (`character-anim.ts` procedural layering is strictly limited to micro-adjustments on top of real clips: slope pitch, aim/head look-at, idle timing/phase stagger, slight recoil). Source clips via Mixamo optical mocap (Tier 1, using autonomous browser/desktop only on non-MacBook machines) or Tencent HY-Motion 1.0 on Colab GPU (Tier 2), validate with Just Add Z `motion_check`, and pack once into the `style-c.chr` donor rig so `character-borrow.ts` retargets them across the entire cast.
 
 ---
 
@@ -71,13 +73,14 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 - **Baseline feel:** Competent and generally enjoyable — no major bugs, not frustrating.
 - **Core verbs:** Player can take cover, defend themselves, and use their arsenal reliably.
 - **Hit feedback:** Shots produce immediate, expected visual/audio/physical feedback when hitting NPCs, cars, and destructible voxel surfaces.
-- **3D weapon assets:** Replace current placeholder weapons with proper 3D weapon models (generated or sourced to match the visual hierarchy).
+- **3D weapon assets (#1084, owner 2026-12-10):** Replace procedural placeholder weapon meshes with real CC0/CC-BY `.glb` models normalized via `engine/sf/sketchfab-fetch.mjs` into `engine/sf/weapons/` (covering the active 8-weapon roster: 6.7 Pistol, Deagle .50, Mac-10, AK47, AWP, Rocket, Laser, and Lightsaber hilt with HDR plasma blade shader). Grapple and Tennis are removed from the player-facing arsenal for now.
 
 ---
 
 ## Pillar 6 — Sound (`v1:sound`)
 
 - **Action coverage:** Every player and world action has at least one passable audio effect (driving, boost, collisions, footsteps, combat/weapons, impacts, police sirens, UI/phone/garage interactions).
+- **Recorded world sound (#648, #1206):** ship the suitable Sonniss and Nox recordings in the game players get. City day and night, crowd and playground chatter, idling boat engines at the piers, passing vehicles (cars, trams, trains, freight trucks), gravel skids, dog barks, thunder, concrete and steel impacts, broken glass, and vehicle foley (doors, ignition, engine stop, handbrake, electric windows, seat belt, trunk, wipers) use the supplied Sonniss and Nox takes. Footsteps and landings follow their surfaces, and park/playground ambience, pier boats, crowds, water and voices follow activity in the realm. A synthesized stand-in does not satisfy the launch sound audit. Remaining explicit coverage gaps where neither pack has a fit (staying generated or synthesized): tyre squeal on asphalt, turbo whine and electric-car pedestrian alert, specialized vehicle chimes, tennis and other sport effects, underwater ambience, distinct break sounds per material, intelligible dialogue, and modern gunshots and shell drops.
 - **Audio hygiene & settings:**
   - Master, SFX, and Music volume sliders + quick mute toggle in settings.
   - Clean mute/pause on tab blur/backgrounding.
@@ -94,6 +97,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
   - Car-flip HUD prompt appears reliably whenever the player's car flips.
   - Stuck-in-geometry detection displays a recovery key prompt; Pause/Menu includes an **"Unstuck"** button.
   - Clean pointer-lock Esc / re-entry without losing input or freezing.
+- **HUD scales with the screen (owner, December 9, 2026):** the desktop HUD (minimap, wanted stars, weapon and ammo, prompts) is sized from the screen's height, not in fixed pixels; at 1080p and above the minimap is roughly a seventh to a fifth of the screen's height, never "comically small". It reads from a couch on a **TV**. On very wide screens it can stay inside a 16:9 frame (a setting). Phones keep their own layouts.
 
 ---
 
@@ -148,11 +152,12 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
    - **Buy button hover note:** *"More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."*
 
 ### Failure & Soft-Lock Recovery
-- **Death in combat:** Respawn at the nearest hospital (using existing SF hospital locations on the map).
+- **Death:** Every fatal outcome shows **Wasted**, clears all wanted stars, and respawns the player at the nearest hospital on the SF map.
 - **Driving / falling into the Bay:** Fade to black and quickly relocate the player to the nearest shore (no swimming in v1).
 - **Flipped car:** Flip controls work reliably and show the HUD prompt on how to flip.
 - **Stuck in geometry / models:** Automatic stuck detection shows a key prompt to recover; Pause/Menu also has an **"Unstuck"** button that moves the player (and current car if inside one) to the nearest flat ground.
 - **Arrested / busted by police:** Respawn at the nearest Police Department (PD).
+- **Arrival heading (#1219):** Every recovery (hospital, PD, shore, Unstuck) arrives facing open ground — at least 8 m of clear street ahead, never a wall — and a car pulled from the Bay faces away from the water. Gated by `engine/test/sf-recovery.mjs`.
 
 ### Scope Pruning
 - Hide or disable half-finished prototypes, dev-only controls, and cut modes (street races, multiplayer) in public production builds.
@@ -188,6 +193,7 @@ Keep these **out** of Milestone `Public Release 1`:
 - **Neural Voxel R&D** (Colab teacher/student pipeline, Steps 1–3).
 - **Style C Phase 3–4 Decorative Set Pieces** (rooftop turntable garage `W-05`, container yard `NR-05`, Chinatown lantern strings, racing curbs everywhere).
 - **Articulated car sub-parts & Toro Furia Classic** (pop-up headlights for the 1991 Furia Classic, active spoilers, opening doors/hoods).
+- **Systemic car gameplay modes & field engineering (`#1142`)** (whittle-down & keep driving modes like Half-Car Derby, moving-vehicle plasma breaching, direct 10 cm voxel welding/modding onto car chassis, and AI-invented systemic car rules).
 - **Swimming** (replaced by fade-to-black shore recovery in v1).
 - **Expanded Economy / Jobs** (addressed via free Test Drive in Auto Stores for v1).
 
@@ -195,6 +201,9 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-10 (Owner):** Locked **real skeletal clips only** for character animation (`#1083`): never hand-code full-body procedural poses or quaternion animations in TypeScript (`character-anim.ts` is strictly limited to micro-adjustments over real clips). Source clips via Mixamo optical mocap (autonomous browser/desktop approved only on non-MacBook machines — never use owner's MacBook browser/desktop) or Colab HY-Motion 1.0 (`tools/animation-colab/generate_motion.mjs`), validate via Just Add Z `motion_check`, and pack into `style-c.chr` as the single donor rig for runtime retargeting (`character-borrow.ts`).
+
+- **2026-12-09 (Owner):** Locked **Option A-Lean car architecture** for Public Release 1 (`#1141`): keep the ~26 KiB 10 cm coarse voxel core for systemic vehicle destruction, delete the 2.5 cm fine voxel layer for mesh cars, unify HMS1 + HSK1 mesh damage (no voxel pop-back), cast car dynamic shadows from LOD2/L3 meshes, and split Early-Z intact/crumpled cars from carved cars. Deferred systemic car modes & field engineering (whittle-down survival, car voxel welding/modding, Half-Car Derby, breaching, make-by-talking car rules) to the post-v1 backlog (`#1142`), and filed all uncovered car physics/damage/pipeline bugs into Public Release 1 (`#1144`–`#1151`).
 - **2026-12-09 (Owner):** Locked **no voxel characters ever** rule: neither player characters nor NPCs may appear as voxels at any distance/state, and unlike cars, characters have no voxel internals either (`#1097`).
 - **2026-12-09 (Owner):** Enforced strict IP/naming hygiene: never put real-world car brand/model names in GitHub tickets, asset filenames, mesh IDs, or shipped JSON metadata (use strictly in-game names like `toro_furia_60`, `hoshi_wrt`, `valor_duelist`, `marconi_3`, `caliber_hawk`); describe vehicles by silhouette/archetype and ask owner for reference photos before building.
 - **2026-12-09 (Owner):** Added **bespoke reference-matched reusable wheels** (`#1094`, rendered on par with car body materials & lighting), decoupled via wheel-ID binding so new v1 car bodies and bespoke wheels build in parallel without blocking each other.

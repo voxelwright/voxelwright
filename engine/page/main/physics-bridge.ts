@@ -2,6 +2,7 @@
 // rubble edit clustering (`put`, `change`), per-frame physics stepping (`fallOn`),
 // blast/strike helpers, and local player body/arrival (`me`, `settle`, `seated`)
 // extracted from `engine/page/main.ts`.
+import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
 import { BAY, STREAM, lists, share, silent } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
@@ -121,6 +122,8 @@ const writePiecePose = (
 }
 
 export interface MoverBridgeDeps {
+  readonly onBlast: (at: readonly [number, number, number], radius: number) => void
+  readonly onCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly stageWorkbench: boolean
   readonly flying: boolean
@@ -175,8 +178,8 @@ export interface MoverBridgeDeps {
   readonly off: ReadonlySet<string>
   readonly colours: Float32Array
   readonly stuff: Float32Array
-  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'chunks' | 'heard'>
-  readonly getMe: () => Pick<Me, 'edit' | 'heard'>
+  readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'chunks' | 'heard' | 'where'>
+  readonly getMe: () => Pick<Me, 'edit' | 'heard' | 'id' | 'feet'>
   readonly getShadow: () => Worker | null
   readonly loseShadow: (w: Worker | null, reason?: string) => void
   readonly getCleave: () => Cleave | null
@@ -558,12 +561,19 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && answer.hanging !== undefined) moverHanging = answer.hanging
       if (!far && answer.asleepUnsupported) asleepUnsupported = answer.asleepUnsupported
       const told = readInto(answer.words, moverTold)
+      const rideBefore = alive.riding
+      const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
+      const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
       if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
       // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
       if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
       if (!far) me.heard(answer, told)
+      if (speed > 0) {
+        const at = rideAt ?? me.feet?.at
+        if (at) deps.onCollision(speed, at, Boolean(rideBefore))
+      }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
       for (const { runs, box, boxes: isBoxes } of told.edits) {
         heard++
@@ -621,7 +631,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
-        for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); pillars?.onBlast(b.at, b.radius); fell.bursts++ }
+        for (const b of told.bursts) { smoke.blast(b.at, b.radius); shocks.push({ at: b.at, radius: b.radius, t: folkClock.now() }); pillars?.onBlast(b.at, b.radius); if (!far) deps.onBlast(b.at, b.radius); fell.bursts++ }
       }
       // What the last step moved and this one did not lies where that step left it, not where it was drawn on to.
       if (step) {
@@ -902,7 +912,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
     mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: far ? heard : -1, spark } satisfies Ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
-    if (!far) struck(at, radius)
+    if (!far) { struck(at, radius); deps.onBlast(at, radius) }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */
@@ -1016,6 +1026,7 @@ export interface PersonShadowDeps {
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly setFov: (fov: number) => void
   readonly setInTheWay: (fn: () => readonly (readonly [number, number, number])[]) => void
+  readonly onFoot: Parameters<typeof personFn>[0]['onFoot']
   readonly person: typeof personFn
   readonly behindAt: typeof behindAtFn
   readonly presence: typeof presenceFn
@@ -1177,6 +1188,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     folk,
     seed: seedOf(others?.name ?? 'me'),
     name: others?.name,
+    onFoot: deps.onFoot,
   })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []

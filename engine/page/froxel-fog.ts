@@ -166,7 +166,7 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
-  // 28: x=wake history alpha (dt-normalized), yzw=pad
+  // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), zw=pad
   timing: vec4f,
 }
 `
@@ -435,20 +435,44 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let yBase = u.heightFog.y;
     let yTop = u.heightFog.z + oro.x;
     let noiseAmt = u.albedoNoise.w;
-    // Skip 3D FBM completely for sky froxels strictly above the maximum wavy ceiling.
-    if (y < yTop + noiseAmt * 140.0 + 40.0) {
+    // Skip 3D FBM completely for sky froxels strictly above the maximum wavy ceiling (plus Style C billow headroom when active).
+    if (y < yTop + noiseAmt * 140.0 + 40.0 + u.timing.y * 850.0) {
       let invFalloff = u.heightFog.w;
       var wisp = 0.5;
       if (noiseAmt > 0.001) {
         wisp = fbm3(advectedRelPos, gid.z < 28u);
       }
       // Wavy marine-layer ceiling modulated by Pacific-drifted FBM + orographic ridge contour.
-      let topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
+      var topMod = yTop + (wisp - 0.5) * noiseAmt * 260.0;
       let span = max(1.0 / max(invFalloff, 1e-6), 1.0);
+      // Broken billowing banks (Style C dawn, #1160): multi-scale world noise carves irregular openings with open water
+      // between them AND swells bank cores vertically into rounded billows instead of a flat-topped horizontal sheet.
+      // Zero (the default) leaves the bank whole.
+      var bankMod = 1.0;
+      let breakup = u.timing.y;
+      if (breakup > 0.0) {
+        let p0 = u.counts.yzw + advectedRelPos * u.windScale.w;
+        // Domain-warped coastal drift tongues: alternating billowing fog banks and clear water openings across near, mid, and far bay.
+        let warp = vec2f(
+          valueNoise3(p0 * vec3f(0.65, 0.12, 0.65) + vec3f(3.7, 0.0, 11.3)) - 0.5,
+          valueNoise3(p0 * vec3f(0.65, 0.12, 0.65) + vec3f(19.1, 0.0, 5.9)) - 0.5,
+        ) * 1.15;
+        let rx = (p0.x + warp.x) * 0.76 + (p0.z + warp.y) * 0.65;
+        let rz = -(p0.x + warp.x) * 0.65 + (p0.z + warp.y) * 0.76;
+        let qb = vec3f(rx * 1.45, p0.y * 0.14, rz * 0.85);
+        let nb = valueNoise3(qb) * 0.56
+          + valueNoise3(qb * 2.2 + vec3f(7.1, 3.3, 1.9)) * 0.28
+          + valueNoise3(qb * 4.5 + vec3f(13.7, 5.1, 9.3)) * 0.16;
+        let ragged = nb + (wisp - 0.5) * 0.34;
+        let mask = smoothstep(0.54, 0.80, ragged);
+        bankMod = mix(1.0, mask, breakup);
+        // Uneven billowing crests: thin edges hug the water while dense bank cores swell organically upward.
+        topMod = mix(topMod, 160.0 + pow(mask, 1.0) * 1050.0 + (wisp - 0.5) * 320.0, breakup);
+      }
       let belowCeiling = 1.0 - smoothstep(topMod - span, topMod, y);
       let expDecay = exp(-max(y - yBase, 0.0) * invFalloff * 0.45);
       let wispMod = mix(1.0, 0.35 + 1.3 * wisp, noiseAmt);
-      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y;
+      sigmaT += hDens * belowCeiling * expDecay * wispMod * oro.y * bankMod;
       crestFactor = smoothstep(topMod - span * 1.4, topMod, y);
     } else {
       crestFactor = 1.0;
@@ -645,6 +669,8 @@ const COMPOSITE_WGSL = /* wgsl */ `
 struct FroxelCompositeView {
   // xy: active viewport size (0 => fall back to sceneDepth dimensions), z: hasFarDepth (0/1), w: skyWeight (0..1)
   viewport: vec4f,
+  // x: forward.y, y: right.y * tanHalf * aspect, z: up.y * tanHalf, w: eyeAboveSea (cells; > 0 clamps distant ocean rays to sea plane)
+  seaRay: vec4f,
 }
 
 @group(0) @binding(0) var froxelFogVolume: texture_3d<f32>;
@@ -659,7 +685,7 @@ ${FROXEL_FOG_WGSL}
 @group(0) @binding(6) var<storage, read> edgeBits: array<u32>;
 @group(0) @binding(7) var<storage, read_write> discontinuityMask: array<atomic<u32>>;
 
-fn sceneSurface(px: vec2i) -> vec2f {
+fn sceneSurface(px: vec2i, uv: vec2f) -> vec2f {
   let z = textureLoad(sceneDepth, px, 0);
   let nearD = froxelFogParams.flags.y;
   let farD = froxelFogParams.flags.z;
@@ -674,6 +700,18 @@ fn sceneSurface(px: vec2i) -> vec2f {
     let w = textureLoad(farDepth, fpx, 0);
     if (w > 0.0) {
       linearDepth = min(linearDepth, 1.0 / w);
+      isSky = false;
+    }
+  }
+  // Distant bay water past the marched voxel boxes writes sky depth (z = 1.0); intersect downward rays with the sea plane
+  // so fog depth is continuous across the voxel-box boundary instead of jumping straight to maxDist (#1160).
+  if (isSky && compView.seaRay.w > 0.0) {
+    let ndcX = uv.x * 2.0 - 1.0;
+    let ndcY = 1.0 - uv.y * 2.0;
+    let rayOffY = compView.seaRay.x + compView.seaRay.y * ndcX + compView.seaRay.z * ndcY;
+    if (rayOffY < -1e-4) {
+      let seaLinearDepth = compView.seaRay.w / (-rayOffY);
+      linearDepth = min(linearDepth, seaLinearDepth);
       isSky = false;
     }
   }
@@ -694,16 +732,35 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   // Cover the full bilinear footprint, including sub-froxel-width geometry.
   let lo = max(vec2i(floor((vec2f(gid.xy) - 0.5) * tile)), vec2i(0));
   let hi = min(vec2i(ceil((vec2f(gid.xy) + 1.5) * tile)), screen);
-  var dMin = 1e30;
-  var dMax = 0.0;
-  for (var y = lo.y; y < hi.y; y++) {
-    for (var x = lo.x; x < hi.x; x++) {
-      let d = sceneSurface(vec2i(x,y)).x;
-      dMin = min(dMin, d);
-      dMax = max(dMax, d);
+  let invScreen = 1.0 / max(vec2f(screen), vec2f(1.0));
+  var silhouette = false;
+  if (compView.seaRay.w > 0.0) {
+    // Under long-range coastal banks, smooth grazing sea foreshortening spans >10% across a 14-row froxel tile without
+    // any real silhouette; detect actual per-pixel depth jumps (>10% between neighbours) so open water keeps smooth trilinear fog.
+    for (var y = lo.y; y < hi.y && !silhouette; y++) {
+      var prevD = -1.0;
+      for (var x = lo.x; x < hi.x; x++) {
+        let d = sceneSurface(vec2i(x, y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
+        if (prevD > 0.0 && max(d, prevD) > min(d, prevD) * 1.12) { silhouette = true; break; }
+        if (y > lo.y) {
+          let upD = sceneSurface(vec2i(x, y - 1), (vec2f(f32(x), f32(y - 1)) + 0.5) * invScreen).x;
+          if (max(d, upD) > min(d, upD) * 1.12) { silhouette = true; break; }
+        }
+        prevD = d;
+      }
     }
+  } else {
+    var dMin = 1e30;
+    var dMax = 0.0;
+    for (var y = lo.y; y < hi.y; y++) {
+      for (var x = lo.x; x < hi.x; x++) {
+        let d = sceneSurface(vec2i(x, y), (vec2f(f32(x), f32(y)) + 0.5) * invScreen).x;
+        dMin = min(dMin, d);
+        dMax = max(dMax, d);
+      }
+    }
+    silhouette = dMax > dMin * 1.10;
   }
-  let silhouette = dMax > dMin * 1.10;
   if (silhouette) {
     for (var z = 0u; z < dims.z; z += 32u) {
       atomicOr(&discontinuityMask[maskIndex(gid.xy, z, dims)], 0xffffffffu);
@@ -738,7 +795,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
   let activeDims = select(depthDims, compView.viewport.xy, compView.viewport.x > 0.5 && compView.viewport.y > 0.5);
   let uv = pos.xy / max(activeDims, vec2f(1.0));
   let px = clamp(vec2i(pos.xy), vec2i(0), vec2i(depthDims) - vec2i(1));
-  let surface = sceneSurface(px);
+  let surface = sceneSurface(px, uv);
   let linearDepth = surface.x;
   let isSky = surface.y > 0.5;
   var fog = sampleFroxelFog(uv, linearDepth);
@@ -752,7 +809,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
     let base = vec2i(floor(grid));
     let f = fract(grid);
     let centreUv = (vec2f(col) + 0.5) / vec2f(dims.xy);
-    let refDepth = sceneSurface(min(vec2i(centreUv * activeDims), vec2i(activeDims)-1)).x;
+    let refDepth = sceneSurface(min(vec2i(centreUv * activeDims), vec2i(activeDims)-1), centreUv).x;
     let sameSurface = abs(refDepth - linearDepth) <= 0.10 * min(refDepth, linearDepth);
     let refFog = sampleFroxelFog(centreUv, linearDepth);
     var sum = vec4f(0.0);
@@ -761,7 +818,7 @@ fn cs_discontinuity(@builtin(global_invocation_id) gid: vec3u) {
       let offset = vec2i(j & 1, j >> 1);
       let tap = clamp(base + offset, vec2i(0), vec2i(dims.xy)-1);
       let tapUv = (vec2f(tap) + 0.5) / vec2f(dims.xy);
-      let d = sceneSurface(min(vec2i(tapUv * activeDims), vec2i(activeDims)-1)).x;
+      let d = sceneSurface(min(vec2i(tapUv * activeDims), vec2i(activeDims)-1), tapUv).x;
       let delta = abs(d - linearDepth) / max(min(d, linearDepth), 0.001);
       let value = sampleFroxelFog(tapUv, linearDepth);
       let spatial = select(1.0 - f, f, offset != vec2i(0));
@@ -945,6 +1002,8 @@ export interface FroxelFogUpdateParams {
   orographic?: FroxelOrographicParams
   /** Optional explicit wake list. If omitted, uploads wakes maintained by the bounded ring buffer (`pushWake` / `pushVehicleWake` / `pushExplosionWake` / `stepWakes`). */
   wakes?: readonly FroxelWakeInput[]
+  /** 0..1: how far the height fog splits into separate banks with clear air between them (default `0` = one whole bank). Style C dawn (#1160). */
+  bankBreakup?: number
   /** Temporal EMA blend factor at 60 Hz (default `0.10`); each frame takes `1 - exp(-dt / tau)` for the matching `tau`. */
   temporalAlpha?: number
   /** Seconds since the last rendered frame (not scaled by slow motion); a 60 Hz frame when left out. */
@@ -976,6 +1035,10 @@ export interface FroxelFogApplyParams {
   strength?: number
   /** Open-sky composite weight `[0, 1]` for pixels with `z >= 0.999999` and no far geometry (default `1.0`). */
   skyWeight?: number
+  /** Optional current-frame camera view so carried frames (`fogHalfRate`) keep sea-plane sky ray depth aligned with `depth`. */
+  view?: View
+  /** Optional current-frame viewport aspect ratio paired with `view`. */
+  aspect?: number
   timestampWrites?: GPURenderPassTimestampWrites
 }
 
@@ -1041,6 +1104,10 @@ export interface FroxelFogPass {
   clearWakes(): void
   /** Runs `cs_inject` + `cs_integrate` and returns the integrated 3D volume view. */
   update(encoder: GPUCommandEncoder, params: FroxelFogUpdateParams): GPUTextureView
+  /** Prepares froxel composite uniforms + edge-detect compute pass; returns true if `recordApply(pass)` is ready for a shared colour-only pass (#1182). */
+  prepareApply(encoder: GPUCommandEncoder, params: FroxelFogApplyParams | Omit<FroxelFogApplyParams, 'depth'>): boolean
+  /** Records the fullscreen froxel composite draw into an already-open colour-only render pass (no depth attachment). */
+  recordApply(pass: GPURenderPassEncoder): void
   /** Fullscreen linear-HDR composite pass: `color = color * transmittance + inScatter`. */
   apply(encoder: GPUCommandEncoder, params: FroxelFogApplyParams | Omit<FroxelFogApplyParams, 'depth'>): void
   /** Marks temporal history invalid so the next `update()` starts cleanly with zero lag. */
@@ -1288,10 +1355,12 @@ export async function createFroxelFog(
   }
   const compViewUniforms = device.createBuffer({
     label: 'froxel-composite-view-u',
-    size: 16,
+    size: 32,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
-  const compViewF32 = new Float32Array(new ArrayBuffer(16))
+  const compViewF32 = new Float32Array(new ArrayBuffer(32))
+  let lastBankBreakup = 0, lastHeightBase = 0
+  let lastSeaFwdY = 0, lastSeaRightY = 0, lastSeaUpY = 0, lastEyeAboveSea = 0
 
   const sampler = device.createSampler({
     label: 'froxel-linear',
@@ -1435,6 +1504,7 @@ export async function createFroxelFog(
   let cachedDepthView: GPUTextureView | null = null
   let cachedFarDepthView: GPUTextureView | null = null
   let cachedCompositeBind: GPUBindGroup | null = null
+  let preparedCompositePipe: GPURenderPipeline | null = null
 
   const textureViews = new WeakMap<GPUTexture, GPUTextureView>()
   function depthView(source?: GPUTextureView | GPUTexture) {
@@ -1449,7 +1519,7 @@ export async function createFroxelFog(
   let updateDepth: GPUTextureView | undefined
   let edgeBind: GPUBindGroup
   let edgeDepth: GPUTextureView | undefined
-  const fullViewport = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM })
+  const fullViewport = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM })
   let edgeViewport: GPUBuffer | undefined
   let edgeFar: GPUTextureView | undefined
   const detectEdges = (encoder: GPUCommandEncoder, depth: GPUTextureView, farView: GPUTextureView, viewport = compViewUniforms) => {
@@ -1961,8 +2031,19 @@ export async function createFroxelFog(
       injectF32[109] = (ey - cWind[1] * time) * ridgeScale
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
-      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = 0; injectF32[114] = 0; injectF32[115] = 0
+      const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = 0; injectF32[115] = 0
       device.queue.writeBuffer(injectUniforms, 0, injectBuf)
+      lastBankBreakup = bankBreakup
+      lastHeightBase = heightBase
+      if (bankBreakup > 0 && ey > heightBase) {
+        lastSeaFwdY = view.forward[1]
+        lastSeaRightY = view.right[1] * view.tanHalf * aspect
+        lastSeaUpY = view.up[1] * view.tanHalf
+        lastEyeAboveSea = ey - heightBase
+      } else {
+        lastSeaFwdY = 0; lastSeaRightY = 0; lastSeaUpY = 0; lastEyeAboveSea = 0
+      }
 
       // Keep sampling uniform block in sync for `FROXEL_FOG_WGSL` consumers.
       samplingF32[0] = nearDist
@@ -2012,10 +2093,10 @@ export async function createFroxelFog(
       return integratedView
     },
 
-    apply(encoder, params) {
+    prepareApply(encoder, params) {
       if (destroyed) throw new Error('froxel-fog: cannot apply after destroy()')
       const depth = depthView(params.depthTex) ?? ('depth' in params ? params.depth : updateDepth)
-      if (!depth) return
+      if (!depth) { preparedCompositePipe = null; return false }
       const near = params.near ?? NEAR
       const far = params.far ?? FAR
       const strength = params.strength ?? 1
@@ -2029,11 +2110,35 @@ export async function createFroxelFog(
       const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const hasFar = params.farDepth ? 1 : 0
       const skyWeight = Math.max(0, Math.min(1, params.skyWeight ?? 1))
-      if (vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]) {
+      let seaFwdY = lastSeaFwdY
+      let seaRightY = lastSeaRightY
+      let seaUpY = lastSeaUpY
+      let eyeAboveSea = lastEyeAboveSea
+      if (params.view) {
+        const av = params.view
+        const aey = av.eye[1]
+        if (lastBankBreakup > 0 && aey > lastHeightBase) {
+          const aAspect = params.aspect ?? prevAspect
+          seaFwdY = av.forward[1]
+          seaRightY = av.right[1] * av.tanHalf * aAspect
+          seaUpY = av.up[1] * av.tanHalf
+          eyeAboveSea = aey - lastHeightBase
+        } else {
+          seaFwdY = 0; seaRightY = 0; seaUpY = 0; eyeAboveSea = 0
+        }
+      }
+      if (
+        vw !== compViewF32[0] || vh !== compViewF32[1] || hasFar !== compViewF32[2] || skyWeight !== compViewF32[3]
+        || seaFwdY !== compViewF32[4] || seaRightY !== compViewF32[5] || seaUpY !== compViewF32[6] || eyeAboveSea !== compViewF32[7]
+      ) {
         compViewF32[0] = vw
         compViewF32[1] = vh
         compViewF32[2] = hasFar
         compViewF32[3] = skyWeight
+        compViewF32[4] = seaFwdY
+        compViewF32[5] = seaRightY
+        compViewF32[6] = seaUpY
+        compViewF32[7] = eyeAboveSea
         device.queue.writeBuffer(compViewUniforms, 0, compViewF32)
       }
       const farView = params.farDepth ?? dummyFarDepthView
@@ -2055,7 +2160,21 @@ export async function createFroxelFog(
           ],
         })
       }
-      const pipe = getCompositePipeline(params.format)
+      preparedCompositePipe = getCompositePipeline(params.format)
+      return true
+    },
+
+    recordApply(pass) {
+      if (!preparedCompositePipe || !cachedCompositeBind) return
+      pass.setPipeline(preparedCompositePipe)
+      pass.setBindGroup(0, cachedCompositeBind)
+      pass.draw(3)
+    },
+
+    apply(encoder, params) {
+      if (!self.prepareApply(encoder, params)) return
+      const vw = params.viewportSize ? Math.max(1, params.viewportSize[0]) : 0
+      const vh = params.viewportSize ? Math.max(1, params.viewportSize[1]) : 0
       const renderPass = encoder.beginRenderPass({
         label: 'froxel-composite',
         colorAttachments: [{ view: params.target, loadOp: 'load', storeOp: 'store' }],
@@ -2065,9 +2184,7 @@ export async function createFroxelFog(
         renderPass.setViewport?.(0, 0, vw, vh, 0, 1)
         renderPass.setScissorRect?.(0, 0, vw, vh)
       }
-      renderPass.setPipeline(pipe)
-      renderPass.setBindGroup(0, cachedCompositeBind)
-      renderPass.draw(3)
+      self.recordApply(renderPass)
       renderPass.end()
     },
 
@@ -2108,6 +2225,7 @@ export async function createFroxelFog(
       edgeMask.destroy()
       compositePipelines.clear()
       cachedCompositeBind = null
+      preparedCompositePipe = null
       cachedDepthView = null
       cachedFarDepthView = null
     },

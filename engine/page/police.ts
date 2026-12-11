@@ -1,13 +1,15 @@
 // Free-roam Police & Wanted System: 5-star heat, non-omniscient witness/police detection, vehicle chases,
-// on-foot officer & SWAT shootouts, player health/Busted/Wasted, and systemic ways to clear wanted level.
+// on-foot officer & SWAT shootouts, arrests, and systemic ways to clear wanted level.
 //
 // Units: world cells (10 cells = 1 m), speeds in cells/s (unless named `*Mps` or `*Kmh`), times in seconds
 // of world simulation time (`dt * worldRate`, capped at `MAX_DT`). Strictly erasable TypeScript with zero
 // DOM or WebGPU dependencies so Node tests exercise the complete state machine deterministically.
+import { PLAYER_MAX_HEALTH, type PlayerHealth } from './player-health.ts'
 import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import type { Look } from './wear.ts'
+import { WEAPON_MESHES } from './weapon-mesh.ts'
 
 // ── Units & Constants ────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -20,7 +22,7 @@ export const POLICE_SEED_BASE = 900_000_000
 export const isPoliceSeed = (seed: number): boolean => seed >= POLICE_SEED_BASE && seed < POLICE_SEED_BASE + 100_000
 
 /** Police pursuit phases. Every phase has an explicit exit path and cleanup. */
-export type WantedPhase = 'clear' | 'wanted' | 'evading' | 'searching' | 'busted' | 'wasted'
+export type WantedPhase = 'clear' | 'wanted' | 'evading' | 'searching' | 'busted'
 
 /** Crime kinds reported from gameplay hooks (main.ts / street / combat). */
 export type CrimeKind =
@@ -68,13 +70,8 @@ export const DISEMBARK_CAR_SPEED = (22 / 3.6) * CELLS_PER_M
 export const BUST_SPEED_CELLS = (5 / 3.6) * CELLS_PER_M
 export const BUST_RADIUS_CELLS = 140
 export const BUST_SECONDS = 3.5
-/** Dramatic hold after Busted or Wasted before safe release/respawn (s). */
+/** Busted banner hold before release, in simulation seconds. */
 export const OUTCOME_HOLD_SECONDS = 2.8
-
-/** Player health & regeneration constants. */
-export const PLAYER_MAX_HEALTH = 100
-export const HEALTH_REGEN_DELAY_S = 6.0
-export const HEALTH_REGEN_RATE = 14.0
 /** Vehicle armor: bullets hitting a player inside a car deal 40% damage. */
 export const VEHICLE_DAMAGE_MULT = 0.4
 
@@ -133,7 +130,6 @@ const PATROL_PISTOL_LOOK: Look = {
   legs: '#141c2c',
   shoes: '#111216',
   wear: ['uniform #1a2438', 'badge #d4af37', 'cap #1a2438', 'gloves #141416'],
-  carry: 'pistol',
 }
 
 const PATROL_RIFLE_LOOK: Look = {
@@ -141,7 +137,6 @@ const PATROL_RIFLE_LOOK: Look = {
   legs: '#141c2c',
   shoes: '#111216',
   wear: ['uniform #1a2438', 'badge #d4af37', 'cap #1a2438', 'glasses #0b0b0d', 'gloves #141416'],
-  carry: 'rifle',
 }
 
 const SWAT_LOOK: Look = {
@@ -149,8 +144,9 @@ const SWAT_LOOK: Look = {
   legs: '#14161c',
   shoes: '#0f1014',
   wear: ['uniform #161920', 'vest #222733', 'helmet #1a1f28', 'glasses #0b0b0d', 'gloves #121216'],
-  carry: 'rifle',
 }
+
+const OFFICER_WEAPON = { pistol: 'sixSeven', rifle: 'rifle' } as const
 
 // ── Interfaces ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -239,6 +235,14 @@ export interface OfficerUnit {
   /** Optional shout/bark displayed over officer briefly. */
   bark: string
   barkUntil: number
+  /** Whether this officer currently has a firearm equipped (false when disarmed or down). */
+  armed?: boolean
+  /** Weapon type carried by this officer (`'pistol'` or `'rifle'`). */
+  weaponTool?: 'pistol' | 'rifle'
+  /** Live world-space right-hand weapon frame populated by `people.ts` (`[rx,ry,rz, ux,uy,uz, bx,by,bz, px,py,pz]`). */
+  handR?: Float64Array
+  /** True when physics/ragdoll systems currently hold this officer incapacitated or stunned (#1178). */
+  incapacitated?: boolean
   /** Time spent down before cleanup. */
   downAge: number
 }
@@ -260,13 +264,13 @@ export type PoliceEvent =
   | { type: 'phase_changed'; phase: WantedPhase; prev: WantedPhase }
   | { type: 'witness_calling'; kind: CrimeKind }
   | { type: 'officer_shot'; shot: OfficerShotEvent }
-  | { type: 'player_damaged'; amount: number; health: number; from: readonly [number, number, number] }
   | { type: 'vehicle_swapped_unseen' }
   | { type: 'fixer_dialing' }
   | { type: 'cleared'; reason: ClearReason }
-  | { type: 'busted_release' }
-  | { type: 'wasted_respawn' }
+  | { type: 'busted_release'; from: OutcomeOrigin }
   | { type: 'radio_chatter'; at: readonly [number, number, number] }
+
+export type OutcomeOrigin = Pick<PlayerContext, 'x' | 'z'>
 
 /** A live police cruiser currently driving on the street (ambient patrol or spawned reinforcement). */
 export interface StreetPoliceCar {
@@ -297,6 +301,8 @@ export interface PoliceWorldAdapter {
   setCruiserSiren(id: number, on: boolean): void
   /** Remove cruiser from street. */
   removeCruiser(id: number): void
+  /** Optional check returning true while a police seed is ragdolled, knocked out, or getting up (#1178). */
+  isOfficerIncapacitated?(seed: number): boolean
   /** Optional deterministic RNG in [0, 1) (defaults to Mulberry32 seeded internally). */
   random?(): number
 }
@@ -384,15 +390,12 @@ export class PoliceSystem {
   seen = false
   lethalForce = false
 
-  health = PLAYER_MAX_HEALTH
-  private lastDamageAt = -999
-  hitFlash = 0
-
   private simTime = 0
   private evadeTimer = 0
   private cooldownTimer = 0
   private bustTimer = 0
   private outcomeTimer = 0
+  private outcomeOrigin: OutcomeOrigin = { x: 0, z: 0 }
 
   private lastKnownX = 0
   private lastKnownY = 0
@@ -423,7 +426,10 @@ export class PoliceSystem {
   officersDown = 0
   cruisersWrecked = 0
 
-  constructor(world: PoliceWorldAdapter, seed = 0x504f4c43) {
+  private readonly body: Pick<PlayerHealth, 'health' | 'hitFlash' | 'damage'>
+
+  constructor(world: PoliceWorldAdapter, body: Pick<PlayerHealth, 'health' | 'hitFlash' | 'damage'>, seed = 0x504f4c43) {
+    this.body = body
     this.world = world
     this.rand = world.random ?? createRng(seed)
   }
@@ -443,7 +449,7 @@ export class PoliceSystem {
    * - If 0 witnesses and no police nearby (except huge explosions in the city), ignores it!
    */
   reportCrime(report: CrimeReport): boolean {
-    if (this.phase === 'busted' || this.phase === 'wasted') return false
+    if (this.phase === 'busted') return false
 
     const [cx, cy, cz] = report.at
     const loud = report.kind === 'gunfire' || report.kind === 'explosion' || report.kind === 'assault_police' || report.kind === 'officer_down' || report.kind === 'cruiser_wrecked'
@@ -526,6 +532,9 @@ export class PoliceSystem {
     this.lethalForce = true
     if (off.hp <= 0) {
       off.state = 'down'
+      off.armed = false
+      off.incapacitated = true
+      off.handR?.fill(0)
       off.downAge = 0
       off.speed = 0
       off.bark = ''
@@ -547,7 +556,7 @@ export class PoliceSystem {
   /** Way to clear #4: Calling the Fixer via the in-game phone (works at 1★–4★, with cooldown). */
   callFixer(): { ok: boolean; reason: string } {
     if (this.stars <= 0 || this.phase === 'clear') return { ok: false, reason: 'No active wanted level.' }
-    if (this.phase === 'busted' || this.phase === 'wasted') return { ok: false, reason: 'Too late to call.' }
+    if (this.phase === 'busted') return { ok: false, reason: 'Too late to call.' }
     if (this.stars > FIXER_MAX_STARS) return { ok: false, reason: 'Too hot at 5 stars — respray or evade!' }
     if (this.fixerTimer > 0) return { ok: false, reason: 'Fixer is already clearing your record...' }
     if (this.simTime < this.fixerCooldownUntil) {
@@ -560,10 +569,15 @@ export class PoliceSystem {
   }
 
   /** Voluntarily surrender when wanted (triggers Busted immediately). */
-  surrender(): boolean {
-    if (this.stars <= 0 || this.phase === 'clear' || this.phase === 'busted' || this.phase === 'wasted') return false
-    this.enterOutcome('busted')
+  surrender(player: OutcomeOrigin): boolean {
+    if (this.stars <= 0 || this.phase === 'clear' || this.phase === 'busted') return false
+    this.enterBusted(player)
     return true
+  }
+
+  /** Death ends this pursuit, including its units and any queued witness calls. */
+  onPlayerDeath(): void {
+    this.clearWanted('wasted')
   }
 
   /** Fully reset police state (on world Reset, race start, or shared world switch). */
@@ -575,9 +589,6 @@ export class PoliceSystem {
     this.stars = 0
     this.seen = false
     this.lethalForce = false
-    this.health = PLAYER_MAX_HEALTH
-    this.lastDamageAt = -999
-    this.hitFlash = 0
     this.evadeTimer = 0
     this.cooldownTimer = 0
     this.bustTimer = 0
@@ -600,23 +611,14 @@ export class PoliceSystem {
     if (dt <= 0) return
     this.simTime += dt
 
-    if (this.hitFlash > 0) this.hitFlash = Math.max(0, this.hitFlash - dt * 2.8)
-
-    // 1. Resolve Busted / Wasted dramatic hold and release/respawn.
-    if (this.phase === 'busted' || this.phase === 'wasted') {
+    // Release the player once the arrest banner has finished.
+    if (this.phase === 'busted') {
       this.outcomeTimer += dt
       if (this.outcomeTimer >= OUTCOME_HOLD_SECONDS) {
-        const was = this.phase
-        this.clearWanted(was)
-        this.health = PLAYER_MAX_HEALTH
-        this.events.push({ type: was === 'busted' ? 'busted_release' : 'wasted_respawn' })
+        this.clearWanted('busted')
+        this.events.push({ type: 'busted_release', from: this.outcomeOrigin })
       }
       return
-    }
-
-    // 2. Passive health regeneration when out of fire for HEALTH_REGEN_DELAY_S.
-    if (this.health < PLAYER_MAX_HEALTH && this.simTime - this.lastDamageAt >= HEALTH_REGEN_DELAY_S) {
-      this.health = Math.min(PLAYER_MAX_HEALTH, this.health + HEALTH_REGEN_RATE * dt)
     }
 
     // 3. Process delayed civilian witness call-ins.
@@ -780,7 +782,7 @@ export class PoliceSystem {
     if (anySeen && player.speed <= BUST_SPEED_CELLS && nearestSeeingCopDist <= BUST_RADIUS_CELLS) {
       this.bustTimer += dt
       if (this.bustTimer >= BUST_SECONDS) {
-        this.enterOutcome('busted')
+        this.enterBusted(player)
         return
       }
     } else {
@@ -798,8 +800,15 @@ export class PoliceSystem {
   folk(): readonly Person[] {
     this.folkCache.length = 0
     for (const o of this.officers) {
-      const look = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
+      const baseLook = o.role === 'swat' ? SWAT_LOOK : o.role === 'rifle' ? PATROL_RIFLE_LOOK : PATROL_PISTOL_LOOK
       const twoHanded = o.role !== 'patrol'
+      const weaponTool = o.weaponTool ?? (twoHanded ? 'rifle' : 'pistol')
+      const downOrDisabled = o.state === 'down' || o.hp <= 0 || o.armed === false || Boolean(o.incapacitated)
+      if (downOrDisabled) {
+        o.handR?.fill(0)
+      } else if (!o.handR) {
+        o.handR = new Float64Array(12)
+      }
       const fireAge = this.simTime - o.lastFiredAt
       const helmet = o.role === 'swat' || (o.role === 'patrol' && o.seed % 3 === 0)
       // Down, an officer keeps their uniform (#1059): the skinned body lies down by `down` instead of turning to voxels.
@@ -807,6 +816,8 @@ export class PoliceSystem {
       let move: Person['move'] | undefined
       if (o.state === 'down') {
         move = { move: NAMED.fall, t: Math.min(2, o.downAge) }
+      } else if (o.incapacitated) {
+        move = undefined
       } else if (o.state === 'firing') {
         const firingNow = fireAge >= 0 && fireAge < 0.24
         const m = firingNow ? (twoHanded ? NAMED['fire-both'] : NAMED.fire) : (twoHanded ? NAMED['aim-both'] : NAMED.aim)
@@ -820,16 +831,18 @@ export class PoliceSystem {
         yaw: o.yaw,
         seed: o.seed,
         sfSpecialist,
+        handR: downOrDisabled ? undefined : o.handR,
         down: o.state === 'down' ? Math.min(1, o.downAge / 0.6) : 0,
-        weaponAnim: sfSpecialist && o.state !== 'down' ? { tool: twoHanded ? 'rifle' : 'pistol', ads: o.seesPlayer, fireAge, fireSeq: o.lastFiredAt } : undefined,
+        weaponAnim: sfSpecialist && !downOrDisabled ? { tool: weaponTool, ads: o.seesPlayer || o.state === 'firing', fireAge, fireSeq: o.lastFiredAt } : undefined,
         stride: o.stride,
-        walking: o.state === 'down' ? 0 : o.speed > 2 ? 1 : 0,
-        running: o.state === 'down' ? 0 : clamp((o.speed - 18) / 18, 0, 1),
-        pace: o.speed,
+        walking: downOrDisabled ? 0 : o.speed > 2 ? 1 : 0,
+        running: downOrDisabled ? 0 : clamp((o.speed - 18) / 18, 0, 1),
+        pace: downOrDisabled ? 0 : o.speed,
         time: this.simTime,
-        look,
+        look: baseLook,
+        weaponMesh: downOrDisabled ? undefined : WEAPON_MESHES[OFFICER_WEAPON[weaponTool]],
         move,
-        says: o.bark && this.simTime < o.barkUntil ? o.bark : undefined,
+        says: !downOrDisabled && o.bark && this.simTime < o.barkUntil ? o.bark : undefined,
       })
     }
     return this.folkCache
@@ -885,13 +898,13 @@ export class PoliceSystem {
       stars: this.stars,
       heat: Number(this.heat.toFixed(3)),
       seen: this.seen,
-      health: Math.round(this.health),
+      health: Math.round(this.body.health),
       maxHealth: PLAYER_MAX_HEALTH,
       barProgress,
       barKind,
       vehicleSwappedUnseen: this.vehicleSwappedUnseen,
       layingLowIndoors: this.layingLowIndoors,
-      fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted' && this.phase !== 'wasted',
+      fixerReady: this.stars > 0 && this.stars <= FIXER_MAX_STARS && fixerCooldown <= 0 && this.fixerTimer <= 0 && this.phase !== 'busted',
       fixerCooldown: Math.ceil(fixerCooldown),
       fixerDialing: this.fixerTimer > 0,
       cruisers: activeCruisers,
@@ -900,7 +913,7 @@ export class PoliceSystem {
       cruisersWrecked: this.cruisersWrecked,
       lastKnown: [this.lastKnownX, this.lastKnownY, this.lastKnownZ],
       time: this.simTime,
-      hitFlash: this.hitFlash,
+      hitFlash: this.body.hitFlash,
       outcomeTimer: this.outcomeTimer,
     }
   }
@@ -1000,8 +1013,10 @@ export class PoliceSystem {
     this.events.push({ type: 'phase_changed', phase: next, prev })
   }
 
-  private enterOutcome(outcome: 'busted' | 'wasted'): void {
-    this.setPhase(outcome)
+  private enterBusted(player: OutcomeOrigin): void {
+    if (this.phase === 'busted') return
+    this.outcomeOrigin = { x: player.x, z: player.z }
+    this.setPhase('busted')
     this.outcomeTimer = 0
     this.bustTimer = 0
     this.fixerTimer = 0
@@ -1360,6 +1375,10 @@ export class PoliceSystem {
       goalZ: this.lastKnownZ + (this.rand() - 0.5) * 60,
       bark,
       barkUntil: this.simTime + 3.2,
+      armed: true,
+      weaponTool: role === 'patrol' ? 'pistol' : 'rifle',
+      handR: new Float64Array(12),
+      incapacitated: false,
       downAge: 0,
     })
   }
@@ -1367,9 +1386,21 @@ export class PoliceSystem {
   private stepOfficers(dt: number, player: PlayerContext, playerEye: readonly [number, number, number]): void {
     for (let i = this.officers.length - 1; i >= 0; i--) {
       const o = this.officers[i]
-      if (o.state === 'down') {
+      if (o.state === 'down' || o.hp <= 0) {
+        o.state = 'down'
+        o.armed = false
+        o.incapacitated = true
+        o.handR?.fill(0)
         o.downAge += dt
         if (o.downAge > 18) this.officers.splice(i, 1)
+        continue
+      }
+      const incapacitated = Boolean(this.world.isOfficerIncapacitated?.(o.seed))
+      o.incapacitated = incapacitated
+      if (incapacitated) {
+        o.speed = 0
+        o.fireCooldown = Math.max(o.fireCooldown, 0.25)
+        o.handR?.fill(0)
         continue
       }
 
@@ -1397,7 +1428,8 @@ export class PoliceSystem {
 
       // Movement & tactical positioning.
       let vx = 0, vz = 0
-      const canShoot = (this.lethalForce || this.stars >= 2) && o.seesPlayer && distToPlayer <= OFFICER_FIRE_RANGE && !player.indoors
+      const hasWeapon = o.armed !== false && Boolean(o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle'))
+      const canShoot = (this.lethalForce || this.stars >= 2) && hasWeapon && !o.incapacitated && o.seesPlayer && distToPlayer <= OFFICER_FIRE_RANGE && !player.indoors
 
       if (!o.seesPlayer) {
         o.state = 'searching'
@@ -1463,6 +1495,7 @@ export class PoliceSystem {
         o.fireCooldown -= dt
         if (o.fireCooldown <= 0) {
           this.fireOfficerShot(o, player, playerEye, distToPlayer)
+          if (this.body.health === 0) return
         }
       }
     }
@@ -1474,11 +1507,29 @@ export class PoliceSystem {
     playerEye: readonly [number, number, number],
     distCells: number,
   ): void {
-    const muzzle: [number, number, number] = [
-      o.x + Math.sin(o.yaw) * 4,
-      o.y + 13.5,
-      o.z - Math.cos(o.yaw) * 4,
-    ]
+    // Hard guard: downed, dead, ragdolled/incapacitated, or unarmed NPCs must never fire or spawn bullets (#1178).
+    const weaponTool = o.weaponTool ?? (o.role === 'patrol' ? 'pistol' : 'rifle')
+    if (o.state === 'down' || o.hp <= 0 || o.incapacitated || o.armed === false || !weaponTool) return
+    const localMuzzle = WEAPON_MESHES[OFFICER_WEAPON[weaponTool]].muzzle
+    const h = o.handR
+    const hasLiveHand =
+      h &&
+      h.length >= 12 &&
+      h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25 &&
+      Math.hypot(h[9] - o.x, h[11] - o.z) < 25 &&
+      h[10] >= o.y - 2 &&
+      h[10] <= o.y + 25
+    const muzzle: [number, number, number] = hasLiveHand
+      ? [
+          h[9] + h[0] * localMuzzle[0] + h[3] * localMuzzle[1] + h[6] * localMuzzle[2],
+          h[10] + h[1] * localMuzzle[0] + h[4] * localMuzzle[1] + h[7] * localMuzzle[2],
+          h[11] + h[2] * localMuzzle[0] + h[5] * localMuzzle[1] + h[8] * localMuzzle[2],
+        ]
+      : [
+          o.x + Math.sin(o.yaw) * Math.max(3.5, -localMuzzle[1] * 0.7) + Math.cos(o.yaw) * 1.6,
+          o.y + 13.5,
+          o.z - Math.cos(o.yaw) * Math.max(3.5, -localMuzzle[1] * 0.7) + Math.sin(o.yaw) * 1.6,
+        ]
     const targetCenter: [number, number, number] = [player.x, playerEye[1] - 2.5, player.z]
 
     // Accuracy scales with officer role, distance, and player speed (moving fast makes you harder to hit!).
@@ -1526,14 +1577,6 @@ export class PoliceSystem {
       },
     })
 
-    if (hitPlayer && damage > 0) {
-      this.health = Math.max(0, this.health - damage)
-      this.lastDamageAt = this.simTime
-      this.hitFlash = Math.min(1, this.hitFlash + 0.65)
-      this.events.push({ type: 'player_damaged', amount: damage, health: this.health, from: muzzle })
-      if (this.health <= 0) {
-        this.enterOutcome('wasted')
-      }
-    }
+    if (damage > 0) this.body.damage({ kind: 'police', amount: damage }, player)
   }
 }

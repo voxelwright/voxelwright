@@ -19,20 +19,21 @@
 // `--plainly` serves every file as it is, as a host with no Brotli copies would: the page must work the same.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, REALM_CHROME, has, here, quiet, realmShot, timed, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
+import { unpack } from '../page/pack.ts'
 
-const dist = join(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime')), seconds = Number(arg('seconds', '10')), mbit = Number(arg('mbit', '25'))
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'runtime')), seconds = Number(arg('seconds', '10')), mbit = Number(arg('mbit', '25'))
 const M = 10
 const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
-  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
+  const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist, ...(has('dist') ? ['--fresh-out'] : []), ...(arg('far', null) ? ['--far', arg('far')] : [])], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
   console.log(built.stdout.trim())
 }
@@ -452,10 +453,28 @@ try {
   const outside = site.asked.filter((a) => !(a.path.startsWith('/assets/') || a.path.startsWith('/page/') || a.path.startsWith('/probe/') || a.path.startsWith('/kit/') || a.path.startsWith('/blocks/') || a.path.startsWith('/make/') || a.path === '/text.js' || a.path === '/sf-walks.js' || a.path === '/sf/index.html' || a.path.startsWith('/sf/loading-') || a.path.startsWith('/sf/shelf/') || a.path === '/bay/heroes.json' || a.path === '/bay/places.json' || a.path === '/bay/marks.bin' || a.path === '/bay/marks-squares.bin' || a.path === '/bay/kerbs.bin' || a.path === '/bay/bridges.bin' || a.path === '/bay/map.bin' || a.path === '/sf/current.json' || a.path.startsWith('/sf/kept/') || a.path.startsWith(releaseAt + 'packs/') || eggIndexes.has(a.path) || listed.has(a.path)))
   const pointerAsked = site.asked.filter((a) => a.path === '/sf/current.json').length
   const notFound = site.asked.filter((a) => a.status === 404)
-  results.asked = { requests: site.asked.length, tileRequests: tilesAsked.length - failedOnPurpose, tileFiles: tileFiles.size, perFile: round((tilesAsked.length - failedOnPurpose) / tileFiles.size, 2), pointer: pointerAsked, outside: outside.map((a) => a.path), notFound: notFound.map((a) => a.path) }
+  // No member of any downloaded VXPK release pack may also be fetched individually (#1112).
+  const packsDir = join(dist, releaseAt.replace(/^\//, ''), 'packs')
+  const hasPacksDir = existsSync(packsDir)
+  const packsAsked = [...new Set(site.asked.filter((a) => a.status === 200 && a.path.startsWith(releaseAt + 'packs/') && /\.pack(?:\.br)?$/.test(a.path)).map((a) => a.path.replace(/\.br$/, '')))]
+  const packedMembers = new Set(), missingPacks = []
+  for (const p of packsAsked) {
+    const file = join(dist, p.replace(/^\//, ''))
+    if (!existsSync(file)) { missingPacks.push(p); continue }
+    const bytes = readFileSync(file)
+    for (const member of unpack(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)).keys()) {
+      packedMembers.add(releaseAt + member)
+    }
+  }
+  const packedDupes = [...new Set(site.asked.filter((a) => a.status === 200 && packedMembers.has(a.path.replace(/\.br$/, ''))).map((a) => a.path.replace(/\.br$/, '').slice(releaseAt.length)))]
+  results.asked = { requests: site.asked.length, tileRequests: tilesAsked.length - failedOnPurpose, tileFiles: tileFiles.size, perFile: round((tilesAsked.length - failedOnPurpose) / tileFiles.size, 2), pointer: pointerAsked, outside: outside.map((a) => a.path), notFound: notFound.map((a) => a.path), packsDownloaded: packsAsked.length, packedMembers: packedMembers.size, missingPacks, packedDupes }
   console.log(`\nasked: ${JSON.stringify(results.asked)}`)
   check(outside.length === 0 && notFound.length === 0 && pointerAsked === 1, `only what the release lists: ${outside.length} requests outside it, ${notFound.length} not found, the pointer asked ${pointerAsked} time`)
   check(results.asked.perFile <= 1.05, `each tile fetched once: ${results.asked.tileRequests} requests for ${results.asked.tileFiles} files (${results.asked.perFile} a file, before 3.2)`)
+  if (hasPacksDir) {
+    check(missingPacks.length === 0 && packsAsked.length > 0 && packedMembers.size > 0, `indexed ${packsAsked.length} downloaded packs (${packedMembers.size} members, ${missingPacks.length} missing)`)
+  }
+  check(packedDupes.length === 0, `no downloaded pack member also requested individually (${packedDupes.length} of ${packedMembers.size}${packedDupes.length ? `: ${packedDupes.slice(0, 5).join(', ')}${packedDupes.length > 5 ? ', …' : ''}` : ''})`)
 
   // ── Every pixel drawn (scale 1): what each place costs the GPU ──
   // The bound: 60 fps with the picture at 0.7 of its size, pinned (headless Chrome is held to 60 Hz, so the gaps say

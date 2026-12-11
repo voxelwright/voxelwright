@@ -24,24 +24,42 @@
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hands } from './hands.ts'
-import { activeHudMode, loadExperimentalTools, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
+import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
 import { PAD, type Input } from './input.ts'
 import type { Offer } from './link.ts'
 import type { Me } from './person.ts'
 import { CHUTE } from './people.ts'
 import { radial, TOOL_ICONS } from './radial.ts'
 import { save } from './save.ts'
+import { placeEnterKey } from './hud-enter.ts'
 
 /** The code a pad's LB sends (gamepad.ts): it opens the tool wheel, and again picks, with no key to hold. */
 export const TOOL_WHEEL = 'ToolWheel'
 /** How long Tab is held before the tool wheel comes; let go sooner, it is a tap (the quick swap). */
 const TAB_HOLD_MS = 180
 /** Tools in the opt-in Experimental weapon wheel slot (hidden unless enabled in Settings). */
-export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Wand', 'Torch'])
+export const EXPERIMENTAL_TOOLS: ReadonlySet<string> = new Set(['Wand', 'Torch'])
+/** Non-weapon tools that target screen center (`march.pick(view)`) and keep the center aiming dot visible (#1269). */
+export const AIMED_SPELL_TOOLS: ReadonlySet<string> = new Set(['Fireball', 'Torch'])
+
+/** True when the player's equipped state needs a center targeting reticle (weapon, wand, or screen-center aimed spell). */
+export function hasAimReticle(opts: {
+  readonly shooterActive?: boolean
+  readonly hasWeapon?: boolean
+  readonly wandHeld?: boolean
+  readonly toolName?: string | null
+}): boolean {
+  return Boolean(
+    opts.shooterActive ||
+    opts.hasWeapon ||
+    opts.wandHeld ||
+    (opts.toolName && AIMED_SPELL_TOOLS.has(opts.toolName)),
+  )
+}
 /** Tools that share a wedge on a desk's wheel, gone through in place with Q / E or the mouse's wheel. Any other has one of its own. */
 const KIN: Readonly<Record<string, string>> = {
   // 1. Pistols
-  'Six-Seven Pistol': 'pistols',
+  '6.7 Pistol': 'pistols',
   'Deagle .50': 'pistols',
   // 2. SMGs
   'Mac-10': 'smgs',
@@ -50,16 +68,15 @@ const KIN: Readonly<Record<string, string>> = {
   AWP: 'rifles',
   // 4. Melee
   Lightsaber: 'melee',
-  // 5. Explosives
+  // 5. Explosives & Heavy
   Rocket: 'explosives',
+  Laser: 'explosives',
   Charge: 'explosives',
   'Big charge': 'explosives',
   // 6. Spells
   Fireball: 'spells',
   Cleave: 'spells',
   // 7. Experimental (opt-in)
-  Tennis: 'experimental',
-  Grapple: 'experimental',
   Wand: 'experimental',
   Torch: 'experimental',
 }
@@ -98,7 +115,7 @@ export interface PlayHud {
   readonly quickMenuOpen: boolean
   quickMenu(open?: boolean): void
   setQuickMenuActions(next: QuickMenuActions): void
-  /** Enables or disables the opt-in Experimental weapon wheel slot (Tennis, Grapple, Wand, Torch). */
+  /** Enables or disables the opt-in Experimental weapon wheel slot (Wand, Torch). */
   setExperimental(enabled: boolean): void
   /** Whether the opt-in Experimental weapon wheel slot is currently enabled. */
   readonly experimentalEnabled: boolean
@@ -153,6 +170,21 @@ const toolSvg = (toolName: string) => {
 }
 
 const STYLE = /* css */ `
+/* ── The HUD scales with the screen's height (#1184) ──
+   Laid out in CSS px for a 730 px tall window; taller windows (1080p, 4K, a TV) grow the whole desktop HUD together, so
+   the gaps between panels scale with them. --hud-scale is a number hud-shell.ts updateHudScale() writes on the root
+   (the height over 730, kept to 1300 px of layout across, times the UI scale). Only the top-level HUD roots take the
+   zoom (a zoom on a child would compound). Phones keep their own layouts. Script that writes a screen position into a
+   zoomed root divides by hudZoom(). Inside a zoomed root vh and vw are zoomed too: a rule there that needs the real
+   viewport writes calc(100dvh / var(--hud-scale)), and a box that fills the screen is sized by its fixed inset. */
+@media (pointer: fine) {
+  :is(#minimap, #realm, #over, #where, #lobby-tag) { zoom: var(--hud-scale, 1); }
+  /* The 16:9 frame (Settings, off by default): on a wider screen the corner pieces come in to the edges of a 16:9 band.
+     --hud-inset is 0 otherwise (hud-shell.ts). A margin on each piece, never on a root: marks on the world and the
+     crosshair are placed in screen coordinates and must not move. A new piece anchored to a side joins its list. */
+  html :is(#minimap, #where, #lobby-tag, #card, #realm .lobbies, .police-hud .ph-health, [data-panel="wand-take"], [data-panel="store-checklist"], .vw-enter-hint) { margin-left: var(--hud-inset, 0px); }
+  html :is(#realm .fold, #realm .held, #realm [data-panel="ammo-vitals"], .police-hud .ph-wanted, [data-panel="drive-hud"], [data-panel="phone"], [data-panel="phone-trigger"], [data-panel="phone-toast"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="offers"]) { margin-right: var(--hud-inset, 0px); }
+}
 /* ── Voxelmorphism 2.0 "slim" look: anodized gunmetal alloy, Carbon PBT, warm terracotta & mint-cyan Tide glow (#812) ── */
 html[data-hud] :is(#realm, #over, #lobby-tag, #first) {
   --vx-look: slim;
@@ -224,7 +256,7 @@ html:not(.first)[data-hud] [data-panel="wand-take"] .vx-button {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   transition: opacity 0.25s ease-out;
 }
-html:not(.first)[data-hud] #realm .act :is(.use, .shoot),
+html:not(.first)[data-hud] #realm .act :is(.use, .shoot, .drive),
 html:not(.first)[data-hud] #realm .act .up.chute {
   color: #ffffff;
 }
@@ -617,7 +649,7 @@ html[data-hud]:not(.arrived) #where { opacity: 0; }
 /* On a desk the say card is one row, the ideas beside the field (#13: two rows, 150 px tall, it met the body under its
    canopy at 1280 x 720, whose box begins about 150 px down). Too narrow for one row, it wraps as before. */
 @media (pointer: fine) and (min-width: 900px) {
-  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(100vw - 32px)) !important; }
+  html[data-hud] #realm .egg-line { inline-size: min(1000px, calc(calc(100vw / var(--hud-scale, 1)) - 32px)) !important; }
   html[data-hud] #realm .egg-line .egg-ideas { flex: 0 1 auto !important; }
 }
 
@@ -632,8 +664,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
 @media (pointer: coarse) {
   #realm[data-hud] .act { position: absolute; inset: 0; display: block; pointer-events: none !important; }
   #realm[data-hud] .act .fly { display: contents; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { top: auto; }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { top: auto; }
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) {
     position: absolute;
     right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px + var(--y) - var(--h) / 2);
@@ -652,7 +684,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     -webkit-touch-callout: none;
     transition: opacity 0.28s ease-out, bottom 0.2s cubic-bezier(0.23, 1, 0.32, 1);
   }
-  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) .vx-label {
+  #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) .vx-label {
     display: inline-flex;
     flex-direction: column;
     align-items: center;
@@ -668,6 +700,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
   #realm[data-hud] .act .use .tool-ic { inline-size: 23px; block-size: 11.5px; }
   #realm[data-hud] .act .use .hud-lbl { font-size: 9px; opacity: 0.95; }
+  /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. It stands in a
+     second column, clear of the keys that are always there. */
+  #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 90px; --y: 28px; flex-direction: column; gap: 2px; }
+  #realm[data-hud] .act .drive[hidden] { display: none; }
+  html.shooter-hud #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
 
   #realm[data-hud] .act :is(.shoot, .reload, .aim)[hidden] { display: none; }
   html.shooter-hud #realm[data-hud] .act .use { display: none; }
@@ -740,6 +777,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     #realm[data-hud] .act:has(.down:not([hidden])) .up { --x: 82px; --y: 82px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .down { --x: 82px; --y: 25px; }
     #realm[data-hud] .act:has(.down:not([hidden])) .walks { --x: 25px; --y: 82px; }
+    #realm[data-hud] .act .drive { --x: 146px; --y: 28px; }
+    html.shooter-hud #realm[data-hud] .act .drive { --x: 154px; --y: 28px; }
     html.shooter-hud #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) {
       right: calc(env(safe-area-inset-right, 0px) + 14px + var(--x) - var(--w) / 2);
     }
@@ -767,10 +806,10 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   }
 
   #realm[data-hud].open .act .toolkey { display: none; }
-  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { display: none !important; }
+  html.in-interior #realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { display: none !important; }
   html.in-interior [data-panel="summon"] { display: none !important; }
   #realm[data-hud].choosing .act .toolkey { opacity: 0; }
-  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks) { visibility: hidden; }
+  #realm[data-hud].choosing .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .drive) { visibility: hidden; }
   html:not(.first)[data-hud="wheel"] #realm .held,
   #realm[data-hud="wheel"] .held { display: none !important; }
   #realm:is([data-hud="context"], [data-hud="quiet"]) .tools { display: none; }
@@ -779,8 +818,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   /* (quiet: each key rests at the least that keeps its words 4.5:1 over a white street, game-hud rule 24. At 0.22 Jump and
      Use could not be read over the crosswalk, #255. The slate keys rest at 0.74, Use's cobalt at 0.93.) */
   #realm[data-hud="quiet"].rest .act :is(.up, .down, .walks, .toolkey, .reload, .aim) { opacity: 0.74; }
-  #realm[data-hud="quiet"].rest .act :is(.use, .shoot) { opacity: 0.93; }
-  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey) { opacity: 0.93; }
+  #realm[data-hud="quiet"].rest .act :is(.use, .shoot, .drive) { opacity: 0.93; }
+  #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
   html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
@@ -830,7 +869,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   html:not(.first)[data-hud] #ask.open {
     left: 50%;
     transform: translateX(-50%);
-    width: calc(100vw - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
+    width: calc(calc(100vw / var(--hud-scale, 1)) - max(28px, env(safe-area-inset-left) + env(safe-area-inset-right) + 28px));
     bottom: calc(max(14px, env(safe-area-inset-bottom) + 10px) + var(--lift, 0px));
   }
 
@@ -842,7 +881,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand"] { top: 68px; }
     html:not(.first)[data-hud] #realm .egg-line {
       top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
-      max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 120px) !important;
       padding: 4px 10px !important;
       gap: 2px !important;
     }
@@ -862,7 +901,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   @media (orientation: portrait) { html[data-hud]:not([data-hud="wheel"]) [data-panel="wand"] { top: calc(env(safe-area-inset-top, 0px) + 180px); } }
 
   /* Sky drawer open: gameplay chrome steps aside cleanly. */
-  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)) { visibility: hidden; }
+  html[data-hud].drawer :is([data-panel="wand-take"], #where, #realm .lobbies, #lobby-tag, #ask:not(.open), #realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)) { visibility: hidden; }
   html:not(.first)[data-hud] #where {
     bottom: auto !important;
     top: calc(env(safe-area-inset-top, 0px) + 107px) !important;
@@ -881,7 +920,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
     html[data-hud] [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 142px); }
     html[data-hud]:has(.police-hud:not([hidden]) .ph-wanted:not([hidden])) [data-panel="wand-take"] { top: calc(env(safe-area-inset-top, 0px) + 168px); }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where {
-      max-inline-size: min(176px, calc(50vw - max(180px, env(safe-area-inset-left, 0px) + 180px)));
+      max-inline-size: min(176px, calc(calc(50vw / var(--hud-scale, 1)) - max(180px, env(safe-area-inset-left, 0px) + 180px)));
       overflow: hidden;
     }
     html:not(.first)[data-hud]:not(.driving):has([data-panel="phone-toast"].show) #where > div {
@@ -982,7 +1021,7 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
       display: block;
       top: calc(env(safe-area-inset-top, 0px) + 139px) !important;
       left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)) !important;
-      max-inline-size: calc(100vw - 82px);
+      max-inline-size: calc(calc(100vw / var(--hud-scale, 1)) - 82px);
       overflow: hidden;
     }
     html:not(.first)[data-hud].driving #where > div {
@@ -1020,8 +1059,8 @@ html.quick-menu-open #aim { visibility: hidden !important; }
   z-index: 9;
   left: max(14px, env(safe-area-inset-left, 0px));
   top: max(52px, calc(env(safe-area-inset-top, 0px) + 52px));
-  inline-size: min(276px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
-  max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
+  inline-size: min(276px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  max-block-size: calc(100dvh / var(--hud-scale, 1) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 188px);
   display: flex;
   flex-direction: column;
   padding: 3.5px;
@@ -1216,7 +1255,7 @@ html.quick-menu-open #aim { visibility: hidden !important; }
 @media (max-height: 520px) {
   #realm .quick-menu {
     top: max(10px, env(safe-area-inset-top, 0px));
-    max-block-size: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
+    max-block-size: calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 20px);
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -1280,7 +1319,7 @@ export function playHud(o: {
       return [{ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }]
     }
     const f = o.me.feet
-    if (!f || o.me.view === 'head') return []
+    if (!f || o.me.view === 'head' || o.me.scoped) return []
     const ax = Math.cos(f.yaw), az = Math.sin(f.yaw), fx = Math.sin(f.yaw), fz = -Math.cos(f.yaw)
     /** A box about the feet (cells: 10 cm): so wide either side, so deep before and behind, from one height to another. */
     const canopied = () => {
@@ -1312,6 +1351,7 @@ export function playHud(o: {
   html.dataset.hud = mode
   const style = document.createElement('style')
   style.textContent = STYLE
+  watchHudScale()
   document.head.append(style)
   const coarse = matchMedia('(pointer: coarse)')
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -1515,6 +1555,29 @@ export function playHud(o: {
   }
   const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
 
+  let opticEl = document.querySelector<HTMLElement>('[data-panel="optic-scope"]')
+  if (!opticEl) {
+    opticEl = document.createElement('div')
+    opticEl.dataset.panel = 'optic-scope'
+    opticEl.setAttribute('aria-hidden', 'true')
+    opticEl.hidden = true
+    opticEl.innerHTML =
+      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet">' +
+        '<rect x="468" y="256" width="64" height="34" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
+        '<rect x="700" y="468" width="32" height="64" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
+        '<path d="M396 710 L424 1000 L576 1000 L604 710 Z" fill="rgba(16, 20, 26, 0.88)" stroke="rgba(44, 52, 64, 0.9)" stroke-width="3"/>' +
+        '<circle cx="500" cy="500" r="206" fill="none" stroke="rgba(14, 17, 22, 0.94)" stroke-width="36"/>' +
+        '<circle cx="500" cy="500" r="224" fill="none" stroke="rgba(78, 90, 108, 0.68)" stroke-width="3"/>' +
+        '<circle cx="500" cy="500" r="188" fill="rgba(110, 240, 224, 0.04)" stroke="rgba(48, 56, 68, 0.95)" stroke-width="4"/>' +
+        '<line x1="390" y1="500" x2="480" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="520" y1="500" x2="610" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="500" y1="390" x2="500" y2="480" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<line x1="500" y1="520" x2="500" y2="610" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
+        '<circle cx="500" cy="500" r="4.5" fill="rgba(255, 69, 58, 0.95)" stroke="rgba(10, 14, 18, 0.85)" stroke-width="1.4"/>' +
+      '</svg>'
+    document.body.append(opticEl)
+  }
+
   let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
   if (!hitmarkerEl) {
     hitmarkerEl = document.createElement('div')
@@ -1535,6 +1598,18 @@ export function playHud(o: {
   let currentReloading = false
   let currentReloadProgress = 0
 
+  const selectedToolName = (): string | null => {
+    const idx = o.tool()
+    return idx >= 0 ? (o.tools[idx] ?? null) : null
+  }
+  const isReticleArmed = (shooterActive = Boolean(shooterTelemetry?.active)): boolean =>
+    hasAimReticle({
+      shooterActive,
+      hasWeapon: Boolean(o.me.weapon),
+      wandHeld: Boolean(o.wand?.held),
+      toolName: selectedToolName(),
+    })
+
   const syncShooterUi = (t: ShooterTelemetry | null) => {
     shooterTelemetry = t
     const active = Boolean(t?.active)
@@ -1543,16 +1618,20 @@ export function playHud(o: {
     currentZoomStage = zoomStage
     const scoped = active && hasScope && zoomStage > 0
     const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
+    const adsOptic = active && ads && !scoped
     const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
     const reloading = Boolean(active && t?.reloading)
     const rawProgress = t?.reloadProgress ?? 0
     const reloadProgress = reloading && Number.isFinite(rawProgress) ? Math.max(0, Math.min(1, rawProgress)) : 0
     currentReloading = reloading
     currentReloadProgress = reloadProgress
+    const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
     html.classList.toggle('shooter-aim', active)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
+    html.classList.toggle('ads-optic', adsOptic)
+    html.classList.toggle('unarmed', !armed)
 
     const useBtn = root.querySelector<HTMLElement>('.act .use')
     const shootBtn = root.querySelector<HTMLElement>('.act .shoot')
@@ -1585,6 +1664,7 @@ export function playHud(o: {
       reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
     }
     scopeEl!.hidden = !scoped
+    opticEl!.hidden = !adsOptic
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
@@ -2459,10 +2539,13 @@ export function playHud(o: {
   let reloadEl: HTMLElement | null = null
   let askVoxelEl: HTMLElement | null = null
   let aimMetAt = -Infinity
+  let driveEl: HTMLElement | null = null, wasDriveVis = false
+  placeEnterKey()
   let cuePos: [number, number] | null = null
   // (Written only when it moves: a style written a frame, even the value it had, is a style the browser works out again.)
   const placed = new WeakMap<HTMLElement, string>()
-  const place = (el: HTMLElement, x: number, y: number) => { const v = `${Math.round(x)}px ${Math.round(y)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
+  // x and y are screen px; the element draws at the HUD zoom (#1184), so its own px are screen px over that zoom.
+  const place = (el: HTMLElement, x: number, y: number) => { const z = hudZoom(el), v = `${Math.round(x / z)}px ${Math.round(y / z)}px`; if (placed.get(el) !== v) { placed.set(el, v); el.style.translate = v } }
   o.watch((gap) => {
     flushKit()
     const eng = o.engaged()
@@ -2484,7 +2567,9 @@ export function playHud(o: {
       const driving = riding && html.classList.contains('driving')
       const shooterActive = html.classList.contains('shooter-hud')
       const reloadVis = Boolean(reloadEl && !reloadEl.hidden)
-      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || touch !== lastTouch
+      if (!driveEl || !driveEl.isConnected) driveEl = root.querySelector<HTMLElement>('.act .drive')
+      const driveVis = Boolean(driveEl && !driveEl.hidden)
+      const stateChanged = askOpen !== askWasOpen || riding !== wasRiding || driving !== wasDriving || shooterActive !== wasShooter || reloadVis !== wasReloadVis || driveVis !== wasDriveVis || touch !== lastTouch
       if (stateChanged || kitPending || now - lastKitScan >= 1500) {
         lastKitScan = now
         kitPending = false
@@ -2504,6 +2589,7 @@ export function playHud(o: {
         wasDriving = driving
         wasShooter = shooterActive
         wasReloadVis = reloadVis
+        wasDriveVis = driveVis
         // The phone & radio keys beside Settings, slim voxel keys as the gear is (#255): made after the kit's first
         // look round, and shown and put away by display, so each is taken up whenever it is seen and not yet drawn.
         for (const el of document.querySelectorAll<HTMLElement>('[data-panel="phone-trigger"] .vx-button:not([data-vx-live]), [data-panel="radio-trigger"] .vx-button:not([data-vx-live])')) if (el.offsetWidth && el.offsetHeight) o.ui.kit.adopt(el)
@@ -2654,7 +2740,7 @@ export function playHud(o: {
     // Beside the body, on the side with more room; with no body seen, in the middle a third of the way up.
     const frameMs = Math.max(0, Math.min(gap, 100))
     if (cueChute || cueFly || cueLand) {
-      const w = cues.offsetWidth, h = cues.offsetHeight
+      const cueZoom = hudZoom(cues), w = cues.offsetWidth * cueZoom, h = cues.offsetHeight * cueZoom
       const shown = [chute, fly, land].find((el) => el.classList.contains('on')) ?? fly, { lift, bleed } = solidOf(shown), up = lift + bleed, gap = 18
       let x: number, y: number
       if (b) {
@@ -2765,6 +2851,8 @@ export function playHud(o: {
     }
     if (tools) root.classList.toggle('flash', now < flashUntil)
     html.classList.toggle('arrived', now - arrived < 4500)
+    // Keep reticle visibility synchronized on non-shooter swaps (holster / Charge / aimed spells / melee / build wand).
+    html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
@@ -2801,7 +2889,9 @@ export function playHud(o: {
             ? 'scope'
             : shooterTelemetry?.active || currentHudMode === 'build'
               ? 'cross'
-              : 'dot'
+              : isReticleArmed(false)
+                ? 'dot'
+                : 'none'
       return {
         hudMode: currentHudMode,
         reticle,

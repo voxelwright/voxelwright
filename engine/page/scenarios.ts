@@ -221,7 +221,7 @@ export interface ScenarioEngine {
     vanish(thing: unknown): void
     where(thing: unknown): { at: [number, number, number]; rot: [number, number, number, number]; front: [number, number, number] } | null
     look(thing: unknown): { parts: unknown[] }
-    damage(thing: unknown): { hoodDamage: number; dentCount: number; scuff: number } | null
+    damage(thing: unknown): { hoodDamage: number; impactCount: number; scuff: number } | null
     hit(thing: unknown, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
   }
   street?: {

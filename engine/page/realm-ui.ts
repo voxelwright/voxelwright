@@ -16,8 +16,9 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
+import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
 export interface RealmLookOptions {
   onLookTheme?(theme: LookThemeId): void
@@ -64,6 +65,7 @@ export interface RealmPage extends RealmLookOptions {
   tool(): number
   pickTool(i: number): void
   reset(): Promise<unknown> | unknown
+  recovery?: { available(): boolean; unstuck(): boolean }
   /** Called every frame with the gap since the last, ms. */
   watch(each: (gap: number) => void): void
   /** How the picture is drawn (main.ts `graphics`): the presets, and the one chosen. Without it the panel has no such row. */
@@ -116,6 +118,12 @@ export interface RealmPage extends RealmLookOptions {
   windowEffect?: { modes: readonly WindowEffect[]; get(): WindowEffect; set(mode: WindowEffect): void }
   /** Settings → Engine sound (#715): the shared engine beds, or each combustion car's own simulated engine. */
   engineSound?: { modes: readonly EngineSound[]; get(): EngineSound; set(mode: EngineSound): void }
+  /** Settings → Audio levels (#1085): persisted Master, SFX, and Music sliders plus quick Mute toggle. */
+  audio?: {
+    get(): AudioPrefs
+    set(patch: AudioPrefsPatch): AudioPrefs
+    subscribe?(fn: (prefs: AudioPrefs) => void): () => void
+  }
   /** Opens the line to say something to the city on (eggs.ts), where the page has one: by touch there is no Enter or slash. */
   say?(): void
   /** Opens the panel where a visitor connects their own AI (connect.ts), where the page makes things itself (#526). */
@@ -126,8 +134,8 @@ export interface RealmPage extends RealmLookOptions {
   servers?(): void
   /** Light, Dark or San Francisco now (#524, modes.ts), where the realm has a real sky to follow. Without it the panel has no such row. */
   modes?: Omit<ModesPage, 'sky' | 'hour' | 'setHour'>
-  /** Opens the in-game feedback / bug reporter (#64, feedback.ts). */
-  report?(): void
+  /** Opens the in-game feedback / bug reporter (#64, feedback.ts). Returns `false` when loading fails. */
+  report?(): boolean | void | Promise<boolean | void>
   /** Opens the touch driving controls sheet (#140, drive-touch.ts): shown by touch only. */
   driveControls?(): void
   /** Unobtrusive PWA install action (pwa.ts): shown in Settings only when installable and not yet installed. */
@@ -138,6 +146,8 @@ export interface RealmPage extends RealmLookOptions {
   onShooterPrefs?(prefs: ShooterPrefs): void
   /** Called when the opt-in Experimental weapon wheel slot preference changes in Settings. */
   onExperimentalTools?(enabled: boolean): void
+  /** Called when the opt-in Experimental behind-the-wheel camera preference changes in Settings. */
+  onExperimentalDriverCam?(enabled: boolean): void
   /** The saved game (#709, remember.ts): forgets the saved place and car, or plays the intro now. Without it the panel has no such row. */
   saved?: { forget(): void; playIntro(): void }
 }
@@ -307,8 +317,8 @@ html:not(.first) #realm > #realm-sky.sky {
   bottom: auto;
   transform: translate(-50%, -50%) scale(1);
   opacity: 1;
-  inline-size: min(716px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-  block-size: min(548px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+  inline-size: min(716px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  block-size: min(548px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -331,8 +341,8 @@ html.first #realm-sky.sky {
   top: calc(max(16px, env(safe-area-inset-top)) + 56px);
   right: max(16px, env(safe-area-inset-right));
   transform: translate(0, 0) scale(1);
-  inline-size: min(312px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
-  block-size: min(460px, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
+  inline-size: min(312px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 28px));
+  block-size: min(460px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 88px));
 }
 html.first #realm-sky.sky.esc-entering {
   opacity: 0;
@@ -991,7 +1001,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
   padding: 5px 7px 4px;
   font: 600 10px/1 var(--vx-mono);
 }
-#realm-sky .mouse-aim {
+#realm-sky .mouse-aim,
+#realm-sky .esc-experimental {
   padding-block-end: 8px;
   border-block-end: 1px solid var(--vx-hw-rule);
 }
@@ -1097,6 +1108,25 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 }
 
 /* ── Audio & System tab ── */
+#realm-sky .audio-levels {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+#realm-sky .audio-levels .comfort-switches {
+  padding-block-start: 0;
+  border-block-start: none;
+  padding-block-end: 4px;
+}
+#realm-sky .audio-sub {
+  margin-top: 2px;
+}
+#realm-sky .audio-sub h3 {
+  margin: 0;
+  font: 600 11px/1.2 var(--vx-font);
+  letter-spacing: 0.04em;
+  color: var(--vx-hw-ink-dim);
+}
 #realm-sky .sys-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1213,8 +1243,8 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved, .sys-danger) { displa
 /* ── Compact landing & mobile layout (<= 640px or html.first) — horizontal tab bar, zero overflow ── */
 @media (max-width: 640px) {
   #realm-sky.sky {
-    inline-size: min(420px, calc(100vw - 20px));
-    block-size: min(560px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
+    inline-size: min(420px, calc(calc(100vw / var(--hud-scale, 1)) - 20px));
+    block-size: min(560px, calc(calc(100dvh / var(--hud-scale, 1)) - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 20px)));
   }
   #realm-sky .esc-plate { padding: 8px 10px 8px; gap: 7px; }
   #realm-sky .esc-body {
@@ -1295,8 +1325,8 @@ html.first #realm-sky .part.acts .foot { inline-size: 100%; justify-content: fle
 @media (orientation: landscape) and (max-height: 520px) {
   html:not(.first) #realm > #realm-sky.sky {
     top: calc(50% + (env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) / 2);
-    inline-size: min(560px, calc(100vw - 2 * max(76px, env(safe-area-inset-left, 0px) + 12px, env(safe-area-inset-right, 0px) + 72px)));
-    block-size: calc(100dvh - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
+    inline-size: min(560px, calc(calc(100vw / var(--hud-scale, 1)) - 2 * max(76px, env(safe-area-inset-left, 0px) + 12px, env(safe-area-inset-right, 0px) + 72px)));
+    block-size: calc(calc(100dvh / var(--hud-scale, 1)) - max(24px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 20px));
   }
   html:not(.first) #realm-sky .esc-plate { padding: 7px 10px 7px; gap: 6px; }
   html:not(.first) #realm-sky .esc-body { grid-template-columns: 108px minmax(0, 1fr); gap: 10px; }
@@ -1398,6 +1428,8 @@ html:is([data-hud="quiet"], [data-hud="wheel"]).away #realm .lobbies { opacity: 
 html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act, .held, .tools, .cues) * { visibility: hidden !important; }
 #realm .thumbs { display: none; }
 #realm .fold { display: none; --vx: 3px; min-inline-size: 44px; min-block-size: 44px; }
+/* The 16:9 HUD switch does something only on a desk with a screen wider than 16:9, and shows only there. */
+@media (pointer: coarse), (max-aspect-ratio: 16/9) { html .acc-frame-row { display: none !important; } }
 #realm.folds .fold { display: block; position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(16px, env(safe-area-inset-top)); z-index: 3; }
 @media (pointer: coarse) {
   #realm .lobbies { top: calc(env(safe-area-inset-top, 0px) + 20px); left: calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 98px); --vx: 3px; --vx-key-size: var(--vx-key-small); min-inline-size: 64px; }
@@ -1406,7 +1438,7 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
   #realm-sky .esc-close { inline-size: 36px; block-size: 36px; font-size: 18px; }
   #realm .egg-line { bottom: auto !important; top: calc(env(safe-area-inset-top, 0px) + 140px) !important; z-index: 2; }
   @media (orientation: landscape) {
-    #realm .egg-line { inline-size: min(424px, calc(100vw - 240px)) !important; }
+    #realm .egg-line { inline-size: min(424px, calc(calc(100vw / var(--hud-scale, 1)) - 240px)) !important; }
   }
   #realm .egg-line input { font-size: 16px !important; }
   #realm .tools { left: auto; right: max(12px, env(safe-area-inset-right)); bottom: auto; top: 50%; transform: translateY(-62%); }
@@ -1452,6 +1484,7 @@ type KitApi = {
   refresh?(el: Element): void
   applySlimFinish?(name: string, rootEl?: HTMLElement | null): string
   sound?(on: boolean): void
+  soundVolume?(scale: number): void
 }
 
 /** Puts the realm's controls and Settings console on the page. Returns what the checks reach through `engine.realmControls`. */
@@ -1477,6 +1510,16 @@ export function realmControls(page: RealmPage) {
   applyUiAccess(uiAccess, html)
   let shooterPrefs: ShooterPrefs = loadShooterPrefs()
   let experimentalTools = loadExperimentalTools()
+  let experimentalDriverCam = loadExperimentalDriverCam()
+  let fallbackAudio: AudioPrefs = page.audio ? page.audio.get() : loadAudioPrefs()
+  const audioApi = page.audio ?? {
+    get: () => fallbackAudio,
+    set: (patch: AudioPrefsPatch) => {
+      fallbackAudio = saveAudioPrefs(sanitizeAudioPrefs({ ...fallbackAudio, ...patch }, fallbackAudio))
+      return fallbackAudio
+    },
+  }
+  const initAudio = audioApi.get()
   const initSens = clampMouseSensitivity(page.controls.sensitivity ?? DEFAULT_MOUSE_SENSITIVITY)
   const initZoomSens = clampZoomSensitivity(page.controls.zoomSensitivity ?? DEFAULT_ZOOM_SENSITIVITY)
   const initSensSlider = Math.max(0.1, Math.min(8, initSens))
@@ -1649,9 +1692,17 @@ export function realmControls(page: RealmPage) {
                   <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
+              </div>
+              <div class="esc-field esc-experimental">
+                <div class="esc-field-hdr"><h2>Experimental</h2></div>
                 <label class="vx-toggle">
-                  <span class="esc-toggle-copy"><strong>Experimental tools (opt-in)</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
+                  <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
+                <label class="vx-toggle">
+                  <span class="esc-toggle-copy"><strong>Behind-the-wheel camera</strong><small>Allow first-person driver’s seat view and CarPlay in landscape (off by default)</small></span>
+                  <input type="checkbox" role="switch" class="acc-experimental-driver-cam"${experimentalDriverCam ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
               </div>
@@ -1712,11 +1763,42 @@ export function realmControls(page: RealmPage) {
                   <input type="checkbox" role="switch" class="acc-sfx"${uiAccess.clickSfx ? ' checked' : ''}>
                   <span class="vx-switch"></span>
                 </label>
+                <label class="vx-toggle acc-frame-row">
+                  <span class="esc-toggle-copy"><strong>16:9 HUD</strong><small>On a wider screen, keep the map and keys near the middle</small></span>
+                  <input type="checkbox" role="switch" class="acc-frame"${uiAccess.frame16x9 ? ' checked' : ''}>
+                  <span class="vx-switch"></span>
+                </label>
               </div>
             </div>
 
             <!-- 6. AUDIO & SYSTEM -->
             <div class="esc-pane" id="esc-pane-system" role="tabpanel" aria-labelledby="esc-tab-system" hidden>
+              <div class="esc-field audio-levels" role="group" aria-label="Audio volume and mute">
+                <div class="esc-field-hdr"><h2>Audio &amp; Volume</h2></div>
+                <div class="comfort-switches">
+                  <label class="vx-toggle">
+                    <span class="esc-toggle-copy"><strong>Mute audio</strong><small>Silence engine, SFX, music and streaming radio</small></span>
+                    <input type="checkbox" role="switch" class="audio-mute"${initAudio.muted ? ' checked' : ''}>
+                    <span class="vx-switch"></span>
+                  </label>
+                </div>
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Master volume</h3>
+                  <output class="vx-oled amber audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`, 'amber')}
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Effects (SFX)</h3>
+                  <output class="vx-oled cyan audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`, 'cyan')}
+                <div class="esc-field-hdr audio-sub">
+                  <h3>Music &amp; radio</h3>
+                  <output class="vx-oled cyan audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
+                </div>
+                ${sliderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`, 'cyan')}
+              </div>
+
               ${page.engineSound ? `<div class="esc-field engine-snd">
                 <header class="sub"><h3>Engine sound</h3></header>
                 <div class="vx-toggle-group engine-sound" role="radiogroup" aria-label="Engine sound">
@@ -1769,7 +1851,9 @@ export function realmControls(page: RealmPage) {
           </div>
           <div class="part acts" role="group" aria-label="Actions">
             <div class="foot">
+              ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report a bug</button>' : ''}
               <button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
+              ${page.recovery ? '<button class="vx-button esc-unstuck" type="button" hidden>Unstuck</button>' : ''}
               <button class="vx-button vx-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="vx-hold-fill" aria-hidden="true"></span><span class="reset-lbl">Hold to reset world</span></button>
               <button class="vx-button esc-resume" type="button" data-vx-kind="main" title="Resume play (Esc)">Resume</button>
             </div>
@@ -1857,6 +1941,13 @@ export function realmControls(page: RealmPage) {
   const graphics = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-graphics]')]
   const windowFx = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-window-fx]')]
   const engineSounds = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-engine-sound]')]
+  const audioMuteIn = $<HTMLInputElement>('input.audio-mute')
+  const audioMasterIn = $<HTMLInputElement>('input.audio-master')
+  const audioMasterOut = $<HTMLOutputElement>('output.audio-master-out')
+  const audioSfxIn = $<HTMLInputElement>('input.audio-sfx')
+  const audioSfxOut = $<HTMLOutputElement>('output.audio-sfx-out')
+  const audioMusicIn = $<HTMLInputElement>('input.audio-music')
+  const audioMusicOut = $<HTMLOutputElement>('output.audio-music-out')
   const blurIn = root.querySelector<HTMLInputElement>('input.blur'), blurOut = root.querySelector<HTMLOutputElement>('output.blur')
   const sharpIn = root.querySelector<HTMLInputElement>('input.sharp'), sharpOut = root.querySelector<HTMLOutputElement>('output.sharp')
   const res = page.graphics?.resolution, up = page.graphics?.upscaler
@@ -1931,6 +2022,7 @@ export function realmControls(page: RealmPage) {
   const zoomSensNum = $<HTMLInputElement>('input.zoom-sens-num')
   const accHitmarkers = $<HTMLInputElement>('input.acc-hitmarkers')
   const accExperimentalTools = $<HTMLInputElement>('input.acc-experimental-tools')
+  const accExperimentalDriverCam = $<HTMLInputElement>('input.acc-experimental-driver-cam')
   syncSliderVisual(sensRange)
   syncSliderVisual(zoomSensRange)
 
@@ -1977,6 +2069,11 @@ export function realmControls(page: RealmPage) {
     experimentalTools = accExperimentalTools.checked
     saveExperimentalTools(experimentalTools)
     page.onExperimentalTools?.(experimentalTools)
+  })
+  accExperimentalDriverCam.addEventListener('change', () => {
+    experimentalDriverCam = accExperimentalDriverCam.checked
+    saveExperimentalDriverCam(experimentalDriverCam)
+    page.onExperimentalDriverCam?.(experimentalDriverCam)
   })
 
   // ── Key Rebinding table (CONTROLS tab, wired to actions.ts) ──
@@ -2284,13 +2381,42 @@ export function realmControls(page: RealmPage) {
   const accMotion = $<HTMLInputElement>('input.acc-motion')
   const accSolid = $<HTMLInputElement>('input.acc-solid')
   const accSfx = $<HTMLInputElement>('input.acc-sfx')
+  const accFrame = $<HTMLInputElement>('input.acc-frame')
   syncSliderVisual(scaleIn)
+
+  const syncKitSound = (a: AudioPrefs = audioApi.get()) => {
+    if (!kit) return
+    kit.sound?.(uiAccess.clickSfx && !a.muted)
+    kit.soundVolume?.(a.muted ? 0 : a.master * a.sfx)
+  }
+  const syncAudioControls = (a: AudioPrefs) => {
+    audioMuteIn.checked = a.muted
+    const mPct = Math.round(a.master * 100)
+    const sPct = Math.round(a.sfx * 100)
+    const muPct = Math.round(a.music * 100)
+    if (audioMasterIn.value !== String(mPct)) audioMasterIn.value = String(mPct)
+    if (audioSfxIn.value !== String(sPct)) audioSfxIn.value = String(sPct)
+    if (audioMusicIn.value !== String(muPct)) audioMusicIn.value = String(muPct)
+    audioMasterOut.value = a.muted ? 'Muted' : `${mPct}%`
+    audioSfxOut.value = `${sPct}%`
+    audioMusicOut.value = `${muPct}%`
+    syncSliderVisual(audioMasterIn)
+    syncSliderVisual(audioSfxIn)
+    syncSliderVisual(audioMusicIn)
+    syncKitSound(a)
+  }
+  syncAudioControls(initAudio)
+  audioApi.subscribe?.(syncAudioControls)
+  audioMuteIn.addEventListener('change', () => syncAudioControls(audioApi.set({ muted: audioMuteIn.checked })))
+  audioMasterIn.addEventListener('input', () => syncAudioControls(audioApi.set({ master: Number(audioMasterIn.value) / 100 })))
+  audioSfxIn.addEventListener('input', () => syncAudioControls(audioApi.set({ sfx: Number(audioSfxIn.value) / 100 })))
+  audioMusicIn.addEventListener('input', () => syncAudioControls(audioApi.set({ music: Number(audioMusicIn.value) / 100 })))
 
   const updateAccess = (patch: Partial<UiAccessPrefs>) => {
     uiAccess = { ...uiAccess, ...patch }
     applyUiAccess(uiAccess, html)
     saveUiAccess(uiAccess)
-    if (patch.clickSfx !== undefined) kit?.sound?.(uiAccess.clickSfx)
+    if (patch.clickSfx !== undefined) syncKitSound()
   }
   scaleIn.addEventListener('input', () => {
     const pct = Number(scaleIn.value)
@@ -2307,6 +2433,7 @@ export function realmControls(page: RealmPage) {
   accMotion.addEventListener('change', () => updateAccess({ reducedMotion: accMotion.checked }))
   accSolid.addEventListener('change', () => updateAccess({ reducedTransparency: accSolid.checked }))
   accSfx.addEventListener('change', () => updateAccess({ clickSfx: accSfx.checked }))
+  accFrame.addEventListener('change', () => updateAccess({ frame16x9: accFrame.checked }))
 
   // ── Hold-to-confirm Reset world (linear clip-path 850ms, 200ms cancel snap-back, Space/Enter keyboard hold) ──
   const bindHoldReset = (btn: HTMLButtonElement) => {
@@ -2409,7 +2536,32 @@ export function realmControls(page: RealmPage) {
   root.querySelector('button.esc-servers')?.addEventListener('click', () => closeAndRun(page.servers))
   root.querySelector('button.ai')?.addEventListener('click', () => closeAndRun(page.ai))
   root.querySelector('button.radio')?.addEventListener('click', () => closeAndRun(page.radio))
-  root.querySelector('button.report')?.addEventListener('click', () => closeAndRun(page.report))
+  const reportBtns = [...root.querySelectorAll<HTMLButtonElement>('button.report')]
+  let reportBusy = false
+  reportBtns.forEach((btn) => btn.addEventListener('click', () => {
+    if (reportBusy || !page.report) return
+    reportBusy = true
+    for (const b of reportBtns) b.disabled = true
+    showApplying(true, 'Opening bug reporter…')
+    Promise.resolve()
+      .then(() => page.report?.())
+      .then((ok) => {
+        if (ok === false) {
+          showApplying(true, 'Could not load the bug reporter — check your connection and try again.')
+          applyingFallbackTimer = setTimeout(() => showApplying(false), 5000)
+          return
+        }
+        showApplying(false)
+        if (coarse.matches || root.classList.contains('folds') || !panel.hidden) folded(true)
+      }, () => {
+        showApplying(true, 'Could not load the bug reporter — check your connection and try again.')
+        applyingFallbackTimer = setTimeout(() => showApplying(false), 5000)
+      })
+      .finally(() => {
+        reportBusy = false
+        for (const b of reportBtns) b.disabled = false
+      })
+  }))
   root.querySelector('button.controls')?.addEventListener('click', () => closeAndRun(page.driveControls))
   const installBtn = root.querySelector<HTMLButtonElement>('button.install')
   if (installBtn && page.install) {
@@ -2621,6 +2773,7 @@ export function realmControls(page: RealmPage) {
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
   let leaveSettings: (() => void) | null = null
+  const unstuck = root.querySelector<HTMLButtonElement>('.esc-unstuck')
   const folded = (on: boolean) => {
     const wasOpen = !panel.hidden
     if (on) {
@@ -2639,6 +2792,7 @@ export function realmControls(page: RealmPage) {
     fold.setAttribute('aria-expanded', String(!on))
     root.classList.toggle('open', !on)
     const isOpen = !panel.hidden
+    if (unstuck) unstuck.hidden = !isOpen || !page.recovery?.available()
     if (isOpen && !html.classList.contains('first')) {
       leaveSettings ??= page.controls.push({ name: 'settings', solid: true, text: true, still: true })
     } else if (!isOpen) {
@@ -2679,6 +2833,7 @@ export function realmControls(page: RealmPage) {
   fold.addEventListener('click', (e) => { if (!panel.hidden) putAway(); else if (e.detail === 0) opened(); else folded(false) })
   $<HTMLButtonElement>('.esc-close').addEventListener('click', () => putAway())
   $<HTMLButtonElement>('.esc-resume').addEventListener('click', () => putAway())
+  unstuck?.addEventListener('click', () => { if (page.recovery?.unstuck()) putAway() })
   backdrop.addEventListener('click', () => putAway())
 
   // Escape opens the console on desktop when nothing else took it, and closes it when open (unless listening for a key rebind or a top-layer popover is open); Tab traps focus.
@@ -2866,6 +3021,7 @@ export function realmControls(page: RealmPage) {
       kit = k
       k.applySlimFinish?.(currentFinish, html)
       k.adopt(root)
+      syncKitSound()
     }).catch(() => {})
   }
   return {
@@ -2886,6 +3042,15 @@ export function realmControls(page: RealmPage) {
       experimentalTools = Boolean(enabled)
       accExperimentalTools.checked = experimentalTools
     },
+    /** Whether the opt-in Experimental behind-the-wheel camera is enabled. */
+    get experimentalDriverCam() { return experimentalDriverCam },
+    /** Syncs the Experimental behind-the-wheel camera preference in the Settings UI when toggled externally. */
+    syncExperimentalDriverCam(enabled: boolean) {
+      experimentalDriverCam = Boolean(enabled)
+      accExperimentalDriverCam.checked = experimentalDriverCam
+    },
+    /** Current Master / SFX / Music volume & Mute state (#1085). */
+    get audioPrefs() { return audioApi.get() },
     /** Light, Dark or San Francisco now (modes.ts), where the realm has them. */
     modes: mode,
     /** Folds the console behind its gear key, on a wide page too, or opens it. */

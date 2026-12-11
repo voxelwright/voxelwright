@@ -10,6 +10,7 @@ import { clipFineSkin } from './skin-clip.ts'
 import type { Born } from './told.ts'
 import type { TubeLights } from './tube-lights.ts'
 import { releaseBuffer } from './wasm.ts'
+import { HUSK_PAINT_FINISHES, type HuskPaintOverride } from './husk-materials.ts'
 import { lookAtCamera, presetCamera, sameCamera, type ShotCamera } from './workbench-camera.ts'
 import { WORKBENCH_DEBUG_VIEWS } from './studio/workbench-presets.ts'
 import type { ShaderProbeBreakdown } from './shader-probe.ts'
@@ -331,8 +332,11 @@ export interface AssetWorkbench {
   setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
   /** A generated car that is not in the registry, drawn where the staged car stands (#961, dev only). */
   getHuskDisplay?(): boolean
+  getHuskName?(): string
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
-  setHuskDisplay?(on: boolean, name?: string): Promise<boolean>
+  setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
+  setHuskPaint?(paint: HuskPaintOverride | null): boolean
+  setHuskLamps?(head: number, brake: number): boolean
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */
@@ -1019,7 +1023,8 @@ function createGenericPieceAdapter(): AssetWorkbenchAdapter {
       if (!rawParts.length) throw new Error('piece asset has no fine/looks/body geometry')
 
       const detail = doc.detail?.png ? await decodeImageRgba(doc.detail.png) : null
-      const provenance = await fetchProvenance(spec.provenanceUrl ?? (spec.url ?? ''))
+      const provTarget = spec.provenanceUrl !== undefined ? spec.provenanceUrl : (doc.detail?.png ? (spec.url ?? '') : '')
+      const provenance = provTarget ? await fetchProvenance(provTarget) : null
       const detailId = detail ? host.pieces.detail('workbench:active', detail.bitmap, true) : 0
       const anchor = defaultStageAnchor(host, spec)
       const basePos: [number, number, number] = [anchor[0], spec.at ? anchor[1] : anchor[1] + 4, anchor[2]]
@@ -1562,6 +1567,16 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     return res
   }
 
+  let huskPaintColor: readonly [number, number, number] | null = null
+  let huskPaintFinish: HuskPaintOverride['finish'] | null = null
+  const huskFinishById = (id: unknown): HuskPaintOverride['finish'] | null => {
+    if (id === 0) return HUSK_PAINT_FINISHES.metallicFlake
+    if (id === 1) return HUSK_PAINT_FINISHES.pearlFlake
+    if (id === 2) return HUSK_PAINT_FINISHES.satinWrap
+    if (id === 3) return { roughness: 0.30, metallic: 0.92, clearcoat: 0.15, flake: 0.30 }
+    if (id === 4) return HUSK_PAINT_FINISHES.solidGloss
+    return null
+  }
   const workbench: AssetWorkbench = {
     registerAdapter(adapter) {
       adapters.set(adapter.type, adapter)
@@ -1854,6 +1869,51 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       }
     },
     async action(name, params = {}) {
+      if (workbench.getHuskDisplay?.()) {
+        if (name === 'setPaint') {
+          if (params.reset) {
+            huskPaintColor = null
+            huskPaintFinish = null
+            const ok = workbench.setHuskPaint?.(null) ?? false
+            await nextFrames(2)
+            return { ok, painted: 0, husk: true }
+          }
+          if ('colour' in params) {
+            if (params.colour === null) {
+              huskPaintColor = null
+            } else {
+              const raw = Array.isArray(params.colour) ? params.colour.map(Number) : null
+              if (!raw || raw.length !== 3 || raw.some((v) => !Number.isFinite(v))) {
+                throw new Error('setPaint colour must be [r,g,b]')
+              }
+              huskPaintColor = [raw[0], raw[1], raw[2]]
+            }
+          }
+          if ('material' in params) {
+            if (params.material === null) {
+              huskPaintFinish = null
+            } else {
+              const nextFinish = huskFinishById(params.material)
+              if (!nextFinish) throw new Error(`unknown setPaint material "${String(params.material)}"`)
+              huskPaintFinish = nextFinish
+            }
+          }
+          if (!huskPaintColor && huskPaintFinish) {
+            throw new Error('HSK1 finish override requires a custom colour')
+          }
+          const ok = workbench.setHuskPaint?.(
+            huskPaintColor ? { color: huskPaintColor, ...(huskPaintFinish ? { finish: huskPaintFinish } : {}) } : null,
+          ) ?? false
+          await nextFrames(2)
+          return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: true }
+        }
+        if (name === 'setLamps') {
+          const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0)
+          const ok = workbench.setHuskLamps?.(head, brake) ?? false
+          await nextFrames(2)
+          return { ok, head, brake, husk: true }
+        }
+      }
       if (!active) throw new Error('no asset loaded in workbench')
       const adapter = adapters.get(active.type)
       const fn = adapter?.actions?.[name]
@@ -1861,7 +1921,8 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       const out = await fn(active, params, host)
       if (name === 'stageScenario') lastScenario = String(params.scenario ?? 'pristine')
       else if (name === 'repair') lastScenario = 'pristine'
-      else lastScenario = null
+      // A paint is the viewer's alone (#938): the car's pose, damage and lamps stay as staged.
+      else if (name !== 'setPaint') lastScenario = null
       await nextFrames(2)
       return out
     },
@@ -1916,7 +1977,23 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           yawDeg: Number(((host.pose.yaw * 180) / Math.PI).toFixed(2)),
           pitchDeg: Number(((host.pose.pitch * 180) / Math.PI).toFixed(2)),
         },
-        asset: active ? {
+        asset: workbench.getHuskDisplay?.() ? {
+          ...(active ? {
+            type: active.type,
+            id: active.id,
+            variant: active.variant,
+            variants: active.variants,
+            origin: active.origin,
+            boundsM: active.boundsM,
+            pieceCount: active.inspectPieces().length,
+            ...(active.meta?.() ?? {}),
+          } : {
+            type: 'vehicle',
+            id: workbench.getHuskName?.() || 'husk',
+          }),
+          renderer: 'husk',
+          huskName: workbench.getHuskName?.() || null,
+        } : active ? {
           type: active.type,
           id: active.id,
           variant: active.variant,

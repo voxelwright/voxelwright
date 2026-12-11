@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
-// garages, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+// garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
@@ -7,6 +8,7 @@ import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
+import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { DeliveryFeature } from '../features/delivery.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
@@ -32,7 +34,7 @@ import type { Me } from '../person.ts'
 import type { PhoneOS } from '../phone.ts'
 import type { Pieces } from '../pieces.ts'
 import type { PlayHud } from '../play-hud.ts'
-import { isPoliceSeed } from '../police.ts'
+import { isPoliceSeed, type OutcomeOrigin } from '../police.ts'
 import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
@@ -43,11 +45,12 @@ import type { Street } from '../street.ts'
 import type { CarChoice, CarSummon, Remade } from '../summon.ts'
 import type { Born } from '../told.ts'
 import { fleetModels } from '../valet-models.ts'
-import type { WalkInManager } from '../walkin-interiors.ts'
+import type { WalkInManager, WalkInPlacement } from '../walkin-interiors.ts'
 import { wasmView } from '../wasm.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import { M, headingQuat, type Core } from './types.ts'
+import type { Atmosphere } from './atmosphere.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
@@ -91,12 +94,16 @@ export interface PlayFeaturesDeps {
   readonly grip: Hands
   readonly march: Marcher
   readonly marine: Fog
+  /** The sky and its sun, which an Auto Store's showroom turns to night and back. */
+  readonly sky: Pick<Atmosphere, 'hour' | 'shown' | 'grade' | 'setHour' | 'setSunAngles' | 'lightBy'>
+  readonly resetTaa: () => void
   readonly getHour: () => number | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly falling: Pieces
   readonly jumped: () => void
   readonly features: PlayFeaturesRegistry
   readonly getStreetLife: () => Street | null
+  readonly onStorefrontPlacement: (fit: WalkInPlacement) => void
   readonly getCachedPlaces: () => PlacesPayload | null
   readonly ensurePlacesPayload: () => Promise<PlacesPayload | null>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
@@ -130,6 +137,9 @@ export interface PlayFeaturesDeps {
   readonly limp: ReadonlyMap<number, unknown>
   readonly getPlayerSiren: () => { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null
   readonly getResetInProgress: () => boolean
+  readonly recoveryBusy: () => boolean
+  readonly playerHealth: PlayerHealth
+  readonly onPoliceRelease: (from: OutcomeOrigin) => void
   readonly resetting: Set<() => void>
   readonly afterDissolve: Promise<void>
   readonly firstPicture: Promise<void>
@@ -143,6 +153,7 @@ export interface PlayFeaturesController {
   readonly walkIn: WalkInManager | null
   readonly delivery: DeliveryFeature | null
   readonly garages: GaragesFeature | null
+  readonly autoStores: AutoStoresFeature | null
   readonly police: PoliceFeature | null
   readonly ready: Promise<void>
   ensurePlayFeatures(): Promise<void>
@@ -155,7 +166,7 @@ export interface PlayFeaturesController {
 
 /**
  * Wires client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
- * garages, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
+ * garages, Auto Stores, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
  */
 export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesController {
   const {
@@ -173,9 +184,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let phoneOs: PhoneOS | null = null
   let interiorSys: InteriorSystem | null = null
   let walkInSys: WalkInManager | null = null
+  let walkInPushWrapped = false
   let delivery: DeliveryFeature | null = null
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
+  let storesFeat: AutoStoresFeature | null = null
   let garagesOpen: string[] = []
   let beforeDoorFn: typeof beforeDoor | null = null
   let wasAfootBeforeInterior = false
@@ -205,8 +218,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesWanted ? import('../garages.ts') : Promise.resolve(null),
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod]) => {
-    me.footPushOut = (x, y, z, radius, out) => deps.getStreetLife()?.pushOutFoot(x, y, z, radius, out) ?? null
+    !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' ? import('../features/auto-stores.ts') : Promise.resolve(null),
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -229,6 +242,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       avoidBoxes: () => deps.getPlayedHud()?.parts() ?? null,
       weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       district: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      onLaugh: (at) => deps.getEars()?.environment.laugh([at[0], at[1] + 15, at[2]]),
       canTalk: () => Boolean(far && over.line.onsubmit),
       openTalk: () => { if (far && over.line.onsubmit) over.line.show() },
     })
@@ -276,10 +290,25 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
       lay: layCells,
       shellRetained: laidStill,
+      onPlacement: deps.onStorefrontPlacement,
       blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
-      pushPlayer: (vx, vz) => { if (me.on && !alive.riding) me.push([vx, 0, vz]) },
       onSfx: (k) => { void import('../delivery-sound.ts').then((m) => m.playDeliverySfx(deps.getEars()?.voice, k)) },
     }) : null
+    // Once: a failed init is retried from the top, and each retry would otherwise wrap the last wrapper.
+    if (walkInSys && !walkInPushWrapped) {
+      walkInPushWrapped = true
+      const prevPushOut = me.footPushOut
+      const walkInPush: [number, number, number] = [0, 0, 0]
+      me.footPushOut = (x, y, z, radius, out) => {
+        const base = prevPushOut?.(x, y, z, radius, out) ?? null
+        const indoor = walkInSys!.pushOutFoot(x + (base?.[0] ?? 0), y, z + (base?.[2] ?? 0), radius, walkInPush)
+        if (!indoor) return base
+        out[0] = (base?.[0] ?? 0) + indoor[0]
+        out[1] = 0
+        out[2] = (base?.[2] ?? 0) + indoor[2]
+        return out
+      }
+    }
     const del = features.registerAndStart(deliveryFeature, {
       townFront: BAY_ON ? undefined : (x, z, shop) => {
         const ptr = core.town_shop_front(Math.round(x * M), Math.round(z * M), shop)
@@ -314,6 +343,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       sound: () => deps.getEars()?.voice ?? null,
       hour: () => deps.getHour() ?? 12,
       onVehiclePrebake: (kinds, size) => { void prebakeLook(kinds, size, true).catch(() => {}) },
+      vehicleModelOf: (thing) => {
+        const k = carKindOf(thing)
+        return k.from === 'other' ? null : k.model
+      },
+      summonScooter: async () => {
+        const thing = await carSummon.summon({ model: 'scooter', color: 'Red' })
+        if (thing) carKinds.set(thing, { from: 'summon', model: 'scooter', color: 'Red' })
+        return thing
+      },
     })
     delivery = del
     phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
@@ -322,6 +360,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
     if (garagesFeatMod && !far && garagesOpen.length) {
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
+        input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
         open: garagesOpen,
         places: ensurePlacesPayload,
@@ -361,6 +400,53 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       garagesFeat = g
       resetting.add(() => g.reset())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((_view, seconds) => g.folk(seconds)))
+    }
+    if (storesMod) {
+      const s = features.registerAndStart(storesMod.autoStoresFeature, {
+        input: controls,
+        player: () => {
+          if (first && !first.engaged) return null
+          const r = alive.riding
+          if (r) {
+            const w = r.alive && (r.controls ?? 'drive') === 'drive' ? alive.where(r) : null
+            return w ? { x: w.at[0] / M, z: w.at[2] / M, speed: (alive.telemetry?.kmh ?? 0) / 3.6, driving: true } : null
+          }
+          const f = me.on ? me.feet : null
+          return f ? { x: f.at[0] / M, z: f.at[2] / M, speed: me.moveSpeed / M, driving: false } : null
+        },
+        // A showroom holds the player still, so it stays shut while anything is after them or already has the screen.
+        closedBecause: () => {
+          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
+          const racing = deps.getRacing()
+          if (policeFeat && policeFeat.stars > 0) return 'The Auto Store won’t open its doors with the police after you.'
+          if (racing && racing.state !== 'idle') return 'The Auto Store opens after the race.'
+          if (introSt === 'pursuit' || introSt === 'chase') return 'No time to shop: lose them first.'
+          if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
+          if (interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
+          return null
+        },
+        riding: () => alive.riding,
+        hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
+        cars: carSummon,
+        there: (car) => car.alive,
+        remove: (car) => { if (car.alive) alive.vanish(car) },
+        drive: (car, kind) => {
+          carKinds.set(car, kind)
+          // (Mounting stops the walking itself and remembers to start it again on getting out: living-wiring.ts.)
+          alive.mount(car)
+          deps.getTelemetry()?.event('auto_store_drive')
+        },
+        notice: (text) => over.notice(text, 4000),
+        light: storesMod.showroomLight({ march, fog: marine, sky: deps.sky, resetTaa: deps.resetTaa }),
+        shot: (by) => { deps.setShot(by) },
+        eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
+        setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
+        fov: () => deps.getFov(),
+        setFov: (v) => { deps.setFov(v) },
+        tall: () => laid.h > laid.w,
+      })
+      storesFeat = s
+      resetting.add(() => s.reset())
     }
     if (policeFeatMod && !far && BAY_ON && lively) {
       const p = features.registerAndStart(policeFeatMod.policeFeature, {
@@ -422,12 +508,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           return Boolean(
             far ||
             deps.getPodiumActive() ||
+            storesFeat?.open ||
             (first && !first.engaged) ||
             (racing && racing.state !== 'idle') ||
             introSt === 'pursuit' ||
             introSt === 'chase'
           )
         },
+        body: deps.playerHealth,
+        recovering: deps.recoveryBusy,
         civiliansNear: (at, radius) => {
           let count = 0
           for (const person of folkSeen.values()) {
@@ -465,19 +554,14 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           }
         },
         onSiren: (info) => {
-          deps.getEars()?.policeSiren(deps.getPlayerSiren() ?? info)
+          deps.getEars()?.policeSiren(info, 'police')
         },
-        onRelease: (kind) => {
-          if (alive.riding) alive.mount(null)
-          if (!me.on) me.walk(true)
-          const f = me.feet
-          if (f) {
-            const gx = Math.round(f.at[0]), gz = Math.round(f.at[2])
-            const gy = core.ground_at(gx, gz)
-            jumpEye({ x: gx / M, y: gy / M + 1.7, z: gz / M, yaw: f.yaw, pitch: 0 })
-          }
-          over.notice(kind === 'busted' ? 'Released by SFPD — wanted level cleared.' : 'Recovered — wanted level cleared.', 3200)
+        isOfficerIncapacitated: (seed) => {
+          if (limp.has(seed)) return true
+          const fp = folkSeen.get(seed)
+          return Boolean(fp?.ragdollPose || fp?.gettingUp || (fp?.down ?? 0) > 0.1)
         },
+        onRelease: deps.onPoliceRelease,
         routeTo: (xM, zM, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(xM, zM, name)),
         notice: (text, ms) => over.notice(text, ms),
       })
@@ -495,6 +579,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get interiors() { return interiorSys },
     get walkIn() { return walkInSys },
     get garages() { return garagesFeat },
+    get autoStores() { return storesFeat },
     get police() { return policeFeat },
     carSummon,
   }))
@@ -637,6 +722,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     get walkIn() { return walkInSys },
     get delivery() { return delivery },
     get garages() { return garagesFeat },
+    get autoStores() { return storesFeat },
     get police() { return policeFeat },
     ready,
     ensurePlayFeatures,

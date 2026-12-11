@@ -88,6 +88,11 @@ shape comes from (#262).
   `valor_duelist`, `marconi_3`, `toro_furia_60`, `caliber_hawk`, etc.),
   describe vehicles by silhouette and archetype, keep real-world reference
   photos private, and ask the owner for reference photos before building.
+- **No other games' names on GitHub (owner, December 9, 2026):** never name
+  other commercial games, their mods or their studios (for example the big
+  open-world crime series or its multiplayer mods) in issues, pull requests,
+  commit messages or new repository text. Describe the behaviour itself
+  ("minimap a fifth of the screen's height"), not "like game X".
 - **Paused (owner, December 9, 2026): the `run-agent` launcher does not work.**
   Until the owner says it is fixed, don't add `run-agent` or `queued` labels
   and don't rely on `wave-trigger.yml`. To start an issue, launch a
@@ -250,7 +255,7 @@ Before building or changing UI, read [DESIGN.md](DESIGN.md).
   - Deterministic world generation, octree encoding, structural support, and
     physics shared across workers and Node.
 - No new dual-language mirrors: logic that lives in Rust/Wasm stays there, and TypeScript calls the export instead of
-  porting it. The two that exist (`car-sculpt.ts`/`fine.rs`, `deform.ts`/`living.rs`) are held by `engine/test/wasm-parity.mjs`,
+  porting it. The one that remains (`car-sculpt.ts`/`fine.rs`; the legacy 6-dent mirror against `living.rs` was retired in #1147) is held by `engine/test/wasm-parity.mjs`,
   and every struct shared with the page by `engine/core/src/abi_check.rs` and `engine/test/ffi-abi.mjs`: change both sides together.
 - Keep AudioWorklet DSP (`engine/page/sound/dsp.ts`, zero-import single-module
   requirement), WebGPU/DOM orchestration, and short off-thread JS searches

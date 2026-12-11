@@ -20,7 +20,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       '172.16.0.1',
       '192.168.1.5',
       '100.64.0.1',
-      '100.90.28.64',
+      '100.100.1.2',
       '169.254.169.254',
       '0.0.0.0',
       '::1',
@@ -50,7 +50,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
       'http://127.0.0.1:8795/health',
       'http://localhost:5750/api/status',
       'http://169.254.169.254/latest/meta-data/',
-      'http://openclaw-home.tail20c5e9.ts.net/test.mp3',
+      'http://host.tail000000.ts.net/test.mp3',
       'https://user:pass@example.com/a.mp3',
     ]) {
       await assert.rejects(() => assertSafeRemoteUrl(bad, { blockPrivate: true }))
@@ -80,7 +80,7 @@ describe('hosted audio origin security (origin secret, owner auth, public saniti
     cpSync(realAiDir, outDir, { recursive: true })
 
     const originSecret = 'test-origin-secret-999999999999999999'
-    const ownerEmail = 'pavlo.zahynailo@gmail.com'
+    const ownerEmail = 'owner@example.com'
     const srv = await createAudioWorkbenchServer({
       port: 0,
       mode: 'hosted',

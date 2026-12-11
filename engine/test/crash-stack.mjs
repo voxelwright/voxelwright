@@ -31,14 +31,16 @@ const round = (n, to = 1) => Math.round(n * 10 ** to) / 10 ** to
 
 /** What both parts measure with, set up in a page: outlines on the road, how far two are into each other, and a watch over a set of them. */
 const measures = (drawnAhead) => {
-  /** How far two outlines are into each other (cells; under 0 apart): each is { x, z, fx, fz, long, wide }, long and wide halved. */
+  /** How far two outlines are into each other (cells; under 0 apart): each is { x, z, fx, fz, long, wide, crushed? }, long and wide halved. */
   const into = (a, b) => {
     let gap = -Infinity
     for (const [ux, uz] of [[a.fx, a.fz], [-a.fz, a.fx], [b.fx, b.fz], [-b.fz, b.fx]]) {
       const reach = (o) => o.long * Math.abs(o.fx * ux + o.fz * uz) + o.wide * Math.abs(-o.fz * ux + o.fx * uz)
       gap = Math.max(gap, Math.abs((b.x - a.x) * ux + (b.z - a.z) * uz) - reach(a) - reach(b))
     }
-    return -gap
+    // Each crushed car's collision hull can legitimately shorten by up to 2.32 cells on car-vs-car impacts (#1141).
+    const crush = (a.crushed ? 2.35 : 0) + (b.crushed ? 2.35 : 0)
+    return -gap - crush
   }
   /**
    * Watches what `outlines()` gives each frame (each with an `id`, a `y`, how high it is over its own road `h`, and
@@ -94,7 +96,7 @@ if (parts.includes('town')) {
     /** The engine's car (4.2 m, a glass cabin on a steel shell) as tough and fast as the street's SUV. Its middle goes at x, z. */
     T.making = (x, y, z) => { const m = e.car([Math.round(x) - 21, Math.round(y), Math.round(z) - 9]); m.motor = { ...m.motor, tough: 280, top: 420 }; return m }
     T.stand = async (x, z) => { T.cars.push(await e.alive.spawn(T.making(x, floor(x, z) + 5, z))); return T.cars.length - 1 }
-    T.outline = (t, i) => { const w = e.alive.where(t); return w && { id: i, name: `car ${i}`, x: w.at[0], y: w.at[1], h: w.at[1] - floor(w.at[0], w.at[2]) - (T.stands[i] ?? 0), z: w.at[2], fx: w.front[0], fz: w.front[2], long: 21, wide: 9 } }
+    T.outline = (t, i) => { const w = e.alive.where(t); return w && { id: i, name: `car ${i}`, x: w.at[0], y: w.at[1], h: w.at[1] - floor(w.at[0], w.at[2]) - (T.stands[i] ?? 0), z: w.at[2], fx: w.front[0], fz: w.front[2], long: 21, wide: 9, crushed: Boolean(t.state?.needsRepair) } }
     T.outlines = () => T.cars.map(T.outline).filter(Boolean)
     /** Left to stand: how high each one's middle is over the road under it. */
     T.settled = () => { T.stands = T.cars.map((t) => { const w = e.alive.where(t); return w.at[1] - floor(w.at[0], w.at[2]) }) }
@@ -114,9 +116,9 @@ if (parts.includes('town')) {
       for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) deepest = Math.max(deepest, M.into(all[i], all[j]))
       const went = []
       for (const t of T.cars) {
-        const from = e.alive.where(t).at.slice()
         let far = 0
         for (const go of [1, -1]) {
+          const from = e.alive.where(t).at.slice()
           for (let k = 0; k < 15; k++) { e.alive.drive(t, go, 0, 0); await new Promise((r) => setTimeout(r, 100)) }
           const at = e.alive.where(t).at
           far = Math.max(far, Math.hypot(at[0] - from[0], at[2] - from[2]))
@@ -356,7 +358,7 @@ if (!parts.includes('sf')) {
       const car = await page.evaluate(([x, z]) => { const e = globalThis.engine, all = e.street.cars(x, z, 1500).filter((c) => c.kind === 'parked' && !c.living), alive = e.alive.things.map((t) => e.alive.where(t)).filter(Boolean).map((w) => w.at); return all.filter((c) => c.model === 'car' && all.every((o) => o === c || Math.hypot(o.x - c.x, o.z - c.z) > 160) && alive.every((a) => Math.hypot(a[0] - c.x, a[2] - c.z) > 300)).sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0] ?? null }, spots[1])
       check(!!car, `sf: a parked car standing alone to walk up to${car ? ` (${car.name})` : ''}`)
       if (car) {
-        await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2, x = c.x + Math.cos(side) * 30, z = c.z + Math.sin(side) * 30; Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)), pitch: -0.1 }); e.me.walk(true) }, car)
+        await page.evaluate((c) => { const e = globalThis.engine; e.me.walk(false); const side = c.heading + Math.PI / 2, x = c.x + Math.cos(side) * 24, z = c.z + Math.sin(side) * 24; Object.assign(e.pose, { x: x / 10, z: z / 10, y: e.ground(x / 10, z / 10) + 2, yaw: Math.atan2(-Math.cos(side), Math.sin(side)), pitch: -0.1 }); e.me.walk(true) }, car)
         const woke = await page.waitForFunction(() => globalThis.engine.alive.near !== null, null, { timeout: 30_000 }).then(() => true, () => false)
         // Watch the waking car's body over 1.5 s on rAF to verify it stays planted at its drawn stance with no jump (#147).
         const motion = woke ? await page.evaluate((c) => new Promise((resolve) => {

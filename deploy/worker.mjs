@@ -72,8 +72,8 @@ function brotliCopy(url) {
 }
 
 // The road's marks, landmarks and map change only when the realm is rebuilt: a day fresh, then a week in the background.
-const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
-const RELEASE_CACHE = 'public, max-age=31536000, immutable'
+export const BAY_CACHE = 'public, max-age=86400, stale-while-revalidate=604800'
+export const RELEASE_CACHE = 'public, max-age=31536000, immutable'
 
 async function weather(fetchImpl = globalThis.fetch) {
   try {
@@ -136,7 +136,7 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
             return jsonAnswer({ error: 'Cross-origin feedback submission rejected' }, 403)
           }
           const result = await ingestFeedback(request, env, { ctx, fetchImpl: fetcher })
-          return jsonAnswer(result.body, result.status)
+          return jsonAnswer(result.body, result.status, result.headers)
         }
         if (url.pathname === '/api/admin/hotspots') {
           if (!readable && method !== 'PATCH') {
@@ -201,7 +201,10 @@ export function createWorldWorker({ fetchImpl = null, nowSec = () => Math.floor(
         answer.headers.set('Cache-Control', RELEASE_CACHE)
         answer.headers.set('Vary', 'Accept-Encoding')
       }
-      if (bay && (plain.status === 200 || plain.status === 304)) answer.headers.set('Cache-Control', BAY_CACHE)
+      if (bay && (plain.status === 200 || plain.status === 304)) {
+        answer.headers.set('Cache-Control', BAY_CACHE)
+        answer.headers.set('Vary', 'Accept-Encoding')
+      }
       return answer
   }
   return {

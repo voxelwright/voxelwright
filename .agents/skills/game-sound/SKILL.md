@@ -1,13 +1,13 @@
 ---
 name: game-sound
-description: How Voxelwright's engine makes sound (#247), all of it synthesised in an AudioWorklet from patches that are strict data (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
+description: How Voxelwright's engine makes sound (#247), with recorded and generated samples and an AudioWorklet synthesiser for live patches (engine/page/sound/). What makes game sound good, physically informed synthesis (modes, strings, noise beds), the patch form a model writes, the loudness ceiling, how it is checked without ears, AudioWorklet on iOS Safari, and what is not verified. Load before changing engine/page/sound/, adding a sound to the engine, or asking a model for a patch. The old home's sound (samples, babble) is `web-audio-voice`.
 ---
 
 # Sound in the engine
 
 > **Changed by #715 (December 5, 2026), read `engine-sim`.** With Settings → Engine sound → Simulated or `?engines=sim` (Shared by default until it sounds real), each combustion car plays its own engine, rendered by engine-sim into rpm/load loops and played by `dsp.ts` `EngineLoops` (worklet `village-engine`, chosen by `engine/page/sound/sim-engine.ts`); the shared `engine`/`engine_high` beds and the synth engine are silent while it sounds.
 >
-> **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX now play from the pre-generated AI pack (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
+> **Changed by #267 (November 29, 2026), read `google-ai-audio` for the AI sample/music layer.** Built-in place music, FM car radio stations, ambient/vehicle beds, and built-in SFX play from the sample manifest (`engine/page/sound/ai.ts`) when `engine/page/sound/ai/manifest.json` is present (Lyria 3 for music/radio, fal.ai ElevenLabs SFX v3 for beds/SFX). The AudioWorklet synth documented below still runs playable instruments, custom realm-rule patches/modes, and the `?audio=synth` fallback.
 >
 > **Changed by #410 (November 14, 2026), read `sound-judge` first.** The music now plays at 0.95 (not half) through a
 > compressor on its bus and measures about -26 to -21 LUFS; rain is wash and drops, not mostly hiss; steps have a low
@@ -18,6 +18,8 @@ Version 7, November 14, 2026 (music, instruments, model-written sounds, a rule's
 Verified on the installed Chrome (headless, macOS, M1 Pro, 44.1 kHz device) and Playwright's WebKit build on the same Mac.
 **No iPhone has played it yet** (see Limits). Nobody who wrote it has heard it: every claim about how a thing
 sounds is a measurement or a principle, and is marked as such.
+
+The recorded world mix (#648, #1206) uses player-body contact events for footsteps and landings. Landing speed comes from physics replies, including the final interval that makes contact. Humidity and ground type select the step. The environmental one-shots (passing cars, trams, trains and freight trucks, dog barks, thunder) wait for a sample and stay quiet if it has yet to decode. `environment.ts` uses time, terrain, nearby pedestrians, pier locations and nearby falling water to choose the ambience (`amb_city`, `amb_city_night`, `amb_crowd`, `amb_playground`, `amb_park`, `amb_night`, `amb_boat`, `amb_water`), and `ai.ts` blends `tire_gravel` over `tire` when sliding off-road (`SET.roadRough`). Its sampled beds start on demand and release their sources after fading out. Use `node engine/test/ai-audio.mjs --local-packs` for playback from the finished game's asset bundle and `node engine/sound/packs/build-world.mjs --local --verify` for the rendered clips.
 
 ## Sources, and how far each was read
 
@@ -44,7 +46,7 @@ output, not by the source.
 
 ## What makes it good, as built
 
-1. **No two blows alike.** Nothing is a recording, so nothing repeats: the grit in a touch is fresh noise, and
+1. **No two synthesized blows alike.** The grit in a synthesized touch is fresh noise, and
    the page varies size and force by about 10% a blow (`world.ts`). The check renders two blows and requires
    them to differ.
 2. **Layers.** A patch is a touch, a body that rings, an optional rush of air and optional pieces going on
@@ -79,10 +81,7 @@ The default vehicle acoustics path (`?acoustics=0` disables it) feeds driven bed
   `village-voice`; in Node `new Synth(rate).render(l, r)` gives the same samples. Messages: `define`, `notes`
   (twelve float64 each: frame, patch, pitch, size, force, held, left, right, low-pass, room, bus, piece), `set`,
   `hush`, and for a named held note `release`, `glide` and `place`.
-- `sound.ts`: the context, the unlock, `play(patch, {at, force, size, reach, ...})`, `listen(eye, yaw)`,
-  `hear(at)`. `kinds.ts`: the world's own patches, by the core's materials. `world.ts`: what the page tells
-  (tools, blasts, the solver's words, a frame) turned into plays and bed levels. `tap.ts`: a worklet that
-  copies what passes it, for checks and clips. `lab.html`: every sound, played by hand.
+- `sound.ts`: the context, the unlock (`pointerup`, `touchend`, `click`, `keydown`, plus `statechange` interruption recovery), `visibilitychange`/`pagehide`/`freeze` suspend, Master/SFX/Music/Mute bus scaling (`audio-prefs.ts`), `play(patch, {at, force, size, reach, ...})`, `listen(eye, yaw)`, `hear(at)`. `kinds.ts`: the world's own patches, by the core's materials. `world.ts`: what the page tells (tools, blasts, elevated/on-foot steps via `onFoot`, water plunge splash, unified street/police/player `policeSiren` sources, `setPaused(true)` combat/cleave/held-loop cleanup, the solver's words, a frame) turned into plays and bed levels. `tap.ts`: a worklet that copies what passes it, for checks and clips. `lab.html`: every sound, played by hand.
 
 ## Music (`page/sound/music/`)
 
@@ -341,7 +340,7 @@ whether the mix is right. The owner chose recorded foley over synthesised wood a
 - Nothing is occluded: a wall between does not dull a sound. Nothing is Doppler-shifted: the pass-by whoosh
   (below) is a played sweep, not a shift of the passing thing's own sound. The room is one small reverb for
   everywhere.
-- Residents' steps, doors other than a driven car's, and water that flows make no sound yet. A driven vehicle does: engine,
+- Residents' footsteps and most building doors remain silent. Falling water has a distance-based bed. A driven vehicle has engine,
   tyre and road beds (`world.ts` `drive`, with `boost` setting `SET.turboBoost`), one-shot foley (`carEvent`: door,
   start, shift, pop, landing), a horn, the cabin and the radio (below).
 - A struck string has no double decay and at most twelve partials; plate, lump and cup mode ratios are our
@@ -365,6 +364,9 @@ Refresh when a phone has played it, when the core reports impacts, or when a che
 - With `as` a rule names a sound and puts it on an actor, a person or a living thing. It is plugin state (every one
   of them, each time one changes), so a page that joins later has them. The page places each every frame where it
   shows its maker (`presence.where`, the ear for oneself, `alive.where` for a living thing).
+- A held recording is `holdSample(patch)`: it loops the manifest entry's `loop` points until `release`, and returns 0
+  when the cue has none loaded, so hold the synth then. Only the car horn has them (`sustain` in
+  `engine/sound/packs/world-cues.mjs`).
 - A held one (pipe, horn, whistle, engine, a blown or rubbed patch) is one named tone on the world's bus, moved by
   `place` in the synthesiser (left, right, dullness, room, loudness against how it began; eased a fifth a block). A
   rule's new pitch or force is reached over a third of a second, because a rule speaks twice a second.

@@ -12,6 +12,7 @@ import type { EngineFrame } from '../feature-registry.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { First } from '../first.ts'
+import { footGroundAt } from '../foot-ground.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { VehicleHero } from '../hero-vehicle.ts'
 import { tell } from '../host.ts'
@@ -21,6 +22,7 @@ import type { SharedLent } from '../lent.ts'
 import type { Link } from '../link.ts'
 import type { Living, Making, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
+import { onForecourt } from '../auto-stores.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask } from '../mover.ts'
 import type { Neighborhood, PlacesPayload } from '../neighborhood.ts'
@@ -32,6 +34,7 @@ import type { Puffs } from '../puffs.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
+import { hexToPaint } from '../paint.ts'
 import type { RobotaxiModel } from '../robotaxi.ts'
 import type { CarKind } from '../save.ts'
 import type { Signs } from '../signs.ts'
@@ -59,6 +62,7 @@ export type Kept = Omit<Making, 'low' | 'cells' | 'fine'> & {
   looks?: KeptLook[]
   heroMesh?: VehicleHero['descriptor']
   heroCharts?: VehicleHero['charts']
+  heroRestBox?: VehicleHero['restBox']
   mechanical?: unknown
   heroWheels?: unknown
   heroSubMeshes?: unknown
@@ -74,6 +78,7 @@ export interface SignPassesResult {
 }
 
 export interface StreetKeptDeps {
+  readonly onPlayerCollision: (speed: number, at: readonly number[], inVehicle: boolean) => void
   readonly query: URLSearchParams
   readonly far: Link | null
   readonly core: Core
@@ -128,6 +133,7 @@ export interface StreetKeptDeps {
   readonly nearPicture: Promise<void>
   readonly afterNearPaint: Promise<void>
   readonly afterDissolve: Promise<void>
+  readonly storefrontPlacement: NonNullable<import('../neighborhood.ts').NeighborhoodOptions['placementFor']>
   readonly getHour: () => number | null
   readonly getSoloSimTime: () => number
   readonly getFov: () => number
@@ -163,7 +169,7 @@ export interface StreetKeptController {
   readonly carKinds: WeakMap<Thing, CarKind>
   streetMeshOn(): boolean
   setStreetMesh(on: boolean): void
-  decodeKept(file: string, m: Kept, paint?: number, matte?: boolean): Promise<Omit<Making, 'low'>>
+  decodeKept(file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>>
   kerbside(x: number, z: number, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   kerbSpotOf(k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   nextFrame(): Promise<void>
@@ -198,7 +204,23 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
+  if (folk) {
+    // Per-foot ground sampler for skinned characters (#1078): resolves discrete 1-voxel road camber/kerb/terrace steps
+    // across a character's stance width without snapping onto overhead awnings or dropping under bridges/interiors.
+    folk.footGround = (x, z, refY) => footGroundAt(core, x, z, refY)
+  }
+  const propPush: [number, number, number] = [0, 0, 0]
+  me.footPushOut = (x, y, z, radius, out) => {
+    const car = streetLife?.pushOutFoot(x, y, z, radius, out)
+    const prop = neighborhood?.pushOutPlayer(x + (car?.[0] ?? 0), y, z + (car?.[2] ?? 0), radius, propPush)
+    if (!prop) return car ?? null
+    out[0] = (car?.[0] ?? 0) + prop[0]
+    out[1] = 0
+    out[2] = (car?.[2] ?? 0) + prop[2]
+    return out
+  }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
+  const storesWanted = !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0'
 
   // ── A realm run alone (#450, local.ts) ─────────────────────────────────
   // Its living things come from a kept library: each a plain file beside the page (sf/kept.mjs), set down where the
@@ -213,22 +235,55 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     return out
   }
 
-  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false): Promise<Omit<Making, 'low'>> => {
+  const decodeKept = async (file: string, m: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
     // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
-    const palette = (r: Runs) => r.palette.map((kind, i) => {
+    const palette = (r: Runs, keepPolish = !matte) => r.palette.map((kind, i) => {
       if (!kind || r.roles?.[i] !== 'paint') return kind
-      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED_BIT) | (matte ? 0 : POLISHED_BIT)
+      return ((paint ?? kind) & 0xff00) | (kind & 0xff & ~POLISHED_BIT) | (keepPolish ? POLISHED_BIT : 0)
     })
     const body = paint === undefined && !matte ? m.body : { ...m.body, palette: palette(m.body) }
     const cells = unrun(body, m.size[0] * m.size[1] * m.size[2], Int32Array)
-    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
-    const hasCockpitSubMesh = Boolean(m.heroMesh && Array.isArray(m.heroSubMeshes) && m.heroSubMeshes.some(
-      (sub) => Boolean(sub && typeof sub === 'object' && (sub as { slot?: unknown }).slot === 'cockpit'),
-    ))
     const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
-    // Skip decoding & smooth-baking the multi-million-cell interior voxel skin when a hero cockpit sub-mesh renders it (#929).
-    const keptLooks = hasCockpitSubMesh && rawLooks ? rawLooks.filter((f, idx) => !(idx > 0 && f.per > 4)) : rawLooks
-    const fine = keptLooks ? await Promise.all(keptLooks.map(async (f, idx) => {
+    let hero: VehicleHero | undefined
+    if (m.heroMesh && !far) {
+      // Local solo mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
+      let hv = deps.getHeroVehicleMod()
+      if (!hv) {
+        hv = await import('../hero-vehicle.ts')
+        deps.setHeroVehicleMod(hv)
+      }
+      try {
+        // Keep POLISHED_BIT intact when sampling hero factory paint so Satin/Brushed resprays preserve factory colour when no custom colour is chosen (#930).
+        const heroCells = matte ? unrun({ ...m.body, palette: palette(m.body, true) }, m.size[0] * m.size[1] * m.size[2], Int32Array) : cells
+        // Pass undefined paint only when Factory colour is kept without an explicit coat so factory livery & colour stay intact (#930).
+        hero = hv.vehicleHero(m, file, paint === undefined && !respray?.hex ? undefined : {}, heroCells)
+        if (hero && respray) {
+          const [r, g, b] = respray.hex ? hexToPaint(respray.hex) : [0, 0, 0]
+          const finish = respray.finish
+          // Match hero-mesh ALPINE_WHITE when applying a finish-only override to an untinted factory car so
+          // HAS_PAINT_TINT stays enabled instead of falling back to OEM_MATERIALS[id].baseColor (#930).
+          const tint = respray.hex
+            ? [Math.min(r, 0.999), g, b, 1] as const
+            : finish !== null && finish !== undefined && hero.tint === undefined
+              ? [0.80, 0.81, 0.82, 1] as const
+              : hero.tint
+          hero = {
+            ...hero,
+            ...(tint !== undefined ? { tint } : {}),
+            ...(finish !== null && finish !== undefined ? { paintMaterialId: finish } : {}),
+          }
+        }
+        if (hero && !hero.restBox) {
+          const primaryMeta = rawLooks?.[0]
+          if (primaryMeta) {
+            hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
+          }
+        }
+      } catch (error) { console.warn(`${file}: ${String(error)}`) }
+      if (hero) return { ...m, cells, fine: undefined, hero }
+    }
+    const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
+    const fine = rawLooks ? await Promise.all(rawLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
       // Decode high-res fine vehicle cells & faces off the main thread so boot/landing never stalls (#129).
       const decoded = await askSmoother({ runs: f.runs, kinds: polished, size: f.size, cells: true }).catch(() => ({ key: 0 } as FaceAnswer))
@@ -236,17 +291,6 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
       return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
     })) : undefined
-    let hero: VehicleHero | undefined
-    // A paint laid over its roles (the Valet's) is none of its variants: the car's livery comes off.
-    if (m.heroMesh) {
-      let hv = deps.getHeroVehicleMod()
-      if (!hv) {
-        hv = await import('../hero-vehicle.ts')
-        deps.setHeroVehicleMod(hv)
-      }
-      try { hero = hv.vehicleHero(m, file, paint === undefined ? undefined : {}, fine?.[0]?.cells) }
-      catch (error) { console.warn(`${file}: ${String(error)}`) }
-    }
     return { ...m, cells, fine, hero }
   }
 
@@ -378,8 +422,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       const junctionsFile = streetCfg.junctions
       const life = streetOf({
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
-        noParking: garagesWanted ? (x, z) => isBeforeGarageDoor(x / M, z / M) : undefined,
+        noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
         fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+        pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
         facePool,
         heroRenderer: loadHeroRenderer,
@@ -397,6 +442,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
           window.dispatchEvent(new CustomEvent('voxelwright:nearmiss', { detail: info }))
           deps.getRacing()?.nearMiss()
         },
+        onPlayerCollision: deps.onPlayerCollision,
         onCrash: (info) => {
           debris.spark(info.at, Math.round(12 + info.force * 20), { speed: 80 + info.force * 65, lasts: 0.55 + info.force * 0.35, size: 0.18 + info.force * 0.06 })
           smoke.glint(info.at, 4 + info.force * 6)
@@ -413,6 +459,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
             }
           }
         },
+        onPass: (at, kmh, kind) => deps.getEars()?.environment.pass(at, kmh, kind),
         onHorn: (info) => {
           deps.getEars()?.trafficHorn(info.at, info.annoyed)
         },
@@ -424,6 +471,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         },
         onWaymoNear: (info) => {
           deps.getEars()?.waymoNear(info)
+        },
+        onEmergencySiren: (info) => {
+          deps.getEars()?.policeSiren(info, 'street')
         },
       })
       streetLife = life
@@ -440,6 +490,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       hour: () => deps.getHour() ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,
+      placementFor: deps.storefrontPlacement,
+      playerFeet: () => me.feet?.at ?? null,
       keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
     })).then((n) => {
       neighborhood = n

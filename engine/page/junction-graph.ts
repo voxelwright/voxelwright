@@ -9,6 +9,8 @@
 
 // ── File format (VJG1, written by junction_graph.write_junctions) ─────────────────────────────────────────────────
 
+import { fetchStored } from './stored.ts'
+
 export const J_TUNNEL = 1
 export const J_BRIDGE = 2
 export const J_ALLEY = 4
@@ -243,7 +245,7 @@ export function loadJunctionGraph(url: string | URL, waitMs = JUNCTIONS_WAIT_MS)
   const key = String(url)
   let load = junctionLoads.get(key)
   if (!load) {
-    load = fetch(key, { signal: AbortSignal.timeout(waitMs) }).then(async (r) => {
+    load = fetchStored(key, { signal: AbortSignal.timeout(waitMs) }).then(async (r) => {
       if (!r.ok) throw new Error(`junction graph: ${key} answered ${r.status}`)
       return readJunctionGraph(await r.arrayBuffer())
     })

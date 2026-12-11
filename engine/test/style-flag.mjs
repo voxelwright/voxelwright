@@ -51,8 +51,32 @@ check('defaultSkyControls: the switch off is today\'s values; style=c takes the 
     nightHorizon: [0.03, 0.045, 0.085],
     nightFill: 1,
     nightOvercast: [0.4, 0.43, 0.48],
+    fogBankBreakup: 0,
+    fogBankReach: 0,
+    fogBankWarm: 0,
+    fogBankCloudCover: 0,
+    bayWaterStyle: 0,
+    foliageClean: 0,
   })
   assert.equal(styleMod.defaultSkyControls('c'), styleMod.STYLE_C_SKY_CONTROLS)
+})
+
+check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with the switch off, at night and without a bank (#1160)', () => {
+  const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS
+  assert.equal(styleMod.fogBankDayAmount(off, 0.78, 1), 0, 'day amount switch off')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.78, 0), 0, 'day amount at night')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.04, 1), 0, 'day amount without bank')
+  assert.equal(styleMod.fogBankDayAmount(c, 0.78, 1), 1, 'day amount on daytime bank')
+  assert.equal(styleMod.fogBankWarmAmount(off, 0.02, 0.78, 1), 0, 'switch off')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 0), 0, 'night (no daylight)')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.6, 0.78, 1), 0, 'high sun')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.04, 1), 0, 'golden-hour haze is not a bank')
+  assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
+})
+
+check('march-shade water fallback matches cs_refl_trace skyWaterBasePhys under Style C (#1159, #1160)', () => {
+  const shadeSrc = readFileSync(join(here, 'page/march-shade.ts'), 'utf8')
+  assert.match(shadeSrc, /skyWaterBasePhys\(safe\)/, 'march-shade must evaluate skyWaterBasePhys past water reflection trace cutoff so no seam crosses the bay')
 })
 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
@@ -65,6 +89,8 @@ check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the
   assert.equal(low.horizonWhiten, 0); assert.equal(low.clearCloudCover, 0); assert.equal(low.atmoHazeFloor, 0.65); assert.equal(low.visibleSkyGain, 1); assert.equal(low.reflectedSkyWhiten, 0)
   assert.equal(low.fogLowLying, c.fogLowLying, 'a low fog bank holds at any sun height (dawn)')
   assert.deepEqual([...low.nightZenith], [...c.nightZenith], 'the night sky is the style\'s at any fade (#1117)'); assert.equal(low.nightFill, c.nightFill)
+  assert.equal(low.bayWaterStyle, c.bayWaterStyle, 'Style C Bay water holds at any sun height (day-gated in shader)')
+  assert.equal(low.foliageClean, c.foliageClean, 'Style C clean foliage holds at any sun height')
   const mid = styleMod.fadeSkyControls(c, 0.5, out)
   assert.ok(mid.rayleighScale[2] > 1 && mid.rayleighScale[2] < c.rayleighScale[2] && mid.horizonWhiten > 0 && mid.horizonWhiten < c.horizonWhiten, 'in between at k=0.5')
 })
@@ -332,6 +358,9 @@ async function captureMarcher(search) {
       reflectedSkyGain: 0.9,
       skyShExposure: 1.32,
       aerialExposure: 0.84,
+      reflectedSkyWhiten: 0.4,
+      bayWaterStyle: 0.25,
+      foliageClean: 0.75,
       skyLutBlend: 1,
       dayFade: 1,
     })
@@ -379,7 +408,7 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
 })
 
 check('switch-off and ?style=c default uniform writes match main defaults bit-for-bit', () => {
-  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 } = offRun.constants
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = offRun.constants
   for (const [label, run] of [['default', offRun], ['style=c', styleCRun]]) {
     const { globalsF32, shadeExtraF32 } = run.defaultDraw
     assert.ok(globalsF32, `${label}: globals written`)
@@ -396,11 +425,16 @@ check('switch-off and ?style=c default uniform writes match main defaults bit-fo
       [baseF32, baseF32, baseF32, baseF32],
       `${label}: ShadeExtra.skyExposures equals base skyExposure bit-for-bit across all 4 lanes`,
     )
+    assert.deepEqual(
+      Array.from(shadeExtraF32.slice(SHADE_EXTRA_SKY_REFLECT_F32, SHADE_EXTRA_SKY_REFLECT_F32 + 3)),
+      [0, 0, 0],
+      `${label}: ShadeExtra.skyReflect.xyz defaults to [0, 0, 0] when omitted`,
+    )
   }
 })
 
 check('decoupled custom knobs move all 4 uniform channels independently', () => {
-  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32 } = offRun.constants
+  const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = offRun.constants
   const { globalsF32, shadeExtraF32 } = offRun.customDraw
   const near = (a, b, msg) => assert.ok(Math.abs(a - b) < 1e-5, `${msg}: got ${a}, want ${b}`)
   near(globalsF32[GLOBALS_SKY_GAIN_F32 + 0], 0.65, 'Globals.skyGain.x = visibleSkyGain')
@@ -413,6 +447,9 @@ check('decoupled custom knobs move all 4 uniform channels independently', () => 
   near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 1], 1.2 * 0.9, 'skyExposures.y = reflectedSkyExposure')
   near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2], 1.32, 'skyExposures.z = skyShExposure')
   near(shadeExtraF32[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3], 0.84, 'skyExposures.w = aerialExposure')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_REFLECT_F32 + 0], 0.4, 'skyReflect.x = reflectedSkyWhiten')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_REFLECT_F32 + 1], 0.25, 'skyReflect.y = bayWaterStyle')
+  near(shadeExtraF32[SHADE_EXTRA_SKY_REFLECT_F32 + 2], 0.75, 'skyReflect.z = foliageClean')
 })
 
 check('generated WGSL wires each decoupled channel and reduces to main exact expressions at defaults', () => {

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createActions, DEFAULT_ACTIONS, formatKeyCode, isValidBindCode, KEYBINDS_PREF, unregisteredDefaultLetters } from '../page/actions.ts'
-import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
+import { activeHudMode, computeCoverage, createEventQueue, DEFAULT_SHOOTER_PREFS, DEFAULT_UI_ACCESS, EXPERIMENTAL_DRIVER_CAM_KEY, EXPERIMENTAL_TOOLS_KEY, findOverlaps, getHudMode, HUD_SLOTS, isWorstData, listHudModes, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, SHOOTER_PREFS_KEY, spreadToCrosshairGapPx, UI_ACCESS_PREF, WORST_DATA } from '../page/hud-shell.ts'
 import { DEFAULT_MOUSE_PREFS, loadMousePrefs, MOUSE_PREFS_KEY, MOUSE_YAW_DEG, mouseDeltaRad, saveMousePrefs, zoomSensitivityScale } from '../page/input.ts'
 import { PREFS } from '../page/save.ts'
 import { here } from './kit.mjs'
@@ -155,6 +155,10 @@ check('Settings console matches e.code === Escape, yields to Phone OS, hides .fo
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-left,\s*0px\)[^}]*env\(safe-area-inset-right,\s*0px\)/)
   assert.match(rui, /#realm\s*>\s*#realm-sky\.sky\s*\{[^}]*env\(safe-area-inset-top,\s*0px\)[^}]*env\(safe-area-inset-bottom,\s*0px\)/)
   assert.doesNotMatch(rui, /max-block-size:\s*calc\(100dvh\s*-\s*\d+px\)/)
+  assert.match(rui, /<div class="esc-field esc-experimental">[\s\S]*?<h2>Experimental<\/h2>[\s\S]*?acc-experimental-tools[\s\S]*?acc-experimental-driver-cam/)
+  const lw = read('page/main/living-wiring.ts')
+  assert.match(lw, /loadExperimentalDriverCam\(\)/)
+  assert.doesNotMatch(lw, /seat:\s*query\.get\('seat'\)\s*!==\s*'0'/)
 })
 
 check('direct-launched docked Radio closes Phone OS instead of stranding players on Phone Home', () => {
@@ -181,7 +185,7 @@ check('hardware-v2.css exports all 4 finishes, >=44px hitboxes, and reduced-tran
 })
 
 check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue retirement', () => {
-  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1']) {
+  for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
   const playHudTs = read('page/play-hud.ts')
@@ -207,6 +211,33 @@ check('actions.ts formats glyphs across keyboard, touch, and gamepad', () => {
   assert.equal(isValidBindCode('Escape'), false)
   assert.equal(isValidBindCode('MetaLeft'), false)
   assert.equal(isValidBindCode('KeyZ'), true)
+})
+
+check('Unstuck preserves saved bindings and falls back to an unused key', () => {
+  const storage = memStorage()
+  const original = { vehicle: 'Backslash', 'dyn:offer': 'BracketLeft' }
+  storage.setItem(KEYBINDS_PREF, JSON.stringify(original))
+  const store = createActions(storage)
+  assert.equal(store.codeOf('vehicle'), 'Backslash')
+  assert.equal(store.codeOf('unstuck'), 'BracketRight')
+  assert.equal(store.rebind('unstuck', 'BracketLeft').ok, false)
+  assert.deepEqual(JSON.parse(storage.getItem(KEYBINDS_PREF)), original)
+  store.registerDynamic({ id: 'another-offer', label: 'Another offer', defaultCode: 'BracketRight' })
+  assert.equal(store.codeOf('unstuck'), 'Quote')
+  assert.deepEqual(store.rebind('unstuck', 'F7'), { ok: true })
+  assert.equal(createActions(storage).codeOf('unstuck'), 'F7')
+  store.reset()
+  assert.equal(store.codeOf('unstuck'), 'Backslash')
+})
+
+check('selecting the current Unstuck fallback saves it as the chosen key', () => {
+  const storage = memStorage()
+  storage.setItem(KEYBINDS_PREF, JSON.stringify({ vehicle: 'Backslash' }))
+  const store = createActions(storage)
+  assert.equal(store.codeOf('unstuck'), 'BracketLeft')
+  assert.deepEqual(store.rebind('unstuck', 'BracketLeft'), { ok: true })
+  store.reset('vehicle')
+  assert.equal(createActions(storage).codeOf('unstuck'), 'BracketLeft')
 })
 
 check('actions.ts rebinds, swaps same-scope conflicts, persists, and resets cleanly', () => {
@@ -486,6 +517,12 @@ check('Mouse m_yaw sensitivity, zoom ratio, crosshair gap, and opt-in hitmarker 
   assert.equal(es.getItem(EXPERIMENTAL_TOOLS_KEY), 'true')
   saveExperimentalTools(false, es)
   assert.equal(loadExperimentalTools(es), false)
+  assert.equal(loadExperimentalDriverCam(es), false)
+  saveExperimentalDriverCam(true, es)
+  assert.equal(loadExperimentalDriverCam(es), true)
+  assert.equal(es.getItem(EXPERIMENTAL_DRIVER_CAM_KEY), 'true')
+  saveExperimentalDriverCam(false, es)
+  assert.equal(loadExperimentalDriverCam(es), false)
 })
 
 check('createEventQueue preserves higher-priority alerts when full', () => {
@@ -524,9 +561,9 @@ check('findOverlaps and computeCoverage handle collisions, touching edges, clipp
 check('uiAccess prefs round-trip, clamp scale, and recover from invalid payloads', () => {
   const s = memStorage()
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)
-  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false }, s)
+  saveUiAccess({ scale: 1.9, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true }, s)
   assert.deepEqual(loadUiAccess(s), {
-    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false,
+    scale: 1.35, vision: 'deuteranopia', captions: true, reducedMotion: true, reducedTransparency: true, clickSfx: false, frame16x9: true,
   })
   s.setItem(UI_ACCESS_PREF, '{"scale":"bad","vision":"alien"}')
   assert.deepEqual(loadUiAccess(s), DEFAULT_UI_ACCESS)

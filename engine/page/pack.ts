@@ -8,6 +8,7 @@
 //   [8..8+L]  JSON object mapping relative member path -> [byteOffset, byteLength]
 //   [8+L..]   concatenated raw member payloads
 
+import { fetchStored } from './stored.ts'
 import { releaseBuffer } from './wasm.ts'
 
 export interface PackConfig {
@@ -42,6 +43,8 @@ interface CachedPack {
   pinned: boolean
 }
 const packCache = new Map<string, CachedPack>()
+/** Pack URLs previously downloaded and later evicted by `evictPacks()` due to device memory limits. */
+const evictedPacks = new Set<string>()
 let maxCachedPacks = 24
 let maxCachedBytes = 128 << 20
 let cachedBytes = 0
@@ -74,11 +77,15 @@ export function setPackBudget(packs: number, bytes: number): void {
 
 function evictPacks(): void {
   while (packCache.size > maxCachedPacks || (packCache.size > 1 && cachedBytes > maxCachedBytes)) {
-    const oldest = packCache.entries().next().value
-    if (!oldest) break
-    const [url, entry] = oldest
+    let victim: [string, CachedPack] | null = null
+    for (const pair of packCache) {
+      if (!pair[1].pinned && pair[1].readers === 0) { victim = pair; break }
+    }
+    if (!victim) break
+    const [url, entry] = victim
     cachedBytes -= entry.bytes
     packCache.delete(url)
+    evictedPacks.add(url)
     entry.evicted = true
     tryReleasePack(entry)
   }
@@ -123,7 +130,7 @@ function acquirePack(url: string, pin: boolean): CachedPack | null {
     evicted: false,
     pinned: pin,
   }
-  const p = fetch(url).then(async (r) => {
+  const p = fetchStored(url).then(async (r) => {
     if (!r.ok) return null
     const buf = await r.arrayBuffer()
     const bytes = new Uint8Array(buf)
@@ -147,6 +154,7 @@ function acquirePack(url: string, pin: boolean): CachedPack | null {
     return map
   }).catch(() => null)
   entry.promise = p
+  evictedPacks.delete(url)
   packCache.set(url, entry)
   p.then((m) => {
     if (!m && packCache.get(url) === entry) {
@@ -177,7 +185,125 @@ export async function readPackedBytes(packUrl: string, member: string): Promise<
   } finally {
     entry.readers--
     tryReleasePack(entry)
+    if (entry.readers === 0 && !entry.evicted) evictPacks()
   }
+}
+
+async function readPackedBytesForSignal(packUrl: string, member: string, signal?: AbortSignal | null): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError')
+  const pending = readPackedBytes(packUrl, member)
+  if (!signal) return pending
+  let onAbort: (() => void) | null = null
+  let settled = false
+  try {
+    return await new Promise<Uint8Array<ArrayBuffer> | null>((resolve, reject) => {
+      onAbort = () => {
+        if (settled) return
+        settled = true
+        void pending.then((bytes) => { if (bytes) releaseBuffer(bytes.buffer) }, () => {})
+        reject(signal.reason ?? new DOMException('aborted', 'AbortError'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      pending.then((bytes) => {
+        if (settled) return
+        settled = true
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) {
+          if (bytes) releaseBuffer(bytes.buffer)
+          reject(signal.reason ?? new DOMException('aborted', 'AbortError'))
+        } else {
+          resolve(bytes)
+        }
+      }, (err) => {
+        if (settled) return
+        settled = true
+        if (onAbort) signal.removeEventListener('abort', onAbort)
+        reject(err)
+      })
+    })
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+const PACK_CONTENT_TYPES: Record<string, string> = {
+  '.json': 'application/json',
+  '.png': 'image/png',
+}
+const packContentType = (member: string): string => {
+  const dot = member.lastIndexOf('.')
+  return dot >= 0 ? (PACK_CONTENT_TYPES[member.slice(dot)] ?? 'application/octet-stream') : 'application/octet-stream'
+}
+
+/** Resolves `packs/cars.pack` beside a release's `cars/` folder, or null when packing is disabled or unconfigured. */
+export function carsPackUrlFor(carsFolder: string | URL | null | undefined, packs: PackConfig | null | undefined): string | null {
+  if (!PACKS_ENABLED || !carsFolder || !packs?.cars) return null
+  const base = new URL(String(carsFolder), typeof location !== 'undefined' ? location.href : undefined)
+  return new URL(packs.cars, new URL('../', base)).href
+}
+
+/**
+ * Returns a `fetch`-compatible reader that serves plain GETs directly under `folderUrl` from `packUrl`
+ * (`<memberPrefix>/<file>`) whenever packing is enabled and the member is present, falling back to `fallback`
+ * (`fetchStored`) otherwise (#1112). Aborting `init.signal` rejects this caller without aborting the shared pack fetch.
+ */
+export function createPackFetch(
+  packUrl: string | null,
+  folderUrl: string | URL | null | undefined,
+  memberPrefix: string,
+  fallback: (url: string, init?: RequestInit) => Promise<Response> = fetchStored,
+): (url: string, init?: RequestInit) => Promise<Response> {
+  if (!PACKS_ENABLED || !packUrl || !folderUrl) return fallback
+  const base = new URL(String(folderUrl), typeof location !== 'undefined' ? location.href : undefined)
+  const basePath = base.pathname.endsWith('/') ? base.pathname : `${base.pathname}/`
+  const prefix = memberPrefix.endsWith('/') ? memberPrefix : `${memberPrefix}/`
+  return async (url: string, init?: RequestInit): Promise<Response> => {
+    if (init?.method && init.method !== 'GET') return fallback(url, init)
+    const signal = init?.signal
+    if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError')
+    const resolved = new URL(url, typeof location !== 'undefined' ? location.href : undefined)
+    if (resolved.origin === base.origin && !resolved.search && resolved.pathname.startsWith(basePath)) {
+      const rel = resolved.pathname.slice(basePath.length)
+      if (rel && !rel.includes('/') && !rel.includes('..')) {
+        // If this pack was already downloaded and later evicted under a tight device memory budget (phone/tablet),
+        // fall back to fetching the single small member instead of re-fetching/re-decoding the whole pack (#1112).
+        if (!packCache.has(packUrl) && evictedPacks.has(packUrl)) {
+          return fallback(url, init)
+        }
+        const member = `${prefix}${rel}`
+        const bytes = await readPackedBytesForSignal(packUrl, member, signal)
+        if (signal?.aborted) {
+          if (bytes) releaseBuffer(bytes.buffer)
+          throw signal.reason ?? new DOMException('aborted', 'AbortError')
+        }
+        if (bytes) {
+          const response = new Response(bytes, {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': packContentType(member) },
+          })
+          // `new Response(BufferSource)` copies `bytes` per Fetch spec; free the transient slice immediately.
+          releaseBuffer(bytes.buffer)
+          return response
+        }
+      }
+    }
+    if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError')
+    return fallback(url, init)
+  }
+}
+
+/**
+ * A `fetch`-compatible reader for a release's `cars/` assets (JSONs, `.hms` meshes, `.png` surface masks):
+ * reads from `packs/cars.pack` whenever packing is enabled and the member is packed, falling back to `fallback`
+ * (`fetchStored`) otherwise (#1112).
+ */
+export function carsPackFetch(
+  carsFolder: string | URL | null | undefined,
+  packs: PackConfig | null | undefined,
+  fallback: (url: string, init?: RequestInit) => Promise<Response> = fetchStored,
+): (url: string, init?: RequestInit) => Promise<Response> {
+  return createPackFetch(carsPackUrlFor(carsFolder, packs), carsFolder, 'cars', fallback)
 }
 
 const parseQueue: (() => void)[] = []
@@ -221,6 +347,7 @@ export async function readPackedJson<T>(packUrl: string, member: string): Promis
   } finally {
     entry.readers--
     tryReleasePack(entry)
+    if (entry.readers === 0 && !entry.evicted) evictPacks()
   }
 }
 

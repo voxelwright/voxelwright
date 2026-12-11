@@ -1,14 +1,21 @@
 // The asphalt look's WGSL as written (#810), without a GPU: its names are not ones WGSL reserves, its helpers carry the
 // asph prefix so it can sit inside march-shade.ts, every function has one exit and no loop, the world's cells are wrapped
 // in integers before any float sees them, its lattices divide the wrap (no seam), its numbers stay in the look's ranges,
-// and its crack field forms zero closed topological loops across a 256x256 San Francisco road tile.
-// test/wgsl-dawn-check.mjs compiles it in Chrome's WebGPU.
+// and its crack field forms zero closed topological loops across a 256x256 San Francisco road tile. Style C's value step
+// (#1082) is checked the same way: the two builds differ by one constant, the WGSL is run against its CPU mirror, and
+// the step cleans the bake's per-cell speckle, settles the road inside worn asphalt's albedo, keeps paint, stays
+// monotone and darkens a soaked road. Style C's wet-night mirror (#1082 part 2, asphaltWetWgsl) is checked likewise: one
+// constant apart from the default build, an identity there, by day, dry and off asphalt; its scalar helpers run as
+// JavaScript against their CPU mirrors; a reflection no brighter than the sky is dimmed and a light is not; and every
+// place the wet roughness is worked out (march-shade's mirror, march-trace's classifier and tracer) goes through it.
+// test/wgsl-dawn-check.mjs compiles the page's build in Chrome's WebGPU.
 //
 //   node engine/test/asphalt-look.mjs
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { ASPHALT, ASPHALT_LOOK_WGSL, asphaltCrackFade, asphaltCrackMask } from '../page/asphalt-look.ts'
+import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
+import { palette } from '../page/palette.ts'
 
 // WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
 const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
@@ -24,7 +31,9 @@ require resource restrict self set shared sizeof smooth snorm static static_asse
 target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized
 use using varying virtual volatile wgsl where with writeonly yield half far sample`.split(/\s+/))
 
-const code = ASPHALT_LOOK_WGSL.replace(/\/\/[^\n]*/g, '')
+const strip = (w) => w.replace(/\/\/[^\n]*/g, '')
+const code = strip(asphaltLookWgsl(true))
+const plainCode = strip(asphaltLookWgsl(false))
 /** Each function's name, parameters and body, by brace matching. */
 const fns = [...code.matchAll(/fn\s+(\w+)\s*\(([^)]*)\)\s*->\s*\w+\s*\{/g)].map((m) => {
   let depth = 1, i = m.index + m[0].length
@@ -177,4 +186,224 @@ test('march-shade does not micro-bevel asphalt carriageway terraces (prevents br
   const m = marchShade.match(/let\s+canBevel\s*=\s*([^;]+);/)
   assert.ok(m, 'canBevel definition found in march-shade.ts')
   assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
+})
+
+test('Style C is one constant: the default build is the same WGSL with the branch switched off', () => {
+  assert.equal(ASPHALT_LOOK_WGSL, asphaltLookWgsl(false), 'Node has no ?style=c, so the page constant is the default build')
+  assert.match(plainCode, /const asphStyleC: bool = false;/)
+  assert.match(code, /const asphStyleC: bool = true;/)
+  const a = plainCode.split('\n'), b = code.split('\n')
+  assert.equal(a.length, b.length, 'same lines')
+  const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
+  assert.deepEqual(diff, [['const asphStyleC: bool = false;', 'const asphStyleC: bool = true;']], 'only the switch differs')
+  const look = fns.find((f) => f.name === 'asphaltLook').body
+  assert.match(look, /if \(asphStyleC\) \{ base = baseAlbedo \* asphStyleScale\(lumBase, wetness, up, sharp\); \}/, 'the style scales the albedo only')
+  assert.doesNotMatch(look, /asphStyleC[^\n]*(?:rough|tilt|res\.n)/, 'roughness and the normal do not depend on the style')
+})
+
+/** asphStyleScale's WGSL body run as JavaScript, with WGSL's built-ins, so the GPU's numbers are checked, not a copy's. */
+function wgslStyleScale() {
+  const f = fns.find((x) => x.name === 'asphStyleScale')
+  assert.ok(f, 'asphStyleScale is defined')
+  const params = [...f.params.matchAll(/(\w+)\s*:/g)].map((m) => m[1])
+  assert.deepEqual(params, ['lumIn', 'wetness', 'up', 'sharp'])
+  const body = f.body.replace(/\blet\b/g, 'const')
+  assert.doesNotMatch(body, /\b(?:vec\d|f32|u32|i32|select)\b/, 'scalar arithmetic only (what the mirror can run)')
+  const lib = `const max = Math.max, abs = Math.abs, log2 = Math.log2, pow = Math.pow;
+    const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+    const mix = (a, b, t) => a * (1 - t) + b * t;
+    const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t) };`
+  return new Function(...params, lib + body)
+}
+
+const PIVOT = ASPHALT.stylePivot
+const grey = (i) => { const p = palette(); return asphaltLum([p[i * 4], p[i * 4 + 1], p[i * 4 + 2]]) }
+
+test("Style C's WGSL and its CPU mirror agree, and its numbers are written into the shader", () => {
+  const gpu = wgslStyleScale()
+  for (const r of [0.2, 0.5, 0.62, 0.7, 0.75, 0.9, 1, 1.1, 1.25, 1.4, 1.5, 1.7, 2, 4]) {
+    for (const wet of [0, 0.03, 0.3, 0.6, 1]) {
+      for (const up of [0, 0.5, 1]) {
+        for (const sharp of [0.1, 1, 1.8, 3, 8]) {
+          const l = r * PIVOT
+          assert.ok(Math.abs(gpu(l, wet, up, sharp) - asphaltStyleScale(l, wet, up, sharp)) < 2e-4, `ratio ${r} wet ${wet} up ${up} sharp ${sharp}`)
+        }
+      }
+    }
+  }
+  for (const v of [ASPHALT.stylePivot, ASPHALT.styleValue, ASPHALT.styleSpeckle, ASPHALT.styleSpeckleFrom, ASPHALT.styleSpeckleSpan, ASPHALT.styleBandIn, ASPHALT.styleBandOut, ASPHALT.styleWetDark]) {
+    assert.ok(code.includes(v.toFixed(4)), `${v} is written into the WGSL`)
+  }
+})
+
+test("Style C's pivot is the bake's measured road grey (bay.rs MEASURED_ASPHALT, palette grey 9)", () => {
+  const bay = readFileSync(new URL('../core/src/bay.rs', import.meta.url), 'utf8')
+  const m = bay.match(/const MEASURED_ASPHALT: u8 = (\d+);/)
+  assert.ok(m, 'MEASURED_ASPHALT found in bay.rs')
+  const measured = grey(Number(m[1]))
+  assert.ok(Math.abs(measured - PIVOT) / measured < 0.005, `pivot ${PIVOT} is grey ${m[1]}'s luminance ${measured.toFixed(4)}: if the bake's grey moves, move the pivot`)
+})
+
+test('Style C settles the bare road under the bake\'s grey, at plausible asphalt; paint keeps its value', () => {
+  // The bake's grey 9 (0.135) is paler than Lagarde's worn asphalt (0.12; fresh is 0.04, rendering skill rule 11), and
+  // the artbook's road sits a step under its pavement (W-01). How far under is the GPU pass's to tune (styleValue).
+  for (const sharp of [0.2, 8]) {
+    const road = PIVOT * asphaltStyleScale(PIVOT, 0, 1, sharp)
+    assert.ok(road < PIVOT * 0.97 && road >= 0.04, `Style C road ${road.toFixed(4)} under the bake's ${PIVOT} and at least 0.04 (sharp ${sharp})`)
+  }
+  // White and pale-grey paint (greys 1..4) and anything a lane line brightens past the band keep their value, dry or wet.
+  for (const i of [1, 2, 3, 4]) for (const wet of [0, 1]) assert.equal(asphaltStyleScale(grey(i), wet), 1, `grey ${i} wet ${wet} is paint`)
+  assert.equal(asphaltStyleScale(PIVOT * 2 ** ASPHALT.styleBandOut, 1), 1, 'from the band out, nothing changes')
+  // Off the road's top (up 0), nothing changes.
+  for (const r of [0.5, 1, 1.3]) assert.equal(asphaltStyleScale(PIVOT * r, 1, 0), 1)
+})
+
+test("Style C cleans paint()'s per-cell speckle on the road to well under half its spread", () => {
+  // The bake's grey under march.ts paint()'s asphalt terms: per-cell own (+-0.07), 40 cm blot (+-0.028), 1.6 m worn
+  // (+-0.135) and 2.5 cm flecks (+-0.045, +0.12 on one in 25): about +-25% around the measured grey.
+  let s = 12345
+  const rnd = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296)
+  const before = [], after = []
+  for (let i = 0; i < 20000; i++) {
+    const speck = rnd() - 0.5
+    const v = 1 + ((rnd() - 0.5) * 0.4 + (rnd() - 0.5) * 0.16) * 0.35 + (rnd() - 0.5) * 1.5 * 0.18 + speck * 0.09 + (speck > 0.46 ? 0.12 : 0)
+    const l = PIVOT * Math.max(v, 0.2)
+    before.push(l); after.push(l * asphaltStyleScale(l, 0, 1, 8))
+  }
+  const cov = (a) => { const m = a.reduce((x, y) => x + y) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length) / m }
+  const [b, a] = [cov(before), cov(after)]
+  assert.ok(b > 0.07, `the synthetic road is speckled like paint() (${b.toFixed(3)})`)
+  assert.ok(a <= 0.45 * b, `speckle spread ${b.toFixed(3)} -> ${a.toFixed(3)} (at most 45% of it)`)
+  assert.ok(a >= 0.25 * b, `some variation stays: a road is not a flat fill (${a.toFixed(3)})`)
+  // Where a cell is under a pixel the step is the even value step alone: the spread is the bake's.
+  const far = before.map((l) => l * asphaltStyleScale(l, 0, 1, 0.5))
+  assert.ok(Math.abs(cov(far) - b) < 0.02 * b, `far off the spread is left to the footprint (${cov(far).toFixed(3)})`)
+})
+
+test("Style C's step keeps brightness order: a lighter pixel never comes out darker, dry or wet, near or far", () => {
+  for (const sharp of [0.2, 1.5, 8]) {
+    for (const wet of [0, 0.3, 1]) {
+      let last = -1
+      for (let r = 0.2; r <= 4; r *= 1.004) {
+        const out = r * PIVOT * asphaltStyleScale(r * PIVOT, wet, 1, sharp)
+        assert.ok(out >= last - 1e-9, `monotone at ratio ${r.toFixed(3)} wet ${wet} sharp ${sharp}`)
+        last = out
+      }
+    }
+  }
+})
+
+test('a lane line thinner than a pixel keeps its contrast over the road far off; near the eye its fringe hardens', () => {
+  const p = palette()
+  const road = (sharp) => PIVOT * asphaltStyleScale(PIVOT, 0, 1, sharp)
+  for (const i of [2, 59]) { // marks.ts: white is palette 2, yellow 59
+    const paint = asphaltLum([p[i * 4], p[i * 4 + 1], p[i * 4 + 2]])
+    for (const c of [0.02, 0.05, 0.1, 0.2]) {
+      const l = PIVOT + c * (paint - PIVOT)
+      const before = l / PIVOT - 1
+      const far = (l * asphaltStyleScale(l, 0, 1, 0.2)) / road(0.2) - 1
+      assert.ok(far >= before - 1e-9, `palette ${i}, ${c * 100}% paint far off: +${(before * 100).toFixed(1)}% stays (+${(far * 100).toFixed(1)}%)`)
+      const near = (l * asphaltStyleScale(l, 0, 1, 8)) / road(8) - 1
+      assert.ok(near > 0, `palette ${i}, ${c * 100}% paint near: still brighter than the road (+${(near * 100).toFixed(1)}%)`)
+    }
+  }
+})
+
+test("a soaked road's bare asphalt darkens (porous binder), a dry or drizzled one does not", () => {
+  for (const r of [0.6, 0.8, 1, 1.2]) {
+    const dry = asphaltStyleScale(r * PIVOT, 0), soaked = asphaltStyleScale(r * PIVOT, 1)
+    assert.ok(Math.abs(soaked / dry - ASPHALT.styleWetDark) < 1e-9, `ratio ${r}: soaked keeps ${ASPHALT.styleWetDark} of dry`)
+    assert.equal(asphaltStyleScale(r * PIVOT, 0.05), dry, 'wetness up to 0.05 is dry')
+  }
+  assert.ok(ASPHALT.styleWetDark >= 0.6 && ASPHALT.styleWetDark <= 0.8, 'wet darkening stacks on the mirror path (26-42%): keep it moderate')
+})
+
+// ── Style C wet night (#1082 part 2) ──
+const wetCode = strip(asphaltWetWgsl(true))
+const wetPlain = strip(asphaltWetWgsl(false))
+const wetFns = [...wetCode.matchAll(/fn\s+(\w+)\s*\(([^)]*)\)\s*->\s*\w+\s*\{/g)].map((m) => {
+  let depth = 1, i = m.index + m[0].length
+  for (; depth && i < wetCode.length; i++) depth += wetCode[i] === '{' ? 1 : wetCode[i] === '}' ? -1 : 0
+  return { name: m[1], params: m[2], body: wetCode.slice(m.index + m[0].length, i - 1) }
+})
+/** A scalar wet helper's WGSL body run as JavaScript (asphWetStyleC and stuff as given). */
+function wgslWet(name, styleC) {
+  const f = wetFns.find((x) => x.name === name)
+  assert.ok(f, `${name} is defined`)
+  const params = [...f.params.matchAll(/(\w+)\s*:/g)].map((m) => m[1])
+  const body = f.body.replace(/\blet\b/g, 'const').replace(/\bvar\b/g, 'let').replace(/(\d)u\b/g, '$1')
+    .replace(/\basphWetStyleC\b/g, String(styleC)).replace(/==/g, '===')
+  assert.doesNotMatch(body, /\b(?:vec\d|f32|u32|i32|select)\b/, `${name}: scalar arithmetic only`)
+  const lib = `const max = Math.max, min = Math.min;
+    const clamp = (x, a, b) => Math.min(Math.max(x, a), b);
+    const mix = (a, b, t) => a * (1 - t) + b * t;
+    const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t) };`
+  return new Function(...params, lib + body)
+}
+
+test('Style C wet night is one constant: the default build differs only by the switch, and the page builds the default in Node', () => {
+  assert.equal(ASPHALT_WET_WGSL, asphaltWetWgsl(false))
+  const a = wetPlain.split('\n'), b = wetCode.split('\n')
+  const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
+  assert.deepEqual(diff, [['const asphWetStyleC: bool = false;', 'const asphWetStyleC: bool = true;']], 'only the switch differs')
+  assert.doesNotMatch(ASPHALT_WET_WGSL, /undefined|NaN|\$\{|@group|@binding|\bg\./, 'numbers only, no bindings (the caller passes g.day)')
+  const unprefixed = wetFns.map((f) => f.name).filter((n) => !n.startsWith('asphWet'))
+  assert.deepEqual(unprefixed, [], 'helpers are asphWet-prefixed')
+})
+
+test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the style off, by day, dry or off asphalt', () => {
+  const on = wgslWet('asphWetNight', true), off = wgslWet('asphWetNight', false)
+  for (const stuff of [2, 6, 7]) for (const wet of [0, 0.3, 1]) for (const day of [0, 0.1, 0.25, 0.5, 1]) {
+    assert.ok(Math.abs(on(stuff, wet, day) - asphaltWetNight(true, stuff, wet, day)) < 1e-9, `stuff ${stuff} wet ${wet} day ${day}`)
+    assert.equal(off(stuff, wet, day), 0, 'default build: always 0')
+    assert.equal(asphaltWetNight(false, stuff, wet, day), 0)
+  }
+  assert.equal(asphaltWetNight(true, 6, 0, 0), 0, 'dry road (clear night): nothing changes')
+  assert.equal(asphaltWetNight(true, 6, 1, 0.5), 0, 'by day: nothing changes')
+  assert.equal(asphaltWetNight(true, 7, 1, 0), 0, 'pavement: nothing changes')
+  assert.equal(asphaltWetNight(true, 6, 1, 0), 1, 'soaked asphalt at night: all of it')
+  const gain = wgslWet('asphWetGain', true)
+  for (let r = 0; r <= 6; r += 0.05) assert.ok(Math.abs(gain(r) - asphaltWetGain(r)) < 1e-9, `gain at ${r.toFixed(2)}`)
+  const rough = wgslWet('asphWetRough', true), lift = wgslWet('asphWetMirrorLift', true), own = wgslWet('asphWetOwn', true)
+  for (const r of [0.045, 0.24, 0.84]) assert.equal(rough(r, 0), r, 'wn 0: roughness unchanged')
+  for (const m of [0, 0.3, 1]) for (const p of [0, 0.5, 1]) assert.equal(own(m, p, 0), 1 - m, 'wn 0: the default mix(own, seen, m) share')
+  for (const m of [0, 0.3, 0.9]) assert.equal(own(m, 1, 1), 1 - m, 'a puddle covers the road as before')
+  assert.ok(own(0.4, 0, 1) > 1 - 0.4 && own(0.4, 0, 1) <= 1, 'between puddles the lamp sheens keep more, never more than all')
+  assert.equal(lift(1, 0.3, 0), 0, 'wn 0: no mirror lift')
+  for (const v of [ASPHALT.styleWetSky, ASPHALT.styleWetLit, ASPHALT.styleWetLitFrom, ASPHALT.styleWetLitTo, ASPHALT.styleWetSat, ASPHALT.styleWetRough, ASPHALT.styleWetMirror, ASPHALT.styleWetOwnKeep, ASPHALT.styleWetNightFrom, ASPHALT.styleWetNightTo]) {
+    assert.ok(ASPHALT_WET_WGSL.includes(v.toFixed(4)), `${v} is written into the shader`)
+  }
+})
+
+test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, NR-03)', () => {
+  // A reflection as bright as the open overcast sky (or haze, or dimmer) is what lifted the soaked road to a flat
+  // grey-brown: it keeps under a third. One clearly brighter (a lamp, a neon sign, a lit window) keeps all of itself.
+  // A sky miss is its own reference (ratio 1); the split pass's whitened reflected sky can still be ~1.3x the visible
+  // sky where a traced hit compares against it, so the lit band starts clear of that.
+  assert.ok(ASPHALT.styleWetLitFrom >= 1.45, 'the lit band starts clear of the reflected/visible sky mismatch')
+  for (const r of [0, 0.5, 0.8, 1, 1.2, 1.45]) assert.ok(asphaltWetGain(r) <= 0.35, `ratio ${r}: the sky's share ${asphaltWetGain(r).toFixed(3)} <= 0.35`)
+  for (const r of [ASPHALT.styleWetLitTo, 5, 20]) assert.equal(asphaltWetGain(r), 1, `ratio ${r}: a light keeps all of itself`)
+  // Energy: no reflection comes out brighter than what it reflects, so a puddle never outshines the lamp in it.
+  for (let r = 0; r <= 40; r += 0.05) assert.ok(asphaltWetGain(r) <= 1 + 1e-12, `gain at ${r.toFixed(2)} is at most 1`)
+  // Brightness order is kept: a brighter reflection never comes out darker.
+  let last = -1
+  for (let r = 0; r <= 8; r += 0.01) { const out = r * asphaltWetGain(r); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}`); last = out }
+  // The mirror is sharper and stronger than the default wet road's (0.24 roughness and 0.24 mirror between puddles).
+  assert.ok(ASPHALT.styleWetRough < 0.14, 'sharp enough to trace unblurred (rough < 0.14)')
+  assert.ok(ASPHALT.styleWetMirror > 0.24 && ASPHALT.styleWetMirror <= 0.6, 'between puddles: stronger, still not a puddle')
+  // Clear night is a dry road: weather 0 means localWet 0, so the draft's clear-night road floor cannot move.
+  assert.ok(ASPHALT.styleWetNightTo <= 0.5, 'by day the default wet road is kept')
+})
+
+test('every place the wet mirror roughness is worked out goes through asphWetRough (one GGX lobe, one denoiser)', () => {
+  const shade = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const trace = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+  const sites = (src) => [...src.matchAll(/mix\(mix\((\w+), 0\.24, (?:wp\.)?localWet\), 0\.045, (?:wp\.)?puddle\)/g)].map((m) => src.slice(Math.max(0, m.index - 14), m.index))
+  const shadeSites = sites(shade), traceSites = sites(trace)
+  assert.equal(shadeSites.length, 1, 'march-shade: the inline mirror')
+  assert.equal(traceSites.length, 2, 'march-trace: classifyPixel and cs_refl_trace')
+  for (const s of [...shadeSites, ...traceSites]) assert.match(s, /asphWetRough\($/, `wrapped in asphWetRough: ...${s}`)
+  assert.match(shade, /\$\{ASPHALT_WET_WGSL\}/, 'march-shade includes the helpers')
+  assert.match(trace, /\$\{ASPHALT_WET_WGSL\}/, 'march-trace includes the helpers')
+  assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
 })

@@ -11,6 +11,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
+import { fetchStored, WIRE_HEADER } from './stored.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -67,7 +68,7 @@ export const bayFile = (name: string) => `${BASE}${name}`
  * How this context reads what a release names (sf/release.md): `fetch` in a page. The world's process (world.mjs,
  * `hold`) reads files on disk and an address's copies kept on disk with the same calls, through this.
  */
-let get: (url: string | URL, init?: RequestInit) => Promise<Response> = (url, init) => fetch(url, init)
+let get: (url: string | URL, init?: RequestInit) => Promise<Response> = fetchStored
 /** Told of each object of a release that came and passed its checks (the world's process keeps an address's on disk). */
 let passed: (url: string, body: ArrayBuffer) => void = () => {}
 /** Whether this context fetches its own tiles (a page, the world's process) or asks the page for them (a worker). */
@@ -194,7 +195,7 @@ export const START: [number, number] | null = there ? [there.x, there.z] : WORLD
 /** `?bay=earth`: nothing baked from lidar is used, only what is made from the planet's data. */
 const BAKED = asked === '1' && FRAME === '10n4250'
 
-interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
+interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_load_staged(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
 export interface Level { size: number; gstep: number }
@@ -245,11 +246,11 @@ const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.cry
  * that then stalls held whatever waited on it for good (`share`'s metadata, so a worker never got its tiles' port).
  */
 async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout): Promise<T> {
-  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetch(url))
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetchStored(url))
   const ac = new AbortController()
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
-    fetch(url, { signal: ac.signal }).then(read).then(
+    fetchStored(url, { signal: ac.signal }).then(read).then(
       (v) => { clearTimeout(timer); resolve(v) },
       (e) => { clearTimeout(timer); reject(e) },
     )
@@ -1465,13 +1466,16 @@ export function overheadWires(x: number, z: number, radius: number): readonly nu
 export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
 const verifiedTiles = new Set<string>()
-function markVerified(url: string, bytes: number, sha256: string) {
+// The service worker keeps what came over the wire: the stored `.br` copy when stored.ts read one (its `X-VW-Wire`), else
+// the plain address (#1113).
+const wireOf = (answer: Response | null, url: string) => answer?.headers?.get(WIRE_HEADER) ?? url
+function markVerified(url: string, bytes: number, sha256: string, wire = url) {
   if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
   verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
-  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url, bytes, sha256 }) } catch {}
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: wire, bytes, sha256 }) } catch {}
 }
-function evictCorruptAsset(url: string) {
-  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url }) } catch {}
+function evictCorruptAsset(wire: string) {
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: wire }) } catch {}
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -1490,6 +1494,7 @@ const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
 
 let cookWorker: Worker | null = null
+let cookBridgesSent = false
 let cookSeq = 0
 let cookFailures = 0
 let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -1506,6 +1511,7 @@ function scheduleCookIdle() {
     if (cooking.size === 0 && cookWorker) {
       cookWorker.terminate()
       cookWorker = null
+      cookBridgesSent = false
     }
   }, 5000)
 }
@@ -1513,6 +1519,7 @@ function stopCookWorker(reason: string) {
   clearCookIdle()
   const w = cookWorker
   cookWorker = null
+  cookBridgesSent = false
   if (w) { try { w.terminate() } catch {} }
   const err = new Error(reason)
   for (const job of cooking.values()) job.reject(err)
@@ -1545,12 +1552,20 @@ function ensureCookWorker(): Worker | null {
       stopCookWorker('bay cook worker failed')
     }
     cookWorker = w
+    cookBridgesSent = false
     return w
   } catch {
     cookFailures = 3
     return null
   }
 }
+/** True only for fine L0 `BAY1` packs (`gstep == 10 && tstep == 5`) where `level_street_mounds` runs (#1115). */
+function isFineBay1(b: TileBuffer | null): boolean {
+  if (!b || b.byteLength < 64) return false
+  const dv = new DataView(b, 0, 36)
+  return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
+}
+
 /**
  * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
  * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
@@ -1558,12 +1573,25 @@ function ensureCookWorker(): Worker | null {
  */
 async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
   if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
+  const needsBridges = isFineBay1(raw)
+  // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
+  // tiles must never wait on the bridge download (#1115).
+  const bridges = needsBridges ? await surveyedBridges().catch(() => null) : null
   const w = ensureCookWorker()
   if (!w) return stripWires ? stripWireFixtures(raw) : raw
   const id = ++cookSeq
   return new Promise<ArrayBuffer>((resolve, reject) => {
     cooking.set(id, { resolve, reject })
     try {
+      if (needsBridges && !cookBridgesSent) {
+        if (bridges && bridges.byteLength > 0) {
+          // Copy into a fresh transferable ArrayBuffer (surveyedBridges may return SharedArrayBuffer on isolated pages).
+          const copy = new Uint8Array(bridges.byteLength)
+          copy.set(new Uint8Array(bridges))
+          w.postMessage({ bridges: copy.buffer }, [copy.buffer])
+        }
+        cookBridgesSent = true
+      }
       w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
     } catch (err) {
       cooking.delete(id)
@@ -1711,7 +1739,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         } else if (!found.sha256) {
           tally.bytes += body.byteLength
           return body
@@ -1732,13 +1760,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           if ((sum ?? found.sha256) === found.sha256) {
             tally.bytes += body.byteLength
             if (sum) {
-              markVerified(found.url, found.bytes, found.sha256)
+              markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
               passed(found.url, body)
             }
             return body
           }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         }
       }
     } catch {
@@ -1982,21 +2010,35 @@ export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
 }
 
 const surveyWait = new WeakMap<object, Promise<void>>()
+const bridgesWait = new WeakMap<object, Promise<void>>()
 /** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
 export const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
+/** Resolves once deferred `bridges.bin` installation has settled for `core`, independent of `kerbs.bin` (#1115). */
+const bridgesReady = (core: object): Promise<void> => bridgesWait.get(core) ?? Promise.resolve()
+
+function applyKerbs(core: Core, kerbs: TileBuffer | null): void {
+  if (!opened.includes(core) || !kerbs || !core.bay_kerbs) return
+  const at = core.bay_room(kerbs.byteLength)
+  wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
+  if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+}
+
+function applyBridges(core: Core, bridges: TileBuffer | null): void {
+  if (!opened.includes(core) || !bridges || !core.bay_bridges) return
+  const at = core.bay_room(bridges.byteLength)
+  wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
+  if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
+}
 
 function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
-  if (!opened.includes(core)) return
-  if (kerbs && core.bay_kerbs) {
-    const at = core.bay_room(kerbs.byteLength)
-    wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
-    if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+  let kerbErr: unknown = null
+  try {
+    applyKerbs(core, kerbs)
+  } catch (err) {
+    kerbErr = err
   }
-  if (bridges && core.bay_bridges) {
-    const at = core.bay_room(bridges.byteLength)
-    wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
-    if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
-  }
+  applyBridges(core, bridges)
+  if (kerbErr) throw kerbErr
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
@@ -2018,8 +2060,16 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // themselves come later, for the march alone (`marks`).
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
   if (opts?.deferSurvey && owns) {
-    const pending = Promise.all([kerbsP, bridgesP]).then(([kerbs, bridges]) => { applySurvey(core, kerbs, bridges) })
+    const bDone = bridgesP
+      .then((bridges) => { applyBridges(core, bridges) })
+      .catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
+    const kDone = kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
+    const pending = Promise.all([kDone, bDone]).then(() => {})
     pending.catch(() => {})
+    // Wait for the initial `bridges.bin` install attempt before ingesting raw fine `BAY1` fallback tiles;
+    // `bay.rs` skips `level_street_mounds` whenever `bridges.bin` was missing or invalid, so a missing or
+    // truncated survey safely disables repair without permanently blocking fine tile loads (#1115).
+    bridgesWait.set(core, bDone)
     surveyWait.set(core, pending)
   } else {
     const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
@@ -2103,8 +2153,9 @@ const surveyedBridges = () => (bridging ??= (
  */
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
-// Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
-export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
+// Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
+// the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.
+export const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {
@@ -2127,13 +2178,14 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
 }
 
 /** Has a core take a pack. False where there is none to take: a tile that is all sea. */
-function take(core: Core, body: TileBuffer | null): boolean {
+function take(core: Core, body: TileBuffer | null, mode?: 'staged'): boolean {
   if (!body || !body.byteLength) return false
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
   const at = core.bay_room(bytes.length)
   wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
-  if (core.bay_load() < 0) throw new Error('a tile this core does not read')
+  const loaded = mode === 'staged' ? core.bay_load_staged() : core.bay_load()
+  if (loaded < 0) throw new Error('a tile this core does not read')
   return true
 }
 
@@ -2145,8 +2197,8 @@ const yieldAfterFrame = (): Promise<void> => new Promise<void>((r) => {
 })
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
-  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
+function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean, mode?: 'staged'): Promise<boolean> {
+  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body, mode) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
     if (!stillWanted()) return
@@ -2160,7 +2212,7 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
       if (!stillWanted()) return
     }
     const t0 = performance.now()
-    out = take(core, body)
+    out = take(core, body, mode)
     lastMainTakeAt = performance.now()
     streamHeld(HELD['bay take'], lastMainTakeAt - t0)
   })
@@ -2179,8 +2231,8 @@ let clock = 0
  * Until it resolves the core answers water there. A place no tile knows stays water. Resolves false where a tile
  * that should be there did not come: what was made from it is water there, and is to be made again later.
  */
-export async function need(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number): Promise<boolean> {
-  return (await ground(core, x0, z0, x1, z1, cell, within)) === null
+export async function need(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, mode?: 'staged'): Promise<boolean> {
+  return (await ground(core, x0, z0, x1, z1, cell, within, undefined, mode)) === null
 }
 /** The tiles a box of cells `cell` wide needs, by key, and where each starts. */
 const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, size: number) => {
@@ -2195,7 +2247,7 @@ const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, s
  * every tile it waited on stays waited on (never let go) after it resolves, until `unpin`: what was asked is done on
  * the ground it waited for, however long it then waits its turn.
  */
-export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[]): Promise<Unheld | null> {
+export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[], mode?: 'staged'): Promise<Unheld | null> {
   if (!STREAM) return null
   const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.pageKeep : toldKeep
   const level = cell <= 8 ? 0 : cell <= 16 ? 1 : 2, { size, gstep } = levels[level]
@@ -2246,8 +2298,17 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
           }
+          // Raw fine L0 `BAY1` fallback tiles run `level_street_mounds` inside `bay_load`, so wait for `bridges.bin`
+          // independently of `kerbs.bin`; coarse L1/L2 and cooked `BAYC` tiles ingest immediately (#1115).
+          if (isFineBay1(b)) {
+            await bridgesReady(core)
+            if (mine!.get(key) !== entry) {
+              if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+              return false
+            }
+          }
           const pace = owns && mine!.size > 4
-          const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
+          const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry, mode)
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)

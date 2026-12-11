@@ -217,6 +217,8 @@ struct VolumetricCloudsParams {
   uvScaleInvAlloc: vec4f,
   // x: enabled (> 0), y: strength (default 1.0), zw: activeCloudSize
   flags: vec4f,
+  // x: cloudMinAltKm, y..w: reserved
+  extra: vec4f,
 }
 
 // Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2
@@ -263,6 +265,16 @@ fn compositeVolumetricClouds(sky: vec3f, uv: vec2f) -> vec3f {
   let cloud = sampleVolumetricClouds(uv);
   return sky * cloud.a + cloud.rgb;
 }
+
+// Horizon-faded sky-miss cloud composite used inline inside march-shade.ts (#1182).
+fn compositeVolumetricCloudsSky(sky: vec3f, uv: vec2f, camAltKm: f32, rdY: f32) -> vec3f {
+  var cloud = sampleVolumetricClouds(uv);
+  if (camAltKm < volCloudsParams.extra.x) {
+    let elevFade = smoothstep(0.004, 0.065, rdY);
+    cloud = vec4f(cloud.rgb * elevFade, mix(1.0, cloud.a, elevFade));
+  }
+  return sky * clamp(cloud.a, 0.0, 1.0) + max(cloud.rgb, vec3f(0.0));
+}
 `
 
 // Stratified Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16 frames
@@ -277,7 +289,7 @@ const BAYER_OFFSETS: readonly (readonly [number, number])[] = [
 
 // Uniform layout sizes (16-byte aligned).
 const CLOUD_UNIFORM_BYTES = 352
-const COMPOSITE_UNIFORM_BYTES = 32
+const COMPOSITE_UNIFORM_BYTES = 48
 
 function ceilDiv(a: number, b: number): number {
   return Math.max(1, Math.ceil(a / b))
@@ -2094,6 +2106,8 @@ export async function createVolumetricClouds(
       cf[5] = strength
       cf[6] = cloudW
       cf[7] = cloudH
+      cf[8] = cloudMinAltKm
+      cf[9] = 0; cf[10] = 0; cf[11] = 0
       device.queue.writeBuffer(compositeUniforms, 0, compositeBacking)
 
       encoder.clearBuffer(macroBuffer)

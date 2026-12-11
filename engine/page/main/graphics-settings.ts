@@ -472,33 +472,55 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     }
   })
 
-  const finishSettingsApply = async (gen: number, startedAt: number, extra: readonly (Promise<unknown> | null)[] = []): Promise<ApplyTierOutcome> => {
+  const finishSettingsApply = async (
+    gen: number,
+    startedAt: number,
+    extra: readonly (Promise<unknown> | null)[] = [],
+    awaitOpeningPasses = true,
+  ): Promise<ApplyTierOutcome> => {
     let failed = false
     const deadline = startedAt + 15_000
-    const withTimeout = <T>(p: Promise<T>): Promise<T | 'timeout'> => {
-      const left = Math.max(0, deadline - performance.now())
+    const withTimeout = <T>(p: Promise<T>, capMs = Infinity): Promise<T | 'timeout'> => {
+      const left = Math.min(capMs, Math.max(0, deadline - performance.now()))
       if (!left) return Promise.resolve('timeout')
-      return Promise.race([p, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), left))])
+      let timer: ReturnType<typeof setTimeout> | undefined
+      return Promise.race([
+        p.finally(() => { if (timer !== undefined) clearTimeout(timer) }),
+        new Promise<'timeout'>((r) => { timer = setTimeout(() => r('timeout'), left) }),
+      ])
+    }
+    if (isLost()) {
+      if (gen === settingsApplyGen) setSettingsApplying(false)
+      return 'failed'
     }
     const pending: Promise<unknown>[] = [
       march.whenWarm(),
       ...extra.filter((p): p is Promise<unknown> => p !== null),
     ]
-    for (const p of getOpeningPasses()) {
-      if (p) pending.push(p)
+    // Only wait on secondary pass openings when the target tier actually enables them (#1272):
+    // switching down to `min` disables volClouds/dynShadows/froxelFog/GI/ReSTIR/TSR, so waiting on
+    // abandoned heavy-tier pass compiles from the previous preset caused `min` to time out on WebKit.
+    if (awaitOpeningPasses) {
+      for (const p of getOpeningPasses()) {
+        if (p) pending.push(p)
+      }
     }
     if (pending.length) {
       const settled = await withTimeout(Promise.allSettled(pending))
       if (settled === 'timeout' || settled.some((r) => r.status === 'rejected')) failed = true
     }
     if (gen !== settingsApplyGen) return 'superseded'
-    // Let one rendered frame submit with the newly warmed pipelines and wait for the GPU queue to drain.
+    if (isLost()) {
+      setSettingsApplying(false)
+      return 'failed'
+    }
+    // Let one rendered frame submit with the newly warmed pipelines and wait briefly for the GPU queue to drain.
     const painted = await withTimeout(waitForPaint())
     if (painted === 'timeout') failed = true
     if (gen !== settingsApplyGen) return 'superseded'
-    if (typeof device.queue.onSubmittedWorkDone === 'function') {
-      const drained = await withTimeout(device.queue.onSubmittedWorkDone().then(() => 'ok' as const, () => 'err' as const))
-      if (drained !== 'ok') failed = true
+    if (!isLost() && typeof device.queue.onSubmittedWorkDone === 'function') {
+      const drained = await withTimeout(device.queue.onSubmittedWorkDone().then(() => 'ok' as const, () => 'err' as const), 4_000)
+      if (drained === 'err' || isLost()) failed = true
     }
     if (gen !== settingsApplyGen) return 'superseded'
     const minWait = 220 - (performance.now() - startedAt)
@@ -634,15 +656,26 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
       || (!isEnvProbeSize(probeSizeAsked) && march.envProbeStats?.size !== targetProbeSize)
     )
 
+    const needsOpeningPasses = Boolean(
+      nextDynShadowsEnabled
+      || nextVolCloudsEnabled
+      || (nextFroxelFogEnabled && !phone && !globalThis.VW_LANDING)
+      || nextGi
+      || nextRestir,
+    )
+
     const applyGpu = (): Promise<unknown> | null => {
       if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : 1
       if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : spec.farDetail
-      if (fastShadeParam === null) march.fastShade = features.fastShade
-      if (autotileParam === null) march.autotile = !features.fastShade
+      // Set `gtao`, `autotile`, `sparseVis`, and `splitRefl` BEFORE `fastShade` (#1272): `set fastShade` immediately
+      // warms `march-shade` using the current `gtao` state, so switching `med -> min` must clear `gtao` first instead
+      // of compiling wasted `FAST_SHADE=1, USE_GTAO=1` pipelines on WebKit's serial Metal queue.
       if (gtaoParam === null) march.gtao = wantVol
+      if (autotileParam === null) march.autotile = !features.fastShade
       march.taaMeta = spec.taaMeta && !features.fastShade
       march.sparseVis = wantGi && !phone
       if (splitReflParam !== '0') march.splitRefl = wantGi && features.mirrors && !phone
+      if (fastShadeParam === null) march.fastShade = features.fastShade
       if (getDynShadowsEnabled() && canWarmNow) ensureDynShadows(spec.dynShadowSize)
       if (getVolCloudsEnabled() && !getVolClouds() && canWarmNow) ensureVolClouds()
       if (getFroxelFogEnabled() && !phone && !globalThis.VW_LANDING && canWarmNow) ensureFroxelFog(spec.froxelDims)
@@ -663,7 +696,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         pendingSettingsApply = false
         try {
           const envResize = applyGpu()
-          return await finishSettingsApply(gen, startedAt, [envResize])
+          return await finishSettingsApply(gen, startedAt, [envResize], needsOpeningPasses)
         } catch (err) {
           if (gen === settingsApplyGen) setSettingsApplying(false)
           getTelemetry()?.event('graphics_apply_failed', { tier, error: err instanceof Error ? err.message.slice(0, 120) : String(err).slice(0, 120) })
@@ -781,30 +814,18 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     isLost,
     setPaused,
     applyAutoTier: (tier, reason) => {
-      // (What detection says; a chosen tier lowered by the settler is not a detection.)
-      const lowering = reason === 'settler' && !choice.autoDetected
-      if (!lowering) autoTier = tier
-      if (reason !== 'manual-probe') {
-        const spec = qualitySpecFor(tier, phone)
-        if (!userSetUpscale && !upscalePinned) setUpscaleMode(hasCompute ? spec.upscale : 'off', false)
-        if (!userSetSharpness && !sharpPinned) taaSharpness = spec.taaSharp && !spec.fastShade ? 0.30 : 0
-        if (!userSetMotionBlur) pacing.setMotionBlur(spec.motionBlur ? 1 : 0, false)
-      }
+      // Hard rule (#1273): only explicit manual Settings Auto-detect may switch quality tiers live.
+      // Any automatic mid-gameplay trigger (`settler`, `resize`, `refresh`) must never recompile shaders or reallocate targets.
+      if (reason !== 'manual-probe') return
+      autoTier = tier
       if (choice.setup === 'custom') return
-      // A tier the player chose that does not hold the rate is lowered for this session; the choice is still kept (#941).
-      if (!choice.autoDetected) {
-        if (lowering) {
-          if (!pendingSettingsApply) lastApply = null
-          choice.lower(tier)
-          return lastApply ?? undefined
-        }
-        return
-      }
+      if (!choice.autoDetected) return
       if (!pendingSettingsApply) lastApply = null
-      choice.autoDetect(reason === 'manual-probe')
+      choice.autoDetect(true)
       return lastApply ?? undefined
     },
     applyLock30: () => { choice.lowerRate(30) },
+    getSessionRate: () => choice.loweredRate,
     notify: (msg) => over.notice(msg, 4500),
     telemetry: (event, data) => getTelemetry()?.event(event, data),
   })

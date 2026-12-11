@@ -100,7 +100,7 @@ async function living(base) {
 /** Asks again every `every` ms until `ok` holds of what comes back, or `ms` pass: what came last. */
 async function until(fn, ok, ms, every = 500) { const t0 = clock(); let v; for (;;) { v = await fn(); if (ok(v) || clock() - t0 > ms) return v; await wait(every) } }
 /** A hand-written car's cells as an ask (page/living.ts `car`), lying at `low`, under an id. */
-function carAsk(by, id, low) {
+function carAsk(by, id, low, extraControls = {}) {
   const c = car(low), rows = []
   for (let y = 0; y < c.size[1]; y++) for (let z = 0; z < c.size[2]; z++) for (let x = 0; x < c.size[0];) {
     const k = c.cells[x + c.size[0] * (z + c.size[2] * y)]
@@ -111,7 +111,7 @@ function carAsk(by, id, low) {
     x = x1
   }
   const mid = [low[0] + 21, low[1], low[2] + 9]
-  return { by, edit: [1, rows.length / 5, ...rows], release: [low[0] - 2, low[1] + 1, low[2]], wait: true, thing: { id, name: 'car', wish: '', at: mid, size: c.size, facing: 'east', controls: { scheme: c.controls, motor: c.motor } } }
+  return { by, edit: [1, rows.length / 5, ...rows], release: [low[0] - 2, low[1] + 1, low[2]], wait: true, thing: { id, name: 'car', wish: '', at: mid, size: c.size, facing: 'east', controls: { scheme: c.controls, motor: c.motor, ...extraControls } } }
 }
 
 try {
@@ -283,8 +283,29 @@ try {
     const first = await serve('/dev/null', ['--world', file, '--release', address, '--release-cache', join(scratch, 'kept-living-1'), '--ground-wait', '3000', '--tiles-most', '16', '--most', '8'])
     started.push(first)
     await send(first.url, 'join', { by: 'ines', at: [fx, fz] })
-    const made = [await send(first.url, 'ask', carAsk('ines', 'car-a', [fx - 20, g + 2, fz - 60])), await send(first.url, 'ask', carAsk('ines', 'car-b', [fx - 20, g + 2, fz + 60]))]
+    const heroSha = 'a'.repeat(64)
+    const carBControls = {
+      hero: { descriptor: { version: 1, url: `/sf/kept/${heroSha}.hms`, sha256: heroSha, byteLength: 4096 } },
+      husk: { id: 'toro_furia_60', pack: 'toro_furia_60' },
+    }
+    const made = [
+      await send(first.url, 'ask', carAsk('ines', 'car-a', [fx - 20, g + 2, fz - 60])),
+      await send(first.url, 'ask', carAsk('ines', 'car-b', [fx - 20, g + 2, fz + 60], carBControls)),
+    ]
     check(made.every((m) => m.status === 202 && /"alive":true/.test(m.text)), `two cars are made far from the arrival, where someone stands (${made.map((m) => m.text.slice(0, 40))})`)
+    // Strike car-b so it accumulates durable STRUCK vehicle damage before sleeping and restarting (#1151).
+    await wait(600)
+    await send(first.url, 'ask', { by: 'ines', ball: { from: [fx + 62, g + 6, fz + 69], speed: [-180, 0, 0], radius: 3, kind: 12 }, wait: true })
+    const beforeSleep = await until(
+      () => json(first.url, '/world/things').then((ts) => ts.find((t) => t.id === 'car-b')),
+      (t) => (t?.controls?.damage?.rev ?? 0) > 0 && (t?.controls?.damage?.impacts?.length ?? 0) > 0,
+      8000,
+      250,
+    )
+    check(
+      (beforeSleep?.controls?.damage?.impacts?.length ?? 0) > 0 && beforeSleep?.controls?.hero?.descriptor?.sha256 === heroSha && beforeSleep?.controls?.husk?.id === 'toro_furia_60',
+      `car-b recorded durable STRUCK damage (rev=${beforeSleep?.controls?.damage?.rev}, impacts=${beforeSleep?.controls?.damage?.impacts?.length}) alongside HMS1/HSK1 refs before sleep`,
+    )
     await send(first.url, 'leave', { by: 'ines' })
     const slept = await until(() => living(first.url), (l) => !l.get('car-a') && !l.get('car-b'), 15_000)
     check(!slept.get('car-a') && !slept.get('car-b'), `once nobody is near they sleep: no body in the world (${[...slept]})`)
@@ -311,7 +332,16 @@ try {
     const stood = await until(() => living(again.url), (l) => l.get('car-b') > 0, 25_000)
     stop = true; await juno2
     const things = await json(again.url, '/world/things')
-    check(stood.get('car-b') > 0 && !stood.has('car-a') && !things.some((t) => t.id === 'car-a') && things.some((t) => t.id === 'car-b'), `the other stands once its ground has come (${Math.round(clock() - t0)} ms after someone came; ${[...stood]}), and the one taken out is gone`)
+    const carBAfter = things.find((t) => t.id === 'car-b')
+    check(stood.get('car-b') > 0 && !stood.has('car-a') && !things.some((t) => t.id === 'car-a') && !!carBAfter, `the other stands once its ground has come (${Math.round(clock() - t0)} ms after someone came; ${[...stood]}), and the one taken out is gone`)
+    check(
+      (carBAfter?.controls?.damage?.rev ?? 0) >= (beforeSleep?.controls?.damage?.rev ?? 1)
+        && (carBAfter?.controls?.damage?.impacts?.length ?? 0) >= (beforeSleep?.controls?.damage?.impacts?.length ?? 1)
+        && JSON.stringify(carBAfter?.controls?.damage?.impacts?.[0]) === JSON.stringify(beforeSleep?.controls?.damage?.impacts?.[0])
+        && carBAfter?.controls?.hero?.descriptor?.sha256 === heroSha
+        && carBAfter?.controls?.husk?.id === 'toro_furia_60',
+      `car-b kept durable damage (rev=${carBAfter?.controls?.damage?.rev}, impacts=${carBAfter?.controls?.damage?.impacts?.length}) and HMS1/HSK1 refs across sleep/wake and restart`,
+    )
     slow.delete(`tiles/0/${fKey}.bay`)
     again.stop()
   })
