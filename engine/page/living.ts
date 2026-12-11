@@ -2183,6 +2183,7 @@ export function living(o: {
         }
         glassCache.set(g.kinds, w.glass)
         remeshWorn(w, g.kinds, w.size, surface)
+        releaseBuffer(g.mask.buffer)
       }
     }
 
@@ -2632,6 +2633,7 @@ export function living(o: {
         const offset = turned(t.rot, [fx / w.per, fy / w.per, fz / w.per])
         o.fx?.shatterGlass?.([t.at[0] + offset[0], t.at[1] + offset[1], t.at[2] + offset[2]], Math.min(1, t.speed / 95))
       }
+      releaseBuffer(g.mask.buffer)
     }
     return windows
   }

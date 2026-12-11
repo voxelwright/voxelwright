@@ -47,7 +47,7 @@ import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
 import type { Born } from './told.ts'
 import { chance, type Shock } from './residents.ts'
-import { createNavWarm, warmNav } from './nav-warm.ts'
+import { createNavWarm, warmNav, WARM_TILES, WARM_TILES_PHONE } from './nav-warm.ts'
 import { buildSignalAxes, createWalkGraph, cycleAt, DEFAULT_RING_CAPS, hourly, lightFor, phaseOf, phaseTiming, REACH, RING2_RADIUS, RING3_RADIUS, type LodStats, type WalkGraph } from '../sf-walks.mjs'
 import { NAMED as NAMED_MOVES } from './moves.ts'
 import { unrun } from './runs.ts'
@@ -2571,7 +2571,7 @@ export function street(o: {
       awningCache.clear()
       lastAwningShockLen = blastShockCount
     }
-    warmNav(o.land, navWarm, eye[0], eye[2], dt)
+    warmNav(o.land, navWarm, eye[0], eye[2], dt, DEVICE === 'phone' ? WARM_TILES_PHONE : WARM_TILES)
     const activeThreats = syncPanicFlow(eye, t)
     const nowPerf = simTime
     const activeHorn = hornPulse && nowPerf - hornPulse.t < 2.6 ? hornPulse : null

@@ -16,8 +16,6 @@ const LAMP: u16 = 15;
 const PLASTER: u16 = 9;
 
 const OPEN_REACH: usize = 3;
-const PHONE_MESH_CORNERS: usize = 98_304;
-const PHONE_MESH_CELLS: usize = 1_700_000;
 const MOST_MOVE: f64 = 1.5;
 const REACH: f64 = 5.0;
 /// How much further a corner may be moved than its neighbour a cell away, and over how many cells that is eased (fine.ts).
@@ -177,10 +175,7 @@ fn resize_exact_zero<T: Copy + Default>(v: &mut Vec<T>, len: usize) {
     v.resize(len, T::default());
 }
 
-fn resize_smooth_grid<T: Copy + Default>(v: &mut Vec<T>, len: usize, phone: bool) {
-    if phone && (65_537..=PHONE_MESH_CELLS).contains(&len) && v.capacity() < len {
-        *v = Vec::with_capacity(PHONE_MESH_CELLS);
-    }
+fn resize_smooth_grid<T: Copy + Default>(v: &mut Vec<T>, len: usize, _phone: bool) {
     resize_exact_zero(v, len);
 }
 
@@ -191,14 +186,7 @@ impl FineBuf {
 
     pub(crate) fn prepare_cells(&mut self, len: usize) -> *mut Kind {
         if self.cells.capacity() < len {
-            // Keep the same input allocation across ordinary vehicle sizes.
-            const PHONE_FINE_CELLS: usize = 1 << 20;
-            let target = if self.phone && (65_537..=PHONE_FINE_CELLS).contains(&len) {
-                PHONE_FINE_CELLS
-            } else {
-                len
-            };
-            self.cells.reserve_exact(target - self.cells.len());
+            self.cells.reserve_exact(len - self.cells.len());
         }
         self.cells.resize(len, 0);
         self.cells.as_mut_ptr()
@@ -231,25 +219,39 @@ impl FineBuf {
             + self.raw_bytes.capacity()
     }
 
-    /// Drops dense temporary grids and keeps a bounded queue and corner workspace for repeat phone car meshes.
+    /// Drops dense temporary grids and corner workspaces after smoothing so `mainCore` never retains
+    /// multi-megabyte scratch buffers between rare phone car/chunk remeshes (#544).
     fn release_smooth_scratch(&mut self) {
         self.wall = Vec::new();
         self.sum = Vec::new();
         self.shut = Vec::new();
-        if !self.phone || self.queue.capacity() > PHONE_MESH_CELLS {
-            self.queue = Vec::new();
-        }
-        if !self.phone || self.known.capacity() > PHONE_MESH_CORNERS {
-            self.known = Vec::new();
-            self.moves = Vec::new();
-            self.even = Vec::new();
-            self.eased = Vec::new();
-            self.places = Vec::new();
-        }
+        self.queue = Vec::new();
+        self.known = Vec::new();
+        self.moves = Vec::new();
+        self.even = Vec::new();
+        self.eased = Vec::new();
+        self.places = Vec::new();
         self.baked_words = Vec::new();
         self.baked_set = Vec::new();
         self.baked_flag = Vec::new();
         self.holes = Vec::new();
+    }
+
+    /// Releases phone-tier output/input buffers after JS has copied them out so `FineBuf` returns to ~0 B at rest (#544).
+    pub fn trim_phone(&mut self) {
+        if !self.phone {
+            return;
+        }
+        self.release_smooth_scratch();
+        self.cells = Vec::new();
+        self.out_cells = Vec::new();
+        self.bytes = Vec::new();
+        self.palette = Vec::new();
+        self.faces = Vec::new();
+        self.smooth = Vec::new();
+        self.surface = Vec::new();
+        self.out_air = Vec::new();
+        self.raw_bytes = Vec::new();
     }
 }
 
@@ -1127,15 +1129,8 @@ fn faces_with_smooth_impl(buf: &mut FineBuf, w: usize, h: usize, d: usize, reach
     let even = &mut buf.even;
     let eased = &mut buf.eased;
     let places = &mut buf.places;
-    if buf.phone && pn > PHONE_MESH_CORNERS {
-        known.reserve_exact(PHONE_MESH_CORNERS);
-        moves.reserve_exact(PHONE_MESH_CORNERS);
-        even.clear();
-        even.reserve_exact(PHONE_MESH_CORNERS);
-        eased.clear();
-        eased.reserve_exact(PHONE_MESH_CORNERS);
-        places.reserve_exact(PHONE_MESH_CORNERS);
-    }
+    even.clear();
+    eased.clear();
     let mut here = [0u32; 4];
     let mut first = [0u32; 4];
     let mut last = [0u32; 4];

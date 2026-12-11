@@ -1079,7 +1079,8 @@ function dilateOccupancy3x3x3(backing: Uint8Array, sx: number, sy: number, sz: n
     const next = y + 1 < sy ? yOff + slice : yOff
     for (let i = 0; i < slice; i++) a[yOff + i] = b[prev + i] | b[yOff + i] | b[next + i]
   }
-  dilatedByBacking.set(backing, { size: [sx, sy, sz], dilated: a })
+  releaseBuffer(b.buffer)
+  if (DEVICE !== 'phone') dilatedByBacking.set(backing, { size: [sx, sy, sz], dilated: a })
   return a
 }
 
@@ -1135,49 +1136,58 @@ export function markBaselineSupported(
   const pos = new Float32Array(vCount * 3)
   const norm = new Float32Array(vCount * 3)
   const vOk = new Uint8Array(vCount)
-  for (let i = 0; i < vCount; i++) {
-    const off = i * VERTEX_BYTES
-    if ((vertices[off + 17] & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0) {
-      throw new RangeError('Wire HMS1 vertex uses reserved GPU flag bit 3')
+  let sup: Uint8Array<ArrayBuffer> | null = null
+  try {
+    for (let i = 0; i < vCount; i++) {
+      const off = i * VERTEX_BYTES
+      if ((vertices[off + 17] & HERO_GPU_FLAG_BASELINE_SUPPORTED) !== 0) {
+        throw new RangeError('Wire HMS1 vertex uses reserved GPU flag bit 3')
+      }
+      const px = readHalf(v.getUint16(off, true))
+      const py = readHalf(v.getUint16(off + 2, true))
+      const pz = readHalf(v.getUint16(off + 4, true))
+      let nx = v.getInt16(off + 8, true) / 32767
+      let ny = v.getInt16(off + 10, true) / 32767
+      let nz = 1 - Math.abs(nx) - Math.abs(ny)
+      if (nz < 0) {
+        const ox0 = (1 - Math.abs(ny)) * Math.sign(nx || 1)
+        ny = (1 - Math.abs(nx)) * Math.sign(ny || 1)
+        nx = ox0
+      }
+      const nInv = 1 / Math.hypot(nx, ny, nz)
+      nx *= nInv; ny *= nInv; nz *= nInv
+      pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz
+      norm[i * 3] = nx; norm[i * 3 + 1] = ny; norm[i * 3 + 2] = nz
+      vOk[i] = hasSupport(px, py, pz, nx, ny, nz, v.getUint8(off + 16)) ? 1 : 0
     }
-    const px = readHalf(v.getUint16(off, true))
-    const py = readHalf(v.getUint16(off + 2, true))
-    const pz = readHalf(v.getUint16(off + 4, true))
-    let nx = v.getInt16(off + 8, true) / 32767
-    let ny = v.getInt16(off + 10, true) / 32767
-    let nz = 1 - Math.abs(nx) - Math.abs(ny)
-    if (nz < 0) {
-      const ox0 = (1 - Math.abs(ny)) * Math.sign(nx || 1)
-      ny = (1 - Math.abs(nx)) * Math.sign(ny || 1)
-      nx = ox0
+    sup = Uint8Array.from(vOk)
+    for (let t = 0; t < triCount; t++) {
+      const a = idx.getUint16(t * 6, true), b = idx.getUint16(t * 6 + 2, true), c = idx.getUint16(t * 6 + 4, true)
+      if (!vOk[a] || !vOk[b] || !vOk[c]) {
+        sup[a] = 0; sup[b] = 0; sup[c] = 0
+        continue
+      }
+      const cx = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3
+      const cy = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1]) / 3
+      const cz = (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3
+      const nxs = norm[a * 3] + norm[b * 3] + norm[c * 3]
+      const nys = norm[a * 3 + 1] + norm[b * 3 + 1] + norm[c * 3 + 1]
+      const nzs = norm[a * 3 + 2] + norm[b * 3 + 2] + norm[c * 3 + 2]
+      const nl = Math.hypot(nxs, nys, nzs) || 1
+      const layer = v.getUint8(a * VERTEX_BYTES + 16)
+      if (!hasSupport(cx, cy, cz, nxs / nl, nys / nl, nzs / nl, layer)) {
+        sup[a] = 0; sup[b] = 0; sup[c] = 0
+      }
     }
-    const nInv = 1 / Math.hypot(nx, ny, nz)
-    nx *= nInv; ny *= nInv; nz *= nInv
-    pos[i * 3] = px; pos[i * 3 + 1] = py; pos[i * 3 + 2] = pz
-    norm[i * 3] = nx; norm[i * 3 + 1] = ny; norm[i * 3 + 2] = nz
-    vOk[i] = hasSupport(px, py, pz, nx, ny, nz, v.getUint8(off + 16)) ? 1 : 0
-  }
-  const sup = Uint8Array.from(vOk)
-  for (let t = 0; t < triCount; t++) {
-    const a = idx.getUint16(t * 6, true), b = idx.getUint16(t * 6 + 2, true), c = idx.getUint16(t * 6 + 4, true)
-    if (!vOk[a] || !vOk[b] || !vOk[c]) {
-      sup[a] = 0; sup[b] = 0; sup[c] = 0
-      continue
+    for (let i = 0; i < vCount; i++) {
+      if (sup[i]) vertices[i * VERTEX_BYTES + 17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
     }
-    const cx = (pos[a * 3] + pos[b * 3] + pos[c * 3]) / 3
-    const cy = (pos[a * 3 + 1] + pos[b * 3 + 1] + pos[c * 3 + 1]) / 3
-    const cz = (pos[a * 3 + 2] + pos[b * 3 + 2] + pos[c * 3 + 2]) / 3
-    const nxs = norm[a * 3] + norm[b * 3] + norm[c * 3]
-    const nys = norm[a * 3 + 1] + norm[b * 3 + 1] + norm[c * 3 + 1]
-    const nzs = norm[a * 3 + 2] + norm[b * 3 + 2] + norm[c * 3 + 2]
-    const nl = Math.hypot(nxs, nys, nzs) || 1
-    const layer = v.getUint8(a * VERTEX_BYTES + 16)
-    if (!hasSupport(cx, cy, cz, nxs / nl, nys / nl, nzs / nl, layer)) {
-      sup[a] = 0; sup[b] = 0; sup[c] = 0
-    }
-  }
-  for (let i = 0; i < vCount; i++) {
-    if (sup[i]) vertices[i * VERTEX_BYTES + 17] |= HERO_GPU_FLAG_BASELINE_SUPPORTED
+  } finally {
+    releaseBuffer(pos.buffer)
+    releaseBuffer(norm.buffer)
+    releaseBuffer(vOk.buffer)
+    releaseBuffer(sup?.buffer)
+    if (DEVICE === 'phone' && dilated) releaseBuffer(dilated.buffer as ArrayBuffer)
   }
   return vertices
 }
@@ -4172,6 +4182,7 @@ function makeCarveCaps(
     if (mask & 32) gz += 1 / (dPZ + 0.08)
     return [d + carveRipJs(px, py, pz), [gx, gy, gz]]
   }
+  interface SubV { readonly p: V3; readonly n: V3; readonly s: V3 }
   const scalarAt = (v0: SubV): number =>
     signedDistAndGrad(
       v0.s[0] * occScale - ox, v0.s[1] * occScale - oy, v0.s[2] * occScale - oz,
@@ -4207,6 +4218,9 @@ function makeCarveCaps(
   const posCache = new Float32Array(vCount * 3)
   const nrmCache = new Float32Array(vCount * 3)
   const depthCache = new Float32Array(vCount).fill(-1)
+  const maxCarveOutFloats = DEVICE === 'phone' ? 36_000 * (CAP_VERTEX_BYTES / 4) : Infinity
+  const carveSubDepth = DEVICE === 'phone' ? 2 : 5
+  try {
   for (let i = 0; i < vCount; i++) {
     const o = i * VERTEX_BYTES
     posCache[i * 3] = readHalf(v.getUint16(o, true))
@@ -4225,7 +4239,6 @@ function makeCarveCaps(
     return d
   }
 
-  interface SubV { readonly p: V3; readonly n: V3; readonly s: V3 }
   const lerpSubV = (u: SubV, w: SubV, t: number): SubV => {
     const rawN = add(mul(u.n, 1 - t), w.n, t)
     const nl = length(rawN)
@@ -4236,6 +4249,7 @@ function makeCarveCaps(
     }
   }
   const processTri = (a: SubV, b: SubV, c: SubV, depthLeft: number) => {
+    if (out.length >= maxCarveOutFloats) return
     const minX = Math.min(a.p[0], b.p[0], c.p[0]), maxX = Math.max(a.p[0], b.p[0], c.p[0])
     if (maxX < rMinX || minX > rMaxX) return
     const minY = Math.min(a.p[1], b.p[1], c.p[1]), maxY = Math.max(a.p[1], b.p[1], c.p[1])
@@ -4390,7 +4404,7 @@ function makeCarveCaps(
         { p: [x0, y0, z0], n: n0, s: [x0 - n0[0] * d0, y0 - n0[1] * d0, z0 - n0[2] * d0] },
         { p: [x1, y1, z1], n: n1, s: [x1 - n1[0] * d1, y1 - n1[1] * d1, z1 - n1[2] * d1] },
         { p: [x2, y2, z2], n: n2, s: [x2 - n2[0] * d2, y2 - n2[1] * d2, z2 - n2[2] * d2] },
-        5,
+        carveSubDepth,
       )
     }
   }
@@ -4471,6 +4485,11 @@ function makeCarveCaps(
     }
   }
   return Float32Array.from(out)
+  } finally {
+    releaseBuffer(posCache.buffer)
+    releaseBuffer(nrmCache.buffer)
+    releaseBuffer(depthCache.buffer)
+  }
 }
 
 /** Per-lineage fine-cell thermal dose. Positions and sigma are in original primary fine cells. */
@@ -4691,6 +4710,16 @@ export class HeroHeat {
 
   /** Absent until the first deposit. Healthy lineages only need the shared dummy texture. */
   get values() { return this.bytes }
+
+  /** Detaches backing buffers when a hero lineage is retired so phone ArrayBuffer backing drops immediately (#544). */
+  release(): void {
+    releaseBuffer(this.bytes?.buffer)
+    releaseBuffer(this.exposure?.buffer)
+    this.bytes = undefined
+    this.exposure = undefined
+    this.burning = undefined
+    this.owed.length = 0
+  }
 
   at(rest: V3): number {
     this.payOwed(0,this.size[1])
@@ -5633,8 +5662,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     return entry.gpu && entry.repairEpoch === repEpoch ? entry : undefined
   }
   function forgetCrashGrids(all: boolean) {
+    const keepFrames = DEVICE === 'phone' ? 180 : 600
     for (const [state, entry] of crashGrids) {
-      if (!all && crashFrame - entry.used < 600) continue
+      if (!all && crashFrame - entry.used < keepFrames) continue
       entry.gpu?.release()
       crashGrids.delete(state)
       hideCrashGrid(state, entry.cpu)
@@ -5846,12 +5876,17 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           carveMask: carved.carveMask,
           carveBox: carved.carveBox,
         }
+        releaseBuffer(priorLive.carvedBytes?.buffer)
+        releaseBuffer(priorLive.carveMask?.buffer)
+        if (!carved.hasNonPlanarCarve) releaseBuffer(carvedBytes.buffer)
       } else {
         const texture = volume(device,live.size,'r8uint',carvedBytes,true)
         occupancyWrites.whole++
         wholeWhy[priorLive ? 'layout' : 'cold']++
         wholeWhy.mostCells = Math.max(wholeWhy.mostCells,live.kinds.length)
         priorLive?.gpu.release()
+        releaseBuffer(priorLive?.carvedBytes?.buffer)
+        releaseBuffer(priorLive?.carveMask?.buffer)
         const initBox = dirty
           ? {
             low: [Math.max(0, dirty.low[0] - 1), Math.max(0, dirty.low[1] - 1), Math.max(0, dirty.low[2] - 1)] as V3,
@@ -5870,6 +5905,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
           carveMask: carved.carveMask,
           carveBox: carved.carveBox,
         }
+        if (!carved.hasNonPlanarCarve) releaseBuffer(carvedBytes.buffer)
       }
     }
   }
@@ -5905,6 +5941,9 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         data = (planeData && planeData.length ? planeData : carveData) ?? new Float32Array()
       }
       const cap = data.length ? hold(uploadBuffer(device, 'hero-cut-strip', data, GPUBufferUsage.VERTEX), b => b.destroy()) : null
+      releaseBuffer(planeData?.buffer)
+      releaseBuffer(carveData?.buffer)
+      releaseBuffer(data.buffer)
       state.cap?.gpu?.release()
       state.cap = { key: capKey, gpu: cap }
     }
@@ -6200,6 +6239,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     if (skins.get(state.skin.id) !== state) return
     skins.delete(state.skin.id)
     state.live?.gpu.release()
+    releaseBuffer(state.live?.carvedBytes?.buffer)
+    releaseBuffer(state.live?.carveMask?.buffer)
     state.cap?.gpu?.release()
     state.lineage.release()
   }
@@ -6262,6 +6303,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         const heatScale = Math.max(1, Math.round(asset.gridPer), asset.size[0] > 100 ? Math.max(1, Math.round(asset.size[0] / 50)) : 1)
         const lineage = hold<Lineage>({ originId: id, asset, heat: new HeroHeat(asset.size, heatScale) }, value => {
           value.heatTexture?.gpu.release()
+          value.heat.release()
           request.release()
         })
         return register(id,generation,lineage)
@@ -6309,7 +6351,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       const release = () => {
         activeFrames.delete(release)
         for (const drop of releases.splice(0)) drop()
-        if (dead) destroySlot(slot)
+        if (dead || (DEVICE === 'phone' && freeSlots.length >= 8)) destroySlot(slot)
         else freeSlots.push(slot)
       }
       activeFrames.add(release)

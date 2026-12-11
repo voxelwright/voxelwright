@@ -41,6 +41,7 @@ const {
   createCharacterRenderer,
 } = await import('../page/characters.ts')
 const {
+  HeroHeat,
   createHeroRenderer,
   decodeMesh,
   heroCacheStats,
@@ -78,7 +79,10 @@ const {
 const { fetchStored } = await import('../page/stored.ts')
 const { World } = await import('../page/world.ts')
 const { ball, rows } = await import('../page/edits.ts')
-const { setBudgetTier } = await import('../page/bay.ts')
+const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
+const { createStorefrontSigns } = await import('../page/storefront-signs.ts')
+const { rewindBudgetBytes } = await import('../page/rewind.ts')
+const { WARM_TILES_PHONE } = await import('../page/nav-warm.ts')
 
 let passed = 0
 let failed = 0
@@ -914,7 +918,6 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
       `World phone maxWorkerWasmBytes tightened to 24 MiB (got ${world.maxWorkerWasmBytes / MB} MiB)`)
     world.close?.()
     // The worker is told the tier the page resolved, not the one the hardware suggests (`?tier=tablet`, a saved choice).
-    const { setBudgetTier } = await import('../page/bay.ts')
     setBudgetTier('tablet')
     try {
       const tablet = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1 })
@@ -1291,6 +1294,96 @@ console.log('\n9. Phone jsPageBacking: stored.ts detaches decoded .br body & bay
   const baySrc = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
   check(baySrc.includes('function toStreamTileBuffer') && baySrc.includes("DEVICE === 'phone' ? buf : toShared(buf)"),
     'bay.ts keeps phone streamed tiles as detachable ArrayBuffers instead of un-detachable SharedArrayBuffers')
+}
+
+// ── 10. Wave 7B-1: storefront-sign-atlas rows cap, rewind phone budget, HeroHeat release, FineBuf/Nav/Mover caps ──
+console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHeat detach, and Wasm/Mover caps')
+{
+  // 10a. Storefront sign atlas supports explicit `rows` cap so phone uses 2 MB (8 rows) main + 1 MB (4 rows) interior
+  // instead of 2 × 4 MB = 8 MB pinned step jump.
+  const gpu = createTrackingDevice()
+  gpu.device.createCommandEncoder = () => ({ beginRenderPass: () => ({ end() {} }), finish: () => ({}) })
+  gpu.device.queue.submit = () => {}
+  const mockPainter = { paint: async () => ({ close() {} }), destroy() {} }
+  const mainSigns = await createStorefrontSigns(gpu.device, 'rgba16float', { rows: 8, painter: mockPainter })
+  const walkinSigns = await createStorefrontSigns(gpu.device, 'rgba16float', { rows: 4, painter: mockPainter })
+  const atlases = gpu.stats().texturesByLabel.get('storefront-sign-atlas') ?? []
+  check(atlases.length === 2, `created 2 storefront-sign-atlas textures (got ${atlases.length})`)
+  const mainAtlasBytes = atlases[0].width * atlases[0].height * 4
+  const walkinAtlasBytes = atlases[1].width * atlases[1].height * 4
+  check(mainAtlasBytes === 2 * 1024 * 1024, `phone neighborhood storefront-sign-atlas is 2.0 MB (${atlases[0].width}x${atlases[0].height}, got ${(mainAtlasBytes / 1048576).toFixed(2)} MB)`)
+  check(walkinAtlasBytes === 1 * 1024 * 1024, `phone walkin storefront-sign-atlas is 1.0 MB (${atlases[1].width}x${atlases[1].height}, got ${(walkinAtlasBytes / 1048576).toFixed(2)} MB)`)
+  mainSigns.destroy()
+  walkinSigns.destroy()
+  check(atlases.every((t) => t.destroyed), 'storefront-sign-atlas textures destroy cleanly on teardown')
+
+  const walkinSrc = readFileSync(new URL('../page/walkin-interiors.ts', import.meta.url), 'utf8')
+  const neighSrc = readFileSync(new URL('../page/neighborhood.ts', import.meta.url), 'utf8')
+  const farSrc = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
+  const glowSrc = readFileSync(new URL('../page/glow.ts', import.meta.url), 'utf8')
+  check(neighSrc.includes("DEVICE === 'phone' ? { rows: 8 }"), 'neighborhood.ts caps phone storefront-sign-atlas to 8 rows (2 MB)')
+  check(walkinSrc.includes("DEVICE === 'phone' ? { rows: 4 }") && walkinSrc.includes('signsPass.destroy()'),
+    'walkin-interiors.ts caps phone atlas to 4 rows (1 MB) and destroys signsPass when leaving storefronts')
+  check(farSrc.includes('isPhone ? 7_500 : 30_000') && farSrc.includes('stationary ? 0.45 : 0.55'),
+    'far.ts tightens phone unseenMaxD and moving unseenBudget so gpuFar plateaus early')
+  check(glowSrc.includes('const lookAlloc = from.allocSize ?? from.size'),
+    'glow.ts sizes look compute targets from allocSize to avoid reallocs across dynamic scale steps')
+
+  // 10b. Rewind phone budget (4 MB vs 64 MB desktop) and ArrayBuffer detachment on eviction/forget.
+  check(rewindBudgetBytes('phone') === 4e6 && rewindBudgetBytes('desktop') === 64e6,
+    `rewindBudgetBytes caps phone at 4 MB vs 64 MB desktop (got phone=${rewindBudgetBytes('phone')}, desktop=${rewindBudgetBytes('desktop')})`)
+  const rewindSrc = readFileSync(new URL('../page/rewind.ts', import.meta.url), 'utf8')
+  check(rewindSrc.includes('releaseEntry(gone)') && rewindSrc.includes('releaseBuffer(e.ids.buffer)'),
+    'rewind.ts detaches evicted/popped/forgotten entry TypedArrays via releaseBuffer')
+
+  // 10c. HeroHeat detaches backing buffers on lineage release, and hero-mesh caps phone carve recursion/slots/crashGrids.
+  const heat = new HeroHeat([48, 24, 24], 1)
+  heat.seedBlast(0)
+  const rawHeatBuf = heat.values?.buffer
+  check(rawHeatBuf && rawHeatBuf.byteLength > 0, `HeroHeat allocates backing buffer on blast (${rawHeatBuf?.byteLength ?? 0} B)`)
+  heat.release()
+  check(heat.values === undefined && rawHeatBuf.byteLength === 0,
+    `HeroHeat.release() detaches backing ArrayBuffer immediately (byteLength=${rawHeatBuf.byteLength})`)
+  const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
+  check(heroSrc.includes("const carveSubDepth = DEVICE === 'phone' ? 2 : 5")
+    && heroSrc.includes("const keepFrames = DEVICE === 'phone' ? 180 : 600")
+    && heroSrc.includes("DEVICE === 'phone' && freeSlots.length >= 8"),
+    'hero-mesh.ts bounds phone makeCarveCaps recursion, crashGrid retention, and freeSlots pool')
+
+  // 10d. Phone Wasm & Mover tier map + live core.wasm FineBuf/Nav/Mover regression check.
+  check(JSON.stringify(BUDGETS.phone.keep) === '[4,2,1]' && JSON.stringify(BUDGETS.phone.pageKeep) === '[4,2,0]',
+    `BUDGETS.phone pack LRU caps tightened (keep=${JSON.stringify(BUDGETS.phone.keep)}, pageKeep=${JSON.stringify(BUDGETS.phone.pageKeep)})`)
+  check(BUDGETS.phone.moverKeeps === 10 && WARM_TILES_PHONE === 2,
+    `BUDGETS.phone.moverKeeps=10 and WARM_TILES_PHONE=2 (got moverKeeps=${BUDGETS.phone.moverKeeps}, nav=${WARM_TILES_PHONE})`)
+
+  const coreWasmBytes = readFileSync(new URL('../page/core.wasm', import.meta.url))
+  const { instance } = await WebAssembly.instantiate(coreWasmBytes, {})
+  const c = instance.exports
+  c.world_budget(2, BUDGETS.phone.mainKeeps, BUDGETS.phone.maxBodies, BUDGETS.phone.maxFires)
+  const w = 96, h = 40, d = 48, n = w * h * d
+  const ptr = c.fine_cells_room(n)
+  const cells = new Uint16Array(c.memory.buffer, ptr, n)
+  for (let y = 6; y < 34; y++) {
+    for (let z = 6; z < 42; z++) {
+      for (let x = 8; x < 88; x++) {
+        if (y === 6 || y === 33 || z === 6 || z === 41 || x === 8 || x === 87) {
+          cells[(y * d + z) * w + x] = 12 | (40 << 8)
+        }
+      }
+    }
+  }
+  const faces = c.fine_faces_smooth(w, h, d, 5)
+  const afterSmoothBytes = c.core_mem_stat(7)
+  check(faces > 500 && afterSmoothBytes <= 2 * 1024 * 1024,
+    `core.wasm phone FineBuf drops smooth scratch (${faces} faces, retained ${(afterSmoothBytes / 1048576).toFixed(2)} MB <= 2.0 MB)`)
+  c.fine_trim()
+  check(c.core_mem_stat(7) === 0, `core.wasm fine_trim() releases phone FineBuf to 0 B (got ${c.core_mem_stat(7)} B)`)
+  c.nav_reset()
+  for (let step = 0; step < 20; step++) c.nav_bake_area(step * 384, 0, WARM_TILES_PHONE, 25)
+  const navTiles = c.nav_tile_count()
+  const navBytes = c.core_mem_stat(20)
+  check(navTiles <= 64 && navBytes > 0 && navBytes <= 4 * 1024 * 1024,
+    `core.wasm phone nav stays <= 64 tiles and reports core_mem_stat(20) (${navTiles} tiles, ${(navBytes / 1048576).toFixed(2)} MB)`)
 }
 
 console.log(`\nphone-streaming-lifecycle: ${passed} passed, ${failed} failed`)

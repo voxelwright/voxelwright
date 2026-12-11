@@ -15,6 +15,7 @@ import { NAMED } from './moves.ts'
 import type { Person } from './people.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import { createStorefrontSigns, type SignSpec, type StorefrontSigns } from './storefront-signs.ts'
+import { releaseBuffer } from './wasm.ts'
 import {
   getInteriorModuleKit,
   getItemBeaconAsset,
@@ -815,7 +816,13 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
       while (mapZ >= z1 && wy < y1 && (spent === 0 || spent + plane <= cellBudget)) { layer(wy++); spent += plane }
       walked += spent
       if (mapZ < z1 || wy < y1) return null
-      edit = editRows(new Int32Array(runs), fit.box)
+      const runsArr = new Int32Array(runs)
+      runs.length = 0
+      edit = editRows(runsArr, fit.box)
+      releaseBuffer(runsArr.buffer)
+      releaseBuffer(frontKinds.buffer)
+      releaseBuffer(colLx.buffer)
+      releaseBuffer(colLz.buffer)
       return edit
     },
   }
@@ -919,8 +926,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
 
   const ensureSignsPass = () => {
     if (signsPass || signsOpening) return
-    signsOpening = createStorefrontSigns(opts.device, opts.format).then((sp) => {
+    signsOpening = createStorefrontSigns(opts.device, opts.format, DEVICE === 'phone' ? { rows: 4 } : undefined).then((sp) => {
       signsOpening = null
+      if (DEVICE === 'phone' && hydrated.size === 0) {
+        sp.destroy()
+        return
+      }
       signsPass = sp
       signsDirty = true
     }).catch(() => { signsOpening = null })
@@ -933,6 +944,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   let queuedSigns: SignSpec[] = []
   /** The set of rooms changed: drop the signs of rooms let go, queue those of rooms made (nearest first, capped at atlas capacity). */
   const syncAllSigns = () => {
+    const maxSigns = DEVICE === 'phone' ? 16 : MAX_INTERIOR_SIGNS
     const shops = [...hydrated.values()].sort((a, b) => {
       if (a === currentInside) return -1
       if (b === currentInside) return 1
@@ -943,11 +955,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const wanted = new Set<string>()
     for (const shop of shops) {
       for (const sp of shop.signSpecs) {
-        if (ordered.length >= MAX_INTERIOR_SIGNS) break
+        if (ordered.length >= maxSigns) break
         ordered.push(sp)
         wanted.add(sp.id)
       }
-      if (ordered.length >= MAX_INTERIOR_SIGNS) break
+      if (ordered.length >= maxSigns) break
     }
     const kept = shownSigns.filter((sp) => wanted.has(sp.id))
     const known = new Set(kept.map((sp) => sp.id))
@@ -957,7 +969,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     shownSigns = kept
     queuedSigns = queued
     if (wanted.size === 0) {
-      signsPass?.clear()
+      if (DEVICE === 'phone' && signsPass) {
+        signsPass.destroy()
+        signsPass = null
+      } else {
+        signsPass?.clear()
+      }
       signsDirty = false
     } else if (!signsPass) ensureSignsPass()
   }
@@ -1826,7 +1843,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       currentInside = null
       clearCue()
       clearMarkers()
-      signsPass?.clear()
+      if (DEVICE === 'phone' && signsPass) {
+        signsPass.destroy()
+        signsPass = null
+      } else {
+        signsPass?.clear()
+      }
       signsDirty = false
       shownSigns = []
       queuedSigns = []

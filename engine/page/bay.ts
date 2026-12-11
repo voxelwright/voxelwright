@@ -418,8 +418,8 @@ export let DEVICE: 'phone' | 'desktop' = TIER === 'phone' ? 'phone' : 'desktop'
  */
 export const BUDGETS = {
   phone: {
-    keep: [4, 3, 1],
-    pageKeep: [4, 3, 1],
+    keep: [4, 2, 1],
+    pageKeep: [4, 2, 0],
     bytes: 16 << 20,
     packCache: 8,
     packBytes: 16 << 20,
@@ -460,7 +460,7 @@ export const BUDGETS = {
     mapBldgBoxBelow: 48,
     mapRasterDiv: 2,
     mainKeeps: 8,
-    moverKeeps: 8,
+    moverKeeps: 10,
     maxLiving: 6,
     maxBodies: 48,
     maxFires: 1_200,

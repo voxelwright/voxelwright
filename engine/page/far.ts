@@ -2073,12 +2073,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     const eyeV = eyeVelocity.update(ex, ez, nowPerf)
     const lead = lookahead(eyeV[0], eyeV[1], aheadParams), leadX = lead.dx, leadZ = lead.dz
     const isPhone = DEVICE === 'phone'
-    const unseenMaxD = isPhone ? 12_000 : 30_000
+    const unseenMaxD = isPhone ? 7_500 : 30_000
     // On phones never prefetch unseen finer bands behind the camera: `planVisibleFinerReclaim` immediately evicts
     // unseen finer bands (`tier 1`), which created an infinite fetch/evict/pack-refetch thrash loop (#544).
     const unseenFinerD = isPhone ? 0 : 10_000
     const evictCooldownMs = isPhone ? 20_000 : 8_000
-    const unseenBudget = isPhone ? Math.floor(BUDGET * (stationary ? 0.5 : 0.72)) : BUDGET
+    const unseenBudget = isPhone ? Math.floor(BUDGET * (stationary ? 0.45 : 0.55)) : BUDGET
     for (let ti = 0; ti < tiles.length; ti++) {
       const t = tiles[ti]
       const d = away(ex, ey, ez, t.lo, t.hi)

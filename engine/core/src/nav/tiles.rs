@@ -89,6 +89,15 @@ pub struct NavTile {
 }
 
 impl NavTile {
+    /// Approximate heap bytes owned by this baked tile's vectors (#544).
+    pub fn heap_bytes(&self) -> usize {
+        self.spans.capacity() * std::mem::size_of::<NavSpan>()
+            + self.edges.capacity() * std::mem::size_of::<SpanEdge>()
+            + self.portals.capacity() * std::mem::size_of::<BorderPortal>()
+            + self.intra_links.capacity() * std::mem::size_of::<IntraPortalLink>()
+            + self.border_links.iter().map(|v| v.capacity() * std::mem::size_of::<(u16, u16, u8)>()).sum::<usize>()
+    }
+
     #[inline]
     pub fn col_slice(&self, cidx: usize) -> (u16, &[NavSpan]) {
         let (start, count) = self.col_spans[cidx];
@@ -376,6 +385,15 @@ impl TileCache {
     #[inline]
     pub fn tile_count(&self) -> usize {
         self.tiles.len()
+    }
+
+    /// Total heap bytes held across cached nav tiles, queues, and reusable bake buffers (#544).
+    pub fn heap_bytes(&self) -> usize {
+        let tile_vecs: usize = self.tiles.values().map(NavTile::heap_bytes).sum();
+        let map_bytes = self.tiles.capacity() * (std::mem::size_of::<(TileKey, NavTile)>() + 8);
+        let dirty_bytes = self.dirty_queue.capacity() * std::mem::size_of::<TileKey>()
+            + self.dirty_set.capacity() * (std::mem::size_of::<TileKey>() + 4);
+        tile_vecs + map_bytes + dirty_bytes + self.buffers.heap_bytes()
     }
 
     #[inline]

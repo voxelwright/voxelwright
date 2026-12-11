@@ -849,8 +849,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       burning = answer.burning
       running = answer.flowing || answer.released
       if (told.water) water.set(told.water)
-      if (told.fire) setFlames(told.fire)
-      if (!burning && getFlames().length) setFlames(EMPTY_FLAMES)
+      if (told.fire) {
+        const prev = getFlames()
+        setFlames(told.fire)
+        if (prev !== EMPTY_FLAMES && prev.buffer !== told.fire.buffer) releaseBuffer(prev.buffer)
+      }
+      if (!burning && getFlames().length) {
+        const prev = getFlames()
+        setFlames(EMPTY_FLAMES)
+        if (prev !== EMPTY_FLAMES) releaseBuffer(prev.buffer)
+      }
       fell.most = Math.max(fell.most, answer.bodies)
       if (answer.released) {
         fell.ms = answer.ms

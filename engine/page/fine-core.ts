@@ -34,6 +34,7 @@ export interface FineCore {
   fine_surface_ptr(): number
   fine_surface_len(): number
   fine_faces_smooth_baked(w: number, h: number, d: number, reach: number): number
+  fine_trim?(): void
   fine_outside_air?(w: number, h: number, d: number): number
   fine_out_air_ptr?(): number
   fine_decode_surface_b64(): number
@@ -236,7 +237,9 @@ export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, numbe
   const n = w * h * d
   writeCells(c, cells, n)
   const count = c.fine_faces(w, h, d)
-  return wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+  const out = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
+  c.fine_trim?.()
+  return out
 }
 
 export function wasmOutsideAir(cells: ArrayLike<number>, [w, h, d]: readonly [number, number, number]): Uint8Array<ArrayBuffer> | null {
@@ -246,8 +249,10 @@ export function wasmOutsideAir(cells: ArrayLike<number>, [w, h, d]: readonly [nu
   if (n <= 0) return new Uint8Array(0)
   writeCells(c, cells, n)
   const outLen = c.fine_outside_air(w, h, d)
-  if (outLen !== n) return null
-  return wasmView(Uint8Array, c.memory, c.fine_out_air_ptr(), outLen).slice()
+  if (outLen !== n) { c.fine_trim?.(); return null }
+  const out = wasmView(Uint8Array, c.memory, c.fine_out_air_ptr(), outLen).slice()
+  c.fine_trim?.()
+  return out
 }
 
 export function wasmDecodeSurface(b64: string): Uint32Array<ArrayBuffer> | null {
@@ -255,8 +260,10 @@ export function wasmDecodeSurface(b64: string): Uint32Array<ArrayBuffer> | null 
   if (!c || typeof c.fine_decode_surface_b64 !== 'function') return null
   writeAscii(c, b64)
   const count = c.fine_decode_surface_b64()
-  if (count < 0) return null
-  return wasmView(Uint32Array, c.memory, c.fine_surface_ptr(), count * 2).slice()
+  if (count < 0) { c.fine_trim?.(); return null }
+  const out = wasmView(Uint32Array, c.memory, c.fine_surface_ptr(), count * 2).slice()
+  c.fine_trim?.()
+  return out
 }
 
 export function wasmEncodeSurface(pairs: Uint32Array): string | null {
@@ -283,7 +290,9 @@ export function wasmFacesWithSmooth(cells: Uint16Array, [w, h, d]: readonly [num
   }
   const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
   const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
-  return { faces, smooth, filled: c.fine_filled() }
+  const filled = c.fine_filled()
+  c.fine_trim?.()
+  return { faces, smooth, filled }
 }
 
 export function wasmUnrun(runs: string, n: number, kinds: readonly number[]): Uint16Array<ArrayBuffer> | null {
@@ -294,8 +303,10 @@ export function wasmUnrun(runs: string, n: number, kinds: readonly number[]): Ui
   const pView = wasmView(Uint16Array, c.memory, pPtr, kinds.length)
   for (let i = 0; i < kinds.length; i++) pView[i] = kinds[i]
   const filled = c.fine_unrun_b64(n)
-  if (filled < 0) throw new Error('the runs do not fit the size and the palette')
-  return wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), n).slice()
+  if (filled < 0) { c.fine_trim?.(); throw new Error('the runs do not fit the size and the palette') }
+  const out = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), n).slice()
+  c.fine_trim?.()
+  return out
 }
 
 /** Worker fast-path: decodes base64 RLE directly inside Wasm and meshes faces (square, smooth, or baked-surface) with zero intermediate copies. */
@@ -308,7 +319,7 @@ export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, num
   const pView = wasmView(Uint16Array, c.memory, pPtr, kinds.length)
   for (let i = 0; i < kinds.length; i++) pView[i] = kinds[i]
   const filled = c.fine_unrun_b64(n)
-  if (filled < 0) throw new Error('the runs do not fit the size and the palette')
+  if (filled < 0) { c.fine_trim?.(); throw new Error('the runs do not fit the size and the palette') }
   if (reach) {
     let count: number
     if (surfaceB64 && typeof c.fine_decode_surface_b64 === 'function' && typeof c.fine_faces_smooth_baked === 'function') {
@@ -320,11 +331,15 @@ export function wasmUnrunAndFaces(runs: string, [w, h, d]: readonly [number, num
     }
     const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
     const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
-    return { faces, smooth, filled: c.fine_filled() }
+    const totalFilled = c.fine_filled()
+    c.fine_trim?.()
+    return { faces, smooth, filled: totalFilled }
   }
   const count = c.fine_faces(w, h, d)
   const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
-  return { faces, filled: c.fine_filled() }
+  const totalFilled = c.fine_filled()
+  c.fine_trim?.()
+  return { faces, filled: totalFilled }
 }
 
 export function wasmEncodeRuns(cells: Uint16Array): { palette: number[]; runs: string } | null {

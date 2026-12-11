@@ -421,6 +421,8 @@ impl Ground {
             8
         } else if self.keep_limit <= 8 {
             16
+        } else if self.keep_limit <= 12 {
+            24
         } else if self.keep_limit <= 16 {
             32
         } else {
