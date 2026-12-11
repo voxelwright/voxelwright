@@ -7,12 +7,15 @@ import {
   AUTODETECT_TTL_MS,
   BENCH_VERSION,
   CONSTRAINED_MAX_CANVAS_PIXELS,
+  STUTTER_INDUCING_SETTINGS,
+  ZERO_STUTTER_LIVE_KNOBS,
   clearAutoDetectCache,
   createAutoSettler,
   effectiveDisplayPixels,
   hardwareFingerprint,
   isAppleMobileWebKit,
   isTouchOnlyInput,
+  isZeroStutterLiveKnob,
   memoryTierOf,
   memoryTierToBudgetTier,
   predictTierFrameMs,
@@ -135,9 +138,9 @@ check('effectiveDisplayPixels clamps dpr to 2 and caps constrained iPad Pro G-bu
   // 13" iPad Pro 1376x1032 at dpr=2 (5.68 MP) capped to 2,073,600 px on constrained memory
   const ipadPx = effectiveDisplayPixels({ cssWidth: 1376, cssHeight: 1032, dpr: 2 }, 'med', 'constrained')
   assert.equal(ipadPx, CONSTRAINED_MAX_CANVAS_PIXELS)
-  // Min quality caps desktop 4K to 921,600 px (720p)
+  // Min quality caps desktop 4K to MIN_QUALITY_MAX_CANVAS_PIXELS (480,000 px / 800x600, #941)
   const min4k = effectiveDisplayPixels({ cssWidth: 3840, cssHeight: 2160, dpr: 1 }, 'min', 'standard')
-  assert.equal(min4k, 921_600)
+  assert.equal(min4k, 480_000)
 })
 
 check('targetFrameMs matches refreshesPerFrame on 60/120/144/165/75 Hz and XR', () => {
@@ -188,9 +191,14 @@ check('analytical cost model classifies real GPU x display matrix accurately', (
   assert.equal(selectQualityTier(flagship, qhd, 'large').tier, 'ultra')
   assert.equal(selectQualityTier(flagship, uhd4k, 'large').tier, 'ultra')
 
-  // Fast mobile chip (iPhone 17 Pro Max, constrained memory) -> Med (jetsam-safe cap), never Ultra
+  // Fast non-Apple constrained mobile chip -> Med (jetsam-safe cap), never Ultra
   const fastPhone = { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }
-  assert.equal(selectQualityTier(fastPhone, iphone, 'constrained').tier, 'med')
+  assert.equal(selectQualityTier(fastPhone, iphone, 'constrained', { isAppleMobileWebKit: false }).tier, 'med')
+  // Apple mobile WebKit (iPhone 17 Pro Max / iPad Safari) -> Min at boot (#1272: avoids legacy TSR + serial Metal shader stall)
+  const iphoneDecision = selectQualityTier(fastPhone, iphone, 'constrained', { isAppleMobileWebKit: true })
+  assert.equal(iphoneDecision.tier, 'min')
+  assert.equal(iphoneDecision.reason, 'mobile-webkit')
+  assert.equal(shouldDefaultTo30Fps(fastPhone, iphone, 'constrained', 'min', { isAppleMobileWebKit: true }), false, 'flagship iPhone holds 60 fps on min without locking to 30')
   // Slow/older mobile or throttled iPad (marchMpMs=4.5, bwMpMs=2.6) -> Min
   const slowMobile = { marchMpMs: 4.5, bwMpMs: 2.6, source: 'probe' }
   assert.equal(selectQualityTier(slowMobile, ipad, 'constrained').tier, 'min')
@@ -209,14 +217,25 @@ check('shouldReevalOnResize triggers only on >= 25% pixel count changes', () => 
   assert.equal(shouldReevalOnResize(3840 * 2160, 1920 * 1080), true)
 })
 
-check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibility, never upshifts, and caps downshifts', () => {
+check('ZERO_STUTTER_LIVE_KNOBS strictly separates zero-stutter runtime knobs from rebuild-inducing settings (#1273)', () => {
+  for (const k of ZERO_STUTTER_LIVE_KNOBS) assert.equal(isZeroStutterLiveKnob(k), true, `${k} is zero-stutter`)
+  for (const s of STUTTER_INDUCING_SETTINGS) assert.equal(isZeroStutterLiveKnob(s), false, `${s} must never auto-adjust live`)
+  assert.equal(isZeroStutterLiveKnob('renderScale'), true)
+  assert.equal(isZeroStutterLiveKnob('qualitySteps'), true)
+  assert.equal(isZeroStutterLiveKnob('frameRateLock'), true)
+  assert.equal(isZeroStutterLiveKnob('presetTier'), false)
+  assert.equal(isZeroStutterLiveKnob('fastShade'), false)
+  assert.equal(isZeroStutterLiveKnob('upscaleMode'), false)
+})
+
+check('AutoSettler (#1273): never auto-downshifts quality tiers during gameplay; only engages zero-stutter locked30 after GPU floor exhaustion', () => {
   const settler = createAutoSettler()
-  const base = {
+  const holding60 = {
     dtMs: 100,
     eligible: true,
     tier: 'high',
     driving: true,
-    scale: 0.40, // muddy < 0.50 limbo while floor is 0.35 and shed is 0!
+    scale: 0.40,
     floor: 0.35,
     shed: 0,
     clocked: true,
@@ -224,97 +243,101 @@ check('AutoSettler catches #841 0.35 muddy limbo, respects CPU-bound & eligibili
     budgetMs: 16.67,
     lateShare: 0.05,
     workCpuMs: 4.0,
+    canLock30: true,
+  }
+  const exhausted = {
+    ...holding60,
+    scale: 0.35,
+    floor: 0.35,
+    shed: 3,
+    totalGpuMs: 22.0,
+    lateShare: 0.50,
   }
 
   // Ineligible frames (landing / calm / podium / compiling) never accumulate
-  for (let i = 0; i < 100; i++) assert.equal(settler.update({ ...base, eligible: false }), null)
-  // CPU-bound frames never downshift GPU quality
-  for (let i = 0; i < 120; i++) assert.equal(settler.update({ ...base, workCpuMs: 13.0 }), null)
+  for (let i = 0; i < 100; i++) assert.equal(settler.update({ ...exhausted, eligible: false }), null)
+  assert.equal(settler.locked30, false)
+  // CPU-bound frames never engage GPU lock30 or downshift
+  for (let i = 0; i < 120; i++) assert.equal(settler.update({ ...exhausted, workCpuMs: 13.0, totalGpuMs: 11.0 }), null)
+  assert.equal(settler.locked30, false)
+  // Dynamic resolution holding 60 fps above floor never shifts tier or drops to 30 fps
+  for (let i = 0; i < 100; i++) assert.equal(settler.update(holding60), null)
+  assert.equal(settler.downshifts, 0)
+  assert.equal(settler.locked30, false)
 
-  // Real GPU-bound muddy 0.40 limbo: warmup (3.5s) + dwell (4.5s) = 8.0s -> downshifts high -> med
-  let shifted = null
-  for (let i = 0; i < 90 && !shifted; i++) shifted = settler.update(base)
-  assert.equal(shifted, 'med')
-  assert.equal(settler.downshifts, 1)
-
-  // During 5s cooldown, even floor exhaustion does not double-drop
-  for (let i = 0; i < 45; i++) {
-    assert.equal(settler.update({ ...base, tier: 'med', scale: 0.50, floor: 0.50, shed: 3, lateShare: 0.6 }), null)
+  // Genuine GPU floor exhaustion: NEVER returns a quality tier downshift; silently locks to 30 fps after dwell.
+  for (let i = 0; i < 60; i++) {
+    assert.equal(settler.update(exhausted), null, 'settler must never return a tier downshift during gameplay (#1273)')
   }
+  assert.equal(settler.downshifts, 0)
+  assert.equal(settler.locked30, true)
 
-  // Unclocked (iOS Safari) floor exhaustion with lateShare > 0.35 -> steps med -> min
-  shifted = null
-  for (let i = 0; i < 60 && !shifted; i++) {
-    shifted = settler.update({ ...base, tier: 'med', clocked: false, scale: 0.50, floor: 0.50, shed: 0, lateShare: 0.50 })
-  }
-  assert.equal(shifted, 'min')
-  assert.equal(settler.downshifts, 2)
-
-  // A third step is allowed (Ultra may come down to Min, #941); the session cap (3) stops a fourth
-  shifted = null
-  for (let i = 0; i < 200 && !shifted; i++) shifted = settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 })
-  assert.equal(shifted, 'med')
-  assert.equal(settler.downshifts, 3)
-  for (let i = 0; i < 200; i++) assert.equal(settler.update({ ...base, tier: 'high', scale: 0.35, shed: 5 }), null)
-
-  // Reset restores fresh budget (manual Settings Auto-detect click)
+  // Reset restores fresh state
   settler.reset()
   assert.equal(settler.downshifts, 0)
+  assert.equal(settler.locked30, false)
+
+  // Unclocked smooth 60 fps frames running at scale > floor with 0% late frames stay unlocked and never shift tier.
+  const smoothInterval = createAutoSettler()
+  const smoothSample = { ...holding60, dtMs: 16.7, tier: 'med', scale: 0.45, floor: 0.35, shed: 0, whole: false, clocked: false, lateShare: 0.0, totalGpuMs: 0, canLock30: true }
+  for (let i = 0; i < 160; i++) {
+    const ls = i === 95 ? 0.10 : 0.0
+    assert.equal(smoothInterval.update({ ...smoothSample, lateShare: ls }), null)
+  }
+  assert.equal(smoothInterval.downshifts, 0)
+  assert.equal(smoothInterval.locked30, false)
 })
 
-check('AutoSettler (#941): a lock the governor took is exhaustion wherever the scale climbed, and frames that are not play pause the count', () => {
+check('AutoSettler (#941, #1273): floor exhaustion and catastrophic rescue engage zero-stutter locked30 without tier changes, keeping all guards', () => {
   const play = {
     dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67, shed: 7, clocked: true,
-    totalGpuMs: 22.8, budgetMs: 16.67, lateShare: 0.1, workCpuMs: 5, given: false, whole: true,
+    totalGpuMs: 22.8, budgetMs: 16.67, lateShare: 0.1, workCpuMs: 5, given: false, whole: true, canLock30: true,
   }
-  // Under a lock the picture is given back above the floor (scale 0.9, nothing shed, the cost under the lock's frame):
-  // by the old test nothing was exhausted, so a chosen Ultra that only holds 30 was never lowered.
-  const locked = { ...play, scale: 0.9, shed: 0, totalGpuMs: 20, budgetMs: 33.3, given: true }
-  const old = createAutoSettler()
-  let shifted = null
-  for (let i = 0; i < 200 && !shifted; i++) shifted = old.update({ ...locked, given: false })
-  assert.equal(shifted, null, 'without `given` a lock above the floor reads as fitting')
-  const settler = createAutoSettler()
-  for (let i = 0; i < 200 && !shifted; i++) shifted = settler.update(locked)
-  assert.equal(shifted, 'high')
-  // A chase whose world goes stale for a frame now and then: 2 s exhausted, a stale frame, 2 s more is a dwell.
+  // A chase whose world goes stale for a frame now and then: 2 s exhausted, a stale frame, 2 s more completes dwell.
   const s2 = createAutoSettler()
   for (let i = 0; i < 35; i++) s2.update(play) // the warm-up
   for (let i = 0; i < 20; i++) assert.equal(s2.update(play), null)
   assert.ok(s2.floorMs >= 1900, `counted ${s2.floorMs} ms`)
   assert.equal(s2.update({ ...play, eligible: false }), null)
   assert.ok(s2.floorMs >= 1900, 'an ineligible frame keeps what was counted')
-  shifted = null
-  for (let i = 0; i < 20 && !shifted; i++) shifted = s2.update(play)
-  assert.equal(shifted, 'high')
-  // On late intervals alone (a phone) the same ineligible frame clears it.
-  const s4 = createAutoSettler(), phone = { ...play, whole: false, clocked: false }
-  for (let i = 0; i < 55; i++) s4.update(phone)
+  for (let i = 0; i < 25; i++) assert.equal(s2.update(play), null)
+  assert.equal(s2.downshifts, 0)
+  assert.equal(s2.locked30, true)
+  // On late intervals alone (a phone) the same ineligible frame clears floorMs.
+  const s4 = createAutoSettler(), phone = { ...play, dtMs: 25, whole: false, clocked: false }
+  for (let i = 0; i < 220; i++) s4.update(phone)
   assert.ok(s4.floorMs >= 1900)
   s4.update({ ...phone, eligible: false })
   assert.equal(s4.floorMs, 0)
-  // A Steam Deck at Ultra: the thread works 11 ms of 16.7 (over the CPU-bound share) but the GPU takes 22.8, longer:
-  // fewer pixels buy the rate, so it is not the thread's. A thread longer than the GPU still is.
+  // A Steam Deck at Ultra: thread works 11 ms of 16.7 but GPU takes 22.8 (longer pole -> GPU-bound -> locks 30, no tier change).
   const deck = createAutoSettler()
-  shifted = null
-  for (let i = 0; i < 200 && !shifted; i++) shifted = deck.update({ ...play, workCpuMs: 11 })
-  assert.equal(shifted, 'high')
+  for (let i = 0; i < 100; i++) assert.equal(deck.update({ ...play, workCpuMs: 11 }), null)
+  assert.equal(deck.downshifts, 0)
+  assert.equal(deck.locked30, true)
   // A partial clock (not the whole cost) is no proof the GPU is the longer pole: the thread's share still decides.
   const partial = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(partial.update({ ...play, workCpuMs: 11, whole: false }), null)
-  // Another tier starts its dwell from nothing: 3.4 s of Ultra, a pause, then High is not lowered at its first frame.
+  assert.equal(partial.locked30, false)
+  // Another tier starts its dwell from nothing.
   const swap = createAutoSettler()
   for (let i = 0; i < 35; i++) swap.update(play)
-  for (let i = 0; i < 34; i++) swap.update(play)
+  for (let i = 0; i < 33; i++) swap.update(play)
+  assert.ok(swap.floorMs > 3000 && !swap.locked30, `one sample short of the lock (${swap.floorMs} ms)`)
   swap.update({ ...play, eligible: false })
   assert.equal(swap.update({ ...play, tier: 'high' }), null)
   assert.ok(swap.floorMs <= 100, `the new tier's dwell starts over (${swap.floorMs} ms)`)
+  // Eight tenths of a catastrophic burst, an interruption, one more frame: not a burst, so no lock (#1273).
+  const burst = createAutoSettler()
+  for (let i = 0; i < 8; i++) burst.update({ ...play, totalGpuMs: 85 })
+  burst.update({ ...play, eligible: false })
+  burst.update({ ...play, totalGpuMs: 85 })
+  assert.equal(burst.locked30, false)
   const thread = createAutoSettler()
   for (let i = 0; i < 200; i++) assert.equal(thread.update({ ...play, workCpuMs: 12, totalGpuMs: 11.5 }), null)
-  assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0)
-  // Min has nowhere lower to go: without `canLock30`, returns null and does not lock.
+  assert.ok(thread.cpuBoundMs > 10_000 && thread.exhaustedMs === 0 && !thread.locked30)
+  // Without `canLock30`, returns null and does not lock.
   const s3 = createAutoSettler()
-  for (let i = 0; i < 200; i++) assert.equal(s3.update({ ...locked, tier: 'min' }), null)
+  for (let i = 0; i < 200; i++) assert.equal(s3.update({ ...play, tier: 'min', canLock30: false }), null)
   assert.equal(s3.locked30, false)
 
   // With `canLock30: true`, an exhausted `min` commits to the session-only locked 30 fps fallback (#941).
@@ -336,39 +359,148 @@ check('AutoSettler (#941): a lock the governor took is exhaustion wherever the s
   sLock.reset()
   assert.equal(sLock.locked30, false)
 
-  // Severe over-budget (>2x whole GPU budget, or >45% late at Ultra unclocked) steps two tiers at once (#941).
-  const sSevere = createAutoSettler()
-  let jumped = null
-  for (let i = 0; i < 80 && !jumped; i++) jumped = sSevere.update({ ...play, tier: 'ultra', totalGpuMs: 55 })
-  assert.equal(jumped, 'med', 'severe whole-cost over-budget jumps ultra -> med')
-  const sSevereHigh = createAutoSettler()
-  let jumpedHigh = null
-  for (let i = 0; i < 80 && !jumpedHigh; i++) jumpedHigh = sSevereHigh.update({ ...play, tier: 'high', totalGpuMs: 55 })
-  assert.equal(jumpedHigh, 'min', 'severe whole-cost over-budget jumps high -> min')
-  // Mild over-budget (20 ms vs 16.67 ms = 1.2x) still steps one tier (ultra -> high).
-  const sMild = createAutoSettler()
-  let gentle = null
-  for (let i = 0; i < 80 && !gentle; i++) gentle = sMild.update({ ...play, tier: 'ultra', totalGpuMs: 20 })
-  assert.equal(gentle, 'high', 'mild over-budget steps ultra -> high')
-  // Unclocked phone at Ultra with >45% late jumps ultra -> med (disabling GI+ReSTIR); 40% late steps ultra -> high.
-  const sPhoneSevere = createAutoSettler()
-  let phoneJumped = null
-  for (let i = 0; i < 80 && !phoneJumped; i++) {
-    phoneJumped = sPhoneSevere.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.50 })
+  // Catastrophic overload rescue (#941, #1273): >3x whole GPU budget engages zero-stutter `locked30` in ~0.9 s
+  // WITHOUT returning a tier downshift or triggering shader recompiles.
+  const sCat = createAutoSettler()
+  for (let i = 0; i < 12; i++) {
+    assert.equal(sCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 85, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    }), null, 'catastrophic overload must not switch quality tier mid-gameplay (#1273)')
   }
-  assert.equal(phoneJumped, 'med', 'severely late unclocked phone at ultra jumps directly to med')
-  const sPhoneMild = createAutoSettler()
-  let phoneGentle = null
-  for (let i = 0; i < 80 && !phoneGentle; i++) {
-    phoneGentle = sPhoneMild.update({ ...play, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5, shed: 0, lateShare: 0.40 })
+  assert.equal(sCat.downshifts, 0)
+  assert.equal(sCat.locked30, true, 'catastrophic overload engages zero-stutter locked30')
+
+  // Unclocked phone swapchain burst ([16.7, 16.7, 166.7] ms -> ~66.7 ms avg = 15 fps) engages locked30 without tier shift.
+  const sBurst = createAutoSettler()
+  const burstDts = [16.7, 16.7, 166.7]
+  for (let i = 0; i < 30; i++) {
+    assert.equal(sBurst.update({
+      ...play, dtMs: burstDts[i % 3], tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 7, lateShare: 0.40, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null)
   }
-  assert.equal(phoneGentle, 'high', 'moderately late unclocked phone at ultra steps to high')
+  assert.equal(sBurst.downshifts, 0)
+  assert.equal(sBurst.locked30, true)
+
+  // Mild overload on a fast GPU (22 ms vs 16.67 ms = 1.3x) does NOT trigger catastrophic rescue before warmup.
+  const sNotCat = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(sNotCat.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 22, budgetMs: 16.67, canLock30: true,
+      detectedTier: 'min', defaultLock30: true,
+    }), null)
+  }
+  assert.equal(sNotCat.locked30, false, '1.3x over-budget does not trigger catastrophic rescue before warmup')
+
+  // High-refresh display (240 Hz, budget = 4.17 ms): healthy 77 fps (13 ms GPU) or 80 fps unclocked must NOT trigger catastrophic rescue.
+  const s240 = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(s240.update({
+      ...play, dtMs: 100, tier: 'ultra', totalGpuMs: 13, budgetMs: 1000 / 240, canLock30: true,
+      detectedTier: 'high', defaultLock30: false,
+    }), null)
+  }
+  assert.equal(s240.locked30, false, 'healthy 77 fps on 240 Hz must not trigger catastrophic rescue')
+  const s240Unclocked = createAutoSettler()
+  for (let i = 0; i < 120; i++) {
+    assert.equal(s240Unclocked.update({
+      ...play, dtMs: 12.5, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.5, budgetMs: 1000 / 240, canLock30: true, detectedTier: 'high', defaultLock30: false,
+    }), null)
+  }
+  assert.equal(s240Unclocked.locked30, false, 'healthy 80 fps unclocked on 240 Hz must not trigger catastrophic rescue')
+
+  // Discontinuity spikes (>500 ms tab-switch/GC hitches) are ignored and never lock a healthy 60 fps device to 30 fps.
+  const sHitch = createAutoSettler()
+  for (let i = 0; i < 10; i++) {
+    sHitch.update({
+      ...play, dtMs: 16.7, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.1, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    })
+  }
+  assert.equal(sHitch.update({
+    ...play, dtMs: 600, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+    shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+  }), null)
+  assert.equal(sHitch.update({
+    ...play, dtMs: 4000, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+    shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+  }), null)
+  assert.equal(sHitch.locked30, false, 'two >500 ms discontinuity hitches must not trigger catastrophic rescue')
+
+  // Sustained >500 ms frames (real <2 fps GPU overload) must still advance both catastrophic and ordinary dwells (#941).
+  const sSlowCat = createAutoSettler()
+  for (let i = 0; i < 12; i++) {
+    assert.equal(sSlowCat.update({
+      ...play, dtMs: 650, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null)
+  }
+  assert.equal(sSlowCat.locked30, true, 'sustained >500 ms overload must still trigger zero-stutter locked30')
+
+  const sSlowFloor = createAutoSettler({ warmupMs: 200, floorDwellMs: 300, lock30DwellMs: 300 })
+  for (let i = 0; i < 12 && !sSlowFloor.locked30; i++) {
+    sSlowFloor.update({
+      ...play, dtMs: 650, tier: 'min', whole: false, clocked: false, scale: 0.35, floor: 0.35,
+      shed: 4, lateShare: 0.9, budgetMs: 16.67, canLock30: true,
+    })
+  }
+  assert.equal(sSlowFloor.locked30, true, 'sustained >500 ms overload at min must still trigger locked-30 fallback')
+
+  // Periodic isolated peaks on an unclocked 120 Hz device (ten 8.33 ms frames + one 200 ms frame = 38.8 fps mean)
+  // must NOT accumulate catastrophic dwell or rescue (#941).
+  const sPeak120 = createAutoSettler()
+  for (let cycle = 0; cycle < 40; cycle++) {
+    for (let j = 0; j < 10; j++) {
+      assert.equal(sPeak120.update({
+        ...play, dtMs: 8.33, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      }), null)
+    }
+    assert.equal(sPeak120.update({
+      ...play, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.1, budgetMs: 8.33, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null, 'periodic 200 ms spikes inside 38.8 fps throughput must not trigger catastrophic rescue')
+  }
+  assert.equal(sPeak120.locked30, false)
+
+  // Unclocked phone GPU stall with a 15 ms CPU spike inside a 200 ms stall + brief cold-shader pause still engages locked30 cleanly,
+  // while genuine CPU-bound overload (50 ms CPU inside 66.7 ms frames) does NOT trigger GPU rescue.
+  const sPhoneSpike = createAutoSettler()
+  const spikeBurstDts = [16.7, 16.7, 200]
+  for (let i = 0; i < 18; i++) {
+    if (i === 5) {
+      sPhoneSpike.update({
+        ...play, eligible: false, dtMs: 200, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+        shed: 0, lateShare: 0.5, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+      })
+      continue
+    }
+    const dtMs = spikeBurstDts[i % 3]
+    assert.equal(sPhoneSpike.update({
+      ...play, dtMs, workCpuMs: dtMs > 100 ? 15.7 : 3, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.35, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null)
+  }
+  assert.equal(sPhoneSpike.locked30, true, '15 ms CPU inside a 200 ms unclocked GPU stall must still engage locked30')
+
+  const sTrueCpu = createAutoSettler()
+  for (let i = 0; i < 30; i++) {
+    assert.equal(sTrueCpu.update({
+      ...play, dtMs: 66.7, workCpuMs: 50, tier: 'ultra', whole: false, clocked: false, scale: 0.5, floor: 0.5,
+      shed: 0, lateShare: 0.9, budgetMs: 16.67, canLock30: true, detectedTier: 'min', defaultLock30: true,
+    }), null)
+  }
+  assert.equal(sTrueCpu.locked30, false, 'genuine CPU-bound 15 fps frames must not trigger GPU catastrophic rescue')
 })
 
 check('shouldDefaultTo30Fps boots slow integrated GPUs into locked 30 at min while keeping fast GPUs and XR at 60+', () => {
   const uw = { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }
   const uhd = priorRatesFor({ vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770' }, 'standard')
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'min'), true)
+  // Even on a warm/fast probe reading of Intel UHD 770, min still boots deterministically at 30 fps (#941).
+  assert.equal(shouldDefaultTo30Fps({ marchMpMs: 4.0, bwMpMs: 1.8, source: 'probe' }, uw, 'standard', 'min'), true)
   assert.equal(shouldDefaultTo30Fps(uhd, uw, 'standard', 'med'), false, 'only applies when tier is min')
   assert.equal(shouldDefaultTo30Fps(uhd, { ...uw, xr: true }, 'standard', 'min'), false, 'never locks XR to 30')
   const fastApu = { marchMpMs: 1.15, bwMpMs: 0.65, source: 'probe' }
@@ -394,6 +526,9 @@ await (async () => {
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=1'), isWebdriver: true, isHidden: false, adapterHints: hints }), false)
     assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: true, adapterHints: hints }), true)
     assert.equal(shouldSkipBootProbe({ query: new URLSearchParams('bench=0'), isWebdriver: false, isHidden: false, adapterHints: hints }), true)
+    // Apple mobile WebKit is always `min`, so a probe there only compiles shaders nobody reads (#1272)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: true } }), true)
+    assert.equal(shouldSkipBootProbe({ query: q, isWebdriver: false, isHidden: false, adapterHints: { ...hints, isAppleMobileWebKit: false } }), false)
 
     const store = memStorage()
     let probeCalls = 0
@@ -435,15 +570,43 @@ await (async () => {
     assert.equal(probeCalls, 1, 'repeat boot uses cached GPU rates without re-probing')
     assert.equal(boot2.probed, false)
     assert.equal(boot2.qualityTier, 'ultra')
-    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, and gates large memory on ultra')
+    // iPhone 17 Pro Max (iOS Safari/WebKit) boots directly into min (`mobile-webkit`) without stalling in med (#1272)
+    const iphoneUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1'
+    let iphoneProbeCalls = 0
+    const iphoneBoot = await resolveBootAutoDetect({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'apple', architecture: '', description: '', canF16: true, hasCompute: true },
+      memoryEnv: { touch: 5, shortSide: 440, ua: iphoneUa, hasUaData: false },
+      display: { cssWidth: 440, cssHeight: 956, dpr: 2, refreshHz: 120 },
+      storage: memStorage(),
+      query: q,
+      isWebdriver: false,
+      isHidden: false,
+      nowMs: () => 30_000,
+      probe: async () => { iphoneProbeCalls++; return { rates: { marchMpMs: 0.85, bwMpMs: 0.45, source: 'probe' }, rawMarchMpMs: 1.0, rawBwMpMs: 0.2, wallMs: 60, marchBatches: 3, bwBatches: 3 } },
+    })
+    // The hints above carry no `isAppleMobileWebKit`: the user agent alone must skip the probe.
+    assert.equal(iphoneProbeCalls, 0, 'cold iPhone WebKit boot runs no GPU probe (#1272)')
+    assert.equal(iphoneBoot.probed, false)
+    assert.equal(iphoneBoot.rates.source, 'prior')
+    assert.equal(globalThis.__vwBoot.reason, 'mobile-webkit', '__vwBoot says why the tier was chosen (#1272)')
+    assert.equal(globalThis.__vwBoot.tier, 'min')
+    assert.equal(globalThis.__vwBoot.probed, false)
+    assert.equal(iphoneBoot.memoryTier, 'constrained')
+    assert.equal(iphoneBoot.budgetTier, 'phone')
+    assert.equal(iphoneBoot.qualityTier, 'min', 'iPhone Safari/WebKit must boot at min to avoid post-load ~1 fps stall (#1272)')
+    assert.equal(iphoneBoot.decision.reason, 'mobile-webkit')
+    assert.equal(shouldDefaultTo30Fps(iphoneBoot.rates, { cssWidth: 440, cssHeight: 956, dpr: 2, refreshHz: 120 }, iphoneBoot.memoryTier, iphoneBoot.qualityTier, { isAppleMobileWebKit: true }), false, 'flagship iPhone runs 60 fps on min')
+    console.log('  ok  resolveBootAutoDetect caches probe rates, skips on webdriver/hidden, gates large memory, and boots iPhone WebKit into min (#1272)')
   }
 
-  // 2. Manual Auto-detect pauses frame loop, drains GPU queue, dedupes concurrent clicks, resumes on error, and settler never poisons cache
+  // 2. Manual Auto-detect works explicitly, while resize, refresh, and settler NEVER call applyAutoTier or flash popups mid-gameplay (#1273)
   {
     const store = memStorage()
     const events = []
     const applied = []
     const notices = []
+    let locked30Calls = 0
     let autoDetected = true
     let curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 60 }
     const hints = { vendor: 'nvidia', architecture: 'ampere', description: 'RTX 3060', canF16: true, hasCompute: true }
@@ -470,16 +633,16 @@ await (async () => {
       isLost: () => false,
       setPaused: (p) => events.push(p ? 'pause' : 'resume'),
       applyAutoTier: (t, reason) => applied.push(`${reason}:${t}`),
+      applyLock30: () => { locked30Calls++ },
       notify: (msg) => notices.push(msg),
       nowMs: () => 5000,
     })
 
-    // Re-entrant double click deduplicates to one probe run
+    // Re-entrant double click deduplicates to one probe run (explicit user action is still allowed)
     const p1 = ctrl.runManualAutoDetect()
     const p2 = ctrl.runManualAutoDetect()
     assert.equal(p1, p2)
     assert.equal(ctrl.testing, true)
-    // Wait a microtask for drain -> probe
     await new Promise((r) => setTimeout(r, 0))
     releaseProbe()
     const tier = await p1
@@ -488,50 +651,53 @@ await (async () => {
     assert.deepEqual(events, ['pause', 'drain', 'probe', 'resume'])
     assert.deepEqual(applied, ['manual-probe:high'])
 
-    // Resize 1080p -> 4K re-evaluates in 0 ms from cached rates: high -> med
+    // Resize 1080p -> 4K updates recommendedTier in 0 ms WITHOUT calling applyAutoTier or freezing gameplay (#1273)
     curDisplay = { cssWidth: 3840, cssHeight: 2160, dpr: 1, refreshHz: 60 }
-    assert.equal(ctrl.onViewportChanged(curDisplay), 'med')
-    assert.equal(applied.at(-1), 'resize:med')
+    assert.equal(ctrl.onViewportChanged(curDisplay), null)
+    assert.equal(ctrl.recommendedTier, 'med')
+    assert.deepEqual(applied, ['manual-probe:high'], 'viewport resize must never call applyAutoTier mid-gameplay')
 
-    // Refresh meter flips known at 144 Hz -> re-evaluates once in 0 ms
+    // Refresh meter flips known at 144 Hz -> updates recommendedTier once in 0 ms WITHOUT calling applyAutoTier (#1273)
     curDisplay = { cssWidth: 1920, cssHeight: 1080, dpr: 1, refreshHz: 144 }
-    assert.equal(ctrl.onRefreshKnown(144), 'high')
-    assert.equal(ctrl.onRefreshKnown(144), null, 'refresh re-eval runs once')
+    assert.equal(ctrl.onRefreshKnown(144), null)
+    assert.equal(ctrl.recommendedTier, 'high')
+    assert.equal(ctrl.onRefreshKnown(144), null)
+    assert.deepEqual(applied, ['manual-probe:high'], 'refresh discovery must never call applyAutoTier mid-gameplay')
 
-    // Closed-loop settler downshift is session-only and does NOT overwrite the 30-day cached rates!
+    // Closed-loop settler engages silent zero-stutter locked30, NEVER calls applyAutoTier, NEVER notifies, and never poisons 30-day cache!
     const cacheBefore = store.getItem(AUTODETECT_STORAGE_KEY)
-    let settled = null
-    for (let i = 0; i < 90 && !settled; i++) {
-      settled = ctrl.tickSettler({
+    for (let i = 0; i < 100; i++) {
+      assert.equal(ctrl.tickSettler({
         dtMs: 100,
         eligible: true,
         tier: 'high',
         driving: true,
-        scale: 0.40,
+        scale: 0.35,
         floor: 0.35,
-        shed: 0,
+        shed: 3,
         clocked: true,
-        totalGpuMs: 14.0,
+        totalGpuMs: 22.0,
         budgetMs: 16.67,
-        lateShare: 0.05,
+        lateShare: 0.50,
         workCpuMs: 3.0,
-      })
+        canLock30: true,
+      }), null)
     }
-    assert.equal(settled, 'med')
-    assert.equal(notices.length, 1)
+    assert.equal(locked30Calls, 1, 'settler engages zero-stutter 30 fps pacer lock on sustained GPU exhaustion')
+    assert.deepEqual(applied, ['manual-probe:high'], 'settler must never call applyAutoTier mid-gameplay (#1273)')
+    assert.deepEqual(notices, [], 'automatic adjustments must be completely silent (zero popups, #1273)')
     assert.equal(store.getItem(AUTODETECT_STORAGE_KEY), cacheBefore, 'settler must never poison the 30-day GPU cache')
 
-    // Manual tier selection stops resize re-evaluation
     autoDetected = false
     assert.equal(ctrl.onViewportChanged({ cssWidth: 1280, cssHeight: 720, dpr: 1, refreshHz: 60 }), null)
-    console.log('  ok  createAutoDetectController pauses/drains on manual probe, re-evals on resize/refresh, and keeps settler session-only')
+    console.log('  ok  createAutoDetectController allows explicit manual probe while strictly forbidding live tier changes and popups (#1273)')
   }
 
-  // 3. Settler defers "Adjusted graphics" until async GPU apply finishes, reports failed applies, and triggers locked-30 at min (#941)
+  // 3. Silent locked-30 telemetry on sustained GPU exhaustion and catastrophic overload (#1273)
   {
     const notices = []
+    const applied = []
     const tele = []
-    let resolveApply = null
     let locked30Calls = 0
     const ctrl = createAutoDetectController({
       gpu: fakeGpu(),
@@ -543,11 +709,11 @@ await (async () => {
       storage: memStorage(),
       probe: async () => null,
       getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
-      isAutoDetected: () => false,
+      isAutoDetected: () => true,
       isHidden: () => false,
       isLost: () => false,
       setPaused: () => {},
-      applyAutoTier: () => new Promise((r) => { resolveApply = r }),
+      applyAutoTier: (t, reason) => { applied.push(`${reason}:${t}`) },
       applyLock30: () => { locked30Calls++ },
       notify: (msg) => notices.push(msg),
       telemetry: (event, data) => tele.push({ event, data }),
@@ -558,67 +724,67 @@ await (async () => {
       dtMs: 100, eligible: true, tier: 'high', driving: true, scale: 0.5, floor: 0.5,
       shed: 4, clocked: true, totalGpuMs: 22, budgetMs: 16.67, lateShare: 0.5, workCpuMs: 4, whole: true, canLock30: true,
     }
-    let next = null
-    for (let i = 0; i < 10 && !next; i++) next = ctrl.tickSettler(sample)
-    assert.equal(next, 'med')
-    assert.equal(notices.length, 0, 'notice must wait for async GPU apply to finish')
-    // While async apply is in flight, tickSettler does not double-fire.
-    assert.equal(ctrl.tickSettler({ ...sample, tier: 'med' }), null)
-    resolveApply('ok')
-    await new Promise((r) => setTimeout(r, 0))
-    assert.deepEqual(notices, ['Adjusted graphics to Med for smoother play'])
-
-    // Failed apply reports failure instead of success and does not emit auto_tier_settled.
-    const settledBeforeFail = tele.filter((e) => e.event === 'auto_tier_settled').length
-    next = null
-    for (let i = 0; i < 10 && !next; i++) next = ctrl.tickSettler({ ...sample, tier: 'med' })
-    assert.equal(next, 'min')
-    assert.equal(notices.length, 1)
-    resolveApply('failed')
-    await new Promise((r) => setTimeout(r, 0))
-    assert.equal(notices.at(-1), 'Could not finish adjusting graphics to Min')
-    assert.ok(tele.some((e) => e.event === 'auto_tier_settle_failed' && e.data.to === 'min'))
-    assert.equal(tele.filter((e) => e.event === 'auto_tier_settled').length, settledBeforeFail, 'failed apply must not emit auto_tier_settled')
-
-    // At min with canLock30: exhausts and triggers session-only locked 30.
-    for (let i = 0; i < 10; i++) ctrl.tickSettler({ ...sample, tier: 'min', scale: 0.35, floor: 0.35, totalGpuMs: 26 })
+    for (let i = 0; i < 10; i++) assert.equal(ctrl.tickSettler(sample), null)
     assert.equal(locked30Calls, 1)
-    assert.equal(notices.at(-1), 'Locked to 30 fps for smoother play')
+    assert.deepEqual(applied, [], 'no tier rebuild ever runs during gameplay')
+    assert.deepEqual(notices, [], 'no toast notification is shown on silent live lock')
     assert.ok(tele.some((e) => e.event === 'auto_rate_locked' && e.data.rate === 30))
 
-    // Superseded, rejected, and synchronously throwing applies never flash "Adjusted graphics".
-    for (const kind of ['superseded', 'reject', 'throw']) {
-      const n2 = [], t2 = []
-      const c2 = createAutoDetectController({
-        gpu: fakeGpu(),
-        adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
-        memoryTier: 'standard', fingerprint: `uhd-${kind}`,
-        initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
-        initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
-        storage: memStorage(), probe: async () => null,
-        getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
-        isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
-        applyAutoTier: () => {
-          if (kind === 'throw') throw new Error('boom')
-          if (kind === 'reject') return Promise.reject(new Error('async boom'))
-          return Promise.resolve('superseded')
-        },
-        notify: (msg) => n2.push(msg), telemetry: (event, data) => t2.push({ event, data }),
-        settlerConfig: { warmupMs: 100, floorDwellMs: 200, cooldownMs: 100 },
-      })
-      let r = null
-      for (let i = 0; i < 10 && !r; i++) r = c2.tickSettler(sample)
-      await new Promise((r0) => setTimeout(r0, 0))
-      assert.equal(r, 'med')
-      assert.equal(t2.filter((e) => e.event === 'auto_tier_settled').length, 0, `${kind} must not emit auto_tier_settled`)
-      if (kind === 'superseded') {
-        assert.equal(n2.length, 0, 'superseded apply shows no notice')
-      } else {
-        assert.equal(n2.at(-1), 'Could not finish adjusting graphics to Med')
-        assert.ok(t2.some((e) => e.event === 'auto_tier_settle_failed'))
-      }
+    // Catastrophic overload in Auto mode also locks 30 silently without touching applyAutoTier or notices.
+    const catApplied = []
+    const catNotices = []
+    let catLocks = 0
+    const catCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-cat',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => true, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: (t, reason) => { catApplied.push(`${reason}:${t}`) },
+      applyLock30: () => { catLocks++ },
+      notify: (msg) => catNotices.push(msg),
+    })
+    for (let i = 0; i < 12; i++) {
+      assert.equal(catCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      }), null)
     }
-    console.log('  ok  settler waits for async GPU apply before notifying, reports apply failure, and triggers locked-30 fallback at min')
+    assert.equal(catLocks, 1)
+    assert.deepEqual(catApplied, [])
+    assert.deepEqual(catNotices, [])
+
+    // Manual preset (isAutoDetected() === false): NEVER silently force 30 fps lock even under sustained exhaustion or catastrophic overload.
+    let manualLocks = 0
+    const manualTele = []
+    const manualCtrl = createAutoDetectController({
+      gpu: fakeGpu(),
+      adapterHints: { vendor: 'intel', architecture: 'gen-12lp', description: 'Intel UHD Graphics 770', canF16: true, hasCompute: true },
+      memoryTier: 'standard', fingerprint: 'uhd-manual',
+      initialRates: { marchMpMs: 8.5, bwMpMs: 4.8, source: 'probe' },
+      initialDisplay: { cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 },
+      storage: memStorage(), probe: async () => null,
+      getDisplay: () => ({ cssWidth: 3384, cssHeight: 1289, dpr: 1, refreshHz: 60 }),
+      isAutoDetected: () => false, isHidden: () => false, isLost: () => false, setPaused: () => {},
+      applyAutoTier: () => {},
+      applyLock30: () => { manualLocks++ },
+      telemetry: (event, data) => manualTele.push({ event, data }),
+      settlerConfig: { warmupMs: 100, floorDwellMs: 200, cooldownMs: 100 },
+    })
+    for (let i = 0; i < 15; i++) {
+      assert.equal(manualCtrl.tickSettler(sample), null)
+      assert.equal(manualCtrl.tickSettler({
+        dtMs: 100, eligible: true, tier: 'ultra', driving: true, scale: 0.67, floor: 0.67,
+        shed: 7, clocked: true, totalGpuMs: 85, budgetMs: 16.67, lateShare: 0.9, workCpuMs: 4, whole: true, canLock30: true,
+      }), null)
+    }
+    assert.equal(manualLocks, 0, 'manual preset (auto === false) must never silently force 30 fps lock')
+    assert.equal(manualCtrl.settler.locked30, false, 'manual preset settler must keep locked30 === false')
+    assert.equal(manualTele.length, 0, 'manual preset must emit zero auto_rate_locked events')
+    console.log('  ok  settler engages zero-stutter locked-30 silently in Auto mode only and never overrides manual presets (#1273)')
   }
 })()
 
@@ -662,8 +828,11 @@ await (async () => {
     })
     const boot = tierOn(rates)
     assert.equal(boot, 'min')
-    assert.equal(ctrl.onRefreshKnown(60), boot, 'the refresh look kept the boot tier')
-    assert.equal(ctrl.onViewportChanged({ ...capped, cssWidth: 3440, cssHeight: 1440 }), 'min')
+    assert.equal(ctrl.onRefreshKnown(60), null, 'refresh discovery never auto-applies a tier live (#1273)')
+    assert.equal(ctrl.recommendedTier, boot, 'the refresh look kept the boot tier')
+    assert.equal(ctrl.onViewportChanged({ ...capped, cssWidth: 3440, cssHeight: 1440 }), null)
+    assert.equal(ctrl.recommendedTier, 'min')
+    assert.deepEqual(applied, [])
   })
 
   check('summarize keeps the lower quartile and calls a spread over the limit noisy', () => {

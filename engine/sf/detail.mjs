@@ -53,31 +53,62 @@ const CRC = (() => { const t = new Int32Array(256); for (let n = 0; n < 256; n++
 const crc = (bytes) => { let c = -1; for (let i = 0; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ -1) >>> 0 }
 const paeth = (a, b, c) => { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); return pa <= pb && pa <= pc ? a : pb <= pc ? b : c }
 
-/** An 8-bit RGB or RGBA PNG as { width, height, data } (RGBA). */
-export function readPng(bytes) {
+/**
+ * An RGB or RGBA PNG (8 or 16 bits a sample, not interlaced) as its rows unfiltered: `{ width, height, depth, channels,
+ * raw }`, `raw` the samples' bytes as stored (16-bit samples big-endian).
+ */
+function unfilterPng(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), parts = []
-  let at = 8, width = 0, height = 0, bpp = 0
+  let at = 8, width = 0, height = 0, depth = 0, channels = 0
   while (at < bytes.length) {
     const n = view.getUint32(at), name = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7])
     if (name === 'IHDR') {
       width = view.getUint32(at + 8); height = view.getUint32(at + 12)
-      if (bytes[at + 16] !== 8 || (bytes[at + 17] !== 6 && bytes[at + 17] !== 2) || bytes[at + 20]) throw new Error('a sheet is an 8-bit RGB or RGBA PNG, not interlaced')
-      bpp = bytes[at + 17] === 6 ? 4 : 3
+      depth = bytes[at + 16]
+      if ((depth !== 8 && depth !== 16) || (bytes[at + 17] !== 6 && bytes[at + 17] !== 2) || bytes[at + 20]) throw new Error('a PNG here is 8- or 16-bit RGB or RGBA, not interlaced')
+      channels = bytes[at + 17] === 6 ? 4 : 3
     } else if (name === 'IDAT') parts.push(bytes.subarray(at + 8, at + 8 + n))
     else if (name === 'IEND') break
     at += 12 + n
   }
-  const stride = width * bpp, raw = inflateSync(Buffer.concat(parts)), data = new Uint8Array(width * height * 4), line = new Uint8Array(stride), prev = new Uint8Array(stride)
+  // Filters work on bytes, a pixel's worth back (`bpp` bytes), whatever the sample depth.
+  const bpp = channels * depth / 8, stride = width * bpp, raw = inflateSync(Buffer.concat(parts)), out = new Uint8Array(stride * height)
+  if (raw.length < (stride + 1) * height) throw new Error(`PNG data is ${raw.length} bytes, ${width}x${height} wants ${(stride + 1) * height}`)
+  const zero = new Uint8Array(stride)
   for (let y = 0; y < height; y++) {
-    const from = y * (stride + 1), f = raw[from]
+    const from = y * (stride + 1), f = raw[from], o = y * stride, prev = y ? out.subarray(o - stride, o) : zero
     for (let i = 0; i < stride; i++) {
-      const a = i >= bpp ? line[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
-      line[i] = raw[from + 1 + i] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0)
+      const a = i >= bpp ? out[o + i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0
+      out[o + i] = raw[from + 1 + i] + (f === 1 ? a : f === 2 ? b : f === 3 ? (a + b) >> 1 : f === 4 ? paeth(a, b, c) : 0)
     }
-    for (let x = 0, o = y * width * 4; x < width; x++, o += 4) { data[o] = line[x * bpp]; data[o + 1] = line[x * bpp + 1]; data[o + 2] = line[x * bpp + 2]; data[o + 3] = bpp === 4 ? line[x * bpp + 3] : 255 }
-    prev.set(line)
+  }
+  return { width, height, depth, channels, raw: out }
+}
+
+/** An RGB or RGBA PNG as { width, height, data } (RGBA, 8 bits: a 16-bit PNG's samples are rounded to 8). */
+export function readPng(bytes) {
+  const { width, height, depth, channels, raw } = unfilterPng(bytes), data = new Uint8Array(width * height * 4)
+  for (let t = 0, o = 0; t < width * height; t++, o += 4) {
+    for (let c = 0; c < 4; c++) {
+      if (c >= channels) { data[o + c] = 255; continue }
+      const s = t * channels + c
+      data[o + c] = depth === 8 ? raw[s] : Math.round((raw[s * 2] << 8 | raw[s * 2 + 1]) / 257)
+    }
   }
   return { width, height, data }
+}
+
+/** An RGB or RGBA PNG at full precision as { width, height, depth, data } (RGBA, Uint16Array 0..65535; an 8-bit PNG's samples times 257). */
+export function readPng16(bytes) {
+  const { width, height, depth, channels, raw } = unfilterPng(bytes), data = new Uint16Array(width * height * 4)
+  for (let t = 0, o = 0; t < width * height; t++, o += 4) {
+    for (let c = 0; c < 4; c++) {
+      if (c >= channels) { data[o + c] = 65535; continue }
+      const s = t * channels + c
+      data[o + c] = depth === 8 ? raw[s] * 257 : raw[s * 2] << 8 | raw[s * 2 + 1]
+    }
+  }
+  return { width, height, depth, data }
 }
 
 /** RGBA as a PNG, each row filtered the way that leaves it smallest. */

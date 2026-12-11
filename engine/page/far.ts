@@ -30,8 +30,8 @@
 //   ?farlanding=<url>    a landing cut's landing.json (sf/far/landing.mjs), for a release that does not list one
 //   ?farcutfit=1.6       how many times taller than the cut's tallest picture it is still trusted as the whole of the landing's
 import { DEPTH, FAR, NEAR, withShader, type Target } from '../probe/gpu.ts'
-import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, type Marcher, type View } from './march.ts'
-import { BUDGET as HELD, TIER, lookaheadOf } from './bay.ts'
+import { AIR, EDITED, EDITS, FOG, GLOBALS, HANDOVER, LANDMARK_LIGHT, LEAF_NIGHT, LIGHT, NEON_LIGHT, NEON_LIGHTS, NIGHT_WALL, NOISE, PANE_LIGHT, SCREEN, bounded, materials, type Marcher, type View } from './march.ts'
+import { BUDGET as HELD, ON as BAY_ON, TIER, lookaheadOf } from './bay.ts'
 import { createVelocityTracker, lookahead } from './perf-mode.ts'
 import { LOCAL } from './local.ts'
 import { mark, FAR_UPLOAD } from './pace-probe.ts'
@@ -45,6 +45,111 @@ import { releaseBuffer } from './wasm.ts'
 import { STYLE_C } from './style.ts'
 
 const query = new URLSearchParams(globalThis.location?.search ?? '')
+
+
+// Mapterhorn DEM, sampled by bay/earth.py heights() at zoom 12 in the 10n4250 frame.
+// The first node is (380000, 500000) cells. Step 500 m. Each north-to-south row
+// is base64: 0 = water, 1..255 = 4 m steps above the realm's 1 m sea datum.
+const BAY_ELEVATION = `
+IBUPAwEADQcDBQEDFQUBAAAAAAAAAAAAAAAABBEICwEBAQEBAgMEBQYICQkSGSUkNjpLNSAPFSEfHyM+Jj9INy1MRDEtNkxPR2BlXFVARzEeGBIYDA==
+Py8cDhQBAAEAAAAAAgEIAgAAAAAAAAAAAAAAAAcjDwEBAQEBAgMDBAUGBwkUHx0fMzk5R0MhGhgYKD9RPkJASD9FTjlHSFRSQl1bTmlXRkksHhYcEw==
+QSgcNCAGAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAgYBQEBAQEBAgIDBAUFBgcRHCslHiorREZEKRgYKio9P0M1QTY7OEBEP1JZOlBKTVluXkAkHhoREw==
+WD0QERQNAgMAAQEBAAAAAAAAAAAAAAAAAAAAAAEDBgEBAQEBAQICAwQEBQUNGyg1NCEyNkJKNB4YGCk1NyxANyoqKkA9NkdFN0VCVU1SXEs1KiMRDg==
+WzAxHBkNBgIBAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAgCAQEBAQECAgMDBAQGDiIwPTcjPkdHSCMYGBolNig9MCo6Kjc3LjY1NDk+SmBkVDs4Lx8TDw==
+TC0gNkMyFAMEAQEBAQAAAAAAAAAAAAAAAAAAAAAAAAAHAQABAQEBAgIDAwMEBgwoNj4vJ0FWSz8jGBgdIh04Lio5NSoqKisuTUhMRltOTzY0MyYYEA==
+PjkiKh4lJQoaHgEBAQEGAAAAAAAAAAAAAAAAAAAAAAABDgEBAQEBAQECAgIEBQgNITI/KTNFUUpFKSQYJScxKitJPzlLQT1INzxNXVYzLi8oJS0pGQ==
+IyUiFDAPFR8NFQEFGBccEAAAAAAAAAAAAAAAAAAAAAABERMBAAEAAQEBAQIDBwYKGCMtPCk3MkNSLzAYGSgsLC5HMzlDQT1CUlBIWUtOQTMyIB8tIw==
+FQ0hEhcRGRANGBMHHicsHAIAAAAAAAAAAAAAAAAAAAABAAQFAAEAAQEAAQEBAgQHChgmNEApODpHOSQfGBogICkwOTArPT0/Mjg9OC41P0xLJRwcJg==
+PBYICQYEFgcBAxMSBxAZDwAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAABBQIEBg8cKjw8LDpHUTYuISAYHCo8KCwuNUFNNissJSQlKjRBPSYZGg==
+TDkjGRMCAwELBAgLAQgECRsBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEDBQgOIzFEQT1OWlNCPzInHxwvJDhDQ0VEOS0rNSweHiAwHCMXHQ==
+PTglDQcHAQECAQ4BAQ0CDRwUBwAAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAEAAAwCBQcPFCQ4Skk8S2leUkQxKhooIDcvPjc1LCMhJTQeGxsZFh0UFw==
+FxY4JgsPDQEAAQIKAAAAAQkiHhQOCQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUEBQgMEBosOVFUSFNmdlNEOSMeJC0zNDgvJCEiHSIaGBYVFRQZEQ==
+Cxo2LR4ZFgoBAQEIAAAAAAESHCUsEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQECBAYMERQfKUVdVlZeenBgTi0uHzI6NDw9KDYyJR4kJhcXFyAREA==
+ExsxIBEHCRIBAAABAAAAAAABCBQZHAUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQECBAYIDhIXJ0NZY2qAdYp5WFM9KyMnPjVDNTEiISEsIxoeHxojIg==
+Iis4GQgEAQEDAQAABgAAAAAAAAISGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECAwUICxAUGyg+S0pUdIFsbnNVQikkMTg0NT0jJjg0JysjLh8cMw==
+OiUpKScbEwISCwEAAAAAAAAOAQEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAICAAEBAgYICg4QFBszLDdLZm9gT0dbRjczLjozOy8rQEI0Mzc5OCQdKQ==
+Mg4vQjEzIQUgEgEDAQAAAAAAGQAAAAAACwIAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgUHCQwPExYiOVJXTVtjbUQ7Pls7KDMuOzw/STwvLzgzKSogJg==
+FA41QzMZDyEKGRQFAQAAAAAAAA4AAAANEBwAAAAAAAAAAAAAAAAAAAAAAAABAQIBAwUHCQoNEBUaMS45TWVQSFpKQUA1MCs8TkNDOjQ4LjctKyElIg==
+CyI8LRQfFyc2HC4VFQQBAAAAAAAAAAweLiEBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgQGBwkMDxMXGzc4VUNoUGF6W0k3TEY3NkJNVD05LTw4NiMlLQ==
+IyMoLCMMITRKQ0M1KiILDgAAAAAAAAAFDRYEAAAAAAAAAAAAAAAAAAAAAAAAAAABAgMFBggLDhATFiI6RThBZk9hc2JKSEVDOjE1Rjw2LTk/Lio1NA==
+AAEmKRQSIjY2JyItSDQtFQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQMEBQgKDA8REhYlMjM9WmRkhm9xYkA0Ly8wMzQ4LT0xKS5BSw==
+AAAiEQQREiY2Ew8vOyg1EQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQIDBAYJCw0OFSAnJzlKRU9rYlZJT007MSwtKy4yMjAvLDpFPw==
+AAAAAR5BQT0eCg4jJxg5JwMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEDBAYHCwsNERgfLilBPEBeZ0Q+TlBYVzopJy4qJzItMDU9Ow==
+AAAAACIbISMOBSEUEC8rDwcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQECBAYICQoOEBwgKzEyL0NdTFlGNU5HQkc8KCUlKD5GQEo6Nw==
+AAAAAAIFCQcCAwoMHSw2EwEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQECBAYICAgODBEZMi0tQFFNQlVhWDY7STA5RSUkKDFKVjpJQw==
+AAAAAAAAAQYJExceMhQSIQAAAAAAAAAAAAAAAAAAAAAAAAEBAAAAAAAAAAAAAAAAAQECBAQHBggJDQ8aKjM7MEZNYGxYUlY1QU0yMy0kJzk2Nz08Wg==
+AAAAAAAAARQAAAIPLxcAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAAAAAAAAAAABAQEBAQEBAgMFBQYMCQsWHiMuMS9MVWlVR0RRMjNAKiskJS43NFBRUg==
+AAAAAAAAAAAAAAAACgAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAABAAEBAQEBAgIDBAYJAwkNFh4eJyk4Tmtwc2E3UjQmNSYoJikwQERTUw==
+AAAAAAAAAAcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQICAwcICAQLFhYfIzg1R09tb2ZRMk1NJDcpLSk1PDZEMg==
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXDAAAAAAAAQABAQEBAQEBAgIBAAIEAQgPDxQWGiIxOklSYmFXVjM9PCJCUDcoLzpDNw==
+AAAAAAAAAAAAAAAAAAAAAAwJAAAAAQABAQYDAQEBAAAAAAAAAAAAAAEBAAEBAQEBAQECAQMDAAABCA0NEREPFRgnJThNT0ZHQ1MzPysxREkoKD9FOA==
+AAAAAAAAAAAAAAAAAAAAABQPAwEDAQEBAwUUBAgJAQAAAAAAAAAAAAAAAAEBAQEBAQEBAgMDAQADBgsNDhANEhUXHiMvTEpXUTkvMTghKjklPjQ5Kw==
+AAAAAAAAAAAAAAAAAAAAABYVEggDBgYEBQgOGAgDAQAAAAAAAAAAAAAAAQAAAQEBAQEBAQECAQIDBggHERALDg8RFiQhNkFOUUo1Qyw0ISFAT0UwLA==
+AAAAAAAAAAAAAAAAAAAAAhIUGRMHERgSFRYPGhACAQEAAAAAAAAAAAAAAQEBAQAAAAAAAAEBAQEDAggICQkMDA0PDxYaK0VEUVpaU0cjOSY/Oz0tLQ==
+AAAAAAAAAAAAAAAAAAAHBAsMDBMXFxANEBIMDgcDAQEBAAAAAAAAAAAAAQEBAQEBAQEBAQEAAAEBAgMFBwcICgsMDw8dFjhFUEFVWDs7LikqLScmKA==
+AAAAAAAAAAAAAAASHBMMCgoLDQ4RGQ4KCg8JBQMCBAQAAAAAAAAAAAAAAAEBAQEBAQEBAQEBAAABAAEDBAUIDAkKFAwLFCM+TDY9Tkc3KDchOTMsKw==
+AAAAAAAAAAAAAAsTFRMOCwsNDg8UGBoNCAcFBAIBAQIAAAAAAAAAAAAAAAAAAQAAAQEBAQEBAQAAAAECAwQECAkNDAkIFRMZK0MiP0VBMiEhLyYjQw==
+AAAAAAAAAAAAAAIIDQ8PDA4REhEXFhEOEggEAwIBAQAAAAAAAAAAAAAAAAAAAAAAAQEBAQECAgIBAQEBAgICAwUGBgYHCBkZHR0hJztELzskKiFGQA==
+AAAAAAAAAAAAAAEFCQoKEBUSExQTExUUCwsDAgEBAAEBAAAAAAAAAAAAAAAAAAAAAAEBAQECAgICAgEBAQECAgIDAwQEBAcTJBYaICwyOi1COCE/JA==
+AAAAAAAAAAAAAAEFCAsMDxERExUVFyMWCgUDAQUCAQEBAAAAAAAAAAAAAAAAAAAAAAABAAEBAQECAgIBAQEBAQECAgMDAwUIFB8UJiEoPik6RSEhFw==
+AAAAAAAAAAAAAAEDCA0QERMUFh4qHBgNBwQDAgMNCQYBAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAgIBAQEBAQEBAQICAwQFEBIUGiAlNjUtOTohIA==
+AAAAAAAAAAAAAAADCA8TFBgoICw1PCUVFw8FBAMIFQICAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQAAAQEBAQECAwQEBw0TFissJS8gN0ksOQ==
+AAAAAAAAAAAAAAACBw0UGx0nKx0nNSkWEAwHBQQEDQQBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAAAAAAEAAQEBAgMDBhMQIzExJygmMkRHMA==
+AAAAAAAAAAAAAAACBgwTICInOicrNi0eEwoGBAMEAQABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAwAAAAEBAQECAgICAwkLGCgjNSMqGTlINw==
+AAAAAAAAAAAAAAACCAsPFhkfISkrKCMoEwoIIhEBAQEBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAAABAQEBAQECAgMDAwQFDBksLCAZHy47Qw==
+AAAAAAAAAAAAAAACBwcKDhMaGytBMywkKBMUEAsBAQIFAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEAAQABAQEBAQECAgIDBAQFBggeGSYRLC0zKw==
+AAAAAAAAAAAAAAADBAcJCw8UHC0sJCMSDw4MCgIGDwkLDQIAAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAQABAQEBAQECAgMEBAQFBgcJGhEaLCskFw==
+AAAAAAAAAAAAAAACAwUGCAsRGSIcGBAMCQwMDQgFBAQEBg4DAQAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQABAAEBAQEBAgIDBAQFBgkYHSERIxERJw==
+AAAAAAAAAAAAAAABAQEGAwoOERQWFw4KEBocEwsFAwEBAQIBAAAAAAAAAAAAAAAAAAAAAAAAAAABAQEBAAABAQABAQEBAgIDBAQEBQYWJjUvEREpHw==
+AAAAAAAAAAAAAAAABAEGCAoQFRcZFQ0MEhkgFBcTBgMEAAABAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAABAQEBAQEBAgIDBAQEBQUJHhsvHxohKQ==
+AAAAAAAAAAAAAAAADgIBCQwRIB4hFhAPExoVEg4QChUCAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAABAQABAQEBAgMDAwMEBAQEEBAhKBkXHw==
+AAAAAAAAAAAAAAAADgsCBwsOERUXFRYWFREPBgUDBAQEAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQABAQADAgEBAgICAgMDAwQDAwkRHSEZEg==
+AAAAAAAAAAAAAAAACBAFAwoQFh0aGyAnHhkKBQIBAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAADAwEBAgECAgICAwMDAgMJEx4aFQ==
+AAAAAAAAAAAAAAAAAREMBAgPFyEmMDE7OikMAwEBAgEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEBAQEBAQICAwMCAgIDChcbEA==
+AAAAAAAAAAAAAAAAABEOBwsPFR8vHSssNTQcGgwBBQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQECAgICAgIDAwsaEQ==
+AAAAAAAAAAAAAAAAABYQDAgNERYSPThAOxoSFhgFAQMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEBAQEBAQEBAQICAgIDBAYPDw==
+AAAAAAAAAAAAAAAAAB4dGA8MDw0UIjlXSSsSBgMBAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgEBAQEBAQIDAwMEBAULDA==
+AAAAAAAAAAAAAAAAABwlIhoRCw8TGSVGV0gYDxIFBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQEBAQEBAQICAwMEBAUGCA==
+`.trim()
+const BAY_HORIZON_ORIGIN = [380000, 500000] as const
+const BAY_HORIZON_STEP = 5000
+const BAY_HORIZON_COLS = 85
+
+/** Indexed backdrop geometry, in cells relative to the surveyed grid origin. */
+export function bayHorizonMesh() {
+  const heights = BAY_ELEVATION.split('\n').map((row) => Uint8Array.from(atob(row), (byte) => byte.charCodeAt(0)))
+  const nx = BAY_HORIZON_COLS, nz = heights.length
+  // Taper relief at the edge of the extract so a rectangular cutoff cannot become a ridge.
+  const at = (x: number, z: number) => {
+    const h = heights[z][x]
+    const edge = Math.min(x, nx - 1 - x, z, nz - 1 - z)
+    return h === 0 ? -80 : h * 40 * Math.min(edge / 4, 1) - 0.01
+  }
+  // The first triangle is the screen-space carrier for the analytic sea plane.
+  // A zero normal identifies those vertices, while the land normals have y = 1.
+  const verts = new Float32Array((3 + nx * nz) * 6)
+  verts.set([-1, -1, 0, 0, 0, 0, 3, -1, 0, 0, 0, 0, -1, 3, 0, 0, 0, 0])
+  const faces = [0, 1, 2]
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      const i = 3 + z * nx + x
+      const left = Math.max(x - 1, 0), right = Math.min(x + 1, nx - 1)
+      const north = Math.max(z - 1, 0), south = Math.min(z + 1, nz - 1)
+      verts.set([
+        x * BAY_HORIZON_STEP, at(x, z), z * BAY_HORIZON_STEP,
+        (at(left, z) - at(right, z)) / ((right - left) * BAY_HORIZON_STEP), 1,
+        (at(x, north) - at(x, south)) / ((south - north) * BAY_HORIZON_STEP),
+      ], i * 6)
+      if (x + 1 === nx || z + 1 === nz) continue
+      // Drop fully submerged quads. Keep their edge samples where they meet the coast.
+      if (!(heights[z][x] || heights[z][x + 1] || heights[z + 1][x] || heights[z + 1][x + 1])) continue
+      faces.push(i, i + nx, i + 1, i + 1, i + nx, i + nx + 1)
+    }
+  }
+  const indices = new Uint16Array(faces.length + (faces.length % 2))
+  indices.set(faces)
+  return { origin: BAY_HORIZON_ORIGIN, verts, indices, indexCount: faces.length }
+}
 
 /**
  * A path an address names for the far model or its landing cut (`?far=`, `?farlanding=`), where it is one of this
@@ -82,18 +187,37 @@ const FAR_PAINT = STYLE_C ? /* wgsl */ `
 fn farDay() -> f32 { return 1.0 - clamp(g.weather.z * 3.0, 0.0, 1.0); }
 // Trees keep their own colour: a crown's section, or a face with no windows (style 0) that is plainly greener than it
 // is red or blue. (Some towers' glass was baked greenish too, and has windows.)
-fn farLeaf(wall: vec3f, style: u32) -> bool { return b.whole == 2u || (style == 0u && wall.g > max(wall.r, wall.b) * 1.25); }
+fn farLeafWeight(wall: vec3f, style: u32) -> f32 {
+  if (b.whole == 2u) { return 1.0; }
+  if (style != 0u) { return 0.0; }
+  // Smoothly include both sunlit green and cool shaded hillside foliage (e.g. Angel Island) while excluding neutral/warm concrete roofs.
+  let overR = smoothstep(1.01, 1.16, wall.g / max(wall.r, 0.001));
+  let overB = smoothstep(0.68, 1.05, wall.g / max(wall.b, 0.001));
+  let darkCool = (1.0 - smoothstep(0.10, 0.22, dot(wall, vec3f(0.2126, 0.7152, 0.0722)))) * smoothstep(1.01, 1.12, wall.g / max(wall.r, 0.001));
+  return clamp(max(overR * overB, darkCool * 0.85), 0.0, 1.0);
+}
+fn farLeaf(wall: vec3f, style: u32) -> bool { return farLeafWeight(wall, style) > 0.5; }
 fn farPaint(wall: vec3f, glass: vec3f, pane: f32, up: f32, style: u32) -> vec3f {
-  if (farLeaf(wall, style)) { return mix(wall, glass, pane); }
   let day = farDay();
   let y = dot(wall, vec3f(0.2126, 0.7152, 0.0722));
   // The floor scales the colour, so dark brick stays brick.
   var face = (wall + vec3f(0.01)) * (sqrt(y * y + 0.2 * 0.2) / (y + 0.01));
   if (up > 0.5) { face = wall * (min(y, 0.07 + (y - 0.07) * 0.2) / max(y, 0.001)); }
-  return mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+  let built = mix(mix(wall, glass, pane), mix(face, max(glass, vec3f(0.15, 0.18, 0.22)), pane), day);
+  // Style C (#1159): broad, muted olive distant hillsides without pale-mint glare or high-contrast blue shadow spots (W-01).
+  let leafW = farLeafWeight(wall, style);
+  if (leafW <= 0.001) { return built; }
+  let rawOlive = vec3f(wall.r * 1.02 + wall.g * 0.14, wall.g * 0.88 + wall.r * 0.08, wall.b * 0.44);
+  let olive = clamp(rawOlive, vec3f(0.048, 0.068, 0.032), vec3f(0.145, 0.185, 0.072));
+  let leafCol = mix(wall, olive, day * 0.92);
+  return mix(built, leafCol, leafW);
 }
 fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
-  return skyLit * (1.1 * farDay() * f32(abs(up) < 0.5 && !farLeaf(wall, style)));
+  let leafW = farLeafWeight(wall, style);
+  let builtFill = skyLit * (1.1 * farDay() * f32(abs(up) < 0.5));
+  let skyLum = dot(skyLit, vec3f(0.2126, 0.7152, 0.0722));
+  let hillFill = mix(skyLit, vec3f(skyLum * 0.84, skyLum * 1.10, skyLum * 0.50), 0.72) * (0.28 * farDay());
+  return mix(builtFill, hillFill, leafW);
 }
 // How many pixels across a wall face is on the screen. \`broad\` is its breadth and \`seen\` the point from the eye, both
 // in the world's units.
@@ -127,14 +251,14 @@ fn farFill(skyLit: vec3f, wall: vec3f, up: f32, style: u32) -> vec3f {
   return vec3f(0.0);
 }`
 
-const CODE = /* wgsl */ `
+export const FAR_WGSL = /* wgsl */ `
 struct V {
   eye: vec3f, tanHalf: f32,
   right: vec3f, aspect: f32,
   up: vec3f, reach: f32,
   forward: vec3f, shaded: f32,
   sun: vec3f, pixel: f32,
-  wedge: vec4f, bear: vec4f,
+  wedge: vec4f, bear: vec4f, // bear.zw is the Bay DEM origin relative to the eye.
   light: vec4f,
   keep0: vec4f, keep1: vec4f,
   edits: array<vec4f, ${2 * EDITS}>,
@@ -146,6 +270,7 @@ struct V {
 struct B { pos: vec3f, cell: f32, nth: u32, u0: f32, w0: f32, whole: u32, c0: vec3f, born: f32, c2: vec3f, pad4: f32 }
 struct Style { size: vec4f, glass: vec4f }
 struct Styles { s: array<Style, 16> }
+struct FarMotion { prevViewProj: mat4x4f, info: vec4f }
 @group(0) @binding(0) var<uniform> v: V;
 ${GLOBALS}
 @group(0) @binding(1) var<uniform> g: Globals;
@@ -154,6 +279,7 @@ ${GLOBALS}
 @group(0) @binding(4) var screen: texture_2d<f32>;
 // The eggs' lockers (lockers.ts): which windows hold an egg, as a table looked up by the window.
 @group(0) @binding(5) var<storage, read> lockers: array<vec4u>;
+@group(0) @binding(6) var<uniform> farMotion: FarMotion;
 @group(1) @binding(0) var<uniform> b: B;
 ${LIGHT}
 ${AIR}
@@ -316,7 +442,21 @@ fn ours(in: Out) -> bool {
   return along < met - min(stepAlong, along * 0.005);
 }
 struct Drawn { @location(0) colour: vec4f }
+struct DrawnVel { @location(0) colour: vec4f, @location(1) vel: vec2f }
 struct DrawnPortal { @location(0) colour: vec4f, @location(1) mask: f32 }
+struct DrawnPortalVel { @location(0) colour: vec4f, @location(1) mask: f32, @location(2) vel: vec2f }
+// Static camera-reprojected motion vector (prevUV - curUV) emitted directly by far's colour pass (#1181),
+// retiring the full-screen march-patch-vel pass.
+fn motionAt(pixel: vec2f, seen: vec3f) -> vec2f {
+  if (farMotion.info.x < 0.5) { return vec2f(0.0); }
+  let curUV = pixel / g.res;
+  let worldPos = g.eye + seen;
+  let prevClip = farMotion.prevViewProj * vec4f(worldPos, 1.0);
+  if (prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
+  let prevNdc = prevClip.xy / prevClip.w;
+  let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
+  return prevUV - curUV;
+}
 fn shadeFar(in: Out) -> vec4f {
   let style = in.rgbStyle >> 24u;
   let rgb = farRgb(in.rgbStyle);
@@ -511,15 +651,88 @@ fn shadeFar(in: Out) -> vec4f {
   // Linear HDR radiance directly; glow.ts handles bloom and display mapping.
   return vec4f(max(col, vec3f(0.0)), outAlpha);
 }
-@fragment fn fs(in: Out) -> Drawn {
+@vertex fn vsSeed(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+  return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+// Seeds ownDepth from the marched depth buffer inside the far pass (#957, #1181) so hardware Early-Z rejects
+// far geometry behind foreground marched buildings and lets fsOpaque run with full Apple TBDR HSR (no discard).
+// Offset 0.3% behind met so MERGE (depthCompare: 'less') and march-patch-vel never mistake seeded pixels for far hits
+// (depth32float near 1.0 has ~6e-8 ULP, so 0.3% covers >1 ULP out to ~5e4 cells; non-grounded/shoreline tiles where
+// marched ground/sea remains past reach stay on fs/ours() via t.owned).
+struct SeedOut { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
+struct SeedVelOut { @location(0) colour: vec4f, @location(1) vel: vec2f, @builtin(frag_depth) depth: f32 }
+struct SeedPortalOut { @location(0) colour: vec4f, @location(1) mask: f32, @builtin(frag_depth) depth: f32 }
+struct SeedPortalVelOut { @location(0) colour: vec4f, @location(1) mask: f32, @location(2) vel: vec2f, @builtin(frag_depth) depth: f32 }
+fn seedDepth(at: vec4f) -> f32 {
+  let z = textureLoad(marched, vec2i(at.xy), 0);
+  if (z >= 1.0) { return 0.0; }
+  let met = NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-9);
+  return clamp(1.0 / (met * 1.003 + 0.02), 0.0, 1.0);
+}
+// Color outputs are masked off (writeMask: 0) but still declared in the return struct: WebKit's pipeline validator
+// rejects a bare scalar @builtin(frag_depth) fragment return whenever fragment.targets is non-empty (#1267).
+@fragment fn fsSeed(@builtin(position) at: vec4f) -> SeedOut {
+  return SeedOut(vec4f(0.0), seedDepth(at));
+}
+@fragment fn fsSeedVel(@builtin(position) at: vec4f) -> SeedVelOut {
+  return SeedVelOut(vec4f(0.0), vec2f(0.0), seedDepth(at));
+}
+@fragment fn fsSeedPortal(@builtin(position) at: vec4f) -> SeedPortalOut {
+  return SeedPortalOut(vec4f(0.0), 0.0, seedDepth(at));
+}
+@fragment fn fsSeedPortalVel(@builtin(position) at: vec4f) -> SeedPortalVelOut {
+  return SeedPortalVelOut(vec4f(0.0), 0.0, vec2f(0.0), seedDepth(at));
+}
+// Cheap depth-only boundary prepass (#1181): runs ours() + discard with writeMask: 0 so the subsequent
+// depthCompare == 'equal' colour pass runs shadeFar with zero discard, restoring hardware Early-Z / TBDR HSR.
+@fragment fn fsBoundaryDepth(in: Out) -> Drawn {
   if (!ours(in)) { discard; }
+  return Drawn(vec4f(0.0));
+}
+@fragment fn fsBoundaryDepthVel(in: Out) -> DrawnVel {
+  if (!ours(in)) { discard; }
+  return DrawnVel(vec4f(0.0), vec2f(0.0));
+}
+@fragment fn fsBoundaryDepthPortal(in: Out) -> DrawnPortal {
+  if (!ours(in)) { discard; }
+  return DrawnPortal(vec4f(0.0), 0.0);
+}
+@fragment fn fsBoundaryDepthPortalVel(in: Out) -> DrawnPortalVel {
+  if (!ours(in)) { discard; }
+  return DrawnPortalVel(vec4f(0.0), 0.0, vec2f(0.0));
+}
+@fragment fn fs(in: Out) -> Drawn {
   let r = shadeFar(in);
   return Drawn(vec4f(r.rgb, 1.0));
 }
+@fragment fn fsVel(in: Out) -> DrawnVel {
+  let r = shadeFar(in);
+  return DrawnVel(vec4f(r.rgb, 1.0), motionAt(in.pos.xy, in.seen));
+}
+@fragment fn fsOpaque(in: Out) -> Drawn {
+  let r = shadeFar(in);
+  return Drawn(vec4f(r.rgb, 1.0));
+}
+@fragment fn fsOpaqueVel(in: Out) -> DrawnVel {
+  let r = shadeFar(in);
+  return DrawnVel(vec4f(r.rgb, 1.0), motionAt(in.pos.xy, in.seen));
+}
 @fragment fn fsPortal(in: Out) -> DrawnPortal {
-  if (!ours(in)) { discard; }
   let r = shadeFar(in);
   return DrawnPortal(vec4f(r.rgb, 1.0), r.a);
+}
+@fragment fn fsPortalVel(in: Out) -> DrawnPortalVel {
+  let r = shadeFar(in);
+  return DrawnPortalVel(vec4f(r.rgb, 1.0), r.a, motionAt(in.pos.xy, in.seen));
+}
+@fragment fn fsOpaquePortal(in: Out) -> DrawnPortal {
+  let r = shadeFar(in);
+  return DrawnPortal(vec4f(r.rgb, 1.0), r.a);
+}
+@fragment fn fsOpaquePortalVel(in: Out) -> DrawnPortalVel {
+  let r = shadeFar(in);
+  return DrawnPortalVel(vec4f(r.rgb, 1.0), r.a, motionAt(in.pos.xy, in.seen));
 }
 // Dedicated additive night neon-wash fragment shader (#429): runs at the end of the far pass with depthCompare == 'equal'
 // so only visible frontmost pixels near active neon emitters pay for neonLight, leaving shadeFar at full SIMD32 occupancy
@@ -550,8 +763,14 @@ fn neonFar(in: Out) -> vec4f {
 @fragment fn fsNeon(in: Out) -> Drawn {
   return Drawn(neonFar(in));
 }
+@fragment fn fsNeonVel(in: Out) -> DrawnVel {
+  return DrawnVel(neonFar(in), vec2f(0.0));
+}
 @fragment fn fsNeonPortal(in: Out) -> DrawnPortal {
   return DrawnPortal(neonFar(in), 0.0);
+}
+@fragment fn fsNeonPortalVel(in: Out) -> DrawnPortalVel {
+  return DrawnPortalVel(neonFar(in), 0.0, vec2f(0.0));
 }
 // Each pixel's window as the lockers know it (lockers.ts, Key): its building's number, its way, whether it is a
 // wall with windows (flag 1) and in a pane's glass (flag 2); its bay; its storey; its style. Beside it, where the
@@ -574,6 +793,78 @@ struct Keys { @location(0) key: vec4u, @location(1) at: vec4f }
   if (!ours(in)) { discard; }
   return vec4f(f32(in.id & 255u) / 255.0, f32((in.id >> 8u) & 255u) / 255.0, f32((in.id >> 16u) & 255u) / 255.0, f32(in.way) / 255.0);
 }
+
+// A backdrop pixel can belong to the sea plane or the DEM. The regular march
+// remains authoritative at every depth it resolved. Reverse depth then lets
+// nearer FAR1 faces (including islands and bridges) stand in front of both.
+struct HorizonOut {
+  @builtin(position) pos: vec4f,
+  @location(0) seen: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) height: f32,
+  @location(3) @interpolate(flat) sea: u32,
+}
+@vertex fn vsHorizon(@location(0) point: vec3f, @location(1) normal: vec3f) -> HorizonOut {
+  if (normal.y == 0.0) {
+    return HorizonOut(vec4f(point.xy, 0.0, 1.0), vec3f(0.0), normal, 0.0, 1u);
+  }
+  let at = point + vec3f(v.bear.z, g.sea - g.eye.y, v.bear.w);
+  return HorizonOut(vec4f(dot(at, v.right) / (v.tanHalf * v.aspect),
+                          dot(at, v.up) / v.tanHalf, NEAR, dot(at, v.forward)), at, normal, point.y, 0u);
+}
+struct HorizonSample { colour: vec4f, depth: f32, seen: vec3f }
+fn horizon(in: HorizonOut) -> HorizonSample {
+  if (textureLoad(marched, vec2i(in.pos.xy), 0) < 1.0) { discard; }
+  var seen = in.seen;
+  var depth = in.pos.z;
+  var rd = vec3f(0.0);
+  var colour = vec3f(0.0);
+  if (in.sea == 1u) {
+    let uv = in.pos.xy / g.res * 2.0 - 1.0;
+    rd = normalize(v.forward + v.right * (uv.x * v.tanHalf * v.aspect) - v.up * (uv.y * v.tanHalf));
+    if (rd.y >= 0.0 || g.eye.y <= g.sea) { discard; }
+    let t = (g.sea - g.eye.y) / rd.y;
+    depth = NEAR / (t * dot(rd, v.forward));
+    seen = rd * min(t, 1600000.0);
+    let up = vec3f(0.0, 1.0, 0.0);
+    let water = vec3f(${materials().slice(5 * 8, 5 * 8 + 3).join(', ')});
+    let reflected = skyBaseRaw(reflect(rd, up)) * g.skyGain.y;
+    let fresnel = 0.02 + 0.98 * pow(1.0 + rd.y, 5.0);
+    let body = shade(water, up, rd, g.sun, max(g.sun.y, 0.0), 1.0, 0.06, 0.0);
+    colour = mix(body, reflected, fresnel * 0.76);
+  } else {
+    if (in.height <= 0.0 || edited(seen)) { discard; }
+    rd = normalize(seen);
+    let n = normalize(in.normal);
+    let coastal = vec3f(0.105, 0.116, 0.115);
+    let hillside = vec3f(0.082, 0.111, 0.055);
+    let surface = mix(coastal, hillside, smoothstep(40.0, 850.0, in.height));
+    colour = shade(surface, n, rd, g.sun, max(dot(n, g.sun), 0.0), 1.0, 0.95, 0.0);
+  }
+  let dist = length(seen);
+  if (depth <= 0.0 || depth > 1.0 || dist < 5000.0) { discard; }
+  var lit = air(colour, rd, dist);
+  // The weather's fog, as over the far faces in shadeFar: the march drew before this, so its own cannot reach here.
+  if (g.fog.x > 0.0) { lit = inFog(lit, rd, dist); }
+  return HorizonSample(vec4f(lit, 1.0), depth, seen);
+}
+@fragment fn fsHorizon(in: HorizonOut) -> SeedOut {
+  let hit = horizon(in);
+  return SeedOut(hit.colour, hit.depth);
+}
+@fragment fn fsHorizonVel(in: HorizonOut) -> SeedVelOut {
+  let hit = horizon(in);
+  return SeedVelOut(hit.colour, motionAt(in.pos.xy, hit.seen), hit.depth);
+}
+@fragment fn fsHorizonPortal(in: HorizonOut) -> SeedPortalOut {
+  let hit = horizon(in);
+  return SeedPortalOut(hit.colour, 0.0, hit.depth);
+}
+@fragment fn fsHorizonPortalVel(in: HorizonOut) -> SeedPortalVelOut {
+  let hit = horizon(in);
+  return SeedPortalVelOut(hit.colour, 0.0, motionAt(in.pos.xy, hit.seen), hit.depth);
+}
+
 `
 
 // What the far model drew, into the picture's depth as the march writes it (one over the distance along the look,
@@ -822,10 +1113,10 @@ interface Head { sections: Section[]; styles: { storey: number; bay: number; wid
  *  `counts[r * (L + 1)]` its count, then its count at each of the L detail levels (0 where it has none). */
 export interface FarFlat { secs: number; box: Float64Array; axes: Float64Array; slot: Int32Array; hero: Uint8Array; runFrom: Int32Array; way: Int32Array; start: Int32Array; counts: Int32Array; L: number }
 export interface FarDrawSection { s: Pick<Section, 'layer' | 'c0' | 'c2' | 'runs' | 'lo' | 'hi'>; slot: number }
-export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat }
-export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
+export interface FarDrawHeld { buffer: GPUBuffer; sections: FarDrawSection[]; flat?: FarFlat; born?: number }
+export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld: boolean; lastSeen: number; lastD: number; full: boolean; owned?: boolean; listed: boolean[]; held: (FarDrawHeld | null | 'coming')[] }
 /** What a frame's draw loop reads besides the tiles. `planes`: the view's four side planes (`setPlanes`). */
-export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number }
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
 
@@ -861,12 +1152,17 @@ export class FarDraws {
   faces = 0
   sections = 0
   drawn = 0
-  /** The draws: their band's buffer, section slot, first face and count; `neon` the same for the neon pipeline. */
+  /** The draws: their band's buffer, section slot, first face and count; `opaque` the no-discard fast path (#957, #1181); `neon` the same for the neon pipeline. */
   private n = 0
   private bufs: (GPUBuffer | null)[] = []
   private slot = new Int32Array(256)
   private start = new Int32Array(256)
   private count = new Int32Array(256)
+  private on = 0
+  private oBufs: (GPUBuffer | null)[] = []
+  private oSlot = new Int32Array(256)
+  private oStart = new Int32Array(256)
+  private oCount = new Int32Array(256)
   private nn = 0
   private nBufs: (GPUBuffer | null)[] = []
   private nSlot = new Int32Array(16)
@@ -874,10 +1170,12 @@ export class FarDraws {
   private nCount = new Int32Array(16)
   /** What the list was made from. */
   private made = false
-  private key = new Float64Array(19)
+  private key = new Float64Array(20)
   private keyNeon = new Float64Array(0)
+  private keyEdits = new Float64Array(0)
   private bands: (FarDrawHeld | null)[] = []
   private bandTile = new Int32Array(64)
+  private bandOpaque = new Uint8Array(64)
   private bandBox = new Float64Array(64 * 6)
   private bandN = 0
   private offset = new Uint32Array(1)
@@ -893,25 +1191,33 @@ export class FarDraws {
   private readonly C: number
   constructor(lods: readonly number[], C: number) { this.lods = lods; this.C = C }
 
-  private grow(which: 'draw' | 'neon', at: number) {
+  private grow(which: 'draw' | 'opaque' | 'neon', at: number) {
     const twice = (a: Int32Array) => { const b = new Int32Array(a.length * 2); b.set(a); return b }
     if (which === 'draw') { if (at < this.slot.length) return; this.slot = twice(this.slot); this.start = twice(this.start); this.count = twice(this.count) }
+    else if (which === 'opaque') { if (at < this.oSlot.length) return; this.oSlot = twice(this.oSlot); this.oStart = twice(this.oStart); this.oCount = twice(this.oCount) }
     else { if (at < this.nSlot.length) return; this.nSlot = twice(this.nSlot); this.nStart = twice(this.nStart); this.nCount = twice(this.nCount) }
   }
   /** Adds a draw, as one with the draw before it when it is the same band and section and its faces follow on. */
-  private add(neon: boolean, buf: GPUBuffer, slot: number, start: number, count: number) {
-    const bufs = neon ? this.nBufs : this.bufs, m = neon ? this.nn : this.n
-    const slots = neon ? this.nSlot : this.slot, starts = neon ? this.nStart : this.start, counts = neon ? this.nCount : this.count
+  private add(which: 'draw' | 'opaque' | 'neon', buf: GPUBuffer, slot: number, start: number, count: number) {
+    const bufs = which === 'neon' ? this.nBufs : which === 'opaque' ? this.oBufs : this.bufs
+    const m = which === 'neon' ? this.nn : which === 'opaque' ? this.on : this.n
+    const slots = which === 'neon' ? this.nSlot : which === 'opaque' ? this.oSlot : this.slot
+    const starts = which === 'neon' ? this.nStart : which === 'opaque' ? this.oStart : this.start
+    const counts = which === 'neon' ? this.nCount : which === 'opaque' ? this.oCount : this.count
     if (m > 0 && bufs[m - 1] === buf && slots[m - 1] === slot && starts[m - 1] + counts[m - 1] === start) { counts[m - 1] += count; return }
-    this.grow(neon ? 'neon' : 'draw', m)
-    const s2 = neon ? this.nSlot : this.slot, st2 = neon ? this.nStart : this.start, c2 = neon ? this.nCount : this.count
+    this.grow(which, m)
+    const s2 = which === 'neon' ? this.nSlot : which === 'opaque' ? this.oSlot : this.slot
+    const st2 = which === 'neon' ? this.nStart : which === 'opaque' ? this.oStart : this.start
+    const c2 = which === 'neon' ? this.nCount : which === 'opaque' ? this.oCount : this.count
     bufs[m] = buf; s2[m] = slot; st2[m] = start; c2[m] = count
-    if (neon) this.nn++; else this.n++
+    if (which === 'neon') this.nn++; else if (which === 'opaque') this.on++; else this.n++
   }
 
-  /** Chooses the frame's draws (again only when what they were chosen from changed) and issues them on `out`. */
-  issue(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number, tiles: readonly FarDrawTile[], v: FarDrawView): void {
+  /** Rebuilds the kept draw lists when inputs change without issuing any GPU calls. */
+  prepare(tiles: readonly FarDrawTile[], v: FarDrawView): void {
     const { ex, ey, ez, planes, cutReach, exact, furthCells, changed } = v, C = this.C
+    const opaqueReach = v.opaqueReach ?? Infinity
+    const nowSec = v.nowSec ?? 0
     // The tiles drawn, and their bands (per tile: a few comparisons, no section read).
     let same = this.made, bandN = 0, drawn = 0
     for (let ti = 0; ti < tiles.length; ti++) {
@@ -931,9 +1237,15 @@ export class FarDraws {
         if (!h || h === 'coming') continue
         if (bandN >= this.bandTile.length) {
           const b = new Int32Array(this.bandTile.length * 2); b.set(this.bandTile); this.bandTile = b
+          const op = new Uint8Array(this.bandOpaque.length * 2); op.set(this.bandOpaque); this.bandOpaque = op
           const x = new Float64Array(this.bandBox.length * 2); x.set(this.bandBox); this.bandBox = x
         }
-        if (this.bands[bandN] !== h || this.bandTile[bandN] !== ti) { same = false; this.bands[bandN] = h; this.bandTile[bandN] = ti }
+        // Only surveyed `far.ground`-owned full tiles (where the march hands off ground/buildings via farCover) use
+        // zero-discard fsOpaque; landmark-only or non-grounded tiles keep `fs` (`ours()`) over marched sea/hills (#1181).
+        const canOp = opaqueReach < Infinity && t.full && t.owned !== false && !(h.born && h.born > 0 && nowSec > 0 && nowSec - h.born < 0.36) ? 1 : 0
+        if (this.bands[bandN] !== h || this.bandTile[bandN] !== ti || this.bandOpaque[bandN] !== canOp) {
+          same = false; this.bands[bandN] = h; this.bandTile[bandN] = ti; this.bandOpaque[bandN] = canOp
+        }
         // (A tile's box grows as its bands come: the neon test reads it.)
         const bb = this.bandBox, o = bandN * 6
         if (bb[o] !== t.lo[0] || bb[o + 1] !== t.lo[1] || bb[o + 2] !== t.lo[2] || bb[o + 3] !== t.hi[0] || bb[o + 4] !== t.hi[1] || bb[o + 5] !== t.hi[2]) {
@@ -947,16 +1259,25 @@ export class FarDraws {
     this.bandN = bandN
     this.drawn = drawn
     const key = this.key
-    if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells) {
+    if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells || key[19] !== opaqueReach) {
       same = false
-      key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells
+      key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells; key[19] = opaqueReach
     }
     for (let i = 0; i < 12; i++) if (key[7 + i] !== planes[i]) { same = false; key[7 + i] = planes[i] }
     const neonLen = v.neonCount * 6
     if (this.keyNeon.length !== neonLen) { same = false; this.keyNeon = new Float64Array(neonLen) }
     for (let i = 0; i < neonLen; i++) if (this.keyNeon[i] !== v.neonBoxes[i]) { same = false; this.keyNeon[i] = v.neonBoxes[i] }
+    const editLen = (v.editCount ?? 0) * 6
+    if (this.keyEdits.length !== editLen) { same = false; this.keyEdits = new Float64Array(editLen) }
+    if (editLen > 0 && v.editBoxes) {
+      for (let i = 0; i < editLen; i++) if (this.keyEdits[i] !== v.editBoxes[i]) { same = false; this.keyEdits[i] = v.editBoxes[i] }
+    }
     if (!same) this.choose(v)
-    // Issued: the band's buffer once, the section's uniforms once, then its draws.
+  }
+  /** Number of boundary/discard draws queued for `issueBoundary`. */
+  get boundaryDraws(): number { return this.n }
+  /** Issues already-prepared boundary/discard draws on `out`. */
+  issueBoundary(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number): void {
     const offset = this.offset
     let lastBuf: GPUBuffer | null = null, lastSlot = -1
     for (let i = 0; i < this.n; i++) {
@@ -964,6 +1285,23 @@ export class FarDraws {
       if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf; lastSlot = -1 }
       if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
       out.draw(4, this.count[i], 0, this.start[i])
+    }
+  }
+  /** Chooses the frame's draws (again only when what they were chosen from changed) and issues boundary/discard draws on `out`. */
+  issue(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number, tiles: readonly FarDrawTile[], v: FarDrawView): void {
+    this.prepare(tiles, v)
+    this.issueBoundary(out, blockBind, blockStride)
+  }
+  /** Number of no-discard Early-Z/HSR draws queued for `issueOpaque` (#957, #1181). */
+  get opaqueDraws() { return this.on }
+  issueOpaque(out: FarDrawPass, blockBind: GPUBindGroup, blockStride: number): void {
+    const offset = this.offset
+    let lastBuf: GPUBuffer | null = null, lastSlot = -1
+    for (let i = 0; i < this.on; i++) {
+      const buf = this.oBufs[i]!, slot = this.oSlot[i]
+      if (buf !== lastBuf) { out.setVertexBuffer(0, buf); lastBuf = buf; lastSlot = -1 }
+      if (slot !== lastSlot) { offset[0] = slot * blockStride; out.setBindGroup(1, blockBind, offset, 0, 1); lastSlot = slot }
+      out.draw(4, this.oCount[i], 0, this.oStart[i])
     }
   }
   /** Whether the list holds draws for the neon pipeline; `issueNeon` issues them (after the pass has switched to it). */
@@ -984,11 +1322,13 @@ export class FarDraws {
     this.rebuilds++
     this.made = true
     const { ex, ey, ez, planes, cutReach, inv10Focal, neonBoxes, neonCount } = v, lods = this.lods, L = lods.length
+    const opaqueReach = v.opaqueReach ?? Infinity
+    const editBoxes = v.editBoxes, editCount = v.editCount ?? 0
     const hits = FarDraws.hits
-    this.n = 0; this.nn = 0
+    this.n = 0; this.on = 0; this.nn = 0
     let faces = 0, sections = 0, tests = 0, lastTile = -1, tileNeon = false
     for (let bi = 0; bi < this.bandN; bi++) {
-      const h = this.bands[bi]!, ti = this.bandTile[bi]
+      const h = this.bands[bi]!, ti = this.bandTile[bi], bandOp = this.bandOpaque[bi] === 1
       if (ti !== lastTile) {
         lastTile = ti
         tileNeon = neonCount > 0 && hits(this.bandBox, bi * 6, neonBoxes, neonCount)
@@ -1015,10 +1355,13 @@ export class FarDraws {
         const dx = ex < lo0 ? lo0 - ex : ex > hi0 ? ex - hi0 : 0
         const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
         const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
-        const least = Math.hypot(dx, dy, dz) * inv10Focal
+        const dMin = Math.hypot(dx, dy, dz)
+        const least = dMin * inv10Focal
         let k = -1
         if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
         const secNeon = tileNeon && hits(box, o, neonBoxes, neonCount)
+        const secOpaque = bandOp && dMin >= opaqueReach && !(editCount > 0 && editBoxes && hits(box, o, editBoxes, editCount))
+        const targetList = secOpaque ? 'opaque' : 'draw'
         const slot = f.slot[si]
         let bound = false
         for (let r = f.runFrom[si], end = f.runFrom[si + 1]; r < end; r++) {
@@ -1035,8 +1378,8 @@ export class FarDraws {
           if (!faced) continue
           const count = f.counts[r * (L + 1) + (k < 0 ? 0 : 1 + k)]
           if (!count) continue
-          this.add(false, buf, slot, f.start[r], count)
-          if (secNeon) this.add(true, buf, slot, f.start[r], count)
+          this.add(targetList, buf, slot, f.start[r], count)
+          if (secNeon) this.add('neon', buf, slot, f.start[r], count)
           bound = true
           faces += count
         }
@@ -1045,6 +1388,7 @@ export class FarDraws {
     }
     // Let go of the buffers of draws no longer listed (a band let go is destroyed: the list must not hold it).
     for (let i = this.n; i < this.bufs.length && this.bufs[i]; i++) this.bufs[i] = null
+    for (let i = this.on; i < this.oBufs.length && this.oBufs[i]; i++) this.oBufs[i] = null
     for (let i = this.nn; i < this.nBufs.length && this.nBufs[i]; i++) this.nBufs[i] = null
     this.faces = faces; this.sections = sections; this.sectionTests += tests
   }
@@ -1053,7 +1397,7 @@ export class FarDraws {
 export interface Far {
   readonly listing: Listing | null
   /** Draws the far model into `to`, after the march (whose depth it reads) and before what is drawn among the cells. */
-  draw(encoder: GPUCommandEncoder, to: Target, view: View): void
+  draw(encoder: GPUCommandEncoder, to: Target, view: View, velocity?: GPUTextureView | null): void
   /** Each pixel's building number and way as the far model draws it over `to`'s depth, into `ids` (cleared): for measuring. */
   drawIds(encoder: GPUCommandEncoder, ids: GPUTextureView, depth: GPUTextureView, size: readonly [number, number], view: View): void
   /** Each pixel's window (fsKeys) into `keys` (rgba32uint) and where it is from the eye into `at` (rgba32float), both cleared: for placing the eggs' lockers. Resolves once it is in `encoder`. */
@@ -1126,6 +1470,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   const listing = (preloaded && typeof preloaded === 'object' ? (preloaded as Listing & { far?: Listing }) : null)
     ?? await fetchStored(file).then((r) => (r.ok ? (r.json() as Promise<Listing & { far?: Listing }>) : null)).then((l) => l?.far ?? l).catch(() => null)
   if (!listing || !Object.keys(listing.tiles).length) return none
+  const useBayHorizon = LOCAL?.id === 'sf' && BAY_ON
   // The landing's cut: the release's, or one asked for by address (its own landing.json, its paths from there).
   const landingAt = samePath(query.get('farlanding'))
   const landing: (Landing & { base: string }) | null = landingAt
@@ -1134,21 +1479,73 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
 
   const vertexBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 20, stepMode: 'instance', attributes: [0, 1, 2, 3, 4].map((n) => ({ shaderLocation: n, offset: n * 4, format: 'uint32' as const })) }]
   const F = GPUShaderStage.FRAGMENT, VF = GPUShaderStage.VERTEX | F
-  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }] })
+  const VEL_FORMAT: GPUTextureFormat = 'rg16float'
+  const viewLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: {} }, { binding: 1, visibility: VF, buffer: {} }, { binding: 2, visibility: F, buffer: {} }, { binding: 3, visibility: F, texture: { sampleType: 'depth' } }, { binding: 4, visibility: F, texture: {} }, { binding: 5, visibility: F, buffer: { type: 'read-only-storage' } }, { binding: 6, visibility: F, buffer: {} }] })
   const blockLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: VF, buffer: { hasDynamicOffset: true, minBindingSize: 64 } }] })
   const layout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout, blockLayout] })
+  const seedLayout = device.createPipelineLayout({ bindGroupLayouts: [viewLayout] })
   const pipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
     label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
     fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format })) },
     primitive: { topology: 'triangle-strip', cullMode: 'none' },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
   })
-  // Compile critical Frame-1 `far fs` and `far depth` in parallel; defer `fsPortal` (background async warm) and `fsIds` (lazy diagnostic readback).
-  const [{ module, picture }, merging] = await Promise.all([
-    withShader(device, 'far', CODE, async (mod) => ({
-      module: mod,
-      picture: await device.createRenderPipelineAsync(pipelineDesc(mod, 'fs', format)),
-    })),
+  const equalPipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
+    label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format })) },
+    primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
+  })
+  const boundaryDepthDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
+    label: `far ${entry}`, layout, vertex: { module: mod, entryPoint: 'vs', buffers: vertexBuffers },
+    fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format, writeMask: 0 })) },
+    primitive: { topology: 'triangle-strip', cullMode: 'none' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+  })
+  const seedPipelineDesc = (mod: GPUShaderModule, entry: string, ...targets: GPUTextureFormat[]): GPURenderPipelineDescriptor => ({
+    label: `far ${entry}`, layout: seedLayout,
+    vertex: { module: mod, entryPoint: 'vsSeed' },
+    fragment: { module: mod, entryPoint: entry, targets: targets.map((format) => ({ format, writeMask: 0 })) },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
+  })
+  const horizonPipeline = (mod: GPUShaderModule, entryPoint: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync({
+    label: `far ${entryPoint}`,
+    layout: seedLayout,
+    vertex: { module: mod, entryPoint: 'vsHorizon', buffers: [{ arrayStride: 24, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' },
+    ] }] },
+    fragment: { module: mod, entryPoint, targets: targets.map((format) => ({ format })) },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater' },
+  })
+  // Compile critical Frame-1 far pipelines (no-discard 'equal' colour pass, depth-only boundary prepass, opaque fast path,
+  // and depth seed — both plain and velocity MRT) in parallel; defer portal, neon, and diagnostic pipelines (#1181).
+  const [{
+    module,
+    picture, pictureOpaque, boundaryDepth, seedPipe, horizonPipe,
+    pictureVel, pictureOpaqueVel, boundaryDepthVel, seedVelPipe, horizonVelPipe,
+  }, merging] = await Promise.all([
+    withShader(device, 'far', FAR_WGSL, async (mod) => {
+      const [
+        picture, pictureOpaque, boundaryDepth, seedPipe, horizonPipe,
+        pictureVel, pictureOpaqueVel, boundaryDepthVel, seedVelPipe, horizonVelPipe,
+      ] = await Promise.all([
+        device.createRenderPipelineAsync(equalPipelineDesc(mod, 'fs', format)),
+        device.createRenderPipelineAsync(pipelineDesc(mod, 'fsOpaque', format)),
+        device.createRenderPipelineAsync(boundaryDepthDesc(mod, 'fsBoundaryDepth', format)),
+        device.createRenderPipelineAsync(seedPipelineDesc(mod, 'fsSeed', format)),
+        useBayHorizon ? horizonPipeline(mod, 'fsHorizon', format) : null,
+        device.createRenderPipelineAsync(equalPipelineDesc(mod, 'fsVel', format, VEL_FORMAT)),
+        device.createRenderPipelineAsync(pipelineDesc(mod, 'fsOpaqueVel', format, VEL_FORMAT)),
+        device.createRenderPipelineAsync(boundaryDepthDesc(mod, 'fsBoundaryDepthVel', format, VEL_FORMAT)),
+        device.createRenderPipelineAsync(seedPipelineDesc(mod, 'fsSeedVel', format, VEL_FORMAT)),
+        useBayHorizon ? horizonPipeline(mod, 'fsHorizonVel', format, VEL_FORMAT) : null,
+      ])
+      return {
+        module: mod,
+        picture, pictureOpaque, boundaryDepth, seedPipe, horizonPipe,
+        pictureVel, pictureOpaqueVel, boundaryDepthVel, seedVelPipe, horizonVelPipe,
+      }
+    }),
     withShader(device, 'far depth', MERGE, (mergeModule) => device.createRenderPipelineAsync({
       label: 'far depth', layout: 'auto', vertex: { module: mergeModule, entryPoint: 'vs' }, fragment: { module: mergeModule, entryPoint: 'fs', targets: [] },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'less' },
@@ -1156,49 +1553,75 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   ])
   const vertexNeon: GPUVertexState = { module, entryPoint: 'vsNeon', buffers: vertexBuffers }
   const pipelineFor = (entry: string, ...targets: GPUTextureFormat[]) => device.createRenderPipelineAsync(pipelineDesc(module, entry, ...targets))
-  let picturePortal: GPURenderPipeline | null = null, picturePortalMaking = false
+  let picturePortal: GPURenderPipeline | null = null, picturePortalOpaque: GPURenderPipeline | null = null, boundaryDepthPortal: GPURenderPipeline | null = null, seedPortalPipe: GPURenderPipeline | null = null
+  let picturePortalVel: GPURenderPipeline | null = null, picturePortalOpaqueVel: GPURenderPipeline | null = null, boundaryDepthPortalVel: GPURenderPipeline | null = null, seedPortalVelPipe: GPURenderPipeline | null = null
+  let horizonPortalPipe: GPURenderPipeline | null = null, horizonPortalVelPipe: GPURenderPipeline | null = null
+  let picturePortalMaking = false
   const warmPortal = () => {
     if (picturePortal || picturePortalMaking) return
     picturePortalMaking = true
-    void pipelineFor('fsPortal', format, 'r8unorm').then(
-      (p) => { picturePortal = p },
+    void Promise.all([
+      device.createRenderPipelineAsync(equalPipelineDesc(module, 'fsPortal', format, 'r8unorm')),
+      device.createRenderPipelineAsync(pipelineDesc(module, 'fsOpaquePortal', format, 'r8unorm')),
+      device.createRenderPipelineAsync(boundaryDepthDesc(module, 'fsBoundaryDepthPortal', format, 'r8unorm')),
+      device.createRenderPipelineAsync(seedPipelineDesc(module, 'fsSeedPortal', format, 'r8unorm')),
+      device.createRenderPipelineAsync(equalPipelineDesc(module, 'fsPortalVel', format, 'r8unorm', VEL_FORMAT)),
+      device.createRenderPipelineAsync(pipelineDesc(module, 'fsOpaquePortalVel', format, 'r8unorm', VEL_FORMAT)),
+      device.createRenderPipelineAsync(boundaryDepthDesc(module, 'fsBoundaryDepthPortalVel', format, 'r8unorm', VEL_FORMAT)),
+      device.createRenderPipelineAsync(seedPipelineDesc(module, 'fsSeedPortalVel', format, 'r8unorm', VEL_FORMAT)),
+      useBayHorizon ? horizonPipeline(module, 'fsHorizonPortal', format, 'r8unorm') : null,
+      useBayHorizon ? horizonPipeline(module, 'fsHorizonPortalVel', format, 'r8unorm', VEL_FORMAT) : null,
+    ]).then(
+      ([p, po, bd, sp, pv, pov, bdv, spv, hp, hpv]) => {
+        picturePortal = p; picturePortalOpaque = po; boundaryDepthPortal = bd; seedPortalPipe = sp
+        picturePortalVel = pv; picturePortalOpaqueVel = pov; boundaryDepthPortalVel = bdv; seedPortalVelPipe = spv
+        horizonPortalPipe = hp; horizonPortalVelPipe = hpv
+      },
       (e) => { picturePortalMaking = false; console.error('far fsPortal pipeline failed', e) },
     )
   }
   let numbers: GPURenderPipeline | null = null
   const neonBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }
-  const neonPipelineMake = (portal: boolean) => device.createRenderPipelineAsync({
-    label: portal ? 'far fsNeonPortal' : 'far fsNeon', layout, vertex: vertexNeon,
-    fragment: {
-      module,
-      entryPoint: portal ? 'fsNeonPortal' : 'fsNeon',
-      targets: portal ? [{ format, blend: neonBlend }, { format: 'r8unorm', writeMask: 0 }] : [{ format, blend: neonBlend }],
-    },
-    primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
-  })
+  const neonPipelineMake = (portal: boolean, hasVel: boolean) => {
+    const entryPoint = portal ? (hasVel ? 'fsNeonPortalVel' : 'fsNeonPortal') : (hasVel ? 'fsNeonVel' : 'fsNeon')
+    const targets: GPUColorTargetState[] = portal
+      ? (hasVel ? [{ format, blend: neonBlend }, { format: 'r8unorm', writeMask: 0 }, { format: VEL_FORMAT, writeMask: 0 }] : [{ format, blend: neonBlend }, { format: 'r8unorm', writeMask: 0 }])
+      : (hasVel ? [{ format, blend: neonBlend }, { format: VEL_FORMAT, writeMask: 0 }] : [{ format, blend: neonBlend }])
+    return device.createRenderPipelineAsync({
+      label: `far ${entryPoint}`, layout, vertex: vertexNeon,
+      fragment: { module, entryPoint, targets },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'equal' },
+    })
+  }
   // Compile additive neon-wash pipelines lazily on the first night frame with an active neon blade sign so boot and daytime pay zero compile cost (#429).
-  let pictureNeon: GPURenderPipeline | null = null, pictureNeonMaking = false
-  let picturePortalNeon: GPURenderPipeline | null = null, picturePortalNeonMaking = false
-  const neonPipelineFor = (portal: boolean): GPURenderPipeline | null => {
-    if (portal) {
-      if (!picturePortalNeon && !picturePortalNeonMaking) {
-        picturePortalNeonMaking = true
-        void neonPipelineMake(true).then((p) => { picturePortalNeon = p }, (e) => { console.error('far fsNeonPortal pipeline failed', e) })
-      }
-      return picturePortalNeon
+  const neonPipes: (GPURenderPipeline | null)[] = [null, null, null, null]
+  const neonMaking = [false, false, false, false]
+  const neonPipelineFor = (portal: boolean, hasVel: boolean): GPURenderPipeline | null => {
+    const idx = (portal ? 2 : 0) | (hasVel ? 1 : 0)
+    if (!neonPipes[idx] && !neonMaking[idx]) {
+      neonMaking[idx] = true
+      void neonPipelineMake(portal, hasVel).then((p) => { neonPipes[idx] = p }, (e) => { neonMaking[idx] = false; console.error(`far neon pipeline ${idx} failed`, e) })
     }
-    if (!pictureNeon && !pictureNeonMaking) {
-      pictureNeonMaking = true
-      void neonPipelineMake(false).then((p) => { pictureNeon = p }, (e) => { console.error('far fsNeon pipeline failed', e) })
-    }
-    return pictureNeon
+    return neonPipes[idx]
   }
   // (The windows' keys are for placing the eggs' lockers, by the tools: made the first time they are asked for.)
   let keyed: Promise<GPURenderPipeline> | null = null
   const mergeBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const horizonMesh = useBayHorizon ? (() => {
+    const { verts, indices, indexCount } = bayHorizonMesh()
+    const upload = (data: Float32Array<ArrayBuffer> | Uint16Array<ArrayBuffer>, usage: GPUBufferUsageFlags) => {
+      const buffer = device.createBuffer({ size: data.byteLength, usage, mappedAtCreation: true })
+      new Uint8Array(buffer.getMappedRange()).set(new Uint8Array(data.buffer))
+      buffer.unmap()
+      return buffer
+    }
+    return { vertex: upload(verts, GPUBufferUsage.VERTEX), index: upload(indices, GPUBufferUsage.INDEX), indexCount }
+  })() : null
+  let drewHorizon = false
   const uniforms = device.createBuffer({ size: 160 + EDITS * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const windows = device.createBuffer({ size: 16 * 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const fallbackMotion = device.createBuffer({ label: 'far motion fallback', size: 80, usage: GPUBufferUsage.UNIFORM })
   // The lockers' table (lockers.ts): empty (mask 0) until the eggs lay theirs in it.
   const lockerTable = device.createBuffer({ label: 'lockers', size: (SLOTS + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let styled = false
@@ -1234,24 +1657,24 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
 
   // ── Tiles ──
   const size = listing.size, bands = listing.bands, lods = listing.lods
-  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat }
+  interface Held { band: number; buffer: GPUBuffer; bytes: number; sections: { s: Section; slot: number; mid: number[] }[]; used: number; seenAt: number; flat?: FarFlat; born?: number }
   /** Lets a band's buffers go: destroys its face buffer and recycles its sections' uniform slots. */
   const drop = (h: Held) => { h.buffer.destroy(); for (const s of h.sections) blockFree.push(s.slot) }
+  /** The tiles whose ground the far model draws: the march hands only these over (`grounded`). */
+  const owned = grounded(listing)
   // A tile's slots: its bands, then (last) the landing's cut of it.
-  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; evictedUntil: number[]; horizonUntil: number; fails: number[]; full: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
+  interface Tile { key: string; x: number; z: number; lo: number[]; hi: number[]; bounded: boolean; listed: boolean[]; recs: (Rec | null)[]; held: (Held | null | 'coming')[]; retry: number[]; evictedUntil: number[]; horizonUntil: number; fails: number[]; full: boolean; owned: boolean; lastD: number; lastSeen: number; anyHeld: boolean }
   const C = bands.length
   const tiles: Tile[] = Object.entries(listing.tiles).map(([key, listed]) => {
     const [x, z] = key.split('_').map(Number)
     const cut = landing?.tiles[key]
     const recs = [...listed, cut ? { ...cut, path: new URL(cut.path, new URL(landing!.base, location.href)).href } : null]
-    return { key, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, lastD: 0, lastSeen: 0, anyHeld: false }
+    return { key, x, z, lo: [x * size, -2000, z * size], hi: [(x + 1) * size, 6000, (z + 1) * size], bounded: false, listed: recs.map(Boolean), recs, held: recs.map(() => null), retry: recs.map(() => 0), evictedUntil: recs.map(() => 0), horizonUntil: 0, fails: recs.map(() => 0), full: false, owned: owned.has(key), lastD: 0, lastSeen: 0, anyHeld: false }
   })
   const keys = tiles.map((t) => [t.x, t.z])
   const corner: [number, number] = [Math.min(...keys.map((k) => k[0])), Math.min(...keys.map((k) => k[1]))]
   const anchor = [corner[0] * size, 0, corner[1] * size]
   const cover = new Uint32Array(128)
-  /** The tiles whose ground the far model draws: the march hands only these over (`grounded`). */
-  const owned = grounded(listing)
   /** Surveyed `owned` tiles whose far geometry failed to fetch (e.g. 404), so coarse cells must stand in until a retry succeeds. */
   const failedGround = new Set<string>()
   let covered = ''
@@ -1361,7 +1784,7 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
             for (let a = 0; a < 3; a++) { t.lo[a] = Math.min(t.lo[a], s.lo[a]); t.hi[a] = Math.max(t.hi[a], s.hi[a]) }
             return { s, slot, mid: [0, 1, 2].map((a) => (s.lo[a] + s.hi[a]) / 2) }
           })
-          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now() }
+          t.held[band] = { band, buffer, bytes: faces.byteLength, sections, used: frame, seenAt: performance.now(), born: bornSec }
           stats.fetched++
           t.fails[band] = 0
           if (failedGround.has(t.key) && t.fails.every((f) => f === 0)) failedGround.delete(t.key)
@@ -1522,15 +1945,23 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     get depth() { return own?.view ?? null },
     get portalMask() { return maskTex?.view ?? null },
     warmSecondary() { warmPortal() },
-    draw(encoder, to, view) {
+    draw(encoder, to, view, velocity = null) {
       const activeMarch = getMarch()
       const alloc = to.allocSize ?? to.size
       const usePortal = activeMarch.screen.portal && activeMarch.screen.up > 0
       const wantNeon = activeMarch.lights > 0 && activeMarch.neonLights.length > 0
+      const hasVel = Boolean(velocity)
       if (usePortal && !picturePortal) warmPortal()
-      if (usePortal && picturePortal) pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true) : null)
-      else pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false) : null)
-      if (!stats.faces || !own) return
+      if (usePortal && hasVel && picturePortalVel) {
+        pass(encoder, [to.color, ownMask(alloc), velocity!], to.depth, to.size, alloc, view, picturePortalVel, false, true, wantNeon ? neonPipelineFor(true, true) : null, picturePortalOpaqueVel, seedPortalVelPipe, boundaryDepthPortalVel)
+      } else if (usePortal && picturePortal) {
+        pass(encoder, [to.color, ownMask(alloc)], to.depth, to.size, alloc, view, picturePortal, false, true, wantNeon ? neonPipelineFor(true, false) : null, picturePortalOpaque, seedPortalPipe, boundaryDepthPortal)
+      } else if (hasVel) {
+        pass(encoder, [to.color, velocity!], to.depth, to.size, alloc, view, pictureVel, false, false, wantNeon ? neonPipelineFor(false, true) : null, pictureOpaqueVel, seedVelPipe, boundaryDepthVel)
+      } else {
+        pass(encoder, [to.color], to.depth, to.size, alloc, view, picture, false, false, wantNeon ? neonPipelineFor(false, false) : null, pictureOpaque, seedPipe, boundaryDepth)
+      }
+      if ((!stats.faces && !drewHorizon) || !own) return
       let bind = mergeBinds.get(own.view)
       if (!bind) { bind = device.createBindGroup({ layout: merging.getBindGroupLayout(0), entries: [{ binding: 0, resource: own.view }] }); mergeBinds.set(own.view, bind) }
       const merge = encoder.beginRenderPass({ label: 'far depth', colorAttachments: [], depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' } })
@@ -1572,11 +2003,12 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
 
   const neonBoxes = new Float64Array(NEON_LIGHTS * 6)
+  const editBoxes = new Float64Array(EDITS * 6)
   // The draws, kept from frame to frame (#974); the neon pipeline's (sections near a neon light) are issued after the
   // rest, so the pass switches pipeline at most once a frame (#429).
   const draws = new FarDraws(lods, C)
-  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, neonBoxes, neonCount: 0 }
-  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null) => {
+  const drawView: FarDrawView = { ex: 0, ey: 0, ez: 0, planes, cutReach: 0, inv10Focal: 0, exact: false, furthCells: 0, changed, neonBoxes, neonCount: 0, opaqueReach: Infinity, nowSec: 0, editBoxes, editCount: 0 }
+  const pass = (encoder: GPUCommandEncoder, colours: GPUTextureView[], depth: GPUTextureView, sz: readonly [number, number], allocSz: readonly [number, number], view: View, pipeline: GPURenderPipeline, clear: boolean, clearPortalMask = false, neonPipeline: GPURenderPipeline | null = null, opaquePipeline: GPURenderPipeline | null = null, depthSeedPipe: GPURenderPipeline | null = null, boundaryDepthPipe: GPURenderPipeline | null = null) => {
     const activeMarch = getMarch()
     frame++
     const reach = self.reach * 10, aspect = sz[0] / sz[1], focal = sz[1] / (2 * view.tanHalf), eye = view.eye
@@ -1847,10 +2279,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     uBuf[16] = activeMarch.sun.s[0]; uBuf[17] = activeMarch.sun.s[1]; uBuf[18] = activeMarch.sun.s[2]; uBuf[19] = (2 * view.tanHalf) / sz[1]
     if (wedge) {
       uBuf[20] = wedge[0] - ex; uBuf[21] = wedge[1] - ez; uBuf[22] = wedge[2]; uBuf[23] = wedge[3]
-      uBuf[24] = wedge[4]; uBuf[25] = wedge[5]; uBuf[26] = 0; uBuf[27] = 0
+      uBuf[24] = wedge[4]; uBuf[25] = wedge[5]
     } else {
-      uBuf[20] = 0; uBuf[21] = 0; uBuf[22] = 0; uBuf[23] = 0; uBuf[24] = 0; uBuf[25] = 0; uBuf[26] = 0; uBuf[27] = 0
+      uBuf[20] = 0; uBuf[21] = 0; uBuf[22] = 0; uBuf[23] = 0; uBuf[24] = 0; uBuf[25] = 0
     }
+    uBuf[26] = BAY_HORIZON_ORIGIN[0] - ex; uBuf[27] = BAY_HORIZON_ORIGIN[1] - ez
     uBuf[28] = 1 + (light.fill - 1) * fair; uBuf[29] = 1 + (light.gain - 1) * fair; uBuf[30] = photoFit; uBuf[31] = !clear && !exact ? Math.max(0.01, (nowPerf - startPerf) * 0.001) : 0
     if (kept && wedge) {
       uBuf[32] = kept[0] - ex; uBuf[33] = kept[1] - ey; uBuf[34] = kept[2] - ez; uBuf[35] = 0
@@ -1882,7 +2315,11 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
 
     let bind = viewBinds.get(depth)
-    if (!bind) { bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }] }); viewBinds.set(depth, bind) }
+    if (!bind) {
+      const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
+      bind = device.createBindGroup({ layout: viewLayout, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: { buffer: activeMarch.globals } }, { binding: 2, resource: { buffer: windows } }, { binding: 3, resource: depth }, { binding: 4, resource: activeMarch.screen.view }, { binding: 5, resource: { buffer: lockerTable } }, { binding: 6, resource: { buffer: motionBuf } }] })
+      viewBinds.set(depth, bind)
+    }
     const out = encoder.beginRenderPass({
       label: 'far',
       colorAttachments: colours.map((view, idx) => ({
@@ -1914,16 +2351,52 @@ export async function far(device: GPUDevice, format: GPUTextureFormat, march: Ma
     }
     out.setViewport(0, 0, sz[0], sz[1], 0, 1)
     out.setScissorRect(0, 0, sz[0], sz[1])
-    out.setPipeline(pipeline)
     out.setBindGroup(0, bind)
+    const canOpaque = Boolean(!clear && !wedge && !exact && opaquePipeline && depthSeedPipe)
     const rawCutReach = wedge ? near : reach
     const cutReach = Math.max(0, rawCutReach - (rawCutReach >= 500 ? Math.min(250, rawCutReach * 0.05) : 0))
+    for (let i = 0; i < edits.length; i++) {
+      const e = edits[i], o = i * 6
+      editBoxes[o] = e[0]; editBoxes[o + 1] = e[1]; editBoxes[o + 2] = e[2]
+      editBoxes[o + 3] = e[3]; editBoxes[o + 4] = e[4]; editBoxes[o + 5] = e[5]
+    }
     const dv = drawView
     dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
-    draws.issue(out, blockBind, blockStride, tiles, dv)
+    dv.opaqueReach = canOpaque ? reach * 1.15 : Infinity
+    dv.nowSec = uBuf[31]
+    dv.editCount = edits.length
+    draws.prepare(tiles, dv)
+    // Issue zero-discard opaque draws BEFORE boundary draws so Apple TBDR HSR populates tile depth first (#1181).
+    if (canOpaque && draws.opaqueDraws > 0) {
+      out.setPipeline(depthSeedPipe!)
+      out.draw(3)
+      out.setPipeline(opaquePipeline!)
+      draws.issueOpaque(out, blockBind, blockStride)
+    }
+    // Split boundary sections into cheap depth-only prepass (ours() + discard, writeMask: 0) followed by
+    // zero-discard depthCompare == 'equal' colour pass so shadeFar runs once per frontmost surviving pixel (#1181).
+    if (draws.boundaryDraws > 0) {
+      if (boundaryDepthPipe) {
+        out.setPipeline(boundaryDepthPipe)
+        draws.issueBoundary(out, blockBind, blockStride)
+      }
+      out.setPipeline(pipeline)
+      draws.issueBoundary(out, blockBind, blockStride)
+    }
     if (draws.neonDraws > 0) {
       out.setPipeline(neonPipeline!)
       draws.issueNeon(out, blockBind, blockStride)
+    }
+    const horizonPipeForView = clearPortalMask
+      ? (colours.length === 3 ? horizonPortalVelPipe : horizonPortalPipe)
+      : (colours.length === 2 ? horizonVelPipe : horizonPipe)
+    drewHorizon = false
+    if (!clear && !activeMarch.under && horizonMesh && horizonPipeForView) {
+      out.setPipeline(horizonPipeForView)
+      out.setVertexBuffer(0, horizonMesh.vertex)
+      out.setIndexBuffer(horizonMesh.index, 'uint16')
+      out.drawIndexed(horizonMesh.indexCount)
+      drewHorizon = true
     }
     out.end()
     stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn

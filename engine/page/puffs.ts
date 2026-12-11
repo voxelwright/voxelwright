@@ -8,7 +8,7 @@ import { GLOBALS, GLOBALS_BYTES, SUNLIT, type Marcher, type OverlayTemporal, typ
 import { LIGHT_EXTRA, LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval, type LocalLightSink } from './lights.ts'
 import { crashOpening } from './crash-opening.ts'
 import type { Piece } from './pieces.ts'
-import { deformPointCpu, ENGINE_FIRE, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, ENGINE_FIRE, crashGridShown, crashPointCpu, impactSeverity, type CrashGridShown, type DeformState } from './crash-field.ts'
 import { SmokeGrid, SMOKE_CELL_SIZE, SMOKE_GRID_SIZE, type SmokeBounds, type SolidBoxSampler, type SolidSampler } from './smoke-grid.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { createBillows, type Billows } from './billows.ts'
@@ -24,24 +24,29 @@ function rotate(point: Point, rotation: Piece['rot'], inverse = false): Point {
   const spin = inverse ? -w : w
   return [px + spin * tx + y * tz - z * ty, py + spin * ty + z * tx - x * tz, pz + spin * tz + x * ty - y * tx]
 }
-const vents = new WeakMap<Piece, { state: DeformState; revision: number; faces: Uint32Array; offset: Point; rest: Point }>()
+const vents = new WeakMap<Piece, { state: DeformState; revision: number; grid: CrashGridShown | undefined; faces: Uint32Array; offset: Point; rest: Point }>()
 /** Find the grille, lamp or trim face nearest the front impact, then carry it with the car. */
 export function engineVent(piece: Piece, bonnet: readonly [number, number, number]): readonly [number, number, number] {
   const state = piece.deform
-  if (!state?.dentCount || !piece.cell) return bonnet
+  if (!state?.impactCount || !piece.cell) return bonnet
   const { faces, size, com } = piece.born
   let vent = vents.get(piece)
-  if (vent?.state !== state || vent.revision !== state.revision || vent.faces !== faces) {
+  const grid = crashGridShown(state)
+  if (vent?.state !== state || vent.revision !== state.revision || vent.grid !== grid || vent.faces !== faces) {
     const toBonnet: Point = [bonnet[0] - piece.pos[0], bonnet[1] - piece.pos[1], bonnet[2] - piece.pos[2]]
     const hood = rotate(toBonnet, piece.rot, true).map((v, i) => com[i] + v / piece.cell)
     const front = state.front < 2 ? 0 : 2, across = 2 - front
     const sign = state.front % 2 === 0 ? 1 : -1, nose = sign > 0 ? size[front] : 0
     let beside = hood[across], deepest = -1
-    for (let i = 0; i < state.dentCount; i++) {
-      const dent = state.dents[i]
-      if (sign * (dent.center[front] - size[front] / 2) > 0 && dent.depth > deepest) {
-        beside = dent.center[across]
-        deepest = dent.depth
+    const impacts = state.impacts, count = state.impactCount
+    if (impacts) for (let i = 0; i < count; i++) {
+      const o = i * CRASH_IMPACT_FLOATS
+      if (sign * (impacts[o + front] - size[front] / 2) > 0) {
+        const sev = impactSeverity(impacts[o + CRASH_IMPACT_LANES.closingSpeed], impacts[o + CRASH_IMPACT_LANES.impulse])
+        if (sev > deepest) {
+          beside = impacts[o + across]
+          deepest = sev
+        }
       }
     }
     // A part without an opaque nose face vents over the front edge of its bounds.
@@ -60,9 +65,9 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
     const normal: Point = [0, 0, 0], offset: Point = [0, 0, 0]
     normal[front] = sign
     const root = piece.opening?.root
-    const bent = deformPointCpu(root ?? face, normal, state)
+    const bent = crashPointCpu(state, root ?? face, normal)
     for (let i = 0; i < 3; i++) offset[i] = (bent.pos[i] - com[i]) * piece.cell + (root ? 0 : bent.norm[i] * 0.16)
-    vent = { state, revision: state.revision, faces, offset, rest: [...(root ?? face)] }
+    vent = { state, revision: state.revision, grid, faces, offset, rest: [...(root ?? face)] }
     vents.set(piece, vent)
   }
   const offset = rotate(vent.offset, piece.rot)
@@ -71,7 +76,7 @@ export function engineVent(piece: Piece, bonnet: readonly [number, number, numbe
 /** Original-rest counterpart to the world-space vent, for thermal deposition. */
 export function engineVentRest(piece: Piece, bonnet: readonly [number,number,number], origin: readonly [number, number, number], scale = 1): Point {
   engineVent(piece,bonnet)
-  const rest = piece.cell && piece.deform?.dentCount ? vents.get(piece)?.rest : undefined
+  const rest = piece.cell && piece.deform?.impactCount ? vents.get(piece)?.rest : undefined
   const fallback = rotate([bonnet[0]-piece.pos[0],bonnet[1]-piece.pos[1],bonnet[2]-piece.pos[2]],piece.rot,true)
   const p = rest ?? fallback.map((v,i) => piece.born.com[i]+v/(piece.cell || 1))
   return [origin[0]+p[0]*scale,origin[1]+p[1]*scale,origin[2]+p[2]*scale]
@@ -100,6 +105,12 @@ const MOST = 3072
 const GRID_PUFFS_MAX = 384
 /** A puff that lives longer than this many seconds is one of the first KEPT. */
 const LASTS = 8, KEPT = 384
+/** Below this heat the shader gives a puff with cover no glow: it is smoke, and the air's, no longer the engine's. */
+const GLOWS = 0.08
+/** How far (cells) a fire nobody names may move in a frame and still be the same fire: 20 m/s at 10 frames a second. */
+const FIRE_REACH = 30
+/** Where a burning engine is this frame; its glowing puffs go with it (#1296). `lit` is the step it was first seen, `fed` the last it burned. */
+interface FireSeat { readonly car: object | undefined; readonly lit: number; x: number; y: number; z: number; fed: number }
 /** Numbers a puff as the GPU is told it: where (finest cells from the anchor) and how big; its colour and how much it covers; how hot, its own number, how far through its life. */
 const EACH = 12
 
@@ -400,8 +411,8 @@ export interface Puffs {
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
-  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). */
-  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat): void
+  /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). Everything that glows goes with the engine while it does, and its smoke is left in the air (#1296): `car` names which engine this is from frame to frame; without it, the nearest fire of the frame before is taken for it. A fire not fed for a step stops glowing. */
+  engine(at: readonly [number, number, number], level: number, dt: number, out?: readonly [number, number, number], thermal?: EngineVentHeat, car?: object): void
   /** Incandescent molten sparks and heat glow for lightsaber cuts, parry clashes, and plasma slag (#166). */
   emitMoltenSparks(at: readonly [number, number, number], count?: number, dir?: readonly [number, number, number], colour?: readonly [number, number, number]): void
   /** Attaches (or clears) a voxel solidity sampler (and optional bulk box sampler) to drive room-colliding 32^3 volumetric smoke advection (#166). */
@@ -428,6 +439,10 @@ export interface Puffs {
   /** Current simulation clock in seconds. */
   readonly clock: number
   step(dt: number): void
+  /** Uploads instance/uniform data and draws solid billows; returns true when billboard puffs are ready for `record(pass)`. */
+  prepare(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): boolean
+  /** Records prepared billboard puffs into an active colour-only render pass (viewport/scissor already set). */
+  record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, velocityView?: GPUTextureView | null, temporal?: OverlayTemporal): void
   /** Where the light comes from and how much of the day it is: smoke is lit by it. */
   light(sun: readonly number[], day: number): void
@@ -531,6 +546,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const heat = new Float32Array(MOST), heat0 = new Float32Array(MOST), cool = new Float32Array(MOST), rise = new Float32Array(MOST), drag = new Float32Array(MOST)
   const born = new Float64Array(MOST)
   const tone = new Float32Array(MOST * 4), seed = new Float32Array(MOST), late = new Float32Array(MOST), wind = new Float32Array(MOST)
+  // The engine fire a glowing puff rides, and where that fire was when the puff started.
+  const rides = new Array<FireSeat | null>(MOST).fill(null), rodeFrom = new Float64Array(MOST * 3)
+  const fires: FireSeat[] = []
+  let steps = 0
   const packed = new Float32Array(MOST * EACH)
   const order = new Uint16Array(MOST), far = new Float32Array(MOST)
   // Scratch storage for sorting regular puffs + advected grid cells together back-to-front.
@@ -602,8 +621,42 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     grid.inject(at[0], at[1], at[2], density, temp, 0, vy, 0)
   }
 
+  /** The engine fire burning at `at` this frame: `car`'s, or failing a name the nearest one of the frame before. */
+  const fireAt = (at: readonly [number, number, number], car: object | undefined): FireSeat => {
+    let found: FireSeat | undefined, nearest = FIRE_REACH
+    for (const fire of fires) {
+      if (fire.car !== car) continue
+      if (car) { found = fire; break }
+      const d = Math.hypot(at[0] - fire.x, at[1] - fire.y, at[2] - fire.z)
+      // One already fed this frame is another engine's, unless this is the very same spot again.
+      if (d < nearest && (fire.fed !== steps || d < 0.5)) { found = fire; nearest = d }
+    }
+    if (!found) fires.push(found = { car, lit: steps, x: 0, y: 0, z: 0, fed: steps })
+    found.x = at[0]; found.y = at[1]; found.z = at[2]; found.fed = steps
+    dirty = true
+    return found
+  }
+  /** Puts out what still glows on a fire (repaired, garaged, gone): none of it stays burning where the car was. */
+  const putOut = (fire: FireSeat) => {
+    for (let i = 0; i < MOST; i++) if (rides[i] === fire) { rides[i] = null; span[i] = 0; life[i] = 0 }
+  }
+  /**
+   * Ends a fire nobody fed this step. One first seen this step where it was is the same engine under a new name (a
+   * finer look worn, another part now the hottest, a car become a wreck), and takes its flames over.
+   */
+  const lose = (fire: FireSeat) => {
+    let heir: FireSeat | undefined, nearest = FIRE_REACH
+    for (const next of fires) {
+      if (next.lit !== steps) continue
+      const d = Math.hypot(next.x - fire.x, next.y - fire.y, next.z - fire.z)
+      if (d < nearest) { heir = next; nearest = d }
+    }
+    if (!heir) return putOut(fire)
+    for (let i = 0; i < MOST; i++) if (rides[i] === fire) rides[i] = heir
+  }
+
   /** One puff. `out` is how fast it leaves `at`, in a direction of its own. */
-  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number] }) => {
+  const puff = (at: readonly [number, number, number], spread: number, out: number, up: number, o: { size: number; grow: number; life: number; heat: number; cool: number; rise: number; drag: number; colour: readonly [number, number, number]; cover: number; /** How far through its life it has come before it shows at all. */ late?: number; /** How strongly world wind pushes this puff (default 1). */ wind?: number; /** Initial horizontal drift added to velocity. */ drift?: readonly [number, number, number]; /** The engine fire it goes with for as long as it glows. */ fire?: FireSeat }) => {
     // What lasts has places of its own: a street on fire makes hundreds of flames a second, and they would take the
     // place of the smoke and dust over it within seconds.
     const i = o.life > LASTS ? lasting++ % KEPT : KEPT + (next++ % (MOST - KEPT))
@@ -622,6 +675,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     seed[i] = Math.floor(Math.random() * 65536)
     late[i] = o.late ?? 0
     wind[i] = o.wind ?? 1
+    rides[i] = o.fire ?? null
+    if (o.fire) { rodeFrom[i * 3] = o.fire.x; rodeFrom[i * 3 + 1] = o.fire.y; rodeFrom[i * 3 + 2] = o.fire.z }
     dirty = true
   }
   const TWO_HUNDRED_PI = 200 * Math.PI
@@ -657,13 +712,24 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       p[j + 2] = p0[j + 2] + v0[j + 2] * k1
       size[i] = Math.max(0.05, size0[i] + grow[i] * age)
       heat[i] = Math.max(0, heat0[i] - cool[i] * age)
+      const fire = rides[i]
+      if (fire) {
+        const dx = fire.x - rodeFrom[j], dy = fire.y - rodeFrom[j + 1], dz = fire.z - rodeFrom[j + 2]
+        p[j] += dx; p[j + 1] += dy; p[j + 2] += dz
+        // Cooled to smoke: it is left in the air where it has got to, and the car drives out from under it.
+        // (Its heat goes too: Time Rewind would otherwise light it again there, with no car under it.)
+        if (heat[i] <= GLOWS) { p0[j] += dx; p0[j + 1] += dy; p0[j + 2] += dz; heat0[i] = heat[i] = 0; rides[i] = null }
+      }
     }
     evaluatedClock = clock
     dirty = false
   }
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
-  return {
+  let preparedCount = 0
+  let preparedOwnBind: GPUBindGroup | null = null
+  let preparedWorldBind: GPUBindGroup | null = null
+  const self: Puffs = {
     warm,
     get live() { return live + (grid ? grid.activeCount : 0) },
     get smokeGrid() { return grid },
@@ -683,6 +749,9 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     pruneAfter(t) {
       if (!Number.isFinite(t)) return
       billowsInst.pruneAfter(t)
+      // The cars are back where they were: their fires start over from there.
+      for (const fire of fires) putOut(fire)
+      fires.length = 0
       for (let i = 0; i < MOST; i++) {
         if (span[i] > 0 && late[i] >= 0 && born[i] > t) {
           span[i] = 0
@@ -695,6 +764,8 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     clear() {
       span.fill(0)
       life.fill(0)
+      rides.fill(null)
+      fires.length = 0
       live = 0
       next = 0
       lasting = 0
@@ -885,6 +956,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
       wind[i] = 1
+      rides[i] = null
       dirty = true
     },
     exhaust(at, dir, pop = false, boost = false) {
@@ -909,6 +981,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
           wind[i] = 1
+          rides[i] = null
         }
         dirty = true
         return
@@ -932,6 +1005,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           seed[i] = Math.floor(Math.random() * 65536)
           late[i] = 0
           wind[i] = 1
+          rides[i] = null
         }
       }
       const j = KEPT + (next++ % (MOST - KEPT))
@@ -944,6 +1018,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       seed[j] = Math.floor(Math.random() * 65536)
       late[j] = pop ? 0.22 : 0
       wind[j] = 1
+      rides[j] = null
       dirty = true
     },
     crash(at, strength) {
@@ -952,8 +1027,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(at, 1.6, rnd(10, 24) * (0.5 + strength), rnd(3, 9), { size: rnd(1.3, 2.5), grow: rnd(2.8, 4.6), life: rnd(1.0, 1.8), heat: 0, cool: 0, rise: 4, drag: 2.6, colour: [pale, pale * 0.97, pale * 0.92], cover: 0.36 })
       }
     },
-    engine(at, level, dt, out, thermal) {
+    engine(at, level, dt, out, thermal, car) {
       if (!Number.isFinite(level) || level < 0.25) return
+      // Before the frozen-world return: a fire follows its car even then, and is not put out for missing a step.
+      const fire = level >= ENGINE_FIRE ? fireAt(at, car) : undefined
       const wdt = Number.isFinite(dt) && dt > 0 ? dt * worldRate : 0
       if (wdt <= 0) return
       const ox = out && Number.isFinite(out[0]) ? out[0] : 0
@@ -1048,7 +1125,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           size: rnd(2.1, 3.2), grow: rnd(3.4, 5.2), life: rnd(1.3, 2.0),
           heat: 0.46 + 0.16 * s3, cool: 0.88, rise: 13.0, drag: 1.6,
           colour: [warmBase * 1.12, warmBase * 0.94, warmBase * 0.82],
-          cover: 0.25 + 0.08 * s3, late: 0.0, wind: 0.65, drift: smokeDrift,
+          cover: 0.25 + 0.08 * s3, late: 0.0, wind: 0.65, drift: smokeDrift, fire,
         })
       }
       if (Math.random() < wdt * (26 + 18 * s3)) {
@@ -1061,7 +1138,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(emberAt, 0.85, rnd(2.2, 5.4), rnd(15, 26), {
           size: rnd(0.38, 0.82), grow: rnd(-0.2, 0.35), life: rnd(0.50, 1.05),
           heat: 0.92 + 0.08 * s3, cool: 1.05, rise: 30, drag: 1.65,
-          colour: [0.24, 0.12, 0.04], cover: 0.05, late: 0.0, wind: 0.58, drift: smokeDrift,
+          colour: [0.24, 0.12, 0.04], cover: 0.05, late: 0.0, wind: 0.58, drift: smokeDrift, fire,
         })
       }
       smokeAcc = Math.min(smokeAcc + wdt, 0.28)
@@ -1134,7 +1211,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         puff(lickAt, 0.45, rnd(1.5, 3.4), rnd(12, 19), {
           size: rnd(1.1, 2.05), grow: rnd(-0.5, 0.45), life: rnd(0.26, 0.52),
           heat: rnd(0.84, 1.0), cool: 2.4, rise: 25, drag: 1.65,
-          colour: [0.08, 0.05, 0.04], cover: 0.12, late: 0.0, wind: 0.55, drift: smokeDrift,
+          colour: [0.08, 0.05, 0.04], cover: 0.12, late: 0.0, wind: 0.55, drift: smokeDrift, fire,
         })
       }
     },
@@ -1175,9 +1252,19 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       recenterEpoch++
       if (grid && solidSampler && h > 0) grid.step(h, 6, 0)
       billowsInst.step(h)
+      if (h > 0) {
+        for (let k = fires.length - 1; k >= 0; k--) {
+          if (fires[k].fed === steps) continue
+          lose(fires[k])
+          fires.splice(k, 1)
+          dirty = true
+        }
+        steps++
+      }
       syncPuffs(billowsInst.clock, h > 0)
     },
-    draw(encoder, to, view, velocityView = null, temporal) {
+    prepare(encoder, to, view, velocityView = null, temporal) {
+      preparedCount = 0
       if (dirty) syncPuffs(billowsInst.clock, false)
       lastEye[0] = view.eye[0]; lastEye[1] = view.eye[1]; lastEye[2] = view.eye[2]
       hasEye = true
@@ -1196,8 +1283,10 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         }
       }
       const gridActive = !!grid && grid.activeCount > 0
-      if (!live && !gridActive) return
-      const anchor = view.eye.map((e) => Math.floor(e / 64) * 64)
+      if (!live && !gridActive) return false
+      const ax = Math.floor(view.eye[0] / 64) * 64
+      const ay = Math.floor(view.eye[1] / 64) * 64
+      const az = Math.floor(view.eye[2] / 64) * 64
       // The furthest first: each covers what is behind it.
       let n = 0
       for (let i = 0; i < MOST; i++) {
@@ -1210,7 +1299,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         const sorted = order.subarray(0, n).sort((a, b) => far[b] - far[a])
         for (let k = 0; k < n; k++) {
           const i = sorted[k], o = k * EACH
-          packed[o] = p[i * 3] - anchor[0]; packed[o + 1] = p[i * 3 + 1] - anchor[1]; packed[o + 2] = p[i * 3 + 2] - anchor[2]; packed[o + 3] = size[i]
+          packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
           packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
           packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
         }
@@ -1250,14 +1339,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           const o = k * EACH
           if (tag < MOST) {
             const i = tag
-            packed[o] = p[i * 3] - anchor[0]; packed[o + 1] = p[i * 3 + 1] - anchor[1]; packed[o + 2] = p[i * 3 + 2] - anchor[2]; packed[o + 3] = size[i]
+            packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
             packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
             packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
           } else {
             const g = tag - MOST
             const dens = gridDens[g]
             const grey = Math.max(0.14, 0.24 - Math.min(0.10, dens * 0.06))
-            packed[o] = gridX[g] - anchor[0]; packed[o + 1] = gridY[g] - anchor[1]; packed[o + 2] = gridZ[g] - anchor[2]; packed[o + 3] = gridSize[g]
+            packed[o] = gridX[g] - ax; packed[o + 1] = gridY[g] - ay; packed[o + 2] = gridZ[g] - az; packed[o + 3] = gridSize[g]
             packed[o + 4] = grey; packed[o + 5] = grey; packed[o + 6] = grey * 1.02; packed[o + 7] = Math.min(0.32, dens * 0.24)
             packed[o + 8] = gridHeat[g]; packed[o + 9] = gridSeed[g]; packed[o + 10] = 0.28; packed[o + 11] = 0
           }
@@ -1266,30 +1355,40 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
         device.queue.writeBuffer(instances, 0, packed, 0, n * EACH)
       }
 
-      if (!n) return
-      if (!pipeline) { void warm(); return }
+      if (!n) return false
+      if (!pipeline) { void warm(); return false }
       const { group: wGroup, hasWorld } = worldFor()
-      uF32.set([
-        view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2], view.tanHalf,
-        view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
-        view.up[0], view.up[1], view.up[2], to.size[0],
-        view.forward[0], view.forward[1], view.forward[2], to.size[1],
-        sun[0] / sunLength, sun[1] / sunLength, sun[2] / sunLength, day,
-      ], 0)
+      uF32[0] = view.eye[0] - ax; uF32[1] = view.eye[1] - ay; uF32[2] = view.eye[2] - az; uF32[3] = view.tanHalf
+      uF32[4] = view.right[0]; uF32[5] = view.right[1]; uF32[6] = view.right[2]; uF32[7] = to.size[0] / to.size[1]
+      uF32[8] = view.up[0]; uF32[9] = view.up[1]; uF32[10] = view.up[2]; uF32[11] = to.size[0]
+      uF32[12] = view.forward[0]; uF32[13] = view.forward[1]; uF32[14] = view.forward[2]; uF32[15] = to.size[1]
+      uF32[16] = sun[0] / sunLength; uF32[17] = sun[1] / sunLength; uF32[18] = sun[2] / sunLength; uF32[19] = day
       uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 0
       device.queue.writeBuffer(uniforms, 0, uBlock)
+      preparedOwnBind = ownFor(to.depth)
+      preparedWorldBind = wGroup
+      preparedCount = n
+      return true
+    },
+    record(pass) {
+      if (!preparedCount || !pipeline || !preparedOwnBind || !preparedWorldBind) return
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, preparedOwnBind)
+      pass.setBindGroup(1, preparedWorldBind)
+      pass.setVertexBuffer(0, instances)
+      pass.draw(4, preparedCount)
+    },
+    draw(encoder, to, view, velocityView = null, temporal) {
+      if (!self.prepare(encoder, to, view, velocityView, temporal)) return
       // No depthStencilAttachment: to.depth is bound as texture_depth_2d for soft-particle fade.
       const pass = encoder.beginRenderPass({
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setPipeline(pipeline)
-      pass.setBindGroup(0, ownFor(to.depth))
-      pass.setBindGroup(1, wGroup)
-      pass.setVertexBuffer(0, instances)
-      pass.draw(4, n)
+      self.record(pass)
       pass.end()
     },
   }
+  return self
 }

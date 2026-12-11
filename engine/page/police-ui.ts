@@ -1,4 +1,4 @@
-// Police HUD (5-star wanted indicator, status/cooldown/bust bar, compact health bar, Busted/Wasted banner),
+// Police HUD (5-star wanted indicator, status/cooldown/bust bar, compact health bar, Busted banner),
 // minimap police & vision-cone layer, and the "Fixer" in-game phone app for clearing wanted level or routing
 // to the nearest respray garage.
 //
@@ -23,7 +23,7 @@ export interface PoliceHudView {
   healthPct: number
   healthTone: 'ok' | 'warn' | 'low'
   hint: string
-  banner: 'none' | 'busted' | 'wasted'
+  banner: 'none' | 'busted'
   bannerTitle: string
   bannerSub: string
   hitFlash: number
@@ -31,9 +31,9 @@ export interface PoliceHudView {
 
 export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
   const wanted = s.stars > 0 && s.phase !== 'clear'
-  const showStars = wanted && s.phase !== 'busted' && s.phase !== 'wasted'
-  const showHealth = s.phase !== 'busted' && s.phase !== 'wasted'
-  const banner: PoliceHudView['banner'] = s.phase === 'busted' ? 'busted' : s.phase === 'wasted' ? 'wasted' : 'none'
+  const showStars = wanted && s.phase !== 'busted'
+  const showHealth = s.phase !== 'busted'
+  const banner: PoliceHudView['banner'] = s.phase === 'busted' ? 'busted' : 'none'
 
   let statusLabel = ''
   let statusTone: PoliceHudView['statusTone'] = 'clear'
@@ -81,8 +81,8 @@ export function derivePoliceHud(s: PoliceSnapshot): PoliceHudView {
     healthTone,
     hint,
     banner,
-    bannerTitle: banner === 'busted' ? 'BUSTED' : banner === 'wasted' ? 'WASTED' : '',
-    bannerSub: banner === 'busted' ? 'Released at SFPD Precinct · Wanted cleared' : banner === 'wasted' ? 'Recovered nearby · Wanted cleared' : '',
+    bannerTitle: banner === 'busted' ? 'BUSTED' : '',
+    bannerSub: banner === 'busted' ? 'Returning to a police station' : '',
     hitFlash: Math.max(0, Math.min(1, s.hitFlash)),
   }
 }
@@ -308,7 +308,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
   position: fixed;
   left: max(18px, env(safe-area-inset-left));
   bottom: max(18px, env(safe-area-inset-bottom));
-  width: var(--mm-w, min(164px, calc(100vw - 250px)));
+  width: var(--mm-w, min(188px, calc(calc(100vw / var(--hud-scale, 1)) - 250px)));
   height: 16px;
   display: flex;
   align-items: center;
@@ -456,7 +456,7 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 }
 .police-hud .ph-banner[hidden] { display: none !important; }
 .police-hud .ph-banner-title {
-  font-size: clamp(46px, 9vmin, 88px);
+  font-size: clamp(46px, calc(9vmin / var(--hud-scale, 1)), 88px);
   font-weight: 900;
   letter-spacing: 0.14em;
   line-height: 1;
@@ -465,10 +465,6 @@ html:has(#ask.open, #radio-picker[open], #realm.open, #realm .egg-line:not([hidd
 .police-hud .ph-banner[data-kind="busted"] .ph-banner-title {
   color: #6ab0ff;
   text-shadow: 0 0 28px rgba(77, 141, 255, 0.75), 0 6px 24px rgba(0, 0, 0, 0.75);
-}
-.police-hud .ph-banner[data-kind="wasted"] .ph-banner-title {
-  color: #ff4d5e;
-  text-shadow: 0 0 28px rgba(255, 59, 74, 0.75), 0 6px 24px rgba(0, 0, 0, 0.75);
 }
 .police-hud .ph-banner-sub {
   font-size: 13px;
@@ -798,7 +794,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
             : s.stars > 4
               ? 'Too hot at 5★ (Respray or Evade)'
               : 'Call Fixer · Clear Wanted'
-        surrenderBtn.disabled = !wanted || s.phase === 'busted' || s.phase === 'wasted'
+        surrenderBtn.disabled = !wanted || s.phase === 'busted'
       }
 
       clearBtn.onclick = () => {

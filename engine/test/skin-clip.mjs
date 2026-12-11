@@ -1,15 +1,21 @@
 // #584 Lane 3 verification: fine-skin clipping (2.5 cm precision, crop + surface remap),
 // exterior panel stripping (inner chassis preservation & minPaintGuard), window glass shattering
 // (all 4 zones, all 4 fronts, real sculpted coupe, accurate centroids), longitudinal hood V-buckling &
-// lower bumper drop + cornerDamage in deform.ts, per-corner lampMask in lights.ts, and 3-stage engine
+// lower bumper drop + cornerDamage in crash-field.ts, per-corner lampMask in lights.ts, and 3-stage engine
 // steam/smoke/fire in puffs.ts.
 //
-//   node engine/test/skin-clip.mjs
+//   npm --prefix engine run core && node engine/test/skin-clip.mjs
+//   (or `npm --prefix engine run check -- --only skin-clip`, which builds core.wasm first)
 import assert from 'node:assert/strict'
-import { GT_COUPE, sculptCoupeScript } from '../page/car-sculpt.ts'
-import { DEFORM_BYTES, VehicleDeformation, deformPointCpu, packDeformUniforms } from '../page/deform.ts'
+import { readFile } from 'node:fs/promises'
+import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { buildCrashField, crashPointCpu, showCrashGrid, VehicleDeformation } from '../page/crash-field.ts'
+import { heroBackingStep, heroSupportCovered, heroSurfaceOccupancy } from '../page/hero-mesh.ts'
+import { clipHeroPlane, heroInstance, remapCoarseClip } from '../page/hero-vehicle.ts'
 import { createLocalLights } from '../page/lights.ts'
 import { puffs } from '../page/puffs.ts'
+import { read as readTold } from '../page/told.ts'
+import { filterCarvedSurface } from '../page/wheel-carve.ts'
 import {
   CUT_CAPSULE,
   CUT_NONE,
@@ -19,9 +25,13 @@ import {
   MAT_ROOFING,
   MAT_STEEL,
   clipFineSkin,
+  keepExteriorPanelShell,
   panelCoarseBox,
+  shellWork,
   stripAllGlass,
+  growOutsideAir,
   stripPanelFromSkin,
+  stripPanelsFromSkin,
   stripWindowGlass,
 } from '../page/skin-clip.ts'
 
@@ -281,6 +291,80 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
 
   // 3b. Real sculpted coupe (180x52x77) window zone isolation!
   const coupe = sculptCoupeScript({ ...GT_COUPE, paint: roof })
+
+  // 3a. A panel breaking off (#958): its shell reads the car's outside air as the look already keeps it, and floods
+  // none of its own. Before, `shellDepth` flooded the whole car again on the page's thread (30 ms of a 110 ms frame).
+  {
+    // The front 50 cells of the coupe as an ejected panel would be cropped out of it.
+    const [cw, ch, cd] = coupe.size, x0 = cw - 50
+    const panel = { kinds: new Uint16Array(50 * ch * cd), size: [50, ch, cd], texOffset: [x0, 0, 0] }
+    for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < 50; x++) panel.kinds[(y * cd + z) * 50 + x] = coupe.cells[(y * cd + z) * cw + x0 + x]
+    const opts = { origKinds: coupe.cells, origSize: coupe.size, texOffset: panel.texOffset, maxDepth: 2, backingKind: 12 | (13 << 8) }
+    const air = outsideAir(coupe.cells, coupe.size)
+    const before = shellWork.air
+    const shared = keepExteriorPanelShell(panel.kinds, panel.size, undefined, { ...opts, origOutside: air })
+    check(shellWork.air === before && shared.removedCount > 0, `a breaking panel's shell floods no outside air of its own when handed the car's (${shared.removedCount} core cells kept out)`)
+    const flooded = keepExteriorPanelShell(panel.kinds, panel.size, undefined, { ...opts, origKinds: coupe.cells.slice() })
+    check(shellWork.air === before + 1 && flooded.kinds.every((k, i) => k === shared.kinds[i]), 'and its cells are those of the shell that floods its own')
+  }
+  // 3b. A burned hulk's detached panels (#958): stripped in turn with the outside air flooded once and grown after each
+  // strip, not flooded again a panel (22-28 ms of one crash's task on knz-omarchy). The grown air is the flooded air
+  // byte for byte after every strip, and the cells and surface are those of the strips that flood their own.
+  {
+    const size = coupe.size, [cw, ch, cd] = size, per = 4
+    const coarse = [Math.ceil(cw / per), Math.ceil(ch / per), Math.ceil(cd / per)]
+    const air0 = outsideAir(coupe.cells, size)
+    const corners = new Set()
+    for (let y = 0; y < ch; y++) for (let z = 0; z < cd; z++) for (let x = 0; x < cw; x++) {
+      const i = idxOf(x, y, z, size)
+      if (!coupe.cells[i]) continue
+      const open = x === 0 || x === cw - 1 || y === 0 || y === ch - 1 || z === 0 || z === cd - 1 ||
+        air0[i - 1] || air0[i + 1] || air0[i - cw] || air0[i + cw] || air0[i - cw * cd] || air0[i + cw * cd]
+      if (open) for (let c = 0; c < 8; c++) corners.add(cIdxOf(x + (c & 1), y + ((c >> 1) & 1), z + ((c >> 2) & 1), size))
+    }
+    const surface = new Uint32Array([...corners].sort((a, b) => a - b).flatMap((c) => [c, (c * 2654435761) >>> 0 | 1]))
+    const cut = clipFineSkin({ kinds: coupe.cells, size, per, surface, maskBits: makeMask(coarse), maskOffset: [0, 0, 0], maskSize: coarse,
+      cutKind: CUT_PLANE, cutParams: [coarse[0] * 0.3, 0, 0, -1, 0, 0, 0.5], crop: false })
+    const sameAir = (a, b) => a.length === b.length && a.every((v, i) => v === b[i])
+    let opened = 0, grownChecks = 0
+    for (const [name, start] of [['the whole coupe', { kinds: coupe.cells, surface }], ['a coupe cut through', cut]]) {
+      check(start.kinds.length === coupe.cells.length && start.surface.length > 0, `${name} is a full skin with a baked surface`)
+      for (let front = 0; front < 4; front++) {
+        const boxes = [0, 1, 2, 3, 4, 5].map((p) => panelCoarseBox(coarse, front, p))
+        // The old way: each strip floods its own outside air.
+        let k = start.kinds, srf = start.surface, oldRemoved = 0
+        for (const box of boxes) { const r = stripPanelFromSkin(k, size, per, srf, box, 0); k = r.kinds; srf = r.surface; oldRemoved += r.removedCount }
+        // The air grown strip by strip, against a whole flood after each.
+        const air = outsideAir(start.kinds, size)
+        let gk = start.kinds, gs = start.surface, allSame = true
+        for (const box of boxes) {
+          const removed = []
+          const r = stripPanelFromSkin(gk, size, per, gs, box, 0, air, removed)
+          const grew = growOutsideAir(r.kinds, size, air, removed)
+          if (grew > removed.length) opened++
+          // The surface filtered within the strip's box is the one filtered over the whole car.
+          const carved = new Uint8Array(gk.length)
+          for (const i of removed) carved[i] = 1
+          const whole = r.removedCount > 0 ? filterCarvedSurface(gs, size, carved) : gs
+          allSame &&= sameAir(air, outsideAir(r.kinds, size)) && removed.length === r.removedCount && sameAir(r.surface, whole)
+          grownChecks++
+          gk = r.kinds; gs = r.surface
+        }
+        check(allSame, `${name}, front ${front}: the grown outside air is the flooded one, and the surface the whole car's filter, after each of 6 strips`)
+        const before = shellWork.air
+        const once = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0)
+        const handedAir = outsideAir(start.kinds, size), handedBefore = handedAir.slice()
+        const handed = stripPanelsFromSkin(start.kinds, size, per, start.surface, boxes, 0, handedAir)
+        check(shellWork.air === before + 1, `${name}, front ${front}: six panels flood the outside air once, and not at all when handed it`)
+        check(once.removedCount === oldRemoved && once.removedCount > 0 && once.kinds.every((v, i) => v === k[i]) && handed.kinds.every((v, i) => v === k[i]) &&
+          once.surface.length === srf.length && once.surface.every((v, i) => v === srf[i]) && sameAir(once.outside, outsideAir(k, size)),
+          `${name}, front ${front}: the same ${oldRemoved} cells and surface as strips that flood their own, and the air of what is left`)
+        check(sameAir(handedAir, handedBefore) && handed.outside !== handedAir && sameAir(handed.outside, once.outside) && sameAir(handed.surface, srf),
+          `${name}, front ${front}: the air handed in (a model's, shared by its cars) is left as it was, and the handed run ends the same`)
+      }
+    }
+    check(opened > 0, `some strip opens air shut inside to the outside (${opened} of ${grownChecks}), so growing is more than the cleared cells`)
+  }
   const coupeAll = stripAllGlass(coupe.cells, coupe.size)
   const coupeZones = [0, 1, 2, 3].map((z) => stripWindowGlass(coupe.cells, coupe.size, 4, 0, z))
   const zoneSum = coupeZones.reduce((s, r) => s + r.removedCount, 0)
@@ -299,64 +383,29 @@ console.log('\n3. stripWindowGlass & stripAllGlass (zone isolation, all 4 fronts
   )
 }
 
-console.log('\n4. deform.ts (hood V-buckling, lower bumper drop, protect() safety, cornerDamage):')
+console.log('\n4. crash-field.ts (crash_field.rs buckling, cabin safety, cornerDamage, repair):')
 {
-  check(DEFORM_BYTES === 16 * 13, 'DEFORM_BYTES stays 208 bytes (52 floats)')
   const tracker = new VehicleDeformation()
   const body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [80, 24, 40] }, front: 0 }
   const cabin = { min: [20, 8, 8], max: [45, 32, 32] }
 
-  // 4a. Longitudinal front strike -> hood V-buckling (dot(v, up) > 0.12) & lower bumper drop (dot(v, up) < -0.15).
-  const frontal = tracker.recordImpact(1, body, [68, 12, 20], [1, 0, 0], 140, 10000, cabin)
-  const dent = frontal.dents[0]
-  // Upper hood buckle crest behind the nose tuck (vDir = +0.42, vUp = +0.42, vSide = 0):
-  const hoodPt = [dent.center[0] - 0.42 * dent.radius, dent.center[1] + 0.42 * dent.radius, dent.center[2]]
-  const hoodBent = deformPointCpu(hoodPt, [0, 1, 0], frontal)
-  check(
-    hoodBent.pos[1] - hoodPt[1] > 0.08 * dent.depth,
-    `longitudinal hit buckles upper hood upward (+${((hoodBent.pos[1] - hoodPt[1]) / dent.depth).toFixed(3)} * depth)`,
-  )
-  // Lower bumper apron point (vUp = -0.42):
-  const bumperPt = [dent.center[0], dent.center[1] - 0.42 * dent.radius, dent.center[2]]
-  const bumperBent = deformPointCpu(bumperPt, [1, 0, 0], frontal)
-  check(
-    bumperBent.pos[1] - bumperPt[1] < -0.08 * dent.depth,
-    `longitudinal hit droops lower bumper apron downward (${((bumperBent.pos[1] - bumperPt[1]) / dent.depth).toFixed(3)} * depth)`,
-  )
-  // Finite-difference normal verification at both hood buckle and bumper drop points!
-  for (const [label, pt] of [['hood V-buckle', hoodPt], ['bumper corner-drop', bumperPt]]) {
-    const got = deformPointCpu(pt, [0, 1, 0], frontal)
-    const e = 1e-4
-    const xp = deformPointCpu([pt[0] + e, pt[1], pt[2]], [0, 1, 0], frontal).pos
-    const xm = deformPointCpu([pt[0] - e, pt[1], pt[2]], [0, 1, 0], frontal).pos
-    const zp = deformPointCpu([pt[0], pt[1], pt[2] + e], [0, 1, 0], frontal).pos
-    const zm = deformPointCpu([pt[0], pt[1], pt[2] - e], [0, 1, 0], frontal).pos
-    const tx = [xp[0] - xm[0], xp[1] - xm[1], xp[2] - xm[2]]
-    const tz = [zp[0] - zm[0], zp[1] - zm[1], zp[2] - zm[2]]
-    const n = [tz[1] * tx[2] - tz[2] * tx[1], tz[2] * tx[0] - tz[0] * tx[2], tz[0] * tx[1] - tz[1] * tx[0]]
-    const nl = Math.hypot(...n)
-    const err = Math.hypot(got.norm[0] - n[0] / nl, got.norm[1] - n[1] / nl, got.norm[2] - n[2] / nl)
-    check(err < 1e-5, `analytical normal matches finite-difference normal at ${label} (err=${err.toExponential(2)})`)
-  }
-  // Survival envelope & zero cabin penetration across the entire dent ball!
+  // 4a. Longitudinal front strike builds a valid crash_field.rs grid with inward crush and zero cabin penetration.
+  const frontal = tracker.recordImpact(1, body, [78, 12, 20], [1, 0, 0], 140, 10000, cabin)
+  const built = buildCrashField(frontal, false)
+  assert.ok(built, 'crash_field.rs builds grid for longitudinal impact')
+  showCrashGrid(frontal, built)
+  const nosePt = [76, 12, 20]
+  const noseBent = crashPointCpu(frontal, nosePt, [1, 0, 0])
+  check(noseBent.pos[0] < nosePt[0] - 1.0, `longitudinal front hit crushes nose inward (${(noseBent.pos[0] - nosePt[0]).toFixed(2)} cells)`)
+  // Survival envelope & zero cabin penetration across the grid!
   const distBox = (p, b) => Math.hypot(Math.max(b[0] - p[0], 0, p[0] - b[3]), Math.max(b[1] - p[1], 0, p[1] - b[4]), Math.max(b[2] - p[2], 0, p[2] - b[5]))
-  let maxDisp = 0, cabinHits = 0
-  for (let ix = -5; ix <= 5; ix++) for (let iy = -5; iy <= 5; iy++) for (let iz = -5; iz <= 5; iz++) {
-    const p = [dent.center[0] + (ix / 5) * dent.radius, dent.center[1] + (iy / 5) * dent.radius, dent.center[2] + (iz / 5) * dent.radius]
-    const q = deformPointCpu(p, [0, 1, 0], frontal).pos
-    const disp = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2])
-    if (disp > maxDisp) maxDisp = disp
+  let cabinHits = 0
+  for (let x = 2; x < 78; x += 4) for (let y = 2; y < 22; y += 4) for (let z = 2; z < 38; z += 4) {
+    const p = [x, y, z]
+    const q = crashPointCpu(frontal, p, [0, 1, 0]).pos
     if (distBox(p, frontal.cabin) > 0 && distBox(q, frontal.cabin) <= 0) cabinHits++
   }
-  check(maxDisp <= 1.18 * dent.depth && cabinHits === 0, `longitudinal crumple stays inside 1.18*depth envelope (${(maxDisp / dent.depth).toFixed(3)}x) with zero cabin penetration`)
-
-  // 4b. Side strike (sideWeight = 1 >= 0.35) does NOT apply lower bumper corner-drop at vUp = -0.46 (where tuck top=0).
-  const broadside = tracker.recordImpact(2, body, [40, 12, 0], [0, 0, -1], 140, 10000, { min: [25, 16, 14], max: [55, 30, 26] })
-  const bd = broadside.dents[0]
-  const lowSidePt = [bd.center[0], bd.center[1] - 0.5 * bd.radius, bd.center[2]]
-  const lowSideBent = deformPointCpu(lowSidePt, [0, 0, -1], broadside)
-  near(lowSideBent.pos[1], lowSidePt[1], 1e-6, 'broadside hit does not trigger longitudinal bumper drop')
-  check(true, 'broadside hit skips longitudinal bumper corner-drop')
+  check(cabinHits === 0, 'crash_field.rs keeps zero cabin penetration across the entire vehicle')
 
   // 4c. cornerDamage [FL, FR, RL, RR] across all 4 corners, central split, all 4 fronts, and repairVehicle().
   const fl = tracker.recordImpact(10, body, [76, 10, 4], [1, 0, 0], 100, 8000, cabin)
@@ -380,12 +429,8 @@ console.log('\n4. deform.ts (hood V-buckling, lower bumper drop, protect() safet
   near(centerRear.cornerDamage[2], centerRear.cornerDamage[3], 1e-6, 'center rear hit splits evenly across RL & RR')
   check(centerRear.cornerDamage[2] > 0.15 && centerRear.cornerDamage[0] === 0 && centerRear.cornerDamage[1] === 0, 'center rear hit splits cleanly across RL & RR only')
 
-  // Uniform packing untouched (52 floats) and repairVehicle zeroes cornerDamage.
-  const uBuf = new Float32Array(52)
-  packDeformUniforms(fl, uBuf, 0)
-  check(uBuf[0] === 1, 'packDeformUniforms packs 52 floats unchanged')
   tracker.repairVehicle(10)
-  check(fl.cornerDamage.every((v) => v === 0), 'repairVehicle zeroes cornerDamage in place')
+  check(fl.cornerDamage.every((v) => v === 0) && fl.impactCount === 0, 'repairVehicle zeroes cornerDamage and impactCount in place')
 }
 
 console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):')
@@ -596,6 +641,621 @@ console.log('6. panelCoarseBox parity across all 4 front axes:')
     check(hood[1] > fb[1], `front=${front} hood above frontBumper`)
     check(dot(sub(dr, dl), right) > 10, `front=${front} doorR right of doorL`)
   }
+}
+
+console.log('\n7. Two intersecting cuts through a dented, already-cropped car (core.wasm -> remapCoarseClip -> heroSupportCovered, #1148):')
+{
+  const wasmBytes = await readFile(new URL('../page/core.wasm', import.meta.url))
+  const loadCore = async () => {
+    const c = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
+    c.fine_cells(1)
+    c.bodies_set_env?.(1, 0, 0)
+    return c
+  }
+  const quatRotate = (q, v) => {
+    const [qx, qy, qz, qw] = q
+    const tx = 2 * (qy * v[2] - qz * v[1])
+    const ty = 2 * (qz * v[0] - qx * v[2])
+    const tz = 2 * (qx * v[1] - qy * v[0])
+    return [
+      v[0] + qw * tx + (qy * tz - qz * ty),
+      v[1] + qw * ty + (qz * tx - qx * tz),
+      v[2] + qw * tz + (qx * ty - qy * tx),
+    ]
+  }
+  const localToWorld = (body, local) => {
+    const rel = [local[0] - body.com[0], local[1] - body.com[1], local[2] - body.com[2]]
+    const r = quatRotate(body.rot, rel)
+    return [body.pos[0] + r[0], body.pos[1] + r[1], body.pos[2] + r[2]]
+  }
+  // Build a coarse 10 cm car body (42x10x18) with unique per-cell encoded shade bits so any 1-cell offset drift
+  // is caught immediately by both material-kind equality AND backing coverage.
+  const buildCoarseCar = () => {
+    const size = [42, 10, 18]
+    const [w, h, d] = size
+    const cells = new Uint16Array(w * h * d)
+    const set = (x, y, z, mat) => {
+      const shade = ((x * 7 + y * 13 + z * 5) % 24) + 4
+      cells[(y * d + z) * w + x] = (mat & 15) | (shade << 8)
+    }
+    for (let y = 2; y < 10; y++) {
+      for (let z = 1; z < 17; z++) {
+        for (let x = 0; x < 42; x++) {
+          const cabin = y >= 6
+          if (cabin && (x < 10 || x >= 31)) continue
+          const x0 = cabin ? 10 : 0, x1 = cabin ? 30 : 41, y0 = cabin ? 6 : 2, y1 = cabin ? 9 : 5
+          if (x === x0 || x === x1 || z === 1 || z === 16 || y === y0 || y === y1) {
+            set(x, y, z, cabin && y > 6 && y < 9 ? MAT_GLASS : MAT_STEEL)
+          }
+        }
+      }
+    }
+    // Solidify floor & inner bulkhead bridges so all 4 quadrants remain connected before cutting and cleanly split on X=12 & Z=6.
+    for (let z = 1; z < 17; z++) for (let x = 0; x < 42; x++) set(x, 2, z, MAT_STEEL)
+    const low = [100, 10, 200]
+    const motor = {
+      front: 0, grip: 1, power: 180, top: 240, steer: 0.45, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 24000,
+      feet: [
+        { at: [34, 3, 2], reach: 3.5, steers: true, drives: true },
+        { at: [34, 3, 15], reach: 3.5, steers: true, drives: true },
+        { at: [7, 3, 2], reach: 3.5, steers: false, drives: true },
+        { at: [7, 3, 15], reach: 3.5, steers: false, drives: true },
+      ],
+    }
+    return { size, low, cells, motor }
+  }
+  const spawnCoarseCar = (core, spec) => {
+    const room = core.edits_room(spec.cells.length)
+    new Int32Array(core.memory.buffer, room, spec.cells.length).set(spec.cells)
+    const n = core.living_spawn(...spec.size, ...spec.low, 0)
+    const id = core.living_last()
+    const m = Float32Array.from([
+      spec.motor.front, spec.motor.grip, spec.motor.power, spec.motor.top, spec.motor.steer,
+      spec.motor.hover, spec.motor.lift, spec.motor.upright, spec.motor.turns, spec.motor.jump, spec.motor.tough,
+      ...spec.motor.feet.flatMap((f) => [...f.at, f.reach, f.steers ? 1 : 0, f.drives ? 1 : 0]),
+    ])
+    const mRoom = core.edits_room(m.length)
+    new Float32Array(core.memory.buffer, mRoom, m.length).set(m)
+    assert.equal(core.living_motor(id, m.length), 1, 'living_motor succeeded')
+    const spawnTold = readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), n).slice())
+    const born = spawnTold.born.find((b) => b.id === id)
+    assert.ok(born, 'spawn BORN emitted')
+    let pose = { pos: [born.low[0] + born.com[0], born.low[1] + born.com[1], born.low[2] + born.com[2]], rot: [0, 0, 0, 1], com: [...born.com], low: [...born.low], size: [...born.size] }
+    const track = (told) => {
+      for (const b of told.born) if (b.id === id) { pose.com = [...b.com]; pose.low = [...b.low]; pose.size = [...b.size] }
+      for (const mv of told.moves) if (mv.id === id) { pose.pos = [...mv.pos]; pose.rot = [...mv.rot] }
+    }
+    track(spawnTold)
+    // Advance a few ticks in zero-gravity / free space (no ground needed) so physics state is live.
+    for (let i = 0; i < 4; i++) {
+      const wn = core.bodies_advance(1 / 60)
+      track(readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), wn).slice()))
+    }
+    return { id, pose, track }
+  }
+
+  // Generate exterior skin probes on all 6 outward face directions of intact coarse cells, sitting 0.15*per proud
+  // along the outward normal (matching curved HMS1 skins) with backing depth encoded via `heroBackingStep`.
+  const buildBackingProbes = (spec, shift, per) => {
+    const [w, h, d] = spec.size
+    const surf = heroSurfaceOccupancy({ size: spec.size, kinds: spec.cells })
+    const solidAt = (gx, gy, gz) => {
+      const x = Math.floor(gx), y = Math.floor(gy), z = Math.floor(gz)
+      return x >= 0 && x < w && y >= 0 && y < h && z >= 0 && z < d && surf[(y * d + z) * w + x] !== 0
+    }
+    const dirs = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+    const probes = []
+    for (let y = 0; y < h; y++) {
+      for (let z = 0; z < d; z++) {
+        for (let x = 0; x < w; x++) {
+          if (!surf[(y * d + z) * w + x]) continue
+          for (const n of dirs) {
+            const nx = x + n[0], ny = y + n[1], nz = z + n[2]
+            const outside = nx < 0 || nx >= w || ny < 0 || ny >= h || nz < 0 || nz >= d || spec.cells[(ny * d + nz) * w + nx] === 0
+            if (!outside) continue
+            // Rest position sits 0.15 coarse cells proud of the exterior cell face.
+            const gx = x + 0.5 + n[0] * 0.65
+            const gy = y + 0.5 + n[1] * 0.65
+            const gz = z + 0.5 + n[2] * 0.65
+            const rest = [(gx - shift[0]) * per, (gy - shift[1]) * per, (gz - shift[2]) * per]
+            const k = Math.max(0, heroBackingStep(solidAt, rest[0] / per + shift[0], rest[1] / per + shift[1], rest[2] / per + shift[2], n[0], n[1], n[2]))
+            const depth = k * 0.25 * per
+            const sup = [rest[0] - n[0] * depth, rest[1] - n[1] * depth, rest[2] - n[2] * depth]
+            probes.push({ ox: x, oy: y, oz: z, rest, n, sup })
+          }
+        }
+      }
+    }
+    return probes
+  }
+
+  for (const shift of [[0, 0, 0], [-1, 0, 0.5]]) {
+    const core = await loadCore()
+    const spec = buildCoarseCar()
+    const per = 4
+    const restSize = [spec.size[0] * per, spec.size[1] * per, spec.size[2] * per]
+    const { id, pose, track } = spawnCoarseCar(core, spec)
+    const probes = buildBackingProbes(spec, shift, per)
+    const intactGrid = { kinds: spec.cells, size: spec.size, origin: [-shift[0], -shift[1], -shift[2]] }
+    const intactBacked = probes.filter((p) => heroSupportCovered(intactGrid, 1 / per, p.sup[0], p.sup[1], p.sup[2], p.n[0], p.n[1], p.n[2])).length
+    check(intactBacked === probes.length && probes.length > 500, `shift=[${shift.join(',')}] intact coarse car backs 100% of ${probes.length} exterior skin probes`)
+
+    // Dent the front-right quadrant (kept by both Cut 1 X>=14 and Cut 2 Z>=8) BEFORE cutting.
+    const deformTracker = new VehicleDeformation()
+    const bodyForDeform = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / per, born: { com: [0, 0, 0], size: restSize }, front: 0 }
+    const deformHitRest = [36 - shift[0], 4 - shift[1], 14 - shift[2]]
+    const deform = deformTracker.recordImpact(id, bodyForDeform, deformHitRest, [1, 0, 0], 140, 12000, {
+      min: [(12 - shift[0]) * per, (6 - shift[1]) * per, (4 - shift[2]) * per],
+      max: [(28 - shift[0]) * per, (10 - shift[1]) * per, (14 - shift[2]) * per],
+    })
+    assert.ok(deform && deform.impactCount >= 1, 'pre-cut crash impact recorded')
+    const builtPreCut = buildCrashField(deform, false)
+    assert.ok(builtPreCut, 'crash_field.rs built pre-cut field')
+    showCrashGrid(deform, builtPreCut)
+    const dentedProbes = probes.filter((p) => p.ox >= 14 && p.oz >= 8 && Math.hypot(
+      crashPointCpu(deform, p.rest, p.n).pos[0] - p.rest[0],
+      crashPointCpu(deform, p.rest, p.n).pos[1] - p.rest[1],
+      crashPointCpu(deform, p.rest, p.n).pos[2] - p.rest[2],
+    ) > 0.5)
+    check(dentedProbes.length > 20, `shift=[${shift.join(',')}] pre-cut crash field displaces ${dentedProbes.length} surviving-quadrant probes`)
+
+    // Cut 1: X=12 plane (thickness=2.0) removes low-X tail so surviving car crops with off1[0] >= 12.
+    const cut1World = localToWorld(pose, [12, 5, 9])
+    const n1 = core.bodies_carve_plane(id, cut1World[0], cut1World[1], cut1World[2], 1, 0, 0, 2.0)
+    const told1 = readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), n1).slice())
+    track(told1)
+    const clip1Self = told1.skinClips.find((c) => c.childId === id && c.parentId === id && c.cutKind === CUT_PLANE)
+    const clip1Island = told1.skinClips.find((c) => c.childId !== id && c.parentId === id && c.cutKind === CUT_PLANE)
+    assert.ok(clip1Self && clip1Island, 'Cut 1 emitted both self and split-island SKIN_CLIPs')
+    check(clip1Self.off[0] >= 12, `shift=[${shift.join(',')}] Cut 1 shifted surviving car born (off1=[${clip1Self.off.join(',')}])`)
+
+    const grid1 = remapCoarseClip(clip1Self, shift, intactGrid)
+    const plane1 = clipHeroPlane(clip1Self, shift, per)
+    assert.ok(plane1, 'Cut 1 produced rest-space cleave plane')
+    near(grid1.origin[0], clip1Self.off[0] - shift[0], 1e-6, 'grid1.origin.x === clip1.off.x - shift.x')
+    near(grid1.origin[2], clip1Self.off[2] - shift[2], 1e-6, 'grid1.origin.z === clip1.off.z - shift.z')
+
+    // Cut 2: intersecting Z=6 plane through the ALREADY-CROPPED surviving car (orig_born point [26, 5, 6]).
+    const cut2LocalInCropped = [26 - clip1Self.off[0], 5 - clip1Self.off[1], 6 - clip1Self.off[2]]
+    const cut2World = localToWorld(pose, cut2LocalInCropped)
+    const n2 = core.bodies_carve_plane(id, cut2World[0], cut2World[1], cut2World[2], 0, 0, 1, 2.0)
+    const told2 = readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), n2).slice())
+    track(told2)
+    const clip2Self = told2.skinClips.find((c) => c.childId === id && c.parentId === id && c.cutKind === CUT_PLANE)
+    const clip2Island = told2.skinClips.find((c) => c.childId !== id && c.parentId === id && c.cutKind === CUT_PLANE)
+    assert.ok(clip2Self && clip2Island, 'Cut 2 emitted both self and split-island SKIN_CLIPs')
+    check(
+      clip2Self.off[0] >= clip1Self.off[0] && clip2Self.off[2] >= 6,
+      `shift=[${shift.join(',')}] Cut 2 emitted cumulative crop off2=[${clip2Self.off.join(',')}]`,
+    )
+    check(
+      Math.abs(clip2Self.params[0] - 26) < 0.35 && Math.abs(clip2Self.params[2] - 6) < 0.35,
+      `shift=[${shift.join(',')}] Cut 2 params stay in orig_born space (${clip2Self.params.slice(0, 3).map((v) => v.toFixed(1)).join(',')})`,
+    )
+
+    // Chain remapCoarseClip from Cut 1's cropped grid onto Cut 2's surviving car AND Cut 2's split island.
+    const grid2 = remapCoarseClip(clip2Self, shift, grid1)
+    const gridIsland2 = remapCoarseClip(clip2Island, shift, grid1)
+    const plane2Self = clipHeroPlane(clip2Self, shift, per)
+    const plane2Island = clipHeroPlane(clip2Island, shift, per)
+    assert.ok(plane2Self && plane2Island, 'Cut 2 produced rest-space cleave planes for self and island')
+
+    // Verify cell-by-cell material parity against original intact grid (catches any 1-cell shift drift).
+    const verifyMaterialParity = (grid, clip, label) => {
+      const [gw, gh, gd] = grid.size
+      const [ow, , od] = spec.size
+      let solidCount = 0
+      for (let y = 0; y < gh; y++) for (let z = 0; z < gd; z++) for (let x = 0; x < gw; x++) {
+        const k = grid.kinds[(y * gd + z) * gw + x]
+        if (!k) continue
+        solidCount++
+        const origK = spec.cells[((y + clip.off[1]) * od + (z + clip.off[2])) * ow + (x + clip.off[0])]
+        assert.equal(k, origK, `${label} material mismatch at (${x},${y},${z}) + off=[${clip.off.join(',')}]`)
+      }
+      assert.ok(solidCount > 20, `${label} retained solid cells (${solidCount})`)
+    }
+    verifyMaterialParity(grid2, clip2Self, `shift=[${shift.join(',')}] Cut 2 self`)
+    verifyMaterialParity(gridIsland2, clip2Island, `shift=[${shift.join(',')}] Cut 2 island`)
+
+    // Verify all 4 quadrants of rest-space backing registration + plane half-spaces.
+    const evalPlane = (pl, p) => pl[0] * p[0] + pl[1] * p[1] + pl[2] * p[2] + pl[3]
+    const cov = (g, p) => heroSupportCovered(g, 1 / per, p.sup[0], p.sup[1], p.sup[2], p.n[0], p.n[1], p.n[2])
+    const qKept = probes.filter((p) => p.ox >= 14 && p.oz >= 8)
+    const qIsland2 = probes.filter((p) => p.ox >= 14 && p.oz <= 4)
+    const qCut1 = probes.filter((p) => p.ox <= 10)
+    assert.ok(qKept.length > 50 && qIsland2.length > 20 && qCut1.length > 20, 'all quadrants populated')
+
+    const keptMiss = qKept.filter((p) => !cov(grid2, p) || evalPlane(plane1, p.rest) < -1e-3 || evalPlane(plane2Self, p.rest) < -1e-3 || cov(gridIsland2, p))
+    const island2Miss = qIsland2.filter((p) => cov(grid2, p) || !cov(gridIsland2, p) || evalPlane(plane1, p.rest) < -1e-3 || evalPlane(plane2Island, p.rest) < -1e-3)
+    const cut1Leak = qCut1.filter((p) => cov(grid2, p) || cov(gridIsland2, p))
+    check(
+      keptMiss.length === 0 && island2Miss.length === 0 && cut1Leak.length === 0,
+      `shift=[${shift.join(',')}] 2 intersecting cuts preserve 100% rest-space backing across all quadrants (${qKept.length} kept, ${qIsland2.length} island2, ${qCut1.length} severed)`,
+    )
+
+    // Dented probes in the surviving quadrant remain physically displaced by deform while their undeformed rest support stays 100% backed.
+    const dentedStillBacked = dentedProbes.every((p) => cov(grid2, p) && evalPlane(plane1, p.rest) >= -1e-3 && evalPlane(plane2Self, p.rest) >= -1e-3)
+    check(dentedStillBacked, `shift=[${shift.join(',')}] all ${dentedProbes.length} pre-cut dented probes keep rest-space backing after 2 intersecting cuts`)
+
+    // Negative check: mis-treating clip2Self.off as a delta added onto off1 MUST break backing registration.
+    const doubleShiftedGrid = {
+      kinds: grid2.kinds,
+      size: grid2.size,
+      origin: [grid2.origin[0] + clip1Self.off[0], grid2.origin[1] + clip1Self.off[1], grid2.origin[2] + clip1Self.off[2]],
+    }
+    const doubleShiftDrops = qKept.filter((p) => !cov(doubleShiftedGrid, p)).length
+    check(doubleShiftDrops > qKept.length * 0.3, `shift=[${shift.join(',')}] negative check: double-applying crop offset breaks registration (${doubleShiftDrops}/${qKept.length} probes dropped)`)
+
+    // Negative check for non-zero shift: forgetting `-shift` on intact prevOrigin (old living.ts:3453 bug) corrupts remapped material kinds!
+    if (shift.some((v) => v !== 0)) {
+      const buggyPrev = { kinds: spec.cells, size: spec.size, origin: [0, 0, 0] }
+      const buggyRemap = remapCoarseClip(clip1Island, shift, buggyPrev)
+      let mismatches = 0
+      const [bw, bh, bd] = buggyRemap.size
+      const [ow, , od] = spec.size
+      for (let y = 0; y < bh; y++) for (let z = 0; z < bd; z++) for (let x = 0; x < bw; x++) {
+        const k = buggyRemap.kinds[(y * bd + z) * bw + x]
+        const origK = spec.cells[((y + clip1Island.off[1]) * od + (z + clip1Island.off[2])) * ow + (x + clip1Island.off[0])]
+        if (k !== origK) mismatches++
+      }
+      check(mismatches > 50, `shift=[${shift.join(',')}] negative check: zero-origin prev corrupts split-chunk kinds (${mismatches} mismatches)`)
+    }
+  }
+
+  // Also test intersecting plane + capsule cut through an already-cropped car.
+  {
+    const core = await loadCore()
+    const spec = buildCoarseCar()
+    const shift = [-1, 0, 0.5]
+    const per = 4
+    const { id, pose, track } = spawnCoarseCar(core, spec)
+    const probes = buildBackingProbes(spec, shift, per)
+    const intactGrid = { kinds: spec.cells, size: spec.size, origin: [-shift[0], -shift[1], -shift[2]] }
+
+    const cut1W = localToWorld(pose, [12, 5, 9])
+    const n1 = core.bodies_carve_plane(id, cut1W[0], cut1W[1], cut1W[2], 1, 0, 0, 2.0)
+    const told1 = readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), n1).slice())
+    track(told1)
+    const clip1 = told1.skinClips.find((c) => c.childId === id && c.parentId === id)
+    assert.ok(clip1 && clip1.off[0] >= 12)
+    const grid1 = remapCoarseClip(clip1, shift, intactGrid)
+
+    // Intersecting capsule crossing the Cut 1 face along the right shoulder/side wall (orig_born [13, 5, 16] -> [26, 5, 16], radius 2.5).
+    const capA = localToWorld(pose, [13 - clip1.off[0], 5 - clip1.off[1], 16 - clip1.off[2]])
+    const capB = localToWorld(pose, [26 - clip1.off[0], 5 - clip1.off[1], 16 - clip1.off[2]])
+    const n2 = core.bodies_carve_capsule(id, capA[0], capA[1], capA[2], capB[0], capB[1], capB[2], 2.5, 0)
+    const told2 = readTold(new Uint32Array(core.memory.buffer, core.bodies_words(), n2).slice())
+    track(told2)
+    const clipCap = told2.skinClips.find((c) => c.childId === id && c.parentId === id && c.cutKind === CUT_CAPSULE)
+    assert.ok(clipCap, 'intersecting capsule emitted self SKIN_CLIP cutKind=3')
+    check(
+      Math.abs(clipCap.params[0] - 13) < 0.35 && Math.abs(clipCap.params[3] - 26) < 0.35 && Math.abs(clipCap.params[5] - 16) < 0.35,
+      'intersecting capsule endpoints stay in orig_born coords after prior plane crop',
+    )
+    const gridCap = remapCoarseClip(clipCap, shift, grid1)
+    const distToSeg = (px, py, pz) => {
+      const ax = 13, ay = 5, az = 16, bx = 26, by = 5, bz = 16
+      const abx = bx - ax, aby = by - ay, abz = bz - az
+      const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby + (pz - az) * abz) / (abx * abx + aby * aby + abz * abz)))
+      return Math.hypot(px - (ax + abx * t), py - (ay + aby * t), pz - (az + abz * t))
+    }
+    const untouchedFar = probes.filter((p) => p.ox >= 34 && p.oz <= 4)
+    const carvedInside = probes.filter((p) => p.ox >= 15 && p.ox <= 24 && distToSeg(p.ox + 0.5, p.oy + 0.5, p.oz + 0.5) < 1.8)
+    check(
+      untouchedFar.length > 10 && untouchedFar.every((p) => heroSupportCovered(gridCap, 1 / per, p.sup[0], p.sup[1], p.sup[2], p.n[0], p.n[1], p.n[2])),
+      `plane + intersecting capsule keeps ${untouchedFar.length} far surviving probes 100% backed`,
+    )
+    check(
+      carvedInside.length > 10 && carvedInside.every((p) => !heroSupportCovered(gridCap, 1 / per, p.sup[0], p.sup[1], p.sup[2], p.n[0], p.n[1], p.n[2])),
+      `plane + intersecting capsule clears backing for all ${carvedInside.length} probes inside capsule bore`,
+    )
+  }
+}
+
+console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + dents + grandchild chunk provenance (#1148):')
+{
+  // Minimal browser stubs for importing `living.ts` in pure Node.
+  const mkEl = () => ({
+    hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '',
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    append() {}, appendChild() {}, replaceChildren() {}, remove() {},
+    checkVisibility: () => true, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    querySelector: () => mkEl(), querySelectorAll: () => Array.from({ length: 12 }, mkEl),
+    firstChild: { data: '' },
+  })
+  globalThis.document ??= {
+    documentElement: mkEl(), head: mkEl(), body: mkEl(), createElement: mkEl,
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {}, hidden: false,
+  }
+  globalThis.window ??= globalThis
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.addEventListener ??= () => {}
+  globalThis.removeEventListener ??= () => {}
+
+  const { living } = await import('../page/living.ts')
+  const wasmBytes = await readFile(new URL('../page/core.wasm', import.meta.url))
+  const core = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
+  core.fine_cells(1)
+  core.bodies_set_env?.(1, 0, 0)
+
+  const moving = new Map()
+  const lookPieces = []
+  const vanished = []
+  const makePiece = (b, extra = {}) => ({
+    id: b.id,
+    born: { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) },
+    pos: [b.low[0] + b.com[0], b.low[1] + b.com[1], b.low[2] + b.com[2]],
+    rot: [0, 0, 0, 1],
+    cell: 1,
+    destroy() { this.destroyed = true },
+    ...extra,
+  })
+  let alive
+  const feedWords = (nWords, extraAnswer = {}) => {
+    const words = nWords > 0 ? new Uint32Array(core.memory.buffer, core.bodies_words(), nWords).slice() : new Uint32Array(0)
+    const told = readTold(words)
+    for (const b of told.born) {
+      const cur = moving.get(b.id)
+      if (cur) {
+        cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) }
+      } else {
+        moving.set(b.id, makePiece(b))
+      }
+    }
+    for (const mv of told.moves) {
+      const p = moving.get(mv.id)
+      if (p) { p.pos = [...mv.pos]; p.rot = [...mv.rot] }
+    }
+    for (const id of told.broke) moving.delete(id)
+    for (const g of told.gone) moving.delete(g.id)
+    alive.heard({ ...extraAnswer }, told)
+    return told
+  }
+  alive = living({
+    send(ask) {
+      if (ask.spawn) {
+        const s = ask.spawn
+        const room = core.edits_room(s.cells.length)
+        new Int32Array(core.memory.buffer, room, s.cells.length).set(s.cells)
+        const n = core.living_spawn(...s.size, ...s.low, 0)
+        const id = core.living_last()
+        const mRoom = core.edits_room(s.motor.length)
+        new Float32Array(core.memory.buffer, mRoom, s.motor.length).set(s.motor)
+        if (id) core.living_motor(id, s.motor.length)
+        feedWords(n, { spawned: id })
+      } else if (ask.vanish !== undefined) {
+        vanished.push(ask.vanish)
+      }
+    },
+    wake() {},
+    piece: (id) => moving.get(id),
+    input: {
+      held: () => false, turn: () => [0, 0], stick: [0, 0], push: () => () => {},
+      live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left',
+    },
+    hud: { panel: mkEl, cue: () => ({ remove() {} }), card() {}, notice() {} },
+    pose: { x: 10, y: 3, z: 20, yaw: 0, pitch: 0 },
+    look: (kinds, size) => {
+      const p = makePiece({ id: 0, cells: 0, size: [...size], com: [0, 0, 0], low: [0, 0, 0] }, { skin: kinds })
+      lookPieces.push(p)
+      return p
+    },
+    refitLook() {},
+    heroRenderer: async () => {
+      const mkSkin = (id, generation) => ({
+        id,
+        generation,
+        hasEngineBay: false,
+        heat: { revision: 0, owe() {}, seedBlast() {} },
+        release() {},
+      })
+      return {
+        async loadSkin(id, generation) { return mkSkin(id, generation) },
+        forkSkin(_parent, id, generation) { return mkSkin(id, generation) },
+        releaseSkin() {},
+      }
+    },
+    ground: () => 0,
+    rate: () => 1,
+    dropped: (id) => moving.delete(id),
+  })
+
+  // Build coarse car with non-zero fractional restBox.low = [-1, 0, 0.5] and zero fine voxel skin.
+  const size = [42, 10, 18]
+  const [w, h, d] = size
+  const cells = new Uint16Array(w * h * d)
+  for (let y = 2; y < 10; y++) for (let z = 1; z < 17; z++) for (let x = 0; x < 42; x++) {
+    const cabin = y >= 6
+    if (cabin && (x < 10 || x >= 31)) continue
+    const x0 = cabin ? 10 : 0, x1 = cabin ? 30 : 41, y0 = cabin ? 6 : 2, y1 = cabin ? 9 : 5
+    if (x === x0 || x === x1 || z === 1 || z === 16 || y === y0 || y === y1 || y === 2) {
+      const shade = ((x * 7 + y * 13 + z * 5) % 24) + 4
+      cells[(y * d + z) * w + x] = (cabin && y > 6 && y < 9 ? MAT_GLASS : MAT_STEEL) | (shade << 8)
+    }
+  }
+  const restLow = [-1, 0, 0.5]
+  const per = 4
+  const carThing = await alive.spawn({
+    name: 'Test CoarseHero',
+    size,
+    low: [100, 10, 200],
+    cells,
+    hero: {
+      descriptor: { version: 1, url: '/test.hms', sha256: 'a'.repeat(64), byteLength: 64 },
+      charts: [],
+      restBox: { size: [w * per, h * per, d * per], per, low: restLow },
+    },
+    motor: {
+      front: 0, grip: 1, power: 180, top: 240, steer: 0.45, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 24000,
+      feet: [
+        { at: [34, 3, 2], reach: 3.5, steers: true, drives: true },
+        { at: [34, 3, 15], reach: 3.5, steers: true, drives: true },
+        { at: [7, 3, 2], reach: 3.5, steers: false, drives: true },
+        { at: [7, 3, 15], reach: 3.5, steers: false, drives: true },
+      ],
+    },
+    seats: [[20, 6, 9]],
+  })
+  // Flush microtasks so async `loadHero` attaches `piece.hero` before cutting.
+  for (let i = 0; i < 10 && !lookPieces[0]?.hero; i++) await Promise.resolve()
+  assert.ok(lookPieces[0]?.hero, 'loadHero attached WornHero onto coarseHero car')
+  alive.frame(1 / 60)
+
+  // Dent the car via `alive.struck` BEFORE cutting and snapshot the dent values (never compare live object to itself).
+  const bodyBefore = moving.get(carThing.id)
+  const hitWorld = [bodyBefore.pos[0] + 15, bodyBefore.pos[1], bodyBefore.pos[2] + 5]
+  alive.heard({}, { born: [], gone: [], broke: [], moves: [], dust: [], live: [], figures: [], poses: [], skinClips: [], struck: [{ a: carThing.id, b: 0, at: hitWorld, speed: 120, push: 11000, kindA: MAT_STEEL, kindB: 1, flags: 0 }] })
+  alive.frame(1 / 60)
+  const preDent = alive.damage(carThing)
+  assert.ok(preDent && preDent.impactCount >= 1, 'living.ts coarseHero recorded pre-cut crash-field impact')
+  const preImpactCount = preDent.impactCount
+  const preImpactPt = [preDent.impacts[0], preDent.impacts[1], preDent.impacts[2]]
+  check(true, `living.ts coarseHero recorded pre-cut impact (impactCount=${preImpactCount})`)
+
+  const quatRotate = (q, v) => {
+    const [qx, qy, qz, qw] = q
+    const tx = 2 * (qy * v[2] - qz * v[1])
+    const ty = 2 * (qz * v[0] - qx * v[2])
+    const tz = 2 * (qx * v[1] - qy * v[0])
+    return [v[0] + qw * tx + (qy * tz - qz * ty), v[1] + qw * ty + (qz * tx - qx * tz), v[2] + qw * tz + (qx * ty - qy * tx)]
+  }
+  const worldAtOrig = (body, origLocal) => {
+    const off = [body.born.low[0] - carThing.low[0], body.born.low[1] - carThing.low[1], body.born.low[2] - carThing.low[2]]
+    const rel = [origLocal[0] - off[0] - body.born.com[0], origLocal[1] - off[1] - body.born.com[1], origLocal[2] - off[2] - body.born.com[2]]
+    const r = quatRotate(body.rot, rel)
+    return [body.pos[0] + r[0], body.pos[1] + r[1], body.pos[2] + r[2]]
+  }
+  // Cell-by-cell material parity against original intact `cells` catches any 1-cell shift drift or dropped source grid!
+  const assertLiveMaterialParity = (live, clip, label) => {
+    assert.ok(live, `${label} has live hero occupancy`)
+    const [lw, lh, ld] = live.size
+    let solid = 0
+    for (let y = 0; y < lh; y++) for (let z = 0; z < ld; z++) for (let x = 0; x < lw; x++) {
+      const k = live.kinds[(y * ld + z) * lw + x]
+      const origK = cells[((y + clip.off[1]) * d + (z + clip.off[2])) * w + (x + clip.off[0])]
+      const bit = (clip.mask[((y * ld + z) * lw + x) >>> 5] >>> (((y * ld + z) * lw + x) & 31)) & 1
+      assert.equal(k, bit ? origK : 0, `${label} kind mismatch at (${x},${y},${z}) + off=[${clip.off.join(',')}]`)
+      if (k) solid++
+    }
+    assert.ok(solid > 10, `${label} retained ${solid} exact solid cells`)
+    return solid
+  }
+
+  // Cut 1: X=12 plane (crops surviving car's born by +13 on X and spawns island1 at X in [0..10]).
+  const c1W = worldAtOrig(moving.get(carThing.id), [12, 5, 9])
+  const t1 = feedWords(core.bodies_carve_plane(carThing.id, c1W[0], c1W[1], c1W[2], 1, 0, 0, 2.0))
+  alive.frame(1 / 60)
+  const clip1Self = t1.skinClips.find((c) => c.childId === carThing.id && c.parentId === carThing.id)
+  const clip1Isl = t1.skinClips.find((c) => c.childId !== carThing.id && c.parentId === carThing.id)
+  const chunk1 = alive.chunks().find((c) => c.id === clip1Isl?.childId)
+  assert.ok(clip1Self && clip1Isl && chunk1, 'Cut 1 spawned coarseHero split chunk1')
+  const carLookPiece = lookPieces[0]
+  assertLiveMaterialParity(carLookPiece.hero.live, clip1Self, 'Cut 1 surviving car')
+  const c1Solid = assertLiveMaterialParity(chunk1.piece.hero?.live, clip1Isl, 'Cut 1 split chunk1')
+  check(
+    Boolean(chunk1.piece.deform && chunk1.piece.deform.impactCount === preImpactCount && chunk1.piece.deform.per === per),
+    `Cut 1 split chunk1 matched ${c1Solid} exact cells and inherited crash-field impacts`,
+  )
+  // Verify surviving car piece.pos stays anchored at the uncropped restBox.low world coordinate!
+  const expectedRestOrigin1 = worldAtOrig(moving.get(carThing.id), restLow)
+  for (let a = 0; a < 3; a++) near(carLookPiece.pos[a], expectedRestOrigin1[a], 1e-4, `Cut 1 surviving car rest origin axis ${a}`)
+  check(carLookPiece.hero.planes.length === 1 && chunk1.piece.hero?.planes.length === 1, 'Cut 1 attached 1 cleave plane on both surviving car and chunk1')
+
+  // Cut 2 + Cut 3 in ONE single-tick batch: carve BOTH the already-cropped surviving car AND split chunk1 together!
+  // Exercises `activeCoarseSource` batch ordering for multi-carve ticks, chunk2 provenance, AND grandchild provenance.
+  const c2W = worldAtOrig(moving.get(carThing.id), [26, 5, 6])
+  const n2 = core.bodies_carve_plane(carThing.id, c2W[0], c2W[1], c2W[2], 0, 0, 1, 2.0)
+  const words2 = new Uint32Array(core.memory.buffer, core.bodies_words(), n2).slice()
+  const c3W = worldAtOrig(moving.get(chunk1.id), [5, 5, 9])
+  const n3 = core.bodies_carve_plane(chunk1.id, c3W[0], c3W[1], c3W[2], 0, 0, 1, 2.0)
+  const words3 = new Uint32Array(core.memory.buffer, core.bodies_words(), n3).slice()
+  const combined = new Uint32Array(words2.length + words3.length)
+  combined.set(words2, 0)
+  combined.set(words3, words2.length)
+  const toldBatch = readTold(combined)
+  for (const b of toldBatch.born) {
+    const cur = moving.get(b.id)
+    if (cur) cur.born = { size: [...b.size], com: [...b.com], low: [...b.low], cells: b.cells, faces: b.faces ?? new Uint32Array(0) }
+    else moving.set(b.id, makePiece(b))
+  }
+  for (const mv of toldBatch.moves) {
+    const p = moving.get(mv.id)
+    if (p) { p.pos = [...mv.pos]; p.rot = [...mv.rot] }
+  }
+  alive.heard({}, toldBatch)
+  alive.frame(1 / 60)
+
+  const postDent = alive.damage(carThing)
+  check(postDent && postDent.impactCount === preImpactCount, 'surviving car keeps snapshotted pre-cut impacts un-reframed across 2 intersecting cuts')
+  near(postDent.impacts[0], preImpactPt[0], 1e-6, 'impact point X matches pre-cut snapshot after 2 crops')
+  near(postDent.impacts[2], preImpactPt[2], 1e-6, 'impact point Z matches pre-cut snapshot after 2 crops')
+  const expectedRestOrigin2 = worldAtOrig(moving.get(carThing.id), restLow)
+  for (let a = 0; a < 3; a++) near(carLookPiece.pos[a], expectedRestOrigin2[a], 1e-4, `Cut 2 surviving car rest origin axis ${a}`)
+
+  const t2Only = readTold(words2)
+  const t3Only = readTold(words3)
+  const clip2Self = t2Only.skinClips.find((c) => c.childId === carThing.id && c.parentId === carThing.id)
+  const clip2Isl = t2Only.skinClips.find((c) => c.childId !== carThing.id && c.parentId === carThing.id)
+  const clip3Self = t3Only.skinClips.find((c) => c.childId === chunk1.id && c.parentId === carThing.id)
+  const grandClip = t3Only.skinClips.find((c) => c.childId !== chunk1.id && c.parentId === carThing.id)
+  const chunk2 = alive.chunks().find((c) => c.id === clip2Isl?.childId)
+  const grandChunk = alive.chunks().find((c) => c.id === grandClip?.childId)
+  assert.ok(clip2Self && clip2Isl && clip3Self && grandClip && chunk2 && grandChunk, 'single-tick batch produced surviving car, chunk2, updated chunk1, and grandchild')
+
+  const s2Solid = assertLiveMaterialParity(carLookPiece.hero.live, clip2Self, 'Cut 2 surviving car')
+  const c2Solid = assertLiveMaterialParity(chunk2.piece.hero?.live, clip2Isl, 'Cut 2 split chunk2')
+  const c1UpdSolid = assertLiveMaterialParity(chunk1.piece.hero?.live, clip3Self, 'Cut 3 updated chunk1')
+  const gSolid = assertLiveMaterialParity(grandChunk.piece.hero?.live, grandClip, 'Cut 3 grandchild chunk')
+  check(true, `single-tick multi-carve batch preserved exact cell-for-cell kinds (self=${s2Solid}, chunk2=${c2Solid}, chunk1'=${c1UpdSolid}, grand=${gSolid})`)
+
+  near(chunk2.boxOff[0], (clip2Isl.off[0] - restLow[0]) * per, 1e-5, 'chunk2 boxOff.x matches (off - shift) * per')
+  near(chunk2.boxOff[2], (clip2Isl.off[2] - restLow[2]) * per, 1e-5, 'chunk2 boxOff.z matches (off - shift) * per')
+  check(carLookPiece.hero.planes.length === 2, `Cut 2 surviving car holds both intersecting cleave planes (${carLookPiece.hero.planes.length})`)
+  check(chunk2.piece.hero.planes.length === 2, `Cut 2 split chunk inherited Cut 1 plane + got Cut 2 plane (${chunk2.piece.hero.planes.length})`)
+  check(
+    Boolean(chunk2.piece.deform && chunk2.piece.deform.impactCount === preImpactCount),
+    'Cut 2 split chunk inherited crash-field impacts',
+  )
+
+  // Verify live `hero.live` populated by `living.ts` directly via `heroSupportCovered` on kept vs island2 rest points!
+  const keptRest = [(30.5 - restLow[0]) * per, (5.5 - restLow[1]) * per, (12.5 - restLow[2]) * per]
+  const isl2Rest = [(30.5 - restLow[0]) * per, (5.5 - restLow[1]) * per, (2.5 - restLow[2]) * per]
+  check(
+    heroSupportCovered(carLookPiece.hero.live, carLookPiece.hero.live.scale, keptRest[0], keptRest[1], keptRest[2], 0, 1, 0)
+      && !heroSupportCovered(carLookPiece.hero.live, carLookPiece.hero.live.scale, isl2Rest[0], isl2Rest[1], isl2Rest[2], 0, 1, 0)
+      && !heroSupportCovered(chunk2.piece.hero.live, chunk2.piece.hero.live.scale, keptRest[0], keptRest[1], keptRest[2], 0, 1, 0)
+      && heroSupportCovered(chunk2.piece.hero.live, chunk2.piece.hero.live.scale, isl2Rest[0], isl2Rest[1], isl2Rest[2], 0, 1, 0),
+    'living.ts live hero occupancy keeps exact rest-space backing on both surviving car and split chunk2',
+  )
+
+  // Verify heroInstance keeps deformOrigin=[0,0,0] on the cropped surviving car and chunk2.
+  const inst = heroInstance(carLookPiece, [0, 0, 0])
+  const inst2 = heroInstance(chunk2.piece, [0, 0, 0])
+  check(
+    Boolean(inst && inst.deformOrigin?.every((v) => v === 0) && inst2 && inst2.deformOrigin?.every((v) => v === 0)),
+    'heroInstance keeps deformOrigin=[0,0,0] in rest space on both cropped car and chunk2',
+  )
+
+  check(!vanished.includes(grandClip.childId), `grandchild chunk id=${grandClip.childId} survived via activeCoarseSource`)
+  check(grandChunk.piece.hero?.planes.length === 2, `grandchild chunk inherited Cut 1 plane + got Cut 3 plane (${grandChunk.piece.hero?.planes.length})`)
+  check(
+    Boolean(grandChunk.piece.deform && grandChunk.piece.deform.impactCount === preImpactCount),
+    'grandchild chunk preserved crash-field impacts across 2 splits',
+  )
+
+  // Undented-chunk isolation check: clear chunk2's deform (simulating a chunk cut before the car crashed),
+  // then cut chunk2 -> its grandchild MUST NOT inherit the root car's dents via `??` fallback!
+  chunk2.piece.deform = undefined
+  const c4W = worldAtOrig(moving.get(chunk2.id), [26, 5, 2])
+  const t4 = feedWords(core.bodies_carve_plane(chunk2.id, c4W[0], c4W[1], c4W[2], 1, 0, 0, 2.0))
+  alive.frame(1 / 60)
+  const undentedGrandClip = t4.skinClips.find((c) => c.childId !== chunk2.id && c.parentId === carThing.id)
+  assert.ok(undentedGrandClip, 'Cut 4 on undented chunk2 emitted grandchild SKIN_CLIP')
+  const undentedGrand = alive.chunks().find((c) => c.id === undentedGrandClip.childId)
+  assert.ok(undentedGrand, 'undented chunk2 spawned grandchild')
+  check(undentedGrand.piece.deform === undefined, 'grandchild of undented chunk does not inherit root car dents')
 }
 
 console.log(`\nskin-clip: PASS (${passed} checks)`)

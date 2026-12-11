@@ -34,11 +34,12 @@ import {
 } from '../page/character-anim.ts'
 import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
-import { borrowClips } from '../page/character-borrow.ts'
+import { borrowClips, handsInSkin } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
 import { NAMED } from '../page/moves.ts'
-import { EACH, createWeaponAnimTracker, drawHandCarry } from '../page/people.ts'
-import { WEAPON_CARRY } from '../page/weapon-pose.ts'
+import { createPlayClock } from '../page/play-clock.ts'
+import { createWeaponAnimTracker, packWeaponFrame } from '../page/people.ts'
+import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
 import { plain } from '../player/serve.mjs'
 import { importCharacterGlb, listPackedCharacters, SHIPPED_CHARACTERS_DIR, slugifyCharacterName } from '../sf/character-pack.mjs'
 import { bakeFacetNormalMap, shadingNormalField } from '../sf/character-facets.mjs'
@@ -527,8 +528,10 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   assert.ok(dotSpine > 0.999, `upper-body spine keeps exact Rifle Aim world facing while walking (dot=${dotSpine.toFixed(4)})`)
 
   // Hit reaction, Vault (with XZ hips pinned & end-clamped), Prone hold, and Get Up Prone
+  // A push is reeled procedurally (#1131): the hit clip, which threw both hands before the face, is not played for it.
   const hitPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, struck: { t: 0.15, way: [0, 0, 1] } })
-  assert.equal(nameOf(hitPlan.base.clip), 'Hit Reaction Armed')
+  assert.equal(nameOf(hitPlan.base.clip), 'Idle')
+  assert.equal(hitPlan.upper, null)
 
   const vaultPlan = chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, vaulting: { t: 0.5, duration: 1.15 } })
   assert.equal(nameOf(vaultPlan.base.clip), 'Vault Low Cover')
@@ -550,39 +553,25 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   ok('all 28 combat/weapon/vault/get-up aliases, transitions, and upper-body layered blending')
 }
 
-// ── 6. Skinned character hand-carried weapon boxes (`drawHandCarry`) & handR right-handed basis ──
+// ── 6. Skinned character weapon transforms & handR right-handed basis ──
 {
-  const out = new Float32Array(EACH * 32)
+  const out = new Float32Array(12)
   const handR = new Float64Array([1, 0, 0, 0, 0, 1, 0, -1, 0, 100, 12, 200])
   const p = {
-    at: [100, 0, 200], yaw: 0, seed: 9, handR,
-    look: { carry: WEAPON_CARRY.ak47 },
+    at: [100, 0, 200], yaw: 0, seed: 9, handR, weaponMesh: WEAPON_MESHES.ak47,
     weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: null },
   }
-  const nArmed = drawHandCarry(p, out, 0, [64, 0, 192])
-  assert.equal(nArmed / EACH, WEAPON_CARRY.ak47.length, 'emits all AK47 carry boxes on skinned character handR')
-
-  // Hidden early during Draw (< 28%) and late during Holster (>= 62%)
-  const nEarlyDraw = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: { kind: 'rifleDraw', t: 0.1, duration: 1.0, prevTool: null } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nEarlyDraw, 0, 'hides weapon while hand reaches for sling on early draw')
-
-  const nMidDraw = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity, transition: { kind: 'rifleDraw', t: 0.4, duration: 1.0, prevTool: null } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nMidDraw / EACH, WEAPON_CARRY.ak47.length, 'shows weapon once drawn past 28%')
-
-  const nLateHolster = drawHandCarry({
-    ...p,
-    weaponAnim: { tool: null, ads: false, fireAge: Infinity, transition: { kind: 'rifleHolster', t: 0.7, duration: 1.0, prevTool: 'ak47' } },
-  }, out, 0, [64, 0, 192])
-  assert.equal(nLateHolster, 0, 'hides weapon once stowed past 62% of holster')
-
-  const nInCar = drawHandCarry({ ...p, inCar: true }, out, 0, [64, 0, 192])
-  assert.equal(nInCar, 0, 'suppresses carried weapon boxes while seated in car')
+  const anchor = [64, 0, 192]
+  assert.equal(packWeaponFrame(p, out, 0, anchor), true, 'packs held mesh for armed character')
+  assert.deepEqual([...out], [1, 0, 0, 36, 0, 0, 1, 12, 0, -1, 0, 8], 'uses live hand frame and camera-relative translation')
+  const drawing = { kind: 'rifleDraw', t: 0.1, duration: 1, prevTool: null }
+  const draw = { ...p, weaponAnim: { ...p.weaponAnim, transition: drawing } }
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), false, 'hides weapon while hand reaches for sling on early draw')
+  drawing.t = 0.4
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), true, 'shows weapon once drawn past 28%')
+  draw.weaponAnim.transition = { kind: 'rifleHolster', t: 0.7, duration: 1, prevTool: 'ak47' }
+  assert.equal(packWeaponFrame(draw, out, 0, anchor), false, 'hides weapon once stowed past 62% of holster')
+  assert.equal(packWeaponFrame({ ...p, inCar: true }, out, 0, anchor), false, 'suppresses carried mesh while seated in car')
 
   // Verify extracted handR from stepCharacterAnim is right-handed orthonormal (det ≈ +1)
   const glb = buildSyntheticCharacterGlb({ clipYawOffsetRad: 0, rawHeight: 1.0 })
@@ -597,7 +586,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
     h[2] * (h[3] * h[7] - h[4] * h[6])
   assert.ok(Math.abs(det - 1) < 1e-4, `handR basis is right-handed orthonormal (det=${det})`)
 
-  ok('drawHandCarry weapon rendering, draw/holster visibility timing, and handR orthonormal basis')
+  ok('weapon mesh hand transform, draw/holster visibility timing, and handR orthonormal basis')
 }
 
 // ── 7. Regression tests for Bug 1 (re-equipping last-fired weapon) & Regression 5 (voxel holster gating) ──
@@ -612,7 +601,7 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   // Fire AK47 -> bumps fireSeq from 0 to 1
   s = tr.step({ tool: 'ak47', fireAge: 0.03, ads: false, dt: 0.016, hasSkinnedPlayer: true })
   assert.equal(s.anim?.fireSeq, 1)
-  // Switch to Six-Seven Pistol (rifleToPistol), then switch BACK to AK47 while act.lastFireAge for AK47 is still finite (2.5s)!
+  // Switch to the 6.7 Pistol (rifleToPistol), then switch BACK to AK47 while act.lastFireAge for AK47 is still finite (2.5s)!
   s = tr.step({ tool: 'sixSeven', fireAge: Infinity, ads: false, dt: 0.016, hasSkinnedPlayer: true })
   assert.equal(s.anim?.transition?.kind, 'rifleToPistol')
   s = tr.step({ tool: 'ak47', fireAge: 2.5, ads: false, dt: 0.016, hasSkinnedPlayer: true })
@@ -862,13 +851,34 @@ if (existsSync(shippedManifest)) {
     assert.ok(lh[2] > lp[2] + 4, `${slug}: lying on its back puts the head behind the hips`)
   }
 
+  // A wrist is found through the whole inverse bind matrix: with the mesh squashed on one axis it is still in its hand (#1293).
+  const squashed = (y) => [1, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, -0.5 * y, 0, 1]
+  const staticVertices = new Float32Array(CHR_STATIC_FLOATS)
+  staticVertices[1] = 10
+  assert.equal(handsInSkin({
+    nodes: [{ name: 'LeftHand' }, { name: 'LeftForeArm' }], jointNodes: [0, 1], vertexCount: 1, staticVertices,
+    inverseBindMatrices: new Float32Array([...squashed(10), ...squashed(8)]),
+    skinJoints: new Uint16Array([0, 0, 0, 0]), skinWeights: new Uint16Array([0xffff, 0, 0, 0]),
+  }), true, 'a wrist under a non-uniform bind scale is inside its hand')
+  // And hand skin far from its wrist is told apart, as the clerk's was before #1319.
+  const astray = new Float32Array(CHR_STATIC_FLOATS)
+  astray[1] = 30
+  assert.equal(handsInSkin({
+    nodes: [{ name: 'LeftHand' }, { name: 'LeftForeArm' }], jointNodes: [0, 1], vertexCount: 1, staticVertices: astray,
+    inverseBindMatrices: new Float32Array([...squashed(10), ...squashed(8)]),
+    skinJoints: new Uint16Array([0, 0, 0, 0]), skinWeights: new Uint16Array([0xffff, 0, 0, 0]),
+  }), false, 'hand skin ten forearm lengths from its wrist is outside the hand')
+
   // 2. Packs lend what a pack lacks: every street pack ends with a lying get-up, a phone clip and a drive. A lent
   // Get Up Prone starts lying (hips low) and ends standing.
   const donors = ['style-c', SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(slug => assets.get(slug))
   for (const [slug, asset] of assets) {
     if (slug === SF_PLAYER_SKIN) continue
     const lent = borrowClips(asset, donors)
-    for (const key of ['getUpProne', 'phoneRead', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
+    for (const key of ['getUpProne', 'drive', 'sit', 'hitArmed']) assert.notEqual(lent.clipAliases[key], undefined, `${slug} has ${key} (own or lent)`)
+    // Every shipped pack's wrists are in its hands, so every one can be lent the phone (#1293, #1319).
+    assert.equal(handsInSkin(asset), true, `${slug}: wrist joints inside the hands`)
+    assert.notEqual(lent.clipAliases.phoneRead, undefined, `${slug}: has a phone clip (own or lent)`)
     // The page lends one slot a frame; a donor clip that fills two slots (hit, hitArmed) is baked once, not twice.
     let oneByOne = asset
     for (const key of ['hitArmed', 'hit']) oneByOne = borrowClips(oneByOne, donors, [key])
@@ -936,7 +946,7 @@ if (existsSync(shippedManifest)) {
     assert.ok(worst <= MOST, `${slug}: worst joint step ${worst.toFixed(2)} cells in one frame (${where}), at most ${MOST}`)
     assert.ok(Math.hypot(drawn.at[0] - at[0], drawn.at[2] - at[2]) < 1e-6 && !walkBack.active, `${slug}: back at their place on the street after walking (${drawn.at.map((v) => v.toFixed(1))})`)
   }
-  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
+  ok(`the ragdoll drives all ${assets.size} shipped skeletons, lent clips fill every street pack, the phone included, and joints never jump (blends of ${RAGDOLL_OUT_SECONDS} s out of a ragdoll, a walk back after being thrown)`)
 
   // 4. #1136: an unarmed body swings its arms. Every shipped Sprint clip is an armed sprint (hands held at the chest,
   // 15-25 cm of travel), so the player sprinting with nothing in hand looked like it still carried a rifle. A person
@@ -1014,6 +1024,87 @@ if (existsSync(shippedManifest)) {
   const again = bakeCharacterAo(asset)
   assert.deepEqual(again, asset.ao.subarray(0, asset.vertexCount), `${packs[0]}: re-baking gives the shipped bytes`)
   ok(`all ${packs.length} shipped packs carry a bind-pose ambient occlusion bake with folds and open surfaces, and the bake is deterministic`)
+}
+
+// ── #1066: skinned people take their ambient light from the voxel GI, and the strong night fill is gone where it is live ──
+{
+  const { CHAR_WGSL, CHAR_GI_PROBE_WGSL, GI_PROBE_FACES } = await import('../page/characters.ts')
+  // The probe pass writes the buffer the colour pass reads: same faces per body, same binding.
+  assert.match(CHAR_GI_PROBE_WGSL, /@compute @workgroup_size\(64\) fn cs_probe/, 'the GI probe pass has its compute entry')
+  assert.match(CHAR_GI_PROBE_WGSL, /var<storage, read_write> probes: array<vec4f>/, 'the GI probe pass writes one vec4f per face')
+  assert.match(CHAR_WGSL, /@group\(1\) @binding\(7\) var<storage, read> giProbes: array<vec4f>/, 'the colour pass reads the probes at group 1 binding 7')
+  assert.ok(CHAR_WGSL.includes(`in.slot * ${GI_PROBE_FACES}u`) && CHAR_GI_PROBE_WGSL.includes(`pu.count * ${GI_PROBE_FACES}u`), 'both passes lay out GI_PROBE_FACES faces per body')
+  // The GI goes through the march's own ambient rule, and only on frames whose probes were traced.
+  assert.match(CHAR_WGSL, /if \(u\.giOn > 0\.5\) \{[^}]*giOverride = vec4f\(/s, 'the GI ambient is set through giOverride, gated on giOn')
+  // The night fill that made a body glow against a black wall (0.14 to 0.18 against about 0, #1066) is off with the GI.
+  const fill = CHAR_WGSL.split('\n').find((l) => l.includes('NIGHT_FILL *'))
+  assert.ok(fill && fill.includes('(1.0 - u.giOn)'), 'the strong night fill is multiplied out where the GI ambient is live')
+  ok('GI ambient: probe and colour passes agree on the probe layout, the GI goes through giOverride, and the night fill is off with it')
+}
+
+// ── #1135: the clock that animation reads stands still while a menu holds the game ──
+{
+  const clock = createPlayClock()
+  assert.equal(clock.at(1000), 1000, 'never held, it is the wall clock')
+  clock.hold(true, 2000)
+  clock.hold(true, 2500) // every frame the menu is open says so again
+  assert.equal(clock.at(9000), 2000, 'held, it stands where it was stopped')
+  clock.hold(false, 9000)
+  clock.hold(false, 9100)
+  assert.equal(clock.at(9016), 2016, 'let go, it goes on from there with no jump')
+  clock.hold(true, 10000)
+  clock.hold(false, 10500)
+  assert.equal(clock.at(10500), 3000, 'a second pause adds to the first')
+  ok('play clock: stands still while held and resumes without a jump')
+}
+
+// ── #1319: every shipped pack's wrist joints sit inside its hand skin (bodega clerk had joints across the chest) ──
+{
+  const MAX_WRIST_TO_HAND_RATIO = 0.25
+  const norm = (name) => name.toLowerCase().replace(/^.*mixamorig:?/, '').replace(/[^a-z0-9]/g, '')
+  const jointInMesh = (asset, joint) => {
+    const m = asset.inverseBindMatrices.subarray(joint * 16, joint * 16 + 16)
+    const det3 = (a, b, c) =>
+      m[a] * (m[b + 1] * m[c + 2] - m[b + 2] * m[c + 1])
+      - m[a + 1] * (m[b] * m[c + 2] - m[b + 2] * m[c])
+      + m[a + 2] * (m[b] * m[c + 1] - m[b + 1] * m[c])
+    const det = det3(0, 4, 8) || 1
+    return [-det3(12, 4, 8) / det, -det3(0, 12, 8) / det, -det3(0, 4, 12) / det]
+  }
+  const packs = readdirSync(SHIPPED_CHARACTERS_DIR).filter((f) => f.endsWith('.chr')).sort()
+  let worstRatio = 0, worstAt = '', clerkSides = 0
+  for (const f of packs) {
+    const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
+    const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+    const isClerk = f === `${SF_SPECIALIST_SKINS.clerk}.chr`
+    for (const side of ['left', 'right']) {
+      const joint = (part) => asset.jointNodes.findIndex((n) => norm(asset.nodes[n].name) === side + part)
+      const hand = joint('hand'), elbow = joint('forearm')
+      if (hand < 0 || elbow < 0) continue
+      let x = 0, y = 0, z = 0, n = 0
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let weight = 0
+        for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === hand) weight += asset.skinWeights[v * 4 + i]
+        if (weight < 0x8000) continue
+        const o = v * CHR_STATIC_FLOATS
+        x += asset.staticVertices[o]; y += asset.staticVertices[o + 1]; z += asset.staticVertices[o + 2]
+        n++
+      }
+      if (!n) continue
+      const wPos = jointInMesh(asset, hand), ePos = jointInMesh(asset, elbow)
+      const forearmLen = Math.hypot(wPos[0] - ePos[0], wPos[1] - ePos[1], wPos[2] - ePos[2])
+      assert.ok(forearmLen > 1e-4, `${f} ${side}: non-degenerate forearm length`)
+      const ratio = Math.hypot(x / n - wPos[0], y / n - wPos[1], z / n - wPos[2]) / forearmLen
+      assert.ok(
+        ratio <= MAX_WRIST_TO_HAND_RATIO,
+        `${f} ${side}: wrist joint is ${ratio.toFixed(3)} forearm lengths from hand skin (max ${MAX_WRIST_TO_HAND_RATIO})`,
+      )
+      if (ratio > worstRatio) { worstRatio = ratio; worstAt = `${f} ${side}` }
+      if (isClerk) clerkSides++
+    }
+  }
+  assert.equal(clerkSides, 2, `${SF_SPECIALIST_SKINS.clerk}: both left and right hands checked inside wrist skin`)
+  ok(`#1319 all ${packs.length} shipped packs keep wrist joints inside their hand skin (worst ${worstRatio.toFixed(3)} forearm lengths on ${worstAt}, max ${MAX_WRIST_TO_HAND_RATIO})`)
 }
 
 console.log(`character-skin: ${passed} checks passed`)

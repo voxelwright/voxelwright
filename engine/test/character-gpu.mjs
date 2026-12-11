@@ -1,10 +1,14 @@
 // Real WebGPU skinned character check: exercises `characters.ts` shader compilation, GPU buffer/texture
 // upload, live draw into the shared TBDR overlay pass, hot-swap re-import (Bug 2), corrupt-texture
-// error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), and voxel-only fallback
-// for phone reading (Regression 6) in headless Chrome with zero external asset files required.
+// error-scope & buffer cleanup (Bug 3), vault-clip gating (Regression 4), phone reading staying skinned, and a crowd
+// past the draw budget with no voxel figures, nearest drawn first, varied heights and phases (#1097), in headless
+// Chrome with zero external asset files required.
 //
 //   node test/character-gpu.mjs
-import { shotBuffer, start, still } from './kit.mjs'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { serve, shotBuffer, start, still } from './kit.mjs'
 import { parseGlbCharacter, writeCharacterPack } from '../page/character-format.ts'
 
 /** Builds a self-contained rigged glTF 2.0 `.glb` with a chosen RGB albedo and clips (`Idle`, `Walk`, `Vault Low Cover`). */
@@ -158,13 +162,8 @@ const waitFrames = (page, n = 4) => page.evaluate(async (count) => {
   for (let i = 0; i < count; i++) await new Promise((r) => requestAnimationFrame(r))
 }, n)
 
-const { city, check, failures, finish } = await start()
-try {
-  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
-  const consoleErrors = []
-  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()) })
-
-  // Step onto feet on a sunlit street
+/** Steps onto feet on a sunlit street. */
+const standOnStreet = async (page) => {
   await page.evaluate(() => {
     const e = globalThis.engine
     e.hour = 13.5
@@ -175,6 +174,20 @@ try {
   })
   await page.waitForFunction(() => Boolean(globalThis.engine.me.feet), null, { timeout: 15_000 })
   await still(page)
+}
+
+const { browser, city, check, failures, finish } = await start()
+try {
+  const page = await city('scale=0.5&fire=0&people=0&rest=0&vol_clouds=0&froxel_fog=0')
+  const consoleErrors = []
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return
+    // The failed-load check asks for this one character on purpose and gets a 404 for it; any other error counts.
+    if (m.text().includes('status of 404') && m.location().url.endsWith('/characters/missing-test.chr')) return
+    consoleErrors.push(m.text())
+  })
+
+  await standOnStreet(page)
 
   // 1. Zero-cost default before any avatar is loaded + Regression 4 (no auto-vault on voxel figure)
   const init = await page.evaluate(() => ({
@@ -229,6 +242,24 @@ try {
   await page.evaluate(() => { globalThis.engine.me.phoneReading = false })
   await waitFrames(page, 4)
 
+  // Settings holds the game, the character's clip with it (#1135: it ran on in place behind the menu).
+  const clipTime = () => page.evaluate(() => globalThis.engine.avatar.status().activePlayerTime)
+  await page.evaluate(() => { globalThis.closeTestSettings = globalThis.engine.input.push({ name: 'settings', solid: true, text: true, still: true }) })
+  await waitFrames(page, 4)
+  const held = [await clipTime()]
+  for (const ms of [370, 260]) { await page.waitForTimeout(ms); await waitFrames(page, 2); held.push(await clipTime()) }
+  check(await page.evaluate(() => globalThis.engine.menuPaused) && held.every((t) => t === held[0]), `the player's clip stands still while Settings is open (${held.join(', ')} s)`)
+  // Closed again it goes on from there: not from where the wall clock has got to.
+  const resumed = await page.evaluate(async () => {
+    const e = globalThis.engine, began = performance.now()
+    globalThis.closeTestSettings()
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    return { time: e.avatar.status().activePlayerTime, ran: (performance.now() - began) / 1000 }
+  })
+  // (The synthetic clips are one second long and loop.)
+  const went = (resumed.time - held[0] + 1) % 1
+  check(went > 0 && went <= resumed.ran + 0.05, `closing Settings carries the clip on from where it stopped (+${went.toFixed(3)} s in ${resumed.ran.toFixed(3)} s)`)
+
   // 5. Bug 3 regression: corrupt texture rejects cleanly, pops error scope, and leaves GPU healthy for next load
   const corruptChr = packSyntheticChr({ color: [1, 1, 1, 1], corruptImage: true })
   const corruptResult = await page.evaluate(async (bytes) => {
@@ -263,6 +294,7 @@ try {
   await page.route('**/characters/*.chr', async route => {
     const slug = new URL(route.request().url()).pathname.split('/').at(-1).replace(/\.chr$/, '')
     loads.push(slug)
+    if (slug === 'missing-test') return route.fulfill({ status: 404, body: 'gone' })
     await route.fulfill({ body: Buffer.from(slug === slugs[0] ? redChr : blueChr), contentType: 'application/octet-stream' })
   })
   await page.evaluate(({ slugs, chef }) => {
@@ -286,6 +318,127 @@ try {
   // A person the street did not name as a resident still wears a roster skin (#1059), so no one near is voxel.
   check(assigned[0] === slugs[1] && assigned[1] === slugs[0] && slugs.includes(assigned[2]) && assigned[3] === chef && assigned[4] === 'remote-player-test',
     `the roster assigns distinct resident skins by seed, gives unnamed people one too, and selects specialist skins by role (${assigned.join(', ')})`)
+  // A crowd larger than the renderer draws, out to 350 m (#1097): everyone wears a character, so no one may be drawn as
+  // the voxel figure, at any distance or crowd count. The renderer draws the nearest it can and leaves the rest out.
+  await page.evaluate(async (bytes) => {
+    await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'crowd-hero.chr'), { equip: true })
+    const e = globalThis.engine, look = e.view()
+    const crowd = []
+    for (let i = 0; i < 180; i++) {
+      // Rows of nine across the view, from 3 m to 350 m out; every other person walks.
+      const ahead = 30 + Math.floor(i / 9) * Math.floor(i / 9) * 9.5, side = ((i % 9) - 4) * (8 + ahead * 0.08)
+      const x = look.eye[0] + look.forward[0] * ahead + look.right[0] * side
+      const z = look.eye[2] + look.forward[2] * ahead + look.right[2] * side
+      crowd.push({ seed: 20000 + i, sfResident: true, at: [x, e.feet(x, z), z], yaw: e.pose.yaw + Math.PI, walking: i % 2 ? 1 : 0, pace: i % 2 ? 14 : 0 })
+    }
+    e.folk.from.push(() => crowd)
+    globalThis.characterTestCrowd = crowd
+  }, redChr)
+  // The radius settles in a second or two (it grows at most 8 m a second).
+  await page.waitForTimeout(2500)
+  await waitFrames(page, 6)
+  const crowd = await page.evaluate(() => {
+    const e = globalThis.engine, chars = e.folk.characters, st = e.avatar.status()
+    const eye = e.view().eye
+    const scales = [], idle = [], walk = []
+    // Only those drawn last frame: someone drawn early on and left out since keeps their last pose.
+    const last = Math.max(...globalThis.characterTestCrowd.map((p) => chars.animOf(p.seed)?.seenFrame ?? -1))
+    for (const p of globalThis.characterTestCrowd) {
+      const a = chars.animOf(p.seed)
+      if (!a || a.seenFrame !== last) continue
+      // Read off the drawn model matrix: the length of its up column is the height it is drawn at.
+      scales.push(Math.hypot(a.model[4], a.model[5], a.model[6]))
+      const clip = a.asset.clips[a.activeClip]
+      if (clip) (p.walking ? walk : idle).push(a.activeTime / clip.duration)
+    }
+    const dist = (p) => Math.hypot(p.at[0] - eye[0], p.at[1] - eye[1], p.at[2] - eye[2])
+    return {
+      drawn: e.folk.drawn, st: { drawn: st.drawnInstances, radius: st.drawRadius, farthest: st.farthestDrawn, nearestOut: st.nearestLeftOut, declined: st.declined },
+      far: Math.max(...globalThis.characterTestCrowd.map(dist)), scales, idle, walk,
+    }
+  })
+  const spread = (xs) => { const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) ** 2, 0) / xs.length) }
+  console.log(`  crowd: ${JSON.stringify(crowd.drawn)} ${JSON.stringify(crowd.st)} farthest placed ${crowd.far.toFixed(0)} cells`)
+  check(crowd.drawn.figures === 0 && crowd.drawn.people > 0,
+    `no one with a character is drawn as the voxel figure in a crowd of 185 out to ${(crowd.far / 10).toFixed(0)} m (${crowd.drawn.figures} figures, ${crowd.drawn.people} drawn, ${crowd.drawn.hidden} left out)`)
+  check(crowd.st.drawn >= 60 && crowd.st.drawn <= 96 && crowd.drawn.hidden > 0, `the renderer fills its budget and leaves the rest out (${crowd.st.drawn} skinned, ${crowd.drawn.hidden} not drawn)`)
+  check(crowd.st.nearestOut < 0 || crowd.st.farthest < crowd.st.nearestOut,
+    `the nearest are drawn first: farthest drawn ${(crowd.st.farthest / 10).toFixed(1)} m, nearest left out ${(crowd.st.nearestOut / 10).toFixed(1)} m`)
+  // Heights from the spec: each person ±6% times each pack ±2%, so spread over at least ±3% and inside ±8.2%.
+  const lo = Math.min(...crowd.scales), hi = Math.max(...crowd.scales)
+  check(crowd.scales.length >= 60 && lo >= 0.918 && hi <= 1.082 && hi - lo >= 0.06 && spread(crowd.scales) > 0.015,
+    `crowd heights vary (${crowd.scales.length} people, ${lo.toFixed(3)} to ${hi.toFixed(3)}, spread ${spread(crowd.scales).toFixed(3)})`)
+  // Phases: a clip started at the same moment for everyone would put them all at one point of it (spread 0); evenly
+  // spread phases give 0.29.
+  check(crowd.idle.length >= 20 && crowd.walk.length >= 20 && spread(crowd.idle) > 0.15 && spread(crowd.walk) > 0.15,
+    `standing and walking people are out of step (phase spread ${spread(crowd.idle).toFixed(2)} idle, ${spread(crowd.walk).toFixed(2)} walking)`)
+  await page.evaluate(() => { const e = globalThis.engine; e.folk.from.splice(e.folk.from.length - 1, 1) })
+
+  // People whose own character failed to load, with no roster to fall back on, are not drawn, and do not take the
+  // budget from someone who can be: 90 of them at 15 to 20 m must not hide one NPC wearing the default at 40 m, even
+  // though that default is loaded (an explicit avatar passes over the default).
+  await page.evaluate(async () => {
+    const e = globalThis.engine, look = e.view(), chars = e.folk.characters
+    chars.setResidentRoster([])
+    await chars.setNpcDefaultAvatar('/characters/resident-01-test.chr')
+    const at = (ahead, side) => {
+      const x = look.eye[0] + look.forward[0] * ahead + look.right[0] * side, z = look.eye[2] + look.forward[2] * ahead + look.right[2] * side
+      return [x, e.feet(x, z), z]
+    }
+    const lost = []
+    for (let i = 0; i < 90; i++) lost.push({ seed: 30000 + i, avatar: 'missing-test', at: at(150 + Math.floor(i / 10) * 6, ((i % 10) - 4.5) * 6), yaw: 0 })
+    globalThis.characterTestLost = { lost, one: { seed: 30500, at: at(400, 0), yaw: 0 } }
+    e.folk.from.push(() => [...lost, globalThis.characterTestLost.one])
+  })
+  // While the failing load is under way they count, so the radius closes in; it then grows back at 8 m a second.
+  await page.waitForTimeout(6000)
+  await waitFrames(page, 6)
+  // Drawn now: their animation was stepped on frames after this point, not only before the failures were counted.
+  const lost = await page.evaluate(async () => {
+    const e = globalThis.engine, chars = e.folk.characters
+    const before = chars.animOf(30500)?.seenFrame ?? -1
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    const after = chars.animOf(30500)?.seenFrame ?? -1
+    return { figures: e.folk.drawn.figures, hidden: e.folk.drawn.hidden, radius: e.avatar.status().drawRadius, drawnOne: after > before && before >= 0 }
+  })
+  check(lost.figures === 0 && lost.hidden >= 90 && lost.drawnOne,
+    `90 people whose character failed are left undrawn (${lost.hidden}, ${lost.figures} figures) without hiding one who wears the default at 40 m (drawn: ${lost.drawnOne}, radius ${(lost.radius / 10).toFixed(0)} m)`)
+  // The same skin loaded later (dropped in by hand, say) is worn by them after all.
+  const recovered = await page.evaluate(async (bytes) => {
+    const e = globalThis.engine, chars = e.folk.characters
+    await e.avatar.loadFile(new File([new Uint8Array(bytes)], 'missing-test.chr'), { equip: false })
+    for (let i = 0; i < 6; i++) await new Promise((r) => requestAnimationFrame(r))
+    const before = chars.animOf(30000)?.seenFrame ?? -1
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    return { before, after: chars.animOf(30000)?.seenFrame ?? -1, wears: chars.avatarFor(globalThis.characterTestLost.lost[0]) }
+  }, blueChr)
+  check(recovered.wears === 'missing-test' && recovered.after > recovered.before && recovered.before >= 0,
+    `a character that failed to load and then loaded is worn (${recovered.wears}, drawn frames ${recovered.before} -> ${recovered.after})`)
+  await page.evaluate(async () => {
+    const e = globalThis.engine
+    e.folk.from.splice(e.folk.from.length - 1, 1)
+    await e.folk.characters.setNpcDefaultAvatar(null)
+  })
+
+  // A world a server keeps goes on behind the menu, so its characters do too (#1135).
+  const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')
+  const server = await serve('/dev/null', ['--world', file])
+  try {
+    const shared = await (await browser.newContext({ viewport: { width: 640, height: 360 } })).newPage()
+    await shared.goto(`${server.url}/city?fly=0&shared=1&tier=desktop&scale=0.5&fire=0&people=0&rest=0`)
+    await shared.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 })
+    await standOnStreet(shared)
+    await shared.evaluate(async (bytes) => {
+      await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'shared-hero.chr'), { equip: true })
+    }, redChr)
+    await shared.waitForFunction(() => globalThis.engine.avatar.status().drawnInstances === 1, null, { timeout: 15_000 })
+    await shared.evaluate(() => { globalThis.engine.input.push({ name: 'settings', solid: true, text: true, still: true }) })
+    const ran = []
+    for (const ms of [0, 370, 260]) { await shared.waitForTimeout(ms); await waitFrames(shared, 4); ran.push(await shared.evaluate(() => globalThis.engine.avatar.status().activePlayerTime)) }
+    check(new Set(ran).size > 1, `in a shared world the player's clip keeps running with Settings open (${ran.join(', ')} s)`)
+  } finally {
+    server.stop()
+  }
   check(consoleErrors.length === 0, `zero console/WebGPU errors (${consoleErrors.length}${consoleErrors.length ? ': ' + consoleErrors.join('; ') : ''})`)
 } catch (e) {
   failures.push(String(e.stack ?? e))

@@ -11,6 +11,7 @@
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
+import { hudZoom } from './hud-shell.ts'
 import type { Person } from './people.ts'
 
 /** Maximum interaction distance in world cells (10 cm per cell => 60 cells = 6.0 m). */
@@ -156,6 +157,8 @@ export interface SocialOptions {
   onEscalateToMind?: (target: SocialTarget, result: SocialResult) => void
   /** Invoked when the player clicks the `[↵] Talk` nudge to open/focus the Talk input. */
   openTalk?: (target: SocialTarget, result: SocialResult | null) => void
+  /** A confirmed bark that explicitly laughs, at the speaker's feet in cells. */
+  onLaugh?: (at: readonly [number, number, number]) => void
   /** Optional clock override (ms) for deterministic tests. */
   now?: () => number
   /** Polling interval override (ms). Defaults to `SOCIAL_POLL_MS` (2500 ms). */
@@ -631,7 +634,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   letter-spacing: 0.02em;
   pointer-events: none;
   white-space: nowrap;
-  max-width: calc(100vw - 120px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 120px);
   overflow: hidden;
   transition: opacity 0.2s ease-out;
 }
@@ -678,7 +681,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   display: inline-flex;
   align-items: baseline;
   gap: 7px;
-  max-width: min(440px, calc(100vw - 40px));
+  max-width: min(440px, calc(calc(100vw / var(--hud-scale, 1)) - 40px));
   padding: 7px 13px;
   border-radius: 10px;
   background: rgba(14, 19, 28, 0.88);
@@ -724,7 +727,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   color: #f0f4fa;
   pointer-events: auto;
   white-space: nowrap;
-  max-width: calc(100vw - 24px);
+  max-width: calc(calc(100vw / var(--hud-scale, 1)) - 24px);
   transition: opacity 0.18s ease-out;
 }
 @media (pointer: coarse) and (orientation: landscape) {
@@ -832,7 +835,7 @@ html:has(#ask.open, #realm.open, #radio-picker[open]) [data-panel="social"] {
   .vw-social-prompt {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
     left: 50%;
-    max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
+    max-width: calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 290px);
   }
   .vw-social-bark {
     bottom: calc(env(safe-area-inset-bottom, 0px) + 68px);
@@ -1066,7 +1069,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       if (!b || b.width <= 0 || b.height <= 0 || b.left >= box.right || b.right <= box.left || b.top >= box.bottom - lift) continue
       lift = box.bottom - b.top + 8
     }
-    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift}px`) }
+    if (lift > 0) { box.top -= lift; box.bottom -= lift; promptEl.style.setProperty('--soc-dy', `${-lift / hudZoom(promptEl)}px`) }
     const bodyBoxes: HudBox[] = [...(opts.avoidBoxes?.() ?? [])]
     const blockers: HudBox[] = [...bodyBoxes]
     const blockerSelectors = [
@@ -1074,12 +1077,14 @@ export function createSocial(opts: SocialOptions): SocialController {
       '#minimap',
       '#where',
       '#ask-row',
-      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey)',
+      '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)',
       '#realm .held',
       '[data-panel="summon"] button',
       '[data-panel="phone-trigger"]',
       '[data-panel="radio-trigger"]',
       '#realm .time-stop-pill',
+      '#notices p',
+      '[data-panel="phone-toast"].show .ph-island',
     ]
     for (const sel of blockerSelectors) {
       const found: Element[] = typeof doc?.querySelectorAll === 'function'
@@ -1119,6 +1124,15 @@ export function createSocial(opts: SocialOptions): SocialController {
     const topBlockers = blockers.filter((b) => b.bottom < vh * 0.45)
     const topChromeBottom = topBlockers.length ? Math.max(...topBlockers.map((b) => b.bottom)) : 0
 
+    // By touch the middle of the picture is the player's (#1276): a prompt that has to move never lands in it.
+    const byTouch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    const middle: HudBox | null = byTouch ? { left: vw / 4, right: (vw * 3) / 4, top: vh / 3, bottom: (vh * 2) / 3 } : null
+    const inMiddle = (b: HudBox) => middle !== null && rectsMeet(b, middle, 0)
+    // Upright, the free places left are in the top band: at the right, just under whatever stands above them.
+    const topBandShifts: [number, number][] = byTouch && vh > vw
+      ? topBlockers.map((b) => b.bottom).sort((a, b) => a - b).map((under) => [Math.floor(vw - 14 - box.right), Math.ceil(under + 8 - box.top)] as [number, number])
+      : []
+
     // Try shifting in the bottom lane clear of the player and bottom corner buttons first, then beside/above/below (portrait clear lanes above body & aim), then fallback strictly off bodyBoxes.
     const portraitShifts: [number, number][] = vh > vw
       ? [
@@ -1146,6 +1160,7 @@ export function createSocial(opts: SocialOptions): SocialController {
       [Math.floor(leftHit - 14 - box.right), Math.floor(topHit - 14 - box.bottom)],
       [Math.ceil(rightHit + 14 - box.left), Math.floor(topHit - 14 - box.bottom)],
       ...(highRowDy < 0 ? [[0, highRowDy] as [number, number]] : []),
+      ...topBandShifts,
     ]
     for (const [dx, dy] of shifts) {
       const moved: HudBox = {
@@ -1155,9 +1170,10 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!blockers.some((b) => rectsMeet(moved, b, 6))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+      if (!inMiddle(moved) && !blockers.some((b) => rectsMeet(moved, b, 6))) {
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }
@@ -1170,9 +1186,10 @@ export function createSocial(opts: SocialOptions): SocialController {
         bottom: box.bottom + dy,
       }
       if (moved.left < 10 || moved.right > vw - 10 || moved.top < 10 || moved.bottom > vh - 10) continue
-      if (!bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
-        promptEl.style.setProperty('--soc-dx', `${dx}px`)
-        promptEl.style.setProperty('--soc-dy', `${dy - lift}px`)
+      if (!inMiddle(moved) && !bodyBoxes.some((b) => rectsMeet(moved, b, 8))) {
+        const zoom = hudZoom(promptEl)
+        promptEl.style.setProperty('--soc-dx', `${dx / zoom}px`)
+        promptEl.style.setProperty('--soc-dy', `${(dy - lift) / zoom}px`)
         return
       }
     }
@@ -1363,6 +1380,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         const distLabel = opts.district?.() ?? ''
         for (let i = 0; i < list.length; i++) {
           const p = list[i]
+          if (p.inCar) continue
           const dx = p.at[0] - obs.at[0]
           const dz = p.at[2] - obs.at[2]
           if (dx * dx + dz * dz > 90 * 90) continue
@@ -1509,6 +1527,7 @@ export function createSocial(opts: SocialOptions): SocialController {
 
       // 2. If offline or targeting a local SF pedestrian, we're done in 0 ms!
       if (!opts.world || !c.remote) {
+        if (/\b(?:ha(?:ha)+|heh)\b/i.test(localRes.bark.text)) opts.onLaugh?.(c.at)
         if (localOutcome.escalateToMind) {
           opts.onEscalateToMind?.(locked, localOutcome)
         }
@@ -1555,6 +1574,7 @@ export function createSocial(opts: SocialOptions): SocialController {
         }
         lastResult = authResult
         showBarkLine(authResult.name, authBark.text, authResult.mood, c.seed, clock())
+        if (/\b(?:ha(?:ha)+|heh)\b/i.test(authBark.text)) opts.onLaugh?.(c.at)
         if (authResult.intercepted) {
           witnessSet.delete(c.id)
           status = {

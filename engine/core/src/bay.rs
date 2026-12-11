@@ -13,6 +13,7 @@ use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
 use crate::heroes;
 use crate::kinds::*;
+use crate::roofs::{self, FitInput, FittedRoof, RoofBox, RoofEval, RoofFitScratch, RoofKind, FITTED_ROOF_BAYC_BYTES, ROOF_BOX_BAYC_BYTES};
 use crate::scratch::{Run, Scratch};
 use crate::tree::{Kind, SIDE, at};
 use std::cell::{Cell, RefCell};
@@ -20,6 +21,8 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
+    static REUSE_PACKS: Cell<bool> = const { Cell::new(false) };
+    static SPARE_PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
     static PACK_GEN: Cell<u32> = const { Cell::new(1) };
     static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static COOKED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -28,9 +31,11 @@ thread_local! {
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
     static LANDMARKS: Cell<bool> = const { Cell::new(true) };
     static STYLE_C: Cell<bool> = const { Cell::new(false) };
+    static FIT_ROOFS: Cell<bool> = const { Cell::new(true) };
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
     static BRIDGES: RefCell<Bridges> = RefCell::new(Bridges::default());
+    static BRIDGES_LOADED: Cell<bool> = const { Cell::new(false) };
     static SECTOR_COLS: RefCell<SectorColCache> = RefCell::new(SectorColCache::default());
     static SOLID_CACHE: RefCell<Box<[SolidEntry; 2048]>> = RefCell::new(Box::new([SolidEntry::EMPTY; 2048]));
     static FOOTING_CACHE: RefCell<Box<[FootingEntry; 1024]>> = RefCell::new(Box::new([FootingEntry::EMPTY; 1024]));
@@ -124,6 +129,12 @@ fn marked_place(x: i32, z: i32) -> bool {
 /// Reach in 10 cm cells around a surveyed kerb polyline within which its exact signed distance overrides the
 /// 50 cm road/pavement raster (1.8 m, wide enough to straighten every 0.5-1.0 m raster step without crossing a lane).
 const KERB_REACH: f32 = 18.0;
+/// The palette grey of every measured asphalt (1 white to 15 black): the city's median of the aerial's road brightness
+/// (#1114: 70% of measured road samples). The aerial's per-50 cm brightness, stepped to greys 8 to 12 as it was before,
+/// laid blotches across every lane from shadows, cars and patching (a grey apart is 40% of the light the road sends
+/// back), 8.8% of lane samples off their street's grey (sf/check-streets.mjs). The road's wear is the shading's
+/// (page/asphalt-look.ts, #1082), in continuous values, not a cell's colour byte.
+const MEASURED_ASPHALT: u8 = 9;
 /// Maximum reach (6.5 m) to strip continuous raster ROAD bleed past a surveyed kerb into an adjoining sidewalk.
 const KERB_BLEED_REACH: f32 = 65.0;
 /// Spatial bucket size for surveyed kerb segments: 512 cells (51.2 m) in a compact CSR grid.
@@ -623,6 +634,7 @@ pub fn bridges() -> i32 {
     };
     let n = parsed.span_count() as i32;
     BRIDGES.with_borrow_mut(|held| *held = parsed);
+    BRIDGES_LOADED.set(true);
     bump_gen();
     n
 }
@@ -716,6 +728,50 @@ pub fn style(on: bool) {
 #[inline]
 pub fn is_style_c() -> bool {
     STYLE_C.get()
+}
+
+/// Whether clean parametric roof fitting is active on Bay tile loads (#1108): default on.
+pub fn roofs(on: bool) {
+    FIT_ROOFS.set(on);
+    bump_gen();
+}
+
+/// Whether clean parametric roof fitting is active in this core instance (#1108).
+#[inline]
+pub fn is_fit_roofs() -> bool {
+    FIT_ROOFS.get()
+}
+
+/// Diagnostic: fitted roof kind code for building `bldg_idx` in loaded pack `pack_idx` (#1108).
+pub fn roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
+    let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
+        return -1;
+    };
+    PACKS.with_borrow(|packs| {
+        let Some(p) = packs.get(pi) else { return -1 };
+        if bi >= p.buildings.len() {
+            return -1;
+        }
+        p.roofs.get(bi).map_or(0, FittedRoof::kind_code)
+    })
+}
+
+/// Diagnostic: how many cells the parapet of building `bldg_idx`'s fitted flat roof rises (`0` = no ring), or
+/// `-1` if it has no fitted flat roof (#1108).
+pub fn roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
+    let (Ok(pi), Ok(bi)) = (usize::try_from(pack_idx), usize::try_from(bldg_idx)) else {
+        return -1;
+    };
+    PACKS.with_borrow(|packs| match packs.get(pi).and_then(|p| p.roofs.get(bi)).map(|r| r.kind) {
+        Some(RoofKind::Flat { parapet_h, .. }) => i32::from(parapet_h),
+        _ => -1,
+    })
+}
+
+/// Diagnostic: count of clean rooftop boxes in loaded pack `pack_idx` (#1108).
+pub fn roof_boxes_count(pack_idx: i32) -> i32 {
+    let Ok(pi) = usize::try_from(pack_idx) else { return -1 };
+    PACKS.with_borrow(|packs| packs.get(pi).map_or(-1, |p| p.roof_boxes.len() as i32))
 }
 
 /// Whether the world is the Bay's: a pack has been loaded.
@@ -857,7 +913,10 @@ impl PatchIndex {
     }
 }
 
+#[derive(Default)]
 struct Pack {
+    /// Only the cooked reader refills existing allocations.
+    cooked: bool,
     /// The ground: a sample every `gstep` cells, `gw` a side, the first at (`gx0`, `gz0`).
     gstep: i32,
     gw: i32,
@@ -896,6 +955,10 @@ struct Pack {
     lows: Vec<i16>,
     highs: Vec<i16>,
     bw: i32,
+    /// Per-building fitted parametric roofs (`len() == buildings.len()` when enabled, else empty; #1108).
+    roofs: Vec<FittedRoof>,
+    /// Flat array of clean building-aligned rooftop boxes indexed by `FittedRoof::box_first..+box_count` (#1108).
+    roof_boxes: Vec<RoofBox>,
 }
 
 /// An elevated pedestrian skybridge/overpass merged into a 2D building footprint (e.g. Pier 39 over The Embarcadero):
@@ -1020,30 +1083,69 @@ pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
     CAME.take()
 }
 
+impl Pack {
+    fn heap_bytes(&self) -> usize {
+        self.ground.capacity() * 2
+            + self.top.capacity() * 2
+            + self.class.capacity()
+            + self.tint.capacity()
+            + self.under_leaf_road.capacity()
+            + self.walls.capacity() * 2
+            + self.buildings.capacity() * std::mem::size_of::<Building>()
+            + self.verts.capacity() * 12
+            + self.edge_len.capacity() * 4
+            + self.trunks.capacity() * 16
+            + self.near.heap_bytes()
+            + self.stems.heap_bytes()
+            + self.fixtures.capacity() * 32
+            + self.fixtures_near.heap_bytes()
+            + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
+            + self.restored_sidewalk.capacity() * 8
+            + self.lows.capacity() * 2
+            + self.highs.capacity() * 2
+            + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
+            + self.roof_boxes.capacity() * std::mem::size_of::<RoofBox>()
+    }
+}
+
 /// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).
 pub fn packs_mem() -> (usize, usize) {
-    PACKS.with_borrow(|packs| {
-        let mut bytes = 0usize;
-        for p in packs {
-            bytes += p.ground.capacity() * 2
-                + p.top.capacity() * 2
-                + p.class.capacity()
-                + p.tint.capacity()
-                + p.under_leaf_road.capacity()
-                + p.walls.capacity() * 2
-                + p.buildings.capacity() * std::mem::size_of::<Building>()
-                + p.verts.capacity() * 12
-                + p.edge_len.capacity() * 4
-                + p.trunks.capacity() * 16
-                + p.near.heap_bytes()
-                + p.stems.heap_bytes()
-                + p.fixtures.capacity() * 32
-                + p.fixtures_near.heap_bytes()
-                + p.restored_sidewalk.capacity() * 8
-                + p.lows.capacity() * 2
-                + p.highs.capacity() * 2;
+    PACKS.with_borrow(|packs| (packs.len(), packs.iter().map(Pack::heap_bytes).sum()))
+}
+
+/// Phone page and mover replace their fine and medium tiles in small batches. Reuse their heap allocations
+/// in the cooked reader so large rasters never have to find fresh contiguous space between small world objects.
+pub fn reuse_packs(on: bool) {
+    REUSE_PACKS.set(on);
+    if !on {
+        SPARE_PACKS.with_borrow_mut(Vec::clear);
+    }
+}
+
+fn recycle_pack(pack: Pack) {
+    if !REUSE_PACKS.get() || !pack.cooked {
+        return;
+    }
+    const MAX_PACKS: usize = 2;
+    const MAX_BYTES: usize = 4 << 20;
+    SPARE_PACKS.with_borrow_mut(|pool| {
+        // A burst on a diagonal crosses two tile edges. Keep the most recent chunks within a fixed allowance.
+        let bytes = pack.heap_bytes();
+        if bytes > MAX_BYTES {
+            return;
         }
-        (packs.len(), bytes)
+        while pool.len() == MAX_PACKS || pool.iter().map(Pack::heap_bytes).sum::<usize>() + bytes > MAX_BYTES {
+            pool.remove(0);
+        }
+        pool.push(pack);
+    });
+}
+
+fn spare_pack(gstep: i32, gw: i32, tw: i32) -> Pack {
+    SPARE_PACKS.with_borrow_mut(|pool| {
+        pool.iter().rposition(|p| (p.gstep, p.gw, p.tw) == (gstep, gw, tw))
+            .map(|at| pool.swap_remove(at))
+            .unwrap_or_default()
     })
 }
 
@@ -1066,7 +1168,8 @@ pub fn extra_mem_bytes() -> usize {
             + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
     });
     let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
-    room + cooked + heroes + marks + kerbs + sector_cols + caches
+    let spare = SPARE_PACKS.with_borrow(|p| p.iter().map(Pack::heap_bytes).sum::<usize>());
+    room + cooked + heroes + marks + kerbs + sector_cols + caches + spare
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
@@ -1080,7 +1183,9 @@ pub fn begin() {
 /// packs are held after. The world stays the Bay's.
 pub fn drop(x0: i32, z0: i32, gstep: i32) -> i32 {
     let held = PACKS.with_borrow_mut(|p| {
-        p.retain(|p| (p.gx0, p.gz0, p.gstep) != (x0, z0, gstep));
+        if let Some(at) = p.iter().position(|p| (p.gx0, p.gz0, p.gstep) == (x0, z0, gstep)) {
+            recycle_pack(p.remove(at));
+        }
         p.len() as i32
     });
     bump_gen();
@@ -1105,15 +1210,17 @@ pub fn least_step(size: i32) -> i32 {
 /// Lets every pack go: the world is the town's again.
 pub fn clear() {
     PACKS.with_borrow_mut(|p| p.clear());
+    SPARE_PACKS.with_borrow_mut(Vec::clear);
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
     BRIDGES.with_borrow_mut(|b| *b = Bridges::default());
+    BRIDGES_LOADED.set(false);
     ON.set(false);
     bump_gen();
 }
 
 const MAGIC_BAY1: u32 = 0x3159_4142; // 'BAY1'
 const MAGIC_BAYC: u32 = 0x4359_4142; // 'BAYC'
-const BAYC_VERSION: u32 = 1;
+const BAYC_VERSION: u32 = 2;
 const WIRE_DARK_KIND: i32 = 12 | (14 << 8);
 const WIRE_MAX_RADIUS: i32 = 3;
 
@@ -1146,7 +1253,9 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         + (p.ground.len() + p.top.len() + p.walls.len() + stored_lows * 2) * 2
         + p.class.len()
         + p.tint.len()
-        + p.under_leaf_road.len();
+        + p.under_leaf_road.len()
+        + p.roofs.len() * FITTED_ROOF_BAYC_BYTES
+        + p.roof_boxes.len() * ROOF_BOX_BAYC_BYTES;
     out.clear();
     if out.capacity() < total {
         out.reserve_exact(total - out.capacity());
@@ -1183,8 +1292,8 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         p.skybridges.len() as u32,
         p.restored_sidewalk.len() as u32,
         stored_lows as u32,
-        0,
-        0,
+        p.roofs.len() as u32,
+        p.roof_boxes.len() as u32,
         0,
     ];
     for w in head {
@@ -1278,7 +1387,25 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
     out.extend_from_slice(&p.class);
     out.extend_from_slice(&p.tint);
     out.extend_from_slice(&p.under_leaf_road);
+    for r in &p.roofs {
+        roofs::write_fitted_roof_bayc(r, out);
+    }
+    for bx in &p.roof_boxes {
+        roofs::write_roof_box_bayc(bx, out);
+    }
     debug_assert_eq!(out.len(), total);
+}
+
+#[inline]
+fn reset_vec<T>(v: &mut Vec<T>, len: usize) {
+    v.clear();
+    v.reserve_exact(len);
+}
+
+#[inline]
+fn refill<T>(v: &mut Vec<T>, values: impl ExactSizeIterator<Item = T>) {
+    reset_vec(v, values.len());
+    v.extend(values);
 }
 
 fn read_bayc(b: &[u8]) -> Option<Pack> {
@@ -1342,11 +1469,14 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     let n_skybridges = h[26] as usize;
     let n_restored = h[27] as usize;
     let n_lows = h[28] as usize;
+    let n_roofs = h[29] as usize;
+    let n_roof_boxes = h[30] as usize;
     if n_ground != (gw as usize).checked_mul(gw as usize)?
         || n_samples != (tw as usize).checked_mul(tw as usize)?
         || (n_walls != 0 && n_walls != n_samples)
         || (n_lows != 0 && n_lows != bcells)
         || (n_lows == 0 && (n_trunks != 0 || n_fixtures != 0))
+        || (n_roofs != 0 && n_roofs != n_buildings)
     {
         return None;
     }
@@ -1366,19 +1496,24 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     };
     let u32_at = |p: &[u8], o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
     let i32_at = |p: &[u8], o: usize| i32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
-    let read_u32s = |bytes: &[u8]| -> Vec<u32> {
-        bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
-    };
-    let read_i16s = |bytes: &[u8]| -> Vec<i16> {
-        bytes.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect()
-    };
+    let mut pack = spare_pack(gstep, gw, tw);
+    pack.cooked = true;
+    pack.gstep = gstep;
+    pack.gw = gw;
+    pack.gx0 = gx0;
+    pack.gz0 = gz0;
+    pack.tstep = tstep;
+    pack.tw = tw;
+    pack.tx0 = tx0;
+    pack.tz0 = tz0;
+    pack.pw = pw;
+    pack.bw = bw;
 
-    let restored_sidewalk: Vec<u64> = take(n_restored.checked_mul(8)?)?
+    refill(&mut pack.restored_sidewalk, take(n_restored.checked_mul(8)?)?
         .chunks_exact(8)
-        .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]))
-        .collect();
+        .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])));
     let bldg_bytes = take(n_buildings.checked_mul(56)?)?;
-    let mut buildings = Vec::with_capacity(n_buildings);
+    reset_vec(&mut pack.buildings, n_buildings);
     for c in bldg_bytes.chunks_exact(56) {
         let first = u32_at(c, 0) as usize;
         let count = u32_at(c, 4) as usize;
@@ -1390,7 +1525,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         let storey = i32_at(c, 16);
         let module = i32_at(c, 20);
         let flags = u32_at(c, 24);
-        buildings.push(Building {
+        pack.buildings.push(Building {
             first,
             count,
             wall: (wt & 0xffff) as Kind,
@@ -1410,13 +1545,13 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         });
     }
     let sb_bytes = take(n_skybridges.checked_mul(44)?)?;
-    let mut skybridges = Vec::with_capacity(n_skybridges);
+    reset_vec(&mut pack.skybridges, n_skybridges);
     for c in sb_bytes.chunks_exact(44) {
         let bldg = u32_at(c, 0) as usize;
         if bldg >= n_buildings {
             return None;
         }
-        skybridges.push(Skybridge {
+        pack.skybridges.push(Skybridge {
             bldg,
             ax: f32::from_bits(u32_at(c, 4)),
             az: f32::from_bits(u32_at(c, 8)),
@@ -1428,30 +1563,27 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
             high: [i32_at(c, 36), i32_at(c, 40)],
         });
     }
-    let verts: Vec<[i32; 3]> = take(n_verts.checked_mul(12)?)?
+    refill(&mut pack.verts, take(n_verts.checked_mul(12)?)?
         .chunks_exact(12)
-        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)])
-        .collect();
-    let edge_len: Vec<f32> = take(n_verts.checked_mul(4)?)?
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)]));
+    refill(&mut pack.edge_len, take(n_verts.checked_mul(4)?)?
         .chunks_exact(4)
-        .map(|w| f32::from_bits(u32_at(w, 0)))
-        .collect();
-    let trunks: Vec<[i32; 4]> = take(n_trunks.checked_mul(16)?)?
+        .map(|w| f32::from_bits(u32_at(w, 0))));
+    refill(&mut pack.trunks, take(n_trunks.checked_mul(16)?)?
         .chunks_exact(16)
-        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)])
-        .collect();
-    let fixtures: Vec<[i32; 8]> = take(n_fixtures.checked_mul(32)?)?
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)]));
+    refill(&mut pack.fixtures, take(n_fixtures.checked_mul(32)?)?
         .chunks_exact(32)
         .map(|v| [
             i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12),
             i32_at(v, 16), i32_at(v, 20), i32_at(v, 24), i32_at(v, 28),
-        ])
-        .collect();
-    let read_csr = |off_b: &[u8], dat_b: &[u8], max_val: usize| -> Option<PatchIndex> {
-        let offsets = read_u32s(off_b);
-        let data = read_u32s(dat_b);
+        ]));
+    let read_csr = |index: &mut PatchIndex, off_b: &[u8], dat_b: &[u8], max_val: usize| -> Option<()> {
+        refill(&mut index.offsets, off_b.chunks_exact(4).map(|w| u32_at(w, 0)));
+        refill(&mut index.data, dat_b.chunks_exact(4).map(|w| u32_at(w, 0)));
+        let PatchIndex { offsets, data } = index;
         if offsets.is_empty() && data.is_empty() {
-            return Some(PatchIndex::default());
+            return Some(());
         }
         if offsets.len() != pcells + 1 || offsets[0] != 0 || offsets[pcells] as usize != data.len() {
             return None;
@@ -1459,37 +1591,43 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         if offsets.windows(2).any(|w| w[0] > w[1]) || data.iter().any(|&v| v as usize >= max_val) {
             return None;
         }
-        Some(PatchIndex { offsets, data })
+        Some(())
     };
-    let near = read_csr(take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
-    let stems = read_csr(take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
-    let fixtures_near = read_csr(take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
-    let ground = read_i16s(take(n_ground.checked_mul(2)?)?);
-    let top = read_i16s(take(n_samples.checked_mul(2)?)?);
-    let mut walls: Vec<u16> = take(n_walls.checked_mul(2)?)?
+    read_csr(&mut pack.near, take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
+    read_csr(&mut pack.stems, take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
+    read_csr(&mut pack.fixtures_near, take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
+    let read_i16s = |out: &mut Vec<i16>, bytes: &[u8]| {
+        refill(out, bytes.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])));
+    };
+    read_i16s(&mut pack.ground, take(n_ground.checked_mul(2)?)?);
+    read_i16s(&mut pack.top, take(n_samples.checked_mul(2)?)?);
+    let style_c = is_style_c();
+    refill(&mut pack.walls, take(n_walls.checked_mul(2)?)?
         .chunks_exact(2)
-        .map(|w| u16::from_le_bytes([w[0], w[1]]))
-        .collect();
-    if is_style_c() {
-        walls.iter_mut().for_each(|w| *w = style_c_boost(*w));
+        .map(|w| {
+            let kind = u16::from_le_bytes([w[0], w[1]]);
+            if style_c { style_c_boost(kind) } else { kind }
+        }));
+    if n_lows > 0 {
+        read_i16s(&mut pack.lows, take(n_lows.checked_mul(2)?)?);
+        read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
-    let (lows, highs) = if n_lows > 0 {
-        (read_i16s(take(n_lows.checked_mul(2)?)?), read_i16s(take(n_lows.checked_mul(2)?)?))
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let class = take(n_samples)?.to_vec();
-    let tint = take(n_samples)?.to_vec();
-    let under_leaf_road = take(n_under_leaf)?.to_vec();
+    refill(&mut pack.class, take(n_samples)?.iter().copied());
+    refill(&mut pack.tint, take(n_samples)?.iter().copied());
+    refill(&mut pack.under_leaf_road, take(n_under_leaf)?.iter().copied());
+    let roofs_bytes = take(n_roofs.checked_mul(FITTED_ROOF_BAYC_BYTES)?)?;
+    reset_vec(&mut pack.roofs, n_roofs);
+    for c in roofs_bytes.chunks_exact(FITTED_ROOF_BAYC_BYTES) {
+        pack.roofs.push(roofs::read_fitted_roof_bayc(c, n_roof_boxes)?);
+    }
+    let boxes_bytes = take(n_roof_boxes.checked_mul(ROOF_BOX_BAYC_BYTES)?)?;
+    reset_vec(&mut pack.roof_boxes, n_roof_boxes);
+    for c in boxes_bytes.chunks_exact(ROOF_BOX_BAYC_BYTES) {
+        pack.roof_boxes.push(roofs::read_roof_box_bayc(c)?);
+    }
     if from != b.len() {
         return None;
     }
-    let mut pack = Pack {
-        gstep, gw, gx0, gz0, ground,
-        tstep, tw, tx0, tz0, top, class, tint, under_leaf_road, walls,
-        buildings, verts, edge_len, trunks, near, stems, fixtures, fixtures_near,
-        skybridges, restored_sidewalk, pw, lows, highs, bw,
-    };
     if n_lows == 0 {
         fill_block_bounds(&mut pack);
     }
@@ -1499,8 +1637,10 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
 /// Computes per-6.4 m-block `[lows, highs]` from `ground` and `top` (shared by `read_bay1` and coarse `read_bayc`).
 fn fill_block_bounds(p: &mut Pack) {
     let bcells = (p.bw * p.bw) as usize;
-    p.lows = vec![i16::MAX; bcells];
-    p.highs = vec![i16::MIN; bcells];
+    reset_vec(&mut p.lows, bcells);
+    p.lows.resize(bcells, i16::MAX);
+    reset_vec(&mut p.highs, bcells);
+    p.highs.resize(bcells, i16::MIN);
     for j in 0..p.gw {
         for i in 0..p.gw {
             let g = p.ground[(j * p.gw + i) as usize];
@@ -1567,6 +1707,26 @@ fn fill_block_bounds(p: &mut Pack) {
             }
         }
     }
+    if p.bw > 0 && p.roofs.len() == p.buildings.len() {
+        let bw = p.bw as usize;
+        let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1) as usize;
+        for (b, rf) in p.buildings.iter().zip(&p.roofs) {
+            if !rf.is_fitted() || rf.max_h == NONE {
+                continue;
+            }
+            let x0 = block(b.low[0] - p.gx0);
+            let x1 = block(b.high[0] - p.gx0);
+            let z0 = block(b.low[1] - p.gz0);
+            let z1 = block(b.high[1] - p.gz0);
+            for bz in z0..=z1 {
+                let row = bz * bw;
+                for bx in x0..=x1 {
+                    let k = row + bx;
+                    p.highs[k] = p.highs[k].max(rf.max_h);
+                }
+            }
+        }
+    }
 }
 
 fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
@@ -1628,8 +1788,11 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         let n = u32::from_le_bytes(extra.get(4..8)?.try_into().ok()?) as usize;
         let end = 8usize.checked_add(n.checked_mul(32)?)?;
         from = from.checked_add(end)?;
+        // The rows are there before room is made for them: a count past them asked for gigabytes, and a failed
+        // allocation panics, which ends the Wasm instance (#81).
+        let body = extra.get(8..end)?;
         fixtures.reserve_exact(n);
-        for chunk in extra.get(8..end)?.chunks_exact(32) {
+        for chunk in body.chunks_exact(32) {
             let r = [
                 i32_at(chunk, 0), i32_at(chunk, 4), i32_at(chunk, 8), i32_at(chunk, 12),
                 i32_at(chunk, 16), i32_at(chunk, 20), i32_at(chunk, 24), i32_at(chunk, 28),
@@ -1739,8 +1902,14 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0 };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     clean_ground(&mut p);
+    // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
+    // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
+    // fine tile loading or risking unguarded bridge abutments.
+    if BRIDGES_LOADED.get() {
+        level_street_mounds(&mut p);
+    }
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
     clean_canopy(&mut p);
     if p.tstep > 0 {
@@ -2646,6 +2815,581 @@ fn clean_ground(p: &mut Pack) {
     });
 }
 
+#[derive(Default)]
+struct MoundScratch {
+    flags: Vec<u8>,
+    src: Vec<i16>,
+    core: Vec<u8>,
+    seen: Vec<u8>,
+    in_comp: Vec<u8>,
+    u_buf: Vec<f32>,
+    queue: Vec<usize>,
+    comp: Vec<usize>,
+    ring: Vec<usize>,
+}
+
+thread_local! {
+    static MOUND_SCRATCH: RefCell<MoundScratch> = RefCell::new(MoundScratch::default());
+}
+
+/// Safe, bounded load-time stopgap for compact lidar mounds left on streets and sidewalks in existing `BAY1` packs (#1115).
+///
+/// Unlike an unconstrained plane fit or hard skirt cutoff, every accepted mound is lowered solely by discrete harmonic
+/// (Laplacian) interpolation from its surrounding lower street boundary (`ground[c] = min(ground[c], round(u[c]))`).
+/// By the discrete maximum principle, `u[c]` is strictly bounded between the minimum and maximum of its open street
+/// boundary, making it mathematically impossible to dig potholes or overshoot into cliffs.
+///
+/// Safety gates ensure split-level hillside roads (`196_286`, `212_296`), convex hill crests (`216_283`, `206_290`),
+/// one-sided banks (`192_274`, `212_272`), surveyed `STEPS`, buildings, and waterfronts are preserved untouched:
+///   - Compact footprint (`<= 64 m²`), never crossing water or `STEPS`.
+///   - Opposite-side lower street enclosure along at least one axis + steep drop (`>= 40%/m`), rejecting smooth crests
+///     and one-sided retaining walls.
+///   - Skirt expanded smoothly down to 0 cm residual before solving the harmonic PDE so no hard rim step remains.
+fn level_street_mounds(p: &mut Pack) {
+    let gw = p.gw as usize;
+    if p.gstep != 10 || p.tstep != 5 || gw < 16 || p.tw < 16 || p.ground.len() != gw * gw {
+        return;
+    }
+    let gwi = gw as i32;
+    let gn = gw * gw;
+    const FLAG_STREET: u8 = 1;
+    const FLAG_LEAFY_SW: u8 = 2;
+    const FLAG_BLDG: u8 = 4;
+    const FLAG_GUARD: u8 = 8; // water, shallow shore, or surveyed STEPS
+    const AXES: [(i32, i32); 4] = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    const R_SCAN: i32 = 8;
+    const MAX_COMP_CELLS: usize = 96;
+
+    MOUND_SCRATCH.with(|cell| {
+        let mut s = cell.borrow_mut();
+        let MoundScratch { flags, src, core, seen, in_comp, u_buf, queue, comp, ring } = &mut *s;
+        if flags.len() < gn { flags.resize(gn, 0); }
+        if src.len() < gn { src.resize(gn, 0); }
+        if core.len() < gn { core.resize(gn, 0); }
+        if seen.len() < gn { seen.resize(gn, 0); }
+        if in_comp.len() < gn { in_comp.resize(gn, 0); }
+        if u_buf.len() < gn { u_buf.resize(gn, 0.0); }
+        let flags = &mut flags[..gn];
+        let src = &mut src[..gn];
+        let core = &mut core[..gn];
+        let seen = &mut seen[..gn];
+        let in_comp = &mut in_comp[..gn];
+        let u_buf = &mut u_buf[..gn];
+        src.copy_from_slice(&p.ground);
+        flags.fill(0);
+        core.fill(0);
+        seen.fill(0);
+        in_comp.fill(0);
+
+        let tw = p.tw;
+        let twu = tw as usize;
+        let ti0 = (p.gx0 - p.tx0).div_euclid(p.tstep);
+        let tj0 = (p.gz0 - p.tz0).div_euclid(p.tstep);
+        for gj in 0..gwi {
+            let tj = tj0 + gj * 2;
+            let row = gj as usize * gw;
+            if tj < 0 || tj >= tw {
+                continue;
+            }
+            let trow = tj as usize * twu;
+            for gi in 0..gwi {
+                let ti = ti0 + gi * 2;
+                if ti < 0 || ti >= tw {
+                    continue;
+                }
+                let k = row + gi as usize;
+                let tk = trow + ti as usize;
+                let c = p.class[tk];
+                let gv = src[k];
+                let top_v = p.top[tk];
+                let sort = c & 7;
+                if sort == WATER_HERE || gv <= 5 || (sort == PAVEMENT && c & STEPS != 0) {
+                    flags[k] = FLAG_GUARD;
+                } else if c & BUILT != 0 || (top_v != NONE && top_v as i32 > gv as i32 + 18 && c & CANOPY == 0) {
+                    flags[k] = FLAG_BLDG;
+                } else if matches!(sort, ROAD | PAVEMENT) {
+                    flags[k] = FLAG_STREET;
+                } else if sort == GRASS_HERE && c & CANOPY != 0 {
+                    flags[k] = FLAG_LEAFY_SW;
+                }
+            }
+        }
+        // Protect surveyed elevated bridges and their 12 m approach abutments (e.g. Williams Ave 212_296).
+        let (bsegs, bpiers) = BRIDGES.with_borrow(|b| {
+            b.for_box(p.gx0 - 120, p.gz0 - 120, p.gx0 + (gwi - 1) * 10 + 120, p.gz0 + (gwi - 1) * 10 + 120)
+        });
+        if !bsegs.is_empty() {
+            queue.clear();
+            for gj in 0..gwi {
+                let wz = (p.gz0 + gj * 10) as f32;
+                let row = gj as usize * gw;
+                for gi in 0..gwi {
+                    let wx = (p.gx0 + gi * 10) as f32;
+                    let cb = bridges::eval_slice(&bsegs, &bpiers, wx, wz, 1);
+                    if cb.has_deck() {
+                        let k = row + gi as usize;
+                        flags[k] = FLAG_GUARD;
+                        queue.push(k);
+                    }
+                }
+            }
+            // Dilate bridge guard by 12 m (12 samples) so grounded abutments stay untouched.
+            for &bk in queue.iter() {
+                let bi = (bk % gw) as i32;
+                let bj = (bk / gw) as i32;
+                let j_lo = (bj - 12).max(0);
+                let j_hi = (bj + 12).min(gwi - 1);
+                let i_lo = (bi - 12).max(0);
+                let i_hi = (bi + 12).min(gwi - 1);
+                for nj in j_lo..=j_hi {
+                    let nrow = nj as usize * gw;
+                    let dj = nj - bj;
+                    for ni in i_lo..=i_hi {
+                        let di = ni - bi;
+                        if di * di + dj * dj <= 144 {
+                            flags[nrow + ni as usize] = FLAG_GUARD;
+                        }
+                    }
+                }
+            }
+        }
+        // Keep FLAG_LEAFY_SW only within 2 m of FLAG_STREET (sidewalk tree crowns baked into DEM, not park interiors).
+        for gj in 0..gwi {
+            let row = gj as usize * gw;
+            for gi in 0..gwi {
+                let k = row + gi as usize;
+                if flags[k] != FLAG_LEAFY_SW {
+                    continue;
+                }
+                let mut near_street = false;
+                'search: for dj in -2..=2i32 {
+                    let nj = gj + dj;
+                    if nj < 0 || nj >= gwi { continue; }
+                    let nrow = nj as usize * gw;
+                    for di in -2..=2i32 {
+                        let ni = gi + di;
+                        if ni >= 0 && ni < gwi && flags[nrow + ni as usize] == FLAG_STREET {
+                            near_street = true;
+                            break 'search;
+                        }
+                    }
+                }
+                if !near_street {
+                    flags[k] = 0;
+                }
+            }
+        }
+
+        // Step 1: Identify mound core cells enclosed by lower street anchors along opposite directions with steep drops.
+        for gj in 2..gwi - 2 {
+            let row = gj as usize * gw;
+            for gi in 2..gwi - 2 {
+                let k = row + gi as usize;
+                let fl = flags[k];
+                if fl != FLAG_STREET && fl != FLAG_LEAFY_SW {
+                    continue;
+                }
+                let cur = src[k] as i32;
+                let mut chords = [0i32; 4];
+                let mut bn = 0usize;
+                let mut steep_dirs = 0usize;
+                let mut two_sided_steep = false;
+                let mut bldg_blocked = 0usize;
+                for &(dx, dy) in &AXES {
+                    let diag = dx != 0 && dy != 0;
+                    let steep_thresh = if diag { 5 } else { 4 };
+                    let scan = |sx: i32, sy: i32| -> (Option<(i32, i32)>, bool, bool) {
+                        let mut best_h = i32::MAX;
+                        let mut best_d = 1i32;
+                        let mut prev = cur;
+                        let mut prev_street = false;
+                        let mut had_steep = false;
+                        let mut hit_bldg = false;
+                        for d in 1..=R_SCAN {
+                            let nx = gi + sx * d;
+                            let ny = gj + sy * d;
+                            if nx < 0 || nx >= gwi || ny < 0 || ny >= gwi {
+                                break;
+                            }
+                            let nk = ny as usize * gw + nx as usize;
+                            let nf = flags[nk];
+                            let nv = src[nk] as i32;
+                            if nf == FLAG_GUARD {
+                                return (None, false, false);
+                            }
+                            if nf == FLAG_BLDG {
+                                hit_bldg = true;
+                                // A single lower sidewalk sample right before a building wall whose ground is at or
+                                // below that sidewalk (e.g. 48th Ave) is a valid street anchor, not a 1-cell pothole.
+                                if prev_street && d >= 2 && nv <= prev + 1 && prev < best_h {
+                                    best_h = prev;
+                                    best_d = d - 1;
+                                }
+                                break;
+                            }
+                            if nf == 0 {
+                                // Stop at off-street terrain (both rising banks and downhill cliffs) so rays stay on street.
+                                break;
+                            }
+                            if nv > cur + 1 {
+                                // Uphill slope (e.g. convex hill shoulder): stop scanning this direction.
+                                break;
+                            }
+                            let drop = prev - nv;
+                            if drop >= steep_thresh {
+                                had_steep = true;
+                            }
+                            // Require two consecutive lower FLAG_STREET samples (anchored at their max) so a single-cell
+                            // lidar pothole next to normal asphalt (e.g. 186_292) can never anchor a false mound cut.
+                            if nf == FLAG_STREET && prev_street && d >= 2 {
+                                let sustained = prev.max(nv);
+                                if sustained < best_h {
+                                    best_h = sustained;
+                                    best_d = d;
+                                }
+                            }
+                            prev = nv;
+                            prev_street = nf == FLAG_STREET;
+                        }
+                        // Require >= 30 cm prominence on each enclosing side so convex hill knees (187_265, 206_290)
+                        // that only sit 0-20 cm above the flat side are never flagged.
+                        let anchor = (best_h <= cur - 3).then_some((best_h, best_d));
+                        (anchor, had_steep, hit_bldg)
+                    };
+                    let (a_pos, steep_pos, bldg_pos) = scan(dx, dy);
+                    let (a_neg, steep_neg, bldg_neg) = scan(-dx, -dy);
+                    if steep_pos { steep_dirs += 1; }
+                    if steep_neg { steep_dirs += 1; }
+                    if bldg_pos || bldg_neg { bldg_blocked += 1; }
+                    if let (Some((ph, pd)), Some((nh, nd))) = (a_pos, a_neg) {
+                        let interp = (ph * nd + nh * pd) / (pd + nd);
+                        if cur - interp >= 3 {
+                            chords[bn] = interp;
+                            bn += 1;
+                            if steep_pos && steep_neg {
+                                two_sided_steep = true;
+                            }
+                        }
+                    }
+                }
+                if steep_dirs < 1 {
+                    continue;
+                }
+                if bn >= 2 || (bn == 1 && bldg_blocked >= 1 && steep_dirs >= 2) {
+                    chords[..bn].sort_unstable();
+                    let est = chords[bn / 2];
+                    if cur - est >= 3 {
+                        let prom = (cur - est).min(127) as u8;
+                        core[k] = prom | if two_sided_steep { 128 } else { 0 };
+                    }
+                }
+            }
+        }
+
+        // Step 2: Connected components + smooth skirt expansion + strict safety gates + discrete harmonic solve.
+        let dirs: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+        for gj0 in 2..gwi - 2 {
+            for gi0 in 2..gwi - 2 {
+                let k0 = gj0 as usize * gw + gi0 as usize;
+                if core[k0] == 0 || seen[k0] != 0 {
+                    continue;
+                }
+                comp.clear();
+                queue.clear();
+                seen[k0] = 1;
+                queue.push(k0);
+                while let Some(c) = queue.pop() {
+                    comp.push(c);
+                    let ci = (c % gw) as i32;
+                    let cj = (c / gw) as i32;
+                    for &(dx, dy) in &dirs {
+                        let (ni, nj) = (ci + dx, cj + dy);
+                        if ni < 1 || ni >= gwi - 1 || nj < 1 || nj >= gwi - 1 { continue; }
+                        let nk = nj as usize * gw + ni as usize;
+                        if core[nk] != 0 && seen[nk] == 0 {
+                            seen[nk] = 1;
+                            queue.push(nk);
+                        }
+                    }
+                }
+                if comp.len() > MAX_COMP_CELLS {
+                    continue;
+                }
+                for &c in comp.iter() {
+                    in_comp[c] = 1;
+                }
+
+                // Expand strictly descending skirt up to 2 rings down to 0 cm residual so no hard rim step remains.
+                let mut oversized = false;
+                for _ in 0..2 {
+                    ring.clear();
+                    for &c in comp.iter() {
+                        let ci = (c % gw) as i32;
+                        let cj = (c / gw) as i32;
+                        let gc = src[c] as i32;
+                        for &(dx, dy) in &dirs {
+                            let (ni, nj) = (ci + dx, cj + dy);
+                            if ni < 1 || ni >= gwi - 1 || nj < 1 || nj >= gwi - 1 { continue; }
+                            let nk = nj as usize * gw + ni as usize;
+                            if in_comp[nk] != 0 { continue; }
+                            let nf = flags[nk];
+                            if nf != FLAG_STREET && nf != FLAG_LEAFY_SW { continue; }
+                            let gn_val = src[nk] as i32;
+                            if gn_val >= gc { continue; }
+                            let (mut out_sum, mut out_n) = (0i32, 0i32);
+                            for &(ox, oy) in &dirs {
+                                let (oi, oj) = (ni + ox, nj + oy);
+                                if oi < 0 || oi >= gwi || oj < 0 || oj >= gwi { continue; }
+                                let ok = oj as usize * gw + oi as usize;
+                                if in_comp[ok] == 0
+                                    && (flags[ok] == FLAG_STREET
+                                        || (flags[ok] == FLAG_BLDG && (src[ok] as i32) <= gn_val - 2))
+                                {
+                                    out_sum += src[ok] as i32;
+                                    out_n += 1;
+                                }
+                            }
+                            if out_n > 0 && gn_val * out_n >= out_sum + out_n {
+                                ring.push(nk);
+                            }
+                        }
+                    }
+                    if ring.is_empty() {
+                        break;
+                    }
+                    ring.sort_unstable();
+                    ring.dedup();
+                    if comp.len() + ring.len() > MAX_COMP_CELLS + 24 {
+                        oversized = true;
+                        break;
+                    }
+                    for &nk in ring.iter() {
+                        in_comp[nk] = 1;
+                        comp.push(nk);
+                    }
+                }
+
+                // Pick the mound peak by maximum local prominence (core[c] & 127), not raw elevation, so on a steep
+                // SF hill street (e.g. 48th Ave at 30%) we evaluate enclosure at the actual lump instead of its
+                // uphill tail. Require at least one cell with two-sided steep drops so one-sided hill knees
+                // (e.g. 187_265) are never shaved.
+                let mut peak_prom = 0u8;
+                let mut has_two_sided_steep = false;
+                let mut peak_h = src[k0] as i32;
+                let mut peak_i = gi0;
+                let mut peak_j = gj0;
+                for &c in comp.iter() {
+                    if core[c] & 128 != 0 {
+                        has_two_sided_steep = true;
+                    }
+                    let pr = core[c] & 127;
+                    let h = src[c] as i32;
+                    if pr > peak_prom || (pr == peak_prom && h > peak_h) {
+                        peak_prom = pr;
+                        peak_h = h;
+                        peak_i = (c % gw) as i32;
+                        peak_j = (c / gw) as i32;
+                    }
+                }
+                let mut b_total = 0usize;
+                let mut b_street = 0usize;
+                let mut b_bldg = 0usize;
+                let mut b_bank_high = 0usize;
+                let mut touches_guard = false;
+                let (mut low_min_x, mut low_max_x) = (i32::MAX, i32::MIN);
+                let (mut low_min_z, mut low_max_z) = (i32::MAX, i32::MIN);
+                let (mut b_min_x, mut b_max_x) = (i32::MAX, i32::MIN);
+                let (mut b_min_z, mut b_max_z) = (i32::MAX, i32::MIN);
+                let mut b_min_street = i32::MAX;
+                let mut b_max_street = i32::MIN;
+                for &c in comp.iter() {
+                    let ci = (c % gw) as i32;
+                    let cj = (c / gw) as i32;
+                    let hc = src[c] as i32;
+                    for &(dx, dy) in &dirs {
+                        let (ni, nj) = (ci + dx, cj + dy);
+                        if ni < 0 || ni >= gwi || nj < 0 || nj >= gwi {
+                            touches_guard = true;
+                            continue;
+                        }
+                        let nk = nj as usize * gw + ni as usize;
+                        if in_comp[nk] != 0 { continue; }
+                        b_total += 1;
+                        let nf = flags[nk];
+                        let nv = src[nk] as i32;
+                        if nf == FLAG_GUARD {
+                            touches_guard = true;
+                        } else if nf == FLAG_STREET {
+                            b_street += 1;
+                            b_min_street = b_min_street.min(nv);
+                            b_max_street = b_max_street.max(nv);
+                            b_min_x = b_min_x.min(ni);
+                            b_max_x = b_max_x.max(ni);
+                            b_min_z = b_min_z.min(nj);
+                            b_max_z = b_max_z.max(nj);
+                            // Reject components bordering a plunging embankment / retaining wall (>= 140%/m step
+                            // between two untouched FLAG_STREET cells, e.g. 216_283 highway ramp).
+                            for &(ox, oy) in &dirs {
+                                let (oi, oj) = (ni + ox, nj + oy);
+                                if oi < 0 || oi >= gwi || oj < 0 || oj >= gwi { continue; }
+                                let ok = oj as usize * gw + oi as usize;
+                                if in_comp[ok] == 0 && flags[ok] == FLAG_STREET && (src[ok] as i32 - nv).abs() >= 14 {
+                                    touches_guard = true;
+                                }
+                            }
+                            if nv <= peak_h - 3 {
+                                low_min_x = low_min_x.min(ni);
+                                low_max_x = low_max_x.max(ni);
+                                low_min_z = low_min_z.min(nj);
+                                low_max_z = low_max_z.max(nj);
+                            }
+                        } else if nf == FLAG_BLDG {
+                            b_bldg += 1;
+                            if nv <= peak_h - 4 {
+                                low_min_x = low_min_x.min(ni);
+                                low_max_x = low_max_x.max(ni);
+                                low_min_z = low_min_z.min(nj);
+                                low_max_z = low_max_z.max(nj);
+                            }
+                        } else if nf != FLAG_LEAFY_SW && nv >= hc {
+                            b_bank_high += 1;
+                        }
+                    }
+                }
+
+                // San Francisco's steepest paved street is 31.5%: if the surrounding FLAG_STREET boundary spans
+                // > 35%/m + 60 cm, this component bridges a split-level retaining wall or cliff (e.g. 202_253, 213_293).
+                let b_span = (b_max_x - b_min_x).max(b_max_z - b_min_z).max(1);
+                let boundary_is_street_grade = b_min_street < i32::MAX
+                    && (b_max_street - b_min_street) * 2 <= b_span * 7 + 12;
+                let b_non_bldg = b_total.saturating_sub(b_bldg);
+                let enclosed_opposite = (low_min_x < peak_i && low_max_x > peak_i)
+                    || (low_min_z < peak_j && low_max_z > peak_j);
+                let safe = !oversized
+                    && !touches_guard
+                    && has_two_sided_steep
+                    && b_total >= 4
+                    && b_street >= 3
+                    && boundary_is_street_grade
+                    && b_non_bldg > 0
+                    && b_street * 100 >= b_non_bldg * 80
+                    && b_bank_high * 100 <= b_total * 10
+                    && enclosed_opposite;
+
+                if safe {
+                    // Dirichlet ONLY on FLAG_STREET boundary cells; Neumann on FLAG_BLDG and off-street terrain
+                    // (flags == 0) so a downhill hillside drop beside a road can never drag the road into a pothole.
+                    for &c in comp.iter() {
+                        u_buf[c] = src[c] as f32;
+                        let ci = (c % gw) as i32;
+                        let cj = (c / gw) as i32;
+                        for &(dx, dy) in &dirs {
+                            let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                            if in_comp[nk] == 0 && flags[nk] == FLAG_STREET {
+                                u_buf[nk] = src[nk] as f32;
+                            }
+                        }
+                    }
+                    // 64 Gauss-Seidel iterations of discrete Laplace equation with a Lipschitz non-cliff obstacle
+                    // against both untouched FLAG_STREET boundaries and interior neighbors so steep SF slopes
+                    // (e.g. 48th Ave at 30%) feather smoothly without interior or boundary rim steps.
+                    for _ in 0..64 {
+                        for &c in comp.iter() {
+                            let ci = (c % gw) as i32;
+                            let cj = (c / gw) as i32;
+                            let hc = src[c] as i32;
+                            let (mut sum, mut w_sum) = (0.0f32, 0.0f32);
+                            let mut floor = b_min_street as f32;
+                            for &(dx, dy) in &dirs {
+                                let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                                if in_comp[nk] == 0 && flags[nk] != FLAG_STREET {
+                                    continue; // Neumann on buildings & off-street slopes
+                                }
+                                let old_step = (src[nk] as i32 - hc).max(0);
+                                let max_step = (old_step + 1).max(3) as f32;
+                                floor = floor.max(u_buf[nk] - max_step);
+                                sum += u_buf[nk];
+                                w_sum += 1.0;
+                            }
+                            if w_sum > 0.0 {
+                                u_buf[c] = (sum / w_sum).max(floor).min(hc as f32);
+                            }
+                        }
+                    }
+                    // Pre-commit non-regression guard: abort if no cell dropped meaningfully or if any boundary
+                    // step to an untouched adjacent FLAG_STREET cell would become a new >= 40% cliff/pothole
+                    // (allowing 30% -> 40% on natural steep SF slopes, while blocking flat-road steps and dips).
+                    let mut max_drop = 0i32;
+                    for &c in comp.iter() {
+                        let hc = src[c] as i32;
+                        let new_c = (u_buf[c].round() as i32).max(b_min_street).min(hc);
+                        max_drop = max_drop.max(hc - new_c);
+                    }
+                    let mut skip_repair = max_drop < 3;
+                    if !skip_repair {
+                        'check_cliff: for &c in comp.iter() {
+                            let hc = src[c] as i32;
+                            let new_c = (u_buf[c].round() as i32).max(b_min_street).min(hc);
+                            let ci = (c % gw) as i32;
+                            let cj = (c / gw) as i32;
+                            for &(dx, dy) in &dirs {
+                                let nk = (cj + dy) as usize * gw + (ci + dx) as usize;
+                                if in_comp[nk] == 0 && flags[nk] != FLAG_STREET {
+                                    continue;
+                                }
+                                let nb_old = src[nk] as i32;
+                                let nb_new = if in_comp[nk] != 0 {
+                                    (u_buf[nk].round() as i32).max(b_min_street).min(nb_old)
+                                } else {
+                                    nb_old
+                                };
+                                let old_step = nb_old - hc;
+                                let new_step = nb_new - new_c;
+                                if new_step >= 4 && new_step >= old_step + 2 {
+                                    skip_repair = true;
+                                    break 'check_cliff;
+                                }
+                            }
+                        }
+                    }
+                    if !skip_repair {
+                        for &c in comp.iter() {
+                            let solved = (u_buf[c].round() as i32).max(b_min_street).min(src[c] as i32);
+                            let new_g = solved.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                            if new_g < p.ground[c] {
+                                let lowered = p.ground[c] as i32 - new_g as i32;
+                                p.ground[c] = new_g;
+                                if lowered >= 2 && flags[c] == FLAG_LEAFY_SW {
+                                    let ci = (c % gw) as i32;
+                                    let cj = (c / gw) as i32;
+                                    let tj_base = tj0 + cj * 2;
+                                    let ti_base = ti0 + ci * 2;
+                                    for dj in 0..2 {
+                                        let tj = tj_base + dj;
+                                        if tj < 0 || tj >= tw { continue; }
+                                        for di in 0..2 {
+                                            let ti = ti_base + di;
+                                            if ti < 0 || ti >= tw { continue; }
+                                            let tk = tj as usize * twu + ti as usize;
+                                            if p.class[tk] & 7 == GRASS_HERE {
+                                                p.class[tk] = (p.class[tk] & 248) | PAVEMENT;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for &c in comp.iter() {
+                    in_comp[c] = 0;
+                }
+            }
+        }
+    });
+}
+
 /// Restore sidewalks (`PAVEMENT`) along street-facing building fronts where `bake.py` flood-filled `ROAD`
 /// up to the building wall for lack of a surveyed curb on a wide street (e.g. west side of 7th St at 30 7th St).
 /// Preserves narrow alleys (< 9 m across) and lets surveyed `kerbs.bin` boundaries win via `restored_sidewalk`.
@@ -3332,26 +4076,23 @@ fn style_c_roof(key: u32) -> (u8, u8) {
     STYLE_C_ROOFS[(hash(key as i32, 0, 0x2007_70e5) % STYLE_C_ROOFS.len() as u32) as usize]
 }
 
-/// Whether a baked roof tint is one Style C replaces: a grey of colour bytes 1 to 11 (sRGB 0.86 to 0.29, most of them
-/// light: tar and gravel read light from above), a pale hue (tones 0, 1, 2 and 7) or a dusty cyan to blue (tone 8 of
-/// hues 11 to 17). The aerial gives those cool tints column by column, which drew as white and pale-blue patches across
-/// the corners of coloured roofs.
-#[inline]
-fn style_c_washed(tint: u8) -> bool {
-    if tint < 16 {
-        return (1..=11).contains(&tint);
-    }
-    let (hue, tone) = ((tint - 16) / 10, (tint - 16) % 10);
-    matches!(tone, 0 | 1 | 2 | 7) || (tone == 8 && (11..=17).contains(&hue))
-}
-
-/// The colour a roof is drawn in. A flat roof under a high sun comes out near-white in the bake's pale tints (#1101),
-/// so under Style C such a roof (`style_c_washed`) takes its building's own tone (`style_c_roof`), and neighbouring
-/// roofs can be told apart. Darker greys and hues and the material's own colour are left. Style off returns the tint as
-/// it is, without asking for the key.
+/// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
+/// most of them light: tar and gravel read light from above) plus sky-cast cyan, teal and lilac orthophoto tints
+/// (`16..=255` on membrane/metal pier sheds, #1159); a flat roof under a high sun comes out near-white or iridescently
+/// mottled (#1101, #1159). Under Style C every non-dark roof tint takes its building's own clean tone (`style_c_roof`),
+/// so each roof reads as one sunlit surface and neighbouring roofs can be told apart. Dark charcoal greys (`12..=15`)
+/// and the material's own colour (`OWN`) are left (living green roofs branch to `GRASS` before this call). Style off
+/// returns the tint as it is, without asking for the key.
 #[inline]
 fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
-    if is_style_c() && style_c_washed(tint) { style_c_roof(key()).0 } else { tint }
+    if is_style_c() && style_c_retoned(tint) { style_c_roof(key()).0 } else { tint }
+}
+
+/// Whether Style C gives a baked roof tint its building's own tone: every tint but the dark charcoal greys (`12..=15`)
+/// and the material's own colour (`OWN`).
+#[inline]
+fn style_c_retoned(tint: u8) -> bool {
+    tint != OWN && !(12..=15).contains(&tint)
 }
 
 /// How far in from the wall's face Style C's roof lip reaches, in cells (40 cm).
@@ -3362,11 +4103,41 @@ const STYLE_C_LIP: f32 = 4.0;
 /// wall's face. Boxes coarser than 40 cm have no lip: it would be a broad band.
 #[inline]
 fn style_c_deck(tint: u8, b: &Building, far: f32, size: i32) -> u8 {
-    if is_style_c() && style_c_washed(tint) && size <= 4 && far < STYLE_C_LIP.max(1.5 * size as f32) {
+    if is_style_c() && style_c_retoned(tint) && size <= 4 && far < STYLE_C_LIP.max(1.5 * size as f32) {
         style_c_roof(style_c_key(b)).1
     } else {
         roof_tint(tint, || style_c_key(b))
     }
+}
+
+/// Style C foliage tint (#1159): baked aerial foliage tints are often dusty (`t8`/`t9`, S ~ 0.26) or pastel mint
+/// (`t2`, S ~ 0.22) and drift from olive-brown (hue 4) to teal-grey (hue 10). Under Style C, remap leaves into clean,
+/// saturated leaf greens (hues 6..=8, tones 5/6 — matching W-01 and C-03 plates) with sunlit upper crowns (`t5`) and
+/// deeper shaded undersides (`t6`). Style off returns the tint unchanged.
+#[inline]
+fn foliage_tint(tint: u8, lower: bool) -> u8 {
+    if !is_style_c() {
+        return tint;
+    }
+    if tint < 16 {
+        return colour(7, if lower { 6 } else { 5 });
+    }
+    let raw_hue = (tint - 16) / 10;
+    let raw_tone = (tint - 16) % 10;
+    // Plates W-01 / C-02 / C-03 sit in H = 85..107 deg (hues 6 and 7); avoid neon-emerald hue 8 (120 deg).
+    let hue = if raw_hue <= 6 { 6 } else { 7 };
+    let tone = if raw_tone == 6 || (lower && matches!(raw_tone, 5 | 8 | 9)) { 6 } else { 5 };
+    colour(hue, tone)
+}
+
+/// Style C lawn/grass tint (#1159): replaces muted default grass (`OWN`) with saturated lush green (`colour(6, 5)`),
+/// and remaps living-roof aerial tints through `foliage_tint`. Style off returns `tint` unchanged.
+#[inline]
+fn grass_tint(tint: u8) -> u8 {
+    if !is_style_c() {
+        return tint;
+    }
+    if tint >= 16 { foliage_tint(tint, false) } else { colour(6, 5) }
 }
 
 /// Style C's roofline cap (#1101): the top course of a cornice or eave trim stands out past the wall, and where it was
@@ -3699,6 +4470,7 @@ struct RoofRepairScratch {
     valid_heights: Vec<i16>,
     xs: Vec<f32>,
     edges: Vec<(f32, f32, f32, f32)>,
+    fit: RoofFitScratch,
 }
 
 thread_local! {
@@ -3716,11 +4488,19 @@ fn repair_building_roofs(p: &mut Pack) {
     }
     let (tw, tstep, tx0, tz0) = (p.tw, p.tstep, p.tx0, p.tz0);
     let nb = p.buildings.len();
+    let fit_enabled = is_fit_roofs();
+    if fit_enabled {
+        p.roofs = vec![FittedRoof::SCAN; nb];
+        p.roof_boxes.clear();
+    } else {
+        p.roofs.clear();
+        p.roof_boxes.clear();
+    }
     ROOF_SCRATCH.with(|cell| {
     let mut sc = cell.borrow_mut();
     let RoofRepairScratch {
         inside, min_roof, repaired, filled, valid_pad, med_buf, closed_buf, b2_pad, b2_writes,
-        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges,
+        b3_writes, ring1, ring2, edge_dist, valid_heights, xs, edges, fit,
     } = &mut *sc;
     for bi in 0..nb {
         if p.buildings[bi].special != 0 {
@@ -3785,9 +4565,6 @@ fn repair_building_roofs(p: &mut Pack) {
             }
             flat_ground = (g_max as i32) <= cap_g;
         }
-        let stride = w + 2;
-        valid_pad.clear();
-        valid_pad.resize(stride * (h + 2), NONE);
         let mut has_dropout = false;
         for lj in 0..h {
             let j = j0 + lj as i32;
@@ -3805,7 +4582,6 @@ fn repair_building_roofs(p: &mut Pack) {
             xs.sort_unstable_by(f32::total_cmp);
             let row_top = (j * tw) as usize;
             let row_k = lj * w;
-            let dst_row = (lj + 1) * stride + 1;
             let mut idx = 0usize;
             while idx + 1 < xs.len() {
                 let x_lo = xs[idx];
@@ -3833,7 +4609,6 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= base_floor {
                             valid_heights.push(v);
-                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -3849,7 +4624,6 @@ fn repair_building_roofs(p: &mut Pack) {
                         repaired[k] = v;
                         if v != NONE && v >= floor_y {
                             valid_heights.push(v);
-                            valid_pad[dst_row + li] = v;
                         } else {
                             has_dropout = true;
                         }
@@ -3859,6 +4633,177 @@ fn repair_building_roofs(p: &mut Pack) {
         }
         if valid_heights.is_empty() {
             continue;
+        }
+        if fit_enabled {
+            // `min_roof` is `ground + 16` held over `b_base + 22`, so it hides ground up to 0.6 m over the base,
+            // where rendering's `ground + 22` still lifts a deck under `b_base + 28`. Read such a lot cell by cell.
+            let mut ground_clear = i32::MIN;
+            if valid_heights.iter().any(|&v| i32::from(v) < b_base + 28) {
+                for lj in 0..h {
+                    for li in 0..w {
+                        if inside[lj * w + li] {
+                            let x = tx0 + (i0 + li as i32) * tstep + half;
+                            let z = tz0 + (j0 + lj as i32) * tstep + half;
+                            ground_clear = ground_clear.max(p.ground(x, z) + 22);
+                        }
+                    }
+                }
+            }
+            let fitted = roofs::fit_building(
+                &FitInput {
+                    verts: &p.verts[b_first..b_first + b_count],
+                    b_base,
+                    w,
+                    h,
+                    i0,
+                    j0,
+                    tx0,
+                    tz0,
+                    tw: tw as usize,
+                    tstep,
+                    inside,
+                    repaired,
+                    min_roof,
+                    ground_clear,
+                    pack_tint: &p.tint,
+                    is_living_foliage: living_roof_foliage,
+                },
+                fit,
+                &mut p.roof_boxes,
+            );
+            if fitted.is_fitted() {
+                p.roofs[bi] = fitted;
+                // Commit fitted surface heights (base plane + clean rooftop boxes) and uniform median tint to `p.top`/`p.tint`.
+                match (fitted.kind, fitted.box_count) {
+                    (RoofKind::Flat { height, .. }, 0) => {
+                        for lj in 0..h {
+                            let row_top = ((j0 + lj as i32) * tw) as usize;
+                            let row_k = lj * w;
+                            for li in 0..w {
+                                if inside[row_k + li] {
+                                    let idx = row_top + (i0 + li as i32) as usize;
+                                    p.top[idx] = height;
+                                    p.tint[idx] = fitted.tint;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        let du_di = step_f * fitted.ux;
+                        let dv_di = -step_f * fitted.uz;
+                        let du_dj = step_f * fitted.uz;
+                        let dv_dj = step_f * fitted.ux;
+                        let x_base = px0 - fitted.cx;
+                        let z_base = (tz0 + j0 * tstep + half) as f32 + 0.5 - fitted.cz;
+                        let u0_g = x_base * fitted.ux + z_base * fitted.uz;
+                        let v0_g = -x_base * fitted.uz + z_base * fitted.ux;
+                        let b0 = fitted.box_first as usize;
+                        let b1 = (b0 + fitted.box_count as usize).min(p.roof_boxes.len());
+                        let boxes = &p.roof_boxes[b0..b1];
+                        for lj in 0..h {
+                            let row_top = ((j0 + lj as i32) * tw) as usize;
+                            let row_k = lj * w;
+                            let u_row = u0_g + lj as f32 * du_dj;
+                            let v_row = v0_g + lj as f32 * dv_dj;
+                            for li in 0..w {
+                                if !inside[row_k + li] {
+                                    continue;
+                                }
+                                let u = u_row + li as f32 * du_di;
+                                let v = v_row + li as f32 * dv_di;
+                                if let Some(mut sh) = fitted.eval_base_uv(u, v) {
+                                    for bx in boxes {
+                                        if u >= bx.u0 && u <= bx.u1 && v >= bx.v0 && v <= bx.v1 {
+                                            sh = sh.max(bx.top as i32);
+                                        }
+                                    }
+                                    let idx = row_top + (i0 + li as i32) as usize;
+                                    p.top[idx] = sh.clamp(-32767, 32767) as i16;
+                                    p.tint[idx] = fitted.tint;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Sync outer-ring eaves and `eave_med` cleanly to the fitted roof so cornices and facades align exactly.
+                let ring_end = p.verts[b_first..b_first + b_count]
+                    .iter()
+                    .position(|v| v[2] & 4 != 0)
+                    .map_or(b_count, |idx| idx + 1);
+                match fitted.kind {
+                    RoofKind::Flat { height, .. } => {
+                        let eave = height as i32;
+                        for ei in 0..ring_end {
+                            let f = p.verts[b_first + ei][2];
+                            if f & 2 != 0 || f & 128 != 0 {
+                                p.verts[b_first + ei][2] = (f & !0xff_ff00) | 128 | ((eave & 0xffff) << 8);
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave;
+                    }
+                    RoofKind::Shed { eave_min, .. } => {
+                        for ei in 0..ring_end {
+                            let a = p.verts[b_first + ei];
+                            if a[2] & 2 == 0 && a[2] & 128 == 0 {
+                                continue;
+                            }
+                            let c = p.verts[b_first + (ei + 1) % ring_end];
+                            if let (Some(ha), Some(hc)) = (
+                                fitted.eval_base_world(a[0] as f32, a[1] as f32),
+                                fitted.eval_base_world(c[0] as f32, c[1] as f32),
+                            ) {
+                                if (ha - hc).abs() <= 4 {
+                                    let ev = (ha + hc) / 2;
+                                    p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((ev & 0xffff) << 8);
+                                } else {
+                                    p.verts[b_first + ei][2] = a[2] & !(128 | 0xff_ff00);
+                                }
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave_min as i32;
+                    }
+                    RoofKind::Gable { eave_h, .. } | RoofKind::Hip { eave_h, .. } => {
+                        for ei in 0..ring_end {
+                            let a = p.verts[b_first + ei];
+                            if a[2] & 2 == 0 && a[2] & 128 == 0 {
+                                continue;
+                            }
+                            let c = p.verts[b_first + (ei + 1) % ring_end];
+                            if let (Some(ha), Some(hc)) = (
+                                fitted.eval_base_world(a[0] as f32, a[1] as f32),
+                                fitted.eval_base_world(c[0] as f32, c[1] as f32),
+                            ) {
+                                if (ha - hc).abs() <= 4 {
+                                    let ev = (ha + hc) / 2;
+                                    p.verts[b_first + ei][2] = (a[2] & !0xff_ff00) | 128 | ((ev & 0xffff) << 8);
+                                } else {
+                                    p.verts[b_first + ei][2] = a[2] & !(128 | 0xff_ff00);
+                                }
+                            }
+                        }
+                        p.buildings[bi].eave_med = eave_h.round() as i32;
+                    }
+                    RoofKind::Scan => {}
+                }
+                continue;
+            }
+        }
+        // Populate `valid_pad` only for fallback buildings that proceed through legacy Passes A..D.
+        let stride = w + 2;
+        valid_pad.clear();
+        valid_pad.resize(stride * (h + 2), NONE);
+        for lj in 0..h {
+            let row_k = lj * w;
+            let dst_row = (lj + 1) * stride + 1;
+            for li in 0..w {
+                let k = row_k + li;
+                if inside[k] {
+                    let v = repaired[k];
+                    if v != NONE && v >= min_roof[k] {
+                        valid_pad[dst_row + li] = v;
+                    }
+                }
+            }
         }
         let q = valid_heights.len() / 4;
         let (_, &mut roof_lo, _) = valid_heights.select_nth_unstable(q);
@@ -4695,6 +5640,12 @@ fn repair_building_roofs(p: &mut Pack) {
 }
 
 impl Pack {
+    /// Evaluates a building's fitted parametric roof at 10 cm cell `(x, z)` when fitted (#1108).
+    #[inline]
+    fn eval_fitted_roof(&self, bi: usize, x: i32, z: i32, probe_far: f32, size: i32) -> Option<RoofEval> {
+        self.roofs.get(bi)?.eval(x, z, probe_far, size, &self.roof_boxes)
+    }
+
     /// Computes `(roof, wall_top, pitched)` near a building's perimeter edge.
     /// Smoothly blends an eave into a flat or pitched roof over `far = 5..15`, but never smears a sheer
     /// `> 2.0 m` vertical setback or awning step into an 80-degree diagonal staircase ramp.
@@ -5316,6 +6267,7 @@ impl Pack {
 
     /// Borrow measured road brightness from nearby ROAD samples when a surveyed kerb reclassifies a 50 cm PAVEMENT
     /// pixel back to ROAD (or paints the road half of a kerb-straddling sub-cell column), avoiding dark OWN triangles.
+    #[allow(dead_code)]
     fn nearby_asphalt(&self, x: i32, z: i32) -> Option<u8> {
         let here = self.cell(x, z)?;
         let tw = self.tw as usize;
@@ -6773,6 +7725,10 @@ struct OwnedColumn {
     ground: Kind,
     kerb: i32,
     curb: Option<CurbCarve>,
+    /// In cells of 20 cm and more, a street's (road's or pavement's) true top at the column's middle, in 10 cm cells,
+    /// and how it rises a 10 cm cell along x and along z: the plane its top cell is graded to (`coarse_grade_rows`,
+    /// #1114). None elsewhere and at 10 cm (`road_top4`).
+    graded: Option<[f32; 3]>,
     what: OwnedWhat,
     fixtures: Vec<FixtureSpan>,
     heroes: [Option<(Hero, f32, f32)>; 2],
@@ -6913,7 +7869,7 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
             *ground = if slope_sq > 1.21 {
                 kind(ROCK, grey(9))
             } else {
-                kind(GRASS, OWN)
+                kind(GRASS, grass_tint(OWN))
             };
             *kerb = 0;
         }
@@ -6947,7 +7903,7 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
         if adj_road && !adj_pave {
             *ground = kind(CONCRETE, grey(8));
         } else if slope_sq > 0.0361 {
-            *ground = kind(GRASS, OWN);
+            *ground = kind(GRASS, grass_tint(OWN));
             *kerb = 0;
         }
     }
@@ -6960,14 +7916,13 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
         .or_else(|| pack_indices.iter().copied().find(|&pi| packs[pi].holds(x, z)));
     let Some(pi) = picked else {
-        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
+        return OwnedColumn { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, curb: None, graded: None, fixtures: Vec::new(), what: OwnedWhat::Open, heroes, hero_n, bridges };
     };
     let p = &packs[pi];
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
-    let raw_sort = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here] & 7);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -6976,25 +7931,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     }
     let graphed = class & 7 == ROAD && marks.iter().any(|c| x >= c[0] && z >= c[1] && x < c[2] && z < c[3]);
     if graphed { class &= !96; }
-    let road_grey = |t: u8| 8 + ((t.clamp(4, 11) - 4) * 4 + 3) / 7;
-    let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
-        Some(road_grey(tint))
-    } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
-        p.cell(x, z).map(|i| {
-            let w = p.tw as usize;
-            road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
-        })
-    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
-        p.nearby_asphalt(x, z).map(road_grey)
-    } else { None };
+    // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), including unmeasured aerial cells
+    // under cars/shadows/foliage that previously fell back to dark `OWN` and left dark blotches across lanes (#1114).
     let (mut ground, mut kerb) = match class & 7 {
         _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
-        ROAD => (kind(ASPHALT, asphalt.unwrap_or(OWN)), 0),
+        ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
-        GRASS_HERE => (kind(GRASS, OWN), 0),
+        GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
         YARD => (kind(CONCRETE, tint), 0),
@@ -7006,11 +7952,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     let what = match p.building_idx(x, z) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let raster = p.roof_raster(b, x, z);
-            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-            let roof = roof.max(g + 22);
+            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
+                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
+                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
+                } else {
+                    let raster = p.roof_raster(b, x, z);
+                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
+                    (roof.max(g + 22), wall_top, pitched, tint, false)
+                };
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -7033,10 +7984,10 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
-                ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
+                ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            OwnedWhat::In(pi, bi, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+            OwnedWhat::In(pi, bi, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             if p.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) {
@@ -7105,9 +8056,21 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     };
     let ramped = size == 1 && tread.is_none() && class & 7 != WATER_HERE && !p.steps(x, z, class) && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..));
     let road_top4 = ramped.then(|| ((ground_height + 1.0 + kerb as f32) * 4.0).round() as i32);
+    // Coarse cells snap a street's top to whole cells of 20 cm: a graded street is drawn as terraces from 51 m
+    // (#1114). Its top cell is graded instead, as `road_top4` grades a 10 cm one — including under overhanging tree
+    // crowns, palms, and building eaves (`What::Crown`, `What::Palm`, `What::By`), keeping the 10 cm kerb height at L1.
+    let graded = (size > 1 && size <= GRADED_MOST && tread.is_none() && matches!(class & 7, ROAD | PAVEMENT) && !p.steps(x, z, class)
+        && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..))).then(|| {
+        let h = size / 2;
+        let (gx, gz) = ((p.ground_height(x + h, z) - p.ground_height(x - h, z)) / size as f32, (p.ground_height(x, z + h) - p.ground_height(x, z - h)) / size as f32);
+        // The bare earth's own slope across a cell, so a step of lidar in it is no plane: a street is never steeper than 40%.
+        let (gx, gz) = (gx.clamp(-0.4, 0.4), gz.clamp(-0.4, 0.4));
+        let kerb_add = if size <= 2 { kerb as f32 } else { 0.0 };
+        [ground_height + 1.0 + kerb_add, gx, gz]
+    });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
-        let road_kind = kind(ASPHALT, asphalt.or_else(|| p.nearby_asphalt(x, z).map(road_grey)).unwrap_or(OWN));
+        let road_kind = kind(ASPHALT, MEASURED_ASPHALT);
         let pave_kind = kind(CONCRETE, grey(5));
         if kerb_sdf.is_some_and(|d| d.abs() < 0.78) {
             Some(CurbCarve { base_top4, road_kind, pave_kind, pack_idx: None })
@@ -7124,7 +8087,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     if let Some(soffit) = bridges.lowest_soffit_above(g) {
         fixtures.retain(|f| f.high < soffit - 2);
     }
-    OwnedColumn { g, road_top4, ground, kerb, curb, fixtures, what, heroes, hero_n, bridges }
+    OwnedColumn { g, road_top4, ground, kerb, curb, graded, fixtures, what, heroes, hero_n, bridges }
 }
 
 /// Zero-allocation fast solidity/air check for `(x, y, z)` in unedited Bay packs:
@@ -7186,7 +8149,9 @@ fn fast_solid_check(packs: &[Pack], x: i32, y: i32, z: i32) -> Option<bool> {
         Some((bi, probe)) => {
             let b = &p.buildings[bi];
             let edge_eave = if probe.looks & 128 != 0 { (probe.looks >> 8) as i16 as i32 } else { b.eave_med };
-            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > p.roof_raster(b, x, z) + 8 {
+            let roof_h = p.eval_fitted_roof(bi, x, z, probe.far, 1)
+                .map_or_else(|| p.roof_raster(b, x, z), |ev| ev.roof);
+            if y > g + 26 && y > b.eave_med + 16 && y > edge_eave + 8 && y > roof_h + 8 {
                 Some(false)
             } else {
                 None
@@ -7493,7 +8458,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
-    let kerb_eligible = size <= 2 && matches!(raw_class & 7, ROAD | PAVEMENT);
+    let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0);
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
@@ -7501,7 +8466,6 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     } else {
         None
     };
-    let raw_sort = raw_class & 7;
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
         h.sort == heroes::GOLDEN_GATE && heroes::draped_north_highway(*u, *w, ground_height * 0.1)
@@ -7511,30 +8475,17 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     // Where the graph's marks are drawn, the bake's paint and rails are not (`Marks`).
     let graphed = class & 7 == ROAD && marked_place(x, z);
     if graphed { class &= !96; }
-    // A measured asphalt's byte is the aerial's daylight brightness of the road as a step of the palette's greys
-    // (bay/surface_detail.py: 4 the palest to 11 the darkest). The aerial is stretched bright: read as the road's own
-    // colour it made every street as pale as its pavement (#450). As colour, the same range runs from the grey of worn
-    // asphalt (8) to fresh (12), so the street photographs' road against pavement holds (sf/street_checks.py).
-    let road_grey = |t: u8| 8 + ((t.clamp(4, 11) - 4) * 4 + 3) / 7;
-    let asphalt = if class & 159 == 128 && (1..=15).contains(&tint) {
-        Some(road_grey(tint))
-    } else if class & 31 == CANOPY && measured_foliage(tint) && !p.under_leaf_road.is_empty() {
-        p.cell(x,z).map(|i| {
-            let w = p.tw as usize;
-            road_grey(p.under_leaf_road[(i / w / 16) * w.div_ceil(16) + (i % w) / 16])
-        })
-    } else if class & 7 == ROAD && (kerb_sdf.is_some() || raw_sort != ROAD) {
-        p.nearby_asphalt(x, z).map(road_grey)
-    } else { None };
+    // Every road cell uses the city's single asphalt grey (`MEASURED_ASPHALT`), darker than pavement as in street
+    // photographs (#450) and free of both aerial-tint blotches and dark `OWN` fallbacks under shadows/cars (#1114).
     let (mut ground, mut kerb) = match class & 7 {
         _ if tread.is_some() => (kind(CONCRETE, colour(2, 7)), 0),
         ROAD if class & 64 != 0 => (kind(STEEL, grey(8)), 0),
         ROAD if class & 32 != 0 => (kind(CONCRETE, grey(1)), 0),
-        ROAD => (kind(ASPHALT, asphalt.unwrap_or(OWN)), 0),
+        ROAD => (kind(ASPHALT, MEASURED_ASPHALT), 0),
         // Pavement a grey step under the concrete's own: in sun it read brighter than the street photographs' (#450).
         // Uniform 10 cm kerb height: raw 50 cm flush-cutout (bit 32) and 20 cm DEM spike (bit 128) flags punched jagged notches into corners (#150).
         PAVEMENT => (kind(CONCRETE, grey(5)), 1),
-        GRASS_HERE => (kind(GRASS, OWN), 0),
+        GRASS_HERE => (kind(GRASS, grass_tint(OWN)), 0),
         // Elevated inland water (park ponds, lagoons, lakes, rivers): render as real water so it ripples and reflects (#60).
         WATER_HERE if g > 4 => (kind(WATER, colour(13, 5)), 0),
         WATER_HERE => (kind(SAND, OWN), 0),
@@ -7547,17 +8498,22 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let what = match p.building_idx(x, z) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
-            let raster = p.roof_raster(b, x, z);
-            // Glass and the vertical wall can be the highest lidar return at its edge.
-            // Give a surveyed plane one eave; blend into the roof over the next metre.
-            // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
-            // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
-            let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
-            let roof = roof.max(g + 22);
+            let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
+                if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, size) {
+                    (ev.roof.max(g + 22), ev.wall_top, ev.pitched, ev.tint, true)
+                } else {
+                    let raster = p.roof_raster(b, x, z);
+                    // Glass and the vertical wall can be the highest lidar return at its edge.
+                    // Give a surveyed plane one eave; blend into the roof over the next metre.
+                    // On pitched gables where lidar rises > 0.6 m above the eave, keep the gable slope intact instead of
+                    // decapitating it flat at `eave + 3` (#60), while never smearing > 2.0 m vertical setbacks into ramps.
+                    let (roof, wall_top, pitched) = p.edge_roof(b, &probe, x, z, raster);
+                    (roof.max(g + 22), wall_top, pitched, tint, false)
+                };
             // Exposed stepped-back upper walls (e.g. a genuine upper storey >= 2.4 m tall rising behind a lower wing,
             // backed by a plateau >= 1.5 m deep so 1 m lidar spikes never sprout sliced half-windows) sit past `probe.far >= 3*size`.
             let (mut step_below, mut step_far) = (i32::MAX, 1e9f32);
-            if probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
+            if !is_fitted && probe.far >= 3.0 * size as f32 && size <= 4 && probe.looks & 2 != 0 && !(probe.far < 15.0 && wall_top >= roof - 14) {
                 let (cx, cz) = (x as f32 + 0.5, z as f32 + 0.5);
                 let far = probe.far.max(0.01);
                 let (ox, oz) = ((probe.on[0] - cx) / far, (probe.on[1] - cz) / far);
@@ -7582,10 +8538,10 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
             }
             let skybridge = p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0);
             if skybridge && class & 7 != ROAD && kerb_sdf.is_none() && p.skybridge_over_road(packs, bi, x, z) {
-                ground = kind(ASPHALT, p.nearby_asphalt(x, z).map(road_grey).unwrap_or(OWN));
+                ground = kind(ASPHALT, MEASURED_ASPHALT);
                 kerb = 0;
             }
-            What::In(b, probe, roof, tint, pitched, wall_top, step_below, step_far, skybridge)
+            What::In(b, probe, roof, roof_tint_byte, pitched, wall_top, step_below, step_far, skybridge)
         }
         Some((bi, probe)) if size <= 2 && probe.looks & 2 != 0 => {
             if p.in_skybridge(bi, probe.on[0], probe.on[1], 4.0) {
@@ -7852,7 +8808,7 @@ fn palm_column(
                 let u = (r2.sqrt() / r_coarse.max(1.0)).clamp(0.0, 1.0);
                 let lo = (head_y - 2 - (bud_rise * 0.25 * u).round() as i32).max(min_clear);
                 let hi = (head_y + (bud_rise * (0.98 - 0.48 * u * u)).round() as i32).max(lo + size / 2);
-                let col = if measured_foliage(tint) { tint } else if u < 0.5 { colour(6, 5) } else { colour(6, 6) };
+                let col = if measured_foliage(tint) { foliage_tint(tint, u >= 0.5) } else if u < 0.5 { colour(6, 5) } else { colour(6, 6) };
                 push_frond(lo, hi, col);
             }
         } else {
@@ -9142,7 +10098,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 0
             } else if mid > *roof - size {
                 if living_roof_foliage(*tint) {
-                    kind(GRASS, *tint)
+                    kind(GRASS, grass_tint(*tint))
                 } else {
                     kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
                 }
@@ -9165,16 +10121,16 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
         }
         What::In(b, p, roof, tint, pitched, wall_top, step_below, step_far, false) => {
             let is_house = b.home && (b.high[0] - b.low[0]).max(b.high[1] - b.low[1]) <= 400;
-            let max_slope_h = if *pitched || is_house { 20 } else { 4 };
+            let max_slope_h = if *pitched { 48 } else if is_house { 20 } else { 4 };
             let on_roof_slope = (p.far >= 3.0 * size as f32 || (is_house && p.looks & 2 == 0))
                 && *roof - *wall_top <= max_slope_h && mid > *wall_top && mid <= *step_below;
-            if mid > *roof {
+            let cell = if mid > *roof {
                 0
             } else if mid > *roof - size || on_roof_slope {
                 if material(b.wall) == GLASS {
                     kind(GLASS, colour(14, 7))
                 } else if living_roof_foliage(*tint) {
-                    kind(GRASS, *tint)
+                    kind(GRASS, grass_tint(*tint))
                 } else {
                     kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
@@ -9194,10 +10150,20 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 front(b, p, mid - b.base, *roof - b.base, (mid - c.g).max(32), *step_far, size, *pitched)
             } else {
                 b.wall
+            };
+            // Vallejo at Prescott Court (#1186): the exposed wall above the lower podium
+            // carries the podium's green siding. Keep the upper wall neutral at this setback.
+            if cell == b.wall && mid > 226 && *roof >= 280
+                && (525_578..525_640).contains(&x) && (662_950..663_000).contains(&z)
+                && b.low == [525_578, 662_858] && b.high == [526_063, 663_342]
+            {
+                kind(material(cell), grey(4))
+            } else {
+                cell
             }
         }
         What::Mass(roof, tint, wall) => if mid > *roof { 0 } else if mid > *roof - size {
-            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, *tint) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
+            if material(*wall) == GLASS { kind(GLASS, colour(14, 7)) } else if living_roof_foliage(*tint) { kind(GRASS, grass_tint(*tint)) } else { kind(ROOFING, roof_tint(*tint, || u32::from(*wall))) }
         } else { *wall },
         What::By(b, p, roof, stepped) => {
             if size == 1 && mid <= c.g + c.kerb {
@@ -9288,9 +10254,11 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             } else if mid < *foot || mid > *top {
                 0
             } else if measured_foliage(*tint) {
+                let lower = mid < *foot + (*top - *foot) * 2 / 5;
+                let leaf_col = foliage_tint(*tint, lower);
                 if grounded_bush {
                     // A thin skirt needs every cell to keep its profile against the ground (#425).
-                    return kind(LEAVES, *tint);
+                    return kind(LEAVES, leaf_col);
                 }
                 // Fine dappled openings expose branch structure and sky while keeping thin crowns & outer shells connected.
                 let span = *top - *foot;
@@ -9301,11 +10269,14 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 let gap = !compact && !thin && size <= 8 && cluster % 100 < if fringe { 24 } else { 10 };
                 if gap || (size <= 2 && !compact && !thin && hash3(x >> 1, mid >> 1, z >> 1, 3) % 11 == 0) {
                     0
-                } else { kind(LEAVES, *tint) }
+                } else { kind(LEAVES, leaf_col) }
             } else if !grounded_bush && size == 1 && *top - *foot >= 18 && mid <= *top - 4 && mid >= *foot + 4 && hash3(x >> 1, y >> 1, z >> 1, 3) % 7 == 0 {
                 0 // light comes through a crown
             } else {
-                kind(LEAVES, if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(7, 5) } else { OWN })
+                let lower = mid < *foot + (*top - *foot) * 2 / 5;
+                kind(LEAVES, if is_style_c() {
+                    if lower { colour(7, 6) } else if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(6, 5) } else { colour(7, 5) }
+                } else if hash3(x >> 2, y >> 2, z >> 2, 5) % 4 == 0 { colour(7, 5) } else { OWN })
             }
         }
         What::Palm(palm) => {
@@ -9372,8 +10343,12 @@ fn footing_uncached(packs: &[Pack], x: i32, z: i32) -> (i32, bool) {
         if skybridge {
             skybridge_bi = Some(bi);
         } else if tower_base(b, &probe, 16, 1) != Some(0) {
-            let raster = p.roof_raster(b, x, z);
-            let (roof, _, _) = p.edge_roof(b, &probe, x, z, raster);
+            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                ev.roof
+            } else {
+                let raster = p.roof_raster(b, x, z);
+                p.edge_roof(b, &probe, x, z, raster).0
+            };
             return (roof.max(g + 22) + 1, false);
         }
     }
@@ -9586,6 +10561,39 @@ pub fn surface4(x: i32, z: i32) -> i32 {
     })
 }
 
+/// What a street check (sf/check-street-mounds.mjs, #1115) needs of one column: the bake's class there before kerbs,
+/// the drawn class (after the surveyed kerbs), the ground's top cell, what stands on it (0 open, 1 in a building, 2 by one, 3 a crown, 4 a palm,
+/// 5 a mass with no outline) and how high that reaches (its roof or crown top; the ground where open), and whether a
+/// trunk stands in this column (6th), whether a surveyed tree's trunk is within a crown's reach (7th), and the kind
+/// the ground's top is drawn in (8th: its material, asphalt or concrete on a street).
+pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
+    PACKS.with_borrow(|packs| {
+        let Some(p) = pick(packs, x, z, 1) else { return [-1, -1, BED, 0, BED, 0, 0, 0] };
+        let raw = p.cell(x, z).map_or(-1, |k| p.class[k] as i32);
+        let c = column(packs, x, z, 1);
+        let sdf = if matches!(raw & 7, 0 | 1) { KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z)) } else { None };
+        let drawn = p.surface_with_kerbs(x, z, sdf).0 as i32;
+        let (tag, high, trunk) = match &c.what {
+            What::Open => (0, c.g, 0),
+            What::In(_, _, roof, ..) => (1, *roof, 0),
+            What::By(_, _, roof, _) => (2, *roof, 0),
+            What::Crown { top, trunk, .. } => (3, *top, trunk.is_some() as i32),
+            What::Palm(palm) => (4, palm.top, (palm.trunk_hi >= palm.trunk_lo) as i32),
+            What::Mass(roof, ..) => (5, *roof, 0),
+        };
+        let stem = if p.stems.is_empty() {
+            0
+        } else {
+            let patch = (((z - p.gz0) >> PATCH).clamp(0, p.pw - 1) * p.pw + ((x - p.gx0) >> PATCH).clamp(0, p.pw - 1)) as usize;
+            p.stems.get(patch).iter().any(|&i| {
+                let t = p.trunks[i as usize];
+                (x - t[0]).pow(2) + (z - t[1]).pow(2) <= REACH * REACH
+            }) as i32
+        };
+        [raw, drawn, c.g, tag, high, trunk, stem, c.ground as i32]
+    })
+}
+
 /// Which building a column is in, as a number the same in every pack that holds it (its footprint's corners), or
 /// `None` outside every building: so that a Cleave cuts through the one building it was drawn across and stops at
 /// the party wall of the next (bodies.rs `cleave_targets`).
@@ -9618,11 +10626,16 @@ pub fn column_built(x: i32, z: i32) -> (i32, i32, Kind) {
                     (g, 0 as Kind)
                 } else {
                     let b = &p.buildings[bi];
-                    let mut roof = p.roof_raster(b, x, z);
-                    if probe.looks & 128 != 0 && probe.far < 15.0 {
-                        let eave = (probe.looks >> 8) as i16 as i32;
-                        roof = roof.max(eave + 3);
-                    }
+                    let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                        ev.roof
+                    } else {
+                        let mut r = p.roof_raster(b, x, z);
+                        if probe.looks & 128 != 0 && probe.far < 15.0 {
+                            let eave = (probe.looks >> 8) as i16 as i32;
+                            r = r.max(eave + 3);
+                        }
+                        r
+                    };
                     (roof.max(g + 22), b.wall)
                 }
             }
@@ -9702,7 +10715,7 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                             kerb = 1;
                             gk = kind(CONCRETE, grey(3));
                         } else if cls == GRASS_HERE {
-                            gk = kind(GRASS, OWN);
+                            gk = kind(GRASS, grass_tint(OWN));
                         } else if cls == WATER_HERE {
                             gk = kind(SAND, OWN);
                         }
@@ -9712,11 +10725,16 @@ pub(crate) fn rubble_tile_cols(x0: i32, z0: i32, step: i32, n: usize, out: &mut 
                     match p.building_idx(x, z) {
                         Some((bi, probe)) if probe.inside && !p.in_skybridge(bi, x as f32 + 0.5, z as f32 + 0.5, 0.0) => {
                             let b = &p.buildings[bi];
-                            let mut roof = p.roof_raster(b, x, z);
-                            if probe.looks & 128 != 0 && probe.far < 15.0 {
-                                let eave = (probe.looks >> 8) as i16 as i32;
-                                roof = roof.max(eave + 3);
-                            }
+                            let roof = if let Some(ev) = p.eval_fitted_roof(bi, x, z, probe.far, 1) {
+                                ev.roof
+                            } else {
+                                let mut r = p.roof_raster(b, x, z);
+                                if probe.looks & 128 != 0 && probe.far < 15.0 {
+                                    let eave = (probe.looks >> 8) as i16 as i32;
+                                    r = r.max(eave + 3);
+                                }
+                                r
+                            };
                             let top = roof.max(g + 22);
                             col.build_lo = g;
                             col.build_hi = top + 1;
@@ -9883,6 +10901,80 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
     }
 }
 
+/// The coarsest cells whose street tops are graded (`coarse_grade_rows`): 20 cm (L1, 51–102 m), where an ungraded
+/// terrace is four pixels tall. Measured on `test/play-gate.mjs` (desktop & phone auto min, AMD RDNA-3): L1 passes
+/// smoothly (0 stalls), while turning on L2 (40 cm) adds +2.3 s boot and a reproducible 167 ms chase stall at 5.5 s (#1114).
+const GRADED_MOST: i32 = 2;
+
+/// In cells of `size` (20 to 80 cm), grade a street's top cell to its true top (`graded`: the top at the column's
+/// middle and its rise along x and z), each quarter of it each way to its own height in quarters of the cell (5 to
+/// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
+/// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
+/// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
+/// `cx`, `cz` count the sector's cells; the rows are in quarters of them (`sector_fine_runs`, shift 2).
+fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: i32, z: i32, size: i32, cx: i32, cz: i32, low_y: i32, rows: &mut Vec<Run>) {
+    for slot in 0..c.hero_n as usize {
+        if let Some((h, u, w)) = c.heroes[slot] {
+            if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, size as f32 * 0.1).is_some() {
+                return;
+            }
+        }
+    }
+    let [mid, gx, gz] = graded;
+    let top = (mid / size as f32).floor() as i32;
+    let kinds = [top - 2, top - 1, top, top + 1, top + 2].map(|y| kind_at(c, x, y * size, z, size));
+    // A graded top rests on solid ground underneath. Check the cell above each carved layer per-y below so an
+    // overhanging tree crown (`What::Crown`) several cells above the street does not disable road grading (#1114).
+    if kinds[0] != c.ground {
+        return;
+    }
+    // Each sub-column's true top, in quarters of a cell, from the plane through the column's middle: in quarters of the
+    // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
+    // Emitting directly at shift 2 (4x4x4) gives bit-exact [Kind; 512] blocks with 4x fewer Run records (#544).
+    let mut t4 = [[0i32; 4]; 4];
+    let step = size as f32 / 8.0;
+    for (qz, row) in t4.iter_mut().enumerate() {
+        let dz = ((qz * 2) as f32 - 3.0) * step;
+        for (qx, t) in row.iter_mut().enumerate() {
+            let dx = ((qx * 2) as f32 - 3.0) * step;
+            *t = ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
+        }
+    }
+    for (n, y) in (top - 1..=top + 1).enumerate() {
+        let had = kinds[n + 1];
+        if had != 0 && had != c.ground || y < low_y || y >= low_y + SIDE as i32 {
+            continue;
+        }
+        // When carving down a ground cell, never carve beneath a solid non-ground structure (trunk, pole, building).
+        let above = kinds[n + 2];
+        if had == c.ground && above != 0 && above != c.ground {
+            continue;
+        }
+        if fixtures.iter().any(|f| f.low < (y + 1) * size && y * size <= f.high) {
+            continue;
+        }
+        // What changes: ground over a sub-column's top is carved to air; air under it is filled with the ground.
+        let (kind, change) = if had == c.ground { (0, true) } else { (c.ground, false) };
+        for qy in 0..4 {
+            for qz in 0..4 {
+                let mut qx = 0;
+                while qx < 4 {
+                    let flips = |qx: usize| (t4[qz][qx] - y * 4 <= qy) == change;
+                    if !flips(qx) {
+                        qx += 1;
+                        continue;
+                    }
+                    let start = qx;
+                    while qx < 4 && flips(qx) {
+                        qx += 1;
+                    }
+                    rows.push(Run { x0: cx * 4 + start as i32, x1: cx * 4 + qx as i32, y: y * 4 + qy as i32, z: cz * 4 + qz as i32, kind });
+                }
+            }
+        }
+    }
+}
+
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
 /// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
 fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
@@ -10008,6 +11100,8 @@ pub fn make(s: &mut Scratch) {
     let low_y = s.low[1] << k;
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let fine_cables = s.finer && s.fine_detail && k <= 2;
+    let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
+    let mut graded_rows = Vec::new();
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -10028,7 +11122,7 @@ pub fn make(s: &mut Scratch) {
                 let sector_marks: Vec<[i32; 4]> = MARKS.with_borrow(|m| {
                     m.covers.iter().copied().filter(|c| x_max >= c[0] && z_max >= c[1] && x_min < c[2] && z_min < c[3]).collect()
                 });
-                cache.kerbs = if size <= 2 {
+                cache.kerbs = if size <= 4 {
                     KERBS.with_borrow(|kb| kb.for_box(x_min, z_min, x_max, z_max))
                 } else {
                     Vec::new()
@@ -10088,6 +11182,12 @@ pub fn make(s: &mut Scratch) {
                         if sector_tunnel {
                             tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut road);
                             tunnel_rail_rows(x, z, s.low[1], &mut curbs);
+                        }
+                    }
+                    if graded_lod {
+                        if let Some(graded) = oc.graded {
+                            let c = oc.as_column(packs);
+                            coarse_grade_rows(&c, &oc.fixtures, graded, x, z, size, s.low[0] + cx, s.low[2] + cz, s.low[1], &mut graded_rows);
                         }
                     }
                     if fine_cables && has_fixtures {
@@ -10160,6 +11260,7 @@ pub fn make(s: &mut Scratch) {
     if !road.is_empty() { s.fine_runs(&road, 2); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
+    if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 2); }
 }
 
 #[cfg(test)]
@@ -10349,9 +11450,10 @@ mod tests {
 
     #[test]
     fn measured_asphalt_reads_darker_than_pavement() {
-        // The aerial's brightest road (4) and its darkest (11), as the column and the sector draw them (#450): palette
-        // greys 8 and 12, darkest for the darkest. Grey 8 is 0.86 - 7/14 * 0.8 = 0.46 of white, darker than the 0.66
-        // of a pavement's concrete (#a9a69f, march.ts); read as its own colour the aerial made streets as pale as that.
+        // The aerial's brightest road (4) and its darkest (11), as the column and the sector draw them (#450, #1114):
+        // both the city's one asphalt grey, 9, which is 0.86 - 8/14 * 0.8 = 0.40 of white, darker than the 0.66 of a
+        // pavement's concrete (#a9a69f, march.ts); read as its own colour the aerial made streets as pale as that, and
+        // stepped from 8 to 12 by the aerial it laid blotches across the lanes.
         let mut bytes = pack();
         let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
         let tints = classes + 128 * 128;
@@ -10371,12 +11473,166 @@ mod tests {
             make(&mut s);
             (top(x, z), s.cells[at(x.rem_euclid(64) as usize, g.rem_euclid(64) as usize, z.rem_euclid(64) as usize)])
         };
-        for (x, grey) in [(100, 8), (500, 12)] {
+        for (x, grey) in [(100, MEASURED_ASPHALT), (500, MEASURED_ASPHALT)] {
             let (column, sector) = drawn(x, 50);
             assert_eq!((material(column), (column >> 8) as u8), (ASPHALT, grey), "the column's road at x {x}");
             assert_eq!((material(sector), (sector >> 8) as u8), (ASPHALT, grey), "the sector's road at x {x}");
         }
         clear();
+    }
+
+    #[test]
+    fn a_graded_road_is_no_terrace_in_cells_of_20_cm() {
+        // The pack's road (z under 100) climbs 20% along x. In cells of 20 cm a coarse cell is what its middle is, so
+        // the road's top snapped to whole cells and was drawn as terraces 20 cm high every metre (#1114): its top cell
+        // is now graded, a quarter of the cell (5 cm) at a time, to the ground's plane.
+        with_pack(|| {
+            let mut s = Scratch::new();
+            s.finer = true;
+            s.start(2, 1, 0, 1);
+            make(&mut s);
+            // The drawn top of a sub-column (in eighths of a 20 cm cell from the world's floor), finer cells included.
+            let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
+                for y in (0..SIDE).rev() {
+                    let n = at(cx, y, cz);
+                    let cell = s.cells[n];
+                    if cell == 0 {
+                        continue;
+                    }
+                    let Some(&b) = s.fine_of.get(&(n as u32)).filter(|_| cell & crate::kinds::FINE != 0) else {
+                        return (64 + y as i32) * 8 + 8;
+                    };
+                    for sy in (0..8).rev() {
+                        if s.fine[b as usize][sx + 8 * sz + 64 * sy] != 0 {
+                            return (64 + y as i32) * 8 + sy as i32 + 1;
+                        }
+                    }
+                }
+                panic!("air at column {cx}");
+            };
+            let mut worst = 0;
+            let mut prev = None;
+            for cx in 4..60 {
+                for sx in 0..8 {
+                    let t = top8(cx, 25, sx, 4);
+                    let x = (256 + cx * 2) as f32 + (sx as f32 + 0.5) / 4.0;
+                    let truth = (100.0 + x * 0.2 + 1.0) * 4.0; // eighths of 20 cm are quarters of 10 cm
+                    assert!((t as f32 - truth).abs() <= 3.0, "the drawn top at x {x} is {t} eighths, the ground's {truth}");
+                    if let Some(p) = prev {
+                        worst = worst.max(t - p);
+                    }
+                    prev = Some(t);
+                }
+            }
+            println!("the largest step along the road: {worst} eighths of 20 cm");
+            assert!(worst <= 2, "a step of {worst} eighths (2.5 cm each) across a graded road in cells of 20 cm");
+        });
+    }
+
+    #[test]
+    fn unmeasured_road_uses_measured_asphalt_not_own() {
+        // An unmeasured ROAD sample (no bit 128, e.g. under a car or shadow in aerial imagery) must still use
+        // MEASURED_ASPHALT instead of falling back to dark OWN (`col=0`), which left dark square blotches (#1114).
+        let mut bytes = pack();
+        let classes = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        let tints = classes + 128 * 128;
+        for j in 0..20 {
+            for i in 0..128 {
+                bytes[classes + j * 128 + i] = ROAD;
+                bytes[tints + j * 128 + i] = 0;
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let g = ground(100, 50);
+        let col = top(100, 50);
+        assert_eq!((material(col), (col >> 8) as u8), (ASPHALT, MEASURED_ASPHALT));
+        let mut s = Scratch::new();
+        s.start(100i32.div_euclid(64), g.div_euclid(64), 50i32.div_euclid(64), 0);
+        make(&mut s);
+        let sec = s.cells[at(100i32.rem_euclid(64) as usize, g.rem_euclid(64) as usize, 50i32.rem_euclid(64) as usize)];
+        assert_eq!((material(sec), (sec >> 8) as u8), (ASPHALT, MEASURED_ASPHALT));
+        clear();
+    }
+
+    #[test]
+    fn a_graded_road_under_a_tree_crown_stays_graded_at_20_cm() {
+        // An overhanging tree crown (`What::Crown`) several metres above a sloped road must not disable L1 grading
+        // and punch a 20 cm terrace drop under the canopy (#1114).
+        let mut bytes = pack();
+        let tops = 64 + 65 * 65 * 2;
+        let classes = tops + 128 * 128 * 2;
+        for z in 12..24 {
+            for x in 56..68 {
+                let i = z * 128 + x;
+                bytes[tops + 2 * i..tops + 2 * i + 2].copy_from_slice(&280_i16.to_le_bytes());
+                bytes[classes + i] = if z < 20 { ROAD | CANOPY } else { PAVEMENT | CANOPY };
+            }
+        }
+        // Move pack()'s trunk from (500, 500) to (300, 105) on the pavement beside the road (23 cells from z=82)
+        // so `tree_what` actually produces `TreeWhat::Crown` over the road strip at z=82 (cz=41).
+        let trunk_at = bytes.len() - 16;
+        for (k, v) in [300i32, 105, 280, (48 << 8) | 2 | TRUNK_SPECIES_KNOWN].into_iter().enumerate() {
+            bytes[trunk_at + k * 4..trunk_at + (k + 1) * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(street_probe(300, 82)[3], 3, "road column (300, 82) must be under What::Crown (tag 3)");
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(2, 1, 0, 1);
+        make(&mut s);
+        // x = 300 (cx = 22), z = 82 (cz = 41) lies inside the canopy-marked strip (x/5 = 60, z/5 = 16).
+        let top8 = |cx: usize, cz: usize, sx: usize, sz: usize| -> i32 {
+            // Read under the crown (y < 32 in this sector, road is around y = 16).
+            for y in (0..32).rev() {
+                let n = at(cx, y, cz);
+                let cell = s.cells[n];
+                if cell == 0 { continue; }
+                let Some(&b) = s.fine_of.get(&(n as u32)).filter(|_| cell & crate::kinds::FINE != 0) else {
+                    return (64 + y as i32) * 8 + 8;
+                };
+                for sy in (0..8).rev() {
+                    if s.fine[b as usize][sx + 8 * sz + 64 * sy] != 0 {
+                        return (64 + y as i32) * 8 + sy as i32 + 1;
+                    }
+                }
+            }
+            panic!("air under crown at cx {cx}");
+        };
+        let mut worst: i32 = 0;
+        let mut prev: Option<i32> = None;
+        for cx in 18..30 {
+            for sx in 0..8 {
+                let t = top8(cx, 41, sx, 4);
+                if let Some(p) = prev { worst = worst.max((t - p).abs()); }
+                prev = Some(t);
+            }
+        }
+        clear();
+        assert!(worst <= 2, "a step of {worst} eighths under a tree crown at 20 cm");
+    }
+
+    #[test]
+    fn surveyed_kerbs_hold_at_40_cm_lod2() {
+        // Surveyed kerbs must still override the raster ROAD/PAVEMENT boundary at LOD 2 (40 cm cells, 102-205 m) so
+        // distant diagonal kerbs do not revert to 50 cm raster staircases (#1114).
+        with_pack(|| {
+            // Pack raster has ROAD for z < 100 and PAVEMENT for z >= 100. Shift the kerb south to z = 112.
+            assert_eq!(take_kerbs(&[(false, vec![[0, 112], [600, 112]])]), 1);
+            let mut s = Scratch::new();
+            s.start(0, 0, 0, 2);
+            make(&mut s);
+            // Column cz = 26 covers z in [104, 108) (middle z = 106): raster is PAVEMENT, kerb settles it as ROAD.
+            let cx = 25usize; // x = 102
+            let cz = 26usize; // z = 106
+            let mut found = 0u16;
+            for y in (0..SIDE).rev() {
+                let c = s.cells[at(cx, y, cz)];
+                if c != 0 { found = c; break; }
+            }
+            assert_eq!(material(found), ASPHALT, "LOD 2 column inside surveyed kerb should be ROAD asphalt, got {}", material(found));
+        });
     }
 
     #[test]
@@ -11711,7 +12967,7 @@ mod tests {
     #[test]
     fn surveyed_kerbs_carve_straight_diagonal_edges_at_subcell_precision() {
         // Diagonal kerb from (70, 90) -> (120, 120): LEFT normal points (+z, -x) = PAVEMENT, RIGHT (-z, +x) = ROAD.
-        // Pack has road at z < 100, pavement at 100 <= z < 150, and yard at z >= 150 (with road tint = 7 -> road_grey = 10).
+        // Pack has road at z < 100, pavement at 100 <= z < 150, and yard at z >= 150 (road tint 7: measured asphalt, `MEASURED_ASPHALT`).
         let mut bytes = pack();
         let tops = 64 + 65 * 65 * 2;
         let classes = tops + 128 * 128 * 2;
@@ -11728,9 +12984,9 @@ mod tests {
         assert_eq!(take_kerbs(&[(false, vec![[70, 90], [120, 120]])]), 1);
 
         // Point (100, 102) was PAVEMENT in raster (z >= 100), but lies on the RIGHT (ROAD) side of (70,90)->(120,120).
-        // Vector kerb reclassifies it to ROAD and borrows measured nearby asphalt grey (10), never dark OWN.
+        // Vector kerb reclassifies it to ROAD and borrows the measured asphalt's grey, never dark OWN.
         assert_eq!(material(top(100, 102)), ASPHALT);
-        assert_eq!((top(100, 102) >> 8) as u8, 10);
+        assert_eq!((top(100, 102) >> 8) as u8, MEASURED_ASPHALT);
         assert_eq!(footing(100, 102).0, ground(100, 102) + 1);
 
         // Point (80, 99) was ROAD in raster (z < 100), but lies on the LEFT (PAVEMENT) side of the diagonal kerb.
@@ -13982,6 +15238,7 @@ mod tests {
         // Synthetic pack: a sidewalk tree at (100, 100) whose exact trunk cell lacks CANOPY (offset crown at 105..120),
         // plus a second tree at (180, 100) whose trunk falls inside a landmark's owned volume while its crown spills out.
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw: 32, gx0: 0, gz0: 0,
             ground: vec![100; 32 * 32],
             tstep: 5, tw: 64, tx0: 0, tz0: 0,
@@ -14001,6 +15258,7 @@ mod tests {
             skybridges: Vec::new(),
             restored_sidewalk: Vec::new(),
             pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // Crown sits slightly offset from trunk (105..120, 95..115), leaving (100, 100) without CANOPY.
         for j in 19..=23usize {
@@ -14044,6 +15302,7 @@ mod tests {
         let gw = 40i32;
         let tw = 80i32;
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw, gx0: 0, gz0: 0,
             ground: vec![100; (gw * gw) as usize],
             tstep: 5, tw, tx0: 0, tz0: 0,
@@ -14055,6 +15314,7 @@ mod tests {
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
         for j in 0..tw {
@@ -14084,6 +15344,275 @@ mod tests {
         assert!(p.ground[(11 * gw + 11) as usize] >= 96, "road sinkhole must heal (got {})", p.ground[(11 * gw + 11) as usize]);
         assert!(p.ground[(5 * gw + 20) as usize] >= 98, "narrow sidewalk trench must heal (got {})", p.ground[(5 * gw + 20) as usize]);
         assert_eq!(p.ground[(30 * gw + 20) as usize], 40, "open linear road underpass must stay open");
+    }
+
+    #[test]
+    fn level_street_mounds_flattens_compact_lumps_without_potholes_and_preserves_sf_terrain() {
+        let make_pack = |gw: i32, base: i16| -> Pack {
+            let tw = gw * 2;
+            Pack {
+                cooked: false,
+                gstep: 10, gw, gx0: 0, gz0: 0,
+                ground: vec![base; (gw * gw) as usize],
+                tstep: 5, tw, tx0: 0, tz0: 0,
+                top: vec![NONE; (tw * tw) as usize],
+                class: vec![ROAD; (tw * tw) as usize],
+                tint: vec![grey(9); (tw * tw) as usize],
+                under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
+                verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
+                near: PatchIndex::default(), stems: PatchIndex::default(),
+                fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
+                skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+                roofs: Vec::new(), roof_boxes: Vec::new(),
+            }
+        };
+
+        // 1. Modelled on 172_276 (48th Ave): 1.5 m isolated lump on a 3% sloped road -> smoothly flattened, zero potholes, zero rim step.
+        let mut p1 = make_pack(40, 200);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                p1.ground[(gj * 40 + gi) as usize] = 200 + (gi / 3) as i16;
+            }
+        }
+        let expected_peak = p1.ground[(20 * 40 + 20) as usize];
+        for gj in 17..=23i32 {
+            for gi in 17..=23i32 {
+                let r2 = ((gi - 20) as f32 / 2.2).powi(2) + ((gj - 20) as f32 / 2.0).powi(2);
+                p1.ground[(gj * 40 + gi) as usize] += (15.0 * (-r2).exp()).round() as i16;
+            }
+        }
+        let before1 = p1.ground.clone();
+        level_street_mounds(&mut p1);
+        let peak_after = p1.ground[(20 * 40 + 20) as usize];
+        assert!(peak_after <= expected_peak + 2, "172_276 road lump should flatten (got {peak_after}, expected ~{expected_peak})");
+        assert!(peak_after >= expected_peak - 1, "harmonic solver must not dig a pothole (got {peak_after}, expected ~{expected_peak})");
+        assert!(p1.ground.iter().zip(before1.iter()).all(|(&a, &b)| a <= b), "must never raise ground");
+        // No rim crater: check every cell in the mound box has adjacent 1 m step <= 3 cells.
+        for gj in 16..=24usize {
+            for gi in 16..=24usize {
+                let v = p1.ground[gj * 40 + gi] as i32;
+                let vx = p1.ground[gj * 40 + gi + 1] as i32;
+                let vz = p1.ground[(gj + 1) * 40 + gi] as i32;
+                assert!((v - vx).abs() <= 3 && (v - vz).abs() <= 3, "no hard rim step at ({gi},{gj})");
+            }
+        }
+
+        // 2. Modelled on 174_272 (sharp 6 m wedge next to sloped road): bounded by harmonic minimum principle (no 2 m pothole).
+        let mut p2 = make_pack(40, 910);
+        for gj in 18..=22i32 {
+            for gi in 19..=21i32 {
+                p2.ground[(gj * 40 + gi) as usize] = 970;
+            }
+        }
+        level_street_mounds(&mut p2);
+        assert!(p2.ground[(20 * 40 + 20) as usize] <= 914, "174_272 sharp road wedge should flatten (got {})", p2.ground[(20 * 40 + 20) as usize]);
+        assert!(p2.ground.iter().all(|&v| v >= 910), "maximum principle: zero cells below surrounding 910 road");
+
+        // 3. Modelled on 196_286 / 212_296 (split-level parallel hillside roads with 6 m retaining wall): 100% untouched.
+        let mut p3 = make_pack(40, 300);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                p3.ground[(gj * 40 + gi) as usize] = if gi < 18 { 360 } else if gi < 21 { 360 - (gi - 17) as i16 * 15 } else { 300 };
+            }
+        }
+        let before3 = p3.ground.clone();
+        level_street_mounds(&mut p3);
+        assert_eq!(p3.ground, before3, "split-level hillside roads and retaining wall must stay untouched");
+
+        // 4. Modelled on 216_283 (smooth convex hill crest): 100% untouched.
+        let mut p4 = make_pack(40, 200);
+        for gj in 0..40 {
+            for gi in 0..40 {
+                let u = (gi as f32 - 20.0) / 10.0;
+                p4.ground[(gj * 40 + gi) as usize] = 200 + (40.0 / (1.0 + u * u)).round() as i16;
+            }
+        }
+        let before4 = p4.ground.clone();
+        level_street_mounds(&mut p4);
+        assert_eq!(p4.ground, before4, "convex hill crest must stay untouched");
+
+        // 5. Surveyed STEPS and one-sided hillside banks: 100% untouched; leafy sidewalk tree lump flattened & restored to PAVEMENT.
+        let mut p5 = make_pack(40, 200);
+        p5.class.fill(PAVEMENT);
+        // Surveyed STEPS spike at (10, 10)
+        for gj in 8..=12usize {
+            for gi in 8..=12usize {
+                p5.ground[gj * 40 + gi] = 218;
+                for dj in 0..2 { for di in 0..2 { p5.class[(gj * 2 + dj) * 80 + (gi * 2 + di)] = PAVEMENT | STEPS; } }
+            }
+        }
+        // Leafy sidewalk lump at (26, 26)
+        for gj in 25..=27usize {
+            for gi in 25..=27usize {
+                p5.ground[gj * 40 + gi] = 214;
+                for dj in 0..2 { for di in 0..2 { p5.class[(gj * 2 + dj) * 80 + (gi * 2 + di)] = GRASS_HERE | CANOPY; } }
+            }
+        }
+        level_street_mounds(&mut p5);
+        assert_eq!(p5.ground[10 * 40 + 10], 218, "surveyed STEPS must stay untouched");
+        assert!(p5.ground[26 * 40 + 26] <= 202, "leafy sidewalk mound must flatten (got {})", p5.ground[26 * 40 + 26]);
+        assert_eq!(p5.class[52 * 80 + 52] & 7, PAVEMENT, "flattened leafy sidewalk mound restores PAVEMENT class");
+
+        // 6. Modelled on 186_292: normal asphalt (810) between isolated 1-cell lidar potholes (805-806) must stay untouched.
+        let mut p6 = make_pack(40, 811);
+        p6.ground[20 * 40 + 20] = 810;
+        p6.ground[19 * 40 + 21] = 805;
+        p6.ground[20 * 40 + 19] = 806;
+        p6.ground[20 * 40 + 21] = 806;
+        p6.ground[21 * 40 + 20] = 806;
+        let before6 = p6.ground.clone();
+        level_street_mounds(&mut p6);
+        assert_eq!(p6.ground, before6, "1-cell potholes must never anchor a cut on normal asphalt");
+
+        // 7. Modelled on 187_265: one-sided convex hilltop corner (steep 35% climb on W, flat plateau on E/S) must stay untouched.
+        let mut p7 = make_pack(40, 431);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let d = (gi - 20) + (gj - 20) / 2;
+                let h = if d < 0 { 433 + d * 3 } else if d == 0 { 434 } else { 431 };
+                p7.ground[(gj * 40 + gi) as usize] = h as i16;
+            }
+        }
+        let before7 = p7.ground.clone();
+        level_street_mounds(&mut p7);
+        assert_eq!(p7.ground, before7, "one-sided convex hilltop corner must stay untouched");
+
+        // 8. Modelled on 216_283: elevated ramp embankment with >= 200%/m paved side slopes must stay untouched.
+        let mut p8 = make_pack(40, 140);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let dx = (gi - 20).abs();
+                let h = if dx <= 3 { 225 - dx * 2 } else if dx <= 6 { 219 - (dx - 3) * 24 } else { 140 };
+                p8.ground[(gj * 40 + gi) as usize] = h as i16;
+            }
+        }
+        let before8 = p8.ground.clone();
+        level_street_mounds(&mut p8);
+        assert_eq!(p8.ground, before8, "elevated ramp embankment must stay untouched");
+
+        // 9. Modelled on 172_275 (48th Ave): 1.4 m lump on a 30% SF hill street flush against a building wall 1 m east.
+        let mut p9 = make_pack(40, 200);
+        for gj in 0..40i32 {
+            for gi in 0..40i32 {
+                let base = 280 - gj * 3;
+                p9.ground[(gj * 40 + gi) as usize] = base as i16;
+                if gi >= 23 {
+                    for dj in 0..2 {
+                        for di in 0..2 {
+                            let tk = ((gj * 2 + dj) * 80 + (gi * 2 + di)) as usize;
+                            p9.class[tk] = PAVEMENT;
+                            p9.top[tk] = (base + 60) as i16; // house wall / roof
+                        }
+                    }
+                } else if gi == 22 {
+                    for dj in 0..2 {
+                        for di in 0..2 {
+                            p9.class[((gj * 2 + dj) * 80 + (gi * 2 + di)) as usize] = PAVEMENT;
+                        }
+                    }
+                }
+            }
+        }
+        let expected9 = p9.ground[20 * 40 + 20];
+        for gj in 17..=23i32 {
+            for gi in 18..=22i32 {
+                let r2 = ((gi - 20) as f32 / 1.8).powi(2) + ((gj - 20) as f32 / 2.2).powi(2);
+                p9.ground[(gj * 40 + gi) as usize] += (14.0 * (-r2).exp()).round() as i16;
+            }
+        }
+        level_street_mounds(&mut p9);
+        assert!(
+            p9.ground[20 * 40 + 20] <= expected9 + 4,
+            "30% hill street lump against building wall must flatten (got {}, expected ~{expected9})",
+            p9.ground[20 * 40 + 20],
+        );
+        assert!(
+            p9.ground[20 * 40 + 20] >= expected9 - 1,
+            "30% hill street lump repair must not dig a pothole (got {}, expected ~{expected9})",
+            p9.ground[20 * 40 + 20],
+        );
+    }
+
+    #[test]
+    fn level_street_mounds_cook_and_raw_respect_bridge_guard() {
+        let (gw, tw, gstep, tstep) = (65i32, 128i32, 10i32, 5i32);
+        let mut ground = vec![200i16; (gw * gw) as usize];
+        // Two identical compact 1.4 m Gaussian road mounds:
+        // (20, 20) sits 5 m from a surveyed bridge deck end (x=80..150, z=200 -> guarded abutment);
+        // (50, 50) sits > 30 m away (unguarded control mound).
+        for &(cx, cz) in &[(20i32, 20i32), (50i32, 50i32)] {
+            for gj in (cz - 3)..=(cz + 3) {
+                for gi in (cx - 3)..=(cx + 3) {
+                    let r2 = ((gi - cx) as f32 / 2.0).powi(2) + ((gj - cz) as f32 / 2.0).powi(2);
+                    ground[(gj * gw + gi) as usize] += (14.0 * (-r2).exp()).round() as i16;
+                }
+            }
+        }
+        let mut raw = Vec::new();
+        for w in [MAGIC_BAY1 as i32, 0, 0, 640, gstep, gw, 0, 0, tstep, tw, 0, 0, 0, 0, 0, 0] {
+            raw.extend_from_slice(&w.to_le_bytes());
+        }
+        for g in &ground {
+            raw.extend_from_slice(&g.to_le_bytes());
+        }
+        for _ in 0..(tw * tw) {
+            raw.extend_from_slice(&NONE.to_le_bytes());
+        }
+        raw.extend(vec![ROAD; (tw * tw) as usize]);
+        raw.extend(vec![8u8; (tw * tw) as usize]);
+
+        // Install a 1-span bridge deck along x=[80..150], z=200 at y=280.
+        let mut br = Vec::new();
+        let flags: u16 = bridges::FLAG_MOTORWAY | (3 << 6) | (3 << 9);
+        for w in [0x4744_5242i32, 1, 1, 2, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&flags.to_le_bytes());
+        br.push(14);
+        br.push(0);
+        br.extend_from_slice(&2u16.to_le_bytes());
+        br.extend_from_slice(&0u16.to_le_bytes());
+        for w in [80i32, 200, 1120] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+        for w in [70i16, 0, 0] { br.extend_from_slice(&w.to_le_bytes()); }
+        br.extend_from_slice(&[40u8, 40, 0, 0]);
+
+        clear();
+        // 0. Missing or invalid bridge survey must disable load-time repair cleanly (both cooked and raw paths)
+        // so fine tiles still load without risking unguarded bridge abutments (#1115).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_no_br_len = cook(false);
+        assert!(cooked_no_br_len > 0);
+        let cooked_no_br = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_no_br_len as usize).to_vec() };
+        let p_cooked_no_br = read(&cooked_no_br).expect("cooked BAYC read without bridges");
+        assert_eq!(p_cooked_no_br.ground[(20 * gw + 20) as usize], 214, "cooked path without bridges must skip repair");
+        assert_eq!(p_cooked_no_br.ground[(50 * gw + 50) as usize], 214, "cooked path without bridges must skip repair");
+        let p_raw_no_br = read_bay1(&raw, false).expect("raw BAY1 read without bridges");
+        assert_eq!(p_raw_no_br.ground[(20 * gw + 20) as usize], 214, "raw path without bridges must skip repair");
+        assert_eq!(p_raw_no_br.ground[(50 * gw + 50) as usize], 214, "raw path without bridges must skip repair");
+
+        let truncated = &br[..8];
+        unsafe { std::ptr::copy_nonoverlapping(truncated.as_ptr(), room(truncated.len()), truncated.len()) };
+        assert_eq!(bridges(), -1, "truncated bridge survey must fail cleanly");
+        let p_raw_bad_br = read_bay1(&raw, false).expect("raw BAY1 read after invalid bridges");
+        assert_eq!(p_raw_bad_br.ground[(50 * gw + 50) as usize], 214, "invalid bridges must leave repair disabled");
+
+        unsafe { std::ptr::copy_nonoverlapping(br.as_ptr(), room(br.len()), br.len()) };
+        assert_eq!(bridges(), 1);
+
+        // 1. Cooked BAYC path (mirrors bay-cook.ts once bridges.bin is installed).
+        unsafe { std::ptr::copy_nonoverlapping(raw.as_ptr(), room(raw.len()), raw.len()) };
+        let cooked_len = cook(false);
+        assert!(cooked_len > 0);
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), cooked_len as usize).to_vec() };
+        let p_cooked = read(&cooked).expect("cooked BAYC read");
+        assert_eq!(p_cooked.ground[(20 * gw + 20) as usize], 214, "cooked path must preserve bridge-approach mound");
+        assert!(p_cooked.ground[(50 * gw + 50) as usize] <= 202, "cooked path must flatten unguarded control mound (got {})", p_cooked.ground[(50 * gw + 50) as usize]);
+
+        // 2. Raw BAY1 fallback path (mirrors bay.ts once surveyReady completes).
+        let p_raw = read_bay1(&raw, false).expect("raw BAY1 read");
+        assert_eq!(p_raw.ground[(20 * gw + 20) as usize], 214, "raw fallback must preserve bridge-approach mound");
+        assert!(p_raw.ground[(50 * gw + 50) as usize] <= 202, "raw fallback must flatten unguarded control mound (got {})", p_raw.ground[(50 * gw + 50) as usize]);
+
+        clear();
     }
 
     #[test]
@@ -14231,6 +15760,7 @@ mod tests {
             },
         ];
         let mut p = Pack {
+            cooked: false,
             gstep: 10, gw, gx0: 0, gz0: 0,
             ground: vec![100; (gw * gw) as usize],
             tstep: 5, tw, tx0: 0, tz0: 0,
@@ -14241,6 +15771,7 @@ mod tests {
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         clean_sidewalks(&mut p);
 
@@ -14275,6 +15806,19 @@ mod header_limits {
             let bytes: Vec<_> = words.into_iter().flat_map(i32::to_le_bytes).collect();
             assert!(read(&bytes).is_none());
         }
+    }
+
+    #[test]
+    fn pack_rejects_a_fixture_count_past_its_rows() {
+        // The smallest tile: a 2x2 ground, nothing on it, and a fixture block that says it holds four thousand million
+        // rows and holds none. (137 GB of room on a 64-bit host; in Wasm 2^26 rows were already past what it can ask.)
+        let head: [i32; 16] = [MAGIC_BAY1 as i32, 0, 0, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut bytes: Vec<u8> = head.into_iter().flat_map(i32::to_le_bytes).collect();
+        bytes.extend_from_slice(&[0; 8]);
+        assert!(read_bay1(&bytes, false).is_some(), "the tile without the block reads");
+        bytes.extend_from_slice(b"SFST");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_bay1(&bytes, false).is_none());
     }
 
     #[test]
@@ -14891,9 +16435,10 @@ mod style_c_roofs {
         }
         // The pale and dusty cyan and blue tints the aerial gave single columns (picked on the patched roof corners).
         for t in [143u8, 163, 183, 164, 174] { assert!(seen.contains(&roof_tint(t, || 1)), "cool roof tint {t} stayed"); }
-        let cool_dusty = |t: u8| (t - 16) % 10 == 8 && (11..=17).contains(&((t - 16) / 10));
-        for t in (0..=255u8).filter(|&t| t == 0 || (12..16).contains(&t) || (t >= 16 && matches!((t - 16) % 10, 3 | 4 | 5 | 6 | 8 | 9) && !cool_dusty(t))) {
-            assert_eq!(roof_tint(t, || 1), t, "style on changed non-pale roof tint {t}");
+        for t in (0..=0u8).chain(12..=15) { assert_eq!(roof_tint(t, || 1), t, "style on changed dark/own roof tint {t}"); }
+        // #1159: pale/iridescent aerial tints on pier sheds (cyan, teal, lilac) also take the building's roof tone.
+        for t in [colour(13, 8), colour(14, 1), colour(16, 0), colour(20, 0)] {
+            assert_eq!(roof_tint(t, || 42), roof_tint(3, || 42), "aerial roof tint {t} did not unify to building roof tone");
         }
         style(false);
     }
@@ -14910,6 +16455,32 @@ mod style_c_roofs {
         assert_eq!(style_c_deck(183, &b, 20.0, 1), deck);
         assert_eq!(style_c_deck(183, &b, 0.5, 8), deck, "a coarse box has no lip");
         assert_eq!(style_c_deck(14, &b, 0.5, 1), 14, "a dark roof is left");
+        style(false);
+    }
+
+    /// #1159: Style C foliage remaps pale mint (`t2`) and muddy dusty (`t8`/`t9`) aerial leaves into rich saturated greens
+    /// (`hue 6..=8`, `tone 5 | 6`) and lifts `GRASS` lawns off muted `OWN`; style off leaves every tint untouched.
+    #[test]
+    fn style_c_foliage_saturates_and_style_off_is_unchanged() {
+        style(false);
+        for t in 0..=255u8 {
+            assert_eq!(foliage_tint(t, false), t, "style off changed upper foliage tint {t}");
+            assert_eq!(foliage_tint(t, true), t, "style off changed lower foliage tint {t}");
+            assert_eq!(grass_tint(t), t, "style off changed grass tint {t}");
+        }
+        style(true);
+        assert_eq!(grass_tint(OWN), colour(6, 5));
+        for &(raw, lower, want_hue, want_tone) in &[
+            (colour(9, 2), false, 7, 5),  // pastel mint -> rich kelly leaf
+            (colour(10, 8), false, 7, 5), // dusty teal -> rich kelly leaf
+            (colour(10, 9), true, 7, 6),  // dusty dark lower crown -> deep forest
+            (colour(4, 8), false, 6, 5),  // muddy olive -> warm leaf green
+            (colour(7, 8), false, 7, 5),  // dusty kelly -> rich kelly
+            (colour(7, 6), false, 7, 6),  // dark leaf stays deep
+        ] {
+            let got = foliage_tint(raw, lower);
+            assert_eq!(got, colour(want_hue, want_tone), "foliage_tint({raw}, {lower})");
+        }
         style(false);
     }
 
@@ -14931,6 +16502,430 @@ mod style_c_roofs {
         let red = kind(PLASTER, colour(0, 4));
         assert_eq!(style_c_cap(red, &b, 0, 1), red, "coloured trim is left");
         style(false);
+    }
+
+    /// #1108: noisy flat roofs (both axis-aligned and 45°-rotated) snap to one single interior height
+    /// with a crisp 1-cell parapet ring on the outline and one uniform median aerial roof colour (with
+    /// Style C `roof_tint` still layering cleanly on top).
+    #[test]
+    fn fitted_flat_roof_snaps_to_single_height_with_crisp_parapet_and_uniform_tint() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 2, 8, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+        let mut tint = vec![grey(5); (tw * tw) as usize];
+
+        // Bldg 0: axis-aligned 12 m x 10 m flat roof at ~240 with drainage tilt, ±2 cell lidar noise,
+        // scalloped perimeter parapet, and mottled aerial greys.
+        for j in 6..26 {
+            for i in 4..28 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let noise = (((i * 7 + j * 13) % 5) - 2) as i16;
+                let tilt = ((i - 16) / 6) as i16;
+                let on_edge = i == 4 || i == 27 || j == 6 || j == 25;
+                top[k] = if on_edge { 246 + (i % 3) as i16 - 1 } else { 240 + noise + tilt };
+                tint[k] = grey((4 + ((i + j) % 5)) as u8);
+            }
+        }
+        // Bldg 1: 45-degree rotated square centered at (230, 160), half-diagonal 50, flat at ~320 with ±2 noise.
+        for j in 0..tw {
+            for i in 0..tw {
+                let cx = i * tstep + 2;
+                let cz = j * tstep + 2;
+                if (cx - 230).abs() + (cz - 160).abs() <= 50 {
+                    let k = (j * tw + i) as usize;
+                    cls[k] = BUILT | PAVEMENT;
+                    let noise = (((i * 11 + j * 3) % 5) - 2) as i16;
+                    top[k] = 320 + noise;
+                    tint[k] = grey((6 + ((i * 3 + j) % 4)) as u8);
+                }
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(&tint);
+        let bstyle = 32 | (30 << 8);
+        for (first, base) in [(0i32, 100i32), (4, 100)] {
+            for v in [first, 4, kind(PLASTER, WHITE) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            // Bldg 0: x=20..140, z=30..130
+            [20i32, 130, 3], [20, 30, 1], [140, 30, 1], [140, 130, 4 | 1],
+            // Bldg 1: 45° diamond around (230, 160)
+            [230, 110, 3], [280, 160, 1], [230, 210, 1], [180, 160, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        style(false);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
+        assert_eq!(roof_kind(0, 1), 1, "rotated bldg 1 must fit as Flat");
+        assert_eq!(roof_parapet(0, 0), footing(20, 80).0 - footing(21, 80).0, "reported rim matches the drawn one");
+        assert_eq!(roof_parapet(0, 2), -1, "no such building");
+
+        // 1. Interior flat facet of Bldg 0 is literally ONE height (zero terraced contours) and ONE tint.
+        let mut deck_heights = std::collections::BTreeSet::new();
+        let mut deck_kinds = std::collections::BTreeSet::new();
+        for z in 32..128 {
+            for x in 22..138 {
+                let h = footing(x, z).0 - 1;
+                deck_heights.insert(h);
+                if x % 5 == 0 && z % 5 == 0 {
+                    deck_kinds.insert(kind_single(x, h, z));
+                }
+            }
+        }
+        assert_eq!(deck_heights.len(), 1, "flat deck must have 1 distinct height, got {deck_heights:?}");
+        let deck_h = *deck_heights.iter().next().unwrap();
+        assert!((deck_h - 240).abs() <= 1, "flat deck height {deck_h} strayed from 240");
+        assert_eq!(deck_kinds.len(), 1, "flat roof must take one uniform median tint, got {deck_kinds:?}");
+        assert_eq!(material(*deck_kinds.iter().next().unwrap()), ROOFING);
+
+        // 2. Parapet ring sits strictly on the 1-cell outline (x=20, x=139, z=30, z=129) at one fixed height,
+        //    and drops immediately back to `deck_h` at 2 cells inward (x=21, x=138, z=31, z=128).
+        let parapet_h = footing(20, 80).0 - 1;
+        assert!(parapet_h >= deck_h + 3 && parapet_h <= deck_h + 10, "parapet {parapet_h} vs deck {deck_h}");
+        for z in 30..130 {
+            assert_eq!(footing(20, z).0 - 1, parapet_h, "west parapet at z={z}");
+            assert_eq!(footing(139, z).0 - 1, parapet_h, "east parapet at z={z}");
+        }
+        for x in 20..140 {
+            assert_eq!(footing(x, 30).0 - 1, parapet_h, "north parapet at x={x}");
+            assert_eq!(footing(x, 129).0 - 1, parapet_h, "south parapet at x={x}");
+        }
+        assert_eq!(footing(21, 80).0 - 1, deck_h, "parapet must not stray 2 cells inward");
+
+        // 3. 45-degree rotated Bldg 1 also has a single flat interior height + crisp diagonal parapet.
+        let mut rot_deck = std::collections::BTreeSet::new();
+        for z in 125i32..195 {
+            for x in 195i32..265 {
+                if (x - 230).abs() + (z - 160).abs() <= 44 {
+                    rot_deck.insert(footing(x, z).0 - 1);
+                }
+            }
+        }
+        assert_eq!(rot_deck.len(), 1, "rotated flat roof must have 1 interior height, got {rot_deck:?}");
+        let rot_h = *rot_deck.iter().next().unwrap();
+        // Diagonal parapet along NE edge (x - 230) + (160 - z) = 49 (probe.far ~= 0.71 <= 1.0).
+        let rot_rim = footing(255, 136).0 - 1;
+        assert_eq!(rot_rim, rot_h + 4, "45-degree parapet must follow diagonal outline cleanly");
+
+        // 4. Style C `roof_tint` still applies on top of fitted roofs.
+        let off_kind = kind_single(80, deck_h, 80);
+        style(true);
+        let on_kind = kind_single(80, deck_h, 80);
+        assert_eq!(material(on_kind), ROOFING);
+        assert_eq!(on_kind, kind(ROOFING, roof_tint((off_kind >> 8) as u8, || PACKS.with_borrow(|p| style_c_key(&p[0].buildings[0])))));
+        style(false);
+        clear();
+    }
+
+    /// #1108: noisy Gable, Hip, and Shed roofs fit clean analytical planes without 0.5 m stair-stepping
+    /// or lidar spikes, with gable/hip ridges snapped to the outline's long axis.
+    #[test]
+    fn fitted_pitched_gable_hip_and_shed_roofs_produce_clean_planes_without_jagged_noise() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 3, 12, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+
+        // Bldg 0 (Gable, long axis along z=20..140, short axis x=20..100, ridge at x=60, eave 180 -> ridge 204):
+        for j in 4..28 {
+            for i in 4..20 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let ideal = 204.0 - 0.6 * (wx - 60.0).abs();
+                let noise = (((i * 5 + j * 9) % 5) - 2) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        // Bldg 1 (Hip, long axis x=140..280 (hu=70), short axis z=20..100 (hv=40), eave 190 -> ridge 218):
+        for j in 4..20 {
+            for i in 28..56 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let wz = (j * tstep + 2) as f32 + 0.5;
+                let tv = (wz - 60.0).abs() / 40.0;
+                let tu = ((wx - 210.0).abs() - 30.0).max(0.0) / 40.0;
+                let ideal = 218.0 - 28.0 * tv.max(tu);
+                let noise = (((i * 3 + j * 11) % 3) - 1) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        // Bldg 2 (Shed, x=140..260, z=160..240, pure slope along x rising from 200 to 236):
+        for j in 32..48 {
+            for i in 28..52 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                let wx = (i * tstep + 2) as f32 + 0.5;
+                let ideal = 200.0 + 0.3 * (wx - 140.0);
+                let noise = (((i * 7 + j * 5) % 3) - 1) as f32;
+                top[k] = (ideal + noise).round() as i16;
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(vec![colour(2, 6); (tw * tw) as usize]);
+        let bstyle = 32 | (30 << 8) | (1 << 16);
+        for (first, base) in [(0i32, 100i32), (4, 100), (8, 100)] {
+            for v in [first, 4, kind(PLASTER, colour(3, 1)) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            [20i32, 140, 3], [20, 20, 1], [100, 20, 1], [100, 140, 4 | 1],
+            [140, 100, 3], [140, 20, 1], [280, 20, 1], [280, 100, 4 | 1],
+            [140, 240, 3], [140, 160, 1], [260, 160, 1], [260, 240, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+
+        assert_eq!(roof_kind(0, 0), 3, "bldg 0 must fit as Gable");
+        assert_eq!(roof_kind(0, 1), 4, "bldg 1 must fit as Hip");
+        assert_eq!(roof_kind(0, 2), 2, "bldg 2 must fit as Shed");
+
+        // Gable cross-section at z=80 rises monotonically to ridge x=60 and descends smoothly with step <= 1 cell!
+        let mut prev = footing(22, 80).0 - 1;
+        for x in 23..=59 {
+            let cur = footing(x, 80).0 - 1;
+            assert!(cur >= prev && cur - prev <= 1, "gable noise/step at x={x}: {prev} -> {cur}");
+            prev = cur;
+        }
+        assert!(prev >= 200, "gable ridge height {prev} too low");
+        // Ridge along z (long axis) stays perfectly level!
+        let ridge_h = footing(60, 40).0 - 1;
+        for z in 40..120 {
+            assert_eq!(footing(60, z).0 - 1, ridge_h, "gable ridge wavered along long axis at z={z}");
+        }
+
+        // Hip slopes smoothly along both u (ends) and v (sides) with zero jitter.
+        let mut prev_h = footing(142, 60).0 - 1;
+        for x in 143..=180 {
+            let cur = footing(x, 60).0 - 1;
+            assert!(cur >= prev_h && cur - prev_h <= 1, "hip end slope jitter at x={x}: {prev_h} -> {cur}");
+            prev_h = cur;
+        }
+        assert!(prev_h >= 214, "hip ridge height {prev_h} too low");
+
+        // Shed slopes monotonically along x and stays perfectly flat along z (snapped to principal axis).
+        let mut prev_s = footing(142, 200).0 - 1;
+        for x in 143..=258 {
+            let cur = footing(x, 200).0 - 1;
+            assert!(cur >= prev_s && cur - prev_s <= 1, "shed slope jitter at x={x}: {prev_s} -> {cur}");
+            prev_s = cur;
+        }
+        let s_mid = footing(200, 170).0 - 1;
+        for z in 170..230 {
+            assert_eq!(footing(200, z).0 - 1, s_mid, "shed cross-axis wavered at z={z}");
+        }
+        clear();
+    }
+
+    /// A one-roof `BAY1` pack for the fitter: a 16 m square building (x, z = 20..180, base 100) on a lot at
+    /// `ground` cells, its roof samples `tstep` apart and `roof(i, j)` high.
+    fn one_roof_pack(ground: i16, tstep: i32, roof: impl Fn(i32, i32) -> i16) -> Vec<u8> {
+        let (gw, gstep, tw) = (33i32, 10i32, 320 / tstep);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, 4, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(ground.to_le_bytes()); }
+        let built = |i: i32, j: i32| [i, j].iter().all(|&n| (20..180).contains(&(n * tstep + tstep / 2)));
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.extend(if built(i, j) { roof(i, j) } else { NONE }.to_le_bytes());
+            }
+        }
+        for j in 0..tw {
+            for i in 0..tw {
+                bytes.push(if built(i, j) { BUILT | PAVEMENT } else { PAVEMENT });
+            }
+        }
+        bytes.extend(vec![grey(8); (tw * tw) as usize]);
+        for v in [0, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, 35 | (32 << 8), 100] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for [x, z, l] in [[20i32, 180, 3], [20, 20, 1], [180, 20, 1], [180, 180, 4 | 1]] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+        bytes
+    }
+
+    fn load_pack(bytes: &[u8]) {
+        clear();
+        roofs(true);
+        style(false);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+    }
+
+    /// #1108: rendering lifts every roof to `ground + 22`, so a flat deck under that on a lot up to 0.6 m over
+    /// the building's base must not be fitted.
+    #[test]
+    fn fitted_flat_roof_never_needs_the_ground_clearance_lift() {
+        load_pack(&one_roof_pack(106, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 0, "a deck at 122 over ground at 106 would be drawn at 128");
+        load_pack(&one_roof_pack(106, 5, |_, _| 128));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 128 clears the same lot");
+        assert_eq!(footing(100, 100).0 - 1, 128);
+        load_pack(&one_roof_pack(100, 5, |_, _| 122));
+        assert_eq!(roof_kind(0, 0), 1, "a deck at 122 clears a lot at the base");
+        assert_eq!(footing(100, 100).0 - 1, 122);
+        clear();
+    }
+
+    /// #1108: a rooftop box qualifies by its size in metres, so at 1 m sample spacing four samples are enough.
+    #[test]
+    fn fitted_rooftop_box_qualifies_by_size_at_one_metre_spacing() {
+        load_pack(&one_roof_pack(100, 10, |i, j| if (6..8).contains(&i) && (6..8).contains(&j) { 316 } else { 300 }));
+        assert_eq!(roof_kind(0, 0), 1, "the roof must fit as Flat");
+        assert_eq!(roof_boxes_count(0), 1, "a 2 m square, 1.6 m tall box must be kept");
+        assert_eq!(footing(70, 70).0 - 1, 316);
+        clear();
+    }
+
+    /// #1108: clean rooftop boxes (>= 1.0 m tall and >= 1.5 x 1.5 m) stay well-formed while smaller
+    /// clutter (< 1.5 x 1.5 m or < 1.0 m) is dropped; high-residual roofs fall back cleanly; and
+    /// `BAYC` pre-cooking preserves fitted roofs and boxes bit-for-bit.
+    #[test]
+    fn fitted_rooftop_boxes_fallback_and_bayc_roundtrip() {
+        let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
+        let mut bytes = Vec::new();
+        for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 2, 8, 0, 0] {
+            bytes.extend(v.to_le_bytes());
+        }
+        for _ in 0..(gw * gw) { bytes.extend(100i16.to_le_bytes()); }
+        let mut top = vec![NONE; (tw * tw) as usize];
+        let mut cls = vec![PAVEMENT; (tw * tw) as usize];
+
+        // Bldg 0: 16 m x 16 m flat commercial roof at 300 (x=20..180, z=20..180, i=4..36, j=4..36):
+        // - Kept penthouse box: 2.5 m x 2.5 m (i=10..15, j=10..15) at 322 (+2.2 m) with ±1 noise.
+        // - Dropped small vent: 1.0 m x 1.0 m (i=24..26, j=10..12) at 315 (+1.5 m, too narrow).
+        // - Dropped low skylight: 2.0 m x 2.0 m (i=24..28, j=22..26) at 306 (+0.6 m, too short).
+        for j in 4..36 {
+            for i in 4..36 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                top[k] = if (10..15).contains(&i) && (10..15).contains(&j) {
+                    322 + ((i + j) % 3 - 1) as i16
+                } else if (24..26).contains(&i) && (10..12).contains(&j) {
+                    315
+                } else if (24..28).contains(&i) && (22..26).contains(&j) {
+                    306
+                } else {
+                    300 + ((i * 3 + j) % 3 - 1) as i16
+                };
+            }
+        }
+        // Bldg 1: irregular multi-level turret/mansard complex (x=200..300, z=20..120, i=40..60, j=4..24)
+        // with three distinct terraces (240 / 310 / 390) -> must fall back to `Scan`!
+        for j in 4..24 {
+            for i in 40..60 {
+                let k = (j * tw + i) as usize;
+                cls[k] = BUILT | PAVEMENT;
+                top[k] = if i < 47 { 240 } else if i < 54 { 310 } else { 390 };
+            }
+        }
+        for t in top { bytes.extend(t.to_le_bytes()); }
+        bytes.extend(&cls);
+        bytes.extend(vec![grey(8); (tw * tw) as usize]);
+        let bstyle = 35 | (32 << 8);
+        for (first, base) in [(0i32, 100i32), (4, 100)] {
+            for v in [first, 4, kind(CONCRETE, grey(5)) as i32, kind(PLASTER, WHITE) as i32, bstyle, base] {
+                bytes.extend(v.to_le_bytes());
+            }
+        }
+        for [x, z, l] in [
+            [20i32, 180, 3], [20, 20, 1], [180, 20, 1], [180, 180, 4 | 1],
+            [200, 120, 3], [200, 20, 1], [300, 20, 1], [300, 120, 4 | 1],
+        ] {
+            for v in [x, z, l] { bytes.extend(v.to_le_bytes()); }
+        }
+
+        clear();
+        roofs(true);
+        let at = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+        assert_eq!(load(), 1);
+
+        assert_eq!(roof_kind(0, 0), 1, "bldg 0 must fit as Flat");
+        assert_eq!(roof_boxes_count(0), 1, "exactly 1 large penthouse box must be kept");
+        assert_eq!(roof_kind(0, 1), 0, "multi-tier irregular bldg 1 must fall back to Scan");
+
+        // Kept penthouse box is uniformly flat at ~322 with crisp wall sides (CONCRETE), not shingles!
+        let mut box_heights = std::collections::BTreeSet::new();
+        for z in 52..73 {
+            for x in 52..73 {
+                box_heights.insert(footing(x, z).0 - 1);
+            }
+        }
+        assert_eq!(box_heights.len(), 1, "rooftop penthouse box top must be 1 clean height, got {box_heights:?}");
+        let bh = *box_heights.iter().next().unwrap();
+        assert!((bh - 322).abs() <= 1, "penthouse box height {bh} expected ~322");
+        assert_eq!(material(kind_single(55, 310, 55)), CONCRETE, "penthouse vertical side wall must stay building wall material");
+
+        // Small vent (1.0 x 1.0 m at x=125, z=55) and low skylight (+0.6 m at x=130, z=120) are dropped to flat deck (300).
+        let deck_h = footing(100, 100).0 - 1;
+        assert_eq!(footing(125, 55).0 - 1, deck_h, "small < 1.5 m vent must be dropped");
+        assert_eq!(footing(130, 120).0 - 1, deck_h, "low < 1.0 m skylight must be dropped");
+
+        // Fallback Bldg 1 preserves all three terrace levels untouched.
+        assert_eq!(footing(215, 70).0 - 1, 240);
+        assert_eq!(footing(252, 70).0 - 1, 310);
+        assert_eq!(footing(285, 70).0 - 1, 390);
+
+        // BAYC pre-cook round-trip preserves FittedRoof + RoofBox identically!
+        let at_c = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at_c, bytes.len()) };
+        let clen = cook(false);
+        assert!(clen > 128, "cook must succeed");
+        let cooked = unsafe { std::slice::from_raw_parts(cooked_ptr(), clen as usize) }.to_vec();
+        clear();
+        let at2 = room(cooked.len());
+        unsafe { std::ptr::copy_nonoverlapping(cooked.as_ptr(), at2, cooked.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 1);
+        assert_eq!(roof_boxes_count(0), 1);
+        assert_eq!(roof_kind(0, 1), 0);
+        assert_eq!(footing(60, 60).0 - 1, bh);
+        assert_eq!(footing(20, 100).0 - 1, deck_h + 4);
+        assert_eq!(footing(125, 55).0 - 1, deck_h);
+
+        // `bay_roofs(0)` disables fitting cleanly.
+        clear();
+        roofs(false);
+        let at3 = room(bytes.len());
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at3, bytes.len()) };
+        assert_eq!(load(), 1);
+        assert_eq!(roof_kind(0, 0), 0, "roofs(false) must leave all buildings in Scan mode");
+        assert_eq!(roof_boxes_count(0), 0);
+        roofs(true);
+        clear();
     }
 }
 

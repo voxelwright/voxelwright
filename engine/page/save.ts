@@ -83,13 +83,32 @@ export type IntroRecord = { state: 'unseen' } | { state: 'skipped'; stage: strin
 /** The loading sequence the player chose (#710). */
 export interface LoaderRecord { id: string }
 
-/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710). */
+/**
+ * The player's unified in-game money balance (#1087): credited by deliveries and spent on
+ * delivery upgrades, garage services, and Auto Stores.
+ */
+export interface MoneyRecord {
+  /** Current spendable balance in dollars (finite, >= 0, rounded to cents). */
+  balance: number
+  /** Cumulative lifetime earnings in dollars (finite, >= 0). */
+  earned: number
+  /** Cumulative lifetime spend in dollars (finite, >= 0). */
+  spent: number
+}
+
+/** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710); money — money.ts (#1087). */
+/** A car bought at an Auto Store: the model, the coat it was bought in (none: as it comes) and when. */
+export interface OwnedCarRecord { model: string; respray?: Respray; bought: number }
+/** The player's bought cars (owner: auto-stores.ts); the Valet marks them. */
+export interface OwnedRecord { cars: OwnedCarRecord[] }
 export interface Records {
+  owned: OwnedRecord
   place: PlaceRecord
   car: CarRecord
   visit: VisitRecord
   intro: IntroRecord
   loader: LoaderRecord
+  money: MoneyRecord
 }
 export type RecordName = keyof Records
 
@@ -122,10 +141,14 @@ export const PREFS = {
   'vw.uiFinish': 'realm-ui.ts',
   'vw.keybinds.v1': 'actions.ts',
   'vw.cuesRetired.v1': 'play-hud.ts',
+  'vw.enteredVehicle.v1': 'hud-enter.ts',
   'vw.uiAccess.v1': 'realm-ui.ts',
   'vw.mousePrefs.v1': 'input.ts',
   'vw.shooterPrefs.v1': 'hud-shell.ts',
   'vw.experimentalTools.v1': 'hud-shell.ts',
+  'vw.experimentalDriverCam.v1': 'hud-shell.ts',
+  'vw.speedUnit': 'hud-shell.ts',
+  'vw.showSpeedo': 'hud-shell.ts',
   'vw.audioPrefs.v1': 'sound/audio-prefs.ts',
 } as const
 export type PrefKey = keyof typeof PREFS
@@ -202,12 +225,15 @@ const isCarKind = (c: unknown): c is CarKind => {
 const INTRO_STATES = new Set(['unseen', 'skipped', 'completed'])
 
 /** Each typed record's check: data from storage or another tab is unknown until it passes. */
+const isOwnedCar = (c: unknown): c is OwnedCarRecord => obj(c) && str(c.model, 64) && finite(c.bought) && (c.respray === undefined || isRespray(c.respray))
 const CHECKS: { [K in RecordName]: (v: unknown) => v is Records[K] } = {
+  owned: (v): v is OwnedRecord => obj(v) && Array.isArray(v.cars) && v.cars.length <= 64 && v.cars.every(isOwnedCar),
   place: (v): v is PlaceRecord => isPose(v) && isPinned(v as unknown as Record<string, unknown>),
   car: (v): v is CarRecord => obj(v) && isCarKind(v.car) && isPose(v.pose) && finite(v.left) && isPinned(v),
   visit: (v): v is VisitRecord => obj(v) && finite(v.first) && finite(v.last) && Number.isInteger(v.count) && (v.count as number) >= 0,
   intro: (v): v is IntroRecord => obj(v) && typeof v.state === 'string' && INTRO_STATES.has(v.state) && (v.state !== 'skipped' || str(v.stage, 64)),
   loader: (v): v is LoaderRecord => obj(v) && str(v.id, 64),
+  money: (v): v is MoneyRecord => obj(v) && finite(v.balance) && (v.balance as number) >= 0 && finite(v.earned) && (v.earned as number) >= 0 && finite(v.spent) && (v.spent as number) >= 0,
 }
 const isRecordName = (n: string): n is RecordName => Object.hasOwn(CHECKS, n)
 const PREF = 'pref:'

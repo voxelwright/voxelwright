@@ -2,10 +2,11 @@
 // (test/sf-look.mjs), its hills in the sun (test/sf-terraces.mjs), the Style C day sky against the artbook (test/style-c-sky.mjs), its memory on a phone (test/stress-memory.mjs --guard), its footprint in WebKit as an iPhone
 // counts it (test/webkit-footprint.mjs --guard, skipped off macOS), downtown driving/pile-up soak
 // (test/drive-soak.mjs --guard), the junction graph races use (test/junction-release.mjs), every course's grid on the
-// carriageway (test/racing-grid.mjs), seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
+// carriageway (test/racing-grid.mjs), the Golden Gate driven end to end and closed at both ends (test/golden-gate.mjs),
+// seeded chaos soak (test/chaos-soak.mjs --guard --seeds 3 --minutes 4),
 // downtown preset scenarios (test/scenarios.mjs --all), the realm played and judged as a player would (test/play-gate.mjs),
 // and its loader (test/sf-loader.mjs).
-// Arguments go to test/sf.mjs; test/sf-look.mjs is given `--headed` alone (run it by itself for its own flags).
+// Arguments go to test/sf.mjs. The other steps share the selected build folder.
 // `--only a,b` selects specific steps. `--changed` runs only what covers the branch's change against origin/main,
 // uncommitted files too (test/changed.mjs says which and why; `--list` only says), and names the closer checks of the
 // realm's parts it concerns (test/sf-boards.mjs and its kind), which this does not run. For iterating: run everything
@@ -13,6 +14,7 @@
 //
 //   npm run sf [-- --changed [--base <ref>] [--list]] [-- --only sf-drive,sf-chaos,sf-webkit,sf-scenarios,sf-play,sf-style-c] [-- <test/sf.mjs's own flags>]
 import { spawnSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import { arg, has, here, parseOnly } from './kit.mjs'
 import { pick } from './changed.mjs'
 
@@ -26,6 +28,8 @@ const STEPS = [
   ['sf', 'sf'],
   ['sf-junctions', 'junction-release'],
   ['sf-grid', 'racing-grid'],
+  ['sf-golden-gate', 'golden-gate'],
+  ['sf-recovery', 'sf-recovery'],
   ['sf-look', 'sf-look'],
   ['sf-terraces', 'sf-terraces'],
   ['sf-style-c', 'style-c-sky'],
@@ -66,8 +70,17 @@ if (run.includes('sf') && node('test/sf.mjs', passed) !== 0) process.exit(1)
 if (run.includes('sf-junctions') && node('test/junction-release.mjs', distArgs) !== 0) process.exit(1)
 // Every course's grid on the carriageway (#704): the street's grid judged by the city's own kerbs and parking.
 if (run.includes('sf-grid') && node('test/racing-grid.mjs', distArgs) !== 0) process.exit(1)
+// The Golden Gate in the world's cells (#1120): its lanes plaza to Marin and back, its rails, the closed Marin end and
+// Toll Plaza mouths, the ground under its south approach.
+if (run.includes('sf-golden-gate') && node('test/golden-gate.mjs', distArgs) !== 0) process.exit(1)
+let built = run.includes('sf') || has('no-build')
+if (run.includes('sf-recovery')) {
+  const dist = resolve(here, distVal ?? 'dist-sf')
+  if (!built && node('sf/build.mjs', ['--out', dist, '--fresh-out']) !== 0) process.exit(1)
+  if (node('test/sf-recovery.mjs', distArgs) !== 0) process.exit(1)
+  built = true
+}
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
-const built = run.includes('sf') || has('no-build')
 if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', distArgs) !== 0) process.exit(1)
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // A street on a hill in the afternoon sun is one slope, not a stair of dark lines (#704), on the same folder.

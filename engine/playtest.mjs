@@ -57,7 +57,7 @@ export class PlaytestDriver {
         pose: { ...e.pose },
         onFoot: e.me.on,
         foot: e.me.feet,
-        riding: r ? { id: r.id, name: r.name, where: e.alive.where(r), telemetry: e.alive.telemetry, dents: e.alive.damage(r)?.dents?.length ?? 0 } : null,
+        riding: r ? { id: r.id, name: r.name, where: e.alive.where(r), telemetry: e.alive.telemetry, dents: e.alive.damage(r)?.impactCount ?? 0 } : null,
         tool: e.tool,
         bodies: e.bodies,
         burning: e.burning,

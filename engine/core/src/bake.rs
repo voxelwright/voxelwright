@@ -114,6 +114,7 @@ pub struct BakeMetrics {
 pub struct BakeBuf {
     pub verts: Vec<f32>,
     pub indices: Vec<u32>,
+    pub tri_kinds: Vec<u16>,
     pub uvs: Vec<f32>,
     pub vnormals: Vec<f32>,
     pub tex_rgba: Vec<u8>,
@@ -1087,6 +1088,535 @@ fn corner_openness(sum: &[i32], pw: usize, pd: usize, pad: usize, cx: usize, cy:
 }
 
 // ── Main Rust baker entry point ─────────────────────────────────────────────
+
+/// Output of `pose_selected_mesh`: posed vertices & rest-grid size without 2.5 cm fine voxelization (#1213).
+pub struct PoseOutput {
+    pub size: [usize; 3],
+    pub posed_verts: Vec<f32>,
+    pub normal_axes: [[f32; 3]; 3],
+    pub metrics: BakeMetrics,
+}
+
+/// Output of `voxelize_coarse_mesh`: direct 10 cm coarse voxel core (`Body.cells`, #1213).
+pub struct CoarseCoreOutput {
+    pub size: [usize; 3],
+    pub cells: Vec<u16>,
+    pub filled: usize,
+    pub leaky: bool,
+    pub components_before: usize,
+    pub components_after: usize,
+    pub dropped_cells: usize,
+}
+
+/// Poses and fits a source mesh into the fine rest coordinate frame without rasterizing 2.5 cm fine voxels (#1213).
+pub(crate) fn pose_selected_mesh(
+    verts: &[f32], indices: &[u32], spec: &BakeSpec, largest_only: bool,
+) -> Option<PoseOutput> {
+    let (posed, size, raw_tall_ratio, raw_wide_ratio, yaw_deg, front_was_plus, normal_axes) =
+        pose_and_fit(verts, indices, spec)?;
+    let (mut dropped_slivers, mut bad_edges) = (0, 0);
+    if largest_only {
+        let largest = crate::hero_topology::largest_component(&posed, indices)?;
+        (dropped_slivers, bad_edges) = (largest.dropped_slivers, largest.bad_edges);
+    }
+    let metrics = BakeMetrics {
+        raw_tall_ratio,
+        raw_wide_ratio,
+        final_tall_ratio: if spec.fit_tall > 0.0 { spec.fit_tall } else { raw_tall_ratio },
+        final_wide_ratio: if spec.fit_wide > 0.0 { spec.fit_wide } else { raw_wide_ratio },
+        yaw_deg,
+        front_was_plus,
+        leaky: false,
+        filled: 0,
+        surface_corners: 0,
+        median_off: 0.0,
+        p95_off: 0.0,
+        sides_alike: 1.0,
+        dropped_slivers,
+        bad_edges,
+    };
+    Some(PoseOutput {
+        size,
+        posed_verts: posed,
+        normal_axes,
+        metrics,
+    })
+}
+
+/// Directly voxelizes a triangle mesh onto the 10 cm coarse core grid (`Body.cells`, #1213),
+/// bypassing 2.5 cm fine voxelization and smooth-surface fairing.
+///
+/// Each input vertex `v` is mapped to coarse cell coordinates via `v * scale + offset`.
+/// Rasterizes at 2x sub-coarse resolution (5 cm) using exact triangle-AABB overlap, extracts
+/// a watertight interior solid, optionally symmetrizes across Z, downsamples to 10 cm cells
+/// with per-triangle surface kinds (`MAT_GLASS` preserved for windscreen/window checks),
+/// and enforces a single 6-connected component.
+pub(crate) fn voxelize_coarse_mesh(
+    verts: &[f32],
+    indices: &[u32],
+    tri_kinds: &[u16],
+    size: [usize; 3],
+    scale: f32,
+    offset: [f32; 3],
+    mirror_z_coarse: f32,
+    symmetrize: bool,
+    single_component: bool,
+    hollow_cabin: bool,
+    paint_kind: u16,
+    interior_kind: u16,
+) -> Option<CoarseCoreOutput> {
+    const MAT_GLASS: u16 = 11;
+    const MAX_COARSE_CELLS: usize = 262_144;
+    let [cw, ch, cd] = size;
+    let n_coarse = cw.checked_mul(ch)?.checked_mul(cd)?;
+    if n_coarse == 0 || n_coarse > MAX_COARSE_CELLS {
+        return None;
+    }
+    let v_count = verts.len() / 3;
+    let t_count = indices.len() / 3;
+    if v_count < 3 || t_count < 1 || !scale.is_finite() || scale <= 0.0 || !offset.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let use_kinds = tri_kinds.len() >= t_count;
+    let fallback_kind = if paint_kind != 0 { paint_kind } else { 12 | (5 << 8) | 128 };
+    let inner_kind = if interior_kind != 0 { interior_kind } else { fallback_kind };
+
+    // 1. Exact triangle-AABB rasterization onto 2x sub-coarse grid (5 cm sub-cells).
+    let gw = cw * 2;
+    let gh = ch * 2;
+    let gd = cd * 2;
+    let gn = gw.checked_mul(gh)?.checked_mul(gd)?;
+    let mut shell = vec![0u8; gn];
+    let mut shell_kind = vec![0u16; gn];
+    let mut shell_glass = vec![0u16; gn];
+    let mut shell_nonglass = vec![0u8; gn];
+
+    let s2 = scale * 2.0;
+    let ox2 = offset[0] * 2.0;
+    let oy2 = offset[1] * 2.0;
+    let oz2 = offset[2] * 2.0;
+
+    for t in 0..t_count {
+        let i0 = indices[t * 3] as usize;
+        let i1 = indices[t * 3 + 1] as usize;
+        let i2 = indices[t * 3 + 2] as usize;
+        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
+            return None;
+        }
+        let a = [verts[i0 * 3] * s2 + ox2, verts[i0 * 3 + 1] * s2 + oy2, verts[i0 * 3 + 2] * s2 + oz2];
+        let b = [verts[i1 * 3] * s2 + ox2, verts[i1 * 3 + 1] * s2 + oy2, verts[i1 * 3 + 2] * s2 + oz2];
+        let c = [verts[i2 * 3] * s2 + ox2, verts[i2 * 3 + 1] * s2 + oy2, verts[i2 * 3 + 2] * s2 + oz2];
+        if !(a[0].is_finite() && a[1].is_finite() && a[2].is_finite()
+            && b[0].is_finite() && b[1].is_finite() && b[2].is_finite()
+            && c[0].is_finite() && c[1].is_finite() && c[2].is_finite())
+        {
+            return None;
+        }
+        let min_x = a[0].min(b[0]).min(c[0]);
+        let max_x = a[0].max(b[0]).max(c[0]);
+        let min_y = a[1].min(b[1]).min(c[1]);
+        let max_y = a[1].max(b[1]).max(c[1]);
+        let min_z = a[2].min(b[2]).min(c[2]);
+        let max_z = a[2].max(b[2]).max(c[2]);
+        if max_x < 0.0 || min_x >= gw as f32 || max_y < 0.0 || min_y >= gh as f32 || max_z < 0.0 || min_z >= gd as f32 {
+            continue;
+        }
+        let x0 = (min_x.floor().max(0.0) as usize).min(gw - 1);
+        let x1 = (max_x.floor().max(0.0) as usize).min(gw - 1);
+        let y0 = (min_y.floor().max(0.0) as usize).min(gh - 1);
+        let y1 = (max_y.floor().max(0.0) as usize).min(gh - 1);
+        let z0 = (min_z.floor().max(0.0) as usize).min(gd - 1);
+        let z1 = (max_z.floor().max(0.0) as usize).min(gd - 1);
+
+        let tk = if use_kinds && tri_kinds[t] != 0 { tri_kinds[t] } else { fallback_kind };
+        let is_glass = (tk & 15) == MAT_GLASS;
+
+        if x0 == x1 && y0 == y1 && z0 == z1 {
+            let idx = (y0 * gd + z0) * gw + x0;
+            shell[idx] = 1;
+            if is_glass {
+                shell_glass[idx] = tk;
+            } else {
+                shell_nonglass[idx] = 1;
+                if shell_kind[idx] == 0 {
+                    shell_kind[idx] = tk;
+                }
+            }
+            continue;
+        }
+        for y in y0..=y1 {
+            let cy = y as f32 + 0.5;
+            for z in z0..=z1 {
+                let cz = z as f32 + 0.5;
+                let row = (y * gd + z) * gw;
+                for x in x0..=x1 {
+                    let idx = row + x;
+                    let already = shell[idx] != 0 && ((is_glass && shell_glass[idx] != 0) || (!is_glass && shell_nonglass[idx] != 0));
+                    if already {
+                        continue;
+                    }
+                    if tri_overlaps_box(a, b, c, [x as f32 + 0.5, cy, cz], 0.5) {
+                        shell[idx] = 1;
+                        if is_glass {
+                            shell_glass[idx] = tk;
+                        } else {
+                            shell_nonglass[idx] = 1;
+                            if shell_kind[idx] == 0 {
+                                shell_kind[idx] = tk;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Watertight solid extraction on the 5 cm sub-grid (with leaky-mesh fallback).
+    let air_raw = flood_outside_air(&shell, gw, gh, gd);
+    let mut solid_raw_count = 0usize;
+    for i in 0..gn {
+        if shell[i] != 0 || air_raw[i] == 0 {
+            solid_raw_count += 1;
+        }
+    }
+    let whole = visibility_hull(&shell, gw, gh, gd);
+    let whole_count = whole.iter().filter(|&&v| v != 0).count();
+    let leaky = solid_raw_count * 5 < whole_count * 4;
+
+    let mut solid_sub = vec![0u8; gn];
+    if leaky {
+        let closed = close_6(&whole, gw, gh, gd);
+        let air_closed = flood_outside_air(&closed, gw, gh, gd);
+        for i in 0..gn {
+            if whole[i] != 0 || air_closed[i] == 0 {
+                solid_sub[i] = 1;
+            }
+        }
+    } else {
+        for i in 0..gn {
+            if shell[i] != 0 || air_raw[i] == 0 {
+                solid_sub[i] = 1;
+            }
+        }
+    }
+
+    // 3. Optional L/R symmetrization across Z.
+    // `mirror_z_coarse` is the mesh's Z symmetry plane in 10 cm coarse cells (<= 0 defaults to `cd / 2`).
+    // In 5 cm sub-cells, sub-cell `z` (center `z + 0.5`) reflects to `mz = round(mirror_z_coarse * 4) - 1 - z`.
+    if symmetrize {
+        let mirror_sum: isize = if mirror_z_coarse.is_finite() && mirror_z_coarse > 0.0 {
+            (mirror_z_coarse * 4.0).round() as isize
+        } else {
+            gd as isize
+        };
+        let half_z = ((mirror_sum / 2).max(0) as usize).min(gd);
+        let orig = solid_sub.clone();
+        for y in 0..gh {
+            for z in 0..half_z {
+                let mz_i = mirror_sum - 1 - z as isize;
+                if mz_i < 0 || (mz_i as usize) >= gd {
+                    continue;
+                }
+                let mz = mz_i as usize;
+                let row = (y * gd + z) * gw;
+                let mrow = (y * gd + mz) * gw;
+                for x in 0..gw {
+                    let a = orig[row + x];
+                    let b = orig[mrow + x];
+                    if a != b {
+                        let mut sup = a + b;
+                        if x > 0 {
+                            sup += orig[row + x - 1] + orig[mrow + x - 1];
+                        }
+                        if x + 1 < gw {
+                            sup += orig[row + x + 1] + orig[mrow + x + 1];
+                        }
+                        let v = if sup >= 3 { 1 } else { 0 };
+                        solid_sub[row + x] = v;
+                        solid_sub[mrow + x] = v;
+                    }
+                    if shell[row + x] != shell[mrow + x] {
+                        let sv = if solid_sub[row + x] != 0 { 1 } else { 0 };
+                        shell[row + x] = sv;
+                        shell[mrow + x] = sv;
+                    }
+                    if shell_kind[row + x] == 0 && shell_kind[mrow + x] != 0 {
+                        shell_kind[row + x] = shell_kind[mrow + x];
+                    } else if shell_kind[mrow + x] == 0 && shell_kind[row + x] != 0 {
+                        shell_kind[mrow + x] = shell_kind[row + x];
+                    }
+                    if shell_glass[row + x] == 0 && shell_glass[mrow + x] != 0 {
+                        shell_glass[row + x] = shell_glass[mrow + x];
+                    } else if shell_glass[mrow + x] == 0 && shell_glass[row + x] != 0 {
+                        shell_glass[mrow + x] = shell_glass[row + x];
+                    }
+                    if shell_nonglass[row + x] == 0 && shell_nonglass[mrow + x] != 0 {
+                        shell_nonglass[row + x] = shell_nonglass[mrow + x];
+                    } else if shell_nonglass[mrow + x] == 0 && shell_nonglass[row + x] != 0 {
+                        shell_nonglass[mrow + x] = shell_nonglass[row + x];
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Downsample 2x2x2 sub-cells (5 cm) -> 10 cm coarse cells `[cw, ch, cd]`.
+    let mut cells = vec![0u16; n_coarse];
+    let mut coarse_shell = vec![0u8; n_coarse];
+    for cy in 0..ch {
+        for cz in 0..cd {
+            for cx in 0..cw {
+                let mut n_solid = 0u8;
+                let mut n_shell = 0u8;
+                let mut n_glass = 0u8;
+                let mut n_nonglass = 0u8;
+                let mut glass_k = 0u16;
+                let mut kinds_arr = [0u16; 8];
+                let mut kinds_len = 0usize;
+                for dy in 0..2 {
+                    for dz in 0..2 {
+                        let base = ((cy * 2 + dy) * gd + (cz * 2 + dz)) * gw + cx * 2;
+                        for dx in 0..2 {
+                            let idx = base + dx;
+                            if solid_sub[idx] != 0 {
+                                n_solid += 1;
+                            }
+                            if shell[idx] != 0 {
+                                n_shell += 1;
+                            }
+                            if shell_glass[idx] != 0 {
+                                n_glass += 1;
+                                if glass_k == 0 {
+                                    glass_k = shell_glass[idx];
+                                }
+                            }
+                            if shell_nonglass[idx] != 0 {
+                                n_nonglass += 1;
+                                if shell_kind[idx] != 0 && kinds_len < 8 {
+                                    kinds_arr[kinds_len] = shell_kind[idx];
+                                    kinds_len += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if n_solid >= 2 || (n_solid >= 1 && n_shell >= 1) {
+                    let chosen = if n_glass > 0 && n_glass >= n_nonglass {
+                        glass_k
+                    } else if kinds_len > 0 {
+                        // Deterministic mode among non-glass surface kinds (lowest kind breaks ties).
+                        let mut best_k = kinds_arr[0];
+                        let mut best_c = 0usize;
+                        for i in 0..kinds_len {
+                            let k = kinds_arr[i];
+                            let mut c = 0usize;
+                            for j in 0..kinds_len {
+                                if kinds_arr[j] == k {
+                                    c += 1;
+                                }
+                            }
+                            if c > best_c || (c == best_c && k < best_k) {
+                                best_c = c;
+                                best_k = k;
+                            }
+                        }
+                        best_k
+                    } else if n_shell > 0 {
+                        fallback_kind
+                    } else {
+                        inner_kind
+                    };
+                    let cidx = (cy * cd + cz) * cw + cx;
+                    cells[cidx] = chosen;
+                    if n_shell > 0 {
+                        coarse_shell[cidx] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 4b. Optional hollow-cabin pass: removes strictly deep interior steel cells in the passenger
+    // greenhouse while keeping a 2-cell (20 cm) outer shell (Chebyshev distance <= 2 from air),
+    // every cell touched directly by the exterior mesh (`coarse_shell`, so recessed bumpers and
+    // pockets stay backed on cuts, #1228), a 2-cell (20 cm) lower floor/chassis pan, and a front
+    // powertrain block so vehicle mass, CoM height, and front/rear suspension pitch balance stay
+    // realistic instead of turning the greenhouse into solid steel (#1213).
+    if hollow_cabin {
+        let mut min_y = ch;
+        let mut max_y = 0usize;
+        for cy in 0..ch {
+            let y_off = cy * cw * cd;
+            for idx in y_off..(y_off + cw * cd) {
+                if cells[idx] != 0 {
+                    min_y = min_y.min(cy);
+                    max_y = max_y.max(cy);
+                }
+            }
+        }
+        if min_y < max_y {
+            let span_y = max_y - min_y;
+            let eng_x0 = ((cw as f32) * 0.62).floor() as usize;
+            let eng_y1 = min_y + ((span_y as f32) * 0.50).floor() as usize;
+            let mid_z = if mirror_z_coarse.is_finite() && mirror_z_coarse > 0.0 {
+                mirror_z_coarse
+            } else {
+                cd as f32 * 0.5
+            };
+            let eng_half_z = (cd as f32) * 0.24;
+            let orig_cells = cells.clone();
+            let sy = cw * cd;
+            for cy in (min_y + 2)..ch {
+                for cz in 0..cd {
+                    let in_eng_z = ((cz as f32 + 0.5) - mid_z).abs() <= eng_half_z;
+                    for cx in 0..cw {
+                        let idx = cy * sy + cz * cw + cx;
+                        if orig_cells[idx] == 0 {
+                            continue;
+                        }
+                        if coarse_shell[idx] != 0 {
+                            continue;
+                        }
+                        if cx >= eng_x0 && cy <= eng_y1 && in_eng_z {
+                            continue;
+                        }
+                        // Keep a 2-cell (20 cm) wall around outside air (Chebyshev distance <= 2)
+                        // and a 1-cell backing layer behind any mesh-touched cell (`coarse_shell`,
+                        // Chebyshev distance <= 1) so exterior mesh vertices stepping inward along
+                        // `-n` (`heroBackingStep`), including recessed bumpers and license pockets,
+                        // always hit solid core cells and never vanish on a cut (#1228).
+                        let mut exposed = cx < 2 || cx + 2 >= cw || cy < 2 || cy + 2 >= ch || cz < 2 || cz + 2 >= cd;
+                        if !exposed {
+                            'nb: for dy in -2isize..=2 {
+                                let ny = (cy as isize + dy) as usize;
+                                for dz in -2isize..=2 {
+                                    let nz = (cz as isize + dz) as usize;
+                                    let row = ny * sy + nz * cw;
+                                    let near_yz = dy.abs() <= 1 && dz.abs() <= 1;
+                                    for dx in -2isize..=2 {
+                                        let nx = (cx as isize + dx) as usize;
+                                        let nidx = row + nx;
+                                        if orig_cells[nidx] == 0 || (near_yz && dx.abs() <= 1 && coarse_shell[nidx] != 0) {
+                                            exposed = true;
+                                            break 'nb;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if exposed {
+                            continue;
+                        }
+                        cells[idx] = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. 6-connected component analysis; keep largest component when `single_component` is set.
+    let mut comp = vec![0u32; n_coarse];
+    let mut queue = Vec::with_capacity(n_coarse / 4);
+    let mut comp_sizes: Vec<usize> = Vec::new();
+    let stride_y = cw * cd;
+    for start in 0..n_coarse {
+        if cells[start] == 0 || comp[start] != 0 {
+            continue;
+        }
+        let cid = (comp_sizes.len() + 1) as u32;
+        comp[start] = cid;
+        queue.clear();
+        queue.push(start);
+        let mut head = 0usize;
+        while head < queue.len() {
+            let cur = queue[head];
+            head += 1;
+            let cy = cur / stride_y;
+            let rem = cur - cy * stride_y;
+            let cz = rem / cw;
+            let cx = rem - cz * cw;
+            if cx > 0 {
+                let nb = cur - 1;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+            if cx + 1 < cw {
+                let nb = cur + 1;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+            if cz > 0 {
+                let nb = cur - cw;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+            if cz + 1 < cd {
+                let nb = cur + cw;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+            if cy > 0 {
+                let nb = cur - stride_y;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+            if cy + 1 < ch {
+                let nb = cur + stride_y;
+                if cells[nb] != 0 && comp[nb] == 0 {
+                    comp[nb] = cid;
+                    queue.push(nb);
+                }
+            }
+        }
+        comp_sizes.push(queue.len());
+    }
+
+    let components_before = comp_sizes.len();
+    let mut dropped_cells = 0usize;
+    let mut components_after = components_before;
+    if single_component && components_before > 1 {
+        let mut best_id = 1u32;
+        let mut best_len = comp_sizes[0];
+        for (idx, &sz) in comp_sizes.iter().enumerate().skip(1) {
+            if sz > best_len {
+                best_len = sz;
+                best_id = (idx + 1) as u32;
+            }
+        }
+        for i in 0..n_coarse {
+            if cells[i] != 0 && comp[i] != best_id {
+                cells[i] = 0;
+                dropped_cells += 1;
+            }
+        }
+        components_after = 1;
+    }
+
+    let filled = cells.iter().filter(|&&k| k != 0).count();
+    if filled == 0 {
+        return None;
+    }
+
+    Some(CoarseCoreOutput {
+        size,
+        cells,
+        filled,
+        leaky,
+        components_before,
+        components_after,
+        dropped_cells,
+    })
+}
 
 /// Bakes a triangle mesh into fine cells plus exact, feature-preserving baked corner surface words.
 #[cfg(test)]
@@ -2327,5 +2857,135 @@ mod tests {
         assert!(crate::hero_topology::hero_topology_room(3, MAX_SOURCE_TRIS + 1).is_null());
         assert!(!crate::hero_topology::hero_topology_room(2_550_000, 4_940_000).is_null());
         crate::hero_topology::hero_topology_room(3, 1);
+    }
+
+    #[test]
+    fn pose_selected_matches_bake_selected_geometry() {
+        let (verts, indices) = ellipsoid_mesh(2.3, 0.7, 0.9, 12, 20);
+        let spec = BakeSpec { long: 64, pad: 2, symmetrize: true, ..BakeSpec::default() };
+        for largest_only in [false, true] {
+            let full = bake_selected_mesh(&verts, &indices, &spec, largest_only).expect("full bake");
+            let posed = pose_selected_mesh(&verts, &indices, &spec, largest_only).expect("pose only");
+            assert_eq!(posed.size, full.size);
+            assert_eq!(posed.posed_verts, full.posed_verts);
+            assert_eq!(posed.normal_axes, full.normal_axes);
+        }
+    }
+
+    #[test]
+    fn voxelize_coarse_mesh_emits_single_component_with_glass_and_prunes_dust() {
+        // Build a closed box in fine cells [8..168, 4..56, 8..80] -> coarse [2..42, 1..14, 2..20] inside 44x16x22.
+        let (mut verts, mut indices) = box_mesh(8.0, 168.0, 4.0, 55.5, 8.0, 80.0);
+        let box_tris = indices.len() / 3;
+        let paint: u16 = 12 | (1 << 8) | 128;
+        let glass: u16 = 11 | (13 << 8);
+        let interior: u16 = 12 | (7 << 8);
+        let mut tri_kinds = vec![paint; box_tris];
+        // Tag top face triangles (+Y) as glass.
+        for t in 0..box_tris {
+            let i0 = indices[t * 3] as usize;
+            let i1 = indices[t * 3 + 1] as usize;
+            let i2 = indices[t * 3 + 2] as usize;
+            let avg_y = (verts[i0 * 3 + 1] + verts[i1 * 3 + 1] + verts[i2 * 3 + 1]) / 3.0;
+            if avg_y > 55.0 {
+                tri_kinds[t] = glass;
+            }
+        }
+        // Append a small detached box far from the hull (survives symmetrization; must be pruned by 6-connected filter).
+        let (dust_v, dust_i) = box_mesh(0.2, 3.8, 0.2, 3.8, 42.0, 46.0);
+        let base_v = (verts.len() / 3) as u32;
+        verts.extend_from_slice(&dust_v);
+        indices.extend(dust_i.iter().map(|&idx| idx + base_v));
+        tri_kinds.resize(indices.len() / 3, paint);
+
+        let out = voxelize_coarse_mesh(
+            &verts, &indices, &tri_kinds, [44, 16, 22], 0.25, [0.0, 0.0, 0.0], 0.0, true, true, false, paint, interior,
+        ).expect("coarse core");
+        assert_eq!(out.size, [44, 16, 22]);
+        assert!(out.components_before >= 2, "detached dust must be detected before pruning");
+        assert_eq!(out.components_after, 1, "coarse core must be one 6-connected component");
+        assert!(out.dropped_cells >= 1, "detached dust cell must be dropped");
+        assert!(out.filled > 5000, "expected watertight interior solid, got {}", out.filled);
+        // Interior cell at center of box must carry interior_kind.
+        let center = out.cells[(7 * 22 + 11) * 44 + 22];
+        assert_eq!(center, interior);
+        // Top surface cell must carry glass.
+        let top_glass = out.cells[(13 * 22 + 11) * 44 + 22];
+        assert_eq!(top_glass, glass);
+        // Corner (0,0,0) where detached dust sat must be empty.
+        assert_eq!(out.cells[0], 0);
+    }
+
+    #[test]
+    fn voxelize_coarse_mesh_respects_mirror_z_when_d_fine_mod_4_eq_2() {
+        // Fine grid d = 90 -> coarse cd = ceil(90/4) = 23, true mesh center z_fine = 45 -> z_coarse = 11.25.
+        // A symmetric box in fine z [3..87] -> coarse z [0.75..21.75] must NOT bloat into coarse cz = 22.
+        let (verts, indices) = box_mesh(8.0, 168.0, 4.0, 52.0, 3.0, 87.0);
+        let paint: u16 = 12 | (9 << 8) | 128;
+        let interior: u16 = 12 | (7 << 8);
+        let out = voxelize_coarse_mesh(
+            &verts, &indices, &[], [44, 15, 23], 0.25, [0.0, 0.0, 0.0], 11.25, true, true, true, paint, interior,
+        ).expect("coarse core d=90");
+        let [cw, ch, cd] = out.size;
+        let mut min_z = cd;
+        let mut max_z = 0usize;
+        for y in 0..ch {
+            for z in 0..cd {
+                for x in 0..cw {
+                    if out.cells[(y * cd + z) * cw + x] != 0 {
+                        min_z = min_z.min(z);
+                        max_z = max_z.max(z);
+                    }
+                }
+            }
+        }
+        assert_eq!(min_z, 0, "min occupied coarse Z should be 0");
+        assert_eq!(max_z, 21, "cz = 22 must stay empty (no +Z bloat on d % 4 == 2)");
+        // Hollow cabin: deep cabin interior at mid-height is air (0), while the 2-cell (20 cm) outer
+        // shell (#1228), lower floor pan, and front powertrain block stay solid.
+        // Box top y=52 fine -> coarse y=13 is outer roof, y=12 is 2nd cell inward, y=11 is hollow.
+        assert_eq!(out.cells[(7 * cd + 11) * cw + 20], 0, "passenger cabin interior must be hollow");
+        assert_ne!(out.cells[(7 * cd + 1) * cw + 20], 0, "2nd cell inward from side wall must stay solid (#1228)");
+        assert_ne!(out.cells[(12 * cd + 11) * cw + 20], 0, "2nd cell inward from roof must stay solid (#1228)");
+        assert_eq!(out.cells[(11 * cd + 11) * cw + 20], 0, "3rd cell inward from roof must be hollow");
+        assert_ne!(out.cells[(2 * cd + 11) * cw + 20], 0, "lower floor pan must stay solid");
+        assert_ne!(out.cells[(4 * cd + 11) * cw + 34], 0, "central front powertrain block must stay solid");
+    }
+
+    #[test]
+    fn voxelize_coarse_mesh_handles_small_grids_and_backs_recessed_shell() {
+        let paint: u16 = 12 | (9 << 8) | 128;
+        let interior: u16 = 12 | (7 << 8);
+        // 1. Small grids (< 5 cells per axis) with hollow_cabin = true must never underflow or panic.
+        let (sv, si) = box_mesh(1.0, 11.0, 1.0, 11.0, 1.0, 11.0);
+        let small = voxelize_coarse_mesh(
+            &sv, &si, &[], [3, 3, 3], 0.25, [0.0, 0.0, 0.0], 0.0, true, true, true, paint, interior,
+        ).expect("3x3x3 coarse core");
+        assert_eq!(small.components_after, 1);
+        assert!(small.filled > 0);
+
+        // 2. A recessed exterior sheet sitting at Chebyshev distance 3 from outside air (inside an
+        //    outer box) keeps both its mesh-touched cell (`coarse_shell`) and the 1-cell layer
+        //    inward behind it solid while the deeper cabin interior remains hollow (#1228).
+        let (mut verts, mut indices) = box_mesh(4.0, 164.0, 4.0, 56.0, 4.0, 84.0);
+        // Add a recessed rear panel at x=16.5 fine (coarse cx=4, dist 4 from air at cx=0) spanning
+        // y=[24..36] (cy=6..8) and z=[28..56] (cz=7..13) inside the outer hull.
+        let base = (verts.len() / 3) as u32;
+        verts.extend_from_slice(&[
+            16.5, 24.0, 28.0,
+            16.5, 36.0, 28.0,
+            16.5, 36.0, 56.0,
+            16.5, 24.0, 56.0,
+        ]);
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        let out = voxelize_coarse_mesh(
+            &verts, &indices, &[], [42, 16, 22], 0.25, [0.0, 0.0, 0.0], 0.0, true, true, true, paint, interior,
+        ).expect("recessed coarse core");
+        let [cw, _ch, cd] = out.size;
+        // Mesh-touched cell at (4, 7, 10) and its 1-cell inward backing neighbor (5, 7, 10) stay solid.
+        assert_ne!(out.cells[(7 * cd + 10) * cw + 4], 0, "mesh-touched recessed cell must stay solid (#1228)");
+        assert_ne!(out.cells[(7 * cd + 10) * cw + 5], 0, "1-cell backing behind recessed cell must stay solid (#1228)");
+        // Deep cabin interior well away from the recess stays hollow.
+        assert_eq!(out.cells[(7 * cd + 10) * cw + 20], 0, "deep cabin interior must stay hollow");
     }
 }

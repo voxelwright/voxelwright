@@ -5,6 +5,8 @@
 # outside = labels 0|2 -> 60K tris, 2K colour + 2K normal; cabin = labels 1|2 -> 8K tris, 1K colour. Route, as measured in the spike:
 #   weld by position -> meshoptimizer simplifyWithUpdate (outside to 5x the budget, cabin to its budget) -> outside: open3d quadric to 60K,
 #   then a least-squares fit to the high surface with borders locked -> xatlas -> ray-cast colour and normal transfer, normals in MikkTSpace.
+# The normal map here is the high geometry's own, 8-bit: a stand-in that keeps the part drawable; the `normals` node (normalbake.py, #976)
+# bakes the one the game draws, after pack, at 16 bits in the game's frame. The generator's own normal texture is not read (#976).
 # See .agents/skills/meshoptimizer-xatlas-mikktspace for the settings and why.
 import sys, os, json, struct, time, shutil, subprocess
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -42,8 +44,8 @@ def node(script, *args):
     return r.stdout.strip()
 
 # ---- load, split, weld ---------------------------------------------------------------------------------------------------
-m = glbio.read(src, want_image=True, want_normal=True)
-pos, nrm, uv, idx, col, nmp = m['pos'], m['nrm'], m['uv'], m['idx'], m['img'], m['nimg']
+m = glbio.read(src, want_image=True)
+pos, nrm, uv, idx, col = m['pos'], m['nrm'], m['uv'], m['idx'], m['img']
 lab = np.zeros(len(idx), np.uint8) if OUTSIDE_ONLY else np.load(labp)
 assert len(idx) == len(lab), f'face count {len(idx)} != labels {len(lab)}'
 MM = float(os.environ['CAR_MM']) / float(np.ptp(pos, axis=0).max())   # mm per source unit, as reduce.py: the longest side is the car's length
@@ -121,16 +123,6 @@ def mikk(lp, ln, fl, li, tag):
     node('reduce_mikk.mjs', pre); t = np.fromfile(f'{pre}_tan.f32', np.float32).reshape(-1, 4).astype(np.float64)
     vt = np.stack([np.bincount(c, t[:, j], len(lp)) for j in range(3)], 1); vs = np.bincount(c, t[:, 3], len(lp))
     return unit(vt), np.where(vs < 0, -1.0, 1.0)
-def tangents(pos_, idx_, uv_, n):   # the high part's own frame, for decoding the generator's normal texture: per-vertex UV-gradient tangents (GL v up), the rule zebra.py reads
-    uv_ = uv_.astype(np.float64).copy(); uv_[:, 1] = 1 - uv_[:, 1]; pos_ = pos_.astype(np.float64)
-    e1 = pos_[idx_[:, 1]] - pos_[idx_[:, 0]]; e2 = pos_[idx_[:, 2]] - pos_[idx_[:, 0]]; d1 = uv_[idx_[:, 1]] - uv_[idx_[:, 0]]; d2 = uv_[idx_[:, 2]] - uv_[idx_[:, 0]]
-    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]; r = np.where(np.abs(det) > 1e-20, 1 / np.where(det == 0, 1, det), 0)[:, None]
-    Tf = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * r; Bf = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * r
-    vt = np.zeros_like(pos_); vb = np.zeros_like(pos_)
-    for k in range(3):
-        for j in range(3): vt[:, j] += np.bincount(idx_[:, k], Tf[:, j], len(pos_)); vb[:, j] += np.bincount(idx_[:, k], Bf[:, j], len(pos_))
-    vt -= n * (vt * n).sum(1, keepdims=True); vt = unit(vt); s = np.where((np.cross(n, vt) * vb).sum(1) < 0, -1.0, 1.0)
-    return vt, s
 def sample(img, uvs):   # bilinear, wrapping, as a texture lookup
     H, W = img.shape[:2]; x = (uvs[:, 0] % 1) * W - 0.5; y = (uvs[:, 1] % 1) * H - 0.5
     x0 = np.floor(x).astype(int); y0 = np.floor(y).astype(int); fx = (x - x0)[:, None]; fy = (y - y0)[:, None]
@@ -210,20 +202,33 @@ def transfer(name, p):
         img = np.zeros((res * res, vals.shape[1]), np.float32); m_ = np.zeros(res * res, bool); at = np.nonzero(inside)[0]; img[at] = vals; m_[at] = True
         img = img.reshape(res, res, -1); m_ = m_.reshape(res, res); _, (iy, ix) = ndimage.distance_transform_edt(~m_, return_indices=True); return img[iy, ix]
     def save(arr, fn): Image.fromarray(np.clip(arr + .5, 0, 255).astype(np.uint8)).save(f'{out}/{fn}', compress_level=1)
-    save(fill(sample(p['col'], Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
+    # colour, box-prefiltered to the footprint of one output texel on the source texture (a power of two, as a mip level): a point read of an 8192 px
+    # texture into a 2048 px one aliases, and a gap's dark line then wanders sideways by a source texel (#976: gap colour stray 0.74 mm on the source, 1.10 on the car)
+    col = p['col']; e1 = huv[hix[:, 1]] - huv[hix[:, 0]]; e2 = huv[hix[:, 2]] - huv[hix[:, 0]]
+    uv_area = 0.5 * np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]).astype(np.float64).sum()
+    foot = np.sqrt(col.shape[0] * col.shape[1] * uv_area / max(int(inside.sum()), 1))
+    k = min(2 ** int(np.floor(np.log2(max(foot, 1.0)))), max(1, min(col.shape[0], col.shape[1])))
+    if k > 1:
+        # Box-filter in linear light (matching husk-pack.mjs) so high-contrast markings and gap edges are not darkened by sRGB averaging.
+        Hc, Wc = col.shape[:2]
+        u = np.arange(256, dtype=np.float32) / 255.0
+        s2l = np.where(u <= 0.04045, u / 12.92, ((u + 0.055) / 1.055) ** 2.4).astype(np.float32)
+        lin = s2l[np.clip(col, 0, 255).astype(np.uint8)]
+        if Hc % k == 0 and Wc % k == 0:
+            lin = lin.reshape(Hc // k, k, Wc // k, k, -1).mean((1, 3))
+        else:
+            nw, nh = max(1, round(Wc / k)), max(1, round(Hc / k))
+            lin = np.stack([np.asarray(Image.fromarray(lin[..., c], mode='F').resize((nw, nh), Image.Resampling.BOX), dtype=np.float32) for c in range(lin.shape[2])], axis=-1)
+        lin = np.clip(lin, 0.0, 1.0)
+        col = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * (lin ** (1.0 / 2.4)) - 0.055) * 255.0
+    save(fill(sample(col, Huv)), f'{name}-base.png'); imgs = {'base': f'{out}/{name}-base.png'}; mark(f'{name}-colour')
+    p['colour_prefilter'] = k
     if want_nrm:
         Hn = unit((hn[ht] * hw).sum(1).astype(np.float64))
         def to_low(v):   # a world normal in the low part's tangent frame (+Y up, GL), 0..255
             Tn = unit(TT - N * (TT * N).sum(1, keepdims=True)); Bn = np.cross(N, Tn) * S[:, None]
             return (np.c_[(v * Tn).sum(1), (v * Bn).sum(1), (v * N).sum(1)] * 0.5 + 0.5) * 255
-        save(fill(to_low(Hn)), f'{name}-normal-nosrc.png'); mark(f'{name}-normal-nosrc')
-        if p['nmp'] is None: Pn = Hn   # no normal texture on the source: the map is the high geometry's own
-        else:   # the generator's normal texture, decoded in the high part's frame at the hit (tangents only where a hit landed)
-            near = np.zeros(len(hp), bool); near[np.unique(ht)] = True; sub = hix[near[hix].any(1)]
-            vt, vs = tangents(hp, sub, huv, hnu); Ht = unit((vt[ht] * hw).sum(1)); Hs = vs[ht[:, 0]]
-            tn = sample(p['nmp'], Huv) / 255 * 2 - 1; Ht = unit(Ht - Hn * (Ht * Hn).sum(1, keepdims=True)); Hb = np.cross(Hn, Ht) * Hs[:, None]
-            Pn = unit(tn[:, :1] * Ht + tn[:, 1:2] * Hb + tn[:, 2:3] * Hn)
-        save(fill(to_low(Pn)), f'{name}-normal.png'); imgs['normal'] = f'{out}/{name}-normal.png'; mark(f'{name}-normal')
+        save(fill(to_low(Hn)), f'{name}-normal.png'); imgs['normal'] = f'{out}/{name}-normal.png'; mark(f'{name}-normal')
     write_glb(name, lp, ln, luv, li, imgs)
     mark(f'{name}-export'); return dict(miss=float(miss.mean()), texels=int(inside.sum()))
 
@@ -255,11 +260,11 @@ def write_glb(name, lp, ln, luv, li, imgs):
         fh.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(B))); fh.write(struct.pack('<II', len(js), 0x4E4F534A)); fh.write(js); fh.write(struct.pack('<II', len(B), 0x004E4942)); fh.write(B)
 
 rep = {'route': 'fast', 'mm_per_unit': MM, 'parts': {}}
-parts['outside']['col'], parts['outside']['nmp'] = col, nmp
-if 'cabin' in parts: parts['cabin']['col'], parts['cabin']['nmp'] = col, None
+parts['outside']['col'] = col
+if 'cabin' in parts: parts['cabin']['col'] = col
 for k, p in parts.items():
     r = transfer(k, p)
-    rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], **r}
+    rep['parts'][k] = {'high_faces': p['high_faces'], 'tris': len(p['li']), 'texture_px': p['res'], 'normal_map': p['want_nrm'], 'charts': p['charts'], 'colour_prefilter': p.get('colour_prefilter'), **r}
 shutil.rmtree(tmp, ignore_errors=True)
 rep['phases_s'] = T; rep['total_s'] = round(time.time() - t0, 1)
 json.dump(rep, open(f'{out}/reduce.json', 'w'), indent=1); print('TOTAL', rep['total_s'])

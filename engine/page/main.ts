@@ -173,7 +173,7 @@ async function main() {
   const seen: SeenTimestamps = { first: 0, near: 0, whole: 0 }
   const pluginDraws = pluginPasses()
 
-  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
+  const FEATURE_ORDER = ['pacing', 'delivery', 'intro', 'garages', 'autoStores', 'police', 'carplay', 'tireRubber', 'racing', 'racingMix', 'raceTuner'] as const
   const BOOT_FEATURES = [pacingFeature, carplayFeature, tireRubberFeature, racingMixFeature] as const
   const engineFrame = emptyFrame()
   const features: FeatureRegistry<typeof BOOT_FEATURES> = new FeatureRegistry(
@@ -214,7 +214,7 @@ async function main() {
     getActiveFeatures: () => graphics.activeFeatures, getScale: () => graphics.scale,
     getLost: () => deviceLoss?.isLost() ?? false, getHour: () => atmos.hour,
     getFlames: () => slots.flames, getBodies: () => slots.bodies,
-    getPlayHooks: () => slots.playHooks, getPillars: () => slots.getPillars(),
+    getPlayHooks: () => slots.playHooks, getStreetLife: () => slots.getStreetLife(), getPillars: () => slots.getPillars(),
     getFirst: () => camera?.first ?? null, getSyncRadioTriggers: () => slots.getSyncRadioTriggers(),
     setSilenceAudio: (fn) => { silenceAudioFn = fn },
     getUpscaleMode: () => graphics.upscaleMode,
@@ -376,7 +376,6 @@ async function main() {
   overlayRenderer = createOverlayRenderer({
     device, sceneFormat: gpu.sceneFormat, canvas, phone, query, heroGlassMax: HERO_GLASS_MAX, off, march, farModel,
     billowsAsked: query.get('billows') !== '0', podiumHost: !!podiumHost, pluginDraws,
-    heroSceneCopy: pipelines.heroSceneCopy,
     getHeroRenderer: () => pipelines.heroRenderer, getHeroVehicleMod: () => pipelines.heroVehicleMod,
     getSourceDisplay: () => slots.sourceDisplay,
     getStreetMeshOn: () => slots.getStreetMeshOn(), getFalling: () => pipelines.falling,

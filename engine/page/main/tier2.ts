@@ -1,6 +1,7 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
+import { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { huskPackUrls, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
@@ -8,7 +9,7 @@ import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { WORLD } from '../bay.ts'
+import { ON as BAY_ON, STREAM, WORLD } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Edit } from '../edits.ts'
@@ -61,6 +62,7 @@ import { createMapNav } from './map-nav.ts'
 import { createMoverBridge, createPersonShadow } from './physics-bridge.ts'
 import type { PipelinesController } from './pipelines.ts'
 import { createPlayFeatures, type PlayFeaturesController } from './play-features.ts'
+import { createRecovery, stageRecoveryGround } from './recovery.ts'
 import { initRacingBoot, type RacingBootDeps, type RacingBootHandle } from './racing-boot.ts'
 import { bootPortalAndFlight, createRealmsAndMaking, type PortalDrawFn } from './realms-making.ts'
 import { createSmoother } from './smoother.ts'
@@ -69,7 +71,7 @@ import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../pace-probe.ts'
-import type { PlayHooks } from './types.ts'
+import { M, type PlayHooks } from './types.ts'
 
 declare global {
   var VW_LANDING: boolean | undefined
@@ -188,8 +190,18 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   let combatSpells: CombatSpellsController | null = null
   let streetKept: StreetKeptController | null = null
   let playFeat: PlayFeaturesController | null = null
+  let recovery: ReturnType<typeof createRecovery> | null = null
   let localUi: LocalRealmUiController | null = null
   let racingBoot: RacingBootHandle | null = null
+
+  const policeOutcome = () => playFeat?.police?.phase === 'busted'
+  const recoveryBusy = () => Boolean(recovery?.busy || recovery?.facilityPending)
+  const racingNow = () => alive.race.keep || (racingBoot?.racing?.state ?? 'idle') !== 'idle'
+  const playerHealth = new PlayerHealth((death) => {
+    recovery?.onDeath(death)
+    playFeat?.interiors?.exit()
+  }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||
+    slots.isResetInProgress() || !(first?.engaged ?? true) || (far !== null && !far.live))
 
   const EMPTY_PEOPLE: readonly Person[] = []
   // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
@@ -198,11 +210,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
     const list = src(v, s)
     playFeat?.social?.observeLocal(list)
-    for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i]
+      if (p.inCar) folkSeen.delete(p.seed)
+      else folkSeen.set(p.seed, p)
+    }
     const r = pipelines.ragdolls
     const limpSize = combatSpells?.limp.size ?? 0
     if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
     return list.map((p) => {
+      if (p.inCar) return p
       const ragdollPose = r.poseFor(p.seed)
       const shot = shotFolkSeeds.has(p.seed)
       const walked = walkBack.step(p, ragdollPose, s)
@@ -222,7 +239,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
     { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks }, { stunts },
-    { behindAt, person }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
+    { behindAt, person, jumpSpeedOf }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
     { NAMED }, { restedRows, rowsOf, thing }, { lent, sharedLent }, { presence, seedOf }, { rehireDelay },
     { createToldScratch, extrapolatePose, read, readInto }, { hands }, { before: beforeEye, block, inHand: carried },
     { making }, { kept }, { signs }, { gather }, { things }, { asker, later }, { GT_COUPE },
@@ -265,13 +282,13 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
 
-  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`, or
-  // `HUSK_STREET_MODELS` loads `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB)
-  // beside the page (sf/build.mjs --husk), else the workbench's, and draws intact street cars of each model as its
-  // instanced mesh. Off unless asked: nothing is imported, fetched or made until then.
-  const huskModels = huskStreetModels(query)
+  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`,
+  // `HUSK_STREET_MODELS`, or `LOCAL.husk` (packs shipped by `sf/build.mjs --husk` / `--husk-dir`) loads
+  // `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB) and draws street cars of each
+  // model as its instanced mesh. Off when no models are active: nothing is imported, fetched or made until then.
+  const huskVariant = huskVariantFor(query, phone, budgetTier)
+  const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
   if (huskModels.length) {
-    const huskVariant = huskVariantFor(query, phone, budgetTier)
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
@@ -407,6 +424,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
     getTelemetry: () => slots.telemetry, blasted: (at, radius, color) => combatSpells?.blasted(at, radius, color),
+    onBlast: (at, radius) => {
+      const ride = livingWiring.alive.riding
+      const seated = ride && livingWiring.alive.where(ride)
+      const feet = personShadow.me.feet
+      const bodyAt = seated?.at ?? feet?.at
+      if (!bodyAt) return
+      const distance = Math.hypot(bodyAt[0] - at[0], bodyAt[1] + (seated ? 0 : 9) - at[1], bodyAt[2] - at[2])
+      playerHealth.damage({ kind: 'explosion', radius, distance }, { x: bodyAt[0], z: bodyAt[2] })
+    },
+    onCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
@@ -419,6 +446,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   const { lookFaces, smoothing, facePool, askSmoother, prebakeLook, smoothen } = smoother
 
+  // Living subscribes to shared records as it starts. Realms feeds the same registry once it starts.
+  const made = things()
+
   // 5. Living entities, stunts, shade ellipses, car wheel telemetry.
   livingWiring = createLivingWiring({
     query, core, mover, far, controls, over, pose, march,
@@ -429,7 +459,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setDriveLens: (fovAdd, rollAdd, energy, driftBlur) => camera.setDriveLens(fovAdd, rollAdd, energy, driftBlur),
     setPlayerSiren: (info) => { playerSiren = info }, openRadioPicker: (tab) => pipelines.openRadioPicker(tab),
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
-    getMade: () => realmsMaking.made, getStreetLife: () => streetKept?.streetLife ?? null,
+    getMade: () => made, getStreetLife: () => streetKept?.streetLife ?? null,
     getPolice: () => playFeat?.police ?? null, getGarages: () => playFeat?.garages ?? null,
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
@@ -438,11 +468,19 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 6. Player body, shadow core worker, shared presence & settlement.
   personShadow = createPersonShadow({
-    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, nearMain, world, folk, takenOff,
+    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
     getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
-    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, stream, read, rehireDelay,
+    onFoot: (event) => {
+      pipelines.ears?.environment.feet(event)
+      if (event.kind !== 'land') return
+      const [x, y, z] = event.at
+      // The Bay already owns water recovery. The bed under the water is not a fatal landing.
+      if (BAY_ON && y < 0 && core.ground_at(Math.round(x), Math.round(z)) < -4) return
+      playerHealth.damage({ kind: 'fall', speed: event.speed, jumpSpeed: jumpSpeedOf(personShadow.me.can) }, { x, z })
+    },
+    setInTheWay: (fn) => { inTheWayFn = fn }, person, behindAt, presence, seedOf, named: NAMED, read, rehireDelay,
   })
   const { others, remoteActors, me, arrival, settle } = personShadow
   inTheWayFn = personShadow.inTheWay
@@ -453,11 +491,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadow: () => personShadow.shadow, nearMain, jumpEye, first, seen, arrivalAsked, stageWorkbench,
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    getGaragesFeat: () => playFeat?.garages ?? null, getPaused: () => frameLoop.paused,
+    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
+    getPaused: () => frameLoop.paused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
-    getTelemetry: () => slots.telemetry, getInteriorSys: () => playFeat?.interiors ?? null,
-    getWalkInSys: () => playFeat?.walkIn ?? null, getLoaderDismissed: () => pipelines.loaderDismissed,
+    getTelemetry: () => slots.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
   })
@@ -487,6 +525,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   realmsMaking = createRealmsAndMaking({
     query, core, getInner, world, march, far, joined, over, controls, me, alive, tempo, folkClock,
+    damagePlayer: (hit, from) => playerHealth.damage(hit, from),
+    recoveryBusy,
     setWorldHour: (fn) => { atmos.worldHour = fn }, pose, view: () => camera.view(), first, others,
     debris, smoke, falling, roadTracks, carWheels, moving, asked: moverBridge.asked, shocks, cuts,
     placedLamps: localLights.placedLamps, spoiled, ownLook: atmos.ownLook, realmLook: atmos.realmLook,
@@ -504,9 +544,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setBodies: (b) => { slots.bodies = b }, setBurning: (b) => { moverBridge.burning = b },
     setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { slots.flames = f },
     setAdopted: (a) => { moverBridge.adopted = a },
-    later, asker, things, making, gather, kept, realms,
+    later, asker, made, making, gather, kept, realms,
   })
-  const { gaze, makesHere, makingSeam, wishes, made, wish, gathering, ghost, began, realm, beginRealm, connecting, ignite } = realmsMaking
+  const { gaze, makesHere, makingSeam, wishes, wish, gathering, ghost, began, realm, beginRealm, connecting, ignite } = realmsMaking
 
   let portalToggle: (() => void) | null = null
 
@@ -541,6 +581,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   })
   slots.getRewind = () => combatSpells?.rewind ?? null
   slots.getCombat = () => combatSpells?.combat ?? null
+  folk.viewWeapon = () => combatSpells?.firstPersonWeapon ?? null
   slots.getRubble = () => combatSpells?.rubble ?? null
   slots.getGrass = () => combatSpells?.grass ?? null
   slots.getCleave = () => combatSpells?.cleave ?? null
@@ -645,6 +686,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
     loadHeroRenderer: () => pipelines.loadHeroRenderer(), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
+    storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
     getHour: () => atmos.hour, getSoloSimTime: () => frameLoop.soloSimTime,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, getWay: () => camera.way,
@@ -654,6 +696,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getSetDownGen: () => setDownGen, nextSetDownGen: () => ++setDownGen,
     getTelemetry: () => slots.telemetry, getEars: () => pipelines.ears,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
+    onPlayerCollision: (speed, at, inVehicle) => playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] }),
     getHeroVehicleMod: () => pipelines.heroVehicleMod, setHeroVehicleMod: (mod) => { pipelines.heroVehicleMod = mod },
     markGrassNeedsRefresh: () => { tier1.scene.grassNeedsRefresh = true }, put, change, mover,
   })
@@ -667,6 +710,10 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     graphics: graphics.graphics, engineGraphics: graphics.engineGraphics, windowEffectSetting: graphics.windowEffectSetting,
     getWindowEffect: () => graphics.windowEffect, setWindowEffect: (m, keep) => graphics.setWindowEffect(m, keep),
     onSettingsOpenChanged: (open) => graphics.onSettingsOpenChanged(open), shooterApi: cs.shooterApi,
+    recovery: !far && !stageWorkbench ? {
+      available: () => recovery?.canRecover() ?? false,
+      unstuck: () => recovery?.unstuck() ?? false,
+    } : undefined,
     engineSounds: pipelines.ENGINE_SOUNDS, getEngineSound: () => pipelines.engineSound, setEngineSound: (m) => pipelines.setEngineSound(m),
     audio: pipelines.audio,
     soundEnabled: pipelines.soundEnabled, getSoundVoice: () => pipelines.soundVoice, getEars: () => pipelines.ears,
@@ -690,6 +737,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     realmLook: atmos.realmLook, realm, signs, getSignboards: () => streetKept?.signboards ?? null,
     setPortal: (on) => shell.setPortal(on), getMapSys: () => mapNav.mapSys,
     ensureMapSystem: mapNav.ensureMapSystem, ensureMap: mapNav.ensureMap,
+    carplay, ensureCarplay: mapNav.ensureCarplay,
     getPillars: () => cs.pillars, startPillars: cs.startPillars, makesHere, connecting,
     ensureTelemetry: () => telemetrySys.ensureTelemetry(), getTelemetry: () => slots.telemetry, getFeedback: () => slots.feedback,
     released, me, alive, stuntHud, staff, falling, smoke, debris, roadTracks, carWheels, ragdolls,
@@ -731,7 +779,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getNeighborhood: () => streetKept?.neighborhood ?? null,
     decodeKept: streetKept.decodeKept, askSmoother, prebakeLook, lookFaces, carKinds: streetKept.carKinds,
     onEntryCtrl: (ctrl) => { mapNav.entryCtrl = ctrl },
-    stream, gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    gtCoupe: GT_COUPE, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
     remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   })
   slots.isResetInProgress = () => localUi?.resetInProgress ?? false
@@ -741,6 +789,56 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   slots.getPlayedHud = () => localUi?.playedHud ?? null
   slots.getSyncRadioTriggers = () => localUi?.syncRadioTriggers ?? null
 
+  if (!stageWorkbench) {
+    recovery = createRecovery({
+      core, inner: getInner, controls, me, alive, pose, hud: over,
+      home: { x: began.x * M, z: began.z * M },
+      map: () => mapNav.mapSys?.data ?? null, ensureMap: mapNav.ensureMap,
+      available: () => (!far || far.live) && !getPodiumActive() && !slots.isResetInProgress() && (first?.engaged ?? true) &&
+        !mapNav.visiting && !playFeat?.interiors?.active,
+      racing: racingNow,
+      localRecovery: !far,
+      promptAllowed: () => !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
+        !localUi?.playedHud?.choosing && !localUi?.playedHud?.quickMenuOpen && !playFeat?.phone?.open,
+      outcomePending: policeOutcome,
+      occupied(x, y, z, radius, ignore) {
+        for (const thing of alive.things) {
+          if (!thing.alive || thing === ignore) continue
+          const at = alive.where(thing)?.at
+          if (at && Math.abs(at[1] - y) < thing.size[1] + 20 &&
+            Math.hypot(at[0] - x, at[2] - z) < radius + Math.hypot(thing.size[0], thing.size[2]) / 2) return true
+        }
+        return streetKept?.streetLife?.snapshot(x, z, radius, 'extent').some((c) =>
+          !c.living && Math.abs(c.y - y) < 20) ?? false
+      },
+      async prepare(x, z, radius) {
+        if (!STREAM) return () => {}
+        const workerNow = () => far ? personShadow.shadow : moverBridge.moverWorker
+        const worker = workerNow()
+        if (!worker) return null
+        const release = await stageRecoveryGround(worker, x, z, radius)
+        if (!release || worker !== workerNow()) { release?.(); return null }
+        streetKept?.streetLife?.warmAt(x, z)
+        return release
+      },
+      jumpEye,
+      onPlayerDeath: () => playFeat?.police?.onPlayerDeath(),
+      onFacilityRecovered: () => playerHealth.restore(),
+      onRelocate() {
+        jumped()
+        pipelines.resetTaa()
+        slots.telemetry?.noteTeleport({ reason: 'teleport' })
+      },
+    })
+    const controller = recovery
+    localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })
+    frameLoop.watchers.add((gap) => {
+      const dt = frameLoop.paused || frameLoop.isMenuPaused() || mapNav.mapSys?.open ? 0 : Math.min(0.1, gap / 1000)
+      controller.frame(dt)
+      playerHealth.step(dt * cs.worldPace())
+    })
+  }
+
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, mover,
@@ -748,9 +846,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
-    grip: toolsApi.grip, march, marine, getHour: () => atmos.hour, getEars: () => pipelines.ears,
+    grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
+    getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
+    onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
     stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, laid, jumpEye,
@@ -758,6 +858,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => slots.isResetInProgress(),
+    recoveryBusy, playerHealth,
+    onPoliceRelease: (from) => {
+      playFeat?.interiors?.exit()
+      recovery?.release('busted', from)
+    },
     resetting: localUi.resetting, afterDissolve: pipelines.afterDissolve,
     firstPicture: pipelines.firstPicture, nearPicture: pipelines.nearPicture,
   })
@@ -823,7 +928,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   }
   racingBoot = await initRacingBoot({
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
-    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, nearMain, getInner,
+    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
     getShadow: () => personShadow.shadow, getPillars: () => cs.pillars, getEars: () => pipelines.ears,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,

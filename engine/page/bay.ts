@@ -11,7 +11,7 @@ import { releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
-import { fetchStored } from './stored.ts'
+import { fetchStored, WIRE_HEADER } from './stored.ts'
 
 /** The squares baked first, whole: what `?bay=551.7_4183.5,550.7_4183.5` names, as the first slice was measured. */
 const query = new URLSearchParams(globalThis.location?.search ?? '')
@@ -195,7 +195,7 @@ export const START: [number, number] | null = there ? [there.x, there.z] : WORLD
 /** `?bay=earth`: nothing baked from lidar is used, only what is made from the planet's data. */
 const BAKED = asked === '1' && FRAME === '10n4250'
 
-interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
+interface Core { memory: WebAssembly.Memory; bay_room(bytes: number): number; bay_load(): number; bay_load_staged(): number; bay_cook?(stripWires: number): number; bay_cooked?(): number; bay_marks(): number; bay_kerbs?(): number; bay_bridges?(): number; bay_begin(): void; bay_drop(x0: number, z0: number, gstep: number): number; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number; bay_landmarks(on: number): void; bay_style(on: number): void }
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
 export interface Level { size: number; gstep: number }
@@ -1466,14 +1466,16 @@ export function overheadWires(x: number, z: number, radius: number): readonly nu
 export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
 const verifiedTiles = new Set<string>()
-function markVerified(url: string, bytes: number, sha256: string) {
+// The service worker keeps what came over the wire: the stored `.br` copy when stored.ts read one (its `X-VW-Wire`), else
+// the plain address (#1113).
+const wireOf = (answer: Response | null, url: string) => answer?.headers?.get(WIRE_HEADER) ?? url
+function markVerified(url: string, bytes: number, sha256: string, wire = url) {
   if (verifiedTiles.size >= MAX_VERIFIED_KEYS) verifiedTiles.clear()
   verifiedTiles.add(`${url}\0${bytes}\0${sha256}`)
-  // The service worker keeps what came over the wire: the stored `.br` copy when stored.ts asked for it (#1113).
-  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: at, bytes, sha256 }) } catch {}
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'MARK_VERIFIED', url: wire, bytes, sha256 }) } catch {}
 }
-function evictCorruptAsset(url: string) {
-  try { for (const at of [url, `${url}.br`]) globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: at }) } catch {}
+function evictCorruptAsset(wire: string) {
+  try { globalThis.navigator?.serviceWorker?.controller?.postMessage({ type: 'EVICT_RELEASE_ASSET', url: wire }) } catch {}
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -1492,6 +1494,7 @@ const isCookedBay = (body: TileBuffer): boolean =>
   body.byteLength >= 4 && new DataView(body, 0, 4).getUint32(0, true) === MAGIC_BAYC
 
 let cookWorker: Worker | null = null
+let cookBridgesSent = false
 let cookSeq = 0
 let cookFailures = 0
 let cookIdleTimer: ReturnType<typeof setTimeout> | null = null
@@ -1508,6 +1511,7 @@ function scheduleCookIdle() {
     if (cooking.size === 0 && cookWorker) {
       cookWorker.terminate()
       cookWorker = null
+      cookBridgesSent = false
     }
   }, 5000)
 }
@@ -1515,6 +1519,7 @@ function stopCookWorker(reason: string) {
   clearCookIdle()
   const w = cookWorker
   cookWorker = null
+  cookBridgesSent = false
   if (w) { try { w.terminate() } catch {} }
   const err = new Error(reason)
   for (const job of cooking.values()) job.reject(err)
@@ -1547,12 +1552,20 @@ function ensureCookWorker(): Worker | null {
       stopCookWorker('bay cook worker failed')
     }
     cookWorker = w
+    cookBridgesSent = false
     return w
   } catch {
     cookFailures = 3
     return null
   }
 }
+/** True only for fine L0 `BAY1` packs (`gstep == 10 && tstep == 5`) where `level_street_mounds` runs (#1115). */
+function isFineBay1(b: TileBuffer | null): boolean {
+  if (!b || b.byteLength < 64) return false
+  const dv = new DataView(b, 0, 36)
+  return dv.getUint32(0, true) === 0x31594142 && dv.getInt32(16, true) === 10 && dv.getInt32(32, true) === 5
+}
+
 /**
  * Pre-cooks a raw `BAY1` tile into a flat `BAYC` pack once on the cook worker so main, mover, and sector cores
  * ingest it in < 0.5 ms. Falls back cleanly to raw `BAY1` (with `stripWireFixtures` on L0) when workers are absent
@@ -1560,12 +1573,25 @@ function ensureCookWorker(): Worker | null {
  */
 async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuffer> {
   if (raw.byteLength < 64 || new DataView(raw, 0, 4).getUint32(0, true) !== 0x31594142) return raw
+  const needsBridges = isFineBay1(raw)
+  // Only fine L0 tiles run `level_street_mounds` and need `bridges.bin` installed before cooking; coarse L1/L2
+  // tiles must never wait on the bridge download (#1115).
+  const bridges = needsBridges ? await surveyedBridges().catch(() => null) : null
   const w = ensureCookWorker()
   if (!w) return stripWires ? stripWireFixtures(raw) : raw
   const id = ++cookSeq
   return new Promise<ArrayBuffer>((resolve, reject) => {
     cooking.set(id, { resolve, reject })
     try {
+      if (needsBridges && !cookBridgesSent) {
+        if (bridges && bridges.byteLength > 0) {
+          // Copy into a fresh transferable ArrayBuffer (surveyedBridges may return SharedArrayBuffer on isolated pages).
+          const copy = new Uint8Array(bridges.byteLength)
+          copy.set(new Uint8Array(bridges))
+          w.postMessage({ bridges: copy.buffer }, [copy.buffer])
+        }
+        cookBridgesSent = true
+      }
       w.postMessage({ id, buf: raw, stripWires, style: STYLE_C }, [raw])
     } catch (err) {
       cooking.delete(id)
@@ -1713,7 +1739,7 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
         if (found.bytes === undefined) { tally.bytes += body.byteLength; return body }
         if (body.byteLength !== found.bytes) {
           mismatch = `size mismatch (got ${body.byteLength}, expected ${found.bytes})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         } else if (!found.sha256) {
           tally.bytes += body.byteLength
           return body
@@ -1734,13 +1760,13 @@ async function fetchTile(found: NonNullable<ReturnType<Source['find']>>): Promis
           if ((sum ?? found.sha256) === found.sha256) {
             tally.bytes += body.byteLength
             if (sum) {
-              markVerified(found.url, found.bytes, found.sha256)
+              markVerified(found.url, found.bytes, found.sha256, wireOf(answer, found.url))
               passed(found.url, body)
             }
             return body
           }
           mismatch = `sha256 mismatch (got ${String(sum).slice(0, 12)}, expected ${found.sha256.slice(0, 12)})`
-          evictCorruptAsset(found.url)
+          evictCorruptAsset(wireOf(answer, found.url))
         }
       }
     } catch {
@@ -1984,21 +2010,35 @@ export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
 }
 
 const surveyWait = new WeakMap<object, Promise<void>>()
+const bridgesWait = new WeakMap<object, Promise<void>>()
 /** Resolves once deferred `kerbs.bin` and `bridges.bin` have been ingested into `core` (no-op if already loaded). */
 export const surveyReady = (core: object): Promise<void> => surveyWait.get(core) ?? Promise.resolve()
+/** Resolves once deferred `bridges.bin` installation has settled for `core`, independent of `kerbs.bin` (#1115). */
+const bridgesReady = (core: object): Promise<void> => bridgesWait.get(core) ?? Promise.resolve()
+
+function applyKerbs(core: Core, kerbs: TileBuffer | null): void {
+  if (!opened.includes(core) || !kerbs || !core.bay_kerbs) return
+  const at = core.bay_room(kerbs.byteLength)
+  wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
+  if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+}
+
+function applyBridges(core: Core, bridges: TileBuffer | null): void {
+  if (!opened.includes(core) || !bridges || !core.bay_bridges) return
+  const at = core.bay_room(bridges.byteLength)
+  wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
+  if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
+}
 
 function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
-  if (!opened.includes(core)) return
-  if (kerbs && core.bay_kerbs) {
-    const at = core.bay_room(kerbs.byteLength)
-    wasmView(Uint8Array, core.memory, at, kerbs.byteLength).set(new Uint8Array(kerbs))
-    if (core.bay_kerbs() < 0) throw new Error('kerbs this core does not read')
+  let kerbErr: unknown = null
+  try {
+    applyKerbs(core, kerbs)
+  } catch (err) {
+    kerbErr = err
   }
-  if (bridges && core.bay_bridges) {
-    const at = core.bay_room(bridges.byteLength)
-    wasmView(Uint8Array, core.memory, at, bridges.byteLength).set(new Uint8Array(bridges))
-    if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
-  }
+  applyBridges(core, bridges)
+  if (kerbErr) throw kerbErr
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
@@ -2020,8 +2060,16 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   // themselves come later, for the march alone (`marks`).
   if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
   if (opts?.deferSurvey && owns) {
-    const pending = Promise.all([kerbsP, bridgesP]).then(([kerbs, bridges]) => { applySurvey(core, kerbs, bridges) })
+    const bDone = bridgesP
+      .then((bridges) => { applyBridges(core, bridges) })
+      .catch((err) => { console.error(`bridge survey ingest failed: ${err instanceof Error ? err.message : String(err)}`) })
+    const kDone = kerbsP.then((kerbs) => { applyKerbs(core, kerbs) })
+    const pending = Promise.all([kDone, bDone]).then(() => {})
     pending.catch(() => {})
+    // Wait for the initial `bridges.bin` install attempt before ingesting raw fine `BAY1` fallback tiles;
+    // `bay.rs` skips `level_street_mounds` whenever `bridges.bin` was missing or invalid, so a missing or
+    // truncated survey safely disables repair without permanently blocking fine tile loads (#1115).
+    bridgesWait.set(core, bDone)
     surveyWait.set(core, pending)
   } else {
     const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
@@ -2105,8 +2153,9 @@ const surveyedBridges = () => (bridging ??= (
  */
 export const marks = () => markFile('marks.bin', 'the roads are bare asphalt until they come')
 /** The 3D minimap and road navigation graph (map.bin, sf/map.mjs): fetched lazily once the visitor engages so cold load stays lean. */
-// Use a fresh cache key so an older map without featured markers cannot shadow the updated map.
-export const mapData = () => markFile('map.bin?featured=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
+// Use a fresh cache key so an older map without featured markers or police stations cannot shadow the updated map:
+// the service worker answers from the cache first, and recovery sends an arrest to a station the map must hold.
+export const mapData = () => markFile('map.bin?featured=1&police=1', 'the 3D minimap and GPS map are unavailable until loaded', Math.max(fetchTimeout, 30_000))
 /** Neighborhood storefronts, GTA-style parody brands, and civic plazas (places.json, sf/places.mjs): fetched lazily once after first view. */
 let placesCache: Promise<ArrayBuffer | null> | null = null
 export const placesData = () => (placesCache ??= markFile('places.json', 'neighborhood storefronts and plazas are unavailable until loaded').then((buf) => {
@@ -2129,13 +2178,14 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
 }
 
 /** Has a core take a pack. False where there is none to take: a tile that is all sea. */
-function take(core: Core, body: TileBuffer | null): boolean {
+function take(core: Core, body: TileBuffer | null, mode?: 'staged'): boolean {
   if (!body || !body.byteLength) return false
   const bytes = new Uint8Array(body)
   // The core's memory moves when it grows: ask for the room first, then look at the memory.
   const at = core.bay_room(bytes.length)
   wasmView(Uint8Array, core.memory, at, bytes.length).set(bytes)
-  if (core.bay_load() < 0) throw new Error('a tile this core does not read')
+  const loaded = mode === 'staged' ? core.bay_load_staged() : core.bay_load()
+  if (loaded < 0) throw new Error('a tile this core does not read')
   return true
 }
 
@@ -2147,8 +2197,8 @@ const yieldAfterFrame = (): Promise<void> => new Promise<void>((r) => {
 })
 let mainTakeChain: Promise<void> = Promise.resolve()
 let lastMainTakeAt = -1e9
-function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean): Promise<boolean> {
-  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body) : false)
+function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, stillWanted: () => boolean, mode?: 'staged'): Promise<boolean> {
+  if (!pace || !body || !body.byteLength) return Promise.resolve(stillWanted() ? take(core, body, mode) : false)
   let out = false
   const next = mainTakeChain.then(async () => {
     if (!stillWanted()) return
@@ -2162,7 +2212,7 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
       if (!stillWanted()) return
     }
     const t0 = performance.now()
-    out = take(core, body)
+    out = take(core, body, mode)
     lastMainTakeAt = performance.now()
     streamHeld(HELD['bay take'], lastMainTakeAt - t0)
   })
@@ -2171,7 +2221,7 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
 }
 
 /** What each core holds: a tile by level and place, when it was last wanted, and its coming. */
-interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
+interface Held { level: number; x0: number; z0: number; gstep: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
 const held = new WeakMap<object, Map<string, Held>>()
 let clock = 0
 
@@ -2181,8 +2231,8 @@ let clock = 0
  * Until it resolves the core answers water there. A place no tile knows stays water. Resolves false where a tile
  * that should be there did not come: what was made from it is water there, and is to be made again later.
  */
-export async function need(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number): Promise<boolean> {
-  return (await ground(core, x0, z0, x1, z1, cell, within)) === null
+export async function need(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, mode?: 'staged'): Promise<boolean> {
+  return (await ground(core, x0, z0, x1, z1, cell, within, undefined, mode)) === null
 }
 /** The tiles a box of cells `cell` wide needs, by key, and where each starts. */
 const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, size: number) => {
@@ -2197,7 +2247,7 @@ const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, s
  * every tile it waited on stays waited on (never let go) after it resolves, until `unpin`: what was asked is done on
  * the ground it waited for, however long it then waits its turn.
  */
-export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[]): Promise<Unheld | null> {
+export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[], mode?: 'staged'): Promise<Unheld | null> {
   if (!STREAM) return null
   const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.pageKeep : toldKeep
   const level = cell <= 8 ? 0 : cell <= 16 ? 1 : 2, { size, gstep } = levels[level]
@@ -2221,7 +2271,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           .sort((a, b) => a[1].used - b[1].used)
         for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
           const [k, t] = dropCand.shift()!
-          evict(core, mine, k, t, gstep)
+          evict(core, mine, k, t)
         }
       }
     }
@@ -2237,7 +2287,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     if (!t && !own.get(core)?.has(key) && spare(core, mine) >= most && !roomIn(core, mine, stamp)) { why ??= 'full'; continue }
     if (!t) {
       const got = owns ? acquireTile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
-      const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
+      const entry: Held = { level, x0: tx * size, z0: tz * size, gstep, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
       let fetchedOk = false
@@ -2248,8 +2298,17 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             return false
           }
+          // Raw fine L0 `BAY1` fallback tiles run `level_street_mounds` inside `bay_load`, so wait for `bridges.bin`
+          // independently of `kerbs.bin`; coarse L1/L2 and cooked `BAYC` tiles ingest immediately (#1115).
+          if (isFineBay1(b)) {
+            await bridgesReady(core)
+            if (mine!.get(key) !== entry) {
+              if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
+              return false
+            }
+          }
           const pace = owns && mine!.size > 4
-          const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry)
+          const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry, mode)
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
             if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
@@ -2281,22 +2340,56 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     wanted.push(t)
   }
   let late = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     if (within === undefined) await Promise.all(coming)
-    else await Promise.race([Promise.all(coming), new Promise((r) => setTimeout(() => { late = true; r(null) }, within))])
-  } finally { if (pins) pins.push(...wanted); else unpin(wanted) }
+    else await Promise.race([Promise.all(coming), new Promise((r) => { timer = setTimeout(() => { late = true; r(null) }, within) })])
+  } finally {
+    clearTimeout(timer)
+    if (pins) pins.push(...wanted); else unpin(wanted)
+  }
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
   why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
-  // Let go of the longest unwanted of this level, never one wanted since this ask began, waited on, or owned (#330).
-  const same = [...mine].filter(([k, t]) => t.level === level && t.used < stamp && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
-  for (let over = [...mine.values()].filter((t) => t.level === level).length - keep[level]; over > 0 && same.length; over--) {
-    const [key, t] = same.shift()!
-    evict(core, mine, key, t, gstep)
-  }
+  trimCoreTiles(core, mine, level, keep[level], stamp)
   return why
 }
 /** Tiles `ground` was given `pins` for are waited on no longer. */
 export const unpin = (pins: object[]) => { for (const t of pins as Held[]) t.waiters = (t.waiters ?? 1) - 1 }
+
+/** Load and pin just the fine tiles a placement probe reads. Each place gets its own readiness result. */
+export async function withGroundAt<T>(
+  core: object, places: readonly { x: number; z: number }[], radius: number, within: number,
+  read: (ready: readonly boolean[]) => T,
+): Promise<T> {
+  const pins: object[] = []
+  try {
+    const ready = await Promise.all(places.map(async ({ x, z }) => {
+      try {
+        return (await ground(core, x - radius, z - radius, x + radius + 1, z + radius + 1, 1, within, pins, 'staged')) === null
+      } catch {
+        return false
+      }
+    }))
+    return read(ready)
+  } finally {
+    unpin(pins)
+    const mine = held.get(core)
+    if (mine && pins.length) {
+      // Keep the placements' tiles through the caller's next ground queries. The next ordinary load may evict them.
+      const oldestPin = Math.min(...(pins as Held[]).map((tile) => tile.used))
+      trimCoreTiles(core, mine, 0, (owns ? HOLD.pageKeep : toldKeep)[0], oldestPin)
+    }
+  }
+}
+
+/** Let go of the oldest unpinned tiles over the budget. After an ordinary load, keep its own and newer tiles. */
+function trimCoreTiles(core: object, mine: Map<string, Held>, level: number, keep: number, before = Infinity): void {
+  let count = 0
+  for (const t of mine.values()) if (t.level === level) count++
+  if (count <= keep) return
+  const oldest = [...mine].filter(([k, t]) => t.level === level && t.used < before && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
+  for (const [key, tile] of oldest.slice(0, count - keep)) evict(core, mine, key, tile)
+}
 /** How many tiles a core holds (or is waiting for) that are not its own ground. */
 const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(core); let n = 0; for (const key of mine.keys()) if (!keys?.has(key)) n++; return n }
 /**
@@ -2306,21 +2399,19 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
 /** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330, #398). */
-const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
+const evict = (core: object, mine: Map<string, Held>, key: string, t: Held) => {
   mine.delete(key)
   if (resting.get(key) === Infinity) resting.delete(key)
-  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
-  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
+  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, t.gstep) }
+  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, t.gstep) })
 }
-/** Lets go of a tile: from the core once it has come. */
-const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { evict(core, mine, key, t, (toldLevels[t.level] ?? LEVELS[t.level]).gstep) }
 /** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
   const now = Date.now()
   let oldest: [string, Held] | null = null
   for (const e of mine) if (free(core, e[0], e[1]) && e[1].used < stamp && now - e[1].seen > 2000 && (!oldest || e[1].seen < oldest[1].seen)) oldest = e
   if (!oldest) return false
-  letGo(core, mine, ...oldest)
+  evict(core, mine, ...oldest)
   return true
 }
 /** Whether a core holds, now, every tile a box needs (has come, as a pack or as water): what is answered there is the place's. Counts as wanting them. */
@@ -2358,7 +2449,7 @@ export const underfoot = (core: object, x: number, z: number): Promise<boolean> 
 export function forget(core: object, ms: number): number {
   const mine = held.get(core), before = Date.now() - ms
   let n = 0
-  if (mine) for (const [key, t] of [...mine]) if (t.seen < before && free(core, key, t)) { letGo(core, mine, key, t); n++ }
+  if (mine) for (const [key, t] of [...mine]) if (t.seen < before && free(core, key, t)) { evict(core, mine, key, t); n++ }
   return n
 }
 /** How many finest tiles are a core's own ground (`owning`), and how many it holds beyond them. */

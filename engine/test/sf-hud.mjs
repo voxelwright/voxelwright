@@ -85,7 +85,7 @@ const panelLaid = (page) => page.evaluate(() => {
     const r = el.getBoundingClientRect()
     return r.bottom > sr.top + 0.5 && r.top < sr.bottom - 0.5
   }
-  const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .vx-slider, .res-auto, .esc-foot > .vx-button, .foot > .vx-button')].filter((el) => seen(el) && inPaneClip(el))
+  const ctl = [...sky.querySelectorAll('header, .vx-toggle-group > label, .esc-slider, .res-auto, .foot > :is(.vx-button, .vx-hw-key)')].filter((el) => seen(el) && inPaneClip(el))
   const box = (el) => el.getBoundingClientRect(), p = box(sky), name = (el) => (el.textContent.trim() || el.className).slice(0, 24)
   // The console panes scroll vertically inside .esc-panes. Check scrollable range inside .esc-panes and frame bounds for header/footer.
   const top = scrolls ? sr.top - scrollEl.scrollTop : p.top
@@ -468,6 +468,51 @@ try {
         if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
         else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
+        if (!phone && mode === 'default') {
+          // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
+          // stayed 164 x 102 px. On a 1080p screen and on his window it is between 1/7 and 1/5 of the height, the health
+          // bar under it stays clear of it, and nothing the HUD shows runs off the screen.
+          for (const [w, h] of [[1920, 1080], [3384, 1289]]) {
+            await page.setViewportSize({ width: w, height: h })
+            await page.waitForTimeout(400)
+            const big = await page.evaluate(() => {
+              const vis = (el) => !!el && !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+              const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, height: r.height } }
+              const mm = document.querySelector('#minimap'), hp = document.querySelector('.ph-health')
+              const m = vis(mm) ? box(mm) : null, p = vis(hp) ? box(hp) : null
+              const meets = !!(m && p && m.left < p.right && m.right > p.left && m.top < p.bottom && m.bottom > p.top)
+              const off = []
+              for (const el of document.querySelectorAll('#minimap, #where, #realm .cues, #realm [data-panel], #over [data-panel] > *')) {
+                if (!vis(el)) continue
+                const r = box(el)
+                if (r.right - r.left < 2 || r.height < 2) continue
+                if (r.left < -0.5 || r.top < -0.5 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) off.push(`${el.id || el.className || el.dataset.panel} ${r.left | 0},${r.top | 0}..${r.right | 0},${r.bottom | 0}`)
+              }
+              // A screen-filling layer inside a zoomed root (the cockpit's glass) still fills the screen and no more:
+              // sized in vw/vh it came out 2836 x 1595 at 1920 x 1080 (the review of #1195).
+              // (It is made on the first seat, so a stand-in with the page's own rules is measured where the HUD puts it.)
+              const over = document.querySelector('#over')
+              let glass = null
+              if (over) {
+                const p = document.createElement('div'), c = document.createElement('canvas')
+                p.dataset.panel = 'cockpit'
+                p.append(c)
+                over.append(p)
+                const r = c.getBoundingClientRect()
+                glass = [Math.round(r.width), Math.round(r.height)]
+                p.remove()
+              }
+              return { frac: m ? m.height / innerHeight : 0, meets, off: off.slice(0, 4), glass }
+            })
+            check(big.frac >= 1 / 7 && big.frac <= 1 / 5, `stand ${w}x${h}: the minimap is ${(big.frac * 100).toFixed(1)}% of the screen's height (14.3% to 20%, #1184)`)
+            check(!big.meets, `stand ${w}x${h}: the health bar stays clear of the minimap`)
+            check(!big.off.length, `stand ${w}x${h}: no HUD panel runs off the screen${big.off.length ? ` (${big.off.join('; ')})` : ''}`)
+            if (big.glass) check(Math.abs(big.glass[0] - w) <= 1 && Math.abs(big.glass[1] - h) <= 1, `stand ${w}x${h}: the cockpit glass fills the screen exactly (${big.glass.join(' x ')})`)
+          }
+          await page.setViewportSize(SIZES[size].viewport)
+          await page.waitForTimeout(400)
+        }
+        if (phone) { /* checked above */ }
         else {
           check(!polish.phoneKbdVisible, 'stand: desktop Phone trigger rests hidden until focus or unread (#812 declutter)')
           const focusShown = await page.evaluate(() => {
@@ -878,7 +923,7 @@ try {
           })
           check(!shooterUi.use && !!shooterUi.shoot?.live && !!shooterUi.reload?.live && !!shooterUi.aim?.live && shooterUi.shoot.wide > shooterUi.reload.wide && shooterUi.shoot.right < shooterUi.reload.right && shooterUi.shoot.top < shooterUi.reload.top && shooterUi.aim.bottom <= shooterUi.shoot.top, `weapon equipped: bigger Shoot left/higher of smaller Reload, Aim above Shoot, Use hidden (${JSON.stringify(shooterUi)})`)
           if (mode === 'default') {
-            // Verify Aim zooms closer without sniper scope on Six-Seven Pistol, and opens 2-stage scope on AWP.
+            // Verify Aim zooms closer without sniper scope on 6.7 Pistol, and opens 2-stage scope on AWP.
             const fovBefore = await page.evaluate(() => globalThis.engine.shooter.telemetry.fovDeg ?? globalThis.engine.fov)
             const aimPt = [shooterUi.aim.left + shooterUi.aim.wide / 2, shooterUi.aim.top + shooterUi.aim.tall / 2]
             await page.touchscreen.tap(aimPt[0], aimPt[1])
@@ -894,12 +939,12 @@ try {
             const awpOn = await page.evaluate(() => ({ zoomStage: globalThis.engine.shooter.zoomStage, scoped: document.documentElement.classList.contains('scoped') }))
             check(awpOn.zoomStage === 1 && awpOn.scoped, `AWP Aim opens 2.2x ADS scope (${JSON.stringify(awpOn)})`)
             // Switch to non-weapon tool (Charge) and confirm Use returns in the bottom-right corner.
-            await page.evaluate(() => globalThis.engine.pickTool(7))
+            await page.evaluate(() => globalThis.engine.pickTool(8))
             await page.waitForFunction(() => globalThis.engine.tool === 'Charge' && !document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
             const nonWeaponUse = await seen('#realm .act .use')
             check(!!nonWeaponUse?.on && nonWeaponUse.right > vw - safe.right - 40, `non-weapon tool restores Use in the right corner (${JSON.stringify(nonWeaponUse)})`)
             await page.evaluate(() => globalThis.engine.pickTool(0))
-            await page.waitForFunction(() => globalThis.engine.tool === 'Six-Seven Pistol' && document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
+            await page.waitForFunction(() => globalThis.engine.tool === '6.7 Pistol' && document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
           }
         }
         // By touch, the keys are sized by the touch guidance (game-hud rule 16): 44 px a side or more to hit, and no larger
@@ -1020,14 +1065,14 @@ try {
           check(!arrowed.choosing && arrowed.tool !== unholstered.tool && !(await page.evaluate(() => ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName))), `held open, the arrow and Enter pick the next, not the line to ask on (${unholstered.tool} to ${arrowed.tool})`)
           const slot = (i) => page.evaluate((i) => { const el = document.querySelectorAll('#realm .wheel.had .slot')[i], r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, name: el.querySelector('.name').textContent.trim() } }, i)
           const n = await page.evaluate(() => document.querySelectorAll('#realm .wheel.had .slot').length)
-          // Q / E go through a slot's tools in place: the pistols' wedge (Six-Seven Pistol, Deagle .50), E once.
+          // Q / E go through a slot's tools in place: the pistols' wedge (6.7 Pistol, Deagle .50), E once.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
           const pistols = await slot(0); await page.mouse.move(pistols.x + 40, pistols.y + 40); await page.mouse.move(pistols.x, pistols.y, { steps: 4 }); await page.waitForTimeout(150)
           await page.keyboard.press('KeyE'); await page.waitForTimeout(100)
           const cycled = await slot(0)
           await page.keyboard.up('Tab'); await page.waitForTimeout(150)
-          check(pistols.name === 'Six-Seven Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
+          check(pistols.name === '6.7 Pistol' && cycled.name === 'Deagle .50' && (await now()).tool === 'Deagle .50', `Q and E go through a slot in place, and letting go takes what it shows (${pistols.name} to ${cycled.name}, ${(await now()).tool} taken)`)
           // Held, the mouse over a wedge (the pointer free), let go: what it shows, three round from the one held.
           await page.evaluate(() => globalThis.engine.pickTool(0)); await page.waitForTimeout(100)
           await hold()
@@ -1379,31 +1424,27 @@ try {
           const sx = stuck.x + Math.cos(stuck.heading + Math.PI / 2) * 18
           const sz = stuck.z + Math.sin(stuck.heading + Math.PI / 2) * 18
           e.me.walk(false)
-          Object.assign(e.pose, { x: sx / 10, z: sz / 10, y: e.ground(sx / 10, sz / 10) + 1.8, yaw: Math.atan2(-(stuck.x - sx), stuck.z - sz), pitch: -0.05 })
+          Object.assign(e.pose, { x: sx / 10, z: sz / 10, y: e.ground(sx / 10, sz / 10) + 1.8, yaw: Math.atan2(stuck.x - sx, -(stuck.z - sz)), pitch: -0.05 })
           e.me.walk(true)
-          let cueText = ''
-          for (let i = 0; i < 30; i++) {
+          let offered = false
+          for (let i = 0; i < 30 && !offered; i++) {
             await new Promise((r) => setTimeout(r, 100))
-            const p = document.querySelector('#over > #cues p:not([hidden])')
-            if (p?.textContent?.includes('Take the')) { cueText = p.textContent.trim(); break }
+            offered = e.input.live('take') || e.input.live('beside')
           }
-          return { skipped: false, ok: !!cueText, cueText }
+          return { skipped: false, ok: offered, floating: document.querySelectorAll('#over > #cues p').length }
         })
         if (!reEnabled.skipped) {
-          check(reEnabled.ok && reEnabled.cueText.startsWith('F  Take the '), `stopped nearby traffic car prompts F instead of stealing E (${JSON.stringify(reEnabled)})`)
-          const m = await measure(page, safe)
-          const cueOver = m.over.filter((s) => s.path.includes('cues'))
-          check(cueOver.length === 0, `traffic car cue does not overlap the body (${cueOver.length})`)
+          check(reEnabled.ok && reEnabled.floating === 0, `beside a stopped traffic car and facing it, F takes it, with no label over the car (${JSON.stringify(reEnabled)})`)
           await page.keyboard.down('Tab')
           await page.waitForFunction(() => globalThis.engine.playHud.choosing, null, { timeout: 5000 }).catch(() => {})
-          const afterE = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, riding: !!globalThis.engine.alive.riding, cueHidden: [...document.querySelectorAll('#over > #cues p')].every((p) => !p.checkVisibility({ visibilityProperty: true, opacityProperty: true })) }))
-          check(afterE.choosing && !afterE.riding && afterE.cueHidden, `beside a stopped traffic car, Tab opens the radial tool wheel and hides world cues (${JSON.stringify(afterE)})`)
+          const afterE = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, riding: !!globalThis.engine.alive.riding }))
+          check(afterE.choosing && !afterE.riding, `beside a stopped traffic car, Tab opens the radial tool wheel (${JSON.stringify(afterE)})`)
           await page.keyboard.press('Escape'); await page.keyboard.up('Tab')
           await page.waitForTimeout(150)
           await page.evaluate(() => { globalThis.engine.street.enabled = false })
           await page.waitForTimeout(150)
-          const afterDisable = await page.evaluate(() => document.querySelectorAll('#over > #cues p').length)
-          check(afterDisable === 0, `disabling street life clears any active traffic cue (${afterDisable})`)
+          const afterDisable = await page.evaluate(() => globalThis.engine.input.live('take'))
+          check(!afterDisable, `disabling street life takes back the offer of its car (F still bound: ${afterDisable})`)
         }
       }
         check(errors.length === 0, `no errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`)

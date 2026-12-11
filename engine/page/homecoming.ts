@@ -184,7 +184,7 @@ export interface Arrived {
 /** The arrival for main.ts to hand entry.ts (`arrive`), and what it found (`arrived`). */
 export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
   const g = goal(n.place, n.car, n.realm, n.inside)
-  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car ? 'asked' : 'none', dropped: 0, landed: false, pointed: false }
+  const arrived: Arrived = { goal: g, stand: null, spot: null, car: g.car && n.restore ? 'asked' : 'none', dropped: 0, landed: false, pointed: false }
   // Once they are down and the car is there, whichever comes last.
   let here = false
   const point = () => { if (!here || arrived.car !== 'parked' || arrived.pointed) return; arrived.pointed = true; n.pointOut?.() }
@@ -206,6 +206,11 @@ export function homecoming(n: Needs): { arrival: Arrival; arrived: Arrived } {
       n.claim?.(s)
       n.hold?.({ x: s.x / M, z: s.z / M })
       return { at: [s.x, s.y, s.z], yaw: s.yaw, name: s.name }
+    },
+    abandoned() {
+      if (arrived.landed) return
+      if (arrived.spot) n.claim?.(null)
+      n.hold?.(null)
     },
     landed() {
       arrived.landed = true

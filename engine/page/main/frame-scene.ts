@@ -12,7 +12,10 @@ import type { FroxelFogPass } from '../froxel-fog.ts'
 import type { VoxelGIPass } from '../gi.ts'
 import type { Grass } from '../grass.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
-import type { HeroRenderer } from '../hero-mesh.ts'
+import { HERO_ALL_PARTS } from '../hero-limits.mjs'
+import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
+import { hasHeroEngineBay, type HeroPosed } from '../hero-vehicle.ts'
+import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
   COUNT,
@@ -37,10 +40,11 @@ import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
 import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { playClock } from '../play-clock.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
 import { upscaleJitter, type UpscaleMode } from '../taa-config.ts'
-import type { VolumetricClouds, VolumetricCloudsCompositeParams, VolumetricCloudsParams } from '../volumetric-clouds.ts'
+import type { VolumetricClouds, VolumetricCloudsParams } from '../volumetric-clouds.ts'
 import type { Flowing } from '../water.ts'
 import type { ShownLight } from './atmosphere.ts'
 import { M, type PlayHooks } from './types.ts'
@@ -128,7 +132,7 @@ export interface SceneRendererDeps {
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getShaderProbeGpu: () => ShaderProbeGpu | null
-  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites) => boolean) | null
+  readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites, velocity?: GPUTextureView | null) => boolean) | null
   readonly getPillars: () => PillarsLoop | null
   readonly getPlayHooks: () => PlayHooks | null
 }
@@ -149,6 +153,8 @@ export interface ScenePassInput {
   timedPhase: number
   timedBase: boolean
   timedPace: boolean
+  streetMeshCars?: readonly HeroPosed[]
+  resetInProgress?: boolean
 }
 
 export interface ScenePassOut {
@@ -263,21 +269,6 @@ interface MutableVolCloudsParams {
   timestampWrites: VolumetricCloudsParams['timestampWrites']
 }
 
-interface MutableVolCloudsCompositeParams {
-  target: GPUTextureView
-  format: GPUTextureFormat
-  depth: GPUTextureView
-  farDepth: GPUTextureView | null
-  panes: GPUTextureView | null
-  viewportSize: readonly [number, number]
-  camAltKm: number
-  cameraForward: readonly [number, number, number]
-  cameraRight: readonly [number, number, number]
-  cameraUp: readonly [number, number, number]
-  tanHalfFovY: number
-  aspect: number
-}
-
 interface MutableMarchExtra {
   dt: number
   podiumActive: boolean
@@ -292,6 +283,8 @@ interface MutableMarchExtra {
   visibleSkyGain: number
   reflectedSkyGain: number
   reflectedSkyWhiten: number
+  bayWaterStyle: number
+  foliageClean: number
   skyShExposure: number
   aerialExposure: number
   skyOvercast: number
@@ -372,6 +365,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     lightsBudget: false,
     restirOff: false,
     giOff: false,
+    fastShade: false,
   }
   const cloudPosKmScratch: [number, number, number] = [0, 0, 0]
   const cloudSunDirScratch: [number, number, number] = [0, 0, 0]
@@ -467,20 +461,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     reset: false,
     timestampWrites: undefined,
   }
-  const volCloudsCompositeScratch: MutableVolCloudsCompositeParams = {
-    target: null as unknown as GPUTextureView,
-    format: gpu.sceneFormat,
-    depth: null as unknown as GPUTextureView,
-    farDepth: null,
-    panes: null,
-    viewportSize: [1, 1],
-    camAltKm: 0.05,
-    cameraForward: [0, 0, -1],
-    cameraRight: [1, 0, 0],
-    cameraUp: [0, 1, 0],
-    tanHalfFovY: 1,
-    aspect: 1,
-  }
   const marchExtraScratch: MutableMarchExtra = {
     dt: 0,
     podiumActive: false,
@@ -495,6 +475,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     visibleSkyGain: 1.0,
     reflectedSkyGain: 1.0,
     reflectedSkyWhiten: 0,
+    bayWaterStyle: 0,
+    foliageClean: 0,
     skyShExposure: DEFAULT_SKY_EXPOSURE,
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     skyOvercast: 0,
@@ -535,10 +517,83 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
   }
+  interface MutableHeroShadowCaster {
+    skin: HeroShadowCaster['skin']
+    worldMat: Float32Array
+    deform: HeroShadowCaster['deform']
+    deformOrigin: HeroShadowCaster['deformOrigin']
+    frontZ: boolean
+    partMask: number
+    ejected: boolean
+    planes: HeroShadowCaster['planes']
+    live: HeroShadowCaster['live']
+    hasEngineBay: boolean
+  }
+  const heroShadowPool: MutableHeroShadowCaster[] = []
+  const heroShadowCastersScratch: MutableHeroShadowCaster[] = []
+  const pushHeroShadowCaster = (p: HeroPosed): void => {
+    const hero = p.hero
+    if (!hero || !(p.cell > 0)) return
+    const idx = heroShadowCastersScratch.length
+    let slot = heroShadowPool[idx]
+    if (!slot) {
+      slot = {
+        skin: hero.skin,
+        worldMat: new Float32Array(16),
+        deform: undefined,
+        deformOrigin: undefined,
+        frontZ: false,
+        partMask: HERO_ALL_PARTS >>> 0,
+        ejected: false,
+        planes: undefined,
+        live: undefined,
+        hasEngineBay: false,
+      }
+      heroShadowPool[idx] = slot
+    }
+    const [x, y, z, w] = p.rot
+    const s = p.cell
+    const ax = (1 - 2 * (y * y + z * z)) * s, ay = 2 * (x * y + w * z) * s, az = 2 * (x * z - w * y) * s
+    const bx = 2 * (x * y - w * z) * s, by = (1 - 2 * (x * x + z * z)) * s, bz = 2 * (y * z + w * x) * s
+    const cx = 2 * (x * z + w * y) * s, cy = 2 * (y * z - w * x) * s, cz = (1 - 2 * (x * x + y * y)) * s
+    const crop = p.texOffset
+    const tx = p.born.com[0] + (crop ? crop[0] : 0)
+    const ty = p.born.com[1] + (crop ? crop[1] : 0)
+    const tz = p.born.com[2] + (crop ? crop[2] : 0)
+    const m = slot.worldMat
+    m[0] = ax; m[1] = ay; m[2] = az; m[3] = 0
+    m[4] = bx; m[5] = by; m[6] = bz; m[7] = 0
+    m[8] = cx; m[9] = cy; m[10] = cz; m[11] = 0
+    m[12] = p.pos[0] - (ax * tx + bx * ty + cx * tz)
+    m[13] = p.pos[1] - (ay * tx + by * ty + cy * tz)
+    m[14] = p.pos[2] - (az * tx + bz * ty + cz * tz)
+    m[15] = 1
+    const intact = !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
+      && !(p.deform?.impactCount)
+      && (hero.partMask === undefined || (hero.partMask >>> 0) === (HERO_ALL_PARTS >>> 0))
+    slot.skin = intact && hero.lod1 ? hero.lod1 : hero.skin
+    slot.deform = p.deform
+    slot.deformOrigin = crop
+    slot.frontZ = hero.front >= 2
+    let partMask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
+    if (hero.livery && !hero.liveryOn) partMask = (partMask & ~hero.livery.equipmentParts) >>> 0
+    slot.partMask = partMask
+    slot.ejected = Boolean(hero.ejected)
+    slot.planes = hero.planes.length ? hero.planes : undefined
+    slot.live = hero.live
+    slot.hasEngineBay = hasHeroEngineBay(hero)
+    heroShadowCastersScratch.push(slot)
+  }
+
   let shadowPiecesThisFrame = false
+  let shadowHeroThisFrame = false
+  let shadowHuskThisFrame = false
+  let shadowHuskPass: HuskStreetPass | null = null
   let shadowSkinnedThisFrame = false
   const recordShadowCastersCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
     if (shadowPiecesThisFrame) getFalling()?.recordShadowMeshes(shadowPass, cascade)
+    if (shadowHeroThisFrame) getHeroRenderer()?.recordShadow(shadowPass, cascade)
+    if (shadowHuskThisFrame) shadowHuskPass?.recordShadow?.(shadowPass, cascade)
     if (shadowSkinnedThisFrame) getFolk()?.characters?.recordShadow(shadowPass, cascade)
   }
 
@@ -775,10 +830,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const weatherFogActive = fogLvl >= 0.02 || march.rain >= 0.02 || march.cloud >= 0.15 || goldenHaze >= 0.04
 
       const podiumDarkroom = podiumActive && march.tubeLights.darkBackdrop > 0.5
+      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
       const clusterActive = Boolean(getClusterLightsEnabled() && march.localLights.clustered && !off.has('lights') && !off.has('clusterLights'))
       const dynShadowActive = Boolean(!indoors && !podiumDarkroom && getDynShadowsEnabled() && dynShadows && activeFeatures.shadows && !activeFeatures.fastShade && (flags & SHADOWS) !== 0 && !isDebugOrPlain && !off.has('dynShadows') && march.day > 0.05 && shown.direct > 0.01 && march.sun.s[1] > 0.04)
       const skyLutActive = Boolean(getSkyLutEnabled() && skyLut && !isDebugOrPlain && !off.has('skyLut'))
-      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && getVolCloudsEnabled() && volClouds && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
+      const volCloudsActive = Boolean(!indoors && !podiumDarkroom && !studioDarkBackdrop && getVolCloudsEnabled() && volClouds && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('volClouds') && march.air.clouds > 0.01 && dayFade >= 0.12)
       const froxelFogEnabled = getFroxelFogEnabled()
       if (!indoors && !podiumDarkroom && froxelFogEnabled && !getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive) ensureFroxelFog()
       const froxelFogActive = Boolean(!indoors && !podiumDarkroom && froxelFogEnabled && getFroxelFog() && activeFeatures.volumetrics && !activeFeatures.fastShade && !isDebugOrPlain && !off.has('froxelFog') && pose.y <= 2500 && weatherFogActive)
@@ -789,6 +845,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       lightStepsScratch.lightsBudget = shedding('lightsBudget')
       lightStepsScratch.restirOff = shedding('restirOff')
       lightStepsScratch.giOff = shedding('giOff')
+      lightStepsScratch.fastShade = activeFeatures.fastShade
       const lit = lightBudgetFor(lightStepsScratch); setLightBudget(lit)
       const giActive = Boolean(!podiumActive && giPass && giWanted && lit.gi && !off.has('gi') && !isDebugOrPlain && (flags & (SHADOWS | FLAT)) === SHADOWS)
       if (!volCloudsActive) state.volCloudsNeedsReset = true
@@ -868,6 +925,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.78 - march.cloud * 0.46)
           erosion = Math.min(erosion, 0.36 - march.cloud * 0.12)
         }
+        // Style C (#1160): over a low dawn bank the sky stays mostly clear (`fogBankCloudCover`), not the fog's overcast.
+        const bankSky = skyControls.fogBankCloudCover > 0 ? skyControls.fogLowLying * fogBank(fogLvl) : 0
         if (fogSky > 0) {
           cov = Math.max(cov, 0.60 + fogSky * 0.26)
           dens = Math.max(dens, 6.2 + fogSky * 1.8)
@@ -880,13 +939,23 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cType = Math.min(cType, 0.22)
           erosion = Math.min(erosion, 0.20)
         }
+        const drySky = Math.max(0, 1 - Math.max(march.rain, march.cloud) * 4)
+        if (bankSky > 0 && drySky > 0) cov += (skyControls.fogBankCloudCover - cov) * bankSky * drySky
+        // Style C golden hour (C-04, #1160): crisp sculpted clouds with bright gold sun-lit rims and rose-lavender shadow faces.
+        const goldenCloud = goldenWarmAmount(skyControls, physSun[1], fogLvl) * drySky
+        if (goldenCloud > 0) {
+          dens += 3.2 * goldenCloud
+          erosion = Math.min(0.46, erosion + 0.09 * goldenCloud)
+        }
         cov = Math.min(0.94, cov)
         const twilightFade = Math.min(1, Math.max(0, (dayFade - 0.12) / 0.26))
         const cloudStrength = twilightFade * (0.86 + 0.14 * Math.max(airCloud, march.cloud, fogSky, march.rain))
         const sunAtten = (1.0 - march.rain * 0.45 - march.cloud * 0.28 - fogSky * 0.30) * (1.0 - 0.34 * shown.low)
         cloudPosKmScratch[0] = pose.x * 0.001; cloudPosKmScratch[1] = camAltKm; cloudPosKmScratch[2] = pose.z * 0.001
         cloudSunDirScratch[0] = physSun[0]; cloudSunDirScratch[1] = physSun[1]; cloudSunDirScratch[2] = physSun[2]
-        cloudSunColScratch[0] = 3.55 * sunAtten; cloudSunColScratch[1] = 3.40 * sunAtten; cloudSunColScratch[2] = 3.22 * sunAtten
+        cloudSunColScratch[0] = 3.55 * sunAtten * (1 + 1.05 * goldenCloud)
+        cloudSunColScratch[1] = 3.40 * sunAtten * (1 + 0.65 * goldenCloud)
+        cloudSunColScratch[2] = 3.22 * sunAtten * (1 + 0.04 * goldenCloud)
         const cloudSilverG = (0.72 - 0.18 * shown.low) * (1.0 - 0.35 * fogSky)
         const fogAmbBoost = fogSky > 0.05 || march.cloud > 0.1 ? Math.max(fogSky, march.cloud) : 0
         if (fogAmbBoost > 0) {
@@ -897,12 +966,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           cloudAmbGndScratch[1] = 0.25 + 0.15 * fogAmbBoost
           cloudAmbGndScratch[2] = 0.30 + 0.16 * fogAmbBoost
         } else {
-          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low
-          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low
-          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low
-          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low
-          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low
-          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low
+          cloudAmbSkyScratch[0] = 0.30 + 0.08 * shown.low + 0.14 * goldenCloud
+          cloudAmbSkyScratch[1] = 0.44 - 0.12 * shown.low - 0.09 * goldenCloud
+          cloudAmbSkyScratch[2] = 0.68 - 0.26 * shown.low + 0.09 * goldenCloud
+          cloudAmbGndScratch[0] = 0.15 + 0.08 * shown.low + 0.08 * goldenCloud
+          cloudAmbGndScratch[1] = 0.17 - 0.02 * shown.low - 0.03 * goldenCloud
+          cloudAmbGndScratch[2] = 0.22 - 0.06 * shown.low + 0.11 * goldenCloud
         }
         volCloudsParamsScratch.renderSize = to.size
         volCloudsParamsScratch.cameraPosKm = cloudPosKmScratch
@@ -934,22 +1003,53 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       //    using this frame's exact right-hand transform so blades/muzzles stay locked to the figure with zero lag.
       ph?.syncWeapon(dt, v, worldRate)
       folkSeen.clear()
-      const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, seconds, dynShadowActive, overlayTemporal))
+      const drawPeople = Boolean(folkRef && (seen.first > 0 || eagerAll) && !off.has('people') && folkRef.prepare(to, v, (playClock.at(now) - started) / 1000, dynShadowActive, overlayTemporal))
       ph?.stepFight(dt, v, worldRate)
 
-      // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + people -> sampled in march-shade.ts).
+      // 5. Dynamic-object 2-cascade directional shadow maps (cars/pieces + mesh LOD cars + people -> sampled in march-shade.ts).
       if (dynShadowActive && dynShadows) {
         dynShadows.beginFrame()
         dynShadows.updateView(v.eye, march.sun.s)
-        const hasShadowMeshes = Boolean(fallingRef && !off.has('pieces') && !off.has('pieceShadows') && fallingRef.castShadows(dynShadows, v))
+        const carShadowsOn = !off.has('pieces') && !off.has('pieceShadows')
+        const hasShadowMeshes = Boolean(fallingRef && carShadowsOn && fallingRef.castShadows(dynShadows, v))
+        const heroRef = getHeroRenderer()
+        heroShadowCastersScratch.length = 0
+        if (heroRef && carShadowsOn && !indoors) {
+          if (fallingRef && !off.has('hero')) {
+            const list = fallingRef.list()
+            for (let i = 0; i < list.length; i++) {
+              const p = list[i]
+              if (p.hero && p.cell > 0) pushHeroShadowCaster(p)
+            }
+          }
+          const streetCars = input.streetMeshCars
+          if (streetCars && !off.has('streetCars')) {
+            for (let i = 0; i < streetCars.length; i++) pushHeroShadowCaster(streetCars[i])
+          }
+        }
+        let hasHeroShadows = false
+        try {
+          hasHeroShadows = Boolean(heroRef && heroRef.castShadows(dynShadows, heroShadowCastersScratch))
+        } finally {
+          for (let i = 0; i < heroShadowCastersScratch.length; i++) {
+            const s = heroShadowCastersScratch[i]
+            s.deform = undefined; s.deformOrigin = undefined; s.planes = undefined; s.live = undefined
+          }
+          heroShadowCastersScratch.length = 0
+        }
+        const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
+        const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
+        shadowHeroThisFrame = hasHeroShadows
+        shadowHuskThisFrame = hasHuskShadows
+        shadowHuskPass = hasHuskShadows ? huskActive : null
         shadowSkinnedThisFrame = hasSkinnedCasters
         dynShadows.render(
           encoder,
-          shadowPiecesThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
+          shadowPiecesThisFrame || shadowHeroThisFrame || shadowHuskThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
           timedBase ? dynTimingScratch : undefined,
         )
         const dynLive = dynShadows.stats().active
@@ -1012,6 +1112,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.visibleSkyGain = resolvedSkyScratch.visibleSkyGain
       marchExtraScratch.reflectedSkyGain = resolvedSkyScratch.reflectedSkyGain
       marchExtraScratch.reflectedSkyWhiten = skyControls.reflectedSkyWhiten
+      marchExtraScratch.bayWaterStyle = skyControls.bayWaterStyle
+      marchExtraScratch.foliageClean = skyControls.foliageClean
       marchExtraScratch.skyShExposure = resolvedSkyScratch.skyShExposure
       marchExtraScratch.aerialExposure = resolvedSkyScratch.aerialExposure
       marchExtraScratch.skyOvercast = overcast
@@ -1057,6 +1159,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       )
       out.gtaoRan = march.gtaoRan
       const giRan = march.giRan
+      // Skinned people take their ambient light from the cascades the march's GI just wrote (#1066), before the overlays draw them.
+      if (drawPeople && folkRef?.hasSkinned) folkRef.characters?.recordGiProbe(encoder, giRan ? giPass : null)
       const restirRan = march.restirRan
       out.giRan = giRan
       out.restirRan = restirRan
@@ -1075,35 +1179,21 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         march.probeShade(encoder, to, shaderProbeGpu.queryBuffer, shaderProbeGpu.worldTexView, out.activeProbe.scissor)
         shaderProbeGpu.copyWorldToOut(encoder)
       }
-      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined) === true
-      const studioDarkBackdrop = march.tubeLights.darkBackdrop > 0.01
+      const sceneVelocity = taaActive ? march.velocityView : null
+      out.windowed = portalDraw?.(encoder, to, v, seconds, timed ? portalTimingScratch : undefined, sceneVelocity) === true
       if (!march.under) {
-        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView)
-        // Composite volumetric 3D clouds strictly behind marched geometry, farModel skyscrapers, and glass panes.
-        if (!indoors && !studioDarkBackdrop && volCloudsActive && volClouds) {
-          volCloudsCompositeScratch.target = to.color
-          volCloudsCompositeScratch.format = gpu.sceneFormat
-          volCloudsCompositeScratch.depth = to.depth
-          volCloudsCompositeScratch.farDepth = farModel.depth
-          volCloudsCompositeScratch.panes = march.panes(to.allocSize ?? to.size)
-          volCloudsCompositeScratch.viewportSize = to.size
-          volCloudsCompositeScratch.camAltKm = camAltKm
-          volCloudsCompositeScratch.cameraForward = v.forward
-          volCloudsCompositeScratch.cameraRight = v.right
-          volCloudsCompositeScratch.cameraUp = v.up
-          volCloudsCompositeScratch.tanHalfFovY = v.tanHalf
-          volCloudsCompositeScratch.aspect = aspect
-          volClouds.compositeSky(encoder, volCloudsCompositeScratch)
-        }
-        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask)
+        // Volumetric 3D clouds are now composited inline in march-shade.ts's sky-miss branch behind USE_VOL_CLOUDS (#1182);
+        // farModel and portalDraw overwrite sky pixels cleanly on top.
+        if (!podiumActive && !studioDarkBackdrop && !off.has('far')) farModel.draw(encoder, to, extView, sceneVelocity)
+        if (skyEggs && !indoors && !studioDarkBackdrop && !podiumDarkroom) skyEggs.draw(encoder, to, farModel.depth, v, seconds, farModel.portalMask, sceneVelocity)
         if (marineRef && !froxelFogActive && !studioDarkBackdrop && !podiumDarkroom) marineRef.draw(encoder, to, farModel.depth, extView, seconds)
       }
       if (waterRef && !podiumActive && !off.has('water')) waterRef.draw(encoder, to, extView, seconds)
-      // Draw loose rubble before patching velocity so its depth writes get marked (2.0, 2.0), then patch far/portal/eggs/rubble BEFORE tracked dynamic overlays.
-      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v) }
-      if (taaActive) march.patchVelocity(encoder, to, farModel.depth)
+      // Far model emits static camera-reprojected velocity directly; portal, rubble, and sky-eggs write their own (2, 2) markers (#1181).
+      if (rubble && !indoors && !off.has('avbd') && rubble.count > 0) { rubble.step(encoder, Math.min(dt * worldRate, 1 / 30)); rubble.drawTo(encoder, to, v, undefined, sceneVelocity) }
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
-      if (grass && ph && !podiumActive && !indoors && !off.has('grass')) {
+      // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
+      if (grass && ph && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
         grassUpdateScratch.forceRefresh = state.grassNeedsRefresh

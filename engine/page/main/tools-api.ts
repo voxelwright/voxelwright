@@ -12,6 +12,7 @@ import { crashFieldStatus, crashSettings, setCrashMode } from '../crash-field.ts
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
+import { replayEdits } from '../edits.ts'
 import type { ball as ballFn, Edit, fineRows as fineRowsFn, stream as streamFn } from '../edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../env-probe.ts'
 import type { Far } from '../far.ts'
@@ -69,21 +70,20 @@ import { M, type Core, type PlayHooks } from './types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
-export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Torch'])
+export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Torch'])
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
-  'Six-Seven Pistol': 'sixSeven',
+  '6.7 Pistol': 'sixSeven',
   'Deagle .50': 'deagle',
   'Mac-10': 'mac10',
   AK47: 'ak47',
   AWP: 'awp',
   Lightsaber: 'saber',
   Rocket: 'rocket',
-  Tennis: 'tennis',
-  Grapple: 'grapple',
+  Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
-const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser', 'grapple'])
+const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser'])
 const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
 
 export interface ToolEntry {
@@ -101,7 +101,7 @@ export interface ToolsApiDeps {
   readonly swapInner: (next: Core) => void
   readonly applyMainBudget: () => void
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly tellCore: (words: Int32Array) => void
+  readonly tellCore: (words: Int32Array, group?: number) => void
   readonly world: World
   readonly getPodiumActive: () => boolean
   readonly getAhead: () => readonly [number, number, number] | null
@@ -341,13 +341,13 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
 
   // ── Tools ───────────────────────────────────────────────────────────────
   // Reorganized weapon wheel slots:
-  // 1. Pistols (Six-Seven Pistol, Deagle .50)
+  // 1. Pistols (6.7 Pistol, Deagle .50)
   // 2. SMGs (Mac-10)
   // 3. Assault Rifles (AK47, AWP)
   // 4. Melee (Lightsaber)
-  // 5. Explosives (Rocket, Charge, Big charge)
+  // 5. Explosives & Heavy (Rocket, Laser, Charge, Big charge)
   // 6. Spells (Fireball, Cleave)
-  // 7. Experimental (Tennis, Grapple, Wand, Torch) — opt-in in Settings
+  // 7. Experimental (Wand, Torch) — opt-in in Settings
   let experimentalTools = loadExperimentalTools()
   let toldLocalWeapon = false
   const noteLocalWeapon = (weapon: ToolName | null) => {
@@ -376,7 +376,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   }
   const tools: ToolEntry[] = [
     // 1. Pistols
-    { name: 'Six-Seven Pistol', use: fire },
+    { name: '6.7 Pistol', use: fire },
     { name: 'Deagle .50', use: fire },
     // 2. SMGs
     { name: 'Mac-10', use: fire },
@@ -385,16 +385,15 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'AWP', use: fire },
     // 4. Melee
     { name: 'Lightsaber', use: fire },
-    // 5. Explosives
+    // 5. Explosives & Heavy
     { name: 'Rocket', use: fire },
+    { name: 'Laser', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
     // 6. Spells
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
     // 7. Experimental (opt-in)
-    { name: 'Tennis', use: fire },
-    { name: 'Grapple', use: fire },
     { name: 'Torch', use: () => ignite(4) },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
@@ -880,7 +879,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       },
       envProbe: { stats: () => march.envProbeStats, invalidate: () => march.invalidateEnvProbe(), setSize: (size: number) => setEnvProbeSize(size) },
       setEnvProbeSize,
-      /** `legacy` (six analytic dents) or `field` (the 10 cm crash field, #584). */
+      /** Always `field` (the 10 cm crash field, #584; legacy 6-dent mode removed in #1147). */
       setCrashMode,
       /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */
       setSurfaceMask: applyHeroSurfaceMask,
@@ -958,7 +957,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     applyMainBudget()
     if (getPodiumActive()) inner.world_podium?.(1)
     if (world.options.bricks) inner.fine_cells(1)
-    for (const e of world.done()) tellCore(e.words)
+    for (const edit of world.done()) tellCore(edit.words, edit.transient?.id)
     if (STREAM) {
       const ahead = getAhead()
       const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)
@@ -981,8 +980,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       shadow.postMessage({ core: url, module: mod } as never)
       shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
       if (STREAM) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      const done = world.done()
-      if (done.length) shadow.postMessage({ edit: stream(done), after: -1, age: getShadowAge() } satisfies Ask)
+      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
     return performance.now() - began
@@ -1187,7 +1185,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     const middle = (xs: number[]) => [...xs].sort((x, y) => x - y)[xs.length >> 1]
     return { march: middle(alone), withFar: middle(both), withFog: fogged.length ? middle(fogged) : null, size: [canvas.width, canvas.height], ...farModel.stats }
   }
-  Object.assign(engineObj, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { setPaused(on) }, get menuPaused() { return isMenuPaused() } })
+  Object.assign(engineObj, { fine, fineEdit, fineRest, falling, passes, far: farModel, farIds, lockerWindows, farPasses, pause: (on: boolean) => { setPaused(on) } })
+  // (Defined, not assigned: `Object.assign` copies what a getter says once, and this read false for good.)
+  Object.defineProperty(engineObj, 'menuPaused', { get: isMenuPaused, enumerable: true, configurable: true })
   // How thick the marine layer is, 0 to 1 (fog.ts): a property, as the hour and the rain are.
   Object.defineProperty(engineObj, 'fog', { get: () => marine.strength, set: (v: number) => { marine.strength = Math.max(0, Math.min(1, v)) } })
 

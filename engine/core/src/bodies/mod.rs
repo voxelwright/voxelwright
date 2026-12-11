@@ -21,9 +21,15 @@ use crate::{Edit, SETTLE, WIDE, city, fill_of};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+pub mod ballast;
 pub mod carve;
 mod hull;
 mod living;
+pub use living::{
+    LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
+    LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
+    LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
+};
 mod pilot;
 mod sleep;
 #[cfg(test)]
@@ -322,6 +328,13 @@ impl Coarse {
     fn new(kind: Kind) -> Box<Coarse> {
         Box::new(Coarse { sort: [[0; CELLS / 64]; 2], built: [0; CELLS / 64], kind: [kind; BLOCKS], count: [0; BLOCKS] })
     }
+    fn reset(&mut self, kind: Kind) {
+        self.sort[0].fill(0);
+        self.sort[1].fill(0);
+        self.built.fill(0);
+        self.kind.fill(kind);
+        self.count.fill(0);
+    }
     #[inline]
     fn block(i: usize) -> usize {
         let (x, y, z) = (i % SIDE, i / (SIDE * SIDE), i / SIDE % SIDE);
@@ -460,8 +473,11 @@ pub struct Ground {
     /// Highest mutation generation evicted or pruned from the front of `recent_mutations`. Any job with
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
-    /// Which edits this solver made itself (pieces taken out, bodies put down), and the box each edit reaches.
-    ours: Vec<bool>,
+    /// Nonzero, one-based serials for this solver's own edits. Compaction never renumbers them.
+    // Solver serials, or page retirement IDs tagged with PAGE_GROUP_BIT. Zero is neither.
+    own_edits: Vec<usize>,
+    own_count: usize,
+    transient_edits: Vec<bool>,
     boxes: Vec<([i32; 3], [i32; 3])>,
     /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
     run_index: Vec<RunIndex>,
@@ -486,6 +502,10 @@ pub struct Ground {
     /// the world is copied out of them and not made again from every edit there has been. Made so, a box 5 m across
     /// took up to 293 ms once a street had burnt and fallen (tens of thousands of edits).
     kept: Map<[i32; 3], (Kept, u32)>,
+    /// Recycled 512 KB `Kept::Cells` buffers (`live + pool <= keep_limit`) to eliminate `dlmalloc` fragmentation (#544).
+    kept_pool: Vec<Box<[Kind]>>,
+    /// Recycled 172 KB `Sector::Bits` triples (`live + pool <= sector_bits_limit()`) to eliminate `dlmalloc` fragmentation (#544).
+    bits_pool: Vec<(Box<[u64; CELLS / 64]>, Box<[u64; CELLS / 64]>, Box<Coarse>)>,
     keep_limit: usize,
     asked: u32,
     /// How many times a sector's cells were made again from its edits to be kept whole (`keep`): what a cache too
@@ -579,6 +599,8 @@ pub struct Body {
     /// Original uncropped low corner (`born` on spawn) kept across repeated carves/splits so `SKIN_CLIP`
     /// offsets and cut primitives always live in the original vehicle's 10 cm local frame (#584).
     pub orig_born: [i32; 3],
+    /// Uncropped coarse dimensions at birth so panel cutouts stay anchored across structural cuts (#1151).
+    pub orig_size: [usize; 3],
     /// Root skinned vehicle id (`0` for non-skinned bodies; parent vehicle id on carved/detached vehicle pieces, #584).
     pub skin_parent: u32,
     /// What makes it a living thing (living.rs), if it is one: it is then never put down as cells for lying still.
@@ -594,6 +616,9 @@ pub struct Body {
     pub(crate) touched: u32,
     /// What holds it up (sleep.rs).
     pub(crate) hold: sleep::Hold,
+    /// A car's weight over its cells, fitted to the mass, middle and moments its maker told it (ballast.rs, #1149):
+    /// its cells are weighed with it whenever they are weighed again, and a piece cut from it keeps it.
+    pub(crate) ballast: Option<Box<ballast::Ballast>>,
 }
 
 impl Body {
@@ -656,7 +681,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(),
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1385,7 +1410,7 @@ struct Lifting {
     /// Once all is gathered, the parts still to be let go (the last first); and how many edits the world had when
     /// they were gathered (a part an edit has reached since is asked of the world again).
     ready: Vec<Vec<([i32; 3], Kind)>>,
-    edits_at: usize,
+    edit_gen: u64,
     /// The middle of what of it lies on the cut: all its parts turn about it as one when let go.
     pivot: Option<V>,
 }
@@ -1708,6 +1733,9 @@ pub struct Bodies {
     pub last_beam: crate::beams::BeamResult,
     /// Incremental time-sliced structural support jobs (`support.rs`, #166).
     pub support_jobs: Vec<crate::support::SupportJob>,
+    /// Shared fragment allowances & spared body IDs across multi-job tree crushes `(tag, remaining, made)` (#930).
+    next_crush_tag: u32,
+    crush_groups: Vec<(u32, usize, Vec<u32>)>,
     /// Active rain intensity in `0.0..=1.0` for extinguishing static and dynamic flames.
     pub rain_intensity: f32,
     /// Optional global sea-level plane Y in cells (`None` by default so dry-town tests are unaffected).
@@ -1794,6 +1822,7 @@ struct Found {
     keys: Vec<[i32; 3]>,
     next: usize,
     clamped_top: bool,
+    edits_gen_at: u64,
 }
 
 /// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
@@ -1885,6 +1914,8 @@ impl Bodies {
             beams: crate::beams::BeamSystem::new(),
             last_beam: crate::beams::BeamResult::default(),
             support_jobs: Vec::new(),
+            next_crush_tag: 1,
+            crush_groups: Vec::new(),
             rain_intensity: 0.0,
             sea_level: None,
             manifold_cache: crate::solver::ManifoldCache::new(),

@@ -163,7 +163,7 @@ try {
     check(bottom <= 2, `a thread read to the bottom stays at the bottom (${bottom.toFixed(1)} px short)`)
 
     // The tab's own scroller keeps its place across an update.
-    await tab(page, 'garage')
+    await tab(page, 'upgrades')
     const garage = await page.evaluate(() => {
       const s = document.querySelector('.ds-scroll')
       s.scrollTop = 300
@@ -200,7 +200,7 @@ try {
       if (docked) await page.evaluate(() => document.querySelector('[data-panel="phone"]').classList.add('mobile-drive-dock'))
       const small = []
       let count = 0
-      for (const id of ['orders', 'route', 'cargo', 'chat', 'garage']) {
+      for (const id of ['orders', 'route', 'cargo', 'chat', 'upgrades']) {
         await tab(page, id)
         const rows = await page.evaluate(() => [...document.querySelectorAll('.ds-app .ds-btn')].filter((b) => b.getClientRects().length > 0).map((b) => {
           const r = b.getBoundingClientRect()
@@ -243,6 +243,33 @@ try {
     })
     check(!hang.keys.includes('GPS'), `no hangout key claims to route when it cannot (${JSON.stringify(hang.keys)})`)
     check(hang.text.includes(hang.expectedTip), 'the hangout tip is shown in its row')
+    await page.context().close()
+  }
+
+  console.log('5. Delivery upgrades for any player vehicle & shared money balance (#1087)')
+  {
+    const page = await open({ viewport: { width: 1280, height: 720 } })
+    await page.evaluate(async () => {
+      const { wallet } = await import('/page/money.ts')
+      wallet.reset(500)
+    })
+    await tab(page, 'upgrades')
+    const opts = await page.locator('.ds-select option').evaluateAll((els) => els.map((o) => o.value))
+    check(opts[0] === 'scooter' && opts.includes('pious') && opts.includes('suv') && !opts.includes('moped') && !opts.includes('prius') && !opts.includes('turbo'),
+      `Upgrades vehicle selector lists free scooter + core fleet without retired bespoke vehicles (${opts.join(', ')})`)
+    await page.locator('.ds-select').selectOption('pious')
+    await page.locator('button[data-focus-key="upgrade:cargoRack"]').click()
+    const afterBuy = await page.evaluate(async () => {
+      const { save } = await import('/page/save.ts')
+      return {
+        cashText: document.querySelector('.ds-pill.cash')?.textContent,
+        savedBalance: save.get('money')?.balance,
+        piousRack: window.__ctrl.upgradesFor('pious').cargoRack,
+        scooterRack: window.__ctrl.upgradesFor('scooter').cargoRack,
+      }
+    })
+    check(afterBuy.savedBalance === 390 && afterBuy.cashText === '$390' && afterBuy.piousRack === 1 && afterBuy.scooterRack === 0,
+      `buying a delivery upgrade for Kensho Pious debits unified save.ts balance and scopes to that vehicle (${JSON.stringify(afterBuy)})`)
     await page.context().close()
   }
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)

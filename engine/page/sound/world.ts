@@ -21,11 +21,21 @@ import type { Things } from '../things.ts'
 import { vehicleProbe } from './vehicle-probe.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import { environmentSound } from './environment.ts'
 
 /** What the page gives once: how to ask the land, and what is so now. */
 export interface Scene {
   /** The land's own top at a column, in cells (the core's `ground_at`): under -1 is sea. */
   ground(x: number, z: number): number
+  /** Local terrain material without allocating sectors, for ambience. */
+  top?(x: number, z: number): number
+  afoot?(): boolean
+  /** Where flowing water lands, in cells. */
+  falls?(): readonly (readonly [number, number, number])[]
+  /** Pier and harbor moorings, in cells, for idling boat engine ambience. */
+  piers?(): readonly (readonly [number, number, number])[]
+  /** Nearby sidewalk and plaza pedestrian count around the listener for crowd chatter ambience. */
+  crowd?(eye: readonly [number, number, number]): number
   /** What sort of ground is under someone on foot there (the core's `paving_at`: block sort 0..5, plus 8 when paved). */
   paving(x: number, z: number): number
   rain(): number
@@ -40,6 +50,8 @@ export interface Scene {
   who?(id: string): readonly [number, number, number] | 'here' | null
   /** Whether something is being made for whoever is at this page. */
   making(): boolean
+  /** Whether the player is in the world: loading is over and they have gone in. Until then the world is not heard (#1271). Left out, they are in. */
+  entered?(): boolean
   /** What a cell is (the core's `world_kind`). */
   kind(x: number, y: number, z: number): number
   /** Whether the person at this page is currently riding a vehicle (suppresses walking footsteps). */
@@ -49,8 +61,6 @@ export interface Scene {
   cabinSeal?(): number
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
-  /** Live on-foot grounding state so footsteps follow body movement on bridges/roofs, stay silent on camera orbit or flying, and trigger jump landings (#1085). */
-  onFoot?(): { grounded: boolean; at?: readonly [number, number, number]; walking?: boolean; crouch?: boolean } | null
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
   driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
@@ -77,6 +87,10 @@ export const HORN_TONES = [
   { pitch: 415, force: 0.75, gain: 0.55 },
   { pitch: 523, force: 0.7, gain: 0.48 },
 ] as const
+
+/** How hard the recorded horn is played, the player's and the traffic's: matched by measurement to the synth pair
+ * (`test/ai-audio.mjs`). A sound with a place takes its gain from the distance, so the level is set through `force`. */
+const HORN_SAMPLE = { gain: 1, force: 0.41 } as const
 
 const M = 10, G = 98
 
@@ -105,6 +119,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const SEA_DX = Array.from({ length: 8 }, (_, a) => Math.sin((a * Math.PI) / 4))
   const SEA_DZ = Array.from({ length: 8 }, (_, a) => -Math.cos((a * Math.PI) / 4))
   const combat = combatSound(voice)
+  const environment = environmentSound(voice, scene)
   listenRacing(voice.mixer)
   /** How much is going wrong near by, 0 to 1: blasts, things coming down, fire. It dies away over some seconds. */
   let threat = 0, snow = false, snowLooked = -9, place = ''
@@ -120,8 +135,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   type SirenInfo = { at: readonly [number, number, number]; intensity: number; yelp: boolean }
   const sirenSlots: Record<'player' | 'police' | 'street', SirenInfo | null> = { player: null, police: null, street: null }
   const eye = [0, 0, 0] as [number, number, number]
-  let yaw = 0, last = [0, 0, 0], walked = 0, footStallSec = 0, footSampleDt = 0, foot = 0, wasGrounded = false, wasUnder = false, lastSplashAt = -10, firstStep = true, shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
-  const lastFoot = [NaN, NaN, NaN]
+  let yaw = 0, last = [0, 0, 0], shore = { level: 0, pan: 0 }, looked = 0, grind = 0, grindPan = 0, loose = 0, clock = 0
   let roomState: RoomAcoustics | null = null, roomLooked = -9, roomDirty = true, roomYaw = NaN
   const roomEye = [NaN, NaN, NaN]
   // (`scene.acoustics` may come after the hearing does: the voice is given it when it does, `step` below.)
@@ -158,13 +172,15 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   /** How far the world is hushed for the Cleave's instant and for a blast's landing (each with how long it holds before it eases back), how dull a blast has left the ears, and how much the hills send back. */
   let cutHush = 0, cutFor = 0, blastHush = 0, blastFor = 0, deaf = 0, hills = 0, simPaused = false
   let drawing = 0, time: 'live' | 'frozen' | 'rewinding' = 'live', wound = 1, tockIn = 0, tockAlt = false
+  /** Behind the loader and on the first view (`Scene.entered`): the world's bus is shut. The radio is on its own bus and plays. */
+  let shut = scene.entered?.() === false
   const inHead = (p: Patch, how: Play = {}) => voice.play(p, { ...how, bus: BUS.head })
   /** How hard the seam's held tone is begun, and how loud the synthesiser then makes it (dsp.ts `hold`: half the patch's gain times its force to the power 1.2). */
   const DRAWN = 0.8, DRAW_BEGAN = 0.5 * WORLD.cleaveDraw.gain * DRAWN ** 1.2
   const stopDrawing = () => { if (drawing) voice.release(drawing); drawing = 0 }
   /** How hushed the world's bus is now, and how dull (Hz), and what the hills send back: told to the synthesiser. */
   const tellWorldBus = () => {
-    const hush = simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
+    const hush = shut || simPaused ? 1 : Math.max(cutHush, blastHush, time === 'live' ? 0 : 0.7)
     voice.set(SET.worldHush, hush < 0.004 ? 0 : hush)
     voice.set(SET.earMuffle, Math.min(time === 'live' ? 20000 : 380, 20000 * (700 / 20000) ** deaf))
     voice.set(SET.hillGain, hills < 0.004 ? 0 : hills)
@@ -354,6 +370,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     realm = { key: moodKey(m.like, 0, typeof m.mode === 'string' && Object.hasOwn(MODES, m.mode) ? m.mode : ''), pace: num(m.pace, PACE[0], PACE[1], 0), drive: typeof m.drive === 'number' ? num(m.drive, 0, 1, 0) : null, now: m.now === true }
   }
   return {
+    environment,
     voice, blast, count, music, radio, combat, sounded, tuned, follows,
     /** The racing mix, for the page to tell what the race is doing: `racing('zoneSlowMo', true)`, `racingPulse('pursuitBreakerSmash')`. `highSpeed` and `inTunnel` are read from the driven car and the room each frame, when there is one. */
     racing(flag: RacingFlag, on: boolean) { voice.mixer?.set(flag, on) },
@@ -413,7 +430,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       voice.set(SET.turboBoost, v?.boost ?? 0)
     },
     /** Plays a one-shot vehicle foley sound routed by powertrain (combustion vs electric car vs electric scooter). */
-    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force = 0.75, powertrain: VehiclePowertrain = 'combustion') {
+    carEvent(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit' | 'handbrake' | 'stop' | 'window' | 'seatbelt' | 'trunk' | 'wiper', force = 0.75, powertrain: VehiclePowertrain = 'combustion') {
       const f = Math.min(1, Math.max(0.15, force)) * (0.92 + 0.16 * Math.random())
       const sz = 0.94 + 0.12 * Math.random()
       let patch: Patch | null = null
@@ -422,19 +439,28 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         else if (kind === 'exit') patch = WORLD.scooterLock
         else if (kind === 'pop') patch = WORLD.scooterBoost
         else if (kind === 'thump') patch = WORLD.scooterThump
-        // Electric scooters have no car door or gearbox shift.
+        // Electric scooters have no car door, cabin glass, seat belt, trunk, wiper or gearbox shift.
       } else if (powertrain === 'electric') {
         if (kind === 'door' || kind === 'exit') patch = WORLD.evDoor
         else if (kind === 'start') patch = WORLD.evStart
         else if (kind === 'pop') patch = WORLD.evBoost
         else if (kind === 'thump') patch = WORLD.carThump
-        // Electric cars use direct-drive reduction gears — no combustion shift burble.
+        else if (kind === 'handbrake') patch = WORLD.carHandbrake
+        else if (kind === 'window') patch = WORLD.carWindow
+        else if (kind === 'seatbelt') patch = WORLD.carSeatbelt
+        else if (kind === 'trunk') patch = WORLD.carTrunk
+        else if (kind === 'wiper') patch = WORLD.carWiper
+        // Electric cars use direct-drive reduction gears — no combustion engine stop or shift burble.
       } else {
-        const map = { door: WORLD.carDoor, exit: WORLD.carDoor, start: WORLD.carStart, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump } as const
+        const map = {
+          door: WORLD.carDoor, exit: WORLD.carDoor, start: WORLD.carStart, stop: WORLD.carStop,
+          handbrake: WORLD.carHandbrake, window: WORLD.carWindow, seatbelt: WORLD.carSeatbelt,
+          trunk: WORLD.carTrunk, wiper: WORLD.carWiper, shift: WORLD.carShift, pop: WORLD.carPop, thump: WORLD.carThump,
+        } as const
         patch = map[kind]
       }
       if (!patch) return
-      voice.play(patch, { force: f, size: sz, gain: 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
+      voice.play(patch, { force: f, size: sz, gain: kind === 'wiper' ? 0.55 : 0.75, room: 0.12, bus: probeVehicle && kind === 'pop' ? BUS.vehicle : BUS.impact })
       if (kind === 'thump' && force > 0.55) radio.duck(force * 0.45, 0.2)
     },
     /** Plays a damped vehicle impact/crash at a world position (chassis thud, sheet-metal crunch at speed, glass shatter when severe). */
@@ -456,7 +482,10 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         return
       }
       if (on && !hornIds.length) {
-        for (const t of HORN_TONES) {
+        // The recorded horn is already two-toned: one voice. The synth pair covers until it has loaded.
+        const recorded = voice.holdSample?.(WORLD.carHorn, HORN_SAMPLE)
+        if (recorded) hornIds.push(recorded)
+        else for (const t of HORN_TONES) {
           const id = voice.hold(WORLD.carHorn, { ...t, room: 0.2, bus: BUS.impact })
           if (id) hornIds.push(id)
         }
@@ -465,9 +494,15 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         hornIds = []
       }
     },
-    /** Plays a spatialized short blast (or double-honk when annoyed) using the player car's dual-tone synth horn. */
+    /** Plays a spatialized short blast (or double-honk when annoyed) of the player car's horn. */
     trafficHorn(at: readonly [number, number, number], annoyed = false) {
       const dur = annoyed ? 0.15 : 0.22
+      if (voice.ai?.hasSample('world_car_horn')) {
+        const how = { ...HORN_SAMPLE, at, reach: 18, travels: false, room: 0.2, bus: BUS.ambient }
+        voice.play(WORLD.carHorn, { ...how, dur })
+        if (annoyed) voice.play(WORLD.carHorn, { ...how, dur: 0.18, after: 0.21 })
+        return
+      }
       for (const t of HORN_TONES) {
         voice.play(WORLD.carHorn, { ...t, at, dur, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
         if (annoyed) voice.play(WORLD.carHorn, { ...t, at, dur: 0.18, after: 0.21, reach: 18, travels: false, room: 0.2, bus: BUS.ambient, synth: true })
@@ -656,14 +691,23 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       if (!things && scene.seam) try { const s = scene.seam(); things = played(voice, s.things, s.hud, s.input); radio.attachHud(s.hud) } catch { /* the page has not made them yet */ }
       things?.frame(eye)
       clock += dt
+      const waiting = scene.entered?.() === false
+      if (waiting !== shut) { shut = waiting; if (shut) environment.quiet() }
+      if (shut) {
+        // No ambience, no weather, no city: only what the visitor chose to play. (The eye is kept, so that walking in
+        // is not read as the speed of a jump from wherever it last was.)
+        last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
+        // What was over the ears goes too: left from a dive, it muffled the radio all through the first view.
+        voice.set(SET.under, 0)
+        voice.set(SET.muffle, 20000)
+        voice.set(SET.cover, 0)
+        radio.frame(eye, yaw, dt, 0, scene.kind)
+        tellWorldBus()
+        voice.listen(eye, yaw)
+        return
+      }
       const under = scene.under(), ground = scene.ground(Math.round(eye[0]), Math.round(eye[2])), high = Math.max(0, (eye[1] - Math.max(ground, 0)) / M)
       const speed = Math.hypot(eye[0] - last[0], eye[1] - last[1], eye[2] - last[2]) / M / Math.max(dt, 1e-3)
-      const vy = dt > 1e-4 ? (eye[1] - last[1]) / M / dt : 0
-      if (!firstStep && !wasUnder && under && clock - lastSplashAt >= 1.0 && (speed > 1.2 || Math.abs(vy) > 0.8)) {
-        lastSplashAt = clock
-        voice.play(HIT.water, { at: [eye[0], eye[1] - 4, eye[2]], force: Math.min(1, Math.max(0.4, 0.5 + speed / 12)), reach: 10, travels: false })
-      }
-      wasUnder = under
       const driving = scene.driving?.()
       const seal = probeVehicle && driving && !under ? scene.cabinSeal?.() ?? 0 : 0
       if (probeVehicle && voice.running && (driving || wasDriving)) {
@@ -762,72 +806,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       loose *= Math.exp(-dt * 8)
       voice.set(SET.rumble, scene.bodies() > 0 || grind > 0.02 ? Math.min(0.55, grind + Math.min(0.15, scene.bodies() / 3000)) : 0)
       voice.set(SET.rumblePan, grindPan)
-      // Steps: on-foot steps cover bridges, roofs and stairs without firing while flying (`scene.onFoot`), plus jump landings.
-      const along = Math.hypot(eye[0] - last[0], eye[2] - last[2]) / M
-      const stepPatch = () => {
-        const sort = scene.paving(Math.round(eye[0]), Math.round(eye[2]))
-        return sort >= 3 ? WORLD.step : sort === 1 ? WORLD.stepLoose : WORLD.stepSoft
-      }
-      if (scene.onFoot) {
-        const footInfo = scene.onFoot()
-        if (!footInfo || under || scene.riding?.()) {
-          walked = 0
-          footStallSec = 0
-          footSampleDt = 0
-          wasGrounded = false
-          lastFoot[0] = NaN
-        } else {
-          const fp = footInfo.at
-          const hasPrevFoot = !!fp && Number.isFinite(lastFoot[0])
-          const sampleInterval = Math.max(footSampleDt + dt, dt, 1e-4)
-          const footAlong = hasPrevFoot ? Math.hypot(fp[0] - lastFoot[0], fp[2] - lastFoot[2]) / M : fp ? 0 : along
-          const footSpeed = hasPrevFoot ? footAlong / sampleInterval : fp ? 0 : speed
-          const footVy = hasPrevFoot ? (fp[1] - lastFoot[1]) / M / sampleInterval : fp ? 0 : vy
-          if (!fp) {
-            lastFoot[0] = NaN
-            footSampleDt = 0
-          } else if (!hasPrevFoot || footAlong > 0 || Math.abs(fp[1] - lastFoot[1]) > 0) {
-            lastFoot[0] = fp[0]; lastFoot[1] = fp[1]; lastFoot[2] = fp[2]
-            footSampleDt = 0
-          } else {
-            footSampleDt = Math.min(0.5, footSampleDt + dt)
-          }
-          if (!firstStep && !wasGrounded && footInfo.grounded && footVy < -1.8) {
-            voice.play(stepPatch(), { force: Math.min(1, Math.max(0.28, (-footVy - 1.8) / 9)), size: 1.15, pan: 0 })
-          }
-          wasGrounded = footInfo.grounded
-          const stride = footInfo.crouch ? 0.58 : 0.75
-          if (footInfo.grounded && footInfo.walking !== false) {
-            if (footSpeed > 0.4 && footSpeed < 18) {
-              footStallSec = 0
-              walked += footAlong
-              if (walked > stride) {
-                walked = 0; foot ^= 1
-                voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + footSpeed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
-              }
-            } else if (footAlong === 0) {
-              // Solver runs at 60 Hz while render can run at 120 Hz: keep stride across unchanged sub-frames.
-              footStallSec += dt
-              if (footStallSec > 0.12) walked = 0
-            } else {
-              footStallSec = 0
-              walked = 0
-            }
-          } else {
-            walked = 0
-            footStallSec = 0
-          }
-        }
-      } else if (!under && !scene.riding?.() && high < 2.6 && speed > 0.4 && speed < 9) {
-        walked += along
-        if (walked > 0.75) {
-          walked = 0; foot ^= 1
-          voice.play(stepPatch(), { force: Math.min(0.8, 0.35 + speed / 14) * (0.85 + 0.3 * Math.random()), size: 0.92 + 0.16 * Math.random(), pan: foot ? 0.12 : -0.12 })
-        }
-      } else {
-        walked = 0
-      }
-      firstStep = false
+      environment.frame(eye, dt, under, cabin, speed, high)
       last[0] = eye[0]; last[1] = eye[1]; last[2] = eye[2]
       // The music follows the place. Danger first and at once; then making; then where the ears are.
       if (music) {

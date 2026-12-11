@@ -145,7 +145,8 @@ globalThis.Text ??= Text
 
 const { driveReadout } = await import('../page/living.ts')
 const panel = new El('div')
-const { update } = driveReadout(panel)
+const kept = new Map([['vw.speedUnit', 'kmh']]), events = new EventTarget()
+const { update } = driveReadout(panel, { storage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v) } }, events })
 const built = counts.childList
 const FRAMES = 600
 let lastKmh = 0, lastGear = 0
@@ -158,6 +159,43 @@ check(counts.characterData > 100, `${FRAMES} driving frames wrote the read-outs 
 check(counts.childList - built === 0, `and changed no child list (${counts.childList - built}; want 0)`)
 check(counts.hidden === 0, `and toggled no \`hidden\` while DRIFT came and went (${counts.hidden}; want 0)`)
 check(spd.textContent === String(Math.round(lastKmh)) && gear.textContent === String(lastGear), `speed and gear read what was last written (${spd.textContent} km/h, gear ${gear.textContent})`)
+
+// ── 3. Settings' Speed units and Show speedometer, changed while driving (#1331) ──
+{
+  const { HUD_PREFS_EVENT } = await import('../page/hud-shell.ts')
+  const unit = panel.querySelector('.dh-unit'), parts = ['.dh-spd', '.dh-unit', '.dh-gear', '.dh-rpm'].map((s) => panel.querySelector(s))
+  const change = (key, value) => { kept.set(key, value); events.dispatchEvent(new Event(HUD_PREFS_EVENT)) }
+  update(100, 3, 0.5, false)
+  check(spd.textContent === '100' && unit.textContent === 'KM/H', `saved KM/H: 100 km/h reads ${spd.textContent} ${unit.textContent}`)
+  change('vw.speedUnit', 'mph')
+  check(spd.textContent === '62' && unit.textContent === 'MPH', `MPH chosen: it reads ${spd.textContent} ${unit.textContent} with no frame driven since`)
+  update(160, 4, 0.5, false)
+  check(spd.textContent === '99', `and the next frame is in MPH too (160 km/h reads ${spd.textContent})`)
+  change('vw.showSpeedo', 'false')
+  check(parts.every((p) => p.style.display === 'none'), 'Show speedometer off: speed, unit, gear and revs are put away')
+  change('vw.showSpeedo', 'true')
+  check(parts.every((p) => p.style.display === ''), 'and on again: they are back')
+  check(counts.childList - built === 0 && counts.hidden === 0, 'with no child list changed and no `hidden` toggled')
+}
+
+// ── 4. Viewport units inside the zoomed HUD (#1184) ──
+// On a desk the HUD's roots take `zoom: var(--hud-scale)`, and inside a zoomed element vw and vh are zoomed too: a
+// panel held to `100dvh - 24px` came out 1.35 times the window's height in a short window at 135% UI scale (CodeRabbit
+// on #1195). So in the styles of what the HUD roots hold, a viewport length is divided by the scale where it is used.
+{
+  const VIEWPORT = /(?<![\w.-])\d+(?:\.\d+)?(?:vw|vh|dvh|svh|lvh|vmin|vmax)\b(?!\s*\/\s*var\(--hud-scale)/
+  const loose = []
+  for (const f of ['page/realm-ui.ts', 'page/play-hud.ts', 'page/phone.ts', 'page/interiors.ts', 'page/police-ui.ts', 'page/hud.ts', 'page/social.ts', 'page/walkin-interiors.ts']) {
+    const lines = readFileSync(join(engine, f), 'utf8').split('\n')
+    lines.forEach((l, i) => {
+      const t = l.trim()
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || !/^[\w-]+\s*:\s|[{;]\s*[\w-]+\s*:\s/.test(t)) return
+      if (/\b(const|let|return)\b|=>|innerHeight|innerWidth/.test(t)) return
+      if (VIEWPORT.test(l)) loose.push(`${f}:${i + 1}`)
+    })
+  }
+  check(!loose.length, `no HUD style uses a viewport length without dividing it by --hud-scale${loose.length ? ` (${loose.slice(0, 6).join(', ')})` : ''}`)
+}
 
 console.log(failures.length ? `hud-mutations: ${failures.length} failed` : 'hud-mutations: ok')
 process.exit(failures.length ? 1 : 0)

@@ -148,7 +148,10 @@ await context.addInitScript((LAPS) => {
           // A call of 2 ms or more, kept with when it ended and which resource it was for (the mesh car's load is judged on its own).
           if (d >= 2 && G.slowCalls.length < 600) {
             const a0 = arguments[0], a1 = arguments[1]
-            G.slowCalls.push({ call: `${label}.${name}`, ms: d, at: performance.now(), on: String(a0?.label ?? a0?.texture?.label ?? a1?.texture?.label ?? '') })
+            // A call with no labelled resource (`createImageBitmap` on a Blob or bitmap) is named by the page file
+            // that made it, so the mesh car's own decode on the page's thread is judged with its uploads (#961).
+            const on = String(a0?.label ?? a0?.texture?.label ?? a1?.texture?.label ?? '') || (String(new Error().stack).match(/\b(husk-[a-z-]+)(?:-[A-Za-z0-9_]{6,})?\.(?:ts|js)/)?.[1] ?? '')
+            G.slowCalls.push({ call: `${label}.${name}`, ms: d, at: performance.now(), on })
           }
           if (d > row.worst) {
             row.worst = d
@@ -187,7 +190,7 @@ await context.addInitScript((LAPS) => {
   hold('worker', g.Worker?.prototype, ['postMessage'])
   hold('json', g.JSON, ['parse', 'stringify'])
   hold('text', g.TextDecoder?.prototype, ['decode'])
-  hold('page', g, ['structuredClone', 'getComputedStyle'])
+  hold('page', g, ['structuredClone', 'getComputedStyle', 'createImageBitmap'])
   let last = 0, drawnWas = -1
   const tick = (seen) => {
     const e = globalThis.engine
@@ -342,8 +345,8 @@ try {
         }
         e.folk.from.push(() => people)
         for (let i = 0; i < count; i++) await e.avatar.setNpc(95000 + i, `/characters/${packs[i % packs.length]}.chr`)
-        // The renderer draws at most 62 people other than the player (`MAX_CHAR_INSTANCES` less the player's slots).
-        for (let t = 0; t < 100 && e.avatar.status().drawnInstances < Math.min(count, 62) * 0.9; t++) await new Promise((r) => setTimeout(r, 100))
+        // The renderer draws at most the nearest 86 people other than the player (`NPC_DRAW_BUDGET`, #1097).
+        for (let t = 0; t < 100 && e.avatar.status().drawnInstances < Math.min(count, 86) * 0.9; t++) await new Promise((r) => setTimeout(r, 100))
         return e.avatar.status().drawnInstances
       }, crowd)
       console.log(`a crowd of ${crowd} skinned people stood in front of the eye: ${drawn} drawn before the window`)
@@ -355,7 +358,7 @@ try {
     await page.waitForTimeout(seconds * 1000)
     shooting.stop()
   }
-  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, tiered: (() => { const g = globalThis.engine.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
+  const got = await page.evaluate(() => { const G = globalThis.__play; G.on = false; return { windowMs: performance.now() - G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const e = globalThis.engine; const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: globalThis.engine.recorder?.summary?.() ?? null, arrivals: (() => { const a = globalThis.engine.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: globalThis.engine.governor ?? null, tiered: (() => { const g = globalThis.engine.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = globalThis.engine.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(globalThis.engine.dynShadows?.active), dynamicShadowsMs: globalThis.engine.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = globalThis.engine.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })() } })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
   const feed = got.governor?.feed ?? null
   if (got.governor) delete got.governor.feed

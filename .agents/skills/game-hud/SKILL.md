@@ -22,6 +22,14 @@ expands into a centered composer only when opened; mobile puts the minimap top-l
 icon-led slim voxel thumb controls bottom-right, and suppresses the redundant floating `Fly` banner.
 
 **Cross-lane slots (November 26):**
+- **Popups by touch (#1276):** nothing in the middle half across by the middle third down. Upright, `#notices`, the
+  stunt panel and the phone toast share a left column from `safe-top + 134px`; on its side, the top band (a notice goes
+  to the bottom edge while a toast is up at the wheel). A new popup takes one of these and joins
+  `test/hud-popups.mjs`.
+- **Get in (#1277, `engine/page/hud-enter.ts`, `.act .drive`):** a `56×56` steering-wheel key in a second column left of
+  the thumb keys, shown only within 2 m of a vehicle that is looked at. No pill or label floats over a vehicle. At a desk
+  or with a pad there is only F / Triangle, plus one top-left line until the player has got in once
+  (`test/enter-vehicle.mjs`, `test/hud-thumb-keys.mjs`).
 - **On-foot bottom-left utility slot (`[data-panel="summon"] .vx-button`):** `44×44` slim voxel key
   sitting at `left: safe + 66px, bottom: safe + 14px` beside `✦` Make (`SLIM_ICONS.car`), auto-hiding while steering,
   riding, choosing a tool, or with a drawer/composer open. At rest it goes as `✦` goes (put away in quiet, dimmed with
@@ -64,8 +72,14 @@ icon-led slim voxel thumb controls bottom-right, and suppresses the redundant fl
   corner fit under it (`layout()`'s `below`: the steering keys, with Boost over short arrows or beside a smaller wheel
   and the slide's mark beside Boost, or when left-handed a driving cluster only as tall as two short rows). `sf-hud.mjs` counts it among the controls that must not meet; `sf-drive-touch.mjs` shows it over
   each scheme in both hands.
+- **Desk size (#1184):** the HUD is laid out for a window 730 px tall and zoomed by `--hud-scale`
+  (`hud-shell.ts`). The minimap's base is 188 × 117, which is 16% of the height; keep it between 1/7 and 1/5
+  (`test/hud-scale.mjs`). Resize the whole HUD through the scale, never one panel by viewport units.
+- **16:9 HUD (#1184, off by default):** on a wider screen `--hud-inset` brings the corner pieces to the edges of a
+  16:9 band. It is a margin on each piece (the two lists beside the zoom rule in `play-hud.ts`), never on a root, so
+  marks on the world and the crosshair stay put. A new piece anchored to a side joins its list.
 - **A narrow desk window (#712):** with a fine pointer the minimap stays bottom left and the speed (`drive-hud`) bottom
-  right, so the minimap narrows with the window (`--mm-w: min(244px, 100vw - 250px)`, 140 × 86 at 390 px wide) to keep
+  right, so the minimap narrows with the window (`--mm-w: min(188px, 100vw - 250px)`, 140 × 87 at 390 px wide) to keep
   clear of the speed with DRIFT lit; the street's name and the wand's key over it stand on `--mm-h`. A browser check
   sized like a phone without touch emulation gets this layout, not the phone's (`test/intro-hud.mjs` checks the two
   apart in the intro's chase).
@@ -97,6 +111,17 @@ the tool held before, and a right click on a slot pins its tool so the tap swaps
 world's (doors, cars, things) and never opens the wheel. A pad's LB opens it and picks. By touch the pie keeps one
 tool a wedge (no Q, E or mouse wheel there). The realms' wheel moved to Shift+Tab. While it is open it is over the body: rules 1 and 2 hold for everything
 else, and `sf-hud` reports the wheel as a menu.
+
+**Direction (owner, December 10, #1328):** UI v1. HUD chrome is machined smoked glass (thin anodized housings, fine
+chamfers, recessed bolts, milled grooves: `css/hardware-v2.css`, kit SPEC "Machined smoked-glass look") with one action
+accent, Golden Gate Vermilion `#FF4F24`; mint-teal is for navigation and N2O only. Pieces stand `--vx-hud-edge` from the
+edges (9 px of HUD layout, about half the old 14–18 px, ~13 px at 1080p), never inside the safe area. A piece shows
+only while it matters (rule 8): health on a hit, below full and 10 s after (`createHealthVisibility`), wanted stars
+while wanted, the weapon pod while armed (no `[TAB]`, no `ACC`). Missions, dispatch and stunts share the top-centre
+`slot:event` banner (`eventBannerView`, `renderEventBanner`, `.vx-event-banner`). The speedometer reads `vw.speedUnit`
+(`mph` by default) and `vw.showSpeedo` through `loadSpeedUnit` / `loadShowSpeedo`. The wheel grows to eight numbered
+slots with the world blurred and single-player time slowed while it is open. `test/ui-gates.mjs` holds the tokens and
+helpers.
 
 Each rule says where it comes from. **Fetched** means the page was opened and the fact is from its text.
 **Snippet** means it came from a search summary or a secondary outlet. **Unverified** means nobody opened a

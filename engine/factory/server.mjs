@@ -311,6 +311,7 @@ export function createHttp(factory, { token, hosts }) {
         if (c === 'cancel') return send(res, 200, runner.summary(runner.cancel(b, { by: who })))
         if (c === 'add') return send(res, 200, runner.summary(runner.add(b, { by: who, carId: body.carId ?? null })))
         if (c === 'podium') return send(res, 200, await runner.podium(b))
+        if (c === 'portraits') return send(res, 200, await runner.portraits(b, { check: Boolean(body.check) }))
         if (c === 'nodes' && d && e === 'import') return send(res, 200, runner.summary(runner.importStep(b, d, body.upload, { by: who })))
       }
       throw httpError(404, 'no such API')

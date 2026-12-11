@@ -260,6 +260,7 @@ async function runHeadlessStreet(opts, fn) {
       clock: () => clockSec,
       shocks,
       bodies: () => bodies,
+      pushOutProps: opts.pushOutProps,
       feet: () => null,
       pieces: noopPieces,
       alive: opts.alive ?? noopAlive,
@@ -588,6 +589,26 @@ console.log('6. Pedestrian-vehicle coupling (crosswalk yield, rain, & near-miss 
   // Walk format in sf-walks.mjs: [a, b, kind=0 (pavement), busy=180, signal=0, x0, z0, x1, z1]
   // Eastbound lane 0 runs at z=16.5 (car halfW=9 -> outer edge z=25.5); sidewalk runs right beside kerb at z=32.
   const walkSeg = [10, 11, 0, 180, 0, 100, 32, 550, 32]
+  await runHeadlessStreet({
+    square: buildTestSquare({ walk: [walkSeg] }),
+    eye: [280, 60, 500], // Ring 2, using the non-Wasm crowd fallback.
+    pushOutProps: (_x, _y, z, _radius, out) => {
+      if (z >= 40) return null
+      out[0] = 0; out[1] = 0; out[2] = 40 - z
+      return out
+    },
+  }, async ({ st, view, step, getClock }) => {
+    let seen = 0, overlaps = 0
+    for (let tick = 0; tick < 50; tick++) {
+      step(0.05)
+      const folk = st.folk(view, getClock())
+      const walkers = folk.filter((p) => !p.inCar)
+      seen += walkers.length
+      overlaps += walkers.filter((p) => p.at[2] < 40).length
+    }
+    check(seen > 0 && overlaps === 0, `fallback pedestrians stay clear of storefront props (${overlaps} overlaps in ${seen} samples)`)
+  })
+
   await runHeadlessStreet({
     square: buildTestSquare({ r2Lanes: 2, walk: [walkSeg] }),
     bodies: [[280, 41, 31]],
@@ -1133,7 +1154,7 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     )
     // Read-only `st.people` and omitted-seconds `st.folk(view)` return the current sim-clock crowd without
     // injecting a wall-clock jump or rewinding/resetting pedestrians on the next frame (#431).
-    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2]]]))
+    const snapPeople = new Map(st.people.map((p) => [p.seed, [p.at[0], p.at[2], Boolean(p.inCar)]]))
     const omittedFolk = new Map(st.folk(view).map((p) => [p.seed, [p.at[0], p.at[2]]]))
     let maxOmittedDrift = 0
     let matchedSeeds = 0
@@ -1148,11 +1169,11 @@ console.log('9. Stopped, slowed, and rewound time freeze cars, walkers, crowd_st
     const nextFolk = new Map(st.folk(view, simSec).map((p) => [p.seed, [p.at[0], p.at[2]]]))
     let maxNextStep = 0
     let matchedNext = 0
-    for (const [seed, [x0, z0]] of snapPeople) {
+    for (const [seed, [x0, z0, inCar]] of snapPeople) {
       const p2 = nextFolk.get(seed)
       if (!p2) continue
       matchedNext++
-      maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
+      if (!inCar) maxNextStep = Math.max(maxNextStep, Math.hypot(p2[0] - x0, p2[1] - z0))
     }
     check(
       snapPeople.size > 0 && omittedFolk.size === snapPeople.size && matchedSeeds === snapPeople.size && maxOmittedDrift < 1e-3 && matchedNext >= snapPeople.size - 2 && maxNextStep < 2.5,

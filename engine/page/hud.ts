@@ -4,7 +4,7 @@
 //
 // Everything shown here that someone typed (a name, a wish, what was said) is put as text, never as markup.
 import type { Ask } from './ask.ts'
-import { popLayoutRemove } from './hud-shell.ts'
+import { HUD_SCALE_EVENT, hudZoom, popLayoutRemove } from './hud-shell.ts'
 import { written, type Input } from './input.ts'
 import { small } from './picture.ts'
 
@@ -289,12 +289,14 @@ export function hud(input: Input): Hud {
     if (toast && toast.offsetWidth > 0 && toast.offsetHeight > 0) {
       const cs = getComputedStyle(toast)
       const parsedTop = parseFloat(cs.top)
-      const tTop = Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop
-      const tLeft = cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft
-      const tRight = tLeft + toast.offsetWidth
-      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight + 10)
+      // (Its own px, untransformed so an entrance does not move it, times the HUD zoom for screen px, #1184.)
+      const z = hudZoom(toast)
+      const tTop = (Number.isFinite(parsedTop) ? parsedTop : toast.offsetTop) * z
+      const tLeft = (cs.right === 'auto' ? toast.offsetLeft - toast.offsetWidth / 2 : toast.offsetLeft) * z
+      const tRight = tLeft + toast.offsetWidth * z
+      if (tTop < innerHeight / 2 && tLeft < mid + half && tRight > mid - half) under.push(tTop + toast.offsetHeight * z + 10)
     }
-    if (cards && !cards.hidden && cards.offsetHeight) under.push(cards.offsetTop + cards.offsetHeight + 6)
+    if (cards && !cards.hidden && cards.offsetHeight) { const z = hudZoom(cards); under.push((cards.offsetTop + cards.offsetHeight) * z + 6) }
     return under.length ? Math.max(...under) : 0
   }
   // Notices are said to a screen reader too (#384), and their time does not run while the pointer rests on them or the
@@ -324,9 +326,10 @@ export function hud(input: Input): Hud {
     // And under what the page lays across the top of the picture (`data-hud-clear`, as an egg's player is on a phone
     // held wide, or the driving stunts panel while scoring): a notice over them hid both (#134, #304).
     notices.style.top = ''
-    const cssTop = parseFloat(getComputedStyle(notices).top) || 0
+    const noticeZoom = hudZoom(notices)
+    const cssTop = (parseFloat(getComputedStyle(notices).top) || 0) * noticeZoom
     const need = noticeClearTop()
-    if (need > cssTop) notices.style.top = `${Math.ceil(need)}px`
+    if (need > cssTop) notices.style.top = `${Math.ceil(need / noticeZoom)}px`
     notices.append(n)
     let done = false, left = ms, since = 0, timer: ReturnType<typeof setTimeout> | undefined
     const run = {
@@ -393,8 +396,10 @@ export function hud(input: Input): Hud {
     return mine
   }
   const shown = new Set<{ text: string; at: () => readonly [number, number, number] | null; el: HTMLElement; w: number; h: number; lastX: number; lastY: number }>()
+  // A cue's size is kept in screen px, so a new HUD zoom measures it again and writes its place again (#1184).
+  if (typeof addEventListener === 'function') addEventListener(HUD_SCALE_EVENT, () => { for (const c of shown) { c.w = 0; c.h = 0; c.lastX = NaN; c.lastY = NaN } })
   type HudRect = { left: number; top: number; right: number; bottom: number }
-  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
+  const CHROME_SEL = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), #realm .held, [data-panel="ammo-vitals"], #minimap, #where, #aim, #ask-row, [data-panel="summon"] button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="drive-hud"], [data-panel="living"] button, #realm .fold'
   let cachedClear: HudRect[] = []
   let cachedChrome: HudRect[] = []
   let cachedRightCol: HudRect[] = []
@@ -493,7 +498,7 @@ export function hud(input: Input): Hud {
           const need = noticeClearTop()
           if (need > 0) {
             const curTop = notices.getBoundingClientRect().top
-            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need)}px`
+            if (need > curTop + 0.5) notices.style.top = `${Math.ceil(need / hudZoom(notices))}px`
           }
         }
       } else {
@@ -551,7 +556,7 @@ export function hud(input: Input): Hud {
       if (needMeasure) {
         for (let i = 0; i < pending.length; i++) {
           const c = pending[i].cue
-          if (c.w <= 0 || c.h <= 0) { c.w = c.el.offsetWidth; c.h = c.el.offsetHeight }
+          if (c.w <= 0 || c.h <= 0) { const z = hudZoom(c.el); c.w = c.el.offsetWidth * z; c.h = c.el.offsetHeight * z }
         }
       }
       // Phase 2: resolve collisions & apply transform only when moved >= 0.1 px.
@@ -593,7 +598,8 @@ export function hud(input: Input): Hud {
         const rx = Math.round(x * 10) / 10, ry = Math.round(y * 10) / 10
         if (rx !== cue.lastX || ry !== cue.lastY) {
           cue.lastX = rx; cue.lastY = ry
-          cue.el.style.transform = `translate(${rx.toFixed(1)}px, ${ry.toFixed(1)}px) translate(-50%, -140%)`
+          const z = hudZoom(cue.el)
+          cue.el.style.transform = `translate(${(rx / z).toFixed(1)}px, ${(ry / z).toFixed(1)}px) translate(-50%, -140%)`
         }
       }
     },

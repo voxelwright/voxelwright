@@ -10,6 +10,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { computeCarPlayScreenLocal, detectCarPlayProfile, transformCarPlayScreenWorld } from '../page/carplay.ts'
+import { DRIVE_CAM_MODES } from '../page/drive-cam.ts'
+import { car } from '../page/living.ts'
 import { arg, here, shotBuffer, start, still } from './kit.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
@@ -286,6 +288,144 @@ try {
     check(pageErrors.length === 0, `zero page/WebGPU errors (${pageErrors.join('; ') || 'none'})`)
 
     await page.evaluate(() => { const e = globalThis.engine; for (const t of [...e.alive.things]) e.alive.vanish(t) })
+    await page.close()
+  }
+
+  // ── 3. Default-off behind-the-wheel camera & CarPlay gating ──
+  {
+    const page = await city('fire=0&sound=1&radio=baydrive&music=0&people=0&scale=1&hour=11', { size: [1280, 720], dpr: 1 })
+    const gErrors = []
+    page.on('pageerror', (e) => gErrors.push(e.message || String(e)))
+    await still(page)
+    await page.waitForFunction(() => Boolean(globalThis.engine?.map?.ready), null, { timeout: 20_000 })
+    const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(60); await page.keyboard.up(code); await page.waitForTimeout(220) }
+
+    const testCar = keptCars[0] ?? (() => {
+      const c = car([0, 0, 0])
+      return {
+        id: 'car',
+        name: c.name,
+        size: c.size,
+        cells: [...c.cells],
+        motor: c.motor,
+        controls: 'drive',
+        seats: c.seats,
+        eye: c.eye,
+        fine: c.fine.map((f) => ({ size: f.size, per: f.per, low: f.low, cells: [...f.cells] })),
+      }
+    })()
+
+    const spawnAndMount = async () => {
+      await page.evaluate(async (c) => {
+        const e = globalThis.engine
+        for (const t of [...e.alive.things]) e.alive.vanish(t)
+        const x = 760, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
+        await e.alive.spawn({
+          ...c,
+          cells: Int32Array.from(c.cells),
+          low: [Math.round(x - c.size[0] / 2), ground + 4, Math.round(z - c.size[2] / 2)],
+          fine: c.fine.map((f) => ({ ...f, cells: Uint16Array.from(f.cells) })),
+        })
+      }, testCar)
+      await page.waitForFunction((wantParts) => {
+        const e = globalThis.engine, t = e.alive.things.find((t) => t.alive)
+        return t && e.alive.where(t) && e.bodies === 0 && e.alive.look(t).parts.length >= wantParts
+      }, keptCars.length ? 2 : 1, { timeout: 30_000 })
+      await page.evaluate(() => { const e = globalThis.engine; e.alive.mount(e.alive.things.find((t) => t.alive)) })
+      await page.waitForTimeout(350)
+    }
+
+    await page.evaluate(() => { try { globalThis.engine.save.prefs.removeItem('vw.experimentalDriverCam.v1') } catch {} })
+    await spawnAndMount()
+
+    const defState = await page.evaluate(() => ({
+      seatEnabled: globalThis.engine.alive.seatEnabled,
+      inside: globalThis.engine.alive.inside,
+      cam: globalThis.engine.alive.telemetry?.cam ?? null,
+      carplay: globalThis.engine.carplay,
+      docked: Boolean(globalThis.engine.map?.carPlayDocked),
+    }))
+    check(!defState.seatEnabled && !defState.inside && defState.carplay === null && !defState.docked,
+      `default boot keeps behind-the-wheel camera off and CarPlay disabled (${JSON.stringify(defState)})`)
+
+    await tap('KeyV')
+    const afterVOff = await page.evaluate(() => ({ inside: globalThis.engine.alive.inside, cam: globalThis.engine.alive.telemetry?.cam ?? null }))
+    const cycleCams = []
+    for (let i = 0; i < DRIVE_CAM_MODES.length; i++) {
+      await tap('KeyC')
+      cycleCams.push(await page.evaluate(() => ({ inside: globalThis.engine.alive.inside, cam: globalThis.engine.alive.telemetry?.cam ?? null })))
+    }
+    check(!afterVOff.inside && afterVOff.cam !== 'seat' && cycleCams.every((s) => !s.inside && s.cam !== 'seat'),
+      `V and C skip seat camera while behind-the-wheel toggle is off (${cycleCams.map((s) => s.cam).join(', ')})`)
+
+    // Persist the Experimental behind-the-wheel camera preference and reload -> seat camera & CarPlay activate
+    await page.evaluate(() => {
+      globalThis.engine.save.prefs.setItem('vw.experimentalDriverCam.v1', 'true')
+      globalThis.engine.save.flush()
+    })
+    await page.reload()
+    await page.waitForFunction(() => Boolean(globalThis.engine), null, { timeout: 90_000 })
+    await still(page)
+    await page.waitForFunction(() => Boolean(globalThis.engine?.map?.ready && globalThis.engine?.carplay !== null), null, { timeout: 20_000 })
+    await spawnAndMount()
+    await tap('KeyV')
+    await page.waitForTimeout(450)
+
+    const enabledState = await page.evaluate(() => ({
+      seatEnabled: globalThis.engine.alive.seatEnabled,
+      inside: globalThis.engine.alive.inside,
+      cam: globalThis.engine.alive.telemetry?.cam ?? null,
+      carplay: globalThis.engine.carplay,
+      docked: Boolean(globalThis.engine.map?.carPlayDocked),
+    }))
+    const cpOk = keptCars.length
+      ? Boolean(enabledState.carplay?.active && enabledState.carplay?.visible && enabledState.carplay?.docked && enabledState.docked)
+      : enabledState.carplay !== null
+    check(enabledState.seatEnabled && enabledState.inside && enabledState.cam === 'seat' && cpOk,
+      `saved experimental driver camera pref enables seat view and CarPlay (${JSON.stringify({ seatEnabled: enabledState.seatEnabled, inside: enabledState.inside, cam: enabledState.cam, carplayActive: enabledState.carplay?.active, carplayVisible: enabledState.carplay?.visible, docked: enabledState.docked })})`)
+
+    // Portrait orientation never enters seat view even when behind-the-wheel camera is enabled
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.waitForTimeout(250)
+    const portraitWhileEnabled = await page.evaluate(() => ({
+      seatEnabled: globalThis.engine.alive.seatEnabled,
+      inside: globalThis.engine.alive.inside,
+      cam: globalThis.engine.alive.telemetry?.cam ?? null,
+    }))
+    await tap('KeyV')
+    const portraitAfterV = await page.evaluate(() => ({ inside: globalThis.engine.alive.inside }))
+    check(portraitWhileEnabled.seatEnabled && !portraitWhileEnabled.inside && portraitWhileEnabled.cam !== 'seat' && !portraitAfterV.inside,
+      `portrait orientation exits seat view and blocks V even when toggle is on (${JSON.stringify({ ...portraitWhileEnabled, afterV: portraitAfterV.inside })})`)
+    await page.setViewportSize({ width: 1280, height: 720 })
+    await page.waitForTimeout(200)
+    await tap('KeyV')
+    await page.waitForTimeout(300)
+    check(await page.evaluate(() => globalThis.engine.alive.inside), 'restoring landscape re-enables V into seat view')
+
+    // Disable behind-the-wheel camera live while seated -> exits seat and disables CarPlay immediately
+    await page.evaluate(() => { globalThis.engine.alive.setSeat(false) })
+    await page.waitForTimeout(300)
+
+    const disabledAgain = await page.evaluate(() => ({
+      seatEnabled: globalThis.engine.alive.seatEnabled,
+      inside: globalThis.engine.alive.inside,
+      cam: globalThis.engine.alive.telemetry?.cam ?? null,
+      carplay: globalThis.engine.carplay,
+      docked: Boolean(globalThis.engine.map?.carPlayDocked),
+    }))
+    check(!disabledAgain.seatEnabled && !disabledAgain.inside && disabledAgain.cam !== 'seat' &&
+      !disabledAgain.carplay?.active && !disabledAgain.carplay?.visible && !disabledAgain.carplay?.docked && !disabledAgain.docked,
+      `disabling behind-the-wheel camera exits seat view and disables CarPlay (${JSON.stringify({ seatEnabled: disabledAgain.seatEnabled, inside: disabledAgain.inside, cam: disabledAgain.cam, carplayActive: disabledAgain.carplay?.active, carplayVisible: disabledAgain.carplay?.visible, docked: disabledAgain.docked })})`)
+
+    await tap('KeyV')
+    check(!(await page.evaluate(() => globalThis.engine.alive.inside)), 'V stays blocked after disabling behind-the-wheel camera')
+    check(gErrors.length === 0, `zero page/WebGPU errors in default-off toggle flow (${gErrors.join('; ') || 'none'})`)
+
+    await page.evaluate(() => {
+      const e = globalThis.engine
+      try { e.save.prefs.removeItem('vw.experimentalDriverCam.v1'); e.save.flush() } catch {}
+      for (const t of [...e.alive.things]) e.alive.vanish(t)
+    })
     await page.close()
   }
 } catch (e) {

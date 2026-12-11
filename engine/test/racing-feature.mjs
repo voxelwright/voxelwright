@@ -15,6 +15,8 @@ import { LANE_WIDTH_CELLS } from '../page/traffic-ai.ts'
 import { emptyFrame } from '../page/feature-registry.ts'
 import { courseById, lapGates, parseCourses } from '../page/racing/courses.ts'
 import { gridSlots } from '../page/racing/race-core.ts'
+import { HUD_PREFS_EVENT } from '../page/hud-shell.ts'
+import { save } from '../page/save.ts'
 import { buildRaceConfig, menuCourses } from '../page/racing/race-menu.ts'
 
 const failures = []
@@ -74,7 +76,7 @@ const init = {
         handleKey() { return false }, destroy() {}, start() { opts.onStart(buildRaceConfig({}, opts.courses)) },
       }
     },
-    hud: () => ({ update(st) { page.arrow = st.checkpoint }, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
+    hud: () => ({ update(st) { page.arrow = st.checkpoint; page.speedo = [st.unit, st.showSpeedo] }, finish() {}, handleKey: () => false, destroy() {}, root: null, view: null }),
   },
 }
 // The page's root and head, as the feature hides the free-roam chrome through them (#704: the "Car ▸ Controls" card
@@ -87,6 +89,10 @@ globalThis.document = {
   head: { append: (st) => styles.push(st) },
 }
 const chromeHidden = () => html.has('racing')
+// The window, as far as the feature listens to it.
+const events = new EventTarget()
+globalThis.addEventListener = events.addEventListener.bind(events)
+globalThis.removeEventListener = events.removeEventListener.bind(events)
 
 const frame = emptyFrame()
 const tick = (seconds, rate = 1) => { frame.dt = seconds; frame.worldRate = rate; racingFeature.onTick(seconds, frame) }
@@ -120,6 +126,18 @@ console.log('the one start path')
   const rule = styles.find((st) => st.id === 'race-chrome-style')?.textContent ?? ''
   check(RACE_HIDES.includes('#card') && rule.includes('html.racing #card') && /display:\s*none\s*!important/.test(rule), 'the controls card ("Car ▸ Controls", top left, under Position) is among what a race hides')
   check(chromeHidden(), 'the countdown: the free-roam chrome is hidden')
+}
+
+console.log('speed units and the speedometer, changed during a race (#1331)')
+{
+  const kept = new Map(), read = save.prefs.getItem
+  save.prefs.getItem = (k) => kept.get(k) ?? null
+  const change = () => events.dispatchEvent(new Event(HUD_PREFS_EVENT))
+  kept.set('vw.speedUnit', 'kmh'); kept.set('vw.showSpeedo', 'false'); change()
+  check(page.speedo?.[0] === 'kmh' && page.speedo?.[1] === false, `KM/H and no speedometer reach the race HUD at once, with no frame between (${page.speedo})`)
+  kept.clear(); change()
+  check(page.speedo?.[0] === 'mph' && page.speedo?.[1] === true, `and back (${page.speedo})`)
+  save.prefs.getItem = read
 }
 
 console.log('countdown, clock and keys')

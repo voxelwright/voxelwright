@@ -10,6 +10,8 @@ npm run core -- --release
 node podium/build.mjs --car "$bakes/suv.json" --car "$bakes/patrol.json" --car "$bakes/steiner.json" --out dist-podium
 ```
 
+`npm run core` builds both `page/core.wasm` and the page's Brotli decoder `page/brotli.wasm` (#1113); the build fails without either.
+
 Set `bakes` to the directory holding the workbench outputs, or pass their individual paths. The first car is the default. The opening screen prepares every model. The gear opens the Model selector, where changing cars keeps the current scene, camera and radio.
 
 `dist-podium/` is a folder any host of plain files serves. `deploy/studio.mjs publish` builds and uploads one for the

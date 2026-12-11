@@ -646,18 +646,19 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const halfLenM = Math.max(visLen, len) * 0.5 / M
       const visTallM = Math.max(visTall, size[1]) / M
       const roofAboveComM = Math.max(size[1] * 0.5, visualBox[4] - size[1] * 0.5) / M
-      // The lens is vertical, so a small landscape screen (a phone on its side, ~2.17:1) shows more road at each side
-      // while the car is tiny: bring the chase in there, but leave wide desktop monitors at full 16:9 distance so the
-      // car does not loom too close or too high.
+      // The lens in portrait is already 80° vertical (vs 58° wide), so a *wide* portrait phone/foldable would dwarf
+      // the car if pushed further back: bring portrait chase closer as portrait aspect widens, and on extreme
+      // landscape phones bring it in so the car keeps a 16:9 desktop's share of width (#930).
       const landscapePhone = !tallScreen && innerHeight <= 520
-      const screenBack = tallScreen ? 1.28 : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
+      const portraitAspect = tallScreen ? innerWidth / Math.max(1, innerHeight) : 1
+      const screenBack = tallScreen ? clamp(0.42 / portraitAspect, 0.72, 0.94) : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
       const chaseDistScale = deps.tune?.chaseDistance ?? 1
       const chaseHeightAdd = deps.tune?.chaseHeight ?? 0
       const chasePitchAdd = (deps.tune?.chasePitch ?? 0) * (Math.PI / 180)
       const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack * chaseDistScale
       const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack * chaseDistScale
-      const closeHigh = roofAboveComM + (tallScreen ? 1.12 : 0.90) + chaseHeightAdd
-      const farHigh = roofAboveComM + (tallScreen ? 1.28 : 1.08) + chaseHeightAdd
+      const closeHigh = roofAboveComM + (tallScreen ? 0.98 : 0.90) + chaseHeightAdd
+      const farHigh = roofAboveComM + (tallScreen ? 1.14 : 1.08) + chaseHeightAdd
 
       // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline
       // while rising, and fade out the skyward tilt/drop while moving downward so the landing road stays clear.
@@ -676,7 +677,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (mode === 'far') {
         targetFwdOff = -(farBack + camPull + airBack)
         targetUpOff = farHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.165 : -0.115) + camHill + airPitch - smokeRise + chasePitchAdd
+        targetBasePitch = (tallScreen ? -0.145 : -0.115) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = 4.0 + airFov
         targetMountMix = 0
       } else if (mode === 'hood') {
@@ -695,7 +696,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // 'close' (and cinema look-back fallback, and a seat that cannot be placed)
         targetFwdOff = -(closeBack + camPull + airBack)
         targetUpOff = closeHigh - airDrop
-        targetBasePitch = (tallScreen ? -0.145 : -0.105) + camHill + airPitch - smokeRise + chasePitchAdd
+        targetBasePitch = (tallScreen ? -0.130 : -0.105) + camHill + airPitch - smokeRise + chasePitchAdd
         targetFovBias = airFov
         targetMountMix = 0
       }

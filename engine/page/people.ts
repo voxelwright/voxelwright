@@ -17,6 +17,14 @@ import { chance, residents, type Land, type Resident, type Shock } from './resid
 import { signPainter, type SignPainter } from './sign-paint.ts'
 import type { CharacterRenderer } from './characters.ts'
 import type { SfSpecialistSkin } from './sf-resident-roster.ts'
+import {
+  WEAPON_GLB_VERTEX_FLOATS,
+  WEAPON_VERTEX_FLOATS,
+  parseWeaponGlb,
+  syncWeaponMuzzle,
+  type WeaponMesh,
+  type WeaponMount,
+} from './weapon-mesh.ts'
 
 /** One person, as whoever draws them is told. Lengths are the world's finest cells (10 cm). */
 /** How near the eye someone else may come and still be drawn, cells: a body's nearest part closer than this is not. */
@@ -264,6 +272,8 @@ export interface Person {
   cabinHalfW?: number
   /** World-space right-hand attachment frame (12 floats: right[0..2], up[3..5], back[6..8], handR origin[9..11]), populated by `figure()`. */
   handR?: Float64Array
+  /** Built-in combat prop attached to the same frame used for the muzzle and combat effects. */
+  weaponMesh?: WeaponMesh
   /** Optional skinned character avatar id (`characters.ts`): draws the rigged mesh in place of procedural voxel boxes. */
   avatar?: string
   /** True while airborne / jumping (`person.ts` `off`), used by skinned character animation state selection. */
@@ -278,6 +288,11 @@ export interface Person {
   vaulting?: { readonly t: number; readonly duration: number }
   /** Active prone get-up recovery progress after a knockdown (`person.ts`). */
   gettingUp?: { readonly t: number; readonly duration: number }
+  /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
+  footGround?: ((x: number, z: number, refY?: number) => number) | null
+  /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */
+  footGroundL?: number
+  footGroundR?: number
 }
 
 /** A move under way: how far in (seconds), and what it is aimed at. */
@@ -541,6 +556,55 @@ fn evalBody(in: Out) -> BodyEval {
   return LitVel(res.lit.colour, vel, res.lit.depth);
 }
 
+// Opaque weapon triangles in the people pass share scene depth, sun, lamps and window tint.
+struct WeaponOut {
+  @builtin(position) pos: vec4f,
+  @location(0) seen: vec3f,
+  @location(1) @interpolate(flat) normal: vec3f,
+  @location(2) @interpolate(flat) finish: vec4f,
+}
+@vertex fn weaponVs(
+  @location(0) local: vec3f, @location(1) normal: vec3f, @location(2) finish: vec4f,
+  @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
+) -> WeaponOut {
+  let axes = mat3x3f(x.xyz, y.xyz, z.xyz);
+  let seen = axes * local + vec3f(x.w, y.w, z.w) - u.eye;
+  let clip = project(seen);
+  return WeaponOut(vec4f(clip.xy - u.ndcJitter * clip.w, clip.zw), seen, normalize(axes * normal), finish);
+}
+fn weaponLight(in: WeaponOut) -> vec4f {
+  let at = in.seen + u.eye;
+  let n = in.normal;
+  let rd = normalize(in.seen);
+  let albedo = in.finish.rgb;
+  let rough = in.finish.a;
+  var direct = max(dot(n, g.sun), 0.0);
+  if (direct > 0.0) {
+    let sunny = sunlit(at, n, 0u);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let open = 0.78 + 0.18 * n.y;
+  var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(at, n, rd, albedo, rough, 0.0, 0.0);
+  }
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(at, n, at.y - 10.0), 1.3) * g.weather.z * 1.5;
+  }
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  let toEye = max(dot(n, -rd), 0.0);
+  col += albedo * PEOPLE_NIGHT_FILL * (0.13 + 0.24 * toEye) * night;
+  col += PEOPLE_NIGHT_EDGE * pow(1.0 - toEye, 2.0) * night;
+  let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
+  return vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(in.seen) > pane.a), 1.0);
+}
+@fragment fn weaponFs(in: WeaponOut) -> @location(0) vec4f { return weaponLight(in); }
+struct WeaponVel { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn weaponFsVel(in: WeaponOut) -> WeaponVel {
+  // The hand moves independently of the body. Mark these pixels invalid for temporal history.
+  return WeaponVel(weaponLight(in), vec2f(2.0));
+}
+
 // The shadow a figure lays on the ground: a patch from the feet away from the sun, as long as the sun is low,
 // and a small dark round where the feet are that is there in any light.
 struct Shade {
@@ -596,6 +660,101 @@ fn evalShadow(in: Shade) -> vec4f {
 `
 
 /** A name and what is said, over a head: letters drawn once on a sheet, shown on a board that faces the eye. */
+// Textured PBR GLB weapon shader sharing camera/lighting groups 0 & 1 and material bindings in group 2.
+const WEAPON_GLB_CODE = /* wgsl */ `
+struct U {
+  eye: vec3f, tanHalf: f32,
+  right: vec3f, aspect: f32,
+  up: vec3f, lamps: f32,
+  forward: vec3f, pad1: f32,
+  block: vec2f, ndcJitter: vec2f,
+  hasPrevCam: f32, pad2: f32, pad3: f32, pad4: f32,
+  prevViewProj: mat4x4f,
+}
+@group(0) @binding(0) var<uniform> u: U;
+${GLOBALS}
+${LOCAL_LIGHTS_STRUCT}
+@group(1) @binding(0) var<uniform> g: Globals;
+@group(1) @binding(1) var sunMap: texture_2d_array<f32>;
+@group(1) @binding(2) var panes: texture_2d<f32>;
+@group(1) @binding(3) var<uniform> localLights: LocalLights;
+struct WeaponMat {
+  baseColor: vec4f,
+  pbr: vec4f,      // x=metallic, y=roughness, z=hasMRTex, w=alphaCutoff (>0 for MASK)
+  emissive: vec4f, // rgb=emissiveFactor
+}
+@group(2) @binding(0) var<uniform> wm: WeaponMat;
+@group(2) @binding(1) var baseTex: texture_2d<f32>;
+@group(2) @binding(2) var mrTex: texture_2d<f32>;
+@group(2) @binding(3) var matSamp: sampler;
+${SUNLIT}
+${LIGHT}
+${localLightsEval()}
+const NEAR = 1.0;
+const FAR = 100000.0;
+fn project(world: vec3f) -> vec4f {
+  let d = dot(world, u.forward);
+  return vec4f(dot(world, u.right) / (u.tanHalf * u.aspect), dot(world, u.up) / u.tanHalf, FAR / (FAR - NEAR) * (d - NEAR), d);
+}
+const PEOPLE_NIGHT_FILL = vec3f(0.62, 0.64, 0.74);
+const PEOPLE_NIGHT_EDGE = vec3f(0.040, 0.048, 0.066);
+${PEOPLE_LAMPLIGHT_WGSL}
+struct WeaponGlbOut {
+  @builtin(position) pos: vec4f,
+  @location(0) seen: vec3f,
+  @location(1) normal: vec3f,
+  @location(2) uv: vec2f,
+}
+@vertex fn weaponGlbVs(
+  @location(0) local: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,
+  @location(3) x: vec4f, @location(4) y: vec4f, @location(5) z: vec4f,
+) -> WeaponGlbOut {
+  let axes = mat3x3f(x.xyz, y.xyz, z.xyz);
+  let seen = axes * local + vec3f(x.w, y.w, z.w) - u.eye;
+  let clip = project(seen);
+  return WeaponGlbOut(vec4f(clip.xy - u.ndcJitter * clip.w, clip.zw), seen, normalize(axes * normal), uv);
+}
+fn weaponGlbLight(in: WeaponGlbOut, ff: bool) -> vec4f {
+  let at = in.seen + u.eye;
+  let n0 = normalize(in.normal);
+  let n = select(-n0, n0, ff);
+  let rd = normalize(in.seen);
+  let texCol = textureSample(baseTex, matSamp, in.uv);
+  let alpha = clamp(texCol.a * wm.baseColor.a, 0.0, 1.0);
+  if (wm.pbr.w > 0.0 && alpha < wm.pbr.w) { discard; }
+  let mrSample = textureSample(mrTex, matSamp, in.uv);
+  let albedo = texCol.rgb * wm.baseColor.rgb;
+  let rough = clamp(wm.pbr.y * select(1.0, mrSample.g, wm.pbr.z > 0.5), 0.08, 0.98);
+  let metal = clamp(wm.pbr.x * select(1.0, mrSample.b, wm.pbr.z > 0.5), 0.0, 1.0);
+  var direct = max(dot(n, g.sun), 0.0);
+  if (direct > 0.0) {
+    let sunny = sunlit(at, n, 0u);
+    if (sunny >= 0.0) { direct *= sunny; }
+  }
+  let open = 0.78 + 0.18 * n.y;
+  var col = shadePbr(albedo, n, rd, g.sun, direct, open, rough, 0.0, metal) + wm.emissive.rgb;
+  if (localLights.info.x > 0u) {
+    col += evalLocalLights(at, n, rd, albedo, rough, metal, 0.0);
+  }
+  if (g.weather.z > 0.0 && u.lamps > 0.0) {
+    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(at, n, at.y - 10.0), 1.3) * g.weather.z * 1.5;
+  }
+  let night = 1.0 - smoothstep(0.1, 0.5, g.day);
+  let toEye = max(dot(n, -rd), 0.0);
+  col += albedo * PEOPLE_NIGHT_FILL * (0.13 + 0.24 * toEye) * night;
+  col += PEOPLE_NIGHT_EDGE * pow(1.0 - toEye, 2.0) * night;
+  let pane = textureLoad(panes, vec2i(in.pos.xy), 0);
+  return vec4f(max(col, vec3f(0.0)) * select(vec3f(1.0), pane.rgb, pane.a > 0.0 && length(in.seen) > pane.a), alpha);
+}
+@fragment fn weaponGlbFs(in: WeaponGlbOut, @builtin(front_facing) ff: bool) -> @location(0) vec4f {
+  return weaponGlbLight(in, ff);
+}
+struct WeaponGlbVel { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn weaponGlbFsVel(in: WeaponGlbOut, @builtin(front_facing) ff: bool) -> WeaponGlbVel {
+  return WeaponGlbVel(weaponGlbLight(in, ff), vec2f(2.0));
+}
+`
+
 const SIGN = /* wgsl */ `
 struct U {
   eye: vec3f, tanHalf: f32,
@@ -882,7 +1041,7 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       if (!inCar) put(w)
     }
     if (!inCar) {
-      if (typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (chosen.carry) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
+      if (!p.weaponMesh && typeof chosen.carry === 'string') { const c = named(CARRIED, chosen.carry); if (c) put(c) } else if (!p.weaponMesh && Array.isArray(chosen.carry)) for (const b of chosen.carry) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
       if (chosen.extra) for (const b of chosen.extra) (extras === NO_EXTRAS ? (extras = []) : extras).push(b)
     }
     if (extras !== NO_EXTRAS) {
@@ -1273,8 +1432,9 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
       // Which way the thing is from this shoulder, in the chest's own frame: to the right, up, ahead. With nothing to aim at, straight ahead.
       let rightward = -side * 0.12, up = 0, ahead = 1
       if (aim) { const dx = aim[0] - ARM[9], dy = aim[1] - ARM[10], dz = aim[2] - ARM[11]; rightward = dx * CHEST[0] + dy * CHEST[1] + dz * CHEST[2]; up = dx * CHEST[3] + dy * CHEST[4] + dz * CHEST[5]; ahead = -(dx * CHEST[6] + dy * CHEST[7] + dz * CHEST[8]) }
-      round = Math.max(-1.5, Math.min(1.5, Math.atan2(rightward, Math.max(ahead, 0.01)))) * aims
-      lift += (Math.PI / 2 + Math.atan2(up, Math.hypot(rightward, ahead)) - lift) * aims
+      const safeAhead = Math.max(ahead, 0.35)
+      round = Math.max(-1.5, Math.min(1.5, Math.atan2(rightward, safeAhead))) * aims
+      lift += (Math.PI / 2 + Math.atan2(up, Math.hypot(rightward, Math.max(0, ahead))) - lift) * aims
       bend += (0.05 - bend) * aims; out *= 1 - aims
     }
     turn(ARM, round)
@@ -1369,23 +1529,113 @@ export function figure(p: Person, out: Float32Array, at: number, anchor: V3, far
 }
 
 /**
- * Packs right-hand carried props (`WEAPON_CARRY`, picked-up `gripR`/`handR` items) onto a skinned character's
- * animated `p.handR` bone frame so equipped firearms, sabers and tools stay rendered in hand when `figure()` is skipped.
+ * Stabilizes an animated character's right-hand weapon attachment frame (`p.handR`) so firearms stay
+ * aligned toward `p.move?.aim` (or `p.yaw` forward) during strafing, clip crossfades, and `±π` yaw wraps
+ * without spinning or flipping backwards, while keeping valid recoil kick within a tight forward cone.
  */
-export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: V3): number {
-  if (p.inCar) return at
-  const h = p.handR
-  if (!h || h.length < 12) return at
+export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
+  if (p.inCar || p.ragdollPose || (p.down ?? 0) > 0.25) return false
+  if (h.length < 12) return false
   const rLenSq = h[0] * h[0] + h[1] * h[1] + h[2] * h[2]
-  if (rLenSq < 0.25) return at
+  if (!(rLenSq > 0.25)) return false
+  const tool = p.weaponAnim?.tool ?? null
+  if (weaponAnimFamilyOf(tool) === 'other') return false
   const tr = p.weaponAnim?.transition
   if (tr && tr.t < tr.duration) {
     const frac = tr.t / Math.max(0.05, tr.duration)
-    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return at
-    if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return at
+    if (tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') return false
+    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw' || tr.kind === 'pistolToRifle' || tr.kind === 'rifleToPistol') && frac < 0.65) {
+      return false
+    }
   }
+
+  const yawFx = Math.sin(p.yaw), yawFz = -Math.cos(p.yaw)
+  const yawRx = Math.cos(p.yaw), yawRz = Math.sin(p.yaw)
+  let wx = yawFx, wy = 0, wz = yawFz
+  if (p.move?.aim) {
+    const dx = p.move.aim[0] - h[9], dy = p.move.aim[1] - h[10], dz = p.move.aim[2] - h[11]
+    const dLen = Math.hypot(dx, dy, dz)
+    if (dLen > 3) {
+      const ax = dx / dLen
+      const ay = Math.max(-0.85, Math.min(0.85, dy / dLen))
+      const az = dz / dLen
+      let hFwd = ax * yawFx + az * yawFz
+      const hRight = ax * yawRx + az * yawRz
+      if (hFwd < 0.25) hFwd = 0.25
+      const hHoriz = Math.hypot(hFwd, hRight) || 1
+      const horizScale = Math.sqrt(Math.max(0.01, 1 - ay * ay)) / hHoriz
+      wx = (yawFx * hFwd + yawRx * hRight) * horizScale
+      wy = ay
+      wz = (yawFz * hFwd + yawRz * hRight) * horizScale
+    }
+  }
+
+  // Raw barrel axis is -Y (-col1). Preserve bounded natural recoil/fire sway only when already near forward aim.
+  let fx = wx, fy = wy, fz = wz
+  const rawLen = Math.hypot(h[3], h[4], h[5])
+  if (rawLen > 1e-4) {
+    const rfx = -h[3] / rawLen, rfy = -h[4] / rawLen, rfz = -h[5] / rawLen
+    const d = rfx * wx + rfy * wy + rfz * wz
+    if (d > 0.72) {
+      let px = rfx - d * wx, py = rfy - d * wy, pz = rfz - d * wz
+      const pLen = Math.hypot(px, py, pz)
+      const maxSin = 0.14
+      const swayScale = (pLen > maxSin ? maxSin / pLen : 1) * 0.45
+      px *= swayScale; py *= swayScale; pz *= swayScale
+      const tx = wx + px, ty = wy + py, tz = wz + pz
+      const tLen = Math.hypot(tx, ty, tz) || 1
+      fx = tx / tLen; fy = ty / tLen; fz = tz / tLen
+    }
+  }
+
+  let rx = -fz, ry = 0, rz = fx // cross(fwd, [0, 1, 0]) = (fy*0 - fz*1, fz*0 - fx*0, fx*1 - fy*0) = (-fz, 0, fx)
+  let rl = Math.hypot(rx, ry, rz)
+  if (rl < 1e-4) { rx = yawRx; ry = 0; rz = yawRz; rl = Math.hypot(rx, ry, rz) || 1 }
+  rx /= rl; ry /= rl; rz /= rl
+  const ux = ry * fz - rz * fy
+  const uy = rz * fx - rx * fz
+  const uz = rx * fy - ry * fx
+
+  h[0] = rx;  h[1] = ry;  h[2] = rz
+  h[3] = -fx; h[4] = -fy; h[5] = -fz
+  h[6] = -ux; h[7] = -uy; h[8] = -uz
+  return true
+}
+
+/** The visible hand frame for a carried prop, including character draw and holster timing. */
+function carryHand(p: Pick<Person, 'inCar' | 'handR' | 'weaponAnim'>): Float64Array | null {
+  if (p.inCar) return null
+  const h = p.handR
+  if (!h || h.length < 12 || !(h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25)) return null
+  const tr = p.weaponAnim?.transition
+  if (tr && tr.t < tr.duration) {
+    const frac = tr.t / Math.max(0.05, tr.duration)
+    if ((tr.kind === 'pistolDraw' || tr.kind === 'rifleDraw') && frac < 0.28) return null
+    if ((tr.kind === 'pistolHolster' || tr.kind === 'rifleHolster') && frac >= 0.62) return null
+  }
+  return h
+}
+
+/** Packs the same hand frame used by gameplay into the mesh shader's instance layout. */
+export function packWeaponFrame(p: Pick<Person, 'weaponMesh' | 'handR' | 'inCar' | 'weaponAnim'>, out: Float32Array, at: number, anchor: V3): boolean {
+  if (!p.weaponMesh) return false
+  const h = carryHand(p)
+  if (!h) return false
+  for (let axis = 0; axis < 3; axis++) {
+    out[at + axis * 4] = h[axis * 3]
+    out[at + axis * 4 + 1] = h[axis * 3 + 1]
+    out[at + axis * 4 + 2] = h[axis * 3 + 2]
+    out[at + axis * 4 + 3] = h[9 + axis] - anchor[axis]
+  }
+  return true
+}
+
+/** Draws rule-supplied and picked-up props when the person is a skinned character. */
+export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: V3): number {
   const chosen = p.look
-  if (!chosen?.carry) return at
+  if (!chosen?.carry || p.weaponMesh) return at
+  const h = carryHand(p)
+  if (!h) return at
   let carryBoxes: readonly Extra[] | null = null
   if (typeof chosen.carry === 'string') {
     const c = named(CARRIED, chosen.carry)
@@ -1428,6 +1678,7 @@ export function drawHandCarry(p: Person, out: Float32Array, at: number, anchor: 
 export interface People {
   /** Who is drawn, until told otherwise. Asked afresh each frame, with the view, so that whoever gives them can leave out those out of sight. */
   from: ((view: View, seconds: number) => readonly Person[])[]
+  viewWeapon?: () => WeaponMount | null
   /** Packs visible figures, shadows and speech boards and uploads buffers before a render pass begins; returns true when at least one person will draw. */
   prepare(to: Target, view: View, seconds: number, skipGroundDecal?: boolean, temporal?: OverlayTemporal): boolean
   /** Records the prepared shadows, bodies and speech boards into an active `(to.color, to.depth)` render pass. */
@@ -1436,9 +1687,15 @@ export interface People {
   /** Queues nearby prepared people as OBB shadow casters into `DynamicShadows` (zero GC). Call after `prepare()`. */
   castShadows(shadows: DynamicShadows): number
   /** How many people and boxes the last frame drew, and what working them out cost this thread (ms, smoothed). */
-  readonly drawn: { people: number; boxes: number; ms: number }
+  /**
+   * Last frame: people drawn, their boxes, people drawn as the voxel figure (`figures`: only those with no character, or
+   * under an open canopy), people with a character left undrawn (`hidden`, #1097), and the smoothed time it took.
+   */
+  readonly drawn: { people: number; boxes: number; figures: number; hidden: number; ms: number }
   /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
+  /** Optional ground sampler `(x, z, refY) -> feetY` (world cells) for per-foot skinned grounding (#1078). */
+  footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
   hideOwn?: boolean
   /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
@@ -1469,6 +1726,191 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     { arrayStride: EACH * 4, stepMode: 'instance', attributes: floats(6, 0) },
     { arrayStride: 4, stepMode: 'instance', attributes: [{ shaderLocation: 6, offset: 0, format: 'uint32' }] },
   ]
+  const weaponBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: WEAPON_VERTEX_FLOATS * 4, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x4' },
+    ] },
+    { arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0).map((a) => ({ ...a, shaderLocation: a.shaderLocation + 3 })) },
+  ]
+  const weaponGlbBuffers: GPUVertexBufferLayout[] = [
+    { arrayStride: WEAPON_GLB_VERTEX_FLOATS * 4, attributes: [
+      { shaderLocation: 0, offset: 0, format: 'float32x3' },
+      { shaderLocation: 1, offset: 12, format: 'float32x3' },
+      { shaderLocation: 2, offset: 24, format: 'float32x2' },
+    ] },
+    { arrayStride: 48, stepMode: 'instance', attributes: floats(3, 0).map((a) => ({ ...a, shaderLocation: a.shaderLocation + 3 })) },
+  ]
+  const bglWeaponMat = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+    ],
+  })
+  const weaponGlbLayout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1, bglWeaponMat] })
+  // The local player plus the on-foot police response easily fit within 64 visible weapon instances.
+  const weaponFrames = new Float32Array(64 * 12)
+  const drawnWeapons: WeaponMesh[] = []
+  const weaponsVbo = new WeakMap<WeaponMesh, GPUBuffer>()
+  interface GpuWeaponPrim {
+    readonly vbo: GPUBuffer
+    readonly ibo: GPUBuffer
+    readonly indexCount: number
+    readonly bindGroup: GPUBindGroup
+    readonly blended: boolean
+  }
+  type WeaponGlbCacheEntry =
+    | { readonly state: 'ready'; readonly opaque: readonly GpuWeaponPrim[]; readonly blended: readonly GpuWeaponPrim[] }
+    | { readonly state: 'loading'; readonly attempts: number }
+    | { readonly state: 'retry'; readonly attempts: number; readonly retryAt: number }
+    | { readonly state: 'permanent' }
+  const weaponGlbCache = new Map<string, WeaponGlbCacheEntry>()
+  const MAX_WEAPON_FETCH_ATTEMPTS = 4
+  let weaponMatDefaults: { srgbView: GPUTextureView; linView: GPUTextureView; sampler: GPUSampler } | null = null
+  const getWeaponMatDefaults = () => {
+    if (weaponMatDefaults) return weaponMatDefaults
+    const make1x1 = (fmt: GPUTextureFormat) => {
+      const tex = device.createTexture({
+        label: `weapon-fallback-${fmt}`,
+        size: [1, 1, 1],
+        format: fmt,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      })
+      device.queue.writeTexture({ texture: tex }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1, 1])
+      return tex.createView()
+    }
+    weaponMatDefaults = {
+      srgbView: make1x1('rgba8unorm-srgb'),
+      linView: make1x1('rgba8unorm'),
+      sampler: device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat' }),
+    }
+    return weaponMatDefaults
+  }
+  const ensureWeaponGlb = (mesh: WeaponMesh) => {
+    const url = mesh.glbUrl
+    if (!url) return
+    const cur = weaponGlbCache.get(url)
+    if (cur) {
+      if (cur.state === 'ready' || cur.state === 'loading' || cur.state === 'permanent') return
+      if (performance.now() < cur.retryAt) return
+    }
+    if (typeof fetch !== 'function' || typeof createImageBitmap !== 'function' || typeof Blob !== 'function') {
+      weaponGlbCache.set(url, { state: 'permanent' })
+      return
+    }
+    const attempts = (cur && 'attempts' in cur ? cur.attempts : 0) + 1
+    weaponGlbCache.set(url, { state: 'loading', attempts })
+    void (async () => {
+      let stage: 'fetch' | 'parse' | 'upload' = 'fetch'
+      try {
+        const res = await fetch(url)
+        if (!res.ok) {
+          const transient = res.status === 408 || res.status === 429 || res.status >= 500
+          if (!transient) stage = 'parse'
+          throw new Error(`HTTP ${res.status} fetching ${url}`)
+        }
+        const buf = await res.arrayBuffer()
+        stage = 'parse'
+        const asset = parseWeaponGlb(buf)
+        syncWeaponMuzzle(mesh, asset.muzzle)
+        stage = 'upload'
+        const defaults = getWeaponMatDefaults()
+        const maxTexDim = Math.max(256, device.limits?.maxTextureDimension2D ?? 8192)
+        const texViews = new Map<string, GPUTextureView>()
+        const uploadImage = async (imgIdx: number, srgb: boolean): Promise<GPUTextureView> => {
+          if (imgIdx < 0 || imgIdx >= asset.images.length) return srgb ? defaults.srgbView : defaults.linView
+          const key = `${imgIdx}:${srgb ? 's' : 'l'}`
+          const existing = texViews.get(key)
+          if (existing) return existing
+          const img = asset.images[imgIdx]
+          if (!img || img.bytes.byteLength === 0) return srgb ? defaults.srgbView : defaults.linView
+          const blob = new Blob([img.bytes], { type: img.mimeType })
+          let bitmap = await createImageBitmap(blob)
+          if (bitmap.width > maxTexDim || bitmap.height > maxTexDim) {
+            const ratio = maxTexDim / Math.max(bitmap.width, bitmap.height)
+            const rw = Math.max(1, Math.floor(bitmap.width * ratio))
+            const rh = Math.max(1, Math.floor(bitmap.height * ratio))
+            bitmap.close()
+            bitmap = await createImageBitmap(blob, { resizeWidth: rw, resizeHeight: rh })
+          }
+          if (bitmap.width > maxTexDim || bitmap.height > maxTexDim) {
+            bitmap.close()
+            throw new Error(`Weapon texture exceeds device maxTextureDimension2D (${maxTexDim})`)
+          }
+          try {
+            const tex = device.createTexture({
+              label: `weapon-tex-${url}-${key}`,
+              size: [bitmap.width, bitmap.height, 1],
+              format: srgb ? 'rgba8unorm-srgb' : 'rgba8unorm',
+              usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+            })
+            device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: tex }, [bitmap.width, bitmap.height])
+            const view = tex.createView()
+            texViews.set(key, view)
+            return view
+          } finally {
+            bitmap.close()
+          }
+        }
+        const indexUsage = (globalThis.GPUBufferUsage?.INDEX ?? 16) | GPUBufferUsage.COPY_DST
+        const opaque: GpuWeaponPrim[] = []
+        const blended: GpuWeaponPrim[] = []
+        for (const prim of asset.primitives) {
+          const vbo = device.createBuffer({ label: `weapon-vbo-${url}`, size: prim.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+          device.queue.writeBuffer(vbo, 0, prim.vertices)
+          const ibo = device.createBuffer({ label: `weapon-ibo-${url}`, size: prim.indices.byteLength, usage: indexUsage })
+          device.queue.writeBuffer(ibo, 0, prim.indices)
+          const matBuf = device.createBuffer({ label: `weapon-mat-${url}`, size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+          const m = prim.material
+          const hasMr = m.metallicRoughnessImage >= 0 ? 1 : 0
+          device.queue.writeBuffer(matBuf, 0, new Float32Array([
+            m.baseColorFactor[0], m.baseColorFactor[1], m.baseColorFactor[2], m.baseColorFactor[3],
+            m.metallicFactor, m.roughnessFactor, hasMr, m.alphaMode === 'MASK' ? m.alphaCutoff : 0,
+            m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2], 0,
+          ]))
+          const baseView = await uploadImage(m.baseColorImage, true)
+          const mrView = hasMr ? await uploadImage(m.metallicRoughnessImage, false) : defaults.linView
+          const bindGroup = device.createBindGroup({
+            layout: bglWeaponMat,
+            entries: [
+              { binding: 0, resource: { buffer: matBuf } },
+              { binding: 1, resource: baseView },
+              { binding: 2, resource: mrView },
+              { binding: 3, resource: defaults.sampler },
+            ],
+          })
+          const gpuPrim: GpuWeaponPrim = { vbo, ibo, indexCount: prim.indices.length, bindGroup, blended: m.alphaMode === 'BLEND' }
+          if (gpuPrim.blended) blended.push(gpuPrim)
+          else opaque.push(gpuPrim)
+        }
+        weaponGlbCache.set(url, { state: 'ready', opaque, blended })
+      } catch (e) {
+        if (stage === 'fetch' && attempts < MAX_WEAPON_FETCH_ATTEMPTS) {
+          const backoffMs = 1500 * (2 ** (attempts - 1))
+          weaponGlbCache.set(url, { state: 'retry', attempts, retryAt: performance.now() + backoffMs })
+        } else {
+          weaponGlbCache.set(url, { state: 'permanent' })
+        }
+        console.warn(`weapon GLB load failed (${url}, stage=${stage}, attempt=${attempts}):`, e)
+      }
+    })()
+  }
+  const weaponInstanceBuffer = device.createBuffer({ label: 'weapon hand frames', size: weaponFrames.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  const prepareWeapon = (p: Person | WeaponMount, anchor: V3) => {
+    const mesh = p.weaponMesh
+    if (!mesh || drawnWeapons.length >= weaponFrames.length / 12 || !packWeaponFrame(p, weaponFrames, drawnWeapons.length * 12, anchor)) return
+    if (mesh.glbUrl) {
+      ensureWeaponGlb(mesh)
+    } else if (mesh.vertices.byteLength > 0 && !weaponsVbo.has(mesh)) {
+      const buffer = device.createBuffer({ label: 'weapon mesh', size: mesh.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(buffer, 0, mesh.vertices)
+      weaponsVbo.set(mesh, buffer)
+    }
+    drawnWeapons.push(mesh)
+  }
   const shadowBuffers: GPUVertexBufferLayout[] = [{ arrayStride: 32, stepMode: 'instance', attributes: floats(2, 0) }]
   const shadowBlend: GPUBlendState = {
     color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' },
@@ -1481,6 +1923,12 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   const signBlend: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
   let bodies: GPURenderPipeline | null = null
   let bodiesVel: GPURenderPipeline | null = null
+  let weapons: GPURenderPipeline | null = null
+  let weaponsVel: GPURenderPipeline | null = null
+  let weaponsGlb: GPURenderPipeline | null = null
+  let weaponsGlbVel: GPURenderPipeline | null = null
+  let weaponsGlbBlend: GPURenderPipeline | null = null
+  let weaponsGlbBlendVel: GPURenderPipeline | null = null
   let shadows: GPURenderPipeline | null = null
   let shadowsVel: GPURenderPipeline | null = null
   let signed: GPURenderPipeline | null = null
@@ -1488,9 +1936,12 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   let warming: Promise<void> | null = null
   const warm = (): Promise<void> => {
     if (bodies && bodiesVel && shadows && shadowsVel && signed && signedVel) return Promise.resolve()
+    // Held weapons are the one part people can do without: a device that rejects their pipelines still draws everyone.
+    const weaponPipeline = (desc: GPURenderPipelineDescriptor) => device.createRenderPipelineAsync(desc).catch((e) => { console.error('weapon pipeline failed; people draw without held weapons', e); return null })
     return (warming ??= Promise.all([
       shader(device, 'people', CODE).then((module) => {
         const bodyVertex: GPUVertexState = { module, entryPoint: 'vs', buffers: bodyBuffers }
+        const weaponVertex: GPUVertexState = { module, entryPoint: 'weaponVs', buffers: weaponBuffers }
         const shadowVertex: GPUVertexState = { module, entryPoint: 'shadowVs', buffers: shadowBuffers }
         return Promise.all([
           device.createRenderPipelineAsync({
@@ -1504,6 +1955,20 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
             label: 'people-vel', layout,
             vertex: bodyVertex,
             fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon meshes', layout,
+            vertex: weaponVertex,
+            fragment: { module, entryPoint: 'weaponFs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'back' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon meshes-vel', layout,
+            vertex: weaponVertex,
+            fragment: { module, entryPoint: 'weaponFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
             primitive: { topology: 'triangle-list', cullMode: 'back' },
             depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
           }),
@@ -1542,9 +2007,46 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           }),
         ])
       }),
+      shader(device, 'held weapon glb', WEAPON_GLB_CODE).then((glbMod) => {
+        const glbVertex: GPUVertexState = { module: glbMod, entryPoint: 'weaponGlbVs', buffers: weaponGlbBuffers }
+        const glbBlend: GPUBlendState = {
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+          alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+        }
+        return Promise.all([
+          weaponPipeline({
+            label: 'held weapon glb', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon glb-vel', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFsVel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon glb blend', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFs', targets: [{ format, blend: glbBlend }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+          weaponPipeline({
+            label: 'held weapon glb blend-vel', layout: weaponGlbLayout,
+            vertex: glbVertex,
+            fragment: { module: glbMod, entryPoint: 'weaponGlbFsVel', targets: [{ format, blend: glbBlend }, { format: VELOCITY_FORMAT, writeMask: 0 }] },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less' },
+          }),
+        ])
+      }).catch((e) => { console.error('weapon glb shader failed; people draw without GLB weapons', e); return [null, null, null, null] as [null, null, null, null] }),
     ]).then(
-      ([[b, bv, sh, shv], [sg, sgv]]) => {
-        bodies = b; bodiesVel = bv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
+      ([[b, bv, w, wv, sh, shv], [sg, sgv], [wg, wgv, wgb, wgbv]]) => {
+        bodies = b; bodiesVel = bv; weapons = w; weaponsVel = wv; weaponsGlb = wg; weaponsGlbVel = wgv; weaponsGlbBlend = wgb; weaponsGlbBlendVel = wgbv; shadows = sh; shadowsVel = shv; signed = sg; signedVel = sgv
       },
       (e) => { warming = null; console.error('people pipeline failed', e) },
     ))
@@ -1601,7 +2103,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     painter: options?.painter ?? signPainter(), slots: SLOTS[0] * SLOTS[1], size: [SLOT[0], SLOT[1]], asks: MAX_PLATE_ASKS_PER_FRAME,
     upload: (bitmap, slot) => device.queue.copyExternalImageToTexture({ source: bitmap }, { texture: sheetOf(), origin: [(slot % SLOTS[0]) * SLOT[0], Math.floor(slot / SLOTS[0]) * SLOT[1]], premultipliedAlpha: true }, SLOT),
   })
-  const drawn = { people: 0, boxes: 0, ms: 0 }
+  const drawn = { people: 0, boxes: 0, figures: 0, hidden: 0, ms: 0 }
   let preparedBoxes = 0, preparedLies = 0, preparedNamed = 0
   let preparedSkinned = false
   let preparedPanes: GPUTextureView | null = null
@@ -1614,8 +2116,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     from: [],
     drawn,
     characters: null,
+    footGround: null,
     get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
+      drawnWeapons.length = 0
       if (!self.from.length || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) {
         shadowPeopleCount = 0
         preparedSkinned = false
@@ -1627,12 +2131,15 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       preparedSkinned = false
       shadowPeopleCount = 0
       personSeenTick++
+      drawn.figures = 0; drawn.hidden = 0
       ANCHOR_SCRATCH[0] = Math.floor(view.eye[0] / 64) * 64
       ANCHOR_SCRATCH[1] = Math.floor(view.eye[1] / 64) * 64
       ANCHOR_SCRATCH[2] = Math.floor(view.eye[2] / 64) * 64
       const anchor: V3 = ANCHOR_SCRATCH
+      const viewWeapon = self.viewWeapon?.()
+      if (viewWeapon) prepareWeapon(viewWeapon, anchor)
       const chars = self.characters ?? null
-      chars?.beginFrame(anchor, seconds)
+      chars?.beginFrame(anchor, seconds, view.tanHalf)
       const sun = march.sun.s
       // Which way a shadow lies on the ground, and how long a figure's is: no longer than six of its heights.
       const flat = Math.hypot(sun[0], sun[2]) || 1, reach = sun[1] > 0.02 ? Math.min(100, 17 * flat / sun[1]) : 0
@@ -1674,14 +2181,24 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         if (!p.own && off < NEAR_EYE + 20 && nearEye(p, view.eye) < NEAR_EYE) continue
         if (p.own && self.hideOwn) continue
         // If a skinned character avatar claims this person, skip procedural voxel body boxes while keeping
-        // their right-hand carried weapon/item boxes, ground shadow, dynamic sun shadow caster, and nameplate.
-        const claimedBySkinned = Boolean(chars?.claim(p, off))
+        // their right-hand props, ground shadow, dynamic sun shadow caster, and nameplate.
+        // Someone with a character the renderer leaves out this frame (range, crowd budget, still loading) is not drawn
+        // at all, shadow, name and all: never as the voxel figure (#1097).
+        const hadFootGround = p.footGround !== undefined
+        if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = self.footGround
+        const placed = chars ? chars.claim(p, off) : 'figure'
+        if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
+        if (placed === 'hidden') { drawn.hidden++; continue }
+        const claimedBySkinned = placed === 'skinned'
         const boxBefore = n / EACH
         if (!claimedBySkinned) {
           n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
+          drawn.figures++
         } else {
+          if (p.handR) stabilizeWeaponHandFrame(p, p.handR)
           n = drawHandCarry(p, packed, n, anchor)
         }
+        if (p.weaponMesh) prepareWeapon(p, anchor)
         const boxAfter = n / EACH
         if (boxAfter > boxBefore) {
           const personSlot = count < MAX_PEOPLE_TEMPORAL ? count : 0xffffffff
@@ -1749,7 +2266,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       }
       preparedSkinned = Boolean(chars?.prepare(to as Parameters<CharacterRenderer['prepare']>[0], view, temporal))
       drawn.people = count; drawn.boxes = n / EACH
-      if (!count && !preparedSkinned) {
+      if (!count && !preparedSkinned && !drawnWeapons.length) {
         preparedBoxes = 0; preparedLies = 0; preparedNamed = 0
         drawn.ms += (performance.now() - began - drawn.ms) * 0.05
         return false
@@ -1759,6 +2276,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       if (n) device.queue.writeBuffer(boxes, 0, packed, 0, n)
       if (boxCount) device.queue.writeBuffer(boxPersonBuf, 0, boxPersonData, 0, boxCount)
       if (uploadedPeople && boxCount) device.queue.writeBuffer(personPrevBuf, 0, personPrevData, 0, uploadedPeople * 8)
+      if (drawnWeapons.length) device.queue.writeBuffer(weaponInstanceBuffer, 0, weaponFrames, 0, drawnWeapons.length * 12)
       if (lies) device.queue.writeBuffer(lain, 0, shade, 0, lies * 8)
       if (named) device.queue.writeBuffer(boards, 0, board, 0, named * 12)
       const wrap = (v: number, by: number) => ((v % by) + by) % by
@@ -1795,9 +2313,9 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
       return true
     },
     record(pass) {
-      if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed) || !preparedPanes) return
+      if ((!preparedBoxes && !preparedSkinned && !preparedLies && !preparedNamed && !drawnWeapons.length) || !preparedPanes) return
       if (!bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return
-      if (preparedLies || preparedBoxes) {
+      if (preparedLies || preparedBoxes || drawnWeapons.length) {
         pass.setBindGroup(0, view0)
         pass.setBindGroup(1, litFor(preparedPanes))
         if (preparedLies) {
@@ -1810,6 +2328,57 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           pass.setVertexBuffer(0, boxes)
           pass.setVertexBuffer(1, boxPersonBuf)
           pass.draw(36, preparedBoxes)
+        }
+        const weaponPass = preparedWriteVel ? weaponsVel : weapons
+        const weaponGlbPass = preparedWriteVel ? weaponsGlbVel : weaponsGlb
+        const weaponGlbBlendPass = preparedWriteVel ? weaponsGlbBlendVel : weaponsGlbBlend
+        if (drawnWeapons.length && (weaponGlbPass || weaponPass)) {
+          pass.setVertexBuffer(1, weaponInstanceBuffer)
+          let activePipe: GPURenderPipeline | null = null
+          let hasBlended = false
+          for (let i = 0; i < drawnWeapons.length; i++) {
+            const mesh = drawnWeapons[i]
+            const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
+            if (glbEntry?.state === 'ready' && weaponGlbPass) {
+              if (glbEntry.blended.length > 0) hasBlended = true
+              if (glbEntry.opaque.length > 0) {
+                if (activePipe !== weaponGlbPass) {
+                  pass.setPipeline(weaponGlbPass)
+                  activePipe = weaponGlbPass
+                }
+                for (const prim of glbEntry.opaque) {
+                  pass.setBindGroup(2, prim.bindGroup)
+                  pass.setVertexBuffer(0, prim.vbo)
+                  pass.setIndexBuffer(prim.ibo, 'uint32')
+                  pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
+                }
+              }
+            } else if (mesh.vertices.byteLength > 0 && weaponPass) {
+              const vbo = weaponsVbo.get(mesh)
+              if (vbo) {
+                if (activePipe !== weaponPass) {
+                  pass.setPipeline(weaponPass)
+                  activePipe = weaponPass
+                }
+                pass.setVertexBuffer(0, vbo)
+                pass.draw(mesh.vertices.length / WEAPON_VERTEX_FLOATS, 1, 0, i)
+              }
+            }
+          }
+          if (hasBlended && weaponGlbBlendPass) {
+            pass.setPipeline(weaponGlbBlendPass)
+            for (let i = 0; i < drawnWeapons.length; i++) {
+              const mesh = drawnWeapons[i]
+              const glbEntry = mesh.glbUrl ? weaponGlbCache.get(mesh.glbUrl) : undefined
+              if (glbEntry?.state !== 'ready' || glbEntry.blended.length === 0) continue
+              for (const prim of glbEntry.blended) {
+                pass.setBindGroup(2, prim.bindGroup)
+                pass.setVertexBuffer(0, prim.vbo)
+                pass.setIndexBuffer(prim.ibo, 'uint32')
+                pass.drawIndexed(prim.indexCount, 1, 0, 0, i)
+              }
+            }
+          }
         }
       }
       if (preparedSkinned && self.characters) {

@@ -93,11 +93,15 @@ const EMPTY_STATS: CharacterRendererStats = {
   drawnInstances: 0,
   drawnTriangles: 0,
   shadowCasters: 0,
+  giProbed: 0,
   activePlayerClip: null,
   activePlayerUpperClip: null,
   activePlayerTime: 0,
   override: null,
   lastError: null,
+  drawRadius: 0,
+  farthestDrawn: -1,
+  nearestLeftOut: -1,
   declined: {},
 }
 

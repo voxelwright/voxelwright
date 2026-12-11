@@ -6,7 +6,8 @@
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
-import { SKY_LUT_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
+import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -1463,64 +1464,6 @@ fn cs_vis_podium(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 /**
- * Generates Pass 1.5a — Lightweight depth + normal pre-pass reading `vis0`/`vis1` and writing
- * hardware `depth24plus` + world normals into `aux.visNormal` (`rgba16float`) so screen-space
- * compute GTAO (`gtao.ts`) can run between Pass 1 and Pass 2 without adding any octree walks or
- * storage writes to `cs_vis`.
- */
-export function visDepthCode(deps: Pick<TraceCodeDeps, 'GLOBALS'>): string {
-  return /* wgsl */ `
-${deps.GLOBALS}
-${TRACE_PARAMS_WGSL}
-${VIS_PACK_WGSL}
-${VIS_SURF_TAG_WGSL}
-
-@group(0) @binding(0) var<uniform> g: Globals;
-@group(1) @binding(0) var<uniform> tp: TraceParams;
-@group(1) @binding(1) var vis0Tex: texture_2d<u32>;
-@group(1) @binding(2) var vis1Tex: texture_2d<f32>;
-
-const NEAR = 1.0;
-const FAR = 100000.0;
-
-struct VisPreOut {
-  @location(0) normal: vec4f,
-  @builtin(frag_depth) depth: f32,
-}
-
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  return vec4f(p * 2.0 - 1.0, 0.5, 1.0);
-}
-
-@fragment fn fs_depth(@builtin(position) at: vec4f) -> VisPreOut {
-  let px = vec2i(at.xy);
-  let v1 = textureLoad(vis1Tex, px, 0);
-  if (v1.x < 0.0) { return VisPreOut(vec4f(0.0), 1.0); }
-  let jitUV = (at.xy + tp.jitter.xy) / g.res;
-  let uv = jitUV * 2.0 - 1.0;
-  let rd = normalize(g.forward + g.right * (uv.x * g.tanHalf * g.aspect) - g.up * (uv.y * g.tanHalf));
-  let d = clamp(FAR / (FAR - NEAR) * (1.0 - NEAR / max(v1.x * dot(rd, g.forward), NEAR)), 0.0, 1.0);
-  let v0 = textureLoad(vis0Tex, px, 0);
-  var n = unpackFace((v0.w >> 20u) & 7u);
-  if (dot(n, n) < 0.5) { n = -rd; }
-  let stuff = v0.w & 15u;
-  if (abs(n.y) < 0.5) {
-    if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
-      n = vec3f(0.0, 1.0, 0.0);
-    } else if (stuff == 7u && px.y > 0) {
-      let above = textureLoad(vis0Tex, vec2i(px.x, px.y - 1), 0);
-      if (((above.w >> 20u) & 7u) == 3u && above.y == v0.y) {
-        n = vec3f(0.0, 1.0, 0.0);
-      }
-    }
-  }
-  return VisPreOut(vec4f(n, f32(visSurfTag(v0, true)) / 255.0), d);
-}
-`
-}
-
-/**
  * Generates the shared half-res G-Buffer pass (`vs` + `fs_half_gbuf`) consumed by live Voxel GI
  * and ReSTIR-DI right after Pass 1 (`cs_vis`) and before Pass 2 (`march-shade.ts`).
  * Outputs half-res depth (`depth24plus`), world normal + linearZ (`rgba16float`), analytic motion
@@ -2189,7 +2132,7 @@ struct ShadeExtra {
   patRipple: vec4f,
   hover: vec4u,
   skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), yzw: unused (Style C, #1051).
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
   skyReflect: vec4f,
 }
 struct ReflParams {
@@ -2237,6 +2180,8 @@ struct EnvProbeParams {
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
+${STYLE_C_WATER_NORMAL_WGSL}
+${ASPHALT_WET_WGSL}
 
 override NIGHT: bool = false;
 
@@ -2305,6 +2250,31 @@ fn reflSkyBasePhys(rd: vec3f) -> vec3f {
     phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
   }
   let up = clamp(rd.y, 0.0, 1.0);
+  let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
+  phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
+  return mix(analytic, phys, lutBlend);
+}
+// Style C Bay water sky reflection (#1159): shared math with march-shade's skyWaterBasePhys so open Bay water has
+// zero seam at the reflection trace cutoff and never inherits car-paint whitening.
+fn reflSkyWaterBasePhys(rd: vec3f) -> vec3f {
+  let liftRd = normalize(vec3f(rd.x, max(rd.y, 0.14), rd.z));
+  let analytic = skyBaseRaw(liftRd) * g.skyGain.y * 0.90;
+  let lutBlend = shadeExtra.atmoInfo.x;
+  if (lutBlend <= 0.001) { return analytic; }
+  let physSun = shadeExtra.skySunDir.xyz;
+  let expo = shadeExtra.skyExposures.y * 0.90;
+  var phys = sampleSkyView(liftRd, physSun) * expo;
+  phys = phys / (vec3f(1.0) + max(phys - vec3f(2.2), vec3f(0.0)) * 0.38);
+  // Gently calm cobalt extremes toward coastal azure so open Bay reflections never turn electric blue (#1159).
+  let dayFade = shadeExtra.skyOvercast.w;
+  let lum = dot(phys, vec3f(0.2126, 0.7152, 0.0722));
+  phys = mix(phys, vec3f(lum * 0.80, lum * 1.02, lum * 1.14), 0.24 * dayFade);
+  let ov = shadeExtra.skyOvercast.x;
+  if (ov > 0.001) {
+    let grey = mix(vec3f(0.022, 0.028, 0.044), vec3f(0.50, 0.57, 0.67), dayFade);
+    phys = mix(phys, mix(vec3f(lum), grey, 0.78), ov * 0.90);
+  }
+  let up = clamp(liftRd.y, 0.0, 1.0);
   let nightFloor = mix(vec3f(0.020, 0.030, 0.054), vec3f(0.004, 0.007, 0.020), pow(up, 0.55));
   phys = max(phys, nightFloor * (1.0 - dayFade * 0.92));
   return mix(analytic, phys, lutBlend);
@@ -2720,7 +2690,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
     if (isGlass && across >= 2.0) {
       res = ReflClass(true, false, true, false, false, 0.045);
-    } else if (isWater && v1.x < 6000.0) {
+    } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
       let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
@@ -2731,7 +2701,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = mix(mix(baseR, 0.24, localWet), 0.045, puddle);
+        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(stuff, localWet, g.day));
         res = ReflClass(true, false, false, true, isRoughSpec, effR);
       } else if (isRoughSpec) {
         let m = looks.material[stuff];
@@ -2851,14 +2821,18 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   if (isGlass) { effRough = 0.045; }
   else if (isWater) {
     effRough = 0.06;
-    let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
-      + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
-    n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+    if (shadeExtra.skyReflect.y > 0.001) {
+      n = evalStyleCWater(p, n, v1.x).normal;
+    } else {
+      let ripple = vec2f(noise2(p.xz * 0.11 + shadeExtra.patWater0.xy), noise2(p.zx * 0.13 + shadeExtra.patWater0.zw)) - vec2f(0.5)
+        + (vec2f(noise2(p.xz * 0.37 + shadeExtra.patWater1.xy), noise2(p.zx * 0.41 + shadeExtra.patWater1.zw)) - vec2f(0.5)) * 0.5;
+      n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
+    }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
     let wp = evalWetPuddle(p, n, stuff, level, wide);
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle);
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
     }
   }
 
@@ -2870,10 +2844,20 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
 
   let reflectCloud = select(1.0, 0.38, shadeExtra.atmoInfo.y > 0.5);
-  let skySeen = reflSky(safe, reflectCloud);
+  let waterDayR = select(0.0, shadeExtra.skyReflect.y * clamp(g.day * 1.4, 0.0, 1.0), isWater);
+  var skySeen = vec3f(0.0);
+  if (waterDayR >= 0.999) {
+    skySeen = max(reflSkyWaterBasePhys(safe), vec3f(0.0));
+  } else {
+    skySeen = reflSky(safe, reflectCloud);
+    if (waterDayR > 0.001) {
+      skySeen = mix(skySeen, max(reflSkyWaterBasePhys(safe), vec3f(0.0)), waterDayR);
+    }
+  }
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
-  let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
+  let styleWater = shadeExtra.skyReflect.y > 0.001;
+  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
   let hitR = reflTrace(p + n * (0.06 / scale), safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
@@ -2881,7 +2865,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     outReflT = min(hitR.t, 59000.0);
     let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
-      let waterFade = (1.0 - smoothstep(1800.0, 5600.0, v1.x)) * (1.0 - smoothstep(2400.0, 7200.0, hitR.t));
+      let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
+      let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;

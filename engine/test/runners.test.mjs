@@ -1,10 +1,12 @@
 // Unit and CLI regression tests for engine check runners (#374, #319).
 // Run with: node --test engine/test/runners.test.mjs
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
@@ -91,6 +93,115 @@ test('all.mjs validates --timeout and kills a hanging check after --timeout seco
     assert.ok(elapsed < 10, `timed-out check took too long (${elapsed.toFixed(1)} s)`)
   } finally {
     rmSync(bin, { recursive: true, force: true })
+  }
+})
+
+test('sf.mjs opens the supplied absolute build directory before starting the browser', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'sf-absolute-dist-'))
+  try {
+    mkdirSync(join(dist, 'sf'))
+    writeFileSync(join(dist, 'sf', 'current.json'), 'absolute-build-probe')
+    const result = runNode('test/sf.mjs', ['--no-build', '--dist', dist, '--shots', dist])
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /absolute-build-probe/)
+    const look = runNode('test/sf-look.mjs', ['--no-build', '--dist', dist, '--shots', dist, '--only', 'look'])
+    assert.equal(look.status, 1)
+    assert.equal(look.stderr.trim(), `No SF build at ${dist}. Build it first or omit --no-build.`)
+  } finally {
+    rmSync(dist, { recursive: true, force: true })
+  }
+})
+
+test('SF runners preserve existing directories when building to --dist', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'sf-keep-dist-'))
+  try {
+    const marker = join(dist, 'keep.txt')
+    writeFileSync(marker, 'keep the existing output')
+    for (const runner of ['sf', 'sf-look', 'sf-loader']) {
+      const result = runNode(`test/${runner}.mjs`, ['--dist', dist, '--shots', dist])
+      assert.equal(result.status, 1, `${runner}: ${result.stderr}`)
+      assert.ok(result.stderr.includes(`Output already exists at ${dist}`), result.stderr)
+      assert.equal(readFileSync(marker, 'utf8'), 'keep the existing output')
+    }
+  } finally {
+    rmSync(dist, { recursive: true, force: true })
+  }
+})
+
+test('a failed SF build can retry the same fresh output directory', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-retry-dist-'))
+  try {
+    const dist = join(dir, 'output')
+    const missing = join(dir, 'missing-street-manifest.json')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = runNode('sf/build.mjs', ['--out', dist, '--fresh-out', '--street-manifest', missing])
+      assert.equal(result.status, 1)
+      assert.match(result.stderr, /ENOENT.*missing-street-manifest\.json/)
+      assert.equal(existsSync(dist), false)
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('interrupting a fresh SF build leaves its output path available for retry', { timeout: 8000, skip: process.platform === 'win32' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-signal-dist-'))
+  const out = join(dir, 'output')
+  const builder = pathToFileURL(join(here, 'sf/build-output.mjs')).href
+  const script = `
+    import { createFreshSfOutput } from ${JSON.stringify(builder)}
+    if (!createFreshSfOutput(process.argv[1])) process.exit(2)
+    console.log('ready')
+    setInterval(() => {}, 500)
+  `
+  try {
+    for (const [signal, expected] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+      const child = spawn(process.execPath, ['--input-type=module', '--eval', script, out], { stdio: ['ignore', 'pipe', 'inherit'] })
+      const stopped = once(child, 'close')
+      try {
+        const ready = await Promise.race([once(child.stdout, 'data').then(([data]) => data.toString().trim()), stopped])
+        assert.equal(ready, 'ready')
+        assert.ok(existsSync(out))
+        assert.ok(child.kill(signal))
+        assert.deepEqual(await stopped, [expected, null])
+        assert.equal(existsSync(out), false)
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('standalone SF recovery builds a fresh distribution and reuses one with --no-build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sf-recovery-dist-'))
+  try {
+    const dist = join(dir, 'output'), preload = join(dir, 'preload.mjs')
+    writeFileSync(preload, `
+      import { createRequire, syncBuiltinESMExports } from 'node:module'
+      const { mkdirSync } = createRequire(import.meta.url)('node:fs')
+      const child = createRequire(import.meta.url)('node:child_process')
+      child.spawnSync = (_bin, args) => {
+        console.log(JSON.stringify(args))
+        if (args[0] === 'sf/build.mjs') mkdirSync(args[2])
+        return { status: 0 }
+      }
+      syncBuiltinESMExports()
+    `)
+    const args = ['--only', 'sf-recovery', '--dist', dist]
+    const env = { NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` }
+    const run = (...opts) => {
+      const result = runNode('test/sf-suite.mjs', [...args, ...opts], env)
+      assert.equal(result.status, 0, result.stderr)
+      return result.stdout.trim().split('\n').map((line) => JSON.parse(line))
+    }
+    const check = ['test/sf-recovery.mjs', '--dist', dist]
+    assert.deepEqual(run('--no-build'), [check])
+    assert.deepEqual(run(), [['sf/build.mjs', '--out', dist, '--fresh-out'], check])
+    assert.deepEqual(run('--no-build'), [check])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 

@@ -17,7 +17,7 @@
     "sheetMeshViews": "the views the glassless mesh was made from",
     "keyViews": "the key-colour views (front, left, rear, right .png): glass magenta, head lamps green, tail lamps blue, markers and reflectors yellow (required on the uncut route)",
     "keyMeshViews": "the views the glassless mesh was made from, which the key views register to (uncut: defaults to --views)",
-    "refViews": "uncut: the plain reference views (rear.png is read), a picture no stage reads: turns on the lampshape node and the gate's tail-lamp shape row"
+    "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -63,7 +63,7 @@
       "choices": { "fast": {}, "blender": { "tool": "blender", "program": "reduce.py", "uses": [] } },
       "args": ["{body}", "{work}/labels.npy", "{work}"],
       "inputs": ["{body}", "{work}/labels.npy"],
-      "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/cabin-base.png", "{work}/reduce.json"]
+      "outputs": ["{work}/outside.glb", "{work}/cabin.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/cabin-base.png", "{work}/reduce.json"]
     },
     {
       "name": "fairdark", "routes": ["uncut"], "tool": "node", "program": "fairdark.mjs", "uses": ["../source-fair.mjs", "../detail.mjs"],
@@ -75,7 +75,7 @@
       "name": "reduce", "routes": ["uncut"], "tool": "python", "program": "reduce_fast.py", "uses": ["glbio.py", "reduce_dec.mjs", "reduce_mikk.mjs"],
       "args": ["--outside-only", "{work}/body-faired.glb", "{work}"],
       "inputs": ["{work}/body-faired.glb"],
-      "outputs": ["{work}/outside.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/outside-normal-nosrc.png", "{work}/reduce.json"]
+      "outputs": ["{work}/outside.glb", "{work}/outside-base.png", "{work}/outside-normal.png", "{work}/reduce.json"]
     },
     {
       "name": "openings", "routes": ["twomesh"], "tool": "python", "program": "panes.py", "uses": ["glbio.py", "open_parts.py"],
@@ -114,49 +114,69 @@
       "outputs": ["{work}/car-packed.glb"]
     },
     {
-      "name": "paintcolour", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
-      "args": ["{work}/car-packed.glb", "packed", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz"]
+      "name": "normals", "routes": ["uncut"], "tool": "python", "program": "normalbake.py", "uses": ["glbio.py", "glbw.py", "glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"], "budgetS": 20,
+      "args": ["{work}/car-packed.glb", "{work}/body-faired.glb", "{work}/car-normal.glb"],
+      "inputs": ["{work}/car-packed.glb", "{work}/body-faired.glb"],
+      "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
-      "name": "paint", "routes": ["twomesh"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--nosrc", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png"],
-      "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
-    },
-    {
-      "name": "paint", "routes": ["uncut"], "tool": "python", "program": "smoothshade.py", "uses": ["glbx.py", "glbw.py", "zebra.py", "crease.py"],
-      "args": ["{work}/car-packed.glb", "{work}/car-smooth.glb", "--paint-from", "{work}/zebra/zebra-packed.json", "--or-bake", "{work}/outside-normal-nosrc.png", "--base", "{work}/outside-normal.png", "--judge", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
-      "inputs": ["{work}/car-packed.glb", "{work}/zebra/zebra-packed.json", "{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/outside-normal-nosrc.png", "{work}/outside-normal.png", "{work}/wheels.json", "{work}/wells/car.json"],
-      "outputs": ["{work}/car-smooth.glb", "{work}/car-smooth.json"]
+      "name": "normals", "routes": ["twomesh"], "tool": "python", "program": "normalbake.py", "uses": ["glbio.py", "glbw.py", "glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"], "budgetS": 20,
+      "args": ["{work}/car-packed.glb", "{body}", "{work}/car-normal.glb", "--parts", "outside"],
+      "inputs": ["{work}/car-packed.glb", "{body}"],
+      "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
       "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py"],
       "when": "keyViews",
-      "args": ["{body}", "{work}/car-smooth.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
-      "inputs": ["{body}", "{work}/car-smooth.glb",
+      "args": ["{body}", "{work}/car-normal.glb", "{keyViews}", "{keyMeshViews}", "{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "inputs": ["{body}", "{work}/car-normal.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
-      "name": "paintcheck", "tool": "python", "program": "paint_check.py",
-      "args": ["{work}/car-smooth.json", "{work}/car-smooth.glb", "{out}/car.glb"],
-      "inputs": ["{work}/car-smooth.json", "{work}/car-smooth.glb"],
+      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py"],
+      "when": "keyViews",
+      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json"],
+      "inputs": ["{work}/car-masked.glb", "{work}/wheels.json"],
+      "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"]
+    },
+    {
+      "name": "paintcheck", "routes": ["twomesh"], "tool": "python", "program": "paint_check.py",
+      "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
       "outputs": ["{out}/car.glb"],
       "optional": [{ "when": "keyViews", "args": ["{work}/car-masked.glb"], "inputs": ["{work}/car-masked.glb"] }]
     },
     {
-      "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py"],
+      "name": "paintcheck", "routes": ["uncut"], "tool": "python", "program": "paint_check.py",
+      "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
+      "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
+      "outputs": ["{out}/car.glb"],
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-cabin.glb"], "inputs": ["{work}/car-cabin.glb"] }]
+    },
+    {
+      "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
       "args": ["{out}/car.glb", "car", "{work}/zebra", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
       "inputs": ["{out}/car.glb", "{work}/wheels.json", "{work}/wells/car.json"],
       "outputs": ["{work}/zebra/zebra-car.json", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"]
     },
     {
+      "name": "sourceref", "routes": ["uncut"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{work}/body-faired.glb", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--glass-from", "{work}/zebra/n-car", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{work}/body-faired.glb", "{work}/car-packed.glb", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
+    },
+    {
+      "name": "sourceref", "routes": ["twomesh"], "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
+      "args": ["{body}", "source", "{work}/zebra", "--no-nmap", "--frame-of", "{work}/car-packed.glb", "--wheels", "{work}/wheels.json", "--wells", "{work}/wells/car.json"],
+      "inputs": ["{body}", "{work}/car-packed.glb", "{work}/wheels.json", "{work}/wells/car.json"],
+      "outputs": ["{work}/zebra/zebra-source.json", "{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz"]
+    },
+    {
       "name": "crease", "tool": "python", "program": "crease.py",
-      "args": ["{work}/zebra", "packed", "car"],
-      "inputs": ["{work}/zebra/n-packed-side.npz", "{work}/zebra/n-packed-front34.npz", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"],
+      "args": ["{work}/zebra", "source", "car"],
+      "inputs": ["{work}/zebra/n-source-side.npz", "{work}/zebra/n-source-front34.npz", "{work}/zebra/n-car-side.npz", "{work}/zebra/n-car-front34.npz"],
       "stdout": "{gates}/crease.json"
     },
     {
@@ -180,16 +200,44 @@
       "outputs": ["{work}/pics/car-side.png", "{work}/pics/car-front34.png", "{work}/pics/car-rear34.png", "{work}/pics/car-front.png", "{work}/pics/car-rear.png", "{work}/pics/car-rearlow.png", "{work}/pics/car-reartop.png", "{work}/pics/car-screenbase.png", "{work}/pics/car-screen.png", "{work}/pics/car-quarter.png", "{work}/pics/car-wheel.png", "{work}/pics/car-wheelrear.png", "{work}/pics/car-handle.png", "{work}/pics/car-trim.png", "{work}/pics/car-panel.png"]
     },
     {
+      "name": "wheelpack", "routes": ["twomesh"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{work}/views", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
+      "inputs": ["{work}/views/left.png", "{work}/views/right.png"],
+      "outputs": ["{out}/wheel.json"]
+    },
+    {
+      "name": "wheelpack", "routes": ["uncut"], "tool": "python", "program": "wheel_build.py", "uses": ["wheelview.py"],
+      "when": "refViews",
+      "args": ["--id", "{wheelId}", "--out", "{out}/wheel.bin", "--meta", "{out}/wheel.json", "--ref-views", "{refViews}", "--length-mm", "{lengthMm}", "--crop-out", "{work}/wheel-ref.png", "--preview-out", "{work}/wheel-diag.png", "--allow-fallback"],
+      "inputs": ["{refViews}"],
+      "outputs": ["{out}/wheel.json"]
+    },
+    {
       "name": "manifest", "routes": ["twomesh"], "tool": "python", "program": "manifest.py",
-      "args": ["{work}", "{out}", "{work}/stages.json", "gate"],
-      "inputs": ["{work}/reduce.json", "{work}/panes.json", "{work}/wheels.json", "{work}/split.json", "{work}/skinfix.json", "{out}/gate.json", "{work}/stages.json"],
+      "args": ["{work}", "{out}", "{work}/stages.json", "gate", "wheel={out}/wheel.json"],
+      "inputs": ["{work}/reduce.json", "{work}/panes.json", "{work}/wheels.json", "{work}/split.json", "{work}/skinfix.json", "{out}/gate.json", "{work}/stages.json", "{out}/wheel.json"],
       "outputs": ["{out}/car.json"]
     },
     {
       "name": "manifest", "routes": ["uncut"], "tool": "python", "program": "manifest.py",
       "args": ["{work}", "{out}", "{work}/stages.json", "uncut"],
       "inputs": ["{work}/reduce.json", "{work}/wheels.json", "{work}/stages.json"],
+      "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] }],
       "outputs": ["{out}/car.json"]
+    },
+    {
+      "name": "core", "tool": "node", "program": "core.mjs",
+      "uses": ["../coarse-core.mjs", "../husk-read.mjs", "../../page/fine-core.ts", "../../page/core.wasm"],
+      "args": ["{out}/car.glb", "{out}/car.json", "{out}/car-core.json"],
+      "inputs": ["{out}/car.glb", "{out}/car.json"],
+      "outputs": ["{out}/car-core.json"]
+    },
+    {
+      "name": "coregate", "tool": "node", "program": "coregate.mjs",
+      "uses": ["../core-gate.mjs", "../coarse-core.mjs", "../husk-read.mjs"],
+      "args": ["{out}/car-core.json", "{out}/car.glb", "{out}/car.json", "{gates}/coregate.json"],
+      "inputs": ["{out}/car-core.json", "{out}/car.glb", "{out}/car.json"],
+      "outputs": ["{gates}/coregate.json"]
     },
     {
       "name": "wheelgate", "routes": ["twomesh"], "tool": "python", "program": "wheelgate.py", "uses": ["wheelview.py", "meshside.py", "glbio.py", "report.py"],
@@ -248,9 +296,15 @@
       "outputs": ["{gates}/photogate.json"]
     },
     {
+      "name": "interiorgate", "routes": ["uncut"], "tool": "python", "program": "interiorgate.py", "uses": ["interior.py", "glbw.py"],
+      "args": ["{out}/car.glb", "{work}/wheels.json", "{lengthMm}", "{gates}/interiorgate.json"],
+      "inputs": ["{out}/car.glb", "{work}/wheels.json"],
+      "outputs": ["{gates}/interiorgate.json"]
+    },
+    {
       "name": "gate", "routes": ["uncut"], "tool": "python", "program": "gate_uncut.py",
-      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json"],
-      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json"],
+      "args": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{out}/gate.json", "--coregate", "{gates}/coregate.json", "--source-zebra", "{work}/zebra/zebra-source.json", "--interiorgate", "{gates}/interiorgate.json"],
+      "inputs": ["{gates}/maskgate.json", "{gates}/lampgate.json", "{out}/wheelgate.json", "{work}/zebra/zebra-car.json", "{gates}/crease.json", "{gates}/coregate.json", "{work}/zebra/zebra-source.json", "{gates}/interiorgate.json"],
       "outputs": ["{out}/gate.json"],
       "optional": [{ "when": "refViews", "args": ["{gates}/lampshape.json"], "inputs": ["{gates}/lampshape.json"] }]
     }

@@ -7,7 +7,9 @@
 # And the lamp gate (#961): lampgate.py on a synthetic outside node (a flat grid, UV = x and z) with no mask map must FAIL (today's car.glb
 # has none), with head lamps at the x = 0 end and tail lamps at the x = 1 end on both sides must PASS, and with the tail lamp on one side only
 # must FAIL naming that side.
-# And seamgate.verdict (#951): a car whose crease (or gap) readings are lost fails even when the other kind is smooth.
+# And seamgate.verdict (#951): a car whose crease (or gap) readings are lost fails even when the other kind is smooth. And seamgate's floor
+# (#951, #976): a perfectly smooth gap of the Rove's shape passes the edge-stray row from exact normals and bilinear maps, and fails it read nearest-texel.
+# And normalbake.py (#976): a 16-bit bake draws the high mesh exactly and passes the paint row; the same bake rounded to 8 bits fails it.
 # And wells.py on a wide-fendered body (arches found; #1002), and on a body with no arch (a plain stop), the tail-lamp shape row (lampshape.py: a lamp
 # with a ring removed fails), and the uncut route's wheels (#1002): wheels_arch.py on synthetic wells, wheelgate_uncut.judge on its record (must pass) and on uncut1's
 # borrowed-ratio placement (must fail: tyre 87 to 90 mm under the arch, front and rear tyre bottoms 27 mm apart), and a squared-off SUV flare:
@@ -234,11 +236,11 @@ def squared_flare(bad):
     rows, car, ok = WG.judge(mine, wl, {k: v['arch_edge_y_mm'] for k, v in wl['wheels'].items()})
     if not ok: bad.append(f'wheels_arch: the squared flare failed the gate at the lip: {rows} {car}')
     else: print(f'  ok   wheels_arch on a squared flare: top gap {[r_["top_gap_mm"]["value"] for r_ in rows.values()]} mm, tyre bottoms {car["ground_spread_mm"]["value"]} mm apart')
-def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14):
+def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14, sphere=4.0, flat_normals=False):
     # a gently curved panel (a sphere patch, radius 18 m, so its normal turns 0.003 deg/mm: a flat door), 4.6 m long, vertex normals analytic, UV planar,
     # one paint-white colour texture and a normal map holding a slow tilt of at most tilt_deg along u (0: flat). Stored 8 bit: the tilt steps in whole codes.
     import io
-    R = 4.0; v, n, uv, t = [], [], [], []; rng = np.random.default_rng(5)
+    R = sphere; v, n, uv, t = [], [], [], []; rng = np.random.default_rng(5)   # flat_normals: every vertex normal (0, 0, -1), a coarse low mesh's
     # crumple_deg: a dark panel (the patrol's black paint) with a pale band at its end, its vertex normals carrying the generator's crumple: lumps a
     # few cm across plus per-vertex noise, about crumple_deg each. No normal map then: the vertex normals are what is measured.
     waves = [(rng.uniform(15, 45), rng.uniform(15, 45), rng.uniform(0, 6.3), rng.uniform(0, 6.3)) for _ in range(6)]
@@ -248,10 +250,11 @@ def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14):
             if crumple_deg:
                 ax = sum(np.sin(kx * x + ph) for kx, _, ph, _ in waves) / 6 + rng.normal(0, 0.5); ay = sum(np.sin(ky * y + q) for _, ky, _, q in waves) / 6 + rng.normal(0, 0.5)
                 nn = nn + np.radians(crumple_deg) * np.array([ax, ay, 0.0]); nn /= np.linalg.norm(nn)
+            if flat_normals: nn = np.array([0.0, 0.0, -1.0])
             v.append([x, y, z]); n.append(nn); uv.append([i / nx, 1 - j / ny])
     for j in range(ny):
         for i in range(nx):
-            a = j * (nx + 1) + i; t += [[a, a + 1, a + nx + 1], [a + 1, a + nx + 2, a + nx + 1]]
+            a = j * (nx + 1) + i; t += [[a, a + nx + 1, a + 1], [a + 1, a + nx + 1, a + nx + 2]]
     pos, nrm, uvs = (np.array(a, np.float32) for a in (v, n, uv)); idx = np.array(t, np.uint32).ravel()
     S = 256; u = (np.arange(S) + 0.5) / S; tilt = np.radians(tilt_deg) * np.sin(2 * np.pi * u * 2.3)[None, :].repeat(S, 0)
     nm = np.stack([0.5 + 0.5 * np.sin(tilt), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(tilt)], -1); nm = (np.clip(np.round(nm * 255), 0, 255)).astype(np.uint8)
@@ -273,21 +276,146 @@ def panel_glb(path, tilt_deg, crumple_deg=0.0, nx=40, ny=14):
     with open(path, 'wb') as f:
         f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body))); f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
         f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
-def paint_map_steps(bad):
-    # #1002: a smooth panel whose baked 8-bit paint map steps in whole codes (a slow tilt of 0.9 deg is two codes, 0.45 deg each) must fail zebra.py's paint row;
-    # the paint stage's flat paint (smoothshade.py --nosrc flat) must pass on the same panel, vertex normals alone shading it.
+def normal_bake(bad):
+    # #976: the car's normal map is normalbake.py's bake of the high geometry, decoded as the game decodes it. A sphere patch (radius 10 m, 46 m at car scale: its normal
+    # turns 3 deg across the panel) drawn by a coarse low panel with flat vertex normals, so the map carries all of the turn. Baked at 16 bits the
+    # car must draw what the high mesh draws (shading normals within 0.1 deg, paint row passing); the same bake rounded to 8 bits must step (0.45 deg a
+    # code) and fail the paint row. And png16 must read back what it wrote, bit for bit.
+    import subprocess, io, glbx, glbw, png16
+    d = tempfile.mkdtemp(prefix='vw-normalbake-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
+    a = np.random.default_rng(1).integers(0, 65536, (37, 53, 3)).astype(np.uint16)
+    enc = png16.write(a)
+    if png16.is16(b'\x89PNG\r\n\x1a\nshort') or not (png16.is16(enc) and np.array_equal(png16.read(enc), a)):
+        bad.append('png16 does not read back what it wrote or failed short-buffer guard'); return
+    pil8 = np.asarray(Image.open(io.BytesIO(enc)).convert('RGB'))
+    if not np.array_equal(pil8, (a >> 8).astype(np.uint8)):
+        bad.append('png16 output does not match Pillow 8-bit decode (a >> 8)'); return
+    panel_glb(f'{d}/high.glb', 0, nx=240, ny=60, sphere=10.0); panel_glb(f'{d}/low.glb', 0, nx=6, ny=2, sphere=10.0, flat_normals=True)
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/normalbake.py', f'{d}/low.glb', f'{d}/high.glb', f'{d}/baked.glb'], capture_output=True, text=True, env=env)
+    if r.returncode: bad.append(f'normalbake on a sphere patch exited {r.returncode}: {r.stderr[-400:]}'); return
+    J, B = glbw.load(f'{d}/baked.glb'); nm = next(p for p in glbx.read(f'{d}/baked.glb') if p.get('nmap') is not None)['nmap']
+    q = (lambda b: (Image.fromarray(np.round(nm * 255).astype(np.uint8)).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    glbw.save(f'{d}/baked8.glb', J, B, {J['images'][J['textures'][J['materials'][0]['normalTexture']['index']]['source']]['bufferView']: q})
+    def zebra(glb, tag, *extra):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', glb, tag, d, '--views', 'side', *extra], capture_output=True, text=True, env=env, check=True)
+        return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint'], np.load(f'{d}/n-{tag}-side.npz')
+    (zh, nh), (z16, n16), (z8, n8) = zebra(f'{d}/high.glb', 'high', '--no-nmap'), zebra(f'{d}/baked.glb', 'b16'), zebra(f'{d}/baked8.glb', 'b8')
+    m = nh['paint'] & n16['paint'] & n8['paint']
+    def err(n):   # atan2(|a x b|, a . b): zebra keeps N as float16, whose arccos of a dot product near 1 reads 1.8 deg on equal normals
+        a, b = nh['N'][m].astype(np.float64), n['N'][m].astype(np.float64)
+        return float(np.percentile(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=-1), (a * b).sum(-1))), 99))
+    e16, e8 = err(n16), err(n8)
+    ok16 = e16 < 0.1 and z16['edge_mm_p95'] is not None and z16['edge_mm_p95'] <= 15
+    ok8 = z8['edge_mm_p95'] is not None and z8['edge_mm_p95'] > 15
+    if not (ok16 and ok8): bad.append(f'normal bake: 16-bit p99 {e16:.3f} deg from the high mesh, paint row {z16["edge_mm_p95"]} mm (want < 0.1 deg, <= 15); 8-bit {e8:.3f} deg, paint row {z8["edge_mm_p95"]} mm (want over 15)')
+    else: print(f'  ok   normal bake of a sphere patch onto a flat-normal panel: 16-bit within {e16:.3f} deg of the high mesh (p99), paint row {z16["edge_mm_p95"]} mm; rounded to 8 bits {e8:.3f} deg, {z8["edge_mm_p95"]} mm fails; png16 round trip + Pillow exact')
+    # Non-orthonormal / mirrored-UV / partial-coverage / sharp-crease / singular-frame bake check (#976 review)
+    import open3d as o3d, normalbake as NB, frames as FR
+    pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], np.float64)
+    idx = np.array([[0, 1, 2], [1, 3, 2]], np.int64)
+    # Skewed/non-constant vertex normals and mirrored + inset UVs [0.15..0.85] so solve(M, Hn), w=-1 handedness, and gutter fill all run
+    lnrm = NB.unit(np.array([[0.3, -0.2, 1.0], [-0.4, 0.3, 1.0], [0.2, 0.4, 1.0], [-0.2, -0.3, 1.0]], np.float64))
+    luv = np.array([[0.85, 0.15], [0.15, 0.25], [0.75, 0.85], [0.15, 0.85]], np.float64)   # mirrored U + skewed V, 15% gutter
+    # High mesh: 64x64 grid over [0,1]^2 with a 25 deg crease across x=0.5 so adaptive supersampling triggers
+    gx, gy = np.meshgrid(np.linspace(0, 1, 65), np.linspace(0, 1, 65))
+    hpos = np.stack([gx.ravel(), gy.ravel(), np.zeros(65 * 65)], 1).astype(np.float32)
+    hidx = np.array([[j * 65 + i, j * 65 + i + 1, (j + 1) * 65 + i] for j in range(64) for i in range(64)] +
+                    [[j * 65 + i + 1, (j + 1) * 65 + i + 1, (j + 1) * 65 + i] for j in range(64) for i in range(64)], np.int64)
+    hnrm = NB.unit(np.stack([np.where(gx.ravel() < 0.5, -0.22, 0.22), np.full(65 * 65, 0.1), np.ones(65 * 65)], 1).astype(np.float32))
+    hs = o3d.t.geometry.RaycastingScene(); hs.add_triangles(o3d.core.Tensor(hpos), o3d.core.Tensor(hidx.astype(np.uint32)))
+    T, Bt = FR.vertex_frames(pos, lnrm, luv, idx)
+    img, cov, miss, share = NB.bake(dict(pos=pos, nrm=lnrm, uv=luv, idx=idx), T, Bt, hs, hnrm[hidx], 64, 64)
+    if cov.all() or share <= 0 or not np.isfinite(img).all():
+        bad.append(f'normal bake non-trivial test: cov.all()={cov.all()}, share={share}, finite={np.isfinite(img).all()}')
+    else:
+        # Check interior non-seam texel decodes back to target high normal within 0.05 deg, and gutter copies nearest covered texel (not flat (0,0,1))
+        py_, px_ = 32, 19; tn = img[py_, px_]
+        us = o3d.t.geometry.RaycastingScene(); us.add_triangles(o3d.core.Tensor(np.c_[luv, np.zeros(4)].astype(np.float32)), o3d.core.Tensor(idx.astype(np.uint32)))
+        rr = us.cast_rays(o3d.core.Tensor(np.array([[(px_ + 0.5) / 64, (py_ + 0.5) / 64, 1, 0, 0, -1]], np.float32)))
+        fid = int(rr['primitive_ids'].numpy()[0]); bb = rr['primitive_uvs'].numpy()[0]; bw = np.array([1 - bb[0] - bb[1], bb[0], bb[1]])
+        tri = idx[fid]; ti = (T[tri] * bw[:, None]).sum(0); bi = (Bt[tri] * bw[:, None]).sum(0); ni = (lnrm[tri] * bw[:, None]).sum(0)
+        dec = ti * tn[0] + bi * tn[1] + ni * tn[2]; dec /= np.linalg.norm(dec)
+        xw = (pos[tri, 0] * bw).sum(); want_n = np.array([-0.22 if xw < 0.5 else 0.22, 0.1, 1.0]); want_n /= np.linalg.norm(want_n)
+        ang_err = float(np.degrees(np.arctan2(np.linalg.norm(np.cross(dec, want_n)), np.dot(dec, want_n))))
+        gutter_ok = np.linalg.norm(img[0, 0] - np.array([0, 0, 1])) > 0.05
+        # Singular frame check (#976 review): B flips sign across a mirrored seam so |B| -> 0 while staying orthogonal to T and N;
+        # after 16-bit quantisation, decoding must stay within 0.5 deg of the 5.7 deg tilted source normal (old scaled det test gave 45.3 deg).
+        pos_q = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], np.float64)
+        idx_q = np.array([[0, 1, 2], [1, 3, 2]], np.int64)
+        uv_q = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], np.float64)
+        n_q = np.tile(np.array([0.0, 0.0, 1.0]), (4, 1))
+        T_q = np.tile(np.array([1.0, 0.0, 0.0]), (4, 1))
+        B_q = np.array([[0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]])   # cancels along x=0.5!
+        want_s = np.array([0.1, 0.0, 1.0]); want_s /= np.linalg.norm(want_s)   # 5.7 deg in span(T, N)
+        hs_s = o3d.t.geometry.RaycastingScene(); hs_s.add_triangles(o3d.core.Tensor(pos_q.astype(np.float32)), o3d.core.Tensor(idx_q.astype(np.uint32)))
+        img_s, _, _, _ = NB.bake(dict(pos=pos_q, nrm=n_q, uv=uv_q, idx=idx_q), T_q, B_q, hs_s, np.tile(want_s.astype(np.float32), (2, 3, 1)), 4, 4)
+        q16 = np.round((img_s * 0.5 + 0.5) * 65535).astype(np.uint16)
+        dec_tn = (q16.astype(np.float64) / 65535.0) * 2.0 - 1.0
+        # Decode at texel (1, 1) and (2, 1) near the B=0 seam using the interpolated (T, B, N)
+        max_sing_err = 0.0
+        for py_s in range(4):
+            for px_s in range(4):
+                ux, uy = (px_s + 0.5) / 4.0, (py_s + 0.5) / 4.0
+                bi_s = np.array([0.0, 1.0 - 2.0 * ux, 0.0])
+                tn_s = dec_tn[py_s, px_s]
+                dv = np.array([1.0, 0.0, 0.0]) * tn_s[0] + bi_s * tn_s[1] + np.array([0.0, 0.0, 1.0]) * tn_s[2]
+                dv /= np.linalg.norm(dv)
+                max_sing_err = max(max_sing_err, float(np.degrees(np.arctan2(np.linalg.norm(np.cross(dv, want_s)), np.dot(dv, want_s)))))
+        # Disconnected UV charts 0.1 texel apart must never mix during supersampling (#976 review)
+        pos_c = np.array([[0,0,0],[1,0,0],[0,1,0],[1,1,0], [2,0,0],[3,0,0],[2,1,0],[3,1,0]], np.float64)
+        idx_c = np.array([[0,1,2],[1,3,2], [4,5,6],[5,7,6]], np.int64)
+        uv_c = np.array([[0.0,0.0],[0.495,0.0],[0.0,1.0],[0.495,1.0], [0.505,0.0],[1.0,0.0],[0.505,1.0],[1.0,1.0]], np.float64)
+        n_c = np.tile(np.array([0.0, 0.0, 1.0]), (8, 1))
+        T_c, B_c = FR.vertex_frames(pos_c, n_c, uv_c, idx_c)
+        hn_c = np.zeros((4, 3, 3), np.float32); hn_c[:2] = np.array([0.0, 0.0, 1.0], np.float32); hn_c[2:] = np.array([0.8, 0.0, 0.6], np.float32)
+        hs_c = o3d.t.geometry.RaycastingScene(); hs_c.add_triangles(o3d.core.Tensor(pos_c.astype(np.float32)), o3d.core.Tensor(idx_c.astype(np.uint32)))
+        img_c, _, _, _ = NB.bake(dict(pos=pos_c, nrm=n_c, uv=uv_c, idx=idx_c), T_c, B_c, hs_c, hn_c, 16, 16)
+        chart_err = float(np.degrees(np.arccos(np.clip(img_c[8, 7, 2], -1, 1))))   # right edge of chart 0 (x=7) beside chart 1 (x=8)
+        # png16 integrity check: truncated IEND and corrupted CRC must raise ValueError (#976 review)
+        import png16 as P16
+        good_png = P16.write(q16)
+        trunc_ok = crc_ok = False
+        try: P16.read(good_png[:-12])
+        except ValueError: trunc_ok = True
+        bad_crc = bytearray(good_png); bad_crc[-1] ^= 0xff
+        try: P16.read(bytes(bad_crc))
+        except ValueError: crc_ok = True
+        if ang_err > 0.05 or not gutter_ok or not np.isfinite(img_s).all() or max_sing_err > 0.5 or chart_err > 0.1 or not (trunc_ok and crc_ok):
+            bad.append(f'normal bake non-trivial test: decode err {ang_err:.3f} deg, gutter_ok={gutter_ok}, sing_err={max_sing_err:.2f} deg, chart_err={chart_err:.2f} deg, png16 trunc={trunc_ok} crc={crc_ok}')
+        else: print(f'  ok   normal bake mirrored/skewed frame decodes within {ang_err:.4f} deg, supersampled {share:.1%}, gutter filled, singular seam {max_sing_err:.3f} deg, chart isolation {chart_err:.3f} deg, png16 CRC/IEND checked')
+def paint_over_source(bad):
+    # #976: gate_uncut.py's paint and glass reflection rows, on the Rove's measured readings (stripe-edge p95, mm, side / front34):
+    # the 15 mm limit passed the 8-bit paint car (11.9 / 14.0), which adds 6.5 mm over the faired source (5.4 / 13.8) and must fail;
+    # the 16-bit bake (paint 5.4 / 13.7, glass 18.3 / 11.2 vs source 15.8 / 11.1) stays within a zebra pixel on both and must pass;
+    # 8-bit glass (64.0 / 25.8) and heuristic glass (no maskTexture) must fail.
     import subprocess
-    d = tempfile.mkdtemp(prefix='vw-paintmap-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
-    def zebra(glb, tag):
-        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', glb, tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
-        return json.load(open(f'{d}/zebra-{tag}.json'))['views']['side']['paint']
-    panel_glb(f'{d}/stepped.glb', 0.9); a = zebra(f'{d}/stepped.glb', 'stepped')
-    subprocess.run([sys.executable, '-I', '-B', f'{here}/smoothshade.py', f'{d}/stepped.glb', f'{d}/flat.glb', '--paint-from', f'{d}/zebra-stepped.json', '--nosrc', 'flat'], capture_output=True, text=True, env=env, check=True)
-    b = zebra(f'{d}/flat.glb', 'flat')
-    for name, r, want_pass in (('stepped 8-bit paint map', a, False), ('flat paint', b, True)):
-        e = r['edge_mm_p95']; ok = r['measured_m2'] >= 0.05 and e is not None and ((e <= 15) == want_pass)
-        if not ok: bad.append(f'paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2, want {"at most" if want_pass else "over"} 15')
-        else: print(f'  ok   paint map {name}: stripe-edge p95 {e} mm over {r["measured_m2"]} m2 ({"passes" if want_pass else "fails"} 15)')
+    d = tempfile.mkdtemp(prefix='vw-paintsrc-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    zj = lambda ps, pf, gs=18.3, gf=11.2, gsrc='mask': {
+        'limit_edge_mm_p95': 15.0, 'glass_source': gsrc,
+        'views': {'side': {'mm_per_px': 2.84, 'paint': {'edge_mm_p95': ps, 'measured_m2': 1.1}, 'glass': {'edge_mm_p95': gs, 'measured_m2': 0.34}},
+                  'front34': {'mm_per_px': 3.81, 'paint': {'edge_mm_p95': pf, 'measured_m2': 1.5}, 'glass': {'edge_mm_p95': gf, 'measured_m2': 1.03}}}}
+    for name, js in (('maskgate', {'PASS': True, 'why': '', 'glass_rows': {}}), ('lampgate', {'PASS': True, 'why': ''}), ('wheelgate', {'pass': True}),
+                     ('crease', {'pass_at_0.8': {'car': True}, 'min_share_of_ref': {'car': 0.9}}),
+                     ('source', zj(5.4, 13.8, 15.8, 11.1, 'from')),
+                     ('before', zj(11.9, 14.0, 64.0, 25.8, 'mask')),
+                     ('baked', zj(5.4, 13.7, 18.3, 11.2, 'mask')),
+                     ('null_edge', zj(None, 13.7, 18.3, None, 'mask')),
+                     ('heur_glass', zj(5.4, 13.7, 18.3, 11.2, 'heuristic')),
+                     ('lost_view', {'limit_edge_mm_p95': 15.0, 'glass_source': 'mask',
+                                    'views': {'side': {'mm_per_px': 2.84, 'paint': {'edge_mm_p95': 5.4, 'measured_m2': 1.1}, 'glass': {'edge_mm_p95': 18.3, 'measured_m2': 0.34}},
+                                              'front34': {'mm_per_px': 3.81, 'paint': {'edge_mm_p95': 99.0, 'measured_m2': 0.049}, 'glass': {'edge_mm_p95': 99.0, 'measured_m2': 0.049}}}}),
+                     ('dropped_view', {'limit_edge_mm_p95': 15.0, 'glass_source': 'mask',
+                                       'views': {'side': {'mm_per_px': 2.84, 'paint': {'edge_mm_p95': 5.4, 'measured_m2': 1.1}, 'glass': {'edge_mm_p95': 18.3, 'measured_m2': 0.34}}}})):
+        json.dump(js, open(f'{d}/{name}.json', 'w'))
+    for tag, want_p, want_g in (('before', False, False), ('baked', True, True), ('null_edge', False, False), ('heur_glass', True, False), ('lost_view', False, False), ('dropped_view', False, False)):
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/maskgate.json', f'{d}/lampgate.json', f'{d}/wheelgate.json', f'{d}/{tag}.json',
+                        f'{d}/crease.json', f'{d}/gate-{tag}.json', '--source-zebra', f'{d}/source.json'], check=True, capture_output=True)
+        rows = json.load(open(f'{d}/gate-{tag}.json'))['rows']
+        rp, rg = rows['paint_reflection'], rows['glass_reflection']
+        if rp['pass'] != want_p or rg['pass'] != want_g:
+            bad.append(f'reflection rows over the source, {tag}: paint={rp} (want {want_p}), glass={rg} (want {want_g})')
+        else: print(f'  ok   reflection rows over the source, {tag}: paint adds {rp["added_over_source_mm"]} mm ({"pass" if want_p else "fail"}), glass adds {rg["added_over_source_mm"]} mm ({rg["glass_source"]}, {"pass" if want_g else "fail"})')
+
 def glass_edge_check(bad):
     # #961: (1) a ragged binary glass mask (sawtooth seam, detached specks on a painted chart, interior hole, unbled UV
     # gutter) must FAIL maskgate's edge-quality detector; lampmask.clean_glass_mask on the same mask must PASS it
@@ -428,18 +556,45 @@ def seam_verdict(bad):
     # seamgate.verdict (#951): a seam kind the tested car lost must fail on its own, even when the other kind's readings
     # are smooth and make up most of the pixels; a whole, smooth car passes.
     os.environ.setdefault('CAR_MM', '4600'); import seamgate
-    row = lambda w, s, m: {'length_m': m, 'wobble_deg_mean': w, 'wobble_deg_p90': w, 'stray_mm_p50': s, 'stray_mm_p90': s}
+    row = lambda w, s, m: {'length_m': m, 'wobble_deg_mean': w, 'wobble_deg_p90': w, 'stray_mm_p50': s, 'stray_mm_p90': s, 'edge_mm_p90': s}
     whole = {'gap': row(0.8, 0.5, 9.0), 'crease': row(0.7, 0.3, 1.0), 'border': row(3.0, 1.0, 50.0)}
     no_crease = dict(whole, crease=row(None, None, 0.0))
+    missing_crease_edge = dict(whole, crease={**row(0.7, 0.3, 1.0), 'edge_mm_p90': None})
     cases = (('smooth whole car', whole, {'gap': 1.0, 'crease': 1.0}, True),
              ('creases flattened into plain panel (smooth, fully read)', whole, {'gap': 1.0, 'crease': 1.0}, False),
              ('crease readings lost', no_crease, {'gap': 1.0, 'crease': 0.0}, False),
-             ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False))
+             ('gap readings lost', dict(whole, gap=row(None, None, 0.0)), {'gap': 0.0, 'crease': 1.0}, False),
+             ('crease edge stray missing at 100% wobble coverage', missing_crease_edge, {'gap': 1.0, 'crease': 1.0}, False))
     for name, car, cover, want in cases:
         kept = {'gap': 0.9, 'crease': 0.1 if 'flattened' in name else 0.95}
-        _, fails = seamgate.verdict(car, cover, True, kept)
+        _, fails = seamgate.verdict(car, cover, True, kept, ref_car=whole)
         if (not fails) != want: bad.append(f'seamgate verdict, {name}: {"PASS" if not fails else "FAIL"} {fails}, want {"PASS" if want else "FAIL"}')
         else: print(f'  ok   seamgate verdict, {name}: {"PASS" if not fails else "FAIL " + "; ".join(fails)}')
+    # Colour-only reference crease seam (ref edge_mm_p90 is None) must not fail an intact candidate against itself
+    _, fails_co = seamgate.verdict(missing_crease_edge, {'gap': 1.0, 'crease': 1.0}, True, {'gap': 0.9, 'crease': 0.95}, ref_car=missing_crease_edge)
+    if fails_co: bad.append(f'seamgate verdict, colour-only ref crease: FAIL {fails_co}, want PASS')
+    else: print('  ok   seamgate verdict, colour-only ref crease: PASS')
+    # Dark-paint grille & gap check (#976): on a black car (lum ~0.06), a black honeycomb grille (dense normal-edge cells < 50 cm2)
+    # must NOT be classified as paint creases, and a dark gap (lum 0.015 vs 0.064 paint) MUST be classified as a gap (old GAP_DARK=0.10 missed it).
+    MM = 1.25; H, W = 320, 480; yy, xx = np.mgrid[0:H, 0:W]
+    N = np.zeros((H, W, 3)); N[..., 2] = 1.0; C = np.full((H, W, 3), 0.064)
+    # Left half: smooth black paint panel with a vertical door gap at x=120 (lum dips to 0.015, walls tilt +-25 deg)
+    dx = (xx - 120) * MM; u = dx / 1.83; th = np.radians(25.0) * u * np.exp(0.5 - 0.5 * u * u)
+    m_gap = np.abs(dx) < 12; N[m_gap, 0] = -np.sin(th[m_gap]); N[m_gap, 2] = np.cos(th[m_gap])
+    C[..., :] = np.where(np.abs(dx)[..., None] < 3.0, 0.015, 0.064)
+    # Right region [300..440, 80..240]: black honeycomb grille (normals tilt +-45 deg on a 10 px grid, same dark colour 0.064)
+    gmask = (xx >= 300) & (xx < 440) & (yy >= 80) & (yy < 240)
+    cell = ((xx % 10) < 3) | ((yy % 10) < 3)
+    N[gmask & cell, 0] = 0.707; N[gmask & cell, 2] = 0.707
+    v = dict(valid=np.ones((H, W), bool), G=np.zeros((H, W), bool), T=np.zeros((H, W), bool), N=N, C=C, mmpx=MM)
+    paint = seamgate.paint_mask({'v': v})[0]['v']; sm = seamgate.seams(v, paint)
+    in_grille = (sm['xs'] >= 312) & (sm['xs'] < 428) & (sm['ys'] >= 92) & (sm['ys'] < 228)
+    grille_creases = int(((sm['kind'] == 1) & in_grille).sum())
+    near_gap = np.abs(sm['xs'] - 120) <= 4
+    gap_px = int(((sm['kind'] == 0) & near_gap).sum())
+    if grille_creases > 0 or gap_px < 50:
+        bad.append(f'seamgate dark paint: grille_creases={grille_creases} (want 0), dark-paint gap_px={gap_px} (want >= 50)')
+    else: print(f'  ok   seamgate dark paint (lum 0.064): honeycomb grille gives 0 paint creases, dark gap detected ({gap_px} px)')
 
 def seam_flat_runs(bad):
     # seamgate.flat_runs (#951) on synthetic seam pixels: three 300 mm creases at 1 mm a pixel turning 20 deg each in the
@@ -455,6 +610,236 @@ def seam_flat_runs(bad):
         hit = run > seamgate.MAX_FLAT_RUN_MM
         if hit != want: bad.append(f'seamgate flat run, {name}: {run} mm (ratio {ratio:.2f}), want {"a run" if want else "none"}')
         else: print(f'  ok   seamgate flat run, {name}: longest {run} mm at kind-wide ratio {ratio:.2f}')
+
+SEAM_FLOOR_TILT = 26   # deg: the wall tilt whose seamgate.swing median matches the Rove's gaps (35 deg), see seam_floor_rows
+
+def seam_floor_rows(tilt=SEAM_FLOOR_TILT, wide=(3.65, 30)):
+    """The floor seamgate (#951) can read on a perfectly smooth gap: an analytic panel, no mesh, no renderer. The gap is a recessed groove
+    along a circular arc of radius 1.5 m crossing the panel at 30 deg to the texel grid, its dark line 5.5 mm wide at half depth (sigma
+    2.3 mm, the median on uncut11's body-faired.glb in the side view) and its walls tilting to `tilt` at 1.83 mm either side of the centre.
+    Shaded at 1.25 mm a pixel from exact normals (the gate's own floor: its 3 mm seam band, 20 mm direction tensor and quadratic detrend),
+    and from the same groove baked into an 8-bit normal and colour map read as zebra.shade reads them. Seams, their kinds (with the gate's
+    own paint_mask) and the reference turn come from the exact render, as --ref does. The last row bakes a wider groove (walls wide[0] mm
+    out, wide[1] deg) against the narrow reference. Returns the gap pixels' median swing on the exact render and per row (name, wobble,
+    fails, text). A lower bound only: a symmetric groove, no UV chart seams, no mesh facets, no texels locally coarser than the mean."""
+    os.environ.setdefault('CAR_MM', '4600'); import seamgate, zebra
+    MM, R, A, W_MM, H_MM = 1.25, 1500.0, np.radians(30), 700.0, 450.0
+    cx, cy = W_MM / 2 - R * np.sin(A), H_MM / 2 + R * np.cos(A)
+    def gap(px, py, wall=1.83, tilt=tilt):
+        dx, dy = px - cx, py - cy; r = np.hypot(dx, dy); d = r - R; u = d / wall
+        th = np.radians(tilt) * u * np.exp(0.5 - 0.5 * u * u)   # each wall faces in, towards the centre line: a groove, not a ridge
+        lum = 0.82 * (1 - 0.75 * np.exp(-0.5 * (d / 2.3) ** 2))
+        return np.stack([-np.sin(th) * dx / r, -np.sin(th) * dy / r, np.cos(th)], -1), np.repeat(lum[..., None], 3, -1)
+    H, W = int(H_MM / MM), int(W_MM / MM); py, px = (np.mgrid[0:H, 0:W] + 0.5) * MM
+    base = dict(valid=np.ones((H, W), bool), G=np.zeros((H, W), bool), T=np.zeros((H, W), bool), mmpx=MM)
+    N, C = gap(px, py); exact = dict(base, N=N, C=C)
+    def baked(tex, bilinear=True, **shape):
+        S = int(np.ceil(W_MM / tex)) + 2; ty, tx = (np.mgrid[0:S, 0:S] + 0.5) * tex; Nt, Ct = gap(tx, ty, **shape)
+        q = lambda a: np.round(np.clip(a, 0, 1) * 255) / 255; uv = np.stack([px.ravel(), py.ravel()], 1) / (S * tex)
+        Nm = seamgate.unit(zebra.sample(q(Nt * 0.5 + 0.5), uv, bilinear) * 2 - 1); Cm = zebra.sample(q(Ct), uv, bilinear)
+        return dict(base, N=Nm.reshape(H, W, 3), C=Cm.reshape(H, W, 3))
+    paint = seamgate.paint_mask({'panel': exact})[0]['panel']
+    sm = seamgate.seams(exact, paint); rs = seamgate.swing(exact, sm); rows = []
+    cases = (('exact normals (the gate\'s floor)', exact), ('8-bit map, 1.83 mm texels, bilinear (twice the density)', baked(1.83)),
+             ('8-bit map, 3.65 mm texels, bilinear (today\'s 2048 px map)', baked(3.65)), ('8-bit map, 3.65 mm texels, nearest texel', baked(3.65, False)),
+             (f'the groove redrawn wider (walls {wide[0]} mm out, {wide[1]} deg) on today\'s map', baked(3.65, wall=wide[0], tilt=wide[1])))
+    for name, v in cases:
+        wob, stray, edge = seamgate.measure(v, sm); car = seamgate.summarise([dict(wob=wob, stray=stray, edge=edge, kind=sm['kind'], mmpx=MM)])
+        ts = seamgate.swing(v, sm); k2 = [k for k in range(2) if (sm['kind'] == k).any()]
+        kept = {seamgate.KINDS[k]: float(ts[sm['kind'] == k].sum() / rs[sm['kind'] == k].sum()) for k in k2}
+        runs = seamgate.flat_runs(rs, ts, sm['kind'], sm['ys'], sm['xs'], (H, W), MM)
+        wl, fails = seamgate.verdict(car, {seamgate.KINDS[k]: 1.0 for k in k2}, True, kept, runs)
+        rows.append((name, wl, fails, f'gap+crease edge stray p90 {wl} mm (gap wobble {car["gap"]["wobble_deg_mean"]} deg over {car["gap"]["length_m"]} m, creases '
+                     f'{car["crease"]["wobble_deg_mean"]} over {car["crease"]["length_m"]} m), gap stray p90 {car["gap"]["stray_mm_p90"]} mm, gap turn kept {kept.get("gap", 0):.2f}'))
+    return float(np.median(rs[sm['kind'] == 0])), rows
+
+def seam_floor(bad):
+    # seam_floor_rows (#951, #976): each row must land on its side of the edge-stray limit (not just pass or fail for any reason) and get that verdict.
+    # In mm the smooth groove read from today's 3.65 mm map wanders 0.85 mm, under a pixel of the gate's render; only the nearest-texel read fails.
+    import seamgate
+    swing, rows = seam_floor_rows()
+    for (name, wl, fails, got), want in zip(rows, (True, True, True, False, True)):
+        ok = ((not fails) == want) and ((wl <= seamgate.LIMIT_EDGE_MM) == want)
+        if not ok: bad.append(f'seam floor, smooth Rove-shaped gap, {name}: {got}, {"PASS" if not fails else "FAIL " + "; ".join(fails)}, want {"PASS" if want else "FAIL"} on edge stray')
+        else: print(f'  ok   seam floor, smooth Rove-shaped gap (swing median {swing:.1f} deg), {name}: {got}, {"PASS" if not fails else "FAIL"}')
+
+def zebra_grazing_flip(bad):
+    # #951: zebra.shade used to flip the post-normal-map normal whenever (n . D) > 0, so a grazing front-facing triangle whose
+    # normal map tilted 5 deg past 90 deg from the eye flipped 180 deg back and forth (+0.9 deg fake wobble on Rove's bumper/hood).
+    # Flipping by the triangle's geometric face normal (matching oracle-glb.ts @builtin(front_facing)) keeps the normal continuous.
+    os.environ.setdefault('CAR_MM', '1000'); import zebra, open3d as o3d
+    # One front-facing flat quad tilted 85 deg from the eye looking along +z: geometric normal faces slightly toward the eye (-z)
+    a = np.radians(85.0); n0 = np.array([np.sin(a), 0.0, -np.cos(a)], np.float64)
+    tx_v = np.array([np.cos(a), 0.0, np.sin(a)], np.float64); ty_v = np.array([0.0, 1.0, 0.0], np.float64)
+    # Build quad spanning +-0.5 along tx_v and ty_v, wound CCW facing n0 (cross(v2-v0, v1-v0) = +n0)
+    pos = np.array([-0.5*tx_v - 0.5*ty_v, 0.5*tx_v - 0.5*ty_v, 0.5*tx_v + 0.5*ty_v, -0.5*tx_v + 0.5*ty_v], np.float32)
+    idx = np.array([[0, 2, 1], [0, 3, 2]], np.int64); uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32)
+    # Normal map smoothly tilts +-12 deg along u so n.D crosses 0 (tilting past 90 deg from D = [0, 0, +1])
+    S = 64; th = np.radians(12.0) * np.linspace(-1, 1, S)[None, :].repeat(S, 0)
+    nm = np.stack([0.5 + 0.5 * np.sin(th), np.full((S, S), 0.5), 0.5 + 0.5 * np.cos(th)], -1).astype(np.float32)
+    p = dict(name='outside', pos=pos, nrm=np.tile(n0, (4, 1)), uv=uv, idx=idx, col=np.full((8, 8, 3), 0.8, np.float32),
+             colf=np.ones(4), nmap=nm, glass=False)
+    zebra.tangents(p)
+    sc = o3d.t.geometry.RaycastingScene(); sc.add_triangles(o3d.core.Tensor(pos), o3d.core.Tensor(idx.astype(np.uint32)))
+    eye = np.array([0.0, 0.0, -2.0], np.float64); D = np.zeros((16, 64, 3), np.float64); D[..., 2] = 1.0
+    xs = np.linspace(-0.03, 0.03, 64); ys = np.linspace(-0.3, 0.3, 16)
+    # Perspective rays sweeping straight across the grazing quad
+    px_, py_ = np.meshgrid(xs, ys); D[..., 0] = px_; D[..., 1] = py_; D /= np.linalg.norm(D, axis=-1, keepdims=True)
+    v = zebra.shade([p], sc, [], eye, D)
+    row = v['N'][8, v['valid'][8]]
+    min_dot = float((row[:-1] * row[1:]).sum(1).min()) if len(row) > 4 else -1.0
+    if len(row) < 8 or min_dot < 0.9:
+        bad.append(f'zebra_grazing_flip: grazing mapped normal flipped across horizon (min adjacent dot {min_dot:.3f}, hits {len(row)})')
+    else: print(f'  ok   zebra.shade keeps grazing mapped normals continuous across the horizon (min adjacent dot {min_dot:.4f} over {len(row)} hits)')
+
+def uncut_cabin(bad):
+    # #1214: the uncut cabin stage (`interior.py`) and its independent area-weighted through-glass gate (`interiorgate.py`).
+    # Build a synthetic sealed box-car (4.6 m x 1.45 m x 1.9 m) with glass masked on front, rear and side windows above 0.85 m.
+    # Must fail empty, pass after interior.py, stay triangulation-invariant when glass is subdivided 4x, fail when the cabin is
+    # replaced with a tiny sliver, and fail gate_uncut.py PASS when --interiorgate fails.
+    import subprocess, io, glbw, interior as I, interiorgate as IG
+    d = tempfile.mkdtemp(prefix='vw-cabin-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    # Build a closed car-shaped shell: lower tub (0..850 mm) + greenhouse (850..1450 mm) with clean quads split into triangles.
+    def make_shell(subdiv=False):
+        verts, tris, uvs = [], [], []
+        n = 4 if subdiv else 2
+        def quad(p0, p1, p2, p3, glass_uv):
+            u0, v0 = (0.75, 0.5) if glass_uv else (0.25, 0.5)
+            p0, p1, p2, p3 = (np.array(p, float) for p in (p0, p1, p2, p3))
+            base = len(verts)
+            for j in range(n + 1):
+                tj = j / n
+                a = p0 * (1 - tj) + p3 * tj
+                b = p1 * (1 - tj) + p2 * tj
+                for i in range(n + 1):
+                    ti = i / n
+                    verts.append(a * (1 - ti) + b * ti)
+                    uvs.append((u0, v0))
+            for j in range(n):
+                for i in range(n):
+                    k = base + j * (n + 1) + i
+                    tris.extend([[k, k + 1, k + n + 2], [k, k + n + 2, k + n + 1]])
+        # Box from x -2.3..2.3, y 0..1.45, z -0.95..0.95 (metres; length_mm = 4600).
+        X0, X1, Y0, YB, Y1, Z0, Z1 = -2.3, 2.3, 0.0, 0.85, 1.45, -0.95, 0.95
+        WX0, WX1 = -1.2, 1.1  # greenhouse x span
+        # Floor and roof
+        quad([X0, Y0, Z0], [X1, Y0, Z0], [X1, Y0, Z1], [X0, Y0, Z1], False)
+        quad([X0, Y1, Z1], [X1, Y1, Z1], [X1, Y1, Z0], [X0, Y1, Z0], False)
+        # Lower sides (y 0..0.85) and front/rear ends (below beltline)
+        quad([X0, Y0, Z1], [X1, Y0, Z1], [X1, YB, Z1], [X0, YB, Z1], False)
+        quad([X1, Y0, Z0], [X0, Y0, Z0], [X0, YB, Z0], [X1, YB, Z0], False)
+        quad([X1, Y0, Z1], [X1, Y0, Z0], [X1, YB, Z0], [X1, YB, Z1], False)
+        quad([X0, Y0, Z0], [X0, Y0, Z1], [X0, YB, Z1], [X0, YB, Z0], False)
+        # Upper sides: front/rear solid pillars + glass middle (WX0..WX1)
+        for a, b, is_g in ((X0, WX0, False), (WX0, WX1, True), (WX1, X1, False)):
+            quad([a, YB, Z1], [b, YB, Z1], [b, Y1, Z1], [a, Y1, Z1], is_g)
+            quad([b, YB, Z0], [a, YB, Z0], [a, Y1, Z0], [b, Y1, Z0], is_g)
+        # Upper front (windshield) and rear (rear glass)
+        quad([X1, YB, Z1], [X1, YB, Z0], [X1, Y1, Z0], [X1, Y1, Z1], True)
+        quad([X0, YB, Z0], [X0, YB, Z1], [X0, Y1, Z1], [X0, Y1, Z0], True)
+        return np.array(verts, np.float32), np.array(tris, np.uint32).ravel(), np.array(uvs, np.float32)
+
+    def write_car(path, subdiv=False):
+        pos, idx, uv = make_shell(subdiv)
+        col = np.full((8, 8, 4), (190, 190, 195, 255), np.uint8)
+        msk = np.zeros((8, 8, 4), np.uint8); msk[:, 4:, 0] = 255; msk[:, :, 3] = 255
+        png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+        blobs = [pos.tobytes(), uv.tobytes(), idx.tobytes(), png(col), png(msk)]
+        views, off = [], 0
+        for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+        body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+        J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}],
+             'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+             'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                           {'bufferView': 1, 'componentType': 5126, 'count': len(uv), 'type': 'VEC2'},
+                           {'bufferView': 2, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+             'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'TEXCOORD_0': 1}, 'indices': 2, 'material': 0}]}],
+             'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}, 'extras': {'maskTexture': {'index': 1}}}],
+             'textures': [{'source': 0}, {'source': 1}],
+             'images': [{'bufferView': 3, 'mimeType': 'image/png'}, {'bufferView': 4, 'mimeType': 'image/png'}]}
+        js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+        with open(path, 'wb') as f:
+            f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body)))
+            f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+            f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+
+    wheels = {'wheels': {'front_left': {'arch_centre_mm': [1400, 350, -900]}, 'front_right': {'arch_centre_mm': [1400, 350, 900]},
+                         'rear_left': {'arch_centre_mm': [-1400, 350, -900]}, 'rear_right': {'arch_centre_mm': [-1400, 350, 900]}}}
+    json.dump(wheels, open(f'{d}/wheels.json', 'w'))
+    write_car(f'{d}/empty.glb', subdiv=False); write_car(f'{d}/subdiv.glb', subdiv=True)
+    # 1. Empty car fails interiorgate
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/empty.glb', f'{d}/wheels.json', '4600', f'{d}/g-empty.json'], check=True, capture_output=True)
+    ge = json.load(open(f'{d}/g-empty.json'))
+    if ge['PASS'] or 'no cabin' not in ge['why']: bad.append(f'uncut_cabin: empty car passed interiorgate: {ge}'); return
+    # 2. interior.py populates cabin -> interiorgate passes
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interior.py', f'{d}/empty.glb', f'{d}/wheels.json', '4600', f'{d}/filled.glb', f'{d}/int.json'], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/filled.glb', f'{d}/wheels.json', '4600', f'{d}/g-filled.json'], check=True, capture_output=True)
+    gf = json.load(open(f'{d}/g-filled.json'))
+    if not gf['PASS']: bad.append(f'uncut_cabin: filled car failed interiorgate: {gf}'); return
+    # 3. Subdividing glass 4x on the SAME cabin gives essentially the same score (triangulation invariance)
+    Jf, Bf = glbw.load(f'{d}/filled.glb'); Cf, CTf = IG.cabin_of(Jf, Bf)
+    Js, Bs = glbw.load(f'{d}/subdiv.glb'); ps, ts, uvs, ms = I.outside_of(Js, Bs); Fs = I.Frame(ps, 4600.0, 1.0)
+    gs_mask = IG.glass_panes(Fs.to(ps), ts, I.glass_triangles(ts, uvs, ms)); Ps = Fs.to(ps); bs = IG.beltline_y(Ps, ts, gs_mask)
+    vs_sub, sub_share, sub_upper, sub_worst, sub_q = IG.measure(Ps, ts, gs_mask, Fs.to(Cf), CTf, bs)
+    if sub_q == 0 or abs(sub_share - gf['share']) > 0.02 or abs(sub_worst - gf['worst_view']) > 0.03 or abs(sub_upper - gf['upper_share']) > 0.02:
+        bad.append(f'uncut_cabin: glass subdivision moved score ({gf["share"]}/{gf["worst_view"]}/{gf["upper_share"]} -> {sub_share:.3f}/{sub_worst:.3f}/{sub_upper:.3f})'); return
+    gs = {'share': sub_share, 'worst_view': sub_worst}
+    # 3b. Headrests sit over their seat backs (not floated ~18 cm forward by a sign flip)
+    m_box = I.measure(Ps, ts, gs_mask)
+    parts_box, _ = I.layout(m_box, 100.0, lambda _x: 1420.0)
+    hr_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['headrest']]
+    seat_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['seat']]
+    if not hr_parts: bad.append('uncut_cabin: synthetic car produced no headrests'); return
+    for hv, _, _ in hr_parts:
+        hc = hv.mean(0)
+        # Nearest backrest top (highest vertices of seat boxes on the same z side)
+        tops = [sv[sv[:, 1] > sv[:, 1].max() - 40].mean(0) for sv, _, _ in seat_parts if (sv[:, 1].max() - sv[:, 1].min()) > 220 and abs(sv[:, 2].mean() - hc[2]) < 350 or ((sv[:, 2].max() - sv[:, 2].min()) > 900 and (sv[:, 1].max() - sv[:, 1].min()) > 220)]
+        nearest_dx = min(abs(hc[0] - (t[0] - 40)) for t in tops) if tops else 999.0
+        if nearest_dx > 80.0: bad.append(f'uncut_cabin: headrest at x={hc[0]:.1f} is {nearest_dx:.1f} mm off its backrest top'); return
+    # 4. Tiny sliver cabin (50 mm cube at centre) AND flat beltline lid (no seats/headrests above beltline) both fail
+    J, B = glbw.load(f'{d}/empty.glb'); pos, tri, uv, mask = I.outside_of(J, B); F = I.Frame(pos, 4600.0, 1.0)
+    glass = IG.glass_panes(F.to(pos), tri, I.glass_triangles(tri, uv, mask)); P = F.to(pos); belt = IG.beltline_y(P, tri, glass)
+    sv, st, _ = I.box((0, 500, 0), (50, 50, 50), 'seat', steps=1)
+    _, tiny_share, _, _, _ = IG.measure(P, tri, glass, sv, st, belt)
+    if tiny_share >= IG.FLOOR: bad.append(f'uncut_cabin: tiny 50 mm cabin cube passed ({tiny_share:.3f})'); return
+    lv, lt, _ = I.box((0, belt - 40, 0), (3800, 20, 1700), 'floor', steps=1)
+    _, lid_share, lid_upper, _, _ = IG.measure(P, tri, glass, lv, lt, belt)
+    if lid_upper >= IG.UPPER_FLOOR: bad.append(f'uncut_cabin: flat beltline lid without seats passed upper_share ({lid_upper:.3f}, share {lid_share:.3f})'); return
+    # 4b. Cabin poking 30 mm outside the body must fail poke check
+    pv, pt, _ = I.box((-2350, 500, 0), (100, 100, 100), 'trim', steps=1)
+    poke_n, poke_mm = IG.measure_poke(P, tri, pv, pt)
+    if poke_n == 0 or poke_mm <= 0.0: bad.append(f'uncut_cabin: cabin poking outside shell was not caught ({poke_n}, {poke_mm})'); return
+    # 4c. Interior-crossing poke: all 7 sample points strictly inside a shell while a narrow shell fin pokes through the triangle interior
+    box_v, box_t, _ = I.box((0, 500, 0), (2000, 1000, 2000), 'trim', steps=1)
+    fin_v, fin_t, _ = I.box((150, 500, 0), (30, 600, 30), 'trim', steps=1)
+    sh_v = np.concatenate([box_v, fin_v]); sh_t = np.concatenate([box_t, fin_t + len(box_v)])
+    # Cabin triangle spanning x=[-400, 400], z=[-400, 400] at y=500: vertices, midpoints and centroid are all far from (150, 500, 0)
+    cab_v = np.array([[-400.0, 500.0, -400.0], [400.0, 500.0, -400.0], [0.0, 500.0, 400.0]])
+    cab_t = np.array([[0, 1, 2]], np.int64)
+    cross_n, _ = IG.measure_poke(sh_v, sh_t, cab_v, cab_t)
+    if cross_n == 0: bad.append('uncut_cabin: interior shell crossing between 7 sample points was not caught by measure_poke'); return
+    # 4d. Disconnected glass speck under 150 cm² is ignored by glass_panes (opaque in game)
+    sp_v = np.array([[0.0, 1000.0, 0.0], [80.0, 1000.0, 0.0], [0.0, 1000.0, 80.0]])
+    sp_t = np.array([[0, 1, 2]], np.int64)
+    if IG.glass_panes(sp_v, sp_t, np.array([True])).any():
+        bad.append('uncut_cabin: 32 cm² disconnected glass speck was not excluded by glass_panes'); return
+    # 4e. Qualifying view with zero filled+hollow (all rays exit through far glass) is NOT skipped -> worst == 0.0
+    _, _, _, empty_worst, empty_q = IG.measure(P, tri, glass, None, None, -1000.0)
+    if empty_q == 0 or empty_worst != 0.0:
+        bad.append(f'uncut_cabin: qualifying all-through view was skipped (q={empty_q}, worst={empty_worst})'); return
+    # 5. gate_uncut.py folds --interiorgate and fails PASS when cabin fails
+    json.dump({'PASS': True, 'why': 'ok', 'glass_rows': {}}, open(f'{d}/m.json', 'w'))
+    json.dump({'PASS': True, 'why': 'ok'}, open(f'{d}/l.json', 'w'))
+    json.dump({'pass': True}, open(f'{d}/w.json', 'w'))
+    json.dump({'limit_edge_mm_p95': 15.0, 'glass_source': 'mask', 'views': {'side': {'mm_per_px': 3.0, 'paint': {'measured_m2': 1.0, 'edge_mm_p95': 5.0}, 'glass': {'measured_m2': 0.5, 'edge_mm_p95': 5.0}}}}, open(f'{d}/z.json', 'w'))
+    json.dump({'pass_at_0.8': {'car': True}, 'min_share_of_ref': {'car': 0.9}}, open(f'{d}/c.json', 'w'))
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/m.json', f'{d}/l.json', f'{d}/w.json', f'{d}/z.json', f'{d}/c.json', f'{d}/gate-fail.json', '--interiorgate', f'{d}/g-empty.json'], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/gate_uncut.py', f'{d}/m.json', f'{d}/l.json', f'{d}/w.json', f'{d}/z.json', f'{d}/c.json', f'{d}/gate-pass.json', '--interiorgate', f'{d}/g-filled.json'], check=True, capture_output=True)
+    gfail, gpass = json.load(open(f'{d}/gate-fail.json')), json.load(open(f'{d}/gate-pass.json'))
+    if gfail['PASS'] or gfail['rows']['cabin']['pass'] or not gpass['PASS'] or not gpass['rows']['cabin']['pass']:
+        bad.append(f'uncut_cabin: gate_uncut --interiorgate folding broken: fail={gfail["PASS"]} pass={gpass["PASS"]}'); return
+    print(f'  ok   uncut cabin gate: empty fails, fitted passes ({gf["share"]:.3f} / worst {gf["worst_view"]:.3f} / upper {gf["upper_share"]:.3f}), 4x subdiv matches ({gs["share"]:.3f} / {gs["worst_view"]:.3f}), lid fails upper ({lid_upper:.3f}), poke fails ({poke_n} tris), headrests aligned, gate_uncut folds cabin row')
+
 
 def main():
     import subprocess
@@ -481,12 +866,16 @@ def main():
     uncut_wheels(bad)
     zebra_front(bad)
     squared_flare(bad)
-    paint_map_steps(bad)
+    normal_bake(bad)
+    paint_over_source(bad)
     dark_paint_fair(bad)
     seam_verdict(bad)
     seam_flat_runs(bad)
+    seam_floor(bad)
+    zebra_grazing_flip(bad)
+    uncut_cabin(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and a smooth panel whose 8-bit paint map steps fails the paint reflection row while flat paint passes it, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel')
 if __name__ == '__main__':
     import shutil
     try: main()

@@ -44,8 +44,8 @@ export const DEFAULT_CLOUD_SHELL = {
   cloudType: 0.68,
   detailErosion: 0.34,
   weatherTileKm: 30.0,
-  shapeTileKm: 8.0,
-  detailTileKm: 0.95,
+  shapeTileKm: 7.5,
+  detailTileKm: 1.0,
   silverLiningG: 0.80,
   backScatterG: -0.30,
 } as const
@@ -217,6 +217,8 @@ struct VolumetricCloudsParams {
   uvScaleInvAlloc: vec4f,
   // x: enabled (> 0), y: strength (default 1.0), zw: activeCloudSize
   flags: vec4f,
+  // x: cloudMinAltKm, y..w: reserved
+  extra: vec4f,
 }
 
 // Samples linear HDR (inScatteredRadiance.rgb, transmittance.a) at full-screen UV in [0, 1]^2
@@ -263,21 +265,32 @@ fn compositeVolumetricClouds(sky: vec3f, uv: vec2f) -> vec3f {
   let cloud = sampleVolumetricClouds(uv);
   return sky * cloud.a + cloud.rgb;
 }
+
+// Horizon-faded sky-miss cloud composite used inline inside march-shade.ts (#1182).
+fn compositeVolumetricCloudsSky(sky: vec3f, uv: vec2f, camAltKm: f32, rdY: f32) -> vec3f {
+  var cloud = sampleVolumetricClouds(uv);
+  if (camAltKm < volCloudsParams.extra.x) {
+    let elevFade = smoothstep(0.004, 0.065, rdY);
+    cloud = vec4f(cloud.rgb * elevFade, mix(1.0, cloud.a, elevFade));
+  }
+  return sky * clamp(cloud.a, 0.0, 1.0) + max(cloud.rgb, vec3f(0.0));
+}
 `
 
-// Stratified Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16 frames
-// while hitting every X column {0,1,2,3} and every Y row {0,1,2,3} once in every 4 consecutive frames,
-// preventing vertical/horizontal 4- and 8-pixel comb stripes when clouds drift rapidly along an axis.
+// Parity-balanced Latin-square 4x4 sub-pixel order (0..15): visits all 16 sub-pixels once per 16
+// frames while alternating checkerboard parity ((x + y) & 1) every 2 frames and hitting every X
+// column {0..3} and Y row {0..3} once every 4 frames, eliminating 4- and 8-pixel temporal comb/lattice
+// energy (#1096). Combined per 4x4 block with an aperiodic phase shift & 2-bit XOR in WGSL.
 const BAYER_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, 0], [2, 2], [1, 3], [3, 1],
-  [2, 0], [0, 2], [3, 3], [1, 1],
-  [1, 0], [3, 2], [0, 3], [2, 1],
-  [3, 0], [1, 2], [2, 3], [0, 1],
+  [0, 0], [2, 3], [1, 2], [3, 1],
+  [2, 1], [0, 2], [3, 3], [1, 0],
+  [1, 1], [3, 2], [0, 3], [2, 0],
+  [3, 0], [1, 3], [2, 2], [0, 1],
 ]
 
 // Uniform layout sizes (16-byte aligned).
 const CLOUD_UNIFORM_BYTES = 352
-const COMPOSITE_UNIFORM_BYTES = 32
+const COMPOSITE_UNIFORM_BYTES = 48
 
 function ceilDiv(a: number, b: number): number {
   return Math.max(1, Math.ceil(a / b))
@@ -397,13 +410,6 @@ fn worley3(uvw: vec3f, freq: f32, seed: u32) -> f32 {
   return clamp(1.0 - sqrt(minDistSq), 0.0, 1.0);
 }
 
-fn worleyFbm3(uvw: vec3f, baseFreq: f32, seed: u32) -> f32 {
-  let w0 = worley3(uvw, baseFreq, seed);
-  let w1 = worley3(uvw, baseFreq * 2.0, seed + 17u);
-  let w2 = worley3(uvw, baseFreq * 4.0, seed + 37u);
-  return w0 * 0.625 + w1 * 0.25 + w2 * 0.125;
-}
-
 fn gradDot3(cell: vec3i, frac: vec3f, corner: vec3i, period: i32, seed: u32) -> f32 {
   let g = normalize(hash3to3(cell + corner, period, seed) * 2.0 - 1.0 + vec3f(1e-5, -1e-5, 1e-5));
   return dot(g, frac - vec3f(corner));
@@ -456,11 +462,15 @@ fn cs_gen_shape(@builtin(global_invocation_id) gid: vec3u) {
   }
   let uvw = (vec3f(gid) + 0.5) / f32(size);
   let perlin = perlinFbm3(uvw, 4.0, 11u);
-  let w0 = worleyFbm3(uvw, 4.0, 23u);
-  let w1 = worleyFbm3(uvw, 8.0, 41u);
-  let w2 = worleyFbm3(uvw, 16.0, 67u);
-  // Nubis-style Perlin-Worley billowy base shape in .r with crisp Worley ridges, 3 Worley octaves in .gba
-  let perlinWorley = clamp(remapVal(perlin, 0.0, 1.0, w0 * 0.46, 1.0) * 1.08, 0.0, 1.0);
+  // Crisp Nyquist-safe single-octave Worley channels (4, 8, 16 in 64^3) give distinct multi-scale
+  // cauliflower billows instead of triple-averaged mush (#1096).
+  let w0 = worley3(uvw, 4.0, 23u);
+  let w1 = worley3(uvw, 8.0, 41u);
+  let w2 = worley3(uvw, 16.0, 67u);
+  let wFbm = w0 * 0.50 + w1 * 0.34 + w2 * 0.16;
+  let perlinBoost = clamp((perlin - 0.08) * 1.24, 0.0, 1.0);
+  // Nubis-style Perlin-Worley base shape in .r with billowy Worley domes and lobe crevices in .gba
+  let perlinWorley = clamp(remapVal(perlinBoost, 0.0, 1.0, wFbm * 0.42, 1.0) * (0.74 + 0.36 * wFbm), 0.0, 1.0);
   textureStore(shapeOut, vec3i(gid), vec4f(perlinWorley, w0, w1, w2));
 }
 `
@@ -480,7 +490,7 @@ fn cs_gen_detail(@builtin(global_invocation_id) gid: vec3u) {
   let w0 = worley3(uvw, 4.0, 101u);
   let w1 = worley3(uvw, 8.0, 131u);
   let w2 = worley3(uvw, 16.0, 163u);
-  let fbm = w0 * 0.625 + w1 * 0.25 + w2 * 0.125;
+  let fbm = w0 * 0.55 + w1 * 0.30 + w2 * 0.15;
   textureStore(detailOut, vec3i(gid), vec4f(w0, w1, w2, fbm));
 }
 `
@@ -692,6 +702,29 @@ fn rayDirForUv(uv: vec2f) -> vec3f {
     + u.camUpTime.xyz * (ndcY * u.camPosTan.w);
   return normalize(raw);
 }
+
+// Parity-balanced Latin-square 4x4 sub-pixel schedule matching TypeScript BAYER_OFFSETS (#1096).
+const CLOUD_BAYER_OFFSETS = array<vec2u, 16>(
+  vec2u(0u, 0u), vec2u(2u, 3u), vec2u(1u, 2u), vec2u(3u, 1u),
+  vec2u(2u, 1u), vec2u(0u, 2u), vec2u(3u, 3u), vec2u(1u, 0u),
+  vec2u(1u, 1u), vec2u(3u, 2u), vec2u(0u, 3u), vec2u(2u, 0u),
+  vec2u(3u, 0u), vec2u(1u, 3u), vec2u(2u, 2u), vec2u(0u, 1u),
+);
+
+fn cloudBlockHash(block: vec2u) -> u32 {
+  var h = block.x * 1664525u + block.y * 1013904223u + 279470273u;
+  h = (h ^ (h >> 15u)) * 2246822519u;
+  return h ^ (h >> 13u);
+}
+
+// Per-block aperiodic 4x4 sub-pixel offset: strict 16-frame bijection per block via phase shift
+// and 2-bit coordinate XOR, breaking global 4- and 8-px temporal-age lattice coherence (#1096).
+fn blockBayerOffset(block: vec2u, frameIdx: u32) -> vec2u {
+  let h = cloudBlockHash(block);
+  var tbl = CLOUD_BAYER_OFFSETS;
+  let off = tbl[(frameIdx + (h & 15u)) & 15u];
+  return vec2u(off.x ^ ((h >> 4u) & 3u), off.y ^ ((h >> 6u) & 3u));
+}
 `
 
 // One word per 8x8 weather texels, one bit per radial altitude band.
@@ -719,11 +752,11 @@ fn cs_cloud_occupancy(@builtin(global_invocation_id) gid: vec3u) {
   for (var i = 0u; i < 32u; i++) {
     let lo = f32(i) / 32.0;
     let hi = f32(i + 1u) / 32.0;
-    let grad = smoothstep(0.0, 0.10, hi) *
-      (1.0 - smoothstep(mix(0.22, 0.72, kind), mix(0.44, 0.98, kind), lo));
-    // Base shape <= 1 and detail erosion only reduces it. Final smoothstep
-    // removes densities up to 0.03. Round outward near the cutoff.
-    if (grad + cov - 1.0 >= 0.02999) { bits |= 1u << i; }
+    let grad = smoothstep(0.02, 0.13, hi) *
+      (1.0 - smoothstep(mix(0.20, 0.48, kind), mix(0.44, 0.96, kind), lo));
+    // Base shape <= 1 and detail erosion only reduces density. Before the final smoothstep
+    // (which removes densities <= 0.015), dens <= max(0, grad + cov - 1) * 1.18. Round outward.
+    if (cov * grad > 0.0099 && (grad + cov - 1.0) * 1.18 >= 0.0149) { bits |= 1u << i; }
   }
   atomicOr(&occupancy[gid.x + gid.y * ${MACRO_DIM}u], bits);
 }
@@ -743,7 +776,7 @@ ${RUNTIME_UNIFORMS_WGSL}
 @group(0) @binding(6) var distOut: texture_storage_2d<r32float, write>;
 
 // 6-step cone light-march kernel (Fibonacci-distributed offsets in tangent plane + distance progression)
-const LIGHT_STEP_FRACS = array<f32, 6>(0.08, 0.18, 0.34, 0.56, 0.88, 1.45);
+const LIGHT_STEP_FRACS = array<f32, 6>(0.06, 0.15, 0.31, 0.54, 0.90, 1.55);
 const LIGHT_CONE_XY = array<vec2f, 6>(
   vec2f(0.00, 0.00),
   vec2f(0.32, 0.14),
@@ -810,9 +843,12 @@ fn hgPhase(cosTheta: f32, g: f32) -> f32 {
 }
 
 fn heightGradient(h: f32, cloudType: f32) -> f32 {
-  let topStart = mix(0.22, 0.72, cloudType);
-  let topEnd = mix(0.44, 0.98, cloudType);
-  let bot = smoothstep(0.0, 0.10, h);
+  // Grounded cumulus dome profile (#1096): crisp flat condensation base (0.02..0.13) that stays
+  // wider than upper turrets, tapering smoothly from topStart (0.20..0.48) to topEnd (0.44..0.96)
+  // so clouds form rounded multi-lobe cumulus banks with zero detached sub-puff ovals.
+  let topStart = mix(0.20, 0.48, cloudType);
+  let topEnd = mix(0.44, 0.96, cloudType);
+  let bot = smoothstep(0.02, 0.13, h);
   let top = 1.0 - smoothstep(topStart, topEnd, h);
   return bot * top;
 }
@@ -834,27 +870,43 @@ fn sampleCloudDensity(posKm: vec3f, h: f32, useDetail: bool) -> f32 {
     return 0.0;
   }
 
-  let shapeUvw = (posKm + windShift + vec3f(0.0, h * 0.65, 0.0)) * u.scales.y;
+  // Compress vertical shape travel to ~0.68 low-freq periods across the cloud shell (with subtle
+  // altitude wind-shear tilt) so each cumulus column rises continuously from its flat base into
+  // billowing upper turrets instead of stacking disconnected 3D ovals vertically (#1096).
+  let shearXZ = u.windTime.xz * (h * 18.0);
+  let shapeUvw = vec3f(
+    (posKm.x + windShift.x + shearXZ.x) * u.scales.y,
+    0.06 + h * 0.17 + windShift.y * u.scales.y,
+    (posKm.z + windShift.z + shearXZ.y) * u.scales.y,
+  );
   let shape = textureSampleLevel(shapeNoiseTex, repeatSamp, shapeUvw, 0.0);
-  let lowFreqFbm = shape.g * 0.625 + shape.b * 0.25 + shape.a * 0.125;
-  var baseCloud = remapClamp(shape.r, (1.0 - lowFreqFbm) * 0.70, 1.0);
+  let lowFreqFbm = shape.g * 0.52 + shape.b * 0.33 + shape.a * 0.15;
+  var baseCloud = remapClamp(shape.r, (1.0 - lowFreqFbm) * 0.52, 1.0);
   baseCloud *= hGrad;
 
-  let baseWithCov = remapClamp(baseCloud, 1.0 - localCov, 1.0) * localCov;
-  if (baseWithCov <= 0.002) {
+  // Normalize cloud core profile to [0, 1] before coverage scaling so detail erosion is
+  // coverage-invariant and never overshoots into zero-density blue pinholes inside bright streaks.
+  let baseNorm = remapClamp(baseCloud, 1.0 - localCov, 1.0);
+  if (baseNorm <= 0.003) {
     return 0.0;
   }
 
-  var dens = baseWithCov;
+  var dens = baseNorm;
   if (useDetail && u.scales.w > 0.001) {
     let detailUvw = (posKm + windShift) * u.scales.z;
     let detail = textureSampleLevel(detailNoiseTex, repeatSamp, detailUvw, 0.0);
-    let detailFbm = detail.r * 0.625 + detail.g * 0.25 + detail.b * 0.125;
-    let detailContrast = clamp((detailFbm - 0.18) * 1.38, 0.0, 1.0);
-    let detailMod = mix(detailContrast, 1.0 - detailContrast, clamp(h * 3.8, 0.0, 1.0));
-    dens = remapClamp(baseWithCov, detailMod * u.scales.w, 1.0);
+    // Inverted Worley FBM: 0 on puffy billow domes, 1 in crevices between lobes (never positive-Worley
+    // circular pits). Quadratic edge weight carves crisp cauliflower silhouettes on outer fringes
+    // while strictly preserving continuity in bright interior streaks; billowMod adds 3D lobe relief.
+    let detailFbm = detail.r * 0.55 + detail.g * 0.30 + detail.b * 0.15;
+    let invDetail = clamp((0.88 - detailFbm) * 1.45, 0.0, 1.0);
+    let edgeMargin = 1.0 - baseNorm;
+    let edgeCut = invDetail * u.scales.w * 0.44 * (edgeMargin * edgeMargin);
+    let billowMod = mix(1.0, 1.0 - invDetail * u.scales.w * 0.68, smoothstep(0.14, 0.48, baseNorm));
+    dens = max(0.0, baseNorm - edgeCut) * billowMod;
   }
-  dens = smoothstep(0.03, 0.42, dens) * (0.60 + 0.40 * dens);
+  dens *= localCov * mix(0.84, 1.18, smoothstep(0.08, 0.55, h));
+  dens = smoothstep(0.015, 0.26, dens) * (0.48 + 0.52 * dens);
 
   return dens * u.weather.y * weather.g;
 }
@@ -865,7 +917,7 @@ fn marchLightCone(posKm: vec3f, pPlanet: vec3f, sunDir: vec3f) -> f32 {
   let minAlt = u.shell.y;
   let thickness = max(u.shell.z - minAlt, 0.1);
   let invThick = u.shell.w;
-  let stepScale = thickness * 0.42;
+  let stepScale = thickness * 0.48;
 
   // Orthonormal tangent frame around sunDir for cone offsets
   let refAxis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(sunDir.y) > 0.92);
@@ -893,32 +945,38 @@ fn marchLightCone(posKm: vec3f, pPlanet: vec3f, sunDir: vec3f) -> f32 {
   return tau;
 }
 
-// Multi-octave Wrenninge Beer-Powder + dual-lobe Henyey-Greenstein sun scattering energy.
+// Multi-octave Wrenninge Beer-Powder + dual-lobe Henyey-Greenstein sun scattering energy (#1096).
 fn evalSunEnergy(tau: f32, cosTheta: f32) -> f32 {
   let g1 = u.sunColG1.w;
   let g2 = u.ambSkyG2.w;
+  // Enhanced self-shadowing optical depth so thick cumulus bodies carve sculpted cool undersides
+  // (midday) and rose-lavender shadow faces (golden hour) while sunlit rims & crowns stay bright.
+  let tauEff = tau * 2.30;
 
   var scatter = 0.0;
   var atten = 1.0;
   var contrib = 1.0;
   var phaseAtten = 1.0;
   for (var oct = 0; oct < 3; oct++) {
-    let beer = exp(-tau * atten);
+    let beer = exp(-tauEff * atten);
     let rawFwd = hgPhase(cosTheta, g1 * phaseAtten);
-    // Soft-knee compress the extreme on-axis HG needle spike so backlit sunset clouds show a smooth
+    // Soft-knee compress the extreme on-axis HG needle spike so backlit sunset clouds show a crisp
     // golden silver lining without harsh concentric ring banding or highlight clipping.
-    let fwd = rawFwd / (1.0 + rawFwd * 0.35);
-    let ph = mix(hgPhase(cosTheta, g2 * phaseAtten), fwd, 0.72);
+    let fwd = rawFwd / (1.0 + rawFwd * 0.24);
+    let ph = mix(hgPhase(cosTheta, g2 * phaseAtten), fwd, 0.74);
     scatter += contrib * beer * ph;
-    atten *= 0.42;
-    contrib *= 0.55;
-    phaseAtten *= 0.52;
+    atten *= 0.44;
+    contrib *= 0.30;
+    phaseAtten *= 0.54;
   }
 
-  // Sugar-powder darkening on dense shadowed undersides, blended away toward forward silver lining
-  let powder = 1.0 - exp(-tau * 2.0);
-  let powderBlend = mix(0.32 + 0.68 * powder, 1.0, smoothstep(-0.1, 0.75, cosTheta));
-  return scatter * powderBlend * (4.0 * CLOUD_PI);
+  // Crisp sunlit outer-lobe rim highlight at low optical depth (golden-hour & midday crests),
+  // kept smooth across single-step optical-depth jitter to prevent bright rim speckle (#1096).
+  let rim = exp(-tauEff * 0.85) * 0.24;
+  // Gentle Beer-Powder contrast strictly on anti-solar angles so sunlit rims never darken
+  let powder = 1.0 - exp(-tau * 2.4);
+  let powderBlend = mix(0.70 + 0.30 * powder, 1.0, smoothstep(-0.40, 0.20, cosTheta));
+  return (scatter + rim * CLOUD_INV_4PI) * powderBlend * (4.0 * CLOUD_PI);
 }
 
 struct CloudRayResult {
@@ -943,9 +1001,10 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
 
   let maxSteps = i32(u.ambGroundSteps.w);
   let baseDt = span / f32(maxSteps);
-  // Aperiodic per-pixel hash + golden-ratio temporal sequence per 16-frame visit (avoids IGN's
+  // Aperiodic per-pixel hash + golden-ratio temporal sequence per 16-frame block visit (avoids IGN's
   // 0.556/texel period-2 wave that manifests as 4-px stripes at half-res).
-  let jitter = fract(cloudJitterHash(coord) + f32((u.counts.x >> 4u) & 255u) * 0.61803399);
+  let bPhase = cloudBlockHash(coord >> vec2u(2u)) & 15u;
+  let jitter = fract(cloudJitterHash(coord) + f32(((u.counts.x + bPhase) >> 4u) & 255u) * 0.61803399);
 
   var t = tStart + jitter * baseDt;
   var transmittance = 1.0;
@@ -953,6 +1012,7 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
   var weightedDist = 0.0;
   var distWeight = 0.0;
   var zeroStreak = 0;
+  var firstHitDone = false;
 
   // Preserve the baseline three fine empty steps and subsequent two-step stride.
   // Entry refinement and distance fading still use the original shell origin.
@@ -987,7 +1047,14 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
         zeroStreak = 0;
         continue;
       }
+      if (!firstHitDone && transmittance > 0.99 && sigmaT * baseDt > 0.6) {
+        // Refine dense cloud-wall entry by half a fine step once per ray to cut low-sun rim jitter (#1096)
+        t = max(tStart, t - baseDt * 0.5);
+        firstHitDone = true;
+        continue;
+      }
       zeroStreak = 0;
+      firstHitDone = true;
 
       // Smooth horizon distance attenuation so distant cloud edges dissolve cleanly into sky
       let distFade = 1.0 - smoothstep(maxRayDist * 0.60, maxRayDist, t - tStart);
@@ -999,9 +1066,14 @@ fn marchCloudRay(coord: vec2u, rd: vec3f, interval: vec2f, occupied: vec2f) -> C
           lightTau = marchLightCone(worldPosKm, pPlanet, sunDir);
           direct = sunColor * evalSunEnergy(lightTau, cosTheta);
         }
-        // Ambient sky-top & ground-bounce gradient with sculpted cumulus underside shadowing
-        let ambGrad = mix(ambGround, ambSky, clamp(h * 0.85 + 0.15, 0.0, 1.0));
-        let ambOcc = mix(0.28, 1.0, clamp(h * 1.10, 0.0, 1.0)) * mix(0.55, 1.0, exp(-lightTau * 0.40));
+        // Ambient sky-top & ground-bounce gradient with sculpted cumulus underside & lobe-crevice AO
+        // (zero extra texture taps): keeps shadowed bellies luminous cool blue-slate / rose-lavender.
+        let normDens = clamp(sigmaT / max(u.weather.y, 0.1), 0.0, 1.0);
+        let ambGrad = mix(ambGround * 0.90, ambSky * 1.15, smoothstep(0.04, 0.68, h));
+        let heightOcc = mix(0.68, 1.24, smoothstep(0.03, 0.62, h));
+        let coneOcc = mix(0.66, 1.0, exp(-lightTau * 0.32));
+        let coreOcc = mix(1.0, 0.72, normDens * (1.0 - smoothstep(0.45, 0.85, h)));
+        let ambOcc = heightOcc * coneOcc * coreOcc;
         let luminance = (direct + ambGrad * ambOcc) * effSigma;
 
         // Analytical Beer-Lambert step integration (Hillaire 2016)
@@ -1050,7 +1122,7 @@ fn cs_trace_clouds(@builtin(global_invocation_id) gid: vec3u) {
     if (gid.x >= u.counts.y || gid.y >= u.counts.z) {
       return;
     }
-    coord = min(gid.xy * 4u + u.sched.xy, vec2u(cloudW - 1u, cloudH - 1u));
+    coord = min(gid.xy * 4u + blockBayerOffset(gid.xy, u.counts.x), vec2u(cloudW - 1u, cloudH - 1u));
   }
 
   let uv = (vec2f(coord) + 0.5) * u.prevAndInvDims.zw;
@@ -1162,9 +1234,9 @@ fn sampleHistoryCatmullRom(uv: vec2f, prevDims: vec2f, halfTexel: vec2f, maxTexU
   return sanitizeCloud(res);
 }
 
-fn bayerCoord(b: vec2i, bayerOff: vec2u, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
-  let cb = clamp(b, vec2i(0), maxBlock);
-  return vec2i(min(vec2u(cb) * 4u + bayerOff, maxCoord));
+fn bayerCoord(b: vec2i, frameIdx: u32, maxBlock: vec2i, maxCoord: vec2u) -> vec2i {
+  let cb = vec2u(clamp(b, vec2i(0), maxBlock));
+  return vec2i(min(cb * 4u + blockBayerOffset(cb, frameIdx), maxCoord));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -1191,22 +1263,22 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let bayerOff = u.sched.xy;
+  let frameIdx = u.counts.x;
   let maxCoord = vec2u(cloudW - 1u, cloudH - 1u);
   let block = coord >> vec2u(2u);
   let maxBlock = vec2i(i32(u.counts.y) - 1, i32(u.counts.z) - 1);
-  let ownTraced = min(block * 4u + bayerOff, maxCoord);
+  let ownTraced = min(block * 4u + blockBayerOffset(block, frameIdx), maxCoord);
   let isTraced = all(coord == ownTraced);
 
-  // Smooth C0-continuous 2x2 bilinear lattice over the current frame's traced Bayer samples
+  // Smooth C0-continuous 2x2 bilinear lattice over neighboring blocks' traced samples
   // for out-of-frustum spatial fill and first-frame distance fallback.
-  let gPos = (vec2f(coord) - vec2f(bayerOff)) * 0.25;
+  let gPos = (vec2f(coord) - vec2f(1.5)) * 0.25;
   let b0 = vec2i(floor(gPos));
   let bf = clamp(gPos - vec2f(b0), vec2f(0.0), vec2f(1.0));
-  let c00 = bayerCoord(b0, bayerOff, maxBlock, maxCoord);
-  let c10 = bayerCoord(b0 + vec2i(1, 0), bayerOff, maxBlock, maxCoord);
-  let c01 = bayerCoord(b0 + vec2i(0, 1), bayerOff, maxBlock, maxCoord);
-  let c11 = bayerCoord(b0 + vec2i(1, 1), bayerOff, maxBlock, maxCoord);
+  let c00 = bayerCoord(b0, frameIdx, maxBlock, maxCoord);
+  let c10 = bayerCoord(b0 + vec2i(1, 0), frameIdx, maxBlock, maxCoord);
+  let c01 = bayerCoord(b0 + vec2i(0, 1), frameIdx, maxBlock, maxCoord);
+  let c11 = bayerCoord(b0 + vec2i(1, 1), frameIdx, maxBlock, maxCoord);
 
   // Reproject current pixel's cloud-shell point (camera + rigid wind drift) into previous frame via prevViewProj.
   let historyValid = u.sched.w != 0u;
@@ -1282,13 +1354,13 @@ fn cs_reproject_clouds(@builtin(global_invocation_id) gid: vec3u) {
     let fresh = sanitizeCloud(textureLoad(traceTex, vec2i(coord), 0));
     if (hasPrev) {
       // Rate-independent base refresh: averages ~3-4 jitter phases at 60 fps while converging
-      // in 1 visit on slow frames so multi-second parallax lag never accumulates.
+      // fast on slow frames without letting high-contrast golden-hour rim jitter shut off blending (#1096).
       let diffA = abs(fresh.a - histVal.a);
       let peakRgb = max(max(fresh.r, max(fresh.g, fresh.b)), max(histVal.r, max(histVal.g, histVal.b)));
       let diffRgb = max(abs(fresh.r - histVal.r), max(abs(fresh.g - histVal.g), abs(fresh.b - histVal.b))) / (1.0 + peakRgb);
-      let diff = max(diffA, diffRgb);
+      let diff = max(diffA, diffRgb * 0.45);
       let baseW = clamp(u.camDeltaScaleX.w, 0.35, 0.96);
-      let freshW = mix(baseW, 0.96, smoothstep(0.10, 0.35, diff));
+      let freshW = mix(baseW, 0.96, smoothstep(0.14, 0.42, diff));
       outVal = mix(histVal, fresh, freshW);
     } else {
       outVal = fresh;
@@ -2024,7 +2096,8 @@ export async function createVolumetricClouds(
       const blockW = ceilDiv(cloudW, 4)
       const blockH = ceilDiv(cloudH, 4)
 
-      // Wrap XZ modulo the weather tile LCM (120 km) in float64 so float32 noise stays crisp anywhere on Earth.
+      // Wrap XZ modulo 120 km (exact LCM of weather 30 km, shape 7.5 km, and detail 1.0 km) in float64
+      // so float32 noise stays crisp with zero wrap seam anywhere on Earth.
       const wrapSpan = DEFAULT_CLOUD_SHELL.weatherTileKm * 4
       const wrappedX = ((camX % wrapSpan) + wrapSpan) % wrapSpan
       const wrappedZ = ((camZ % wrapSpan) + wrapSpan) % wrapSpan
@@ -2069,7 +2142,7 @@ export async function createVolumetricClouds(
       uf[54] = 1 / DEFAULT_CLOUD_SHELL.detailTileKm
       uf[55] = detailErosion
       // 14: camDeltaScaleX (xyz = camDelta + wind * dt, w = rate-independent base fresh weight)
-      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.95) : 1.0
+      const baseFreshW = useHistory ? clamp(1 - Math.exp(-(16 * Math.abs(dtSec)) / 0.5), 0.38, 0.85) : 1.0
       uf[56] = deltaX; uf[57] = deltaY; uf[58] = deltaZ; uf[59] = baseFreshW
       // 15: sched (vec4u)
       uu[60] = bayer[0]; uu[61] = bayer[1]; uu[62] = fullFrame ? 1 : 0; uu[63] = useHistory ? 1 : 0
@@ -2094,6 +2167,8 @@ export async function createVolumetricClouds(
       cf[5] = strength
       cf[6] = cloudW
       cf[7] = cloudH
+      cf[8] = cloudMinAltKm
+      cf[9] = 0; cf[10] = 0; cf[11] = 0
       device.queue.writeBuffer(compositeUniforms, 0, compositeBacking)
 
       encoder.clearBuffer(macroBuffer)

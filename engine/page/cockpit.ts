@@ -95,6 +95,8 @@ export interface CockpitPose {
   roll: number
   /** Subtle corner apex look-ahead yaw offset (radians). */
   yaw: number
+  /** True on the frame a rainy windshield wiper sweep begins. */
+  wiperStarted?: boolean
 }
 
 export interface CockpitState {
@@ -230,6 +232,7 @@ export function cockpit(hud: Hud): Cockpit {
     canvasVisible = false
     nightGlowNow = 0
     wiperSweeping = false
+    wiperTimer = 0
     wiperAngle = WIPER_PARK
     prevWiperAngle = WIPER_PARK
   }
@@ -342,7 +345,7 @@ export function cockpit(hud: Hud): Cockpit {
     h: number,
     input: CockpitInput,
     night: number,
-  ) => {
+  ): boolean => {
     const pool = ensureDrops()
     const rain = clamp(input.rain, 0, 1)
     const rainNorm = clamp((rain - RAIN_ON) / (1 - RAIN_ON), 0, 1)
@@ -357,17 +360,22 @@ export function cockpit(hud: Hud): Cockpit {
     }
 
     // Advance twin synchronized wiper sweep cadence (parked calmly under reduced-motion).
+    const wasSweeping = wiperSweeping
+    let startedSweep = false
     prevWiperAngle = wiperAngle
     if (input.reducedMotion) {
       wiperAngle = WIPER_PARK
       wiperSweeping = false
+      wiperTimer = 0
     } else {
       const sweepDur = 1.15 - 0.42 * rainNorm
       const dwell = (1 - rainNorm) * (1 - rainNorm) * 1.85
       const period = sweepDur + dwell
+      const wrapped = wiperTimer + input.dt >= period
       wiperTimer = (wiperTimer + input.dt) % period
       if (wiperTimer < sweepDur) {
         wiperSweeping = true
+        if (!wasSweeping || wrapped) startedSweep = true
         const u = wiperTimer / sweepDur
         let sweep: number
         if (u < 0.48) {
@@ -611,6 +619,7 @@ export function cockpit(hud: Hud): Cockpit {
     }
 
     g.restore()
+    return startedSweep
   }
 
   return {
@@ -729,10 +738,16 @@ export function cockpit(hud: Hud): Cockpit {
       g.setTransform(dpr, 0, 0, dpr, 0, 0)
       g.clearRect(0, 0, vw, vh)
 
-      if (rainy) drawRainAndWipers(g, vw, vh, { ...input, dt }, night)
+      let wiperStarted = false
+      if (rainy) {
+        wiperStarted = drawRainAndWipers(g, vw, vh, { ...input, dt }, night)
+      } else {
+        wiperSweeping = false
+        wiperTimer = 0
+      }
       if (dark) drawNightDash(g, vw, vh, night, input.rpm)
 
-      return lastPose
+      return wiperStarted ? { ...lastPose, wiperStarted: true } : lastPose
     },
 
     get state(): CockpitState {

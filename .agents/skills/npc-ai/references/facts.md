@@ -71,6 +71,11 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   wall segments and static circles (player-driven cars stay in ORCA up to `ROLL_YIELD_MAX_SPEED = 42` cells/s,
   where Ring 1 walkers also run `evaluateRollingCarYield` from `vehicle-pedestrian.ts` to step aside or wait at
   driveways before resuming; above 42 cells/s the car skips ORCA so `strikePedestrians` resolves high-speed knockdown).
+  Ring 1 normal walking also runs proactive multi-angle forward obstacle probes (`isPedSpotClear`: full `+3..+17`
+  height column, shoulders, slow/parked vehicle OBBs, and props), smooth preferred-velocity acceleration and body-yaw
+  alignment, and strict post-RVO swept collision clamping (`isPedStepClear`) with tangential sliding and post-clamp
+  pair separation (#1133, #1134, #1177); player static radius is 6 cells (10 in panic). Only overlap inside 6.35 cells is resolved
+  at once; the push out to the 7-cell comfort distance (9.5 in panic) is bounded per frame (#1132).
 - **Rule actors** (`about.mjs`): `PACE = 13` cells/s; up to `WASM_SEARCHES_PER_TICK = 12` `nav_find_path`
   calls a tick, else the JS grid A* `way()` (`GRID = 4`, `LOOKED_MOST = 900`, greedy weight 1.3). ORCA only
   when two or more moving actors are within 140 cells.
@@ -106,7 +111,8 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   on the frame `dt` (velocity first, then `s += v·dt`); a clamped stop adds nothing to `s`. Trams use the same law with `GATHER * 0.6`.
 - **Lane changes are not MOBIL.** They start when the lane is blocked (crater, stalled car or robotaxi) for a
   per-driver reaction time; `isLaneClear` checks the target lane with oriented-box gaps and a time to
-  collision, `stepLateralShift` slides across. `planLocalDetour` searches a few junctions (budget 16 to 24
+  collision, `stepLateralShift` slides across with Ackermann forward-speed coupling (`<= 0.40 * v`), lateral velocity
+  approaching its target at 26 cells/s² (a falling forward-speed cap can still cut it at once), and smoothed `steerYaw` (#1177). `planLocalDetour` searches a few junctions (budget 16 to 24
   expansions, depth 4, cached).
 - Junctions: deterministic signals (`lightFor`: 60 s cycle, 26 s green, 3 s amber), stop signs with an
   occupancy map `holds`, left turns yield to `oncoming`. Many timeouts recycle a stuck car (`stuck > 9.5`,

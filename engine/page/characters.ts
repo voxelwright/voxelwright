@@ -1,15 +1,17 @@
 // WebGPU Skinned Animated Character Renderer (`CHR1` + direct `.glb`), built for both player characters and NPCs.
 //
 // Zero-cost when unused: allocates no GPU buffers, textures, or pipelines until a character model is loaded.
-// Renders up to `MAX_CHAR_INSTANCES` (64) concurrent skinned characters in the shared TBDR overlay pass using
-// Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, `people.ts`
-// night visibility fill, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` +
-// `prevModel`), and TSR albedo demodulation (`recordAux`).
+// Renders up to `MAX_CHAR_INSTANCES` (96) concurrent skinned characters in the shared TBDR overlay pass using
+// Voxelwright's exact world lighting (`march.ts` `SUNLIT` & `LIGHT`, `lights.ts` `evalLocalLights`, the voxel GI's
+// radiance cache through a per-body ambient probe (`recordGiProbe`, #1066), `people.ts` night visibility fill where GI
+// is off, behind-glass `panes` attenuation), per-vertex skeletal TAA velocity (`prevJoints` + `prevModel`), and TSR
+// albedo demodulation (`recordAux`).
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Offscreen } from '../probe/gpu.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import {
   CHR_STATIC_FLOATS,
+  DEFAULT_CHARACTER_HEIGHT_CELLS,
   MAX_SKIN_JOINTS,
   parseCharacterAuto,
   type CanonicalClipKey,
@@ -18,6 +20,7 @@ import {
 } from './character-format.ts'
 import {
   createAnimInstance,
+  crowdVariety,
   stepCharacterAnim,
   type CharacterAnimInstance,
   type CharacterClipOverride,
@@ -26,28 +29,65 @@ import {
 import { PEOPLE_LAMPLIGHT_WGSL, isTownEye, type Person } from './people.ts'
 import { DYN_SHADOW_STRUCTS_WGSL, DYNAMIC_SHADOW_WGSL, dynamicShadowBindings } from './march-shade-wgsl.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
-import { BORROWED_CLIPS, borrowClips } from './character-borrow.ts'
+import { BORROWED_CLIPS, borrowClips, canBorrow } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 
 /** Maximum concurrent skinned characters drawn in one frame (player + multiplayer + NPCs). */
-export const MAX_CHAR_INSTANCES = 64
-/** Distance (world cells; 450 = 45 m) within which non-player NPCs switch to skinned meshes. */
-export const MAX_SKINNED_NPC_DIST = 450
-/** Exit hysteresis distance (490 = 49 m) so NPCs walking near the 45 m boundary never flicker between voxel and skinned. */
-export const MAX_SKINNED_NPC_DIST_EXIT = 490
+export const MAX_CHAR_INSTANCES = 96
+/**
+ * Farthest a person with a character is drawn (world cells; 1200 = 120 m). A person with a character is never drawn
+ * as the voxel figure (#1097): past the draw radius they are not drawn at all, faded out over its last `FADE_BAND`.
+ */
+export const MAX_SKINNED_NPC_DIST = 1200
 /** Slots reserved for the local player (`p.own`) so nearby/distant NPCs can never crowd out the player avatar. */
 const RESERVED_OWN_SLOTS = 2
+/**
+ * Non-player characters drawn at most: the nearest this many, by last frame's distances. The slots between this and
+ * `MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS` take people who come into range within one frame.
+ */
+export const NPC_DRAW_BUDGET = MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS - 8
+/** A body that would stand less than this share of the picture's height is not drawn (1/90: 12 pixels of 1080). */
+const MIN_BODY_SHARE = 1 / 90
+/** The outer share of the draw radius over which a body dithers out (fully drawn inside 85% of it). */
+const FADE_BAND = 0.15
+/** The draw radius never shrinks below this (cells; 100 = 10 m): within it only the slots limit who is drawn. */
+const MIN_DRAW_RADIUS = 100
+/** How fast the draw radius may grow, cells a second; it shrinks at once when the crowd budget needs it to. */
+const RADIUS_GROWTH = 80
 /** Maximum joint matrices in the shared per-frame GPU skinning palette (64 chars x 64 joints avg, grows if needed). */
 const INIT_JOINT_CAPACITY = 2048
-/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 = 36 floats = 144 bytes). */
-const INSTANCE_FLOATS = 36
-/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 = 48 floats = 192 bytes). */
-const FRAME_UNIFORM_FLOATS = 48
+/** Floats per `CharInstance` in the GPU storage buffer (model 16 + prevModel 16 + meta 4 + fade 4 = 40 floats = 160 bytes). */
+const INSTANCE_FLOATS = 40
+/** Floats per `CharFrameU` uniform (vp 16 + prevVp 16 + eye/hasPrev 4 + jitter/res 4 + block/lamps/pad 4 + anchor/dynOn 4 + gi 4 = 52 floats = 208 bytes). */
+const FRAME_UNIFORM_FLOATS = 52
 /** Float index of `FrameU.dynOn`: 1 once this frame's dynamic sun shadow map holds this frame's casters (#1066). */
 const FRAME_DYN_ON = 47
+/** Float index of `FrameU.giOn` (then `giGain`): 1 once this frame's GI probes are written (`recordGiProbe`, #1066). */
+const FRAME_GI_ON = 48
+/**
+ * Skinned people take their ambient light from the voxel GI's radiance cache (#1066), through one ambient cube per body
+ * that `recordGiProbe` traces after the march's GI inject. `?charGi=0` keeps the scene-wide fill and the strong night
+ * fill, for before/after frames.
+ */
+const CHAR_GI_DEFAULT = typeof location === 'undefined' || new URLSearchParams(location.search).get('charGi') !== '0'
+/**
+ * What the march multiplies its GI irradiance by (`march.ts` `ShadeExtra.moonshotInfo.z`, `extra.giGain ?? 0.87`). That
+ * literal has no exported owner and `march.ts` belongs to another lane, so this copy must change with it.
+ */
+export const CHAR_GI_GAIN = 0.87
+/** Faces of a body's ambient cube: +x, -x, +y, -y, +z, -z. */
+export const GI_PROBE_FACES = 6
+/**
+ * How high above the feet a body's ambient probe sits (cells): the waist of a 17.6-cell person, so the -y face sees
+ * the ground it stands on and the +y face the sky or awning over it.
+ */
+export const GI_PROBE_HEIGHT = 9
+/** Each face is five cones: the axis and four tilted 45 degrees from it, each this tangent of a half-angle (30 deg). */
+export const GI_PROBE_CONE_TAN = 0.577
 /**
  * Skinned people cast their own bodies into the dynamic sun shadow cascades and receive them (#1066), in place of
  * the two boxes `people.ts` casts for a voxel figure. `?charShadows=0` keeps the boxes and the static-map-only
@@ -96,6 +136,21 @@ export function shadowCascadeMask(
 /** Floats per `CharMaterialU` uniform (baseColor 4 + emissive/metallic 4 + rough/cutoff/hasNormal/isMask 4 = 12 floats = 48 bytes). */
 const MAT_UNIFORM_FLOATS = 12
 
+const CHAR_INST_WGSL = /* wgsl */ `
+struct CharInst {
+  model: mat4x4f,
+  prevModel: mat4x4f,
+  jointOffset: u32,
+  jointCount: u32,
+  feetY: f32,
+  // 1 when the model carries a baked per-vertex ambient occlusion (#1066), else the height ramp stands in for it
+  hasAo: f32,
+  // How much of the body is drawn: 1 whole, falling to 0 over the outer band of the draw radius (#1097), dithered
+  fade: f32,
+  _pad0: f32, _pad1: f32, _pad2: f32,
+}
+`
+
 const CHAR_COMMON_WGSL = /* wgsl */ `
 struct FrameU {
   vp: mat4x4f,
@@ -107,15 +162,13 @@ struct FrameU {
   debugAo: f32,
   // xyz: the anchor that every position here is relative to (absolute cells), w: dynamic sun shadow map is live
   anchor: vec3f, dynOn: f32,
+  // x: this frame's GI ambient probes are live (1) or not (0), y: the march's GI gain, zw: pad
+  giOn: f32, giGain: f32, _gi0: f32, _gi1: f32,
 }
-struct CharInst {
-  model: mat4x4f,
-  prevModel: mat4x4f,
-  jointOffset: u32,
-  jointCount: u32,
-  feetY: f32,
-  // 1 when the model carries a baked per-vertex ambient occlusion (#1066), else the height ramp stands in for it
-  hasAo: f32,
+${CHAR_INST_WGSL}
+// Screen-door dither for a fading body: interleaved gradient noise (Jimenez 2014) on the pixel, 0..1.
+fn fadeDither(pix: vec2f) -> f32 {
+  return fract(52.9829189 * fract(dot(floor(pix), vec2f(0.06711056, 0.00583715))));
 }
 @group(0) @binding(0) var<uniform> u: FrameU;
 @group(0) @binding(1) var<storage, read> instances: array<CharInst>;
@@ -146,7 +199,7 @@ fn skinMatrix(base: u32, jCount: u32, j: vec4<u32>, w: vec4f, usePrev: bool) -> 
  * projected the way `dynamic-shadows.ts` projects its boxes. `sel.delta` is the people anchor minus the cascade's
  * snapped origin, subtracted in f64 on the CPU so no absolute coordinate reaches f32.
  */
-const CHAR_SHADOW_WGSL = /* wgsl */ `
+export const CHAR_SHADOW_WGSL = /* wgsl */ `
 ${CHAR_COMMON_WGSL}
 ${DYN_SHADOW_STRUCTS_WGSL}
 struct ShadowSel { delta: vec4f }
@@ -171,7 +224,58 @@ struct ShadowSel { delta: vec4f }
 }
 `
 
-const CHAR_WGSL = /* wgsl */ `
+/**
+ * One ambient cube per drawn body from the voxel GI's radiance cache (#1066): six faces, each the cosine-weighted mean
+ * of five cones through the cascades (`GI_SPECULAR_WGSL` `giSpecCone`), so a face holds what `giTex` holds for a wall
+ * facing that way (irradiance over pi). Probe positions are absolute cells in f32, as `giSpecCone` keeps its cascade
+ * origins: in San Francisco that is 0.06 cells of error against 8-cell voxels, which trilinear filtering hides.
+ * Fixed cone directions and no history: instance slots are reassigned every frame, so a blend would bleed between
+ * people, and the filtered cascades already change smoothly as a body walks through them.
+ */
+export const CHAR_GI_PROBE_WGSL = /* wgsl */ `
+${CHAR_INST_WGSL}
+struct ProbeU {
+  // xyz: the anchor instance positions are relative to (absolute cells), w: bodies to probe
+  anchor: vec3f, count: u32,
+}
+@group(0) @binding(0) var<uniform> pu: ProbeU;
+@group(0) @binding(1) var<storage, read> instances: array<CharInst>;
+@group(0) @binding(2) var<storage, read_write> probes: array<vec4f>;
+${giSpecularBindings(1, 0)}
+${GI_SPECULAR_WGSL}
+
+fn probeAxis(face: u32) -> vec3f {
+  let s = select(-1.0, 1.0, (face & 1u) == 0u);
+  if (face < 2u) { return vec3f(s, 0.0, 0.0); }
+  if (face < 4u) { return vec3f(0.0, s, 0.0); }
+  return vec3f(0.0, 0.0, s);
+}
+
+@compute @workgroup_size(64) fn cs_probe(@builtin(global_invocation_id) gid: vec3u) {
+  let idx = gid.x;
+  if (idx >= pu.count * ${GI_PROBE_FACES}u) { return; }
+  let inst = instances[idx / ${GI_PROBE_FACES}u];
+  let axis = probeAxis(idx % ${GI_PROBE_FACES}u);
+  let at = vec3f(inst.model[3].x, inst.feetY + ${GI_PROBE_HEIGHT.toFixed(1)}, inst.model[3].z) + pu.anchor;
+  let helper = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(axis.y) > 0.5);
+  let t = normalize(cross(helper, axis));
+  let b = cross(axis, t);
+  var sum = giSpecCone(at, axis, ${GI_PROBE_CONE_TAN}, 0.5).rgb;
+  var weight = 1.0;
+  let tilt = 0.70710678;
+  for (var k = 0u; k < 4u; k++) {
+    let ang = f32(k) * 1.57079633;
+    let dir = normalize(axis * tilt + (t * cos(ang) + b * sin(ang)) * tilt);
+    sum += giSpecCone(at, dir, ${GI_PROBE_CONE_TAN}, 0.5).rgb * tilt;
+    weight += tilt;
+  }
+  let mean = sum / weight;
+  // NaN fails the comparison and becomes 0, as in sampleSpecularGI.
+  probes[idx] = vec4f(min(select(vec3f(0.0), mean, mean >= vec3f(0.0)), vec3f(60000.0)), 1.0);
+}
+`
+
+export const CHAR_WGSL = /* wgsl */ `
 ${CHAR_COMMON_WGSL}
 struct MatU {
   baseColor: vec4f,
@@ -185,6 +289,7 @@ ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(2) var panes: texture_2d<f32>;
 @group(1) @binding(3) var<uniform> localLights: LocalLights;
 ${dynamicShadowBindings(1, 4)}
+@group(1) @binding(7) var<storage, read> giProbes: array<vec4f>;
 ${DYNAMIC_SHADOW_WGSL}
 ${SUNLIT}
 ${LIGHT}
@@ -210,6 +315,8 @@ struct VertOut {
   @location(6) @interpolate(flat) feetY: f32,
   @location(7) ao: f32,
   @location(8) @interpolate(flat) hasAo: f32,
+  @location(9) @interpolate(flat) fade: f32,
+  @location(10) @interpolate(flat) slot: u32,
 }
 
 @vertex fn vs(
@@ -249,6 +356,8 @@ struct VertOut {
   out.feetY = inst.feetY;
   out.ao = aoIn.x;
   out.hasAo = inst.hasAo;
+  out.fade = inst.fade;
+  out.slot = instIdx;
   return out;
 }
 
@@ -260,6 +369,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let mrSample = textureSample(mrTex, texSampler, in.uv);
   let nrmSample = textureSample(normalTex, texSampler, in.uv);
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
   let rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
   let albedo = baseSample.rgb * (1.0 - metal * 0.45);
@@ -301,7 +411,19 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   }
   // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
   if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
+  // Ambient light from the world's voxel GI at this body (#1066): its ambient cube, blended by the normal, goes through
+  // the march's own rule (giOverride in ambientLight: the GI replaces sky, bounce and room light, floored by nightFill
+  // and GI_FLOOR; giOpenness dims the sky reflection under cover), in the march's units and gain.
+  if (u.giOn > 0.5) {
+    let pb = in.slot * ${GI_PROBE_FACES}u;
+    let nn = n * n;
+    let cube = nn.x * select(giProbes[pb + 1u].rgb, giProbes[pb].rgb, n.x >= 0.0)
+      + nn.y * select(giProbes[pb + 3u].rgb, giProbes[pb + 2u].rgb, n.y >= 0.0)
+      + nn.z * select(giProbes[pb + 5u].rgb, giProbes[pb + 4u].rgb, n.z >= 0.0);
+    giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
+  }
   var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+  giOverride = vec4f(0.0);
 
   // Add material emissive if present
   col += mat.emissive * 1.5;
@@ -312,12 +434,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
   }
 
-  // Night visibility fill + rim (matching people.ts so player & NPCs read clearly at night)
+  // Night visibility fill + rim (matching people.ts so player & NPCs read clearly at night). Where the GI ambient is
+  // live the fill is gone: it was ten times the world's nightFill on top of it, so a body glowed against a black wall
+  // and read the same under a lamp as under neon (#1066). The faint rim stays for the silhouette.
   let night = 1.0 - smoothstep(0.1, 0.5, g.day);
   if (night > 0.0) {
     let toEye = max(dot(n, -rd), 0.0);
     let bright = max(albedo.r, max(albedo.g, albedo.b));
-    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night;
+    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night * (1.0 - u.giOn);
     col += (NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(n.y, 0.0)) * night;
   }
 
@@ -352,6 +476,7 @@ struct VelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 @fragment fn fs_aux(in: VertOut) -> @location(0) vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
+  if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
   return vec4f(clamp(baseSample.rgb, vec3f(0.25), vec3f(1.0)), 0.0);
 }
 `
@@ -411,6 +536,8 @@ export interface CharacterRendererStats {
   readonly drawnTriangles: number
   /** Skinned bodies drawn into the dynamic sun shadow map this frame (0 with `?charShadows=0`). */
   readonly shadowCasters: number
+  /** Skinned bodies lit by their own GI ambient probe this frame (0 where GI did not run, or with `?charGi=0`). */
+  readonly giProbed: number
   readonly activePlayerClip: string | null
   readonly activePlayerUpperClip: string | null
   readonly activePlayerTime: number
@@ -418,10 +545,19 @@ export interface CharacterRendererStats {
   readonly lastError: string | null
   /**
    * Last frame's declined claims for people who have a character (the player, the city's roster) by reason (#1059):
-   * each is a person drawn as the voxel figure instead. `far` and `slots` are budget, the rest are faults to remove.
+   * each is a person not drawn this frame (#1097: never the voxel figure instead). `far` and `slots` are budget, the
+   * rest are faults to remove.
    */
   readonly declined: Readonly<Record<string, number>>
+  /** This frame's draw radius for non-player characters (cells): the least of the range, the size on screen and the crowd budget. */
+  readonly drawRadius: number
+  /** Last frame: the farthest non-player character drawn, and the nearest one with a character left out for range or slots (cells, -1 for none). */
+  readonly farthestDrawn: number
+  readonly nearestLeftOut: number
 }
+
+/** How `claim` places a person this frame: drawn skinned, not drawn at all (they have a character), or the voxel figure (they have none). */
+export type CharacterPlacement = 'skinned' | 'hidden' | 'figure'
 
 export interface CharacterRenderer {
   /** Resolves the avatar id that should draw this `Person`, or `null` to keep the procedural voxel figure. */
@@ -442,10 +578,17 @@ export interface CharacterRenderer {
   setClipOverride(override: CharacterClipOverride | null): void
   /** Holds one NPC (by seed) in a clip, as `setClipOverride` does the player (`null` returns it to its own locomotion). */
   setNpcClip(seed: number, override: CharacterClipOverride | null): void
-  /** Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`). */
-  beginFrame(anchor: readonly [number, number, number], seconds: number): void
-  /** Claims a `Person` for skinned rendering (`distCells` = distance from camera eye). Returns `true` if claimed. */
-  claim(p: Person, distCells?: number): boolean
+  /**
+   * Begins collecting skinned persons for the current frame (called by `people.ts` at start of `prepare`); `tanHalf` is
+   * the view's, which sets how far a body stays big enough on screen to draw.
+   */
+  beginFrame(anchor: readonly [number, number, number], seconds: number, tanHalf?: number): void
+  /**
+   * Places a `Person` for this frame (`distCells` = distance from camera eye). Someone with a character is drawn skinned
+   * or, past the draw radius or the crowd budget, not at all: never as the voxel figure (#1097). Only someone with no
+   * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
+   */
+  claim(p: Person, distCells?: number): CharacterPlacement
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */
@@ -463,6 +606,12 @@ export interface CharacterRenderer {
   recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1): void
   /** Says whether this frame's dynamic sun shadow map was drawn (so the colour pass samples it, never a stale one). */
   setDynamicShadowLive(live: boolean): void
+  /**
+   * Traces this frame's bodies' ambient probes through the voxel GI's radiance cache (#1066). Call after the march's
+   * GI inject and before the overlay pass, with the GI pass only when it ran this frame (`march.giRan`); with `null`
+   * the bodies keep the scene-wide ambient and night fill. The probe pipeline is built on first use.
+   */
+  recordGiProbe(encoder: GPUCommandEncoder, gi: VoxelGIPass | null): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
   /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
@@ -539,6 +688,8 @@ interface CharGpuState {
   jointCapacity: number
   group0: GPUBindGroup
   pipelines: Map<string, GPURenderPipeline>
+  /** One ambient cube (`GI_PROBE_FACES` x `vec4f`) per instance slot, written by `cs_probe`, read by the colour pass. */
+  giProbeBuf: GPUBuffer
 }
 
 export function createCharacterRenderer(
@@ -567,6 +718,21 @@ export function createCharacterRenderer(
 
   let worldGroupCache: { panes: GPUTextureView; dyn: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
   let shadowGroupCache: { uniform: GPUBuffer; groups: readonly [GPUBindGroup, GPUBindGroup] } | null = null
+  /** The GI probe pass, built on first use (`recordGiProbe`): null until then, and null for good if it failed to build. */
+  let giProbe: {
+    readonly pipeline: GPUComputePipeline
+    readonly uniform: GPUBuffer
+    readonly group0: GPUBindGroup
+    readonly bgl1: GPUBindGroupLayout
+  } | null = null
+  let giProbeBuilding = false
+  /** Bind groups over the GI pass's cascades, by view set: `inject` swaps between two sets, and a new pass clears them. */
+  let giCascadeGroups: { pass: VoxelGIPass; byViews: Map<GPUTextureView, GPUBindGroup> } | null = null
+  const giProbeUniformRaw = new ArrayBuffer(16)
+  const giProbeUniformF32 = new Float32Array(giProbeUniformRaw)
+  const giProbeUniformU32 = new Uint32Array(giProbeUniformRaw)
+  let giProbedCount = 0
+  const giProbesOn = CHAR_GI_DEFAULT
   const castsOwnShadows = SKINNED_SHADOWS_DEFAULT
   /** Per queued draw, which cascades it is drawn into (bit 0: cascade 0, bit 1: cascade 1). */
   const shadowCascades = new Uint8Array(MAX_CHAR_INSTANCES)
@@ -601,6 +767,13 @@ export function createCharacterRenderer(
 
   let frameNo = 0
   let frameSeconds = 0
+  // The crowd budget (#1097): last frame's distances of the non-player characters that wanted drawing, and the radius
+  // inside which the nearest `NPC_DRAW_BUDGET` of them fit.
+  const wanted = new Float32Array(1024)
+  let wantedCount = 0
+  let drawRadius = MAX_SKINNED_NPC_DIST
+  let radiusSeconds = -1
+  let farthestDrawn = -1, nearestLeftOut = -1, farthestDrawing = -1, nearestLeavingOut = -1
   let jointCursor = 0
   const queued: QueuedDraw[] = []
   let preparedFormat: GPUTextureFormat | null = null
@@ -634,6 +807,7 @@ export function createCharacterRenderer(
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth', viewDimension: '2d-array' } },
           { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' } },
+          { binding: 7, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         ],
       })
       const bgl2 = device.createBindGroupLayout({
@@ -725,6 +899,11 @@ export function createCharacterRenderer(
         size: INIT_JOINT_CAPACITY * 64,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       })
+      const giProbeBuf = device.createBuffer({
+        label: 'char-gi-probes',
+        size: MAX_CHAR_INSTANCES * GI_PROBE_FACES * 16,
+        usage: GPUBufferUsage.STORAGE,
+      })
       const group0 = device.createBindGroup({
         label: 'char-bg0',
         layout: bgl0,
@@ -739,7 +918,7 @@ export function createCharacterRenderer(
         bgl0, bgl1, bgl2, layout, module, sampler,
         whiteTex, whiteView: whiteTex.createView(),
         flatNormalTex, flatNormalView: flatNormalTex.createView(),
-        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf,
+        frameUniform, shadowSel, shadowBgl, shadowPipeline, instanceBuf, currJointsBuf, prevJointsBuf, giProbeBuf,
         jointCapacity: INIT_JOINT_CAPACITY,
         group0,
         pipelines: new Map(),
@@ -830,6 +1009,50 @@ export function createCharacterRenderer(
     return p
   }
 
+  /** Builds the GI probe compute pass once; on failure GI ambient stays off and the error is kept in `lastError`. */
+  async function buildGiProbe(g: CharGpuState): Promise<void> {
+    giProbeBuilding = true
+    try {
+      const bgl0 = device.createBindGroupLayout({
+        label: 'char-gi-probe-bgl0',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      })
+      const bgl1 = device.createBindGroupLayout({
+        label: 'char-gi-probe-bgl1',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        ],
+      })
+      const module = await shader(device, 'character-gi-probe', CHAR_GI_PROBE_WGSL)
+      const pipeline = await device.createComputePipelineAsync({
+        label: 'char-gi-probe',
+        layout: device.createPipelineLayout({ label: 'char-gi-probe-layout', bindGroupLayouts: [bgl0, bgl1] }),
+        compute: { module, entryPoint: 'cs_probe' },
+      })
+      const uniform = device.createBuffer({ label: 'char-gi-probe-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const group0 = device.createBindGroup({
+        label: 'char-gi-probe-bg0',
+        layout: bgl0,
+        entries: [
+          { binding: 0, resource: { buffer: uniform } },
+          { binding: 1, resource: { buffer: g.instanceBuf } },
+          { binding: 2, resource: { buffer: g.giProbeBuf } },
+        ],
+      })
+      giProbe = { pipeline, uniform, group0, bgl1 }
+    } catch (err) {
+      lastError = `GI probe: ${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+
   function worldGroupFor(g: CharGpuState, panes: GPUTextureView): GPUBindGroup {
     // The dynamic shadow map is made lazily and replaced when the quality changes: key on it too.
     const dyn = march.dynShadowSource()
@@ -848,6 +1071,7 @@ export function createCharacterRenderer(
             { binding: 4, resource: { buffer: dyn.uniform } },
             { binding: 5, resource: dyn.view },
             { binding: 6, resource: dyn.sampler },
+            { binding: 7, resource: { buffer: g.giProbeBuf } },
           ],
         }),
       }
@@ -1159,7 +1383,8 @@ export function createCharacterRenderer(
   }
 
   function sfAvatar(p: Person): string | undefined {
-    if (p.sfSpecialist) return specialistRoster.has(p.sfSpecialist) ? p.sfSpecialist : undefined
+    // A specialist whose skin is not on this roster wears a resident's (#1097: never the voxel figure).
+    if (p.sfSpecialist && specialistRoster.has(p.sfSpecialist)) return p.sfSpecialist
     // Everyone else in the city wears a resident by their number (#1059): not only those the street flags, but the
     // hangout regulars, rule actors and remote people, who were left as voxel figures.
     if (p.own || residentRoster.length === 0) return undefined
@@ -1204,14 +1429,35 @@ export function createCharacterRenderer(
     }
   }
 
+  /**
+   * The skin a person wears by name: a remote player's own (`avatar`), else their resident or specialist by number. One
+   * that failed to load passes them on to the next roster skin that has not (#1097), so they are not left undrawn for good.
+   */
+  /** A skin that is loaded is worn, whatever an earlier attempt to load it did; one that failed and is not loaded is not. */
+  function usable(slug: string): boolean {
+    return models.has(slug) || !failedResidentLoads.has(slug)
+  }
+
+  function skinFor(p: Person): string | undefined {
+    if (p.avatar && usable(p.avatar)) return p.avatar
+    const own = sfAvatar(p)
+    if (own && usable(own)) return own
+    if (!own && !p.avatar) return undefined
+    // A roster skin already loaded first, so they are drawn now; else the first that may still load.
+    for (const slug of residentRoster) if (models.has(slug)) return slug
+    for (const slug of residentRoster) if (!failedResidentLoads.has(slug)) return slug
+    return undefined
+  }
+
   function avatarFor(p: Person): string | null {
-    if (p.avatar) return models.has(p.avatar) ? p.avatar : null
-    if (p.own) return playerAvatarId && models.has(playerAvatarId) ? playerAvatarId : null
-    const assigned = npcMap.get(p.seed)
-    if (assigned && models.has(assigned)) return assigned
-    if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
-    const resident = sfAvatar(p)
-    return resident && models.has(resident) ? resident : null
+    if (!p.avatar) {
+      if (p.own) return playerAvatarId && models.has(playerAvatarId) ? playerAvatarId : null
+      const assigned = npcMap.get(p.seed)
+      if (assigned && models.has(assigned)) return assigned
+      if (npcDefaultId && models.has(npcDefaultId)) return npcDefaultId
+    }
+    const skin = skinFor(p)
+    return skin && models.has(skin) ? skin : null
   }
 
   return {
@@ -1256,9 +1502,29 @@ export function createCharacterRenderer(
       if (override?.clip) npcClips.set(seed, { ...override })
       else npcClips.delete(seed)
     },
-    beginFrame(anchor, seconds) {
+    beginFrame(anchor, seconds, tanHalf = 0.5774) {
       declined = declining
       declining = {}
+      farthestDrawn = farthestDrawing; nearestLeftOut = nearestLeavingOut
+      farthestDrawing = -1; nearestLeavingOut = -1
+      // This frame's radius: the range, the distance at which a body is `MIN_BODY_SHARE` of the picture, and the
+      // distance of the first person past the budget (people come and go a few a frame, which the spare slots take).
+      let target = Math.min(MAX_SKINNED_NPC_DIST, DEFAULT_CHARACTER_HEIGHT_CELLS / (2 * Math.max(0.05, tanHalf) * MIN_BODY_SHARE))
+      if (wantedCount > NPC_DRAW_BUDGET) {
+        // The radius goes past the last person in the budget to the next distance beyond theirs, so people tied with
+        // them are drawn (the slots cap a tie that runs over) and no one drawn sits fully faded on the edge.
+        const near = wanted.subarray(0, wantedCount).sort()
+        let cut = NPC_DRAW_BUDGET
+        while (cut < wantedCount && near[cut] <= near[NPC_DRAW_BUDGET - 1]) cut++
+        if (cut < wantedCount) target = Math.min(target, near[cut])
+      }
+      wantedCount = 0
+      const dt = radiusSeconds >= 0 ? Math.max(0, Math.min(0.1, seconds - radiusSeconds)) : 0
+      radiusSeconds = seconds
+      // Never under `MIN_DRAW_RADIUS`: people that near are drawn while there are slots (a crowd all at one distance, or
+      // `claim` without one, would otherwise set the radius to it and leave every one of them out).
+      target = Math.max(MIN_DRAW_RADIUS, target)
+      drawRadius = target < drawRadius ? target : Math.min(target, drawRadius + RADIUS_GROWTH * dt)
       frameNo++
       stepBorrow()
       frameSeconds = seconds
@@ -1270,28 +1536,38 @@ export function createCharacterRenderer(
       lastDrawnTris = 0
     },
     claim(p, distCells = 0) {
-      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0) return false
-      // Who has a character: a decline for them is a voxel figure where a skinned one belongs (`stats().declined`).
-      const wears = Boolean(p.own ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
-      const decline = (why: string): false => {
-        if (wears) declining[why] = (declining[why] ?? 0) + 1
-        return false
+      if (!gpu && residentRoster.length === 0 && specialistRoster.size === 0 && !p.avatar) return 'figure'
+      // Who has a character: they are drawn skinned or not at all, never as the voxel figure (#1097).
+      // (By what they were given, not by what has loaded: someone whose every skin failed stays undrawn, not voxel.)
+      const wears = Boolean(p.own && !p.avatar ? playerAvatarId : p.avatar || npcMap.has(p.seed) || npcDefaultId || sfAvatar(p))
+      const decline = (why: string): CharacterPlacement => {
+        if (!wears) return 'figure'
+        declining[why] = (declining[why] ?? 0) + 1
+        return 'hidden'
       }
       const why = skinnedDeclineReason(p)
-      if (why) return decline(why)
+      // An open canopy is drawn by `figure()` with its body: a falling body with no canopy drawn would read as a fall.
+      if (why) {
+        decline(why)
+        return 'figure'
+      }
       if (!p.own) {
-        const prevInst = animInstances.get(p.seed)
-        const wasSkinned = prevInst !== undefined && prevInst.seenFrame === frameNo - 1
-        const maxDist = wasSkinned ? MAX_SKINNED_NPC_DIST_EXIT : MAX_SKINNED_NPC_DIST
-        if (distCells > maxDist) return decline('far')
-        if (queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS) return decline('slots')
+        // Only someone with a skin that is loaded or may still load asks for a place in the budget, chosen as `avatarFor`
+        // chooses (an explicit `avatar` passes over the NPC assignment and default): one whose every skin failed is left
+        // out (`wears`) without pulling the radius in on those who can be drawn.
+        if (wears && wantedCount < wanted.length && (!p.avatar && (npcMap.has(p.seed) || npcDefaultId) || skinFor(p))) wanted[wantedCount++] = distCells
+        const leftOut = distCells >= drawRadius ? 'far' : queued.length >= MAX_CHAR_INSTANCES - RESERVED_OWN_SLOTS ? 'slots' : null
+        if (leftOut) {
+          if (wears && (nearestLeavingOut < 0 || distCells < nearestLeavingOut)) nearestLeavingOut = distCells
+          return decline(leftOut)
+        }
       } else if (queued.length >= MAX_CHAR_INSTANCES) {
         return decline('slots')
       }
       const id = avatarFor(p)
       if (!id) {
         // A remote player's character (presence.ts sets `avatar`) or a resident's skin loads the first time it is wanted.
-        const want = p.own ? undefined : p.avatar ?? sfAvatar(p)
+        const want = p.own ? undefined : skinFor(p)
         if (want && loading.size === 0 && !failedResidentLoads.has(want)) {
           void load(want).catch(() => { failedResidentLoads.add(want) })
         }
@@ -1305,24 +1581,25 @@ export function createCharacterRenderer(
         const clips = model.asset.clipAliases
         if (p.inCar && clips.drive === undefined) return decline('clip-drive')
         if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
-        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined) return decline('clip-phone')
+        // A rig that can never wear the phone clip stays skinned, standing idle; one still waiting for it does not.
+        if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return decline('clip-phone')
         if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
       // The pack was lent more clips: same skeleton, so keep playing where it was.
       if (inst && inst.asset !== model.asset && inst.asset.nodes === model.asset.nodes) inst.asset = model.asset
       if (!inst || inst.asset !== model.asset) {
-        inst = createAnimInstance(model.asset)
+        inst = createAnimInstance(model.asset, p.own ? null : crowdVariety(p.seed, id))
         animInstances.set(p.seed, inst)
       } else if (inst.seenFrame !== frameNo - 1) {
-        // Back after a gap (out of view, out of reach, drawn as the voxel figure): start clean rather than blend from,
+        // Back after a gap (out of view, out of reach, left out of the budget): start clean rather than blend from,
         // or draw motion vectors against, a pose from seconds ago.
         inst.hasPrevPose = false
         inst.hasOut = false
         inst.snapElapsed = inst.snapDuration
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
-      if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return false
+      if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return decline('joints')
       ensureJointCapacity(gpu, jointCursor + jCount)
 
       const pose = stepCharacterAnim(inst, p, anchorScratch, frameSeconds, p.own ? clipOverride : npcClips.get(p.seed) ?? null)
@@ -1336,6 +1613,9 @@ export function createCharacterRenderer(
       instanceDataU32[io + 33] = jCount
       instanceData[io + 34] = (p.ragdollPose?.feetPos[1] ?? p.at[1]) - anchorScratch[1]
       instanceData[io + 35] = model.asset.ao ? 1 : 0
+      // Fully drawn inside the band, dithered out across it: the player is never faded.
+      instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
+      if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
@@ -1348,7 +1628,7 @@ export function createCharacterRenderer(
         lastPlayerUpperClip = pose.upperClipName
         lastPlayerTime = pose.activeTime
       }
-      return true
+      return 'skinned'
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false
@@ -1406,6 +1686,10 @@ export function createCharacterRenderer(
       frameUniformData[46] = anchorScratch[2]
       // Off until this frame's cascades are drawn: `setDynamicShadowLive` turns it on after `shadows.render`.
       frameUniformData[FRAME_DYN_ON] = 0
+      // Off until this frame's probes are traced: `recordGiProbe` turns it on after the march's GI inject.
+      frameUniformData[FRAME_GI_ON] = 0
+      frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
+      giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
       device.queue.writeBuffer(gpu.instanceBuf, 0, instanceData, 0, queued.length * INSTANCE_FLOATS)
@@ -1507,7 +1791,8 @@ export function createCharacterRenderer(
         const fx = anchorScratch[0] + instanceData[io + 12], fy = anchorScratch[1] + instanceData[io + 13], fz = anchorScratch[2] + instanceData[io + 14]
         feet0[0] = fx - o0[0]; feet0[1] = fy - o0[1]; feet0[2] = fz - o0[2]
         feet1[0] = fx - o1[0]; feet1[1] = fy - o1[1]; feet1[2] = fz - o1[2]
-        const mask = shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
+        // A body more than half faded out (#1097) casts nothing: it is at the edge of the draw radius.
+        const mask = instanceData[io + 36] < 0.5 ? 0 : shadowCascadeMask(feet0, feet1, basisU, basisV, st.cascadeRadii, st.cascade0Alone)
         shadowCascades[i] = mask
         if (mask) shadowCasterCount++
       }
@@ -1546,6 +1831,48 @@ export function createCharacterRenderer(
       frameUniformData[FRAME_DYN_ON] = live && castsOwnShadows ? 1 : 0
       device.queue.writeBuffer(gpu.frameUniform, FRAME_DYN_ON * 4, frameUniformData, FRAME_DYN_ON, 1)
     },
+    recordGiProbe(encoder, gi) {
+      if (!gpu || !queued.length || !preparedFormat) return
+      const g = gpu
+      let live = false
+      if (gi && giProbesOn) {
+        if (!giProbe && !giProbeBuilding) void buildGiProbe(g)
+        if (giProbe) {
+          const views = gi.cascadeViews
+          if (giCascadeGroups?.pass !== gi) giCascadeGroups = { pass: gi, byViews: new Map() }
+          let group1 = giCascadeGroups.byViews.get(views[0])
+          if (!group1) {
+            group1 = device.createBindGroup({
+              label: 'char-gi-probe-bg1',
+              layout: giProbe.bgl1,
+              entries: [
+                { binding: 0, resource: views[0] },
+                { binding: 1, resource: views[1] },
+                { binding: 2, resource: views[2] },
+                { binding: 3, resource: gi.cascadeSampler },
+                { binding: 4, resource: { buffer: gi.specularParams } },
+              ],
+            })
+            giCascadeGroups.byViews.set(views[0], group1)
+          }
+          giProbeUniformF32[0] = anchorScratch[0]
+          giProbeUniformF32[1] = anchorScratch[1]
+          giProbeUniformF32[2] = anchorScratch[2]
+          giProbeUniformU32[3] = queued.length
+          device.queue.writeBuffer(giProbe.uniform, 0, giProbeUniformRaw)
+          const pass = encoder.beginComputePass({ label: 'char-gi-probe' })
+          pass.setPipeline(giProbe.pipeline)
+          pass.setBindGroup(0, giProbe.group0)
+          pass.setBindGroup(1, group1)
+          pass.dispatchWorkgroups(Math.ceil((queued.length * GI_PROBE_FACES) / 64))
+          pass.end()
+          live = true
+          giProbedCount = queued.length
+        }
+      }
+      frameUniformData[FRAME_GI_ON] = live ? 1 : 0
+      device.queue.writeBuffer(g.frameUniform, FRAME_GI_ON * 4, frameUniformData, FRAME_GI_ON, 1)
+    },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),
@@ -1555,12 +1882,16 @@ export function createCharacterRenderer(
         drawnInstances: queued.length,
         drawnTriangles: lastDrawnTris,
         shadowCasters: shadowCasterCount,
+        giProbed: giProbedCount,
         activePlayerClip: lastPlayerClip,
         activePlayerUpperClip: lastPlayerUpperClip,
         activePlayerTime: +lastPlayerTime.toFixed(3),
         override: clipOverride,
         lastError,
         declined: { ...declined },
+        drawRadius,
+        farthestDrawn,
+        nearestLeftOut,
       }
     },
     unload(id) {

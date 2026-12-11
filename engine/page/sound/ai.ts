@@ -82,6 +82,8 @@ export interface AiTrackEntry {
 export interface AiSfxEntry {
   files: string[]
   duration: number
+  /** Seconds into the clip that repeat while the cue is held (`holdSfx`): only a sustained cue, such as a horn, has them. */
+  loop?: [number, number]
   source?: string
 }
 
@@ -93,6 +95,8 @@ export interface AiManifest {
   stations?: AiRadioStation[]
   beds: Record<string, AiTrackEntry>
   sfx: Record<string, AiSfxEntry>
+  /** Encoded recordings packaged with the game. Clips are byte offsets and lengths within the bundle. */
+  recordedBank?: { file: string; clips: Record<string, readonly [number, number]> }
   /** Each combustion car's simulated engine (engine-sim loops, `engine/sound/engine-loops.mjs`). */
   engines?: Record<string, SimEngineEntry>
   /** The engine a car plays when no engine's `match` fits its name. */
@@ -158,8 +162,17 @@ export interface AiAudio {
   updateTrack(channel: string, opts: { pace?: number; drive?: number | null }): void
   /** Immediately hushes/stops all active AI music tracks (used by `voice.hush(BUS.music)`). */
   hushMusic(fadeSec?: number): void
+  /** Fade the recorded environment beds towards the listener's current surroundings. */
+  setAmbience(levels: Partial<Readonly<Record<AmbienceBed, number>>>): void
+  ambienceGain(gain: number): void
+  /** Whether a sample is ready. An available sample is prefetched when first needed. */
+  hasSample(cue: string): boolean
+  /** Whether the manifest has a sample for this exact cue, independent of decoding. */
+  hasCue(cue: string): boolean
   /** Returns true if a Google AI SFX cue exists in the manifest AND its buffer is ready (starts lazy decode if not yet decoded). */
   playSfx(cue: string, opts: AiSfxPlay): boolean
+  /** Starts a sustained cue looping on the world bus and returns what lets it go, or null when it has no loaded loop. */
+  holdSfx(cue: string, opts: { gain: number; force: number }): (() => void) | null
   /** Updates a `SET.*` parameter. Returns true when `ai` owns that bed and `dsp.ts` should receive 0 for it. */
   set(which: number, value: number): boolean
   /** The racing mix's low-pass (Hz) for a lower tier: the radio's music bus, or the city's ambience beds (rain, wind, fire, surf, robotaxi hum). 20000 is open. The player's beds and every one-shot are left alone. */
@@ -215,6 +228,11 @@ export function makeCeilingCurve(samples = 4097, ceiling = CEILING): Float32Arra
   return curve
 }
 
+const AMBIENCE = ['amb_city', 'amb_city_night', 'amb_park', 'amb_night', 'amb_water', 'amb_crowd', 'amb_playground', 'amb_boat'] as const
+type AmbienceBed = typeof AMBIENCE[number]
+const ambienceBeds: ReadonlySet<string> = new Set(AMBIENCE)
+const isAmbience = (name: BedName): name is AmbienceBed => ambienceBeds.has(name)
+
 type BedName =
   | 'rain'
   | 'wind'
@@ -226,6 +244,7 @@ type BedName =
   | 'engine_high'
   | 'turbo'
   | 'tire'
+  | 'tire_gravel'
   | 'road'
   | 'ev_hum'
   | 'ev_motor'
@@ -234,6 +253,7 @@ type BedName =
   | 'police_yelp'
   | 'scooter_motor'
   | 'scooter_roll'
+  | AmbienceBed
 
 const ALL_BEDS: readonly BedName[] = [
   'rain',
@@ -246,6 +266,7 @@ const ALL_BEDS: readonly BedName[] = [
   'engine_high',
   'turbo',
   'tire',
+  'tire_gravel',
   'road',
   'ev_hum',
   'ev_motor',
@@ -254,6 +275,7 @@ const ALL_BEDS: readonly BedName[] = [
   'police_yelp',
   'scooter_motor',
   'scooter_roll',
+  ...AMBIENCE,
 ]
 
 const BED_SET_INDEX: Record<number, BedName> = {
@@ -280,6 +302,7 @@ interface ActiveBed {
   lastPan: number
   lastRate: number
   lastFreq: number
+  release?: ReturnType<typeof setTimeout>
 }
 
 interface ActiveTrack {
@@ -486,7 +509,12 @@ export function createAiAudio(
   // playing music, radio, or weather/vehicle beds above the stream cap can never squeeze or thrash SFX.
   const sfxFiles = new Set<string>()
   const sfxInUseUntil = new WeakMap<AudioBuffer, number>()
-  const isSfxBufferInUse = (buf: AudioBuffer): boolean => (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  /** Recordings being held (`holdSfx`), each by what lets it go. A one-shot of the same clip has its own deadline. */
+  const holds = new Map<() => void, AudioBuffer>()
+  const isSfxBufferInUse = (buf: AudioBuffer): boolean => {
+    for (const held of holds.values()) if (held === buf) return true
+    return (sfxInUseUntil.get(buf) ?? 0) > performance.now()
+  }
   const cacheCapBytes = opts.cacheCapBytes ?? BUDGET.audioCacheBytes
   const sfxCacheCapBytes = opts.sfxCacheCapBytes ?? Math.min(32 << 20, Math.max(4 << 20, Math.floor(cacheCapBytes / 4)))
   const cache = createAudioBufferCache<AudioBuffer>(cacheCapBytes, isBufferInUse)
@@ -511,24 +539,57 @@ export function createAiAudio(
   setVals[SET.head] = 1
   setVals[SET.master] = 1
   let lastSimRpm = NaN, lastSimLoad = NaN, lastSimLevel = NaN
+  const surroundings: Record<AmbienceBed, number> = {
+    amb_city: 0, amb_city_night: 0, amb_park: 0, amb_night: 0, amb_water: 0, amb_crowd: 0, amb_playground: 0, amb_boat: 0,
+  }
+  let ambienceDuck = 1
   let bedsDirty = false
   let bedsFlushQueued = false
+  let recordedBytes: Promise<ArrayBuffer | null> | undefined
+  let recordedRetryAt = 0
+  const clipRetryAt = new Map<string, number>()
 
   const loadBuffer = (relFile: string): Promise<AudioBuffer | null> => {
-    if (!manifestBaseUrl || failed.has(relFile)) return Promise.resolve(null)
+    const base = manifestBaseUrl
+    if (!base || failed.has(relFile)) return Promise.resolve(null)
+    const retry = clipRetryAt.get(relFile)
+    if (retry !== undefined && performance.now() < retry) return Promise.resolve(null)
+    clipRetryAt.delete(relFile)
     const cached = touchBuffer(relFile)
     if (cached) return Promise.resolve(cached)
     const inflight = loading.get(relFile)
     if (inflight) return inflight
 
-    const url = new URL(relFile, manifestBaseUrl).href
-    const p = fetch(url)
-      .then((res) => (res.ok ? res.arrayBuffer() : null))
+    const read = (file: string) => fetch(new URL(file, base).href)
+      .then((res) => {
+        if (res.status >= 500 || res.status === 408 || res.status === 429) throw new Error('Audio download failed temporarily')
+        return res.ok ? res.arrayBuffer() : null
+      })
+    const bank = manifest?.recordedBank
+    const clip = bank?.clips[relFile]
+    if (clip && performance.now() < recordedRetryAt) return Promise.resolve(null)
+    const encoded = bank && clip
+      ? (recordedBytes ??= read(bank.file).catch(() => null).then((bytes) => {
+        if (!bytes) {
+          recordedBytes = undefined
+          recordedRetryAt = performance.now() + 1000
+        }
+        return bytes
+      })).then((bytes) => {
+        const [offset, length] = clip
+        return bytes && offset >= 0 && length > 0 && offset + length <= bytes.byteLength
+          ? bytes.slice(offset, offset + length) : null
+      })
+      : read(relFile).catch(() => {
+        clipRetryAt.set(relFile, performance.now() + 1000)
+        return null
+      })
+    const p = encoded
       .then((ab) => (ab ? context.decodeAudioData(ab) : null))
       .then((decoded) => {
         if (decoded) {
           poolFor(relFile).admit(relFile, decoded)
-        } else failed.add(relFile)
+        } else if (clip ? recordedBytes : !clipRetryAt.has(relFile)) failed.add(relFile)
         loading.delete(relFile)
         return decoded
       })
@@ -573,6 +634,10 @@ export function createAiAudio(
 
   const CORE_WARMUP = [
     'world_step',
+    'world_step_soft',
+    'world_land',
+    'world_landing_voice',
+    'world_npc_laugh',
     'world_crack',
     'world_boom',
     'hit_brick',
@@ -582,6 +647,17 @@ export function createAiAudio(
     'radio_whoosh',
     'world_car_door',
     'world_car_start',
+    'world_car_stop',
+    'world_car_handbrake',
+    'world_car_window',
+    'world_car_seatbelt',
+    'world_car_trunk',
+    'world_car_wiper',
+    'world_car_horn',
+    'world_pass_tram',
+    'world_pass_train',
+    'world_pass_truck',
+    'world_dog_bark',
     'world_ev_door',
     'world_ev_start',
     'world_ev_boost',
@@ -636,6 +712,7 @@ export function createAiAudio(
           stations: Array.isArray(json.stations) ? json.stations : undefined,
           beds: json.beds ?? {},
           sfx: json.sfx ?? {},
+          recordedBank: json.recordedBank,
           engines: json.engines && typeof json.engines === 'object' ? json.engines : undefined,
           engineFallback: typeof json.engineFallback === 'string' ? json.engineFallback : undefined,
         }
@@ -924,9 +1001,9 @@ export function createAiAudio(
 
   /** Where the racing mix has dulled the city's beds to (Hz); the cabin, the sea and the fire's own distance dull them further. */
   let ambienceCut = 20000
-  const AMBIENCE_BEDS: ReadonlySet<string> = new Set(['rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
+  const AMBIENCE_BEDS: ReadonlySet<string> = new Set([...AMBIENCE, 'rain', 'wind', 'fire', 'surf', 'waymo_avas', 'police_wail', 'police_yelp'])
   const ensureBed = (name: BedName): ActiveBed | null => {
-    if (mode !== 'ai' || !manifest) return null
+    if (mode !== 'ai' || !manifest || context.state === 'closed') return null
     const entry = manifest.beds[name]
     if (!entry) return null
     const existing = activeBeds.get(name)
@@ -934,10 +1011,11 @@ export function createAiAudio(
 
     const buf = touchBuffer(entry.file)
     if (!buf) {
-      void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
+      if (context.state === 'running') void loadBuffer(entry.file).then((decoded) => { if (decoded) refreshBeds() })
       return null
     }
 
+    // A cached source can be scheduled while suspended. Its audio clock starts on resume.
     const src = context.createBufferSource()
     src.buffer = buf
     src.loop = true
@@ -953,18 +1031,19 @@ export function createAiAudio(
     src.connect(filter)
     filter.connect(panner)
     panner.connect(gain)
-    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'road' ||
+    const driven = name === 'engine' || name === 'engine_high' || name === 'turbo' || name === 'tire' || name === 'tire_gravel' || name === 'road' ||
       name === 'ev_hum' || name === 'ev_motor' || name === 'scooter_motor' || name === 'scooter_roll'
     gain.connect(driven && opts.vehicleInput ? opts.vehicleInput : worldInput)
     src.start(context.currentTime, Math.random() * Math.max(0.01, buf.duration * 0.5))
 
     if (AMBIENCE_BEDS.has(name)) filter.frequency.value = ambienceCut
-    const bed: ActiveBed = { source: src, gain, panner, filter, lastGain: NaN, lastPan: NaN, lastRate: NaN, lastFreq: NaN }
+    const bed: ActiveBed = { source: src, gain, panner, filter, lastGain: 0, lastPan: 0, lastRate: 1, lastFreq: filter.frequency.value }
     activeBeds.set(name, bed)
     return bed
   }
 
   const bedMixGain = (name: BedName): number => {
+    if (isAmbience(name)) return surroundings[name] * ambienceDuck * 0.36
     const cover = clamp(setVals[SET.cover], 0, 1)
     const ext = 1 - 0.55 * cover
     const engineKind = Math.round(clamp(setVals[SET.engineKind], 0, 2))
@@ -1039,7 +1118,20 @@ export function createAiAudio(
         if (engineKind !== 2) return 0
         return clamp(setVals[SET.roadRoll], 0, 1) * 0.28
       }
-      case 'tire': return clamp(setVals[SET.tireSlip], 0, 1) * (engineKind === 2 ? 0.18 : 0.36)
+      case 'tire': {
+        const slip = clamp(setVals[SET.tireSlip], 0, 1)
+        const rough = clamp(setVals[SET.roadRough], 0, 1)
+        const hasGravel = !!(manifest?.beds.tire_gravel && cache.has(manifest.beds.tire_gravel.file))
+        // rollingOn sets shallow water to rough=0.50 and loose dirt/grass/leaves to 0.90; clear water cleanly.
+        const gravel = hasGravel ? clamp((rough - 0.58) / 0.24, 0, 1) : 0
+        return slip * (1 - gravel) * (engineKind === 2 ? 0.18 : 0.36)
+      }
+      case 'tire_gravel': {
+        const slip = clamp(setVals[SET.tireSlip], 0, 1)
+        const rough = clamp(setVals[SET.roadRough], 0, 1)
+        const gravel = clamp((rough - 0.58) / 0.24, 0, 1)
+        return slip * gravel * (engineKind === 2 ? 0.2 : 0.4)
+      }
       case 'road': return engineKind === 2 ? 0 : clamp(setVals[SET.roadRoll], 0, 1) * 0.24
     }
   }
@@ -1058,10 +1150,10 @@ export function createAiAudio(
     bedsDirty = false
     const now = context.currentTime
     const isAi = mode === 'ai'
-    const setGain = (bed: ActiveBed, v: number) => {
+    const setGain = (bed: ActiveBed, v: number, tau = 0.06) => {
       if (!(Math.abs(v - bed.lastGain) <= 2e-4) || (v === 0 && bed.lastGain !== 0)) {
         bed.lastGain = v
-        bed.gain.gain.setTargetAtTime(v, now, 0.06)
+        bed.gain.gain.setTargetAtTime(v, now, tau)
       }
     }
     const setPan = (bed: ActiveBed, v: number, tau: number) => {
@@ -1085,8 +1177,27 @@ export function createAiAudio(
     for (let i = 0; i < ALL_BEDS.length; i++) {
       const name = ALL_BEDS[i]
       const target = bedMixGain(name)
-      const bed = target > 0.001 ? ensureBed(name) : activeBeds.get(name) ?? null
+      const bed = activeBeds.get(name) ?? (isAi && target > 0.001 ? ensureBed(name) : null)
       if (!bed) continue
+      if (isAmbience(name)) {
+        const volume = isAi && target > 0.001 ? target : 0
+        setGain(bed, volume, 0.45)
+        if (volume > 0) {
+          clearTimeout(bed.release)
+          bed.release = undefined
+        } else if (bed.release === undefined) {
+          bed.release = setTimeout(() => {
+            bed.source.stop()
+            bed.source.disconnect()
+            bed.filter.disconnect()
+            bed.panner.disconnect()
+            bed.gain.disconnect()
+            activeBeds.delete(name)
+            evictBuffers()
+          }, 3000)
+        }
+        continue
+      }
       setGain(bed, isAi ? target : 0)
       if (name === 'fire') {
         setPan(bed, clamp(setVals[SET.firePan], -1, 1), 0.08)
@@ -1148,7 +1259,7 @@ export function createAiAudio(
         const roll = clamp(setVals[SET.roadRoll], 0, 1)
         setRate(bed, 0.84 + 0.42 * roll, 0.06)
         setFreq(bed, 1400 + 4800 * rough, 0.07)
-      } else if (name === 'tire') {
+      } else if (name === 'tire' || name === 'tire_gravel') {
         const slip = clamp(setVals[SET.tireSlip], 0, 1)
         setRate(bed, 0.92 + 0.18 * slip, 0.05)
       } else if (name === 'road') {
@@ -1275,6 +1386,9 @@ export function createAiAudio(
       const companion: BedName = bedName === 'police_yelp' ? 'police_wail' : 'police_yelp'
       const comp = manifest.beds[companion]
       if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
+    } else if (which === SET.tireSlip && value > 0.005 && setVals[SET.roadRough] >= 0.35 && context.state === 'running') {
+      const comp = manifest.beds.tire_gravel
+      if (comp && !cache.has(comp.file)) void loadBuffer(comp.file).then((decoded) => { if (decoded) refreshBeds() })
     }
 
     const entry = manifest.beds[bedName]
@@ -1372,16 +1486,14 @@ export function createAiAudio(
     const file = entry.files[idx]
     let buf = touchBuffer(file)
     if (!buf) {
+      // A warmed variant covers the hit immediately while the selected variant loads for later playback.
+      if (context.state === 'running') void loadBuffer(file)
       for (const f of entry.files) {
         const alt = touchBuffer(f)
         if (alt) { buf = alt; break }
       }
       if (!buf) {
-        if (failed.has(file) || context.state !== 'running') return false
-        // Warm lazily in the background and return false so `sound.ts` plays the AudioWorklet synth fallback for this
-        // hit immediately (never silent on slow decodes and never double-played late, #255).
-        void loadBuffer(file)
-        if (DEVICE !== 'phone') {
+        if (context.state === 'running' && DEVICE !== 'phone') {
           for (const f of entry.files) if (f !== file) void loadBuffer(f)
         }
         return false
@@ -1390,6 +1502,38 @@ export function createAiAudio(
 
     startSfxBuffer(buf, o)
     return true
+  }
+
+  const holdSfx = (cue: string, o: { gain: number; force: number }): (() => void) | null => {
+    if (mode !== 'ai' || context.state !== 'running') return null
+    const entry = resolveSfxEntry(cue)?.entry
+    if (!entry?.loop) return null
+    const file = entry.files[0]
+    const buf = touchBuffer(file)
+    if (!buf) { void loadBuffer(file); return null }
+    const src = context.createBufferSource()
+    src.buffer = buf
+    src.loop = true
+    src.loopStart = entry.loop[0]
+    src.loopEnd = entry.loop[1]
+    const gain = context.createGain()
+    const level = clamp(o.gain * Math.pow(clamp(o.force, 0.02, 1), 1.15) * 0.95, 0, 1.35)
+    gain.gain.value = level
+    src.connect(gain)
+    gain.connect(worldInput)
+    src.start()
+    if (level > 0.35) duckMusic(level)
+    sfxPlayed++
+    const release = () => {
+      if (!holds.delete(release)) return
+      const now = context.currentTime
+      gain.gain.setValueAtTime(level, now)
+      gain.gain.linearRampToValueAtTime(0.0001, now + 0.05)
+      src.stop(now + 0.06)
+      sfxInUseUntil.set(buf, performance.now() + 1500)
+    }
+    holds.set(release, buf)
+    return release
   }
 
   const warmupQueue: string[] = []
@@ -1425,7 +1569,9 @@ export function createAiAudio(
     // On phones skip eager decode of all ~16 ambient beds (~56 MB uncompressed stereo float32 PCM at boot);
     // `set()` lazy-loads each bed on demand the moment its level rises above 0.005 (#255).
     if (DEVICE !== 'phone') {
-      for (const bed of Object.values(manifest.beds)) enqueueWarmup(bed.file)
+      for (const [name, bed] of Object.entries(manifest.beds)) {
+        if (!ambienceBeds.has(name)) enqueueWarmup(bed.file)
+      }
     }
     for (const cue of cues) {
       const resolved = resolveSfxEntry(cue)
@@ -1442,6 +1588,7 @@ export function createAiAudio(
       if (v === mode) return
       mode = v
       if (v === 'synth') {
+        for (const release of [...holds.keys()]) release()
         hushMusic(0.15)
         refreshBeds()
       } else if (manifestLoaded) {
@@ -1456,6 +1603,24 @@ export function createAiAudio(
       // The fire's and the robotaxi's filters follow their own distance and speed: they take the cut in `refreshBeds`.
       for (const [name, bed] of activeBeds) if (AMBIENCE_BEDS.has(name) && name !== 'fire' && name !== 'waymo_avas' && name !== 'police_wail' && name !== 'police_yelp') rampFreq(bed.filter.frequency, f, now, 0.05)
       if (activeBeds.has('fire') || activeBeds.has('waymo_avas') || activeBeds.has('police_wail') || activeBeds.has('police_yelp')) refreshBeds()
+    },
+    setAmbience(levels) {
+      for (const name of AMBIENCE) surroundings[name] = clamp(levels[name] ?? 0, 0, 1)
+      scheduleRefreshBeds()
+    },
+    ambienceGain(gain) {
+      ambienceDuck = clamp(gain, 0, 1)
+      scheduleRefreshBeds()
+    },
+    hasCue(cue) { return mode === 'ai' && Boolean(manifest?.sfx[cue]?.files.length) },
+    hasSample(cue) {
+      if (mode !== 'ai' || context.state !== 'running') return false
+      const resolved = resolveSfxEntry(cue)
+      if (!resolved) return false
+      for (const file of resolved.entry.files) if (touchBuffer(file)) return true
+      const file = resolved.entry.files.find((path) => !failed.has(path))
+      if (file) void loadBuffer(file)
+      return false
     },
     get enabled() { return mode === 'ai' && manifestLoaded },
     get stats(): AiAudioStats {
@@ -1486,6 +1651,7 @@ export function createAiAudio(
     updateTrack,
     hushMusic,
     playSfx,
+    holdSfx,
     set,
     warmup,
     engineCar(name) {

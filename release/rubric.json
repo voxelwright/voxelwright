@@ -195,17 +195,20 @@
       "label": "v1:sound",
       "targetLevel": "L2",
       "currentLevel": "L1",
-      "summary": "Every player/world action has at least one passable SFX; volume sliders, mute, tab-blur silence, iOS unlock, zero clipping.",
+      "summary": "Player and world actions have passable sampled audio from the game build, alongside volume sliders, mute, tab-blur silence, iOS unlock and zero clipping.",
       "gates": [
         "node engine/test/sound.mjs",
         "node engine/test/sound-combat.mjs",
-        "node engine/test/sounded.mjs"
+        "node engine/test/sounded.mjs",
+        "node engine/test/ai-audio.mjs --local-packs"
       ],
       "watchedPaths": [
-        "engine/page/sound/"
+        "engine/page/sound/",
+        "engine/sound/packs/"
       ],
       "subchecks": [
-        { "id": "sound-coverage", "text": "Action SFX audit: every player & world action has passable audio", "done": false },
+        { "id": "sound-coverage", "text": "Every player and world action has passable sampled audio. Synthesized stand-ins count as gaps.", "done": false },
+        { "id": "sound-shipped-recordings", "text": "The player build plays the Sonniss city/crowd/playground/pier-boat beds, passing vehicles (cars/trams/trains/trucks), gravel skids, dog barks, thunder, concrete/steel/glass, and Nox vehicle foley.", "done": false },
         { "id": "sound-hygiene", "text": "Master/SFX/Music sliders, mute toggle, tab-blur mute & iOS unlock verified", "done": false }
       ],
       "signoffs": []
@@ -229,13 +232,17 @@
         "engine/page/drive-touch.ts",
         "engine/page/hud.ts",
         "engine/page/play-hud.ts",
-        "engine/page/hud-shell.ts"
+        "engine/page/hud-shell.ts",
+        "engine/kit/css/hardware-v2.css"
       ],
       "subchecks": [
         { "id": "ux-kb-mouse", "text": "Keyboard + mouse controls, glyphs & pointer-lock recovery verified", "done": false },
         { "id": "ux-gamepad", "text": "Gamepad controls & glyphs verified (ROG Ally / controller)", "done": false },
         { "id": "ux-touch", "text": "Touch HUD & driving/on-foot controls verified on iPhone", "done": false },
-        { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false }
+        { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false },
+        { "id": "ux-hud-scale", "text": "Desktop HUD scales with screen height (minimap a seventh to a fifth of screen height at 1080p+, readable on a TV); ultrawide 16:9 frame option", "done": false },
+        { "id": "ux-v1-hardware", "text": "HUD, radial wheel, Settings, Garage and Podium share the machined smoked-glass hardware with Golden Gate Vermilion #FF4F24 as the one action accent (teal only for navigation and N2O), ~50% tighter screen-edge margins", "done": false },
+        { "id": "ux-contextual-hud", "text": "Contextual HUD: peaceful on-foot shows only the minimap; health on damage and 10 s after, wanted stars only while wanted, weapon pod only while armed; speedometer in mph by default with km/h and show/hide in Settings", "done": false }
       ],
       "signoffs": []
     },
@@ -300,7 +307,8 @@
       "gates": [
         "node engine/test/garage.mjs",
         "node engine/test/garages.mjs",
-        "node engine/test/sf-garage.mjs"
+        "node engine/test/sf-garage.mjs",
+        "node --test engine/test/player-recovery.mjs"
       ],
       "watchedPaths": [
         "engine/page/garage.ts",
@@ -310,12 +318,15 @@
         "engine/page/delivery-vehicles.ts",
         "engine/page/delivery-ui.ts",
         "engine/page/features/delivery.ts",
+        "engine/page/player-health.ts",
+        "engine/page/main/recovery.ts",
+        "engine/page/police.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": false },
         { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
-        { "id": "loop-recovery-all", "text": "Death->hospital, Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },
+        { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },
         { "id": "loop-prune-cut", "text": "Street races, multiplayer, and unfinished dev modes hidden in public build", "done": false }
       ],
       "signoffs": []

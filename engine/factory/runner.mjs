@@ -10,11 +10,12 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
+import { isValidWheelId } from '../page/wheel-pack.ts'
 
 export const ACTIVE = ['queued', 'running', 'waiting']
 export const PAID = (node) => node.kind !== 'program' && node.provider === 'fal'
@@ -101,6 +102,14 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return { inputs: inputsOf(job), outputs, dir: nodeDir(job, node.id), ...tools }
   }
 
+  /** Collision-free in-game wheel ID per job (suffix prevents clobbering sibling jobs or shadowing shipped page/wheels IDs). */
+  function wheelIdOf(job) {
+    const suffix = String(job.id ?? '').replace(/[^a-z0-9]/gi, '').toLowerCase().slice(-6) || 'job'
+    const base = slug(job.inputs.name ?? job.inputs.brand?.name ?? 'car', 32).replace(/-/g, '_')
+    const candidate = `${base}_${suffix}`
+    return isValidWheelId(candidate) ? candidate : `wheel_${suffix}`
+  }
+
   /** What a step would be run with, and so whether its last result still holds. */
   function keyOf(job, node) {
     const ctx = ctxOf(job, node)
@@ -109,7 +118,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.kind === 'image') { def.prompt = fill(node.prompt, ctx); def.images = fill(node.images ?? [], ctx).map((p) => contentHash(p)) }
     if (node.kind === 'mesh') def.views = fill(node.views, ctx)
     if (node.kind === 'program') {
-      def.args = fill(node.args, ctx); def.env = fill(node.env ?? {}, ctx)
+      def.args = fill(node.args, ctx)
+      def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job) }
       def.code = [node.program, ...(node.deps ?? [])].map((p) => contentHash(join(REPO, p)))
     }
     def.upstream = upstreamOf(node).map((u) => job.nodes[u]?.key ?? null)
@@ -183,7 +193,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         : [process.execPath, program, ...args]
     if (!cmd[0]) throw new Error(`no ${node.tool} configured (set it in the factory's config.json)`)
     const env = cleanEnv()
-    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? '') })
+    const safeWheelId = wheelIdOf(job)
+    Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
     writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
@@ -548,6 +559,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   function add(id, { by = 'page', carId = null } = {}) {
     const job = held(id)
     if (job.status !== 'review') throw Object.assign(new Error(`job ${id} is ${job.status}, not ready for review`), { status: 409 })
+    const badCore = (job.review?.rows ?? []).find((r) => (r.row === 'coarse_core' || r.gate === 'coregate') && !r.pass)
+    if (badCore) throw Object.assign(new Error(`job ${id} failed the coarse-core gate (${badCore.why ?? badCore.row}); fix and retry before adding to the game`), { status: 409 })
     const asm = job.snapshot.nodes.find((n) => n.assembler)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
     if (!asm || !pack) throw Object.assign(new Error('this workflow makes no game car'), { status: 400 })
@@ -559,17 +572,41 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(dir, `${name}.bin`))
     copyFileSync(join(asmDir, asm.out.car), join(dir, 'car.glb'))
     copyFileSync(join(asmDir, asm.out.manifest), join(dir, 'car.json'))
+    const coreSrc = asm.out.core ? join(asmDir, asm.out.core) : null
+    const hasCore = Boolean(coreSrc && existsSync(coreSrc))
+    if (hasCore) copyFileSync(coreSrc, join(dir, `${name}.json`))
+    const wheelBinSrc = join(asmDir, 'out', 'wheel.bin')
+    const wheelMetaSrc = join(asmDir, 'out', 'wheel.json')
+    let wheelId = null
+    if (existsSync(wheelBinSrc) && existsSync(wheelMetaSrc)) {
+      const wheelDoc = JSON.parse(readFileSync(wheelMetaSrc, 'utf8'))
+      if (isValidWheelId(wheelDoc?.id)) {
+        wheelId = wheelDoc.id
+        copyFileSync(wheelBinSrc, join(dir, `${wheelId}.wheel.bin`))
+        copyFileSync(wheelMetaSrc, join(dir, `${wheelId}.wheel.json`))
+        if (store.dirs.wheels) {
+          mkdirSync(store.dirs.wheels, { recursive: true })
+          copyFileSync(wheelBinSrc, join(store.dirs.wheels, `${wheelId}.bin`))
+          copyFileSync(wheelMetaSrc, join(store.dirs.wheels, `${wheelId}.json`))
+        }
+      }
+    }
     if (existsSync(join(asmDir, asm.out.pics))) cpSync(join(asmDir, asm.out.pics), join(dir, 'pics'), { recursive: true })
     const badge = job.inputs.brand?.badge ?? (job.nodes.badge?.status === 'done' ? join(nodeDir(job, 'badge'), nodeOf(job, 'badge').out.image) : null)
     if (badge && existsSync(badge)) copyFileSync(badge, join(dir, `badge${EXT[sniff(readFileSync(badge))] ?? '.png'}`))
     if (config.workbenchDir) {
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
       copyFileSync(join(dir, `${name}.bin`), join(config.workbenchDir, 'husk', `${name}.bin`))
+      if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
+      if (wheelId) {
+        mkdirSync(join(config.workbenchDir, 'wheels'), { recursive: true })
+        copyFileSync(wheelBinSrc, join(config.workbenchDir, 'wheels', `${wheelId}.bin`))
+      }
     }
-    const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
+    const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, ...(wheelId ? { wheelId } : {}), gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify(meta, null, 1) + '\n')
     job.status = 'added'
-    job.car = { id: name, dir, pack: join(dir, `${name}.bin`) }
+    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), ...(hasCore ? { core: join(dir, `${name}.json`) } : {}), ...(wheelId ? { wheelId } : {}) }
     log(job, `added to the game as ${name} by ${by}`)
     save(job)
     return job
@@ -598,23 +635,87 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (pack.status === 404 && pack.body !== 'asset not found') return `The engine server at ${engine} runs without its workbench. Start it with \`npm run dev\` (serve.mjs --studio) or serve.mjs --workbench.`
     if (pack.status === 404) return `The engine server at ${engine} reads another workbench folder than the factory's (${config.workbenchDir}). Start it with --workbench-dir ${config.workbenchDir}, or the factory with the engine's folder.`
     if (pack.status !== 200) return `The engine server at ${engine} answered ${pack.status} for the pack: ${pack.body}`
-    const rove = await get('/workbench/asset/rove.json')
-    if (rove?.status !== 200) return `The workbench folder ${config.workbenchDir} has no rove.json, the baked car whose place the pack takes on the podium, so the podium would show no car. Bake the Rove in the workbench once.`
+    const ownCore = await get(`/workbench/asset/${name}.json`)
+    if (ownCore?.status !== 200) {
+      const rove = await get('/workbench/asset/rove.json')
+      if (rove?.status !== 200) return `The workbench folder ${config.workbenchDir} has no rove.json (and no ${name}.json coarse core) for the pack on the podium, so the podium would show no car. Bake the Rove in the workbench once, or rerun assemble to emit car-core.json.`
+    }
     return null
   }
 
   async function podium(id) {
     const job = held(id)
     const pack = job.snapshot.nodes.find((n) => n.out?.pack)
+    const asm = job.snapshot.nodes.find((n) => n.assembler)
     if (!pack || job.nodes[pack.id].status !== 'done') throw Object.assign(new Error(`job ${id} has no game pack yet`), { status: 409 })
     if (!config.workbenchDir) throw Object.assign(new Error('no workbench folder configured'), { status: 400 })
     const name = `review-${slug(job.title, 24) || 'car'}-${job.id.slice(-4)}`
     mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(config.workbenchDir, 'husk', `${name}.bin`))
+    const coreSrc = asm?.out?.core ? join(nodeDir(job, asm.id), asm.out.core) : null
+    const hasCore = Boolean(coreSrc && existsSync(coreSrc))
+    if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
+    if (asm) {
+      const wheelBinSrc = join(nodeDir(job, asm.id), 'out', 'wheel.bin')
+      const wheelMetaSrc = join(nodeDir(job, asm.id), 'out', 'wheel.json')
+      if (existsSync(wheelBinSrc) && existsSync(wheelMetaSrc)) {
+        const wheelDoc = JSON.parse(readFileSync(wheelMetaSrc, 'utf8'))
+        if (isValidWheelId(wheelDoc?.id)) {
+          mkdirSync(join(config.workbenchDir, 'wheels'), { recursive: true })
+          copyFileSync(wheelBinSrc, join(config.workbenchDir, 'wheels', `${wheelDoc.id}.bin`))
+        }
+      }
+    }
     const engine = String(config.engine ?? 'http://127.0.0.1:5740').replace(/\/$/, '')
     const problem = await podiumProblem(engine, name)
     if (problem) throw Object.assign(new Error(problem), { status: 409 })
-    return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}`, workbenchDir: config.workbenchDir }
+    const assetParam = hasCore ? `&asset=${encodeURIComponent(`/workbench/asset/${name}.json`)}` : ''
+    return { name, url: `${engine}/city?seat=1&studio=1&stage=workbench&people=0&fire=0&hour=12.5&husk=${name}${assetParam}`, workbenchDir: config.workbenchDir }
+  }
+
+  /** Builds the CLI args for photographing an added factory car's five podium Valet portraits. */
+  function portraitsArgs(id, opts = {}) {
+    const job = held(id)
+    if (job.status !== 'added' || !job.car?.pack || !existsSync(job.car.pack)) {
+      throw Object.assign(new Error(`job ${id} must be added to the game before photographing Valet portraits`), { status: 409 })
+    }
+    const args = [join(REPO, 'engine/sf/valet-podium.mjs'), '--husk', job.car.pack]
+    if (job.car.core && existsSync(job.car.core)) args.push('--core', job.car.core)
+    if (job.car.wheelId) {
+      const carWheel = join(job.car.dir ?? dirname(job.car.pack), `${job.car.wheelId}.wheel.bin`)
+      const wbWheel = config.workbenchDir ? join(config.workbenchDir, 'wheels', `${job.car.wheelId}.bin`) : null
+      const wheelPath = existsSync(carWheel) ? carWheel : (wbWheel && existsSync(wbWheel) ? wbWheel : null)
+      if (wheelPath) args.push('--wheel', wheelPath)
+    }
+    if (opts.outDir) args.push('--out', resolve(opts.outDir))
+    if (opts.rolesDir) args.push('--roles-dir', resolve(opts.rolesDir))
+    if (opts.check) args.push('--check')
+    args.push(job.car.id)
+    return { job, args }
+  }
+
+  let portraitQueue = Promise.resolve()
+  function portraits(id, opts = {}) {
+    const run = portraitQueue.then(async () => {
+      const { job, args } = portraitsArgs(id, opts)
+      const runPortraits = opts.runProgram ?? ((cmd, cmdArgs) => new Promise((resolveRun, rejectRun) => {
+        const child = spawn(cmd, cmdArgs, { cwd: REPO, env: cleanEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = '', err = ''
+        child.stdout.on('data', (d) => { out += d })
+        child.stderr.on('data', (d) => { err += d })
+        child.on('error', rejectRun)
+        child.on('close', (code) => code === 0 ? resolveRun(out) : rejectRun(new Error((err || out || `exit ${code}`).trim())))
+      }))
+      await runPortraits(process.execPath, args)
+      const outDir = resolve(opts.outDir ?? join(REPO, 'engine/page/valet'))
+      const rolesDir = resolve(opts.rolesDir ?? join(REPO, 'engine/test/fixtures/valet-roles'))
+      job.car.portraits = { outDir, rolesDir, updated: iso() }
+      log(job, `photographed Valet portraits for ${job.car.id} into ${outDir}`)
+      save(job)
+      return { id: job.car.id, outDir, rolesDir, portraits: job.car.portraits }
+    })
+    portraitQueue = run.catch(() => {})
+    return run
   }
 
   /** Loads every job, puts interrupted steps right, and starts the queue. */
@@ -643,7 +744,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   }
 
   return {
-    recover, tick, createJob, retry, cancel, importStep, add, podium, summary,
+    recover, tick, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
     job: held,
     jobs: () => [...jobs.values()].sort((a, b) => b.id.localeCompare(a.id)),
     busy: () => ({ ...busy }), running: () => [...running.keys()],

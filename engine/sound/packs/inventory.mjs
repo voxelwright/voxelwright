@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Inventory builder for local recorded sound packs (#648, #860).
 //
-// Reads zip file central directories from `/home/pasha_knz/Downloads/` (no raw WAV extraction into git)
+// Reads zip file central directories from `~/Downloads/` (no raw WAV extraction into git)
 // and emits a committed metadata catalog at `engine/sound/packs/catalog.json`.
 //
 // Usage:
@@ -9,12 +9,13 @@
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-export const DEFAULT_DOWNLOADS_DIR = '/home/pasha_knz/Downloads'
+export const DEFAULT_DOWNLOADS_DIR = join(homedir(), 'Downloads')
 export const DEFAULT_CATALOG_PATH = join(here, 'catalog.json')
 
 export const PACK_ARCHIVES = [
@@ -55,8 +56,9 @@ export function buildPackInventory(downloadsDir = DEFAULT_DOWNLOADS_DIR) {
     .map((spec) => ({ ...spec, absPath: join(downloadsDir, spec.archive) }))
     .filter((spec) => existsSync(spec.absPath))
 
-  if (existing.length === 0) {
-    throw new Error(`No pack archives found in ${downloadsDir}`)
+  if (existing.length !== PACK_ARCHIVES.length) {
+    const missing = PACK_ARCHIVES.filter((spec) => !existing.some((file) => file.archive === spec.archive)).map((spec) => spec.archive)
+    throw new Error(`Missing pack archives in ${downloadsDir}: ${missing.join(', ')}`)
   }
 
   const rawJson = execFileSync('python3', ['-c', LIST_PY, ...existing.map((s) => s.absPath)], {
@@ -76,7 +78,15 @@ export function buildPackInventory(downloadsDir = DEFAULT_DOWNLOADS_DIR) {
     const spec = byArchive.get(row.archive)
     if (!spec) continue
     const parts = row.entry.split('/')
-    const library = spec.pack === 'nox' ? (parts[1] || parts[0]) : parts[0]
+    let library = spec.pack === 'nox' ? (parts[1] || parts[0]) : parts[0]
+    let entry = row.entry
+    // Preserve the archive/CRC identity while cataloguing these branded takes by archetype.
+    const vehicle = spec.pack === 'sonniss' && /^SoundBits - (Cars|Motorcycles) - /.exec(library)
+    if (vehicle) {
+      library = vehicle[1] === 'Cars' ? 'SoundBits - Sports Coupe' : 'SoundBits - Road Motorbikes'
+      const category = parts.at(-1).split('_')[0]
+      entry = `${library}/${category}-${row.crc}.wav`
+    }
     counts[spec.pack]++
     bytesTotal[spec.pack] += row.bytes
     libraries[spec.pack].add(library)
@@ -85,7 +95,7 @@ export function buildPackInventory(downloadsDir = DEFAULT_DOWNLOADS_DIR) {
       license: spec.license,
       archive: row.archive,
       library,
-      entry: row.entry,
+      entry,
       bytes: row.bytes,
       crc: row.crc,
     })

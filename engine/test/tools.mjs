@@ -23,12 +23,14 @@ const chroma = async (page) => {
 try {
   const page = await city('scale=0.5&fire=0')
   await still(page)
-  // (each button is its key's number, then its name)
-  const names = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((b) => b.textContent.replace(/^\d+/, '')))
+  // (each button is an <i> key number followed by its tool name text node)
+  const names = await page.evaluate(() => [...document.querySelectorAll('#tools button')].map((b) =>
+    [...b.childNodes].filter((n) => n.nodeName !== 'I').map((n) => n.textContent ?? '').join('').trim(),
+  ))
   const expected = [
-    'Six-Seven Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP',
-    'Lightsaber', 'Rocket', 'Charge', 'Big charge', 'Fireball', 'Cleave',
-    'Tennis', 'Grapple', 'Torch',
+    '6.7 Pistol', 'Deagle .50', 'Mac-10', 'AK47', 'AWP',
+    'Lightsaber', 'Rocket', 'Laser', 'Charge', 'Big charge', 'Fireball', 'Cleave',
+    'Torch',
   ]
   check(names.length === expected.length && expected.every((n, i) => names[i] === n), `the bar has the reorganized tools (${names.join(', ')})`)
   await page.evaluate(() => globalThis.engine.spells)
@@ -73,9 +75,9 @@ try {
   }
   check(lit > 0, `the torch set a tree alight (${lit} cells burning)`)
 
-  // Cleave (tool 11, key -): in hand, its gesture is the picture's; a stroke drawn across the houses parts them.
-  const inHand = await page.evaluate(() => { globalThis.engine.pickTool(10); const e = globalThis.engine; return { tool: e.tool, live: e.input.live('cleaving') } })
-  check(inHand.tool === 'Cleave' && inHand.live, `Cleave is tool 11, and its gesture is the picture's (${JSON.stringify(inHand)})`)
+  // Cleave (tool 12, key =): in hand, its gesture is the picture's; a stroke drawn across the houses parts them.
+  const inHand = await page.evaluate(() => { globalThis.engine.pickTool(11); const e = globalThis.engine; return { tool: e.tool, live: e.input.live('cleaving') } })
+  check(inHand.tool === 'Cleave' && inHand.live, `Cleave is tool 12, and its gesture is the picture's (${JSON.stringify(inHand)})`)
   before = await fell()
   const cleft = await turned(-0.5, async () => { const made = await page.evaluate(() => globalThis.engine.cut()); await page.waitForTimeout(1500); await still(page); return made })
   after = await fell()

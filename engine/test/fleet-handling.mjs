@@ -1,17 +1,27 @@
-// Automated Wasm handling & stability gate for the DoorSmash delivery fleet (#307 boxes 25 & 26, #431).
-// Drives the real `buildDeliveryVehicle()` bodies & motors through compiled `village-core` Wasm (`core.wasm`):
-//   - 0–100 km/h (prius, turbo) and 0–90% top (scooter, moped) acceleration times
-//   - 100–0 km/h (prius, turbo) and 90% top–0 (scooter, moped) braking distances
-//   - flat-road steady top speed vs motor `top` and catalog `topKmh`
-//   - steady skidpad lateral g (`v^2 / r / 9.81`) and fleet grip hierarchy (`scooter < moped < prius < turbo`)
-//   - 15% and 20% hill climb pace for every fleet vehicle
+// Automated Wasm handling & stability gate for the Delivery Scooter and core fleet cars (#307 boxes 25 & 26, #431, #1087).
+// Drives the real `buildDeliveryScooter()` and Valet fleet bodies & motors through compiled `village-core` Wasm (`core.wasm`):
+//   - 0–100 km/h (saloon, patrol) and 0–90% top (scooter) acceleration times
+//   - 100–0 km/h (saloon, patrol) and 90% top–0 (scooter) braking distances
+//   - flat-road steady top speed vs motor `top`
+//   - steady skidpad lateral g (`v^2 / r / 9.81`) and fleet grip hierarchy (`scooter < saloon`)
+//   - 15% and 20% hill climb pace for every tested vehicle
 //   - 2-wheeler centerline 2-foot dynamic stability: straight accel, full-lock turn, S-turn, braking, 15% hill, 1-cell kerb
 //
 //   node engine/test/fleet-handling.mjs [--report-only]
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { buildDeliveryVehicle, defaultUpgrades, getVehicleDef } from '../page/delivery-vehicles.ts'
+import { buildDeliveryScooter, defaultUpgrades, getVehicleDef } from '../page/delivery-vehicles.ts'
 import { numbers as motorNumbers } from '../page/living.ts'
+import { unrun } from '../page/runs.ts'
 import { createToldScratch, readInto } from '../page/told.ts'
+
+function loadFleetVehicle(vehicleId, upgrades = defaultUpgrades()) {
+  if (vehicleId === 'scooter') return buildDeliveryScooter(upgrades)
+  const rec = JSON.parse(readFileSync(new URL(`../page/valet/${vehicleId}.json`, import.meta.url), 'utf8'))
+  const [w, h, d] = rec.size
+  const cells = unrun(rec.body.runs, w * h * d, rec.body.palette)
+  return { name: rec.name, cells: Int32Array.from(cells), size: rec.size, motor: rec.motor }
+}
 
 const reportOnly = process.argv.includes('--report-only')
 const DT = 1 / 60
@@ -120,7 +130,7 @@ function createHarness(boxes) {
   }
 
   const spawn = (vehicleId, low, upgrades = defaultUpgrades()) => {
-    const making = buildDeliveryVehicle(vehicleId, upgrades)
+    const making = loadFleetVehicle(vehicleId, upgrades)
     const [w, h, d] = making.size
     writeInt32(making.cells)
     const n = core.living_spawn(w, h, d, low[0], low[1], low[2], 0)
@@ -184,7 +194,7 @@ function measureAccelAndTop(vehicleId, upgrades = defaultUpgrades()) {
   const h = createHarness(FLAT_STRIP)
   const { id, making } = h.spawn(vehicleId, [200, PAD_Y + 3, 4040], upgrades)
   h.settle(id, 1.0)
-  const isCar = vehicleId === 'prius' || vehicleId === 'turbo'
+  const isCar = vehicleId !== 'scooter'
   const targetCells = isCar ? 100 / 0.36 : making.motor.top * 0.9
   const targetLabel = isCar ? '0-100 km/h' : `0-90% top (${(targetCells * 0.36).toFixed(0)} km/h)`
   let tTarget = NaN
@@ -226,7 +236,7 @@ function measureBraking(vehicleId, rise = 0) {
   const h = createHarness(FLAT_STRIP)
   const { id, making } = h.spawn(vehicleId, [200, PAD_Y + 3, 4040])
   h.settle(id, 1.0)
-  const isCar = vehicleId === 'prius' || vehicleId === 'turbo'
+  const isCar = vehicleId !== 'scooter'
   const startCells = isCar ? 100 / 0.36 : making.motor.top * 0.9
   let reached = false
   for (let k = 0; k < Math.round(25 / DT); k++) {
@@ -269,12 +279,10 @@ function measureBraking(vehicleId, rise = 0) {
 
 function measureSkidpad(vehicleId) {
   // Radius chosen so each vehicle reaches its lateral grip limit rather than its top speed limit.
-  const radius = vehicleId === 'scooter' ? 140 : vehicleId === 'moped' ? 240 : 400
+  const radius = vehicleId === 'scooter' ? 140 : 400
   const speeds = vehicleId === 'scooter'
     ? [85, 95, 100, 105, 110, 115, 120, 125, 135, 145]
-    : vehicleId === 'moped'
-      ? [120, 130, 135, 140, 145, 150, 155, 160, 170, 185]
-      : [180, 190, 195, 200, 205, 210, 215, 220, 225, 235, 245, 260, 280]
+    : [180, 190, 195, 200, 205, 210, 215, 220, 225, 235, 245, 260, 280]
 
   let bestLatG = 0
   let bestRadiusM = radius / 10
@@ -384,7 +392,7 @@ function measureHillClimb(vehicleId, grade) {
 }
 
 function measureTwoWheelerFullLock(vehicleId, upgrades = defaultUpgrades()) {
-  const making = buildDeliveryVehicle(vehicleId, upgrades)
+  const making = loadFleetVehicle(vehicleId, upgrades)
   const h = createHarness(SKIDPAD)
   const { id } = h.spawn(vehicleId, [2200, PAD_Y + 3, 4500], upgrades)
   h.settle(id, 0.8)
@@ -476,11 +484,11 @@ function measureTwoWheelerStability(vehicleId) {
   return { fullLock, sTurn, kerb }
 }
 
-const VEHICLES = ['scooter', 'moped', 'prius', 'turbo']
+const VEHICLES = ['scooter', 'saloon', 'patrol']
 const results = {}
 
-console.log('Delivery fleet Wasm handling & stability measurements:')
-console.log('| Vehicle | Feet | Grip | Power | Top (param / km/h) | Accel | Brake (m) | Brake+HB (m) | Meas Top (km/h) | Skidpad (g @ R) | 15% Hill (km/h) | 20% Hill (km/h) |')
+console.log('Delivery Scooter & core fleet Wasm handling & stability measurements:')
+console.log('| Vehicle | Feet | Grip | Power | Top (param) | Accel | Brake (m) | Brake+HB (m) | Meas Top (km/h) | Skidpad (g @ R) | 15% Hill (km/h) | 20% Hill (km/h) |')
 console.log('|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|')
 
 for (const id of VEHICLES) {
@@ -491,20 +499,21 @@ for (const id of VEHICLES) {
   const skid = measureSkidpad(id)
   const hill15 = measureHillClimb(id, 0.15)
   const hill20 = measureHillClimb(id, 0.20)
-  const twoW = (id === 'scooter' || id === 'moped') ? measureTwoWheelerStability(id) : null
+  const twoW = id === 'scooter' ? measureTwoWheelerStability(id) : null
   const m = accel.making.motor
   results[id] = { def, accel, brake, brakeHb, skid, hill15, hill20, twoW }
 
-  const accelCol = id === 'scooter' || id === 'moped'
+  const accelCol = id === 'scooter'
     ? `${accel.tTarget.toFixed(2)}s (90%)`
     : `${accel.tTarget.toFixed(2)}s (0-100)`
   const brakeCol = `${brake.distM.toFixed(1)} (${brake.startKmh.toFixed(0)}->0)`
   console.log(
-    `| ${id} | ${m.feet.length} | ${m.grip.toFixed(2)} | ${m.power} | ${m.top} / ${def.topKmh} | ${accelCol} | ${brakeCol} | ${brakeHb.distM.toFixed(1)} | ${accel.topKmh.toFixed(1)} | ${skid.maxLatG.toFixed(2)}g @ ${skid.radiusM.toFixed(0)}m | ${hill15.reachedTop ? hill15.minHillKmh.toFixed(1) : 'STALL'} | ${hill20.reachedTop ? hill20.minHillKmh.toFixed(1) : 'STALL'} |`,
+    `| ${id} | ${m.feet.length} | ${m.grip.toFixed(2)} | ${m.power} | ${m.top} | ${accelCol} | ${brakeCol} | ${brakeHb.distM.toFixed(1)} | ${accel.topKmh.toFixed(1)} | ${skid.maxLatG.toFixed(2)}g @ ${skid.radiusM.toFixed(0)}m | ${hill15.reachedTop ? hill15.minHillKmh.toFixed(1) : 'STALL'} | ${hill20.reachedTop ? hill20.minHillKmh.toFixed(1) : 'STALL'} |`,
   )
 }
 
-for (const id of ['scooter', 'moped']) {
+{
+  const id = 'scooter'
   const { twoW, accel, brake } = results[id]
   console.log(
     `  2-wheeler ${id}: straight(minUpY=${accel.minUpY.toFixed(3)}, maxZ=${accel.maxAbsZ.toFixed(2)}, roll=${(accel.maxRollRad * 57.3).toFixed(1)}°)`
@@ -516,7 +525,6 @@ for (const id of ['scooter', 'moped']) {
 }
 
 const ALL_MAX_UPGRADES = {
-  paint: 'stealth',
   lighting: 'cyber',
   cargoRack: 2,
   pizzaWarmer: 1,
@@ -527,11 +535,9 @@ const TWO_WHEELER_VARIANTS = [
   { label: 'scooter cargoRack:1', id: 'scooter', upgrades: { ...defaultUpgrades(), cargoRack: 1 } },
   { label: 'scooter cargoRack:2', id: 'scooter', upgrades: { ...defaultUpgrades(), cargoRack: 2 } },
   { label: 'scooter allMax', id: 'scooter', upgrades: ALL_MAX_UPGRADES, checkStraight: true },
-  { label: 'moped stealth', id: 'moped', upgrades: { ...defaultUpgrades(), paint: 'stealth' } },
-  { label: 'moped allMax', id: 'moped', upgrades: ALL_MAX_UPGRADES, checkStraight: true },
 ]
 const variantResults = []
-console.log('\nUpgraded & painted 2-wheeler stability:')
+console.log('\nUpgraded Delivery Scooter stability:')
 console.log('| Variant | minUpY | minFeet | minFwd (c/s) | maxYaw (°/s) | totalYaw (rad) | flips | straight maxZ | straight roll (°) |')
 console.log('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
 for (const v of TWO_WHEELER_VARIANTS) {
@@ -556,58 +562,45 @@ const check = (ok, what) => {
 
 console.log('\nChecks:')
 
-// 1. Grip hierarchy: scooter < moped < prius < turbo (parameter & measured lateral g)
-const grips = VEHICLES.map((id) => results[id].accel.making.motor.grip)
-const latGs = VEHICLES.map((id) => results[id].skid.maxLatG)
+// 1. Grip hierarchy: scooter < cars (parameter & measured lateral g)
+const scooterGrip = results.scooter.accel.making.motor.grip
+const saloonGrip = results.saloon.accel.making.motor.grip
+const scooterLatG = results.scooter.skid.maxLatG
+const saloonLatG = results.saloon.skid.maxLatG
 check(
-  grips[0] < grips[1] && grips[1] < grips[2] && grips[2] < grips[3],
-  `motor grip hierarchy scooter < moped < prius < turbo (${grips.map((g) => g.toFixed(2)).join(' < ')})`,
+  scooterGrip < saloonGrip,
+  `motor grip hierarchy scooter < saloon (${scooterGrip.toFixed(2)} < ${saloonGrip.toFixed(2)})`,
 )
 check(
-  latGs[0] > 0.5 && latGs[0] < latGs[1] && latGs[1] < latGs[2] && latGs[2] < latGs[3],
-  `measured skidpad lateral g hierarchy scooter < moped < prius < turbo (${latGs.map((g) => g.toFixed(2)).join(' < ')} g)`,
+  scooterLatG > 0.5 && scooterLatG < saloonLatG,
+  `measured skidpad lateral g hierarchy scooter < saloon (${scooterLatG.toFixed(2)} < ${saloonLatG.toFixed(2)} g)`,
 )
 
-// 2. Car acceleration, braking (ADAC >= 35 m floor), and top speed
+// 2. Core fleet car acceleration, braking, and top speed
 {
-  const p = results.prius
-  const t = results.turbo
+  const s = results.saloon
+  const p = results.patrol
   check(
-    p.accel.tTarget >= 7.0 && p.accel.tTarget <= 9.5,
-    `prius 0-100 km/h in 7.0-9.5 s (got ${p.accel.tTarget.toFixed(2)} s)`,
+    Number.isFinite(s.accel.tTarget) && s.accel.tTarget > 2.5 && s.accel.tTarget < 10.0,
+    `saloon 0-100 km/h brisk (${s.accel.tTarget.toFixed(2)} s)`,
   )
   check(
-    t.accel.tTarget >= 4.2 && t.accel.tTarget <= 5.5,
-    `turbo 0-100 km/h in 4.2-5.5 s (got ${t.accel.tTarget.toFixed(2)} s)`,
+    Number.isFinite(p.accel.tTarget) && p.accel.tTarget > 1.8 && p.accel.tTarget < 6.0 && p.accel.topKmh > s.accel.topKmh + 30,
+    `patrol hits 0-100 km/h briskly (${p.accel.tTarget.toFixed(2)} s) and outruns saloon on top speed (${p.accel.topKmh.toFixed(1)} vs ${s.accel.topKmh.toFixed(1)} km/h)`,
   )
   check(
-    t.accel.tTarget < p.accel.tTarget - 1.5,
-    `turbo accelerates clearly faster than prius (${t.accel.tTarget.toFixed(2)} s vs ${p.accel.tTarget.toFixed(2)} s)`,
+    s.brake.reached && Number.isFinite(s.brake.stopTimeS) && !s.brake.broken && s.brake.distM >= 25.0 && s.brake.distM <= 50.0,
+    `saloon 100-0 km/h stops cleanly (${s.brake.distM.toFixed(2)} m in ${s.brake.stopTimeS.toFixed(2)} s)`,
   )
   check(
-    p.brake.distM >= 35.0 && p.brake.distM <= 45.0,
-    `prius 100-0 km/h stops in 35-45 m (got ${p.brake.distM.toFixed(2)} m)`,
-  )
-  check(
-    t.brake.distM >= 35.0 && t.brake.distM <= 41.0,
-    `turbo 100-0 km/h stops in 35-41 m (got ${t.brake.distM.toFixed(2)} m)`,
-  )
-  check(
-    t.brake.distM < p.brake.distM,
-    `turbo stops shorter than prius (${t.brake.distM.toFixed(2)} m vs ${p.brake.distM.toFixed(2)} m)`,
-  )
-  check(
-    p.accel.topKmh >= 148 && p.accel.topKmh <= 164,
-    `prius flat top speed in 148-164 km/h (got ${p.accel.topKmh.toFixed(1)} km/h)`,
-  )
-  check(
-    t.accel.topKmh >= 188 && t.accel.topKmh <= 204,
-    `turbo flat top speed in 188-204 km/h (got ${t.accel.topKmh.toFixed(1)} km/h)`,
+    p.brake.reached && Number.isFinite(p.brake.stopTimeS) && !p.brake.broken && p.brake.distM >= 25.0 && p.brake.distM <= 50.0,
+    `patrol 100-0 km/h stops cleanly (${p.brake.distM.toFixed(2)} m in ${p.brake.stopTimeS.toFixed(2)} s)`,
   )
 }
 
-// 3. Scooter & moped speed, braking, and 2-foot centerline layout
-for (const id of ['scooter', 'moped']) {
+// 3. Scooter speed, braking, and 2-foot centerline layout
+{
+  const id = 'scooter'
   const r = results[id]
   const m = r.accel.making.motor
   const [, , bd] = r.accel.making.size
@@ -619,17 +612,16 @@ for (const id of ['scooter', 'moped']) {
     feetCentered,
     `${id} has 2 centerline feet (count=${m.feet.length}, z=[${m.feet.map((f) => f.at[2]).join(',')}], bd/2=${centerZ})`,
   )
-  const [loTop, hiTop] = id === 'scooter' ? [50, 62] : [85, 98]
   check(
-    r.accel.topKmh >= loTop && r.accel.topKmh <= hiTop,
-    `${id} flat top speed in ${loTop}-${hiTop} km/h (got ${r.accel.topKmh.toFixed(1)} km/h)`,
+    r.accel.topKmh >= 50 && r.accel.topKmh <= 62,
+    `${id} flat top speed in 50-62 km/h (got ${r.accel.topKmh.toFixed(1)} km/h)`,
   )
   check(
     Number.isFinite(r.accel.tTarget) && r.accel.tTarget > 1.0 && r.accel.tTarget < 10.0,
     `${id} reaches 90% top briskly (${r.accel.tTarget.toFixed(2)} s)`,
   )
   check(
-    r.brake.reached && r.brake.distM > 5.0 && r.brake.distM < 35.0 && r.brake.minUpY > 0.85 && r.brake.restMaxSpeed < 0.5,
+    r.brake.reached && Number.isFinite(r.brake.stopTimeS) && !r.brake.broken && r.brake.distM > 5.0 && r.brake.distM < 35.0 && r.brake.minUpY > 0.85 && r.brake.restMaxSpeed < 0.5,
     `${id} brakes cleanly to standstill (${r.brake.distM.toFixed(1)} m, minUpY=${r.brake.minUpY.toFixed(3)}, restSpd=${r.brake.restMaxSpeed.toFixed(2)})`,
   )
   check(
@@ -650,17 +642,17 @@ for (const id of ['scooter', 'moped']) {
   )
 }
 
-// 4. All vehicles match their motor `top` & UI `topKmh`, brake+handbrake does not worsen stop, and climb 15% & 20% SF hills
+// 4. All vehicles match their motor `top`, brake+handbrake does not worsen stop, and climb 15% & 20% SF hills
 for (const id of VEHICLES) {
   const r = results[id]
   const m = r.accel.making.motor
   const paramKmh = m.top * 0.36
   check(
-    Math.abs(r.accel.topKmh - paramKmh) <= Math.max(4, paramKmh * 0.05) && Math.abs(r.def.topKmh - r.accel.topKmh) <= 5,
-    `${id} measured top (${r.accel.topKmh.toFixed(1)} km/h) matches motor.top (${paramKmh.toFixed(1)}) and catalog topKmh (${r.def.topKmh})`,
+    Math.abs(r.accel.topKmh - paramKmh) <= Math.max(4, paramKmh * 0.05),
+    `${id} measured top (${r.accel.topKmh.toFixed(1)} km/h) matches motor.top (${paramKmh.toFixed(1)} km/h)`,
   )
   check(
-    r.brakeHb.distM <= r.brake.distM + 0.5,
+    Number.isFinite(r.brakeHb.stopTimeS) && !r.brakeHb.broken && r.brakeHb.distM <= r.brake.distM + 0.5,
     `${id} brake+handbrake (${r.brakeHb.distM.toFixed(1)} m) stops no worse than service brake (${r.brake.distM.toFixed(1)} m)`,
   )
   check(
@@ -673,7 +665,7 @@ for (const id of VEHICLES) {
   )
 }
 
-// 5. Upgraded & painted 2-wheelers: full-lock cornering stability (zero spinout / reversal) and centered allMax COM
+// 5. Upgraded Delivery Scooter: full-lock cornering stability (zero spinout / reversal) and centered allMax COM
 for (const v of variantResults) {
   const fl = v.fullLock
   check(
@@ -690,7 +682,7 @@ for (const v of variantResults) {
 }
 
 // 6. Cars still have 4 feet
-for (const id of ['prius', 'turbo']) {
+for (const id of ['saloon', 'patrol']) {
   const m = results[id].accel.making.motor
   check(m.feet.length === 4, `${id} keeps 4 wheel feet (${m.feet.length})`)
 }

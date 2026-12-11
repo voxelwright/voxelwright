@@ -44,13 +44,16 @@ test('the switch, the type being ready and the distance decide whether a sleepin
 
 test('a street pose goes through the same hero path, with the coarse skin from 26 m', () => {
   const skin = { id: 'full' }, lod1 = { id: 'lod1' }
-  const hero = { skin, lod1, original: { kinds: new Uint16Array(1), size: [1, 1, 1], mechanical: () => false }, front: 0, planes: [] }
+  const hero = { skin, lod1, subs: [{ sub: { slot: 'cockpit', id: 'interior' }, skin: { id: 'interior' } }], original: { kinds: new Uint16Array(1), size: [1, 1, 1], mechanical: () => false }, front: 0, planes: [] }
   const rot = [0, Math.sin(0.4), 0, Math.cos(0.4)]
   const posed = { hero, pos: [100, 20, 300], rot, cell: 0.25, born: { com: [0, 0, 0], size: [195, 58, 80] }, lamps: [0, 0, 0, 1] }
   const near = heroInstance(posed, [64, 0, 256], { cameraDistCells: 120 })
   assert.equal(near.skin, skin)
   assert.equal(near.opaqueGlass, false)
   assert.deepEqual(near.worldMat.slice(12, 15), [36, 20, 44], 'translation is the pose less the origin')
+  const noCabin = heroInstance({ ...posed, hero: { ...hero, subs: undefined } }, [64, 0, 256], { cameraDistCells: 120 })
+  assert.equal(noCabin.skin, skin)
+  assert.equal(noCabin.opaqueGlass, true, 'a closed sleeping mesh car with no cockpit sub-mesh draws smoked opaque glass (#1137)')
   const far = heroInstance(posed, [0, 0, 0], { cameraDistCells: HERO_LOD1_DIST + 1 })
   assert.equal(far.skin, lod1)
   assert.equal(far.opaqueGlass, true)
@@ -58,7 +61,7 @@ test('a street pose goes through the same hero path, with the coarse skin from 2
   assert.deepEqual(parked.lampMask, [0, 0, 0, 0], 'a parked sleeping mesh car has all lamps off')
   assert.equal(parked.strobes, false, 'a parked sleeping mesh car has patrol strobes off')
   assert.equal(selectHeroSkin(hero, { cameraDistCells: 600 }), lod1)
-  assert.deepEqual(heroSubMeshInstances(posed, [0, 0, 0], { cameraDistCells: 120 }), [])
+  assert.deepEqual(heroSubMeshInstances({ ...posed, hero: { ...hero, subs: undefined } }, [0, 0, 0], { cameraDistCells: 120 }), [])
 })
 
 test('wheels are kept for 64 cars, nearest first', () => {

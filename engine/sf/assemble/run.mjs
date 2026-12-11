@@ -19,18 +19,20 @@
 // for meshoptimizer and MikkTSpace (npm packages of engine/, installed by `npm --prefix engine ci`).
 // Times: {out}/times.json keeps each node's last milliseconds across runs, so a run split into groups still sums.
 import { spawnSync } from 'node:child_process'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { assertValidWheelId, isValidWheelId } from '../../page/wheel-pack.ts'
 
 export const HERE = dirname(fileURLToPath(import.meta.url))
 export const LIST = join(HERE, 'nodes.json')
 export const loadList = (path = LIST) => JSON.parse(readFileSync(path, 'utf8'))
 
 const camel = (flag) => flag.replace(/-(\w)/g, (_, c) => c.toUpperCase())
-const DERIVED = ['work', 'gates', 'here']
+const DERIVED = ['work', 'gates', 'here', 'wheelId']
 export const ROUTES = ['uncut', 'twomesh']
 /** The nodes a route runs, in order: a node with no `routes` runs on both. */
 export const routeNodes = (list, route) => (list.nodes ?? []).filter((n) => !n.routes || n.routes.includes(route))
@@ -101,10 +103,17 @@ function routeFaults(list, route, exists) {
       else made.set(p, { node: node.name, when: node.when })
     }
     if (!writes.length) faults.push(`${at}: writes nothing the runner can see`)
+    if ('budgetS' in node && !(typeof node.budgetS === 'number' && node.budgetS > 0)) faults.push(`${at}: budgetS ${node.budgetS} is not a positive number of seconds`)
   }
   return faults
 }
 
+/** The nodes of a route whose last time in `times` ({name: {ms}}, as {out}/times.json keeps them) is over their `budgetS`, as sentences.
+ * When `selected` (a Set of node names) is given, only nodes in `selected` are checked (so `--only`/`--to`/`--from` partial runs don't fail on stale entries of skipped nodes). */
+export function budgetFaults(list, route, times, selected = null) {
+  return routeNodes(list, route).filter((n) => (!selected || selected.has(n.name)) && n.budgetS && times[n.name]?.ms > n.budgetS * 1000)
+    .map((n) => `node ${n.name} took ${(times[n.name].ms / 1000).toFixed(1)} s, over its budget of ${n.budgetS} s (nodes.json budgetS)`)
+}
 /** A node's command, environment and files with every {name} filled in from `vals`; null when its `when` is not given. */
 export function resolveNode(base, vals, tools) {
   if (base.routes && !base.routes.includes(vals.route)) return null   // a node of the other route
@@ -130,7 +139,22 @@ export function resolveNode(base, vals, tools) {
   }
 }
 
-const mtime = (p) => { try { return statSync(p).mtimeMs } catch { return null } }
+const mtime = (p) => {
+  try {
+    const st = statSync(p)
+    if (!st.isDirectory()) return st.mtimeMs
+    let newest = st.mtimeMs
+    for (const name of readdirSync(p)) {
+      try {
+        const f = statSync(join(p, name))
+        if (f.mtimeMs > newest) newest = f.mtimeMs
+      } catch { /* ignore disappearing entry */ }
+    }
+    return newest
+  } catch {
+    return null
+  }
+}
 
 /** Why a node must run, or null when every output is newer than everything it reads. */
 export function staleBecause(r, extra = []) {
@@ -159,7 +183,8 @@ const OPTIONS = {
   'sheet-mesh-views': { type: 'string', description: 'optional: the views the glassless mesh was made from' },
   'key-views': { type: 'string', description: 'the key-colour views (glass magenta, head lamps green, tail lamps blue, markers yellow); turns on the lampmask node, required on the uncut route' },
   'key-mesh-views': { type: 'string', description: 'with --key-views: the views the body was made from (uncut: --views when not given)' },
-  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png is read; no stage reads it): turns on the lampshape node, the tail-lamp shape row of the gate' },
+  'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
+  'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'the reduce route: fast (default) or blender (the old Blender stage)' },
   from: { type: 'string', description: 'start at this node' },
   to: { type: 'string', description: 'stop after this node' },
@@ -194,7 +219,25 @@ function main() {
   const reduce = o.reduce ?? 'fast'
   const choices = list.nodes.find((n) => n.name === 'reduce')?.choices ?? {}
   if (!(reduce in choices)) throw new Error(`--reduce ${reduce} is none of ${Object.keys(choices).join(', ')}`)
-  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route }
+  const GENERIC_OUT = new Set(['out', 'output', 'dist', 'build', 'car', 'work'])
+  const toSlug = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '_').replace(/^[_-]+|[_-]+$/g, '').slice(0, 64)
+  let wheelId
+  if (o['wheel-id']) {
+    wheelId = assertValidWheelId(toSlug(o['wheel-id']))
+  } else if (process.env.VW_WHEEL_ID) {
+    const envSlug = toSlug(process.env.VW_WHEEL_ID)
+    wheelId = isValidWheelId(envSlug) ? envSlug : `wheel_${createHash('sha256').update(out).digest('hex').slice(0, 8)}`
+  } else {
+    const baseSlug = toSlug(basename(out))
+    const parentSlug = toSlug(basename(dirname(out)))
+    const candidate = !GENERIC_OUT.has(baseSlug) && isValidWheelId(baseSlug)
+      ? baseSlug
+      : (!GENERIC_OUT.has(parentSlug) && isValidWheelId(parentSlug)
+        ? parentSlug
+        : `wheel_${createHash('sha256').update(out).digest('hex').slice(0, 8)}`)
+    wheelId = candidate
+  }
+  const vals = { out, work, gates, here: HERE, lengthMm, reduce, route, wheelId }
   for (const k of ['body', 'glass', 'views', 'baseline', 'sheet-with-glass', 'sheet-no-glass', 'sheet-mesh-views', 'key-views', 'key-mesh-views', 'ref-views']) {
     if (!o[k]) continue
     const p = resolve(o[k])
@@ -229,7 +272,9 @@ function main() {
     if (i < from || i > to || (only && !only.has(node.name))) continue
     const r = resolveNode(node, vals, tools)
     if (!r) { console.log(`  ${node.name.padEnd(12)} off       (needs --${node.when.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)})`); continue }
-    const why = o.force ? 'forced' : staleBecause(r, [argsPath])
+    const prevMs = times[node.name]?.ms
+    const overBudget = node.budgetS != null && prevMs != null && prevMs > node.budgetS * 1000
+    const why = o.force ? 'forced' : overBudget ? `previous run ${(prevMs / 1000).toFixed(1)} s exceeded ${node.budgetS} s budget` : staleBecause(r, [argsPath])
     if (!why) { skipped++; console.log(`  ${node.name.padEnd(12)} fresh`); continue }
     if (node.name === 'manifest') {   // what manifest reads as seconds per stage: the nodes' last times, taken now
       writeFileSync(join(work, 'stages.json'), JSON.stringify(Object.fromEntries(Object.entries(times).map(([k, v]) => [`${k}_ms`, v.ms]))) + '\n')
@@ -254,7 +299,10 @@ function main() {
     ran++
     console.log(`  ${node.name.padEnd(12)} ${String(ms).padStart(7)} ms   (${why})`)
   }
+  const selected = new Set(nodes.filter((node, i) => !(i < from || i > to || (only && !only.has(node.name)))).map((n) => n.name))
   const total = Object.values(times).reduce((a, t) => a + t.ms, 0)
+  const over = budgetFaults(list, route, times, selected)
+  if (over.length) throw new Error(`over budget (the car is built; the stage is too slow):\n  ${over.join('\n  ')}`)
   console.log(`ran ${ran}, skipped ${skipped} in ${Date.now() - t0} ms; last full times sum to ${total} ms (${timesPath})`)
   console.log(`car: ${join(out, 'car.glb')}  manifest: ${join(out, 'car.json')}  gates: ${join(out, 'gate.json')}, ${join(out, 'wheelgate.json')}, ${gates}/`)
 }

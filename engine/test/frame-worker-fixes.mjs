@@ -13,6 +13,7 @@ import * as editsMod from '../page/edits.ts'
 import * as toldMod from '../page/told.ts'
 import { car, living, setFineCarLoader } from '../page/living.ts'
 import { person } from '../page/person.ts'
+import { things } from '../page/things.ts'
 
 const { fits, read } = toldMod
 
@@ -541,12 +542,23 @@ const treeWords = (n) => {
 }
 
 // ── F4: { forget } still waits for a jump's tiles, so what a reset spawns after it stands on loaded ground ──
-await check('F4: mover.ts { forget } waits for the tiles of a jump before later asks run', async () => {
+await check('F4: mover.ts waits for terrain after a jump and before recovery placement', async () => {
   const res = runFreshWorkerProbe(`
     import { readdirSync, readFileSync } from 'node:fs'
     const wasmBytes = readFileSync('./page/core.wasm')
     const listeners = []
     const posted = []
+    let stagedLoads = 0
+    const instantiateStreaming = WebAssembly.instantiateStreaming.bind(WebAssembly)
+    WebAssembly.instantiateStreaming = async (...args) => {
+      const result = await instantiateStreaming(...args)
+      const core = result.instance.exports
+      return { ...result, instance: { exports: { ...core, bay_load_staged() {
+        stagedLoads++
+        return core.bay_load_staged()
+      } } } }
+    }
+    const makePack = ${makeBayPack.toString()}
     globalThis.self = {
       onmessage: null,
       addEventListener(t, fn) { if (t === 'message') listeners.push(fn) },
@@ -565,8 +577,8 @@ await check('F4: mover.ts { forget } waits for the tiles of a jump before later 
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = (m) => {
       const { id, key } = m.data
-      if (key.startsWith('20_') || key.startsWith('19_') || key.startsWith('21_')) {
-        setTimeout(() => port1.postMessage({ id, body: null }), 300)
+      if (/^(19|20|21|29|30)_/.test(key)) {
+        setTimeout(() => port1.postMessage({ id, body: key === '30_30' ? makePack(75000, 75000).buffer : null }), 300)
         return
       }
       port1.postMessage({ id, body: null })
@@ -593,11 +605,18 @@ await check('F4: mover.ts { forget } waits for the tiles of a jump before later 
     dispatch({ ball: { from: [50000, 200, 50000], speed: [0, 0, 0], radius: 3, kind: 12 }, age: 2 })
     await wait(() => posted.some((m) => m.words))
     const waited = Date.now() - t0
+    const { stageRecoveryGround } = await import('./page/main/recovery.ts')
+    const landingAt = Date.now()
+    const release = await stageRecoveryGround({ postMessage: dispatch }, 75000, 75000, 4)
+    const landingWait = Date.now() - landingAt
+    release?.()
     port1.close()
-    console.log(JSON.stringify({ waited }))
+    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release, stagedLoads }))
     process.exit(0)
   `)
   assert.ok(res.waited >= 250, `the ball after forget waited for the jump's tiles (${res.waited} ms of 300)`)
+  assert.ok(res.landingReady && res.landingWait >= 250, `recovery waited for its tiles (${res.landingWait} ms of 300)`)
+  assert.equal(res.stagedLoads, 1, 'recovery loads candidate terrain without moving the edit-pruning focus')
 })
 
 // ── D5: world.take() defers pool.give() until flush() writes topBuffer, and flush() is public ─
@@ -845,6 +864,25 @@ await check('D12: person.ts walk(false) resets waiting and main.ts handles shado
     me.frame(1 / 60)
     assert.equal(sent.filter((a) => a.walk && a.tick !== undefined).length, 1, 'after walk(false)->walk(true), waiting is cleared and steps resume')
     assert.ok(physicsBridgeSource.includes('loseShadow(') && physicsBridgeSource.includes('silent(shadow) > moverPatience'), 'physics-bridge.ts watches and recovers shadow worker')
+    // Recovery can queue a figure behind the mover's 3 s terrain wait. Retrying before
+    // that request is processed would spawn two bodies at the same pose.
+    me.walk(false)
+    sent.length = 0
+    let now = 100
+    const oldNow = Object.getOwnPropertyDescriptor(performance, 'now')
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => now })
+    try {
+      me.walk(true, true)
+      now += 3000
+      me.frame(1 / 60)
+      assert.equal(sent.filter((a) => a.figure).length, 1, 'a terrain jump gets its full wait before figure retry')
+      now += 1100
+      me.frame(1 / 60)
+      assert.equal(sent.filter((a) => a.figure).length, 2, 'a silent figure worker still gets a retry')
+    } finally {
+      if (oldNow) Object.defineProperty(performance, 'now', oldNow)
+      else delete performance.now
+    }
   } finally {
     globalThis.matchMedia = origMatch
   }
@@ -1093,7 +1131,9 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     const controls = { scheme: 'drive', motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [] }, seats: [[19.5, -2.2, 5.5]], size: [42, 10, 18], eye: [19, 10, 5.5], bare: { seats: [[19.5, -5.2, 5.5]], eye: [19, 7, 5.5] }, fine: [{ size: [2, 2, 2], per: 4, low: [0, 0, 0], kept: 'a'.repeat(64) }] }
     let onliving = null
     const world = { base: '', fetch: async () => { lookFetches++; return { ok: true, arrayBuffer: async () => new Uint16Array(8).fill(12).buffer } }, drive() {}, ride() {}, set onliving(f) { onliving = f } }
-    const joiner = living(needs({ world, made: () => ({ all: new Map([['car-1', { name: 'car', box: [690, 155, 4050, 732, 165, 4068], controls }]]) }) }))
+    const records = things()
+    records.heard({ thing: { id: 'car-1', name: 'car', controls }, box: [690, 155, 4050, 732, 165, 4068], edit: [1, 0] }, false)
+    const joiner = living(needs({ world, made: () => records }))
     pieces.set(21, piece(21, 640))
     joiner.heard({ words: new Uint32Array(0) }, told({ born: [born(21, 900, false), born(21, 640, true)] }))
     onliving({ thing: 'car-1', body: 21 })

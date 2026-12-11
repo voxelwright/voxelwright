@@ -47,7 +47,7 @@ our code where it is wrong and change this file. What does not bend: float spaci
 - **Time.** 16-sample Halton(2, 3) jitter on the march only. Motion vectors are camera-only; anything drawn by
   raster in front of the march gets the sentinel `(2, 2)` and skips TAA history. GI, SVGF, ReSTIR, clouds and froxels
   each keep their own history; GTAO keeps none and relies on TAA.
-- **What runs.** Graphics preset is selected before boot via `detectQualityTier` (`igpu` -> `min`, `phone` -> `med`, `ultra` -> `ultra`, `tablet`/`desktop`/`xr` -> `high`) and can be switched live across `min | med | high | ultra | custom` + `Auto-detect` (`perf-mode.ts` `QUALITY_SPECS`). `min` (`igpu` default) caps the backing canvas at 720p pixel count (921,600 px), uses 512 sun maps and 64 px env probes, disables GI, ReSTIR, GTAO, clouds, froxels, dynamic shadows, sparse visibility, motion blur and TSR, keeps see-through glass with sky/Fresnel reflections, and enables `FAST_SHADE` (compiling out micro-bevel normals, soft sun PCF, legacy openness AO, SSS, and inline secondary reflection traces) with `1.75` march detail. `med` enables TSR, GTAO, clouds, 512 dynamic shadows and `80x48x32` froxels without GI/ReSTIR. `high` adds GI, ReSTIR, sparse vis, split reflections, 1024 dynamic shadows and `120x68x48` froxels; `ultra` raises dynamic shadows to 2048, env probes to 256 px, `minRenderScale` to `0.67`, `160x90x64` froxels and `taaMeta`. Built but unused by the page: GI's demand passes and specular, `evalClusterLightGGX` (`skySh` L2 irradiance is now sampled in `march-shade.ts` via `skyShIrr`).
+- **What runs.** Graphics preset is selected before boot via `detectQualityTier` (`igpu` -> `min`, `phone` -> `med`, `ultra` -> `ultra`, `tablet`/`desktop`/`xr` -> `high`) and can be switched live across `min | med | high | ultra | custom` + `Auto-detect` (`perf-mode.ts` `QUALITY_SPECS`). `min` (`igpu` default) caps the backing canvas at 480,000 px (`QUALITY_SPECS.min.maxCanvasPixels`; `igpu` tier cap remains 921,600 px for higher presets), uses 512 sun maps and 64 px env probes, disables GI, ReSTIR, GTAO, clouds, froxels, dynamic shadows, sparse visibility, decorative grass, motion blur and TSR, caps local lights to 20 (`fastShadeClusterLights`), keeps see-through glass with sky/Fresnel reflections, and enables `FAST_SHADE` (128 primary raymarch steps, compiling out micro-bevel normals, soft sun PCF, legacy openness AO, SSS, cluster gobos, procedural asphalt noise, local-light specular, and inline secondary reflection traces) with `2.25` march detail and `2.0` far-model detail cutoff (#941). `med` enables TSR, GTAO, clouds, 512 dynamic shadows and `80x48x32` froxels without GI/ReSTIR. `high` adds GI, ReSTIR, sparse vis, split reflections, 1024 dynamic shadows and `120x68x48` froxels; `ultra` raises dynamic shadows to 2048, env probes to 256 px, `minRenderScale` to `0.67`, `160x90x64` froxels and `taaMeta`. Built but unused by the page: GI's demand passes and its per-pixel specular (`sampleSpecularGI`; its cone `giSpecCone` does light the skinned characters' ambient probes, `characters.ts` `recordGiProbe`, #1066), `evalClusterLightGGX` (`skySh` L2 irradiance is now sampled in `march-shade.ts` via `skyShIrr`).
 
 ## Rules
 
@@ -158,6 +158,14 @@ our code where it is wrong and change this file. What does not bend: float spaci
     Filament) and cap `D·Vis` at 16; glass is 0.05 and the sea 0.06. *Broken:* windows and wet roads sparkle at a
     distance or lose their gleam entirely. *Spot:* low roughness on materials seen at grazing angles far away,
     with no widening of the lobe by pixel footprint. *Does not apply:* surfaces near the eye.
+    *Normal maps on gloss* (#976): a clear coat mirrors the map's own steps. An 8-bit code is 0.45 deg and a car door
+    turns 0.01 to 0.05 deg/mm, so one code moves a reflection line 10 to 45 mm: the generated cars' zigzag reflections.
+    Their map is baked in the frame the page decodes in (`vertexTangentFrames`, interpolated T, B, N, not
+    re-orthonormalised), at 16 bits and <= 2.0 mm/texel (4096 px on a full car), with 2 x 2 layout-cast footprint
+    supersampling where normals turn fast and a 1-ring UV chart border gutter extrapolated into the source surface
+    (`engine/sf/assemble/normalbake.py`); `husk-pack.mjs` packs it as 12-bit octahedral (4 B/texel `rg16float` on GPU,
+    area-weighted mips, fold-safe 3D trilinear `nrmOctSample` in `engine/page/normal-oct.ts` so filtering never crosses
+    the lower-hemisphere fold).
 
 13. **Many lights: one falloff, one BRDF, everywhere.** Karis's windowed inverse square
     `saturate(1 − (d/R)⁴)² / (d² + 1)` keeps a light's brightness when its radius changes and was "likely the largest

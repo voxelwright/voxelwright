@@ -11,6 +11,9 @@ Verified with rustc and cargo 1.96.1 (edition 2024), Node 25.1, Chrome 158 and S
 M1 Pro. Primary sources: the Rust reference's `extern "C"` and `no_mangle` rules, the
 WebAssembly JS API, and the probes below.
 
+The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, one dependency), built by the same
+`core/build.mjs` into `page/brotli.wasm`: see [brotli-decoder](../brotli-decoder/SKILL.md).
+
 ## Toolchain
 
 - `rustup target add wasm32-unknown-unknown` is the only required toolchain addition. No
@@ -28,8 +31,8 @@ WebAssembly JS API, and the probes below.
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
 - Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`, `strip = true`; `fast-wasm` inherits it with `opt-level 2`,
   no LTO, 16 codegen units and incremental builds (the wasm is a little bigger and slower; same code, same panic mode).
-- Layouts shared with TypeScript (`RoomSignature`, `PathSignature`, `Deform`, BVH and cluster-light structs) are locked by
-  `core/src/abi_check.rs` (an exported JSON table) and `test/ffi-abi.mjs`; the two Rust/JS mirrors by `test/wasm-parity.mjs`. With SF packs, heroes,
+- Layouts shared with TypeScript (`RoomSignature`, `PathSignature`, `CrashImpact`/`CrashWheel`/`CrashRig`/`LivingDamage`, BVH and cluster-light structs) are locked by
+  `core/src/abi_check.rs` (an exported JSON table) and `test/ffi-abi.mjs`; the remaining Rust/JS mirror (`car-sculpt.ts`/`fine.rs`) by `test/wasm-parity.mjs`. With SF packs, heroes,
   living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
 
 ## How it is called

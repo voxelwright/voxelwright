@@ -1,6 +1,7 @@
 # Zebra (reflection-line) check for a car GLB (#976). Measures how far reflection lines on paint and glass stray from a
 # smooth curve, from the mesh's shading normals (vertex normals, plus its normal map unless --no-nmap).
 #   python -I zebra.py <car.glb> <tag> <out dir> [--no-nmap] [--control] [--views side,front34] [--wheels <wheels.json>] [--wells <wells/car.json>]
+#                      [--frame-of <glb>]   (cameras and tyres placed from that GLB's bounds: the source seen along the car's rays)
 # --wells: the car's front end (wells.py's front_is) points the views and stands the tyres; without it FRONT (env, default x>0) does.
 # --wheels: the game's tyres (wheels.json's default radius, width and centre per wheel, as render5.py stands them) go into the scene as
 #   plain cylinders that hide what is behind them and are never paint (#976). The body has no wheels: without them the empty arches'
@@ -10,8 +11,8 @@
 #   the welded mesh) and drop the normal map: the analytically smooth reference a person sees as clean.
 # Rules (same for every car; nothing hand-marked):
 #   paint  = base colour within 0.15 (RGB) of the body's dominant colour (mode of an 8-level histogram over all views);
-#   glass  = nodes named pane*; if a car has none, dark (lum < .55) grey non-paint (chroma < .12) pixels above half height that do not
-#            face up (|n.up| < .9), in connected pieces of at least 0.04 m2;
+#   glass  = nodes named pane*, or texels with extras.maskTexture R >= 0.5 (uncut cars after lampmask); if a car has neither,
+#            dark (lum < .55) grey non-paint (chroma < .12) pixels above half height that do not face up (|n.up| < .9), in >= 0.04 m2 pieces;
 #   excluded = within 8 mm of anything not in the region, of a depth jump (silhouette, edge, gap), or of a crease (normals
 #            10 mm apart differ by more than 15 deg: character lines, handles, gaps, edges); pieces under 100 x 100 mm skipped.
 #   fit    = local quadratic of the normal field over a 200 mm box on the car, inside each piece; the wobble is the angle
@@ -25,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
 from scipy import ndimage, sparse
 from PIL import Image
-import glbx
+import glbx, frames
 
 LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
 CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
@@ -49,16 +50,9 @@ def smooth_normals(part, rounds=100):
     part['nrm'] = n[w]; part['nmap'] = None
 
 def tangents(part):
-    pos, idx, uv, n = part['pos'], part['idx'], part['uv'].copy(), part['nrm']; uv[:, 1] = 1 - uv[:, 1]  # GL v up
-    e1 = pos[idx[:, 1]] - pos[idx[:, 0]]; e2 = pos[idx[:, 2]] - pos[idx[:, 0]]
-    d1 = uv[idx[:, 1]] - uv[idx[:, 0]]; d2 = uv[idx[:, 2]] - uv[idx[:, 0]]
-    det = d1[:, 0] * d2[:, 1] - d2[:, 0] * d1[:, 1]; r = np.where(np.abs(det) > 1e-20, 1 / np.where(det == 0, 1, det), 0)[:, None]
-    T = (e1 * d2[:, 1:2] - e2 * d1[:, 1:2]) * r; Bt = (e2 * d1[:, 0:1] - e1 * d2[:, 0:1]) * r
-    vt = np.zeros_like(pos); vb = np.zeros_like(pos)
-    for k in range(3): np.add.at(vt, idx[:, k], T); np.add.at(vb, idx[:, k], Bt)
-    vt -= n * (vt * n).sum(1, keepdims=True); vt /= np.linalg.norm(vt, axis=1, keepdims=True).clip(1e-12)
-    part['ftan'] = T / np.linalg.norm(T, axis=1, keepdims=True).clip(1e-20); part['fbt'] = Bt
-    part['tan'] = vt; part['tsign'] = np.where((np.cross(n, vt) * vb).sum(1) < 0, -1.0, 1.0)
+    """The game's per-vertex tangent frame (frames.py: the engine's own vertexTangentFrames, which husk-pack ships), so the gates
+    decode a normal map exactly as the page does (#976). Sets part['tan'] and part['bit'] (unit, per vertex)."""
+    part['tan'], part['bit'] = frames.vertex_frames(part['pos'], part['nrm'], part['uv'], part['idx'])
 
 def sample(img, uv, bilinear=True):
     H, W = img.shape[:2]; x = (uv[:, 0] % 1) * W - 0.5; y = (uv[:, 1] % 1) * H - 0.5
@@ -67,8 +61,11 @@ def sample(img, uv, bilinear=True):
     g = lambda yy, xx: img[np.clip(yy, 0, H - 1), np.clip(xx, 0, W - 1)]
     return (g(y0, x0) * (1 - fx) + g(y0, x0 + 1) * fx) * (1 - fy) + (g(y0 + 1, x0) * (1 - fx) + g(y0 + 1, x0 + 1) * fx) * fy
 
+def _body_parts(parts):
+    return [p for p in parts if not any(s in p['name'].lower() for s in ('wheel', 'cabin', 'cylinder'))]
+
 def load(path, control, use_nmap):
-    parts = [p for p in glbx.read(path) if not any(s in p['name'].lower() for s in ('wheel', 'cabin', 'cylinder'))]
+    parts = _body_parts(glbx.read(path))
     for p in parts:
         if 'nrm' not in p or control: smooth_normals(p, 1000 if control else 0)
         if not use_nmap: p['nmap'] = None
@@ -133,9 +130,9 @@ def scene_of(parts, wheels, lo, hi, MM, front):
 
 def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
-    vertex tangent frame. Returns per-pixel N (shading normal, facing the eye), C (base colour), G (glass part), P (hit point),
-    valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture as the game does (zebra's own paint test
-    reads the nearest texel)."""
+    vertex tangent frame, flipped only on geometric back-faces (matching @builtin(front_facing)). Returns per-pixel N (shading normal),
+    C (base colour), G (glass part), P (hit point), valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture
+    as the game does (zebra's own paint test reads the nearest texel)."""
     H, W = D.shape[:2]
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
@@ -148,17 +145,22 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
         tri = p['idx'][prim[sel]]; b1 = bu[sel, 0:1]; b2 = bu[sel, 1:2]; b0 = 1 - b1 - b2
         n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+        # Double-sided back-face flip follows the triangle's geometric winding (matching @builtin(front_facing) in
+        # oracle-glb.ts), never the post-map normal: a normal map tilting a grazing pixel past 90 deg from the eye
+        # must not flip it 180 deg.
+        fn = np.cross(p['pos'][tri[:, 1]] - p['pos'][tri[:, 0]], p['pos'][tri[:, 2]] - p['pos'][tri[:, 0]])
+        flip = (fn * Dv[sel]).sum(1) > 0
         if 'uv' in p:
             uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
             C[sel] = sample(p['col'], uv, bilinear_colour) * p['colf'][:3] if p['col'] is not None else p['colf'][:3]
-            if p.get('nmap') is not None:
-                t = p['tan'][tri[:, 0]] * b0 + p['tan'][tri[:, 1]] * b1 + p['tan'][tri[:, 2]] * b2
-                if os.environ.get('ZEBRA_TANGENT') == 'face': t = p['ftan'][prim[sel]].copy()  # diagnostic: per-face frame
-                t -= n * (t * n).sum(1, keepdims=True); t /= np.linalg.norm(t, axis=1, keepdims=True).clip(1e-12)
-                bt = np.cross(n, t) * p['tsign'][tri[:, 0], None]; tn = sample(p['nmap'], uv) * 2 - 1
-                n = t * tn[:, 0:1] + bt * tn[:, 1:2] + n * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
+            if p.get('nmap') is not None:   # oracle-glb.ts: T, B and N interpolated as they are (not re-orthonormalised), then normalised
+                I = lambda a: a[tri[:, 0]] * b0 + a[tri[:, 1]] * b1 + a[tri[:, 2]] * b2
+                tn = sample(p['nmap'], uv) * 2 - 1
+                n = I(p['tan']) * tn[:, 0:1] + I(p['bit']) * tn[:, 1:2] + I(p['nrm']) * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         else: C[sel] = p['colf'][:3]
-        flip = (n * Dv[sel]).sum(1) > 0; n[flip] *= -1; N[sel] = n; G[sel] = p['glass']
+        n[flip] *= -1; N[sel] = n
+        if p['glass']: G[sel] = True
+        elif 'uv' in p and p.get('mask') is not None: G[sel] = sample(p['mask'], uv, False)[:, 0] >= 0.5
     for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
         sel = valid & (gidh == len(parts) + k)
         if not sel.any(): continue
@@ -167,19 +169,25 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False):
     return dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
                 valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
 
-def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None):
+def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None, frame_of=None, glass_from=None):
     t0 = time.time(); os.makedirs(out, exist_ok=True); front = json.load(open(wells))['front_is'] if wells else FRONT
     if front not in ('x>0', 'x<0'): raise ValueError(f'zebra: front {front!r} is neither x>0 nor x<0')
     parts = load(path, control, use_nmap)
-    allp = np.concatenate([p['pos'] for p in parts]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
+    # frame_of: another GLB whose bounds place the cameras and tyres, so two meshes of one car (the faired source and the game
+    # car) are seen along the same rays and crease.py can compare them pixel by pixel.
+    allp = np.concatenate([p['pos'] for p in (_body_parts(glbx.read(frame_of, images=False)) if frame_of else parts)]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
     scene, tyre = scene_of(parts, wheels, lo, hi, MM, front)
     VW = views_of(lo, hi, front); per = {}
     for vname in views: per[vname] = shade(parts, scene, tyre, *rays(*VW[vname]))
+    # Borrowed glass mask (--glass-from): apply BEFORE dominant paint colour and paint mask so glass never votes as paint on dark cars.
+    if glass_from:
+        for vname, v in per.items(): v['G'] = v['valid'] & np.load(f'{glass_from}-{vname}.npz')['glass'].astype(bool)
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
-    paint_col = cols[key == mode].mean(0); has_panes = any(p['glass'] for p in parts)
+    paint_col = cols[key == mode].mean(0); has_glass = bool(glass_from) or any(p['glass'] or p.get('mask') is not None for p in parts)
     res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
+           'glass_source': 'from' if glass_from else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
     up = np.array([0, 1.0, 0])
     for vname, v in per.items():
@@ -197,7 +205,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
             crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
         lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
         paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
-        if has_panes: glass = valid & v['G']
+        if has_glass: glass = valid & v['G']
         else:
             g0 = valid & ~v['T'] & (lum < 0.55) & ~paint & (chroma < 0.12) & (hgt > 0.5) & (np.abs((N * up).sum(-1)) < 0.9)
             lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
@@ -242,7 +250,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
             zeb[vis] = np.where(stripe[vis, None], 0.95, 0.04) * np.where(meas[vis, None], 1.0, 0.55) + np.where(meas[vis, None], 0, 0.2)
             heat[meas] = ang[meas]; measured_all |= meas
         res['views'][vname] = vout
-        np.savez_compressed(f'{out}/n-{tag}-{vname}.npz', N=N.astype(np.float16), paint=paint, valid=valid, mmpx=mmpx)  # for crease.py
+        np.savez_compressed(f'{out}/n-{tag}-{vname}.npz', N=N.astype(np.float16), paint=paint, glass=glass, valid=valid, mmpx=mmpx)  # for crease.py / sourceref
         Image.fromarray((np.clip(zeb, 0, 1) * 255).astype(np.uint8)).save(f'{out}/zebra-{tag}-{vname}.png')
         hm = np.clip(heat / 2.0, 0, 1); hv = np.stack([hm, 1 - np.abs(hm - 0.5) * 2, 1 - hm], -1) * measured_all[..., None]
         hv[~measured_all & valid] = 0.2
@@ -257,4 +265,6 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
 if __name__ == '__main__':
     a = sys.argv[1:]; vs = next((a[i + 1] for i, x in enumerate(a) if x == '--views'), 'side,front34').split(',')
     wp = a[a.index('--wheels') + 1] if '--wheels' in a else None; wl = a[a.index('--wells') + 1] if '--wells' in a else None
-    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl)
+    fo = a[a.index('--frame-of') + 1] if '--frame-of' in a else None
+    gf = a[a.index('--glass-from') + 1] if '--glass-from' in a else None
+    run(a[0], a[1], a[2], control='--control' in a, use_nmap='--no-nmap' not in a, views=vs, wheels=wp, wells=wl, frame_of=fo, glass_from=gf)

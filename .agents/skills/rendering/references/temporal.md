@@ -48,9 +48,9 @@ that wrongness to live: TAA, GI's clipmap and SVGF, ReSTIR's reservoirs, the clo
   and AABB in both `cs_prepare` and `cs_resolve`, scales γ dynamically from `1.28` (`1.48` when luma-locked) down to
   `0.78` in motion, tightens under high `surfaceAux` albedo variance or `surfReactive`, drops to `0.30` on depth/plane
   disocclusion, and pads bounds by `clipEps = vec3f(5e-4, 1.5e-3, 1.5e-3)` so `rgba16float` quantization on collinear
-  neutral hues cannot collapse `clipTowardMu` `t -> 0`. Under 1:1 native mode, `main.ts` defers `froxelFog.apply` onto
-  TSR's post-remodulate output (`sharpView`) so `taa.ts` accumulates clean demodulated irradiance (`color / max(albedo, 0.25)`)
-  even when volumetric froxel fog is active.
+  neutral hues cannot collapse `clipTowardMu` `t -> 0`. Only unjittered 1:1 frames (`usesNativeDemod` in `taa-config.ts`, #1129)
+  run irradiance demodulation (`color / max(albedo, 0.25)`) and defer `froxelFog.apply` onto TSR's post-remodulate output;
+  live jittered TSR Native resolves through the `prepared` path so Halton jitter anti-aliases checkered floors and brick edges instead of strobing single-sample jittered `surfaceAux`.
 - Tone-mapped weights. Karis weights samples by `1 / (1 + luma)`; it "Maintains chroma" and, applied before post,
   gives "No more flickering bloom". Ours resolves in that space.
 - Work per render texel once, not per output pixel (#704). The resolve's inputs are render-size, so every output

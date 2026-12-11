@@ -121,13 +121,21 @@ def build(name, archive, sources, dest):
                         **segment,
                         "kind": tags.get("footway", typ),
                         "markings": tags.get("crossing:markings", tags.get("crossing")),
+                        "bridge": tags.get("bridge", "no"),
+                        "tunnel": tags.get("tunnel", "no"),
                     }
                 )
             if closed:
                 total = tags.get("lanes", "")
                 one = tags.get("oneway", "no") in ("yes", "true", "1", "-1")
                 graph["closed"].append(
-                    {**segment, "highway": typ, "lanes": int(total) if total.isdigit() else 1 if one else 2}
+                    {
+                        **segment,
+                        "highway": typ,
+                        "lanes": int(total) if total.isdigit() else 1 if one else 2,
+                        "bridge": tags.get("bridge", "no"),
+                        "tunnel": tags.get("tunnel", "no"),
+                    }
                 )
             if not road:
                 continue

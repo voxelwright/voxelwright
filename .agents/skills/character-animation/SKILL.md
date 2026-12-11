@@ -1,0 +1,74 @@
+---
+name: character-animation
+description: "Autonomous skeletal animation pipeline for Voxelwright characters: real-clip-only rule (never hand-code full-body procedural poses), single donor rig (style-c.chr) + runtime retargeting (character-borrow.ts), Tier 1 Mixamo mocap & Tier 2 Colab HY-Motion 1.0 sourcing, Just Add Z motion_check fitting, and character-pack.mjs packing. Load before changing engine/page/character-*.ts, engine/sf/character-*.mjs, tools/animation-colab/, or adding/modifying character clips."
+---
+
+# Character animation pipeline
+
+Real skeletal clips only, authored once onto the single donor rig (`engine/sf/characters/style-c.chr`), verified visually and numerically in Just Add Z, and retargeted at runtime across the entire 22-character cast.
+
+## Hard rules
+
+1. **Real clips only (owner, 2026-12-10):** **Never hand-code full-body procedural poses or quaternion animations in TypeScript.**
+2. **Micro-layering limit:** Procedural adjustments in `engine/page/character-anim.ts` are strictly limited to small offsets layered over real clips:
+   - Ground slope pitch / pelvis lean
+   - Aim pitch and head look-at
+   - Idle rate / start-phase stagger (`CrowdVariety`)
+   - Slight weapon recoil kick
+3. **Machine boundary (strict):** Autonomous browser/desktop interaction on Mixamo is approved **only on non-MacBook machines** (`knz-omarchy` / `steamdeck`). **NEVER use the owner's MacBook browser or desktop.**
+
+## Single donor rig architecture
+
+- Every shipped character (`engine/sf/characters/*.chr`, 22 packs total) uses a Mixamo T-pose skeleton normalized to `1.76 m` (`17.6` cells), facing `-Z`, feet grounded at `Y = 0` (`engine/page/character-format.ts`).
+- `engine/sf/characters/style-c.chr` (packed from `Voxelwright Style C - Combat Animation Master.glb`) is the canonical animation donor pack.
+- `engine/page/character-borrow.ts` (`borrowClips`, `retargetClip`, `BORROWED_CLIPS`) samples donor clips at `30` fps and retargets each bone delta in model space (`world * bindWorld^-1`, hips path scaled by `standHipYCells` ratio) onto the 21 other packs at runtime.
+- Adding a clip once to `style-c.chr` and listing its `CanonicalClipKey` in `BORROWED_CLIPS` automatically fills that slot for every pack that does not already carry its own clip for that key, except where the rig cannot wear it (`canBorrow` in `character-borrow.ts`: a pack whose wrist joints are outside its hands is never lent `phoneRead`, #1293; every shipped pack passes since the bodega clerk was re-rigged, #1319). Packs that already embed a clip for an existing slot (for example `npc-s01-sfpd-patrol`'s `walk` alias in `engine/sf/characters/manifest.json`) keep their own clip unless those packs are also re-packed or that slot is removed from them. The pack chosen as the player's avatar gets no *new* clips while it is selected (`stepBorrow` in `engine/page/characters.ts` skips it), though clips lent to it before it was selected stay on it until it is re-packed; do not rely on that, and pack every clip a non-`style-c` avatar needs into it.
+- `style-c` is not the only donor: `donorSlugs` also lends from the courier pack and `residentRoster[0]`, using whichever donors have loaded. If one of those loads before `style-c`, any slot it fills keeps its clip after `style-c` arrives, because `borrowKeys` skips slots that already have an alias. The same holds for the rest of the session if `style-c` fails to load (`failedDonors` is not retried). So a new `style-c` clip is not guaranteed to be the one played for a slot the courier or first resident also carries.
+
+## Autonomous clip sourcing (Tier 1 -> Tier 2)
+
+Choose the lowest-friction source that covers the action cleanly:
+
+### Tier 1 — Mixamo optical mocap (standard locomotion & reactions)
+
+Use Mixamo first for standard human actions: strafe left/right, walk/run backwards, crouch idle/walk, shoulder bump, door open, seated driving, combat aim/fire/reload, vault, and get-up.
+
+1. On a **non-MacBook** Linux/desktop host (`knz-omarchy` or `steamdeck`), open Mixamo in the browser, select a standard Mixamo humanoid rig, search the clip, check **In Place** for locomotion loops, and download `.fbx` (`30` fps, With or Without Skin).
+2. Save downloaded `.fbx` files into `~/.local/share/just-add-z/inbox/`.
+
+### Tier 2 — Tencent HY-Motion 1.0 on Google Colab GPU (bespoke actions)
+
+When Mixamo lacks a specific action or transition (for example `"open car door and sit down"`), generate a `30` fps skeletal motion via Colab GPU (`Tencent-Hunyuan/HY-Motion-1.0`, owner-approved Colab spend via `/home/pasha_knz/.local/bin/colab`):
+
+```sh
+node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --dry-run
+node tools/animation-colab/generate_motion.mjs --prompt "open car door and sit down" --name car-enter --duration 3.0 --gpu L4
+```
+
+`generate_motion.mjs` executes `tools/animation-colab/hymotion_colab.py` on an ephemeral Colab GPU session, retargets SMPL-H 22-joint rotations to Mixamo bone names (`.bvh` by default, or `.fbx`), downloads the result into `~/.local/share/just-add-z/inbox/`, and stops the Colab session cleanly.
+
+## Fitting, `motion_check`, and packing
+
+Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP server on `http://127.0.0.1:8765`, data directory `~/.local/share/just-add-z`).
+
+1. **Load the Style C master rig:**
+   - `load` with `path: "~/.local/share/just-add-z/exports/Voxelwright Style C - Combat Animation Master.glb"` and `as: "model"` (also check `~/.local/share/just-add-z/inbox/` if not yet exported).
+2. **Attach each new clip:**
+   - `load` with `path: "~/.local/share/just-add-z/inbox/<clip-file>"` and `as: "animation"` (accepts `.fbx` or `.bvh`; Just Add Z fits the motion to the character's bones and floor).
+3. **Strip root travel on locomotion clips:**
+   - Run `in_place` with `{ clip: "<clipName>", on: true }` for any looping locomotion clip (`idle`, `walk`, `run`, `sprint`, `crouch`, `crouchWalk`, strafe, backward walk/run).
+4. **Run `motion_check` and visually inspect the contact sheet:**
+   - Call `motion_check` (`{ clips: ["<clipName>"] }`) and **open/read the returned `picture` PNG (`check.png`)** before accepting any clip.
+   - Verify verdict `"clean"`, zero foot float/tilt/under-floor on weight-bearing frames, zero feet crossing, and zero hand-through-torso red-dot clusters.
+   - If a clip fails (`"fix"`), remove it with `remove_clip { clip: "<clipName>" }` and retry with another Mixamo take/arm-space or HY-Motion `--seed` / prompt phrasing.
+5. **Export `.glb` from Just Add Z:**
+   - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
+6. **Pack into `style-c.chr`:**
+   ```sh
+   node engine/sf/character-pack.mjs --latest --name style-c --ship
+   ```
+   Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and always keep `--name style-c` when the exported filename differs so `character-pack.mjs` writes `style-c.chr` rather than deriving a slug from the master filename.
+7. **Register new canonical clip aliases (when adding a new slot):**
+   - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.
+   - Add the key to `BORROWED_CLIPS` in `engine/page/character-borrow.ts` so all 21 other packs borrow it at runtime.
+   - Wire playback in `engine/page/character-anim.ts` and verify in `engine/test/character-skin.mjs`.

@@ -281,5 +281,72 @@ check(compare(start, 'a tile changed').same && draws.rebuilds > before2, 'a tile
 view.changed.clear()
 check(compare(start, 'after').same, 'and drawn again once forgotten')
 
+// Early-Z opaque split (#1181): distant full-tile non-dissolving sections outside edits route to issueOpaque,
+// while boundary, dissolving, non-full, and edited sections stay on issue (and total faces remain identical).
+{
+  const splitDraws = new FarDraws(LODS, C)
+  setFrame(start)
+  for (const t of tiles) {
+    for (let bk = 0; bk < 3; bk++) {
+      const h = t.held[bk]
+      if (h && h !== 'coming') h.born = 0
+    }
+  }
+  const refRec = recorder()
+  const want = oracle(refRec, BIND, STRIDE, view)
+  const boundaryRec = recorder(), opaqueRec = recorder()
+  const opaqueView = { ...view, opaqueReach: view.cutReach * 1.15, nowSec: 5.0, edits: [] }
+  splitDraws.issue(boundaryRec, BIND, STRIDE, tiles, opaqueView)
+  splitDraws.issueOpaque(opaqueRec, BIND, STRIDE)
+  const countFaces = (r) => r.calls.reduce((sum, c) => sum + (c[0] === 'draw' ? c[2] : 0), 0)
+  const bFaces = countFaces(boundaryRec), oFaces = countFaces(opaqueRec)
+  check(oFaces > 0 && bFaces > 0 && oFaces + bFaces === want.faces && splitDraws.faces === want.faces,
+    `opaque Early-Z split partitions distant full-tile sections (${oFaces} opaque + ${bFaces} boundary = ${want.faces} faces)`)
+
+  // A freshly arrived band (born 0.1s ago, dissolving for 0.36s) stays on boundary until dissolve completes, then auto-rebuilds into opaque.
+  const dissolvingTile = tiles.find((x) => x.lastSeen > 0 && x.full && x.lastD > opaqueView.opaqueReach + SIZE && x.held[0] && x.held[0] !== 'coming')
+  check(Boolean(dissolvingTile), 'fixture has a distant visible full tile for dissolve test')
+  if (dissolvingTile) {
+    const orig = dissolvingTile.held[0]
+    dissolvingTile.held[0] = { ...orig, born: 4.9 }
+    const b1 = recorder(), o1 = recorder()
+    splitDraws.issue(b1, BIND, STRIDE, tiles, { ...opaqueView, nowSec: 5.0 })
+    splitDraws.issueOpaque(o1, BIND, STRIDE)
+    const o1Faces = countFaces(o1)
+    const beforeRebuilds = splitDraws.rebuilds
+    const b2 = recorder(), o2 = recorder()
+    splitDraws.issue(b2, BIND, STRIDE, tiles, { ...opaqueView, nowSec: 5.5 })
+    splitDraws.issueOpaque(o2, BIND, STRIDE)
+    const o2Faces = countFaces(o2)
+    check(splitDraws.rebuilds > beforeRebuilds && o2Faces > o1Faces && countFaces(b2) + o2Faces === want.faces,
+      `dissolving band stays on boundary during fade (${o1Faces} opaque) and promotes automatically once faded (${o2Faces} opaque)`)
+    dissolvingTile.held[0] = orig
+  }
+
+  // An edit box overlapping a distant section keeps that section on boundary (never opaque).
+  const editedTile = tiles.find((x) => x.lastSeen > 0 && x.full && x.lastD > opaqueView.opaqueReach + SIZE && x.held[0] && x.held[0] !== 'coming')
+  check(Boolean(editedTile), 'fixture has a distant visible full tile for edit/ownership tests')
+  if (editedTile) {
+    const oBase = recorder()
+    splitDraws.issue(recorder(), BIND, STRIDE, tiles, { ...opaqueView, nowSec: 6.0, editBoxes: new Float64Array(0), editCount: 0 })
+    splitDraws.issueOpaque(oBase, BIND, STRIDE)
+    const bEdit = recorder(), oEdit = recorder()
+    const editBoxes = new Float64Array([...editedTile.lo, ...editedTile.hi])
+    splitDraws.issue(bEdit, BIND, STRIDE, tiles, { ...opaqueView, nowSec: 6.0, editBoxes, editCount: 1 })
+    splitDraws.issueOpaque(oEdit, BIND, STRIDE)
+    check(countFaces(oEdit) < countFaces(oBase) && countFaces(bEdit) + countFaces(oEdit) === want.faces,
+      `edited section drops out of opaque list (${countFaces(oBase)} -> ${countFaces(oEdit)}) while preserving total faces`)
+
+    // A non-grounded tile (owned === false, e.g. landmark-only tile over marched sea/hills) stays on boundary, never opaque.
+    editedTile.owned = false
+    const bUnowned = recorder(), oUnowned = recorder()
+    splitDraws.issue(bUnowned, BIND, STRIDE, tiles, { ...opaqueView, nowSec: 6.0, editBoxes: new Float64Array(0), editCount: 0 })
+    splitDraws.issueOpaque(oUnowned, BIND, STRIDE)
+    check(countFaces(oUnowned) < countFaces(oBase) && countFaces(bUnowned) + countFaces(oUnowned) === want.faces,
+      `non-grounded tile (owned=false) stays on boundary (${countFaces(oBase)} -> ${countFaces(oUnowned)}) while preserving total faces`)
+    editedTile.owned = true
+  }
+}
+
 console.log(failures.length ? `far-draws: ${failures.length} failed` : 'far-draws: ok')
 process.exit(failures.length ? 1 : 0)

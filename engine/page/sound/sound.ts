@@ -48,6 +48,8 @@ export interface Play {
   travels?: boolean
   /** Force AudioWorklet synthesis instead of AI SFX sample playback (e.g. to match a held synth patch). */
   synth?: boolean
+  /** Play a sample or leave this event quiet while it loads. */
+  sampleOnly?: boolean
 }
 export interface Told { voices: number; stolen: number; peak: number; held: number; dropped: number; reset: number; ms: number; worst: number; blocks: number; frame: number; /** The names of the held tones that sound now. */ named?: number[] }
 
@@ -71,6 +73,8 @@ export interface Sound {
   forget(patch: Patch): void
   /** Starts a note that sounds until it is let go, played by hand (it does not wait for the frame). Returns its name, or 0 if sound is not running. */
   hold(patch: Patch, how?: Play): number
+  /** Holds a patch's recording, looping until `release`: 0 when it has none loaded, so the caller can hold the synth. */
+  holdSample?(patch: Patch, how?: { gain?: number; force?: number }): number
   /** Lets a held note go. */
   release(id: number): void
   /** Bends a held tone to a pitch (Hz) and a loudness (0 to 1 of its own; -1 leaves it). */
@@ -234,6 +238,8 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
   let lastPathTrans = 1, lastPathOccl = 0, lastPathDiff = 0, lastPathCut = 20000
   const lastPathDir: [number, number, number] = [0, 0, -1]
   let notes: number[] = [], sets: number[] = [], spent = 0, held = 1
+  /** Held notes that are recordings, by name: each with what lets it go. */
+  const sampled = new Map<number, () => void>()
   // The racing mix. The synthesiser ducks its own tiers from `DUCK` (before the room); the sample layer is told the same
   // gains by scaling the levels it was asked for, so one mixer rules both and neither is ducked twice (the synthesiser is
   // given what was asked, the samples what was asked times the tier's gain).
@@ -268,6 +274,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
       const v = k < 3 ? g[k + 1] : c[k - 2]
       if (Math.abs(v - seen[k]) > (k < 3 ? 0.002 : 4) || (v === (k < 3 ? 1 : OPEN_HZ) && seen[k] !== v)) {
         seen[k] = v; sets.push(duckTargets[k], v)
+        if (k === 2) ai.ambienceGain(v)
         // The sample layer is dulled by the same cutoffs: the music bus for the radio, the city's own beds for the ambience.
         if (k === 4) ai.lowpass('radio', v); else if (k === 5) ai.lowpass('ambience', v)
       }
@@ -329,7 +336,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     const whenSec = (how.when ?? context.currentTime + (how.after ?? 0)) + late
     // One-shot built-in cues use Google AI generated/sliced audio when available; held notes, playable instruments,
     // custom realm-rule patches, explicit synth-forced calls, and ungenerated cues fall back seamlessly to AudioWorklet synthesis.
-    if (name === 0 && !how.synth) {
+    if (name === 0 && (!how.synth || how.sampleOnly)) {
       const cue = cueOf(patch)
       const tier = busId === BUS.world ? TIER.world : busId === BUS.ambient ? TIER.ambience : -1
       const dull = tier < 0 ? OPEN_HZ : racing.cutoff[tier]
@@ -348,6 +355,7 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
         spent += (performance.now() - t0 - spent) * 0.05
         return true
       }
+      if (how.sampleOnly || ((cue === 'hit_concrete' || cue === 'hit_steel' || cue === 'break_glass') && ai.hasCue(cue))) return false
     }
     const when = whenSec * context.sampleRate
     notes.push(when, id(patch), how.pitch ?? 0, how.size ?? 1, how.force ?? 0.7, how.dur ?? 0, gain * Math.sqrt(0.5 * (1 - pan)) * 1.25, gain * Math.sqrt(0.5 * (1 + pan)) * 1.25, lp, send, how.bus ?? BUS.world, name)
@@ -384,7 +392,19 @@ export async function sound(opts: SoundOpts = {}): Promise<Sound> {
     head: (patch, how = {}) => play(patch, { ...how, at: undefined, bus: BUS.head }),
     forget(patch) { const n = ids.get(patch); if (n !== undefined) { ids.delete(patch); spare.push(n) } },
     hold(patch, how = {}) { const name = ++held + 1; return play(patch, { bus: BUS.play, ...how }, name) ? name : 0 },
-    release(id) { if (id) node.port.postMessage({ release: id }) },
+    holdSample(patch, how = {}) {
+      const cue = cueOf(patch)
+      const stop = cue ? ai.holdSfx(cue, { gain: how.gain ?? 1, force: how.force ?? 0.7 }) : null
+      if (!stop) return 0
+      const name = ++held + 1
+      sampled.set(name, stop)
+      return name
+    },
+    release(id) {
+      const stop = sampled.get(id)
+      if (stop) { sampled.delete(id); stop() }
+      else if (id) node.port.postMessage({ release: id })
+    },
     glide(id, hz, level = -1) { if (id) node.port.postMessage({ glide: [id, hz, level] }) },
     place(id, at, reach, level = -1) {
       const h = hear(at, reach)

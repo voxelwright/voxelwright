@@ -1,8 +1,11 @@
 import type { PanelCrumbHeat } from './crumbs.ts'
 import { actions, type ActionId } from './actions.ts'
+import { enterGap, enteredVehicle, offerEnter, type Footprint } from './hud-enter.ts'
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
-import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, updateHeroOccupancy, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
+import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
+import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
+import type { HuskCarPose } from './husk-car.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
 // moves: it says what the keys ask (go, turn, rise, roll, jump) again and again, and the solver's
@@ -11,11 +14,12 @@ import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
 import { AHEAD, clearWay, roomAfter, standsBy } from './eye.ts'
 import { BUDGET, DEVICE } from './bay.ts'
 import { cockpit, type CockpitState } from './cockpit.ts'
-import { ENGINE_FIRE, engineLevel, VehicleDeformation, type CrashWheel, type DeformState } from './deform.ts'
+import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, pushCrashImpact, VehicleDeformation, type CrashWheel, type DeformState } from './crash-field.ts'
 import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from './drive-cam.ts'
 import { emitEmergencyFlashers } from './traffic-ai.ts'
 import { driveTouch, type DriveTouch } from './drive-touch.ts'
 import type { Hud } from './hud.ts'
+import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, speedInUnit, speedUnitLabel } from './hud-shell.ts'
 import type { Input } from './input.ts'
 import type { LocalLightSink } from './lights.ts'
 import type { Answer, Ask } from './mover.ts'
@@ -37,6 +41,7 @@ import {
   keepExteriorPanelShell,
   stripAllGlass,
   stripPanelFromSkin,
+  stripPanelsFromSkin,
   clusterCentroids,
   glassPaneSteps,
   stripWindowGlass,
@@ -66,7 +71,10 @@ export interface Motor { front: number; grip: number; power: number; top: number
  * of its middle, of the wheel's radius: a swept one is a blade, narrow at the hub), their colour and the brake caliper's (sRGB, 0 to 1), the hub cap's, and how much of the
  * wheel the rim is (0.64 a tall tyre; 0.72 a low one). Left out, the stock five silver spokes and red calipers.
  */
-export interface WheelLook { spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number
+export interface WheelLook {
+  /** Decoupled reusable WHL1 bespoke wheel asset ID (`page/wheel-pack.ts`, #1094); when present, overrides procedural spokes with the 3-LOD bespoke wheel pack. */
+  wheelId?: string
+  spokes?: number; paired?: boolean; swept?: number; wide?: number; rim?: [number, number, number]; caliper?: [number, number, number]; cap?: [number, number, number]; size?: number
   /** The rim's finish, `[metallic, roughness]` of its spokes and lip: left out, polished alloy (`[0.78, 0.36]`); a painted or powder-coated wheel `[0, 0.5]`. */
   rimFinish?: [number, number]
   /** One baked hero rim centre (`bakeHeroRimCenter`, VERT_FLOATS = 15 per vertex, base64 little-endian f32) drawn on all four wheels in place of the procedural spokes. */
@@ -138,6 +146,10 @@ export interface Controls {
   /** The driver's eye, in its own cells from its low corner: where the eye is when V puts it in the seat. */ eye?: [number, number, number]
   /** Where its riders sit, and the eye, when it is drawn as its own cells, cut (#332): its look may be taller than its body. */ bare?: Bare
   /** Its look in finer cells: each part as a `Fine` is, but its cells are kept by the server, under `kept` (`GET /world/fine/<kept>`, the sha256 of the 16-bit kinds). */ fine?: FineKept[]
+  /** Portable HMS1 hero mesh descriptor & appearance for shared/replayed parity without falling back to fine voxels (#1151). */ hero?: VehicleHero
+  /** Portable HSK1 mesh reference for shared/replayed parity (#1151). */ husk?: SharedHuskRef
+  /** Optional explicit powertrain class. */ powertrain?: Powertrain
+  /** Compact durable vehicle damage snapshot written by `world.mjs` (#1151). */ damage?: VehicleDamageSnapshot
   rest?: { at: [number, number, number]; rot: [number, number, number, number] }
   /** Written by the world the first time anyone gets on it or drives it, a rider or a rule (#245): kept in its record, so a better version of it never takes its place (make.mjs `asPut`). */ driven?: true
 }
@@ -261,7 +273,11 @@ export function controlsOf(value: unknown): Controls | null {
   const fine = Array.isArray(c.fine) && c.fine.length <= FINE_PARTS && c.fine.every((f) => f && fineShape(f) && typeof f.kept === 'string' && KEPT.test(f.kept)) && fineWithin(c.fine) ? { fine: c.fine.map((f) => ({ size: [...f.size] as [number, number, number], per: f.per, low: [...f.low] as [number, number, number], kept: f.kept })) } : {}
   const eye = finite(c.eye, 3) ? { eye: [...c.eye] as [number, number, number] } : {}
   const b = c.bare, bare = b && Array.isArray(b.seats) && b.seats.length <= 8 && b.seats.every((s) => finite(s, 3)) && (b.eye === undefined || finite(b.eye, 3)) ? { bare: { seats: b.seats.map((s) => [s[0], s[1], s[2]] as [number, number, number]), ...(b.eye ? { eye: [b.eye[0], b.eye[1], b.eye[2]] as [number, number, number] } : {}) } } : {}
-  return { scheme: c.scheme, motor, ...seats, ...eye, ...bare, ...fine, ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
+  const hero = c.hero !== undefined ? heroControlsOf(c.hero) : null
+  const husk = c.husk !== undefined ? huskControlsOf(c.husk) : null
+  const powertrain = c.powertrain === 'combustion' || c.powertrain === 'electric' || c.powertrain === 'scooter' ? c.powertrain : undefined
+  const damage = c.damage !== undefined ? damageOf(c.damage) : null
+  return { scheme: c.scheme, motor, ...seats, ...eye, ...bare, ...fine, ...(hero ? { hero } : {}), ...(husk ? { husk } : {}), ...(powertrain ? { powertrain } : {}), ...(damage ? { damage } : {}), ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
 }
 
 /**
@@ -292,6 +308,7 @@ export interface Bare { seats: [number, number, number][]; eye?: [number, number
 export interface Making {
   name: string; cells: Int32Array; size: [number, number, number]; low: [number, number, number]; motor: Motor; controls?: keyof typeof SCHEMES; take?: boolean
   hero?: VehicleHero
+  /** Optional portable HSK1 pack reference preserved across shared/replayed spawns (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
@@ -301,6 +318,8 @@ export interface Making {
   /** True when the vehicle is parked / engine off (running DRLs and tail lamps off); defaults to true for driveable vehicles until mounted unless explicitly false (workbench / AI traffic). */ parked?: boolean
   /** True when a patrol vehicle's emergency lightbar strobes are active; defaults to false until mounted or explicitly enabled. */ strobes?: boolean
   /** Where its record says its wheels are (`wheelProfile`, a body baked from a wheel manifest, #961): its arches are carved and its wheels drawn as said, not measured off its look. */ ownWheels?: WheelProfile
+  /** Rest-space box for a coarse-only HSK1 mesh car (`husk-street.ts`), skipping 2.5 cm fine voxel skins (#1141). */
+  coarseMesh?: { readonly size: [number, number, number]; readonly per: number; readonly low: [number, number, number] }
 }
 /**
  * Whether `living.ts` should project dynamic police emergency flasher point lights for a living vehicle:
@@ -399,7 +418,7 @@ export interface CabinFit {
   halfW: number
 }
 
-export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean }
+export interface Thing extends Making { id: number; alive: boolean; /** True when vanished by the ambient vehicle cap rather than broken (so unmoved parked slots are not permanently marked gone, #255). */ retired?: boolean; /** One line of what it was measured doing, for its card (`factsLine`). */ facts?: string; /** In a shared world: its look's parts as its record says them, fetched from the world. */ kept?: FineKept[]; /** In a shared world: the id of its record there. */ ref?: string; /** How it is doing, as the solver last said: its speed along its front (cells a second), feet on the ground, touches, what it is told. */ state?: Told['live'][number]; /** Where its first rider sits, from its middle, in its own cells (its record's `seats`): for drawing whoever rides it from this page. */ seat?: [number, number, number]; /** Measured cabin interior envelope from `fitCabin`, kept once the look is worn. */ cabin?: CabinFit; /** Measured wheel-well dimensions from carving static wheels out of a fine look (wheels.ts). */ wheelProfile?: WheelProfile; /** Its look and wheels are not drawn: whoever woke it still draws it as its hero mesh (street-mesh.ts, #584) until its own hero is ready. */ lookHeld?: boolean; /** Latest durable damage snapshot received from `world.mjs` (#1151). */ durableDamage?: VehicleDamageSnapshot; /** Last durable damage revision reconciled onto this vehicle's visual state (#1151). */ appliedDamageRev?: number; /** Prefix count of `durableDamage.impacts` already reconciled (#1151). */ appliedSnapImpacts?: number; /** Live impacts applied via transient `STRUCK`/`hit` not yet matched to a durable snapshot entry (#1151). */ unmatchedLiveImpacts?: { at: [number, number, number]; speed: number }[] }
 
 /**
  * The Race Tuner's handling and camera knobs (race-tuner.ts `KNOBS`) as the driven car takes them. The defaults change
@@ -465,14 +484,27 @@ export interface Living {
   /** A frame: what the keys ask of the thing ridden, the cue for one near, and where the eye is if it rides. True while it rides (the eye is then not the page's to move). */
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean }): void
+  /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
+  /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */
+  readonly seatEnabled: boolean
+  /** Enables or disables the behind-the-wheel driver's seat camera live (exiting the seat immediately when disabled). */
+  setSeat(enabled: boolean): void
   /** Puts the eye of whoever rides in the seat (true) or behind (false), as V does. */
   view(inside: boolean): void
   /** A living thing's look as drawn now, for a check: how big a cell of its own body is drawn (0: not drawn; null: no body), and each part of its fine look, where its low corner is (the world's cells), its turn and how big a cell of it is drawn. */
-  /** A living thing's body piece and the pieces of its look as drawn now (husk-car.ts, #961: a dev view hides them). */
-  pieces(thing: Thing): { body: Piece | undefined; worn: Piece[] }
+  /** A living thing's body piece, worn pieces, and unified mesh-damage state (husk-car.ts, #961, #1141). */
+  pieces(thing: Thing): {
+    body: Piece | undefined
+    worn: Piece[]
+    partMask?: number
+    shatteredGlass?: number
+    planes?: readonly HeroPlane[]
+    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number]; readonly revision: number; readonly pristine?: ArrayLike<number>; readonly pristineSize?: readonly [number, number, number] }
+    carved?: boolean
+  }
   look(thing: Thing): { body: number | null; parts: { pos: [number, number, number]; rot: [number, number, number, number]; cell: number; size: [number, number, number]; low: [number, number, number]; per: number; cracks: (readonly [number, number, number] | null)[] | null }[] }
   /** Where whoever rides from this page sits now, which way they face (world yaw & local seat yaw; 0 is north), the vehicle's full 3D orientation quaternion (`frame`), and cabin-fit metadata for enclosed vehicles so the rider stays strictly inside the roof, floorpan, and doors. Null when nobody rides. */
   readonly rider: { at: [number, number, number]; yaw: number; localYaw: number; frame: [number, number, number, number]; enclosed: boolean; cabinHeight?: number; cabinHalfW?: number } | null
@@ -525,7 +557,7 @@ export interface Living {
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
   readonly cockpit: CockpitState
-  /** How a vehicle's look is dented (#37, deform.ts): the dents of its first part, or null if it was never struck hard. */
+  /** How a vehicle's look is dented (#37, #1147, crash-field.ts): the damage state of its first part, or null if never struck hard. */
   damage(thing: Thing): DeformState | null
   /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. */
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
@@ -540,6 +572,8 @@ export interface Living {
   readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number } | null
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
+  /** Appends live shared/local vehicles carrying an HSK1 `husk` reference for `id` into `out` (deduplicated by body key, #1151). */
+  huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Active fine-skinned vehicle debris chunks, breakaway panels, and charred wreck hulks tracked for destruction (#584). */
   chunks(): {
     id: number
@@ -548,6 +582,8 @@ export interface Living {
     charred: number
     per: number
     size: [number, number, number]
+    /** Optional rest-cell box offset relative to `piece.pos` when `piece` stays anchored at the full rest origin (#1141). */
+    boxOff?: [number, number, number]
     texOffset: [number, number, number]
     piece: Piece
     hulkWheels?: { size: [number, number, number]; low: [number, number, number]; bornLow: [number, number, number]; motor: Motor; wheelProfile?: WheelProfile }
@@ -803,18 +839,41 @@ export function pickAmbientVictim<T extends { alive: boolean; ambient?: boolean 
  * update a driving frame calls. Speed and gear change most frames: each is written into its own kept text node, never
  * `textContent`, so no child list changes under the page. A child list change there made the browser restyle about
  * sixty elements of other panels a frame (#974); test/hud-mutations.mjs counts them.
+ *
+ * The unit and whether the speedometer (speed, unit, gear, revs) shows are the player's Settings (hud-shell.ts), read
+ * here and again on `HUD_PREFS_EVENT`, which rewrites the panel at once: Settings is over the picture while they change.
+ * The camera toast, the note, DRIFT and the boost bar stay either way.
  */
-export function driveReadout(panel: HTMLElement) {
-  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">km/h</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
-  const spd = panel.querySelector<HTMLElement>('.dh-spd')!.firstChild as Text
-  const gear = panel.querySelector<HTMLElement>('.dh-gear')!.firstChild as Text
+export function driveReadout(panel: HTMLElement, prefs: { storage?: Parameters<typeof loadSpeedUnit>[0]; events?: Pick<EventTarget, 'addEventListener'> | null } = {}) {
+  panel.innerHTML = '<div class="dh-cam" hidden></div><div class="dh-note" hidden></div><div class="dh-top"><span class="dh-spd">0</span><span class="dh-unit">MPH</span><span class="dh-gear">N</span><span class="dh-drift" style="display:none">DRIFT</span></div><div class="dh-rpm">' + '<i></i>'.repeat(12) + '</div><div class="dh-boost"><i style="width:100%"></i></div>'
+  const spdBox = panel.querySelector<HTMLElement>('.dh-spd')!, unitBox = panel.querySelector<HTMLElement>('.dh-unit')!, gearBox = panel.querySelector<HTMLElement>('.dh-gear')!
+  const rpmBox = panel.querySelector<HTMLElement>('.dh-rpm')!
+  const spd = spdBox.firstChild as Text
+  const unitText = unitBox.firstChild as Text
+  const gear = gearBox.firstChild as Text
   const drift = panel.querySelector<HTMLElement>('.dh-drift')!
   const bars = [...panel.querySelectorAll<HTMLElement>('.dh-rpm i')]
   const boost = panel.querySelector<HTMLElement>('.dh-boost i')!
   let lastSpd = -1, lastGear = '', lastBars = -1, lastDrift = false, lastBoost = -1, lastBoosting = false, lastBurn = false
-  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
-    const s = Math.max(0, Math.round(kmh))
+  let unit = loadSpeedUnit(prefs.storage), lastKmh = 0
+  const writeSpeed = () => {
+    const s = speedInUnit(Math.max(0, lastKmh) / 3.6, unit)
     if (s !== lastSpd) { spd.data = String(s); lastSpd = s }
+  }
+  const applyPrefs = () => {
+    unit = loadSpeedUnit(prefs.storage)
+    unitText.data = speedUnitLabel(unit)
+    // (By style, not `hidden`, as DRIFT is: #974.)
+    const display = loadShowSpeedo(prefs.storage) ? '' : 'none'
+    for (const box of [spdBox, unitBox, gearBox, rpmBox]) box.style.display = display
+    writeSpeed()
+  }
+  applyPrefs()
+  const events = prefs.events === undefined ? (typeof addEventListener === 'function' ? globalThis : null) : prefs.events
+  events?.addEventListener(HUD_PREFS_EVENT, applyPrefs)
+  const update = (kmh: number, g: number, r: number, drifting: boolean, boostFuel = 1, boosting = false, burnoutCharge = 0) => {
+    lastKmh = kmh
+    writeSpeed()
     const gl = g < 0 ? 'R' : g === 0 ? 'N' : String(g)
     if (gl !== lastGear) { gear.data = gl; lastGear = gl }
     const lit = Math.max(0, Math.min(12, Math.round(((r - 0.14) / 0.84) * 12)))
@@ -849,7 +908,7 @@ export function living(o: {
   /** The eye: metres, and which way it looks; `tilt` turns its whole frame (main.ts `view`), as it does in the seat. */
   pose: { x: number; y: number; z: number; yaw: number; pitch: number; tilt?: [number, number, number, number] }
   /** Draws a block of finer cells as a piece (pieces.ts), for a thing's fine look: placed each frame where the body is. */
-  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array }) => Piece
+  look?: (kinds: Uint16Array, size: [number, number, number], opts?: { smooth?: boolean; fallback?: Uint16Array; surface?: Uint32Array; meshOnly?: boolean }) => Piece
   /** Updates an existing fine-look Piece in place after local skin destruction or repair (#584). */
   refitLook?: (piece: Piece, kinds: Uint16Array, size: [number, number, number], surface?: Uint32Array) => void
   /** How high the ground is at a place (metres). */
@@ -868,9 +927,10 @@ export function living(o: {
   /** A body taken out of the solver with nothing told of it (`vanish`): whoever keeps its piece lets it go. */
   dropped?: (id: number) => void
   /**
-   * Whether the eye may be put in the seat at all (`?seat=1`). Off by default (#255): from the seat the car's own
-   * flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside lies against the glass, and a
-   * face is made only onto air) and its side mirror floated; the view is kept for its work to go on.
+   * Whether the eye may be put in the seat at all (Experimental Settings toggle or `?seat=1`). Off by default: from
+   * the seat the car's own flat gauge hood filled the lower picture, its A-pillar drew as loose cubes (its inside
+   * lies against the glass, and a face is made only onto air) and its side mirror floated; the view is kept as an
+   * opt-in experimental toggle for its work to go on.
    */
   seat?: boolean
   /** Dynamic camera lens effects while driving: extra FOV (degrees), roll (radians), speed-energy (0..1), and signed lateral drift blur (-1..1). */
@@ -901,7 +961,7 @@ export function living(o: {
   /** Driving audio hooks: continuous engine/motor/tire/road beds, powertrain-aware one-shot events, horn/bell, and car radio. */
   audio?: {
     drive(v: { rpm: number; load: number; tone: number; slip: number; roll: number; rough: number; boost?: number; kind?: Powertrain; car?: string } | null): void
-    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit', force?: number, powertrain?: Powertrain): void
+    event(kind: 'door' | 'start' | 'shift' | 'pop' | 'thump' | 'exit' | 'handbrake' | 'stop' | 'window' | 'seatbelt' | 'trunk' | 'wiper', force?: number, powertrain?: Powertrain): void
     horn(on: boolean, powertrain?: Powertrain): void
     siren?(info: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null): void
     radio?(action: 'cycle' | 'next' | 'prev' | 'open' | 'enter' | 'exit', car?: { carId?: number; ambient?: boolean }): void
@@ -954,7 +1014,7 @@ export function living(o: {
   const selfSkinClipsScratch = new Map<number, SkinClip>()
   const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, wasThrottle = 0, wasDrifting = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -962,8 +1022,10 @@ export function living(o: {
   let wheelDriveNow: Living['wheelDrive'] = null
   // What was last said to the thing ridden and when, where the thing faced, and what is asked once (a roll, a jump, getting off).
   let saidGo = NaN, saidTurn = NaN, saidRise = NaN, saidBoost = -1, since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
-  let cue: { thing: Thing; remove(): void } | null = null, leave: (() => void) | null = null
-  // A phone has no keys: the cue is touched to get on, the left thumb's stick drives, and what a scheme's other
+  let reached: Thing | null = null, leave: (() => void) | null = null
+  /** A thing's outline from above, written over for each thing looked at in a frame. */
+  const outline: Footprint = { x: 0, y: 0, z: 0, fx: 1, fz: 0, halfLong: 0, halfWide: 0 }
+  // A phone has no keys: the steering-wheel key gets on (hud-enter.ts), the left thumb's stick drives, and what a scheme's other
   // keys do is a column of keys while riding (held ones for up and down, touched ones for what is done once). They
   // are the kit's keys where the kit is (play-hud.ts) and are shown only by touch (index.html). While anyone rides
   // the page says so (`html.riding`): the keys of one on foot step aside meanwhile (realm-ui.ts).
@@ -990,7 +1052,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; wasThrottle = 0; wasDrifting = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -1055,7 +1117,7 @@ export function living(o: {
     if (!o.world && thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(dentId(thing, i))
-      if (d && (d.dentCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
+      if (d && (d.impactCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
     }
     return false
   }
@@ -1111,11 +1173,15 @@ export function living(o: {
     seat.hidden = !offered()
     buttons.replaceChildren(...rises, ...onces, seat, ...leaves)
   }
-  // Beside a thing, F gets on it: a mode that is there only while the cue is, and takes that one key.
+  // Beside a thing, F gets on it: a mode that is there only while one can be got into, and takes that one key. What
+  // says so on screen (the thumb key by touch, the line at a desk) is hud-enter.ts's.
   let beside: (() => void) | null = null
-  const reach = (on: boolean) => {
-    if (on && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near); return true } })
-    else if (!on && beside) { beside(); beside = null }
+  const reach = (thing: Thing | null) => {
+    if (thing && !beside) beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !near || riding) return false; mount(near, { byPlayer: true }); return true } })
+    else if (!thing && beside) { beside(); beside = null }
+    if (thing === reached) return
+    reached = thing
+    offerEnter('beside', thing && { verb: SCHEMES[thing.controls ?? 'drive'].verb, name: thing.name, enter: () => { if (!riding && thing.alive) mount(thing, { byPlayer: true }) } })
   }
   const where: Living['where'] = (thing) => {
     const piece = o.piece(thing.id)
@@ -1144,8 +1210,20 @@ export function living(o: {
     surface?: Uint32Array
     heroPlanes?: HeroPlane[]
     heroPartMask?: number
+    /** Bitmask of breakaway panels (0..5) already stripped from `kinds`. */
+    strippedPanels?: number
+    /** Signatures of durable geometric cuts (cutKind 1/2/3) already clipped onto `kinds`. */
+    appliedCutKeys?: Set<string>
     shatteredGlass: number
     detail?: number
+    /** True when this worn look is a coarse-only mesh car (zero 2.5 cm fine voxel skin, #1141). */
+    coarseHero?: boolean
+    /** True when this coarse-only mesh car is drawn by `husk-street.ts` (HSK1) rather than `hero-mesh.ts` (HMS1). */
+    coarseHusk?: boolean
+    /** Persisted carved/window-shattered coarse 10 cm grid for coarse mesh cars (survives late `loadHero` & chained carves). */
+    coarseLive?: { kinds: Uint16Array; size: [number, number, number]; origin: [number, number, number] }
+    /** Monotonic revision counter bumped whenever `coarseLive` changes (used by `husk-street.ts` 3D occupancy cache). */
+    coarseLiveRev?: number
     /** Its kinds and glass as it was worn, which cars of one model share: what its panes are found from (#958). */
     pristine: { readonly kinds: Uint16Array; readonly size: readonly [number, number, number]; readonly glass: Int16Array }
   }
@@ -1154,6 +1232,8 @@ export function living(o: {
     heroGeneration?: number
     /** Renderer ids of the sub-mesh roots loading or loaded under `heroGeneration`, so a release cancels them too. */
     heroSubIds?: string[]
+    /** True when this hero vehicle uses only its 10 cm coarse core (no 2.5 cm fine voxel array, #1141). */
+    coarseHero?: boolean
     exteriorAir?: Uint8Array
     kinds: Uint16Array
     size: [number, number, number]
@@ -1180,6 +1260,8 @@ export function living(o: {
   interface ChunkSkin {
     parentId: number
     cutKind: number
+    coarseHero?: boolean
+    coarseCarved?: boolean
     heroPlanes?: HeroPlane[]
     heroPartMask?: number
     charred: number
@@ -1268,6 +1350,8 @@ export function living(o: {
   const isCarved = (thing: Thing) => carvedBodies.has(thing.id)
   /** The lamps each thing was last given (`setLamps`), for a piece made again under it. */
   const lampsOf = new WeakMap<Thing, [number, number, number, number] | undefined>()
+  /** Self-clips (`childId === parentId`) received before `wear()` finished (e.g. late client log replay, #1151). */
+  const pendingSelfClips = new Map<number, SkinClip[]>()
   /** Impacts on a drivable car before its fine look arrives (#61): replayed as soon as `wear` finishes. */
   // Blows that land before a fine look has loaded, replayed onto it (#584: the crash field keeps every one, not six).
   const PENDING_IMPACTS = 64
@@ -1345,8 +1429,9 @@ export function living(o: {
     parent?: WornHero,
     partMask?: number,
     hulk = false,
+    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number] },
   ) => {
-    if (!orig.hero || !heroRenderer || !piece.skin) return
+    if (!orig.hero || !heroRenderer || (!orig.coarseHero && !piece.skin)) return
     releaseWornHero(piece.hero)
     piece.hero = undefined
     const renderer = heroRenderer
@@ -1357,11 +1442,12 @@ export function living(o: {
     const lod1Root = parent?.lod1 ?? orig.hero.lod1
     const lod1 = lod1Root ? renderer.forkSkin(lod1Root, lod1PieceId(id), ++heroGeneration) : undefined
     piece.hero = { skin, ...(subs.length ? { subs } : {}), ...(lod1 ? { lod1 } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
-    // Burned wreck hulks use explicit HMS1 partMask (stripping GLASS_FIXED + detached panels along authored
-    // curve-sliced seams), so skip coarse occupancy cropping on initial hulk creation.
-    if (!hulk) updateHeroOccupancy(piece, piece.skin, piece.born.size)
-    // An intact car's live occupancy is filled a slab a frame from now on, so a blow sends only its own box (#958).
-    if (!hulk && !piece.hero.live) renderer.warmLive(skin, orig.hero.original.kinds)
+    // Burned wreck hulks and intact/ejected-panel coarse mesh cars skip occupancy cropping and stay on Early-Z solid (#1141).
+    if (orig.coarseHero) {
+      if (coarseLive) updateHeroOccupancy(piece, coarseLive.kinds, coarseLive.size, undefined, undefined, 1 / orig.per, coarseLive.origin)
+    } else if (!hulk && piece.skin) {
+      updateHeroOccupancy(piece, piece.skin, piece.born.size)
+    }
     if (piece.charred) {
       skin.heat.seedBlast(orig.front)
       // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
@@ -1384,17 +1470,22 @@ export function living(o: {
     void (async () => {
       try {
         if (!o.heroRenderer) throw new Error('Hero renderer unavailable')
-        const [renderer, mechanical] = await Promise.all([o.heroRenderer(), mechanicalOwnership(config.mechanical, orig.size)])
+        const [renderer, mechanical] = await Promise.all([
+          o.heroRenderer(),
+          orig.coarseHero ? Promise.resolve(() => false) : mechanicalOwnership(config.mechanical, orig.size),
+        ])
         if (!current()) return
         heroRenderer = renderer
-        // Sub-mesh buffers share the parent's fine rest grid, so the parent baseline sizes their heat and occupancy.
-        // The coarse far exterior loads last, so the sub roots keep their places.
+        // Coarse mesh cars pass only the ~15 KiB 10 cm body core + restBox metadata (zero 2.5 cm fine skin, #1141).
+        const baseline = orig.coarseHero
+          ? { kinds: orig.kinds, size: orig.coarseSize, restSize: orig.size, per: orig.per, origin: orig.low }
+          : orig
         const lod1Config = config.lod1
         const settled = await Promise.allSettled([
-          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline: orig,
+          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline,
             ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
-          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline: orig })),
-          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline: orig })] : []),
+          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline })),
+          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline })] : []),
         ])
         const loaded = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
         const failed = settled.find(r => r.status === 'rejected')
@@ -1407,6 +1498,7 @@ export function living(o: {
         const [root, ...subRoots] = loaded
         const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
         // Compute outsideAir lazily only if a voxel fallback / carve actually inspects heroFaceCovered (#929).
+        const origShift = orig.coarseHero ? fineShiftOf(orig, thing.id) : null
         orig.hero = {
           root,
           subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })),
@@ -1414,9 +1506,10 @@ export function living(o: {
           paint: { tint: config.tint, paintMaterialId: config.paintMaterialId, livery: config.livery, liveryOn: config.liveryOn, lamps: config.lamps },
           original: {
             kinds: orig.kinds,
-            size: orig.size,
+            size: orig.coarseHero ? orig.coarseSize : orig.size,
+            ...(origShift ? { origin: [-origShift[0], -origShift[1], -origShift[2]] as const } : {}),
             mechanical,
-            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) },
+            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.coarseHero ? orig.coarseSize : orig.size)) },
             cabinSill,
           },
         }
@@ -1425,9 +1518,13 @@ export function living(o: {
           orig.wheelProfile = config.wheels
           thing.wheelProfile = config.wheels
         }
-        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false)
+        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false, worn.coarseLive)
         for (const [id, chunk] of chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
-          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4)
+          const shift = fineShiftOf(orig, thing.id)
+          const coarseLive = orig.coarseHero && (chunk.cutKind <= 3 || chunk.coarseCarved)
+            ? { kinds: chunk.kinds, size: chunk.size, origin: [chunk.off[0] - shift[0], chunk.off[1] - shift[1], chunk.off[2] - shift[2]] as const }
+            : undefined
+          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4, coarseLive)
         }
         heroStatus.set(thing, { status: 'ready' })
       } catch (error) {
@@ -1526,16 +1623,28 @@ export function living(o: {
     return [...params]
   }
   const cloneDeform = (src: DeformState | undefined, texOffset: readonly [number, number, number]): DeformState | undefined => {
-    if (!src || src.dentCount === 0) return undefined
+    if (!src || src.impactCount === 0) return undefined
     const [tx, ty, tz] = texOffset
+    const impactCount = src.impactCount
+    const impacts = src.impacts.slice(0, Math.max(CRASH_IMPACT_FLOATS * 8, impactCount * CRASH_IMPACT_FLOATS))
+    if (tx !== 0 || ty !== 0 || tz !== 0) {
+      for (let i = 0; i < impactCount; i++) {
+        const o = i * CRASH_IMPACT_FLOATS
+        impacts[o] -= tx; impacts[o + 1] -= ty; impacts[o + 2] -= tz
+      }
+    }
+    const wheelCount = src.wheelCount ?? 0
+    let wheels: Float32Array | undefined
+    if (src.wheels && wheelCount > 0) {
+      wheels = src.wheels.slice(0, wheelCount * CRASH_WHEEL_FLOATS)
+      if (tx !== 0 || ty !== 0 || tz !== 0) {
+        for (let i = 0; i < wheelCount; i++) {
+          const o = i * CRASH_WHEEL_FLOATS
+          wheels[o] -= tx; wheels[o + 1] -= ty; wheels[o + 2] -= tz
+        }
+      }
+    }
     return {
-      dents: src.dents.map((d) => ({
-        center: new Float64Array([d.center[0] - tx, d.center[1] - ty, d.center[2] - tz]),
-        radius: d.radius,
-        dir: new Float64Array(d.dir),
-        depth: d.depth,
-      })),
-      dentCount: src.dentCount,
       revision: src.revision,
       front: src.front,
       health: src.health,
@@ -1547,11 +1656,60 @@ export function living(o: {
         src.cabin[0] - tx, src.cabin[1] - ty, src.cabin[2] - tz,
         src.cabin[3] - tx, src.cabin[4] - ty, src.cabin[5] - tz,
       ]),
-      maxCrushCells: src.maxCrushCells,
+      impacts,
+      impactCount,
+      ...(wheels ? { wheels, wheelCount } : {}),
+      fineSize: new Float64Array(src.fineSize),
+      per: src.per,
     }
+  }
+  const makeHulkDeform = (
+    parentDef: DeformState | undefined,
+    texOffset: readonly [number, number, number],
+    size: readonly [number, number, number],
+    per: number,
+    front: 0 | 1 | 2 | 3,
+  ): DeformState => {
+    const [rw, rh, rd] = size
+    const baseDef = cloneDeform(parentDef, texOffset)
+    const out: DeformState = baseDef
+      ? {
+          ...baseDef,
+          revision: baseDef.revision + 1,
+          health: 0,
+          hoodDamage: 1,
+          scuff: 1,
+          glassCrack: new Float64Array([1, 1, 1, 1]),
+          cornerDamage: new Float32Array([1, 1, 1, 1]),
+          cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+          fineSize: new Float64Array([rw, rh, rd]),
+          per: per > 0 ? per : (baseDef.per > 0 ? baseDef.per : 4),
+        }
+      : {
+          revision: 1,
+          front,
+          health: 0,
+          hoodDamage: 1,
+          glassCrack: new Float64Array([1, 1, 1, 1]),
+          cornerDamage: new Float32Array([1, 1, 1, 1]),
+          scuff: 1,
+          cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
+          impacts: new Float32Array(CRASH_IMPACT_FLOATS * 8),
+          impactCount: 0,
+          fineSize: new Float64Array([rw, rh, rd]),
+          per: per > 0 ? per : 4,
+        }
+    // Shallow roof/pillar blast buckling impacts so the greenhouse visibly buckles via crash_field.rs
+    // while keeping the wreck's own silhouette (#584, #1147).
+    pushCrashImpact(out, [rw * 0.56, rh * 0.94, rd * 0.36], [0.12, -0.96, 0.24], 38, 4000)
+    pushCrashImpact(out, [rw * 0.28, rh * 0.90, rd * 0.68], [-0.14, -0.92, -0.34], 38, 4000)
+    return out
   }
   const repairLook = (thing: Thing) => {
     pendingDents.delete(thing)
+    pendingSelfClips.delete(thing.id)
+    thing.appliedSnapImpacts = 0
+    thing.unmatchedLiveImpacts = undefined
     dents.repairVehicle(dentId(thing, 0))
     const worn = looks.get(thing)
     const primary = worn?.[0]
@@ -1560,8 +1718,11 @@ export function living(o: {
       if (i > 0) dents.repairVehicle(dentId(thing, i))
       w.piece.cracks = undefined
       w.piece.lampMask = undefined
+      w.piece.opening = undefined
       w.heroPartMask = undefined
       w.heroPlanes = undefined
+      w.strippedPanels = 0
+      w.appliedCutKeys?.clear()
       if (w.piece.hero) {
         w.piece.hero.partMask = undefined
         w.piece.hero.planes.length = 0
@@ -1571,19 +1732,30 @@ export function living(o: {
     if (orig && primary && (primary.kinds !== orig.kinds || primary.shatteredGlass !== 0 || primary.piece.texOffset || primary.piece.charred || hadHeroState)) {
       primary.low = [...orig.low]
       primary.shatteredGlass = 0
-      const surf = decodeOrigSurface(orig)
-      try {
-        remeshWorn(primary, orig.kinds, [...orig.size], surf, {
-          texOffset: undefined,
-          detailSpan: undefined,
-          croppedDetail: false,
-          charred: 0,
-          lampMask: undefined,
-        })
-      } finally {
-        if (orig.surfaceB64 && surf) releaseBuffer(surf.buffer)
+      if (orig.coarseHero) {
+        primary.kinds = orig.kinds
+        primary.coarseLive = undefined
+        primary.glass = primary.pristine.glass
+        primary.piece.texOffset = undefined
+        primary.piece.detailSpan = undefined
+        primary.piece.croppedDetail = false
+        primary.piece.charred = 0
+        primary.piece.lampMask = undefined
+      } else {
+        const surf = decodeOrigSurface(orig)
+        try {
+          remeshWorn(primary, orig.kinds, [...orig.size], surf, {
+            texOffset: undefined,
+            detailSpan: undefined,
+            croppedDetail: false,
+            charred: 0,
+            lampMask: undefined,
+          })
+        } finally {
+          if (orig.surfaceB64 && surf) releaseBuffer(surf.buffer)
+        }
+        primary.surface = undefined
       }
-      primary.surface = undefined
     }
     if (orig && primary && thing.hero) {
       const heroHeatDirty = Boolean(
@@ -1608,10 +1780,17 @@ export function living(o: {
     if (thing === riding) syncRepairBtn()
   }
   /** F and the Repair button. Not in a race (#704): the race's repair is its reset (a wreck's or R's), partial. */
-  const repairByHand = () => { if (riding && !race.keep) repairCar(riding) }
+  const repairByHand = () => {
+    if (!riding || race.keep) return
+    const pt = powertrainOf(riding)
+    if ((riding.controls ?? 'drive') === 'drive' && pt !== 'scooter') {
+      o.audio?.event('trunk', 0.72, pt)
+    }
+    repairCar(riding)
+  }
   /** What the core says of how near the driven car is to breaking (#704): its look's health falls to nothing over a
    * few contacts the chassis shrugs off, and the core's wear is what breaks it. A car the page struck while parked
-   * has no such word, and its look's health stands in (deform.ts `engineLevel`). */
+   * has no such word, and its look's health stands in (crash-field.ts `engineLevel`). */
   const chassisOf = (thing: Thing) => (thing === riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
@@ -1623,12 +1802,545 @@ export function living(o: {
       repairLook(thing)
     }
   }
+  /**
+   * Mounts a mesh vehicle (HMS1 `thing.hero` or HSK1 `thing.coarseMesh`) using ONLY its 10 cm coarse `Body.cells`
+   * core (~26 KiB): zero 2.5 cm fine voxel decode, zero 1.25 cm cabin smoothing, zero `pieces.ts` voxel face buffers (#1141).
+   */
+  const wearHero = (thing: Thing) => {
+    const config = thing.hero
+    const coarseMesh = thing.coarseMesh
+    const canClipCarved = Boolean(thing.durableDamage || pendingSelfClips.has(thing.id))
+    if ((!config && !coarseMesh) || !o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved)) {
+      if (!looks.has(thing)) pendingDents.delete(thing)
+      return
+    }
+    const t0 = performance.now()
+    const firstFine = thing.fine?.[0]
+    const restBox = config?.restBox ?? coarseMesh ?? (firstFine
+      ? { size: [...firstFine.size] as [number, number, number], per: firstFine.per, low: [...firstFine.low] as [number, number, number] }
+      : { size: [thing.size[0] * 4, thing.size[1] * 4, thing.size[2] * 4] as [number, number, number], per: 4, low: [0, 0, 0] as [number, number, number] })
+    const coarseKinds = Uint16Array.from(thing.cells)
+    const coarseSize: [number, number, number] = [thing.size[0], thing.size[1], thing.size[2]]
+    const piece = o.look(EMPTY_FINE_CELLS, restBox.size, { smooth: false, meshOnly: true })
+    piece.born.com = [0, 0, 0]
+    piece.cell = 0
+    piece.meshDrawn = true
+    if ((thing.controls ?? 'drive') === 'drive') {
+      piece.lamps = [0, 0, 0, thing.motor.front + 1]
+      piece.parked = thing === riding ? false : (thing.parked ?? true)
+      piece.strobes = thing === riding ? (Boolean(config?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)
+    }
+    const wheels = config?.wheels ?? thing.ownWheels
+    if (wheels && thing.motor.feet.length === wheels.feet.length) {
+      thing.wheelProfile = wheels
+    }
+    const primaryOrig: OrigSkin = {
+      coarseHero: true,
+      kinds: coarseKinds,
+      size: [restBox.size[0], restBox.size[1], restBox.size[2]],
+      low: [restBox.low[0], restBox.low[1], restBox.low[2]],
+      per: restBox.per,
+      carveWheels: false,
+      motor: thing.motor,
+      wheelProfile: thing.wheelProfile,
+      thingLow: [thing.low[0], thing.low[1], thing.low[2]],
+      coarseSize,
+      front: (thing.motor.front & 3) as VehicleFront,
+    }
+    origSkins.set(thing.id, primaryOrig)
+    // Scale coarse glass coordinates into rest units so impact cracks center accurately on windows.
+    const rawGlass = glassOf(coarseKinds, coarseSize)
+    const restGlass = new Int16Array(rawGlass.length)
+    for (let g = 0; g < rawGlass.length; g += 3) {
+      restGlass[g] = Math.round((rawGlass[g] - restBox.low[0]) * restBox.per)
+      restGlass[g + 1] = Math.round((rawGlass[g + 1] - restBox.low[1]) * restBox.per)
+      restGlass[g + 2] = Math.round((rawGlass[g + 2] - restBox.low[2]) * restBox.per)
+    }
+    looks.set(thing, [{
+      piece,
+      kinds: coarseKinds,
+      size: [restBox.size[0], restBox.size[1], restBox.size[2]],
+      low: [restBox.low[0], restBox.low[1], restBox.low[2]],
+      per: restBox.per,
+      glass: restGlass,
+      shatteredGlass: 0,
+      coarseHero: true,
+      coarseHusk: !config,
+      pristine: { kinds: coarseKinds, size: coarseSize, glass: restGlass },
+    }])
+    const worn = looks.get(thing)!
+    const queuedClips = pendingSelfClips.get(thing.id)
+    if (queuedClips?.length) {
+      pendingSelfClips.delete(thing.id)
+      if (worn[0]) for (const clip of queuedClips) applySelfSkinClip(thing, primaryOrig, worn[0], clip)
+    }
+    if (thing.cells.length) {
+      thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), [{ kinds: thing.cells, size: thing.size, per: 1, low: [0, 0, 0] }])
+    }
+    const queued = pendingDents.get(thing)
+    pendingDents.delete(thing)
+    const windows = queued ? replayDents(thing, queued) : 0
+    if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
+    if (config) loadHero(thing, primaryOrig)
+    arrivalsWorn.push({ kit: true, late: false, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: 0, cells: coarseKinds.length, faces: 0, glass: restGlass.length / 3, dents: queued?.length ?? 0, windows })
+    if (arrivalsWorn.length > 256) arrivalsWorn.shift()
+    thing.fine = undefined
+    thing.finePending = undefined
+  }
+  /** Canonical signature of a durable geometric cut (cutKind 1/2/3) so wake/reconcile deduplicates by identity (#1151). */
+  const cutSignature = (kind: number, params: readonly number[]) =>
+    `${kind}:${params.slice(0, 8).map((v) => Math.round(v * 10)).join(',')}`
+  /** Applies one `childId === parentId` `SKIN_CLIP` record onto a worn vehicle's primary fine/coarse-hero skin and hero state (#584, #1141, #1151). */
+  const applySelfSkinClip = (thing: Thing, orig: OrigSkin, w: Worn, clip: SkinClip) => {
+    const shift = fineShiftOf(orig, clip.parentId)
+    const plane = clipHeroPlane(clip, shift, orig.per)
+    if (orig.coarseHero) {
+      if (clip.cutKind === 5 && clip.params[1] >= 0.5) {
+        const panelIdx = Math.round(clip.params[0])
+        const pMask = panelPartMask(panelIdx)
+        if (pMask) {
+          w.heroPartMask = ((w.heroPartMask ?? HERO_ALL_PARTS) & ~pMask) >>> 0
+          if (w.piece.hero) w.piece.hero.partMask = w.heroPartMask
+        }
+        if (panelIdx >= 0 && panelIdx < 6) w.strippedPanels = (w.strippedPanels ?? 0) | (1 << panelIdx)
+      } else if (clip.cutKind <= 3) {
+        if (clip.cutKind >= 1) {
+          const sig = cutSignature(clip.cutKind, clip.params)
+          if (w.appliedCutKeys?.has(sig)) return
+          ;(w.appliedCutKeys ??= new Set()).add(sig)
+        }
+        const prevGrid: CoarseOccupancyGrid = w.coarseLive ?? { kinds: w.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] }
+        const remapped = remapCoarseClip(clip, shift, prevGrid)
+        w.kinds = remapped.kinds
+        w.coarseLive = { kinds: remapped.kinds, size: remapped.size, origin: remapped.origin }
+        w.coarseLiveRev = (w.coarseLiveRev ?? 0) + 1
+        if (plane) {
+          w.heroPlanes ??= []
+          w.heroPlanes.push(plane)
+          if (w.piece.hero && w.piece.hero.planes !== w.heroPlanes) w.piece.hero.planes.push(plane)
+        }
+        updateHeroOccupancy(w.piece, remapped.kinds, remapped.size, undefined, undefined, 1 / orig.per, remapped.origin)
+      }
+      return
+    }
+    if (clip.cutKind === 5 && clip.params[1] >= 0.5) {
+      const panelIdx = Math.round(clip.params[0])
+      const pMask = panelPartMask(panelIdx)
+      if (pMask) {
+        w.heroPartMask = ((w.heroPartMask ?? HERO_ALL_PARTS) & ~pMask) >>> 0
+        if (w.piece.hero) w.piece.hero.partMask = w.heroPartMask
+      }
+      if (panelIdx >= 0 && panelIdx < 6 && ((w.strippedPanels ?? 0) & (1 << panelIdx)) === 0) {
+        w.strippedPanels = (w.strippedPanels ?? 0) | (1 << panelIdx)
+        const rawBox = panelCoarseBox(orig.coarseSize, orig.front, panelIdx)
+        const shiftedBox: [number, number, number, number, number, number] = [
+          rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
+          rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
+        ]
+        const panelOutside = w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+        const res = stripPanelFromSkin(w.kinds, w.size, w.per, ensureWornSurface(thing.id, w), shiftedBox, 2, panelOutside)
+        if (res.removedCount > 0) remeshWorn(w, res.kinds, w.size, res.surface)
+      }
+    } else if (clip.cutKind <= 3) {
+      // Only geometric cuts (1=sphere, 2=plane, 3=capsule) are persisted in `controls.damage.cuts`;
+      // mask-only bullet chips (`cutKind === 0`) clip the live fine skin without recording a durable cut signature.
+      if (clip.cutKind >= 1) {
+        const sig = cutSignature(clip.cutKind, clip.params)
+        if (w.appliedCutKeys?.has(sig)) return
+        ;(w.appliedCutKeys ??= new Set()).add(sig)
+      }
+      const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
+      const res = clipFineSkin({
+        kinds: w.kinds,
+        size: w.size,
+        per: w.per,
+        surface: ensureWornSurface(thing.id, w),
+        maskBits: clip.mask,
+        maskOffset,
+        maskSize: clip.size,
+        cutKind: clip.cutKind,
+        cutParams: shiftCutParams(clip.cutKind, clip.params, shift),
+        crop: false,
+      })
+      if (res.removedCount > 0) {
+        if (plane) {
+          w.heroPlanes ??= []
+          w.heroPlanes.push(plane)
+          if (w.piece.hero && w.piece.hero.planes !== w.heroPlanes) w.piece.hero.planes.push(plane)
+        }
+        remeshWorn(w, res.kinds, res.size, res.surface)
+      }
+    }
+  }
+
+  /** Replays one impact stored in original uncropped vehicle coarse cells (`localBox`), independent of current pose (#1151). */
+  const applyLocalImpact = (
+    thing: Thing,
+    localBox: readonly [number, number, number],
+    localNormal: readonly [number, number, number] | undefined,
+    speed: number,
+    push: number,
+    broke?: Broke[],
+  ) => {
+    const worn = looks.get(thing), body = o.piece(thing.id)
+    if (!worn) {
+      if (body) {
+        const b = body.born
+        const localHit: [number, number, number] = [
+          localBox[0] - (b.low[0] - thing.low[0]),
+          localBox[1] - (b.low[1] - thing.low[1]),
+          localBox[2] - (b.low[2] - thing.low[2]),
+        ]
+        const out = localNormal
+          ? [localNormal[0], localNormal[1], localNormal[2]] as [number, number, number]
+          : localHit.map((v, a) => { const d = Math.max(-1, Math.min(1, (v - b.size[a] / 2) / Math.max(b.size[a] / 2, 1e-3))); return d * d * d * (a === 1 ? 0.5 : 1) }) as [number, number, number]
+        if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
+        const state = dents.recordImpact(
+          dentId(thing, 0),
+          { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: b.size }, front: thing.motor.front as 0 | 1 | 2 | 3 },
+          localHit,
+          out,
+          speed,
+          push,
+        )
+        if (state) body.deform = state
+      }
+      return
+    }
+    const eye = eyeOf(thing), lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM], hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
+    for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
+      lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
+      hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
+    }
+    const poseAt = body?.pos ?? [0, 0, 0]
+    const poseRot = body?.rot ?? [0, 0, 0, 1]
+    worn.forEach((w, i) => {
+      if (i > 0 && w.per > 4) return
+      const cell = 1 / w.per
+      const local: [number, number, number] = [localBox[0] - w.low[0], localBox[1] - w.low[1], localBox[2] - w.low[2]]
+      let normal: [number, number, number]
+      if (localNormal && Math.hypot(localNormal[0], localNormal[1], localNormal[2]) > 1e-6) {
+        normal = [localNormal[0], localNormal[1], localNormal[2]]
+      } else {
+        const out = local.map((v, a) => { const d = Math.max(-1, Math.min(1, (v / cell - w.size[a] / 2) / (w.size[a] / 2))); return d * d * d * (a === 1 ? 0.5 : 1) })
+        if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
+        normal = [out[0], out[1], out[2]]
+      }
+      const cabin = { min: lo.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number], max: hi.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number] }
+      const prev = dents.get(dentId(thing, i))?.glassCrack
+      const was0 = prev ? prev[0] : 0, was1 = prev ? prev[1] : 0, was2 = prev ? prev[2] : 0, was3 = prev ? prev[3] : 0
+      const state = dents.recordImpact(
+        dentId(thing, i),
+        { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 },
+        local,
+        normal,
+        speed,
+        push,
+        cabin,
+        crashWheels(thing, w.low, w.per),
+      )
+      if (!state) return
+      w.piece.deform = state
+      const prevs = [was0, was1, was2, was3]
+      if (w.glass.length) {
+        let nearIdx = -1
+        for (let z = 0; z < 4; z++) {
+          if (state.glassCrack[z] <= prevs[z]) continue
+          if (nearIdx < 0) {
+            let best = Infinity
+            const x = local[0] / cell, y = local[1] / cell, zz = local[2] / cell
+            for (let g = 0; g < w.glass.length; g += 3) {
+              const far = (w.glass[g] - x) ** 2 + (w.glass[g + 1] - y) ** 2 + (w.glass[g + 2] - zz) ** 2
+              if (far < best) { best = far; nearIdx = g }
+            }
+          }
+          w.piece.cracks ??= [null, null, null, null]
+          w.piece.cracks[z] = [w.glass[nearIdx] + 0.5, w.glass[nearIdx + 1] + 0.5, w.glass[nearIdx + 2] + 0.5]
+        }
+        for (let z = 0; z < 4; z++) {
+          if (state.glassCrack[z] < 0.72 || (w.shatteredGlass & (1 << z)) !== 0 || !w.glass.length) continue
+          w.shatteredGlass |= 1 << z
+          const struckWin: Broke = { w, z: z as WindowZone, at: [poseAt[0], poseAt[1], poseAt[2]], rot: [poseRot[0], poseRot[1], poseRot[2], poseRot[3]], speed }
+          if (broke) broke.push(struckWin)
+          else breakWindow(thing, struckWin)
+        }
+      }
+    })
+  }
+
+  /**
+   * Reconciles a living vehicle's visual + hero + structural state against an authoritative durable
+   * `VehicleDamageSnapshot` from `world.mjs` (#1151). Idempotent across live fast clients, slow clients that
+   * dropped transient `STATE`/`STRUCK` frames, late-joining clients, sleep/wake, and full server restarts.
+   */
+  const reconcileDamage = (thing: Thing, snap: VehicleDamageSnapshot) => {
+    thing.durableDamage = snap
+    if ((thing.appliedDamageRev ?? 0) >= snap.rev) return
+    const worn = looks.get(thing)
+    // Wait until async look loading (`fetchKinds` / `finePending`) completes so impacts/clips land on the fine/hero skin.
+    if (!worn && (thing.kept?.length || thing.hero || thing.finePending)) return
+
+    const isClean = snap.impacts.length === 0
+      && (snap.partMask >>> 0) === (HERO_ALL_PARTS >>> 0)
+      && snap.planes.length === 0
+      && !(snap.cuts?.length)
+      && snap.charred <= 0
+      && snap.glassCrack.every((g) => g <= 0)
+    if (isClean) {
+      if ((thing.appliedDamageRev ?? 0) > 0 || (dents.get(dentId(thing, 0))?.impactCount ?? 0) > 0) repairLook(thing)
+      thing.appliedSnapImpacts = 0
+      thing.unmatchedLiveImpacts = undefined
+      thing.appliedDamageRev = snap.rev
+      return
+    }
+
+    // 1. Reconcile `snap.impacts` by spatial/speed identity against unmatched live strikes:
+    //    - Fast clients consume matching live strikes with zero duplicate application and preserve >48 live dents.
+    //    - Partial-STATE-loss clients (e.g. missed strike A, received strike B) apply A and skip B.
+    //    - Slow/late/restarted clients apply all missing impacts deterministically.
+    const primaryWorn = worn?.[0]
+    const broke: Broke[] = []
+    const unmatched = thing.unmatchedLiveImpacts
+    const startIdx = thing.appliedSnapImpacts ?? 0
+    for (let idx = startIdx; idx < snap.impacts.length; idx++) {
+      const imp = snap.impacts[idx]
+      let matched = -1
+      if (unmatched?.length) {
+        const spdTol = Math.max(2.5, imp.speed * 0.05)
+        for (let u = 0; u < unmatched.length; u++) {
+          const cand = unmatched[u]
+          if (Math.abs(cand.speed - imp.speed) <= spdTol
+            && Math.hypot(cand.at[0] - imp.at[0], cand.at[1] - imp.at[1], cand.at[2] - imp.at[2]) <= 2.0) {
+            matched = u
+            break
+          }
+        }
+      }
+      if (matched >= 0) {
+        unmatched!.splice(matched, 1)
+      } else {
+        applyLocalImpact(thing, imp.at, imp.normal, imp.speed, imp.push, broke)
+      }
+    }
+    thing.appliedSnapImpacts = Math.max(startIdx, snap.impacts.length)
+    // Enforce durable `glassCrack` floor (e.g. if impacts hit MAX_DURABLE_IMPACTS or glass was cracked directly).
+    if (snap.glassCrack.some((g) => g > 0)) {
+      const target = primaryWorn?.piece ?? o.piece(thing.id)
+      const state = dents.get(dentId(thing, 0))
+      if (state) {
+        let bumped = false
+        for (let z = 0; z < 4; z++) {
+          if (snap.glassCrack[z] > state.glassCrack[z]) {
+            state.glassCrack[z] = snap.glassCrack[z]
+            bumped = true
+          }
+          if (primaryWorn && state.glassCrack[z] >= 0.72 && (primaryWorn.shatteredGlass & (1 << z)) === 0 && primaryWorn.glass.length) {
+            primaryWorn.shatteredGlass |= 1 << z
+            const p = target?.pos ?? [0, 0, 0]
+            const r = target?.rot ?? [0, 0, 0, 1]
+            broke.push({ w: primaryWorn, z: z as WindowZone, at: [p[0], p[1], p[2]], rot: [r[0], r[1], r[2], r[3]], speed: 60 })
+          }
+        }
+        if (bumped) state.revision++
+        if (target) target.deform = state
+      }
+    }
+    if (broke.length) {
+      const gathered = new Map<Worn, { kinds: Uint16Array; mask: Uint8Array; taken: { dirty: { low: [number, number, number]; size: [number, number, number] } }[] }>()
+      for (const b of broke) {
+        if (b.w.coarseHero) {
+          breakWindow(thing, b)
+          continue
+        }
+        const found = panesNow(thing, b.w)
+        if (!found || found.front !== ((thing.motor.front & 3) as VehicleFront) || !found.size.every((n, a) => n === b.w.size[a])) continue
+        let g = gathered.get(b.w)
+        if (!g) gathered.set(b.w, (g = { kinds: b.w.kinds.slice(), mask: new Uint8Array(b.w.kinds.length), taken: [] }))
+        const { dirty } = takeWindowGlass(g.kinds, b.w.size, found, b.z, g.mask, b.z + 1)
+        if (!dirty) continue
+        if (b.w.piece.cracks) b.w.piece.cracks[b.z] = null
+        b.w.kinds = g.kinds
+        b.w.glass = filterGlassCoords(b.w.glass, g.kinds, b.w.size)
+        g.taken.push({ dirty })
+      }
+      for (const [w, g] of gathered) {
+        let surface = ensureWornSurface(thing.id, w)
+        if (surface) {
+          const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+          for (const { dirty } of g.taken) for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], dirty.low[a]); hi[a] = Math.max(hi[a], dirty.low[a] + dirty.size[a]) }
+          surface = filterCarvedSurface(surface, w.size, g.mask, { low: [lo[0], lo[1], lo[2]], size: [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] })
+        }
+        glassCache.set(g.kinds, w.glass)
+        remeshWorn(w, g.kinds, w.size, surface)
+      }
+    }
+
+    // 2. Sync `partMask` (breakaway panels), structural `cuts`, `planes`, and `charred` on the primary fine/hero skin.
+    const orig = origSkins.get(thing.id)
+    if (primaryWorn && orig) {
+      const shift = fineShiftOf(orig, thing.id)
+      const nextMask = snap.partMask >>> 0
+      if (nextMask !== (HERO_ALL_PARTS >>> 0) || primaryWorn.heroPartMask !== undefined) {
+        primaryWorn.heroPartMask = nextMask
+        if (primaryWorn.piece.hero) primaryWorn.piece.hero.partMask = nextMask
+      }
+      if (!orig.coarseHero) for (let panelIdx = 0; panelIdx < 6; panelIdx++) {
+        const pBit = panelPartMask(panelIdx)
+        if (pBit && (nextMask & pBit) === 0 && ((primaryWorn.strippedPanels ?? 0) & (1 << panelIdx)) === 0) {
+          primaryWorn.strippedPanels = (primaryWorn.strippedPanels ?? 0) | (1 << panelIdx)
+          const rawBox = panelCoarseBox(orig.coarseSize, orig.front, panelIdx)
+          const shiftedBox: [number, number, number, number, number, number] = [
+            rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
+            rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
+          ]
+          const panelOutside = primaryWorn.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+          const res = stripPanelFromSkin(primaryWorn.kinds, primaryWorn.size, primaryWorn.per, ensureWornSurface(thing.id, primaryWorn), shiftedBox, 2, panelOutside)
+          if (res.removedCount > 0) remeshWorn(primaryWorn, res.kinds, primaryWorn.size, res.surface)
+        }
+      }
+      // Replay any durable structural cuts not already applied via live/queued SKIN_CLIP (deduplicated by cut signature).
+      const cuts = snap.cuts ?? []
+      if (cuts.length) {
+        const appliedKeys = (primaryWorn.appliedCutKeys ??= new Set())
+        const [csx, csy, csz] = orig.coarseSize
+        let fullMask: Uint32Array | null = null
+        const maskOffset: [number, number, number] = [-shift[0], -shift[1], -shift[2]]
+        for (const c of cuts) {
+          const sig = cutSignature(c.kind, c.params)
+          if (appliedKeys.has(sig)) continue
+          appliedKeys.add(sig)
+          let maskBits: Uint32Array
+          if (c.kind === 2 && snap.planes.length) {
+            // For a cleave without a live SKIN_CLIP mask, derive the surviving-island half-space mask from `snap.planes`
+            // so both the kerf AND the detached side are removed instead of retaining both islands (#1151).
+            const [cx, cy, cz, cnx, cny, cnz] = c.params
+            const clen = Math.hypot(cnx, cny, cnz)
+            const half = Math.max(0, c.params[6] ?? 0)
+            const matchPlane = clen > 1e-8 ? snap.planes.find(([pnx, pny, pnz, pd]) => {
+              const dot = Math.abs((pnx * cnx + pny * cny + pnz * cnz) / clen)
+              if (dot < 0.98) return false
+              const dist = pnx * cx + pny * cy + pnz * cz + pd
+              return Math.abs(Math.abs(dist) - half) < 0.35
+            }) : undefined
+            if (matchPlane) {
+              const [pnx, pny, pnz, pd] = matchPlane
+              maskBits = new Uint32Array(Math.ceil((csx * csy * csz) / 32))
+              for (let my = 0; my < csy; my++) for (let mz = 0; mz < csz; mz++) for (let mx = 0; mx < csx; mx++) {
+                if ((mx + 0.5) * pnx + (my + 0.5) * pny + (mz + 0.5) * pnz + pd >= -1e-3) {
+                  const bit = (my * csz + mz) * csx + mx
+                  maskBits[bit >>> 5] |= 1 << (bit & 31)
+                }
+              }
+            } else {
+              fullMask ??= new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
+              maskBits = fullMask
+            }
+          } else {
+            fullMask ??= new Uint32Array(Math.ceil((csx * csy * csz) / 32)).fill(0xffffffff)
+            maskBits = fullMask
+          }
+          if (orig.coarseHero) {
+            const curKinds = primaryWorn.coarseLive?.kinds ?? primaryWorn.kinds
+            const curSize = primaryWorn.coarseLive?.size ?? orig.coarseSize
+            const curOrigin: [number, number, number] = primaryWorn.coarseLive?.origin ?? [-shift[0], -shift[1], -shift[2]]
+            const coarseShift: [number, number, number] = [curOrigin[0] + shift[0], curOrigin[1] + shift[1], curOrigin[2] + shift[2]]
+            const res = clipFineSkin({
+              kinds: curKinds,
+              size: curSize,
+              per: 1,
+              maskBits,
+              maskOffset: [-coarseShift[0], -coarseShift[1], -coarseShift[2]],
+              maskSize: orig.coarseSize,
+              cutKind: c.kind,
+              cutParams: shiftCutParams(c.kind, c.params, coarseShift),
+              crop: false,
+            })
+            if (res.removedCount > 0) {
+              primaryWorn.kinds = res.kinds
+              primaryWorn.coarseLive = { kinds: res.kinds, size: [...curSize], origin: curOrigin }
+              updateHeroOccupancy(primaryWorn.piece, res.kinds, curSize, undefined, undefined, 1 / orig.per, curOrigin)
+            }
+          } else {
+            const res = clipFineSkin({
+              kinds: primaryWorn.kinds,
+              size: primaryWorn.size,
+              per: primaryWorn.per,
+              surface: ensureWornSurface(thing.id, primaryWorn),
+              maskBits,
+              maskOffset,
+              maskSize: orig.coarseSize,
+              cutKind: c.kind,
+              cutParams: shiftCutParams(c.kind, c.params, shift),
+              crop: false,
+            })
+            if (res.removedCount > 0) remeshWorn(primaryWorn, res.kinds, res.size, res.surface)
+          }
+        }
+      }
+      // Sync HMS1 cleave planes from durable coarse planes without duplicating planes already applied by SKIN_CLIP.
+      if (snap.planes.length) {
+        const desired = snap.planes.map((p) => coarsePlaneToHeroPlane(p, shift, orig.per))
+        const existing = (primaryWorn.heroPlanes ??= [])
+        for (const dp of desired) {
+          const dup = existing.some((ep) => Math.hypot(ep[0] - dp[0], ep[1] - dp[1], ep[2] - dp[2]) < 1e-2 && Math.abs(ep[3] - dp[3]) < 0.25)
+          if (!dup) {
+            existing.push(dp)
+            if (primaryWorn.piece.hero && primaryWorn.piece.hero.planes !== existing) primaryWorn.piece.hero.planes.push(dp)
+          }
+        }
+      }
+    }
+
+    // 3. Apply durable `charred` intensity across worn parts (or coarse body).
+    if (snap.charred > 0) {
+      if (worn) {
+        for (const w of worn) {
+          w.piece.charred = Math.max(w.piece.charred ?? 0, snap.charred)
+          if (snap.charred > 0.5 && w.piece.hero && w.piece.hero.skin.heat.revision === 0) {
+            w.piece.hero.skin.heat.seedBlast(thing.motor.front)
+            for (const s of w.piece.hero.subs ?? []) s.skin.heat.seedBlast(thing.motor.front)
+            w.piece.hero.lod1?.heat.seedBlast(thing.motor.front)
+          }
+        }
+      } else {
+        const body = o.piece(thing.id)
+        if (body) body.charred = Math.max(body.charred ?? 0, snap.charred)
+      }
+    }
+
+    // 4. Mirror detached wheel / wear / wrecked state when LIVE hasn't arrived yet (e.g. sleeping car on late join).
+    if (!thing.state && (snap.detached_wheels || snap.wear || snap.wrecked)) {
+      thing.state = {
+        id: thing.id,
+        speed: 0,
+        feet: Math.max(0, thing.motor.feet.length - popcount8(snap.detached_wheels ?? 0)),
+        touches: 0,
+        go: 0,
+        turn: 0,
+        rise: 0,
+        aloft: false,
+        boosting: false,
+        launching: false,
+        needsRepair: Boolean(snap.detached_wheels || snap.detached_panels || snap.hull_crush?.some((v) => v > 0)),
+        wrecked: Boolean(snap.wrecked),
+        boost: 1,
+        burnout: 0,
+        detachedWheels: (snap.detached_wheels ?? 0) & 15,
+        wear: snap.wear ?? 0,
+        frame: [0, 0, 0, 1],
+      }
+    }
+    thing.appliedDamageRev = snap.rev
+    if (thing === riding) syncRepairBtn()
+  }
+  const popcount8 = (b: number) => { let n = 0; for (let i = 0; i < 8; i++) if (b & (1 << i)) n++; return n }
+
+  const canClipCarved = (thing: Thing) => Boolean(thing.durableDamage || pendingSelfClips.has(thing.id))
   const wear = (thing: Thing, parts: WearPart[], late = false) => {
-    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || isCarved(thing) || !parts.length) { if (!looks.has(thing)) pendingDents.delete(thing); return }
+    if (thing.hero) { wearHero(thing); return }
+    if (!o.look || !thing.alive || !things.includes(thing) || looks.has(thing) || (isCarved(thing) && !canClipCarved(thing)) || !parts.length) { if (!looks.has(thing)) pendingDents.delete(thing); return }
     const t0 = performance.now(), work0 = lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes
-    // When a hero vehicle carries its own modular `cockpit` sub-mesh, skip the multi-million-cell interior voxel skin (#929).
-    const hasCockpitSub = Boolean(thing.hero?.subMeshes?.some((sub) => sub.slot === 'cockpit'))
-    const wornParts = hasCockpitSub ? parts.filter((f, i) => !(i > 0 && f.per > 4)) : parts
+    const wornParts = parts
     // Within what a look may be, counted before any of it is made into faces: its parts' boxes, and their exposed faces
     // (counted with its kit, off the page's thread, where it came with one: look-kit.ts, #958).
     let faces = 0
@@ -1725,15 +2437,25 @@ export function living(o: {
       return { piece, kinds, size: f.size, low: f.low, per: f.per, glass, shatteredGlass: 0, pristine: { kinds, size: f.size, glass }, ...(piece.detail !== undefined ? { detail: piece.detail } : {}) }
     }))
     if (primaryOrig && insideOrig) primaryOrig.inside = insideOrig
-    if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
+    // Drain any self-clips (`SKIN_CLIP`) buffered before `wear()` finished (e.g. late client log replay, #1151).
+    const worn = looks.get(thing)!
+    const queuedClips = pendingSelfClips.get(thing.id)
+    if (queuedClips?.length) {
+      pendingSelfClips.delete(thing.id)
+      if (primaryOrig && worn[0]) for (const clip of queuedClips) applySelfSkinClip(thing, primaryOrig, worn[0], clip)
+    }
     // The eye where it sees out (#74) and the cabin envelope where the rider sits: measured once as its look is worn.
     const eye = clearEye(eyeOf(thing), thing.motor.front, wornParts)
     if (eye) thing.eye = eye
     thing.cabin = fitCabin(thing.size, thing.motor.front, thing.seats, thing.eye ?? eyeOf(thing), wornParts)
+    // Replay buffered live strikes FIRST so `unmatchedLiveImpacts` tracks them; `reconcileDamage` then consumes
+    // snapshot-covered hits without duplication while preserving newer/post-cap buffered strikes (#1151).
     const queued = pendingDents.get(thing)
     pendingDents.delete(thing)
     const windows = queued ? replayDents(thing, queued) : 0
-    const worn = looks.get(thing)!
+    // Reconcile durable damage snapshot (`controls.damage`) BEFORE `loadHero` so HMS1 mounts with exact `partMask`/`planes`/`charred`/`deform`.
+    if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
+    if (primaryOrig && thing.hero) loadHero(thing, primaryOrig)
     arrivalsWorn.push({ kit: fromKit > 0 && fromKit === worn.filter((w, i) => !(i > 0 && w.per > 4)).length, late, ms: +(performance.now() - t0).toFixed(2), at: t0, scans: lookWork.faces + lookWork.glass + lookWork.air + lookWork.panes - work0, cells: worn.reduce((n, w) => n + w.kinds.length, 0), faces, glass: worn.reduce((n, w) => n + w.glass.length / 3, 0), dents: queued?.length ?? 0, windows })
     if (arrivalsWorn.length > 256) arrivalsWorn.shift()
     // On phones, solo cars (ambient and summoned/kept) keep carved skins on `looks`/`piece.skin`/`origSkins` and only
@@ -1811,6 +2533,7 @@ export function living(o: {
    */
   const panes = new WeakMap<Int16Array, { steps: Generator<void, GlassPanes | null, void> | null; found: GlassPanes | null }>()
   function* paneSteps(thing: Thing, w: Worn): Generator<void, GlassPanes | null, void> {
+    if (w.coarseHero) return null
     const { kinds, size, glass } = w.pristine, orig = origSkins.get(thing.id)
     lookWork.panes++
     let outside: Uint8Array | undefined
@@ -1836,7 +2559,7 @@ export function living(o: {
     const until = performance.now() + PANE_BUDGET_MS
     const tend = (thing: Thing, worn: readonly Worn[]) => {
       for (const w of worn) {
-        if (!w.pristine.glass.length) continue
+        if (w.coarseHero || !w.pristine.glass.length) continue
         const job = paneJob(thing, w)
         while (job.steps) {
           if (performance.now() >= until) return false
@@ -1866,6 +2589,11 @@ export function living(o: {
       broke.length = 0
       applyDent(thing, q.at, q.normal, q.speed, q.push, q.pose, broke)
       for (const b of broke) {
+        if (b.w.coarseHero) {
+          breakWindow(thing, b)
+          windows++
+          continue
+        }
         const found = panesNow(thing, b.w)
         if (!found || found.front !== ((thing.motor.front & 3) as VehicleFront) || !found.size.every((n, a) => n === b.w.size[a])) continue
         let g = gathered.get(b.w)
@@ -1902,6 +2630,34 @@ export function living(o: {
    */
   const breakWindow = (thing: Thing, { w, z, at, rot, speed }: Broke) => {
     const orig = origSkins.get(thing.id)
+    if (w.coarseHero && orig) {
+      const shift = fineShiftOf(orig, thing.id)
+      const curKinds = w.coarseLive?.kinds ?? w.kinds
+      const curSize = w.coarseLive?.size ?? orig.coarseSize
+      const curOrigin: [number, number, number] = w.coarseLive?.origin ?? [-shift[0], -shift[1], -shift[2]]
+      const res = stripWindowGlass(curKinds, curSize, 1, (thing.motor.front & 3) as VehicleFront, z, undefined)
+      if (res.removedCount <= 0) return
+      if (w.piece.cracks) w.piece.cracks[z] = null
+      const before = curKinds
+      w.kinds = res.kinds
+      w.coarseLive = { kinds: res.kinds, size: [...curSize], origin: [...curOrigin] }
+      w.coarseLiveRev = (w.coarseLiveRev ?? 0) + 1
+      const rawGlass = glassOf(res.kinds, curSize)
+      const restGlass = new Int16Array(rawGlass.length)
+      for (let g = 0; g < rawGlass.length; g += 3) {
+        restGlass[g] = Math.round((rawGlass[g] + curOrigin[0] + 0.5) * w.per)
+        restGlass[g + 1] = Math.round((rawGlass[g + 1] + curOrigin[1] + 0.5) * w.per)
+        restGlass[g + 2] = Math.round((rawGlass[g + 2] + curOrigin[2] + 0.5) * w.per)
+      }
+      w.glass = restGlass
+      const dirty = !w.piece.hero?.live || w.piece.hero.live.kinds === before ? res.dirty : undefined
+      updateHeroOccupancy(w.piece, res.kinds, curSize, dirty, before, 1 / w.per, curOrigin)
+      for (const [fx, fy, fz] of res.centroids) {
+        const offset = turned(rot, [fx + curOrigin[0], fy + curOrigin[1], fz + curOrigin[2]])
+        o.fx?.shatterGlass?.([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]], Math.min(1, speed / 95))
+      }
+      return
+    }
     const heroActive = Boolean(w.piece.hero)
     const surf = heroActive ? w.surface : ensureWornSurface(thing.id, w)
     // Its panes, found ahead (`tendPanes`): the outside air is only needed to find them here, for a look cut since.
@@ -1947,7 +2703,7 @@ export function living(o: {
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => {
     const worn = looks.get(thing), body = o.piece(thing.id)
     if (!worn || !body) {
-      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending)) {
+      if (!worn && (thing.fine?.length || thing.kept?.length || thing.finePending || thing.hero)) {
         const list = pendingDents.get(thing) ?? []
         const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
         if (list.length < PENDING_IMPACTS) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); pendingDents.set(thing, list) }
@@ -1981,6 +2737,11 @@ export function living(o: {
       const state = dents.recordImpact(dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
       if (!state) return
       w.piece.deform = state
+      if (i === 0) {
+        const live = (thing.unmatchedLiveImpacts ??= [])
+        if (live.length >= 96) live.shift()
+        live.push({ at: [local[0] + w.low[0], local[1] + w.low[1], local[2] + w.low[2]], speed })
+      }
       // A blow chars paint only on a car already burning (#584, #704): a cold crash bends and scrapes, it leaves no soot.
       if (w.piece.hero && speed > 50 && engineLevel(state.hoodDamage, chassisOf(thing), state.health) >= ENGINE_FIRE) {
         const at = [local[0] / cell, local[1] / cell, local[2] / cell] as const, heat = Math.min(0.4, speed / 200)
@@ -2061,18 +2822,29 @@ export function living(o: {
       }
     }
     const ex = o.pose.x * M, ey = o.pose.y * M, ez = o.pose.z * M
+    const LIVING_FINE_OUT_SQ = 620 * 620
+    const LIVING_FINE_IN_SQ = 580 * 580
     for (const [thing, worn] of looks) {
       const body = o.piece(thing.id)
-      // Its own cells are not drawn while it wears a look; broken, its pieces are drawn as they are.
-      if (body) body.cell = 0
-      const farInterior = body && thing !== riding && ((body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2) > 120 * 120
+      const distSq = body ? (body.pos[0] - ex) ** 2 + (body.pos[1] - ey) ** 2 + (body.pos[2] - ez) ** 2 : 0
+      const hasHeroOrHusk = Boolean(worn[0]?.piece.hero || worn[0]?.coarseHero || worn[0]?.coarseHusk || thing.husk)
+      // Non-hero living vehicles (e.g. sculpted 2.5 cm coupes or legacy voxel sedans) fall back to their lightweight
+      // 10 cm coarse body beyond 60 m (58 m / 62 m hysteresis) so distant cars never submit 40k–290k fine faces (#957).
+      const wasFineHidden = Boolean(worn[0] && worn[0].piece.cell === 0)
+      const farFine = Boolean(body && body.born.faces.length > 0 && thing !== riding && !hasHeroOrHusk && !thing.lookHeld && distSq > (wasFineHidden ? LIVING_FINE_IN_SQ : LIVING_FINE_OUT_SQ))
+      // Coarse-only hero cars keep their 10 cm body visible while the HMS1 mesh loads or if loading fails,
+      // except while the street is still holding and drawing the parked mesh (`thing.lookHeld`) or while an
+      // HSK1 street mesh is actively hiding it (`coarseHusk`, #1141).
+      const coarseWaiting = Boolean(worn[0]?.coarseHero && !worn[0].coarseHusk && !worn[0].piece.hero && !thing.lookHeld)
+      if (body) body.cell = coarseWaiting || farFine ? 1 : (worn[0]?.coarseHusk ? 1 : 0)
+      const farInterior = body && thing !== riding && distSq > 120 * 120
       const driveable = (thing.controls ?? 'drive') === 'drive'
       const isParked = driveable ? (thing === riding ? false : (thing.parked ?? true)) : undefined
       const strobesOn = driveable ? (thing === riding ? (Boolean(worn[0]?.piece.hero?.liveryOn) && policeHornSiren.sirenOn) : (thing.strobes ?? false)) : undefined
       for (let i = 0; i < worn.length; i++) {
         const w = worn[i]
         if (driveable) { w.piece.parked = isParked; w.piece.strobes = strobesOn }
-        if (thing.lookHeld || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
+        if (thing.lookHeld || farFine || (i > 0 && w.per > 4 && farInterior)) { w.piece.cell = 0; continue }
         const at = body && placeOf(thing, w.low)
         if (at && body) { w.piece.pos = at; w.piece.rot = body.rot; w.piece.cell = 1 / w.per } else w.piece.cell = 0
       }
@@ -2090,7 +2862,7 @@ export function living(o: {
         continue
       }
       chunk.seenOnce = true
-      body.cell = 0
+      body.cell = chunk.coarseHero && !chunk.piece.hero ? 1 : 0
       const v = turned(body.rot, [
         chunk.fineOriginInOrig[0] - chunk.off[0] - body.born.com[0],
         chunk.fineOriginInOrig[1] - chunk.off[1] - body.born.com[1],
@@ -2134,15 +2906,16 @@ export function living(o: {
     return { size: f.size, per: f.per, low: f.low, kept }
   }
   // The eye in the seat (V while riding): at the driver's eye, turning and leaning with the thing; the head still turns.
-  // Offered only with `o.seat` (#255, `?seat=1`), and never on an upright screen, whose tall lens put the dashboard over
-  // 60% of the picture. Where it is not offered there is no Seat key, Cam goes round the other views, V does nothing,
-  // and an eye in the seat when the screen turns upright goes back behind.
+  // Offered only when `seatEnabled` is true (Experimental Settings toggle or `?seat=1`), and never on an upright
+  // screen, whose tall lens put the dashboard over 60% of the picture. Where it is not offered there is no Seat key,
+  // Cam goes round the other views, V does nothing, and an eye in the seat when disabled or turned upright goes back behind.
+  let seatEnabled = Boolean(o.seat)
   let inside = false
   const upright = matchMedia('(orientation: portrait)')
-  const offered = () => !!o.seat && !upright.matches
+  const offered = () => seatEnabled && !upright.matches
   upright.addEventListener('change', () => {
     if (seat) seat.hidden = !offered()
-    if (!offered() && inside) { view(false); refreshCard?.() }
+    if (!offered() && inside) { view(false, undefined, true); refreshCard?.() }
   })
   const head = [0, 0]
   /** Where the driver's eye is in a thing's own cells: its `eye`, else its first seat with a sitting person's eye over it, else over its middle. */
@@ -2157,16 +2930,22 @@ export function living(o: {
   let outside: DriveCamMode = 'close'
   /** Says the ridden thing's keys on its card again (set as it is mounted). */
   let refreshCard: (() => void) | null = null
-  actions.onChange(() => {
-    if (cue) { cue.remove(); cue = null }
-    refreshCard?.()
-  })
-  const view = (on: boolean, next?: DriveCamMode) => {
+  actions.onChange(() => refreshCard?.())
+  let lastWindowAt = -Infinity
+  const view = (on: boolean, next?: DriveCamMode, silent = false) => {
     if (on && !offered()) return
     if (on === inside) return
     inside = on && !!riding
     seat?.setAttribute('aria-pressed', String(inside))
     const isDrive = !!riding && (riding.controls ?? 'drive') === 'drive'
+    if (!silent && isDrive && riding) {
+      const now = performance.now()
+      const pt = powertrainOf(riding)
+      if (pt !== 'scooter' && now - lastWindowAt >= 800) {
+        lastWindowAt = now
+        o.audio?.event('window', 0.62, pt)
+      }
+    }
     if (inside && riding) {
       if (isDrive && cam.mode !== 'seat') { outside = cam.mode; cam.setMode('seat') }
       cabin.reset(); head[0] = 0; head[1] = -0.08; o.lens?.(0, 0, 0)
@@ -2202,27 +2981,96 @@ export function living(o: {
   const tellWrecked = (thing: Thing) => {
     o.hud.notice(thing.name ? `Your ${thing.name} is wrecked` : 'Vehicle wrecked', 4000)
   }
-  if (o.world) o.world.onliving = ({ thing: ref, body }) => {
-    const was = things.findIndex((t) => t.ref === ref)
-    if (was >= 0) {
-      const old = things[was]
-      old.alive = false
-      things.splice(was, 1)
-      unwear(old)
-      if (riding === old) {
-        mount(null)
-        if (!body) tellWrecked(old)
+  if (o.world) {
+    /** Rebuilds the 10 cm coarse `Int32Array` cell grid from a shared record's rows for coarse-only `wearHero` (#1141, #1151). */
+    const coarseGrid = (rec: { cells: Int32Array; box: readonly number[] }, size: readonly [number, number, number]): Int32Array => {
+      const [w, h, d] = size
+      const out = new Int32Array(w * h * d)
+      const [x0, y0, z0] = rec.box
+      for (let i = 0; i + 4 < rec.cells.length; i += 5) {
+        const cy = rec.cells[i + 2] - y0, cz = rec.cells[i + 3] - z0, k = rec.cells[i + 4] & 0xffff
+        if (cy < 0 || cy >= h || cz < 0 || cz >= d || !k) continue
+        const a = Math.max(0, rec.cells[i] - x0), b = Math.min(w, rec.cells[i + 1] - x0)
+        if (a < b) out.fill(k, (cy * d + cz) * w + a, (cy * d + cz) * w + b)
       }
+      return out
     }
-    const record = o.made?.().all.get(ref), controls = controlsOf(record?.controls)
-    if (!body || !record || !controls) return
-    const b = record.box, thing: Thing = { id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size: [b[3] - b[0], b[4] - b[1], b[5] - b[2]], low: [b[0], b[1], b[2]], motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare, kept: controls.fine, facts: factsLine(record.facts) || undefined, seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined }
-    things.push(thing)
-    if (isCarved(thing)) cut(thing)
-    const kept = thing.kept
-    if (kept?.length && o.look) void Promise.all(kept.map(fetchKinds)).then((all) => wear(thing, kept.flatMap((f, i) => { const kinds = all[i]; return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })))
-    hoped.get(ref)?.(thing)
-    hoped.delete(ref)
+    o.made?.().on((what, rec) => {
+      if (what !== 'changed') return
+      const thing = things.find((t) => t.ref === rec.id)
+      if (!thing) return
+      const ctrl = controlsOf(rec.controls)
+      if (ctrl?.damage) reconcileDamage(thing, ctrl.damage)
+    })
+    o.world.onliving = ({ thing: ref, body }) => {
+      const was = things.findIndex((t) => t.ref === ref)
+      if (was >= 0) {
+        const old = things[was]
+        old.alive = false
+        things.splice(was, 1)
+        unwear(old)
+        if (riding === old) {
+          mount(null)
+          if (!body) tellWrecked(old)
+        }
+      }
+      const record = o.made?.().all.get(ref), controls = controlsOf(record?.controls)
+      if (!body || !record || !controls) return
+      const b = record.box, size: [number, number, number] = [b[3] - b[0], b[4] - b[1], b[5] - b[2]]
+      const hero = controls.hero ? resolveHeroControls(controls.hero) : undefined
+      const thing: Thing = {
+        id: body, ref, alive: true, name: record.name, cells: new Int32Array(0), size, low: [b[0], b[1], b[2]],
+        motor: controls.motor, controls: controls.scheme, seats: controls.seats, eye: controls.eye, bare: controls.bare,
+        kept: controls.fine,
+        ...(hero ? { hero, ...(hero.wheels ? { ownWheels: hero.wheels } : {}) } : {}),
+        ...(controls.husk ? { husk: controls.husk } : {}),
+        ...(controls.powertrain ? { powertrain: controls.powertrain } : {}),
+        ...(controls.damage ? { durableDamage: controls.damage } : {}),
+        facts: factsLine(record.facts) || undefined,
+        seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined,
+      }
+      things.push(thing)
+      const hasSkin = Boolean(o.look && (thing.hero || (thing.kept?.length && canClipCarved(thing))))
+      if (isCarved(thing) && !hasSkin) cut(thing)
+      const kept = thing.kept
+      if (thing.hero && o.look) {
+        // Hero mesh vehicles mount directly via coarse-only `wearHero` (zero 2.5 cm dense voxel allocation or fetch, #1141, #1151).
+        const f0 = kept?.[0]
+        const per = thing.hero.restBox?.per ?? f0?.per ?? thing.hero.finePer ?? 4
+        const low: [number, number, number] = thing.hero.restBox
+          ? [...thing.hero.restBox.low]
+          : f0 ? [...f0.low]
+          : thing.hero.fineLow ? [thing.hero.fineLow[0], thing.hero.fineLow[1], thing.hero.fineLow[2]]
+          : [0, 0, 0]
+        const fineSize: [number, number, number] = thing.hero.restBox
+          ? [...thing.hero.restBox.size]
+          : f0 ? [...f0.size]
+          : [size[0] * per, size[1] * per, size[2] * per]
+        if (fineSize[0] * fineSize[1] * fineSize[2] <= FINE_PART_CELLS) {
+          thing.cells = coarseGrid(record, size)
+          thing.hero = { ...thing.hero, restBox: { size: fineSize, per, low } }
+          wearHero(thing)
+        } else {
+          thing.kept = undefined
+          if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
+        }
+      } else if (kept?.length && o.look) {
+        void Promise.all(kept.map(fetchKinds)).then((all) => {
+          // Keep slot 0 strictly as the exterior part: if the exterior fetch fails, never promote a secondary part to index 0 (#1151).
+          if (!all[0]) {
+            thing.kept = undefined
+            if (thing.durableDamage) reconcileDamage(thing, thing.durableDamage)
+            return
+          }
+          const parts = kept.flatMap((f, i) => { const kinds = all[i]; return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low }] : [] })
+          wear(thing, parts)
+        })
+      } else if (thing.durableDamage) {
+        reconcileDamage(thing, thing.durableDamage)
+      }
+      hoped.get(ref)?.(thing)
+      hoped.delete(ref)
+    }
   }
   /** A thing's cells as rows of the world (x0, x1, y, z, kind), for an ask. */
   const rows = (m: Making) => {
@@ -2258,20 +3106,20 @@ export function living(o: {
     return [at.at[0] / M, (at.at[1] + thing.size[1]) / M + 1.7, at.at[2] / M]
   }
   let dismountSuppressed = false
-  const mount = (thing: Thing | null, opts?: { suppressDismount?: boolean }) => {
+  const mount: Living['mount'] = (thing, opts) => {
     const suppress = Boolean(opts?.suppressDismount && !thing)
     if (!suppress && riding && riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(riding, 0, 0, 0)
       const at = where(riding)
-      if (at) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
+      if (at && !opts?.keepEyePosition) { const off = offAt(riding, at); o.pose.x = off[0]; o.pose.y = off[1]; o.pose.z = off[2] }
     }
     const was = riding
     if (was && was !== thing) {
       if ((was.controls ?? 'drive') === 'drive') { was.parked = true; was.strobes = false }
       setLamps(was, (was.controls ?? 'drive') === 'drive' ? [0, 0, 0, was.motor.front + 1] : undefined)
     }
-    view(false)
+    view(false, undefined, true)
     riding = thing?.alive ? thing : null
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
@@ -2288,16 +3136,24 @@ export function living(o: {
       if (riding?.ref && o.world) {
         const asked = riding
         void Promise.resolve(o.world.ride(riding.ref, true)).then((said) => {
-          if ((said !== 'full' && said !== 'gone' && said !== 'down') || riding !== asked) return
+          const refused = said === 'full' || said === 'gone' || said === 'down'
+          // Counted only on the world's yes: an answer never heard leaves the ride standing, and the line to be shown again.
+          if (said === 'ok' && opts?.byPlayer) enteredVehicle()
+          if (!refused || riding !== asked) return
           mount(null)
           const name = asked.name || 'that'
           o.hud.notice(said === 'full' ? `Someone else is driving the ${name}. Find another, or wait for them to get out.` : said === 'gone' ? `The ${name} is not there any more.` : 'The world has stopped for a moment. Try again soon.', 5000)
         })
-      }
+      } else if (riding && opts?.byPlayer) enteredVehicle()
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!riding) {
         leave?.(); leave = null
-        if (!suppress && was && (was.controls ?? 'drive') === 'drive') { o.audio?.radio?.('exit'); o.audio?.event('exit', 0.65, powertrainOf(was)) }
+        if (!suppress && was && (was.controls ?? 'drive') === 'drive') {
+          const pt = powertrainOf(was)
+          o.audio?.radio?.('exit')
+          if (pt === 'combustion') o.audio?.event('stop', 0.78, pt)
+          o.audio?.event('exit', 0.65, pt)
+        }
       } else if (was && (was.controls ?? 'drive') === 'drive' && (riding.controls ?? 'drive') !== 'drive') {
         o.audio?.radio?.('exit')
       }
@@ -2325,6 +3181,7 @@ export function living(o: {
         if (pt !== 'scooter') o.audio?.radio?.('enter', { carId: mounted.id, ambient: !!mounted.ambient })
         o.audio?.event('door', 0.72, pt)
         setTimeout(() => { if (riding === mounted) o.audio?.event('start', 0.85, pt) }, pt === 'scooter' ? 40 : 140)
+        if (pt !== 'scooter') setTimeout(() => { if (riding === mounted) o.audio?.event('seatbelt', 0.68, pt) }, 340)
       }
     }
     // The card says the keys: by touch the keys are there to be touched instead (on a phone it lay under Credits and Back).
@@ -2337,14 +3194,27 @@ export function living(o: {
     refreshCard()
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     leave?.()
-    reach(false)
+    reach(null)
     leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!inside); if (isDrive) { showCamToast(); refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && actions.matches('radio', code)) { if (!e?.repeat) o.audio?.radio?.('open'); return true } if (isDrive && actions.matches('radioNextTrack', code)) { if (!e?.repeat) o.audio?.radio?.('next'); return true } if (isDrive && actions.matches('radioPrevTrack', code)) { if (!e?.repeat) o.audio?.radio?.('prev'); return true } if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) once = line.once; return !!line } }) : null
     once = undefined
     showButtons(scheme || null)
   }
 
+  const setSeat = (enabled: boolean) => {
+    const next = Boolean(enabled)
+    if (next === seatEnabled) return
+    seatEnabled = next
+    if (seat) seat.hidden = !offered()
+    const camBtn = buttons.querySelector<HTMLButtonElement>('.drive-util [data-act="cam"]')
+    camBtn?.setAttribute('aria-label', offered() ? 'Next camera view, the seat among them' : 'Next camera view')
+    if (!offered() && inside) view(false, undefined, true)
+    else if (!offered() && cam.mode === 'seat') cam.setMode(outside)
+    refreshCard?.()
+  }
+
   return {
-    things, struck, where, mount, view,
+    things, struck, where, mount, view, setSeat,
+    get seatEnabled() { return seatEnabled },
     carved: isCarved,
     corners: (thing) => {
       const all: [number, number, number][] = []
@@ -2359,7 +3229,28 @@ export function living(o: {
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
     touch,
-    pieces: (thing) => ({ body: o.piece(thing.id), worn: (looks.get(thing) ?? []).map((w) => w.piece) }),
+    pieces: (thing) => {
+      const list = looks.get(thing) ?? []
+      const w0 = list[0]
+      const isStructCarved = carvedBodies.has(thing.id)
+      const orig = isStructCarved ? origSkins.get(thing.id) : undefined
+      return {
+        body: o.piece(thing.id),
+        worn: list.map((w) => w.piece),
+        ...(w0?.heroPartMask !== undefined ? { partMask: w0.heroPartMask } : {}),
+        ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
+        ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
+        // Export coarseLive only for structural carves (not window-only shatters, which hide panes via v3 ranges on Early-Z solid).
+        ...(isStructCarved && w0?.coarseLive ? {
+          coarseLive: {
+            ...w0.coarseLive,
+            revision: w0.coarseLiveRev ?? (w0.piece.hero?.live?.revision ?? 1),
+            ...(orig ? { pristine: orig.kinds, pristineSize: orig.coarseSize } : {}),
+          },
+        } : {}),
+        ...(isStructCarved ? { carved: true } : {}),
+      }
+    },
     look: (thing) => ({ body: o.piece(thing.id)?.cell ?? null, parts: (looks.get(thing) ?? []).map((w) => { const p = w.piece; return { pos: [...p.pos] as [number, number, number], rot: [...p.rot] as [number, number, number, number], cell: p.cell, size: w.size, low: w.low, per: w.per, cracks: p.cracks ? p.cracks.map((c) => (c ? ([...c] as [number, number, number]) : null)) : null } }) }),
     get rider() {
       const at = riding && where(riding)
@@ -2400,12 +3291,37 @@ export function living(o: {
               new Promise<Fine[]>((r) => setTimeout(() => r([]), 8_000)),
             ])
             : Promise.resolve([])
-        void fineReady.then((fineList) =>
-          Promise.all(fineList.map((f) => keep(f).catch(() => null))),
-        ).then((kept) => {
+        let firstFine: Fine | undefined
+        void fineReady.then((fineList) => {
+          firstFine = fineList[0]
+          // Skip uploading the interior voxel skin when the hero car carries a modular `cockpit` sub-mesh (#929, #1151).
+          const hasCockpitSub = Boolean(making.hero?.subMeshes?.some((sub) => sub.slot === 'cockpit'))
+          const uploadList = hasCockpitSub ? fineList.filter((f, i) => !(i > 0 && f.per > 4)) : fineList
+          return Promise.all(uploadList.map((f) => keep(f).catch(() => null)))
+        }).then((kept) => {
           if (!hoped.has(ref)) return
           const fine = kept.filter((f): f is FineKept => f !== null)
-          const controls: Controls = { scheme: making.controls ?? 'drive', motor: making.motor, ...(making.seats ? { seats: making.seats, size: making.size } : {}), ...(making.eye ? { eye: making.eye } : {}), ...(making.bare ? { bare: making.bare } : {}), ...(fine.length ? { fine } : {}) }
+          const heroInput = making.hero
+            ? {
+              ...making.hero,
+              ...(!making.hero.restBox && firstFine ? { restBox: { size: [...firstFine.size] as [number, number, number], per: firstFine.per, low: [...firstFine.low] as [number, number, number] } } : {}),
+              ...(making.hero.finePer === undefined && firstFine ? { finePer: firstFine.per } : {}),
+              ...(making.hero.fineLow === undefined && firstFine ? { fineLow: firstFine.low } : {}),
+            }
+            : undefined
+          const hero = heroInput ? heroControlsOf(heroInput) ?? undefined : undefined
+          const husk = making.husk ? huskControlsOf(making.husk) ?? undefined : undefined
+          const controls: Controls = {
+            scheme: making.controls ?? 'drive',
+            motor: making.motor,
+            ...(making.seats ? { seats: making.seats, size: making.size } : {}),
+            ...(making.eye ? { eye: making.eye } : {}),
+            ...(making.bare ? { bare: making.bare } : {}),
+            ...(fine.length ? { fine } : {}),
+            ...(hero ? { hero } : {}),
+            ...(husk ? { husk } : {}),
+            ...(making.powertrain ? { powertrain: making.powertrain } : {}),
+          }
           void world.ask({ edit: [1, r.length / 5, ...r], release: [making.low[0] - 2, making.low[1] + 1, making.low[2]], thing: { id: ref, name: making.name, wish: '', at: [making.low[0] + (making.size[0] >> 1), making.low[1], making.low[2] + (making.size[2] >> 1)], size: making.size, facing: 'east', controls } }).then((taken) => { if (!taken) none() }, () => none())
         }, () => none())
         return
@@ -2433,7 +3349,7 @@ export function living(o: {
       unwear(thing)
       thing.fine = undefined
       thing.finePending = undefined
-      if (near === thing) { near = null; cue?.remove(); cue = null; reach(false) }
+      if (near === thing) { near = null; reach(null) }
       o.piece(thing.id)?.destroy()
       o.dropped?.(thing.id)
       smolderingWrecks.delete(thing.id)
@@ -2449,6 +3365,37 @@ export function living(o: {
       o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
       o.wake()
     },
+    huskCars(id, out) {
+      for (const t of things) {
+        if (!t.alive || t.husk?.id !== id) continue
+        if (out.some((e) => e.key === t.id)) continue
+        // Keep structurally damaged/cut vehicles out of the intact HSK1 pass so the intact mesh never hides a cut body (#1151).
+        const dmg = t.durableDamage
+        if (isCarved(t) || (dmg && (
+          (dmg.cuts?.length ?? 0) > 0
+          || dmg.planes.length > 0
+          || (dmg.partMask >>> 0) !== (HERO_ALL_PARTS >>> 0)
+          || (dmg.detached_panels ?? 0) !== 0
+          || (dmg.detached_wheels ?? 0) !== 0
+          || dmg.wrecked
+        ))) continue
+        const body = o.piece(t.id)
+        if (!body) continue
+        const worn = looks.get(t)?.map((w) => w.piece) ?? []
+        const b = body.born
+        out.push({
+          key: t.id,
+          pos: body.pos,
+          rot: body.rot,
+          size: t.size,
+          hide: worn.length ? worn : [body],
+          lamps: body.lamps,
+          ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
+        })
+      }
+      return out
+    },
     chunks: () => [...chunkSkins.entries()].map(([id, c]) => {
       const orig = c.cutKind === 4 ? origSkins.get(c.parentId) : undefined
       const ob = orig ? (origBorns.get(c.parentId) ?? orig.thingLow) : undefined
@@ -2458,7 +3405,14 @@ export function living(o: {
         cutKind: c.cutKind,
         charred: c.charred,
         per: c.per,
-        size: [...c.size] as [number, number, number],
+        size: (c.coarseHero ? [c.size[0] * c.per, c.size[1] * c.per, c.size[2] * c.per] : [...c.size]) as [number, number, number],
+        ...(c.coarseHero ? {
+          boxOff: [
+            (c.off[0] - c.fineOriginInOrig[0]) * c.per,
+            (c.off[1] - c.fineOriginInOrig[1]) * c.per,
+            (c.off[2] - c.fineOriginInOrig[2]) * c.per,
+          ] as [number, number, number],
+        } : {}),
         texOffset: [...c.texOffset] as [number, number, number],
         piece: c.piece,
         ...(orig && ob ? {
@@ -2474,6 +3428,7 @@ export function living(o: {
     }),
     forget() {
       carvedBodies.clear()
+      pendingSelfClips.clear()
       for (const c of chunkSkins.values()) { c.piece.destroy(); c.cabinPiece?.destroy() }
       chunkSkins.clear()
       for (const [id, orig] of origSkins) releaseHero(id, orig)
@@ -2485,7 +3440,7 @@ export function living(o: {
       if (riding) mount(null)
       dismountSuppressed = false
       for (const thing of things) { thing.alive = false; unwear(thing) }
-      things.length = 0; struck.length = 0; near = null; cue?.remove(); cue = null
+      things.length = 0; struck.length = 0; near = null; reach(null)
       for (const w of waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
     heard(answer, told) {
@@ -2545,7 +3500,7 @@ export function living(o: {
               unwear(victim)
               victim.fine = undefined
               victim.finePending = undefined
-              if (near === victim) { near = null; cue?.remove(); cue = null; reach(false) }
+              if (near === victim) { near = null; reach(null) }
               o.piece(victim.id)?.destroy()
               o.dropped?.(victim.id)
               smolderingWrecks.delete(victim.id)
@@ -2557,7 +3512,8 @@ export function living(o: {
               return kinds ? [{ kinds, size: f.size, per: f.per, low: f.low, detail: f.detail, surface: f.surface, ...(f.wheelProfile ? { wheelProfile: f.wheelProfile } : {}), ...(f.carvedFallback ? { carvedFallback: f.carvedFallback } : {}), ...(f.kit ? { kit: f.kit } : {}) }] : []
             })
             const parts = toWearParts(m.fine ?? [])
-            if (parts.length) wear(thing, parts)
+            if ((thing.hero || thing.coarseMesh) && o.look) wearHero(thing)
+            else if (parts.length) wear(thing, parts)
             else if (m.finePending) {
               void m.finePending.then((fine) => {
                 if (!thing.alive || !things.includes(thing)) return
@@ -2581,56 +3537,179 @@ export function living(o: {
       // (cutKind <= 3) in the same batch still extract their voxels while preserving earlier ticks' panel/glass loss.
       const preTickSkins = preTickSkinsScratch
       if (preTickSkins.size) preTickSkins.clear()
+      const preTickCoarse = new Map<number, { readonly grid: CoarseOccupancyGrid; readonly heroPlanes: readonly HeroPlane[]; readonly deform?: DeformState }>()
+      const activeCoarseSource = new Map<number, { readonly grid: CoarseOccupancyGrid; readonly heroPlanes: readonly HeroPlane[]; readonly deform?: DeformState }>()
       if (hasClips && clips) for (const clip of clips) {
-        if (clip.childId !== clip.parentId && clip.cutKind <= 3 && !preTickSkins.has(clip.parentId)) {
-          const pt = things.find((t) => t.id === clip.parentId)
-          const pw = pt && looks.get(pt)?.[0]
-          if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
+        if (clip.childId !== clip.parentId && clip.cutKind <= 3) {
+          const orig = origSkins.get(clip.parentId)
+          if (orig?.coarseHero) {
+            if (!preTickCoarse.has(clip.parentId)) {
+              const shift = fineShiftOf(orig, clip.parentId)
+              const pt = things.find((t) => t.id === clip.parentId)
+              const pw = pt && looks.get(pt)?.[0]
+              const srcLive = pw?.coarseLive
+              preTickCoarse.set(clip.parentId, {
+                grid: srcLive ?? { kinds: pw?.kinds ?? orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: pw?.heroPlanes ? [...pw.heroPlanes] : [],
+                deform: pt ? dents.get(dentId(pt, 0)) : undefined,
+              })
+            }
+            continue
+          }
+          if (!preTickSkins.has(clip.parentId)) {
+            const pt = things.find((t) => t.id === clip.parentId)
+            const pw = pt && looks.get(pt)?.[0]
+            if (pw) preTickSkins.set(clip.parentId, { kinds: pw.kinds, surface: ensureWornSurface(clip.parentId, pw) })
+          }
         }
       }
       if (hasClips && clips) for (const clip of clips) {
+        const bufferSelfClip = () => {
+          if (!pendingSelfClips.has(clip.parentId) && pendingSelfClips.size >= 64) {
+            const oldest = pendingSelfClips.keys().next().value
+            if (oldest !== undefined) pendingSelfClips.delete(oldest)
+          }
+          const list = pendingSelfClips.get(clip.parentId) ?? []
+          if (list.length < 32) { list.push(clip); pendingSelfClips.set(clip.parentId, list) }
+        }
         const orig = origSkins.get(clip.parentId)
-        if (!orig || !o.look) continue
+        if (!orig || !o.look) {
+          if (clip.childId === clip.parentId && o.look) bufferSelfClip()
+          continue
+        }
         const shift = fineShiftOf(orig, clip.parentId)
         const plane = clipHeroPlane(clip, shift, orig.per)
+        if (orig.coarseHero) {
+          // Coarse 10 cm hero destruction path (#1141): zero 2.5 cm `clipFineSkin` scans and zero voxel remeshing.
+          if (clip.childId === clip.parentId) {
+            const thing = things.find((t) => t.id === clip.childId)
+            const w = thing && looks.get(thing)?.[0]
+            if (!thing || !w) { bufferSelfClip(); continue }
+            if (clip.cutKind <= 3) {
+              activeCoarseSource.set(clip.parentId, {
+                grid: w.coarseLive ?? { kinds: w.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: w.heroPlanes ? [...w.heroPlanes] : [],
+                deform: dents.get(dentId(thing, 0)),
+              })
+            }
+            applySelfSkinClip(thing, orig, w, clip)
+            continue
+          }
+          const existing = chunkSkins.get(clip.childId)
+          if (existing) {
+            const hasPrevGrid = existing.kinds.length === existing.size[0] * existing.size[1] * existing.size[2]
+            const prevGrid: CoarseOccupancyGrid | undefined = hasPrevGrid
+              ? { kinds: existing.kinds, size: existing.size, origin: [existing.off[0] - shift[0], existing.off[1] - shift[1], existing.off[2] - shift[2]] }
+              : undefined
+            if (clip.cutKind <= 3) {
+              activeCoarseSource.set(clip.parentId, {
+                grid: prevGrid ?? { kinds: orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] },
+                heroPlanes: [...(existing.heroPlanes ?? [])],
+                deform: existing.piece.deform,
+              })
+            }
+            const remapped = remapCoarseClip(clip, shift, prevGrid)
+            if (!remapped.anySolid) {
+              existing.piece.destroy()
+              existing.cabinPiece?.destroy()
+              chunkSkins.delete(clip.childId)
+              smolderingWrecks.delete(clip.childId)
+              maybePruneOrigSkin(existing.parentId)
+              continue
+            }
+            existing.off = [clip.off[0], clip.off[1], clip.off[2]]
+            existing.size = remapped.size
+            existing.kinds = remapped.kinds
+            existing.coarseCarved = true
+            if (plane) {
+              (existing.heroPlanes ??= []).push(plane)
+              if (existing.piece.hero && !existing.piece.hero.planes.includes(plane)) existing.piece.hero.planes.push(plane)
+            }
+            updateHeroOccupancy(existing.piece, remapped.kinds, remapped.size, undefined, undefined, 1 / orig.per, remapped.origin)
+            continue
+          }
+          if (clip.cutKind === 5 && clip.params[1] >= 0.5) continue
+          const parentThing = things.find((t) => t.id === clip.parentId)
+          const parentWorn = parentThing && looks.get(parentThing)?.[0]
+          let heroPartMask: number | undefined
+          if (clip.cutKind === 4) {
+            const detachedBits = Math.round(clip.params[0])
+            heroPartMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.GLASS_FIXED) & ~detachedPanelsPartMask(detachedBits)) >>> 0
+          } else if (clip.cutKind === 5) {
+            const pMask = panelPartMask(Math.round(clip.params[0]))
+            if (pMask !== 0) heroPartMask = pMask
+          }
+          const splitSrc = activeCoarseSource.get(clip.parentId) ?? preTickCoarse.get(clip.parentId)
+          let coarseKinds: Uint16Array | undefined
+          let coarseOrigin: [number, number, number] | undefined
+          if (clip.cutKind <= 3) {
+            const srcLive = parentWorn?.coarseLive
+            const fallbackGrid: CoarseOccupancyGrid = srcLive
+              ?? { kinds: parentWorn?.kinds ?? orig.kinds, size: orig.coarseSize, origin: [-shift[0], -shift[1], -shift[2]] }
+            const remapped = remapCoarseClip(clip, shift, splitSrc?.grid ?? fallbackGrid)
+            if (!remapped.anySolid) {
+              o.send({ vanish: clip.childId })
+              const rawBody = o.piece(clip.childId)
+              if (rawBody) rawBody.cell = 0
+              continue
+            }
+            coarseKinds = remapped.kinds
+            coarseOrigin = remapped.origin
+          }
+          const piece = o.look(EMPTY_FINE_CELLS, orig.size, { smooth: false, meshOnly: true })
+          piece.born.com = [0, 0, 0]
+          piece.cell = 0
+          piece.meshDrawn = true
+          piece.lamps = [0, 0, 0, orig.front + 1]
+          const isHulk = clip.cutKind === 4
+          const isExplodedPanel = clip.cutKind === 5 && (brokeSet.has(clip.parentId) || clip.params[2] >= 0.5 || !things.some((t) => t.id === clip.parentId && t.alive))
+          const charred = isHulk ? 0.94 : isExplodedPanel ? 0.90 : 0
+          piece.charred = charred
+          piece.lampMask = [0, 0, 0, 0]
+          if (isHulk) {
+            piece.deform = makeHulkDeform(parentThing ? dents.get(dentId(parentThing, 0)) : undefined, [0, 0, 0], orig.size, orig.per, orig.front)
+          } else if (clip.cutKind <= 3) {
+            const baseDef = splitSrc ? splitSrc.deform : (parentThing ? dents.get(dentId(parentThing, 0)) : undefined)
+            piece.deform = cloneDeform(baseDef, [0, 0, 0])
+          }
+          const inheritedPlanes = clip.cutKind <= 3 ? (splitSrc?.heroPlanes ?? []) : []
+          const heroPlanes = plane ? [...inheritedPlanes, plane] : [...inheritedPlanes]
+          const coarseLive = coarseKinds && coarseOrigin
+            ? { kinds: coarseKinds, size: [clip.size[0], clip.size[1], clip.size[2]] as const, origin: coarseOrigin }
+            : undefined
+          attachHero(piece, orig, clip.childId, clip.cutKind !== 4, heroPlanes, parentWorn?.piece.hero ?? chunkSkins.get(clip.parentId)?.piece.hero, heroPartMask, isHulk, coarseLive)
+          chunkSkins.set(clip.childId, {
+            coarseHero: true,
+            heroPlanes,
+            heroPartMask,
+            parentId: clip.parentId,
+            cutKind: clip.cutKind,
+            charred,
+            piece,
+            kinds: coarseKinds ?? EMPTY_FINE_CELLS,
+            size: coarseKinds || clip.cutKind === 5 ? [clip.size[0], clip.size[1], clip.size[2]] : [...orig.coarseSize],
+            per: orig.per,
+            off: [clip.off[0], clip.off[1], clip.off[2]],
+            texOffset: [0, 0, 0],
+            fineOriginInOrig: [shift[0], shift[1], shift[2]],
+            seenOnce: false,
+            waitTicks: 0,
+          })
+          if (isHulk) {
+            const f = FRONTS[orig.front], half = (orig.front < 2 ? orig.coarseSize[0] : orig.coarseSize[2]) * 0.5
+            smolderingWrecks.set(clip.childId, {
+              age: 0,
+              maxAge: 28,
+              hoodFromCom: [f[0] * half * 0.68, orig.coarseSize[1] * 0.06, f[2] * half * 0.68],
+            })
+          }
+          continue
+        }
         if (clip.childId === clip.parentId) {
           const thing = things.find((t) => t.id === clip.childId)
           const w = thing && looks.get(thing)?.[0]
-          if (!thing || !w) continue
-          if (clip.cutKind === 5 && clip.params[1] >= 0.5) {
-            const panelIdx = Math.round(clip.params[0])
-            const pMask = panelPartMask(panelIdx)
-            if (pMask) {
-              w.heroPartMask = ((w.heroPartMask ?? HERO_ALL_PARTS) & ~pMask) >>> 0
-              if (w.piece.hero) w.piece.hero.partMask = w.heroPartMask
-            }
-            const rawBox = panelCoarseBox(orig.coarseSize, orig.front, panelIdx)
-            const shiftedBox: [number, number, number, number, number, number] = [
-              rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
-              rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
-            ]
-            const panelOutside = w.kinds.length === orig.kinds.length ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
-            const res = stripPanelFromSkin(w.kinds, w.size, w.per, ensureWornSurface(thing.id, w), shiftedBox, 2, panelOutside)
-            if (res.removedCount > 0) remeshWorn(w, res.kinds, w.size, res.surface)
-          } else if (clip.cutKind <= 3) {
-            const maskOffset: [number, number, number] = [clip.off[0] - shift[0], clip.off[1] - shift[1], clip.off[2] - shift[2]]
-            const res = clipFineSkin({
-              kinds: w.kinds,
-              size: w.size,
-              per: w.per,
-              surface: ensureWornSurface(thing.id, w),
-              maskBits: clip.mask,
-              maskOffset,
-              maskSize: clip.size,
-              cutKind: clip.cutKind,
-              cutParams: shiftCutParams(clip.cutKind, clip.params, shift),
-              crop: false,
-            })
-            if (res.removedCount > 0) {
-              if (plane) (w.heroPlanes ??= []).push(plane)
-              remeshWorn(w, res.kinds, res.size, res.surface)
-            }
-          }
+          if (!thing || !w) { bufferSelfClip(); continue }
+          applySelfSkinClip(thing, orig, w, clip)
           continue
         }
         const existing = chunkSkins.get(clip.childId)
@@ -2691,14 +3770,19 @@ export function living(o: {
           const detachedPartsMask = detachedPanelsPartMask(detachedBits)
           heroPartMask = (HERO_ALL_PARTS & ~(1 << HERO_PART_ID.GLASS_FIXED) & ~detachedPartsMask) >>> 0
           if (!orig.hero) {
+            const boxes: [number, number, number, number, number, number][] = []
             for (let p = 0; p < 6; p++) {
               if ((detachedBits & (1 << p)) === 0) continue
               const rawBox = panelCoarseBox(orig.coarseSize, orig.front, p)
-              const shiftedBox: [number, number, number, number, number, number] = [
+              boxes.push([
                 rawBox[0] - shift[0], rawBox[1] - shift[1], rawBox[2] - shift[2],
                 rawBox[3] - shift[0], rawBox[4] - shift[1], rawBox[5] - shift[2],
-              ]
-              const stripped = stripPanelFromSkin(curKinds, orig.size, orig.per, curSurface, shiftedBox, 0)
+              ])
+            }
+            if (boxes.length > 0) {
+              // One outside-air flood for every panel, none when this is the car's own skin (#958).
+              const air = curKinds === orig.kinds ? (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)) : undefined
+              const stripped = stripPanelsFromSkin(curKinds, orig.size, orig.per, curSurface, boxes, 0, air)
               curKinds = stripped.kinds
               curSurface = stripped.surface
             }
@@ -2758,6 +3842,8 @@ export function living(o: {
             texOffset: res.texOffset,
             maxDepth: 2,
             backingKind: 12 | (13 << 8),
+            // The car's outside air as its look keeps it (its kit's, or found ahead by `tendPanes`), not flooded again (#958).
+            origOutside: (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.size)),
           })
           res = { ...res, kinds: shell.kinds, surface: shell.surface }
         }
@@ -2785,49 +3871,8 @@ export function living(o: {
         // lose electrical power immediately (`lampMask = [0,0,0,0]`) so severed headlights never stay lit!
         piece.lampMask = [0, 0, 0, 0]
         if (isHulk) {
-          // Clone any prior crash dents AND add shallow blast roof/pillar buckling dents: the greenhouse visibly buckles
-          // but the wreck keeps its own silhouette (an SUV stays an SUV, never a flattened box) (#584).
-          const baseDef = parentThing ? cloneDeform(dents.get(dentId(parentThing, 0)), res.texOffset) : undefined
-          const [rw, rh, rd] = res.size
-          const blastDents = [
-            {
-              center: new Float64Array([rw * 0.56, rh * 0.94, rd * 0.36]),
-              radius: Math.max(12, rw * 0.24),
-              dir: new Float64Array([0.12, -0.96, 0.24]),
-              depth: Math.min(2.2, Math.max(1.6, rh * 0.032)),
-            },
-            {
-              center: new Float64Array([rw * 0.28, rh * 0.90, rd * 0.68]),
-              radius: Math.max(10, rw * 0.21),
-              dir: new Float64Array([-0.14, -0.92, -0.34]),
-              depth: Math.min(2.0, Math.max(1.6, rh * 0.026)),
-            },
-          ]
-          if (baseDef) {
-            const combined = [...baseDef.dents.slice(0, 4), ...blastDents]
-            piece.deform = {
-              ...baseDef,
-              dents: combined,
-              dentCount: combined.length,
-              revision: baseDef.revision + 1,
-              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(baseDef.maxCrushCells, rh * 0.10),
-            }
-          } else {
-            piece.deform = {
-              dents: blastDents,
-              dentCount: blastDents.length,
-              revision: 1,
-              front: orig.front,
-              health: 0,
-              hoodDamage: 1,
-              glassCrack: new Float64Array([1, 1, 1, 1]),
-              cornerDamage: new Float32Array([1, 1, 1, 1]),
-              scuff: 1,
-              cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
-              maxCrushCells: Math.max(4, rh * 0.10),
-            }
-          }
+          // Clone any prior crash impacts AND add shallow blast roof/pillar buckling impacts via crash_field.rs (#584, #1147).
+          piece.deform = makeHulkDeform(parentThing ? dents.get(dentId(parentThing, 0)) : undefined, res.texOffset, res.size, orig.per, orig.front)
         }
         let cabinPiece: Piece | undefined
         let cabinPer: number | undefined
@@ -2883,8 +3928,10 @@ export function living(o: {
           })
         }
       }
+      for (const g of told.gone) pendingSelfClips.delete(g.id)
       for (const id of told.broke) {
         carvedBodies.delete(id)
+        pendingSelfClips.delete(id)
         smolderingWrecks.delete(id)
         const brokenChunk = chunkSkins.get(id)
         if (brokenChunk) {
@@ -3061,7 +4108,7 @@ export function living(o: {
         body.lampMask = deform ? computeLampMask(deform, lampClock, thing.id) : undefined
       }
       // A struck engine steams (0.25), then smokes (0.52), then burns (0.78, #37, #584), under the bonnet at its front:
-      // how far it goes is deform.ts `engineLevel`'s, by how near the car is to breaking (#704).
+      // how far it goes is crash-field.ts `engineLevel`'s, by how near the car is to breaking (#704).
       if (o.fx?.engine) {
         for (const [thing, worn] of looks) {
           let level = 0, source: Piece | undefined
@@ -3101,25 +4148,35 @@ export function living(o: {
           }
         }
       }
-      // Near is near the body when there is one (#367): by the eye, which rides three metres behind someone on foot, a kart
-      // right beside them was out of reach and E did nothing until they had walked past it.
-      const eye = o.body?.() ?? [o.pose.x * M, o.pose.y * M, o.pose.z * M]
       if (!riding) {
-        // The nearest thing within reach of an arm, and a few steps more.
+        // The nearest thing to get into. On foot that is one within two metres of the body and looked at (#1277); with
+        // the free camera, which has no body to stand beside a thing, one within a few steps of the eye.
+        const body = o.body?.() ?? null
+        const lookX = Math.sin(o.pose.yaw), lookZ = -Math.cos(o.pose.yaw)
         near = null
         let best = Infinity
         for (const thing of things) {
           const at = where(thing)
           if (!at) continue
-          const far = Math.hypot(at.at[0] - eye[0], at.at[1] - eye[1], at.at[2] - eye[2]) - Math.max(...thing.size) / 2
-          if (far < 45 && far < best) { best = far; near = thing }
+          let far: number | null
+          if (body) {
+            const alongX = thing.motor.front < 2
+            // About the box's middle, not `at.at`: that is the middle of mass, which can sit well off it. The height
+            // stays the mass's, which is what ENTER_DROP is measured from.
+            const middle = placeOf(thing, [thing.size[0] / 2, thing.size[1] / 2, thing.size[2] / 2]) ?? at.at
+            outline.x = middle[0]; outline.y = at.at[1]; outline.z = middle[2]; outline.fx = at.front[0]; outline.fz = at.front[2]
+            outline.halfLong = thing.size[alongX ? 0 : 2] / 2; outline.halfWide = thing.size[alongX ? 2 : 0] / 2
+            far = enterGap(body, lookX, lookZ, outline)
+          } else {
+            far = Math.hypot(at.at[0] - o.pose.x * M, at.at[1] - o.pose.y * M, at.at[2] - o.pose.z * M) - Math.max(...thing.size) / 2
+            if (far >= 45) far = null
+          }
+          if (far !== null && far < best) { best = far; near = thing }
         }
-        reach(near !== null)
-        if (cue && cue.thing !== near) { cue.remove(); cue = null }
-        if (near && !cue) { const thing = near; cue = { thing, remove: o.hud.cue(`${coarse.matches ? '' : `${actions.glyph('vehicle', 'keyboard')}  `}${SCHEMES[thing.controls ?? 'drive'].verb} the ${thing.name}`, () => { const at = where(thing); return at && [at.at[0], at.at[1] + thing.size[1] / 2 + 4, at.at[2]] }, () => { if (!riding && thing.alive) mount(thing) }).remove } }
+        reach(near)
         return false
       }
-      if (cue) { cue.remove(); cue = null }
+      reach(null)
       const scheme = SCHEMES[riding.controls ?? 'drive'], axes = { go: 0, turn: 0, rise: 0 }
       const isDrive = scheme.name === 'drive'
       for (const line of scheme.lines) {
@@ -3131,7 +4188,8 @@ export function living(o: {
       // A pad's analog axes (triggers and a curved left stick), and by touch the scheme's keys (drive-touch.ts), added to
       // what the keys say. A car by touch never reads the move stick but through its scheme (slide steers by it, across only).
       const gp = o.input.driveAxes ?? null
-      const t = isDrive ? touch.read() : null
+      const blocked = o.input.movementBlocked
+      const t = isDrive && !blocked ? touch.read() : null
       if (isDrive) { const n = touch.note(); if (n !== lastNote) { lastNote = n; dhNote.textContent = n; dhNote.hidden = !n } }
       if (isDrive && t) {
         axes.go = Math.max(-1, Math.min(1, axes.go + t.go + (gp?.go ?? 0)))
@@ -3148,10 +4206,11 @@ export function living(o: {
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, telemetryNow?.kmh ?? 0, tune.driftBias)
         if (race.hold) { axes.go = 0; axes.rise = 1 }
       }
-      const asked = once
+      if (blocked) axes.go = axes.turn = axes.rise = 0
+      const asked = blocked ? undefined : once
       once = undefined
       if (asked === 'leave') { mount(null); return false }
-      const boostAsk = isDrive && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const boostAsk = isDrive && !blocked && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
@@ -3222,6 +4281,12 @@ export function living(o: {
           }
         }
         const handbraking = axes.rise > 0.1
+        handbrakeCool = Math.max(0, handbrakeCool - dt)
+        if (handbraking && !wasHandbraking && handbrakeCool <= 0 && !race.hold && pt !== 'scooter') {
+          handbrakeCool = 0.35
+          o.audio?.event('handbrake', 0.68 + Math.min(0.28, horizSpeed / 120), pt)
+        }
+        wasHandbraking = handbraking
         const braking = (axes.go < -0.1 && fwdSpeed > 8) || (axes.go > 0.1 && fwdSpeed < -8)
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
         drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
@@ -3443,6 +4508,9 @@ export function living(o: {
           rain: o.fx ? o.fx.rain() : 0, day: o.fx ? o.fx.day() : 1, rpm, drifting,
           reducedMotion: reducedMotion.matches, isDrive, topSpeed: Math.max(120, riding.motor.top),
         })
+        if (g.wiperStarted && isDrive && powertrainOf(riding) !== 'scooter') {
+          o.audio?.event('wiper', 0.45 + 0.35 * Math.min(1, o.fx ? o.fx.rain() : 0.5), powertrainOf(riding))
+        }
         const baseEye = eyeOf(riding), f = FRONTS[riding.motor.front], r = [-f[2], 0, f[0]]
         const sitting = placeOf(riding, [baseEye[0] + f[0] * g.fwd + r[0] * g.lat, baseEye[1] + g.up, baseEye[2] + f[2] * g.fwd + r[2] * g.lat])
         if (sitting) {

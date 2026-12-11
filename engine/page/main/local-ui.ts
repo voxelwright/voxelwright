@@ -23,6 +23,8 @@ import {
 import { DROP_SOUND, homecoming } from '../homecoming.ts'
 import { loading } from '../loading.ts'
 import { LOCAL, MASTER, RULES } from '../local.ts'
+import { carsPackFetch } from '../pack.ts'
+import { fetchStored } from '../stored.ts'
 import { save, type CarKind } from '../save.ts'
 import { SIDE, type World } from '../world.ts'
 import type { Heavens } from '../almanac.ts'
@@ -34,11 +36,12 @@ import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Connect } from '../connect.ts'
 import type { Crumbs } from '../crumbs.ts'
-import type { Edit, stream as streamFn } from '../edits.ts'
+import { replayEdits, type Edit } from '../edits.ts'
 import type { WindowEffect } from '../eggs-pictures.ts'
 import type { EntryController } from '../entry.ts'
 import type { Explore } from '../explore.ts'
 import type { Far } from '../far.ts'
+import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FeedbackUi } from '../feedback.ts'
 import type { First } from '../first.ts'
@@ -147,6 +150,7 @@ export interface LocalRealmUiDeps {
   readonly getWindowEffect: () => WindowEffect
   readonly setWindowEffect: (mode: WindowEffect, keep?: boolean) => void
   readonly onSettingsOpenChanged: (open: boolean) => void
+  readonly recovery?: { available(): boolean; unstuck(): boolean }
   readonly shooterApi: ShooterApi
   readonly engineSounds: readonly EngineSound[]
   readonly getEngineSound: () => EngineSound
@@ -224,6 +228,8 @@ export interface LocalRealmUiDeps {
   readonly getMapSys: () => MapSystem | null
   readonly ensureMapSystem: () => Promise<MapSystem | null>
   readonly ensureMap: () => Promise<boolean>
+  readonly carplay: Pick<CarPlayFeature, 'unit'>
+  readonly ensureCarplay: () => void
   readonly getPillars: () => PillarsLoop | null
   readonly startPillars: () => Promise<PillarsLoop | null>
   readonly makesHere: boolean
@@ -314,14 +320,13 @@ export interface LocalRealmUiDeps {
   readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getHeroMeshMod: () => typeof import('../hero-mesh.ts') | null
   readonly getNeighborhood: () => Neighborhood | null
-  readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean) => Promise<Omit<Making, 'low'>>
+  readonly decodeKept: (file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }) => Promise<Omit<Making, 'low'>>
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly carKinds: WeakMap<Thing, CarKind>
   readonly onEntryCtrl?: (ctrl: EntryController) => void
   // Tier 2 runtime dependencies (injected from main.ts after Tier 2 loads).
-  readonly stream: typeof streamFn
   readonly gtCoupe: typeof GT_COUPE
   readonly createCarSummon: typeof createCarSummonFn
   readonly carModels: typeof carModelsVal
@@ -463,6 +468,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getMapSys,
     ensureMapSystem,
     ensureMap,
+    carplay,
+    ensureCarplay,
     getPillars,
     startPillars,
     makesHere,
@@ -559,7 +566,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     lookFaces,
     carKinds,
     onEntryCtrl,
-    stream,
     gtCoupe,
     createCarSummon,
     carModels,
@@ -780,8 +786,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     setFlames(new Float32Array(0))
     const ahead = getAhead()
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    const done = world.done().filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
-    if (done.length) mover.postMessage({ edit: stream(done), after: -1 } satisfies Ask)
+    for (const batch of replayEdits(world.done())) mover.postMessage(batch satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
       void setDown(getSetDownGen())
@@ -1017,12 +1022,22 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         tool: getTool,
         pickTool,
         reset: askReset,
+        recovery: deps.recovery,
         watch: (each) => void watchers.add(each),
         graphics,
         windowEffect: windowEffectSetting,
         engineSound: engineSoundSetting,
         audio: deps.audio,
-        report: () => void ensureTelemetry().then(() => getFeedback()?.open()),
+        report: async () => {
+          await ensureTelemetry()
+          const fb = getFeedback()
+          if (!fb) {
+            over.notice('Could not load the bug reporter — check your connection and try again.', 5000)
+            return false
+          }
+          fb.open()
+          return true
+        },
         driveControls: () => alive.touch.open(),
         install: pwa.install,
         onSettings: (open) => {
@@ -1040,6 +1055,11 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             if (staff.held) staff.held = false
             if (experimentalNames.has(getTools()[getTool()]?.name ?? '')) pickTool(0)
           }
+        },
+        onExperimentalDriverCam: (enabled) => {
+          alive.setSeat(enabled)
+          carplay.unit?.setEnabled(enabled)
+          if (enabled) ensureCarplay()
         },
         say: () => (globalThis as unknown as { engine: { eggs?: { open(): void } } }).engine.eggs?.open(),
         ...(!globalThis.VW_LANDING ? {
@@ -1087,6 +1107,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         } : {}),
       })
       realmUiRef = realmUi
+      if (alive.seatEnabled !== realmUi.experimentalDriverCam) realmUi.syncExperimentalDriverCam(alive.seatEnabled)
       first?.during(() => { realmUi.fold(true); return () => { if (!joined) realmUi.rest() } })
       if (joined || directLL || deliveryAsked || introAsked || entryCtrl?.state === 'going' || entryCtrl?.state === 'in') realmUi.fold(true)
       entryCtrl?.syncUi()
@@ -1117,7 +1138,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
             const car = alive.riding
             if (!car || alive.race.keep) return false
             const dmg = alive.damage(car)
-            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.dentCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
+            return Boolean((!far && car.state?.needsRepair) || (dmg && (dmg.impactCount > 0 || dmg.scuff > 0.05 || dmg.hoodDamage > 0.05 || dmg.glassCrack.some((c) => c > 0.05))))
           },
           toggleRain: () => realmUi.sky.set(realmUi.sky.weather === 'rain' ? 'clear' : 'rain'),
           stepHour: (delta) => realmUi.sky.glide((realmUi.sky.hour ?? getHour() ?? 12) + delta),
@@ -1313,6 +1334,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     look: () => ({ hour: getHour(), rain: march.rain, ...realmLook }),
   })
 
+  const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
   const carSummon = createCarSummon({
     land: core,
     alive,
@@ -1323,13 +1345,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     },
     street: () => getStreetLife(),
     ways: BAY_ON ? (at, r) => streets(at, r) : undefined,
-    loadFleetCar: async (id, paint, matte) => {
-      // A mesh car (#584) comes from the release's cars folder, beside its mesh files; the page's copy is its voxel look.
+    loadFleetCar: async (id, paint, matte, respray) => {
+      // A mesh car (#584) comes from the release's cars folder (via cars.pack when packed, #1112), beside its mesh files; the page's copy is its voxel look.
       const releaseCars = meshFleet.includes(id) && LOCAL?.street?.cars ? new URL(LOCAL.street.cars, location.href) : null
       const url = releaseCars ? new URL(`${id}.json`, releaseCars) : new URL(`../valet/${id}.json`, import.meta.url)
-      const response = await fetch(url)
+      const response = await (releaseCars ? fetchCarAsset(url.href) : fetch(url))
       if (!response.ok) throw new Error(`Could not load Valet vehicle ${id} (${response.status})`)
-      return decodeKept(url.href, await response.json() as Kept, paint, matte)
+      return decodeKept(url.href, await response.json() as Kept, paint, matte, respray)
     },
     bakeCar: async (model, paint) => {
       const sculpt = model === 'kart' ? { kartPaint: paint } : { sculptCoupe: { ...gtCoupe, paint } }
@@ -1369,9 +1391,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
 
   const garageChoice: CarChoice = { ...defaultCar }
-  const summonCarNow = () => {
+  const summonCarNow = async () => {
     getTelemetry()?.event('summon')
-    return carSummon.summon(garageChoice)
+    const choice: CarChoice = { ...garageChoice }
+    const thing = await carSummon.summon(choice)
+    if (thing) carKinds.set(thing, { from: 'summon', ...choice })
+    return thing
   }
 
   /**
@@ -1452,7 +1477,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, respray: kind.respray })
         return thing
       },
       sit: (on) => {

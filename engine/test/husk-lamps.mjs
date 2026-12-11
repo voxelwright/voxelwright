@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { deflateSync } from 'node:zlib'
+import { readPng } from '../sf/detail.mjs'
 import { packHusk } from '../sf/husk-pack.mjs'
 import { chrome, here, turn } from './kit.mjs'
 
@@ -92,19 +93,20 @@ try {
   })
   assert.equal(shown, true, 'the synthetic pack is drawn')
 
-  /** A frame of the canvas from a camera: [r, g, b] per pixel, 8 bits, once the temporal filter has settled. */
-  const frame = (camera, head, brake) => page.evaluate(async ({ camera, head, brake }) => {
-    const e = globalThis.engine
-    await e.huskLamps?.(head, brake)
-    if (camera) await e.workbench.setCamera(camera)
-    for (let i = 0; i < (camera ? 30 : 12); i++) await new Promise(requestAnimationFrame)
-    const canvas = document.querySelector('canvas')
-    const copy = document.createElement('canvas')
-    copy.width = canvas.width; copy.height = canvas.height
-    const ctx = copy.getContext('2d', { willReadFrequently: true })
-    ctx.drawImage(canvas, 0, 0)
-    return { width: copy.width, height: copy.height, data: Array.from(ctx.getImageData(0, 0, copy.width, copy.height).data) }
-  }, { camera, head, brake })
+  /**
+   * A frame from a camera: [r, g, b, a] per pixel, 8 bits, once the temporal filter has settled. Read by a screenshot of
+   * the page: a WebGPU canvas copied with `drawImage` after its frame was shown comes back blank at random (raw-webgpu
+   * skill), which made a lamps-off frame read as black and every pixel "rise" (230,400 of 230,400) even on main.
+   */
+  const frame = async (camera, head, brake) => {
+    await page.evaluate(async ({ camera, head, brake }) => {
+      const e = globalThis.engine
+      await e.huskLamps?.(head, brake)
+      if (camera) await e.workbench.setCamera(camera)
+      for (let i = 0; i < (camera ? 30 : 12); i++) await new Promise(requestAnimationFrame)
+    }, { camera, head, brake })
+    return readPng(new Uint8Array(await page.screenshot({ type: 'png' })))
+  }
 
   // Pixels brighter than they were with the lamps off: the lamp's glow, as the sum of the rise over the frame.
   const rise = (off, on, min = 12) => {

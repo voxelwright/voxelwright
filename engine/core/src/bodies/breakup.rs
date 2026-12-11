@@ -109,21 +109,27 @@ impl Bodies {
         let far = radius * 3 + 4;
         self.wake_in_cells(at, at.map(|c| c + 1), far);
         let hit_mat = material(self.ground.kind(at[0], at[1], at[2]));
-        // Detect street/park trees (leaves at impact or canopy above a struck wood trunk) so a severed trunk
-        // uses a tall upward-biased support box and does not leave its crown hovering in mid-air, without
-        // widening masonry/house collapse crushes.
-        let is_tree = hit_mat == LEAVES || (hit_mat == WOOD && {
+        // Detect street/park trees (leaves at impact, or wood trunk at/adjacent to impact with a canopy up to 32 m
+        // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
+        // uses a canopy-sized upward support box and does not leave its crown hovering in mid-air.
+        let mut tree_top = at[1] + 128;
+        let mut crown_bot = i32::MAX;
+        let has_wood_near = hit_mat == WOOD || (-2..=2).any(|dx| (-2..=2).any(|dz| {
+            (0..=6).any(|dy| material(self.ground.kind(at[0] + dx, at[1] + dy, at[2] + dz)) == WOOD)
+        }));
+        let is_tree = hit_mat == LEAVES || (has_wood_near && {
             let mut has_canopy = false;
             let mut y = at[1] + 6;
-            while y <= at[1] + 120 {
-                if material(self.ground.kind(at[0], y, at[2])) == LEAVES
-                    || material(self.ground.kind(at[0] + 6, y, at[2])) == LEAVES
-                    || material(self.ground.kind(at[0] - 6, y, at[2])) == LEAVES
-                    || material(self.ground.kind(at[0], y, at[2] + 6)) == LEAVES
-                    || material(self.ground.kind(at[0], y, at[2] - 6)) == LEAVES
-                {
-                    has_canopy = true;
-                    break;
+            while y <= at[1] + 320 {
+                for (dx, dz) in [(0, 0), (6, 0), (-6, 0), (0, 6), (0, -6), (14, 0), (-14, 0), (0, 14), (0, -14)] {
+                    let m = material(self.ground.kind(at[0] + dx, y, at[2] + dz));
+                    if m == LEAVES {
+                        has_canopy = true;
+                        crown_bot = crown_bot.min(y);
+                        tree_top = tree_top.max(y);
+                    } else if m == WOOD && (dx == 0 && dz == 0) {
+                        tree_top = tree_top.max(y);
+                    }
                 }
                 y += 6;
             }
@@ -137,13 +143,35 @@ impl Bodies {
         let before = self.next;
         if self.burst(at, radius, burst_budget) {
             let size = if is_tree {
-                [64, 160, 64]
+                let tall = (tree_top - at[1] + 36).clamp(160, 360) as usize;
+                [80, tall, 80]
             } else {
                 match radius { 0..=3 if fragments => [20, 32, 20], 4..=5 if fragments => [28, 48, 28], _ => [48, 96, 48] }
             };
             let below = if is_tree { 14 } else { 48.min(size[1] as i32 / 2) };
             let remaining = if fragments { budget.saturating_sub((self.next - before) as usize) } else { budget };
-            self.release_box_below(at, radius, size, below, remaining);
+            let canopy_pass = is_tree && self.tier == Tier::Phone && size[1] > 96;
+            let crush_tag = if canopy_pass {
+                let tag = self.next_crush_tag;
+                self.next_crush_tag = self.next_crush_tag.wrapping_add(1).max(1);
+                let burst_made: Vec<u32> = (before..self.next).collect();
+                self.crush_groups.push((tag, remaining, burst_made));
+                tag
+            } else {
+                0
+            };
+            self.release_box_below_tagged(at, radius, size, below, remaining, crush_tag);
+            if canopy_pass {
+                // On Phone, the volume-capped trunk box crops horizontal width when tall (e.g. 35x312x35); queue
+                // a wide 64x96x64 pass at canopy height once the narrow pass has dropped the trunk (#930).
+                let cbot = if crown_bot < i32::MAX { (crown_bot - 12).max(at[1] + 40) } else { at[1] + 64 };
+                let mut y = cbot;
+                while y <= tree_top {
+                    self.release_box_below_tagged([at[0], y, at[2]], 0, [64, 96, 64], 8, remaining, crush_tag);
+                    y += 80;
+                }
+                self.prune_crush_groups();
+            }
             if is_tree {
                 self.ask_far(at, radius.max(4));
             }
@@ -598,7 +626,13 @@ impl Bodies {
                     whole.born[1] + lo[1] as i32,
                     whole.born[2] + lo[2] as i32,
                 ];
-                let mut hulk = Body::new(self.next, grid, size, born).seat(self.origin);
+                let mut hulk = Body::new(self.next, grid, size, born);
+                // A car told its weight keeps it in its wreck (ballast.rs): weighed again with it before it is placed.
+                if let Some(ballast) = whole.ballast.clone() {
+                    hulk.ballast = Some(ballast);
+                    carve::reweigh(&mut hulk);
+                }
+                let mut hulk = hulk.seat(self.origin);
                 self.next += 1;
                 let own = turn(
                     whole.rot,

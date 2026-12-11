@@ -77,6 +77,7 @@ interface VehicleAssetDoc {
   detail?: { png?: string }
   heroMesh?: VehicleHero['descriptor']
   heroCharts?: VehicleHero['charts']
+  heroRestBox?: VehicleHero['restBox']
   mechanical?: unknown
   heroWheels?: unknown
   heroSubMeshes?: unknown
@@ -204,7 +205,16 @@ function buildMakingFromDoc(
     }
   })
 
-  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined, primaryKinds)
+  // Fine-skin-free mesh cars (`looks: []`, #1213) resolve hero appearance from their 10 cm coarse `body` palette.
+  let heroPaintSource: Uint16Array | undefined = primaryKinds
+  if (!heroPaintSource && doc.heroMesh) {
+    const rawPal = bodyRuns.palette
+    const roles = doc.body.roles
+    const paintedPal = roles ? rawPal.map((v, i) => (v && roles[i] === 'paint' ? v | 128 : v)) : rawPal
+    heroPaintSource = unrunCells({ palette: paintedPal, runs: doc.body.runs }, doc.size[0] * doc.size[1] * doc.size[2], Uint16Array, exteriorCounts)
+  }
+
+  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined, heroPaintSource)
   const making: Making = {
     hero,
     name: doc.name || doc.id || 'vehicle',
@@ -271,11 +281,20 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
     const thing = await alive.spawn({ ...making, parked: false, strobes: true })
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
 
-    // Wait until its fine exterior shell wears cleanly, has smooth words uploaded, and suspension settles onto the floor.
+    // Wait until its exterior shell (coarse-hero `worn[0]` or fine voxel piece) wears cleanly.
+    // Assembled coarse-only HSK1 cars (`looks: []`, no `heroMesh`) have no hero mesh or fine skin to wait for.
+    const expectsWear = Boolean(doc.heroMesh || doc.looks?.length || doc.fine?.length)
     let primaryPiece: Piece | null = null
     let cabinPiece: Piece | null = null
     const deadline = performance.now() + 2500
     while (performance.now() < deadline) {
+      const worn = alive.pieces?.(thing)?.worn ?? []
+      if (worn.length > 0 && (doc.heroMesh || worn[0].meshDrawn)) {
+        primaryPiece = worn[0] ?? null
+        cabinPiece = worn.length > 1 ? worn[1] : null
+        break
+      }
+      if (!expectsWear && alive.where(thing)) break
       const look = alive.look(thing)
       const added = host.pieces.list().filter((p) => !before.has(p) && p.cell > 0 && p.skin && p.skin.length > 0)
       if (look.parts.length > 0 && added.length > 0) {
@@ -322,14 +341,16 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           : Math.max(0, variants.indexOf(String(spec.variant)))
       }
 
+      const provTarget = spec.provenanceUrl !== undefined ? spec.provenanceUrl : (doc.detail?.png ? (spec.url ?? '') : '')
       const [detail, provenance] = await Promise.all([
         doc.detail?.png ? decodeImageRgba(doc.detail.png) : Promise.resolve(null),
-        fetchProvenance(spec.provenanceUrl ?? (spec.url ?? '')),
+        provTarget ? fetchProvenance(provTarget) : Promise.resolve(null),
       ])
       const detailId = detail ? host.pieces.detail(deps.previewPaint && spec.url ? spec.url : 'workbench:active', detail.bitmap, true) : 0
       const looks = (doc.looks?.length ? doc.looks : doc.fine) ?? []
       const primaryLook = looks.find((l) => l.per >= 4) ?? looks[0]
-      const counts = deps.previewPaint && doc.heroMesh && primaryLook ? new Uint32Array(primaryLook.palette.length) : undefined
+      const restBox = doc.heroRestBox
+      const counts = deps.previewPaint && doc.heroMesh ? new Uint32Array((primaryLook?.palette ?? doc.body.palette).length) : undefined
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null, counts)
 
       // Resolve the lazy mesh analysis during showroom preload, before the visitor can select this car.
@@ -349,9 +370,13 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         primaryPiece: spawned.primaryPiece,
         cabinPiece: spawned.cabinPiece,
         primaryKinds: spawned.primaryKinds ?? null,
-        primarySize: primaryLook?.size ? [...primaryLook.size] as [number, number, number] : [...doc.size] as [number, number, number],
-        primaryPer: primaryLook?.per ?? 4,
-        primaryLow: primaryLook?.low ? [...primaryLook.low] as [number, number, number] : [0, 0, 0],
+        primarySize: primaryLook?.size ? [...primaryLook.size] as [number, number, number]
+          : restBox?.size ? [...restBox.size] as [number, number, number]
+          : [...doc.size] as [number, number, number],
+        primaryPer: primaryLook?.per ?? restBox?.per ?? 1,
+        primaryLow: primaryLook?.low ? [...primaryLook.low] as [number, number, number]
+          : restBox?.low ? [...restBox.low] as [number, number, number]
+          : [0, 0, 0],
         primarySurface: spawned.primarySurface,
         lamps: lampZero,
         disposed: false,
@@ -468,9 +493,11 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           // A podium car keeps its mesh, suspension, lamps and pose. The dominant paint colour uses the same
           // baked cells as a full spawn, counted once while decoding the exterior. Only the paint uniforms change.
           const worn = st.primaryPiece?.hero
-          if (counts && worn && st.thing.alive && primaryLook && !alive.carved(st.thing)) {
+          if (counts && worn && st.thing.alive && !alive.carved(st.thing)) {
             const variant = doc.variants![nextIdx]
-            const palette = lookPalette(primaryLook, variant.looks?.[looks.indexOf(primaryLook)])
+            const palette = primaryLook
+              ? lookPalette(primaryLook, variant.looks?.[looks.indexOf(primaryLook)])
+              : (doc.body.roles ? variant.body.map((val, i) => (val && doc.body.roles![i] === 'paint' ? val | 128 : val)) : variant.body)
             const appearance: Partial<VehicleHero> = heroAppearance(worn.livery, { variant: variant.name }, palette, counts)
             Object.assign(worn, { tint: appearance.tint, paintMaterialId: appearance.paintMaterialId, liveryOn: appearance.liveryOn })
             paintOriginal.delete(worn)
@@ -521,7 +548,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           riding: alive.riding === st.thing,
           inside: alive.inside,
           needsRepair: st.thing.state?.needsRepair ?? false,
-          dentCount: alive.damage(st.thing)?.dentCount ?? 0,
+          dentCount: alive.damage(st.thing)?.impactCount ?? 0,
           hoodDamage: Number((alive.damage(st.thing)?.hoodDamage ?? 0).toFixed(3)),
           impactCount: alive.damage(st.thing)?.impactCount ?? 0,
           crash: crashFieldStatus(),
@@ -620,26 +647,29 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         if (colour && (colour.length !== 3 || colour.some((v) => !Number.isFinite(v)))) throw new Error('setPaint colour must be [r,g,b]')
         const material = params.material === null ? null : params.material === undefined ? undefined : Number(params.material)
         if (material !== undefined && material !== null && !(Number.isInteger(material) && material >= 0 && material <= 4)) throw new Error('setPaint material must be 0..4 or null')
-        let painted = 0
+        let painted = 0, changed = 0
         for (const piece of pieces) {
           // A viewer-only override: the worn hero is read each frame by heroInstance, and the paint is never baked back.
           const hero = piece?.hero as { tint?: VehicleHero['tint']; paintMaterialId?: number } | undefined
           if (!hero) continue
           if (!paintOriginal.has(hero)) paintOriginal.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
           if (params.reset) {
+            // Every workbench shot of a hero resets its paint (#938): a car never painted is left as it is, its frame history kept.
             const orig = paintOriginal.get(hero)!
+            if (hero.tint !== orig.tint || hero.paintMaterialId !== orig.paintMaterialId) changed++
             hero.tint = orig.tint
             hero.paintMaterialId = orig.paintMaterialId
             painted++
             continue
           }
+          changed++
           // Exactly [1,1,1] reads as "no custom colour" in hero-mesh, so nudge a pure white just below it.
           if (colour) hero.tint = [Math.min(colour[0], 0.999), colour[1], colour[2], 1]
           if (material === null) hero.paintMaterialId = paintOriginal.get(hero)!.paintMaterialId
           else if (material !== undefined) hero.paintMaterialId = material
           painted++
         }
-        if (painted) host.resetTaa?.()
+        if (changed) host.resetTaa?.()
         return { ok: painted > 0, painted }
       },
       async setDamage(handle, params) {

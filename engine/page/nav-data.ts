@@ -7,7 +7,7 @@ export interface MapPlace {
   /** World metres (x east, z south). */
   x: number
   z: number
-  kind: 'landmark' | 'hood' | 'park' | 'hospital' | 'shop'
+  kind: 'landmark' | 'hood' | 'park' | 'hospital' | 'police' | 'shop'
   /** A landmark or major park shown in the default map view. */
   featured: boolean
 }
@@ -37,6 +37,9 @@ export interface MapData {
   adjEdge: Uint32Array
   adjDir: Uint8Array // 1 if traveling with legal traffic direction, 0 if against one-way
   names: string[]
+  /** Connected-component ID per node and root ID of the largest component (`-1` if empty, #930). */
+  nodeComp?: Int32Array
+  mainComp?: number
   /** Spatial grid over road edges for sub-millisecond nearest-road snapping & street lookup. */
   roadGrid: { cell: number; gx0: number; gz0: number; nx: number; nz: number; off: Uint32Array; list: Uint32Array }
   /** 3D extruded buildings (outer polygon ring, base elevation m, height m, palette index, flags). */
@@ -111,7 +114,29 @@ function buildIndices(
   const list = new Uint32Array(count[nx * nz])
   const fill = count.slice()
   for (let i = 0; i < nEdges; i++) visit(i, (k) => { list[fill[k]++] = i })
-  return { adjOff, adjTo, adjEdge, adjDir, roadGrid: { cell, gx0, gz0, nx, nz, off: count, list } }
+
+  // Compute connected road components so GPS snapping ignores isolated 1-edge islands (#930).
+  const nodeComp = new Int32Array(nNodes)
+  for (let i = 0; i < nNodes; i++) nodeComp[i] = i
+  const find = (x: number): number => {
+    while (nodeComp[x] !== x) { nodeComp[x] = nodeComp[nodeComp[x]]; x = nodeComp[x] }
+    return x
+  }
+  for (let i = 0; i < nEdges; i++) {
+    const ra = find(edgeA[i]), rb = find(edgeB[i])
+    if (ra !== rb) nodeComp[rb] = ra
+  }
+  const compCounts = new Map<number, number>()
+  let mainComp = -1, bestCount = 0
+  for (let i = 0; i < nNodes; i++) {
+    const r = find(i)
+    nodeComp[i] = r
+    const c = (compCounts.get(r) ?? 0) + 1
+    compCounts.set(r, c)
+    if (c > bestCount) { bestCount = c; mainComp = r }
+  }
+
+  return { adjOff, adjTo, adjEdge, adjDir, nodeComp, mainComp, roadGrid: { cell, gx0, gz0, nx, nz, off: count, list } }
 }
 
 /** Parses a `MAP1` binary buffer (`bay/map.bin`, v1 u16 edges or v2 u32 edges) into `MapData`. Returns null if invalid. */
@@ -166,6 +191,21 @@ export function parseMap(buf: ArrayBuffer, title = 'San Francisco'): MapData | n
   const namesText = namesBytes > 0 ? new TextDecoder().decode(new Uint8Array(buf, off, namesBytes)) : ''
   const names = namesText ? namesText.split('\0') : []
   off += namesPad
+
+  // Normalize legacy 'MARKET ST' street labels and ensure all Market Street segments render as major yellow (#930).
+  const marketNameIds = new Set<number>()
+  for (let i = 0; i < names.length; i++) {
+    const low = names[i].toLowerCase()
+    if (low === 'market st' || low === 'market street') {
+      names[i] = 'Market Street'
+      marketNameIds.add(i)
+    }
+  }
+  if (marketNameIds.size > 0) {
+    for (let i = 0; i < nEdges; i++) {
+      if (marketNameIds.has(edgeName[i])) edgeFlags[i] = (edgeFlags[i] & ~12) | (3 << 2)
+    }
+  }
 
   const bldgFirst = new Uint32Array(nBldgs), bldgCount = new Uint8Array(nBldgs)
   const bldgColor = new Uint8Array(nBldgs), bldgFlags = new Uint16Array(nBldgs)

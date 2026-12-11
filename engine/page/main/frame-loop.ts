@@ -48,6 +48,7 @@ import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
+import { playClock } from '../play-clock.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
 import type { RealmLook, ShownLight } from './atmosphere.ts'
@@ -143,6 +144,7 @@ interface MutableOverlayFrameInput {
   taaReset: boolean
   upscaleActive: boolean
   upscaleMode: UpscaleMode
+  jitter: readonly [number, number]
   fogLvl: number
   overcast: number
   goldenHaze: number
@@ -493,10 +495,19 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let podiumPicturePending: 'hero' | 'pieces' | null = null
   let streetMeshCars: readonly StreetMeshCar[] = EMPTY_STREET_MESH_CARS
   let streetLifeForHusk: Street | null = null
-  const collectHuskCars = (id: string, out: HuskCarPose[]) => streetLifeForHusk!.huskCars(id, out)
+  let aliveForHusk: { huskCars(id: string, out: HuskCarPose[]): HuskCarPose[] } | null = null
+  const collectHuskCars = (id: string, out: HuskCarPose[]) => {
+    if (streetLifeForHusk) streetLifeForHusk.huskCars(id, out)
+    else out.length = 0
+    aliveForHusk?.huskCars(id, out)
+    return out
+  }
   let probeSrgbCanvas: OffscreenCanvas | null = null
   let coldShadeSeen = 0
   let lastColdShadeDrawAt = 0
+  // On Apple WebKit, cold `march-shade` first-draws compile Metal pipelines synchronously on the GPU queue (up to ~4 s);
+  // on Vulkan/D3D12 `createRenderPipelineAsync` compiles off-thread, so only a brief settle window is needed (#941).
+  const coldShadeGuardMs = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.userAgent ?? '') ? 4000 : 400
   let frameErrored = false, lastFrameError = '', frameErrorNotes = 0, frameRan = 0
   /** Whether `burst` is drawing frames back to back: a frame it draws asks for no next one. */
   let bursting = false
@@ -549,6 +560,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     timedPhase: -1,
     timedBase: false,
     timedPace: false,
+    streetMeshCars: EMPTY_STREET_MESH_CARS,
   }
   const overlayInputScratch: MutableOverlayFrameInput = {
     encoder: null as unknown as GPUCommandEncoder,
@@ -570,6 +582,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     taaReset: false,
     upscaleActive: false,
     upscaleMode: 'tsr',
+    jitter: [0, 0] as readonly [number, number],
     fogLvl: 0,
     overcast: 0,
     goldenHaze: 0,
@@ -791,6 +804,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
       const menuPaused = isMenuPaused()
+      // Never on a server's line (`?shared`, `?realm=`, which `isMenuPaused` counts as alone): its world goes on, so others' clips and a knockdown's end must too.
+      playClock.hold(menuPaused && !ph?.getFar(), now)
       getEars()?.setPaused(menuPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
@@ -807,7 +822,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         shot?.after(dt)
         // What the thread held of this interval (the last frame's own work, and how long after its refresh this one
         // began: a long task), and whether the world is still arriving: the governor learns nothing from either (#941).
-        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < 4000
+        const arriving = !(seen.near > 0) || now - seen.near < 3000 || resetInProgress || getResetWarmFrames() > 0 || now - lastColdShadeDrawAt < coldShadeGuardMs
         // (The last frame's own work goes beside it: only that says the thread had a hand in a late frame, since a
         // frame also begins long after its refresh when it is the GPU that is behind.)
         if (!discontinuity) steer(budget, gap, nowResting, lastWorkMs + Math.max(0, began - now), arriving, lastWorkMs)
@@ -876,9 +891,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           streetMeshCars = streetLife ? streetLife.meshCars(v) : EMPTY_STREET_MESH_CARS
           // Generated cars drawn as their HSK1 meshes (#961, `?huskCar=` / `?huskCars=`): after meshCars, which shows every voxel look again.
           const husk = huskStreet()
-          if (husk && streetLife) {
-            streetLifeForHusk = streetLife
-            try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null }
+          if (husk) {
+            if (off.has('husk')) {
+              husk.clear?.()
+            } else {
+              streetLifeForHusk = streetLife ?? null
+              aliveForHusk = ph?.alive ?? null
+              try { husk.collectAll(collectHuskCars, v, to.size[0], to.size[1]) } finally { streetLifeForHusk = null; aliveForHusk = null }
+            }
           }
         }
         lap('street')
@@ -990,6 +1010,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       sceneInputScratch.timedPhase = timedPhase
       sceneInputScratch.timedBase = timedBase
       sceneInputScratch.timedPace = timedPace
+      sceneInputScratch.streetMeshCars = streetMeshCars
+      sceneInputScratch.resetInProgress = isResetInProgress()
       const sceneOut = sceneRenderer.renderScenePass(sceneInputScratch)
 
       const upscaleMode = getUpscaleMode()
@@ -1020,6 +1042,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         overlayInputScratch.taaReset = sceneOut.taaReset
         overlayInputScratch.upscaleActive = sceneOut.upscaleActive
         overlayInputScratch.upscaleMode = upscaleMode
+        overlayInputScratch.jitter = sceneOut.jitter
         overlayInputScratch.fogLvl = sceneOut.fogLvl
         overlayInputScratch.overcast = sceneOut.overcast
         overlayInputScratch.goldenHaze = sceneOut.goldenHaze
@@ -1053,6 +1076,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       let taaRan = false
       const taaPass = getTaaPass()
       const froxelFog = getFroxelFog()
+      const foldRcasIntoGlow = !off.has('glow')
+      let glowRcasSharp = 0
       if (sceneOut.upscaleActive && taaPass) {
         paceRan(PACE_GPU_POST_FX)
         canvasSizeScratch[0] = canvas.width
@@ -1070,7 +1095,15 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         taaInputScratch.jitter = sceneOut.jitter
         taaInputScratch.reset = sceneOut.taaReset
         taaInputScratch.dt = dt
-        taaInputScratch.sharpness = getTaaSharpness()
+        const rawSharp = getTaaSharpness()
+        // Fold RCAS into glow's final composite so TAA skips sharpTex and the separate output-res fsr-rcas pass (#1182).
+        taaInputScratch.sharpness = foldRcasIntoGlow ? 0 : rawSharp
+        if (foldRcasIntoGlow && rawSharp > 1e-4) {
+          const upRatio = Math.max(canvas.width / Math.max(1, to.size[0]), canvas.height / Math.max(1, to.size[1]))
+          const st = Math.max(0, Math.min(1, (upRatio - 1.05) / 0.80))
+          const scaleBoost = 1 + 0.28 * st * st * (3 - 2 * st)
+          glowRcasSharp = Math.max(0, Math.min(1, rawSharp * scaleBoost))
+        }
         taaInputScratch.mode = upscaleMode === 'easu' ? 'easu' : 'tsr'
         // (`engine.off` `tsrPrepared` / `tsrLegacy`: the other resolve path, to cost one against the other in one page.)
         taaInputScratch.prepared = off.has('tsrPrepared') ? true : off.has('tsrLegacy') ? false : undefined
@@ -1086,6 +1119,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           froxelApplyScratch.farDepth = farModel.depth
           froxelApplyScratch.viewportSize = canvasSizeScratch
           froxelApplyScratch.skyWeight = deferredFroxelSkyWeight
+          froxelApplyScratch.view = v
+          froxelApplyScratch.aspect = sceneOut.aspect
           froxelFog.apply(encoder, froxelApplyScratch)
         }
         const cap = taaPass.stats().capacity
@@ -1152,6 +1187,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           march.day,
           worldRate,
           shown.low,
+          glowRcasSharp,
         )
       }
       if (timed && clock) {
@@ -1300,7 +1336,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           // (Streaming frames count once past the opening 3 s arrival window or where the governor reads the frame's whole
           // GPU cost: in a chase sectors arrive ahead of the car continually, and gating phones on `stale === 0` wiped
           // `floorMs` to zero during active driving, #941. Menus, landing, cold shaders and resets still clear on phones.)
-          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > 4000),
+          && seen.near > 0 && (now - seen.near >= 3000 || world.stats.stale === 0 || g.whole) && (now - lastColdShadeDrawAt > coldShadeGuardMs),
         )
         settlerSample.tier = getActiveTier()
         settlerSample.driving = g.role === 'drive'

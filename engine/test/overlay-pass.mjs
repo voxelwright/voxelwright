@@ -70,11 +70,11 @@ const crumbs = readFileSync(new URL('../page/crumbs.ts', import.meta.url), 'utf8
 const begin = src.indexOf('overlayPass.begin('), split = src.indexOf('overlayPass.tail('), end = src.indexOf('tail.end()')
 const block = src.slice(begin, end + 20)
 const onPass = [...block.matchAll(/(\w[\w.?]*)\((pass)\)/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
-const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)\)/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
+const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at: m.index + begin, call: m[1] }))
 {
   check(begin > 0 && split > begin && end > split, 'frame-overlays.ts begins the overlay pass, splits it, and ends the tail')
   check(onPass.every((c) => c.at < split) && onPass.some((c) => /falling\.record$/.test(c.call)) && onPass.some((c) => /recordOpaque$/.test(c.call)), `every draw on the cars' pass is recorded before the split (${onPass.map((c) => c.call).join(', ')})`)
-  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'falling.recordGlass', 'sourceDisplay.recordGlass?.', 'husk.recordGlass']), `the crumbs, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
+  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'recordHeroGlass', 'falling.recordGlass']), `the crumbs, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
 }
@@ -96,18 +96,117 @@ console.log('a frame through the stand-in')
   check(enc.passes.some((p) => p.draws.includes('indirect') && p.label === 'overlay-tbdr-crumbs'), 'the indirect draw is in overlay-tbdr-crumbs')
 }
 
-console.log('fixed-cost overlay & shader guards (#957)')
+console.log('fixed-cost overlay & shader guards (#957, #1155, #1181, #1182)')
 {
   const loopSrc = readFileSync(new URL('../page/main/frame-loop.ts', import.meta.url), 'utf8')
   const piecesSrc = readFileSync(new URL('../page/pieces.ts', import.meta.url), 'utf8')
   const screensSrc = readFileSync(new URL('../page/screens.ts', import.meta.url), 'utf8')
   const farSrc = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
+  const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
+  const envProbeSrc = readFileSync(new URL('../page/env-probe.ts', import.meta.url), 'utf8')
+  const glowSrc = readFileSync(new URL('../page/glow.ts', import.meta.url), 'utf8')
+  const marchSrc = readFileSync(new URL('../page/march.ts', import.meta.url), 'utf8')
+  const marchShadeSrc = readFileSync(new URL('../page/march-shade.ts', import.meta.url), 'utf8')
+  const sceneSrc = readFileSync(new URL('../page/main/frame-scene.ts', import.meta.url), 'utf8')
+  const gtaoSrc = readFileSync(new URL('../page/gtao.ts', import.meta.url), 'utf8')
+  const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
+  const livingSrc = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
   check(/overlayAuxNeeded\s*=\s*Boolean\(isLookCompositeActive\(glowLook\)\s*\|\|\s*isDofActive\(glowLook\)\)/.test(loopSrc) && /const runOverlayAux = taaActive && overlayAuxNeeded/.test(src), 'overlay surfaceAux passes are gated on active look composite or DoF (skipped in normal play)')
-  check(/skin\.hasGlass !== false/.test(src) && !/label:\s*'overlay-voxel-glass'/.test(src) && /const heroGlassPasses = hasHeroGlass && mainHero \? \(activeProbe \? 2 \* mainHero\.glassSkins\.length : 2\) : 0/.test(src), 'hero glass filters out non-glass sub-meshes, batches normal play to 2 passes total, and merges voxel glass')
+  check(/skin\.hasGlass !== false/.test(src) && !/label:\s*'overlay-voxel-glass'/.test(src) && /override GLASS_STAGE: u32 = 0u;/.test(heroSrc), 'hero glass filters out non-glass sub-meshes, merges voxel glass, and blends in two stages (#1155)')
   check(/getCarplayUnit\(\)\?\.record\(pass,/.test(src) && /anyInView/.test(screensSrc), 'CarPlay records inline inside overlay-tbdr and screens.ts frustum-culls before opening a pass')
   check(/override GHOST: bool = false;/.test(piecesSrc) && /override SOLID_CULL: bool = true;/.test(piecesSrc) && /constants:\s*\{\s*GHOST:\s*1\s*\}/.test(piecesSrc) && /constants:\s*\{\s*SOLID_CULL:\s*0\s*\}/.test(piecesSrc), 'pieces.ts specializes GHOST discard out of normal solid pipelines and early-rejects rigid back-facing solid quads')
   const farVs = farSrc.slice(farSrc.indexOf('fn farVertex('), farSrc.indexOf('@vertex fn vs('))
   check(farVs.length > 0 && !/\bpow\s*\(/.test(farVs) && /dot\(n, baseWorld\) >= 0\.0/.test(farVs), 'far.ts farVertex avoids per-vertex pow() and rejects back-facing quads before projection')
+  const fsOpaqueIdx = farSrc.indexOf('@fragment fn fsOpaque(')
+  const fsOpaqueEnd = farSrc.indexOf('@fragment fn fsOpaqueVel(', fsOpaqueIdx)
+  const fsOpaqueBody = fsOpaqueIdx > 0 && fsOpaqueEnd > fsOpaqueIdx ? farSrc.slice(fsOpaqueIdx, fsOpaqueEnd) : ''
+  const fsBoundaryColorIdx = farSrc.indexOf('@fragment fn fs(')
+  const fsBoundaryColorEnd = farSrc.indexOf('@fragment fn fsVel(', fsBoundaryColorIdx)
+  const fsBoundaryColorBody = fsBoundaryColorIdx > 0 && fsBoundaryColorEnd > fsBoundaryColorIdx ? farSrc.slice(fsBoundaryColorIdx, fsBoundaryColorEnd) : ''
+  check(
+    /@fragment fn fsSeed\(/.test(farSrc)
+    && /@fragment fn fsBoundaryDepth\(/.test(farSrc)
+    && fsOpaqueBody.length > 0
+    && !/\bdiscard\b/.test(fsOpaqueBody)
+    && !/textureLoad\s*\(\s*marched/.test(fsOpaqueBody)
+    && fsBoundaryColorBody.length > 0
+    && !/\bdiscard\b/.test(fsBoundaryColorBody)
+    && /draws\.issueOpaque\(/.test(farSrc)
+    && !/march-patch-vel/.test(marchSrc)
+    && !/patchVelocity/.test(sceneSrc),
+    'far.ts restores Early-Z/HSR (depth-only boundary prepass + zero-discard equal colour pass + fsOpaque) and folds velocity without march-patch-vel (#1181)',
+  )
+  const pfBody = envProbeSrc.slice(envProbeSrc.indexOf('prefilterMips(encoder'), envProbeSrc.indexOf('invalidate() {'))
+  check(
+    !/scratchTexture/.test(envProbeSrc)
+    && !/copyTextureToTexture/.test(envProbeSrc)
+    && (pfBody.match(/beginComputePass/g)?.length ?? 0) === 1
+    && /envProbePrefilterFaces\(/.test(pfBody),
+    'env-probe.ts prefilters mips in 1 compute pass, 0 copies, with rolling single-face updates for mips >= 32px (#1182)',
+  )
+  check(
+    /override RCAS: bool = false;/.test(glowSrc)
+    && /override RAIN: bool = false;/.test(glowSrc)
+    && !/const RAIN = \/\* wgsl \*\//.test(glowSrc)
+    && /glowRcasSharp/.test(loopSrc),
+    'glow.ts folds RCAS and rain into the final display composite behind WGSL overrides (#1182)',
+  )
+  check(
+    /override USE_VOL_CLOUDS: bool = false;/.test(marchShadeSrc)
+    && /compositeVolumetricCloudsSky\(/.test(marchShadeSrc)
+    && !/volClouds\.compositeSky\(/.test(sceneSrc),
+    'volumetric clouds composite folds into march-shade.ts sky-miss branch behind USE_VOL_CLOUDS (#1182)',
+  )
+  check(
+    /label:\s*'post-overlays-color'/.test(src)
+    && /smoke\.prepare\(/.test(src)
+    && /combat\.prepare\(/.test(src)
+    && /froxelFog\.prepareApply\(/.test(src),
+    'frame-overlays.ts merges puffs, combat-tools, and froxel-fog into one post-overlays-color pass (#1182)',
+  )
+  check(
+    src.indexOf('smoke.prepare(') < src.indexOf('froxelFog.prepareApply('),
+    "smoke's solid flames write depth before froxel fog looks for depth edges (#1182)",
+  )
+  const looksSrc = readFileSync(new URL('../page/looks.ts', import.meta.url), 'utf8')
+  check(
+    !/textureSampleLevel\(spread,[^;]*\bsrcLo\b/.test(looksSrc),
+    "looks.ts clamps the bloom picture by its own lower bound, not the scene's half texel",
+  )
+  check(
+    !/['"]march-vis-depth['"]/.test(marchSrc)
+    && /visInput:\s*true/.test(marchSrc)
+    && /vis1Tex:\s*texture_2d<f32>/.test(gtaoSrc)
+    && /vis0Tex:\s*texture_2d<u32>/.test(gtaoSrc),
+    'march.ts eliminates march-vis-depth and dispatches vis-direct compute GTAO (#1182)',
+  )
+  check(
+    /export const CAR_DRAWN = DEVICE === 'phone' \? 1400 : STREET_MESH_DIST/.test(streetSrc)
+    && /const LIVING_FINE_OUT_SQ = 620 \* 620/.test(livingSrc)
+    && /const ang = rad \/ \(depthAlong \* tanHalf\)/.test(piecesSrc),
+    'street cars align draw horizon with STREET_MESH_DIST, distant living vehicles fall back to coarse body past 60 m with hysteresis, and pieces.ts angular-culls tiny distant pieces (#957)',
+  )
+}
+
+console.log('zero-copy car glass (#1155)')
+{
+  // See-through car glass drew in two passes of its own (`hero-glass`), each after a full-screen copy of the scene
+  // (`heroSceneCopy`), and per skin in podium reflections and probes. It now blends at the tail of the overlay pass.
+  const pipelinesSrc = readFileSync(new URL('../page/main/pipelines.ts', import.meta.url), 'utf8')
+  const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
+  const beginPasses = [...src.matchAll(/beginRenderPass\(\s*(\w+)/g)].map((m) => m[1])
+  check(!/label:\s*'hero-glass'/.test(src) && !beginPasses.some((d) => /glass/i.test(d)), `no render pass of the glass's own (passes begun: ${beginPasses.join(', ')})`)
+  check(!/heroSceneCopy|hero-behind-glass/.test(src + pipelinesSrc) && !/copyTextureToTexture/.test(src), 'no full-screen copy of the scene for the glass')
+  check(!/\bopaqueScene\b/.test(heroSrc), 'the hero shader and renderer bind no copy of the scene')
+  const glassAt = onTail.find((c) => c.call === 'recordHeroGlass')?.at ?? -1
+  check(glassAt > 0 && glassAt > Math.max(...onTail.filter((c) => c.call !== 'recordHeroGlass' && c.call !== 'falling.recordGlass').map((c) => c.at)), 'the street\'s hero glass draws on the overlay tail, after every opaque draw')
+  const refl = src.slice(src.indexOf('const rpass = reflEnc.beginRenderPass('), src.indexOf('rpass.end()'))
+  check(/recordHeroGlass\(rpass, reflected\)/.test(refl), 'the podium reflection draws its glass in its own scene pass')
+  check(!/heroGlassPasses/.test(src), 'the overlay pass count holds no glass passes')
+  // All far panes before any near one let a nearer car's far pane depth-cull a farther car's near pane (review, #1155).
+  const rhg = src.slice(src.indexOf('const recordHeroGlass = ('), src.indexOf('const sourceDisplay = getSourceDisplay'))
+  check(/for \(let index = 0; index < prepared\.glassSkins\.length; index\+\+\) \{[\s\S]*?heroGlassSkinSet\.add\(prepared\.glassSkins\[index\]\)\s*prepared\.frame\.recordGlass\(pass, skins, 1\)\s*prepared\.frame\.recordGlass\(pass, skins, 2\)\s*\}/.test(rhg)
+    && /heroGlassSkinsScratch\.push/.test(src) && /heroEntriesScratch\.sort\(compareDepthDesc\)/.test(src), 'car by car from the farthest, each car\'s far panes then its near ones')
 }
 
 if (failures.length) { console.log(`\noverlay-pass: ${failures.length} failed`); process.exit(1) }
