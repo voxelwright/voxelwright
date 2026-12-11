@@ -61,7 +61,7 @@ mkdir -p ~/fern-hollow
 (umask 077; printf '%s\n' 'a long admin password' > ~/fern-hollow/admin.txt)
 ./voxelwright-server-<version>-<platform>/bin/voxelwright-server \
   --world ~/fern-hollow/world.log \
-  --release https://voxelwright.world/current.json \
+  --release https://voxels.world/current.json \
   --master http://127.0.0.1:8790 \
   --name "Fern Hollow" --about "bricks and talk" --most 8 \
   --admin-password-file ~/fern-hollow/admin.txt
@@ -70,7 +70,7 @@ mkdir -p ~/fern-hollow
 Within a few seconds it prints lines like these:
 
 ```text
-the ground is San Francisco, release 94869d520e5f (https://voxelwright.world/current.json, objects kept in /home/you/fern-hollow/world.releases once checked)
+the ground is San Francisco, release 94869d520e5f (https://voxels.world/current.json, objects kept in /home/you/fern-hollow/world.releases once checked)
 a dedicated server on San Francisco release 94869d520e5f
 listed with the master as lobby h6wkz2xfky3e; its private code is 03570hdxpbevgdrhvws7
 lobby h6wkz2xfky3e, code 03570hdxpbevgdrhvws7: a page joins with ?lobbies=1&master=http%3A%2F%2F127.0.0.1%3A8790&lobby=h6wkz2xfky3e
@@ -139,7 +139,7 @@ curl http://127.0.0.1:8790/lobbies
 {"lobbies":[{"id":"h6wkz2xfky3e","name":"Fern Hollow","about":"bricks and talk","pin":"94869d520e5f…","players":0,"most":8,"locked":false,"since":1795726982}],"next":null}
 ```
 
-A page joins at the game's address, `https://voxelwright.world/`, with `?lobbies=1&master=<the master's address>&lobby=<the id>`. It asks the visitor before it goes to a master that a link names. A private server is joined with its code in place of the id. With `?lobbies=1&master=<the master's address>` in the address, **Servers…** in the game's settings lists every server that master lists on the page's release.
+A page joins at the game's address, `https://voxels.world/`, with `?lobbies=1&master=<the master's address>&lobby=<the id>`. It asks the visitor before it goes to a master that a link names. A private server is joined with its code in place of the id. With `?lobbies=1&master=<the master's address>` in the address, **Servers…** in the game's settings lists every server that master lists on the page's release.
 
 The game's page is served over HTTPS, so for anyone else to join, the master must have an `https://` address: put it behind a proxy that ends TLS (step 1), and give that address to the server's `--master` and to the link. A master on plain `http://127.0.0.1` can be reached only from a browser on the same machine, and only where the browser lets an HTTPS page ask this machine: Chrome asks for permission first, and Safari refuses.
 

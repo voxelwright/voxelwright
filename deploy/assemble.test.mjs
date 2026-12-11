@@ -11,8 +11,20 @@ import { gzipSync } from 'node:zlib'
 import cloudflareConfig from './cloudflare.config.ts'
 import { landingFront } from './landing.mjs'
 import { securityHeaders } from './worker.mjs'
+import { importSave } from './save-transfer/transfer.mjs'
 
-const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'sw.js', 'icons']
+const DEPLOY_FILES = ['assemble.mjs', 'landing.mjs', 'world-launch.mjs', 'worker.mjs', 'access.mjs', 'feedback-store.mjs', 'jev-classifier.mjs', 'encoding.mjs', 'og-world.png', 'logo-world.png', 'manifest.webmanifest', 'public-routes.mjs', 'sw.js', 'icons', 'save-transfer']
+
+test('save transfer copies a versioned save to an empty browser store only', () => {
+  const values = new Map()
+  const storage = { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+  const raw = JSON.stringify({ v: 1, records: { loader: { at: 1, value: { id: 'synthetic' } } } })
+  assert.match(importSave(storage, '{"records":[]}'), /Choose a Voxelwright save/)
+  assert.equal(values.size, 0)
+  assert.match(importSave(storage, raw), /Save imported/)
+  assert.match(importSave(storage, '{"v":1,"records":{}}'), /was kept/)
+  assert.equal(values.get('voxelwright.save'), raw)
+})
 
 test('assemble separates the personal site from the public realm', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-assembly-'))
@@ -55,6 +67,9 @@ test('assemble separates the personal site from the public realm', (t) => {
   put('site/_headers', '/blog/*\n  Example: personal\n')
   for (const file of DEPLOY_FILES) cpSync(new URL(file, import.meta.url), join(root, file), { recursive: true })
   execFileSync(process.execPath, [join(root, 'assemble.mjs'), '--realm', join(root, 'realm'), '--site', join(root, 'site')])
+  assert.match(read('dist-world/save-transfer/index.html'), /Move your saved game/)
+  assert.match(read('dist-world/save-transfer/transfer.mjs'), /voxelwright\.save/)
+  assert.match(read('dist-world/robots.txt'), /Disallow: \/studio\/audio\/auth\//)
 
   // deploy/dist: site alone, no realm files, no alpha notice
   assert.equal(read('dist/index.html'), '<html><body>Personal</body></html>')
@@ -168,7 +183,7 @@ test('assemble separates the personal site from the public realm', (t) => {
   for (const line of read('dist/_headers').split('\n')) assert.ok(line.length < 2000, `dist/_headers line length ${line.length} >= 2000`)
   assert.doesNotMatch(read('dist/_headers'), /Content-Security-Policy: script-src/, 'zahynailo.dev keeps its own headers')
 
-  // PWA assets, manifest, service worker and iOS/mobile meta tags live on voxelwright.world only
+  // PWA assets, manifest, service worker and iOS/mobile meta tags live on voxels.world only
   assert.equal(existsSync(join(root, 'dist/manifest.webmanifest')), false)
   assert.equal(existsSync(join(root, 'dist/sw.js')), false)
   const manifest = JSON.parse(read('dist-world/manifest.webmanifest'))
@@ -362,7 +377,7 @@ test('the two zahynailo-realm rules use only Free-plan constructs and redirect o
   const rule = { ...rules[0], expression: rules[0].expression.replace(inner(rules[0]), rules.map(inner).join(' ')) }
   assert.equal(rule.action, 'redirect')
   assert.equal(rule.action_parameters.from_value.status_code, 301)
-  assert.equal(rule.action_parameters.from_value.target_url.value, 'https://voxelwright.world/')
+  assert.equal(rule.action_parameters.from_value.target_url.value, 'https://voxels.world/')
   assert.equal(rule.action_parameters.from_value.preserve_query_string, true)
   assert.ok(rule.expression.length <= 4096, `expression length ${rule.expression.length} exceeds 4096`)
   assert.doesNotMatch(rule.expression, /\bmatches\b|~/, 'Free plan forbids regex matching')
@@ -391,15 +406,15 @@ test('the two zahynailo-realm rules use only Free-plan constructs and redirect o
 
   assert.deepEqual(evalRule('https://zahynailo.dev/?lobbies=1&master=https://m.example'), {
     status: 301,
-    location: 'https://voxelwright.world/?lobbies=1&master=https://m.example',
+    location: 'https://voxels.world/?lobbies=1&master=https://m.example',
   })
   assert.deepEqual(evalRule('https://zahynailo.dev/?at=1,2,3'), {
     status: 301,
-    location: 'https://voxelwright.world/?at=1,2,3',
+    location: 'https://voxels.world/?at=1,2,3',
   })
   assert.deepEqual(evalRule('https://www.zahynailo.dev/?lobby=abc&utm_source=x'), {
     status: 301,
-    location: 'https://voxelwright.world/?lobby=abc&utm_source=x',
+    location: 'https://voxels.world/?lobby=abc&utm_source=x',
   })
   assert.equal(evalRule('https://zahynailo.dev/'), null)
   assert.equal(evalRule('https://zahynailo.dev/?utm_source=x'), null)
@@ -408,7 +423,7 @@ test('the two zahynailo-realm rules use only Free-plan constructs and redirect o
   assert.equal(evalRule('https://zahynailo.dev/blog/?at=1'), null)
 })
 
-test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, and voxelwright.world opens on the map (#708)', (t) => {
+test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, and voxels.world opens on the map (#708)', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'world-landing-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const put = (path, text) => {
@@ -419,7 +434,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
   const page = (attrs, body) => `<!doctype html>\n<html lang="en"${attrs}>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">\n<title>San Francisco</title>\n<style>\n  canvas { position: fixed; }\n</style>\n</head>\n<body>\n${body}\n</body>\n</html>\n`
   const loader = '<link rel="preload" href="../kit/fonts/face.woff2" as="font" type="font/woff2" crossorigin>\n<div id="loading"></div>\n<script>\n(() => {\n  document.title = "loading"\n})()\n</script>'
   put('realm/sf/index.html', page('', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="../assets/main-deadbeef.js"></script>`))
-  put('realm/landing/index.html', page(' data-squeezed="gzip" data-play="https://voxelwright.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
+  put('realm/landing/index.html', page(' data-squeezed="gzip" data-play="https://voxels.world/"', `<canvas></canvas>\n${loader}\n<script type="application/json" id="realm">{"to":"/blog/"}</script>\n<script type="module" src="./assets/landing-0badf00d.js"></script>`))
   put('realm/landing/assets/landing-0badf00d.js', 'console.log("landing")')
   put('realm/landing/releases/p/tiles/0/1_2.bay.gz', 'gzipped tile')
   put('realm/landing/current.json', '{"version":1}')
@@ -435,7 +450,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
 
   // zahynailo.dev: "/" holds both pages, the gate choosing one; /lite/ is the front page as it was
   const index = read('dist/index.html')
-  assert.match(index, /<html lang="en" data-vx-look="lit" data-squeezed="gzip" data-play="https:\/\/voxelwright\.world\/">/)
+  assert.match(index, /<html lang="en" data-vx-look="lit" data-squeezed="gzip" data-play="https:\/\/voxels\.world\/">/)
   assert.match(index, /<main class="front-column"><h1>Personal<\/h1><\/main>/, 'the front page\'s words are in it, for crawlers and as the plain page')
   assert.match(index, /<style id="front-style">\.front-page\{color:red\}<\/style>/)
   assert.match(index, /<style id="landing-style" media="not all">/)
@@ -467,7 +482,7 @@ test('assemble lays the realm\'s first view over zahynailo.dev\'s front page, an
 
 test('landingFront gate imports landing bundle immediately in <head> when live and keeps DOMContentLoaded for plain', () => {
   const front = '<!doctype html>\n<html lang="en"><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>.f{}</style><script>void 0</script></head><body><main class="front-column">Hi</main><script type="module" src="/blog/front/front.js"></script></body></html>'
-  const landing = '<!doctype html>\n<html lang="en" data-squeezed="gzip" data-play="https://voxelwright.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
+  const landing = '<!doctype html>\n<html lang="en" data-squeezed="gzip" data-play="https://voxels.world/"><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><style>.l{}</style></head><body><canvas></canvas><script type="application/json" id="realm">{}</script><script type="module" src="./assets/landing-0badf00d.js"></script></body></html>'
   const merged = landingFront(front, landing)
   const gateMatch = merged.match(/<script>\n(\{\n  const r = document\.documentElement[\s\S]*?\n\})\n<\/script>/)
   assert.ok(gateMatch, 'head gate script found')

@@ -1,6 +1,6 @@
 // Lazy-loaded entrypoint for Voxelwright's Native In-Game T3 Studio & Game-Use Control Plane (#98).
 // Loaded ONLY in local/dev sessions when `?studio=1` or `#studio=...` is present — never bundled
-// into public `voxelwright.world` static builds.
+// into public `voxels.world` static builds.
 import { createAgentBridge, type AgentBridgeHandle } from './agent-bridge.ts'
 import { createBugCapture, type BugCaptureController } from './bug-capture.ts'
 import { StudioExtensionRegistry } from './ext.ts'

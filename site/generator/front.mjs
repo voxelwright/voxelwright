@@ -34,7 +34,7 @@ const UNUSED_KIT_SECTIONS = new Set([
   "lit: wells",
 ]);
 
-export const WORLD_URL = "https://voxelwright.world";
+export const WORLD_URL = "https://voxels.world";
 export const BIO = "Building Voxelwright in San Francisco: worlds people make by talking, with AI agents.";
 
 /** True when the personal front page should be built; explicit SITE_PERSONAL_HOME=1/0 overrides fallback. */

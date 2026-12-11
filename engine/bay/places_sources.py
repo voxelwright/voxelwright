@@ -52,7 +52,7 @@ OVERPASS_MIRRORS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 ]
-USER_AGENT = "Voxelwright/1.0 (https://voxelwright.world)"
+USER_AGENT = "Voxelwright/1.0 (https://voxels.world)"
 
 # UTM Zone 10N -> Voxelwright 10n4250 world metres: x = E - 500_000, z = 4_250_000 - N
 TO_UTM = Transformer.from_crs("EPSG:4326", "EPSG:32610", always_xy=True)

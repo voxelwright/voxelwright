@@ -47,5 +47,5 @@ Plugins (`engine/plugins/*/page.ts`) may call `engine.studio?.registerExtension(
 
 ## Boundaries
 
-- Public static builds (`engine/sf/build.mjs`, `./world`, `voxelwright.world`) never bundle Studio (`!LOCAL` + computed dynamic import).
+- Public static builds (`engine/sf/build.mjs`, `./world`, `voxels.world`) never bundle Studio (`!LOCAL` + computed dynamic import).
 - Automated checks (`engine/test/all.mjs`, `npm run check`) run `serve.mjs` without `--studio`, so Studio DOM never interferes with HUD or gameplay tests.

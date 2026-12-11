@@ -18,10 +18,10 @@ flowchart LR
     Core["engine/core<br/>Rust, built to core.wasm"]
     Kit["engine/kit<br/>Voxelmorphism controls"]
   end
-  subgraph Cloudflare["deploy/: four Workers"]
+  subgraph Cloudflare["deploy/: Cloudflare Workers"]
     Realm["voxelwright<br/>static realm, /releases, /bay, /weather, /api/feedback"]
-    AudioW["voxelwright-audio<br/>audio.voxelwright.world"]
-    StudioW["voxelwright-studio<br/>static Car Podium builds"]
+    StudioW["voxelwright-studio-paths<br/>/studio hub, podium, audio and hardware"]
+    RedirectW["voxelwright-redirects<br/>legacy host redirects"]
     SiteW["zahynailo<br/>static site and blog"]
   end
   subgraph Host["Someone's machine"]
@@ -46,7 +46,7 @@ flowchart LR
 ```
 
 - **The page and the core.** The page (`engine/page`) runs the frame loop, the ray marcher and everything drawn over the world. The core (`engine/core`) holds the cells. The same WebAssembly build runs in the page's workers and in a world server. See [the engine](/engine).
-- **The realm.** `engine/sf/build.mjs` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxels.world (and keeps voxelwright.world bound for its redirect), sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
+- **The realm.** `engine/sf/build.mjs` turns the pinned city release into a static folder. The `voxelwright` Worker serves it at voxels.world, sends the city's binary files as stored Brotli, and answers `/weather` for the live sky. See [deploy](/deploy) and [the San Francisco release](/sf-release).
 - **A shared world.** `engine/serve.mjs --world FILE` keeps one world for many pages. `engine/server.mjs` adds a door, so strangers reach it over WebRTC. The master lists lobbies and passes one offer and one answer for each join. Game traffic never goes through it. See [playing together](/multiplayer) and [the master server](/master).
 - **The kit and the site.** Voxelmorphism (`engine/kit`) draws the realm's controls and the site's. The site generator (`site/`) builds the owner's front page and blog, served by the `zahynailo` Worker. See [the kit](/kit) and [the site](/site).
 
@@ -72,5 +72,5 @@ flowchart LR
 - Walk, fly and drive through San Francisco, in a WebGPU browser on a desk or a phone.
 - Watch the sky follow the city's real hour and weather.
 - Make new things in the city by typing a wish, with your own Anthropic, OpenAI, Gemini or OpenRouter key. The page sends it straight to that provider.
-- Run a dedicated server on your machine and let others join it through a master. On voxelwright.world the server list is a preview, shown with `?lobbies=1&master=<address>`.
+- Run a dedicated server on your machine and let others join it through a master. On voxels.world the server list is a preview, shown with `?lobbies=1&master=<address>`.
 - Change a shared world with rules and plugins while it runs.

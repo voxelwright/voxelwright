@@ -1,4 +1,4 @@
-// The voxelwright Worker's code (voxelwright.world, through world-worker.mjs; #450). Everything else is a static asset;
+// The voxelwright Worker's code (voxels.world, through world-worker.mjs; #450). Everything else is a static asset;
 // this runs only for the paths cloudflare.config.ts sends it first (the city's release, the engine's binary files and
 // /weather) and answers each release or bay file with the quality-11 Brotli copy
 // sf/build.mjs wrote beside it (`<file>.br`), byte for byte. Static assets alone cannot: an asset given
@@ -24,7 +24,7 @@ const extension = (path) => (path.includes('.') ? path.slice(path.lastIndexOf('.
 export const WEATHER = 'https://api.weather.gov/stations/KSFO/observations?limit=8'
 
 /**
- * voxelwright.world's Content-Security-Policy. `hashes` are the `'sha256-…'` sources of the page's inline scripts,
+ * voxels.world's Content-Security-Policy. `hashes` are the `'sha256-…'` sources of the page's inline scripts,
  * which only assemble.mjs knows; the Worker never answers with a page, so its own answers carry the policy without them.
  * WebAssembly needs 'wasm-unsafe-eval'; the car radio needs YouTube's player script, frame and thumbnails; a player's
  * own AI provider is reached from the page, and the lobbies over wss:.
@@ -46,7 +46,7 @@ export function worldCsp(hashes = []) {
   ].join('; ')
 }
 
-/** The headers every voxelwright.world answer carries, static or from this Worker. */
+/** The headers every voxels.world answer carries, static or from this Worker. */
 export function securityHeaders(hashes = []) {
   return {
     'X-Content-Type-Options': 'nosniff',
@@ -77,7 +77,7 @@ export const RELEASE_CACHE = 'public, max-age=31536000, immutable'
 
 async function weather(fetchImpl = globalThis.fetch) {
   try {
-    const answer = await fetchImpl(WEATHER, { headers: { 'User-Agent': 'voxelwright.world (https://voxelwright.world)', Accept: 'application/geo+json' }, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '400-599': 60 } } })
+    const answer = await fetchImpl(WEATHER, { headers: { 'User-Agent': 'voxels.world (https://voxels.world)', Accept: 'application/geo+json' }, cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '400-599': 60 } } })
     if (!answer.ok) throw Error(`${answer.status}`)
     // The latest report that saw the sky: an hour's main report sometimes comes with its layers unread (none at all,
     // not even CLR), and the specials between say what it left out. Newest first.

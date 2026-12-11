@@ -182,7 +182,7 @@ try {
   assert.doesNotMatch(md, /github\.com\/[^/"'\s]+\/[^/"'\s]+/i, "Markdown must not link any GitHub repository");
   assert.doesNotMatch(
     html,
-    /https?:\/\/(?!zahynailo\.dev|voxelwright\.world|x\.com|www\.linkedin\.com|www\.twitch\.tv|github\.com|www\.w3\.org\/2000\/svg)/i,
+    /https?:\/\/(?!zahynailo\.dev|voxels\.world|x\.com|www\.linkedin\.com|www\.twitch\.tv|github\.com|www\.w3\.org\/2000\/svg)/i,
     "no external scripts, fonts, or analytics",
   );
   assert.doesNotMatch(html, /google-analytics|gtag|plausible|posthog|document\.cookie/i, "no analytics or cookies");

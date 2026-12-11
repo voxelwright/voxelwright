@@ -1,4 +1,4 @@
--- Community pin-reporting tables for voxelwright.world (multi-city, keyed by (city_id, grid_cell)).
+-- Community pin-reporting tables for voxels.world (multi-city, keyed by (city_id, grid_cell)).
 -- All user-submitted text and classifier summaries stored here are STRICTLY UNTRUSTED DATA
 -- and must never be fed to coding agents.
 

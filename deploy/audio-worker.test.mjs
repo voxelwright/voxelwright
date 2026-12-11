@@ -12,6 +12,9 @@ import {
   verifySessionToken,
 } from './audio-worker.mjs'
 
+const studio = 'https://voxels.world'
+const audio = `${studio}/studio/audio`
+
 const te = new TextEncoder()
 const b64url = (bytes) =>
   Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -69,13 +72,13 @@ function makeStaticAssets() {
   return {
     async fetch(req) {
       const u = new URL(req.url)
-      if (u.pathname === '/_static/catalog.json') {
+      if (u.pathname === '/studio/audio/_static/catalog.json') {
         return new Response(JSON.stringify(snapshot), { status: 200, headers: { 'Content-Type': 'application/json' } })
       }
-      if (u.pathname === '/audio/sfx/hit_brick.mp3') {
+      if (u.pathname === '/studio/audio/audio/sfx/hit_brick.mp3') {
         return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200, headers: { 'Content-Type': 'audio/mpeg' } })
       }
-      if (u.pathname === '/') {
+      if (u.pathname === '/studio/audio/') {
         return new Response('<!doctype html><title>Audio Workbench</title>', { status: 200, headers: { 'Content-Type': 'text/html' } })
       }
       return new Response('Not found', { status: 404 })
@@ -179,7 +182,14 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
         method: init.method || 'GET',
         originSecret: hdrs.get('x-vw-origin-secret'),
         authUser: hdrs.get('x-vw-auth-user'),
+        range: hdrs.get('range'),
       })
+      if (hdrs.has('Range')) {
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 206,
+          headers: { 'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes 0-3/8' },
+        })
+      }
       return new Response(JSON.stringify({ proxied: true, authUser: hdrs.get('x-vw-auth-user') }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -191,15 +201,17 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
 
     // 1. Unauthenticated public read proxies to origin with origin secret and NO auth user (even if client tries to spoof X-VW-Auth-User!).
     const pubLib = await worker.fetch(
-      new Request('https://audio.voxelwright.world/api/library', {
+      new Request(`${audio}/api/library?query=hit%20brick&kind=sfx`, {
         headers: { 'X-VW-Auth-User': 'owner@example.com', 'X-VW-Origin-Secret': 'spoofed' },
       }),
       env,
     )
     assert.equal(pubLib.status, 200)
+    assert.equal(originCalls.at(-1).url, `${BASE_ENV.AUDIO_ORIGIN_URL}/api/library?query=hit%20brick&kind=sfx`)
     assert.equal(originCalls.at(-1).originSecret, BASE_ENV.AUDIO_ORIGIN_SECRET)
     assert.equal(originCalls.at(-1).authUser, null)
     assert.equal(pubLib.headers.get('X-Content-Type-Options'), 'nosniff')
+    assert.equal(pubLib.headers.get('X-VW-Audio-Origin'), 'live')
 
     // 2. Every mutating / private route returns 401 when unauthenticated, WITHOUT ever calling origin!
     const beforeCount = originCalls.length
@@ -224,9 +236,9 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     ]
     for (const [method, path] of lockedRequests) {
       const r = await worker.fetch(
-        new Request(`https://audio.voxelwright.world${path}`, {
+        new Request(`${audio}${path}`, {
           method,
-          headers: { Origin: 'https://audio.voxelwright.world', 'X-VW-Auth-User': BASE_ENV.OWNER_EMAIL },
+          headers: { Origin: studio, 'X-VW-Auth-User': BASE_ENV.OWNER_EMAIL },
         }),
         env,
       )
@@ -235,7 +247,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(originCalls.length, beforeCount, 'unauthenticated owner routes must never reach the VPS origin')
 
     // 3. /auth/login fails closed without Access JWT, and mints __Host- cookie with valid Access JWT.
-    const badLogin = await worker.fetch(new Request('https://audio.voxelwright.world/auth/login'), env)
+    const badLogin = await worker.fetch(new Request(`${audio}/auth/login`), env)
     assert.equal(badLogin.status, 401)
 
     const validJwt = await signJwt({
@@ -245,30 +257,32 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
       exp: now + 3600,
     })
     const goodLogin = await worker.fetch(
-      new Request('https://audio.voxelwright.world/auth/login', {
+      new Request(`${audio}/auth/login`, {
         headers: { 'Cf-Access-Jwt-Assertion': validJwt },
       }),
       env,
     )
     assert.equal(goodLogin.status, 302)
-    assert.equal(goodLogin.headers.get('Location'), '/')
+    assert.equal(goodLogin.headers.get('Location'), '/studio/audio/')
     const setCookie = goodLogin.headers.get('Set-Cookie') || ''
     assert.match(setCookie, /^__Host-vw_audio_session=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600$/)
     const sessionCookiePair = setCookie.split(';')[0]
 
     // 4. /api/auth/me reflects authenticated owner session.
     const me = await worker.fetch(
-      new Request('https://audio.voxelwright.world/api/auth/me', { headers: { Cookie: sessionCookiePair } }),
+      new Request(`${audio}/api/auth/me`, { headers: { Cookie: sessionCookiePair } }),
       env,
     )
     assert.equal(me.status, 200)
     const meData = await me.json()
     assert.equal(meData.authenticated, true)
     assert.equal(meData.email, BASE_ENV.OWNER_EMAIL)
+    assert.equal(meData.loginUrl, '/studio/audio/auth/login')
+    assert.equal(meData.logoutUrl, '/studio/audio/auth/logout')
 
     // 5. CSRF protection rejects cookie-authenticated writes with missing or foreign Origin.
     const noOrigin = await worker.fetch(
-      new Request('https://audio.voxelwright.world/api/item/regenerate', {
+      new Request(`${audio}/api/item/regenerate`, {
         method: 'POST',
         headers: { Cookie: sessionCookiePair },
       }),
@@ -277,7 +291,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(noOrigin.status, 403)
 
     const evilOrigin = await worker.fetch(
-      new Request('https://audio.voxelwright.world/api/item/regenerate', {
+      new Request(`${audio}/api/item/regenerate`, {
         method: 'POST',
         headers: { Cookie: sessionCookiePair, Origin: 'https://evil.example' },
       }),
@@ -285,13 +299,26 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     )
     assert.equal(evilOrigin.status, 403)
 
+    for (const headers of [
+      { Origin: 'https://audio.voxelwright.world' },
+      { Origin: 'https://dev.voxels.world' },
+      { Origin: 'https://voxels.world.evil.example' },
+      { Origin: studio, 'Sec-Fetch-Site': 'same-site' },
+    ]) {
+      const denied = await worker.fetch(new Request(`${audio}/api/item/regenerate`, {
+        method: 'POST',
+        headers: { Cookie: sessionCookiePair, ...headers },
+      }), env)
+      assert.equal(denied.status, 403)
+    }
+
     // 6. Same-origin authenticated write reaches origin with verified X-VW-Auth-User!
     const okWrite = await worker.fetch(
-      new Request('https://audio.voxelwright.world/api/item/regenerate', {
+      new Request(`${audio}/api/item/regenerate`, {
         method: 'POST',
         headers: {
           Cookie: sessionCookiePair,
-          Origin: 'https://audio.voxelwright.world',
+          Origin: studio,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ id: 'sfx/hit_brick' }),
@@ -303,7 +330,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
 
     // 7. MCP rejects browser session cookie (no cookie CSRF on /mcp), accepts Bearer token!
     const mcpCookie = await worker.fetch(
-      new Request('https://audio.voxelwright.world/mcp', {
+      new Request(`${audio}/mcp`, {
         method: 'POST',
         headers: { Cookie: sessionCookiePair, 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
@@ -313,7 +340,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(mcpCookie.status, 401)
 
     const mcpBearer = await worker.fetch(
-      new Request('https://audio.voxelwright.world/mcp', {
+      new Request(`${audio}/mcp`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${BASE_ENV.AUDIO_MCP_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
@@ -323,8 +350,25 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(mcpBearer.status, 200)
     assert.equal(originCalls.at(-1).authUser, BASE_ENV.OWNER_EMAIL)
 
+    assert.equal(originCalls.at(-1).url, `${BASE_ENV.AUDIO_ORIGIN_URL}/mcp`)
+    for (const [path, upstream] of [
+      ['/staging/gen_1/out_0.mp3', '/staging/gen_1/out_0.mp3'],
+      ['/audio/sfx/hit_brick.mp3', '/audio/sfx/hit_brick.mp3'],
+      ['/api/events', '/api/events'],
+    ]) {
+      const res = await worker.fetch(new Request(audio + path, { headers: { Cookie: sessionCookiePair } }), env)
+      assert.equal(res.status, 200)
+      assert.equal(originCalls.at(-1).url, BASE_ENV.AUDIO_ORIGIN_URL + upstream)
+      assert.equal(originCalls.at(-1).authUser, BASE_ENV.OWNER_EMAIL)
+    }
+
+    const ranged = await worker.fetch(new Request(`${audio}/audio/sfx/hit_brick.mp3`, { headers: { Range: 'bytes=0-3' } }), env)
+    assert.equal(originCalls.at(-1).range, 'bytes=0-3')
+    assert.equal(ranged.status, 206)
+    assert.equal(ranged.headers.get('Content-Range'), 'bytes 0-3/8')
+
     // 8. Logout clears cookie and redirects to /cdn-cgi/access/logout.
-    const logout = await worker.fetch(new Request('https://audio.voxelwright.world/auth/logout'), env)
+    const logout = await worker.fetch(new Request(`${audio}/auth/logout`), env)
     assert.equal(logout.status, 302)
     assert.equal(logout.headers.get('Location'), '/cdn-cgi/access/logout')
     assert.match(logout.headers.get('Set-Cookie') || '', /Max-Age=0/)
@@ -351,7 +395,7 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
       '/audio/%252e%252e/vw-yt/health',
     ]) {
       const r = await worker.fetch(
-        new Request(`https://audio.voxelwright.world${badPath}`, { headers: { Cookie: sessionCookiePair } }),
+        new Request(`${audio}${badPath}`, { headers: { Cookie: sessionCookiePair } }),
         env,
       )
       assert.equal(r.status, 400, `${badPath} must be rejected with 400 before routing/proxying`)
@@ -359,26 +403,29 @@ describe('audio-worker public listening, auth gates, CSRF, header stripping, and
     assert.equal(originCalls.length, beforeTraversal, 'traversal paths must never reach origin')
 
     const crossSiteLogout = await worker.fetch(
-      new Request('https://audio.voxelwright.world/auth/logout', { headers: { 'Sec-Fetch-Site': 'cross-site' } }),
+      new Request(`${audio}/auth/logout`, { headers: { 'Sec-Fetch-Site': 'cross-site' } }),
       env,
     )
     assert.equal(crossSiteLogout.status, 403)
 
     // 10. When VPS origin is unreachable, public listening seamlessly falls back to bundled static assets!
     originDown = true
-    const fbLib = await worker.fetch(new Request('https://audio.voxelwright.world/api/library'), env)
+    const fbLib = await worker.fetch(new Request(`${audio}/api/library`), env)
     assert.equal(fbLib.status, 200)
     const fbData = await fbLib.json()
     assert.equal(fbData.items.length, 2)
     assert.equal(fbData.status.auth.authenticated, false)
 
     // Prototype property lookup on static fallback /api/item must return 404 (not 200).
-    const protoItem = await worker.fetch(new Request('https://audio.voxelwright.world/api/item?id=toString'), env)
+    const protoItem = await worker.fetch(new Request(`${audio}/api/item?id=toString`), env)
     assert.equal(protoItem.status, 404)
 
-    const fbAudio = await worker.fetch(new Request('https://audio.voxelwright.world/audio/sfx/hit_brick.mp3'), env)
+    const fbAudio = await worker.fetch(new Request(`${audio}/audio/sfx/hit_brick.mp3`), env)
     assert.equal(fbAudio.status, 200)
     assert.equal((await fbAudio.arrayBuffer()).byteLength, 4)
+
+    assert.equal(fbAudio.headers.get('Content-Security-Policy'), audioSecurityHeaders()['Content-Security-Policy'])
+    assert.equal(fbData.status.auth.loginUrl, '/studio/audio/auth/login')
 
     // Security headers helper sanity check.
     const sec = audioSecurityHeaders(["'sha256-abc'"])

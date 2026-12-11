@@ -358,6 +358,8 @@
     ]
   },
   "deploy/README.md": {
+    "deploy/public-routes.mjs": "file",
+    "deploy/studio-edge.mjs": "file",
     "deploy/package.json": [
       "scripts"
     ],
@@ -367,7 +369,7 @@
     "deploy/release.mjs": "lines:^export const DEPLOY_TAG_RE|^const RELEASE_OPTIONS =",
     ".github/workflows/deploy.yml": "lines:paths:|node release\\.mjs",
     "deploy/studio.mjs": "lines:^//   node deploy/studio\\.mjs",
-    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE"
+    ".github/workflows/studio.yml": "lines:vars\\.STUDIO_SITE|workflow_dispatch|studio-edge\\.mjs"
   },
   "deploy/yt-egg-server/README.md": {
     "deploy/yt-egg-server/server.py": "lines:^(HOST|PORT|MAX_DURATION_SEC|MAX_OUTPUT_BYTES|MAX_CACHE_BYTES|MAX_CONCURRENT|RATE_LIMIT_MAX|RATE_LIMIT_WINDOW_SEC|FORMAT_SELECTOR) =",
@@ -628,6 +630,8 @@
     "engine/sf/import-brand-assets.mjs": "lines:^  buildSquareAsset\\(|badgeOutDir =|uiOutDir ="
   },
   "guide/deploy.md": {
+    "deploy/public-routes.mjs": "file",
+    "deploy/studio-edge.mjs": "file",
     "deploy/cloudflare.config.ts": "lines:name:|domains:|runWorkerFirst|entrypoint|FEEDBACK_LIMITER|headSamplingRate|FEEDBACK_DB",
     "deploy/worker.mjs": "lines:^export const WEATHER|cacheTtlByStatus|status: 406|max-age=31536000|pathname === '/weather'",
     "deploy/feedback-store.mjs": "lines:^export const FEEDBACK_DAILY|nth <= FEEDBACK_DAILY|RELEASE_BUDGET_SQL|const later|underAddressRate|await r2.put\\(key|^      return (key|null)$|return later\\(",
@@ -913,6 +917,7 @@
     ]
   },
   "guide/kit.md": {
+    "deploy/ui-kit-page.mjs": "lines:^function (keys|tach|paint|faders|telemetry|touch)|card\\(",
     "engine/page/hw-ui/primitives.ts": "lines:^export const (HW_KIND|PRIM_BYTES|MAX_PRIMS)|^  [a-zA-Z]+: \\d+,$",
     "engine/page/hw-ui/theme.ts": "lines:^  '[a-z-]+': \\{|^export const (CENTER_THICKNESS|WALL_THICKNESS|LED_GAIN)",
     "engine/page/hw-ui/dom.ts": "lines:^export (const|function) |^  \\['\\.|reason: '",
@@ -1112,6 +1117,8 @@
     "tools/engine-sim/engines/voxelwright/profiles.json": "lines:free_idle"
   },
   "guide/studio.md": {
+    "deploy/studio-navigation.mjs": "lines:^const studioPages|pushState|popstate",
+    "deploy/ui-kit-page.mjs": "lines:^export const UI_KIT_PATH|^const modes|^const views|aria-keyshortcuts|themeSelector",
     "engine/page/hw-ui/mount.ts": "lines:^export ",
     "engine/kit/src/core/hardware-theme.js": "lines:^export (const HARDWARE|function (load|save)HardwareBuild)|^'[a-z-]+': preset\\(|localStorage|storage\\.(get|set)Item|^const defaultBuild",
     "engine/page/paint.ts": "lines:^export const (FINISHES|MATTE_FINISH|PAINT_FAMILIES)|^  \\[(\\d|MATTE_FINISH), '[A-Za-z]+'\\],|RECOMMENDED|paint-reset",
@@ -1124,7 +1131,8 @@
     "engine/page/studio/cutaway.ts": "lines:^export (function|const)|^return box\\[1\\] \\+",
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
-    "deploy/studio.mjs": "lines:@media \\(max-width: 44rem\\)|\\.studio-modules \\{|class=\"studio-label\"|<img src=\"/\\$\\{podiumPreview\\}\"|export const AUDIO_STUDIO|class=\"studio-cta\" href=\"\\$\\{AUDIO_STUDIO\\}|class=\"channel-[ab]\"|engine/page/valet/suv-Red\\.webp",
+    "deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
+    "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
   "guide/village.md": {

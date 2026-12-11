@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Human triage CLI for voxelwright.world feedback hotspots.
+// Human triage CLI for voxels.world feedback hotspots.
 // Bridges Access-gated D1 hotspots -> deduplicated GitHub Issues -> release resolution:
 //   node deploy/hotspots.mjs list [--city sf] [--status open] [--limit 20] [--json]
 //   node deploy/hotspots.mjs promote <city_id> <grid_cell> [--dry-run] [--force]

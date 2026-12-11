@@ -1,0 +1,383 @@
+import * as hardware from '../engine/kit/src/core/hardware-theme.js'
+import { bindHardwareRange } from '../engine/kit/src/core/hardware-controls.js'
+import { auditionSwitchSound } from '../engine/kit/src/core/sound.js'
+import { FINISH_SLUGS, PAINT_FAMILIES, paintPicker } from '../engine/page/paint.ts'
+import { needleAt, needleStep, n2oOffset } from '../engine/page/tachometer.ts'
+
+const studioLite = 'vw.studioLite'
+const studioMuted = 'vw.studioMuted'
+const setBoolean = (element, name, value) => element.setAttribute(name, String(value))
+const isOn = (element, name) => element.getAttribute(name) === 'true'
+const clean = value => value.toLowerCase().normalize('NFKD').trim()
+export function matchesComponent(text, query) {
+  const haystack = clean(text)
+  return clean(query).split(/\s+/).every(word => haystack.includes(word))
+}
+
+export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound = auditionSwitchSound, bindRange = bindHardwareRange }) {
+  const body = doc.body
+  const find = selector => body.querySelector(selector)
+  const all = selector => [...body.querySelectorAll(selector)]
+  const listen = (target, event, handler) => target.addEventListener(event, handler, { signal })
+  const read = key => { try { return win.localStorage.getItem(key) === '1' } catch { return false } }
+  const save = (key, on) => { try { win.localStorage.setItem(key, on ? '1' : '0') } catch { /* use this visit */ } }
+  const preview = win.matchMedia('(max-width: 720px)')
+  const motion = win.matchMedia('(prefers-reduced-motion: reduce)')
+  const buildRoots = [body, ...all('[data-vx-surface="hardware"]')]
+  const selectors = all('[data-ui-theme]')
+  const light = find('[data-light]')
+  const ranges = all('.vx-craft-range > input').map(bindRange)
+  const savedBuild = () => {
+    try { return hardware.loadHardwareBuild(win.localStorage) } catch { return hardware.resolveHardwareBuild() }
+  }
+  const presetFor = build => Object.keys(hardware.HARDWARE_PRESETS).find(id => Object.entries(hardware.HARDWARE_PRESETS[id].build)
+    .every(([key, value]) => value === build[key])) ?? ''
+  let build = savedBuild(), preset = presetFor(build), previewing = false
+  let audioOn = Boolean(win.AudioContext || win.webkitAudioContext) && !read(studioMuted)
+  let activeGpu = null, gpuWanted = Boolean(win.navigator.gpu) && !read(studioLite), opening = false
+  let frame = 0, last = 0, refreshUntil = 0
+
+  const animation = all('[data-animate]')
+  const search = find('[data-search]')
+  const gpu = find('[data-gpu]')
+  const audio = find('[data-audio]')
+  const cards = all('[data-card]')
+  const categories = all('[data-category-filter]')
+  const views = all('[data-view]')
+  const panels = all('[data-panel]')
+  const city = find('.ui-city')
+  const throttle = find('[data-throttle]')
+  const tach = find('[data-tach]')
+  const needle = tach.querySelector('.dh-needle')
+  const crown = tach.querySelector('.dh-n2o')
+  const gear = tach.querySelector('.dh-gear')
+  const speed = tach.querySelector('.dh-spd')
+  const time = find('[data-time]'), offset = find('[data-offset]'), roller = find('[data-roller]')
+  const health = find('.ui-health'), segments = [...health.children], stars = all('[data-star]')
+  const lights = find('[data-headlamps]')
+  const actions = new Map()
+  let view = 'components', category = 'all', mobileChoice = null, demoStart = null, drive = false, target = .36
+  let position = needleAt(target), boost = .8, held = null, sweepUntil = 0, wanted = 3
+  let healthLevel = 8, animatedStep = -1
+
+  // A key click is cosmetic: if the browser cannot play it, the control still works and nothing is reported.
+  const dropFailedCue = () => {}
+  function cue() { if (audioOn) Promise.resolve(playSound(build.switchSound)).catch(dropFailedCue) }
+  function schedule(ms = 350) {
+    if (signal?.aborted) return
+    refreshUntil = Math.max(refreshUntil, win.performance.now() + ms)
+    if (!frame) frame = win.requestAnimationFrame(draw)
+  }
+  function showBuild() {
+    for (const root of buildRoots) hardware.applyHardwareBuild(root, build)
+    for (const select of selectors) select.value = preset
+    for (const token of all('[data-token]')) token.textContent = String(build[token.dataset.token])
+    light.value = String(Math.round(build.lightingBrightness * 100))
+    light.setAttribute('aria-valuetext', light.value + '%')
+    for (const range of ranges) range.sync()
+    activeGpu?.setTheme(build)
+    schedule()
+  }
+  for (const select of selectors) listen(select, 'change', () => {
+    const choice = hardware.HARDWARE_PRESETS[select.value]
+    if (!choice) return
+    preset = select.value
+    previewing = true
+    build = hardware.resolveHardwareBuild(choice.build)
+    showBuild()
+    cue()
+  })
+  listen(light, 'input', () => {
+    previewing = true
+    build = hardware.resolveHardwareBuild({ ...build, lightingBrightness: light.valueAsNumber / 100 })
+    showBuild()
+  })
+  listen(win, 'storage', event => {
+    if (previewing || (event.key !== hardware.HARDWARE_BUILD_KEY && event.key !== null)) return
+    build = savedBuild()
+    preset = presetFor(build)
+    showBuild()
+  })
+
+  function showView(next) {
+    view = next
+    for (const button of views) setBoolean(button, 'aria-pressed', button.dataset.view === next)
+    for (const panel of panels) panel.hidden = panel.dataset.panel !== next
+    filter()
+  }
+  function filter() {
+    const query = search.value
+    let visible = 0
+    for (const card of cards) {
+      const section = card.dataset.category
+      const inCategory = category === section || (category === 'all' && (section !== 'overlays' || query.trim()))
+      card.hidden = !inCategory || !matchesComponent(card.textContent + ' ' + card.dataset.keywords, query)
+      if (!card.hidden) visible++
+    }
+    find('[data-empty]').hidden = view !== 'components' || visible !== 0
+    schedule()
+  }
+  function showMode() {
+    const mobile = mobileChoice ?? preview.matches
+    body.dataset.preview = mobile ? 'mobile' : 'desktop'
+    for (const button of all('[data-mode]')) setBoolean(button, 'aria-pressed', button.dataset.mode === body.dataset.preview)
+    for (const lamp of all('[data-mode-lamp]')) {
+      const on = lamp.dataset.modeLamp === body.dataset.preview
+      lamp.toggleAttribute('data-on', on)
+      lamp.setAttribute('data-vx-led', on ? 'on' : 'off')
+    }
+    setBoolean(find('[data-mobile-mode]'), 'aria-checked', mobile)
+    schedule()
+  }
+  for (const button of categories) listen(button, 'click', () => {
+    category = button.dataset.categoryFilter
+    for (const peer of categories) setBoolean(peer, 'aria-pressed', peer === button)
+    showView('components')
+  })
+  for (const button of views) listen(button, 'click', () => {
+    showView(button.dataset.view)
+    win.scrollTo(0, 0)
+  })
+  for (const button of all('[data-mode]')) listen(button, 'click', () => {
+    mobileChoice = button.dataset.mode === 'mobile'
+    showMode()
+  })
+  listen(find('[data-mobile-mode]'), 'click', () => {
+    mobileChoice = body.dataset.preview !== 'mobile'
+    showMode()
+  })
+  listen(preview, 'change', () => {
+    // The narrow layout has no category list, so a category picked on a wide screen must not keep filtering there.
+    if (preview.matches && category !== 'all') {
+      category = 'all'
+      for (const peer of categories) setBoolean(peer, 'aria-pressed', peer.dataset.categoryFilter === 'all')
+      filter()
+    }
+    if (!preview.matches && view !== 'components') showView('components')
+    showMode()
+  })
+  listen(search, 'input', () => showView('components'))
+
+  function setHealth(value) {
+    healthLevel = value
+    health.setAttribute('aria-valuenow', String(value))
+    segments.forEach((item, i) => item.setAttribute('data-vx-led', i < value ? 'on' : 'off'))
+  }
+  function setWanted(value) {
+    wanted = value
+    for (const button of stars) setBoolean(button, 'aria-pressed', +button.dataset.star <= value)
+  }
+  function showTime() {
+    const minutes = (time.valueAsNumber + offset.valueAsNumber + 1440) % 1440
+    find('[data-time-readout]').textContent = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
+    city.style.setProperty('--scene-light', String(.65 + .35 * Math.max(0, Math.sin(Math.PI * (minutes - 360) / 840))))
+  }
+  for (const input of [time, offset]) listen(input, 'input', showTime)
+  listen(roller, 'wheel', event => {
+    if (doc.activeElement !== roller || event.ctrlKey) return
+    event.preventDefault()
+    if (event.deltaY > 0) roller.stepUp()
+    else if (event.deltaY < 0) roller.stepDown()
+    roller.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  for (const button of stars) listen(button, 'click', () => setWanted(wanted === +button.dataset.star ? 0 : +button.dataset.star))
+  for (const input of [throttle, roller]) listen(input, 'input', () => {
+    if (input === throttle) target = throttle.valueAsNumber / 100
+    else city.style.setProperty('--scene-scroll', String(roller.valueAsNumber / 100))
+    schedule()
+  })
+
+  for (const [selector, attribute] of [['[data-radio]', 'aria-pressed'], ['[data-monitor]', 'aria-pressed'], ['[data-headlamps]', 'aria-checked']]) {
+    const button = find(selector)
+    listen(button, 'click', () => {
+      setBoolean(button, attribute, !isOn(button, attribute))
+      city.toggleAttribute('data-headlamps-on', isOn(lights, 'aria-checked'))
+    })
+  }
+  const start = find('[data-start]'), exit = find('[data-drive-out]')
+  function setRevs(value) {
+    throttle.value = String(value)
+    target = value / 100
+    schedule(560)
+  }
+  function runSweep() { sweepUntil = win.performance.now() + 1500; schedule(2000) }
+  actions.set('p', start)
+  actions.set('Escape', exit)
+  listen(start, 'click', () => { drive = true; setRevs(36); runSweep() })
+  listen(exit, 'click', () => { drive = false; sweepUntil = 0; demoStart = null; syncAnimation(); setRevs(0) })
+  listen(win, 'keydown', event => {
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key
+    if (key === 'k' && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      event.preventDefault()
+      showView('components')
+      search.focus()
+      search.select()
+      return
+    }
+    if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        event.target.isContentEditable || event.target.closest?.('input, button, a, select, textarea, dialog[open]')) return
+    const button = actions.get(key)
+    if (button && !button.closest('[hidden]')) {
+      event.preventDefault()
+      button.click()
+    }
+  })
+
+  const menu = find('[data-demo-menu]')
+  listen(find('[data-open-menu]'), 'click', () => menu.showModal())
+  listen(find('[data-sweep]'), 'click', () => { showView('components'); runSweep() })
+  function syncAnimation() {
+    for (const button of animation) setBoolean(button, 'aria-checked', demoStart !== null)
+    city.toggleAttribute('data-demo', demoStart !== null)
+    if (demoStart === null) {
+      animatedStep = -1
+      body.removeAttribute('data-animation-step')
+      setHealth(healthLevel)
+      setWanted(wanted)
+    }
+  }
+  for (const button of animation) listen(button, 'click', () => {
+    demoStart = demoStart === null ? win.performance.now() : null
+    syncAnimation()
+    schedule()
+  })
+  listen(motion, 'change', () => schedule())
+  function touch(id) {
+    for (const button of touchButtons) button.setAttribute('data-vx-press', button.dataset.touch === id ? '1' : '0')
+    held = id
+    if (id) city.dataset.activeTouch = id
+    else delete city.dataset.activeTouch
+    schedule(560)
+  }
+  const touchButtons = all('[data-touch]')
+  for (const button of touchButtons) {
+    const id = button.dataset.touch
+    listen(button, 'pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary) return
+      button.setPointerCapture(event.pointerId)
+      touch(id)
+    })
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'keyup', 'blur']) {
+      listen(button, event, () => { if (held === id) touch(null) })
+    }
+    listen(button, 'keydown', event => { if (event.key === ' ' || event.key === 'Enter') touch(id) })
+    listen(button, 'click', () => {
+      if (id === 'boost') { boost = Math.max(0, boost - .17); if (!drive) setRevs(72) }
+      if (id === 'gas') setRevs(Math.min(100, throttle.valueAsNumber + 12))
+      if (id === 'brake') setRevs(Math.max(0, throttle.valueAsNumber - 25))
+      if (id === 'drift') { setWanted((wanted + 1) % 6); setHealth(healthLevel > 0 ? healthLevel - 1 : 10) }
+      if (id === 'left' || id === 'right') city.style.setProperty('--scene-pan', id === 'left' ? '-6%' : '6%')
+      schedule()
+    })
+  }
+  const paintCard = find('[data-card="paint"]')
+  const chips = [...paintCard.querySelectorAll('.paint-swatch')]
+  function paintFinish(finish) {
+    for (const chip of chips) chip.dataset.vxPaintFinish = FINISH_SLUGS[finish] ?? 'gloss'
+  }
+  const paint = paintPicker(paintCard, 'workbench', change => {
+    if (change.finish !== undefined) paintFinish(change.finish)
+    schedule()
+  })
+  paint.set({ colour: PAINT_FAMILIES[0].shades[0][1], finish: 4 })
+  paintFinish(paint.finish)
+
+  listen(audio, 'click', () => {
+    audioOn = !audioOn
+    setBoolean(audio, 'aria-pressed', audioOn)
+    save(studioMuted, !audioOn)
+  })
+  audio.disabled = !Boolean(win.AudioContext || win.webkitAudioContext)
+  setBoolean(audio, 'aria-pressed', audioOn)
+  function stopGpu() {
+    activeGpu?.destroy()
+    activeGpu = null
+    setBoolean(gpu, 'aria-pressed', false)
+    doc.documentElement.setAttribute('data-vx-plain', '')
+  }
+  async function updateGpu() {
+    if (!gpuWanted || opening || activeGpu) return
+    opening = true
+    gpu.disabled = true
+    try {
+      const instance = await openGpu(find('[data-workbench-gpu]'), () => {
+        if (signal?.aborted) return
+        stopGpu()
+        gpuWanted = false
+        gpu.disabled = false
+        gpu.title = 'WebGPU stopped. Click to retry.'
+      })
+      if (signal?.aborted || !gpuWanted) { instance?.destroy(); return }
+      if (!instance) { gpuWanted = false; gpu.title = 'WebGPU unavailable. CSS Lite is active.'; return }
+      activeGpu = instance
+      activeGpu.setTheme(build)
+      gpu.title = 'Switch to CSS Lite'
+      setBoolean(gpu, 'aria-pressed', true)
+      doc.documentElement.removeAttribute('data-vx-plain')
+      schedule()
+    } catch {
+      gpuWanted = false
+      gpu.title = 'WebGPU unavailable. CSS Lite is active.'
+    } finally {
+      opening = false
+      gpu.disabled = false
+    }
+  }
+  listen(gpu, 'click', () => {
+    gpuWanted = !gpuWanted
+    save(studioLite, !gpuWanted)
+    if (gpuWanted) void updateGpu()
+    else { stopGpu(); gpu.title = 'Switch to WebGPU' }
+  })
+  gpu.disabled = !win.navigator.gpu
+  if (gpu.disabled) gpu.title = 'WebGPU unavailable. CSS Lite is active.'
+  for (const event of ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input', 'focusin', 'focusout', 'change', 'scroll']) {
+    body.addEventListener(event, () => schedule(320), { capture: true, passive: true, signal })
+  }
+  listen(body, 'click', event => { if (event.target.closest('button, a')) cue() })
+  listen(win, 'scroll', () => schedule(50))
+  listen(win, 'resize', () => schedule())
+
+  function draw(now) {
+    frame = 0
+    const dt = last ? (now - last) / 1000 : 0
+    last = now
+    let rpm = target, charge = boost
+    if (demoStart !== null || now < sweepUntil) {
+      const phase = demoStart !== null ? (now - demoStart) / 1000 : (1500 - sweepUntil + now) / 300
+      rpm = .1 + .88 * (1 - Math.cos(phase * 1.4)) * .5
+      charge = .55 + .4 * Math.sin(phase * 1.1)
+      if (demoStart !== null) {
+        const step = Math.floor(phase * 2) % 6
+        if (step !== animatedStep) {
+          animatedStep = step
+          body.dataset.animationStep = String(step)
+          segments.forEach((item, i) => item.setAttribute('data-vx-led', i < 5 + step ? 'on' : 'off'))
+          for (const star of stars) setBoolean(star, 'aria-pressed', +star.dataset.star <= step)
+        }
+      }
+    } else if (held === 'boost' || held === 'gas') rpm = .92
+    else if (held === 'brake') rpm = .08
+    position = needleStep(position, rpm, dt, motion.matches)
+    needle.style.transform = `rotate(${position.deg.toFixed(2)}deg)`
+    crown.setAttribute('stroke-dashoffset', String(n2oOffset(charge)))
+    const kmh = Math.round(rpm * 205), gearAt = kmh ? Math.min(6, 1 + Math.floor(kmh / 32)) : 'N'
+    if (speed.textContent !== String(kmh)) speed.textContent = String(kmh)
+    if (gear.textContent !== String(gearAt)) gear.textContent = String(gearAt)
+    activeGpu?.draw()
+    if (now < refreshUntil || demoStart !== null || held) frame = win.requestAnimationFrame(draw)
+    else last = 0
+  }
+
+  signal?.addEventListener('abort', () => {
+    if (frame) win.cancelAnimationFrame(frame)
+    for (const range of ranges) range.dispose()
+    stopGpu()
+  }, { once: true })
+  showBuild()
+  showMode()
+  showView(view)
+  showTime()
+  void updateGpu()
+  mountMap(doc, win, signal)
+}

@@ -3,7 +3,7 @@ title: Walk San Francisco
 description: Walk San Francisco in voxels on your own machine with one command.
 ---
 
-`./world` builds the engine, fetches the pinned city and serves it on your machine. It is the same San Francisco that runs at [voxelwright.world](https://voxelwright.world).
+`./world` builds the engine, fetches the pinned city and serves it on your machine. It is the same San Francisco that runs at [voxels.world](https://voxels.world).
 
 ## Run it
 

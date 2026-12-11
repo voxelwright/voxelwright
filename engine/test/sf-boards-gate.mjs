@@ -3,7 +3,7 @@
 //
 //   node test/sf-boards-gate.mjs [--no-build] [--dist dist-sf [--built | --code <engine folder>]] [--landing <the landing's folder>]
 //
-// A page on the game's own address (no `?boards=`), in the first view and in the arrival that voxelwright.world opens on:
+// A page on the game's own address (no `?boards=`), in the first view and in the arrival that voxels.world opens on:
 //   - draws no rooftop board (`engine.boards.records` is empty) and lays none of their cells (`world.done()` is empty),
 //     while the banner plane still flies, because Easter eggs ride on it (owner, 2026-12-09);
 //   - still lets a visitor in: a key ends the first view, and the arrival's map comes up.
@@ -68,7 +68,7 @@ console.log('the game: a page with nothing asked in the first view')
   check(!g.errors.length, `no page errors${g.errors.length ? ` (${g.errors.join('; ')})` : ''}`)
   await g.context.close()
 }
-console.log('the game: the arrival (what voxelwright.world opens on unless ?arrival=0)')
+console.log('the game: the arrival (what voxels.world opens on unless ?arrival=0)')
 {
   const g = await read(site, '/sf/index.html')
   // (Its own edits are not boards': the arrival lays its car and the like.)

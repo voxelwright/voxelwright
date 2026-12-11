@@ -1,12 +1,12 @@
 // zahynailo.dev's "/" with the realm's first view in it (#708, deploy/landing.mjs, page/landing.ts), as a visitor meets it:
 //
 // - live (WebGPU): the view comes, the front page's words are hidden, only the landing's code is asked for, PLAY opens
-//   voxelwright.world in a tab of its own (noopener), BLOG leads to /blog/, the radio and the settings gear are there,
+//   voxels.world in a tab of its own (noopener), BLOG leads to /blog/, the radio and the settings gear are there,
 //   the sector makers rest once the view is whole, the pool's buffer keeps only what it holds while they do and grows
 //   back when more is asked; and the same view on a phone held upright;
 // - plain: `?view=2d`, less motion asked for, no WebGPU, and an engine that fails all show the front page, and none of
 //   the first three asks for the landing's code;
-// - and voxelwright.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
+// - and voxels.world's page (`data-opens="map"`, deploy/assemble.mjs) opens on the map unless `?first=1`.
 //
 //   node test/landing-front.mjs --site <a folder with "/" laid over: deploy/dist, or site/.dev with the dev server's
 //     overlay> [--realm <a sf/build.mjs folder>] [--shots <dir>]
@@ -77,7 +77,7 @@ try {
     await play.focus()
     await page.keyboard.press('Enter')
     const opened = await page.evaluate(() => globalThis.__opened)
-    check(opened.length === 2 && opened.every((a) => a[0] === 'https://voxelwright.world/' && a[1] === '_blank' && a[2] === 'noopener'), `live: PLAY opens voxelwright.world in a tab of its own, noopener (${JSON.stringify(opened)})`)
+    check(opened.length === 2 && opened.every((a) => a[0] === 'https://voxels.world/' && a[1] === '_blank' && a[2] === 'noopener'), `live: PLAY opens voxels.world in a tab of its own, noopener (${JSON.stringify(opened)})`)
     check(await page.evaluate(() => !!document.querySelector('nav[aria-label="Billboards"] a[href="/blog/"]')), 'live: BLOG leads to /blog/')
     check(await page.evaluate(() => [...document.querySelectorAll('button')].some((b) => /radio/i.test(b.textContent ?? '') && b.checkVisibility())), 'live: the radio is there')
     check(await page.evaluate(() => !!document.querySelector('button[data-vx-icon="gear"]')?.checkVisibility()), 'live: the settings gear is there')
@@ -144,7 +144,7 @@ try {
   await plainly('no WebGPU', { init: () => { delete Navigator.prototype.gpu } })
   await plainly('no adapter', { init: () => { if (navigator.gpu) navigator.gpu.requestAdapter = async () => null }, fails: true })
 
-  // ── voxelwright.world's page opens on the map ──
+  // ── voxels.world's page opens on the map ──
   if (realmDir) {
     const world = await serve(realmDir, (html) => html.replace('<html lang="en"', '<html lang="en" data-opens="map"'))
     for (const [query, wanted] of [['', 'picking'], ['?boards=1&first=1', 'idle']]) {
@@ -154,7 +154,7 @@ try {
       await page.waitForFunction(() => globalThis.engine?.seen?.near > 0 && !!globalThis.engine?.explore, null, { timeout: 180_000 })
       await page.waitForTimeout(2000)
       const state = await page.evaluate(() => globalThis.engine.explore.state)
-      check(state === wanted, `voxelwright.world${query || ' (as published)'}: ${wanted === 'picking' ? 'opens on the map' : 'keeps the first view'} (${state})`)
+      check(state === wanted, `voxels.world${query || ' (as published)'}: ${wanted === 'picking' ? 'opens on the map' : 'keeps the first view'} (${state})`)
       if (shots) await page.screenshot({ path: join(shots, `world${query ? '-first' : ''}.png`) })
       await context.close()
     }

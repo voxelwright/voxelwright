@@ -16,7 +16,7 @@ Frank Schulenburg photographed *View of San Francisco from Ina Coolbrith Park-01
 
 - Source: the latest report that saw the sky at San Francisco International Airport (station KSFO), chosen from the last eight observations in the National Weather Service's API, https://api.weather.gov/stations/KSFO/observations?limit=8
 - Licence: a work of the United States government, in the public domain; the API asks for no key and for a User-Agent that names the caller (https://www.weather.gov/documentation/services-web-api).
-- Where: `deploy/worker.mjs` answers `/weather` with it on voxelwright.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `engine/page/almanac.ts` `weatherOf`). The sky's title names the service.
+- Where: `deploy/worker.mjs` answers `/weather` with it on voxels.world, kept ten minutes at the edge; the SF realm's "SF now" sky reads it (`engine/page/modes.ts`, `engine/page/almanac.ts` `weatherOf`). The sky's title names the service.
 - Changes: trimmed to the report's time, its weather codes, its cloud amounts, its ceiling and its visibility, and read as one of the realm's four weathers.
 
 ## Sun and moon: suncalc's formulas (BSD-2-Clause)

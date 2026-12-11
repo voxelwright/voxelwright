@@ -777,7 +777,8 @@ const items = [
 const stations = [{ id: 'baydrive', name: 'Bay Drive', freq: '98.5', accent: '#ff4f24', builtin: true, bpm: 110, totalDuration: 0, tracks: [] }]
 let libState = { falKeyPresent: false, geminiKeyPresent: false, drafts: 0 }
 globalThis.fetch = async (url) => {
-  const u = String(url)
+  const { pathname, search } = new URL(url, location.href)
+  const u = pathname + search
   if (u === '/api/library') return { ok: true, json: async () => ({ status: { counts: { total: items.length, sfx: 3, beds: 1, music: 1, radioStations: 1, drafts: libState.drafts }, providers: { falKeyPresent: libState.falKeyPresent, geminiKeyPresent: libState.geminiKeyPresent }, tools: {} }, items, stations, drafts: [] }) }
   if (u.startsWith('/api/item?id=')) {
     const it = items.find((x) => x.id === decodeURIComponent(u.split('=')[1]))

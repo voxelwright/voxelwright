@@ -1,4 +1,4 @@
-// Page and game loading metrics harness for voxelwright.world (Phase 0):
+// Page and game loading metrics harness for voxels.world (Phase 0):
 // Measures Web Vitals (TTFB, FCP, LCP, TBT, CLS) and engine boot stages (gpu, engine, skyline, streets,
 // firstFrame, firstPicture, loaderDone), wire bytes (Brotli-paced), request counts, duplicate fetches,
 // and warm repeat loads across desktop and mobile network profiles.

@@ -1,12 +1,13 @@
 // Default mode builds zahynailo.dev as an assets-only Worker (personal page + blog; no Worker code runs),
 // unless site/site.config.mjs sets negotiateMarkdown: true, in which case site/src/worker.mjs answers
 // `Accept: text/markdown` on page routes.
-// World mode builds voxels.world / voxelwright.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
+// World mode builds voxels.world with world-worker.mjs for /releases/*, /bay/*, /weather, and /api/*.
 // World-dev mode builds dev.voxels.world (voxelwright-dev) with the same Worker entrypoint, its own feedback D1 and, by default, no prod D1/R2.
-// Studio mode builds studio.voxelwright.world from dist-studio (static assets only).
-// Audio mode builds audio.voxelwright.world with audio-worker.mjs for /auth/*, /api/*, /audio/*, /staging/* and /mcp.
+// Studio and studio-dev serve the hub, podium, finishes and audio under /studio on the world hosts.
+// Redirects mode serves the legacy game, studio and audio domains without assets.
 // Docs: https://developers.cloudflare.com/cf/projects/cloudflare-config/index.md
 import { bindings, defineConfig } from "cf/config";
+import { AUDIO_WORKER_ROUTES, LEGACY_WORLD_HOSTS, STUDIO_PREFIX } from "./public-routes.mjs";
 import site from "../site/site.config.mjs";
 import { PAGE_ROUTE_PATTERNS } from "../site/lib/paths.mjs";
 
@@ -37,10 +38,10 @@ function buildWorldWorker({ dev, feedbackR2 }) {
       observability: { enabled: true, ...(dev ? {} : { headSamplingRate: 0.05 }) },
       // Each Worker answers only at its own domains: no *.workers.dev copy without the zones' rules in front.
       workersDev: false,
-      // Production binds apex and www for both voxels.world and voxelwright.world (301-redirected); dev binds dev.voxels.world.
+      // Retain these origins for save transfer and rollback. Redirect Routes take precedence at cutover.
       domains: dev
         ? ["dev.voxels.world"]
-        : ["voxels.world", "www.voxels.world", "voxelwright.world", "www.voxelwright.world"],
+        : ["voxels.world", "www.voxels.world", ...LEGACY_WORLD_HOSTS],
       assets: {
         htmlHandling: "auto-trailing-slash",
         notFoundHandling: "404-page",
@@ -66,35 +67,32 @@ function buildWorldWorker({ dev, feedbackR2 }) {
 }
 
 export default defineConfig(({ mode }) => {
-  if (mode === "studio") {
-    // studio.voxelwright.world (deploy/studio.mjs): static assets only, so no Worker code runs and nothing counts
-    // against the Free plan's daily requests. _headers and _redirects come from the assembled folder.
+  if (mode === "studio" || mode === "studio-dev") {
+    const dev = mode === "studio-dev";
     return {
       worker: {
-        name: "voxelwright-studio",
+        name: dev ? "voxelwright-studio-dev" : "voxelwright-studio-paths",
         compatibilityDate: "2026-11-13",
         observability: { enabled: true },
         workersDev: false,
-        domains: ["studio.voxelwright.world"],
-        assets: { htmlHandling: "auto-trailing-slash", notFoundHandling: "404-page" },
+        assets: {
+          htmlHandling: "auto-trailing-slash",
+          notFoundHandling: "404-page",
+          runWorkerFirst: [STUDIO_PREFIX, ...AUDIO_WORKER_ROUTES],
+        },
+        entrypoint: "./studio-worker.mjs",
+        env: { ASSETS: bindings.assets() },
       },
     };
   }
-  if (mode === "audio") {
+  if (mode === "audio") throw new Error("Audio Studio deploys with studio-edge.mjs studio")
+  if (mode === "redirects") {
     return {
       worker: {
-        name: "voxelwright-audio",
+        name: "voxelwright-redirects",
         compatibilityDate: "2026-11-13",
-        observability: { enabled: true },
         workersDev: false,
-        domains: ["audio.voxelwright.world"],
-        assets: {
-          htmlHandling: "auto-trailing-slash",
-          notFoundHandling: "none",
-          runWorkerFirst: ["/auth/*", "/api/*", "/audio/*", "/staging/*", "/mcp"],
-        },
-        entrypoint: "./audio-worker.mjs",
-        env: { ASSETS: bindings.assets() },
+        entrypoint: "./legacy-worker.mjs",
       },
     };
   }

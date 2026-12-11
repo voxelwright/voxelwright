@@ -15,6 +15,8 @@ export const HW_KIND = Object.freeze({
   roller: 8,
   paintChip: 9,
   aperture: 10,
+  sceneWindow: 11,
+  touchGlass: 12,
 })
 export type HwKind = keyof typeof HW_KIND
 
@@ -94,7 +96,7 @@ const nonNeg = (v: number | undefined, fallback = 0) => {
 /** Default depth (px at 1x) of each kind when the caller gives none: a keycap's rise, a cavity's well. */
 export const DEFAULT_DEPTH: Readonly<Record<HwKind, number>> = Object.freeze({
   panel: 10, cavity: 6, keycap: 4, grooveLed: 2, pinholeLed: 2, knob: 6, metalToggle: 5,
-  fader: 4, roller: 4, paintChip: 2, aperture: 4,
+  fader: 4, roller: 4, paintChip: 2, aperture: 4, sceneWindow: 2, touchGlass: 3,
 })
 
 /**

@@ -1,4 +1,4 @@
-// Voxelwright PWA Service Worker (voxelwright.world):
+// Voxelwright PWA Service Worker (voxels.world):
 // - Precaches the engine shell (HTML, core.wasm, fonts, loader images, icons) keyed by assembly build hash.
 // - Serves immutable /releases/<pin>/* tiles cache-first from a bounded LRU tile cache (saving Cloudflare Worker hits
 //   and enabling offline exploration of visited San Francisco), and prunes old releases whenever /current.json advances.
@@ -356,6 +356,8 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
 
   const { pathname } = url
+  // Studio has its own deploy and offline behavior. Never replace a Studio visit with the cached game.
+  if (pathname === '/studio' || pathname.startsWith('/studio/')) return
   // Never intercept or cache the service worker itself, nor large media clips.
   if (pathname === '/sw.js' || /\.(?:mp4|m4a)$/i.test(pathname)) return
 

@@ -1,5 +1,5 @@
 // The landing's folder (#708, page/landing.ts): what zahynailo.dev's front page needs to draw the realm's first view,
-// and nothing else, laid out as voxelwright.world lays out the realm (the page at the root, the engine's folders beside
+// and nothing else, laid out as voxels.world lays out the realm (the page at the root, the engine's folders beside
 // it), for deploy/assemble.mjs to put at zahynailo.dev's root under the site.
 //
 // - The page: the realm's own (sf/index.html as sf/build.mjs writes it) with the landing's bundle in place of the
@@ -30,7 +30,7 @@ export const CORE_NEAR = [2000, 4000, 8000]
 export const GRAPH_REACH = 10400
 /** The binary files the landing's host sends as they are: gzipped here, read by page/landing-setup.ts. */
 const BINARY = /\.(bay|far|bin|pack)$/
-const PLAY = 'https://voxelwright.world/'
+const PLAY = 'https://voxels.world/'
 
 /** A 1 km square's key (`542.7_4173.5`, UTM km) to its box in cells, as bay.ts `squareBox`. */
 const squareBox = (square) => {

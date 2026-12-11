@@ -1,5 +1,5 @@
 // Where the rooftop boards and the banner the plane tows are drawn (#1043, page/boards-gate.ts), checked without a GPU:
-// only on zahynailo.dev's landing, never in the game on voxels.world or voxelwright.world, and `?boards=` wins anywhere.
+// only on zahynailo.dev's landing, never in the game on voxels.world, and `?boards=` wins anywhere.
 // The page's side of it (a plain game page asks for no board code and draws none, `?boards=1` draws them) is
 // test/sf-boards-gate.mjs's, which needs a built folder.
 //
@@ -13,7 +13,7 @@ import { here } from './kit.mjs'
 const failures = []
 const check = (name, fn) => { try { fn(); console.log(`  ok   ${name}`) } catch (e) { failures.push(name); console.log(`  FAIL ${name}: ${e.message}`) } }
 const shown = (search, landing, host) => boardsShown(new URLSearchParams(search), landing, host)
-const GAME = ['voxels.world', 'voxelwright.world', 'www.voxelwright.world', '127.0.0.1', 'localhost', 'zahynailo.workers.dev', 'evilzahynailo.dev', 'zahynailo.dev.evil.example']
+const GAME = ['voxels.world', 'dev.voxels.world', 'www.voxels.world', '127.0.0.1', 'localhost', 'zahynailo.workers.dev', 'evilzahynailo.dev', 'zahynailo.dev.evil.example']
 
 console.log('the game draws no boards')
 check('on every host of the game and on localhost, with nothing asked', () => { for (const h of GAME) assert.equal(shown('', false, h), false, h) })

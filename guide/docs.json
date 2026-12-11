@@ -8,7 +8,7 @@
   },
   "navbar": {
     "links": [
-      { "label": "Walk the city", "href": "https://voxelwright.world" }
+      { "label": "Walk the city", "href": "https://voxels.world" }
     ],
     "primary": { "type": "github", "href": "https://github.com/voxelwright/voxelwright" }
   },

@@ -13,7 +13,7 @@ flowchart LR
   Page --> Realm
   Kit["engine/kit<br/>Voxelmorphism"] -->|realm controls| Realm
   Kit -->|npm dependency| Site["site<br/>generator"]
-  Realm -->|assemble.mjs| Deploy["deploy<br/>two Workers"]
+  Realm -->|assemble.mjs| Deploy["deploy<br/>Cloudflare Workers"]
   Site -->|site/dist| Deploy
   Page -->|lobbies| Master["master<br/>lobby list"]
 ```
@@ -24,7 +24,7 @@ flowchart LR
 | Kit | `engine/kit/` | Voxelmorphism: controls drawn as small voxel solids, with their fonts and sounds. The npm package `voxelmorphism`. | [README](https://github.com/voxelwright/voxelwright/blob/main/engine/kit/README.md), [the kit](/kit) |
 | Master | `master/` | A Rust server that lists player-hosted lobbies and passes one WebRTC offer and one answer per join. It never carries game traffic. | [README](https://github.com/voxelwright/voxelwright/blob/main/master/README.md), [the master server](/master) |
 | Site | `site/` | A static generator for the owner's front page and blog. Every page is written as HTML and as Markdown. | [README](https://github.com/voxelwright/voxelwright/blob/main/site/README.md), [the site](/site) |
-| Deploy | `deploy/` | Two Cloudflare Workers: `voxelwright` serves the realm at voxelwright.world, `zahynailo` serves the site at zahynailo.dev. | [README](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md), [deploy](/deploy) |
+| Deploy | `deploy/` | Cloudflare Workers serve the realm and Studio on voxels.world and the blog on zahynailo.dev, with separate staging and legacy redirects. | [README](https://github.com/voxelwright/voxelwright/blob/main/deploy/README.md), [deploy](/deploy) |
 | Guide | `guide/` | These pages, published with Mintlify at [voxelwright.mintlify.app](https://voxelwright.mintlify.app/), and the bindings that keep them true. | [Keeping a page current](/documentation) |
 | Village (paused) | `home/`, `host/`, `street/` | The first prototype: a three.js family home with villagers and the Elder, and a shared street. Some of its checks still run in the root gate. | [Village](/village) |
 
@@ -71,7 +71,7 @@ Servers and the web:
 - [Playing together](/multiplayer): a dedicated server holds a shared world, a master introduces pages to it, and WebRTC data channels carry the game.
 - [The master server](/master): the lobby list, its protocol, limits and flags, and how to run it behind TLS.
 - [Host a server](/hosting): run a dedicated server, or a master, from one archive each.
-- [Deploy](/deploy): how the realm reaches voxelwright.world and the blog reaches zahynailo.dev, from assembly to rollback.
+- [Deploy](/deploy): how the realm reaches voxels.world and the blog reaches zahynailo.dev, from assembly to rollback.
 - [The site](/site): the static generator behind zahynailo.dev, which writes every page as HTML and as Markdown.
 
 Contributing:
