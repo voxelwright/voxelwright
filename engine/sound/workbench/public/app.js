@@ -884,7 +884,8 @@ function stereoMeter() {
     el('div', { class: 'vu-body' },
       ...meters.map(({ col }) => col),
       el('div', { class: 'vu-scale-v', 'aria-hidden': 'true' },
-        ...VU_SCALE_TICKS.map((db) => el('span', {}, db > 0 ? `+${db}` : String(db))),
+        // Placed by the meter's own linear scale: --at is how far down from the ceiling the tick sits.
+        ...VU_SCALE_TICKS.map((db) => el('span', { style: { '--at': ((VU_CEIL - db) / (VU_CEIL - VU_FLOOR)).toFixed(4) } }, db > 0 ? `+${db}` : String(db))),
       ),
     ),
   )
@@ -2215,11 +2216,8 @@ $('#btn-drafts-pill').addEventListener('click', () => {
   void loadItemDetail(target.id, { auditionSource: 'draft' })
 })
 
-const mobileMq = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 560px)') : null
-const saveAllIdleText = () => (mobileMq?.matches ? 'Save' : 'Save all')
-mobileMq?.addEventListener?.('change', () => {
-  if (state.saveAllState === 'idle') setActionLabel($('#btn-save-all'), saveAllIdleText())
-})
+// "all" stays on a phone too: the button commits the newest draft of every target, not just the open one.
+const saveAllIdleText = () => 'Save all'
 
 $('#btn-save-all').addEventListener('click', async () => {
   if (state.busy || state.saveAllState !== 'idle') return

@@ -513,6 +513,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 }
 .selected > .row-lens.has-drafts { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
 .item-row.selected .row-title, .item-row.playing .row-title, .station-card.playing .row-title { color: #ffffff; }
+[data-vx-finish="opal"] :is(.item-row.selected, .item-row.playing, .station-card.playing) .row-title { color: var(--signal-ink); }
 @media (hover: hover) and (pointer: fine) {
   .item-row:hover, .station-card:hover { background: color-mix(in srgb, var(--row-hover), var(--row)); }
   .finish-bank button:hover::after { filter: brightness(1.2); }
@@ -747,14 +748,20 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .vu-led-vertical > i.on-high { background: var(--vx-vermilion, #ff4f24); box-shadow: 0 0 6px var(--vx-vermilion-glow, rgb(255 79 36 / 0.65)); }
 .vu-channel { font: 600 0.5625rem/1 var(--mono); color: rgb(222 217 208 / 0.62); }
 .vu-scale-v {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding-block: 2px 15px;
+  position: relative;
+  min-inline-size: 3ch;
+  margin-block: 2px 15px;
   font: 500 0.5625rem/1 var(--mono);
   font-variant-numeric: tabular-nums;
   color: rgb(222 217 208 / 0.62);
   text-align: right;
+}
+
+.vu-scale-v > span {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(var(--at) * 100%);
+  transform: translateY(calc(var(--at) * -100%));
 }
 
 /* Spun-brass knurled rotary encoders + discrete warm LED pip rings */
@@ -1234,6 +1241,9 @@ code { font-family: var(--mono); font-size: 0.85em; }
   .row-mini-wave { display: none; }
   .scope-layout { grid-template-columns: minmax(0, 1fr) 114px; }
   .scope-side { grid-template-columns: minmax(0, 1fr); }
+  /* Four narrow columns: the readout goes under its dial instead of into the next one. */
+  .monitor-rack .ctl-dial { flex-direction: column; gap: 2px; }
+  .monitor-rack .dial-label { justify-items: center; text-align: center; }
   .transport { padding-block: 4px calc(4px + var(--safe-b)); }
 }
 
