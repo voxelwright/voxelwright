@@ -194,6 +194,22 @@ check('the active radio row keeps light swatch text, and Radio Off keeps a visib
   assert.doesNotMatch(radioSrc, /\.rp-item\.active :is\([^)]*\.rp-swatch/)
   assert.match(radioSrc, /item\.id === 'off' \? CHECK_GLYPH : EQ_GLYPH/)
 })
+check('Fixer says to stay unseen until the search ends, and its stars shrink to fit the landscape drawer', () => {
+  assert.match(policeSrc, /class="fx-note">[^<]*until the search ends/)
+  assert.match(/\.fx-stars svg \{[^}]*\}/.exec(policeSrc)?.[0] ?? '', /flex:0 1 34px;[^}]*min-width:0/)
+  for (const sel of [/\.fixer-app main \{[^}]*\}/, /\.fx-card \{[^}]*\}/]) assert.match(sel.exec(policeSrc)?.[0] ?? '', /grid-template-columns:minmax\(0,1fr\)/)
+})
+check('the active radio station name reads at 4.5:1 or better, hovered too', () => {
+  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  const lum = (c) => c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0)
+  const accent = rgb(/--rp-accent: var\(--vx-vermilion, (#[0-9a-f]{6})\)/.exec(radioSrc)[1])
+  // The background the active row has under a pointer: the last matching rule wins at equal or higher specificity.
+  const own = /\.rp-item\.active:hover \{ background: color-mix\(in srgb, var\(--rp-accent\) (\d+)%, (#[0-9a-f]{6})\)/.exec(radioSrc)
+  const bg = own ? rgb(own[2]).map((v, i) => v + (accent[i] - v) * Number(own[1]) / 100) : rgb(/--rp-surface-hover: (#[0-9a-f]{6})/.exec(radioSrc)[1])
+  const ratio = (lum(accent) + 0.05) / (lum(bg) + 0.05)
+  assert.ok(ratio >= 4.5, `${ratio.toFixed(2)}:1`)
+})
 check('the weather line reads the world: "San Francisco · 64°F" mid-afternoon, cooler in fog and at night', () => {
   assert.equal(sfWeatherLine(15, 'clear'), 'San Francisco · 64°F')
   const t = (h, s) => Number(/(\d+)°F$/.exec(sfWeatherLine(h, s))[1])

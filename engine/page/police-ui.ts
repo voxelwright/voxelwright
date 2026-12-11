@@ -777,7 +777,7 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
               <button type="button" class="fx-btn fx-danger" data-act="surrender"><span>Surrender to SFPD</span></button>
             </div>
             <output class="fx-out" aria-live="polite"></output>
-            <p class="fx-note">Lose heat by breaking line of sight, swapping cars unseen, or a respray at any garage.</p>
+            <p class="fx-note">Lose heat by staying out of sight until the search ends (swapping cars unseen speeds it up), or with a respray at any garage.</p>
           </main>
         </div>
         <style>
@@ -785,15 +785,15 @@ export function createFixerApp(hooks: FixerAppHooks): PhoneApp {
           .fixer-app * { box-sizing:border-box; }
           .fixer-app header { height:52px; display:flex; align-items:center; gap:10px; padding:0 18px; background:#121316; border-bottom:1px solid rgb(255 255 255 / 0.09); color:#d8d3cb; }
           .fixer-app h2 { margin:0; color:#f4f1ec; font:800 18px/1 -apple-system,system-ui,sans-serif; letter-spacing:.01em; text-transform:uppercase; white-space:nowrap; }
-          .fixer-app main { padding:16px; display:grid; gap:12px; }
-          .fx-card { padding:14px 16px 16px; border-radius:16px; background:linear-gradient(180deg,#1e1f24,#16171a); border:1px solid rgb(255 255 255 / 0.1); box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 0 rgb(0 0 0 / 0.45); display:grid; gap:10px; margin-bottom:10px; }
+          .fixer-app main { padding:16px; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
+          .fx-card { padding:14px 16px 16px; border-radius:16px; background:linear-gradient(180deg,#1e1f24,#16171a); border:1px solid rgb(255 255 255 / 0.1); box-shadow:inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 0 rgb(0 0 0 / 0.45); display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:10px; }
           .fx-card-top { display:flex; align-items:center; justify-content:space-between; }
           .fx-label { font:700 11.5px/1.2 -apple-system,system-ui,sans-serif; letter-spacing:.06em; text-transform:uppercase; color:#a8a39b; white-space:nowrap; }
           .fx-led { width:10px; height:10px; border-radius:50%; background:#34d17a; box-shadow:0 0 8px rgb(52 209 122 / 0.7); }
           .fx-led[data-state="wanted"] { background:var(--fx-accent); box-shadow:0 0 10px rgb(255 79 36 / 0.8); animation:fx-led 1.1s ease-in-out infinite; }
           @keyframes fx-led { 50% { opacity:.35; box-shadow:0 0 2px rgb(255 79 36 / 0.3); } }
-          .fx-stars { display:flex; gap:6px; }
-          .fx-stars svg { flex:none; fill:transparent; stroke:#55565c; stroke-width:1.3; stroke-linejoin:round; }
+          .fx-stars { display:flex; align-items:center; gap:6px; }
+          .fx-stars svg { flex:0 1 34px; width:100%; max-width:34px; min-width:0; height:auto; aspect-ratio:1; fill:transparent; stroke:#55565c; stroke-width:1.3; stroke-linejoin:round; }
           .fx-stars svg.on { fill:var(--fx-accent); stroke:var(--fx-accent); filter:drop-shadow(0 0 6px rgb(255 79 36 / 0.45)); }
           .fx-meta { font:750 17px/1.2 -apple-system,system-ui,sans-serif; color:#f4f1ec; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
           .fx-actions { display:grid; gap:10px; }

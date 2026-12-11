@@ -636,6 +636,8 @@ html[data-vx-motion="reduce"] #radio-picker[data-playing] .rp-wave i { animation
   #radio-picker .rp-prov:hover { background: rgba(255, 255, 255, 0.09); color: #f2ece1; }
   #radio-picker .rp-btn:not(.primary):hover { background: rgba(255, 255, 255, 0.18); }
   #radio-picker .rp-item:hover { background: var(--rp-surface-hover); }
+  /* The active row keeps its dark tint: Vermilion text on the hover grey is only 4.2:1. */
+  #radio-picker .rp-item.active:hover { background: color-mix(in srgb, var(--rp-accent) 12%, #1a1b1f); }
   #radio-picker .rp-preview-btn:hover { background: rgba(255, 255, 255, 0.16); }
 }
 
