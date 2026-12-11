@@ -45,7 +45,6 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   --_verm-lo: #a92811;
   --_go: #2ee578;
   --_well: #090c10;
-  --_accent-led: var(--vx-craft-led, var(--_verm));
   --_led-glow: color-mix(in srgb, var(--vx-craft-light, var(--_verm)) calc(42% * var(--vx-craft-power, 0.8)), transparent);
   position: fixed;
   inset: 0;
@@ -82,7 +81,8 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
 }
 [data-panel="feedback"] .fb-card:focus { outline: none; }
 
-[data-panel="feedback"]:is([data-vx-enclosure="smoke-poly"], [data-vx-enclosure="jade-poly"], [data-vx-enclosure="purple-poly"]) .fb-card {
+[data-panel="feedback"]:where([data-vx-enclosure="smoke-poly"], [data-vx-enclosure="jade-poly"], [data-vx-enclosure="purple-poly"]) .fb-card {
+  background: linear-gradient(125deg, var(--vx-craft-resin-hi), var(--vx-craft-resin-lo));
   backdrop-filter: blur(16px) saturate(1.25);
   -webkit-backdrop-filter: blur(16px) saturate(1.25);
 }
@@ -354,11 +354,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
 }
 [data-panel="feedback"] input.fb-text::placeholder { color: rgb(186 198 212 / 0.56); }
 [data-panel="feedback"] input.fb-text:focus {
-  border-color: var(--_accent-led);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--_accent-led) 38%, transparent),
-    0 0 12px color-mix(in srgb, var(--_accent-led) 22%, transparent),
-    inset 0 2px 6px rgb(0 0 0 / 0.9);
+  border-color: var(--_verm);
 }
 
 /* Recessed diagnostic telemetry strip */

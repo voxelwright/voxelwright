@@ -235,8 +235,8 @@ test('CSS removes legacy slate/blue chrome and preserves 16px note well & modal 
   assert.doesNotMatch(styleBlock, /#3b82f6|ring-blue|slate-|#ff4fa0|transition\s*:\s*all/i)
   assert.match(styleBlock, /html\[data-vx-modal-open="1"\][^\{]*#minimap[\s\S]*?opacity:\s*0\s*!important;\s*visibility:\s*hidden\s*!important;/s)
   assert.match(styleBlock, /input\.fb-text\s*\{[^}]*font-size:\s*16px;/s)
-  assert.match(styleBlock, /input\.fb-text:focus\s*\{[^}]*border-color:\s*var\(--_accent-led\)/s)
-  assert.match(styleBlock, /\[data-panel="feedback"\]:is\(\[data-vx-enclosure="smoke-poly"\],\s*\[data-vx-enclosure="jade-poly"\],\s*\[data-vx-enclosure="purple-poly"\]\)\s+\.fb-card\s*\{[^}]*backdrop-filter:\s*blur\(/s)
+  assert.match(styleBlock, /input\.fb-text:focus\s*\{[^}]*border-color:\s*var\(--_verm\)/s)
+  assert.match(styleBlock, /\[data-panel="feedback"\]:where\(\[data-vx-enclosure="smoke-poly"\],\s*\[data-vx-enclosure="jade-poly"\],\s*\[data-vx-enclosure="purple-poly"\]\)\s+\.fb-card\s*\{[^}]*background:\s*linear-gradient\([^;]*var\(--vx-craft-resin-lo\)\);[^}]*backdrop-filter:\s*blur\(/s)
 })
 
 test('CSS covers desktop (58), mobile portrait kbd (59), and mobile landscape kbd (60) hardware rules', () => {
