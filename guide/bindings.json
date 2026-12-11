@@ -921,7 +921,10 @@
     "engine/kit/src/looks/lit.js": "lines:^rise: |^slab: |^export const THEMES",
     "engine/kit/src/core/materials.js": "lines:^export const LIGHTS|^toLight:",
     "engine/kit/src/core/motion.js": "lines:^export const (PRESS|RELEASE|SLIDE|CALM)",
-    "engine/kit/src/core/stage.js": "lines:rootMargin"
+    "engine/kit/src/core/stage.js": "lines:rootMargin",
+    "engine/kit/src/core/hardware-theme.js": "lines:^export |^const defaultBuild|^(enclosure|keycapMaterial|lightingMode|lightingColor|hardwareFinish|deskMat)[:,]|^'[a-z-]+': preset\\(|data-vx-surface|^const build = choices",
+    "engine/kit/src/core/hardware-controls.js": "lines:^export ",
+    "engine/kit/src/core/sound.js": "lines:^export async function auditionSwitchSound|^const switchImpacts"
   },
   "guide/living.md": {
     "engine/mind/think.mjs": "lines:^const (THOUGHT_MOST|TOGETHER_MOST|REMEMBERED) =",
