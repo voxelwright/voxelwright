@@ -4052,22 +4052,23 @@ fn style_c_loud(hue: u8) -> bool {
     matches!(hue, 4..=11 | 17..=19)
 }
 
-/// Style C's roofs: a deck colour and the lighter cap its roofline trim takes (`style_c_cap`), one pair per building.
-/// Seven of the twelve are mid greys and five are warm (sand, tan, terracotta, brown, red-brown), about the mix the
-/// roofs and copings in day plates C-00 and DR-02 show. A flat top under a high sun displays about half again over its
-/// palette value, so these are the dusty tones; the deep ones drew tomato red beside the plates' soft terracotta.
+/// Style C's roofs: a deck colour and the lighter step its edge takes (the lip, `style_c_deck`, and the roofline trim,
+/// `style_c_cap`), one pair per building. Seven of the twelve are mid greys and five are warm (sand, tan, terracotta,
+/// brown, red-brown), about the mix the roofs and copings in day plates C-00 and DR-02 show. A flat top under a high
+/// sun displays about half again over its palette value, so the decks are the dusty tones; the deep ones drew tomato
+/// red beside the plates' soft terracotta. The lip is always lighter than its deck, as the plates' copings are.
 const STYLE_C_ROOFS: [(u8, u8); 12] = [
     (grey(8), grey(7)),
-    (grey(9), grey(7)),
+    (grey(10), grey(7)),
     (grey(10), grey(8)),
-    (colour(3, 8), colour(3, 8)), // sand
+    (colour(3, 8), colour(3, 7)), // sand
     (grey(9), grey(7)),
-    (colour(1, 8), colour(1, 8)), // terracotta
+    (colour(1, 8), colour(1, 7)), // terracotta
     (grey(10), grey(8)),
-    (colour(2, 8), colour(2, 8)), // tan
-    (grey(8), grey(7)),
+    (colour(2, 8), colour(2, 7)), // tan
+    (grey(9), grey(7)),
     (colour(2, 9), colour(2, 8)), // brown
-    (grey(9), grey(7)),
+    (grey(10), grey(7)),
     (colour(1, 9), colour(1, 8)), // red-brown
 ];
 
@@ -4086,7 +4087,29 @@ fn style_c_roof(key: u32) -> (u8, u8) {
 /// returns the tint as it is, without asking for the key.
 #[inline]
 fn roof_tint(tint: u8, key: impl FnOnce() -> u32) -> u8 {
-    if is_style_c() && tint != OWN && !(12..=15).contains(&tint) { style_c_roof(key()).0 } else { tint }
+    if is_style_c() && style_c_retoned(tint) { style_c_roof(key()).0 } else { tint }
+}
+
+/// Whether Style C gives a baked roof tint its building's own tone: every tint but the dark charcoal greys (`12..=15`)
+/// and the material's own colour (`OWN`).
+#[inline]
+fn style_c_retoned(tint: u8) -> bool {
+    tint != OWN && !(12..=15).contains(&tint)
+}
+
+/// How far in from the wall's face Style C's roof lip reaches, in cells (40 cm).
+const STYLE_C_LIP: f32 = 4.0;
+
+/// A building's deck cell under Style C: the lip (the outer `STYLE_C_LIP` of a re-toned roof, a cell and a half of a
+/// coarse one) takes the lighter step of the tone, and the rest the deck's. `far` is the cell's distance in from the
+/// wall's face. Boxes coarser than 40 cm have no lip: it would be a broad band.
+#[inline]
+fn style_c_deck(tint: u8, b: &Building, far: f32, size: i32) -> u8 {
+    if is_style_c() && style_c_retoned(tint) && size <= 4 && far < STYLE_C_LIP.max(1.5 * size as f32) {
+        style_c_roof(style_c_key(b)).1
+    } else {
+        roof_tint(tint, || style_c_key(b))
+    }
 }
 
 /// Style C foliage tint (#1159): baked aerial foliage tints are often dusty (`t8`/`t9`, S ~ 0.26) or pastel mint
@@ -10111,7 +10134,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 } else if living_roof_foliage(*tint) {
                     kind(GRASS, grass_tint(*tint))
                 } else {
-                    kind(ROOFING, roof_tint(*tint, || style_c_key(b)))
+                    kind(ROOFING, style_c_deck(*tint, b, p.far, size))
                 }
             } else if let Some(form) = tower_base(b, p, mid - c.g, size) {
                 form
@@ -16408,16 +16431,32 @@ mod style_c_roofs {
         let warm = seen.iter().filter(|&&c| c >= 16 && (c - 16) / 10 <= 3).count();
         assert!(greys >= 3 && warm >= 4 && greys + warm == seen.len(), "roof tones {seen:?}");
         for (deck, cap) in STYLE_C_ROOFS {
-            for c in [deck, cap] {
-                assert!(c >= grey(7), "roof tone {c} is pale");
-                assert!(c < 16 || !matches!((c - 16) % 10, 0 | 1 | 7), "roof tone {c} is pale");
-            }
+            assert!(deck >= grey(7) && (deck < 16 || !matches!((deck - 16) % 10, 0 | 1 | 2 | 7)), "roof deck {deck} is pale");
+            assert!(cap >= grey(7) && (cap < 16 || !matches!((cap - 16) % 10, 0 | 1)), "roof lip {cap} is paper pale");
+            assert_ne!(deck, cap, "the lip vanishes into the deck");
         }
+        // The pale and dusty cyan and blue tints the aerial gave single columns (picked on the patched roof corners).
+        for t in [143u8, 163, 183, 164, 174] { assert!(seen.contains(&roof_tint(t, || 1)), "cool roof tint {t} stayed"); }
         for t in (0..=0u8).chain(12..=15) { assert_eq!(roof_tint(t, || 1), t, "style on changed dark/own roof tint {t}"); }
         // #1159: pale/iridescent aerial tints on pier sheds (cyan, teal, lilac) also take the building's roof tone.
         for t in [colour(13, 8), colour(14, 1), colour(16, 0), colour(20, 0)] {
             assert_eq!(roof_tint(t, || 42), roof_tint(3, || 42), "aerial roof tint {t} did not unify to building roof tone");
         }
+        style(false);
+    }
+
+    /// #1101: the outer 40 cm of a re-toned deck is the lip; inside it the deck, and style off or a dark tint has none.
+    #[test]
+    fn style_c_roof_lip_runs_round_the_deck() {
+        let b = Building { first: 0, count: 0, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None, storey: 32, module: 30, home: false, special: 0, ground_floor: 0, seed: 7, base: 0, has_surveyed_bays: false, eave_med: 100, low: [0, 0], high: [200, 200] };
+        style(false);
+        assert_eq!(style_c_deck(183, &b, 0.5, 1), 183);
+        style(true);
+        let (deck, lip) = style_c_roof(style_c_key(&b));
+        for size in [1, 2, 4] { assert_eq!(style_c_deck(183, &b, 0.5, size), lip); }
+        assert_eq!(style_c_deck(183, &b, 20.0, 1), deck);
+        assert_eq!(style_c_deck(183, &b, 0.5, 8), deck, "a coarse box has no lip");
+        assert_eq!(style_c_deck(14, &b, 0.5, 1), 14, "a dark roof is left");
         style(false);
     }
 
