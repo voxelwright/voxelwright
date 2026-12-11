@@ -56,7 +56,7 @@ import type {
   raycastFolkBones as raycastFolkBonesFn,
   resolveShotImpact as resolveShotImpactFn,
 } from '../ragdoll-live.ts'
-import type { traceWorldRay as traceWorldRayFn } from '../ray-hit.ts'
+import { traceFirearmImpact, type RayWorldInput, type traceWorldRay as traceWorldRayFn } from '../ray-hit.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { Shock } from '../residents.ts'
@@ -68,8 +68,8 @@ import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
-import type { Extra } from '../wear.ts'
-import type { WEAPON_CARRY as WEAPON_CARRY_TYPE, weaponPose as weaponPoseType } from '../weapon-pose.ts'
+import type { WEAPON_MESHES as WeaponMeshes, WeaponMount } from '../weapon-mesh.ts'
+import type { weaponPose as weaponPoseType } from '../weapon-pose.ts'
 import type { World } from '../world.ts'
 import { M, type Core, type Went } from './types.ts'
 
@@ -227,6 +227,7 @@ export interface CombatSpellsController {
   readonly ragdollMade: ((id: number) => void)[]
   readonly cleftWaiters: (() => void)[]
   readonly localRagdolls: boolean
+  readonly firstPersonWeapon: WeaponMount | null
   readonly cleave: Cleave | null
   readonly rewind: Rewind | null
   readonly grass: Grass | null
@@ -350,19 +351,22 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const inkGate = createInkGate()
   const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
 
-  /** The first solid cell, loose piece OBB, NPC capsule, or street-vehicle OBB along `(from, dir)` within `reach` cells. */
-  const rayHit = (from: readonly number[], dir: readonly number[], reach: number): RayHit | null => {
+  const rayInput = (): RayWorldInput => {
     const streetLife = getStreetLife()
-    return traceWorldRay(from, dir, reach, {
+    return {
       worldKind: (x, y, z) => core.world_kind(x, y, z),
       moving,
-      people: folkSeen.values(),
       streetRaycast: streetLife ? (o, d, max) => streetLife.raycast(o, d, max) : undefined,
       isVehicleBody: (id) => alive.things.some((t) => t.id === id && (t.controls ?? 'drive') === 'drive'),
       streetCarOfBody: streetLife ? (id) => streetLife.carOfThing(id) : undefined,
       ignoreBodyId: alive.riding?.id,
-    })
+    }
   }
+  /** General tool ray, including the broad NPC shapes used by lasers and rockets. */
+  const rayHit = (from: readonly number[], dir: readonly number[], reach: number): RayHit | null =>
+    traceWorldRay(from, dir, reach, { ...rayInput(), people: folkSeen.values() })
+  const firearmRaycast = (from: readonly [number, number, number], dir: readonly [number, number, number], reach: number): RayHit | null =>
+    traceFirearmImpact(from, dir, reach, rayInput(), folkSeen.values(), (seed) => ragdolls.poseFor(seed))
 
   let combatHitmarkers = loadShooterPrefs().combatHitmarkers
   let lastLaserHitmarkerAt = 0
@@ -382,14 +386,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         lastLaserHitmarkerAt = performance.now()
         triggerHitmarker(false)
       }
-      return
+      return true
     }
-    if (!hit.bodyId) return
+    if (!hit.bodyId) return false
     const th = alive.things.find((t) => t.id === hit.bodyId)
-    if (!th || (th.controls ?? 'drive') !== 'drive') return
+    if (!th || (th.controls ?? 'drive') !== 'drive') return false
     if (weapon === 'laser') {
       const tNow = performance.now()
-      if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return
+      if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return true
       livingLaserAt.set(th, tNow)
       if (tNow - lastLaserHitmarkerAt > 360) { lastLaserHitmarkerAt = tNow; triggerHitmarker(false) }
     } else {
@@ -398,6 +402,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const speed = weapon === 'rocket' ? 115 : weapon === 'cannon' ? 105 : weapon === 'rifle' ? 38 : 32
     const push = weapon === 'rocket' ? 11000 : weapon === 'cannon' ? 9500 : weapon === 'rifle' ? 2400 : 1800
     alive.hit(th, hit.pos, hit.normal, speed, push)
+    return true
   }
 
   /** A weapon's work, told to the mover and answered as a blast is. */
@@ -583,17 +588,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
   }
 
-  /** Resolves per-bone capsule hits along a weapon ray (including already-downed ragdolls) and applies directional bone-scaled impulse (#859). */
-  const shootFolk = (
-    from: readonly [number, number, number],
+  const applyFolkShot = (
+    hit: BoneRayHit<Person>,
     dir: readonly [number, number, number],
-    reach: number,
     weapon: ShotWeapon,
     opts?: { caliber?: number; dt?: number },
   ): BoneRayHit<Person> | null => {
-    if (!localRagdolls || blockIfShielded()) return null
-    const hit = raycastFolkBones(from, dir, reach, folkSeen.values(), (seed) => ragdolls.poseFor(seed))
-    if (!hit || !ensureLimpSlot(hit.person.seed)) return null
+    if (!localRagdolls || blockIfShielded() || !ensureLimpSlot(hit.person.seed)) return null
     shotFolkSeeds.add(hit.person.seed)
     const poseNow = ragdolls.poseFor(hit.person.seed)
     const alreadyDowned = hit.alreadyRagdoll && (poseNow?.mode === RAGDOLL_MODE.FullRagdoll || ragdolls.isKnockedOut(hit.person.seed))
@@ -611,16 +612,25 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     } else {
       policeFeat?.reportCrime('assault_civilian', hit.pos)
     }
-    if (weapon === 'rifle') {
-      const impactCal = opts?.caliber === 5 ? 0 : opts?.caliber === 6 ? 2 : opts?.caliber
-      getEars()?.combat.bulletImpact(hit.bone === BONE.Head ? 'headshot' : 'flesh', { at: hit.pos, dist: hit.dist, caliber: impactCal })
-    }
     if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
       lastLaserHitmarkerAt = performance.now()
       triggerHitmarker(hit.bone === BONE.Head)
     }
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)
     return hit
+  }
+
+  /** Laser and cannon still sample the per-bone shapes along each segment they travel. */
+  const shootFolk = (
+    from: readonly [number, number, number],
+    dir: readonly [number, number, number],
+    reach: number,
+    weapon: ShotWeapon,
+    opts?: { caliber?: number; dt?: number },
+  ): BoneRayHit<Person> | null => {
+    if (!localRagdolls) return null
+    const hit = raycastFolkBones(from, dir, reach, folkSeen.values(), (seed) => ragdolls.poseFor(seed))
+    return hit ? applyFolkShot(hit, dir, weapon, opts) : null
   }
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
@@ -773,7 +783,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const weaponHolder = (): WeaponHolder | null => {
     if (off.has('people') || alive.riding || !me.visible) return null
     const f = me.feet, h = me.handR
-    if (!f || !h) return null
+    if (!f || !h || h[0] * h[0] + h[1] * h[1] + h[2] * h[2] < 0.25) return null
     return {
       feet: f.at,
       handPos: [h[9], h[10], h[11]],
@@ -786,12 +796,15 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   let weaponEquipTool: ToolName | null = null
   let weaponHeldFor = 0
+  let firstPersonWeapon: WeaponMount | null = null
   let weaponPoseFn: typeof weaponPoseType | null = null
-  let weaponCarryMap: typeof WEAPON_CARRY_TYPE | null = null
+  let weaponMeshes: typeof WeaponMeshes | null = null
   const weaponAnimTracker = createWeaponAnimTracker()
+  const drawViewWeapon = () => me.on && me.view === 'head' && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
 
   /** Keeps the third-person character's carried weapon model, upper-body aim/swing/recoil pose, and skinned weapon transitions in sync with `combat`. */
   const syncWeapon = (dt: number, v: View, rate: number) => {
+    firstPersonWeapon = null
     const act = combat?.action(dt * rate) ?? null
     const f = me.feet
     if (!f || !me.on || !!f.frame || !!alive.riding || !weaponPoseFn) {
@@ -802,6 +815,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       return
     }
     if (me.view === 'head' || me.scoped) {
+      if (drawViewWeapon()) firstPersonWeapon = combat?.viewWeapon(v.eye, baseAimForward(), dt * rate) ?? null
       weaponEquipTool = act?.tool ?? null
       // A change of camera is not a new equip: the tracker keeps up, or leaving the sights would draw the gun again.
       weaponAnimTracker.step({
@@ -830,10 +844,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       weaponEquipTool = null
       weaponHeldFor = 0
       if (tracked.anim) {
-        const outCarry = tracked.holsterCarryTool && weaponCarryMap
-          ? (weaponCarryMap[tracked.holsterCarryTool as ToolName] as Extra[] | undefined)
-          : undefined
-        me.weapon = { carry: outCarry, anim: tracked.anim }
+        const model = tracked.holsterCarryTool ? weaponMeshes?.[tracked.holsterCarryTool as ToolName] : undefined
+        me.weapon = { model, anim: tracked.anim }
       } else {
         me.weapon = null
       }
@@ -859,12 +871,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       me.weapon = null
       return
     }
-    let displayCarry = poseOut.carry
-    if (hasSkinned && tracked.swapCarryTool && weaponCarryMap) {
-      const prevCarry = weaponCarryMap[tracked.swapCarryTool as ToolName] as Extra[] | undefined
-      if (prevCarry) displayCarry = prevCarry
+    let model = poseOut.model
+    if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
+      model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, carry: displayCarry, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -902,11 +913,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       const s = getShown()
       made.light(s.sun, s.day)
     }),
-    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose, WEAPON_CARRY }, { SportsWasm }]) => {
+    Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }, { SportsWasm }]) => {
       weaponPoseFn = weaponPose
-      weaponCarryMap = WEAPON_CARRY
+      weaponMeshes = WEAPON_MESHES
       return createCombatTools(device, gpu.sceneFormat, {
         holder: weaponHolder,
+        viewWeaponMesh: () => firstPersonWeapon !== null,
         melee: hasMeleeExports(core) ? core : null,
         sports: (() => {
           try { return new SportsWasm(core as never) } catch { return null }
@@ -914,6 +926,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         combatAudio: combatEars,
         emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
         raycast: rayHit,
+        firearmRaycast,
         groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),
         carveCells,
         // The blade through loose pieces it passes (the world's cells come as the arena's kerf).
@@ -933,20 +946,22 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           litAt = now
           mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
         },
-        ballisticsFire: (caliber, from, dir) => {
-          fight({ op: 'ballistics', caliber, from: [from[0], from[1], from[2]], dir: [dir[0], dir[1], dir[2]] })
+        ballisticsFire: (caliber, from, dir, hit) => {
+          if (far || isResetInProgress() || blockIfShielded()) return 0
+          fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
           const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
           emitGunshotShock(from, impactCal >= 2 ? 28 : impactCal === 0 ? 18 : 22)
-          const rh = rayHit(from, dir, 4000)
-          const folkHit = shootFolk(from, dir, rh?.npcSeed !== undefined ? rh.dist + 4 : (rh?.dist ?? 4000), 'rifle', { caliber })
-          if (!folkHit && rh && rh.dist > 80) emitGunshotShock(rh.pos, 16)
-          if (rh) {
-            hitVehicleBody(rh, dir, 'rifle')
-            if (!folkHit && !rh.car && rh.bodyId) triggerHitmarker(false)
-            if (rh.bodyId === 0 && !rh.car && rh.npcSeed === undefined) {
-              pillars?.onBulletHit(rh.pos, rh.normal, rh.material, impactCal)
-            }
+          if (!hit) return 0
+          if (hit.npcSeed !== undefined && hit.npcBone !== undefined) {
+            const person = folkSeen.get(hit.npcSeed)
+            if (person && applyFolkShot({
+              person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
+            }, dir, 'rifle', { caliber })) return 0
+          } else if (!hitVehicleBody(hit, dir, 'rifle')) {
+            if (hit.bodyId) triggerHitmarker()
+            else pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)
           }
+          if (hit.dist > 80) emitGunshotShock(hit.pos, 16)
           return 0
         },
         shockwaveBlast: (at, radius, pressure, shrapnel) => {
@@ -1283,6 +1298,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     ragdollMade,
     cleftWaiters,
     localRagdolls,
+    get firstPersonWeapon() { return firstPersonWeapon },
     get cleave() { return cleave },
     get rewind() { return rewind },
     get grass() { return grass },
@@ -1310,7 +1326,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     set weaponEquipTool(v: ToolName | null) { weaponEquipTool = v },
     get weaponHeldFor() { return weaponHeldFor },
     set weaponHeldFor(v: number) { weaponHeldFor = v },
-    clearWeaponPose() { weaponEquipTool = null; weaponHeldFor = 0; weaponAnimTracker.reset(); me.weapon = null },
+    clearWeaponPose() { firstPersonWeapon = null; weaponEquipTool = null; weaponHeldFor = 0; weaponAnimTracker.reset(); me.weapon = null },
     worldPace,
     startPillars,
     bootPillars,

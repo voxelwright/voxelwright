@@ -85,12 +85,16 @@ function bindLocals(asset: CharacterAsset): { t: Float32Array; r: Float32Array; 
   return { t, r, s }
 }
 
-/** Where a joint sits in the mesh's own space: the origin its inverse bind matrix takes to zero. */
+/** Where a joint sits in the mesh's own space: the point its inverse bind matrix takes to zero, whatever its scales. */
 function jointInMesh(asset: CharacterAsset, joint: number): [number, number, number] {
   const m = asset.inverseBindMatrices.subarray(joint * 16, joint * 16 + 16)
-  const s2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] || 1
-  const along = (c: number) => -(m[c * 4] * m[12] + m[c * 4 + 1] * m[13] + m[c * 4 + 2] * m[14]) / s2
-  return [along(0), along(1), along(2)]
+  // Solve A p = -t by Cramer's rule; A's columns are m[0..2], m[4..6] and m[8..10].
+  const det3 = (a: number, b: number, c: number) =>
+    m[a] * (m[b + 1] * m[c + 2] - m[b + 2] * m[c + 1])
+    - m[a + 1] * (m[b] * m[c + 2] - m[b + 2] * m[c])
+    + m[a + 2] * (m[b] * m[c + 1] - m[b + 1] * m[c])
+  const det = det3(0, 4, 8) || 1
+  return [-det3(12, 4, 8) / det, -det3(0, 12, 8) / det, -det3(0, 4, 12) / det]
 }
 
 const handsChecked = new WeakMap<Float32Array, boolean>()

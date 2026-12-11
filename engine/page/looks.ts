@@ -848,11 +848,13 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     sampleUv = clamp(gridPx / srcSize, vec2f(0.0005), vec2f(0.9995));
   }
 
-  let srcLo = vec2f(0.0005);
+  let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
-  let sprHi = max(srcLo, u.spreadMax - vec2f(0.001));
+  // The bloom picture keeps its own lower bound: the scene's half texel is too far in when the source shrinks.
+  let sprLo = vec2f(0.0005);
+  let sprHi = max(sprLo, u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
-  let rawC = lookCleanRgb(textureSampleLevel(picture, smooth_, picUv, 0.0).rgb);
+  let rawC = lookCleanRgb(sampleScene(picUv, srcLo, srcHi));
 
   let auxPx = clamp(vec2i(floor(sampleUv * auxSize)), vec2i(0), auxMaxI);
   let surfC = loadSurfSample(auxPx, auxMaxI, hasVis, hasDepth);
@@ -958,7 +960,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   }
 
   // Add linear HDR bloom (albedo-preserving bloom buffer when surfaceAux was supplied).
-  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, srcLo, sprHi), 0.0).rgb);
+  let bloom = lookCleanRgb(textureSampleLevel(spread, smooth_, clamp(sampleUv * u.spreadMax, sprLo, sprHi), 0.0).rgb);
   let bloomScale = select(u.strength, u.strength * 0.45, mode == 4u);
   exposed += bloom * bloomScale;
 
@@ -1020,7 +1022,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
           (2.0 * lk.camF.w * max(forward, 0.01));
         let edge = min(uv, 1.0 - uv);
         let weight = smoothstep(0.0, 0.09, min(edge.x, edge.y)) * smoothstep(0.05, 0.3, forward);
-        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, srcLo, sprHi), 0.0).rgb;
+        let light = textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, sprLo, sprHi), 0.0).rgb;
         let sheen = 0.22 * (1.0 - smoothstep(0.0, 0.7, abs(ray.y)));
         outCol += sheen * (vec3f(0.16, 0.11, 0.30) + weight * light / (1.0 + light));
       }
@@ -1129,9 +1131,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
     }
   }
 
-  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), and cinema letterbox bars.
+  // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), folded rain, and cinema letterbox bars.
   let dither = select(dither8Bit(in.pos.xy), 0.0, mode == 5u && pixelGrid > 0.5);
-  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither), vec3f(0.0), vec3f(1.0));
+  var finalRgb = clamp(outCol * u.tint.rgb + vec3f(dither) + rainStreak(in.uv), vec3f(0.0), vec3f(1.0));
   if (inBars) {
     finalRgb = vec3f(0.0);
   }

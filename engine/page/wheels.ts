@@ -2248,14 +2248,12 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       const jy = temporal?.ndcJitter[1] ?? 0
       const prevView = temporal?.prevView ?? null
       const hasPrevCam = prevView !== null
-      uniformData.set([
-        ex - ax0, ey - ay0, ez - az0, view.tanHalf,
-        view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
-        view.up[0], view.up[1], view.up[2], day,
-        fx, fy, fz, 0,
-        sun[0] / sunLen, sun[1] / sunLen, sun[2] / sunLen, sunDay,
-        jx, jy, hasPrevCam ? 1 : 0, 0,
-      ])
+      uniformData[0] = ex - ax0; uniformData[1] = ey - ay0; uniformData[2] = ez - az0; uniformData[3] = view.tanHalf
+      uniformData[4] = view.right[0]; uniformData[5] = view.right[1]; uniformData[6] = view.right[2]; uniformData[7] = to.size[0] / to.size[1]
+      uniformData[8] = view.up[0]; uniformData[9] = view.up[1]; uniformData[10] = view.up[2]; uniformData[11] = day
+      uniformData[12] = fx; uniformData[13] = fy; uniformData[14] = fz; uniformData[15] = 0
+      uniformData[16] = sun[0] / sunLen; uniformData[17] = sun[1] / sunLen; uniformData[18] = sun[2] / sunLen; uniformData[19] = sunDay
+      uniformData[20] = jx; uniformData[21] = jy; uniformData[22] = hasPrevCam ? 1 : 0; uniformData[23] = 0
       if (hasPrevCam) {
         prevCamEye[0] = prevView.eye[0] - ax0
         prevCamEye[1] = prevView.eye[1] - ay0
