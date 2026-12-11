@@ -213,6 +213,15 @@ try {
       if (shots) await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-keyboard-${offsetTop}.png`, clip: { x: 0, y: offsetTop, width: screen.width, height: screen.keyboard } })
     }
 
+    // Android (`interactive-widget=resizes-content`): `innerHeight` shrinks together with the visual viewport.
+    await page.locator('[data-panel="feedback"] input.fb-text').focus()
+    await page.setViewportSize({ width: screen.width, height: screen.keyboard })
+    await page.evaluate((h) => window.__keyboard(h, 0), screen.keyboard)
+    const resized = await look(0, screen.keyboard)
+    check(resized.kbdAttr === '1' && resized.send.ok, `keyboard up with innerHeight shrunk too: data-vx-kbd set, Send in sight (${resized.kbdAttr}, ${resized.send.ok ? 'clear' : resized.send.why})`)
+    await page.setViewportSize({ width: screen.width, height: screen.height })
+    await page.evaluate((h) => window.__keyboard(h, 0), screen.height)
+
     // Portrait: tapping collapsed thumbnail bar blurs input so keyboard dismisses and full viewfinder re-expands
     if (screen.height > screen.width) {
       await page.evaluate(([h]) => window.__keyboard(h, 0), [screen.keyboard])

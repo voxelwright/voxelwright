@@ -883,9 +883,10 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const syncThumbSummary = () => {
     thumbTitle.replaceChildren()
     const lead = document.createElement('strong')
-    lead.textContent = pin ? 'SPOT PINNED' : 'FRAME CAPTURED'
+    const captured = !!frozen?.screenshot
+    lead.textContent = pin ? 'SPOT PINNED' : captured ? 'FRAME CAPTURED' : 'CAPTURING FRAME…'
     const tail = document.createElement('span')
-    tail.textContent = pin ? ' · Tap to adjust' : ' · Tap to pin'
+    tail.textContent = pin ? ' · Tap to adjust' : captured ? ' · Tap to pin' : ''
     thumbTitle.append(lead, tail)
   }
 
@@ -994,6 +995,15 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
 
   const isKbd = () => document.documentElement.dataset.vxKbd === '1'
 
+  // With `interactive-widget=resizes-content` (index.html) Android shrinks `innerHeight` along with the keyboard, so the
+  // height without it is remembered, one per width (a turned phone is another width).
+  const tallest = new Map<number, number>()
+  const noteHeight = () => { tallest.set(innerWidth, Math.max(innerHeight, tallest.get(innerWidth) ?? 0)) }
+  if (typeof innerHeight === 'number') {
+    noteHeight()
+    addEventListener('resize', noteHeight)
+  }
+
   /** Fits the report to what can be seen of the page now: a phone's keyboard takes the bottom of the visual viewport. */
   const fit = () => {
     if (panel.hidden || !panel.isConnected) {
@@ -1002,7 +1012,10 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
     const vv = window.visualViewport
     const h = vv?.height && vv.height > 0 ? vv.height : innerHeight
-    const kbd = h < innerHeight * KEYBOARD_BELOW
+    noteHeight()
+    // Only while typing by touch: a desktop window made shorter is not a keyboard.
+    const typing = document.activeElement === textIn && !!touch?.matches
+    const kbd = h < (typing ? tallest.get(innerWidth) ?? innerHeight : innerHeight) * KEYBOARD_BELOW
     panel.style.setProperty('--fb-top', `${Math.max(0, vv?.offsetTop ?? 0)}px`)
     panel.style.setProperty('--fb-height', `${h}px`)
     if (kbd) {
@@ -1016,7 +1029,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     syncSendLabel()
   }
 
-  const onPageHide = () => close()
+  // A bundle waiting to be downloaded may exist nowhere else: it stays open for a page restored from the back cache.
+  const onPageHide = () => { if (dlBtn.hidden) close() }
 
   // Everything beside the report is inert while it is open: unseen is out of reach, and Tab stays inside the dialog.
   let stilled: HTMLElement[] = []
@@ -1235,6 +1249,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       if (token !== openToken || panel.hidden || !frozen) return
       frozen.screenshot = shot
       if (!pin && centerPick) frozen.pick = centerPick
+      syncThumbSummary()
       if (shot) {
         shotImg.src = shot
         shotImg.hidden = false
