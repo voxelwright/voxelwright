@@ -174,6 +174,13 @@ use software styling. The hardware build does not set the shared HUD or software
 The [hardware craft specimen](showcase/hardware-craft.html) shows the markup and wiring with
 each preset. The headless hardware-craft gate checks the presets, DOM, stylesheet and synthesis.
 
+The engine can draw these same parts with WebGPU (#1360, `engine/page/hw-ui/`, behind `?hwui=1`).
+Its adapter reads the craft and machined classes above, or an explicit `data-vx-hw="<role>"`, inside
+roots that opt in with `data-vx-gpu-ready`, and sets `data-vx-gpu="1"` on each root it draws. `css/hardware-gpu.css` then removes only the painted
+fills, borders, shadows and blur inside that root, so the markup, text and layout stay the same
+with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. A
+`data-vx-surface="software"` boundary stops both the pass and the strip rules.
+
 ## 1. Principles
 
 1. **The voxel is the unit.** Size every part in whole voxels. Build the cap, mount and light

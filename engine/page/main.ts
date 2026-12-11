@@ -27,6 +27,8 @@ import { bootEngineShell } from './main/boot.ts'
 import { createCameraAndEntry } from './main/camera.ts'
 import { attachDeviceLoss, handleBootFailure, type DeviceLossState } from './main/fail-card.ts'
 import { createFrameLoop, type FrameLoopController, type SeenTimestamps } from './main/frame-loop.ts'
+import { hwUiSwitch } from './hw-ui/dom.ts'
+import type { HwUiMount } from './hw-ui/mount.ts'
 import { createOverlayRenderer } from './main/frame-overlays.ts'
 import { createSceneRenderer, type PendingShaderProbe, type SceneRenderer } from './main/frame-scene.ts'
 import { createGraphicsSettings } from './main/graphics-settings.ts'
@@ -336,12 +338,23 @@ async function main() {
   // Create `frameLoop` first so `sceneRenderer` receives the live GPU timestamp `clock` for its pre-allocated
   // pass timestamp descriptors; call `frameLoop.start()` only after `overlayRenderer` and `sceneRenderer` exist.
   let overlayRenderer!: ReturnType<typeof createOverlayRenderer>
+  // The hardware UI pass (#1360), behind its switch (`?hwui=1` or `vw.hwui`) until it is proven on players' GPUs.
+  let hwUi: HwUiMount | null = null
+  let hwUiStore: Storage | null = null
+  try { hwUiStore = localStorage } catch { hwUiStore = null }
+  if (hwUiSwitch(location.search, hwUiStore)) {
+    void Promise.all([import('./hw-ui/mount.ts'), import('./glow.ts')])
+      .then(([{ mountHwUi }, { DISPLAY_TRANSFORM_WGSL }]) => mountHwUi({
+        device, format: gpu.format, canvas, display: DISPLAY_TRANSFORM_WGSL, lowGpu: () => graphics.activeTier === 'min',
+      }))
+      .then((mounted) => { hwUi = mounted }, (e) => console.warn('hardware UI pass did not start', e))
+  }
   frameLoop = createFrameLoop({
     query, canvas, context, gpu, device,
     isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
     getPortalAlpha: shell.getPortalAlpha, core, world, march, farModel, nearLevels, askNowDefault,
     getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,
-    blit, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
+    blit, getHwUi: () => hwUi, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
     getTaaSharpness: () => graphics.taaSharpness, getUpscaleMode: () => graphics.upscaleMode,
     getFroxelFog: () => pipelines.froxelFog, getShaderProbeGpu: () => shaderProbeGpu,
     pacing, choice: graphics.choice, fixed: graphics.fixed, clocked: graphics.clocked,
