@@ -264,8 +264,10 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
   assert.ok(chrFiles.length >= 12, `expected at least 12 shipped .chr packs (found ${chrFiles.length})`)
 
   const fetchedBuffers = []
+  const fetchedPacks = []
   globalThis.fetch = async (url) => {
     const slug = String(url).split('/').pop().replace(/\?.*$/, '')
+    fetchedPacks.push(slug)
     const raw = readFileSync(join(charDir, slug))
     const ab = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
     fetchedBuffers.push(ab)
@@ -307,8 +309,11 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       `evicted character models destroy GPU textures & buffers (destroyedTextures=${st.destroyedTextures}, destroyedBuffers=${st.destroyedBuffers})`)
     check(st.liveGpuBytes <= 35 * MB,
       `live character GPU VRAM plateaus <= 35 MB on phone (got ${(st.liveGpuBytes / MB).toFixed(2)} MB vs >140 MB uncapped)`)
-    check(detachedCount === chrFiles.length,
-      `fetched .chr ArrayBuffers detached immediately after parse (${detachedCount}/${chrFiles.length})`)
+    // The clip donor (`style-c`, #1279) is fetched besides the streamed skins; it is pinned, so nothing loads twice.
+    check(detachedCount === fetchedBuffers.length && fetchedBuffers.length >= chrFiles.length,
+      `fetched .chr ArrayBuffers detached immediately after parse (${detachedCount}/${fetchedBuffers.length})`)
+    check(new Set(fetchedPacks).size === fetchedPacks.length,
+      `no character pack is fetched twice while streaming (${fetchedPacks.length} fetches, ${new Set(fetchedPacks).size} packs)`)
 
     renderer.unload()
   } finally {
