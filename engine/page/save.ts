@@ -97,7 +97,12 @@ export interface MoneyRecord {
 }
 
 /** Every typed record, by name. Owner of each: place, car, visit — remember.ts; intro — intro/ (#712); loader — loading (#710); money — money.ts (#1087). */
+/** A car bought at an Auto Store: the model, the coat it was bought in (none: as it comes) and when. */
+export interface OwnedCarRecord { model: string; respray?: Respray; bought: number }
+/** The player's bought cars (owner: auto-stores.ts); the Valet marks them. */
+export interface OwnedRecord { cars: OwnedCarRecord[] }
 export interface Records {
+  owned: OwnedRecord
   place: PlaceRecord
   car: CarRecord
   visit: VisitRecord
@@ -218,7 +223,9 @@ const isCarKind = (c: unknown): c is CarKind => {
 const INTRO_STATES = new Set(['unseen', 'skipped', 'completed'])
 
 /** Each typed record's check: data from storage or another tab is unknown until it passes. */
+const isOwnedCar = (c: unknown): c is OwnedCarRecord => obj(c) && str(c.model, 64) && finite(c.bought) && (c.respray === undefined || isRespray(c.respray))
 const CHECKS: { [K in RecordName]: (v: unknown) => v is Records[K] } = {
+  owned: (v): v is OwnedRecord => obj(v) && Array.isArray(v.cars) && v.cars.length <= 64 && v.cars.every(isOwnedCar),
   place: (v): v is PlaceRecord => isPose(v) && isPinned(v as unknown as Record<string, unknown>),
   car: (v): v is CarRecord => obj(v) && isCarKind(v.car) && isPose(v.pose) && finite(v.left) && isPinned(v),
   visit: (v): v is VisitRecord => obj(v) && finite(v.first) && finite(v.last) && Number.isInteger(v.count) && (v.count as number) >= 0,

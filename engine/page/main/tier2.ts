@@ -210,11 +210,16 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
     const list = src(v, s)
     playFeat?.social?.observeLocal(list)
-    for (let i = 0; i < list.length; i++) { const p = list[i]; folkSeen.set(p.seed, p) }
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i]
+      if (p.inCar) folkSeen.delete(p.seed)
+      else folkSeen.set(p.seed, p)
+    }
     const r = pipelines.ragdolls
     const limpSize = combatSpells?.limp.size ?? 0
     if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
     return list.map((p) => {
+      if (p.inCar) return p
       const ragdollPose = r.poseFor(p.seed)
       const shot = shotFolkSeeds.has(p.seed)
       const walked = walkBack.step(p, ragdollPose, s)
@@ -486,11 +491,11 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadow: () => personShadow.shadow, nearMain, jumpEye, first, seen, arrivalAsked, stageWorkbench,
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
-    getGaragesFeat: () => playFeat?.garages ?? null, getPaused: () => frameLoop.paused,
+    getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
+    getPaused: () => frameLoop.paused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
     getResetGen: () => localUi?.resetGen ?? 0, getResetInProgress: () => slots.isResetInProgress(),
-    getTelemetry: () => slots.telemetry, getInteriorSys: () => playFeat?.interiors ?? null,
-    getWalkInSys: () => playFeat?.walkIn ?? null, getLoaderDismissed: () => pipelines.loaderDismissed,
+    getTelemetry: () => slots.telemetry, getLoaderDismissed: () => pipelines.loaderDismissed,
     getEars: () => pipelines.ears, getHour: () => atmos.hour, getPillars: () => combatSpells?.pillars ?? null,
     getFlags, setFlags,
   })
@@ -841,7 +846,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
     me, alive, pose, view: () => camera.view(), remoteActors, first,
     getMapSys: () => mapNav.mapSys, ensureMap: mapNav.ensureMap, getPlayedHud: () => localUi?.playedHud ?? null,
-    grip: toolsApi.grip, march, marine, getHour: () => atmos.hour, getEars: () => pipelines.ears,
+    grip: toolsApi.grip, march, marine, sky: atmos, resetTaa: () => pipelines.resetTaa(),
+    getHour: () => atmos.hour, getEars: () => pipelines.ears,
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
