@@ -40,7 +40,7 @@ import type { PortalJunction } from './portal.ts'
 import type { CameraDescriptor } from './screens.ts'
 import type { BufferFrame } from './buffer-qa.ts'
 import { palette } from './palette.ts'
-import { DEFAULT_SKY_EXPOSURE, STYLE_C, getSkyControls } from './style.ts'
+import { DEFAULT_SKY_CONTROLS, DEFAULT_SKY_EXPOSURE, STYLE_C, getSkyControls, nightWeight } from './style.ts'
 
 /**
  * A number an address asks for (#81: the measuring knobs, `?workers=`, `?pool=`, `?farfaces=` and the like), kept
@@ -3247,15 +3247,16 @@ fn clayNormal(p: vec3f) -> vec3f {
     const hour = (night: Colour, noon: Colour, dusk: Colour) => mix(night, mix(noon, dusk, low), day)
     // Night sky and fill come from the style's sky controls (#1117); the default controls hold today's values exactly.
     // Weight 1 at full night, 0 from day 0.35 on, so golden hour (day near 1) keeps today's light.
-    const sc = getSkyControls(), nightT = Math.max(0, 1 - day / 0.35), nightW = nightT * nightT, nightFill = 1 + (sc.nightFill - 1) * nightW
-    const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = sc.nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
+    const sc = getSkyControls(), nightW = nightWeight(day), nightFill = 1 + (sc.nightFill - 1) * nightW
+    const nightZenith = mix(DEFAULT_SKY_CONTROLS.nightZenith, sc.nightZenith, nightW), nightHorizon = mix(DEFAULT_SKY_CONTROLS.nightHorizon, sc.nightHorizon, nightW)
+    const [sx, , sz] = sunMaps.s, flat = Math.hypot(sx, sz) || 1, white: Colour = [1, 1, 1], dark: Colour = nightHorizon, cloudy: Colour = [0.035, 0.045, 0.075]
     const overcast = Math.max(rain, cloud, 0.2 * fog)
     const some = 0.42 + 0.58 * day, grey = times(mix([0.4, 0.43, 0.48], sc.nightOvercast, nightW), some), wet = (c: Colour, by = 0.85) => mix(c, grey, overcast * by)
     const fill = (c: Colour): Colour => world.options.surveyedWalls ? mix(c, times(white, 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]), 0.55) : c
     f.set([
       ...times(mix(times([0.45, 0.58, 0.9], MOON_DIRECT * moon.light), times(mix([0.8, 0.74, 0.64], [1, 0.52, 0.26], low), (1 - 0.45 * low) * direct), day), 1 - 0.8 * overcast), day * direct * (1 - 0.5 * low) * (1 - 0.6 * overcast),
       ...times(fill(wet(times(mix([0.19, 0.28, 0.5], [0.3, 0.26, 0.4], low), some), 0.7)), nightFill), some,
-      ...wet(hour(sc.nightZenith, [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
+      ...wet(hour(nightZenith, [0.07, 0.22, 0.62], [0.07, 0.11, 0.36])), 0.42 + 0.18 * low,
       ...wet(hour(dark, [0.5, 0.66, 0.88], [0.62, 0.4, 0.46])), 1.1 * low * day * (1 - overcast),
       ...wet(hour(dark, [0.5, 0.66, 0.88], [1.25, 0.5, 0.1])), sx / flat,
       ...times(hour(cloudy, white, [0.4, 0.26, 0.4]), 1 - 0.5 * overcast), sz / flat,

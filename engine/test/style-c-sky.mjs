@@ -18,7 +18,7 @@
 // `--png` judges a frame already on disk (a style-c-anchors capture) without a browser (`--car`: also the hill car's hood against main's paint); `--self-check` judges the plates'
 // own numbers (must pass) and main's measured day sky (must fail) with no GPU.
 import { readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { existsSync } from 'node:fs'
 import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
@@ -494,7 +494,9 @@ if (png && has('fog')) {
   process.exit(fails.length ? 1 : 0)
 }
 if (png && has('night')) {
-  const cam = ANCHORS.find((a) => a.night && png.includes(a.name))
+  // By the file's own name (`<anchor>.png` or a repeat's `<anchor>-r2.png`): a folder may be named for another anchor.
+  const stem = basename(png, '.png').replace(/-r\d+$/, '')
+  const cam = ANCHORS.find((a) => a.night && stem.endsWith(a.name))
   if (!cam) { console.error(`nothing was judged: ${png} is not named for a night anchor (${ANCHORS.filter((a) => a.night).map((a) => a.name).join(', ')})`); process.exit(1) }
   const sidecar = png.replace(/\.png$/, '.json'), meta = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null
   if (meta?.live?.giActive === undefined) console.log(`  warn: ${sidecar} does not record giActive; GI state unknown`)

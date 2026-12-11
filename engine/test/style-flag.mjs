@@ -98,6 +98,13 @@ check('march-shade water fallback matches cs_refl_trace skyWaterBasePhys under S
   assert.match(shadeSrc, /skyWaterBasePhys\(safe\)/, 'march-shade must evaluate skyWaterBasePhys past water reflection trace cutoff so no seam crosses the bay')
 })
 
+check('night-only looks are gated on the night weight, so dusk keeps today\'s lamps and sky (#1117)', () => {
+  assert.deepEqual([0, 0.35, 0.5, 1].map(styleMod.nightWeight), [1, 0, 0, 0])
+  const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
+  assert.doesNotMatch(march, /hour\(sc\.night|= sc\.nightHorizon/, 'the style\'s night sky must be blended in by nightW, not by day alone')
+  assert.match(readFileSync(join(here, 'page/main/local-lights.ts'), 'utf8'), /addStreetLamps\(.*nightWeight\(march\.day\)\)/, 'the lamps\' night gain follows daylight, not lamp activation')
+})
+
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS

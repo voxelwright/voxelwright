@@ -859,7 +859,7 @@ async function runCli() {
         // Global illumination's pass compiles in the background, and a busy GPU can drop it again mid-run, so a frame could be
         // taken without it; at night that reads much brighter than what a player sees (#1117). Where the preset draws it,
         // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
-        if (['high', 'ultra'].includes(prefs)) {
+        if (['high', 'ultra'].includes(prefs) && new URLSearchParams(queryStr).get('gi') !== '0') {
           let gi = false
           for (let tries = 0; tries < 3 && !gi; tries++) {
             await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)

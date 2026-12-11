@@ -306,6 +306,11 @@ export function resetSkyControls(): SkyControls {
 /** Style C lit windows at full night (#1117): warm panes are deepened to amber and a little brighter; cool (blue-led) panes keep their own. */
 export const WINDOW_AMBER = [1.0, 0.7, 0.38] as const
 export const WINDOW_GAIN = 1.4
+/** How much of the night a frame is, from its daylight: 1 at full night (`day` = 0), 0 from `day` 0.35 on. */
+export function nightWeight(day: number): number {
+  const t = Math.min(1, Math.max(0, 1 - day / 0.35))
+  return t * t
+}
 /** Style C street lamps at full night, against today's power. */
 export const STREET_LAMP_GAIN = 1.85
 /**
