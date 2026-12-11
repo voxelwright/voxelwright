@@ -256,6 +256,11 @@ export interface ShellEnv {
   onStatus?: (status: ShellStatus) => void
   /** How long a heavy pack waits for abandoned loads to finish (default 10 s). */
   settleMs?: number
+  /**
+   * Where the game lives on this page (default `/`). The dev server serves it at other paths (`/city`): pushing the
+   * game pushes this path, and Back to it, or to any path the shell does not own, goes to the game.
+   */
+  gamePath?: string
   warn?: (...args: unknown[]) => void
 }
 
@@ -474,7 +479,8 @@ export function createAppShell(env: ShellEnv): AppShell {
     }
   }
 
-  const urlFor = (route: ShellRoute) => route.path + (env.location.search ?? '')
+  const gamePath = env.gamePath ?? '/'
+  const urlFor = (route: ShellRoute) => (route.mode === 'game' ? gamePath : route.path) + (env.location.search ?? '')
   const isCancel = (e: unknown) => e instanceof Cancelled || (e as { name?: string } | null)?.name === 'AbortError'
 
   const run = async (route: ShellRoute, how: 'push' | 'pop' | 'boot', ctrl: AbortController, gen: number): Promise<ShellOutcome> => {
@@ -570,8 +576,7 @@ export function createAppShell(env: ShellEnv): AppShell {
   }
 
   const onPop = () => {
-    const route = routeForPath(env.location.pathname)
-    if (!route) return
+    const route = routeForPath(env.location.pathname) ?? routeOf('game')
     if (!factories.has(route.mode)) { env.location.assign(env.location.pathname + env.location.search); return }
     if (!running && mounted?.mode === route.mode) return
     void request(route, 'pop')
@@ -886,7 +891,7 @@ export function createTransitionStrip(o: {
 export function appShellAsked(search: string, storage?: Pick<Storage, 'getItem'> | null): boolean {
   const q = new URLSearchParams(search).get('appshell')
   if (q === '0') return false
-  if (q === '1' || q === '') return true
+  if (q === '1' || q === '' || q === 'slow') return true
   try { return storage?.getItem('vw.appShell') === '1' } catch { return false }
 }
 
@@ -960,6 +965,25 @@ export const bundledLoader: PackLoader = {
 }
 
 /**
+ * The bundled loader, slowed for a person to watch (`?appshell=slow`): each pack takes `ms`, reporting progress in
+ * steps, and stops on Cancel. Bundled packs load in no time, so without it a transition ends before a frame is drawn
+ * and the strip and its Cancel key are never seen.
+ */
+export function slowLoader(ms = 1500, steps = 10): PackLoader {
+  return {
+    load: (_pack, { signal, progress }) => new Promise<void>((resolve, reject) => {
+      let step = 0
+      const timer = setInterval(() => {
+        if (signal.aborted) { clearInterval(timer); reject(new Cancelled()); return }
+        progress(++step / steps)
+        if (step >= steps) { clearInterval(timer); resolve() }
+      }, ms / steps)
+    }),
+    release: bundledLoader.release,
+  }
+}
+
+/**
  * Runs the shell on the game page: the game as its first mode, a stand-in for each Studio route, the transition strip,
  * and the settings console's Studio key. main.ts calls it only when {@link appShellAsked}.
  */
@@ -968,6 +992,8 @@ export function installAppShell(o: {
   win: Window
   doc: Document
   telemetry: boolean
+  /** Slow each pack down so a person can watch the strip (`?appshell=slow`). */
+  slow?: boolean
   setNavigator: (fn: ((route: string) => void) | null) => void
 }): AppShell {
   const win = o.win as unknown as ListenTarget
@@ -979,7 +1005,8 @@ export function installAppShell(o: {
     history: o.win.history,
     location: o.win.location,
     events: win,
-    loader: bundledLoader,
+    loader: o.slow ? slowLoader() : bundledLoader,
+    gamePath: routeForPath(o.win.location.pathname) ? '/' : o.win.location.pathname,
     raf: (fn) => o.win.requestAnimationFrame(fn),
     caf: (id) => o.win.cancelAnimationFrame(id),
     onStatus: (s) => strip?.update(s),

@@ -18,7 +18,7 @@
 //   node test/app-shell.mjs
 import assert from 'node:assert/strict'
 import {
-  appShellAsked, coldBootPacks, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
+  appShellAsked, coldBootPacks, slowLoader, connectSettings, createAppShell, createGpuLedger, createTransitionStrip, MODE_PACKS, normalisePath,
   PACKS, planDelta, routeForPath, SHELL_ROUTES, SHELL_STRIP_CSS, shellTelemetryOn, STRIP_SEGMENTS, stripMarkup, stripView, studioStandInMode,
 } from '../page/app-shell.ts'
 import { navigateSettings, setSettingsNavigator, STUDIO_ROUTE, studioReachable } from '../page/settings-console.ts'
@@ -377,6 +377,43 @@ await check('a loader that ignores Cancel is waited on for settleMs at most, the
   assert.equal(await going, 'cancelled')
   assert.ok(Date.now() - t0 >= 25, 'waited for the abandoned load')
   assert.equal(shell.current(), 'game')
+})
+
+await check('a game served at another path (/city): Start pushes it, and Back to it or to any unowned path is the game', async () => {
+  const b = browser('/city?appshell=1')
+  const world = { active: 0, maxActive: 0, win: b.win }
+  const journal = []
+  const shell = createAppShell({ history: b.history, location: b.location, events: b.win, loader: loader(), gamePath: '/city', warn: () => {} })
+  for (const m of ['game', 'studio-hub']) shell.register(m, () => mode(m, world, journal))
+  await shell.adopt('game')
+  assert.equal(await shell.navigate('/studio'), 'done')
+  assert.deepEqual(b.log.at(-1), ['push', '/studio?appshell=1'])
+  b.back()
+  await settle(20)
+  assert.equal(shell.current(), 'game', 'Back to /city is the game')
+  b.forward()
+  await settle(20)
+  assert.equal(shell.current(), 'studio-hub')
+  assert.equal(await shell.navigate('/'), 'done')
+  assert.deepEqual(b.log.at(-1), ['push', '/city?appshell=1'], 'the game pushes the path it was served at')
+  await shell.navigate('/studio')
+  b.history.pushState(null, '', '/somewhere')
+  b.win.fire('popstate', {})
+  await settle(20)
+  assert.equal(shell.current(), 'game', 'a pop to an unowned path is the game')
+})
+
+await check('the slow QA loader steps its progress and stops on Cancel', async () => {
+  const l = slowLoader(40, 4)
+  const seen = []
+  await l.load('ui-core', { signal: new AbortController().signal, progress: (f) => seen.push(f) })
+  assert.deepEqual(seen, [0.25, 0.5, 0.75, 1])
+  const c = new AbortController()
+  const p = l.load('studio-podium', { signal: c.signal, progress: () => {} })
+  c.abort()
+  await assert.rejects(p, { name: 'AbortError' })
+  assert.equal(l.release('sf-world-core'), false, 'the SF world is parked, not released')
+  assert.equal(appShellAsked('?appshell=slow', null), true)
 })
 
 await check('a route with no mode on this page is a page load; an unknown path is ignored', async () => {

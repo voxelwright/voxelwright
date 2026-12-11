@@ -448,6 +448,7 @@ async function main() {
       if (!shellMod.appShellAsked(location.search, hwUiStore)) return
       shellMod.installAppShell({
         win: window, doc: document, telemetry: shellMod.shellTelemetryOn(query), setNavigator: setSettingsNavigator,
+        slow: new URLSearchParams(location.search).get('appshell') === 'slow',
         game: {
           mount() { frameLoop.paused = false; canvas.style.removeProperty('visibility') },
           unmount() { frameLoop.paused = true; canvas.style.visibility = 'hidden' },
