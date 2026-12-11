@@ -15,8 +15,11 @@
 //
 // Run: node engine/test/wasm-core-memory-soak.mjs
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nearInTurn } from '../page/near-in-turn.ts'
+import { ball, boxes, rows, stream } from '../page/edits.ts'
+import { createToldScratch, readInto } from '../page/told.ts'
 import { wasmView } from '../page/wasm.ts'
 
 const wasmPath = process.env.VW_CORE_WASM || fileURLToPath(new URL('../page/core.wasm', import.meta.url))
@@ -150,34 +153,72 @@ function linearSlopePerKm(points) {
   return vx > 1e-9 ? cov / vx : 0
 }
 
-function makeLru(cap) {
-  const held = new Map()
-  return (core, key, pack, x0, z0, gstep) => {
-    if (held.has(key)) {
-      const v = held.get(key)
-      held.delete(key)
-      held.set(key, v)
-      return
+// Evict the whole incoming window's unwanted LRU entries before taking any pack, as Bay ground() does.
+function streamCore(core, l0Reach, l1Reach) {
+  const held = [new Map(), new Map()]
+  return (x, z) => {
+    for (const [level, size, gstep, reach, cap] of [[0, 2500, 10, l0Reach + 96, 4], [1, 10000, 20, l1Reach, 3]]) {
+      const entries = held[level]
+      const wanted = new Map()
+      for (let tz = Math.floor((z - reach) / size); tz <= Math.floor((z + reach - 1) / size); tz++) {
+        for (let tx = Math.floor((x - reach) / size); tx <= Math.floor((x + reach - 1) / size); tx++) {
+          wanted.set(`${tx},${tz}`, { x0: tx * size, z0: tz * size })
+        }
+      }
+      const missing = [...wanted].filter(([key]) => !entries.has(key))
+      for (const [key, { x0, z0 }] of entries) {
+        if (entries.size + missing.length <= cap) break
+        if (wanted.has(key)) continue
+        core.bay_drop(x0, z0, gstep)
+        entries.delete(key)
+      }
+      for (const [key, region] of wanted) {
+        if (!entries.delete(key)) {
+          const { x0, z0 } = region
+          const bytes = cookedPack(level, x0, z0)
+          if (!bytes) continue
+          const ptr = core.bay_room(bytes.byteLength)
+          wasmView(Uint8Array, core.memory, ptr, bytes.byteLength).set(bytes)
+          if (core.bay_load() < 0) throw new Error(`could not load ${level}/${key}`)
+          core.world_regrow(x0 - 96, z0 - 96, x0 + size + 96, z0 + size + 96)
+        }
+        entries.set(key, region)
+      }
     }
-    while (held.size >= cap) {
-      const oldestKey = held.keys().next().value
-      const old = held.get(oldestKey)
-      core.bay_drop(old.x0, old.z0, old.gstep)
-      held.delete(oldestKey)
-    }
-    const ptr = core.bay_room(pack.byteLength)
-    wasmView(Uint8Array, core.memory, ptr, pack.byteLength).set(pack)
-    core.bay_load(pack.byteLength)
-    held.set(key, { x0, z0, gstep })
   }
+}
+
+const cooker = makeCore()
+const sfRelease = process.env.VW_SF_RELEASE
+const sfManifest = sfRelease && JSON.parse(readFileSync(join(sfRelease, 'manifest.json'), 'utf8'))
+if (sfRelease) {
+  const bridges = readFileSync(join(sfRelease, '../../..', 'bay', 'bridges.bin'))
+  wasmView(Uint8Array, cooker.memory, cooker.bay_room(bridges.length), bridges.length).set(bridges)
+  if (cooker.bay_bridges() < 0) throw new Error('could not load SF bridges')
+}
+const cooked = new Map()
+function cookedPack(level, x0, z0) {
+  const key = `${level}/${x0},${z0}`
+  const back = cooked.get(key)
+  if (back) return back
+  const tile = sfManifest && sfManifest.levels[level].tiles[`${x0 / sfManifest.levels[level].size}_${z0 / sfManifest.levels[level].size}`]
+  if (sfRelease && !tile) return null
+  const seed = ((x0 / 100) ^ (z0 / 100)) >>> 0
+  const raw = sfRelease ? readFileSync(join(sfRelease, tile.path)) : level === 0
+    ? makeSlopedBayPack({ gx0: x0, gz0: z0, gstep: 10, gw: 251, tstep: 5, tw: 532, buildingsCount: 75 + seed % 630, slopeSeed: seed })
+    : makeSlopedBayPack({ gx0: x0, gz0: z0, gstep: 20, gw: 501, tstep: 20, tw: 508, buildingsCount: 300 + seed % 1400, slopeSeed: seed })
+  wasmView(Uint8Array, cooker.memory, cooker.bay_room(raw.length), raw.length).set(raw)
+  const length = cooker.bay_cook(0)
+  if (length <= 0) throw new Error(`could not cook ${key}`)
+  const bytes = wasmView(Uint8Array, cooker.memory, cooker.bay_cooked(), length).slice()
+  cooked.set(key, bytes)
+  return bytes
 }
 
 // ── 1. FineBuf scratch release & honest core_mem_stat(7) accounting ──
 console.log('\n1. FineBuf transient scratch release after car-sized fine_faces_smooth')
-const mainCore = makeCore()
-mainCore.bay_begin()
-mainCore.world_budget(2, 8, 64, 128)
 {
+  const mainCore = makeCore()
   const w = 180, h = 64, d = 88, n = w * h * d
   const ptr = mainCore.fine_cells_room(n)
   const cells = wasmView(Uint16Array, mainCore.memory, ptr, n)
@@ -248,6 +289,31 @@ mainCore.world_budget(2, 8, 64, 128)
   check(heard.join(' ') === 'eye@1 host@2 hostAgain@2 own@3 tickA@4 tickB@4', `each caller hears back after its own place (${heard.join(' ')})`)
 }
 
+{
+  const stale = {}, replacement = {}
+  let release
+  const near = nearInTurn((core) => core === stale ? new Promise((r) => { release = r }) : Promise.resolve(true))
+  const pending = near(stale, 0, 0, true)
+  let loaded = false
+  const swapped = near(replacement, 0, 0).then((ok) => { loaded = ok })
+  await new Promise((r) => setImmediate(r))
+  check(loaded, 'replacement core loads while the retired core still waits for a tile')
+  release(true)
+  await Promise.all([pending, swapped])
+}
+
+// Phone-cap eviction also removes dirty work, so moving away from an edit cannot rebake an evicted tile.
+{
+  const core = makeCore()
+  core.bay_begin()
+  core.world_budget(2, 8, 48, 1200)
+  core.nav_bake_area(0, 0, 1, 9)
+  core.nav_mark_dirty(-64, -64, 128, 128)
+  check(core.nav_dirty_count() === 9, 'all nine old nav tiles are queued before eviction')
+  core.nav_bake_area(20_000, 20_000, 5, 121)
+  check(core.nav_dirty_count() === 0, 'phone eviction drops dirty work for absent tiles')
+}
+
 // ── 2. 5.0 km 3-core phone streaming soak (worker + main + mover) ──
 console.log('\n2. 5.0 km phone 3-core streaming soak (worker + main + mover)')
 const workerCore = makeCore()
@@ -256,17 +322,31 @@ workerCore.fine_cells(1)
 
 const moverCore = makeCore()
 moverCore.bay_begin()
-moverCore.world_budget(2, 16, 64, 128)
+moverCore.world_budget(2, 16, 48, 1200)
 
-const wL0 = makeLru(4), wL1 = makeLru(3)
-const mL0 = makeLru(4), mL1 = makeLru(3)
-const mvL0 = makeLru(4), mvL1 = makeLru(3)
+const mainCore = makeCore()
+mainCore.bay_begin()
+mainCore.world_budget(2, 8, 48, 1200)
 
-const L0_SPAN = 2500
-const L1_SPAN = 10000
-const TILES = 24 // 24 * 250 m = 6.0 km total (1.0 km warmup + 5.0 km steady-state measurement)
+const loadMain = streamCore(mainCore, 1000, 2000)
+const loadMover = streamCore(moverCore, 1100, 1000)
+const loadWorker = streamCore(workerCore, 1000, 1000)
+
+const STEPS = 100, WARMUP = 10 // 5.0 km total, first 500 m for initial cache fill.
 const ORIGIN_X = 517500
 const ORIGIN_Z = 660000
+// Real-release drive through the downtown start used by drive-soak, then south and west across the city.
+const sfLine = [[526450, 667850], [528400, 669200], [530400, 672800], [528600, 677400], [520500, 681500], [510700, 685500], [502500, 695000], [492500, 702000], [480000, 703000]]
+function sfAt(distance) {
+  for (let i = 1; i < sfLine.length; i++) {
+    const [x, z] = sfLine[i - 1], [nx, nz] = sfLine[i]
+    const length = Math.hypot(nx - x, nz - z)
+    if (distance <= length) return [Math.round(x + (nx - x) * distance / length), Math.round(z + (nz - z) * distance / length)]
+    distance -= length
+  }
+  throw new Error('SF test route too short')
+}
+const probe = process.env.VW_SOAK_TRACE === '1'
 
 const wSamples = []
 const mSamples = []
@@ -274,44 +354,50 @@ const mvSamples = []
 const totalSamples = []
 let navDone = 0
 
-for (let i = 0; i < TILES; i++) {
-  const x0 = ORIGIN_X + i * L0_SPAN
-  const z0 = ORIGIN_Z + (i % 2) * L0_SPAN
-  const l0Pack = makeSlopedBayPack({
-    gx0: x0,
-    gz0: z0,
-    gstep: 10,
-    gw: 251,
-    tstep: 10,
-    tw: 250,
-    buildingsCount: 200 + (i % 5) * 20,
-    slopeSeed: i,
-  })
-  const l1x0 = Math.floor(x0 / L1_SPAN) * L1_SPAN
-  const l1z0 = Math.floor(z0 / L1_SPAN) * L1_SPAN
-  const l1Key = `${l1x0},${l1z0}`
-  const l1Pack = makeSlopedBayPack({
-    gx0: l1x0,
-    gz0: l1z0,
-    gstep: 160,
-    gw: 63,
-    tstep: 40,
-    tw: 250,
-    buildingsCount: 140,
-    slopeSeed: i,
-  })
-  const l0Key = `${x0},${z0}`
+const writeEdits = (core, words) =>
+  wasmView(Int32Array, core.memory, core.edits_room(words.length), words.length).set(words)
 
-  wL0(workerCore, l0Key, l0Pack, x0, z0, 10)
-  wL1(workerCore, l1Key, l1Pack, l1x0, l1z0, 160)
-  mL0(mainCore, l0Key, l0Pack, x0, z0, 10)
-  mL1(mainCore, l1Key, l1Pack, l1x0, l1z0, 160)
-  mvL0(moverCore, l0Key, l0Pack, x0, z0, 10)
-  mvL1(moverCore, l1Key, l1Pack, l1x0, l1z0, 160)
+const toldScratch = createToldScratch()
+function readMoverEdits(n, edits) {
+  const out = wasmView(Uint32Array, moverCore.memory, moverCore.bodies_words(), n)
+  for (const { runs, box, boxes: boxed } of readInto(out, toldScratch).edits) {
+    edits.push(boxed ? boxes(runs, box) : rows(runs, box))
+  }
+}
 
-  const cx = x0 + 1250
-  const cz = z0 + 1250
-  const g = workerCore.ground_at(cx, cz)
+const traffic = []
+function spawnCar(x, y, z) {
+  const w = 42, h = 14, d = 20
+  const cells = new Int32Array(w * h * d)
+  for (let iy = 1; iy < h - 1; iy++) {
+    for (let iz = 1; iz < d - 1; iz++) {
+      for (let ix = 1; ix < w - 1; ix++) {
+        if (iy <= 5 || (ix >= 10 && ix <= 30 && iy <= 11)) cells[ix + w * (iz + d * iy)] = 10 | (30 << 8)
+      }
+    }
+  }
+  writeEdits(moverCore, cells)
+  moverCore.living_spawn(w, h, d, x, y, z, 0)
+  const id = moverCore.living_last()
+  const motor = Float32Array.of(
+    0, 0.85, 220, 260, 0.55, 0, 0, 0, 1, 0, 1,
+    8, 1, 3, 5, 1, 0, 8, 1, 16, 5, 1, 0, 33, 1, 3, 5, 0, 1, 33, 1, 16, 5, 0, 1,
+  )
+  wasmView(Float32Array, moverCore.memory, moverCore.edits_room(motor.length), motor.length).set(motor)
+  moverCore.living_motor(id, motor.length)
+  return id
+}
+
+let playerCar
+for (let i = 0; i <= STEPS; i++) {
+  const [cx, cz] = sfRelease ? sfAt(i * 500) : [ORIGIN_X + i * 500, ORIGIN_Z + Math.round(1300 * Math.sin(i * Math.PI / 40))]
+  const beforeLoad = [mb(mainCore), mb(moverCore)]
+  loadMain(cx, cz)
+  loadMover(cx, cz)
+  if (i % 5 === 0) loadWorker(cx, cz)
+  const afterLoad = [mb(mainCore), mb(moverCore)]
+
+  const g = mainCore.ground_at(cx, cz)
   const sx = Math.floor(cx / 64)
   const sy = Math.floor(g / 64)
   const sz = Math.floor(cz / 64)
@@ -325,46 +411,68 @@ for (let i = 0; i < TILES; i++) {
     cx - 18, cx + 18, g + 4, cz + 2, 3,
     cx - 12, cx + 12, g + 5, cz + 3, 4,
   ]
-  const wep = workerCore.edits_room(workerEdits.length)
-  wasmView(Int32Array, workerCore.memory, wep, workerEdits.length).set(workerEdits)
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      workerCore.make_sector(sx + dx, sy, sz + dz, 0)
+  if (i % 5 === 0) {
+    const wep = workerCore.edits_room(workerEdits.length)
+    wasmView(Int32Array, workerCore.memory, wep, workerEdits.length).set(workerEdits)
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        workerCore.make_sector(sx + dx, sy, sz + dz, 0)
+      }
     }
-  }
-  for (const lod of [1, 2, 3]) {
-    for (let dz = 0; dz <= 1; dz++) {
-      for (let dx = 0; dx <= 1; dx++) {
-        workerCore.make_sector((sx >> lod) + dx, sy >> lod, (sz >> lod) + dz, lod)
+    for (const lod of [1, 2, 3]) {
+      for (let dz = 0; dz <= 1; dz++) {
+        for (let dx = 0; dx <= 1; dx++) {
+          workerCore.make_sector((sx >> lod) + dx, sy >> lod, (sz >> lod) + dz, lod)
+        }
       }
     }
   }
 
-  // Main: merge_rows + regrow + street edit + sliced nav_upkeep + world_solid_box.
-  const mep = mainCore.edits_room(workerEdits.length)
-  wasmView(Int32Array, mainCore.memory, mep, workerEdits.length).set(workerEdits)
-  mainCore.merge_rows(1, cx - 256, cx + 256, cz - 256, cz + 256)
-  mainCore.world_regrow(x0 - 96, z0 - 96, x0 + L0_SPAN + 96, z0 + L0_SPAN + 96)
+  // Play the mover's edit stream back into page Ground as physics-bridge does. A building
+  // strike adds rubble as well as a crater, so the page bakes edited cells around the same damage.
   mainCore.world_set_focus(cx, cz)
-  const navEdit = [0, cx, g + 8, cz, 14, 0]
-  const nep = mainCore.edits_room(navEdit.length)
-  wasmView(Int32Array, mainCore.memory, nep, navEdit.length).set(navEdit)
-  mainCore.world_edit(-1)
-  for (let s = 0; s < 14; s++) navDone += mainCore.nav_upkeep(cx, cz, 4, 262144)
-  mainCore.world_solid_box(cx - 24, g - 4, cz - 24, cx + 24, g + 24, cz + 24)
-
-  // Mover: regrow + periodic blasts + physics steps + collision box queries.
-  moverCore.world_regrow(x0 - 96, z0 - 96, x0 + L0_SPAN + 96, z0 + L0_SPAN + 96)
   moverCore.world_set_focus(cx, cz)
-  if (i % 3 === 0) {
-    moverCore.bodies_blast(cx, g + 8, cz, 14, -1, 0)
-    for (let s = 0; s < 12; s++) moverCore.bodies_advance(1 / 60)
+  playerCar ??= spawnCar(cx, g + 5, cz)
+  moverCore.living_place(playerCar, cx, g + 5, cz, 0, 0, 0, 1)
+  moverCore.living_drive(playerCar, 1, 0, 0, 0, 0)
+  if (i % 2 === 0) {
+    traffic.push(spawnCar(cx + 90, g + 5, cz + 35), spawnCar(cx - 60, g + 5, cz - 35))
+    while (traffic.length > 8) moverCore.living_vanish(traffic.shift())
   }
-  moverCore.world_solid_box(cx - 32, g - 4, cz - 32, cx + 32, g + 24, cz + 32)
+  const edits = []
+  mainCore.nav_flow_clear()
+  if (i % 2 === 0) {
+    const roof = moverCore.feet_at(cx, cz)
+    const y = Math.min(Math.max(g + 8, roof - 10), g + 65)
+    edits.push(ball(cx, y, cz, 18, 0))
+    mainCore.nav_flow_add_threat(cx, y, cz, 350)
+    readMoverEdits(moverCore.bodies_blast(cx, y, cz, 18, -1, 1), edits)
+  }
+  for (let frame = 0; frame < 20; frame++) {
+    readMoverEdits(moverCore.bodies_advance(1 / 60), edits)
+    const x = cx + frame * 20
+    navDone += mainCore.nav_upkeep(x, cz, i % 4 === 0 ? 4 : 1, 16000)
+  }
+  if (i % 2 === 0) mainCore.nav_flow_build()
+  for (const edit of edits) {
+    writeEdits(mainCore, edit.words)
+    mainCore.world_edit(-1)
+  }
+  const words = stream(edits)
+  if (words.length > 0 && words.length <= 80_000) {
+    writeEdits(mainCore, words)
+    mainCore.merge_rows(1, cx - 256, cx + 256, cz - 256, cz + 256)
+  }
+  mainCore.world_solid_box(cx - 24, g - 4, cz - 24, 2, 24, 14, 24)
+  moverCore.world_solid_box(cx - 32, g - 4, cz - 32, 2, 32, 14, 32)
 
-  // Record samples after 1.0 km (4 tiles) warmup so initial cache fill does not mask persistent drift.
-  if (i >= 4) {
-    const km = (i - 4) * 0.25
+  // Measure the high-water mark after the first 500 m of driving.
+  if (probe && (mb(mainCore) !== beforeLoad[0] || mb(moverCore) !== beforeLoad[1])) {
+    const stats = (c) => [0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15].map((n) => Math.round(c.core_mem_stat(n) / (n === 0 ? 1 : 1024)))
+    console.log(i, beforeLoad, afterLoad, [mb(mainCore), mb(moverCore)], stats(mainCore), stats(moverCore), mainCore.nav_tile_count())
+  }
+  if (i >= WARMUP) {
+    const km = i * 0.05
     const wm = mb(workerCore)
     const mm = mb(mainCore)
     const mvm = mb(moverCore)
@@ -396,16 +504,16 @@ console.log(
   `  mover : ${mvSamples[0].mb.toFixed(2)} -> ${mvEnd.toFixed(2)} MB (slope ${mvSlope.toFixed(3)} MB/km)`,
 )
 console.log(
-  `  TOTAL : ${totalStart.toFixed(2)} -> ${totalEnd.toFixed(2)} MB (slope ${totalSlope.toFixed(3)} MB/km over 5.0 km)`,
+  `  TOTAL : ${totalStart.toFixed(2)} -> ${totalEnd.toFixed(2)} MB (slope ${totalSlope.toFixed(3)} MB/km over 4.5 km after warmup)`,
 )
 
 check(wSlope <= 1.0, `worker steady-state slope <= 1.0 MB/km (got ${wSlope.toFixed(3)} MB/km)`)
 check(wEnd <= 32.0, `worker end linear memory <= 32.0 MB with fine_cells(1) + edits (got ${wEnd.toFixed(2)} MB)`)
-check(mSlope <= 1.5, `main steady-state slope <= 1.5 MB/km (got ${mSlope.toFixed(3)} MB/km)`)
-check(mEnd <= 40.0, `main end linear memory <= 40.0 MB after car smooth mesh + nav_upkeep (got ${mEnd.toFixed(2)} MB)`)
+check(mSlope <= 1.0, `main steady-state slope <= 1.0 MB/km (got ${mSlope.toFixed(3)} MB/km)`)
+check(mEnd <= 40.0, `main end linear memory <= 40.0 MB after edited nav upkeep (got ${mEnd.toFixed(2)} MB)`)
 check(navDone > 0, `main nav_upkeep finished tiles over the drive (${navDone})`)
 check(mainCore.nav_tile_count() <= 128, `main phone nav tile count <= 128 (got ${mainCore.nav_tile_count()})`)
-check(mvSlope <= 2.0, `mover steady-state slope <= 2.0 MB/km (got ${mvSlope.toFixed(3)} MB/km)`)
+check(mvSlope <= 1.0, `mover steady-state slope <= 1.0 MB/km (got ${mvSlope.toFixed(3)} MB/km)`)
 check(
   totalSlope <= 3.0,
   `combined wasmCore steady-state slope <= 3.0 MB/km vs <= 5.0 MB/km #544 budget (got ${totalSlope.toFixed(3)} MB/km)`,

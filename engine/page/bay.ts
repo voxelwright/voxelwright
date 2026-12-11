@@ -2221,7 +2221,7 @@ function scheduleMainTake(core: Core, body: TileBuffer | null, pace: boolean, st
 }
 
 /** What each core holds: a tile by level and place, when it was last wanted, and its coming. */
-interface Held { level: number; x0: number; z0: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
+interface Held { level: number; x0: number; z0: number; gstep: number; used: number; /** When it was last wanted, ms since 1970. */ seen: number; came: Promise<boolean>; failed?: boolean; /** Whether it has come (as a pack or as water). */ ready?: boolean; /** Whether `take` loaded a non-sea pack into the core. */ took?: boolean; /** How many asks wait on it now: such a tile is never let go. */ waiters?: number }
 const held = new WeakMap<object, Map<string, Held>>()
 let clock = 0
 
@@ -2271,7 +2271,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           .sort((a, b) => a[1].used - b[1].used)
         for (let over = curCount + neededNew - keep[level]; over > 0 && dropCand.length; over--) {
           const [k, t] = dropCand.shift()!
-          evict(core, mine, k, t, gstep)
+          evict(core, mine, k, t)
         }
       }
     }
@@ -2287,7 +2287,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     if (!t && !own.get(core)?.has(key) && spare(core, mine) >= most && !roomIn(core, mine, stamp)) { why ??= 'full'; continue }
     if (!t) {
       const got = owns ? acquireTile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
-      const entry: Held = { level, x0: tx * size, z0: tz * size, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
+      const entry: Held = { level, x0: tx * size, z0: tz * size, gstep, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
       let fetchedOk = false
@@ -2340,22 +2340,52 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     wanted.push(t)
   }
   let late = false
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     if (within === undefined) await Promise.all(coming)
-    else await Promise.race([Promise.all(coming), new Promise((r) => setTimeout(() => { late = true; r(null) }, within))])
-  } finally { if (pins) pins.push(...wanted); else unpin(wanted) }
+    else await Promise.race([Promise.all(coming), new Promise((r) => { timer = setTimeout(() => { late = true; r(null) }, within) })])
+  } finally {
+    clearTimeout(timer)
+    if (pins) pins.push(...wanted); else unpin(wanted)
+  }
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
   why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
-  // Let go of the longest unwanted of this level, never one wanted since this ask began, waited on, or owned (#330).
-  const same = [...mine].filter(([k, t]) => t.level === level && t.used < stamp && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
-  for (let over = [...mine.values()].filter((t) => t.level === level).length - keep[level]; over > 0 && same.length; over--) {
-    const [key, t] = same.shift()!
-    evict(core, mine, key, t, gstep)
-  }
+  trimCoreTiles(core, mine, level, keep[level], stamp)
   return why
 }
 /** Tiles `ground` was given `pins` for are waited on no longer. */
 export const unpin = (pins: object[]) => { for (const t of pins as Held[]) t.waiters = (t.waiters ?? 1) - 1 }
+
+/** Load and pin just the fine tiles a placement probe reads. Each place gets its own readiness result. */
+export async function withGroundAt<T>(
+  core: object, places: readonly { x: number; z: number }[], radius: number, within: number,
+  read: (ready: readonly boolean[]) => T,
+): Promise<T> {
+  const pins: object[] = []
+  try {
+    const ready = await Promise.all(places.map(async ({ x, z }) => {
+      try {
+        return (await ground(core, x - radius, z - radius, x + radius + 1, z + radius + 1, 1, within, pins, 'staged')) === null
+      } catch {
+        return false
+      }
+    }))
+    return read(ready)
+  } finally {
+    unpin(pins)
+    const mine = held.get(core)
+    if (mine) trimCoreTiles(core, mine, 0, (owns ? HOLD.pageKeep : toldKeep)[0])
+  }
+}
+
+/** Let go of the oldest unpinned tiles over the budget. After an ordinary load, keep its own and newer tiles. */
+function trimCoreTiles(core: object, mine: Map<string, Held>, level: number, keep: number, before = Infinity): void {
+  let count = 0
+  for (const t of mine.values()) if (t.level === level) count++
+  if (count <= keep) return
+  const oldest = [...mine].filter(([k, t]) => t.level === level && t.used < before && free(core, k, t)).sort((a, b) => a[1].used - b[1].used)
+  for (const [key, tile] of oldest.slice(0, count - keep)) evict(core, mine, key, tile)
+}
 /** How many tiles a core holds (or is waiting for) that are not its own ground. */
 const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(core); let n = 0; for (const key of mine.keys()) if (!keys?.has(key)) n++; return n }
 /**
@@ -2365,21 +2395,19 @@ const spare = (core: object, mine: Map<string, Held>) => { const keys = own.get(
  */
 const free = (core: object, key: string, t: Held) => !t.waiters && !own.get(core)?.has(key)
 /** Evicts a tile from `mine` and drops its WASM pack synchronously if ready, or deferred only if no newer entry reloaded `key` (#330, #398). */
-const evict = (core: object, mine: Map<string, Held>, key: string, t: Held, gstep: number) => {
+const evict = (core: object, mine: Map<string, Held>, key: string, t: Held) => {
   mine.delete(key)
   if (resting.get(key) === Infinity) resting.delete(key)
-  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, gstep) }
-  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, gstep) })
+  if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, t.gstep) }
+  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, t.gstep) })
 }
-/** Lets go of a tile: from the core once it has come. */
-const letGo = (core: object, mine: Map<string, Held>, key: string, t: Held) => { evict(core, mine, key, t, (toldLevels[t.level] ?? LEVELS[t.level]).gstep) }
 /** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
   const now = Date.now()
   let oldest: [string, Held] | null = null
   for (const e of mine) if (free(core, e[0], e[1]) && e[1].used < stamp && now - e[1].seen > 2000 && (!oldest || e[1].seen < oldest[1].seen)) oldest = e
   if (!oldest) return false
-  letGo(core, mine, ...oldest)
+  evict(core, mine, ...oldest)
   return true
 }
 /** Whether a core holds, now, every tile a box needs (has come, as a pack or as water): what is answered there is the place's. Counts as wanting them. */
@@ -2417,7 +2445,7 @@ export const underfoot = (core: object, x: number, z: number): Promise<boolean> 
 export function forget(core: object, ms: number): number {
   const mine = held.get(core), before = Date.now() - ms
   let n = 0
-  if (mine) for (const [key, t] of [...mine]) if (t.seen < before && free(core, key, t)) { letGo(core, mine, key, t); n++ }
+  if (mine) for (const [key, t] of [...mine]) if (t.seen < before && free(core, key, t)) { evict(core, mine, key, t); n++ }
   return n
 }
 /** How many finest tiles are a core's own ground (`owning`), and how many it holds beyond them. */

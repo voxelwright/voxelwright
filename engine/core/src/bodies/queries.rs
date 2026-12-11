@@ -719,6 +719,17 @@ impl Ground {
         self.boxes.iter().any(|(a, b)| (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]))
     }
 
+    /// Vertical reach of retained edits indexed in this sector column. Nav derives its scan bounds
+    /// here even if no tile was cached when the edits arrived, or if the cached tile was evicted.
+    pub(crate) fn column_edit_y(&self, sx: i32, sz: i32) -> Option<(i32, i32)> {
+        self.col_edits.get(&[sx, sz])?.iter()
+            .map(|&i| {
+                let (lo, hi) = self.boxes[i as usize];
+                (lo[1], hi[1])
+            })
+            .reduce(|(lo, hi), (y0, y1)| (lo.min(y0), hi.max(y1)))
+    }
+
     #[cfg(test)]
     pub(crate) fn kept_count(&self) -> usize {
         self.kept.len()

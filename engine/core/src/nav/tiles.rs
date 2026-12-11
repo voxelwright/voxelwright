@@ -5,10 +5,9 @@ use crate::bodies::Mix;
 use crate::nav::heightfield::{
     DIR_NEG_X, DIR_NEG_Z, DIR_OFFSETS, DIR_POS_X, DIR_POS_Z, MOVE_CLIMB, MOVE_DROP, MOVE_NONE,
     MOVE_VAULT, MOVE_WALK, NAV_STEP, NavSpan, SPAN_RUBBLE, SpanEdge, TILE_CELLS, TILE_COL_COUNT,
-    TILE_COLS, TileExtract, GAP_PROBE_CELLS, RawHeightfield, SECTOR_CELLS, VoxelSource, classify_transition, col_center, col_index,
+    TILE_COLS, TileBuffers, TileExtract, GAP_PROBE_CELLS, RawHeightfield, SECTOR_CELLS, VoxelSource, classify_transition, col_center, col_index,
     move_allowed, opposite_dir, world_to_col, world_to_tile,
 };
-use crate::tree::Kind;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::cmp::Reverse;
 use std::hash::BuildHasherDefault;
@@ -25,8 +24,6 @@ pub const MAX_CACHED_TILES: usize = 512;
 const MAX_DIRTY_SPAN: i32 = 48;
 /// Maximum vertical height above a cached tile's highest walkable span where an edit can still affect navigation.
 const MAX_EDIT_ABOVE_SPAN: i32 = 96;
-/// Cap on remembered per-tile edit Y-bounds so long sessions never leak map entries.
-const MAX_EDIT_Y_ENTRIES: usize = 2048;
 
 /// Directed cross-tile portal endpoint stored on a tile's boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,16 +302,13 @@ pub struct TileCache {
     pub tiles: NavMap<TileKey, NavTile>,
     dirty_queue: Vec<TileKey>,
     dirty_set: NavSet<TileKey>,
-    /// Recorded edit `(min_y, max_y)` bounds per tile so vertical scans always include deep craters & skybridges.
-    edit_y_bounds: NavMap<TileKey, (i32, i32)>,
     /// Up to two pinned tiles (e.g., start & goal during `find_path`) immune to cache eviction.
     pinned: [Option<TileKey>; 2],
     generation: u32,
     /// The tile `upkeep` is baking a slice at a time, if any.
     pending: Option<PendingBake>,
-    /// Reusable `Region::cells` backing buffer passed between edited tile bakes to eliminate 1.5–2.5 MB
-    /// `dlmalloc` allocation churn across frames (#544).
-    reusable_region_cells: Vec<Kind>,
+    /// Shared scratch for edited tile bakes, one full slab plus packed scan data.
+    buffers: TileBuffers,
     /// Cells examined by the last `upkeep` call (for its bound's check).
     pub last_upkeep_cells: i64,
 }
@@ -331,11 +325,10 @@ impl TileCache {
             tiles: NavMap::default(),
             dirty_queue: Vec::new(),
             dirty_set: NavSet::default(),
-            edit_y_bounds: NavMap::default(),
             pinned: [None; 2],
             generation: 0,
             pending: None,
-            reusable_region_cells: Vec::new(),
+            buffers: TileBuffers::default(),
             last_upkeep_cells: 0,
         }
     }
@@ -344,18 +337,17 @@ impl TileCache {
         self.tiles.clear();
         self.dirty_queue.clear();
         self.dirty_set.clear();
-        self.edit_y_bounds.clear();
         self.pinned = [None; 2];
         self.generation = 0;
         self.pending = None;
-        self.reusable_region_cells = Vec::new();
+        self.buffers = TileBuffers::default();
         self.last_upkeep_cells = 0;
     }
 
     #[inline]
-    fn return_region_buf(&mut self, buf: Vec<Kind>) {
-        if buf.capacity() > self.reusable_region_cells.capacity() {
-            self.reusable_region_cells = buf;
+    fn return_buffers(&mut self, buf: TileBuffers) {
+        if buf.heap_bytes() > self.buffers.heap_bytes() {
+            self.buffers = buf;
         }
     }
 
@@ -391,17 +383,12 @@ impl TileCache {
         self.tiles.get(&key)
     }
 
-    #[inline]
-    pub fn edit_y_for(&self, key: TileKey) -> Option<(i32, i32)> {
-        self.edit_y_bounds.get(&key).copied()
-    }
-
     /// Marks already-cached nav tiles intersecting world fine-cell box `[lo..hi)` dirty, including
     /// a 1-tile border margin so cross-tile portals stay consistent. Unbaked cold tiles are never
     /// queued (they bake fresh when first needed), and edits strictly far above a tile's highest
     /// walkable span skip invalidation until falling debris actually reaches walkable elevation.
     pub fn mark_dirty_box(&mut self, lo: [i32; 3], hi: [i32; 3]) {
-        if lo[0] >= hi[0] || lo[2] >= hi[2] {
+        if (self.tiles.is_empty() && self.pending.is_none()) || lo[0] >= hi[0] || lo[2] >= hi[2] {
             return;
         }
         let raw_tx0 = world_to_tile(lo[0]);
@@ -451,9 +438,6 @@ impl TileCache {
                 .collect();
             for key in keys {
                 self.push_dirty(key);
-                if record_y {
-                    self.merge_edit_y(key, lo[1], hi[1]);
-                }
             }
             return;
         }
@@ -461,7 +445,6 @@ impl TileCache {
         for tz in tz0..=tz1 {
             for tx in tx0..=tx1 {
                 let key = (tx, tz);
-                let in_core = tx >= raw_tx0 && tx <= raw_tx1 && tz >= raw_tz0 && tz <= raw_tz1;
                 if let Some(tile) = self.tiles.get(&key) {
                     if record_y
                         && tile.max_span_y != i32::MIN
@@ -470,9 +453,6 @@ impl TileCache {
                         continue;
                     }
                     self.push_dirty(key);
-                }
-                if record_y && in_core && self.edit_y_bounds.len() < MAX_EDIT_Y_ENTRIES {
-                    self.merge_edit_y(key, lo[1], hi[1]);
                 }
             }
         }
@@ -485,38 +465,26 @@ impl TileCache {
         }
     }
 
-    #[inline]
-    fn merge_edit_y(&mut self, key: TileKey, y0: i32, y1: i32) {
-        self.edit_y_bounds
-            .entry(key)
-            .and_modify(|(lo, hi)| {
-                *lo = (*lo).min(y0);
-                *hi = (*hi).max(y1);
-            })
-            .or_insert((y0, y1));
-    }
-
     /// Rebuilds one tile from `src`, segments regions, and updates cross-tile portals with existing neighbors.
     pub fn bake_tile<S: VoxelSource>(&mut self, src: &mut S, tx: i32, tz: i32) {
         let key = (tx, tz);
         if self.pending.as_ref().is_some_and(|p| p.key == key) {
             if let Some(mut p) = self.pending.take() {
                 if let Some(mut e) = p.extract.take() {
-                    let buf = e.take_region_buf();
-                    self.return_region_buf(buf);
+                    let buf = e.take_buffers();
+                    self.return_buffers(buf);
                 }
             }
         }
         self.dirty_set.remove(&key);
 
-        let edit_y = self.edit_y_for(key);
-        let buf = std::mem::take(&mut self.reusable_region_cells);
-        let mut e = TileExtract::new_with_buf(src, tx, tz, edit_y, buf);
+        let buf = std::mem::take(&mut self.buffers);
+        let mut e = TileExtract::new_with_buf(src, tx, tz, None, buf);
         let mut budget = i64::MAX;
         e.step(src, &mut budget);
-        let returned = e.take_region_buf();
+        let returned = e.take_buffers();
         let raw = e.finish();
-        self.return_region_buf(returned);
+        self.return_buffers(returned);
         let mut tile = assemble_tile(raw);
         self.generation = self.generation.wrapping_add(1).max(1);
         tile.generation = self.generation;
@@ -621,8 +589,8 @@ impl TileCache {
             // Baked out of band (or evicted) since it began: nothing left to do.
             if (p.rebake && !self.dirty_set.contains(&key)) || (!p.rebake && self.tiles.contains_key(&key)) {
                 if let Some(mut e) = p.extract.take() {
-                    let buf = e.take_region_buf();
-                    self.return_region_buf(buf);
+                    let buf = e.take_buffers();
+                    self.return_buffers(buf);
                 }
                 self.pending = None;
                 return false;
@@ -633,14 +601,14 @@ impl TileCache {
                 let prev_buf = p
                     .extract
                     .take()
-                    .map(|mut e| e.take_region_buf())
-                    .filter(|v| v.capacity() > 0)
-                    .unwrap_or_else(|| std::mem::take(&mut self.reusable_region_cells));
+                    .map(|mut e| e.take_buffers())
+                    .filter(|v| v.heap_bytes() > 0)
+                    .unwrap_or_else(|| std::mem::take(&mut self.buffers));
                 p.extract = Some(TileExtract::new_with_buf(
                     src,
                     key.0,
                     key.1,
-                    self.edit_y_bounds.get(&key).copied(),
+                    None,
                     prev_buf,
                 ));
                 p.tile = None;
@@ -655,12 +623,12 @@ impl TileCache {
                 }
                 PendingStage::Finish => {
                     let mut e = p.extract.take().expect("pending extract");
-                    let buf = e.take_region_buf();
+                    let buf = e.take_buffers();
                     let raw = e.finish();
                     *left -= (raw.spans.len() + raw.edges.len()) as i64;
                     p.tile = Some(assemble_tile(raw));
                     p.stage = PendingStage::Border(0);
-                    self.return_region_buf(buf);
+                    self.return_buffers(buf);
                 }
                 PendingStage::Border(dir) => {
                     let (dx, dz) = DIR_OFFSETS[dir as usize];
@@ -847,35 +815,63 @@ impl TileCache {
     }
 
     fn evict_furthest(&mut self, keep_tx: i32, keep_tz: i32) {
-        let target = MAX_CACHED_TILES - MAX_CACHED_TILES / 8;
+        self.trim_to(keep_tx, keep_tz, MAX_CACHED_TILES, MAX_CACHED_TILES - MAX_CACHED_TILES / 8, -1);
+    }
+
+    /// Before a phone warms the new neighborhood, discard old work that no longer serves the eye.
+    pub(crate) fn keep_around(&mut self, tx: i32, tz: i32, radius: u32) {
+        let outside = |(x, z): TileKey| x.abs_diff(tx) > radius || z.abs_diff(tz) > radius;
+        if self.pending.as_ref().is_some_and(|p| outside(p.key) && !self.is_pinned(p.key)) {
+            if let Some(mut extract) = self.pending.take().and_then(|p| p.extract) {
+                self.return_buffers(extract.take_buffers());
+            }
+        }
+        let old: Vec<_> = self.tiles.keys().copied().filter(|&key| outside(key) && !self.is_pinned(key)).collect();
+        for key in old {
+            self.evict_tile(key);
+        }
+    }
+
+    /// Eviction removes queued work as well as cached tiles and their portal links.
+    pub(crate) fn trim_to(&mut self, keep_tx: i32, keep_tz: i32, cap: usize, target: usize, protect_d2: i64) {
+        if self.tiles.len() <= cap {
+            return;
+        }
         let mut entries: Vec<(TileKey, i64)> = self
             .tiles
             .keys()
             .filter(|&&key| !self.is_pinned(key))
             .map(|&(tx, tz)| {
-                let dx = (tx - keep_tx) as i64;
-                let dz = (tz - keep_tz) as i64;
+                let dx = tx as i64 - keep_tx as i64;
+                let dz = tz as i64 - keep_tz as i64;
                 ((tx, tz), dx * dx + dz * dz)
             })
             .collect();
         entries.sort_unstable_by_key(|&(_, d2)| std::cmp::Reverse(d2));
         let drop_n = self.tiles.len().saturating_sub(target);
-        for &(key, _) in entries.iter().take(drop_n) {
-            self.tiles.remove(&key);
-            self.dirty_set.remove(&key);
-            for dir in 0..4u8 {
-                let (dx, dz) = DIR_OFFSETS[dir as usize];
-                let nkey = (key.0 + dx, key.1 + dz);
-                if let Some(n) = self.tiles.get_mut(&nkey) {
-                    let opp = opposite_dir(dir);
-                    n.portals.retain(|p| p.neighbor_tile != key);
-                    n.border_links[opp as usize].clear();
-                    n.abstract_dirty = true;
-                }
+        for &(key, d2) in entries.iter().take(drop_n) {
+            if d2 <= protect_d2 {
+                break;
             }
+            self.evict_tile(key);
         }
         if !self.dirty_queue.is_empty() {
             self.dirty_queue.retain(|k| self.dirty_set.contains(k));
+        }
+    }
+
+    fn evict_tile(&mut self, key: TileKey) {
+        self.tiles.remove(&key);
+        self.dirty_set.remove(&key);
+        for dir in 0..4u8 {
+            let (dx, dz) = DIR_OFFSETS[dir as usize];
+            let nkey = (key.0 + dx, key.1 + dz);
+            if let Some(n) = self.tiles.get_mut(&nkey) {
+                let opp = opposite_dir(dir);
+                n.portals.retain(|p| p.neighbor_tile != key);
+                n.border_links[opp as usize].clear();
+                n.abstract_dirty = true;
+            }
         }
     }
 }

@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, STREAM, lists, share, silent } from '../bay.ts'
+import { BAY, STREAM, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -1007,7 +1007,6 @@ export interface PersonShadowDeps {
   readonly mainBudget: { readonly tier: number; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly core: Pick<Core, 'world_kind' | 'feet_at'>
   readonly getInner: () => object
-  readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly world: Pick<World, 'done' | 'onCoreReverted'>
   readonly folk: People
   readonly takenOff: Set<number>
@@ -1069,7 +1068,6 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     mainBudget,
     core,
     getInner,
-    nearMain,
     world,
     folk,
     takenOff,
@@ -1219,7 +1217,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   const openedAt = [pose.x, pose.y, pose.z], moved = () => Math.hypot(pose.x - openedAt[0], pose.y - openedAt[1], pose.z - openedAt[2]) > 0.05
   const settle = async (told: unknown): Promise<void> => {
     settling = true
-    const [{ LENS, said, stand }, within] = await Promise.all([import('../arrival.ts'), lists()])
+    const [{ LENS, STAND_REACH, said, stand }, within] = await Promise.all([import('../arrival.ts'), lists()])
     const host = said(told), own = said(LOCAL?.meet ?? LOCAL?.arrive)
     if (!own) return arrived('eye')
     // A host that names no place sends the realm's own arrival (serve.mjs `groundWord`): the first view's eye, no place to stand.
@@ -1227,14 +1225,28 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     const named = host && within(host.x, host.z) && !(landing && Math.hypot(host.x - landing.x, host.z - landing.z) < 1) ? host : null
     const middles = named ? [named, own] : [own]
     for (const m of middles) { mover.postMessage({ bay: [m.x, m.z] } as never); shadow?.postMessage({ bay: [m.x, m.z] } as never) }
-    await Promise.race([Promise.all(middles.map((m) => nearMain(getInner(), m.x, m.z))), new Promise((r) => setTimeout(r, 20_000))])
     // A moment for where everyone already here stands to be heard; and the first view, if it is up, left.
     await new Promise((r) => setTimeout(r, 800))
     while (first && !first.engaged && arrival.state === 'waiting') await new Promise((r) => setTimeout(r, 200))
     if (arrival.state !== 'waiting') return
     if (moved()) return arrived('moved')
-    const found = stand({ host: named, own, spot: joined!.spot, others: others?.standing() ?? [], ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) } })
-    if (!found) return arrived('eye')
+    const inner = getInner()
+    const placement = await withGroundAt(inner, middles, STAND_REACH, 20_000, (ready) => {
+      if (getInner() !== inner || moved()) return null
+      const found = stand({
+        host: named && ready[0] ? named : null,
+        own: ready[ready.length - 1] ? own : null,
+        spot: joined!.spot, others: others?.standing() ?? [],
+        ground: { within, feet: (x, z) => core.feet_at(Math.round(x), Math.round(z)), kind: (x, y, z) => core.world_kind(Math.floor(x), Math.floor(y), Math.floor(z)) },
+      })
+      if (!found) return null
+      const [x, , z] = found.at
+      const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100
+      return { found, ax, az, ay: core.feet_at(Math.round(ax), Math.round(az)) }
+    })
+    if (moved()) return arrived('moved')
+    if (!placement) return arrived('eye')
+    const { found, ax, ay, az } = placement
     const [x, f, z] = found.at
     shadow?.postMessage({ bay: [x, z] } as never)
     jumpEye({ x: x / M, y: (f + 18.5) / M, z: z / M, yaw: found.yaw, pitch: found.pitch })
@@ -1251,7 +1263,6 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     // Where it rides turns on the look itself (person.ts `behindAt`), so the two are found together, from the feet;
     // not from where the eye is this frame, which may be on its way there still (the look then fell 10.4 or 11.4 m
     // ahead by which frame it was).
-    const ax = x + Math.sin(found.yaw) * 100, az = z - Math.cos(found.yaw) * 100, ay = core.feet_at(Math.round(ax), Math.round(az))
     if (Number.isFinite(ay)) {
       let pitch = found.pitch
       for (let i = 0; i < 8; i++) { const eye = behindAt([x, f, z], found.yaw, pitch); pitch = Math.max(-0.6, Math.min(0.05, Math.atan2(ay - eye[1], Math.hypot(ax - eye[0], az - eye[2])))) }

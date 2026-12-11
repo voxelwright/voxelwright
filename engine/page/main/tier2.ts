@@ -463,7 +463,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 6. Player body, shadow core worker, shared presence & settlement.
   personShadow = createPersonShadow({
-    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, nearMain, world, folk, takenOff,
+    query, canvas, far, mover, mainBudget: MAIN_BUDGET, core, getInner, world, folk, takenOff,
     controls, over, pose, march, first, joined, report, isLost: () => deviceLoss.isLost(),
     getResetInProgress: () => slots.isResetInProgress(), wakeBodies: () => { if (!far) wake() },
     getAlive: () => alive, getTelemetry: () => slots.telemetry, jumpEye, setFov: (v) => { camera.fov = v },
@@ -922,7 +922,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   }
   racingBoot = await initRacingBoot({
     features: racingFeatures, alive, me, march, pacing, controls, over, world, marine, device,
-    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, nearMain, getInner,
+    sceneFormat: gpu.sceneFormat, studioWanted, far, core, pose, mover, getInner,
     getShadow: () => personShadow.shadow, getPillars: () => cs.pillars, getEars: () => pipelines.ears,
     getStreetLife: () => streetKept?.streetLife ?? null, getPoliceFeat: () => playFeat?.police ?? null,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), make, registerStudio,

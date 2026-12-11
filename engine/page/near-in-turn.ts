@@ -9,35 +9,37 @@ type Load = (core: object, x: number, z: number) => Promise<boolean>
  * one waiting, since nobody needs where the eye was.
  */
 export function nearInTurn(load: Load) {
-  type Job = { c: object; x: number; z: number; follow: boolean; waiters: Array<(ok: boolean) => void> }
-  const waiting: Job[] = []
-  let running = false
-  const run = async () => {
-    running = true
+  type Job = { x: number; z: number; follow: boolean; waiters: Array<(ok: boolean) => void> }
+  type Queue = { waiting: Job[]; running: boolean }
+  const queues = new WeakMap<object, Queue>()
+  const run = async (c: object, queue: Queue) => {
+    queue.running = true
     try {
-      for (let job = waiting.shift(); job; job = waiting.shift()) {
+      for (let job = queue.waiting.shift(); job; job = queue.waiting.shift()) {
         let ok = false
         try {
-          ok = await load(job.c, job.x, job.z)
+          ok = await load(c, job.x, job.z)
         } catch {
           ok = false
         }
         for (const w of job.waiters) w(ok)
       }
     } finally {
-      running = false
+      queue.running = false
     }
   }
   return (c: object, x: number, z: number, follow = false): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
-      const same = waiting.find((j) => j.c === c && j.follow === follow && (follow || (j.x === x && j.z === z)))
+      let queue = queues.get(c)
+      if (!queue) queues.set(c, queue = { waiting: [], running: false })
+      const same = queue.waiting.find((j) => j.follow === follow && (follow || (j.x === x && j.z === z)))
       if (same) {
         same.x = x
         same.z = z
         same.waiters.push(resolve)
       } else {
-        waiting.push({ c, x, z, follow, waiters: [resolve] })
+        queue.waiting.push({ x, z, follow, waiters: [resolve] })
       }
-      if (!running) void run()
+      if (!queue.running) void run(c, queue)
     })
 }

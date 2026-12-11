@@ -643,39 +643,9 @@ fn trim_phone_nav_tiles(i: &mut Instance, fx: f32, fz: f32) {
     if !i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
         return;
     }
-    let tiles = &mut i.nav.cache.tiles;
-    if tiles.len() <= PHONE_NAV_TILES_CAP {
-        return;
-    }
-    let keep_tx = nav::heightfield::world_to_tile(fx.floor() as i32);
-    let keep_tz = nav::heightfield::world_to_tile(fz.floor() as i32);
-    let mut entries: Vec<(nav::tiles::TileKey, i64)> = tiles
-        .keys()
-        .map(|&(tx, tz)| {
-            let dx = (tx - keep_tx) as i64;
-            let dz = (tz - keep_tz) as i64;
-            ((tx, tz), dx * dx + dz * dz)
-        })
-        .collect();
-    entries.sort_unstable_by_key(|&(_, d2)| std::cmp::Reverse(d2));
-    let drop_n = tiles.len().saturating_sub(PHONE_NAV_TILES_TARGET);
-    for &(key, d2) in entries.iter().take(drop_n) {
-        // Never evict tiles inside the active radius-5 neighborhood (~32 m).
-        if d2 <= 25 {
-            break;
-        }
-        tiles.remove(&key);
-        for dir in 0..4u8 {
-            let (dx, dz) = nav::heightfield::DIR_OFFSETS[dir as usize];
-            let nkey = (key.0 + dx, key.1 + dz);
-            if let Some(n) = tiles.get_mut(&nkey) {
-                let opp = nav::heightfield::opposite_dir(dir);
-                n.portals.retain(|p| p.neighbor_tile != key);
-                n.border_links[opp as usize].clear();
-                n.abstract_dirty = true;
-            }
-        }
-    }
+    let tx = nav::heightfield::world_to_tile(fx.floor() as i32);
+    let tz = nav::heightfield::world_to_tile(fz.floor() as i32);
+    i.nav.cache.trim_to(tx, tz, PHONE_NAV_TILES_CAP, PHONE_NAV_TILES_TARGET, 25);
 }
 
 /// Enforces a bounded `Ground::edits` payload budget on `Tier::Phone` without changing `edits.len()` or `ours`/index
@@ -1370,6 +1340,7 @@ pub extern "C" fn world_memory_budget(keeps: usize) {
 pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_fires: usize) {
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
+        bay::reuse_packs(tier == bodies::Tier::Phone);
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
         i.budget = Some((tier, clamped, max_bodies, max_fires));
@@ -3605,7 +3576,13 @@ pub extern "C" fn nav_rebake_budget(fx: f32, fz: f32, max_tiles: usize) -> usize
 pub extern "C" fn nav_upkeep(fx: f32, fz: f32, radius_tiles: i32, budget_cells: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         if fx.is_finite() && fz.is_finite() {
-            i.last_focus_xz = Some([fx.floor() as i32, fz.floor() as i32]);
+            let [x, z] = [fx.floor() as i32, fz.floor() as i32];
+            i.last_focus_xz = Some([x, z]);
+            if i.budget.is_some_and(|(tier, ..)| tier == bodies::Tier::Phone) {
+                let tile = nav::heightfield::world_to_tile;
+                // Keep the panic-flow window and a margin beyond the walking neighborhood.
+                i.nav.cache.keep_around(tile(x), tile(z), (radius_tiles.clamp(0, 16) as u32 + 1).max(8));
+            }
         }
         let (finer, keep_limit, budget) = (i.scratch.finer, i.keep_limit, i.budget);
         let bodies = i.bodies.get_or_insert_with(|| make_bodies(finer, keep_limit, budget));
@@ -6608,7 +6585,7 @@ mod tests {
         let origin = (nav::heightfield::world_to_tile(32), nav::heightfield::world_to_tile(32));
         INSTANCE.with_borrow(|i| {
             assert!(i.nav.cache.get(origin).is_none(), "the drive should have evicted the origin tile");
-            assert!(i.nav.cache.edit_y_for(origin).is_some(), "an evicted tile's next bake still needs its edit bounds");
+            assert!(i.bodies.as_ref().unwrap().ground.column_edit_y(origin.0, origin.1).is_some(), "the next bake still sees the retained edit after eviction");
         });
 
         // 4. Desktop tier must NOT prune edits.

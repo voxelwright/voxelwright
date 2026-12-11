@@ -21,6 +21,8 @@ use std::cell::{Cell, RefCell};
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
+    static REUSE_PACKS: Cell<bool> = const { Cell::new(false) };
+    static SPARE_PACKS: RefCell<Vec<Pack>> = const { RefCell::new(Vec::new()) };
     static PACK_GEN: Cell<u32> = const { Cell::new(1) };
     static ROOM: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static COOKED: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -911,6 +913,7 @@ impl PatchIndex {
     }
 }
 
+#[derive(Default)]
 struct Pack {
     /// The ground: a sample every `gstep` cells, `gw` a side, the first at (`gx0`, `gz0`).
     gstep: i32,
@@ -1078,32 +1081,69 @@ pub fn came() -> Option<([i32; 2], [i32; 2], i32)> {
     CAME.take()
 }
 
+impl Pack {
+    fn heap_bytes(&self) -> usize {
+        self.ground.capacity() * 2
+            + self.top.capacity() * 2
+            + self.class.capacity()
+            + self.tint.capacity()
+            + self.under_leaf_road.capacity()
+            + self.walls.capacity() * 2
+            + self.buildings.capacity() * std::mem::size_of::<Building>()
+            + self.verts.capacity() * 12
+            + self.edge_len.capacity() * 4
+            + self.trunks.capacity() * 16
+            + self.near.heap_bytes()
+            + self.stems.heap_bytes()
+            + self.fixtures.capacity() * 32
+            + self.fixtures_near.heap_bytes()
+            + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
+            + self.restored_sidewalk.capacity() * 8
+            + self.lows.capacity() * 2
+            + self.highs.capacity() * 2
+            + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
+            + self.roof_boxes.capacity() * std::mem::size_of::<RoofBox>()
+    }
+}
+
 /// Number of packs currently held and their approximate heap footprint in bytes (#255 diagnostics).
 pub fn packs_mem() -> (usize, usize) {
-    PACKS.with_borrow(|packs| {
-        let mut bytes = 0usize;
-        for p in packs {
-            bytes += p.ground.capacity() * 2
-                + p.top.capacity() * 2
-                + p.class.capacity()
-                + p.tint.capacity()
-                + p.under_leaf_road.capacity()
-                + p.walls.capacity() * 2
-                + p.buildings.capacity() * std::mem::size_of::<Building>()
-                + p.verts.capacity() * 12
-                + p.edge_len.capacity() * 4
-                + p.trunks.capacity() * 16
-                + p.near.heap_bytes()
-                + p.stems.heap_bytes()
-                + p.fixtures.capacity() * 32
-                + p.fixtures_near.heap_bytes()
-                + p.restored_sidewalk.capacity() * 8
-                + p.lows.capacity() * 2
-                + p.highs.capacity() * 2
-                + p.roofs.capacity() * std::mem::size_of::<FittedRoof>()
-                + p.roof_boxes.capacity() * std::mem::size_of::<RoofBox>();
+    PACKS.with_borrow(|packs| (packs.len(), packs.iter().map(Pack::heap_bytes).sum()))
+}
+
+/// Phone page and mover replace their fine and medium tiles in small batches. Reuse their heap allocations
+/// in the cooked reader so large rasters never have to find fresh contiguous space between small world objects.
+pub fn reuse_packs(on: bool) {
+    REUSE_PACKS.set(on);
+    if !on {
+        SPARE_PACKS.with_borrow_mut(Vec::clear);
+    }
+}
+
+fn recycle_pack(pack: Pack) {
+    if !REUSE_PACKS.get() {
+        return;
+    }
+    const MAX_PACKS: usize = 2;
+    const MAX_BYTES: usize = 4 << 20;
+    SPARE_PACKS.with_borrow_mut(|pool| {
+        // A burst on a diagonal crosses two tile edges. Keep the most recent chunks within a fixed allowance.
+        let bytes = pack.heap_bytes();
+        if bytes > MAX_BYTES {
+            return;
         }
-        (packs.len(), bytes)
+        while pool.len() == MAX_PACKS || pool.iter().map(Pack::heap_bytes).sum::<usize>() + bytes > MAX_BYTES {
+            pool.remove(0);
+        }
+        pool.push(pack);
+    });
+}
+
+fn spare_pack(gstep: i32, gw: i32, tw: i32) -> Pack {
+    SPARE_PACKS.with_borrow_mut(|pool| {
+        pool.iter().rposition(|p| (p.gstep, p.gw, p.tw) == (gstep, gw, tw))
+            .map(|at| pool.swap_remove(at))
+            .unwrap_or_default()
     })
 }
 
@@ -1126,7 +1166,8 @@ pub fn extra_mem_bytes() -> usize {
             + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
     });
     let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
-    room + cooked + heroes + marks + kerbs + sector_cols + caches
+    let spare = SPARE_PACKS.with_borrow(|p| p.iter().map(Pack::heap_bytes).sum::<usize>());
+    room + cooked + heroes + marks + kerbs + sector_cols + caches + spare
 }
 
 /// Makes the world the Bay's before any pack has come: packs come and go as the eye moves (the page's bay.ts),
@@ -1140,7 +1181,9 @@ pub fn begin() {
 /// packs are held after. The world stays the Bay's.
 pub fn drop(x0: i32, z0: i32, gstep: i32) -> i32 {
     let held = PACKS.with_borrow_mut(|p| {
-        p.retain(|p| (p.gx0, p.gz0, p.gstep) != (x0, z0, gstep));
+        if let Some(at) = p.iter().position(|p| (p.gx0, p.gz0, p.gstep) == (x0, z0, gstep)) {
+            recycle_pack(p.remove(at));
+        }
         p.len() as i32
     });
     bump_gen();
@@ -1165,6 +1208,7 @@ pub fn least_step(size: i32) -> i32 {
 /// Lets every pack go: the world is the town's again.
 pub fn clear() {
     PACKS.with_borrow_mut(|p| p.clear());
+    SPARE_PACKS.with_borrow_mut(Vec::clear);
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
     BRIDGES.with_borrow_mut(|b| *b = Bridges::default());
     BRIDGES_LOADED.set(false);
@@ -1350,6 +1394,18 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
     debug_assert_eq!(out.len(), total);
 }
 
+#[inline]
+fn reset_vec<T>(v: &mut Vec<T>, len: usize) {
+    v.clear();
+    v.reserve_exact(len);
+}
+
+#[inline]
+fn refill<T>(v: &mut Vec<T>, values: impl ExactSizeIterator<Item = T>) {
+    reset_vec(v, values.len());
+    v.extend(values);
+}
+
 fn read_bayc(b: &[u8]) -> Option<Pack> {
     if b.len() < 128 || b.len() > 256 << 20 {
         return None;
@@ -1438,19 +1494,23 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     };
     let u32_at = |p: &[u8], o: usize| u32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
     let i32_at = |p: &[u8], o: usize| i32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
-    let read_u32s = |bytes: &[u8]| -> Vec<u32> {
-        bytes.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
-    };
-    let read_i16s = |bytes: &[u8]| -> Vec<i16> {
-        bytes.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect()
-    };
+    let mut pack = spare_pack(gstep, gw, tw);
+    pack.gstep = gstep;
+    pack.gw = gw;
+    pack.gx0 = gx0;
+    pack.gz0 = gz0;
+    pack.tstep = tstep;
+    pack.tw = tw;
+    pack.tx0 = tx0;
+    pack.tz0 = tz0;
+    pack.pw = pw;
+    pack.bw = bw;
 
-    let restored_sidewalk: Vec<u64> = take(n_restored.checked_mul(8)?)?
+    refill(&mut pack.restored_sidewalk, take(n_restored.checked_mul(8)?)?
         .chunks_exact(8)
-        .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]))
-        .collect();
+        .map(|w| u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]])));
     let bldg_bytes = take(n_buildings.checked_mul(56)?)?;
-    let mut buildings = Vec::with_capacity(n_buildings);
+    reset_vec(&mut pack.buildings, n_buildings);
     for c in bldg_bytes.chunks_exact(56) {
         let first = u32_at(c, 0) as usize;
         let count = u32_at(c, 4) as usize;
@@ -1462,7 +1522,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         let storey = i32_at(c, 16);
         let module = i32_at(c, 20);
         let flags = u32_at(c, 24);
-        buildings.push(Building {
+        pack.buildings.push(Building {
             first,
             count,
             wall: (wt & 0xffff) as Kind,
@@ -1482,13 +1542,13 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         });
     }
     let sb_bytes = take(n_skybridges.checked_mul(44)?)?;
-    let mut skybridges = Vec::with_capacity(n_skybridges);
+    reset_vec(&mut pack.skybridges, n_skybridges);
     for c in sb_bytes.chunks_exact(44) {
         let bldg = u32_at(c, 0) as usize;
         if bldg >= n_buildings {
             return None;
         }
-        skybridges.push(Skybridge {
+        pack.skybridges.push(Skybridge {
             bldg,
             ax: f32::from_bits(u32_at(c, 4)),
             az: f32::from_bits(u32_at(c, 8)),
@@ -1500,30 +1560,27 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
             high: [i32_at(c, 36), i32_at(c, 40)],
         });
     }
-    let verts: Vec<[i32; 3]> = take(n_verts.checked_mul(12)?)?
+    refill(&mut pack.verts, take(n_verts.checked_mul(12)?)?
         .chunks_exact(12)
-        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)])
-        .collect();
-    let edge_len: Vec<f32> = take(n_verts.checked_mul(4)?)?
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8)]));
+    refill(&mut pack.edge_len, take(n_verts.checked_mul(4)?)?
         .chunks_exact(4)
-        .map(|w| f32::from_bits(u32_at(w, 0)))
-        .collect();
-    let trunks: Vec<[i32; 4]> = take(n_trunks.checked_mul(16)?)?
+        .map(|w| f32::from_bits(u32_at(w, 0))));
+    refill(&mut pack.trunks, take(n_trunks.checked_mul(16)?)?
         .chunks_exact(16)
-        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)])
-        .collect();
-    let fixtures: Vec<[i32; 8]> = take(n_fixtures.checked_mul(32)?)?
+        .map(|v| [i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12)]));
+    refill(&mut pack.fixtures, take(n_fixtures.checked_mul(32)?)?
         .chunks_exact(32)
         .map(|v| [
             i32_at(v, 0), i32_at(v, 4), i32_at(v, 8), i32_at(v, 12),
             i32_at(v, 16), i32_at(v, 20), i32_at(v, 24), i32_at(v, 28),
-        ])
-        .collect();
-    let read_csr = |off_b: &[u8], dat_b: &[u8], max_val: usize| -> Option<PatchIndex> {
-        let offsets = read_u32s(off_b);
-        let data = read_u32s(dat_b);
+        ]));
+    let read_csr = |index: &mut PatchIndex, off_b: &[u8], dat_b: &[u8], max_val: usize| -> Option<()> {
+        refill(&mut index.offsets, off_b.chunks_exact(4).map(|w| u32_at(w, 0)));
+        refill(&mut index.data, dat_b.chunks_exact(4).map(|w| u32_at(w, 0)));
+        let PatchIndex { offsets, data } = index;
         if offsets.is_empty() && data.is_empty() {
-            return Some(PatchIndex::default());
+            return Some(());
         }
         if offsets.len() != pcells + 1 || offsets[0] != 0 || offsets[pcells] as usize != data.len() {
             return None;
@@ -1531,47 +1588,43 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         if offsets.windows(2).any(|w| w[0] > w[1]) || data.iter().any(|&v| v as usize >= max_val) {
             return None;
         }
-        Some(PatchIndex { offsets, data })
+        Some(())
     };
-    let near = read_csr(take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
-    let stems = read_csr(take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
-    let fixtures_near = read_csr(take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
-    let ground = read_i16s(take(n_ground.checked_mul(2)?)?);
-    let top = read_i16s(take(n_samples.checked_mul(2)?)?);
-    let mut walls: Vec<u16> = take(n_walls.checked_mul(2)?)?
+    read_csr(&mut pack.near, take(n_near_off.checked_mul(4)?)?, take(n_near_dat.checked_mul(4)?)?, n_buildings)?;
+    read_csr(&mut pack.stems, take(n_stems_off.checked_mul(4)?)?, take(n_stems_dat.checked_mul(4)?)?, n_trunks)?;
+    read_csr(&mut pack.fixtures_near, take(n_fix_off.checked_mul(4)?)?, take(n_fix_dat.checked_mul(4)?)?, n_fixtures)?;
+    let read_i16s = |out: &mut Vec<i16>, bytes: &[u8]| {
+        refill(out, bytes.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])));
+    };
+    read_i16s(&mut pack.ground, take(n_ground.checked_mul(2)?)?);
+    read_i16s(&mut pack.top, take(n_samples.checked_mul(2)?)?);
+    let style_c = is_style_c();
+    refill(&mut pack.walls, take(n_walls.checked_mul(2)?)?
         .chunks_exact(2)
-        .map(|w| u16::from_le_bytes([w[0], w[1]]))
-        .collect();
-    if is_style_c() {
-        walls.iter_mut().for_each(|w| *w = style_c_boost(*w));
+        .map(|w| {
+            let kind = u16::from_le_bytes([w[0], w[1]]);
+            if style_c { style_c_boost(kind) } else { kind }
+        }));
+    if n_lows > 0 {
+        read_i16s(&mut pack.lows, take(n_lows.checked_mul(2)?)?);
+        read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
-    let (lows, highs) = if n_lows > 0 {
-        (read_i16s(take(n_lows.checked_mul(2)?)?), read_i16s(take(n_lows.checked_mul(2)?)?))
-    } else {
-        (Vec::new(), Vec::new())
-    };
-    let class = take(n_samples)?.to_vec();
-    let tint = take(n_samples)?.to_vec();
-    let under_leaf_road = take(n_under_leaf)?.to_vec();
+    refill(&mut pack.class, take(n_samples)?.iter().copied());
+    refill(&mut pack.tint, take(n_samples)?.iter().copied());
+    refill(&mut pack.under_leaf_road, take(n_under_leaf)?.iter().copied());
     let roofs_bytes = take(n_roofs.checked_mul(FITTED_ROOF_BAYC_BYTES)?)?;
-    let mut roofs = Vec::with_capacity(n_roofs);
+    reset_vec(&mut pack.roofs, n_roofs);
     for c in roofs_bytes.chunks_exact(FITTED_ROOF_BAYC_BYTES) {
-        roofs.push(roofs::read_fitted_roof_bayc(c, n_roof_boxes)?);
+        pack.roofs.push(roofs::read_fitted_roof_bayc(c, n_roof_boxes)?);
     }
     let boxes_bytes = take(n_roof_boxes.checked_mul(ROOF_BOX_BAYC_BYTES)?)?;
-    let mut roof_boxes = Vec::with_capacity(n_roof_boxes);
+    reset_vec(&mut pack.roof_boxes, n_roof_boxes);
     for c in boxes_bytes.chunks_exact(ROOF_BOX_BAYC_BYTES) {
-        roof_boxes.push(roofs::read_roof_box_bayc(c)?);
+        pack.roof_boxes.push(roofs::read_roof_box_bayc(c)?);
     }
     if from != b.len() {
         return None;
     }
-    let mut pack = Pack {
-        gstep, gw, gx0, gz0, ground,
-        tstep, tw, tx0, tz0, top, class, tint, under_leaf_road, walls,
-        buildings, verts, edge_len, trunks, near, stems, fixtures, fixtures_near,
-        skybridges, restored_sidewalk, pw, lows, highs, bw, roofs, roof_boxes,
-    };
     if n_lows == 0 {
         fill_block_bounds(&mut pack);
     }
@@ -1581,8 +1634,10 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
 /// Computes per-6.4 m-block `[lows, highs]` from `ground` and `top` (shared by `read_bay1` and coarse `read_bayc`).
 fn fill_block_bounds(p: &mut Pack) {
     let bcells = (p.bw * p.bw) as usize;
-    p.lows = vec![i16::MAX; bcells];
-    p.highs = vec![i16::MIN; bcells];
+    reset_vec(&mut p.lows, bcells);
+    p.lows.resize(bcells, i16::MAX);
+    reset_vec(&mut p.highs, bcells);
+    p.highs.resize(bcells, i16::MIN);
     for j in 0..p.gw {
         for i in 0..p.gw {
             let g = p.ground[(j * p.gw + i) as usize];
