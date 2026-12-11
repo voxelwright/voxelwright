@@ -16,7 +16,8 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
+import { bindDrivingHudPrefs, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, finishTilesMarkup, limitFieldCh, pctText, SETTINGS_TABS, SLIDE_TOGGLE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
+import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
 
@@ -212,6 +213,7 @@ const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame f
 export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps === 0 ? 'display' : [30, 60, 120].includes(l.fps) ? String(l.fps) : null)
 /** The limit a key sets. */
 export const limitOfKey = (id: string): FpsLimit => (id === 'display' ? { fps: 0 } : { fps: Number(id) })
+const LIMIT_PLACEHOLDER = `${LIMIT_MIN} to ${LIMIT_MAX}`
 /** What the preset bank, Custom toggles, and FPS limit read as in the panel: one place for the markup, so checks read what the panel draws. */
 export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; toggles: string; limit: string } {
   return {
@@ -225,13 +227,13 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
           ${CUSTOM_TOGGLES.map((t) => `<label class="vx-toggle" title="${t.title}">
             <span class="r-title">${t.label}</span>
             <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
-            <span class="vx-switch"></span>
+            ${SLIDE_TOGGLE}
           </label>`).join('')}
         </div>`,
     limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="FPS limit">
           ${LIMIT_KEYS.map((k) => `<label${'wide' in k ? ' class="wide"' : ''} title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}
         </div>
-        <label class="limit-typed"><span>Or type a limit</span><input class="limit-fps" type="number" inputmode="numeric" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" placeholder="${LIMIT_MIN} to ${LIMIT_MAX}" aria-label="FPS limit, ${LIMIT_MIN} to ${LIMIT_MAX}"></label>
+        <label class="limit-typed"><span>Or type a limit</span><input class="limit-fps" type="number" inputmode="numeric" min="${LIMIT_MIN}" max="${LIMIT_MAX}" step="1" placeholder="${LIMIT_PLACEHOLDER}" style="--esc-limit-ch:${limitFieldCh(LIMIT_PLACEHOLDER)}" aria-label="FPS limit, ${LIMIT_MIN} to ${LIMIT_MAX}"></label>
         <p class="limit-hint">Matched to your display: drawing holds to a whole fraction of its refresh, at or under your limit.</p>`,
   }
 }
@@ -246,15 +248,8 @@ const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
 const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
 
-type TabId = 'world' | 'graphics' | 'screen' | 'controls' | 'comfort' | 'system'
-const TABS: readonly { id: TabId; label: string; shortLabel: string }[] = [
-  { id: 'world', label: 'World & Sky', shortLabel: 'World' },
-  { id: 'graphics', label: 'Graphics', shortLabel: 'Gfx' },
-  { id: 'screen', label: 'Screen', shortLabel: 'Screen' },
-  { id: 'controls', label: 'Controls', shortLabel: 'Keys' },
-  { id: 'comfort', label: 'Comfort', shortLabel: 'Comfort' },
-  { id: 'system', label: 'Audio & Sys', shortLabel: 'System' },
-]
+type TabId = SettingsTabId
+const TABS = SETTINGS_TABS
 
 const GROUP_LABELS: Record<ActionGroup, string> = {
   move: 'Movement',
@@ -1462,15 +1457,10 @@ html.riding #realm :is(.act, .held, .tools, .cues), html.riding #realm :is(.act,
 }
 `
 
-const sliderMarkup = (inputHtml: string, tone: 'amber' | 'cyan'): string =>
-  `<div class="esc-fader ${tone}"><span class="vx-slider"><div class="esc-fader-track" aria-hidden="true"><div class="esc-fader-fill"></div></div><div class="esc-fader-thumb" aria-hidden="true"></div>${inputHtml}</span></div>`
-
 const syncSliderVisual = (input: HTMLInputElement | null): void => {
   if (!input) return
-  const min = Number(input.min || 0), max = Number(input.max || 100), val = Number(input.value || 0)
-  const pct = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0
-  const host = input.closest<HTMLElement>('.esc-fader')
-  host?.style.setProperty('--fader-pct', pct.toFixed(4))
+  const pct = faderFraction(Number(input.value || 0), Number(input.min || 0), Number(input.max || 100))
+  input.closest<HTMLElement>('.esc-fader')?.style.setProperty('--fader-pct', pct.toFixed(4))
 }
 
 const isReducedMotion = (): boolean =>
@@ -1547,8 +1537,8 @@ export function realmControls(page: RealmPage) {
         <div class="esc-hdr">
           <div class="esc-title">
             <span>Voxelwright / <strong>Settings</strong></span>
-            <span class="esc-finish-pill">${FINISH_LABELS[currentFinish]}</span>
           </div>
+          <span class="esc-leds" aria-hidden="true"><i class="vx-led-pip power" data-on></i><i class="vx-led-pip busy"></i><i class="vx-vents"></i></span>
           <button class="vx-hw-key esc-close vx-hit-44" type="button" aria-label="Close settings" title="Close settings (Esc)">&times;</button>
         </div>
 
@@ -1559,7 +1549,7 @@ export function realmControls(page: RealmPage) {
 
         <div class="esc-body">
           <div class="esc-rail" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
-            ${TABS.map((t, idx) => `<button class="vx-hw-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${idx === 0 ? 'true' : 'false'}" tabindex="${idx === 0 ? '0' : '-1'}"><i class="esc-led" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`).join('')}
+            ${TABS.map((t, idx) => tabKeyMarkup(t, idx === 0)).join('')}
           </div>
 
           <div class="esc-panes vx-fade-y">
@@ -1576,8 +1566,7 @@ export function realmControls(page: RealmPage) {
                 <div class="esc-field-hdr"><h2>Time of day</h2></div>
                 <div class="esc-fader-row">
                   <div class="esc-fader-col">
-                    ${sliderMarkup('<input type="range" min="0" max="24" step="0.25" aria-label="Time of day">', 'amber')}
-                    <div class="ticks" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+                    ${faderMarkup('<input type="range" min="0" max="24" step="0.25" aria-label="Time of day">', faderMarks(0, 24, [0, 6, 12, 18, 24], clock))}
                   </div>
                   <output class="vx-oled" aria-live="off">12:00</output>
                 </div>
@@ -1638,14 +1627,14 @@ export function realmControls(page: RealmPage) {
                   <label class="vx-toggle res-auto" title="Draws fewer pixels when a view gets demanding, so the game stays smooth. With a low limit it steps in only when the frame rate slips.">
                     <span class="r-title">Dynamic resolution</span>
                     <input type="checkbox" role="switch" class="res-auto">
-                    <span class="vx-switch"></span>
+                    ${SLIDE_TOGGLE}
                   </label>
                   <div class="res-manual" hidden>
                     ${page.graphics.upscaler ? `<div class="vx-toggle-group res-presets" role="radiogroup" aria-label="Upscaling quality preset">
                       ${page.graphics.upscaler.presets.filter((p) => MANUAL_PRESETS.includes(p.id)).map((p) => `<label title="${p.label}"><input type="radio" name="realm-up-preset" value="${p.id}">${p.shortLabel}</label>`).join('')}
                     </div>` : ''}
                     <header class="sub"><h3>Resolution</h3><output class="vx-oled cyan res" aria-live="off"></output></header>
-                    ${sliderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', 'cyan')}
+                    ${faderMarkup('<input class="res" type="range" min="30" max="100" step="1" aria-label="Resolution, percent of the screen\'s pixels">', faderMarks(30, 100, [30, 50, 75, 100], pctText))}
                   </div>
                 </div>` : ''}
                 ${page.graphics.upscaler ? `<div class="res-upscale">
@@ -1656,17 +1645,19 @@ export function realmControls(page: RealmPage) {
                 </div>
                 <div class="res-sharpness">
                   <header class="sub"><h3>Sharpness</h3><output class="vx-oled cyan sharp" aria-live="off"></output></header>
-                  ${sliderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">', 'cyan')}
+                  ${faderMarkup('<input class="sharp" type="range" min="0" max="100" step="5" aria-label="Upscaling sharpness">')}
                 </div>` : ''}
                 ${page.graphics.motionBlur ? `<div class="blur-amount" title="Motion blur: smear what moves fast across a frame, as a camera's shutter does. 100% is the film shutter for the frame rate; 0 is off">
                   <header class="sub"><h3>Motion blur</h3><output class="vx-oled cyan blur" aria-live="off"></output></header>
-                  ${sliderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">', 'cyan')}
+                  ${faderMarkup('<input class="blur" type="range" min="0" max="100" step="5" aria-label="Motion blur strength, percent of the film shutter">')}
                 </div>` : ''}
                 ${page.graphics.resolution ? `<div class="fps-limit">
                   <header class="sub g"><h3>FPS limit</h3><output class="fps-here" aria-live="off"></output></header>
                   ${gfx.limit}
                 </div>` : ''}
               ` : '<p class="esc-sub-note">Screen controls are not available in this view.</p>'}
+              <hr class="vx-groove" aria-hidden="true">
+              ${drivingHudMarkup(loadSpeedUnit(), loadShowSpeedo())}
             </div>
 
             <!-- 4. CONTROLS -->
@@ -1676,21 +1667,21 @@ export function realmControls(page: RealmPage) {
                 <div class="aim-row">
                   <label class="aim-lbl" for="sens-num"><span>Sensitivity<small>m_yaw 0.022°</small></span></label>
                   <div class="aim-ctl">
-                    ${sliderMarkup(`<input class="sens-range" type="range" min="0.1" max="8" step="0.05" value="${initSensSlider}" aria-label="Mouse sensitivity">`, 'cyan')}
+                    ${faderMarkup(`<input class="sens-range" type="range" min="0.1" max="8" step="0.05" value="${initSensSlider}" aria-label="Mouse sensitivity">`)}
                     <input id="sens-num" class="sens-num esc-num" type="number" inputmode="decimal" min="0.05" max="20" step="any" value="${initSens}" aria-label="Mouse sensitivity value">
                   </div>
                 </div>
                 <div class="aim-row">
                   <label class="aim-lbl" for="zoom-sens-num"><span>Zoom ratio<small>Scoped FOV scale</small></span></label>
                   <div class="aim-ctl">
-                    ${sliderMarkup(`<input class="zoom-sens-range" type="range" min="0.2" max="2.5" step="0.05" value="${initZoomSlider}" aria-label="Zoom sensitivity ratio">`, 'cyan')}
+                    ${faderMarkup(`<input class="zoom-sens-range" type="range" min="0.2" max="2.5" step="0.05" value="${initZoomSlider}" aria-label="Zoom sensitivity ratio">`)}
                     <input id="zoom-sens-num" class="zoom-sens-num esc-num" type="number" inputmode="decimal" min="0.1" max="5" step="any" value="${initZoomSens}" aria-label="Zoom sensitivity ratio value">
                   </div>
                 </div>
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Hitmarkers (opt-in)</strong><small>Flash brief tick on confirmed hits (off by default)</small></span>
                   <input type="checkbox" role="switch" class="acc-hitmarkers"${shooterPrefs.combatHitmarkers ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
               </div>
               <div class="esc-field esc-experimental">
@@ -1698,12 +1689,12 @@ export function realmControls(page: RealmPage) {
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Experimental weapons &amp; tools</strong><small>Show Tennis, Grapple, Wand, and Torch in the weapon wheel</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-tools"${experimentalTools ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Behind-the-wheel camera</strong><small>Allow first-person driver’s seat view and CarPlay in landscape (off by default)</small></span>
                   <input type="checkbox" role="switch" class="acc-experimental-driver-cam"${experimentalDriverCam ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
               </div>
               <div class="bind-head">
@@ -1721,10 +1712,8 @@ export function realmControls(page: RealmPage) {
             <!-- 5. COMFORT -->
             <div class="esc-pane" id="esc-pane-comfort" role="tabpanel" aria-labelledby="esc-tab-comfort" hidden>
               <div class="esc-field">
-                <div class="esc-field-hdr"><h2>Hardware UI finish</h2></div>
-                <div class="fin-chips" role="group" aria-label="Hardware UI finish">
-                  ${UI_FINISHES.map((fin) => `<button class="fin-chip" type="button" data-finish="${fin}" aria-pressed="${fin === currentFinish ? 'true' : 'false'}"><i aria-hidden="true"></i><span>${FINISH_LABELS[fin]}</span></button>`).join('')}
-                </div>
+                <div class="esc-field-hdr"><h2>Hardware finish</h2></div>
+                ${finishTilesMarkup(currentFinish, FINISH_LABELS)}
               </div>
 
               <div class="esc-field">
@@ -1732,7 +1721,7 @@ export function realmControls(page: RealmPage) {
                   <h2>UI scale</h2>
                   <output class="vx-oled cyan ui-scale-out" aria-live="off">${scalePct}%</output>
                 </div>
-                ${sliderMarkup(`<input class="ui-scale" type="range" min="85" max="135" step="5" value="${scalePct}" aria-label="UI scale percentage">`, 'cyan')}
+                ${faderMarkup(`<input class="ui-scale" type="range" min="${UI_SCALE_MIN}" max="${UI_SCALE_MAX}" step="5" value="${scalePct}" aria-label="UI scale percentage">`, faderMarks(UI_SCALE_MIN, UI_SCALE_MAX, UI_SCALE_MARKS, pctText))}
               </div>
 
               <div class="esc-field">
@@ -1746,27 +1735,27 @@ export function realmControls(page: RealmPage) {
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Captions</strong><small>Show dialogue and audio cue captions</small></span>
                   <input type="checkbox" role="switch" class="acc-captions"${uiAccess.captions ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Reduced motion</strong><small>Remove springs &amp; transitions; keep 1:1 drag</small></span>
                   <input type="checkbox" role="switch" class="acc-motion"${uiAccess.reducedMotion ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Solid panels (reduce transparency)</strong><small>Opaque hardware frames without backdrop blur</small></span>
                   <input type="checkbox" role="switch" class="acc-solid"${uiAccess.reducedTransparency ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
                 <label class="vx-toggle">
                   <span class="esc-toggle-copy"><strong>Switch click SFX</strong><small>Tactile mechanical click on key presses</small></span>
                   <input type="checkbox" role="switch" class="acc-sfx"${uiAccess.clickSfx ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
                 <label class="vx-toggle acc-frame-row">
                   <span class="esc-toggle-copy"><strong>16:9 HUD</strong><small>On a wider screen, keep the map and keys near the middle</small></span>
                   <input type="checkbox" role="switch" class="acc-frame"${uiAccess.frame16x9 ? ' checked' : ''}>
-                  <span class="vx-switch"></span>
+                  ${SLIDE_TOGGLE}
                 </label>
               </div>
             </div>
@@ -1779,24 +1768,24 @@ export function realmControls(page: RealmPage) {
                   <label class="vx-toggle">
                     <span class="esc-toggle-copy"><strong>Mute audio</strong><small>Silence engine, SFX, music and streaming radio</small></span>
                     <input type="checkbox" role="switch" class="audio-mute"${initAudio.muted ? ' checked' : ''}>
-                    <span class="vx-switch"></span>
+                    ${SLIDE_TOGGLE}
                   </label>
                 </div>
                 <div class="esc-field-hdr audio-sub">
                   <h3>Master volume</h3>
                   <output class="vx-oled amber audio-master-out" aria-live="off">${initAudio.muted ? 'Muted' : `${Math.round(initAudio.master * 100)}%`}</output>
                 </div>
-                ${sliderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`, 'amber')}
+                ${faderMarkup(`<input class="audio-master" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.master * 100)}" aria-label="Master volume percentage">`)}
                 <div class="esc-field-hdr audio-sub">
                   <h3>Effects (SFX)</h3>
                   <output class="vx-oled cyan audio-sfx-out" aria-live="off">${Math.round(initAudio.sfx * 100)}%</output>
                 </div>
-                ${sliderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`, 'cyan')}
+                ${faderMarkup(`<input class="audio-sfx" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.sfx * 100)}" aria-label="Effects volume percentage">`)}
                 <div class="esc-field-hdr audio-sub">
                   <h3>Music &amp; radio</h3>
                   <output class="vx-oled cyan audio-music-out" aria-live="off">${Math.round(initAudio.music * 100)}%</output>
                 </div>
-                ${sliderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`, 'cyan')}
+                ${faderMarkup(`<input class="audio-music" type="range" min="0" max="100" step="1" value="${Math.round(initAudio.music * 100)}" aria-label="Music and radio volume percentage">`)}
               </div>
 
               ${page.engineSound ? `<div class="esc-field engine-snd">
@@ -1829,6 +1818,13 @@ export function realmControls(page: RealmPage) {
 
               <div class="sys-loader-slot"></div>
 
+              <!-- "Back to the view" (entry.ts, explore.ts) is put in the first ".sky .foot": this one, ahead of the footer, so the
+                   footer keeps its three utility keys and its action pair. -->
+              <div class="esc-field esc-view">
+                <div class="esc-field-hdr"><h2>View</h2></div>
+                <div class="foot esc-view-keys"></div>
+              </div>
+
               <div class="sys-danger">
                 <div class="esc-toggle-copy">
                   <strong>Reset world</strong>
@@ -1844,18 +1840,13 @@ export function realmControls(page: RealmPage) {
         </div>
 
         <div class="esc-foot">
-          <div class="esc-legend" aria-hidden="true">
-            <span><kbd>ESC</kbd> Close</span>
-            <span><kbd>&uarr;&darr;</kbd> Tabs</span>
-            <span><kbd>TAB</kbd> Focus</span>
-          </div>
           <div class="part acts" role="group" aria-label="Actions">
             <div class="foot">
-              ${page.report ? '<button class="vx-button report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report a bug</button>' : ''}
-              <button class="vx-button sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
-              ${page.recovery ? '<button class="vx-button esc-unstuck" type="button" hidden>Unstuck</button>' : ''}
-              <button class="vx-button vx-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="vx-hold-fill" aria-hidden="true"></span><span class="reset-lbl">Hold to reset world</span></button>
-              <button class="vx-button esc-resume" type="button" data-vx-kind="main" title="Resume play (Esc)">Resume</button>
+              ${page.recovery ? '<button class="vx-hw-key esc-util esc-unstuck" type="button" hidden title="Free yourself when stuck">Unstuck</button>' : ''}
+              ${page.report ? '<button class="vx-hw-key esc-util report" type="button" aria-haspopup="dialog" title="Report a bug or something that looks off (F8)">Report bug</button>' : ''}
+              <button class="vx-hw-key esc-util sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
+              <button class="vx-hw-key vx-hold esc-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="reset-lbl">Hold to reset world</span><span class="esc-hold-bar" aria-hidden="true"><span class="vx-hold-fill"></span></span></button>
+              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" title="Resume play (Esc)">Resume <kbd aria-hidden="true">Esc</kbd></button>
             </div>
           </div>
         </div>
@@ -1909,9 +1900,8 @@ export function realmControls(page: RealmPage) {
       toggle.checked = effect.checked
       toggle.disabled = effect.disabled
       toggle.addEventListener('change', () => effect.change?.(toggle.checked))
-      const sw = document.createElement('span')
-      sw.className = 'vx-switch'
-      label.append(copy, toggle, sw)
+      label.append(copy, toggle)
+      label.insertAdjacentHTML('beforeend', SLIDE_TOGGLE)
       postFxHost.append(label)
     }
   }
@@ -1929,7 +1919,6 @@ export function realmControls(page: RealmPage) {
   const backdrop = $<HTMLElement>('.esc-backdrop')
   const fold = $<HTMLButtonElement>('.fold')
   const panesScroll = $<HTMLElement>('.esc-panes')
-  const finishPill = $<HTMLElement>('.esc-finish-pill')
   const tabBtns = [...root.querySelectorAll<HTMLButtonElement>('.esc-tab')]
   const tabPanes = new Map<TabId, HTMLElement>(TABS.map((t) => [t.id, $<HTMLElement>(`#esc-pane-${t.id}`)]))
   const hourIn = $<HTMLInputElement>('#esc-pane-world input[type=range]')
@@ -1974,46 +1963,25 @@ export function realmControls(page: RealmPage) {
   // The kit's voxels, once the world is drawing: the page is plain until they come, and stays so with ?kit=plain.
   let kit: KitApi | null = null
 
-  // ── 6-tab navigation (0ms instant swap, Arrow keys + Home/End) ──
-  let activeTab: TabId = 'world'
-  panel.dataset.activeTab = activeTab
-  const selectTab = (id: TabId, focusTab = false) => {
-    cancelListening()
-    activeTab = id
-    panel.dataset.activeTab = id
-    for (const btn of tabBtns) {
-      const on = btn.dataset.tab === id
-      btn.setAttribute('aria-selected', String(on))
-      btn.tabIndex = on ? 0 : -1
-      if (on && focusTab) btn.focus()
-    }
-    for (const [paneId, pane] of tabPanes) pane.hidden = paneId !== id
-    panesScroll.scrollTop = 0
-    if (!panel.hidden && kit) {
-      const activePane = tabPanes.get(id)
-      if (activePane) {
-        for (const el of activePane.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch, .vx-button')) {
-          if (!el.closest('[hidden]')) kit.refresh?.(el)
-        }
+  // ── 6-tab rail (settings-console.ts): one tab selected, and it is the focused one, however the focus moved ──
+  panel.dataset.activeTab = 'world'
+  const rail = createTabRail<TabId>({
+    host: tabRail,
+    tabs: tabBtns,
+    panes: tabPanes,
+    order: TABS.map((t) => t.id),
+    initial: 'world',
+    onChange: (id) => {
+      cancelListening()
+      panel.dataset.activeTab = id
+      panesScroll.scrollTop = 0
+      if (panel.hidden || !kit) return
+      for (const el of tabPanes.get(id)?.querySelectorAll('.vx-toggle-group, .vx-button') ?? []) {
+        if (!el.closest('[hidden]')) kit.refresh?.(el)
       }
-    }
-  }
-  for (const btn of tabBtns) {
-    btn.addEventListener('click', () => selectTab(btn.dataset.tab as TabId))
-  }
-  tabRail.addEventListener('keydown', (e) => {
-    const idx = TABS.findIndex((t) => t.id === activeTab)
-    let next = -1
-    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') next = (idx + 1) % TABS.length
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') next = (idx - 1 + TABS.length) % TABS.length
-    else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = TABS.length - 1
-    if (next >= 0) {
-      e.preventDefault()
-      e.stopPropagation()
-      selectTab(TABS[next].id, true)
-    }
+    },
   })
+  const selectTab = (id: TabId, focusTab = false) => rail.select(id, focusTab)
 
   // ── Mouse sensitivity, zoom ratio & opt-in hitmarkers (CONTROLS tab) ──
   const sensRange = $<HTMLInputElement>('input.sens-range')
@@ -2032,7 +2000,6 @@ export function realmControls(page: RealmPage) {
     sensRange.value = String(Math.max(0.1, Math.min(8, clamped)))
     syncSliderVisual(sensRange)
     if (syncNum) sensNum.value = String(clamped)
-    kit?.refresh?.(sensRange.closest('.vx-slider')!)
   }
   const applyZoomSensitivity = (raw: number, syncNum: boolean) => {
     const clamped = clampZoomSensitivity(raw)
@@ -2040,7 +2007,6 @@ export function realmControls(page: RealmPage) {
     zoomSensRange.value = String(Math.max(0.2, Math.min(2.5, clamped)))
     syncSliderVisual(zoomSensRange)
     if (syncNum) zoomSensNum.value = String(clamped)
-    kit?.refresh?.(zoomSensRange.closest('.vx-slider')!)
   }
   sensRange.addEventListener('input', () => applySensitivity(Number(sensRange.value), true))
   sensNum.addEventListener('input', () => {
@@ -2252,7 +2218,7 @@ export function realmControls(page: RealmPage) {
     listeningId = null
     syncBindingsUi()
     if (say) setBindStatus(say)
-    if (prevBtn && !panel.hidden && activeTab === 'controls') prevBtn.focus()
+    if (prevBtn && !panel.hidden && rail.active === 'controls') prevBtn.focus()
   }
 
   for (const group of ACTION_GROUPS) {
@@ -2359,7 +2325,6 @@ export function realmControls(page: RealmPage) {
   const applyFinish = (fin: UiFinish) => {
     currentFinish = fin
     html.dataset.vxFinish = fin
-    finishPill.textContent = FINISH_LABELS[fin]
     for (const chip of finishChips) chip.setAttribute('aria-pressed', String(chip.dataset.finish === fin))
     try { save.prefs.setItem(UI_FINISH_PREF, fin) } catch { /* private mode */ }
     if (kit) {
@@ -2434,6 +2399,13 @@ export function realmControls(page: RealmPage) {
   accSolid.addEventListener('change', () => updateAccess({ reducedTransparency: accSolid.checked }))
   accSfx.addEventListener('change', () => updateAccess({ clickSfx: accSfx.checked }))
   accFrame.addEventListener('change', () => updateAccess({ frame16x9: accFrame.checked }))
+
+  // ── Driving HUD (SCREEN tab): speed units and the speedometer, saved by hud-shell.ts and live through HUD_PREFS_EVENT ──
+  bindDrivingHudPrefs({
+    units: [...root.querySelectorAll<HTMLInputElement>('input[name=realm-speed-unit]')],
+    show: $<HTMLInputElement>('input.hud-show-speedo'),
+    events: window,
+  })
 
   // ── Hold-to-confirm Reset world (linear clip-path 850ms, 200ms cancel snap-back, Space/Enter keyboard hold) ──
   const bindHoldReset = (btn: HTMLButtonElement) => {
@@ -2671,8 +2643,7 @@ export function realmControls(page: RealmPage) {
       for (const el of upPresets) el.checked = u?.preset === el.value
       for (const el of [resAuto, resIn, ...upPresets]) el.disabled = r.fixed
       if (!panel.hidden && kit) {
-        if (toggled) for (const el of resManual.querySelectorAll('.res-presets, .vx-slider')) kit.refresh?.(el)
-        if (custom) for (const el of featureToggles) { const sw = el.parentElement?.querySelector('.vx-switch'); if (sw) kit.refresh?.(sw) }
+        if (toggled) for (const el of resManual.querySelectorAll('.res-presets')) kit.refresh?.(el)
         kit.refresh?.(panel)
       }
     }
@@ -2681,7 +2652,7 @@ export function realmControls(page: RealmPage) {
       shownCustom = custom
       if (customBox) customBox.hidden = !custom
       if (custom && !panel.hidden && kit) {
-        for (const el of customBox?.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch') ?? []) if (!el.closest('[hidden]')) kit.refresh?.(el)
+        for (const el of customBox?.querySelectorAll('.vx-toggle-group') ?? []) if (!el.closest('[hidden]')) kit.refresh?.(el)
         kit.refresh?.(panel)
       }
     }
@@ -2694,7 +2665,6 @@ export function realmControls(page: RealmPage) {
           el.disabled = !u.available && el.value !== 'off'
         }
         showSharp(u.sharpness)
-        if (!panel.hidden && kit && sharpIn && !sharpIn.closest('[hidden]')) kit.refresh?.(sharpIn.closest('.vx-slider')!)
       }
     }
   }
@@ -2705,7 +2675,7 @@ export function realmControls(page: RealmPage) {
   for (const el of setupKeys) {
     el.addEventListener('change', () => {
       if (!el.checked) return
-      if (activeTab !== 'graphics') selectTab('graphics')
+      if (rail.active !== 'graphics') selectTab('graphics')
       const next = el.value as GraphicsSetup
       if (next === 'custom') {
         res?.set({ setup: next })
@@ -2722,7 +2692,7 @@ export function realmControls(page: RealmPage) {
     el.addEventListener('click', () => {
       const cur = res?.get()
       if (el.checked && (cur?.autoDetected || (cur?.chosen && cur.chosen !== el.value)) && cur.setup === el.value) {
-        if (activeTab !== 'graphics') selectTab('graphics')
+        if (rail.active !== 'graphics') selectTab('graphics')
         res?.set({ setup: el.value as GraphicsSetup })
         syncRes()
       }
@@ -2808,7 +2778,7 @@ export function realmControls(page: RealmPage) {
     }
     if (wasOpen !== isOpen) page.onSettings?.(isOpen)
     if (!on && kit) {
-      for (const el of panel.querySelectorAll('.vx-slider, .vx-toggle-group, .vx-switch')) if (!el.closest('[hidden]')) kit.refresh?.(el)
+      for (const el of panel.querySelectorAll('.vx-toggle-group')) if (!el.closest('[hidden]')) kit.refresh?.(el)
       kit.refresh?.(panel)
     }
   }
@@ -2819,7 +2789,7 @@ export function realmControls(page: RealmPage) {
   const firstControl = () => focusablesInPanel()[0] ?? null
   const opened = () => {
     folded(false)
-    const activeBtn = tabBtns.find((b) => b.dataset.tab === activeTab) ?? firstControl()
+    const activeBtn = tabBtns.find((b) => b.dataset.tab === rail.active) ?? firstControl()
     activeBtn?.focus({ focusVisible: true } as FocusOptions)
   }
   const putAway = () => {
@@ -2995,7 +2965,7 @@ export function realmControls(page: RealmPage) {
     const es = page.engineSound?.get() ?? ''
     if (es !== shownEngineSound) { shownEngineSound = es; for (const el of engineSounds) el.checked = el.value === es }
     const bl = page.graphics?.motionBlur?.get() ?? null
-    if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl); kit?.refresh?.(blurIn.closest('.vx-slider')!) }
+    if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl) }
     syncRes()
     const dark = mode?.showing === 'sf' ? page.march.day < 0.5 : h < 6.5 || h >= 18.5
     if (dark !== night) { night = dark; html.dataset.theme = dark ? 'dark' : 'light' }
