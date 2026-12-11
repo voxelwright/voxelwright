@@ -665,3 +665,198 @@ export interface ShooterTelemetry {
   readonly ads?: boolean
   readonly fovDeg?: number
 }
+
+// ── UI v1 foundation (#1328): speed units, speedometer, contextual health, top-centre event banner, edge margin ──
+
+/** The units the driving HUD shows speed in. Miles per hour by default (the city is San Francisco). */
+export type SpeedUnit = 'mph' | 'kmh'
+export const SPEED_UNIT_KEY = 'vw.speedUnit' as const
+export const DEFAULT_SPEED_UNIT: SpeedUnit = 'mph'
+export const SHOW_SPEEDO_KEY = 'vw.showSpeedo' as const
+export const DEFAULT_SHOW_SPEEDO = true
+
+/**
+ * Event on `window` after `saveSpeedUnit` or `saveShowSpeedo` changes a value, so the speedometer and the race HUD
+ * update live while Settings is open. Its `detail` is `{ speedUnit, showSpeedo }` as saved.
+ */
+export const HUD_PREFS_EVENT = 'vw-hud-prefs'
+
+function announceHudPrefs(storage: StorageLike | null): void {
+  if (typeof dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return
+  dispatchEvent(new CustomEvent(HUD_PREFS_EVENT, { detail: { speedUnit: loadSpeedUnit(storage), showSpeedo: loadShowSpeedo(storage) } }))
+}
+
+/** Metres per second to the chosen unit. */
+export const MS_TO_MPH = 2.236936292
+export const MS_TO_KMH = 3.6
+
+/** The player's speed unit: `'kmh'` only when exactly that was saved; anything else (missing, corrupt, blocked storage) is `'mph'`. */
+export function loadSpeedUnit(storage: StorageLike | null = save.prefs): SpeedUnit {
+  if (!storage) return DEFAULT_SPEED_UNIT
+  try {
+    return storage.getItem(SPEED_UNIT_KEY) === 'kmh' ? 'kmh' : DEFAULT_SPEED_UNIT
+  } catch {
+    return DEFAULT_SPEED_UNIT
+  }
+}
+
+export function saveSpeedUnit(unit: SpeedUnit, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  const next: SpeedUnit = unit === 'kmh' ? 'kmh' : 'mph'
+  const changed = loadSpeedUnit(storage) !== next
+  try {
+    storage.setItem(SPEED_UNIT_KEY, next)
+  } catch { return /* private mode: nothing changed, nothing to announce */ }
+  if (changed) announceHudPrefs(storage)
+}
+
+/** Whether the driving HUD shows its speedometer: on unless `'false'` was saved. */
+export function loadShowSpeedo(storage: StorageLike | null = save.prefs): boolean {
+  if (!storage) return DEFAULT_SHOW_SPEEDO
+  try {
+    return storage.getItem(SHOW_SPEEDO_KEY) !== 'false'
+  } catch {
+    return DEFAULT_SHOW_SPEEDO
+  }
+}
+
+export function saveShowSpeedo(show: boolean, storage: StorageLike | null = save.prefs): void {
+  if (!storage) return
+  const changed = loadShowSpeedo(storage) !== show
+  try {
+    storage.setItem(SHOW_SPEEDO_KEY, show ? 'true' : 'false')
+  } catch { return /* private mode: nothing changed, nothing to announce */ }
+  if (changed) announceHudPrefs(storage)
+}
+
+/** A speed in metres per second as the dial reads it: a whole, never negative number in `unit`. */
+export function speedInUnit(metresPerSecond: number, unit: SpeedUnit): number {
+  const ms = Number.isFinite(metresPerSecond) ? Math.abs(metresPerSecond) : 0
+  return Math.round(ms * (unit === 'kmh' ? MS_TO_KMH : MS_TO_MPH))
+}
+
+export function speedUnitLabel(unit: SpeedUnit): 'MPH' | 'KM/H' {
+  return unit === 'kmh' ? 'KM/H' : 'MPH'
+}
+
+/**
+ * How long the health bar stays up after the last moment it had a reason to be (a hit, or health below full), ms.
+ * The on-foot HUD is empty at rest: health shows only while it matters.
+ */
+export const HEALTH_LINGER_MS = 10_000
+
+/** True while health is below full or within `lingerMs` of the last hit or of returning to full. */
+export function healthVisible(healthFrac: number, msSinceHurt: number, lingerMs = HEALTH_LINGER_MS): boolean {
+  if (Number.isFinite(healthFrac) && healthFrac < 1) return true
+  return Number.isFinite(msSinceHurt) && msSinceHurt >= 0 && msSinceHurt < lingerMs
+}
+
+export interface HealthVisibility {
+  /** Feed the current health each frame (or on change); returns whether the bar shows. A drop counts as a hit. */
+  update(health: number, maxHealth: number, now: number): boolean
+  /** A hit that did not lower health (armour, god mode, a full-health graze) still shows the bar. */
+  hurt(now: number): void
+  /** Forget everything (respawn, new session): the bar hides until the next hit. */
+  reset(): void
+}
+
+/**
+ * Health-bar visibility over time: shown on any hit, while health is below full, and for {@link HEALTH_LINGER_MS}
+ * after the last of those; hidden otherwise. Invalid health (NaN, no maximum) reads as full, so bad data never
+ * pins the bar on screen.
+ */
+export function createHealthVisibility(lingerMs = HEALTH_LINGER_MS): HealthVisibility {
+  let lastHealth = Number.NaN
+  let hurtAt = Number.NEGATIVE_INFINITY
+  return {
+    update(health, maxHealth, now) {
+      const valid = Number.isFinite(health) && Number.isFinite(maxHealth) && maxHealth > 0
+      const frac = valid ? Math.max(0, Math.min(1, health / maxHealth)) : 1
+      // Below full, a drop, or the moment health is seen back at full: the linger counts from the latest of these.
+      const wasBelow = Number.isFinite(lastHealth) && lastHealth < maxHealth
+      if (valid && (frac < 1 || wasBelow || (Number.isFinite(lastHealth) && health < lastHealth))) hurtAt = now
+      if (valid) lastHealth = health
+      return healthVisible(frac, now - hurtAt, lingerMs)
+    },
+    hurt(now) { hurtAt = now },
+    reset() { lastHealth = Number.NaN; hurtAt = Number.NEGATIVE_INFINITY },
+  }
+}
+
+/**
+ * The top-centre `slot:event` banner (#1328): one slim chamfered hardware strip for mission beats, dispatch alerts
+ * and driving stunts, so they never stack or collide. `mission` is the amber-Vermilion headline; `stunt` is the
+ * green-teal driving read-out. A fill along its bottom edge shows progress or a timer running down.
+ * CSS: `.vx-event-banner` in engine/kit/css/hardware-v2.css.
+ */
+export type EventBannerTone = 'mission' | 'stunt'
+export const EVENT_BANNER_SLOT: HudSlot = 'event'
+export const EVENT_BANNER_TONES: readonly EventBannerTone[] = ['mission', 'stunt']
+
+export interface EventBannerSpec {
+  readonly tone: EventBannerTone
+  readonly headline: string
+  readonly detail?: string
+  /** 0..1 progress, shown as the bottom fill. Wins over the timer when both are given. */
+  readonly progress?: number
+  /** A countdown: the fill drains from full at `startedAt` to empty at `startedAt + durationMs`. */
+  readonly startedAt?: number
+  readonly durationMs?: number
+  readonly priority?: EventPriority
+}
+
+export interface EventBannerView {
+  readonly tone: EventBannerTone
+  readonly headline: string
+  readonly detail: string
+  /** 0..1 width of the bottom fill; null hides the fill. */
+  readonly fill: number | null
+  /** How a screen reader announces it: critical and high interrupt, the rest wait. */
+  readonly live: 'assertive' | 'polite'
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, v))
+
+/** What the banner shows at `now`. Pure: the DOM writer is {@link renderEventBanner}. */
+export function eventBannerView(spec: EventBannerSpec, now: number): EventBannerView {
+  const tone: EventBannerTone = spec.tone === 'stunt' ? 'stunt' : 'mission'
+  let fill: number | null = null
+  if (typeof spec.progress === 'number' && Number.isFinite(spec.progress)) fill = clamp01(spec.progress)
+  else if (typeof spec.startedAt === 'number' && typeof spec.durationMs === 'number' && spec.durationMs > 0 && Number.isFinite(spec.startedAt)) {
+    fill = clamp01(1 - (now - spec.startedAt) / spec.durationMs)
+  }
+  const p = spec.priority ?? 'normal'
+  return { tone, headline: spec.headline, detail: spec.detail ?? '', fill, live: p === 'critical' || p === 'high' ? 'assertive' : 'polite' }
+}
+
+/**
+ * Writes a banner view onto its element without rebuilding it (zero layout shift): `data-tone`, `--vx-banner-fill`,
+ * `data-fill` (absent when there is none), `aria-live`, and the text of `.vx-event-banner-title` / `-detail` children.
+ */
+export function renderEventBanner(el: HTMLElement, view: EventBannerView): void {
+  if (el.dataset.tone !== view.tone) el.dataset.tone = view.tone
+  if (el.getAttribute('aria-live') !== view.live) el.setAttribute('aria-live', view.live)
+  if (view.fill === null) {
+    if ('fill' in el.dataset) delete el.dataset.fill
+  } else {
+    if (!('fill' in el.dataset)) el.dataset.fill = ''
+    const fill = String(Math.round(view.fill * 1000) / 1000)
+    if (el.style.getPropertyValue('--vx-banner-fill') !== fill) el.style.setProperty('--vx-banner-fill', fill)
+  }
+  const title = el.querySelector<HTMLElement>('.vx-event-banner-title')
+  if (title && title.textContent !== view.headline) title.textContent = view.headline
+  const detail = el.querySelector<HTMLElement>('.vx-event-banner-detail')
+  if (detail && detail.textContent !== view.detail) detail.textContent = view.detail
+}
+
+/**
+ * How far HUD pieces stand from the screen's edges, in the zoomed HUD roots' own px (#1328): about half the old
+ * 14–18 px. Times the HUD scale it is ~13 px at 1080p and 9 px at 720p; phones keep the safe-area inset where it is
+ * larger. CSS: `--vx-hud-edge` and `--vx-hud-edge-top/right/bottom/left` in engine/kit/css/hardware-v2.css.
+ */
+export const HUD_EDGE_PX = 9
+
+/** The edge margin in screen px for a window, as `hudScaleFor` would zoom it. */
+export function hudEdgeScreenPx(width: number, height: number, uiScale = 1, fine = true): number {
+  return HUD_EDGE_PX * hudScaleFor(width, height, uiScale, fine)
+}

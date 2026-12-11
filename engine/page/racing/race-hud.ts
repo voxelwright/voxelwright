@@ -18,8 +18,10 @@
 
 import { ABILITY_NAMES, type AbilityKind } from './abilities.ts'
 import { HUD_REFLOW, mark } from '../pace-probe.ts'
+import { speedInUnit, speedUnitLabel, type SpeedUnit } from '../hud-shell.ts'
 
-export type SpeedUnit = 'mph' | 'kmh'
+/** The player's speed unit (hud-shell.ts owns it and its saved preference, `vw.speedUnit`). */
+export type { SpeedUnit }
 export type HeatStatus = 'clear' | 'evading' | 'busted' | 'cooldown'
 export type RacePhase = 'grid' | 'racing' | 'finished'
 export type DeltaTone = 'ahead' | 'behind' | 'even'
@@ -78,15 +80,14 @@ export const HEAT_NAMES: Record<Exclude<HeatStatus, 'clear'>, string> = { evadin
 export const HEAT_LIGHTS: Record<HeatStatus, string> = { clear: 'go', evading: 'accent', busted: 'stop', cooldown: 'go' }
 export const FINISH_KEYS: Record<FinishAction, string> = { retry: 'KeyR', next: 'KeyN', free: 'KeyF' }
 
-const MPH = 2.236936292, KMH = 3.6, FEET = 3.280839895, MILE = 1609.344
+const FEET = 3.280839895, MILE = 1609.344
 const clamp = (v: number, lo: number, hi: number) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo)
 
 /** The speed as the plate reads it: a whole number in the chosen unit. */
 export function formatSpeed(metresPerSecond: number, unit: SpeedUnit): string {
-  const v = Math.max(0, Number.isFinite(metresPerSecond) ? metresPerSecond : 0) * (unit === 'mph' ? MPH : KMH)
-  return String(Math.round(v))
+  return String(speedInUnit(Math.max(0, Number.isFinite(metresPerSecond) ? metresPerSecond : 0), unit))
 }
-export const unitLabel = (unit: SpeedUnit) => (unit === 'mph' ? 'MPH' : 'KM/H')
+export const unitLabel = speedUnitLabel
 
 /** "1/6". */
 export const formatPosition = (position: number, racers: number) => `${Math.max(1, Math.round(position))}/${Math.max(1, Math.round(racers))}`
