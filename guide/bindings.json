@@ -678,6 +678,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
+    "engine/test/car-entry-clips.mjs": "file",
     "engine/page/character-borrow.ts": "file",
     "engine/page/characters.ts": "lines:return decline\\('clip-phone'\\)",
     "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_|^const FOOT_GROUND_IGNORE|^function sampleFootGround|^const hasFootSample =|sampleFootGround\\(wm,|^probe\\(|^const raw(L|R|Hip) =",
