@@ -14,7 +14,8 @@ const GRID = '8,8,8', LEVELS = '8', WIDTH = 1280, HEIGHT = 720
 const radians = (n) => n * Math.PI / 180
 const yaws = [51, 52, 53, 54, 55]
 const waterNear = 2250, waterFar = 6800, farOnly = 4900
-const landPitch = -1.35, skyPitch = 2.5
+// Sample horizon sky just above the East Bay ridge crest (~-0.24°), not high zenith sky (+2.5°) whose luma can match hazy hills.
+const landPitch = -1.35, skyPitch = 0.25
 const SCENARIOS = [
   { time: 'noon', hour: 12, fog: 0 },
   { time: 'night', hour: 0, fog: 0 },
@@ -260,7 +261,7 @@ async function gpu() {
         const landRgb = rgbAt(land), skyRgb = rgbAt(sky)
         const landLuma = luma(landRgb), skyLuma = luma(skyRgb)
         if (time === 'noon') {
-          assert.ok(Math.abs(skyLuma - landLuma) >= 5, `${time}: hills visible against the sky at ${land}`)
+          assert.ok(Math.abs(skyLuma - landLuma) >= 5, `${time}: hills visible against the sky at ${land} (land=${landLuma.toFixed(1)}, sky=${skyLuma.toFixed(1)})`)
         } else if (time === 'night') {
           assert.ok(landRgb[0] <= landRgb[2] + 6, `${time}: warm band on the hills at ${land}: ${landRgb}`)
           assert.ok(landLuma <= skyLuma + 2 && skyLuma < 90, `${time}: midnight hills silhouette under night sky at ${land} (land=${landLuma.toFixed(1)}, sky=${skyLuma.toFixed(1)})`)
