@@ -21,7 +21,7 @@ import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
-import { beamCode, halfGbufCode, patchVelocityCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visDepthCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { beamCode, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -32,6 +32,7 @@ import { SDF_SCULPT_WGSL, type SdfSculpt } from './sdf-sculpt.ts'
 import { createDecalSystem, DECAL_HEADER_BYTES, DECAL_WGSL, DECALS_BUFFER_BYTES, DecalRingBuffer, MAX_WORLD_DECALS, type DecalSystem, type WorldDecalInput } from './decals.ts'
 import type { Rewind } from './rewind.ts'
 import type { FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams, FroxelSunMapParams, FroxelWakeInput } from './froxel-fog.ts'
+import type { VolumetricClouds } from './volumetric-clouds.ts'
 import { createVoxelBvh, type VoxelBvh, type VoxelBvhOptions } from './voxel-bvh.ts'
 import type { SkylineQuadrantRadiance, SkylineScreenPlacement } from './youtube-skyline.ts'
 import type { FlowingPoolBounds, WaterCausticsFeed, WaterCausticsInput } from './water.ts'
@@ -1138,6 +1139,7 @@ export interface MarcherExternalPasses {
   readonly dynShadows?: DynamicShadows | null
   readonly catenaryWires?: CatenaryWires | null
   readonly skyLut?: SkyLut | null
+  readonly volClouds?: VolumetricClouds | null
   readonly gi?: VoxelGIPass | null
   readonly restir?: RestirDIPass | null
   readonly glow?: GlowPass | null
@@ -1166,8 +1168,6 @@ export interface Marcher {
   whenWarm(): Promise<void>
   /** Draws the world into `to`, and how far off each pixel's thing is into its depth. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, flags: number, time: number, timing?: GPURenderPassTimestampWrites, /** Only these pixels of `to` are drawn: x, y, width, height. */ only?: readonly [number, number, number, number], /** Looks begin at this plane and not at the eye: its normal (pointing the way the looks go) and how far along it the plane is, in 10 cm world cells. */ starts?: readonly [number, number, number, number], extra?: MarcherDrawExtra): void
-  /** Patches `velocityView` after overlay/banner/car/far passes so dynamic objects get zero TAA smearing and far towers get exact 3D reprojection. */
-  patchVelocity(encoder: GPUCommandEncoder, to: Target, farDepth?: GPUTextureView | null): void
   /** Attaches external Wave 1-3 passes (`dynShadows`, `skyLut`) to `@group(3)` of Pass 2 deferred shading (zero per-frame allocs). */
   setExternalPasses(ext: MarcherExternalPasses): void
   /** Whether compute GTAO ran on the most recent `draw()`. */
@@ -1204,6 +1204,8 @@ export interface Marcher {
   readonly looks: GPUBuffer
   /** What the shaders are told of the view, the boxes and the sun's maps (GLOBALS), for whatever else is lit by them. */
   readonly globals: GPUBuffer
+  /** Anchor-relative previous-frame `prevViewProj` and shade-extra uniforms shared with `far.ts` velocity output (#1181). */
+  readonly shadeExtra: GPUBuffer
   /** Dynamic local lights shared across march, pieces, people and wheels. */
   readonly localLights: LocalLights
   /** Analytical linear LED tube lights and darkroom studio backdrop shared across march, pieces, and wheels (#630). */
@@ -1450,7 +1452,7 @@ export interface MarcherOptions {
   readonly deferNonCritical?: boolean
   /** True when booting directly into Studio Podium mode (compiles `march-vis-podium` eagerly). */
   readonly podium?: boolean
-  /** Keep GTAO + `march-vis-depth` awaited at boot even when `deferNonCritical` is true. */
+  /** Keep GTAO awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGtao?: boolean
   /** Keep `WorldVoxelizer` + `march-half-gbuf` awaited at boot even when `deferNonCritical` is true. */
   readonly eagerGi?: boolean
@@ -1551,27 +1553,23 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       readonly sunRender?: boolean
       readonly beam?: boolean
       readonly visPodium?: boolean
-      readonly visDepth?: boolean
       readonly halfGbuf?: boolean
-      readonly patchVel?: boolean
       readonly refl?: boolean
     },
   ) => {
     const all = include?.all ?? true
     const shadeSrc = shadeCode(world, shadeDepsFor(canF16), canF16)
     const traced = (wgsl: string) => (changeTrace ? changeTrace(wgsl) : wgsl)
-    const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod] = await Promise.all([
+    const [shadeMod, sunMod, beamMod, visMod, visPodiumMod, halfGbufMod, reflMod] = await Promise.all([
       shader(device, 'march-shade', change ? change(shadeSrc) : shadeSrc),
       all || include?.sunRender ? shader(device, 'march-sun', traced(sunCode(world, traceDeps))) : Promise.resolve(null),
       hasCompute && (all || include?.beam) ? shader(device, 'march-beam', beamCode(world, traceDeps, behind)) : Promise.resolve(null),
       hasCompute ? shader(device, 'march-vis', traced(visCode(world, traceDeps, behind))) : Promise.resolve(null),
       hasCompute && (all || include?.visPodium) ? shader(device, 'march-vis-podium', visPodiumCode(traceDeps)) : Promise.resolve(null),
-      hasCompute && (all || include?.visDepth) ? shader(device, 'march-vis-depth', visDepthCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind && (all || include?.halfGbuf) ? shader(device, 'march-half-gbuf', halfGbufCode(traceDeps)) : Promise.resolve(null),
-      hasCompute && (all || include?.patchVel) ? shader(device, 'march-patch-vel', patchVelocityCode(traceDeps)) : Promise.resolve(null),
       hasCompute && !behind && splitReflOn && (all || include?.refl) ? shader(device, 'march-refl', reflCode(world, reflDeps, canF16)) : Promise.resolve(null),
     ])
-    return { shadeMod, sunMod, beamMod, visMod, visPodiumMod, visDepthMod, halfGbufMod, patchVelMod, reflMod }
+    return { shadeMod, sunMod, beamMod, visMod, visPodiumMod, halfGbufMod, reflMod }
   }
 
   const sunMaps = new SunMaps(device, world.levels.length, [0.52, 0.62, 0.59])
@@ -1646,18 +1644,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   })
   const visEdgeLayout = device.createPipelineLayout({ bindGroupLayouts: [visLayout0, visEdgeLayout1] })
 
-  const visDepthLayout0 = device.createBindGroupLayout({
-    entries: [{ binding: 0, visibility: F, buffer: {} }],
-  })
-  const visDepthLayout1 = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: F, buffer: {} },
-      { binding: 1, visibility: F, texture: { sampleType: 'uint' } },
-      { binding: 2, visibility: F, texture: { sampleType: 'unfilterable-float' } },
-    ],
-  })
-  const visDepthLayout = device.createPipelineLayout({ bindGroupLayouts: [visDepthLayout0, visDepthLayout1] })
-
   const halfGbufLayout0 = device.createBindGroupLayout({
     label: 'march-half-gbuf-bgl0',
     entries: [
@@ -1674,17 +1660,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     ],
   })
   const halfGbufLayout = device.createPipelineLayout({ bindGroupLayouts: [halfGbufLayout0, halfGbufLayout1] })
-
-  const patchVelLayout0 = device.createBindGroupLayout({
-    entries: [
-      { binding: 0, visibility: F, buffer: {} },
-      { binding: 1, visibility: F, buffer: {} },
-      { binding: 2, visibility: F, texture: { sampleType: 'unfilterable-float' } },
-      { binding: 3, visibility: F, texture: { sampleType: 'depth' } },
-      { binding: 4, visibility: F, texture: { sampleType: 'depth' } },
-    ],
-  })
-  const patchVelLayout = device.createPipelineLayout({ bindGroupLayouts: [patchVelLayout0] })
 
   const shadeLayout0 = device.createBindGroupLayout({
     entries: [
@@ -1796,7 +1771,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: F | C, sampler: { type: 'filtering' } },
     ],
   })
-  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11).
+  // @group(3): Dynamic-object directional shadows (0..2) + physically based Sky LUTs (3..7) + water caustics uniforms (8) + analytic catenary wire shadows (9..11) + volumetric clouds sky composite (12..14, #1182).
   const shadeLayout3 = device.createBindGroupLayout({
     label: 'march-shade-atmo-shadow-bgl',
     entries: [
@@ -1812,6 +1787,9 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 9, visibility: F, buffer: { type: 'uniform' } },
       { binding: 10, visibility: F, texture: { sampleType: 'float', viewDimension: '2d-array' } },
       { binding: 11, visibility: F, sampler: { type: 'filtering' } },
+      { binding: 12, visibility: F, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 13, visibility: F, sampler: { type: 'filtering' } },
+      { binding: 14, visibility: F, buffer: { type: 'uniform' } },
     ],
   })
   const shadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, shadeLayout1, shadeLayout2, shadeLayout3] })
@@ -1877,16 +1855,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     mod && hasCompute ? device.createComputePipelineAsync(visFlatDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
   const makeVisEdgePipeline = (mod: GPUShaderModule | null, mirrors: boolean, far = false, isUnder = false) =>
     mod && hasCompute ? device.createComputePipelineAsync(visEdgeDesc(mod, mirrors, far, isUnder)) : Promise.resolve(null)
-  const makeVisDepthPipeline = (mod: GPUShaderModule | null) =>
-    mod && hasCompute
-      ? device.createRenderPipelineAsync({
-          label: 'march-vis-depth',
-          layout: visDepthLayout,
-          vertex: { module: mod, entryPoint: 'vs' },
-          fragment: { module: mod, entryPoint: 'fs_depth', targets: [{ format: VIS_NORMAL_FORMAT }] },
-          depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
-        })
-      : Promise.resolve(null)
   const makeHalfGbufPipeline = (mod: GPUShaderModule | null) =>
     mod && hasCompute
       ? device.createRenderPipelineAsync({
@@ -1904,15 +1872,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
             ],
           },
           depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'always' },
-        })
-      : Promise.resolve(null)
-  const makePatchVelPipeline = (mod: GPUShaderModule | null) =>
-    mod && hasCompute
-      ? device.createRenderPipelineAsync({
-          label: 'march-patch-vel',
-          layout: patchVelLayout,
-          vertex: { module: mod, entryPoint: 'vs' },
-          fragment: { module: mod, entryPoint: 'fs_patch_vel', targets: [{ format: VELOCITY_FORMAT }] },
         })
       : Promise.resolve(null)
   const makeReflClassifyPipeline = (mod: GPUShaderModule | null) =>
@@ -1993,6 +1952,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         USE_GI: useGi && !isUnder && !readback ? 1 : 0,
         USE_RESTIR: useRestir && night && !isUnder && !readback ? 1 : 0,
         USE_WATER_CAUSTICS: useCaustics && !isUnder && !readback ? 1 : 0,
+        USE_VOL_CLOUDS: !isUnder && !readback && !fastShadeOn ? 1 : 0,
         AUTOTILE: autotileOn ? 1 : 0,
         TERRACE_SUN: TERRACE_SUN_ON ? 1 : 0,
         FAST_SHADE: fastShadeOn ? 1 : 0,
@@ -2022,7 +1982,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const bootSplitRefl = hasCompute && !behind && splitReflOn && !deferNonCritical
   const bootBeam = hasCompute && BEAM_ON && !podiumBoot && !deferNonCritical
   const bootHalfGbuf = hasCompute && !behind && (!deferNonCritical || eagerGi || eagerRestir)
-  const bootPatchVel = hasCompute && !deferNonCritical
   const bootPodium = hasCompute && podiumBoot
   const bootSunCompute = hasCompute && SUN_COMPUTE_ON && !podiumBoot
   const bootSunRender = !bootSunCompute && !podiumBoot
@@ -2036,9 +1995,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     initBeam,
     initVisPodium,
     visInit,
-    initVisDepth,
     initHalfGbuf,
-    initPatchVel,
     reflInit,
     initEnvProbe,
     initSunUpdater,
@@ -2067,9 +2024,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
           return { mod, plain, mirrors, coarsePlain, flatPlain, edgePlain, coarseMirrors, flatMirrors, edgeMirrors }
         })
       : Promise.resolve({ mod: null, plain: null, mirrors: null, coarsePlain: null, flatPlain: null, edgePlain: null, coarseMirrors: null, flatMirrors: null, edgeMirrors: null }),
-    bootGtaoPass ? withShader(device, 'march-vis-depth', visDepthCode(traceDeps), (mod) => makeVisDepthPipeline(mod)) : Promise.resolve<GPURenderPipeline | null>(null),
     bootHalfGbuf ? withShader(device, 'march-half-gbuf', halfGbufCode(traceDeps), (mod) => makeHalfGbufPipeline(mod)) : Promise.resolve<GPURenderPipeline | null>(null),
-    bootPatchVel ? withShader(device, 'march-patch-vel', patchVelocityCode(traceDeps), (mod) => makePatchVelPipeline(mod)) : Promise.resolve<GPURenderPipeline | null>(null),
     bootSplitRefl
       ? withShader(device, 'march-refl', reflCode(world, reflDeps, canF16), async (mod) => {
           const [cls, trDay, trNight, den, envDay, envNight] = await Promise.all([
@@ -2085,7 +2040,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       : Promise.resolve({ mod: null, cls: null, trDay: null, trNight: null, den: null, envDay: null, envNight: null }),
     bootSplitRefl ? createEnvProbe(device, envProbeOpts(requestedEnvProbeSize)) : Promise.resolve<EnvProbe | null>(null),
     bootSunCompute ? makeSunUpdater() : Promise.resolve<ComputeSunUpdater | null>(null),
-    bootGtaoPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn })) : Promise.resolve<GtaoPass | null>(null),
+    bootGtaoPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, gtaoMax, { halfRes: true, temporal: taaMetaOn, visInput: true })) : Promise.resolve<GtaoPass | null>(null),
     bootGi ? makeVoxelizer() : Promise.resolve<WorldVoxelizer | null>(null),
   ])
   const initMirrors = shadeInit.mirrorsPipe
@@ -2107,9 +2062,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let beamPipeline: GPUComputePipeline | null = initBeam
   let visPodiumPipeline: GPUComputePipeline | null = initVisPodium
   let sunPipeline: GPURenderPipeline | null = initSun
-  let visDepthPipeline: GPURenderPipeline | null = initVisDepth
   let halfGbufPipeline: GPURenderPipeline | null = initHalfGbuf
-  let patchVelPipeline: GPURenderPipeline | null = initPatchVel
   let reflClassifyPipe: GPUComputePipeline | null = reflInit.cls
   let reflTraceDayPipe: GPUComputePipeline | null = reflInit.trDay
   let reflTraceNightPipe: GPUComputePipeline | null = reflInit.trNight
@@ -2177,18 +2130,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       (error: unknown) => { console.error('The march-sun-compute pipeline could not be compiled', error) },
     ).finally(() => { sunUpdaterLoading = null })
   }
-  let visDepthLoading: Promise<void> | null = null
-  const ensureVisDepth = (): Promise<void> => {
-    if (!hasCompute || visDepthPipeline) return Promise.resolve()
-    if (visDepthLoading) return visDepthLoading
-    visDepthLoading = shader(device, 'march-vis-depth', visDepthCode(traceDeps))
-      .then((mod) => makeVisDepthPipeline(mod))
-      .then(
-        (pipe) => { if (pipe && !visDepthPipeline) visDepthPipeline = pipe },
-        (error: unknown) => { console.error('The march-vis-depth pipeline could not be compiled', error) },
-      ).finally(() => { visDepthLoading = null })
-    return visDepthLoading
-  }
   let halfGbufLoading: Promise<void> | null = null
   const ensureHalfGbuf = () => {
     if (!hasCompute || behind || halfGbufPipeline || halfGbufLoading) return
@@ -2198,16 +2139,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         (pipe) => { if (pipe && !halfGbufPipeline) halfGbufPipeline = pipe },
         (error: unknown) => { console.error('The march-half-gbuf pipeline could not be compiled', error) },
       ).finally(() => { halfGbufLoading = null })
-  }
-  let patchVelLoading: Promise<void> | null = null
-  const ensurePatchVel = () => {
-    if (!hasCompute || patchVelPipeline || patchVelLoading) return
-    patchVelLoading = shader(device, 'march-patch-vel', patchVelocityCode(traceDeps))
-      .then((mod) => makePatchVelPipeline(mod))
-      .then(
-        (pipe) => { if (pipe && !patchVelPipeline) patchVelPipeline = pipe },
-        (error: unknown) => { console.error('The march-patch-vel pipeline could not be compiled', error) },
-      ).finally(() => { patchVelLoading = null })
   }
   let reflModLoading: Promise<GPUShaderModule | null> | null = null
   const ensureReflMod = (): Promise<GPUShaderModule | null> => {
@@ -2317,19 +2248,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   const zeroHalfTex = device.createTexture({ label: 'march-moonshot-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: zeroHalfTex }, new Uint16Array([0, 0, 0, 0]), { bytesPerRow: 8 }, [1, 1])
   const zeroHalfView = zeroHalfTex.createView()
-
-  // 1x1 zero depth32float fallback bound when farModel has no depth texture (e.g. Town).
-  const emptyFarDepthTex = device.createTexture({ label: 'march-far-depth-empty', size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
-  const emptyFarDepthView = emptyFarDepthTex.createView()
-  {
-    const clearEnc = device.createCommandEncoder()
-    clearEnc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: emptyFarDepthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' } }).end()
-    device.queue.submit([clearEnc.finish()])
-  }
-  let patchVelBind: GPUBindGroup | null = null
-  let patchVelVis1: GPUTextureView | null = null
-  let patchVelDepth: GPUTextureView | null = null
-  let patchVelFar: GPUTextureView | null = null
 
   let sparseVisOn: boolean = sparseVisInit
   const visPipelines = new Map<string, GPUComputePipeline>()
@@ -2490,7 +2408,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let edgeArgsReadBuf: GPUBuffer | null = null
   let edgeListBuf: GPUBuffer | null = null
   let edgeListCapPixels = 0
-  let visDepthBind1: GPUBindGroup | null = null
   let halfGbufBind1: GPUBindGroup | null = null
   let shadeBind1: GPUBindGroup | null = null
   let shadeBind1Refl: [GPUBindGroup, GPUBindGroup] | null = null
@@ -2529,7 +2446,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 0, resource: vis0View },
       { binding: 1, resource: vis1View },
       { binding: 2, resource: { buffer: shadeExtra } },
-      { binding: 3, resource: gtaoPass && visDepthPipeline ? gtaoPass.view : gtaoFallbackView },
+      { binding: 3, resource: gtaoPass ? gtaoPass.view : gtaoFallbackView },
       { binding: 4, resource: boundGiView },
       { binding: 5, resource: boundRestirView },
       { binding: 6, resource: halfGeomView ?? zeroHalfView },
@@ -2545,23 +2462,19 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
 
   const ensureGtaoSize = (needW: number, needH: number) => {
     if (!gtaoWanted || !hasCompute || behind || gtaoGrowing) return
-    if (gtaoPass && visDepthPipeline && needW <= gtaoMax[0] && needH <= gtaoMax[1]) return
+    if (gtaoPass && needW <= gtaoMax[0] && needH <= gtaoMax[1]) return
     const nextMax: [number, number] = [Math.max(gtaoMax[0], needW), Math.max(gtaoMax[1], needH)]
-    const needsPass = !gtaoPass || needW > gtaoMax[0] || needH > gtaoMax[1]
-    gtaoGrowing = Promise.all([
-      ensureVisDepth(),
-      needsPass ? import('./gtao.ts').then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn })) : Promise.resolve<GtaoPass | null>(null),
-    ]).then(
-      ([, nextPass]) => {
-        if (nextPass) {
+    gtaoGrowing = import('./gtao.ts')
+      .then(({ createGtao }) => createGtao(device, nextMax, { halfRes: true, temporal: taaMetaOn, visInput: true }))
+      .then(
+        (nextPass) => {
           gtaoPass?.destroy()
           gtaoPass = nextPass
           gtaoMax = nextMax
           rebuildShadeBind1()
-        }
-      },
-      (error: unknown) => { console.error('GTAO init/resize failed', error) },
-    ).finally(() => { gtaoGrowing = null })
+        },
+        (error: unknown) => { console.error('GTAO init/resize failed', error) },
+      ).finally(() => { gtaoGrowing = null })
   }
 
   const ensureHalfGbufTextures = (w: number, h: number) => {
@@ -2615,14 +2528,6 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         { binding: 1, resource: beamView },
         { binding: 2, resource: vis0View },
         { binding: 3, resource: vis1View },
-      ],
-    })
-    visDepthBind1 = device.createBindGroup({
-      layout: visDepthLayout1,
-      entries: [
-        { binding: 0, resource: { buffer: traceParams } },
-        { binding: 1, resource: vis0View },
-        { binding: 2, resource: vis1View },
       ],
     })
     halfGbufBind1 = device.createBindGroup({
@@ -3029,12 +2934,17 @@ fn clayNormal(p: vec3f) -> vec3f {
   })
   const wireShadowFallbackView = wireShadowFallbackTex.createView({ dimension: '2d-array', arrayLayerCount: 2 })
   const wireShadowFallbackSamp = device.createSampler({ label: 'march-wireshadow-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
+  const volCloudsFallbackTex = device.createTexture({ label: 'march-volclouds-fallback', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: volCloudsFallbackTex }, new Uint16Array([0, 0, 0, 0x3c00]), { bytesPerRow: 8 }, [1, 1])
+  const volCloudsFallbackView = volCloudsFallbackTex.createView()
+  const volCloudsFallbackUniform = device.createBuffer({ label: 'march-volclouds-fallback-u', size: 48, usage: GPUBufferUsage.UNIFORM })
 
   let extDynShadows: DynamicShadows | null = null
   let dynShadowSourceFor: DynamicShadows | null | undefined
   let dynShadowSource: { uniform: GPUBuffer; view: GPUTextureView; sampler: GPUSampler } | null = null
   let extCatenaryWires: CatenaryWires | null = null
   let extSkyLut: SkyLut | null = null
+  let extVolClouds: VolumetricClouds | null = null
   let extGi: VoxelGIPass | null = null
   let extRestir: RestirDIPass | null = null
   let extGlow: GlowPass | null = null
@@ -3086,25 +2996,37 @@ fn clayNormal(p: vec3f) -> vec3f {
     sunGlow: 0,
   }
   const restirJitterBuf: [number, number] = [0, 0]
-  const makeShadeBind3 = () => device.createBindGroup({
-    label: 'march-shade-atmo-shadow-bg',
-    layout: shadeLayout3,
-    entries: [
-      { binding: 0, resource: { buffer: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform } },
-      { binding: 1, resource: extDynShadows?.shadowTextureView ?? dynShadowFallbackView },
-      { binding: 2, resource: extDynShadows?.compareSampler ?? dynShadowFallbackCmp },
-      { binding: 3, resource: extSkyLut?.skyView ?? skyViewFallbackView },
-      { binding: 4, resource: extSkyLut?.skyViewSampler ?? skyFallbackLinear },
-      { binding: 5, resource: extSkyLut?.aerialView ?? skyAerialFallbackView },
-      { binding: 6, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
-      { binding: 7, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
-      { binding: 8, resource: { buffer: waterCausticsFeed?.buffer ?? waterCausticsFallbackBuf } },
-      { binding: 9, resource: { buffer: extCatenaryWires?.shadowUniformBuffer ?? wireShadowFallbackUniform } },
-      { binding: 10, resource: extCatenaryWires?.shadowTextureView ?? wireShadowFallbackView },
-      { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
-    ],
-  })
-  let shadeBind3 = makeShadeBind3()
+  let shadeBind3Cache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const invalidateShadeBind3 = () => { shadeBind3Cache = new WeakMap<GPUTextureView, GPUBindGroup>() }
+  const resolveShadeBind3 = () => {
+    const cloudView = extVolClouds?.view ?? volCloudsFallbackView
+    let bg = shadeBind3Cache.get(cloudView)
+    if (!bg) {
+      bg = device.createBindGroup({
+        label: 'march-shade-atmo-shadow-bg',
+        layout: shadeLayout3,
+        entries: [
+          { binding: 0, resource: { buffer: extDynShadows?.uniformBuffer ?? dynShadowFallbackUniform } },
+          { binding: 1, resource: extDynShadows?.shadowTextureView ?? dynShadowFallbackView },
+          { binding: 2, resource: extDynShadows?.compareSampler ?? dynShadowFallbackCmp },
+          { binding: 3, resource: extSkyLut?.skyView ?? skyViewFallbackView },
+          { binding: 4, resource: extSkyLut?.skyViewSampler ?? skyFallbackLinear },
+          { binding: 5, resource: extSkyLut?.aerialView ?? skyAerialFallbackView },
+          { binding: 6, resource: extSkyLut?.clampSampler ?? skyFallbackLinear },
+          { binding: 7, resource: { buffer: extSkyLut?.shBuffer ?? skyShFallbackBuf } },
+          { binding: 8, resource: { buffer: waterCausticsFeed?.buffer ?? waterCausticsFallbackBuf } },
+          { binding: 9, resource: { buffer: extCatenaryWires?.shadowUniformBuffer ?? wireShadowFallbackUniform } },
+          { binding: 10, resource: extCatenaryWires?.shadowTextureView ?? wireShadowFallbackView },
+          { binding: 11, resource: extCatenaryWires?.shadowSampler ?? wireShadowFallbackSamp },
+          { binding: 12, resource: cloudView },
+          { binding: 13, resource: extVolClouds?.sampler ?? skyFallbackLinear },
+          { binding: 14, resource: { buffer: extVolClouds?.compositeUniforms ?? volCloudsFallbackUniform } },
+        ],
+      })
+      shadeBind3Cache.set(cloudView, bg)
+    }
+    return bg
+  }
   let cachedClusterBg: GPUBindGroup | null = null
   let cachedClusterRef: GPUBuffer | null = null
   const resolveShadeBind2 = () => {
@@ -3291,10 +3213,6 @@ fn clayNormal(p: vec3f) -> vec3f {
   let visBind0 = makeVisBind0()
   let shadeBind0 = makeShadeBind0()
   let sunBind0 = makeSunBind0()
-  const visDepthBind0 = device.createBindGroup({
-    layout: visDepthLayout0,
-    entries: [{ binding: 0, resource: { buffer: globals } }],
-  })
   const halfGbufBind0 = device.createBindGroup({
     label: 'march-half-gbuf-bg0',
     layout: halfGbufLayout0,
@@ -3806,6 +3724,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get sun() { return sunMaps },
     get looks() { return looks },
     get globals() { return globals },
+    get shadeExtra() { return shadeExtra },
     get localLights() { return localLights },
     get tubeLights() { return tubeLights },
     get knobs() { return knobs },
@@ -3891,7 +3810,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.setBindGroup(0, shadeBind0)
       pass.setBindGroup(1, probeBg1)
       pass.setBindGroup(2, resolveShadeBind2())
-      pass.setBindGroup(3, shadeBind3)
+      pass.setBindGroup(3, resolveShadeBind3())
       pass.draw(3)
       pass.end()
     },
@@ -4353,7 +4272,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       if (waterCausticsEnabled && !waterCausticsFeed) {
         waterCausticsFeed = createWaterCausticsUniforms(device)
-        shadeBind3 = makeShadeBind3()
+        invalidateShadeBind3()
       }
       if (waterCausticsEnabled && !behind) {
         const wantNightNow = lightsNow() > 0 || screen.up > 0 || localLights.count > 0
@@ -4409,7 +4328,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         changedBind3 = true
         if (reflSkyBind2) reflSkyBind2 = makeReflSkyBind2()
       }
-      if (changedBind3) shadeBind3 = makeShadeBind3()
+      if (ext.volClouds !== undefined && ext.volClouds !== extVolClouds) {
+        extVolClouds = ext.volClouds ?? null
+        changedBind3 = true
+      }
+      if (changedBind3) invalidateShadeBind3()
       let changedBind1 = false
       if (ext.gi !== undefined && ext.gi !== extGi) {
         extGi = ext.gi ?? null
@@ -4440,7 +4363,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       if (ext.taa !== undefined) {
         extTaa = ext.taa ?? null
-        if (extTaa) ensurePatchVel()
       }
       if (ext.froxelFog !== undefined) extFroxelFog = ext.froxelFog ?? null
       if (ext.rewind !== undefined) extRewind = ext.rewind ?? null
@@ -4448,38 +4370,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (ext.decalSystem !== undefined) extDecals = ext.decalSystem ?? null
       if (ext.sdfSculpt !== undefined) self.setSdfSculpt(ext.sdfSculpt ?? null)
       if (changedBind1) rebuildShadeBind1()
-    },
-    patchVelocity(encoder, to, farDepth = null) {
-      if (!patchVelPipeline || !vis1View) return
-      const [w, h] = to.size
-      if (w < 1 || h < 1) return
-      const farV = farDepth ?? emptyFarDepthView
-      if (!patchVelBind || patchVelVis1 !== vis1View || patchVelDepth !== to.depth || patchVelFar !== farV) {
-        patchVelVis1 = vis1View
-        patchVelDepth = to.depth
-        patchVelFar = farV
-        patchVelBind = device.createBindGroup({
-          label: 'march-patch-vel',
-          layout: patchVelLayout0,
-          entries: [
-            { binding: 0, resource: { buffer: globals } },
-            { binding: 1, resource: { buffer: shadeExtra } },
-            { binding: 2, resource: vis1View },
-            { binding: 3, resource: to.depth },
-            { binding: 4, resource: farV },
-          ],
-        })
-      }
-      const pass = encoder.beginRenderPass({
-        label: 'march-patch-vel',
-        colorAttachments: [{ view: lastAux.velocityView, loadOp: 'load', storeOp: 'store' }],
-      })
-      pass.setViewport?.(0, 0, w, h, 0, 1)
-      pass.setScissorRect?.(0, 0, w, h)
-      pass.setPipeline(patchVelPipeline)
-      pass.setBindGroup(0, patchVelBind)
-      pass.draw(3)
-      pass.end()
     },
     tend(encoder, rawView, ready, most = SUN_TILES_A_FRAME, timing) {
       const view = marchView(rawView)
@@ -4564,9 +4454,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         sunRender: wantSunRender,
         beam: BEAM_ON && beamPipeline !== null,
         visPodium: wantPodium,
-        visDepth: false,
         halfGbuf: false,
-        patchVel: false,
         refl: wantRefl,
       })
       const compiled = performance.now() - began
@@ -4714,7 +4602,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
 
       let runGtao = false
-      if (gtaoWanted && !podiumFast && runCompute && gtaoPass && visDepthPipeline && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+      if (gtaoWanted && !podiumFast && runCompute && gtaoPass && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
         if (allocSize[0] <= gtaoMax[0] && allocSize[1] <= gtaoMax[1]) runGtao = true
         else ensureGtaoSize(allocSize[0], allocSize[1])
       }
@@ -4974,7 +4862,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const physSun = extra?.skySunDir ?? sunMaps.s
       const skyLutBlend = !isReadback && extSkyLut ? Math.max(0, Math.min(1, extra?.skyLutBlend ?? 0)) : 0
       shadeExtraBuf[28] = skyLutBlend
-      shadeExtraBuf[29] = !isReadback && extra?.volCloudsActive ? 1 : 0
+      shadeExtraBuf[29] = !isReadback && extVolClouds && extra?.volCloudsActive ? 1 : 0
       shadeExtraBuf[30] = !isReadback && extDynShadows && extra?.dynShadowActive ? 1 : 0
       shadeExtraBuf[31] = useCluster ? 1 : 0
       shadeExtraBuf[32] = physSun[0]
@@ -5189,26 +5077,13 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
         }
 
-        // Pass 1.5a: Lightweight depth + normal pre-pass -> half-res compute GTAO between Pass 1 and Pass 2 (retires ~3 ms openness()).
-        if (runGtao && gtaoPass && visDepthPipeline && visDepthBind1 && frozen?.has('gtao')) {
+        // Pass 1.5a: Half-res compute GTAO reading Pass 1 vis0/vis1 directly (no march-vis-depth render pass, #1182).
+        if (runGtao && gtaoPass && frozen?.has('gtao')) {
           lastGtaoRan = true
-        } else if (runGtao && gtaoPass && visDepthPipeline && visDepthBind1) {
-          const depthPass = encoder.beginRenderPass({
-            label: 'march-vis-depth',
-            colorAttachments: [{ view: aux.visNormalView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-            depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
-          })
-          depthPass.setViewport?.(0, 0, w, h, 0, 1)
-          depthPass.setScissorRect?.(0, 0, w, h)
-          depthPass.setPipeline(visDepthPipeline)
-          depthPass.setBindGroup(0, visDepthBind0)
-          depthPass.setBindGroup(1, visDepthBind1)
-          depthPass.draw(3)
-          depthPass.end()
-
+        } else if (runGtao && gtaoPass && vis0View && vis1View) {
           gtaoPass.dispatch(encoder, {
-            depth: to.depth,
-            normal: aux.visNormalView,
+            vis0: vis0View,
+            vis1: vis1View,
             normalSpace: 'world',
             normalEncoding: 'snorm',
             renderSize: [w, h],
@@ -5521,7 +5396,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       const activeShadeBind1 = runSplitRefl && shadeBind1Refl ? shadeBind1Refl[reflPing] : shadeBind1
       if (activeShadeBind1) pass.setBindGroup(1, activeShadeBind1)
       pass.setBindGroup(2, resolveShadeBind2())
-      pass.setBindGroup(3, shadeBind3)
+      pass.setBindGroup(3, resolveShadeBind3())
       if (!self.ablate?.has('shade')) pass.draw(3)
       pass.end()
 
@@ -5674,7 +5549,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       const steps: (() => Promise<void>)[] = []
       if (!podiumBoot) steps.push(async () => { ensureBeam(); await wait() })
-      steps.push(async () => { ensurePatchVel(); await wait() })
       const targetGtao = gtaoWanted && !behind
       const targetSplit = defaultSplitRefl(true)
       if (targetGtao) steps.push(async () => { ensureGtaoSize(gtaoMax[0], gtaoMax[1]); await wait() })
@@ -5735,7 +5609,6 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         return
       }
       if (!podiumBoot) ensureBeam()
-      ensurePatchVel()
       const targetGtao = gtaoWanted && !behind
       const targetSplit = defaultSplitRefl(true)
       if (targetGtao) ensureGtaoSize(gtaoMax[0], gtaoMax[1])
@@ -5808,7 +5681,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       pass.setBindGroup(2, reflSkyBind2)
       pass.dispatchWorkgroups(envProbe.size >> 3, envProbe.size >> 3, plan.faceCount)
       pass.end()
-      envProbe.prefilterMips(encoder)
+      envProbe.prefilterMips(encoder, plan.faceCount)
       return { texture: envProbe.cubeView, sampler: envProbe.sampler, maxMip: envProbe.mips - 1, stats: envProbe.stats }
     },
   }

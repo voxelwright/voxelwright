@@ -240,6 +240,9 @@
   ".agents/skills/streaming-music/SKILL.md": {
     "engine/page/sound/radio-providers.ts": "lines:^export (const|function|interface) (CURATED_PLAYLISTS|ENABLED_STREAMING_PROVIDERS|SPOTIFY_SCOPES|createYouTubeProvider|createSpotifyProvider|createAppleMusicProvider|MusicProvider)"
   },
+  ".agents/skills/surface-screenshots/SKILL.md": {
+    ".agents/skills/surface-screenshots/scripts/capture-pack.mjs": "file"
+  },
   ".agents/skills/technology-grounding/SKILL.md": {
     "AGENTS.md": "lines:^- When work enters|^Adding a vendor"
   },
@@ -675,7 +678,7 @@
     "engine/test/postfx-themes.mjs": "lines:Test [1-9] \\("
   },
   "guide/engine-page.md": {
-    "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_|^const FOOT_GROUND_IGNORE|^function sampleFootGround|^const hasFootSample =|sampleFootGround\\(wm,|^const raw(L|R|Hip) =",
+    "engine/page/character-anim.ts": "lines:^const (RUN|SPRINT)_(ENTER|EXIT)_PACE|ALOFT_GRACE_SECONDS =|^const TURN_RATE|^const BACK_(ENTER|EXIT)|^const MAX_LOCO_WARP|ELBOW_SOFT_OUT =|^const PHONE_HAND_|^const STRUCK_SECONDS|^const CADENCE_|^const FOOT_GROUND_IGNORE|^function sampleFootGround|^const hasFootSample =|sampleFootGround\\(wm,|^probe\\(|^const raw(L|R|Hip) =",
     "engine/page/foot-ground.ts": "file",
     "engine/page/character-ik.ts": "lines:^export function (forwardKinematics|rotateNodeModelAxis|translateNodeModel|solveTwoBone)\\(|ankleLY =|toeLY =",
     "engine/test/character-motion.mjs": "lines:^ok\\(",
@@ -685,6 +688,7 @@
     "engine/page/march.ts": "lines:^export const SHADOWS|^export interface (View|Marcher)|^reshade\\(|^farCover\\(|^export const (AUTOTILE|TERRACE_SUN_ON)|^let (fade|crisp|structural|paved|masonry) = ",
     "engine/page/march-shade.ts": "lines:^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600",
     "engine/page/march-shade-wgsl.ts": "lines:^fn evalStyleCWater|let (distCalm|midF|chopF|fineF|microF|crestRaw|sparkRaw) =",
+    "engine/page/asphalt-look.ts": "file",
     "engine/page/march-trace.ts": "lines:v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(",
     "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",
@@ -696,6 +700,9 @@
     "engine/world.mjs": "lines:blastReach|kind: 'explosion'|blow\\.cannon",
     "engine/page/mover.ts": "lines:landingPins|^async function prepareLanding|await ground\\(core, lowX|'finishLanding' in",
     "engine/page/police.ts": "lines:outcomeOrigin|^private enterBusted",
+    "engine/page/people.ts": "lines:^fn weaponLight|^@(vertex|fragment) fn weapon|^var col = shade\\(albedo, n,|^col \\+= evalLocalLights\\(at, n,|lamplight\\(at, n,|^export function packWeaponFrame|weaponPipeline\\(|^pass\\.draw\\(mesh\\.vertices",
+    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
+    "engine/page/combat-tools.ts": "lines:^const (barrel|obstruction|blocked|origin|shotDir|muzzleHit) =|cb\\.ballisticsFire\\?\\.\\(|bulletImpact",
     "engine/page/street.ts": "lines:^snapshot\\(|distance === 'extent'|pushOutProps|separateFromBodies|^return prop \\?|^[xz] \\+= prop",
     "engine/page/main/street-kept.ts": "lines:folk\\.footGround|me\\.footPushOut|neighborhood\\?\\.pushOutFoot|^if \\(!prop\\) return car|^out\\[[02]\\] = \\(car",
     "engine/page/neighborhood.ts": "file",
@@ -757,7 +764,8 @@
     "engine/page/main.ts": "lines:^const off = new Set",
     "engine/page/main/boot.ts": "lines:^world\\.update\\(",
     "engine/page/main/camera.ts": "lines:^world\\.update\\(",
-    "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)",
+    "engine/page/main/frame-loop.ts": "lines:^const frame = |^world\\.update\\(|^if \\(paused \\|\\||^if \\(mapSys\\?\\.opaque\\)|^if \\(!off\\.has\\('|off\\.has\\('spoil'\\)|glowRcasSharp",
+    "engine/page/glow.ts": "lines:^override (RCAS|RAIN):",
     "engine/page/main/frame-overlays.ts": "lines:^if \\(!off\\.has\\('|pluginDraws\\.draw\\(encoder, to, v",
     "engine/page/main/frame-scene.ts": "lines:^march\\.draw\\(|farModel\\.draw\\(encoder|portalDraw\\?\\.\\(encoder",
     "engine/page/main/physics-bridge.ts": "lines:^if \\(!off\\.has\\('",
@@ -774,6 +782,8 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
+    "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
     "engine/page/main/recovery.ts": "file",
     "engine/sf/map.mjs": "lines:^export const POLICE_STATIONS|^\\['[A-Za-z ]+ Station', |'police', false",

@@ -63,6 +63,11 @@ export function envProbeBytesForSize(size: EnvProbeSize): number {
   return mipChainBytes(size, mips, ENV_PROBE_FACES, 8)
 }
 
+/** Number of cubemap faces prefiltered at `dstSize` when `faceCount` faces were traced this frame (#1182). */
+export function envProbePrefilterFaces(dstSize: number, faceCount: number): number {
+  return dstSize >= 32 && faceCount > 0 && faceCount < ENV_PROBE_FACES ? faceCount : ENV_PROBE_FACES
+}
+
 /**
  * Per-destination-size angular spread (tangent-disc radius) for the incremental prefilter. Keyed by the
  * destination face size, so the 32..4 px tail blurs the same at every tier and the 64 tier is unchanged.
@@ -104,22 +109,32 @@ export function cubeFaceDirCpu(face: number, u: number, v: number): [number, num
 
 const PREFILTER_WGSL = /* wgsl */ `
 struct PrefilterParams {
-  // x: dstSize, y: srcMip, z: angularSpread, w: pad
+  // x: dstSize, y: srcMip, z: angularSpread, w: dirtyOnly (1 = filter only traced faces on rolling frames, 0 = all 6 faces)
   info: vec4f,
+}
+struct EnvFaceParams {
+  originT0: vec4f,
+  // x: faceStart, y: faceCount, z: shadows, w: size
+  faceInfo: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> pf: PrefilterParams;
 @group(0) @binding(1) var srcCube: texture_cube<f32>;
 @group(0) @binding(2) var srcSampler: sampler;
 @group(0) @binding(3) var dstMipOut: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(4) var<uniform> envFace: EnvFaceParams;
 
 ${CUBE_FACE_DIR_WGSL}
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_env_prefilter(@builtin(global_invocation_id) gid: vec3u) {
   let size = u32(pf.info.x + 0.5);
-  let face = gid.z;
-  if (gid.x >= size || gid.y >= size || face >= 6u) { return; }
+  let traced = envFace.faceInfo.y;
+  let activeFaces = select(traced, 6u, traced == 0u || traced >= 6u);
+  let dirtyOnly = pf.info.w > 0.5 && activeFaces < 6u;
+  let maxZ = select(6u, activeFaces, dirtyOnly);
+  if (gid.x >= size || gid.y >= size || gid.z >= maxZ) { return; }
+  let face = select(gid.z, (envFace.faceInfo.x + gid.z) % 6u, dirtyOnly);
   let uv = (vec2f(gid.xy) + vec2f(0.5)) / f32(size);
   let n = cubeFaceDir(face, uv);
   let upRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.92);
@@ -276,6 +291,7 @@ export interface EnvProbeStats {
   readonly warmups: number
   readonly faceUpdates: number
   readonly lastTraceFaces: number
+  readonly lastPrefilterFaceGroups: number
   readonly nextFace: number
   readonly facesPerFrame: number
 }
@@ -302,7 +318,7 @@ export interface EnvProbe {
     fogTint: readonly [number, number, number],
     t0?: number,
   ): void
-  prefilterMips(encoder: GPUCommandEncoder): void
+  prefilterMips(encoder: GPUCommandEncoder, faceCount?: number): void
   invalidate(): void
   destroy(): void
 }
@@ -321,6 +337,7 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
       { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: 'cube' } },
       { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
       { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d-array' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: 32 } },
     ],
   })
   const pipeline = await device.createComputePipelineAsync({
@@ -384,7 +401,7 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       mappedAtCreation: true,
     })
-    new Float32Array(uBuf.getMappedRange()).set([dstSize, 0, PREFILTER_SPREAD_BY_SIZE[dstSize] ?? 0.3, 0])
+    new Float32Array(uBuf.getMappedRange()).set([dstSize, 0, PREFILTER_SPREAD_BY_SIZE[dstSize] ?? 0.3, dstSize >= 32 ? 1 : 0])
     uBuf.unmap()
     mipBuffers.push(uBuf)
     const srcCubeMipView = cubeTexture.createView({
@@ -411,11 +428,13 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
         { binding: 1, resource: srcCubeMipView },
         { binding: 2, resource: sampler },
         { binding: 3, resource: dstStorageMipView },
+        { binding: 4, resource: { buffer: paramsBuffer } },
       ],
     }))
   }
 
   const state = createEnvProbePlanState()
+  let lastPrefilterFaceGroups = 0
   let destroyed = false
 
   return {
@@ -439,6 +458,7 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
         warmups: state.warmups,
         faceUpdates: state.faceUpdates,
         lastTraceFaces: state.lastTraceFaces,
+        lastPrefilterFaceGroups,
         nextFace: state.nextFace,
         facesPerFrame,
       }
@@ -461,17 +481,22 @@ export async function createEnvProbe(device: GPUDevice, opts?: { size?: EnvProbe
       paramsF32[11] = fogTint[2]
       device.queue.writeBuffer(paramsBuffer, 0, paramsRaw)
     },
-    prefilterMips(encoder) {
+    prefilterMips(encoder, faceCount) {
       if (destroyed) return
+      const activeFaces = faceCount ?? (state.lastTraceFaces > 0 ? state.lastTraceFaces : ENV_PROBE_FACES)
+      let totalFaces = 0
       const pass = encoder.beginComputePass({ label: 'env-probe-prefilter' })
       pass.setPipeline(pipeline)
       for (let i = 0; i < mipGroups.length; i++) {
         const dstSize = mipSizes[i]!
         const wg = Math.max(1, (dstSize + 7) >> 3)
+        const zFaces = envProbePrefilterFaces(dstSize, activeFaces)
         pass.setBindGroup(0, mipGroups[i]!)
-        pass.dispatchWorkgroups(wg, wg, ENV_PROBE_FACES)
+        pass.dispatchWorkgroups(wg, wg, zFaces)
+        totalFaces += zFaces
       }
       pass.end()
+      lastPrefilterFaceGroups = totalFaces
     },
     invalidate() {
       state.warmed = false
