@@ -12,6 +12,7 @@
 // What only a browser can say (how it looks, what really shows) is sf-hud.mjs, hud-ui.mjs and a driving capture.
 //
 //   node test/driving-hud.mjs
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
@@ -23,14 +24,14 @@ const check = (what, fn) => {
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8')
 
 // ── A stand-in DOM that counts what a frame writes ──
-const counts = { childList: 0, transform: 0, offset: 0 }
+const counts = { childList: 0, transform: 0, offset: 0, cls: 0 }
 class Text {
   constructor(data) { this.data = String(data) }
   get textContent() { return this.data }
 }
 class El {
   constructor(tag, attrs = {}) {
-    this.tagName = tag.toUpperCase(); this.childNodes = []; this.className = attrs.class ?? ''; this.hidden = 'hidden' in attrs
+    this.tagName = tag.toUpperCase(); this.childNodes = []; this.cls = attrs.class ?? ''; this.hidden = 'hidden' in attrs
     this.attrs = new Map(Object.entries(attrs)); this.dataset = {}
     const kept = {}
     this.style = new Proxy(kept, { set: (o, k, v) => { if (k === 'transform') counts.transform++; if (k === 'strokeDashoffset') counts.offset++; o[k] = v; return true } })
@@ -43,6 +44,8 @@ class El {
       contains: (c) => set().has(c),
     }
   }
+  get className() { return this.cls }
+  set className(v) { counts.cls++; this.cls = String(v) }
   setAttribute(k, v) { this.attrs.set(k, String(v)) }
   removeAttribute(k) { this.attrs.delete(k); if (k === 'data-state') delete this.dataset.state }
   get firstChild() { return this.childNodes[0] ?? null }
@@ -83,9 +86,9 @@ globalThis.removeEventListener = bus.removeEventListener.bind(bus)
 globalThis.dispatchEvent = bus.dispatchEvent.bind(bus)
 globalThis.document = { createElement: (tag) => new El(tag), createTextNode: (data) => new Text(data), getElementById: () => null }
 
-const { N2O_FROM_DEG, N2O_TO_DEG, TACH_MAX, TACH_REDLINE, n2oOffset, tachAngle, tachBoost, tachFace } = await import('../page/tachometer.ts')
+const { BAY, LIMITER_DIP_DEG, N2O_FROM_DEG, N2O_SEGMENTS, N2O_TO_DEG, R_BEZEL, R_FACE, R_OUTER, TACH_CAUTION, TACH_DEG_PER_K, TACH_LIMITER, TACH_MAX, TACH_REDLINE, TACH_ZERO_DEG, atShiftPoint, n2oOffset, needleAt, needleStep, tachAngle, tachBoost, tachFace, tachNeedle, tachTarget } = await import('../page/tachometer.ts')
 const { driveReadout } = await import('../page/living.ts')
-const { computeCoverage, createHealthVisibility, EVENT_BANNER_SLOT, HUD_EDGE_PX, HUD_PREFS_EVENT, hudScaleFor, saveShowSpeedo, saveSpeedUnit } = await import('../page/hud-shell.ts')
+const { applyHudEnclosure, computeCoverage, createHealthVisibility, EVENT_BANNER_SLOT, HUD_EDGE_PX, HUD_ENCLOSURES, HUD_PREFS_EVENT, hudEnclosure, hudScaleFor, saveShowSpeedo, saveSpeedUnit } = await import('../page/hud-shell.ts')
 const { stunts } = await import('../page/stunts.ts')
 
 console.log('\n1. the tachometer\'s numbers')
@@ -97,7 +100,7 @@ check('the dial runs 0 to 9 thousand with the redline from 7.5', () => {
   assert.deepEqual([...face.matchAll(/class="tc-num red"[^>]*>(\d)</g)].map((m) => Number(m[1])), [8, 9], 'only 8 and 9 are in the red')
   assert.match(face, /class="tc-red"/)
   assert.match(face, /×1000 r\/min/)
-  assert.match(tachBoost(), />N2O</)
+  assert.match(tachBoost(), />N<tspan class="tc-sub"[^>]*>2<\/tspan><tspan[^>]*>O<\/tspan></, 'N₂O, its 2 set low')
 })
 check('the needle: 0 at the foot, clockwise to 9, clamped, half-degree steps, bad revs read as none', () => {
   assert.equal(tachAngle(0), 180)
@@ -114,14 +117,15 @@ check('the N2O arc: full is no offset, empty the whole length, over the upper le
   assert.equal(n2oOffset(0.25), 75)
   assert.equal(n2oOffset(2), 0)
   assert.equal(n2oOffset(Number.NaN), 100)
-  assert.ok(N2O_FROM_DEG > 250 && N2O_FROM_DEG < 290 && N2O_TO_DEG > 360 && N2O_TO_DEG < 420, 'from about nine o\'clock over the top')
+  assert.equal(N2O_FROM_DEG, 255, 'from half past eight')
+  assert.equal(N2O_TO_DEG, 405, 'over twelve to half past one')
 })
 
 console.log('\n2. the read-out as a drive writes it')
 const kept = new Map()
 const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v) }, removeItem: (k) => { kept.delete(k) } }
 const panel = new El('div')
-const { update } = driveReadout(panel, { storage, events: bus })
+const { update } = driveReadout(panel, { storage, events: bus, still: () => true })
 const part = (sel) => panel.querySelector(sel)
 const [spd, unit, gear, needle, n2o] = ['.dh-spd', '.dh-unit', '.dh-gear', '.dh-needle', '.dh-n2o'].map(part)
 const nodes = [...panel.walk()].length
@@ -168,6 +172,17 @@ check('a steady frame writes nothing, and no frame changes a child list', () => 
   for (let i = 0; i < 600; i++) update(i % 160, 1 + (i % 6), (i % 100) / 100, i % 90 > 60, (i % 50) / 50, i % 120 > 100)
   assert.equal(counts.childList, before.childList)
 })
+check('a small change in revs rewrites only the touch bars that change, not all twelve (review of #1387)', () => {
+  update(60, 3, 0.5, false)
+  const before = counts.cls
+  update(60, 3, 0.53, false)
+  const wrote = counts.cls - before
+  assert.ok(wrote >= 1 && wrote <= 2, `${wrote} class writes for one more bar lit`)
+})
+check('with reduced motion the needle is where the revs are at once (the spring is section 7)', () => {
+  update(50, 2, 0.37, false)
+  assert.equal(needle.style.transform, `rotate(${tachAngle(0.37)}deg)`)
+})
 check('an electric car sweeps the same dial smoothly: one gear, revs with speed, no jump and no other layout', () => {
   // living.ts runs a motor's revs as one continuous rise with speed; the dial takes them as they are.
   const angles = []
@@ -207,14 +222,34 @@ check('the stars stand in the top right corner itself, in Vermilion', () => {
   assert.match(playCss.inside, /html\[data-hud\]\.riding\.driving[^{]*\.police-hud \.ph-wanted \{ top: var\(--vx-hud-edge-top, 9px\); right: var\(--vx-hud-edge-right, 9px\); \}/)
   assert.match(read('page/police-ui.ts'), /\.police-hud \.ph-star\.on \{\s*fill: var\(--vx-vermilion/)
 })
-check('health: nothing at full, there on a hit, gone 10 s after it is full again', () => {
+check('health: nothing at full, there on a hit, gone 10 s after it unless below half (#1378)', () => {
   const h = createHealthVisibility()
   assert.equal(h.update(100, 100, 0), false)
   assert.equal(h.update(70, 100, 1000), true)
-  assert.equal(h.update(100, 100, 2000), true)
-  assert.equal(h.update(100, 100, 11_999), true)
-  assert.equal(h.update(100, 100, 12_001), false)
+  assert.equal(h.update(80, 100, 10_999), true)
+  assert.equal(h.update(80, 100, 11_001), false, 'damaged but above half, 10 s on: the world is clear again')
+  assert.equal(h.update(30, 100, 20_000), true)
+  assert.equal(h.update(30, 100, 60_000), true, 'below half it stays')
   assert.match(read('page/police-ui.ts'), /healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
+})
+check('health: a smaller maximum is no hit, a restore to full hides it, one fading flash is one hit (review of #1387)', () => {
+  const h = createHealthVisibility()
+  h.update(100, 100, 0)
+  assert.equal(h.update(80, 80, 100), false, '100 of 100, then 80 of 80: still full')
+  assert.equal(h.update(55, 80, 200), true, 'a drop in the share is a hit')
+  assert.equal(h.update(80, 80, 1000), false, 'respawned to full: the last life\'s hit is gone')
+  assert.equal(h.update(20, 80, 2000), true)
+  assert.equal(h.update(80, 80, 2500), false, 'a restore from below half too')
+  const g = createHealthVisibility()
+  g.update(100, 100, 0)
+  assert.equal(g.update(75, 100, 1000), true)
+  assert.equal(g.update(75, 100, 10_999), true)
+  assert.equal(g.update(75, 100, 11_001), false, 'one 25 HP hit: gone 10 s after it')
+  const police = read('page/police-ui.ts')
+  assert.match(police, /if \(v\.hitFlash > lastFlash \+ 0\.02\) healthShown\.hurt\(now\)\n\s*lastFlash = v\.hitFlash/, 'only the flash rising is a hit, not each frame it fades over')
+})
+check('the health LEDs stay Signal Emerald at every level: only the + glyph takes the warning tones', () => {
+  for (const src of [read('page/police-ui.ts'), read('page/play-hud.ts'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
 })
 
 console.log('\n4. the stunt combo in the event banner')
@@ -359,7 +394,7 @@ check('a long desk notice widens to 560 px and wraps to a second line; it is not
 // Boxes on the dial's 200-unit square, from the drawing and its styles; glyph widths are estimates, on the wide side.
 const face = tachFace()
 const fontOf = (cls) => Number(new RegExp(`\\.${cls} \\{[^}]*font-size: ([\\d.]+)px`).exec(fine)?.[1])
-const textAt = (markup, cls) => [...markup.matchAll(new RegExp(`class="${cls}(?: red)?" x="([\\d.]+)" y="([\\d.]+)">([^<]+)<`, 'g'))].map((m) => ({ x: Number(m[1]), y: Number(m[2]), say: m[3] }))
+const textAt = (markup, cls) => [...markup.matchAll(new RegExp(`class="${cls}(?: red)?" x="([\\d.]+)" y="([\\d.]+)"[^>]*>([^<]+)<`, 'g'))].map((m) => ({ x: Number(m[1]), y: Number(m[2]), say: m[3] }))
 const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 const figureBoxes = () => {
   const fs = fontOf('tc-num')
@@ -371,16 +406,279 @@ check('×1000 r/min is at least 11 units and meets no figure', () => {
   const box = { left: x - say.length * fs * 0.27, right: x + say.length * fs * 0.27, top: y - fs * 0.73, bottom: y + fs * 0.2 }
   assert.deepEqual(figureBoxes().filter((f) => meets(box, f)).map((f) => f.say), [])
 })
-check('the N2O label stands clear outside the redline', () => {
-  const fs = fontOf('tc-n2o-label'), [{ x, y }] = textAt(tachBoost(), 'tc-n2o-label')
-  const halfW = fs * 0.95, halfH = fs * 0.36
-  const nearest = Math.hypot(Math.max(0, Math.abs(x - 100) - halfW), Math.max(0, Math.abs(y - 100) - halfH))
-  assert.ok(nearest >= 82 + 2, `its nearest point is ${nearest.toFixed(1)} from the centre; the redline reaches 82`)
+check('the N2O label stands on its tab, outside the face and inside the instrument, along the rim', () => {
+  const fs = fontOf('tc-n2o-label'), boost = tachBoost()
+  const [{ x, y }] = textAt(boost, 'tc-n2o-label')
+  const turn = Number(/class="tc-n2o-label"[^>]*transform="rotate\(([\d.-]+) /.exec(boost)?.[1])
+  const r = Math.hypot(x - 100, y - 100), bearing = (Math.atan2(x - 100, 100 - y) * 180) / Math.PI
+  assert.ok(Math.abs(((turn - bearing) % 360 + 540) % 360 - 180) < 0.5, `turned ${turn}°, it stands at ${bearing.toFixed(1)}°: it runs along the rim`)
+  // Along the rim its height is radial: ~0.72 em of capitals.
+  assert.ok(r - fs * 0.36 >= R_FACE + 4, `its inner edge at ${(r - fs * 0.36).toFixed(1)}; the face ends at ${R_FACE}`)
+  assert.ok(Math.hypot(r + fs * 0.36, fs * 1.0) <= R_OUTER, 'its outer corners stay inside the instrument')
+  assert.ok(fs >= 11, `${fs} units`)
 })
 check('the DRIFT badge stands off the dial\'s left side, on no figure', () => {
-  const recess = Number(/\[data-panel="drive-hud"\] \.dh-top \{ position: absolute; left: (\d+)%/.exec(fine)?.[1]) / 100 * size
+  const recess = Number(/\[data-panel="drive-hud"\] \.dh-top \{ position: absolute; left: ([\d.]+)%/.exec(fine)?.[1]) / 100 * size
   const out = Number(/\[data-panel="drive-hud"\] \.dh-drift \{ position: absolute; right: calc\(100% \+ (\d+)px\)/.exec(fine)?.[1])
   assert.ok(recess - out <= -4, `the badge ends ${(recess - out).toFixed(1)} px from the dial's left edge`)
+})
+
+
+console.log('\n7. hardware craft (#1378): the instrument as drawn')
+/** Every point a path's commands reach (M, L, H, V, Q, A), in dial units. */
+const pathPoints = (d) => {
+  const out = [], tok = d.match(/[A-Za-z]|-?[\d.]+/g)
+  let i = 0, cmd = '', x = 0, y = 0
+  const n = () => Number(tok[i++])
+  while (i < tok.length) {
+    if (/[A-Za-z]/.test(tok[i])) cmd = tok[i++]
+    if (cmd === 'Z') continue
+    if (cmd === 'M' || cmd === 'L') { x = n(); y = n() } else if (cmd === 'H') x = n(); else if (cmd === 'V') y = n()
+    else if (cmd === 'Q') { const cx = n(), cy = n(); out.push([cx, cy]); x = n(); y = n() }
+    else if (cmd === 'A') { i += 5; x = n(); y = n() } else throw new Error(`command ${cmd}`)
+    out.push([x, y])
+  }
+  return out
+}
+const pathsOf = (markup, cls) => [...markup.matchAll(new RegExp(`class="${cls}" d="([^"]+)"`, 'g'))].map((m) => m[1])
+const radius = ([x, y]) => Math.hypot(x - 100, y - 100)
+const bearingOf = ([x, y]) => (((Math.atan2(x - 100, 100 - y) * 180) / Math.PI) + 360) % 360
+const boostMarkup = tachBoost(), needleMarkup = tachNeedle()
+check('nothing is drawn outside the panel\'s square: the instrument is its own box (so the coverage sums count all of it)', () => {
+  const all = [...(face + boostMarkup + needleMarkup).matchAll(/ d="([^"]+)"/g)].flatMap((m) => pathPoints(m[1]))
+  assert.ok(all.length > 100)
+  const far = Math.max(...all.map(radius))
+  assert.ok(far <= R_OUTER + 0.2, `a point at ${far.toFixed(1)} from the centre`)
+})
+check('the bezel is 160 to 184 px across at 1080p, with a round, unbroken foot (no crown, tab or screw from four o\'clock to eight)', () => {
+  const across = (size * (R_BEZEL / 100)) * hudScaleFor(1920, 1080, 1, true)
+  assert.ok(across >= 160 && across <= 184, `${across.toFixed(1)} px`)
+  for (const cls of ['tc-crown', 'tc-crown-lip', 'tc-n2o-tab']) for (const d of pathsOf(face + boostMarkup, cls)) for (const p of pathPoints(d)) {
+    const b = bearingOf(p)
+    assert.ok(!(b > 100 && b < 245), `${cls} reaches ${b.toFixed(0)}°, round the dial's foot`)
+  }
+  assert.match(fine, /\.dh-bezel \{[^}]*border-radius: 50%/)
+})
+check('the crown: discrete Ice Cyan segments in milled grooves from 8:30 over 12 to 1:30, ending in an angled N₂O tab', () => {
+  const [track] = pathsOf(boostMarkup, 'tc-n2o-track'), [lit] = pathsOf(boostMarkup, 'dh-n2o'), [gaps] = pathsOf(boostMarkup, 'tc-n2o-gaps')
+  assert.ok(track && lit && gaps && track === lit && lit === gaps, 'groove, LEDs and dividers share one arc')
+  const [p0, p1] = pathPoints(lit)
+  assert.ok(Math.abs(bearingOf(p0) - 255) < 0.5 && Math.abs(bearingOf(p1) - 45) < 0.5, `${bearingOf(p0)} to ${bearingOf(p1)}`)
+  assert.ok(boostMarkup.indexOf('tc-n2o-track') < boostMarkup.indexOf('dh-n2o'), 'the grooves are under the LEDs: a spent segment is a dark groove, never blank')
+  const dash = /class="tc-n2o-gaps"[^>]*stroke-dasharray="([\d.]+) ([\d.]+)"/.exec(boostMarkup)
+  assert.ok(dash, 'the dividers are a dash pattern on the same 100-long arc')
+  assert.ok(Math.abs(Number(dash[1]) + Number(dash[2]) - 100 / N2O_SEGMENTS) < 0.01, 'one divider per segment')
+  assert.ok(N2O_SEGMENTS >= 14 && N2O_SEGMENTS <= 24, `${N2O_SEGMENTS} segments`)
+  assert.match(fine, /\.tc-n2o-gaps \{ stroke: var\(--dh-crown\);/, 'the dividers are the housing between the LEDs')
+  assert.match(fine, /\.tc-n2o-track \{ stroke: var\(--dh-groove\);/)
+  assert.match(fine, /--dh-ice: var\(--vx-n2o-ice, #4be8ff\)/)
+  assert.match(read('kit/css/hardware-v2.css'), /--vx-n2o-ice: #4be8ff;/)
+  const tab = pathPoints(pathsOf(boostMarkup, 'tc-n2o-tab')[0]).map(bearingOf)
+  assert.ok(Math.min(...tab) >= 45 && Math.max(...tab) <= 75, 'the tab is past the crown\'s end, before the redline\'s foot')
+  assert.match(fine, /\[data-panel="drive-hud"\]\.boost \.dh-n2o \{[^}]*animation: dh-n2o-pulse/, 'boosting, it pulses brighter')
+  assert.match(html, /@media \(prefers-reduced-motion: reduce\) \{ \[data-panel="drive-hud"\]\.boost \.dh-n2o \{ animation: none; \} \}/)
+})
+check('the scale: 0 at the foot, caution hatching 7.0 to 7.5, a solid redline band 7.5 to 9, minor ticks between figures', () => {
+  assert.equal(TACH_CAUTION, 7)
+  const deg = (k) => (TACH_ZERO_DEG + k * TACH_DEG_PER_K) % 360
+  const hatch = pathPoints(pathsOf(face, 'tc-hatch')[0])
+  assert.ok(hatch.length >= 8, `${hatch.length / 2} strokes`)
+  for (let i = 0; i < hatch.length; i += 2) {
+    const [a, b] = [bearingOf(hatch[i]), bearingOf(hatch[i + 1])]
+    assert.ok(a >= deg(7) - 0.1 && b <= deg(7.5) + 0.1, `a hatch stroke from ${a.toFixed(1)} to ${b.toFixed(1)}`)
+    assert.ok(b - a > 1 && radius(hatch[i + 1]) > radius(hatch[i]) + 3, 'each stroke leans across the band: diagonal')
+  }
+  const red = pathPoints(pathsOf(face, 'tc-red')[0]).map(bearingOf)
+  assert.ok(Math.abs(Math.min(...red) - deg(7.5)) < 0.2 && Math.abs(Math.max(...red) - deg(9)) < 0.2, `redline ${Math.min(...red)} to ${Math.max(...red)}`)
+  assert.match(fine, /\.tc-red \{ fill: var\(--vx-vermilion/, 'a solid band, filled')
+  assert.equal((face.match(/class="tc-tick"/g) ?? []).length + (face.match(/class="tc-tick red"/g) ?? []).length, 9, 'a minor tick between each pair of figures')
+  assert.match(face, /×1000 r\/min/)
+  const [{ y: legendY }] = textAt(face, 'tc-scale')
+  assert.ok(legendY > 57 && legendY < 100 - 14, 'the legend sits under 6 and 7, above the pivot')
+})
+check('the needle: a matte cap, a short dark counterweight behind it, a tapered Vermilion blade from its front edge', () => {
+  const hub = /\.dh-hub \{[^}]*width: ([\d.]+)%/.exec(fine), capR = Number(hub?.[1]) // % of 200 units, halved, = units
+  assert.ok(capR >= 10 && capR <= 16, `cap ${capR} units across`)
+  const weight = pathPoints(pathsOf(needleMarkup, 'tc-weight')[0]), blade = pathPoints(pathsOf(needleMarkup, 'tc-blade')[0])
+  const behind = Math.max(...weight.map(([, y]) => y - 100))
+  assert.ok(behind > capR / 2 + 2 && behind < capR / 2 + 18, `the counterweight shows ${(behind - capR / 2).toFixed(1)} units past the cap`)
+  const width = (pts, y) => { const xs = pts.filter((p) => Math.abs(p[1] - y) < 0.01).map((p) => p[0]); return Math.max(...xs) - Math.min(...xs) }
+  assert.ok(width(blade, 100) >= 5 && Math.min(...blade.map(([, y]) => y)) < 35, 'wide at the pivot, reaching the figures')
+  const tipW = Math.max(...blade.filter(([, y]) => y < 33).map(([x]) => Math.abs(x - 100))) * 2
+  assert.ok(tipW < width(blade, 100) / 3, 'tapered to its tip')
+  assert.match(fine, /\.tc-weight \{ fill: #2[0-9a-f]{5};[^}]*\}/, 'the counterweight is dark charcoal')
+  assert.doesNotMatch(/\.tc-weight \{[^}]*\}/.exec(fine)[0], /filter|glow/, 'and does not glow')
+  assert.match(fine, /\.tc-blade \{ fill: var\(--vx-vermilion/)
+  assert.ok(needleMarkup.includes('tc-core'), 'a bright warm core along the blade')
+  assert.ok(html.indexOf('.dh-hub {') > 0 && tachNeedle().length > 0)
+  assert.match(read('page/living.ts'), /tachNeedle\(\) \+ '<i class="dh-hub"><\/i>/, 'the cap is laid over the needle')
+})
+check('the stepped digital bay: inside the face in the lower right, gear slot over a wider speed slot, on no figure or tick', () => {
+  const pts = pathPoints(pathsOf(face, 'tc-bay')[0])
+  for (const p of pts) {
+    assert.ok(radius(p) <= R_FACE - 2, `a corner at ${radius(p).toFixed(1)}`)
+    const b = bearingOf(p)
+    assert.ok(b >= 80 && b <= 179, `a corner at ${b.toFixed(0)}°`)
+  }
+  assert.ok(BAY.left < BAY.gearLeft, 'the speed slot steps out further left than the gear slot')
+  const fs = fontOf('tc-num')
+  for (const f of figureBoxes()) for (const [x, y] of pts) assert.ok(!(x > f.left && x < f.right && y > f.top && y < f.bottom), `the bay meets ${f.say}`)
+  for (const d of pathsOf(face, 'tc-tick(?: major)?(?: red)?')) for (const p of pathPoints(d)) {
+    const inBay = p[0] >= BAY.left && p[1] >= BAY.gearTop && radius(p) <= BAY.r
+    assert.ok(!inBay, `a tick at ${p} is in the bay`)
+  }
+  assert.ok(fs > 0)
+  assert.match(fine, /\.dh-gear \{[^}]*color: var\(--vx-vermilion/)
+  assert.match(fine, /\.dh-spd \{[^}]*font-variant-numeric: tabular-nums;[^}]*color: var\(--dh-bone\)/)
+  assert.match(read('kit/css/hardware-v2.css'), /--vx-bone: #f4f1ea;/)
+})
+check('the spring: a step settles on the revs within 0.35 s, overshooting a hair, never past the pins', () => {
+  let n = needleAt(0), peak = 0
+  for (let t = 0; t < 0.35; t += 1 / 60) { n = needleStep(n, 0.5, 1 / 60); peak = Math.max(peak, n.deg) }
+  assert.ok(Math.abs(n.deg - tachTarget(0.5)) < 1, `at 0.35 s it is at ${n.deg.toFixed(2)}, the revs at ${tachTarget(0.5)}`)
+  assert.ok(peak > tachTarget(0.5) + 0.3 && peak < tachTarget(0.5) + 10, `overshoot ${(peak - tachTarget(0.5)).toFixed(2)}°`)
+  n = needleAt(0.9)
+  for (let i = 0; i < 120; i++) { n = needleStep(n, 0, 1 / 60); assert.ok(n.deg >= TACH_ZERO_DEG, 'never under the 0 pin') }
+  n = needleStep(needleAt(0), 1, 5)
+  assert.ok(Number.isFinite(n.deg) && n.deg <= TACH_ZERO_DEG + TACH_MAX * TACH_DEG_PER_K, 'a 5 s frame is stepped as 0.1 s, finite')
+  assert.equal(needleStep({ deg: Number.NaN, vel: Number.NaN, t: 0 }, 0.3, 0.016).deg > 0, true, 'a broken state restarts at the revs')
+  assert.equal(needleStep(needleAt(0), 0.7, 0.016, true).deg, tachTarget(0.7), 'reduced motion: no spring')
+})
+check('the rev limiter: on the cut the needle bounces back off it, a few degrees, and stays in the red', () => {
+  let n = needleAt(0.99), lo = Infinity, hi = -Infinity
+  for (let i = 0; i < 120; i++) { n = needleStep(n, 0.99, 1 / 60); if (i > 20) { lo = Math.min(lo, n.deg); hi = Math.max(hi, n.deg) } }
+  assert.ok(hi - lo >= 1.5 && hi - lo <= LIMITER_DIP_DEG + 2, `it swings ${(hi - lo).toFixed(2)}°`)
+  assert.ok(lo >= tachTarget(TACH_REDLINE / TACH_MAX), 'within the redline')
+  n = needleAt(0.8); lo = Infinity; hi = -Infinity
+  for (let i = 0; i < 120; i++) { n = needleStep(n, 0.8, 1 / 60); if (i > 40) { lo = Math.min(lo, n.deg); hi = Math.max(hi, n.deg) } }
+  assert.ok(hi - lo < 0.2, 'off the limiter it holds still')
+  assert.ok(TACH_LIMITER > TACH_REDLINE / TACH_MAX)
+})
+check('an electric motor has no fuel cut: at the top of the dial its needle holds still (review of #1387)', () => {
+  let n = needleAt(0.99), lo = Infinity, hi = -Infinity
+  for (let i = 0; i < 120; i++) { n = needleStep(n, 1, 1 / 60, false, false); if (i > 40) { lo = Math.min(lo, n.deg); hi = Math.max(hi, n.deg) } }
+  assert.ok(hi - lo < 0.2, `it swings ${(hi - lo).toFixed(2)}°`)
+  let clock = 0
+  const p = new El('div')
+  const r = driveReadout(p, { storage, events: null, now: () => clock, still: () => false })
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
+  const before = counts.transform
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
+  assert.equal(counts.transform, before, 'a steady electric car at full revs writes no needle')
+  assert.match(read('page/living.ts'), /updateDriveHud\(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
+})
+check('a new drive after a pause starts the needle at its revs, not swinging on from the last one (review of #1387)', () => {
+  let clock = 0
+  const p = new El('div')
+  const r = driveReadout(p, { storage, events: null, now: () => clock, still: () => false })
+  const hand = p.querySelector('.dh-needle')
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(150, 5, 0.9, false) }
+  clock += 3000
+  r.update(0, 0, 0.15, false)
+  assert.equal(hand.style.transform, `rotate(${tachAngle(0.15)}deg)`)
+})
+check('the read-out on a clock: the needle swings to the revs over frames; .shift from the redline; still frames write nothing', () => {
+  let clock = 0
+  const p = new El('div')
+  const r = driveReadout(p, { storage, events: null, now: () => clock, still: () => false })
+  const hand = p.querySelector('.dh-needle')
+  r.update(40, 2, 0.4, false)
+  const first = hand.style.transform
+  for (let i = 0; i < 30; i++) { clock += 1000 / 60; r.update(40, 2, 0.4, false) }
+  assert.notEqual(first, hand.style.transform)
+  assert.equal(hand.style.transform, `rotate(${tachAngle(0.4)}deg)`, 'half a second on, it rests on the revs')
+  assert.ok(!p.classList.contains('shift'))
+  assert.equal(atShiftPoint(TACH_REDLINE / TACH_MAX), true)
+  r.update(80, 3, 0.86, false)
+  assert.ok(p.classList.contains('shift'), 'the redline reached')
+  r.update(80, 4, 0.5, false)
+  assert.ok(!p.classList.contains('shift'))
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(80, 4, 0.5, false) }
+  const before = { ...counts }
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(80, 4, 0.5, false) }
+  assert.deepEqual(counts, before, 'settled, a frame writes nothing')
+  assert.match(fine, /\[data-panel="drive-hud"\]\.shift \.dh-gear \{ text-shadow:/)
+  assert.match(fine, /\[data-panel="drive-hud"\]\.shift \.tc-red-glow \{ opacity:/)
+})
+
+console.log('\n8. Finish & Fittings, health and the minimap (#1378)')
+const playFine = playCss.inside
+check('every Settings finish and every one of the seven enclosures dresses the bezel and crown', () => {
+  assert.equal(HUD_ENCLOSURES.length, 7)
+  for (const f of ['walnut', 'smoke', 'opal']) assert.match(fine, new RegExp(`\\[data-vx-finish="${f}"\\] \\[data-panel="drive-hud"\\] \\{ --dh-case: [^;]+; --dh-crown: `), f)
+  for (const e of HUD_ENCLOSURES) {
+    assert.match(fine, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\[data-panel="drive-hud"\\] \\{ --dh-case: [^;]+; --dh-crown: `), `tachometer: ${e}`)
+    assert.match(playFine, new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{ --dh-enc-glass: [^;]+; --dh-enc-bezel: [^;]+; --dh-enc-rim: [^;]+; --dh-enc-rule: `), `minimap, health and stars: ${e}`)
+  }
+  assert.match(playFine, /html\[data-hud\]\[data-vx-enclosure\]\.driving :is\(#minimap, \.police-hud\) \{ --vx-hw-glass: var\(--dh-enc-glass\);/)
+  assert.match(fine, /\.dh-bezel \{[^}]*background: var\(--dh-case\)/, 'the bezel is cut from the finish')
+  for (const cls of ['tc-num', 'tc-blade', 'dh-gear', 'dh-spd']) assert.doesNotMatch(fine, new RegExp(`\\[data-vx-(finish|enclosure)="[^"]+"\\][^{]*\\.${cls}`), `${cls} stays the same in every finish`)
+})
+check('an enclosure sets every token a finish does, so no finish shows through it (review of #1387)', () => {
+  const tokens = (sel) => [...fine.matchAll(new RegExp(`${sel} \\[data-panel="drive-hud"\\] \\{([^}]*)\\}`, 'g'))].flatMap((m) => [...m[1].matchAll(/(--dh-[\w-]+):/g)].map((t) => t[1]))
+  const byFinish = new Set(tokens('\\[data-vx-finish="[a-z]+"\\]'))
+  assert.ok(byFinish.size >= 4, [...byFinish].join(' '))
+  for (const e of HUD_ENCLOSURES) {
+    const own = new Set(tokens(`html\\[data-vx-enclosure="${e}"\\]`))
+    for (const t of byFinish) assert.ok(own.has(t), `${e} leaves ${t} to the finish`)
+  }
+})
+check('with reduced transparency (OS or Comfort switch) an enclosure\'s housings are opaque (review of #1387)', () => {
+  for (const e of HUD_ENCLOSURES) {
+    const rule = new RegExp(`html\\[data-vx-enclosure="${e}"\\] \\{[^}]*--dh-enc-solid: rgb\\(\\d+ \\d+ \\d+\\);`)
+    assert.match(playFine, rule, `${e}: an opaque housing colour, no alpha`)
+  }
+  const solid = '--vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid);'
+  assert.ok(playFine.includes(`html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { ${solid} }`), 'the Comfort switch')
+  assert.ok(playFine.includes(`@media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { ${solid} } }`), 'the OS setting')
+  assert.ok(playFine.indexOf('--vx-hw-glass: var(--dh-enc-solid)') > playFine.indexOf('--vx-hw-glass: var(--dh-enc-glass)'), 'and they come after the tint, so they win')
+})
+check('the kit\'s bundled stylesheet is what its parts make, so the new tokens reach the game', () => {
+  const run = spawnSync(process.execPath, ['kit/tools/css.mjs', '--check'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+})
+check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else none; another tab\'s save reaches it', () => {
+  const store = (v) => ({ getItem: (k) => (k === 'vw.hwBuild' ? v : null) })
+  assert.equal(hudEnclosure('?hw=atomic-purple', store(null)), 'purple-poly')
+  assert.equal(hudEnclosure('?hw=carbon-low-pro', store(JSON.stringify({ enclosure: 'jade-poly' }))), 'forged-carbon')
+  assert.equal(hudEnclosure('?hw=nonsense', store(JSON.stringify({ enclosure: 'jade-poly' }))), 'jade-poly')
+  assert.equal(hudEnclosure('', store(null)), null, 'no build saved: the Settings finish alone')
+  assert.equal(hudEnclosure('', store('{broken')), null)
+  assert.equal(hudEnclosure('', store(JSON.stringify({ enclosure: 'paper' }))), null)
+  assert.equal(hudEnclosure('', { getItem: () => { throw new Error('blocked') } }), null)
+  // Where storage is blocked, reading `localStorage` itself throws: the HUD reads none, a preview still shows.
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => { throw new DOMException('blocked', 'SecurityError') } })
+  try {
+    assert.equal(hudEnclosure(''), null)
+    assert.equal(hudEnclosure('?hw=atomic-purple'), 'purple-poly')
+    const a = new Map()
+    assert.equal(applyHudEnclosure({ setAttribute: (k, v) => a.set(k, v), removeAttribute: (k) => a.delete(k) }, '', null), null)
+  } finally {
+    if (had) Object.defineProperty(globalThis, 'localStorage', had)
+    else delete globalThis.localStorage
+  }
+  const attrs = new Map(), root = { setAttribute: (k, v) => attrs.set(k, v), removeAttribute: (k) => attrs.delete(k) }
+  const ev = new EventTarget()
+  let saved = null
+  const live = { getItem: () => saved }
+  assert.equal(applyHudEnclosure(root, '', ev, live), null)
+  assert.ok(!attrs.has('data-vx-enclosure'))
+  saved = JSON.stringify({ enclosure: 'glazed-ceramic' })
+  const e = new Event('storage'); e.key = 'vw.hwBuild'
+  ev.dispatchEvent(e)
+  assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
+  assert.match(read('page/realm-ui.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+})
+check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
+  assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)
+  const strip = Number(/\.ph-health \{ top: auto !important;[^}]*height: (\d+)px/.exec(playFine)[1]), lift = Number(/\.ph-health:not\(\[hidden\]\)\) :is\(#minimap, #where\) \{ translate: 0 -(\d+)px; \}/.exec(playFine)?.[1])
+  assert.ok(strip <= 14, `${strip} px tall`)
+  assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
+  // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
+  assert.match(read('page/minimap.ts'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
+  assert.match(read('page/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
+  assert.match(read('kit/css/hardware-v2.css'), /--vx-signal-emerald: #2ee578;/)
 })
 
 console.log(failures.length ? `\ndriving-hud: ${failures.length} failed, ${passed} passed` : `\ndriving-hud: ${passed} checks passed`)

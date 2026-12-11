@@ -155,12 +155,21 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   const inPicture = (q) => !!q && Math.abs(q[0]) < 0.92 && Math.abs(q[1]) < 0.92
   check(bayView.folk === 0, `no mechanic stands in the bay while they are hidden (${bayView.folk})`)
   check(inPicture(bayView.car), `the car is in the picture in the bay (${JSON.stringify(bayView.car?.map((v) => +v.toFixed(2)))})`)
+  // On an upright phone the deck covers the lower half (#1379): the car has to be in the bay's window above it.
+  if (mobile) {
+    const framed = await page.evaluate(() => {
+      const e = globalThis.engine, q = e.project(e.alive.where(e.alive.riding).at), r = document.getElementById('garage-bay').getBoundingClientRect()
+      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
+    })
+    const [left, top, right, bottom] = framed.window, c = framed.car
+    check(!!c && bottom > top && c[0] > left && c[0] < right && c[1] > top && c[1] < bottom, `the car is in the bay's window above the deck (${JSON.stringify(framed)})`)
+  }
   await page.waitForTimeout(600)
   await shot('repair')
   await page.waitForFunction(() => globalThis.engine.garages.phase === 'paint', null, { timeout: 8000 }).catch(() => {})
-  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.impactCount ?? 0, card: !document.getElementById('garage-card').hidden, resetKey: !!document.querySelector('#garage-card .paint-reset') && !document.querySelector('#garage-card .paint-custom-btn'), hasFactory: /factory/i.test(document.getElementById('garage-card')?.textContent ?? '') } })
+  const mended = await page.evaluate(() => { const e = globalThis.engine; return { phase: e.garages.phase, dents: e.alive.damage(e.alive.riding)?.impactCount ?? 0, card: !document.getElementById('garage-card').hidden, resetKey: !!document.querySelector('#garage-card .paint-reset') && !document.querySelector('#garage-card .paint-custom-btn'), factoryFinish: [...document.querySelectorAll('#garage-card .finishes > label')].some((l) => /factory/i.test(l.textContent ?? '')) } })
   check(mended.phase === 'paint' && mended.dents === 0 && mended.card, `the car is mended (${mended.dents} dents) and the respray card is up (${mended.phase})`)
-  check(mended.resetKey && !mended.hasFactory, 'the v1 respray card offers the curated selector with RESET, no freeform picker and zero Factory buttons (#1334, #1359)')
+  check(mended.resetKey && !mended.factoryFinish, 'the v1 respray card offers the curated selector with its FACTORY reset key, no freeform picker and no Factory finish (#1334, #1359, #1379)')
   await page.waitForTimeout(500)
   await shot('paint')
 

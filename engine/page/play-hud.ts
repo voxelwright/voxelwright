@@ -304,15 +304,36 @@ html:not(.first)[data-hud].choosing #ask:not(.open) { visibility: hidden !import
 /* ── Driving on a desk, the top corners are clear (#1332) ──
    At rest only the minimap and the tachometer show. The card of the car's name and keys, the servers key and a lobby's
    tag go from the top left; the Settings gear and the phone's key from the top right (Esc, the phone's own key and the
-   pad's buttons still open them). Health shows there only on a hit and the stars only while wanted (police-ui.ts), so
-   they take the corners' own places. By touch these keys stay (#1333). */
+   pad's buttons still open them). Health shows only on a hit or below half, tucked under the minimap, and the stars only
+   while wanted, in the top right corner (police-ui.ts). By touch these keys stay (#1333). */
 @media (pointer: fine) {
   html[data-hud].driving #card,
   html[data-hud].driving #lobby-tag,
   html[data-hud].driving #realm .lobbies,
   html[data-hud].driving #realm:not(.open) > .fold,
   html[data-hud].driving [data-panel="phone-trigger"] { display: none !important; }
-  html[data-hud].driving .police-hud .ph-health { top: var(--vx-hud-edge-top, 9px) !important; }
+  /* Health is a razor-slim strip tucked under the minimap, its width (#1378): the minimap (and the street's name over
+     it) stands up by the strip's height while it shows (a hit in the last 10 s, or below half), and back down when it goes. */
+  html[data-hud].driving .police-hud .ph-health { top: auto !important; left: max(18px, env(safe-area-inset-left)); bottom: max(18px, env(safe-area-inset-bottom)); width: var(--mm-w); height: 12px; gap: 4px; padding: 2px 3px 2px 4px; }
+  html[data-hud].driving .police-hud .ph-health-track { gap: 2px; padding: 1.5px; }
+  html[data-hud].driving .police-hud :is(.ph-health-ic, .ph-health-ic svg) { width: 8px; height: 8px; }
+  /* (The street's name stands above the minimap and goes up with it. The lift is instant: sliding, the minimap would
+     pass over the strip that has just appeared, test/police-hud.mjs.) */
+  html[data-hud].driving:has(.police-hud:not([hidden]) .ph-health:not([hidden])) :is(#minimap, #where) { translate: 0 -16px; }
+  /* The driving HUD's other housings (minimap frame, health strip, wanted pod) take the tint of a chosen Finish &
+     Fittings enclosure (#1351, hud-shell.ts applyHudEnclosure) as the tachometer's bezel does; their inks stay. */
+  html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-glass); --vx-hw-bezel: var(--dh-enc-bezel); --vx-hw-rim-hi: var(--dh-enc-rim); --vx-hw-rule: var(--dh-enc-rule); }
+  html[data-vx-enclosure="graphite-walnut"] { --dh-enc-glass: rgb(18 18 20 / 0.76); --dh-enc-bezel: linear-gradient(180deg, #2e2f33 0%, #18181b 8%, #121214 92%, #0b0b0c 100%); --dh-enc-rim: rgb(197 166 109 / 0.32); --dh-enc-rule: rgb(197 166 109 / 0.16); --dh-enc-solid: rgb(18 18 20); }
+  html[data-vx-enclosure="smoke-poly"] { --dh-enc-glass: rgb(16 24 34 / 0.6); --dh-enc-bezel: linear-gradient(160deg, rgb(73 88 101 / 0.62), rgb(20 29 41 / 0.66) 40%, rgb(8 14 22 / 0.76)); --dh-enc-rim: rgb(174 204 223 / 0.36); --dh-enc-rule: rgb(174 204 223 / 0.16); --dh-enc-solid: rgb(16 24 34); }
+  html[data-vx-enclosure="walnut-bronze"] { --dh-enc-glass: rgb(43 32 24 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #6d4a30 0%, #4f3423 8%, #3a271a 92%, #24170e 100%); --dh-enc-rim: rgb(197 166 109 / 0.5); --dh-enc-rule: rgb(197 166 109 / 0.2); --dh-enc-solid: rgb(43 32 24); }
+  html[data-vx-enclosure="forged-carbon"] { --dh-enc-glass: rgb(24 26 29 / 0.8); --dh-enc-bezel: linear-gradient(180deg, #3a3e42 0%, #1e2023 8%, #181a1d 92%, #0e0f11 100%); --dh-enc-rim: rgb(186 193 197 / 0.4); --dh-enc-rule: rgb(186 193 197 / 0.16); --dh-enc-solid: rgb(24 26 29); }
+  html[data-vx-enclosure="glazed-ceramic"] { --dh-enc-glass: rgb(30 29 26 / 0.74); --dh-enc-bezel: linear-gradient(180deg, #fffff5 0%, #ece9df 8%, #dfdbce 92%, #b8b3a6 100%); --dh-enc-rim: rgb(255 255 245 / 0.7); --dh-enc-rule: rgb(255 255 245 / 0.2); --dh-enc-solid: rgb(30 29 26); }
+  html[data-vx-enclosure="jade-poly"] { --dh-enc-glass: rgb(6 40 37 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(50 138 131 / 0.7), rgb(6 44 41 / 0.7) 40%, rgb(4 26 24 / 0.8)); --dh-enc-rim: rgb(120 210 196 / 0.42); --dh-enc-rule: rgb(207 144 83 / 0.22); --dh-enc-solid: rgb(6 40 37); }
+  html[data-vx-enclosure="purple-poly"] { --dh-enc-glass: rgb(34 20 54 / 0.66); --dh-enc-bezel: linear-gradient(160deg, rgb(130 98 161 / 0.7), rgb(39 23 62 / 0.7) 40%, rgb(22 12 36 / 0.8)); --dh-enc-rim: rgb(196 170 226 / 0.42); --dh-enc-rule: rgb(206 198 186 / 0.2); --dh-enc-solid: rgb(34 20 54); }
+  /* (Reduced transparency, by the OS or the Comfort switch, keeps every housing opaque, kit SPEC: the enclosure's glass
+     without its alpha.) */
+  html[data-hud][data-vx-solid="1"][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); }
+  @media (prefers-reduced-transparency: reduce) { html[data-hud][data-vx-enclosure].driving :is(#minimap, .police-hud) { --vx-hw-glass: var(--dh-enc-solid); --vx-hw-bezel: var(--dh-enc-solid); } }
   html[data-hud].riding.driving:not(.in-interior):not(.first) .police-hud .ph-wanted { top: var(--vx-hud-edge-top, 9px); right: var(--vx-hud-edge-right, 9px); }
 }
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
