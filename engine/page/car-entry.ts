@@ -22,7 +22,13 @@ export type CarEntryAbortReason =
   | 'player_down'
   | 'wake_failed'
   | 'eject_failed'
+  | 'blocked'
   | 'reset'
+
+/** Heights above the feet (cells) probed for a wall: chest and head, over any kerb or step. */
+const CLEAR_PROBE_HEIGHTS_CELLS = [8, 13] as const
+/** Spacing of the probes along a move (cells): under one, so a one-cell wall is never stepped over. */
+const CLEAR_PROBE_STEP_CELLS = 0.5
 
 /** Local forward unit axes matching `living.ts` / `street.ts` `FRONTS`: 0:+X, 1:-X, 2:+Z, 3:-Z. */
 const FRONTS: readonly (readonly [number, number, number])[] = [
@@ -395,7 +401,13 @@ export interface CarEntryController {
   reset(): void
 }
 
-export function createCarEntryController(): CarEntryController {
+export interface CarEntryControllerOptions {
+  /** Whether the world cell at `(x, y, z)` (cells) is solid to a body on foot. Without it nothing blocks the way. */
+  readonly solidAt?: (x: number, y: number, z: number) => boolean
+}
+
+export function createCarEntryController(options: CarEntryControllerOptions = {}): CarEntryController {
+  const { solidAt } = options
   let phase: CarEntryPhase = 'idle'
   let phaseTime = 0
   let phaseDuration = 0
@@ -500,6 +512,30 @@ export function createCarEntryController(): CarEntryController {
     hasSafeExterior = true
   }
 
+  /** Whether the body can go straight from `from` to `(x, z)` at `from`'s height without passing into a wall. */
+  const wayClear = (from: readonly [number, number, number], x: number, z: number): boolean => {
+    if (!solidAt) return true
+    const dx = x - from[0], dz = z - from[2]
+    const n = Math.ceil(Math.hypot(dx, dz) / CLEAR_PROBE_STEP_CELLS)
+    for (let i = 1; i <= n; i++) {
+      const px = from[0] + (dx * i) / n, pz = from[2] + (dz * i) / n
+      for (const h of CLEAR_PROBE_HEIGHTS_CELLS) if (solidAt(px, from[1] + h, pz)) return false
+    }
+    return true
+  }
+
+  /** Eases the body after the door of a car that creeps or rocks, but never into a wall. */
+  const followDoor = (dt: number, x: number, y: number, z: number): void => {
+    const k = 1 - Math.exp(-dt * 16)
+    const nextX = curAt[0] + (x - curAt[0]) * k
+    const nextZ = curAt[2] + (z - curAt[2]) * k
+    if (!wayClear(curAt, nextX, nextZ)) return
+    curAt[0] = nextX
+    curAt[1] = y
+    curAt[2] = nextZ
+    setSafeExterior(nextX, y, nextZ)
+  }
+
   const startPhase = (next: Exclude<CarEntryPhase, 'idle'>, duration: number): void => {
     phase = next
     phaseTime = 0
@@ -578,6 +614,8 @@ export function createCarEntryController(): CarEntryController {
     const doorWorld = sample.placeLocal(anc.doorStandLocal)
     const dist = Math.hypot(doorWorld[0] - startFeet[0], doorWorld[2] - startFeet[2])
     if (dist > CAR_ENTRY_MAX_APPROACH_DIST) return false
+    // Within arm's reach the entry commits at once, so a wall between is refused here.
+    if (dist <= DOOR_APPROACH_ARRIVE_CELLS && !wayClear(startFeet, doorWorld[0], doorWorld[2])) return false
 
     // Remove target from any lingering closingDoors entry if re-entering the same car.
     const ci = closingDoors.findIndex((c) => c.target.id === nextTarget.id)
@@ -672,6 +710,7 @@ export function createCarEntryController(): CarEntryController {
       if (phaseTime > CAR_ENTRY_APPROACH_TIMEOUT_S) return abort('timeout', false)
 
       if (distToDoor <= DOOR_APPROACH_ARRIVE_CELLS) {
+        if (!wayClear(curAt, doorWorld[0], doorWorld[2])) return abort('blocked', true)
         curAt[0] = doorWorld[0]
         curAt[1] = doorY
         curAt[2] = doorWorld[2]
@@ -698,8 +737,12 @@ export function createCarEntryController(): CarEntryController {
       const targetSpeed = DOOR_APPROACH_WALK_SPEED + (DOOR_APPROACH_RUN_SPEED - DOOR_APPROACH_WALK_SPEED) * slowT
       const stepDist = Math.min(wpDist, targetSpeed * dt)
       if (wpDist > 1e-4 && stepDist > 0) {
-        curAt[0] += (toX / wpDist) * stepDist
-        curAt[2] += (toZ / wpDist) * stepDist
+        const nextX = curAt[0] + (toX / wpDist) * stepDist
+        const nextZ = curAt[2] + (toZ / wpDist) * stepDist
+        // Stop at the last clear spot: it is where the player stands after the abort.
+        if (!wayClear(curAt, nextX, nextZ)) return abort('blocked', true)
+        curAt[0] = nextX
+        curAt[2] = nextZ
         curAt[1] = groundY(curAt[0], curAt[2], curAt[1])
         setSafeExterior(curAt[0], curAt[1], curAt[2])
         const actualSpeed = dt > 1e-5 ? stepDist / dt : targetSpeed
@@ -718,6 +761,7 @@ export function createCarEntryController(): CarEntryController {
 
       const afterDist = Math.hypot(doorWorld[0] - curAt[0], doorWorld[2] - curAt[2])
       if (afterDist <= DOOR_APPROACH_ARRIVE_CELLS) {
+        if (!wayClear(curAt, doorWorld[0], doorWorld[2])) return abort('blocked', true)
         curAt[0] = doorWorld[0]
         curAt[1] = doorY
         curAt[2] = doorWorld[2]
@@ -732,11 +776,7 @@ export function createCarEntryController(): CarEntryController {
     }
 
     if (phase === 'open') {
-      const kPos = 1 - Math.exp(-dt * 16)
-      curAt[0] += (doorWorld[0] - curAt[0]) * kPos
-      curAt[1] = doorY
-      curAt[2] += (doorWorld[2] - curAt[2]) * kPos
-      setSafeExterior(curAt[0], curAt[1], curAt[2])
+      followDoor(dt, doorWorld[0], doorY, doorWorld[2])
       curYaw = lerpAngle(curYaw, basis.doorFaceYaw, 1 - Math.exp(-dt * 14))
 
       const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
@@ -763,11 +803,7 @@ export function createCarEntryController(): CarEntryController {
     }
 
     if (phase === 'pull') {
-      const kPos = 1 - Math.exp(-dt * 16)
-      curAt[0] += (doorWorld[0] - curAt[0]) * kPos
-      curAt[1] = doorY
-      curAt[2] += (doorWorld[2] - curAt[2]) * kPos
-      setSafeExterior(curAt[0], curAt[1], curAt[2])
+      followDoor(dt, doorWorld[0], doorY, doorWorld[2])
       curYaw = lerpAngle(curYaw, basis.doorFaceYaw, 1 - Math.exp(-dt * 14))
       doorAngle = DOOR_OPEN_MAX_RAD
       activeTarget.setDoorAngle?.(doorAngle)
@@ -794,7 +830,7 @@ export function createCarEntryController(): CarEntryController {
     // Phase 4: `enter` — step into the doorway, lower pelvis into driver's seat, shut door, hand off to driving.
     const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
     const seatWorld = sample.placeLocal(anc.seatLocal)
-    setSafeExterior(doorWorld[0], doorY, doorWorld[2])
+    if (wayClear(safeExterior, doorWorld[0], doorWorld[2])) setSafeExterior(doorWorld[0], doorY, doorWorld[2])
 
     const moveT = smoothstep(0.16, 0.88, frac)
     curAt[0] = doorWorld[0] + (seatWorld[0] - doorWorld[0]) * moveT

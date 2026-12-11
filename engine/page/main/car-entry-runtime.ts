@@ -47,8 +47,8 @@ export interface CarEntryRuntime {
 
 export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntime {
   const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, groundUnder, onDoorOpenSound } = deps
-  const ctrl = createCarEntryController()
   const stands = standsBy(kind)
+  const ctrl = createCarEntryController({ solidAt: stands })
 
   let modeLeave: (() => void) | null = null
   let cancelPressed = false

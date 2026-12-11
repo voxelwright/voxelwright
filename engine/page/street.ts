@@ -8398,6 +8398,8 @@ export function street(o: {
     car.driverEjected = true
     car.driven = false
     car.seated = false
+    // The wheel left with them: a pilot the game gave this car (the intro's police) must not go on steering it.
+    if (car.thing) o.alive.unpilot?.(car.thing)
     const seed = trafficDriverSeed(car.id)
     for (let i = ejectedDrivers.length - 1; i >= 0; i--) if (ejectedDrivers[i].seed === seed) ejectedDrivers.splice(i, 1)
     const ol = Math.hypot(outDir[0], outDir[2]) || 1
@@ -8551,6 +8553,7 @@ export function street(o: {
           car.thing.doorFL = 0
           car.driven = false
           car.seated = false
+          o.alive.unpilot?.(car.thing)
           o.alive.mount(car.thing, { byPlayer: true })
           return 'mounted'
         }

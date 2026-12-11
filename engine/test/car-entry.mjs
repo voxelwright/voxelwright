@@ -494,6 +494,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
 
     let nextThingId = 500
     let mountedThing = null
+    const unpiloted = []
     const spawnedThings = new Map()
     const mockAlive = {
       things: [],
@@ -524,6 +525,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
         if (e) { e.pos = [...at]; e.rot = [...rot] }
       },
       mount(t) { mountedThing = t },
+      unpilot(t) { unpiloted.push(t.id) },
       vanish(t) { t.alive = false; spawnedThings.delete(t.id) },
       carved() { return false },
       kick() {},
@@ -625,6 +627,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     }
     assert.equal(mountedFromStreet, true, 'integrated street traffic takeover completed')
     assert.ok(mountedThing !== null, 'player mounted the woken traffic car')
+    assert.ok(unpiloted.includes(mountedThing.id), 'any game pilot on the taken car is released before the player drives it')
     assert.ok(stPhases.includes('pull'), `integrated occupied car played pull phase (${stPhases.join(' -> ')})`)
     assert.equal(sawDriverStillSeatedInOpen, true, 'NPC driver remained seated during open before pull')
     assert.equal(sawDriverEjectedOnStreet, true, 'NPC driver was physically ejected onto street during pull')
@@ -902,6 +905,50 @@ console.log('\n4. Every interruption path leaves zero stuck flags and closes aja
     assert.equal(car.state.doorAngle, 0)
     assert.equal(car.state.held, false)
     ok('ctrl.reset() clears active entry, vehicle hold, and door angle immediately')
+  }
+}
+
+console.log('\n5. Walls: the body never passes through one on its way to the door (#1279)')
+{
+  const car = makeMockTarget()
+  const doorW = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+  const out = computeCarEntryAnchors(car.spec)
+  // Straight out from the driver's door, with a one-cell wall across the way.
+  const away = car.sample().placeLocal([out.doorStandLocal[0], 0, out.doorStandLocal[2] - 30])
+  const len = Math.hypot(away[0] - doorW[0], away[2] - doorW[2])
+  const ux = (away[0] - doorW[0]) / len, uz = (away[2] - doorW[2]) / len
+  const along = (x, z) => (x - doorW[0]) * ux + (z - doorW[2]) * uz
+  const wallAt = (d) => (x, y, z) => y > 41 && along(x, z) >= d && along(x, z) < d + 1
+  const from = (d) => [doorW[0] + ux * d, 40, doorW[2] + uz * d]
+  const run = (ctrl, dt) => {
+    for (let i = 0; i < 400; i++) {
+      const r = ctrl.step({ dt, groundAt: () => 40 })
+      if (r.aborted || r.completed) return r
+    }
+    return null
+  }
+
+  {
+    const ctrl = createCarEntryController({ solidAt: wallAt(10) })
+    assert.equal(ctrl.start(car, from(25), 0), true)
+    const r = run(ctrl, 0.1)
+    assert.equal(r?.aborted, 'blocked', 'a one-cell wall stops the approach even at the longest time step')
+    assert.ok(along(ctrl.safeExteriorAt[0], ctrl.safeExteriorAt[2]) >= 11, 'the player is left on their own side of the wall')
+    assert.equal(car.state.held, false)
+    ok('a thin wall on the way aborts the approach and leaves the player on the near side')
+  }
+  {
+    const ctrl = createCarEntryController({ solidAt: wallAt(0.4) })
+    assert.equal(ctrl.start(car, from(1.6), 0), false, 'within arrive distance a wall between refuses the start')
+    assert.equal(ctrl.active, false)
+    ok('a wall between the player and a door in reach refuses entry')
+  }
+  {
+    // A kerb or step under chest height is not a wall, and a clear way still completes.
+    const ctrl = createCarEntryController({ solidAt: (x, y) => y < 45 })
+    assert.equal(ctrl.start(makeMockTarget(), from(25), 0), true)
+    assert.equal(run(ctrl, 1 / 60)?.completed, true)
+    ok('kerb-high cells do not block the way to the door')
   }
 }
 
