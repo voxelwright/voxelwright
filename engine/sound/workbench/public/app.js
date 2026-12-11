@@ -1,32 +1,53 @@
-// Voxelwright Audio Workbench client.
-// Talks to `engine/sound/workbench/server.mjs` (REST + SSE) and draws its controls with the
-// Voxelmorphism kit, served from the same origin under /kit/.
+// Voxelwright Audio Studio (Audio-03) client.
+// Talks to `engine/sound/workbench/server.mjs` (REST + SSE), inherits all 9 #1351 modular
+// hardware build settings, and adopts Voxelmorphism controls served from /kit/.
 //
-// Kit lifecycle: every drawn part owns a GPU canvas, so the page adopts only fixed regions and the
-// detail pane. The library list (up to 101 rows) uses the page's own row styles and is never adopted.
-// A region that is rebuilt is released first, then refilled, then adopted again.
+// Kit lifecycle: adopt() wires .vx-craft-tabs, .vx-craft-key switch sounds, .vx-scroll.vx-craft-aperture,
+// and adopts .vx-tooltip / .vx-well / .vx-select / #mcp-dialog. The cue list rows are plain
+// .vx-craft-row elements inside the aperture so 100+ cues cost zero GPU canvases.
 
-import { adopt, defineLook, getStage, release, refresh, SLIM_FINISHES, toast as vxToast } from '/kit/src/index.js'
+import {
+  adopt,
+  applyHardwareBuild,
+  bindHardwareRange,
+  defineLook,
+  getStage,
+  HARDWARE_BUILD_KEY,
+  HARDWARE_PRESETS,
+  loadHardwareBuild,
+  mountStereoVu,
+  refresh,
+  release,
+  SLIM_FINISHES,
+  sound,
+  toast as vxToast,
+} from '/kit/src/index.js'
 
-// ── AW-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
-const AW03_BRAND = Object.freeze({
-  title: 'Audio Studio · AW-03',
-  vendor: 'VOXELWRIGHT',
-  lookPrefix: 'aw03',
+// Resolve workbench-relative routes from the page, even when this module is bundled in assets/.
+const workbenchBase = new URL('.', location.href).pathname.replace(/\/$/, '')
+const workbenchPath = (path) => workbenchBase + path
+
+// ── Audio-03 pure helpers (unit-tested headlessly in test/audio-workbench.mjs) ──
+const AUDIO03_BRAND = Object.freeze({
+  title: 'Audio Studio',
+  subtitle: 'VOXELWRIGHT · Audio-03',
+  model: 'Audio-03',
+  lookPrefix: 'audio03',
 })
 
-const VU_FLOOR = -30
-const VU_CEIL = 8
-const VU_SEGMENTS = 16
-const VU_SCALE_TICKS = Object.freeze([8, 0, -8, -20, -30])
+const VU_FLOOR = -24
+const VU_CEIL = 0
+const VU_SEGMENTS = 13
+const VU_SCALE_TICKS = Object.freeze([-24, -22, -20, -18, -16, -14, -12, -10, -8, -6, -4, -2, 0])
 
-const AW03_HEADER_BUDGET = Object.freeze({
+const AUDIO03_HEADER_BUDGET = Object.freeze({
   mobileWidth: 390,
-  cheekWidth: 8,
-  deckHorizontalPadding: 20,
-  maxBrandWidth: 196,
-  maxStatusWidth: 136,
-  minGap: 8,
+  matPadding: 8,
+  railWidth: 14,
+  deckHorizontalPadding: 16,
+  maxBrandWidth: 144,
+  maxStatusWidth: 192,
+  minGap: 6,
 })
 
 function clamp01(value) {
@@ -35,49 +56,19 @@ function clamp01(value) {
   return Math.max(0, Math.min(1, n))
 }
 
-function encoderFraction(value, min = 0, max = 100) {
-  const lo = Number(min)
-  const hi = Number(max)
-  const v = Number(value)
-  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !Number.isFinite(v) || hi <= lo) return 0
-  return clamp01((v - lo) / (hi - lo))
-}
-
-function encoderLitPips(value, min = 0, max = 100, pipCount = 11) {
-  const count = Math.max(1, Math.round(Number(pipCount) || 11))
-  return Math.round(encoderFraction(value, min, max) * count)
-}
-
-function encoderPipGeometry(pipCount = 11, radius = 21, cx = 24, cy = 24) {
-  const count = Math.max(1, Math.round(Number(pipCount) || 11))
-  const sweep = Math.PI * 1.5
-  const pts = []
-  for (let i = 0; i < count; i++) {
-    const frac = count === 1 ? 0.5 : i / (count - 1)
-    const angleRad = (frac - 0.5) * sweep
-    pts.push({
-      x: Number((cx + Math.sin(angleRad) * radius).toFixed(2)),
-      y: Number((cy - Math.cos(angleRad) * radius).toFixed(2)),
-      angleRad,
-    })
-  }
-  return pts
-}
-
 function vuLitCount(db, segments = VU_SEGMENTS) {
   const count = Math.max(1, Math.round(Number(segments) || VU_SEGMENTS))
   const n = Number(db)
-  if (!Number.isFinite(n) || n <= VU_FLOOR) return 0
-  const frac = clamp01((n - VU_FLOOR) / (VU_CEIL - VU_FLOOR))
-  return Math.max(0, Math.min(count, Math.round(frac * count)))
+  if (!Number.isFinite(n) || n < VU_FLOOR) return 0
+  const clamped = Math.min(VU_CEIL, n)
+  return Math.max(0, Math.min(count, Math.floor((clamped - VU_FLOOR) / 2) + 1))
 }
 
-function vuBandClass(index, segments = VU_SEGMENTS) {
-  const count = Math.max(1, Math.round(Number(segments) || VU_SEGMENTS))
-  const midpoint = (index + 0.5) / count
-  if (midpoint > 0.78) return 'on-high'
-  if (midpoint > 0.58) return 'on-mid'
-  return 'on-go'
+function vuBandZone(index, segments = VU_SEGMENTS) {
+  const threshold = VU_FLOOR + index * 2
+  if (threshold >= -2) return 'vermilion'
+  if (threshold >= -8) return 'amber'
+  return 'emerald'
 }
 
 function miniWaveBars(id, kind = 'sfx', duration = 1, peaks = null, barCount = 24) {
@@ -118,8 +109,8 @@ function miniWaveBars(id, kind = 'sfx', duration = 1, peaks = null, barCount = 2
   return out
 }
 
-function checkMobileHeaderBudget(budget = AW03_HEADER_BUDGET) {
-  const innerWidth = budget.mobileWidth - 2 * budget.cheekWidth - budget.deckHorizontalPadding
+function checkMobileHeaderBudget(budget = AUDIO03_HEADER_BUDGET) {
+  const innerWidth = budget.mobileWidth - budget.matPadding - budget.railWidth - budget.deckHorizontalPadding
   const used = budget.maxBrandWidth + budget.maxStatusWidth + budget.minGap
   return {
     innerWidth,
@@ -128,7 +119,13 @@ function checkMobileHeaderBudget(budget = AW03_HEADER_BUDGET) {
     fits: used <= innerWidth,
   }
 }
-// ── End AW-03 pure helpers ──
+
+function resolveFinishUrl(pathname = '/') {
+  const p = String(pathname || '/')
+  if (p === '/audio' || p.startsWith('/audio/')) return '../finish'
+  return 'https://studio.voxels.world/finish'
+}
+// ── End Audio-03 pure helpers ──
 
 const ACCENT_SWATCHES = ['#ff4f24', '#ffae34', '#2dd47a', '#6c7bff', '#34d399', '#f87171', '#c084fc', '#38bdf8']
 
@@ -138,7 +135,12 @@ const MODEL_OPTIONS = [
   { value: 'lyria-3-pro-preview', label: 'Gemini · Lyria 3 Pro Song ($0.08)', provider: 'gemini' },
 ]
 const BITRATES = ['64k', '80k', '96k', '112k', '128k', '160k', '192k']
-const KEY_HINT = 'Space plays · ↑ ↓ move · R regenerates · ⌘S saves the draft'
+const KEY_HINT_PARTS = [
+  ['Space', 'plays'],
+  ['↑', '↓', 'move'],
+  ['R', 'regenerates'],
+  ['⌘S', 'saves'],
+]
 const LISTEN_HINT = 'Public listening · Space plays · ↑ ↓ move'
 const countFormat = new Intl.NumberFormat('en-US')
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -195,57 +197,65 @@ const $ = (sel, root = document) => root.querySelector(sel)
 let uid = 0
 const nextId = (p) => `${p}-${++uid}`
 
-const finishKeys = [...document.querySelectorAll('.finish-bank [data-finish]')]
-const AW03_MATERIALS = {
-  enamel: { day: '#ff4f24', night: '#ff5d34', jitter: 0.005 },
-  light: { day: '#ff4f24', night: '#ff6a3d', glow: 0.96 },
-  signal: { day: '#ff4f24', night: '#ff6a3d', glow: 1 },
-  'light-warm': { day: '#ffaa44', night: '#ffbe66', glow: 0.72 },
-  'light-go': { day: '#2dd47a', night: '#3ee88a', glow: 1 },
-  'light-stop': { day: '#ff4f24', night: '#ff6138', glow: 1 },
+// Register kit looks matching the 7 #1351 enclosures so any adopted kit parts match.
+const DARK_KIT_BASE = {
+  ...SLIM_FINISHES.alloy,
+  chalk: { day: '#26282d', night: '#1f2125', jitter: 0.004 },
+  floor: { day: '#101216', night: '#0c0e11', jitter: 0.003 },
+  slate: { day: '#1c1e22', night: '#16181c', jitter: 0.004 },
+  gasket: { day: '#0e1012', night: '#0a0b0d', jitter: 0.003 },
+  steel: { day: '#4b4f56', night: '#3e4248', jitter: 0.006 },
+  key: { day: '#23262c', night: '#1c1f24', jitter: 0.005 },
+  enamel: { day: '#ff4726', night: '#ff5d34', jitter: 0.005 },
+  light: { day: '#ff4726', night: '#ff6a3d', glow: 0.96 },
+  signal: { day: '#ff4726', night: '#ff6a3d', glow: 1 },
+  'light-warm': { day: '#ffbe56', night: '#ffbe66', glow: 0.72 },
+  'light-go': { day: '#36d977', night: '#3ee88a', glow: 1 },
+  'light-stop': { day: '#ff4726', night: '#ff6138', glow: 1 },
 }
-const AW03_CHASSIS_OVERRIDES = {
-  alloy: {
-    chalk: { day: '#26282d', night: '#1f2125', jitter: 0.004 },
-    floor: { day: '#101215', night: '#0c0e10', jitter: 0.003 },
-    slate: { day: '#1c1e22', night: '#16181c', jitter: 0.004 },
-    gasket: { day: '#0e1012', night: '#0a0b0d', jitter: 0.003 },
-    steel: { day: '#4b4f56', night: '#3e4248', jitter: 0.006 },
-    key: { day: '#282b30', night: '#212328', jitter: 0.005 },
-  },
+const CERAMIC_KIT_BASE = {
+  ...SLIM_FINISHES.opal,
+  floor: { day: '#121418', night: '#101216', jitter: 0.003 },
+  key: { day: '#edeae0', night: '#e5e1d5', jitter: 0.004 },
+  enamel: { day: '#ff4726', night: '#ff5d34', jitter: 0.005 },
+  signal: { day: '#ff4726', night: '#ff6a3d', glow: 1 },
+  'light-warm': { day: '#ffbe56', night: '#ffbe66', glow: 0.72 },
+  'light-go': { day: '#36d977', night: '#3ee88a', glow: 1 },
+  'light-stop': { day: '#ff4726', night: '#ff6138', glow: 1 },
 }
-// Each native finish keeps its own material table with AW-03 obsidian & Vermilion tokens.
-for (const [finish, materials] of Object.entries(SLIM_FINISHES)) {
-  defineLook(`${AW03_BRAND.lookPrefix}-${finish}`, {
-    from: 'slim',
-    materials: { ...materials, ...AW03_CHASSIS_OVERRIDES[finish], ...AW03_MATERIALS },
-  })
+for (const enc of ['graphite-walnut', 'smoke-poly', 'walnut-bronze', 'forged-carbon', 'jade-poly', 'purple-poly']) {
+  defineLook(`${AUDIO03_BRAND.lookPrefix}-${enc}`, { from: 'slim', materials: DARK_KIT_BASE })
 }
-// The slim look inherits the horizontal meter; AW-03 renders its own vertical stereo LED VU.
-defineLook(`${AW03_BRAND.lookPrefix}-meter`, { from: 'slim', parts: { meter: undefined } })
+defineLook(`${AUDIO03_BRAND.lookPrefix}-glazed-ceramic`, { from: 'slim', materials: CERAMIC_KIT_BASE })
 
-function setFinish(finish) {
-  const root = document.documentElement
-  root.dataset.vxFinish = finish
-  root.style.setProperty('--vx-look', `${AW03_BRAND.lookPrefix}-${finish}`)
-  $('#app').dataset.vxFinish = finish
-  for (const button of finishKeys) button.setAttribute('aria-pressed', String(button.dataset.finish === finish))
+const presetOverrideName = new URLSearchParams(location.search).get('preset')
+
+function syncHardwareBuild() {
+  const override = presetOverrideName && HARDWARE_PRESETS[presetOverrideName]?.build
+  const build = applyHardwareBuild(document.documentElement, override || undefined)
+  if (!build) return
+  document.documentElement.style.setProperty('--vx-look', `${AUDIO03_BRAND.lookPrefix}-${build.enclosure}`)
   for (const part of getStage()?.lives.values() ?? []) part.retint()
 }
-setFinish(document.documentElement.dataset.vxFinish)
-for (const button of finishKeys) {
-  button.addEventListener('click', () => {
-    const finish = button.dataset.finish
-    setFinish(finish)
-    try { localStorage.setItem('voxelwright-audio-finish', finish) } catch {}
-    // A deliberate selection takes over from a one-off URL preview.
-    const url = new URL(location.href)
-    if (url.searchParams.has('finish')) {
-      url.searchParams.set('finish', finish)
-      history.replaceState(history.state, '', url)
-    }
-  })
+
+syncHardwareBuild()
+window.addEventListener('storage', (e) => {
+  if (e.key === HARDWARE_BUILD_KEY) syncHardwareBuild()
+})
+window.addEventListener('focus', syncHardwareBuild)
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncHardwareBuild()
+})
+
+// Enable kit switch clicks on first user gesture so switchSound follows vw.hwBuild.
+const unlockSwitchAudio = () => {
+  if (typeof AudioContext === 'function') sound(true)
 }
+window.addEventListener('pointerdown', unlockSwitchAudio, { once: true, capture: true, passive: true })
+window.addEventListener('keydown', unlockSwitchAudio, { once: true, capture: true, passive: true })
+
+const finishLink = $('#btn-finish')
+if (finishLink) finishLink.setAttribute('href', resolveFinishUrl(location.pathname))
 
 function middleParts(text, limit) {
   if (text.length <= limit) return [text, '']
@@ -286,80 +296,59 @@ function middleLabel(text, limit) {
   ]
 }
 
+const detailRangeBindings = []
+function disposeDetailRanges() {
+  while (detailRangeBindings.length) detailRangeBindings.pop().dispose()
+}
+
 /** Replace a region's content: give its parts back, fill it, and draw what is new. */
 function mount(container, ...nodes) {
+  if (container?.id === 'detail') disposeDetailRanges()
   release(container)
   container.replaceChildren(...nodes.flat().filter(Boolean))
   adopt(container)
 }
 
 /** Update a tooltip's text without removing any adopted kit canvas child. */
-function setTooltipText(el, text) {
-  if (!el) return
-  const nonCanvas = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.classList.contains('vx-canvas')))
+function setTooltipText(targetEl, text) {
+  if (!targetEl) return
+  const nonCanvas = [...targetEl.childNodes].filter((n) => !(n.nodeType === 1 && n.classList.contains('vx-canvas')))
   if (nonCanvas.length === 1 && nonCanvas[0].nodeType === 3) {
     if (nonCanvas[0].textContent === text) return
     nonCanvas[0].textContent = text
   } else {
     for (const n of nonCanvas) n.remove()
-    el.append(document.createTextNode(text))
+    targetEl.append(document.createTextNode(text))
   }
-  refresh(el)
+  refresh(targetEl)
 }
 
-// Kit parts, as small builders. Every one is real HTML underneath.
-const key = (label, { kind, icon, onClick, disabled, title, id, busyOff, cls, ...rest } = {}) =>
-  el('button', {
-    class: `vx-button vx-hw-key${cls ? ` ${cls}` : ''}`,
+// #1351 hardware craft control builders.
+function key(label, { kind, onClick, disabled, title, id, busyOff, cls, pressed, ...rest } = {}) {
+  return el('button', {
+    class: `vx-craft-key${cls ? ` ${cls}` : ''}`,
     type: 'button',
     'data-vx-kind': kind,
+    'aria-pressed': pressed !== undefined ? String(Boolean(pressed)) : undefined,
     disabled,
     title,
     id,
     'data-busy-off': busyOff ? '' : undefined,
     onClick,
     ...rest,
-  }, label)
-
-const SVG_NS = 'http://www.w3.org/2000/svg'
-function svgEl(tag, attrs = {}, ...children) {
-  const node = document.createElementNS(SVG_NS, tag)
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== undefined && v !== null) node.setAttribute(k, String(v))
-  }
-  for (const ch of children) if (ch) node.append(ch)
-  return node
+  },
+    el('span', { class: 'vx-craft-cap' },
+      el('span', { class: 'vx-craft-legend' }, label),
+    ),
+    el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
+  )
 }
 
-function attachEncoderPips(rotaryWrap, input, pipCount = Number(rotaryWrap.dataset.vxPips || 11)) {
-  const count = Math.max(1, Math.round(pipCount || 11))
-  const pts = encoderPipGeometry(count, 20.5, 24, 24)
-  const circles = pts.map(({ x, y }) => svgEl('circle', { class: 'pip', cx: x, cy: y, r: 1.45 }))
-  const svg = svgEl('svg', { class: 'encoder-pips', viewBox: '0 0 48 48', 'aria-hidden': 'true' }, ...circles)
-  const shell = el('span', { class: 'dial-shell' })
-  if (rotaryWrap.parentNode) rotaryWrap.replaceWith(shell)
-  shell.append(rotaryWrap, svg)
-
-  const sync = () => {
-    const frac = encoderFraction(input.value, input.min, input.max)
-    rotaryWrap.style.setProperty('--angle', `${(frac - 0.5) * Math.PI * 1.5}rad`)
-    const lit = encoderLitPips(input.value, input.min, input.max, count)
-    for (let i = 0; i < circles.length; i++) {
-      if (i < lit) circles[i].setAttribute('data-lit', 'true')
-      else circles[i].removeAttribute('data-lit')
-    }
-  }
-  input.addEventListener('input', sync)
-  input.addEventListener('change', sync)
-  sync()
-  return shell
-}
-
-function well(input, { label, hint, cls } = {}) {
+function well(input, { label, hint, cls, prefix } = {}) {
   input.id ||= nextId('f')
   return el('label', { class: `vx-field${cls ? ` ${cls}` : ''}`, for: input.id },
     label ? el('span', { class: 'vx-field-label' }, label, hint ? el('span', { class: 'field-hint' }, hint) : null) : null,
-    el('span', { class: 'vx-well' }, input),
+    el('span', { class: 'vx-well craft-cavity' }, prefix || null, input),
   )
 }
 
@@ -373,55 +362,131 @@ function selectKey(select, label) {
 
 function switchRow(input, label, sub) {
   input.setAttribute('role', 'switch')
-  return el('label', { class: 'vx-toggle' }, input, el('span', { class: 'vx-switch' }), el('span', { class: 'switch-words' }, label, sub ? el('small', {}, sub) : null))
+  return el('label', { class: 'vx-craft-toggle' },
+    input,
+    el('span', { class: 'vx-craft-toggle-slot', 'aria-hidden': 'true' },
+      el('span', { class: 'vx-craft-paddle' }, el('span', { class: 'vx-craft-led' })),
+    ),
+    el('span', { class: 'switch-words' }, label, sub ? el('small', {}, sub) : null),
+  )
 }
 
-/** A fader on a native range, with its reading beside the label. */
+/** A slotted fader on a native range with dark smoked acrylic trough & LED segments. */
 function fader(input, label, fmt = (v) => v) {
   input.id ||= nextId('r')
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
+  const segments = el('div', { class: 'vx-craft-segments' },
+    ...Array.from({ length: 12 }, () => el('span', { class: 'vx-craft-led' })),
+  )
+  const housing = el('div', { class: 'vx-craft-range' },
+    input,
+    el('div', { class: 'vx-craft-track', 'aria-hidden': 'true' },
+      segments,
+      el('div', { class: 'vx-craft-fader-thumb' }),
+    ),
+  )
+  detailRangeBindings.push(bindHardwareRange(input))
   return el('div', { class: 'ctl ctl-fader' },
     el('label', { class: 'ctl-label', for: input.id }, label, out),
-    el('span', { class: 'vx-slider' }, input),
+    housing,
   )
 }
 
-/** A stopped encoder on a native range: a spun-brass pipped dial for fine adjustments. */
+/** A knurled rotary encoder in a calibrated recessed circular well (#1351). */
 function dial(input, label, fmt = (v) => v) {
   input.id ||= nextId('d')
   const out = el('output', { for: input.id }, fmt(input.value))
   input.addEventListener('input', () => { out.textContent = fmt(input.value) })
-  const rotaryWrap = el('span', { class: 'vx-rotary', 'data-vx-pips': '11' }, input)
-  const shell = attachEncoderPips(rotaryWrap, input, 11)
+  const housing = el('span', { class: 'vx-craft-range vx-craft-dial' },
+    input,
+    el('span', { class: 'vx-craft-dial-face', 'aria-hidden': 'true' }),
+    el('span', { class: 'vx-craft-dial-well', 'aria-hidden': 'true' },
+      el('span', { class: 'vx-craft-knob' }),
+    ),
+  )
+  detailRangeBindings.push(bindHardwareRange(input))
   return el('div', { class: 'ctl ctl-dial' },
-    shell,
-    el('label', { class: 'dial-label', for: input.id }, label, ' ', out),
+    housing,
+    el('label', { class: 'dial-label', for: input.id },
+      el('span', {}, label),
+      ' ',
+      out,
+    ),
   )
 }
 
-/** A bank of latching keys (one of many), on real radio buttons. */
-function latchBank(name, label, options, value) {
-  const group = el('div', { class: 'vx-toggle-group', role: 'radiogroup', 'aria-label': label },
-    ...options.map((o) => el('label', {}, el('input', { type: 'radio', name, value: o.value, checked: String(o.value) === String(value) }), o.label)),
+/** A bank of latching mechanical keys (one of many) with always-present LED grooves. */
+function latchBank(name, label, options, value, onChange) {
+  let current = String(value)
+  const group = el('div', {
+    class: 'vx-craft-tabs craft-bank',
+    role: 'radiogroup',
+    'aria-label': label,
+    dataset: { bankName: name },
+  },
+    ...options.map((o) => {
+      const val = String(o.value)
+      const selected = val === current
+      return el('button', {
+        type: 'button',
+        role: 'radio',
+        class: 'vx-craft-key',
+        'aria-checked': String(selected),
+        'aria-pressed': String(selected),
+        dataset: { value: val },
+        onClick: () => {
+          if (current === val) return
+          current = val
+          for (const btn of group.children) {
+            const on = btn.dataset.value === val
+            btn.setAttribute('aria-checked', String(on))
+            btn.setAttribute('aria-pressed', String(on))
+          }
+          group.dispatchEvent(new Event('change', { bubbles: true }))
+          onChange?.(val)
+        },
+      },
+        el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, o.label)),
+        el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
+      )
+    }),
   )
-  group.read = () => group.querySelector('input:checked')?.value ?? ''
+  group.read = () => current
   return el('div', { class: 'ctl ctl-bank' }, el('span', { class: 'ctl-label' }, label), group)
 }
-const bankValue = (wrap) => wrap.querySelector('.vx-toggle-group').read()
+const bankValue = (wrap) => wrap.querySelector('.craft-bank').read()
 
-/** Tabs on a slate tray; picking one calls back with its value. */
-function tabs(label, items, current, onPick) {
-  return el('div', { class: 'vx-tabs', role: 'tablist', 'aria-label': label, 'data-vx-size': 'small' },
-    ...items.map(([value, text]) => el('button', {
-      role: 'tab',
-      type: 'button',
-      class: 'sub-tab',
-      'aria-selected': String(value === current),
-      dataset: { value },
-      onClick: () => { if (value !== current) onPick(value) },
-    }, text)),
+/** Mechanical tab bank with always-present milled LED grooves (#1351). */
+function tabs(label, items, current, onPick, { cls = 'workshop-tabs' } = {}) {
+  const count = Math.max(1, items.length)
+  const list = el('div', {
+    class: `vx-craft-tabs ${cls}`,
+    role: 'tablist',
+    'aria-label': label,
+    'data-caps': 'field',
+    style: { '--vx-craft-tab-count': String(count) },
+  },
+    ...items.map(([value, text], i) => {
+      const pos = count <= 1 ? '0%' : `${(i / (count - 1)) * 100}%`
+      return el('button', {
+        role: 'tab',
+        type: 'button',
+        class: 'vx-craft-key sub-tab',
+        'aria-selected': String(value === current),
+        style: { '--vx-craft-tab-position': pos },
+        dataset: { value },
+      },
+        el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, text)),
+        el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
+      )
+    }),
   )
+  list.addEventListener('vx-change', (e) => {
+    const picked = items[e.detail?.index]?.[0]
+    if (picked !== undefined && picked !== current) onPick(picked)
+  })
+  return el('div', { class: 'workshop-tabs-well' }, list)
 }
 
 const lampBadge = (light, text, title) =>
@@ -437,6 +502,7 @@ function fmtSec(sec) {
   const m = Math.floor(s / 60)
   return `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`
 }
+
 /** A transport clock: m:ss, with tenths while the clip is shorter than ten seconds. */
 function fmtClock(sec, tenths = false) {
   const t = Math.max(0, Number(sec) || 0)
@@ -465,7 +531,7 @@ const providerTag = (item) => {
 }
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, opts)
+  const res = await fetch(workbenchPath(path), opts)
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
   return data
@@ -495,12 +561,31 @@ const pb = {
   dur: $('#pb-dur'),
   seek: $('#pb-seek'),
   seekWrap: $('#pb-seek-wrap'),
+  seekSegments: $('#pb-seek-segments'),
   loop: $('#pb-loop'),
   vol: $('#pb-vol'),
+  volWrap: $('#pb-vol-wrap'),
   volOut: $('#pb-vol-out'),
 }
-const volDialWrap = $('.vol-dial')
-if (volDialWrap && pb.vol) attachEncoderPips(volDialWrap, pb.vol, 9)
+
+if (pb.seekSegments && !pb.seekSegments.children.length) {
+  for (let i = 0; i < 12; i++) pb.seekSegments.append(el('span', { class: 'vx-craft-led' }))
+}
+const seekBinding = pb.seek ? bindHardwareRange(pb.seek) : null
+const volBinding = pb.vol ? bindHardwareRange(pb.vol) : null
+
+pb.volWrap?.addEventListener('wheel', (e) => {
+  e.preventDefault()
+  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX
+  if (!delta) return
+  const next = Math.max(0, Math.min(100, Number(pb.vol.value) + (delta > 0 ? 3 : -3)))
+  if (next !== Number(pb.vol.value)) {
+    pb.vol.value = String(next)
+    pb.vol.dispatchEvent(new Event('input', { bubbles: true }))
+    volBinding?.sync()
+  }
+}, { passive: false })
+
 const loopOn = () => pb.loop.getAttribute('aria-pressed') === 'true'
 const setLoop = (on) => { if (loopOn() !== on) pb.loop.setAttribute('aria-pressed', String(on)) }
 
@@ -515,7 +600,7 @@ let monitor = null
 let playRequest = 0
 let vuFrame = 0
 let lastMeterAt = 0
-let vuMeters = []
+let vuUpdater = null
 const miniPeakCache = new Map()
 
 function connectMonitor() {
@@ -558,30 +643,20 @@ function applyMonitorGain() {
   monitor.gain.gain.setTargetAtTime(envelope * 10 ** (monitorValues.gain / 20), monitor.context.currentTime, 0.012)
 }
 
-function showVu(index, db) {
-  const meter = vuMeters[index]
-  if (!meter) return
-  const level = vuLitCount(db, VU_SEGMENTS)
-  if (meter.level === level) return
-  meter.level = level
-  meter.progress.setAttribute('value', String(level))
-  meter.progress.setAttribute('aria-valuetext', level ? `${Math.round(db)} dBFS` : `${VU_FLOOR} dBFS or lower`)
-  for (let i = 0; i < meter.cells.length; i++) {
-    meter.cells[i].classList.toggle(meter.bands[i], i < level)
-  }
-}
-
 function updateVu(now) {
   updateClock()
   if (now - lastMeterAt >= 48) {
     lastMeterAt = now
     if (monitorValues.decay > 0) applyMonitorGain()
-    monitor?.channels.forEach(({ analyser, samples }, index) => {
-      analyser.getFloatTimeDomainData(samples)
-      let peak = 0
-      for (const sample of samples) peak = Math.max(peak, Math.abs(sample))
-      showVu(index, 20 * Math.log10(peak))
-    })
+    if (monitor && vuUpdater) {
+      const peaks = monitor.channels.map(({ analyser, samples }) => {
+        analyser.getFloatTimeDomainData(samples)
+        let peak = 0
+        for (const sample of samples) peak = Math.max(peak, Math.abs(sample))
+        return peak > 0 ? 20 * Math.log10(peak) : -Infinity
+      })
+      vuUpdater(peaks[0], peaks[1])
+    }
   }
   vuFrame = requestAnimationFrame(updateVu)
 }
@@ -592,8 +667,7 @@ function syncMonitor() {
   } else {
     cancelAnimationFrame(vuFrame)
     vuFrame = 0
-    showVu(0, VU_FLOOR)
-    showVu(1, VU_FLOOR)
+    vuUpdater?.(-Infinity, -Infinity)
   }
 }
 
@@ -617,7 +691,8 @@ function playAudioUrl(url, { key: k, label, sub = '', loop = false } = {}) {
     return
   }
   state.audio.pause()
-  state.audio.src = `${url}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
+  const source = /^\/(?:audio|staging)\//.test(url) ? workbenchPath(url) : url
+  state.audio.src = `${source}${url.includes('?') ? '&' : '?'}v=${state.cacheBust}`
   state.audio.loop = loop || loopOn()
   state.playingUrl = url
   state.playingKey = k || url
@@ -646,19 +721,38 @@ function playStateChanged() {
 
 const canEdit = () => (state.status?.auth ? Boolean(state.status.auth.canEdit) : true)
 const isAccessMode = () => state.status?.auth?.mode === 'access'
-const activeKeyHint = () => (canEdit() ? KEY_HINT : LISTEN_HINT)
+
+function renderKeyHintNodes() {
+  if (!canEdit()) return [LISTEN_HINT]
+  const out = []
+  KEY_HINT_PARTS.forEach((part, idx) => {
+    if (idx > 0) out.push(' · ')
+    const verb = part[part.length - 1]
+    for (let i = 0; i < part.length - 1; i++) {
+      if (i > 0) out.push(' ')
+      out.push(el('kbd', { class: 'vx-craft-kbd' }, part[i]))
+    }
+    out.push(' ', verb)
+  })
+  return out
+}
 
 function updatePlayerBar() {
   const wantGlyph = state.isPlaying ? '■' : '▶'
   const wantWord = state.isPlaying ? 'Stop' : 'Play'
-  const changed = pb.glyph.textContent !== wantGlyph
   pb.glyph.textContent = wantGlyph
   if (pb.word) pb.word.textContent = wantWord
-  if (changed) refresh(pb.toggle)
+  pb.toggle.setAttribute('aria-pressed', String(state.isPlaying))
   pb.toggle.classList.toggle('is-playing', state.isPlaying)
   pb.title.textContent = state.playingLabel || 'Ready to audition'
   pb.title.title = pb.title.textContent
-  pb.sub.textContent = state.busy ? state.busyLabel : (state.playingSub || activeKeyHint())
+  if (state.busy) {
+    pb.sub.textContent = state.busyLabel
+  } else if (state.playingSub) {
+    pb.sub.textContent = state.playingSub
+  } else {
+    pb.sub.replaceChildren(...renderKeyHintNodes())
+  }
   $('#transport').classList.toggle('is-busy', state.busy)
   updateClock()
 }
@@ -674,8 +768,10 @@ function updateClock() {
   if (!state.seeking) {
     const frac = dur > 0 ? clamp01(cur / dur) : 0
     const v = String(Math.round(frac * 1000))
-    if (pb.seek.value !== v) pb.seek.value = v
-    pb.seekWrap?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
+    if (pb.seek.value !== v) {
+      pb.seek.value = v
+      seekBinding?.sync()
+    }
   }
 }
 
@@ -699,8 +795,10 @@ pb.toggle.addEventListener('click', () => {
   else if (state.playingUrl) startAudio()
   else playSelectedPrimary()
 })
-pb.loop.addEventListener('vx-change', () => {
-  state.audio.loop = loopOn()
+pb.loop.addEventListener('click', () => {
+  const next = !loopOn()
+  setLoop(next)
+  state.audio.loop = next
   applyMonitorGain()
 })
 pb.vol.addEventListener('input', () => {
@@ -708,6 +806,7 @@ pb.vol.addEventListener('input', () => {
   if (monitor) monitor.output.gain.setTargetAtTime(volume, monitor.context.currentTime, 0.012)
   else state.audio.volume = volume
   pb.volOut.textContent = pb.vol.value
+  volBinding?.sync()
 })
 pb.seek.addEventListener('pointerdown', (event) => {
   if (event.button === 0) state.seeking = true
@@ -718,7 +817,7 @@ for (const event of ['pointerup', 'pointercancel', 'blur']) {
 pb.seek.addEventListener('input', () => {
   const dur = Number.isFinite(state.audio.duration) ? state.audio.duration : 0
   const frac = clamp01(Number(pb.seek.value) / 1000)
-  pb.seekWrap?.style.setProperty('--vx-fader-fill', frac.toFixed(4))
+  seekBinding?.sync()
   if (dur > 0) state.audio.currentTime = frac * dur
 })
 
@@ -849,7 +948,7 @@ function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = 
   requestAnimationFrame(() => drawWaveformCanvas(canvas, waveformRegistry.get(canvas) || {}))
 
   const playing = state.isPlaying && state.playingUrl === url
-  return el('div', { class: `scope scope-${tone}` },
+  return el('div', { class: `vx-craft-display scope scope-${tone}` },
     el('div', { class: 'scope-top' },
       el('span', { class: 'scope-title' }, 'Field scope'),
       el('span', { class: 'scope-file', title: fileDetail.file || title }, middleLabel(fileDetail.file || title, 40)),
@@ -858,6 +957,7 @@ function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = 
     el('div', { class: 'scope-foot' },
       key(playing ? 'Stop' : 'Play', {
         cls: 'scope-play',
+        pressed: playing,
         'data-play-url': url,
         onClick: () => playAudioUrl(url, { key: url, label, sub, loop }),
       }),
@@ -873,33 +973,16 @@ function waveScope({ fileDetail, label, sub, tone, loop = false, title, extra = 
 }
 
 function stereoMeter() {
-  const meters = ['L', 'R'].map((channel) => {
-    const progress = el('progress', {
-      max: VU_SEGMENTS, value: 0,
-      'aria-label': `${channel === 'L' ? 'Left' : 'Right'} channel peak`,
-      'aria-valuetext': `${VU_FLOOR} dBFS or lower`,
-    })
-    const cells = Array.from({ length: VU_SEGMENTS }, () => el('i'))
-    const bands = cells.map((_, i) => vuBandClass(i, VU_SEGMENTS))
-    return {
-      level: 0, progress, cells, bands,
-      col: el('div', { class: 'vu-col' },
-        el('div', { class: 'vx-meter', 'data-vx-kind': 'segmented', 'data-vx-segments': VU_SEGMENTS, 'data-vx-band': 'vu' },
-          progress,
-          el('span', { class: 'vu-led-vertical', 'aria-hidden': 'true' }, cells),
-        ),
-        el('span', { class: 'vu-channel', 'aria-hidden': 'true' }, channel),
-      ),
-    }
-  })
-  vuMeters = meters
-  return el('section', { class: 'vu-well', 'aria-label': 'Stereo VU meter' },
-    el('div', { class: 'vu-heading' }, 'Stereo VU', el('span', {}, 'dBFS')),
-    el('div', { class: 'vu-body' },
-      ...meters.map(({ col }) => col),
-      el('div', { class: 'vu-scale-v', 'aria-hidden': 'true' },
-        // Placed by the meter's own linear scale: --at is how far down from the ceiling the tick sits.
-        ...VU_SCALE_TICKS.map((db) => el('span', { style: { '--at': ((VU_CEIL - db) / (VU_CEIL - VU_FLOOR)).toFixed(4) } }, db > 0 ? `+${db}` : String(db))),
+  const vuHost = el('div', { class: 'vx-craft-vu' })
+  vuUpdater = mountStereoVu(vuHost)
+  const scaleLabels = [-24, '', -20, '', -16, '', -12, '', -8, '', -4, '', 0]
+  return el('section', { class: 'vx-craft-display vu-well', 'aria-label': 'Stereo VU meter' },
+    el('div', { class: 'vu-heading' }, el('span', {}, 'Stereo VU'), el('span', {}, 'dBFS')),
+    el('div', { class: 'vu-grid' },
+      el('div', { class: 'vu-ch-col', 'aria-hidden': 'true' }, el('span', {}, 'L'), el('span', {}, 'R')),
+      vuHost,
+      el('div', { class: 'vu-scale-h', 'aria-hidden': 'true' },
+        ...scaleLabels.map((db) => el('span', {}, db === '' ? '' : String(db))),
       ),
     ),
   )
@@ -908,11 +991,11 @@ function stereoMeter() {
 function monitorRack() {
   return el('div', { class: 'monitor-rack', role: 'group', 'aria-label': 'Audition settings' },
     el('span', { class: 'monitor-label' }, 'Monitor trim'),
-    ...monitorSettings.map(({ key, label, min, max, step, format }) =>
+    ...monitorSettings.map(({ key: k, label, min, max, step, format }) =>
       dial(el('input', {
-        type: 'range', min, max, step, value: String(monitorValues[key]),
+        type: 'range', min, max, step, value: String(monitorValues[k]),
         onInput: (event) => {
-          monitorValues[key] = event.currentTarget.valueAsNumber
+          monitorValues[k] = event.currentTarget.valueAsNumber
           applyMonitorSettings()
         },
       }), label, (v) => format(Number(v))),
@@ -923,12 +1006,13 @@ function monitorRack() {
 /** Keep the detail pane's Play/Stop legends true without rebuilding it. */
 function syncDetailPlayKeys() {
   for (const b of document.querySelectorAll('#detail [data-play-url]')) {
-    const want = state.isPlaying && state.playingUrl === b.dataset.playUrl ? 'Stop' : 'Play'
-    const labelNode = b.querySelector('.vx-label') || b
+    const active = state.isPlaying && state.playingUrl === b.dataset.playUrl
+    const want = active ? 'Stop' : 'Play'
+    const labelNode = b.querySelector('.vx-craft-legend') || b.querySelector('.vx-label') || b
     if (labelNode.textContent !== want) {
       labelNode.textContent = want
-      refresh(b)
     }
+    b.setAttribute('aria-pressed', String(active))
   }
 }
 
@@ -989,20 +1073,15 @@ async function loadItemDetail(id, { auditionSource } = {}) {
 function updateTopBar() {
   const c = state.status?.counts
   if (!c) return
-  let recount = false
   const setCount = (id, n) => {
     const node = $(id)
     const text = countFormat.format(n)
-    if (node.textContent !== text) {
-      node.textContent = text
-      recount = true
-    }
+    if (node && node.textContent !== text) node.textContent = text
   }
   setCount('#count-sfx', worstData ? 1284 : c.sfx)
   setCount('#count-bed', c.beds)
   setCount('#count-music', c.music)
   setCount('#count-radio', c.radioStations)
-  if (recount) refresh($('.mode-bank'))
 
   const editable = canEdit()
   const hosted = isAccessMode()
@@ -1021,28 +1100,17 @@ function updateTopBar() {
   saveAll.hidden = !editable
   saveAll.disabled = !hasDrafts || state.busy || state.saveAllState !== 'idle'
   if (state.saveAllState === 'idle') setActionLabel(saveAll, saveAllIdleText())
-  refresh(pill)
-  refresh(saveAll)
 
   const showProviders = editable
   $('#pill-fal').hidden = !showProviders
   $('#pill-gemini').hidden = !showProviders
-  if (mcpBtn.hidden) {
-    mcpBtn.hidden = false
-    refresh(mcpBtn)
-  }
+  if (mcpBtn.hidden) mcpBtn.hidden = false
   const showLogin = hosted && !editable
   const showLogout = hosted && editable
-  if (loginBtn && loginBtn.hidden !== !showLogin) {
-    loginBtn.hidden = !showLogin
-    refresh(loginBtn)
-  }
+  if (loginBtn && loginBtn.hidden !== !showLogin) loginBtn.hidden = !showLogin
   if (logoutBtn) {
     if (state.status?.auth?.email) logoutBtn.title = `Signed in as ${state.status.auth.email} — click to sign out`
-    if (logoutBtn.hidden !== !showLogout) {
-      logoutBtn.hidden = !showLogout
-      refresh(logoutBtn)
-    }
+    if (logoutBtn.hidden !== !showLogout) logoutBtn.hidden = !showLogout
   }
   if (editable && !state.eventsConnected) connectEvents()
   updatePlayerBar()
@@ -1054,8 +1122,11 @@ function updateTopBar() {
   setTooltipText($('#tip-fal'), falOk ? 'fal.ai ready' : 'fal.ai API key missing')
   setTooltipText($('#tip-gemini'), gemOk ? 'Lyria 3 ready' : 'Gemini API key missing')
 
-  const radio = $(`.mode-bank input[value="${state.tab}"]`)
-  if (radio && !radio.checked) radio.checked = true
+  for (const tabBtn of document.querySelectorAll('.mode-bank .mode-tab')) {
+    const active = tabBtn.dataset.tab === state.tab
+    tabBtn.setAttribute('aria-selected', String(active))
+    tabBtn.tabIndex = active ? 0 : -1
+  }
 }
 
 function filteredItems() {
@@ -1093,7 +1164,7 @@ function playSelectedPrimary() {
 
 // ── Sidebar ─────────────────────────────────────────────────────────────────
 
-/** The head (search, filters, the new-station form) is drawn; the body (rows) is plain. */
+/** The head (search, filters, the new-station form) is adopted; the aperture rows stay plain. */
 function renderSidebar() {
   if (state.tab === 'radio') {
     renderRadioSidebarHead()
@@ -1135,21 +1206,21 @@ function renderLibraryHead() {
     el('option', { value: 'custom', selected: state.providerFilter === 'custom' }, 'Uploaded'),
   )
   const editable = canEdit()
-  const unsavedKey = el('button', {
-    class: 'vx-toggle-button unsaved-key',
-    type: 'button',
+  const unsavedKey = key(`Unsaved ${unsaved}`, {
+    cls: 'unsaved-key',
     disabled: !editable,
-    'aria-pressed': String(editable && state.onlyDrafts),
+    pressed: editable && state.onlyDrafts,
     title: editable ? 'Show only cues with a staged draft' : 'Owner sign-in required to manage drafts',
-  }, `Unsaved ${unsaved}`)
-  unsavedKey.addEventListener('vx-change', () => {
-    if (!editable) return
-    state.onlyDrafts = unsavedKey.getAttribute('aria-pressed') === 'true'
-    renderListOnly()
+    onClick: () => {
+      if (!editable) return
+      state.onlyDrafts = !state.onlyDrafts
+      unsavedKey.setAttribute('aria-pressed', String(state.onlyDrafts))
+      renderListOnly()
+    },
   })
 
   mount($('#sidebar-head'),
-    el('div', { class: 'search-row' }, well(search, { cls: 'search-well' }), unsavedKey),
+    el('div', { class: 'search-row' }, well(search, { cls: 'search-well', prefix: el('span', { class: 'search-glyph', 'aria-hidden': 'true' }, '⌕') }), unsavedKey),
     el('div', { class: 'filter-row' },
       el('span', { class: 'vx-select' }, cat),
       el('span', { class: 'vx-select' }, prov),
@@ -1160,8 +1231,9 @@ function renderLibraryHead() {
 }
 
 function renderListOnly() {
-  const body = $('#sidebar-body')
-  if (state.tab === 'radio') return renderStationList(body)
+  const scrollView = $('#cue-scroll-view')
+  if (!scrollView) return
+  if (state.tab === 'radio') return renderStationList(scrollView)
   const items = filteredItems()
   const list = el('div', { class: 'item-list', id: 'item-list', role: 'list' })
   if (!items.length) list.append(el('div', { class: 'list-empty' }, 'No sounds match these filters.'))
@@ -1172,8 +1244,9 @@ function renderListOnly() {
     const playing = state.isPlaying && (state.playingKey === item.id || (firstFile && state.playingUrl === firstFile))
     const selected = state.selectedId === item.id
     list.append(el('div', {
-      class: `item-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
+      class: `item-row vx-craft-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
+      'aria-current': selected ? 'true' : undefined,
       dataset: { id: item.id },
       title,
       onClick: () => {
@@ -1181,23 +1254,10 @@ function renderListOnly() {
         void loadItemDetail(item.id)
       },
     },
-      el('span', {
-        class: `row-lens${item.draftCount ? ' has-drafts' : ''}`,
-        title: item.draftCount ? `${item.draftCount} unsaved draft(s)` : undefined,
-      }),
-      el('button', {
-        class: 'row-play',
-        type: 'button',
-        'aria-label': firstFile ? `${playing ? 'Stop' : 'Play'} ${item.title}` : 'No audio file yet',
-        disabled: !firstFile,
-        onClick: (e) => {
-          e.stopPropagation()
-          if (firstFile) playAudioUrl(firstFile, { key: item.id, label: item.title, sub: item.id, loop: item.loop })
-        },
-      }, playing ? '■' : '▶'),
+      el('span', { class: 'vx-craft-led row-lens', 'aria-hidden': 'true' }),
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title', title }, middleLabel(title, 24)),
-        el('div', { class: 'row-id', title: file ? `${item.id} · ${file}` : item.id }, middleLabel(item.id, 23)),
+        el('div', { class: 'row-id', title: file ? `${item.id} · ${file}` : item.id }, middleLabel(file || item.id, 26)),
         el('div', { class: 'row-mini-wave', 'aria-hidden': 'true' },
           ...(miniPeakCache.get(item.id) || miniWaveBars(item.id, item.kind, item.duration, null, 24)).map((h) =>
             el('i', { style: { '--h': `${Math.round(h * 100)}%` } }),
@@ -1205,30 +1265,37 @@ function renderListOnly() {
         ),
       ),
       el('div', { class: 'row-right' },
-        el('div', { class: 'row-tags' }, item.files.length > 1 ? el('span', { class: 'tag' }, `${item.files.length}×`) : null, providerTag(item)),
+        el('div', { class: 'row-tags' },
+          item.draftCount ? el('span', { class: 'tag tag-draft', title: `${item.draftCount} unsaved draft(s)` }, 'draft') : null,
+          item.files.length > 1 ? el('span', { class: 'tag' }, `${item.files.length}×`) : null,
+          providerTag(item),
+        ),
         el('span', { class: 'row-dur' }, item.exists ? fmtSec(item.duration) : 'missing'),
+      ),
+      el('span', { class: 'row-play-socket' },
+        el('button', {
+          class: 'row-play',
+          type: 'button',
+          'aria-label': firstFile ? `${playing ? 'Stop' : 'Play'} ${item.title}` : 'No audio file yet',
+          disabled: !firstFile,
+          onClick: (e) => {
+            e.stopPropagation()
+            if (firstFile) playAudioUrl(firstFile, { key: item.id, label: item.title, sub: item.id, loop: item.loop })
+          },
+        }, playing ? '■' : '▶'),
       ),
     ))
   }
-  const prevScroll = body.scrollTop
-  body.replaceChildren(list)
-  body.scrollTop = prevScroll
-  syncLibraryFade()
+  const prevScroll = scrollView.scrollTop
+  scrollView.replaceChildren(list)
+  scrollView.scrollTop = prevScroll
 }
-
-function syncLibraryFade() {
-  const body = $('#sidebar-body')
-  body.classList.toggle('can-scroll-up', body.scrollTop > 1)
-  body.classList.toggle('can-scroll-down', body.scrollHeight - body.clientHeight - body.scrollTop > 1)
-}
-$('#sidebar-body').addEventListener('scroll', syncLibraryFade, { passive: true })
-new ResizeObserver(syncLibraryFade).observe($('#sidebar-body'))
 
 // ── Inspector (SFX, beds, place music, one radio track) ─────────────────────
 
 function renderDetailEmpty() {
   waveformRegistry.clear()
-  vuMeters = []
+  vuUpdater = null
   mount($('#detail'), el('div', { class: 'empty-state' },
     el('h2', {}, 'Pick a sound'),
     el('p', {}, 'Choose an effect, bed, place track or station to read its prompt, audition it, regenerate it, upload a file or import a link.'),
@@ -1239,6 +1306,7 @@ function renderItemDetail() {
   const item = state.selectedDetail
   if (!item) return renderDetailEmpty()
   waveformRegistry.clear()
+  vuUpdater = null
 
   const editable = canEdit()
   const activeDraft = editable ? (item.drafts.find((d) => d.draftId === state.selectedDraftId) || item.drafts[0] || null) : null
@@ -1277,23 +1345,30 @@ function renderItemDetail() {
         title: editable ? 'Regenerate now with the same prompt and settings (R)' : 'Owner sign-in required to regenerate',
         onClick: () => editable && void runRegenerate(item.id, {}),
       }),
-      el('kbd', { class: 'vx-kbd', 'aria-hidden': 'true' }, 'R'),
+      el('kbd', { class: 'vx-craft-kbd', 'aria-hidden': 'true' }, 'R'),
     ),
   )
 
-  // The same field scope can show the live clip or a staged take.
-  const varBank = item.fileDetails.length > 1
-    ? el('div', { class: 'vx-toggle-group var-bank', role: 'radiogroup', 'aria-label': 'Saved variation' },
-        ...item.fileDetails.map((_, i) => el('label', {},
-          el('input', {
-            type: 'radio',
-            name: `saved-var-${item.id}`,
-            value: String(i),
-            checked: state.selectedVarIndex === i,
-            onChange: () => { state.selectedVarIndex = i; renderItemDetail() },
-          }), `V${i + 1}`)),
+  const makeVarBank = (name, label, details, currentIndex, onPick) => details.length > 1
+    ? el('div', { class: 'vx-craft-tabs craft-bank var-bank', role: 'radiogroup', 'aria-label': label, dataset: { bankName: name } },
+        ...details.map((_, i) => el('button', {
+          type: 'button',
+          role: 'radio',
+          class: 'vx-craft-key',
+          'aria-checked': String(currentIndex === i),
+          'aria-pressed': String(currentIndex === i),
+          onClick: () => { if (currentIndex !== i) onPick(i) },
+        },
+          el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, `V${i + 1}`)),
+          el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
+        )),
       )
     : null
+
+  const varBank = makeVarBank(`saved-var-${item.id}`, 'Saved variation', item.fileDetails, state.selectedVarIndex, (i) => {
+    state.selectedVarIndex = i
+    renderItemDetail()
+  })
 
   const saved = currentFile
     ? waveScope({
@@ -1305,7 +1380,7 @@ function renderItemDetail() {
         loop: item.loop,
         extra: [varBank],
       })
-    : el('div', { class: 'scope scope-empty' },
+    : el('div', { class: 'vx-craft-display scope scope-empty' },
         el('span', { class: 'scope-title' }, 'Field scope'),
         el('p', {}, 'No saved MP3 on disk yet. Regenerate, upload or import from a link below.'),
       )
@@ -1314,29 +1389,24 @@ function renderItemDetail() {
   if (activeDraft) {
     const draftFile = activeDraft.fileDetails[state.selectedDraftVarIndex] || activeDraft.fileDetails[0]
     const takeBank = item.drafts.length > 1
-      ? el('div', { class: 'vx-toggle-group', role: 'radiogroup', 'aria-label': 'Draft take' },
-          ...item.drafts.map((d, idx) => el('label', {},
-            el('input', {
-              type: 'radio',
-              name: `take-${item.id}`,
-              value: d.draftId,
-              checked: d.draftId === activeDraft.draftId,
-              onChange: () => { state.selectedDraftId = d.draftId; state.selectedDraftVarIndex = 0; renderItemDetail() },
-            }), `T${item.drafts.length - idx}`)),
+      ? el('div', { class: 'vx-craft-tabs craft-bank', role: 'radiogroup', 'aria-label': 'Draft take' },
+          ...item.drafts.map((d, idx) => el('button', {
+            type: 'button',
+            role: 'radio',
+            class: 'vx-craft-key',
+            'aria-checked': String(d.draftId === activeDraft.draftId),
+            'aria-pressed': String(d.draftId === activeDraft.draftId),
+            onClick: () => { state.selectedDraftId = d.draftId; state.selectedDraftVarIndex = 0; renderItemDetail() },
+          },
+            el('span', { class: 'vx-craft-cap' }, el('span', { class: 'vx-craft-legend' }, `T${item.drafts.length - idx}`)),
+            el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
+          )),
         )
       : null
-    const draftVarBank = activeDraft.fileDetails.length > 1
-      ? el('div', { class: 'vx-toggle-group var-bank', role: 'radiogroup', 'aria-label': 'Draft variation' },
-          ...activeDraft.fileDetails.map((_, i) => el('label', {},
-            el('input', {
-              type: 'radio',
-              name: `draft-var-${activeDraft.draftId}`,
-              value: String(i),
-              checked: state.selectedDraftVarIndex === i,
-              onChange: () => { state.selectedDraftVarIndex = i; renderItemDetail() },
-            }), `V${i + 1}`)),
-        )
-      : null
+    const draftVarBank = makeVarBank(`draft-var-${activeDraft.draftId}`, 'Draft variation', activeDraft.fileDetails, state.selectedDraftVarIndex, (i) => {
+      state.selectedDraftVarIndex = i
+      renderItemDetail()
+    })
     draft = el('div', { class: 'draft-deck' },
       draftFile
         ? waveScope({
@@ -1366,23 +1436,20 @@ function renderItemDetail() {
 
   if (!draft) state.auditionSource = 'live'
   const scopeStack = el('div', { class: 'scope-stack' }, saved, draft)
-  const sourceBank = draft && latchBank('audition-source', 'Audition source', [
-    { value: 'live', label: 'Live' },
-    { value: 'draft', label: 'Draft' },
-  ], state.auditionSource)
   const syncSource = () => {
     const draftSelected = state.auditionSource === 'draft'
     saved.hidden = draftSelected
     if (draft) draft.hidden = !draftSelected
     requestAnimationFrame(redrawWaveforms)
   }
-  if (sourceBank) {
-    sourceBank.classList.add('audition-source')
-    sourceBank.addEventListener('change', () => {
-      state.auditionSource = bankValue(sourceBank)
-      syncSource()
-    })
-  }
+  const sourceBank = draft && latchBank('audition-source', 'Audition source', [
+    { value: 'live', label: 'Live' },
+    { value: 'draft', label: 'Draft' },
+  ], state.auditionSource, (val) => {
+    state.auditionSource = val
+    syncSource()
+  })
+  if (sourceBank) sourceBank.classList.add('audition-source')
   syncSource()
   const deck = el('section', { class: 'audition', 'aria-label': 'Audition' },
     el('div', { class: 'scope-layout' }, scopeStack, el('div', { class: 'scope-side' }, stereoMeter(), sourceBank)),
@@ -1522,7 +1589,7 @@ function dropzone(heading, hint, onFile) {
     },
   })
   const zone = el('div', {
-    class: 'vx-recess dropzone',
+    class: 'dropzone craft-cavity',
     role: 'button',
     tabindex: '0',
     onClick: () => input.click(),
@@ -1627,7 +1694,7 @@ function buildUrlImportForm(item) {
         kind: 'main',
         busyOff: editable,
         disabled: !editable || state.busy,
-        title: editable ? undefined : 'Owner sign-in required',
+        title: editable ? undefined : lockTipText(),
         onClick: async () => {
           if (!editable) return
           const rawUrl = urlEl.value.trim()
@@ -1648,6 +1715,7 @@ function buildUrlImportForm(item) {
     ),
   )
 }
+const lockTipText = () => 'Owner sign-in required'
 
 // ── Radio stations ──────────────────────────────────────────────────────────
 
@@ -1721,15 +1789,16 @@ function renderRadioSidebarHead() {
   mount($('#sidebar-head'), ...head)
 }
 
-function renderStationList(body) {
+function renderStationList(scrollView) {
   const list = el('div', { class: 'item-list', role: 'list' })
   for (const st of state.stations) {
     const selected = state.selectedStationId === st.id && !state.selectedId
     const firstTrackUrl = st.tracks.find((t) => t.url)?.url
     const playing = state.isPlaying && firstTrackUrl && state.playingUrl === firstTrackUrl
     list.append(el('div', {
-      class: `station-card${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
+      class: `station-card vx-craft-row${selected ? ' selected' : ''}${playing ? ' playing' : ''}`,
       role: 'listitem',
+      'aria-current': selected ? 'true' : undefined,
       style: { '--st-accent': st.accent },
       dataset: { id: st.id },
       onClick: () => {
@@ -1741,17 +1810,7 @@ function renderStationList(body) {
         renderRadioDetail()
       },
     },
-      el('span', { class: 'station-stripe row-lens', 'aria-hidden': 'true' }),
-      el('button', {
-        class: 'row-play',
-        type: 'button',
-        disabled: !firstTrackUrl,
-        'aria-label': firstTrackUrl ? `${playing ? 'Stop' : 'Play'} ${st.name}` : 'No tracks yet',
-        onClick: (e) => {
-          e.stopPropagation()
-          if (firstTrackUrl) playAudioUrl(firstTrackUrl, { key: st.id, label: st.name, sub: `${st.freq} FM`, loop: st.tracks.length === 1 })
-        },
-      }, playing ? '■' : '▶'),
+      el('span', { class: 'vx-craft-led row-lens', 'aria-hidden': 'true' }),
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title', title: st.name }, middleLabel(st.name, 24)),
         el('div', { class: 'row-id' }, `${st.tracks.length} track${st.tracks.length === 1 ? '' : 's'} · ${fmtSec(st.totalDuration)}`),
@@ -1760,19 +1819,30 @@ function renderStationList(body) {
         el('span', { class: 'freq' }, st.freq),
         el('span', { class: 'tag' }, st.builtin ? 'Built-in' : 'Custom'),
       ),
+      el('span', { class: 'row-play-socket' },
+        el('button', {
+          class: 'row-play',
+          type: 'button',
+          disabled: !firstTrackUrl,
+          'aria-label': firstTrackUrl ? `${playing ? 'Stop' : 'Play'} ${st.name}` : 'No tracks yet',
+          onClick: (e) => {
+            e.stopPropagation()
+            if (firstTrackUrl) playAudioUrl(firstTrackUrl, { key: st.id, label: st.name, sub: `${st.freq} FM`, loop: st.tracks.length === 1 })
+          },
+        }, playing ? '■' : '▶'),
+      ),
     ))
   }
-  const prevScroll = body.scrollTop
-  body.replaceChildren(list)
-  body.scrollTop = prevScroll
-  syncLibraryFade()
+  const prevScroll = scrollView.scrollTop
+  scrollView.replaceChildren(list)
+  scrollView.scrollTop = prevScroll
 }
 
 function renderRadioDetail() {
   const st = state.stations.find((s) => s.id === state.selectedStationId)
   if (!st) return renderDetailEmpty()
   waveformRegistry.clear()
-  vuMeters = []
+  vuUpdater = null
   const editable = canEdit()
 
   const nameIn = el('input', { type: 'text', value: st.name })
@@ -1877,13 +1947,15 @@ function renderRadioDetail() {
     }
     tracks.append(el('li', { class: `track-row${playing ? ' playing' : ''}` },
       el('span', { class: 'track-num' }, String(idx + 1).padStart(2, '0')),
-      el('button', {
-        class: 'row-play',
-        type: 'button',
-        disabled: !tr.url,
-        'aria-label': `${playing ? 'Stop' : 'Play'} ${tr.title}`,
-        onClick: () => tr.url && playAudioUrl(tr.url, { key: tr.itemId, label: tr.title, sub: `${st.name} · ${st.freq} FM`, loop: st.tracks.length === 1 }),
-      }, playing ? '■' : '▶'),
+      el('span', { class: 'row-play-socket' },
+        el('button', {
+          class: 'row-play',
+          type: 'button',
+          disabled: !tr.url,
+          'aria-label': `${playing ? 'Stop' : 'Play'} ${tr.title}`,
+          onClick: () => tr.url && playAudioUrl(tr.url, { key: tr.itemId, label: tr.title, sub: `${st.name} · ${st.freq} FM`, loop: st.tracks.length === 1 }),
+        }, playing ? '■' : '▶'),
+      ),
       el('div', { class: 'row-main' },
         el('div', { class: 'row-title-line' },
           tr.drafts?.length ? el('span', { class: 'led led-amber', title: 'Unsaved draft' }) : null,
@@ -1922,12 +1994,14 @@ function renderRadioDetail() {
         el('ol', { class: 'track-list' },
           ...st.pendingNewTracks.map((d) => el('li', { class: 'track-row' },
             el('span', { class: 'led led-amber' }),
-            el('button', {
-              class: 'row-play',
-              type: 'button',
-              'aria-label': `Play draft ${d.trackTitle || d.trackId}`,
-              onClick: () => d.files?.[0] && playAudioUrl(`/staging/${d.files[0]}`, { key: d.draftId, label: `${d.trackTitle || d.trackId} (Draft)`, sub: st.name }),
-            }, '▶'),
+            el('span', { class: 'row-play-socket' },
+              el('button', {
+                class: 'row-play',
+                type: 'button',
+                'aria-label': `Play draft ${d.trackTitle || d.trackId}`,
+                onClick: () => d.files?.[0] && playAudioUrl(`/staging/${d.files[0]}`, { key: d.draftId, label: `${d.trackTitle || d.trackId} (Draft)`, sub: st.name }),
+              }, '▶'),
+            ),
             el('div', { class: 'row-main' },
               el('div', { class: 'row-title' }, d.trackTitle || d.trackId),
               el('div', { class: 'row-id' }, `${fmtSec(d.duration)} · ${d.config?.model || d.action}`),
@@ -1946,7 +2020,7 @@ function renderRadioDetail() {
       el('h3', { class: 'panel-title' }, 'Playlist'),
       el('span', { class: 'quiet' }, st.tracks.length > 1 ? 'Plays in order in the car; Next and Prev skip.' : 'Loops seamlessly in the car.'),
     ),
-    el('div', { class: 'vx-recess tracks-well' }, tracks),
+    el('div', { class: 'tracks-well' }, tracks),
   )
 
   const addTabs = tabs(`Add music to ${st.name}`, [['generate', 'Generate'], ['upload', 'Upload'], ['url', 'Link'], ['existing', 'Library']], state.radioAddTab, (v) => {
@@ -2116,23 +2190,18 @@ function setBusy(on, label = '') {
   state.busy = on
   state.busyLabel = label
   for (const b of document.querySelectorAll('#detail [data-busy-off]')) {
-    if (b.disabled !== on) {
-      b.disabled = on
-      refresh(b)
-    }
+    if (b.disabled !== on) b.disabled = on
   }
   const saveAll = $('#btn-save-all')
   saveAll.disabled = on || !state.status?.counts.drafts || state.saveAllState !== 'idle'
-  refresh(saveAll)
   updatePlayerBar()
 }
 
 function setActionLabel(button, label) {
   if (!button) return
-  const text = button.querySelector('.vx-label') || button
+  const text = button.querySelector('.vx-craft-legend') || button.querySelector('.vx-label') || button
   if (text.textContent === label) return
   text.textContent = label
-  refresh(button)
 }
 
 async function runRegenerate(id, opts) {
@@ -2198,6 +2267,7 @@ async function runDiscardDraft(draftId) {
 // ── Mode keys, drafts, MCP dialog, keyboard and live sync ───────────────────
 
 function switchTab(tab) {
+  if (!tab || tab === state.tab) return
   state.tab = tab
   state.category = 'all'
   state.onlyDrafts = false
@@ -2218,8 +2288,10 @@ function switchTab(tab) {
   }
 }
 
-$('.mode-bank').addEventListener('change', (e) => {
-  if (e.target.name === 'mode' && e.target.value !== state.tab) switchTab(e.target.value)
+$('.mode-bank').addEventListener('vx-change', (e) => {
+  const tabBtns = [...document.querySelectorAll('.mode-bank .mode-tab')]
+  const tab = tabBtns[e.detail?.index]?.dataset.tab
+  if (tab) switchTab(tab)
 })
 
 $('#btn-drafts-pill').addEventListener('click', () => {
@@ -2264,18 +2336,18 @@ $('#btn-save-all').addEventListener('click', async () => {
 })
 
 $('#btn-auth-login')?.addEventListener('click', () => {
-  location.assign(state.status?.auth?.loginUrl || '/auth/login')
+  location.assign(workbenchPath('/auth/login'))
 })
 $('#btn-auth-logout')?.addEventListener('click', () => {
-  location.assign(state.status?.auth?.logoutUrl || '/auth/logout')
+  location.assign(workbenchPath('/auth/logout'))
 })
 
 $('#btn-mcp-info').addEventListener('click', () => {
   const dlg = $('#mcp-dialog')
   const section = (title, body) => el('div', { class: 'mcp-section' }, el('h3', {}, title), body)
   const httpHint = isAccessMode()
-    ? `POST ${location.origin}/mcp\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
-    : `POST ${location.origin}/mcp  (MCP 2025-03-26, JSON-RPC 2.0)`
+    ? `POST ${location.origin}${workbenchPath('/mcp')}\nHeader: Authorization: Bearer <AUDIO_MCP_TOKEN>  (or Cloudflare Access Service Token)`
+    : `POST ${location.origin}${workbenchPath('/mcp')}  (MCP 2025-03-26, JSON-RPC 2.0)`
   mount($('#mcp-body'),
     el('p', {}, 'AI agents (Claude Code, Codex, Antigravity, Cursor) can read prompts, regenerate sounds, import files and links, save drafts and run the FM stations through the ', el('code', {}, 'voxelwright-audio'), ' MCP server.'),
     section('Stdio MCP (wired in .mcp.json and .codex/config.toml)', el('pre', { class: 'vx-recess code' }, JSON.stringify({ mcpServers: { 'voxelwright-audio': { command: 'node', args: ['engine/sound/workbench/mcp.mjs'] } } }, null, 2))),
@@ -2334,7 +2406,7 @@ document.addEventListener('keydown', (e) => {
 function connectEvents() {
   if (state.eventsConnected) return
   state.eventsConnected = true
-  const es = new EventSource('/api/events')
+  const es = new EventSource(workbenchPath('/api/events'))
   es.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data)
@@ -2350,6 +2422,7 @@ function connectEvents() {
 }
 
 adopt($('#deck'))
+adopt($('#cue-aperture'))
 adopt($('#transport'))
 adopt($('#mcp-dialog'))
 void loadLibrary({ keepSelection: false })

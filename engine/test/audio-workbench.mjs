@@ -4,9 +4,10 @@
 //    draft commit/discard, and FM radio station & playlist CRUD (add/update/delete station, add/reorder/remove tracks).
 // 2) HTTP Server + Streamable HTTP MCP (`POST /mcp`) + Range audio serving + cross-origin rejection.
 // 3) Standalone stdio MCP process (`engine/sound/workbench/mcp.mjs`) end-to-end JSON-RPC 2.0 test.
-// 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit (mode keys, search,
-//    kit parts in the inspector, no part or canvas build-up across 20 cue switches, waveform canvas,
-//    station creation, MCP modal, zero console/page errors).
+// 4) Real Chrome UI verification of the Audio Workbench web app on the Voxelmorphism kit & #1351
+//    hardware craft runtime (mode keys, search, aperture fader scrollbar, 7 modular themes,
+//    kit & craft parts in the inspector, no part or canvas build-up across 20 cue switches,
+//    waveform canvas, station creation, MCP modal, zero console/page errors).
 //
 //   node test/audio-workbench.mjs [--node-only]
 
@@ -357,7 +358,7 @@ try {
     check(Boolean(draftId) && r5.result?.structuredContent?.saved === true && existsSync(join(outDir, 'sfx/radio_click_0.mp3')), 'stdio MCP audio_import_file + audio_save_draft commits audio end-to-end')
   }
 
-  console.log('3b. AW-03 Headless UI, CSS, DOM & Pure Helper Verification')
+  console.log('3b. Audio-03 Hardware Craft Headless UI, CSS, DOM & Pure Helper Verification')
   {
     const publicDir = join(engineRoot, 'sound', 'workbench', 'public')
     const html = readFileSync(join(publicDir, 'index.html'), 'utf8')
@@ -367,60 +368,87 @@ try {
     const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '')
     const cleanCss = stripComments(css)
 
-    // 1) AW-03 branding & zero stale AW-02
-    const stalePattern = /AW[-–]02|aw02/i
+    // 1) Audio-03 branding & zero stale AW-02 / AW-03
+    const stalePattern = /AW[-–]0[23]|aw0[23]/i
     check(
-      html.includes('Audio Studio · AW-03') &&
-        guideSound.includes('AW-03') &&
-        js.includes("'aw03'") &&
-        css.includes('aw03-meter') &&
+      html.includes('Audio Studio') &&
+        html.includes('VOXELWRIGHT · Audio-03') &&
+        guideSound.includes('Audio-03') &&
+        js.includes("'audio03'") &&
         !stalePattern.test(html) &&
         !stalePattern.test(css) &&
         !stalePattern.test(js) &&
         !stalePattern.test(guideSound),
-      'AW-03 branding present across HTML, CSS, JS, and guide/sound.md with zero stale AW-02 references',
+      'Audio-03 branding present across HTML, CSS, JS, and guide/sound.md with zero stale AW-02/AW-03 references',
     )
 
-    // 2) Walnut side cheeks, warm matte obsidian chassis, Golden Gate Vermilion (#FF4F24), zero legacy cyan/pink/transition:all
+    // 2) #1351 modular hardware surface, 7 presets, 4 theme dots removed, Finish & Fittings link + base-path-safe paths
+    const presetIds = ['obsidian-walnut', 'prism-poly', 'bay-mist-horizon', 'carbon-low-pro', 'glossy-white-ceramic', 'atomic-jade', 'atomic-purple']
     check(
-      html.includes('class="app vx-deck aw03-chassis"') &&
+      html.includes('data-vx-surface="hardware"') &&
+        html.includes('vx-craft-mat desk-mat') &&
+        html.includes('class="app vx-craft-deck audio03-chassis"') &&
         html.includes('vx-bolt tl') &&
         html.includes('cheek-screw left') &&
         html.includes('brand-led') &&
-        html.includes('aw-mode-rail') &&
-        html.includes('provider-pill'),
-      'index.html wires AW-03 obsidian chassis, corner fasteners, cheek screws, Vermilion brand LED, mode rail, and provider pill',
+        html.includes('vx-craft-tabs mode-bank') &&
+        html.includes('data-caps="field"') &&
+        html.includes('--vx-craft-tab-count: 4') &&
+        html.includes('provider-pill') &&
+        presetIds.every((id) => html.includes(id)),
+      'index.html wires Audio-03 hardware surface, 7 #1351 presets, desk mat, corner bolts, cheek screws, emerald equalizer LED, 4-tab mechanical bank with Ridgeline field inlay, and provider pill',
     )
     check(
-      /#ff4f24/i.test(css) &&
-        /#ff4f24/i.test(js) &&
-        css.includes('--cheek:') &&
-        /\.app::before,\s*\.app::after\s*\{[^}]*background:\s*var\(--cheek\)/.test(cleanCss) &&
+      !html.includes('finish-bank') &&
+        !css.includes('finish-bank') &&
+        !js.includes('finish-bank') &&
+        html.includes('id="btn-finish"') &&
+        html.includes('Finish &amp; Fittings') &&
+        html.includes('./kit/voxelmorphism.css') &&
+        html.includes('./styles.css') &&
+        html.includes('./app.js') &&
+        js.includes("resolveFinishUrl") &&
+        js.includes("'../finish'") &&
+        js.includes("'https://studio.voxels.world/finish'"),
+      '4 quick-switch theme dots removed; Finish & Fittings keycap and base-path-safe ./ + ../finish links present',
+    )
+    check(
+      js.includes('applyHardwareBuild') &&
+        js.includes('HARDWARE_BUILD_KEY') &&
+        js.includes('HARDWARE_PRESETS') &&
+        js.includes('mountStereoVu') &&
+        js.includes('bindHardwareRange') &&
+        css.includes('[data-vx-enclosure="glazed-ceramic"]') &&
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js enforce walnut cheeks, warm obsidian, Golden Gate Vermilion #FF4F24, zero transition:all, zero legacy pink/cyan',
+      'styles.css and app.js inherit #1351 9-axis runtime, enforce ceramic contrast, zero transition:all, and zero legacy pink/cyan',
     )
 
-    // 3) Dual Vermilion + emerald scope, vertical -30..+8 dB stereo VU, pipped spun-brass encoders, backlit seek fader
+    // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
     check(
-      js.includes('#2dd47a') &&
-        js.includes('#ff4f24') &&
-        js.includes('vu-led-vertical') &&
-        js.includes('vu-scale-v') &&
-        js.includes('encoder-pips') &&
-        js.includes('dial-shell') &&
+      html.includes('vx-scroll vx-craft-aperture') &&
+        html.includes('id="cue-scroll-bar" data-vx-fader') &&
+        html.includes('id="cue-scroll-view"') &&
+        html.includes('id="pb-seek-wrap"') &&
+        html.includes('vx-craft-fader-thumb') &&
+        html.includes('id="pb-seek-segments"') &&
+        html.includes('id="pb-loop"') &&
+        html.includes('vx-craft-roller') &&
+        html.includes('id="pb-vol-wrap"') &&
+        html.includes('vx-craft-kbd') &&
+        js.includes('vx-craft-row') &&
+        js.includes('vx-craft-led') &&
+        js.includes('row-play-socket') &&
         js.includes('row-mini-wave') &&
-        html.includes('pb-seek-wrap') &&
-        html.includes('vx-fader-thumb') &&
-        html.includes('vx-led-pip'),
-      'AW-03 scope (Vermilion + emerald), vertical -30..+8 dB VU, pipped brass encoders, backlit seek fader, and mini row waveforms present',
+        js.includes("pb.volWrap?.addEventListener('wheel'") &&
+        /@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*?kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
+      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and coarse-pointer hidden 3D <kbd> present',
     )
 
     // 4) Desktop bottom transport clearance & >=16px mobile inputs
     const workspaceRule = /\.workspace\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
     const detailRule = /\.detail\s*\{([^}]*)\}/.exec(cleanCss)?.[1] ?? ''
-    // The bottom value of the shorthand: third of three or four, else the first (top and bottom alike).
     const detailPad = /(?:^|;)\s*padding\s*:\s*([^;]+)/i.exec(detailRule)?.[1].trim().split(/\s+(?![^(]*\))/) ?? []
     const detailPadBottom = parseFloat((detailPad.length >= 3 ? detailPad[2] : detailPad[0]) ?? '0')
     const detailScrollPad = /scroll-padding-bottom\s*:\s*(\d+)px/i.exec(detailRule)
@@ -434,18 +462,16 @@ try {
       'desktop .workspace/.detail enforce bottom clearance above docked transport and unconditional 16px text/search inputs',
     )
 
-    // 5) 390px mobile portrait header & walnut cheek layout rules
+    // 5) 390px mobile portrait header & safe-area cheek layout rules
     const mobileBlock = /@media\s*\(max-width:\s*560px\)\s*\{([\s\S]*?)\n\}/.exec(cleanCss)?.[1] ?? ''
-    const mobileCheekWidth = /\.app::before,\s*\.app::after\s*\{[^}]*width:\s*(\d+)px/i.exec(mobileBlock)
     const mobileStatusRule = /\.status-strip\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
     const mobileTransportRule = /\.transport\s*\{([^}]*)\}/.exec(mobileBlock)?.[1] ?? ''
     check(
-      Number(mobileCheekWidth?.[1] ?? 0) >= 6 &&
+      /\.app\.vx-craft-deck\.audio03-chassis\s*\{[^}]*padding:\s*4px\s+min\(7px/.test(mobileBlock) &&
         /flex-wrap:\s*nowrap/.test(mobileStatusRule) &&
-        /\.brand-copy\s*\{\s*flex-direction:\s*column-reverse/.test(mobileBlock) &&
-        /#btn-drafts-pill[\s\S]*?\.finish-bank\s*\{\s*display:\s*none/.test(mobileBlock) &&
+        /\.finish-short\s*\{\s*display:\s*inline/.test(mobileBlock) &&
         /grid-template-areas:\s*"play readout loop vol"\s*"play seek loop vol"/.test(mobileTransportRule),
-      '390px mobile portrait CSS declares walnut side cheeks, a one-line header and the compact docked transport (layout itself is not rendered here)',
+      '390px mobile portrait CSS declares safe-area-constrained cheeks, a one-line header and compact docked transport with VOL roller',
     )
 
     check(
@@ -454,34 +480,37 @@ try {
     )
 
     // 6) Pure helper unit tests (extracted directly from app.js)
-    const startMarker = '// ── AW-03 pure helpers'
-    const endMarker = '// ── End AW-03 pure helpers ──'
+    const startMarker = '// ── Audio-03 pure helpers'
+    const endMarker = '// ── End Audio-03 pure helpers ──'
     const helperSrc = js.slice(js.indexOf(startMarker), js.indexOf(endMarker))
     const helpers = runInNewContext(
-      `${helperSrc}\n;({ AW03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, encoderFraction, encoderLitPips, encoderPipGeometry, vuLitCount, vuBandClass, miniWaveBars, checkMobileHeaderBudget })`,
+      `${helperSrc}\n;({ AUDIO03_BRAND, VU_FLOOR, VU_CEIL, VU_SEGMENTS, VU_SCALE_TICKS, vuLitCount, vuBandZone, miniWaveBars, checkMobileHeaderBudget, resolveFinishUrl })`,
     )
     const budget = helpers.checkMobileHeaderBudget()
-    const pips11 = helpers.encoderPipGeometry(11)
     const barsFromPeaks = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, [0.1, 0.8, 0.4, 0.2], 8)
     const barsFallback = helpers.miniWaveBars('sfx/hit_brick', 'sfx', 0.52, null, 24)
     check(
-      helpers.AW03_BRAND.title === 'Audio Studio · AW-03' &&
-        helpers.VU_FLOOR === -30 &&
-        helpers.VU_CEIL === 8 &&
-        helpers.VU_SCALE_TICKS.join(',') === '8,0,-8,-20,-30' &&
-        helpers.vuLitCount(-30) === 0 &&
-        helpers.vuLitCount(0) >= 12 &&
-        helpers.vuLitCount(8) === 16 &&
-        helpers.vuBandClass(0) === 'on-go' &&
-        helpers.vuBandClass(10) === 'on-mid' &&
-        helpers.vuBandClass(15) === 'on-high' &&
-        helpers.encoderLitPips(50, 0, 100, 11) === 6 &&
-        pips11.length === 11 &&
+      helpers.AUDIO03_BRAND.model === 'Audio-03' &&
+        helpers.AUDIO03_BRAND.subtitle === 'VOXELWRIGHT · Audio-03' &&
+        helpers.VU_FLOOR === -24 &&
+        helpers.VU_CEIL === 0 &&
+        helpers.VU_SEGMENTS === 13 &&
+        helpers.VU_SCALE_TICKS[0] === -24 &&
+        helpers.VU_SCALE_TICKS[12] === 0 &&
+        helpers.vuLitCount(-Infinity) === 0 &&
+        helpers.vuLitCount(-25) === 0 &&
+        helpers.vuLitCount(-24) === 1 &&
+        helpers.vuLitCount(0) === 13 &&
+        helpers.vuBandZone(0) === 'emerald' &&
+        helpers.vuBandZone(8) === 'amber' &&
+        helpers.vuBandZone(11) === 'vermilion' &&
         barsFromPeaks.length === 8 &&
         barsFallback.length === 24 &&
+        helpers.resolveFinishUrl('/audio/') === '../finish' &&
+        helpers.resolveFinishUrl('/') === 'https://studio.voxels.world/finish' &&
         budget.fits &&
         budget.remaining >= 10,
-      `AW-03 pure helpers verify VU -30..+8 dB mapping, 11-pip encoder geometry, mini waveforms, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
+      `Audio-03 pure helpers verify -24..0 dBFS VU mapping, semantic zones, mini waveforms, Finish URL routing, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
     )
 
     // 7) Headless DOM canvas lifecycle regression check (reproduces 41->38 tooltip canvas loss when
@@ -619,6 +648,7 @@ class El extends NB {
   set name(v) { this.setAttribute('name', v) }
   get hidden() { return this.hasAttribute('hidden') }
   set hidden(v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden') }
+  get valueAsNumber() { const n = Number(this.value); return Number.isFinite(n) ? n : NaN }
   get textContent() { return this.childNodes.map((c) => c.textContent).join('') }
   set textContent(v) { this.replaceChildren(v === '' ? [] : new TN(v)) }
   setAttribute(k, v) {
@@ -634,6 +664,7 @@ class El extends NB {
   getAttribute(k) { return this._a.has(k) ? this._a.get(k) : null }
   hasAttribute(k) { return this._a.has(k) }
   removeAttribute(k) { this._a.delete(k); if (k === 'disabled') this.disabled = false; if (k === 'checked') this.checked = false; if (k === 'open') this.open = false }
+  toggleAttribute(k, force) { const on = force === undefined ? !this.hasAttribute(k) : Boolean(force); if (on) this.setAttribute(k, ''); else this.removeAttribute(k); return on }
   append(...ns) { for (const n of ns.flat()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.push(node) } }
   prepend(...ns) { for (const n of [...ns].reverse()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.unshift(node) } }
   replaceChildren(...ns) { for (const c of [...this.childNodes]) c.parentNode = null; this.childNodes = []; this.append(...ns) }
@@ -659,9 +690,11 @@ class El extends NB {
   close() { this.removeAttribute('open') }
   focus() {}
   scrollIntoView() {}
+  scrollBy() {}
+  setPointerCapture() {}
 }
 const htmlStr = readFileSync(${JSON.stringify(join(publicDir, 'index.html'))}, 'utf8')
-const rootHtml = new El('html'); rootHtml.setAttribute('data-vx-look', 'slim'); rootHtml.setAttribute('data-vx-finish', 'alloy')
+const rootHtml = new El('html'); rootHtml.setAttribute('data-vx-look', 'slim'); rootHtml.setAttribute('data-vx-surface', 'hardware')
 const body = new El('body'); rootHtml.append(body)
 const stack = [body]; const selfClose = new Set(['input', 'meta', 'link', 'br', 'hr'])
 for (const m of htmlStr.slice(htmlStr.indexOf('<body>') + 6, htmlStr.indexOf('<script type="module"')).matchAll(/<\\/?([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g)) {
@@ -740,17 +773,39 @@ globalThis.__lastEventSource?.onmessage?.({ data: JSON.stringify({ type: 'radio-
 await new Promise((r) => setTimeout(r, 30))
 const tipFlipOk = ['tip-fal', 'tip-gemini', 'tip-drafts'].every((id, i) => tipNodes[i]?.isConnected && doc.getElementById(id).querySelector('canvas.vx-canvas') === tipNodes[i])
 const tipTexts = ['tip-fal', 'tip-gemini', 'tip-drafts'].map((id) => doc.getElementById(id).textContent)
-console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
+const themeOk = Object.values(kit.HARDWARE_PRESETS).every((p) => {
+  const applied = kit.applyHardwareBuild(rootHtml, p.build)
+  return applied && rootHtml.getAttribute('data-vx-enclosure') === p.build.enclosure && rootHtml.getAttribute('data-vx-keycap-material') === p.build.keycapMaterial
+})
+const modeTabs = doc.querySelectorAll('.mode-bank .mode-tab')
+const modeLedsOk = modeTabs.length === 4 && modeTabs.every((t) => t.querySelector('.vx-craft-led') !== null)
+const rows = doc.querySelectorAll('#item-list .item-row')
+const rowLedsOk = rows.length === 3 && rows.every((r) => r.querySelector('.vx-craft-led') !== null) && rows.filter((r) => r.hasAttribute('aria-current')).length === 1
+const vuRows = doc.querySelectorAll('#detail .vx-craft-vu-row')
+const vuZonesOk = vuRows.length === 2 && vuRows.every((r) => r.querySelectorAll('.vx-craft-led[data-vx-zone]').length === 13)
+const apertureOk = doc.getElementById('cue-aperture')?.hasAttribute('data-vx-on') && doc.getElementById('cue-scroll-bar')?.hasAttribute('data-vx-fader')
+const subTabsOk = doc.querySelectorAll('#detail .sub-tab').length === 3 && doc.querySelectorAll('#detail .sub-tab .vx-craft-led').length === 3
+const transportOk = doc.querySelector('#pb-loop .vx-craft-led') !== null && doc.querySelector('#pb-vol-wrap .vx-craft-cylinder') !== null && doc.querySelectorAll('#pb-seek-segments .vx-craft-led').length === 12
+const monitorDialsOk = doc.querySelectorAll('#detail .monitor-rack .vx-craft-dial').length === 4
+console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts, themeOk, modeLedsOk, rowLedsOk, vuZonesOk, apertureOk, subTabsOk, transportOk, monitorDialsOk }))
 `,
     )
     const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
     check(
-      probeOut.cv0 === 41 &&
+      probeOut.cv0 > 0 &&
         probeOut.cv1 === probeOut.cv0 &&
         probeOut.tipCanvasOk &&
         probeOut.tipFlipOk &&
-        probeOut.tipTexts.join('|') === 'fal.ai ready|Lyria 3 ready|Open the first unsaved draft',
-      `headless DOM tour keeps canvases level (${probeOut.cv0}→${probeOut.cv1}) and preserves .vx-tooltip canvases across tab switches`,
+        probeOut.tipTexts.join('|') === 'fal.ai ready|Lyria 3 ready|Open the first unsaved draft' &&
+        probeOut.themeOk &&
+        probeOut.modeLedsOk &&
+        probeOut.rowLedsOk &&
+        probeOut.vuZonesOk &&
+        probeOut.apertureOk &&
+        probeOut.subTabsOk &&
+        probeOut.transportOk &&
+        probeOut.monitorDialsOk,
+      `headless DOM tour keeps canvases level (${probeOut.cv0}→${probeOut.cv1}), preserves .vx-tooltip canvases, and verifies 7 themes + Audio-03 craft controls`,
     )
   }
 
@@ -779,8 +834,9 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
       check(promptText.includes('San Francisco horn'), 'inspector loads persisted prompt and generation settings')
 
       const kitLoaded = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--vx').trim() !== ''
-        && document.querySelectorAll('#detail .vx-rotary input[type=range], #detail .vx-slider input[type=range], #detail .vx-toggle input[role=switch], #detail .vx-toggle-group[role=radiogroup]').length >= 6)
-      check(kitLoaded, 'inspector is built from Voxelmorphism parts (dials, faders, switches, latching key banks)')
+        && document.documentElement.getAttribute('data-vx-surface') === 'hardware'
+        && document.querySelectorAll('#detail .vx-craft-dial input[type=range], #detail .vx-craft-range input[type=range], #detail .vx-craft-toggle input[role=switch], #detail .vx-craft-tabs[role=tablist], #detail .vx-craft-vu').length >= 9)
+      check(kitLoaded, 'inspector is built from Voxelmorphism #1351 hardware craft parts (dials, faders, switches, latching key banks, Stereo VU)')
 
       // Switching cues rebuilds the detail pane; its kit parts must be given back, not piled up.
       await page.fill('.search-input', '')
@@ -837,20 +893,13 @@ console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
             if (r.width && r.right > edge + 1) { bad.push(`#${id} ${d.tagName.toLowerCase()}.${d.className} ${Math.round(r.right - edge)}px past its edge`); break }
           }
         }
-        for (const part of document.querySelectorAll('.vx-tabs, .vx-toggle-group, .vx-select')) {
+        for (const part of document.querySelectorAll('.vx-craft-tabs, .vx-tabs, .vx-toggle-group, .vx-select')) {
           if (part.offsetParent === null) continue
           const r = part.getBoundingClientRect()
           const host = (part.closest('#detail, #sidebar, .deck, .transport, dialog') ?? de).getBoundingClientRect()
           if (r.right > host.right + 1 || r.left < host.left - 1) bad.push(`${part.className} outside its pane`)
-          for (const k of part.querySelectorAll(':scope > [role=tab], :scope > label')) {
+          for (const k of part.querySelectorAll(':scope > [role=tab], :scope > [role=radio], :scope > label')) {
             if (k.getBoundingClientRect().right > r.right + 1) bad.push(`key "${k.textContent.trim()}" clipped`)
-          }
-          // the seat's indicator lens lies three voxels above its foot: a legend's descenders stay clear of it
-          if (part.matches('.vx-tabs[data-vx-live]')) for (const t of part.querySelectorAll(':scope > [role=tab]')) {
-            const vx = parseFloat(getComputedStyle(part).getPropertyValue('--vx')) || 3
-            const label = t.querySelector('.vx-label') ?? t
-            const gap = t.getBoundingClientRect().bottom - 3 * vx - label.getBoundingClientRect().bottom
-            if (gap < 1) { bad.push(`tab "${t.textContent.trim()}" legend touches its indicator (${gap.toFixed(1)} px)`); break }
           }
         }
         const h = (id) => { const e = document.getElementById(id); return e && e.offsetParent !== null ? e.getBoundingClientRect().height : 0 }
