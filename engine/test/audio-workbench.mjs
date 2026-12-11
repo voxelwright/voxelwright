@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { AudioLibraryService } from '../sound/workbench/library.mjs'
 import { AUDIO_MCP_TOOLS } from '../sound/workbench/mcp.mjs'
@@ -475,6 +475,274 @@ try {
         budget.fits &&
         budget.remaining >= 10,
       `AW-03 pure helpers verify VU -30..+8 dB mapping, 11-pip encoder geometry, mini waveforms, and 390px header budget (${budget.used}/${budget.innerWidth}px)`,
+    )
+
+    // 7) Headless DOM canvas lifecycle regression check (reproduces 41->38 tooltip canvas loss when
+    //    async renderer adoption finishes before switchTab() re-runs updateTopBar()).
+    const probeScript = join(work, 'dom-canvas-lifecycle.mjs')
+    const probeAppCopy = join(work, 'app-probe.mjs')
+    const kitIndexUrl = pathToFileURL(join(engineRoot, 'kit', 'src', 'index.js')).href
+    writeFileSync(probeAppCopy, js.replace("'/kit/src/index.js'", JSON.stringify(kitIndexUrl)))
+    writeFileSync(
+      probeScript,
+      `
+import { readFileSync } from 'node:fs'
+const splitTop = (s, sep) => {
+  const out = []; let d = 0, q = '', st = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (q) { if (c === q) q = ''; continue }
+    if (c === '"' || c === "'") { q = c; continue }
+    if (c === '(' || c === '[') d++
+    else if (c === ')' || c === ']') d--
+    else if (d === 0 && c === sep) { out.push(s.slice(st, i)); st = i + 1 }
+  }
+  out.push(s.slice(st)); return out
+}
+const matchSimple = (el, sel) => {
+  sel = sel.trim()
+  if (sel === '*') return true
+  if (sel === ':scope') return false
+  const negs = []; let base = ''
+  for (let i = 0; i < sel.length; i++) {
+    if (sel.startsWith(':not(', i)) {
+      let d = 0, j = i + 4
+      for (; j < sel.length; j++) { if (sel[j] === '(') d++; else if (sel[j] === ')' && --d === 0) break }
+      negs.push(sel.slice(i + 5, j)); i = j
+    } else base += sel[i]
+  }
+  if (base.includes(':disabled')) { if (!el.disabled) return false; base = base.replace(/:disabled/g, '') }
+  if (base.includes(':checked')) { if (!el.checked) return false; base = base.replace(/:checked/g, '') }
+  if (/:(?:focus|popover-open|open)/.test(base)) return false
+  const tm = base.match(/^[a-zA-Z0-9-]+/)
+  if (tm) { if (el.tagName !== tm[0].toUpperCase()) return false; base = base.slice(tm[0].length) }
+  for (const m of base.matchAll(/#([a-zA-Z0-9_-]+)/g)) if (el.id !== m[1]) return false
+  base = base.replace(/#[a-zA-Z0-9_-]+/g, '')
+  for (const m of base.matchAll(/\\.([a-zA-Z0-9_-]+)/g)) if (!el.classList.contains(m[1])) return false
+  base = base.replace(/\\.[a-zA-Z0-9_-]+/g, '')
+  for (const m of base.matchAll(/\\[([^=\\]~]+)(~?="([^"]*)")?\\]/g)) {
+    const k = m[1], v = m[3]
+    if (v === undefined) { if (!el.hasAttribute(k)) return false }
+    else if (m[2].startsWith('~=')) { if (!(el.getAttribute(k) || '').split(/\\s+/).includes(v)) return false }
+    else if (el.getAttribute(k) !== v) return false
+  }
+  return negs.every((n) => !matchSelector(el, n))
+}
+const matchSelector = (el, sel, scope = null) => {
+  if (!el || el.nodeType !== 1) return false
+  for (const part of splitTop(sel, ',')) {
+    const p = part.trim(); if (!p) continue
+    const toks = []; let cur = '', d = 0, q = ''
+    for (let i = 0; i < p.length; i++) {
+      const c = p[i]
+      if (q) { cur += c; if (c === q) q = ''; continue }
+      if (c === '"' || c === "'") { cur += c; q = c; continue }
+      if (c === '(' || c === '[') { cur += c; d++; continue }
+      if (c === ')' || c === ']') { cur += c; d--; continue }
+      if (d === 0 && (c === '>' || /\\s/.test(c))) {
+        if (cur) { toks.push(cur); cur = '' }
+        if (c === '>') toks.push('>')
+        else if (toks.at(-1) !== '>' && toks.at(-1) !== ' ') toks.push(' ')
+      } else cur += c
+    }
+    if (cur) toks.push(cur)
+    while (toks[0] === ' ') toks.shift()
+    while (toks.at(-1) === ' ') toks.pop()
+    const at = (node, i) => {
+      if (!node || i < 0) return false
+      if (toks[i] === ':scope') return node === scope && i === 0
+      if (!matchSimple(node, toks[i])) return false
+      if (i === 0) return true
+      if (toks[i - 1] === '>') return i >= 2 && node.parentNode ? at(node.parentNode, i - 2) : false
+      if (toks[i - 1] === ' ' && i >= 2) { for (let p = node.parentNode; p; p = p.parentNode) if (at(p, i - 2)) return true }
+      return false
+    }
+    if (at(el, toks.length - 1)) return true
+  }
+  return false
+}
+class ET {
+  constructor() { this._l = new Map() }
+  addEventListener(t, fn, o) { (this._l.get(t) ?? this._l.set(t, []).get(t)).push({ fn, o }) }
+  removeEventListener(t, fn) { if (this._l.has(t)) this._l.set(t, this._l.get(t).filter((x) => x.fn !== fn)) }
+  dispatchEvent(ev) {
+    ev.target ??= this
+    for (let c = this; c; c = ev.bubbles ? c.parentNode : null) {
+      ev.currentTarget = c
+      for (const { fn, o } of [...(c._l.get(ev.type) || [])]) { fn.call(c, ev); if (o?.once) c.removeEventListener(ev.type, fn) }
+    }
+    return !ev.defaultPrevented
+  }
+}
+class NB extends ET {
+  constructor(nt, tag = '') { super(); this.nodeType = nt; this.tagName = tag.toUpperCase(); this.childNodes = []; this.parentNode = null; this.ownerDocument = null }
+  getRootNode() { let p = this; while (p.parentNode) p = p.parentNode; return p }
+  get isConnected() { let p = this; while (p.parentNode) p = p.parentNode; return p === doc || p === doc.documentElement }
+  remove() { if (this.parentNode) { const i = this.parentNode.childNodes.indexOf(this); if (i >= 0) this.parentNode.childNodes.splice(i, 1); this.parentNode = null } }
+}
+class TN extends NB { constructor(t) { super(3); this._t = String(t) } get textContent() { return this._t } set textContent(v) { this._t = String(v) } }
+class El extends NB {
+  constructor(tag) {
+    super(1, tag); this._a = new Map(); this._c = new Set()
+    this.classList = {
+      add: (...xs) => { xs.forEach((x) => this._c.add(x)); this._a.set('class', [...this._c].join(' ')) },
+      remove: (...xs) => { xs.forEach((x) => this._c.delete(x)); this._a.set('class', [...this._c].join(' ')) },
+      toggle: (x, f) => { const on = f === undefined ? !this._c.has(x) : Boolean(f); if (on) this._c.add(x); else this._c.delete(x); this._a.set('class', [...this._c].join(' ')); return on },
+      contains: (x) => this._c.has(x),
+    }
+    this.style = { _m: new Map(), setProperty: (k, v) => this.style._m.set(k, String(v)), getPropertyValue: (k) => this.style._m.get(k) || '', removeProperty: (k) => this.style._m.delete(k) }
+    this.dataset = new Proxy({}, {
+      get: (_, k) => this.getAttribute('data-' + String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase())) ?? undefined,
+      set: (_, k, v) => { this.setAttribute('data-' + String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase()), v); return true },
+      deleteProperty: (_, k) => { this.removeAttribute('data-' + String(k).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase())); return true },
+    })
+    this.scrollTop = 0; this.scrollHeight = 100; this.clientHeight = 100
+    this.offsetWidth = 80; this.offsetHeight = 32; this.offsetTop = 0; this.offsetLeft = 0
+    this.checked = false; this.disabled = false; this.value = ''; this.min = '0'; this.max = '100'; this.open = false
+  }
+  get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null }
+  get children() { return this.childNodes.filter((c) => c.nodeType === 1) }
+  get firstChild() { return this.childNodes[0] ?? null }
+  get previousElementSibling() { const ch = this.parentNode?.children || []; const i = ch.indexOf(this); return i > 0 ? ch[i - 1] : null }
+  get className() { return this.getAttribute('class') || '' }
+  set className(v) { this.setAttribute('class', v) }
+  get id() { return this.getAttribute('id') || '' }
+  set id(v) { this.setAttribute('id', v) }
+  get name() { return this.getAttribute('name') || '' }
+  set name(v) { this.setAttribute('name', v) }
+  get hidden() { return this.hasAttribute('hidden') }
+  set hidden(v) { if (v) this.setAttribute('hidden', ''); else this.removeAttribute('hidden') }
+  get textContent() { return this.childNodes.map((c) => c.textContent).join('') }
+  set textContent(v) { this.replaceChildren(v === '' ? [] : new TN(v)) }
+  setAttribute(k, v) {
+    this._a.set(k, String(v))
+    if (k === 'class') this._c = new Set(String(v || '').trim().split(/\\s+/).filter(Boolean))
+    if (k === 'disabled') this.disabled = true
+    if (k === 'checked') this.checked = true
+    if (k === 'open') this.open = true
+    if (k === 'value') this.value = String(v)
+    if (k === 'min') this.min = String(v)
+    if (k === 'max') this.max = String(v)
+  }
+  getAttribute(k) { return this._a.has(k) ? this._a.get(k) : null }
+  hasAttribute(k) { return this._a.has(k) }
+  removeAttribute(k) { this._a.delete(k); if (k === 'disabled') this.disabled = false; if (k === 'checked') this.checked = false; if (k === 'open') this.open = false }
+  append(...ns) { for (const n of ns.flat()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.push(node) } }
+  prepend(...ns) { for (const n of [...ns].reverse()) { if (n == null) continue; const node = typeof n === 'string' ? new TN(n) : n; node.remove(); node.parentNode = this; node.ownerDocument = this.ownerDocument; this.childNodes.unshift(node) } }
+  replaceChildren(...ns) { for (const c of [...this.childNodes]) c.parentNode = null; this.childNodes = []; this.append(...ns) }
+  replaceWith(n) { if (!this.parentNode) return; const i = this.parentNode.childNodes.indexOf(this); if (i >= 0) { n.remove(); n.parentNode = this.parentNode; n.ownerDocument = this.ownerDocument; this.parentNode.childNodes[i] = n; this.parentNode = null } }
+  contains(o) { for (let p = o; p; p = p.parentNode) if (p === this) return true; return false }
+  matches(s) { return matchSelector(this, s) }
+  closest(s) { for (let c = this; c?.nodeType === 1; c = c.parentNode) if (c.matches(s)) return c; return null }
+  querySelectorAll(s) { const out = []; const w = (n) => { for (const c of n.children) { if (matchSelector(c, s, this)) out.push(c); w(c) } }; w(this); return out }
+  querySelector(s) { return this.querySelectorAll(s)[0] ?? null }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 80, bottom: 32, width: 80, height: 32, x: 0, y: 0 } }
+  getContext() { return { clearRect() {}, fillRect() {}, save() {}, restore() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} } }
+  click() {
+    if (this.tagName === 'LABEL') {
+      const inp = this.querySelector('input')
+      if (inp?.getAttribute('type') === 'radio') {
+        for (const r of doc.querySelectorAll('input[name="' + inp.name + '"]')) r.checked = false
+        inp.checked = true; inp.dispatchEvent({ type: 'change', bubbles: true, target: inp })
+      }
+    }
+    this.dispatchEvent({ type: 'click', bubbles: true, target: this, preventDefault() {} })
+  }
+  showModal() { this.setAttribute('open', '') }
+  close() { this.removeAttribute('open') }
+  focus() {}
+  scrollIntoView() {}
+}
+const htmlStr = readFileSync(${JSON.stringify(join(publicDir, 'index.html'))}, 'utf8')
+const rootHtml = new El('html'); rootHtml.setAttribute('data-vx-look', 'slim'); rootHtml.setAttribute('data-vx-finish', 'alloy')
+const body = new El('body'); rootHtml.append(body)
+const stack = [body]; const selfClose = new Set(['input', 'meta', 'link', 'br', 'hr'])
+for (const m of htmlStr.slice(htmlStr.indexOf('<body>') + 6, htmlStr.indexOf('<script type="module"')).matchAll(/<\\/?([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g)) {
+  if (m[3] !== undefined) { if (m[3].trim()) stack.at(-1).append(new TN(m[3])); continue }
+  const tag = m[1].toLowerCase()
+  if (m[0].startsWith('</')) { while (stack.length > 1 && stack.at(-1).tagName !== tag.toUpperCase()) stack.pop(); if (stack.length > 1) stack.pop() }
+  else { const el = new El(tag); for (const am of m[2].matchAll(/([a-zA-Z0-9_-]+)(?:="([^"]*)")?/g)) el.setAttribute(am[1], am[2] ?? ''); stack.at(-1).append(el); if (!selfClose.has(tag) && !m[2].endsWith('/')) stack.push(el) }
+}
+const doc = Object.assign(new ET(), {
+  nodeType: 9, documentElement: rootHtml, body, hidden: false,
+  createElement: (t) => { const e = new El(t); e.ownerDocument = doc; return e },
+  createElementNS: (_, t) => { const e = new El(t); e.ownerDocument = doc; return e },
+  createTextNode: (t) => { const n = new TN(t); n.ownerDocument = doc; return n },
+  createRange: () => ({ selectNodeContents() {}, getBoundingClientRect: () => ({ left: 0, top: 0 }) }),
+  getElementById: (id) => rootHtml.querySelector('#' + id),
+  querySelector: (s) => rootHtml.querySelector(s),
+  querySelectorAll: (s) => rootHtml.querySelectorAll(s),
+})
+const setD = (n) => { n.ownerDocument = doc; for (const c of n.childNodes) setD(c) }; setD(rootHtml)
+Object.assign(globalThis, {
+  document: doc, window: globalThis, addEventListener: () => {}, removeEventListener: () => {},
+  innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1,
+  location: { href: 'http://127.0.0.1:5750/', origin: 'http://127.0.0.1:5750', search: '' },
+  history: { state: null, replaceState() {} }, localStorage: { getItem: () => null, setItem() {} },
+  CSS: { escape: (s) => s }, Node: NB,
+  CustomEvent: class { constructor(t, i = {}) { this.type = t; this.bubbles = !!i.bubbles; this.detail = i.detail } },
+  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+  IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  MutationObserver: class { observe() {} disconnect() {} },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  getComputedStyle: (el) => ({ getPropertyValue: (k) => k === '--vx-look' ? (el.style.getPropertyValue('--vx-look') || rootHtml.style.getPropertyValue('--vx-look') || 'slim') : k === '--vx' ? '3px' : '', direction: 'ltr', position: 'static', display: 'block' }),
+  requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+  Audio: class { constructor() { this.addEventListener = () => {}; this.pause = () => {}; this.duration = 0; this.currentTime = 0 } },
+  EventSource: class { constructor() { this.onmessage = null; globalThis.__lastEventSource = this } }, AudioContext: undefined,
+})
+const items = [
+  { id: 'sfx/hit_brick', cue: 'hit_brick', kind: 'sfx', title: 'Hit Brick', category: 'impact', provider: 'fal', model: 'fal-ai/elevenlabs/sound-effects/v3', prompt: 'brick', files: ['sfx/hit_brick_0.mp3', 'sfx/hit_brick_1.mp3'], exists: true, duration: 0.5, drafts: [], draftCount: 0, variations: 2 },
+  { id: 'sfx/hit_concrete', cue: 'hit_concrete', kind: 'sfx', title: 'Hit Concrete', category: 'impact', provider: 'fal', model: 'fal-ai/elevenlabs/sound-effects/v3', prompt: 'concrete', files: [], exists: false, duration: 0, drafts: [], draftCount: 0, variations: 2 },
+  { id: 'sfx/hit_rock', cue: 'hit_rock', kind: 'sfx', title: 'Hit Rock', category: 'impact', provider: 'fal', model: 'fal-ai/elevenlabs/sound-effects/v3', prompt: 'rock', files: [], exists: false, duration: 0, drafts: [], draftCount: 0, variations: 1 },
+  { id: 'bed/city', cue: 'city', kind: 'bed', title: 'City', category: 'ambient', provider: 'fal', model: 'fal-ai/elevenlabs/sound-effects/v3', prompt: 'city', files: [], exists: false, duration: 0, drafts: [], draftCount: 0, variations: 1 },
+  { id: 'music/town', cue: 'town', kind: 'music', title: 'Town', category: 'place', provider: 'gemini', model: 'lyria-3-clip-preview', prompt: 'town', files: ['music/town.mp3'], exists: true, duration: 4, drafts: [], draftCount: 0, variations: 1, bpm: 116 },
+]
+const stations = [{ id: 'baydrive', name: 'Bay Drive', freq: '98.5', accent: '#ff4f24', builtin: true, bpm: 110, totalDuration: 0, tracks: [] }]
+let libState = { falKeyPresent: false, geminiKeyPresent: false, drafts: 0 }
+globalThis.fetch = async (url) => {
+  const u = String(url)
+  if (u === '/api/library') return { ok: true, json: async () => ({ status: { counts: { total: items.length, sfx: 3, beds: 1, music: 1, radioStations: 1, drafts: libState.drafts }, providers: { falKeyPresent: libState.falKeyPresent, geminiKeyPresent: libState.geminiKeyPresent }, tools: {} }, items, stations, drafts: [] }) }
+  if (u.startsWith('/api/item?id=')) {
+    const it = items.find((x) => x.id === decodeURIComponent(u.split('=')[1]))
+    return { ok: true, json: async () => ({ ...it, fileDetails: it.files.map((f, i) => ({ index: i, file: f, url: '/audio/' + f, peaks: [0.5, 0.5], duration: 1 })), drafts: [] }) }
+  }
+  throw new Error('unexpected fetch ' + u)
+}
+const kit = await import(${JSON.stringify(kitIndexUrl)})
+kit.use(new Promise((r) => setTimeout(() => r({ ownsCanvas: false, draw: () => true }), 25)))
+await import(${JSON.stringify(pathToFileURL(probeAppCopy).href)})
+await new Promise((r) => setTimeout(r, 50))
+const canvases = () => doc.querySelectorAll('canvas:not(dialog canvas)').length
+doc.querySelectorAll('.item-row')[2].click(); await new Promise((r) => setTimeout(r, 30))
+const cv0 = canvases()
+for (const t of ['upload', 'url', 'ai']) { doc.querySelector('.sub-tab[data-value="' + t + '"]').click(); await new Promise((r) => setTimeout(r, 10)) }
+for (const kind of ['bed', 'music']) { doc.querySelector('.mode-tab[data-tab="' + kind + '"]').click(); await new Promise((r) => setTimeout(r, 20)); doc.querySelectorAll('.item-row')[0].click(); await new Promise((r) => setTimeout(r, 20)) }
+doc.querySelector('.mode-tab[data-tab="radio"]').click(); await new Promise((r) => setTimeout(r, 20))
+doc.querySelector('#btn-new-station').click()
+doc.querySelectorAll('.station-card')[0].click()
+for (const t of ['generate', 'upload', 'url', 'existing']) { doc.querySelector('.sub-tab[data-value="' + t + '"]').click(); await new Promise((r) => setTimeout(r, 10)) }
+doc.querySelector('#btn-mcp-info').click(); doc.querySelector('#mcp-close').click()
+doc.querySelector('.mode-tab[data-tab="sfx"]').click()
+doc.querySelectorAll('.item-row')[2].click(); await new Promise((r) => setTimeout(r, 30))
+doc.querySelector('.sub-tab[data-value="ai"]').click(); await new Promise((r) => setTimeout(r, 30))
+const cv1 = canvases()
+const tipCanvasOk = ['tip-fal', 'tip-gemini', 'tip-drafts', 'tip-mcp'].every((id) => doc.getElementById(id).querySelector('canvas.vx-canvas') !== null)
+libState = { falKeyPresent: true, geminiKeyPresent: true, drafts: 1 }
+globalThis.__lastEventSource?.onmessage?.({ data: JSON.stringify({ type: 'radio-updated', action: 'test' }) })
+await new Promise((r) => setTimeout(r, 30))
+const tipFlipOk = ['tip-fal', 'tip-gemini', 'tip-drafts'].every((id) => doc.getElementById(id).querySelector('canvas.vx-canvas') !== null)
+const tipTexts = ['tip-fal', 'tip-gemini', 'tip-drafts'].map((id) => doc.getElementById(id).textContent)
+console.log(JSON.stringify({ cv0, cv1, tipCanvasOk, tipFlipOk, tipTexts }))
+`,
+    )
+    const probeOut = JSON.parse(execFileSync(process.execPath, [probeScript], { encoding: 'utf8' }).trim())
+    check(
+      probeOut.cv0 === 41 &&
+        probeOut.cv1 === probeOut.cv0 &&
+        probeOut.tipCanvasOk &&
+        probeOut.tipFlipOk &&
+        probeOut.tipTexts.join('|') === 'fal.ai ready|Lyria 3 ready|Open the first unsaved draft',
+      `headless DOM tour keeps canvases level (${probeOut.cv0}→${probeOut.cv1}) and preserves .vx-tooltip canvases across tab switches`,
     )
   }
 

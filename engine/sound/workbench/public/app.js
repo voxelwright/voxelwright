@@ -293,6 +293,20 @@ function mount(container, ...nodes) {
   adopt(container)
 }
 
+/** Update a tooltip's text without removing any adopted kit canvas child. */
+function setTooltipText(el, text) {
+  if (!el) return
+  const nonCanvas = [...el.childNodes].filter((n) => !(n.nodeType === 1 && n.classList.contains('vx-canvas')))
+  if (nonCanvas.length === 1 && nonCanvas[0].nodeType === 3) {
+    if (nonCanvas[0].textContent === text) return
+    nonCanvas[0].textContent = text
+  } else {
+    for (const n of nonCanvas) n.remove()
+    el.append(document.createTextNode(text))
+  }
+  refresh(el)
+}
+
 // Kit parts, as small builders. Every one is real HTML underneath.
 const key = (label, { kind, icon, onClick, disabled, title, id, busyOff, cls, ...rest } = {}) =>
   el('button', {
@@ -1001,7 +1015,7 @@ function updateTopBar() {
   pill.hidden = !editable
   pill.disabled = !hasDrafts
   pill.dataset.hasDrafts = String(hasDrafts)
-  $('#tip-drafts').textContent = hasDrafts ? 'Open the first unsaved draft' : 'No unsaved drafts'
+  setTooltipText($('#tip-drafts'), hasDrafts ? 'Open the first unsaved draft' : 'No unsaved drafts')
   saveAll.hidden = !editable
   saveAll.disabled = !hasDrafts || state.busy || state.saveAllState !== 'idle'
   if (state.saveAllState === 'idle') setActionLabel(saveAll, saveAllIdleText())
@@ -1035,8 +1049,8 @@ function updateTopBar() {
   const gemOk = state.status.providers.geminiKeyPresent
   $('#dot-fal').dataset.vxLight = falOk ? 'go' : 'stop'
   $('#dot-gemini').dataset.vxLight = gemOk ? 'go' : 'stop'
-  $('#tip-fal').textContent = falOk ? 'fal.ai ready' : 'fal.ai API key missing'
-  $('#tip-gemini').textContent = gemOk ? 'Lyria 3 ready' : 'Gemini API key missing'
+  setTooltipText($('#tip-fal'), falOk ? 'fal.ai ready' : 'fal.ai API key missing')
+  setTooltipText($('#tip-gemini'), gemOk ? 'Lyria 3 ready' : 'Gemini API key missing')
 
   const radio = $(`.mode-bank input[value="${state.tab}"]`)
   if (radio && !radio.checked) radio.checked = true
