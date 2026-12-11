@@ -339,7 +339,8 @@ export function bindHardwareBuild(o: {
     o.root.toggleAttribute('data-esc-translucent', (TRANSLUCENT_ENCLOSURES as readonly string[]).includes(enclosure))
     for (const el of o.root.querySelectorAll('.esc-badge-long')) el.textContent = badge.long
     for (const el of o.root.querySelectorAll('.esc-badge-short')) el.textContent = badge.short
-    for (const el of o.root.querySelectorAll('.esc-badge')) el.setAttribute('aria-label', `Hardware build: ${badge.long}. Open Finish & Fittings`)
+    const linked = o.root.getAttribute('data-esc-studio') !== 'off'
+    for (const el of o.root.querySelectorAll('.esc-badge')) el.setAttribute('aria-label', `Hardware build: ${badge.long}${linked ? '. Open Finish & Fittings' : ''}`)
     return enclosure
   }
   const onStorage = (e: { key?: string | null }) => { if (e.key == null || e.key === HARDWARE_BUILD_KEY) sync() }
@@ -367,12 +368,28 @@ export const FINISH_ROUTE = '/studio/finish'
 export type SettingsRoute = typeof STUDIO_ROUTE | typeof FINISH_ROUTE
 
 let navHook: ((route: SettingsRoute) => void) | null = null
+const navWatchers = new Set<() => void>()
 /**
  * The one hook for where the Studio key and the build badge go. Unset, they load the same-origin page; #1367's
- * zero-reload transition sets it (and `null` puts the page load back).
+ * zero-reload transition sets it (and `null` puts the page load back). Setting it also shows the Studio key.
  */
 export function setSettingsNavigator(fn: ((route: SettingsRoute) => void) | null): void {
   navHook = fn
+  for (const w of navWatchers) w()
+}
+/** Hears the hook come and go (the console shows or hides its Studio key). Returns the unsubscribe. */
+export function onSettingsNavigator(fn: () => void): () => void {
+  navWatchers.add(fn)
+  return () => { navWatchers.delete(fn) }
+}
+/**
+ * Whether the Studio can be reached from here. Nothing on this build serves `/studio` or `/studio/finish` yet, so the
+ * Studio key, `S` and the badge's link stay off (the console without a Studio key) until #1367 sets the hook, or the
+ * page is opened with `?studio` (a check or a QA pass looking at them). A key that drops a player out of a live game
+ * onto a missing page is worse than no key.
+ */
+export function studioReachable(search: string = globalThis.location?.search ?? ''): boolean {
+  return navHook !== null || new URLSearchParams(search).has('studio')
 }
 /** Goes to `route`: through the hook when one is set, else a same-origin page load. */
 export function navigateSettings(route: SettingsRoute, loc: { readonly origin: string; assign(url: string): void } | undefined = globalThis.location): void {
@@ -550,16 +567,27 @@ export const SETTINGS_CRAFT_CSS = /* css */ `
   --vx-hw-cap-ink: var(--vx-craft-cap-ink);
   --vx-hw-cap-side: var(--vx-craft-skirt);
   --vx-hw-face: var(--vx-craft-plate);
+  /* Wells, rules and rims follow the build, not the HUD finish (Opal's pale well would sit in a dark build). */
+  --vx-hw-well: #0b0d10;
+  --vx-hw-rule: color-mix(in srgb, var(--vx-craft-ink, #f5f0e8) 14%, transparent);
+  --vx-hw-rim-hi: var(--vx-craft-bevel, #ffffff24);
+  --vx-hw-rim-lo: #000000d6;
   padding: 4px var(--vx-craft-rail, 10px);
   border-radius: 7px;
   background: var(--vx-craft-case);
   box-shadow: inset 0 1px var(--vx-craft-bevel, #ffffff24), inset 0 -2px #0007, 0 18px 42px #000a;
+}
+/* The play deck's own rule has two ids: the cheeks and corners are set again at its weight. */
+html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+  padding: 4px var(--vx-craft-rail, 10px);
+  border-radius: 7px;
 }
 #realm-sky[data-vx-surface="hardware"] .esc-plate {
   position: relative;
   isolation: isolate;
   border-radius: 4px;
   background-image: var(--vx-craft-plate);
+  background-size: auto;
   box-shadow: inset 0 1px #ffffff14, inset 0 0 0 1px #0008;
 }
 @media (min-width: 641px) and (min-height: 521px) {
@@ -609,12 +637,15 @@ export const SETTINGS_CRAFT_CSS = /* css */ `
   background-repeat: no-repeat;
   text-shadow: 0 1px 1px #000c;
 }
+/* Reduced transparency or solid panels: no board, no stems, and an opaque backing under the resin case and plate. */
 @media (prefers-reduced-transparency: reduce) {
   #realm-sky .esc-plate::before { display: none; }
-  #realm-sky[data-esc-translucent] { --esc-stem: transparent; }
+  #realm-sky[data-esc-translucent] { --esc-stem: transparent; background-color: #14151a; }
+  #realm-sky[data-esc-translucent] .esc-plate { background-color: #13151a; }
 }
 html[data-vx-solid="1"] #realm-sky .esc-plate::before { display: none; }
-html[data-vx-solid="1"] #realm-sky[data-esc-translucent] { --esc-stem: transparent; }
+html[data-vx-solid="1"] #realm-sky[data-esc-translucent] { --esc-stem: transparent; background-color: #14151a; }
+html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background-color: #13151a; }
 
 /* ── Header: brand over the build badge; the Studio keycap in its housing; the close key ── */
 #realm-sky[data-vx-surface="hardware"] .esc-hdr { gap: 10px; padding-block-end: 9px; }
@@ -730,10 +761,15 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] { --esc-stem: transpare
   color: var(--esc-cap-ink);
   box-shadow: inset 0 1px #ffffff2e, inset 0 -2px #0006, 0 0 0 2px #0007, 0 3px 0 var(--vx-craft-skirt, #101014);
 }
-/* No keyboard on touch: the S legend and its hint go; the Studio key stays. */
+/* Until the Studio can be reached (settings-console.ts studioReachable) the console has no Studio key, and the badge only names the build. */
+#realm-sky[data-esc-studio="off"] .esc-studio-housing { display: none; }
+#realm-sky .esc-badge:disabled { cursor: default; }
+/* No keyboard on touch: the S legend and its hint go; the Studio key stays. Touch keys keep their 36 and 44 px. */
 @media (pointer: coarse) {
   #realm-sky kbd.esc-studio-legend { display: none; }
   #realm-sky .esc-studio { padding-inline-start: 12px; }
+  #realm-sky[data-vx-surface="hardware"] .esc-close { inline-size: 36px; block-size: 36px; }
+  #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-block-size: 44px; }
 }
 
 /* ── Tabs: each key seated in a cavity, a milled LED groove dark at rest, lit only on the selected tab ── */

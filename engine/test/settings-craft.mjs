@@ -21,7 +21,7 @@ import { HARDWARE_BUILD_KEY, HARDWARE_PRESETS } from '../kit/src/core/hardware-t
 import {
   apertureScrollFor, apertureThumb, badgeFor, bindApertureScrollbar, bindHardwareBuild, craftHeaderMarkup, createTabRail, FINISH_ROUTE,
   HARDWARE_BADGES, HARDWARE_BUILD_EVENT, isStudioShortcut, isTextEntry, KBD_HINTS_MARKUP, navigateSettings, SETTINGS_CRAFT_CSS, SETTINGS_TABS,
-  setSettingsNavigator, STUDIO_ROUTE, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
+  onSettingsNavigator, setSettingsNavigator, STUDIO_ROUTE, studioReachable, tabKeyMarkup, TRANSLUCENT_ENCLOSURES,
 } from '../page/settings-console.ts'
 import { here } from './kit.mjs'
 
@@ -160,7 +160,12 @@ check('the console takes its colours from the build tokens, and the lit colour i
     assert.match(base, new RegExp(`${tok}:\\s*var\\(${from}`), tok)
   }
   assert.match(base, /background:\s*var\(--vx-craft-case\)/, 'the side cheeks are the build\'s case')
-  assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \.esc-plate$/), /background-image:\s*var\(--vx-craft-plate\)/)
+  const plate = one(/^#realm-sky\[data-vx-surface="hardware"\] \.esc-plate$/)
+  assert.match(plate, /background-image:\s*var\(--vx-craft-plate\)/)
+  assert.match(plate, /background-size:\s*auto/, 'Smoke and Opal players\' 16px PCB tile size is undone')
+  const deck = one(/^html:not\(\.first\) #realm > #realm-sky\.sky\[data-vx-surface="hardware"\]$/)
+  assert.match(deck, /padding:\s*4px var\(--vx-craft-rail/, 'the cheeks win over the two-id play deck rule (padding 3.5px)')
+  for (const tok of ['--vx-hw-well', '--vx-hw-rule', '--vx-hw-rim-hi', '--vx-hw-rim-lo']) assert.match(base, new RegExp(`${tok}:`), `${tok} follows the build, not the HUD finish`)
 })
 
 check('see-through builds show traces, copper bus lines, brass standoffs and key stems; not under reduced transparency', () => {
@@ -175,6 +180,8 @@ check('see-through builds show traces, copper bus lines, brass standoffs and key
   assert.match(stems, /text-shadow/, 'legends keep a sharp edge')
   assert.match(media(/prefers-reduced-transparency/), /\.esc-plate::before\s*\{\s*display:\s*none/)
   assert.match(css, /html\[data-vx-solid="1"\] #realm-sky \.esc-plate::before\s*\{\s*display:\s*none/)
+  assert.match(media(/prefers-reduced-transparency/), /\[data-esc-translucent\] \.esc-plate\s*\{\s*background-color:\s*#13151a/, 'an opaque backing under the resin')
+  assert.match(css, /html\[data-vx-solid="1"\] #realm-sky\[data-esc-translucent\] \.esc-plate\s*\{\s*background-color:\s*#13151a/)
 })
 
 // ── 2. Grooves ──
@@ -265,7 +272,10 @@ check('header: brand, build badge to Finish & Fittings, Studio key with a carved
   assert.match(legend, /position:\s*absolute/)
   assert.match(legend, /top:\s*4px/)
   assert.match(legend, /left:\s*6px/)
-  assert.match(media(/^\s*\(pointer:\s*coarse\)\s*$/), /kbd\.esc-studio-legend\s*\{\s*display:\s*none/, 'no S on touch')
+  const touch = media(/^\s*\(pointer:\s*coarse\)\s*$/)
+  assert.match(touch, /kbd\.esc-studio-legend\s*\{\s*display:\s*none/, 'no S on touch')
+  assert.match(touch, /\.esc-close\s*\{\s*inline-size:\s*36px;\s*block-size:\s*36px/, 'the touch close key keeps 36px')
+  assert.match(touch, /\.foot > :is\(\.vx-hw-key, \.vx-button\)\s*\{\s*min-block-size:\s*44px/, 'touch footer keys keep 44px')
 })
 
 check('S opens the Studio unless typing: text, number, search, textarea, select and editable fields keep the key', () => {
@@ -298,6 +308,29 @@ check('the Studio key, S and the badge go same-origin to /studio and /studio/fin
   assert.equal(went.length, 2, 'the hook replaces the page load')
 })
 
+check('no page serves /studio yet: the Studio key, S and the badge link wait for the #1367 hook or ?studio', () => {
+  assert.equal(studioReachable(''), false)
+  assert.equal(studioReachable('?studio'), true)
+  assert.equal(studioReachable('?x=1&studio=1'), true)
+  let heard = 0
+  const off = onSettingsNavigator(() => heard++)
+  setSettingsNavigator(() => {})
+  assert.equal(studioReachable(''), true)
+  setSettingsNavigator(null)
+  off()
+  setSettingsNavigator(null)
+  assert.equal(heard, 2, 'the console hears the hook come and go')
+  assert.match(one(/^#realm-sky\[data-esc-studio="off"\] \.esc-studio-housing$/), /display:\s*none/)
+  const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
+  assert.match(rui, /panel\.dataset\.escStudio = on \? 'on' : 'off'\s*studioKey\.hidden = !on\s*badgeKey\.disabled = !on/)
+  assert.match(rui, /onSettingsNavigator\(syncStudio\)/)
+  assert.match(rui, /isStudioShortcut\(e, document\.activeElement as HTMLElement \| null\) && studioReachable\(\)/)
+  const root = craftRoot()
+  root.attrs.set('data-esc-studio', 'off')
+  bindHardwareBuild({ root, storage: memStorage() })
+  assert.equal(root.parts['.esc-badge'][0].attrs.get('aria-label'), 'Hardware build: Obsidian · Walnut', 'an unlinked badge does not promise to open anything')
+})
+
 check('realm-ui wires it: build binding resynced on open, S after the rebind guard, nav keys, console released from voxels', () => {
   const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
   assert.match(rui, /style\.textContent = STYLE \+ SETTINGS_CRAFT_CSS/)
@@ -307,9 +340,10 @@ check('realm-ui wires it: build binding resynced on open, S after the rebind gua
   const guard = rui.indexOf('if (listeningId !== null) return'), s = rui.indexOf('isStudioShortcut(e, document.activeElement')
   assert.ok(guard > 0 && s > guard, 'S is ignored while a key is being rebound')
   assert.match(rui.slice(s, s + 400), /dialog\[open\], \[popover\]:popover-open[\s\S]*navigateSettings\(STUDIO_ROUTE\)/)
-  assert.match(rui, /\$<HTMLButtonElement>\('\.esc-studio'\)\.addEventListener\('click', \(\) => navigateSettings\(STUDIO_ROUTE\)\)/)
-  assert.match(rui, /\$<HTMLButtonElement>\('\.esc-badge'\)\.addEventListener\('click', \(\) => navigateSettings\(FINISH_ROUTE\)\)/)
+  assert.match(rui, /studioKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(STUDIO_ROUTE\) \}\)/)
+  assert.match(rui, /badgeKey\.addEventListener\('click', \(\) => \{ if \(studioReachable\(\)\) navigateSettings\(FINISH_ROUTE\) \}\)/)
   assert.match(rui, /k\.adopt\(root\)[\s\S]{0,300}k\.release\?\.\(panel\)/)
+  assert.match(rui, /hasAttribute\('data-vx-live'\)\) k\.release\?\.\(r\.target\)[\s\S]{0,40}\}\)\.observe\(panel, \{ subtree: true, attributes: true, attributeFilter: \['data-vx-live'\] \}\)/, 'keys adopted later (Back to the view) go back to the sheet')
 })
 
 // ── 5. Footer and the phone ──

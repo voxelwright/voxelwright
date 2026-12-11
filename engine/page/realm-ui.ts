@@ -16,7 +16,7 @@ import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } f
 import { legends } from './typeface.ts'
 import { loaderChoice } from './loaders/choice.ts'
 import { actions, formatKeyCode, type ActionGroup, type ActionId } from './actions.ts'
-import { bindApertureScrollbar, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
+import { bindApertureScrollbar, bindDrivingHudPrefs, bindHardwareBuild, craftHeaderMarkup, createTabRail, drivingHudMarkup, faderFraction, faderMarkup, faderMarks, FINISH_ROUTE, finishTilesMarkup, isStudioShortcut, KBD_HINTS_MARKUP, limitFieldCh, navigateSettings, onSettingsNavigator, pctText, savedEnclosure, SETTINGS_CRAFT_CSS, SETTINGS_TABS, SLIDE_TOGGLE, STUDIO_ROUTE, studioReachable, tabKeyMarkup, UI_SCALE_MARKS, UI_SCALE_MAX, UI_SCALE_MIN, type SettingsTabId } from './settings-console.ts'
 import { applyUiAccess, loadExperimentalDriverCam, loadExperimentalTools, loadShooterPrefs, loadShowSpeedo, loadSpeedUnit, loadUiAccess, saveExperimentalDriverCam, saveExperimentalTools, saveShooterPrefs, saveUiAccess, type ColorVisionMode, type ShooterPrefs, type UiAccessPrefs } from './hud-shell.ts'
 import { save } from './save.ts'
 import { loadAudioPrefs, saveAudioPrefs, sanitizeAudioPrefs, type AudioPrefs, type AudioPrefsPatch } from './sound/audio-prefs.ts'
@@ -1956,8 +1956,19 @@ export function realmControls(page: RealmPage) {
     watchSize.observe(panesScroll)
     for (const pane of tabPanes.values()) watchSize.observe(pane)
   }
-  $<HTMLButtonElement>('.esc-studio').addEventListener('click', () => navigateSettings(STUDIO_ROUTE))
-  $<HTMLButtonElement>('.esc-badge').addEventListener('click', () => navigateSettings(FINISH_ROUTE))
+  const studioKey = $<HTMLButtonElement>('.esc-studio'), badgeKey = $<HTMLButtonElement>('.esc-badge')
+  studioKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(STUDIO_ROUTE) })
+  badgeKey.addEventListener('click', () => { if (studioReachable()) navigateSettings(FINISH_ROUTE) })
+  // No page serves /studio yet: the Studio key, S and the badge's link wait for #1367's hook (or ?studio), as ref 47's console.
+  const syncStudio = () => {
+    const on = studioReachable()
+    panel.dataset.escStudio = on ? 'on' : 'off'
+    studioKey.hidden = !on
+    badgeKey.disabled = !on
+    craft.sync()
+  }
+  syncStudio()
+  onSettingsNavigator(syncStudio)
   const hourIn = $<HTMLInputElement>('#esc-pane-world input[type=range]')
   const hourOut = $<HTMLOutputElement>('#esc-pane-world output')
   const weathers = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-weather]')]
@@ -2877,7 +2888,7 @@ export function realmControls(page: RealmPage) {
     }
     if (listeningId !== null) return
     // S opens the Studio while Settings is open, unless the key is going into a text field (#1372).
-    if (isStudioShortcut(e, document.activeElement as HTMLElement | null) && !document.querySelector('dialog[open], [popover]:popover-open')) {
+    if (isStudioShortcut(e, document.activeElement as HTMLElement | null) && studioReachable() && !document.querySelector('dialog[open], [popover]:popover-open')) {
       e.preventDefault()
       e.stopPropagation()
       navigateSettings(STUDIO_ROUTE)
@@ -3047,6 +3058,10 @@ export function realmControls(page: RealmPage) {
       // The console stays machined CSS (#1372): its grooves, cavities and the build's materials are drawn by the sheet,
       // and voxels would cover them.
       k.release?.(panel)
+      // entry.ts and explore.ts adopt the "Back to the view" key they put in the footer: give it back to the sheet too.
+      new MutationObserver((records) => {
+        for (const r of records) if (r.target instanceof Element && r.target.hasAttribute('data-vx-live')) k.release?.(r.target)
+      }).observe(panel, { subtree: true, attributes: true, attributeFilter: ['data-vx-live'] })
       syncKitSound()
     }).catch(() => {})
   }
