@@ -5,12 +5,12 @@ import type { CarPlayFeature } from '../features/carplay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { EntryController } from '../entry.ts'
 import type { First } from '../first.ts'
+import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
-import type { InteriorSystem } from '../interiors.ts'
 import { LOCAL } from '../local.ts'
 import { loading } from '../loading.ts'
 import type { Living } from '../living.ts'
@@ -23,7 +23,6 @@ import type { PillarsLoop } from '../pillars-loop.ts'
 import type { Pose } from '../realms.ts'
 import type { Recorder } from '../recorder.ts'
 import type { RadioState } from '../sound/radio.ts'
-import type { WalkInManager } from '../walkin-interiors.ts'
 import { M, type Core } from './types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
@@ -62,14 +61,13 @@ export interface MapNavDeps {
   readonly getRacing: () => Pick<RacingFeature, 'mapLayer'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'mapLayer'> | null
   readonly getGaragesFeat: () => Pick<GaragesFeature, 'markers'> | null
+  readonly getStoresFeat: () => Pick<AutoStoresFeature, 'markers'> | null
   readonly getPaused: () => boolean
   readonly getCleave: () => Pick<Cleave, 'clear'> | null
   readonly getResetTeardown: () => Promise<void> | null
   readonly getResetGen: () => number
   readonly getResetInProgress: () => boolean
   readonly getTelemetry: () => Pick<Recorder, 'noteTeleport'> | null
-  readonly getInteriorSys: () => Pick<InteriorSystem, 'indoorMapState'> | null
-  readonly getWalkInSys: () => Pick<WalkInManager, 'indoorMapState'> | null
   readonly getLoaderDismissed: () => boolean
   readonly getEars: () => { readonly radio: { readonly state: RadioState } } | null
   readonly getHour: () => number | null
@@ -97,9 +95,9 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
     device, gpu, controls, over, march, alive, me, pose, core,
     getInner, mover, getShadow, nearMain, jumpEye, first, seen,
     arrivalAsked, stageWorkbench, nearPicture, afterDissolve, watchers, features,
-    getRacing, getPoliceFeat, getGaragesFeat, getPaused, getCleave,
+    getRacing, getPoliceFeat, getGaragesFeat, getStoresFeat, getPaused, getCleave,
     getResetTeardown, getResetGen, getResetInProgress, getTelemetry,
-    getInteriorSys, getWalkInSys, getLoaderDismissed, getEars, getHour,
+    getLoaderDismissed, getEars, getHour,
     getPillars, getFlags, setFlags, onMapSys,
   } = deps
 
@@ -140,7 +138,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       mapSys = createMapSystem({
         device, format: gpu.format, input: controls, hud: over,
         layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map) },
-        markers: () => getGaragesFeat()?.markers() ?? [],
+        markers: () => [...(getGaragesFeat()?.markers() ?? []), ...(getStoresFeat()?.markers() ?? [])],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,
         paused: () => getPaused(),
@@ -176,7 +174,6 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
             else await classicVisit(x, z, name)
           } finally { visiting-- }
         },
-        interior: () => getInteriorSys()?.indoorMapState() ?? getWalkInSys()?.indoorMapState() ?? null,
       })
       if (cachedPlaces) mapSys.setPlacesData(cachedPlaces)
       onMapSys?.(mapSys)

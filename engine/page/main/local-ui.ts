@@ -1396,9 +1396,9 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   const garageChoice: CarChoice = { ...defaultCar }
   const summonCarNow = async () => {
     getTelemetry()?.event('summon')
-    const choice: CarChoice = { model: garageChoice.model, color: garageChoice.color }
+    const choice: CarChoice = { ...garageChoice }
     const thing = await carSummon.summon(choice)
-    if (thing) carKinds.set(thing, { from: 'summon', model: choice.model, color: choice.color })
+    if (thing) carKinds.set(thing, { from: 'summon', ...choice })
     return thing
   }
 
@@ -1480,7 +1480,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color })
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, respray: kind.respray })
         return thing
       },
       sit: (on) => {

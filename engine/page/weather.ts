@@ -24,6 +24,13 @@ export const OWN_HOUR = 13.45
 /** How far west of the eye the fog's front starts, and how far east of it it ends up (finest cells): 6 km each way. */
 const REACH = 60_000
 
+const held = new WeakSet<object>()
+/** Keeps a march's sky from moving while something else lights it (showroom-light.ts), so what was on its way still is. */
+export function holdWeather(march: object, on: boolean): void {
+  if (on) held.add(march)
+  else held.delete(march)
+}
+
 export interface Skies {
   /** The weather asked for (or, after a change from outside, the one the march is nearest). */
   readonly weather: Weather
@@ -64,6 +71,7 @@ export function skies(march: Marcher, hour: () => number | null, setHour: (h: nu
     glide(h) { wanted = ((h % 24) + 24) % 24 },
     get moving() { return wanted !== null || march.rain !== target.rain || march.cloud !== target.cloud || march.fog !== target.fog || rolled < 1 },
     step(dt) {
+      if (held.has(march)) return
       dt = Math.min(dt, 0.1)
       // Set from outside (the R key, a realm's look, a check): that is the weather now, and the hour.
       if (march.rain !== told.rain || march.cloud !== told.cloud || march.fog !== told.fog) {

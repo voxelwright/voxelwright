@@ -783,6 +783,7 @@
     "engine/anchor-zones.mjs": "lines:^export const (POLICY|ZONES_MOST)"
   },
   "guide/gameplay.md": {
+    "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",
     "engine/page/weapon-mesh.ts": "lines:^export (const|interface|type)|^const \\w+ = weapon\\(\\[|^(prism|tube|racketHead)\\(",
     "engine/page/ray-hit.ts": "lines:^export function traceFirearmImpact|^const solid = traceWorldRay\\(from, dir, reach|^const npc = raycastFolkBones\\(|^if \\(!npc\\) return solid|^material: npc\\.bone|^npc(Seed|Bone|AlreadyRagdoll): npc\\.",
     "engine/page/actions.ts": "lines:id: 'unstuck'|^if \\(id !== 'unstuck'\\)|allocated",
