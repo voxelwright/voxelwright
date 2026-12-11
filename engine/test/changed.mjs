@@ -67,6 +67,7 @@ export const RULES = [
   [/^engine\/(podium\/|page\/podium(-ui)?\.ts$)/, 'the hosted Car Podium (voxels.world/studio)', ['types', 'podium']],
   [/^engine\/page\/workbench(-vehicle|-camera)?\.ts$/, 'generalized Asset Workbench & vehicle adapter', ['types', 'asset-workbench', 'studio', 'workbench-determinism']],
   [/^engine\/page\/studio\/cutaway\.ts$/, "the cutaway review cameras and contact sheet", ['types', 'maker-qa']],
+  [/^engine\/page\/(app-shell|key-gate)\.ts$/, 'the Game ↔ Studio app shell (#1367) and its key gate', ['types', 'app-shell', 'settings-craft']],
   [/^engine\/page\/studio\//, 'the in-game T3 Studio client runtime & IDE', ['types', 'studio', 'asset-workbench']],
   [/^engine\/rules\//, 'world rules and NPC simulation logic', ['world-pillars', 'whole', 'ghost', 'sees', 'brings', 'tough', 'course', 'rules', 'host-timing', 'blows-swap', 'able', 'mind', 'keys', 'sculpt-cars', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city', 'sf-residents', 'social-ui', 'server-security', 'shared']],
   [/^engine\/make\//, 'maker pipeline, cells, rules guide, and models', ['make', 'maker-qa', 'place', 'placed', 'director', 'words', 'models', 'rulewrite', 'drawn', 'drivable', 'fine', 'helper', 'kept', 'kept-car', 'plugins', 'ai-statetree', 'living-city-hybrid', 'world-living-city']],

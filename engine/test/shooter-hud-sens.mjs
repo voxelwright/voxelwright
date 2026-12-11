@@ -664,17 +664,18 @@ try {
       }
       return { items, overlaps }
     })
-    const { shoot, reload, aim, up, walks } = firearmBoxes.items
+    const { shoot, reload, aim, up, walks, tool: toolKey } = firearmBoxes.items
     check(
       !firearmBoxes.items.use &&
-        !!shoot && !!reload && !!aim && !!up && !!walks &&
+        !walks &&
+        !!shoot && !!reload && !!aim && !!up && !!toolKey &&
         shoot.w >= 56 && shoot.h >= 56 && shoot.w <= 64 && shoot.h <= 64 &&
         reload.w >= 44 && reload.h >= 44 && reload.w < shoot.w &&
         aim.w >= 44 && aim.h >= 44 &&
-        shoot.right < reload.right && shoot.top < reload.top &&
+        reload.right <= shoot.left && shoot.top < reload.top &&
         aim.bottom <= shoot.top &&
         firearmBoxes.overlaps.length === 0,
-      `mobile (${label}): firearm shows bigger Shoot left/higher of smaller Reload, Aim above Shoot, zero overlap (${JSON.stringify(firearmBoxes)})`,
+      `mobile (${label}): firearm shows bigger Shoot above/right of smaller Reload, Aim above Shoot, tool key in corner, zero Fly, zero overlap (${JSON.stringify(firearmBoxes)})`,
     )
 
     // Tap Shoot, Reload, Aim and verify actions fire cleanly without double-triggering

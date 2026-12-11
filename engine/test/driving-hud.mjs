@@ -194,11 +194,11 @@ check('an electric car sweeps the same dial smoothly: one gear, revs with speed,
 console.log('\n3. the top corners at rest, on a desk')
 const html = read('page/index.html')
 const play = read('page/play-hud.ts')
-/** The bodies of every `@media (pointer: fine) { … }` block, and the text outside them. */
+/** The bodies of every `@media (pointer: fine) { … }` block (and of the instrument's, which touch shares, #1333), and the text outside them. */
 const splitFine = (css) => {
   const inside = []
   let outside = '', from = 0
-  for (const m of css.matchAll(/@media \(pointer: fine\) \{/g)) {
+  for (const m of css.matchAll(/@media \(pointer: fine\)(?:, \(pointer: coarse\))? \{/g)) {
     if (m.index < from) continue
     let depth = 1, j = m.index + m[0].length
     for (; j < css.length && depth; j++) { if (css[j] === '{') depth++; else if (css[j] === '}') depth-- }

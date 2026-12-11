@@ -286,10 +286,11 @@
      Fittings enclosures); its markings, needle and read-outs are the same in all of them. Elsewhere its wrapper is not
      there and its drawing is not shown. Its size keeps it and the minimap under a twentieth of a 1280 x 720 picture,
      and the bezel 160 to 184 px across at 1080p (test/driving-hud.mjs); --hud-scale grows it with the screen. Nothing
-     is drawn outside the panel's square: the crown sits on the bezel's edge, inside it. */
+     is drawn outside the panel's square: the crown sits on the bezel's edge, inside it. By touch it is the same
+     instrument, small, docked beside the minimap (#1333, below). */
   [data-panel="drive-hud"] .dh-dial { display: contents; }
   [data-panel="drive-hud"] :is(.dh-glass, .dh-bezel, .dh-face, .dh-boost-arc, .dh-needle, .dh-hub) { display: none; }
-  @media (pointer: fine) {
+  @media (pointer: fine), (pointer: coarse) {
     [data-panel="drive-hud"] { --dh-size: 132px; right: var(--vx-hud-edge-right, 9px); bottom: var(--vx-hud-edge-bottom, 9px); width: var(--dh-size); height: var(--dh-size); min-width: 0; padding: 0; gap: 0; border: 0; border-radius: 0; background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none; }
     /* The instrument's own tokens. Brushed gunmetal, turned: the default and alloy. */
     [data-panel="drive-hud"] {
@@ -371,6 +372,22 @@
     html[data-vx-enclosure="glazed-ceramic"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 200deg, #ece9df, #fffff5 18%, #b8b3a6 40%, #fffff4 62%, #dfdbce 82%, #ece9df); --dh-crown: #f2efe5; --dh-crown-lip: rgb(255 255 255 / 0.95); --dh-groove: #0c1b20; --dh-glass-bg: rgb(18 18 20 / 0.72); }
     html[data-vx-enclosure="jade-poly"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 150deg, rgb(50 138 131 / 0.74), rgb(6 44 41 / 0.7) 30%, rgb(120 210 196 / 0.6) 48%, rgb(6 44 41 / 0.72) 68%, rgb(50 138 131 / 0.74)); --dh-crown: rgb(8 52 48 / 0.88); --dh-crown-lip: rgb(207 144 83 / 0.6); --dh-glass-bg: rgb(8 30 28 / 0.62); --dh-groove: #071216; }
     html[data-vx-enclosure="purple-poly"] [data-panel="drive-hud"] { --dh-case: conic-gradient(from 150deg, rgb(130 98 161 / 0.74), rgb(39 23 62 / 0.7) 30%, rgb(196 170 226 / 0.58) 48%, rgb(39 23 62 / 0.72) 68%, rgb(130 98 161 / 0.74)); --dh-crown: rgb(42 26 66 / 0.88); --dh-crown-lip: rgb(206 198 186 / 0.55); --dh-glass-bg: rgb(26 16 40 / 0.62); --dh-groove: #071216; }
+  }
+  /* By touch (#1333, refs 54 and 55): the round tachometer docked at the top, just right of the 2:1 minimap and as tall
+     as the minimap with the health strip under it, so the road ahead and both thumbs' keys stay clear. Upright it ends
+     short of the rail's two rows (play-hud.ts); on its side the six-key rail is far to its right. The words that stand
+     beside it on a desk (DRIFT, the camera, what to do to start) stand under it here. */
+  @media (pointer: coarse) {
+    html [data-panel="drive-hud"] { --dh-size: 80px; left: calc(env(safe-area-inset-left, 0px) + 14px + 126px); top: calc(env(safe-area-inset-top, 0px) + 14px); right: auto; bottom: auto; transform: none; }
+    /* (DRIFT is in the stepped bay, which starts 55.5% across and 52% down the dial: it is centred under the dial by the
+       dial's size, not the bay's.) */
+    html [data-panel="drive-hud"] .dh-drift { right: auto; left: calc(var(--dh-size) * -0.055); top: calc(var(--dh-size) * 0.48 + 4px); translate: -50% 0; }
+    /* (From the dial's left edge, not centred: centred they reached back over the street's name under the minimap.) */
+    html [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { right: auto; left: 0; bottom: auto; top: calc(100% + 22px); translate: none; padding: 3px 7px; font-size: 9px; white-space: nowrap; }
+    html [data-panel="drive-hud"] .dh-note { top: calc(100% + 42px); }
+  }
+  @media (pointer: coarse) and (orientation: landscape) {
+    html [data-panel="drive-hud"] { --dh-size: 86px; left: calc(env(safe-area-inset-left, 0px) + 14px + 138px); }
   }
   @keyframes dh-n2o-pulse { from { opacity: 0.8; } to { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { [data-panel="drive-hud"].boost .dh-n2o { animation: none; } }
@@ -554,8 +571,10 @@
   [data-panel="radio-toast"] .rt-bars i:nth-child(3) { height: 6px; animation-delay: 0.34s; }
   @keyframes rt-eq { 0% { transform: scaleY(0.35); } 100% { transform: scaleY(1); } }
   @media (pointer: coarse) {
-    [data-panel="radio-toast"],
-    html.first [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
+    html.driving [data-panel="radio-toast"],
+    html.driving.yt-mini [data-panel="radio-toast"],
+    html.first [data-panel="radio-toast"],
+    [data-panel="radio-toast"] { left: auto; bottom: auto; right: max(14px, env(safe-area-inset-right)); top: calc(env(safe-area-inset-top, 0px) + 66px); transform: translateY(-4px); padding: 5px 10px 5px 8px; }
     [data-panel="radio-toast"].show,
     html.first [data-panel="radio-toast"].show { transform: translateY(0); }
   }

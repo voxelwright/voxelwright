@@ -231,8 +231,11 @@ export function orderedYoutubeItems(state?: RadioState | null): readonly TunerSt
   return items
 }
 
+/** Radio's waveform, the one markup for it: three bars at the desk, all five on a touch lens (play-hud's STYLE, #1333). */
+export const RADIO_WAVE = '<span class="hud-ic rt-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>'
+
 export function createRadioWaveMarkup(label = 'Radio'): string {
-  return `<span class="rt-wave" aria-hidden="true"><i></i><i></i><i></i></span><span class="rt-oct-lbl">${label}</span>`
+  return `${RADIO_WAVE}<span class="rt-oct-lbl">${label}</span>`
 }
 
 export function syncRadioOctagonState(el: HTMLElement, state?: RadioState | null, held = false): void {
@@ -760,6 +763,7 @@ html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
 .rt-wave i:nth-child(1) { height: 5px; }
 .rt-wave i:nth-child(2) { height: 11px; }
 .rt-wave i:nth-child(3) { height: 7px; }
+.rt-wave i:nth-child(n+4) { display: none; }
 .is-radio-on .rt-wave i {
   background: #2EE578;
   animation: rt-wave-pulse 780ms ease-in-out infinite alternate;
@@ -776,6 +780,19 @@ html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
 }
 .is-radio-held .rt-wave i {
   background: #FF4F24 !important;
+}
+@media (pointer: coarse) {
+  .is-radio-held:has(> .hud-lens) {
+    --lens-accent: rgba(255, 79, 36, 0.56);
+    --lens-accent-on: rgba(255, 79, 36, 0.68);
+    --lens-glass: rgba(255, 79, 36, 0.32);
+    --lens-rim: rgba(255, 196, 176, 0.85);
+    --lens-rim-lo: rgba(255, 79, 36, 0.55);
+    border-color: transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    filter: drop-shadow(0 0 7px rgba(255, 79, 36, 0.55));
+  }
 }
 @media (pointer: coarse), (hover: none) {
   .drive-util [data-act="radio"] .rt-oct-lbl {

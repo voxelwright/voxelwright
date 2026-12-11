@@ -245,16 +245,14 @@ try {
   check(st.log.pressUp === 4, `lifting held .use ends weapon press cleanly (up=${st.log.pressUp})`)
   await page.evaluate(() => window.__setWeapon(false))
 
-  // ── 5. While running, tap .up (Jump) and .walks (Fly) ──
+  // ── 5. While running, tap .up (Jump); .walks (Fly) is hidden on foot per #1333 ──
   const upPt = await centerOf('#realm .act .up')
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: upPt.x, y: upPt.y, id: 30 }] })
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: upPt.x, y: upPt.y, id: 30 }] })
-  const walksPt = await centerOf('#realm .act .walks')
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: walksPt.x, y: walksPt.y, id: 31 }] })
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: walksPt.x, y: walksPt.y, id: 31 }] })
   await page.waitForTimeout(30)
+  const walksHidden = await page.evaluate(() => !document.querySelector('#realm .act .walks')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
   st = await getState()
-  check(st.log.jumpKey === 1 && st.log.walks === 1 && st.stick[1] < -0.8, `tapping Jump and Fly while running registers both and preserves run stick (jump=${st.log.jumpKey}, walks=${st.log.walks})`)
+  check(st.log.jumpKey === 1 && walksHidden && st.stick[1] < -0.8, `tapping Jump while running registers jump, hides Fly on foot, and preserves run stick (jump=${st.log.jumpKey}, walksHidden=${walksHidden})`)
 
   // ── 6. While running, open radial tool wheel via .toolkey and tap a wedge ──
   const toolKeyPt = await centerOf('#realm .act .toolkey')
@@ -329,15 +327,15 @@ try {
   const beforeSingle = (await getState()).log
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: usePt.x, y: usePt.y, id: 70 }] })
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: usePt.x, y: usePt.y, id: 70 }] })
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: walksPt.x, y: walksPt.y, id: 71 }] })
-  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: walksPt.x, y: walksPt.y, id: 71 }] })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: upPt.x, y: upPt.y, id: 71 }] })
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: upPt.x, y: upPt.y, id: 71 }] })
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: phonePt.x, y: phonePt.y, id: 72 }] })
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [{ x: phonePt.x, y: phonePt.y, id: 72 }] })
   await page.waitForTimeout(40)
   st = await getState()
   check(
-    st.log.use === beforeSingle.use + 1 && st.log.walks === beforeSingle.walks + 1 && st.log.phone === beforeSingle.phone + 1,
-    `single-touch taps fire once each without double-firing (use +${st.log.use - beforeSingle.use}, walks +${st.log.walks - beforeSingle.walks}, phone +${st.log.phone - beforeSingle.phone})`,
+    st.log.use === beforeSingle.use + 1 && st.log.jumpKey === beforeSingle.jumpKey + 1 && st.log.phone === beforeSingle.phone + 1,
+    `single-touch taps fire once each without double-firing (use +${st.log.use - beforeSingle.use}, jump +${st.log.jumpKey - beforeSingle.jumpKey}, phone +${st.log.phone - beforeSingle.phone})`,
   )
 
   // ── 11. Programmatic .click() still fires once (keyboard / accessibility / test compatibility) ──
@@ -380,10 +378,10 @@ try {
     const mark = document.querySelector('.wheel.had .slot.at')
     const marked = mark ? (mark.classList.contains('mine') ? 'the held tool' : mark.textContent.trim()) : null
     lb()
-    const kbd = document.querySelector('#realm .held .vx-kbd')
-    return { before, after: window.__log.tool, opened, closed: !window.__hud.choosing, device: c.device, marked, heldKey: (kbd?.querySelector(':scope > .vx-label') ?? kbd)?.textContent ?? null }
+    const heldEl = document.querySelector('#realm .held')
+    return { before, after: window.__log.tool, opened, closed: !window.__hud.choosing, device: c.device, marked, heldTitle: heldEl?.title ?? '', heldAria: heldEl?.getAttribute('aria-label') ?? '' }
   })
-  check(padPick.heldKey === 'LB', `with a pad used last, the tool's key names the pad's LB, not Tab (${padPick.heldKey})`)
+  check(/\bLB\b/.test(padPick.heldTitle) && /\bLB\b/.test(padPick.heldAria) && !/\bTab\b/.test(padPick.heldTitle), `with a pad used last, the tool's key names the pad's LB, not Tab (${padPick.heldTitle})`)
   check(padPick.opened && padPick.closed && padPick.after !== padPick.before && padPick.device === 'pad', `a pad on a touch screen: LB opens the wheel, the right stick marks a wedge, LB picks it (tool ${padPick.before} → ${padPick.after}, device ${padPick.device}, marked ${padPick.marked})`)
 
   check(errors.length === 0, `no page errors (${errors.join('; ')})`)

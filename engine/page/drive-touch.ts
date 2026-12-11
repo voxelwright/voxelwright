@@ -236,8 +236,11 @@ export function layout(s: DriveTouchSettings, steer: Steer, view: { width: numbe
 const STYLE = /* css */ `
 [data-panel="living"] .dt-cluster { position: fixed; inset: 0; pointer-events: none; }
 [data-panel="living"] .dt-cluster > * { position: absolute; pointer-events: auto; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-[data-panel="living"] .dt-cluster .vx-button { min-inline-size: 0; min-block-size: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; opacity: var(--dt-alpha, 0.94); transition: opacity 0.15s ease-out; }
-[data-panel="living"] .dt-cluster .vx-button[aria-pressed="true"] { opacity: 1; transition: none; }
+[data-panel="living"] .dt-cluster .vx-button { min-inline-size: 0; min-block-size: 0; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+/* (How solid a key is goes on its lens and words, not on the key: an opacity under 1 on the key would cut its lens off
+   from the street it frosts, play-hud.ts #1333.) */
+[data-panel="living"] .dt-cluster .vx-button > * { opacity: var(--dt-alpha, 0.94); transition: opacity 0.15s ease-out; }
+[data-panel="living"] .dt-cluster .vx-button[aria-pressed="true"] > * { opacity: 1; transition: none; }
 /* A riding key that does nothing here (the Seat key on an upright screen, living.ts) is not shown. */
 [data-panel="living"] .vx-button[hidden] { display: none !important; }
 [data-panel="living"] .dt-cluster [data-act="tilt-on"] { font: 600 12px/1 var(--hud-font, -apple-system, system-ui, sans-serif); letter-spacing: 0.02em; }
@@ -418,6 +421,14 @@ export function driveTouch(o: {
   // ── The keys ──
   const key = (act: string, label: string) => {
     const b = Object.assign(document.createElement('button'), { type: 'button', className: 'vx-button', textContent: label })
+    // The key's face by touch: an octagonal smoked-glass lens, painted by play-hud.ts (#1333). It is the key's first
+    // child, so the whole box still takes the thumb.
+    const lens = document.createElement('span')
+    lens.className = 'hud-lens'
+    lens.setAttribute('aria-hidden', 'true')
+    if (typeof b.prepend === 'function') b.prepend(lens)
+    else if (typeof b.insertBefore === 'function') b.insertBefore(lens, b.firstChild)
+    else b.append?.(lens)
     b.dataset.act = act
     b.setAttribute('aria-pressed', 'false')
     b.tabIndex = -1
@@ -486,7 +497,7 @@ export function driveTouch(o: {
         const [label, aria] = LABELS[p.act] ?? [p.act, p.act]
         el = key(p.act, label)
         el.setAttribute('aria-label', aria)
-        if (p.act === 'tilt-on') { el.innerHTML = `<span class="hud-lbl">${label}</span>`; el.dataset.vxKind = 'main' }
+        if (p.act === 'tilt-on') { el.innerHTML = `<span class="hud-lens" aria-hidden="true"></span><span class="hud-lbl">${label}</span>`; el.dataset.vxKind = 'main' }
       }
       el.style.inlineSize = `${p.w}px`
       el.style.blockSize = `${p.h}px`
