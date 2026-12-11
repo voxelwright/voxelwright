@@ -73,7 +73,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 - **Baseline feel:** Competent and generally enjoyable — no major bugs, not frustrating.
 - **Core verbs:** Player can take cover, defend themselves, and use their arsenal reliably.
 - **Hit feedback:** Shots produce immediate, expected visual/audio/physical feedback when hitting NPCs, cars, and destructible voxel surfaces.
-- **3D weapon assets:** Replace current placeholder weapons with proper 3D weapon models (generated or sourced to match the visual hierarchy).
+- **3D weapon assets (#1084, owner 2026-12-10):** Replace procedural placeholder weapon meshes with real CC0/CC-BY `.glb` models normalized via `engine/sf/sketchfab-fetch.mjs` into `engine/sf/weapons/` (covering the active 8-weapon roster: 6.7 Pistol, Deagle .50, Mac-10, AK47, AWP, Rocket, Laser, and Lightsaber hilt with HDR plasma blade shader). Grapple and Tennis are removed from the player-facing arsenal for now.
 
 ---
 

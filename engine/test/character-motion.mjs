@@ -13,9 +13,10 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
-import { createAnimInstance, crowdVariety, stepCharacterAnim } from '../page/character-anim.ts'
+import { createAnimInstance, crowdVariety, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
+import { footGroundAt } from '../page/foot-ground.ts'
 
 const DIR = new URL('../sf/characters/', import.meta.url).pathname
 let passed = 0
@@ -76,6 +77,35 @@ function bindJoints(asset) {
   return J
 }
 
+/** The furthest the middle of a drawn hand may be from its wrist, in cells: a hand is about 19 cm long. */
+const HAND_REACH = 2
+
+/** The vertices a joint mostly moves. */
+function skinOf(asset, joint) {
+  const out = []
+  for (let v = 0; v < asset.vertexCount; v++) {
+    let w = 0
+    for (let i = 0; i < 4; i++) if (asset.skinJoints[v * 4 + i] === joint) w += asset.skinWeights[v * 4 + i]
+    if (w >= 0x8000) out.push(v)
+  }
+  return out
+}
+
+/** The middle of those vertices as drawn by a joint palette (model space, cells). */
+function skinnedMiddle(asset, J, vertices) {
+  const V = asset.staticVertices, mid = [0, 0, 0]
+  for (const v of vertices) {
+    const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
+    for (let i = 0; i < 4; i++) {
+      const w = asset.skinWeights[v * 4 + i] / 65535
+      if (!w) continue
+      const j = asset.skinJoints[v * 4 + i] * 16
+      for (let k = 0; k < 3; k++) mid[k] += (w * (J[j + k] * x + J[j + 4 + k] * y + J[j + 8 + k] * z + J[j + 12 + k])) / vertices.length
+    }
+  }
+  return mid
+}
+
 /**
  * Drives a standing person as the street does (no override) until their loop has gone right round, in steps under the
  * animator's cap of 0.1 s a frame (longer ones are cut short, and the end of a long clip was never looked at).
@@ -127,6 +157,252 @@ check(() => {
     }
   }
   ok(`#1078 every pack's soles sit within half a cell of Y=0 in the bind pose and through its idle (${raw.length} packs)`)
+})
+check(() => {
+  // #1078: standing across a discrete 1-voxel (10 cm) camber/terrace step across rotated yaws (0, +-pi/4, +-pi/2, pi):
+  //  1. Left and right `footGround` sample points match the exact GPU-rendered world XZ (`writeCharacterModelMatrix` +
+  //     skinning / FK) of the left and right shoes to < 0.05 cells.
+  //  2. Neither shoe sinks below (> 0.3 cells) nor floats (> 0.3 cells) above the ground under its own load-bearing
+  //     world XZ, including the `plaza` outer-toe-graze stance (where only the outer toe bumper touches +1 while the
+  //     ankle, midfoot and ball sit on 0), and flat ground keeps zero IK offset.
+  const MAX_ERR = 0.3
+  const SAMPLE_TOL = 0.05
+  const stepGround = (x) => (Math.floor(x) >= 100 ? 1 : 0)
+  const flatGround = () => 0
+  const gpuMat = new Float32Array(16)
+  const measureFeet = (asset, inst, person, ground) => {
+    const rig = limbRigFor(asset)
+    const footL = new Set(), footR = new Set()
+    asset.jointNodes.forEach((n, j) => {
+      const nm = asset.nodes[n].name
+      if (/left.*(foot|toe)/i.test(nm)) footL.add(j)
+      if (/right.*(foot|toe)/i.test(nm)) footR.add(j)
+    })
+    writeCharacterModelMatrix(gpuMat, person, [0, 0, 0], asset.bounds, inst.variety.heightScale, inst.facing)
+    const J = inst.currJoints, M = gpuMat, V = asset.staticVertices, wm = inst.worldMats
+    const gpuNode = (node) => {
+      const lx = wm[node * 16 + 12], ly = wm[node * 16 + 13], lz = wm[node * 16 + 14]
+      return [
+        M[0] * lx + M[4] * ly + M[8] * lz + M[12],
+        M[1] * lx + M[5] * ly + M[9] * lz + M[13],
+        M[2] * lx + M[6] * ly + M[10] * lz + M[14],
+      ]
+    }
+    const supportPoints = (ankle, toe) => {
+      const a = gpuNode(ankle)
+      const b = toe >= 0
+        ? gpuNode(toe)
+        : [
+            a[0] + M[8] * -1.4,
+            a[1],
+            a[2] + M[10] * -1.4,
+          ]
+      const m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])]
+      return [a, m, b]
+    }
+    const ptsL = supportPoints(rig.legL[2], rig.toeL)
+    const ptsR = supportPoints(rig.legR[2], rig.toeR)
+    const supGL = Math.max(...ptsL.map((q) => ground(q[0], q[2])))
+    const supGR = Math.max(...ptsR.map((q) => ground(q[0], q[2])))
+    let minYL = Infinity, minYR = Infinity, minGL = Infinity, maxGL = -Infinity, minGR = Infinity, maxGR = -Infinity
+    let cleanSink = 0
+    for (let v = 0; v < asset.vertexCount; v++) {
+      let fL = 0, fR = 0
+      for (let i = 0; i < 4; i++) {
+        const w = asset.skinWeights[v * 4 + i] / 65535
+        if (!w) continue
+        const j = asset.skinJoints[v * 4 + i]
+        if (footL.has(j)) fL += w
+        if (footR.has(j)) fR += w
+      }
+      if (fL <= 0.5 && fR <= 0.5) continue
+      const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
+      let lx = 0, ly = 0, lz = 0
+      for (let i = 0; i < 4; i++) {
+        const w = asset.skinWeights[v * 4 + i] / 65535
+        if (!w) continue
+        const j = asset.skinJoints[v * 4 + i]
+        lx += w * (J[j * 16] * x + J[j * 16 + 4] * y + J[j * 16 + 8] * z + J[j * 16 + 12])
+        ly += w * (J[j * 16 + 1] * x + J[j * 16 + 5] * y + J[j * 16 + 9] * z + J[j * 16 + 13])
+        lz += w * (J[j * 16 + 2] * x + J[j * 16 + 6] * y + J[j * 16 + 10] * z + J[j * 16 + 14])
+      }
+      const wx = M[0] * lx + M[4] * ly + M[8] * lz + M[12]
+      const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+      const wz = M[2] * lx + M[6] * ly + M[10] * lz + M[14]
+      const g = ground(wx, wz)
+      if (fL > 0.5) { minYL = Math.min(minYL, wy); minGL = Math.min(minGL, g); maxGL = Math.max(maxGL, g) }
+      if (fR > 0.5) { minYR = Math.min(minYR, wy); minGR = Math.min(minGR, g); maxGR = Math.max(maxGR, g) }
+    }
+    if (minGL === maxGL) cleanSink = Math.max(cleanSink, minGL - minYL)
+    if (minGR === maxGR) cleanSink = Math.max(cleanSink, minGR - minYR)
+    return {
+      ptsL,
+      ptsR,
+      worstSink: Math.max(cleanSink, supGL - minYL, supGR - minYR),
+      maxFloat: Math.max(minYL - supGL, minYR - supGR),
+    }
+  }
+
+  // Without per-foot grounding, a character straddling the 1-voxel camber step sinks > 0.9 cells.
+  const ungrounded = createAnimInstance(byName.get('resident-01-tech-founder'))
+  const ungroundedPerson = { at: [99.5, 0, 100.5], yaw: 0, seed: 1 }
+  stepCharacterAnim(ungrounded, ungroundedPerson, [0, 0, 0], 0)
+  const ungroundedRes = measureFeet(ungrounded.asset, ungrounded, ungroundedPerson, stepGround)
+  assert.ok(ungroundedRes.worstSink > 0.9, `expected ungrounded camber stance to sink > 0.9 cells, got ${ungroundedRes.worstSink.toFixed(2)}`)
+
+  // Outer-toe-graze regression (`plaza` geometry: center 2.0 cells from the +1 step, matching x=769 vs step at x=771):
+  // ankle, midfoot and ball of the right shoe sit on 0 while only the outermost toe bumper extends past x = 100 onto 1
+  // — the right shoe must stay grounded on 0 (not hike +10 cm up).
+  const founder = byName.get('resident-01-tech-founder')
+  const plazaInst = createAnimInstance(founder, crowdVariety(91001, founder.name))
+  const plazaPerson = { at: [98.0, 0, 100.5], yaw: 0, seed: 91001, footGround: stepGround }
+  stepCharacterAnim(plazaInst, plazaPerson, [0, 0, 0], 0)
+  const plazaRes = measureFeet(founder, plazaInst, plazaPerson, stepGround)
+  assert.equal(plazaInst.footOffR, 0, `outer-toe-graze stance must not hike right shoe up, got footOffR=${plazaInst.footOffR.toFixed(3)}`)
+  assert.ok(plazaRes.maxFloat <= MAX_ERR, `outer-toe-graze stance floated ${plazaRes.maxFloat.toFixed(2)} cells above ground`)
+
+  let worstSinkAll = 0, worstFloatAll = 0, worstSampleErr = 0
+  for (const asset of packs) {
+    // Flat terrace: zero offsets, flush at Y=0.
+    const flatInst = createAnimInstance(asset, crowdVariety(7, asset.name))
+    const flatPerson = { at: [100.5, 0, 100.5], yaw: 0, seed: 7, footGround: flatGround }
+    stepCharacterAnim(flatInst, flatPerson, [0, 0, 0], 0)
+    assert.equal(flatInst.footOffL, 0, `${asset.name}: flat terrace left foot offset should be 0`)
+    assert.equal(flatInst.footOffR, 0, `${asset.name}: flat terrace right foot offset should be 0`)
+    assert.equal(flatInst.hipOff, 0, `${asset.name}: flat terrace hip offset should be 0`)
+    const flatRes = measureFeet(asset, flatInst, flatPerson, flatGround)
+    assert.ok(flatRes.worstSink <= MAX_ERR && flatRes.maxFloat <= MAX_ERR, `${asset.name}: flat terrace not flush`)
+
+    // Straddling a 1-voxel step across rotated yaws (0, +-pi/4, +-pi/2, pi) & lower/upper center offsets.
+    for (const yaw of [0, Math.PI / 4, Math.PI / 2, -Math.PI / 4, -Math.PI / 2, Math.PI]) {
+      for (const px of [98.5, 99.5, 100.5, 101.5]) {
+        const py = stepGround(px, 100.5)
+        const sampled = []
+        const captureGround = (wx, wz) => { sampled.push([wx, wz]); return stepGround(wx, wz) }
+        const inst = createAnimInstance(asset, crowdVariety(7, asset.name))
+        const person = { at: [px, py, 100.5], yaw, seed: 7, footGround: captureGround }
+        stepCharacterAnim(inst, person, [0, 0, 0], 0)
+        const res = measureFeet(asset, inst, person, stepGround)
+        assert.equal(sampled.length, 6, `${asset.name} yaw=${yaw.toFixed(2)}: expected 3 left + 3 right sample points, got ${sampled.length}`)
+        for (let k = 0; k < 3; k++) {
+          const eL = Math.hypot(sampled[k][0] - res.ptsL[k][0], sampled[k][1] - res.ptsL[k][2])
+          const eR = Math.hypot(sampled[3 + k][0] - res.ptsR[k][0], sampled[3 + k][1] - res.ptsR[k][2])
+          worstSampleErr = Math.max(worstSampleErr, eL, eR)
+          assert.ok(eL < SAMPLE_TOL, `${asset.name} yaw=${yaw.toFixed(2)}: left sample ${k} missed GPU XZ by ${eL.toFixed(3)} cells`)
+          assert.ok(eR < SAMPLE_TOL, `${asset.name} yaw=${yaw.toFixed(2)}: right sample ${k} missed GPU XZ by ${eR.toFixed(3)} cells`)
+        }
+        worstSinkAll = Math.max(worstSinkAll, res.worstSink)
+        worstFloatAll = Math.max(worstFloatAll, res.maxFloat)
+        assert.ok(res.worstSink <= MAX_ERR, `${asset.name} yaw=${yaw.toFixed(2)} x=${px}: shoe sinks ${res.worstSink.toFixed(2)} cells below its own ground`)
+        assert.ok(res.maxFloat <= MAX_ERR, `${asset.name} yaw=${yaw.toFixed(2)} x=${px}: shoe floats ${res.maxFloat.toFixed(2)} cells above its own ground`)
+      }
+    }
+  }
+  ok(`#1078 standing across a 1-voxel step at 6 rotated yaws keeps all ${packs.length} packs flush (sample err ${worstSampleErr.toFixed(4)}, worst sink ${worstSinkAll.toFixed(2)}, worst float ${worstFloatAll.toFixed(2)} cells; flat offset 0)`)
+})
+check(() => {
+  // #1078: `Person` allows one explicit foot elevation with no sampler; the other foot keeps the body's height.
+  const asset = byName.get('style-c')
+  for (const [given, other] of [['L', 'R'], ['R', 'L']]) {
+    const inst = createAnimInstance(asset)
+    stepCharacterAnim(inst, { at: [100.5, 0, 100.5], yaw: 0, seed: 1, [`footGround${given}`]: 1 }, [0, 0, 0], 0)
+    assert.ok(inst[`footOff${given}`] > 0, `only footGround${given}: that foot should rise, got ${inst[`footOff${given}`]}`)
+    assert.equal(inst[`footOff${other}`], 0, `only footGround${given}: the other foot should stay at body height`)
+  }
+  ok('#1078 one explicit foot elevation with no sampler grounds that foot and leaves the other at body height')
+})
+check(() => {
+  // #1078: the map's heights know nothing of edits. One column: the map says feet at 10; `solid` is the world as it is.
+  const column = (solid) => ({
+    ground_at: () => 9,
+    feet_at: () => 10,
+    world_under: (_x, y, _z, depth) => {
+      for (let at = y; at > y - depth; at--) if (solid(at)) return at + 1
+      return -2147483648
+    },
+  })
+  const asBuilt = column((y) => y < 10)
+  const block = column((y) => y < 11)
+  const hole = column((y) => y < 8)
+  for (const [what, core, bodyY, want] of [
+    ['a step down to the road', asBuilt, 11, 10],
+    ['a step up onto the kerb', asBuilt, 9, 10],
+    ['a body between two heights', asBuilt, 10.25, 10],
+    ['level ground', asBuilt, 10, 10],
+    ['a block laid on the road', block, 11, 11],
+    ['standing in a dug hole', hole, 8, 8],
+    ['one foot over the edge of a hole', hole, 10, 10],
+  ]) assert.equal(footGroundAt(core, 0.5, 0.5, bodyY), want, `${what}: body at ${bodyY}`)
+  ok('#1078 foot ground follows a block laid or a hole dug under the shoe, and the map elsewhere')
+})
+check(() => {
+  // #1078: walking across a longitudinal 1-voxel camber step and up/down a transverse 1-voxel terrace step.
+  const HALF_CELL = 0.5
+  const checkWalk = (asset, label, startX, ground) => {
+    const rig = limbRigFor(asset)
+    const footL = new Set(), footR = new Set()
+    asset.jointNodes.forEach((n, j) => {
+      const nm = asset.nodes[n].name
+      if (/left.*(foot|toe)/i.test(nm)) footL.add(j)
+      if (/right.*(foot|toe)/i.test(nm)) footR.add(j)
+    })
+    const inst = createAnimInstance(asset)
+    let z = 100.5, worstSink = 0, prevHipY = null, maxHipJump = 0
+    for (let f = 0; f < 150; f++) {
+      z -= 14.5 * DT
+      const py = ground(startX, z)
+      stepCharacterAnim(inst, { at: [startX, py, z], yaw: 0, seed: 1, walking: 1, pace: 14.5, footGround: ground }, [0, 0, 0], f * DT)
+      for (const v of inst.worldMats) assert.ok(Number.isFinite(v), `${asset.name} ${label}: non-finite joint`)
+      const hipY = world(inst, rig.hips)[1]
+      if (prevHipY !== null) maxHipJump = Math.max(maxHipJump, Math.abs(hipY - prevHipY))
+      prevHipY = hipY
+      const supG = (ankle, toe) => {
+        const a = world(inst, ankle), b = toe >= 0 ? world(inst, toe) : [a[0], a[1], a[2] - 1.4]
+        return Math.max(ground(a[0], a[2]), ground(0.5 * (a[0] + b[0]), 0.5 * (a[2] + b[2])), ground(b[0], b[2]))
+      }
+      const supGL = supG(rig.legL[2], rig.toeL)
+      const supGR = supG(rig.legR[2], rig.toeR)
+      const J = inst.currJoints, M = inst.model, V = asset.staticVertices
+      let minYL = Infinity, minYR = Infinity
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let fL = 0, fR = 0
+        for (let i = 0; i < 4; i++) {
+          const w = asset.skinWeights[v * 4 + i] / 65535
+          if (!w) continue
+          const j = asset.skinJoints[v * 4 + i]
+          if (footL.has(j)) fL += w
+          if (footR.has(j)) fR += w
+        }
+        if (fL <= 0.5 && fR <= 0.5) continue
+        const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], zz = V[o + 2]
+        let lx = 0, ly = 0, lz = 0
+        for (let i = 0; i < 4; i++) {
+          const w = asset.skinWeights[v * 4 + i] / 65535
+          if (!w) continue
+          const j = asset.skinJoints[v * 4 + i]
+          lx += w * (J[j * 16] * x + J[j * 16 + 4] * y + J[j * 16 + 8] * zz + J[j * 16 + 12])
+          ly += w * (J[j * 16 + 1] * x + J[j * 16 + 5] * y + J[j * 16 + 9] * zz + J[j * 16 + 13])
+          lz += w * (J[j * 16 + 2] * x + J[j * 16 + 6] * y + J[j * 16 + 10] * zz + J[j * 16 + 14])
+        }
+        const wy = M[1] * lx + M[5] * ly + M[9] * lz + M[13]
+        if (fL > 0.5) minYL = Math.min(minYL, wy)
+        if (fR > 0.5) minYR = Math.min(minYR, wy)
+      }
+      worstSink = Math.max(worstSink, supGL - minYL, supGR - minYR)
+    }
+    assert.ok(worstSink <= HALF_CELL, `${asset.name} ${label}: walking shoe sank ${worstSink.toFixed(2)} cells`)
+    assert.ok(maxHipJump < 0.65, `${asset.name} ${label}: hip jumped ${maxHipJump.toFixed(2)} cells in one frame`)
+    return worstSink
+  }
+
+  let worstWalk = 0
+  for (const name of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+    const a = byName.get(name)
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-low', 99.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'camber-high', 100.5, (x) => (Math.floor(x) >= 100 ? 1 : 0)))
+    worstWalk = Math.max(worstWalk, checkWalk(a, 'terrace-up-down', 100.5, (_x, z) => (Math.floor(z) <= 95 && Math.floor(z) >= 85 ? 1 : 0)))
+  }
+  ok(`#1078 walking across 1-voxel camber and terrace up/down steps keeps both shoes clear (worst sink ${worstWalk.toFixed(2)} cells) and hips smooth`)
 })
 
 // ── #1083: gait changes keep the feet in step; boundaries do not flip; facing turns smoothly ──
@@ -366,15 +642,16 @@ check(() => {
 check(() => {
   // On the phone, the hands hold it before the belly: in front of the body, between the hips and the chest, and
   // closer together than the lent clip had them (each about 29 cm out at the hip).
-  // The bodega clerk is left out: the phone clip lent to its skeleton holds the hands behind the back (a retargeting
-  // fault of its own, filed from this check). No clerk reads a phone on the street or in a shop today.
-  const LENT_PHONE_BROKEN = new Set(['npc-s06-bodega-clerk'])
+  // The wrist joints alone passed a rig whose joints are not in its arms (#1293), so the drawn hands are read too: the
+  // middle of the skin each wrist moves is in front of the hips and near that wrist.
   let worstFront = -Infinity, worstApart = 0, worstLow = Infinity, worstHigh = -Infinity, n = 0
+  let worstSkin = -Infinity, worstAway = 0, awayAt = ''
   for (const asset of packs) {
     const rig = limbRigFor(asset)
-    if (!rig.armL || !rig.armR || asset.clipAliases.phoneRead === undefined || LENT_PHONE_BROKEN.has(asset.name)) continue
+    if (!rig.armL || !rig.armR || asset.clipAliases.phoneRead === undefined) continue
     const chest = rig.spine[rig.spine.length - 1]
     const inst = createAnimInstance(asset)
+    const hands = [rig.armL[2], rig.armR[2]].map((node) => ({ node, skin: skinOf(asset, asset.jointNodes.indexOf(node)) }))
     wholeLoop(inst, { at: [0, 0, 0], yaw: 0, seed: 1, reading: 0.9 }, () => {
       const hips = local(inst, rig.hips), top = local(inst, chest)
       const l = local(inst, rig.armL[2]), r = local(inst, rig.armR[2])
@@ -382,13 +659,22 @@ check(() => {
       worstApart = Math.max(worstApart, Math.abs(l[0] - r[0]))
       worstLow = Math.min(worstLow, l[1] - hips[1], r[1] - hips[1])
       worstHigh = Math.max(worstHigh, l[1] - top[1], r[1] - top[1])
+      for (const { node, skin } of hands) {
+        if (!skin.length) continue
+        const drawn = skinnedMiddle(asset, inst.currJoints, skin), wrist = local(inst, node)
+        worstSkin = Math.max(worstSkin, drawn[2] - hips[2])
+        const away = Math.hypot(...sub(drawn, wrist))
+        if (away > worstAway) { worstAway = away; awayAt = asset.name }
+      }
       n++
     })
   }
   assert.ok(worstFront < -1, `on the phone, a hand is only ${(-worstFront).toFixed(1)} cells in front of the hips`)
   assert.ok(worstApart < 4, `on the phone, the hands are ${(worstApart * 10).toFixed(0)} cm apart`)
   assert.ok(worstLow > 0 && worstHigh < 0, `on the phone, a hand is outside hips to chest (${worstLow.toFixed(1)}, ${worstHigh.toFixed(1)} cells)`)
-  ok(`#1130 on the phone the hands hold it before the belly, at most ${(worstApart * 10).toFixed(0)} cm apart (${n} poses)`)
+  assert.ok(worstAway < HAND_REACH, `on the phone, the drawn hand of ${awayAt} is ${(worstAway * 10).toFixed(0)} cm from its wrist`)
+  assert.ok(worstSkin < 0, `on the phone, a drawn hand is ${(worstSkin * 10).toFixed(0)} cm behind the hips`)
+  ok(`#1130 on the phone the hands hold it before the belly, at most ${(worstApart * 10).toFixed(0)} cm apart, wrists and drawn skin both (${n} poses)`)
 })
 check(() => {
   // Eight shoppers in one shop (interiors.ts seeds: one base, +100 + 17 s), standing for two minutes: when each comes

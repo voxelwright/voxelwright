@@ -70,7 +70,7 @@ import { M, type Core, type PlayHooks } from './types.ts'
 
 declare global { var VW_LANDING: boolean | undefined }
 
-export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Tennis', 'Grapple', 'Torch'])
+export const EXPERIMENTAL_NAMES: ReadonlySet<string> = new Set(['Torch'])
 
 const FIGHTS: Readonly<Record<string, ToolName>> = {
   '6.7 Pistol': 'sixSeven',
@@ -80,11 +80,10 @@ const FIGHTS: Readonly<Record<string, ToolName>> = {
   AWP: 'awp',
   Lightsaber: 'saber',
   Rocket: 'rocket',
-  Tennis: 'tennis',
-  Grapple: 'grapple',
+  Laser: 'laser',
 }
 const FIREARM_TOOLS = new Set<ToolName>(['rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp'])
-const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser', 'grapple'])
+const LOCAL_ONLY_WEAPONS = new Set<ToolName>(['saber', 'rifle', 'sixSeven', 'deagle', 'mac10', 'ak47', 'awp', 'laser'])
 const TOOL_HOTKEYS = ['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0', 'Minus', 'Equal'] as const
 
 export interface ToolEntry {
@@ -346,9 +345,9 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   // 2. SMGs (Mac-10)
   // 3. Assault Rifles (AK47, AWP)
   // 4. Melee (Lightsaber)
-  // 5. Explosives (Rocket, Charge, Big charge)
+  // 5. Explosives & Heavy (Rocket, Laser, Charge, Big charge)
   // 6. Spells (Fireball, Cleave)
-  // 7. Experimental (Tennis, Grapple, Wand, Torch) — opt-in in Settings
+  // 7. Experimental (Wand, Torch) — opt-in in Settings
   let experimentalTools = loadExperimentalTools()
   let toldLocalWeapon = false
   const noteLocalWeapon = (weapon: ToolName | null) => {
@@ -386,16 +385,15 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     { name: 'AWP', use: fire },
     // 4. Melee
     { name: 'Lightsaber', use: fire },
-    // 5. Explosives
+    // 5. Explosives & Heavy
     { name: 'Rocket', use: fire },
+    { name: 'Laser', use: fire },
     { name: 'Charge', use: () => blast(12) },
     { name: 'Big charge', use: () => blast(32) },
     // 6. Spells
     { name: 'Fireball', use: castFireball },
     { name: 'Cleave', use: () => { getCleave()?.tap(); return null } },
     // 7. Experimental (opt-in)
-    { name: 'Tennis', use: fire },
-    { name: 'Grapple', use: fire },
     { name: 'Torch', use: () => ignite(4) },
   ]
   /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */

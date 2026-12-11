@@ -6,7 +6,8 @@
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
-import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, skyLutBindings } from './march-shade-wgsl.ts'
+import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
+import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
 export interface TraceCodeDeps {
   GLOBALS: string
@@ -2180,6 +2181,7 @@ struct EnvProbeParams {
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
 ${STYLE_C_WATER_NORMAL_WGSL}
+${ASPHALT_WET_WGSL}
 
 override NIGHT: bool = false;
 
@@ -2688,7 +2690,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
     if (isGlass && across >= 2.0) {
       res = ReflClass(true, false, true, false, false, 0.045);
-    } else if (isWater && v1.x < select(6000.0, 14500.0, shadeExtra.skyReflect.y > 0.001)) {
+    } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
       let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
@@ -2699,7 +2701,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = mix(mix(baseR, 0.24, localWet), 0.045, puddle);
+        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(stuff, localWet, g.day));
         res = ReflClass(true, false, false, true, isRoughSpec, effR);
       } else if (isRoughSpec) {
         let m = looks.material[stuff];
@@ -2830,7 +2832,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let wp = evalWetPuddle(p, n, stuff, level, wide);
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle);
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
     }
   }
 
@@ -2854,7 +2856,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   }
   let roughTrace = isWater || effRough >= 0.14;
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
-  let stepCap = select(64u, 48u, effRough >= 0.14 && !isWater);
+  let styleWater = shadeExtra.skyReflect.y > 0.001;
+  let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
   let hitR = reflTrace(p + n * (0.06 / scale), safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
@@ -2862,10 +2865,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     outReflT = min(hitR.t, 59000.0);
     let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
-      let styleWater = shadeExtra.skyReflect.y > 0.001;
-      let distEnd = select(5600.0, 13500.0, styleWater);
-      let hitEnd = select(7200.0, 12000.0, styleWater);
-      let waterFade = (1.0 - smoothstep(select(1800.0, 3500.0, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, 3500.0, styleWater), hitEnd, hitR.t));
+      let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
+      let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
+      let waterFade = (1.0 - smoothstep(select(1800.0, ${wgslF32(STYLE_C_WATER_REFL.distFrom)}, styleWater), distEnd, v1.x)) * (1.0 - smoothstep(select(2400.0, ${wgslF32(STYLE_C_WATER_REFL.hitFrom)}, styleWater), hitEnd, hitR.t));
       seen = mix(skySeen, reflCol, waterFade);
     } else {
       seen = reflCol;
