@@ -143,6 +143,8 @@ check('a tap on the sky above the sheet stows; a look drag, a long press or a ta
   assert.equal(isSkyTap({ dx: 40, dy: 3, ms: 120, y: 90, sheetTop }), false)
   assert.equal(isSkyTap({ dx: 0, dy: 0, ms: 900, y: 90, sheetTop }), false)
   assert.equal(isSkyTap({ dx: 0, dy: 0, ms: 100, y: 400, sheetTop }), false)
+  assert.equal(isSkyTap({ dx: 0, dy: 0, travel: 50, ms: 200, y: 90, sheetTop }), false, 'a look drag that returns')
+  assert.match(phoneSrc, /addEventListener\('pointermove', onSkyMove, true\)/)
 })
 check('the sky tap is upright only, a listener (not an overlay), and leaves the minimap and keys their taps', () => {
   assert.match(phoneSrc, /const onSkyDown[\s\S]*?form !== 'sheet'/)

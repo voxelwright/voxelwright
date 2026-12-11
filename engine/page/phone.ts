@@ -195,8 +195,9 @@ export function swipeStows(o: { distance: number; speed: number; size: number; m
 }
 
 /** A tap on the open world above the sheet (not a look drag, not a long press) stows it. */
-export function isSkyTap(o: { dx: number; dy: number; ms: number; y: number; sheetTop: number }): boolean {
-  return o.y < o.sheetTop - 4 && Math.hypot(o.dx, o.dy) <= 10 && o.ms <= 400
+export function isSkyTap(o: { dx: number; dy: number; travel?: number; ms: number; y: number; sheetTop: number }): boolean {
+  // `travel` is the farthest the finger got from where it landed: a drag that comes back is still a look drag.
+  return o.y < o.sheetTop - 4 && Math.max(Math.hypot(o.dx, o.dy), o.travel ?? 0) <= 10 && o.ms <= 400
 }
 
 export type SkyState = 'clear' | 'fog' | 'rain' | 'night'
@@ -1678,22 +1679,26 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
   // Upright by touch, a tap on the open world above the sheet stows it (a drag there still looks around). A listener,
   // not an overlay: the minimap and the world's own keys above the sheet keep their taps.
   const SKY_IGNORE = '[data-panel="phone"], [data-panel="phone-toast"], button, a, input, select, textarea, label, [role="button"], #minimap, #where'
-  let skyDown: { id: number; x: number; y: number; at: number } | null = null
+  let skyDown: { id: number; x: number; y: number; at: number; travel: number } | null = null
   const onSkyDown = (e: PointerEvent) => {
     skyDown = null
     if (!isOpen || form !== 'sheet' || !e.isPrimary) return
     if (e.target instanceof Element && e.target.closest(SKY_IGNORE)) return
-    skyDown = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp }
+    skyDown = { id: e.pointerId, x: e.clientX, y: e.clientY, at: e.timeStamp, travel: 0 }
+  }
+  const onSkyMove = (e: PointerEvent) => {
+    if (skyDown && skyDown.id === e.pointerId) skyDown.travel = Math.max(skyDown.travel, Math.hypot(e.clientX - skyDown.x, e.clientY - skyDown.y))
   }
   const onSkyUp = (e: PointerEvent) => {
     const s = skyDown
     if (!s || s.id !== e.pointerId) return
     skyDown = null
     if (!isOpen || form !== 'sheet') return
-    if (isSkyTap({ dx: e.clientX - s.x, dy: e.clientY - s.y, ms: e.timeStamp - s.at, y: s.y, sheetTop: chassis.getBoundingClientRect().top })) closePhone()
+    if (isSkyTap({ dx: e.clientX - s.x, dy: e.clientY - s.y, travel: s.travel, ms: e.timeStamp - s.at, y: s.y, sheetTop: chassis.getBoundingClientRect().top })) closePhone()
   }
   const onSkyCancel = () => { skyDown = null }
   addEventListener('pointerdown', onSkyDown, true)
+  addEventListener('pointermove', onSkyMove, true)
   addEventListener('pointerup', onSkyUp, true)
   addEventListener('pointercancel', onSkyCancel, true)
 
@@ -1885,6 +1890,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       unbindPhoneKey = null
       removeEventListener('keydown', onKeyDown, true)
       removeEventListener('pointerdown', onSkyDown, true)
+      removeEventListener('pointermove', onSkyMove, true)
       removeEventListener('pointerup', onSkyUp, true)
       removeEventListener('pointercancel', onSkyCancel, true)
       removeEventListener('resize', onResize)
