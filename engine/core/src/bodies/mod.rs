@@ -474,6 +474,7 @@ pub struct Ground {
     /// `since_gen >= dropped_mutation_gen` has complete history in `recent_mutations`.
     dropped_mutation_gen: u64,
     /// Nonzero, one-based serials for this solver's own edits. Compaction never renumbers them.
+    // Solver serials, or page retirement IDs tagged with PAGE_GROUP_BIT. Zero is neither.
     own_edits: Vec<usize>,
     own_count: usize,
     transient_edits: Vec<bool>,

@@ -1,5 +1,7 @@
 use super::*;
 
+const PAGE_GROUP_BIT: usize = 1 << (usize::BITS - 1);
+
 impl Ground {
     pub fn new() -> Self {
         Ground {
@@ -179,6 +181,7 @@ impl Ground {
         if valid_box {
             self.forget((lo, hi));
             self.forget_kept(lo, hi);
+            self.push_latest((lo, hi));
             self.record_mutation(true, (lo, hi));
         }
         valid_box.then_some((lo, hi))
@@ -196,6 +199,16 @@ impl Ground {
 
     pub(crate) fn edit_is_transient(&self, at: usize) -> bool {
         self.transient_edits[at]
+    }
+
+    pub(crate) fn edit_group(&self, at: usize) -> Option<u32> {
+        let order = self.own_edits[at];
+        (order & PAGE_GROUP_BIT != 0).then_some((order & !PAGE_GROUP_BIT) as u32)
+    }
+
+    pub(crate) fn edit_serial(&self, at: usize) -> u32 {
+        let order = self.own_edits[at];
+        if order & PAGE_GROUP_BIT == 0 { order as u32 } else { 0 }
     }
 
     pub(crate) fn edit_box(&self, at: usize) -> ([i32; 3], [i32; 3]) {
@@ -797,13 +810,17 @@ impl Ground {
 
     /// The first retained solver edit that the author of an incoming edit had not yet heard.
     pub(super) fn edit_insert_at(&self, after: Option<usize>) -> usize {
-        after.and_then(|heard| self.own_edits.iter().position(|&serial| serial > heard)).unwrap_or(self.edits.len())
+        after.and_then(|heard| self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard))
+            .unwrap_or(self.edits.len())
     }
 
-    pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>) {
+    pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
         let at = self.edit_insert_at(after);
         self.push(edit, false, after);
         self.transient_edits[at] = true;
+        if group != 0 {
+            self.own_edits[at] = PAGE_GROUP_BIT | group as usize;
+        }
     }
 
     /// Opens a resident sector for a partial write, recycling a slab before upgrading a uniform sector.
@@ -955,7 +972,7 @@ impl Ground {
             (self.edits.pop(), self.own_edits.pop(), self.boxes.pop(), self.run_index.pop())
         {
             self.transient_edits.pop();
-            self.own_count -= usize::from(serial != 0);
+            self.own_count -= usize::from(serial != 0 && serial & PAGE_GROUP_BIT == 0);
             self.rebuild_edit_index();
             self.forget(b);
             self.forget_kept(b.0, b.1);

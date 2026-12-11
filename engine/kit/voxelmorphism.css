@@ -2785,7 +2785,7 @@ p > span.vx-figure:only-child { display: grid; }
 
 /* ==== css/hardware-v2.css ==== */
 
-/* ---------- Voxelmorphism 2.0 Hardware Tokens & Slim Primitives (#812) ----------
+/* ---------- Voxelmorphism 2.0 Hardware Tokens & Slim Primitives (#812), UI v1 machined smoked glass (#1328) ----------
    Graceful CSS fallback for machined 3D hardware surfaces (Gameplay HUD, Settings console,
    Car Podium, Audio Studio AW-02). Matched for zero layout shift when WebGPU voxels mount
    (`[data-vx-live]`). Never uses `transition: all`. Honours reduced-transparency,
@@ -2803,6 +2803,38 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-hw-terra-lo: #7a391c;
   --vx-hw-go: #36d977;
   --vx-hw-stop: #e84f40;
+
+  /* UI v1 (#1328). Golden Gate Vermilion is the one hardware accent: primary keys, active LEDs and tabs,
+     fader fills, redline, wanted glow, event-banner headlines. Mint-teal is reserved for navigation
+     (GPS turn tiles) and N2O boost, so action and navigation never compete. */
+  --vx-vermilion: #ff4f24;
+  --vx-vermilion-hi: #ff7a55;
+  --vx-vermilion-lo: #b8300f;
+  --vx-vermilion-ink: #1c0a05; /* legend on the Vermilion cap: 5.8:1 (near-white would be 3:1) */
+  --vx-vermilion-glow: rgb(255 79 36 / 0.55);
+  --vx-vermilion-bounce: rgb(255 79 36 / 0.22);
+  --vx-vermilion-led: radial-gradient(circle at 40% 35%, #ffd2c2 0 18%, #ff4f24 46%, #a8290b 100%);
+  --vx-vermilion-led-off: radial-gradient(circle at 40% 35%, #4a4f57 0 20%, #23272d 70%, #121418 100%);
+  --vx-vermilion-track: linear-gradient(90deg, #c2340f 0%, #ff4f24 70%, #ff7a55 100%);
+  --vx-vermilion-cap: linear-gradient(180deg, #ff7a55 0%, #ff4f24 48%, #e2401a 100%);
+  --vx-nav-teal: #5eead4;
+  --vx-nav-teal-glow: rgb(94 234 212 / 0.45);
+  --vx-nav-ink: #04211d;
+  --vx-stunt-green: #3ee8a0;
+
+  /* Screen-edge margin of HUD pieces, in the zoomed HUD roots' px (hud-shell.ts HUD_EDGE_PX): ~13 px at 1080p. */
+  --vx-hud-edge: 9px;
+  --vx-hud-edge-top: max(var(--vx-hud-edge), env(safe-area-inset-top, 0px));
+  --vx-hud-edge-right: max(var(--vx-hud-edge), env(safe-area-inset-right, 0px));
+  --vx-hud-edge-bottom: max(var(--vx-hud-edge), env(safe-area-inset-bottom, 0px));
+  --vx-hud-edge-left: max(var(--vx-hud-edge), env(safe-area-inset-left, 0px));
+
+  /* Machined housing geometry: thin anodized rim, fine 45-degree chamfers (not rounded pills). */
+  --vx-mach-rim: 1px;
+  --vx-mach-chamfer: 6px;
+  --vx-mach-chamfer-sm: 3px;
+  --vx-banner-h: 30px;
+  --vx-banner-max-w: 420px;
 }
 
 /* Four unified global finishes: alloy (default), walnut, smoke, opal. */
@@ -2820,9 +2852,15 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-hw-cap-top: linear-gradient(180deg, #3a3f44 0%, #272b2f 100%);
   --vx-hw-cap-side: #15181b;
   --vx-hw-cap-ink: #eef2f5;
-  --vx-hw-cap-on: linear-gradient(180deg, #2c4143 0%, #1d2c2e 100%);
+  --vx-hw-cap-on: linear-gradient(180deg, #3a2a26 0%, #261b18 100%);
   --vx-hw-blur: none;
   --vx-hw-pcb: none;
+  --vx-hw-focus: #f4f7fa;
+  --vx-hw-trim: linear-gradient(180deg, #8a9aa4, #46525a);
+  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-stunt-ink: #3ee8a0;
+  --vx-hw-glass: rgb(26 31 38 / 0.72);
+  --vx-hw-glass-blur: blur(14px) saturate(1.15);
 }
 
 [data-vx-finish="walnut"] {
@@ -2842,9 +2880,15 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-hw-cap-top: linear-gradient(180deg, #38322e 0%, #25211e 100%);
   --vx-hw-cap-side: #13100e;
   --vx-hw-cap-ink: #f5ece2;
-  --vx-hw-cap-on: linear-gradient(180deg, #2d3c39 0%, #1d2826 100%);
+  --vx-hw-cap-on: linear-gradient(180deg, #3d2a22 0%, #281b15 100%);
   --vx-hw-blur: none;
   --vx-hw-pcb: none;
+  --vx-hw-focus: #fbefe2;
+  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-stunt-ink: #3ee8a0;
+  --vx-hw-trim: linear-gradient(180deg, #e0c27a, #8a6a2e);
+  --vx-hw-glass: rgb(49 32 19 / 0.80);
+  --vx-hw-glass-blur: blur(10px);
 }
 
 [data-vx-finish="smoke"] {
@@ -2860,9 +2904,15 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-hw-cap-top: linear-gradient(180deg, rgb(50 55 64 / 0.92) 0%, rgb(26 29 35 / 0.95) 100%);
   --vx-hw-cap-side: #0d0f13;
   --vx-hw-cap-ink: #f0f4f8;
-  --vx-hw-cap-on: linear-gradient(180deg, rgb(34 60 62 / 0.95) 0%, rgb(18 36 38 / 0.96) 100%);
+  --vx-hw-cap-on: linear-gradient(180deg, rgb(62 36 30 / 0.95) 0%, rgb(38 22 18 / 0.96) 100%);
   --vx-hw-blur: blur(12px);
-  --vx-hw-pcb: repeating-linear-gradient(0deg, rgb(110 247 230 / 0.03) 0 1px, transparent 1px 12px);
+  --vx-hw-pcb: repeating-linear-gradient(0deg, rgb(255 255 255 / 0.025) 0 1px, transparent 1px 12px);
+  --vx-hw-focus: #f4f7fa;
+  --vx-hw-trim: linear-gradient(180deg, #5e6672, #22272e);
+  --vx-hw-accent-ink: #ff6a2e;
+  --vx-hw-stunt-ink: #3ee8a0;
+  --vx-hw-glass: rgb(14 17 22 / 0.58);
+  --vx-hw-glass-blur: blur(16px) saturate(1.2);
 }
 
 [data-vx-finish="opal"] {
@@ -2878,11 +2928,17 @@ p > span.vx-figure:only-child { display: grid; }
   --vx-hw-cap-top: linear-gradient(180deg, #f8fbfd 0%, #dce5eb 100%);
   --vx-hw-cap-side: #96a8b5;
   --vx-hw-cap-ink: #131f28;
-  --vx-hw-cap-on: linear-gradient(180deg, #e2fbf7 0%, #bcebe4 100%);
+  --vx-hw-cap-on: linear-gradient(180deg, #ffe9e2 0%, #f6cfc2 100%);
   --vx-hw-blur: blur(10px);
   --vx-hw-pcb:
-    linear-gradient(90deg, rgb(40 196 180 / 0.08) 1px, transparent 1px),
-    linear-gradient(0deg, rgb(40 196 180 / 0.08) 1px, transparent 1px);
+    linear-gradient(90deg, rgb(34 52 66 / 0.06) 1px, transparent 1px),
+    linear-gradient(0deg, rgb(34 52 66 / 0.06) 1px, transparent 1px);
+  --vx-hw-focus: #17232d;
+  --vx-hw-accent-ink: #b8300f;
+  --vx-hw-stunt-ink: #086b4a;
+  --vx-hw-trim: linear-gradient(180deg, #ffffff, #9fb0bc);
+  --vx-hw-glass: rgb(232 239 244 / 0.82);
+  --vx-hw-glass-blur: blur(12px);
 }
 
 /* Slim bolted machined enclosure (thin 3px outer bezel — never bulky). */
@@ -2984,27 +3040,29 @@ p > span.vx-figure:only-child { display: grid; }
 .vx-hw-key.is-on {
   background: var(--vx-hw-cap-on);
   box-shadow:
-    0 0 0 1px rgb(110 247 230 / 0.85),
-    0 0 8px var(--vx-hw-cyan-glow),
-    0 -2.5px 6px rgb(92 242 224 / 0.24) inset,
-    0 1px 0 rgb(180 255 248 / 0.26) inset,
-    0 1.5px 0 #163335;
+    0 0 0 1px rgb(255 79 36 / 0.85),
+    0 0 8px var(--vx-vermilion-glow),
+    0 -2.5px 6px var(--vx-vermilion-bounce) inset,
+    0 1px 0 rgb(255 214 200 / 0.22) inset,
+    0 1px 0 var(--vx-hw-cap-side);
 }
+/* Sculpted primary keycap (Resume, Spray, Confirm): the one Vermilion key on a surface. */
 .vx-hw-key[data-vx-kind="main"] {
-  background: linear-gradient(180deg, var(--vx-hw-terra-hi) 0%, var(--vx-hw-terra) 100%);
-  color: #fff6f0;
+  background: var(--vx-vermilion-cap);
+  color: var(--vx-vermilion-ink);
   box-shadow:
-    0 1px 0 rgb(255 224 200 / 0.32) inset,
-    0 -1.5px 0 rgb(70 26 8 / 0.45) inset,
-    0 2px 0 var(--vx-hw-terra-lo),
-    0 3px 6px rgb(0 0 0 / 0.44);
+    0 1px 0 rgb(255 226 214 / 0.45) inset,
+    0 -1.5px 0 rgb(90 22 6 / 0.45) inset,
+    0 2px 0 var(--vx-vermilion-lo),
+    0 3px 8px rgb(0 0 0 / 0.44),
+    0 0 10px var(--vx-vermilion-bounce);
 }
 .vx-hw-key:active {
   transform: translateY(1.5px);
   transition: transform 45ms var(--vx-ease-out);
 }
 .vx-hw-key:focus-visible {
-  outline: 2px solid var(--vx-hw-cyan);
+  outline: 2px solid var(--vx-hw-focus, #f4f7fa);
   outline-offset: 1px;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -3039,9 +3097,14 @@ p > span.vx-figure:only-child { display: grid; }
   align-items: center;
   justify-content: center;
 }
-.vx-oled.cyan {
-  color: var(--vx-hw-cyan);
-  text-shadow: 0 0 6px var(--vx-hw-cyan-glow);
+.vx-oled.cyan,
+.vx-oled.nav {
+  color: var(--vx-nav-teal);
+  text-shadow: 0 0 6px var(--vx-nav-teal-glow);
+}
+.vx-oled.vermilion {
+  color: var(--vx-vermilion);
+  text-shadow: 0 0 6px var(--vx-vermilion-glow);
 }
 
 /* Recessed segmented LED meter (RPM / stereo VU / boost). */
@@ -3064,7 +3127,8 @@ p > span.vx-figure:only-child { display: grid; }
 .vx-led-meter > i.on-low  { background: #f2ebd9; box-shadow: 0 0 4px rgb(242 235 217 / 0.42); }
 .vx-led-meter > i.on-go   { background: var(--vx-hw-go); box-shadow: 0 0 4px rgb(54 217 119 / 0.48); }
 .vx-led-meter > i.on-mid  { background: #f2be5c; box-shadow: 0 0 5px rgb(242 190 92 / 0.50); }
-.vx-led-meter > i.on-high { background: var(--vx-hw-stop); box-shadow: 0 0 6px rgb(232 79 64 / 0.64); }
+.vx-led-meter > i.on-high { background: var(--vx-vermilion); box-shadow: 0 0 6px var(--vx-vermilion-glow); }
+.vx-led-meter > i.on-nav  { background: var(--vx-nav-teal); box-shadow: 0 0 5px var(--vx-nav-teal-glow); }
 
 /* Glossy domed paint-chip swatch (Car Podium & Garage). */
 .vx-swatch {
@@ -3083,9 +3147,9 @@ p > span.vx-figure:only-child { display: grid; }
 }
 .vx-swatch:active { transform: scale(0.92); }
 .vx-swatch[aria-pressed="true"] {
-  box-shadow: 0 0 0 1.5px #ffffff, 0 0 0 2.5px var(--vx-hw-cyan), 0 0 8px var(--vx-hw-cyan-glow);
+  box-shadow: 0 0 0 1.5px #ffffff, 0 0 0 3px var(--vx-vermilion), 0 0 8px var(--vx-vermilion-glow);
 }
-.vx-swatch:focus-visible { outline: 2px solid var(--vx-hw-cyan); outline-offset: 2px; }
+.vx-swatch:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
 
 /* Destructive hold-to-confirm button: linear fill during hold, 200ms ease-out snap-back on cancel. */
 .vx-hold {
@@ -3113,6 +3177,229 @@ p > span.vx-figure:only-child { display: grid; }
   -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.45) 2.5%, #000 7%, #000 90%, rgb(0 0 0 / 0.45) 95.5%, transparent 100%);
 }
 
+/* ---------- UI v1 machined smoked-glass hardware (#1328) ----------
+   Thin anodized housings with fine chamfers (clip-path, not border-radius), recessed corner bolts,
+   micro-vents and milled horizontal grooves. One accent: Vermilion. Zero layout shift between states. */
+
+/* Machined housing: smoked glass behind a 1px anodized rim, chamfered corners. */
+.vx-machined {
+  --_c: var(--vx-mach-chamfer);
+  position: relative;
+  color: var(--vx-hw-ink);
+  background: var(--vx-hw-glass);
+  backdrop-filter: var(--vx-hw-glass-blur);
+  -webkit-backdrop-filter: var(--vx-hw-glass-blur);
+  clip-path: polygon(var(--_c) 0, calc(100% - var(--_c)) 0, 100% var(--_c), 100% calc(100% - var(--_c)), calc(100% - var(--_c)) 100%, var(--_c) 100%, 0 calc(100% - var(--_c)), 0 var(--_c));
+  box-shadow:
+    0 0 0 var(--vx-mach-rim) var(--vx-hw-rule) inset,
+    0 1px 0 var(--vx-hw-rim-hi) inset,
+    0 -1px 0 var(--vx-hw-rim-lo) inset;
+}
+.vx-machined.sm { --_c: var(--vx-mach-chamfer-sm); }
+.vx-machined[data-vx-live] {
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Recessed corner bolt: a hex-socket fastener sunk into the rim. Place with the .tl/.tr/.bl/.br corners. */
+.vx-bolt {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--vx-hw-trim);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55), 0 0.5px 1px rgb(0 0 0 / 0.7) inset;
+  pointer-events: none;
+}
+.vx-bolt::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  background: rgb(0 0 0 / 0.6);
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+}
+.vx-bolt.tl { top: 4px; left: 4px; }
+.vx-bolt.tr { top: 4px; right: 4px; }
+.vx-bolt.bl { bottom: 4px; left: 4px; }
+.vx-bolt.br { bottom: 4px; right: 4px; }
+
+/* Milled horizontal groove that parts sections of one deck (instead of nested cards). */
+.vx-groove {
+  display: block;
+  height: 2px;
+  margin-block: 8px;
+  border: 0;
+  background: linear-gradient(180deg, var(--vx-hw-rim-lo) 0 1px, var(--vx-hw-rim-hi) 1px 2px);
+  opacity: 0.8;
+}
+
+/* Micro-vents: a short row of milled slots, decoration only. */
+.vx-vents {
+  display: inline-block;
+  width: 22px;
+  height: 8px;
+  background: repeating-linear-gradient(90deg, var(--vx-hw-rim-lo) 0 2px, transparent 2px 4px);
+  opacity: 0.75;
+  pointer-events: none;
+}
+
+/* Recessed LED pip: dark socket when off, Vermilion when on (state also lives in the control's ARIA). */
+.vx-led-pip {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--vx-vermilion-led-off);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6), 0 0.5px 1px rgb(0 0 0 / 0.8) inset;
+  transition: box-shadow 90ms var(--vx-ease-out);
+}
+.vx-led-pip[data-on],
+[aria-checked="true"] > .vx-led-pip,
+[aria-selected="true"] > .vx-led-pip,
+[aria-pressed="true"] > .vx-led-pip,
+[aria-checked="true"] .vx-slide-toggle-paddle > .vx-led-pip {
+  background: var(--vx-vermilion-led);
+  box-shadow: 0 0 0 1px rgb(60 12 2 / 0.7), 0 0 6px var(--vx-vermilion-glow);
+}
+
+/* Backlit fader: recessed dark track, Vermilion fill up to --vx-fader-fill (0..1), tick marks, notched thumb. */
+.vx-fader {
+  --vx-fader-fill: 0.5;
+  position: relative;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--vx-hw-well);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.8) inset, 0 1px 0 var(--vx-hw-rim-hi);
+}
+.vx-fader::before {
+  content: "";
+  position: absolute;
+  inset: 5px auto 5px 4px;
+  width: calc((100% - 8px) * var(--vx-fader-fill));
+  border-radius: 1px;
+  background: var(--vx-vermilion-track);
+  box-shadow: 0 0 6px var(--vx-vermilion-glow);
+}
+.vx-fader::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 1px;
+  height: 3px;
+  background: repeating-linear-gradient(90deg, var(--vx-hw-ink-dim) 0 1px, transparent 1px 10%);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.vx-fader-thumb {
+  position: absolute;
+  top: -4px;
+  left: calc(4px + (100% - 8px) * var(--vx-fader-fill));
+  width: 14px;
+  height: 22px;
+  translate: -50% 0;
+  border-radius: 2px;
+  background: var(--vx-hw-cap-top);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.18) inset, 0 2px 0 var(--vx-hw-cap-side), 0 3px 6px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+.vx-fader-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 4px calc(50% - 1px);
+  background: var(--vx-vermilion);
+}
+
+/* Physical ON/OFF slide toggle. Markup: <button role="switch" aria-checked class="vx-slide-toggle vx-hit-44">
+   <span class="vx-slide-toggle-paddle"><span class="vx-led-pip"></span></span></button> plus visible ON/OFF words.
+   Paddle position and the lit pip always agree; colour is never the only signal. */
+.vx-slide-toggle {
+  appearance: none;
+  border: 0;
+  padding: 2px;
+  width: 44px;
+  height: 22px;
+  position: relative;
+  cursor: pointer;
+  border-radius: 3px;
+  background: var(--vx-hw-well);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.8) inset, 0 1px 0 var(--vx-hw-rim-hi);
+  -webkit-tap-highlight-color: transparent;
+}
+.vx-slide-toggle-paddle {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 18px;
+  border-radius: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--vx-hw-cap-top);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.16) inset, 0 1.5px 0 var(--vx-hw-cap-side);
+  transform: translateX(0);
+  transition: transform 120ms var(--vx-ease-out);
+}
+.vx-slide-toggle[aria-checked="true"] .vx-slide-toggle-paddle { transform: translateX(18px); }
+.vx-slide-toggle:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 2px; }
+.vx-slide-toggle-label {
+  font: 600 9px/1 var(--vx-mono);
+  letter-spacing: 0.08em;
+  color: var(--vx-hw-ink-dim);
+}
+.vx-slide-toggle[aria-checked="true"] ~ .vx-slide-toggle-label[data-on],
+.vx-slide-toggle[aria-checked="false"] ~ .vx-slide-toggle-label[data-off] { color: var(--vx-hw-ink); }
+
+/* Active tab / rail key: presses into its recess, lights its pip and a Vermilion bar along the bottom. */
+.vx-rail-key[aria-selected="true"],
+.vx-rail-key[aria-current="true"] {
+  box-shadow: inset 0 -2px 0 var(--vx-vermilion), 0 1px 0 var(--vx-hw-cap-side);
+  transform: translateY(1px);
+}
+
+/* Top-centre `slot:event` banner (hud-shell.ts eventBannerView / renderEventBanner). Slim chamfered strip,
+   tone "mission" (amber-Vermilion headline) or "stunt" (green-teal), bottom fill = --vx-banner-fill (0..1). */
+.vx-event-banner {
+  --_accent: var(--vx-vermilion);
+  --_fill: var(--vx-vermilion-track);
+  --vx-banner-fill: 0;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--vx-banner-h);
+  max-width: min(var(--vx-banner-max-w), calc(100vw - 2 * var(--vx-hud-edge)));
+  padding: 5px 30px 7px;
+  font: 600 12px/1.15 var(--vx-font);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.vx-event-banner[data-tone="mission"] { --_accent: var(--vx-hw-accent-ink); --_fill: var(--vx-vermilion-track); }
+.vx-event-banner[data-tone="stunt"] {
+  --_accent: var(--vx-hw-stunt-ink);
+  --_fill: linear-gradient(90deg, var(--vx-stunt-green), var(--vx-nav-teal));
+}
+/* Mission: the whole headline in the accent, detail quiet. Stunt: the trick's name in ink, its score in green. */
+.vx-event-banner-title { color: var(--_accent); text-shadow: 0 0 8px color-mix(in srgb, var(--_accent) 40%, transparent); }
+.vx-event-banner-detail { color: var(--vx-hw-ink-dim); font-weight: 500; letter-spacing: 0.03em; }
+.vx-event-banner[data-tone="stunt"] .vx-event-banner-title { color: var(--vx-hw-ink); text-shadow: none; }
+.vx-event-banner[data-tone="stunt"] .vx-event-banner-detail { color: var(--_accent); font-weight: 600; }
+.vx-event-banner[data-fill]::after {
+  content: "";
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 3px;
+  height: 2px;
+  background: var(--_fill);
+  transform-origin: left center;
+  transform: scaleX(var(--vx-banner-fill));
+  box-shadow: 0 0 5px color-mix(in srgb, var(--_accent) 55%, transparent);
+}
+
 /* Accessibility: reduced transparency (solidifies panels; never floods hollow gimbal interiors). */
 @media (prefers-reduced-transparency: reduce) {
   :root,
@@ -3127,6 +3414,20 @@ p > span.vx-figure:only-child { display: grid; }
   [data-vx-finish="opal"] {
     --vx-hw-bezel: linear-gradient(180deg, #eef3f7 0%, #cbd7e0 100%);
     --vx-hw-face: linear-gradient(180deg, #e1eaf0 0%, #c8d5de 100%);
+  }
+  :root,
+  [data-vx-finish] {
+    --vx-hw-glass-blur: none;
+  }
+  :root,
+  [data-vx-finish="alloy"] { --vx-hw-glass: #1d232a; }
+  [data-vx-finish="smoke"] { --vx-hw-glass: #14181e; }
+  [data-vx-finish="walnut"] { --vx-hw-glass: #2f2013; }
+  [data-vx-finish="opal"] { --vx-hw-glass: #e4ebf0; }
+  .vx-machined:not([data-vx-live]) {
+    background: var(--vx-hw-glass);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   .vx-glass-solid {
     backdrop-filter: none !important;
@@ -3147,14 +3448,30 @@ p > span.vx-figure:only-child { display: grid; }
   .vx-hw-key[aria-pressed="true"],
   .vx-hw-key[aria-selected="true"],
   .vx-hw-key.is-on {
-    box-shadow: 0 0 0 2px var(--vx-hw-cyan), 0 0 0 1px #0a1416 inset;
+    box-shadow: 0 0 0 2px var(--vx-vermilion), 0 0 0 1px #160602 inset;
   }
+  .vx-hw-key[data-vx-kind="main"] {
+    background: var(--vx-vermilion);
+    color: #000000;
+    box-shadow: 0 0 0 1.5px #000000 inset, 0 2px 0 var(--vx-vermilion-lo);
+  }
+  .vx-machined {
+    box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.6) inset;
+  }
+  .vx-slide-toggle,
+  .vx-fader {
+    box-shadow: 0 0 0 1px rgb(255 255 255 / 0.55) inset;
+  }
+  .vx-groove { opacity: 1; }
+  .vx-event-banner-detail { color: var(--vx-hw-ink); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .vx-hw-key,
   .vx-swatch,
-  .vx-hold-fill {
+  .vx-hold-fill,
+  .vx-led-pip,
+  .vx-slide-toggle-paddle {
     transition-duration: 0.001ms !important;
   }
 }

@@ -147,6 +147,8 @@ export const PREFS = {
   'vw.shooterPrefs.v1': 'hud-shell.ts',
   'vw.experimentalTools.v1': 'hud-shell.ts',
   'vw.experimentalDriverCam.v1': 'hud-shell.ts',
+  'vw.speedUnit': 'hud-shell.ts',
+  'vw.showSpeedo': 'hud-shell.ts',
   'vw.audioPrefs.v1': 'sound/audio-prefs.ts',
 } as const
 export type PrefKey = keyof typeof PREFS

@@ -4,7 +4,7 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { stream, streamForColumn, type Edit } from './edits.ts'
+import { stream, streamForColumn, type Edit, type TransientEditGroup } from './edits.ts'
 import { maxMergeWordsOf, planTidy } from './tidy.ts'
 import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
@@ -404,8 +404,10 @@ export class World {
   onPillarEvents: ((events: DrainedPillarEvents) => void) | null = null
   private edits: Edit[] = []
   private editsBytes = 0
-  /** Live transient records by their stable position in the edit list. */
-  private transientEdits = new Set<number>()
+  /** One retirement decision covers all drawing records for the group. */
+  private transientEdits = new Map<TransientEditGroup, number[]>()
+  private transientBytes = 0
+  onRetireTransient: ((groups: readonly TransientEditGroup[], edits: readonly Edit[]) => void) | null = null
   private editFocus: [number, number] | null = null
   private prunedEditFocus: [number, number] | null = null
   /**
@@ -769,14 +771,18 @@ export class World {
     }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
     if (holdsFiner(e.words)) this.finer()
-    if (e.transient && Number.isFinite(this.maxEditsBytes)) {
-      if (this.editFocus && this.editIsFar(e, this.editFocus)) return
-      this.transientEdits.add(this.edits.length)
+    if (e.transient) {
+      let members = this.transientEdits.get(e.transient)
+      if (!members) {
+        members = []
+        this.transientEdits.set(e.transient, members)
+        this.transientBytes += e.transient.bytes
+      }
+      members.push(this.edits.length)
     }
     this.edits.push(e)
     this.editsBytes += e.words.byteLength
     this.touch(e, true)
-    if (this.transientEdits.size > 512) this.pruneTransientEdits()
     if (this.editsBytes > this.maxEditsBytes) this.pruneEdits(e)
   }
   /** Told when this world first holds finer cells and has turned `bricks` on for itself: whoever draws it makes its shader again. */
@@ -801,6 +807,7 @@ export class World {
     this.edits = []
     this.editsBytes = 0
     this.transientEdits.clear()
+    this.transientBytes = 0
     this.prunedEditFocus = null
     this.reach = []
     this.reachSizes = []
@@ -825,7 +832,7 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'transientEdits', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -974,23 +981,33 @@ export class World {
     this.pruneTransientEdits()
   }
 
-  private editIsFar(e: Edit, [x, z]: readonly [number, number]): boolean {
-    const b = e.box
+  private editIsFar(b: Edit['box'], [x, z]: readonly [number, number]): boolean {
     const dx = Math.max(b[0] - x, x - b[3], 0)
     const dz = Math.max(b[2] - z, z - b[5], 0)
     return dx * dx + dz * dz > 1600 ** 2
   }
 
-  private pruneTransientEdits() {
-    for (const at of this.transientEdits) {
-      const edit = this.edits[at]
-      if (this.transientEdits.size <= 512 && (!this.editFocus || !this.editIsFar(edit, this.editFocus))) continue
-      this.transientEdits.delete(at)
-      this.editsBytes -= edit.words.byteLength
-      this.edits[at] = RETIRED_EDIT
-      // Cached merged rows can contain the retired cells too. Rebuild affected columns from the remaining history.
-      this.touch(edit, false, true)
+  /** Called after a whole solver group is applied, or when focus moves. */
+  pruneTransientEdits() {
+    const groups: TransientEditGroup[] = []
+    const retired: Edit[] = []
+    const trimBytes = this.transientBytes > (1536 << 10)
+    for (const [group, members] of this.transientEdits) {
+      const far = this.editFocus && this.editIsFar(group.box, this.editFocus)
+      if (!far && this.transientEdits.size <= 512 && !(trimBytes && this.transientBytes > (1 << 20))) continue
+      this.transientEdits.delete(group)
+      this.transientBytes -= group.bytes
+      groups.push(group)
+      for (const at of members) {
+        const edit = this.edits[at]
+        this.editsBytes -= edit.words.byteLength
+        this.edits[at] = RETIRED_EDIT
+        // Cached merged rows can contain the retired cells too. Rebuild from the remaining history.
+        this.touch(edit, false, true)
+        retired.push(edit)
+      }
     }
+    if (groups.length) this.onRetireTransient?.(groups, retired)
   }
 
   /**
@@ -1007,7 +1024,7 @@ export class World {
     const pruned: Edit[] = []
     const prunedIndices: number[] = []
     const isPrunable = (e: Edit) => {
-      if (e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
+      if (e.transient || e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
       const tag = e.words[0]
       if (tag !== 1 && tag !== 2) return false
       const n = e.words[1]
@@ -1046,7 +1063,6 @@ export class World {
     // monotonic (`boards.ts`) and `world.swap([])` / `sun.spoil()` still invalidate every affected GPU sector (#544).
     for (let i = 0; i < prunedIndices.length; i++) {
       const idx = prunedIndices[i]
-      this.transientEdits.delete(idx)
       this.edits[idx] = { words: PRUNED_WORDS, box: this.edits[idx].box }
     }
     // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):

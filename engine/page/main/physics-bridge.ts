@@ -9,7 +9,7 @@ import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
 import { replayEdits } from '../edits.ts'
-import type { Edit, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
+import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
 import type { Far } from '../far.ts'
 import type { EngineFrame } from '../feature-registry.ts'
 import type { PoliceFeature } from '../features/police.ts'
@@ -43,7 +43,7 @@ import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, writeCoreEdits } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, writeCoreEdits } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -133,7 +133,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -240,7 +240,7 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  tellCore(words: Int32Array, transient?: boolean): void
+  tellCore(words: Int32Array, group?: number): void
   change(edit: Edit, farToo?: boolean): void
   clearPutting(): void
   put(): void
@@ -375,10 +375,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let moverPatience = 10_000
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
+  const manageTransient = !far && moverBudget.tier === 2
+  let nextTransientId = 1
   let lastMoverFailure: MoverFailure | null = null
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../mover.ts${BAY}`, import.meta.url), { type: 'module' }))
-    w.postMessage({ budget: moverBudget })
+    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
@@ -416,6 +418,19 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
+  }
+  if (manageTransient) world.onRetireTransient = (groups, edits) => {
+    const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
+    retireCoreEdits(getInner(), Int32Array.from(ids), ids.length)
+    // A restarted mover has the replayed group IDs. Only its own serials refer to live releases.
+    const serials = groups.filter(({ age }) => age === moverAge).flatMap(({ serials }) => serials).sort((a, b) => a - b)
+    mover.postMessage({ retireEdits: Int32Array.from(ids.concat(serials)), retireGroupCount: ids.length })
+    for (const { box } of edits) {
+      spoiled.push({ box })
+      getRubble()?.refresh(box)
+      farModel.edited(box)
+    }
+    markGiEditPending()
   }
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
   const asked: boolean[] = []
@@ -482,22 +497,29 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
-  const tellCore = (words: Int32Array, transient = false): void => writeCoreEdits(getInner(), words, -1, transient)
+  const tellCore = (words: Int32Array, group?: number): void => writeCoreEdits(getInner(), words, -1, group)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
-  const change = (edit: Edit, farToo = true, transient = false): void => {
-    transient &&= !far && !!getInner().world_edit_transient
-    if (!adopted) world.edit(transient ? { ...edit, transient: true } : edit)
+  const change = (edit: Edit, farToo = true): void => {
+    if (!adopted) world.edit(edit)
     trackLampEdit(edit)
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
-    tellCore(edit.words, transient)
+    tellCore(edit.words, edit.transient?.id)
     staff.changed(edit, true)
     getMe().edit(edit.words)
     getRubble()?.refresh(edit.box)
   }
+  const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
+    const transient: TransientEditGroup | undefined = manageTransient ? {
+      id: nextTransientId++, age: moverAge, serials, box,
+      bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
+    } : undefined
+    for (const edit of edits) change(transient ? { ...edit, transient } : edit)
+    if (transient) world.pruneTransientEdits()
+  }
   /** Cells that bodies have become, waiting to be put in the world together. */
-  let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box'] }[] = [], putSince = 0
+  let putting: { runs: Int32Array<ArrayBuffer>; box: Edit['box']; serial: number }[] = [], putSince = 0
   const clearPutting = (): void => { for (const p of putting) releaseBuffer(p.runs.buffer); putting = [] }
   const put = (): void => {
     if (!putting.length) return
@@ -506,6 +528,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     putting = []
     for (const cluster of clusterBoxes(batch)) {
       const box = cluster.box
+      const serials = cluster.items.map((p) => p.serial)
+      const rawBytes = cluster.items.reduce((sum, p) => sum + p.runs.byteLength + 8, 0)
       const rowEdits = cluster.items.map((p) => rows(p.runs, p.box))
       let all: Edit
       try {
@@ -514,7 +538,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (const r of rowEdits) releaseBuffer(r.words.buffer)
         for (const p of cluster.items) releaseBuffer(p.runs.buffer)
       }
-      change(all, true, true)
+      changeTransient([all], box, serials, rawBytes)
     }
   }
   /** How far over the biggest body is, in degrees from upright: for a picture taken as a tall thing goes over. */
@@ -587,17 +611,18 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           const be = boxEdit(runs, box)
           releaseBuffer(runs.buffer)
           put()
-          change(be, true, true)
+          changeTransient([be], box, [heard], be.words.byteLength)
           continue
         }
         if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
         // is made again once for many of them. Cells taken out go at once, after whatever was waiting.
-        if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box }); continue }
+        if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
         const split = splitWideRemovals(runs, box)
+        const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
         put()
-        for (const edit of split) change(edit, true, true)
+        changeTransient(split, box, [heard], rawBytes)
       }
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
       const lapBorn = told.born.length && streamOn() ? performance.now() : 0

@@ -575,10 +575,12 @@ struct Instance {
     last_pruned_edit_gen: u64,
     /// Focus `(x, z)` when `prune_phone_ground_edits` last checked capacity so driving away re-prunes even with no new edits (#544).
     last_pruned_focus_xz: Option<[i32; 2]>,
+    /// The local phone mover waits for the page to retire solver edits by serial.
+    page_retires_edits: bool,
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 6], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, explicit_focus: false, last_pruned_edit_gen: 0, last_pruned_focus_xz: None });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 6], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, explicit_focus: false, last_pruned_edit_gen: 0, last_pruned_focus_xz: None, page_retires_edits: false });
 }
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
@@ -654,8 +656,15 @@ fn prune_phone_ground_edits(i: &mut Instance) {
     if focus_moved {
         i.last_pruned_focus_xz = i.last_focus_xz;
     }
-    let mut payload_bytes: usize = b.ground.edits.iter().map(edit_payload_bytes).sum();
-    let mut transient = (0..len).filter(|&at| b.ground.edit_is_transient(at)).count();
+    let managed = |ground: &bodies::Ground, at| {
+        ground.edit_is_transient(at) && (i.page_retires_edits || ground.edit_group(at).is_some())
+    };
+    let mut payload_bytes = 0;
+    let mut transient = 0;
+    for at in (0..len).filter(|&at| !managed(&b.ground, at)) {
+        payload_bytes += edit_payload_bytes(&b.ground.edits[at]);
+        transient += usize::from(b.ground.edit_is_transient(at));
+    }
     let over_budget = payload_bytes > PHONE_GROUND_EDITS_CAP
         || b.ground.edit_index_keys() > PHONE_GROUND_INDEX_KEYS_CAP;
     if transient == 0 && !over_budget {
@@ -664,6 +673,9 @@ fn prune_phone_ground_edits(i: &mut Instance) {
     }
     let mut pruned = false;
     for at in 0..len {
+        if managed(&b.ground, at) {
+            continue;
+        }
         let (lo, hi) = b.ground.edit_box(at);
         let far = i.last_focus_xz.is_some_and(|f| edit_far((lo, hi), f));
         let is_transient = b.ground.edit_is_transient(at);
@@ -1155,6 +1167,13 @@ pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
     heroes::owns(sort, u, 0.0, w) as i32
 }
 
+/// The Golden Gate's own geometry for its drive check (heroes.rs `gg_probe`, test/golden-gate.mjs, #1120): what
+/// `which` names, at (u, w) in its frame, metres.
+#[unsafe(no_mangle)]
+pub extern "C" fn hero_gg(which: u32, u: f32, w: f32) -> f32 {
+    heroes::gg_probe(which, u, w)
+}
+
 /// Only tree faces inside a measured Conservatory palm crown are replaced by its fronds.
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
@@ -1324,16 +1343,58 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, false);
+    tell_world_edit(after, None);
 }
 
-/// Tells the page core about transient destruction emitted by the mover.
+/// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_edit_transient(after: i32) {
-    tell_world_edit(after, true);
+pub extern "C" fn world_edit_transient(after: i32, group: i32) {
+    tell_world_edit(after, Some(group.max(0) as u32));
 }
 
-fn tell_world_edit(after: i32, transient: bool) {
+/// Keeps the local mover's solver edits until they are retired by the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_page_retires_edits() {
+    INSTANCE.with_borrow_mut(|i| i.page_retires_edits = true);
+}
+
+/// Retires sorted page group IDs followed by sorted solver edit serials, supplied via `edits_room`.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_retire_edits(group_count: usize) {
+    INSTANCE.with_borrow_mut(|i| {
+        let (Some(b), Some((groups, serials))) = (i.bodies.as_mut(), i.edits.split_at_checked(group_count)) else {
+            reclaim_edits_scratch(&mut i.edits);
+            return;
+        };
+        i.nav.sync_edits(&b.ground);
+        let mut pruned = false;
+        for at in 0..b.ground.edits.len() {
+            if !b.ground.edit_is_transient(at) {
+                continue;
+            }
+            let matches = match b.ground.edit_group(at) {
+                Some(id) => groups.binary_search_by_key(&id, |&word| word as u32).is_ok(),
+                None => {
+                    let serial = b.ground.edit_serial(at);
+                    serial != 0 && serials.binary_search_by_key(&serial, |&word| word as u32).is_ok()
+                }
+            };
+            if matches && let Some((lo, hi)) = b.ground.clear_edit(at) {
+                b.wake_in_cells(lo, hi, 2);
+                i.nav.mark_dirty_box(lo, hi);
+                pruned = true;
+            }
+        }
+        if pruned {
+            b.ground.compact_edits();
+            i.nav.seen_edits = b.ground.edits.len();
+            b.invalidate_joint_world_anchors();
+        }
+        reclaim_edits_scratch(&mut i.edits);
+    });
+}
+
+fn tell_world_edit(after: i32, group: Option<u32>) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -1361,8 +1422,8 @@ fn tell_world_edit(after: i32, transient: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
-                if transient {
-                    b.ground.push_transient(e, after);
+                if let Some(group) = group {
+                    b.ground.push_transient(e, after, group);
                 } else {
                     b.ground.push(e, false, after);
                 }
@@ -6713,6 +6774,40 @@ mod tests {
             assert_eq!(b.ground.own(), 2);
         });
         assert_eq!(world_kind(new[0], new[1], new[2]), 9, "the older remote cut precedes solver edit #2");
+        world_forget();
+    }
+
+    #[test]
+    fn managed_phone_rubble_keeps_every_release_until_the_page_retires_the_cluster() {
+        world_forget();
+        world_budget(2, 8, 48, 1200);
+        world_page_retires_edits();
+        world_set_focus(32, 32);
+        let y = 1000;
+        let release = |x| vec![scratch::Run { x0: x, x1: x + 1, y, z: 32, kind: 8 }];
+        INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            b.change(release(32));
+            b.change(release(33));
+            for _ in 0..511 {
+                b.change(release(36));
+            }
+            prune_phone_ground_edits(i);
+        });
+        assert_eq!(core_mem_stat(16), 513);
+        for x in [32, 33, 36] {
+            assert_eq!(world_kind(x, y, 32), 8);
+        }
+        INSTANCE.with_borrow_mut(|i| i.edits.extend_from_slice(&[1, 2]));
+        world_retire_edits(0);
+        for x in [32, 33] {
+            assert_eq!(world_kind(x, y, 32), 0);
+        }
+        assert_eq!(world_kind(36, y, 32), 8);
+        INSTANCE.with_borrow_mut(|i| {
+            assert_eq!(i.bodies.as_ref().unwrap().ground.own(), 513);
+            i.page_retires_edits = false;
+        });
         world_forget();
     }
 
