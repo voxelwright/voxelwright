@@ -283,8 +283,7 @@ body:has(.overlook[data-scene]) #support-dock {
 [data-scene] [data-sign] {
   z-index: 3;
 }
-[data-scene] [data-sign="blog"],
-[data-scene] [data-sign="voxel"] {
+[data-scene] [data-sign="blog"] {
   z-index: 1;
 }
 [data-scene] .fixture-face {

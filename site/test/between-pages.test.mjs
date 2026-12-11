@@ -45,7 +45,7 @@ test("only files named by their content are kept for good; pages, twins, feeds a
 test("every chunk the kit imports exists, so a kept chunk is never asked for by a name the kit dropped", () => {
   const kit = path.join(out, "blog/vendor/village/kit");
   let imports = 0;
-  for (const entry of ["src/index.js", "showcase/desk-controls.js"]) {
+  for (const entry of ["src/index.js"]) {
     for (const [, name] of fs.readFileSync(path.join(kit, entry), "utf8").matchAll(/["'](\.\.\/shared\/chunk-[A-Z0-9]+\.js)["']/g)) {
       imports++;
       assert.ok(fs.existsSync(path.join(kit, path.dirname(entry), name)), `${entry} imports ${name}`);
@@ -83,7 +83,7 @@ test("every page has one set of speculation rules in its head: pages prerendered
         assert.equal(matches(patterns(prerender), city), false, `${file}: the city (${city}) is never prerendered`);
         assert.equal(matches(patterns(prefetch), city), true, `${file}: the city (${city}) may be prefetched`);
       }
-      for (const page of ["/blog/", "/blog/kitchen-sink/", "/blog/tags/", "/blog/tags/village/", "/blog/voxelmorphism/"]) assert.ok(matches(patterns(prerender), page), page);
+      for (const page of ["/blog/", "/blog/kitchen-sink/", "/blog/tags/", "/blog/tags/village/"]) assert.ok(matches(patterns(prerender), page), page);
       for (const file of ["/blog/index.md", "/blog/feed.xml", "/blog/llms.txt", "/blog/landing/home.js"]) assert.equal(matches(patterns(prerender), file), false, file);
       // the realm's own addresses are never prerendered: it would start its world in the background
       for (const realm of ["/play/", "/realms/sf/"]) assert.equal(matches(patterns(prerender), realm), false, realm);

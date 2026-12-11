@@ -191,7 +191,7 @@ The site depends on the kit as `"voxelmorphism": "file:../engine/kit"` in `site/
 
 1. `copyModules` writes the kit into a temporary folder.
 2. `PARTS` lists each part the site uses, keyed by its exported name, with its script in `src/components` and its sheet in `css/` (either may be `null`). The build rewrites the kit's `components` list to those names, drops the other component imports, and fails if a listed part is missing from the kit.
-3. esbuild bundles and minifies the kit, the desk controls and the renderer into `vendor/village/` with shared chunks.
+3. esbuild bundles and minifies the kit and the renderer into `vendor/village/` with shared chunks. The kit's showcase desk is left out.
 4. The stylesheet is rebuilt from `_kit.css` plus the sheets the chosen parts need and the always-needed `SHEETS`. Only the IBM Plex Latin, Vox Text and inlined font faces are kept, and each font file is copied with its licence.
 
 `site/test/kit.test.mjs` fails when a page uses a `vx-` class that the tailored stylesheet does not style. The fix is to add the part to `PARTS`.
