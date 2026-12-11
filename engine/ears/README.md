@@ -95,3 +95,11 @@ The reference recordings and anything rated by people stay on the maintainer's m
 ## The racing mix
 
 `race-mix.mjs` renders a fixed ten-second race through the priority ducking matrix of `page/sound/mixer.ts` and prints each tier's loudness (LUFS-S) and ducking depth every half second, then asserts depth, attack and release, the low-pass, the room's tail, clipping and determinism. It reads the synthesiser's own tier stems, not the mixer's numbers. Run `node ears/race-mix.mjs` (`--out dir` keeps a JSON of the curves and the mix as WAV, with and without the matrix). It needs no Python and no GPU, and takes about two seconds. See [the racing mix](../../guide/sound.md#the-racing-mix).
+
+## Engine accuracy yardstick (#715)
+
+`engine-sweep.mjs` and `engine-yardstick.py` measure the simulated combustion engines through the game's actual `EngineLoops` and `VehicleAcoustics` DSP (`page/sound/dsp.ts`) against real vehicle recordings on disk:
+
+- `node ears/engine-sweep.mjs --pack page/sound/ai --out /tmp/eng-sweep --only b58,gt_v8,...` decodes each engine MP3 pack and renders steady-state idle/mid/high slices plus a deterministic 12 s driving sweep (dry and through `VehicleAcoustics`).
+- `uv run python engine-yardstick.py refs --out /tmp/refs.json` builds empirical target envelopes across 7 orthogonal axes (octave bands, harmonic-to-noise ratio by band, order balance, cycle-to-cycle coherence, 500 Hz–3 kHz envelope modulation, high-frequency spectral flatness, and 60-dim MFCC+Δ+Δ² Fréchet distance).
+- `uv run python engine-yardstick.py eval /tmp/eng-sweep --refs /tmp/refs.json --out /tmp/score.json` scores every engine, checks hard physical invariants (on-load louder than off-load across all rungs, no mid-RPM WOT collapse), and reports `VehicleAcoustics` comb coloration. `compare` diffs two runs and `plot` writes a 3-panel diagnostic PNG.

@@ -70,8 +70,29 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         void initialize(const Parameters &params);
         void destroy();
         void setEngine(Engine *engine) { m_engine = engine; }
-        // Voxelwright: every chamber draws from its own stream of one seed.
-        void seed(uint64_t seed, int cylinder) { m_random.seed(seed, (uint64_t)cylinder + 1); }
+        // Voxelwright: every chamber draws from its own stream of one seed; cylinderSpread adds
+        // realistic per-cylinder port/flow trim (~3-5%) so cylinders are not mathematically identical.
+        void seed(uint64_t seed, int cylinder, double cylinderSpread = 0.0) {
+            m_random.seed(seed, (uint64_t)cylinder + 1);
+            if (cylinderSpread > 0.0) {
+                SeededRandom portRng;
+                portRng.seed(seed ^ 0x51a7ULL, (uint64_t)cylinder + 17);
+                const double d = portRng.normal() * cylinderSpread;
+                m_portScale = std::fmax(0.85, std::fmin(1.15, 1.0 + d));
+            } else {
+                m_portScale = 1.0;
+            }
+        }
+        double getPortScale() const { return m_portScale; }
+        // Voxelwright: positive combustion gas thrust on piston/block (N) and friction power (W).
+        // Clamped >= 0 so closed-throttle vacuum suction does not inflate overrun loudness.
+        double getCylinderPressureForce() const {
+            return std::fmax(0.0, m_system.pressure() - units::pressure(1.0, units::atm)) * m_cylinderCrossSectionSurfaceArea;
+        }
+        double getWallFrictionPower() const {
+            const double v = pistonSpeed();
+            return std::abs(calculateFrictionForce(v) * v);
+        }
         const CycleRecord &lastCycle() const { return m_cycle; }
         virtual void apply(atg_scs::SystemState *system);
 
@@ -149,12 +170,12 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         // 9.4: 5 to 15%, and 1 to 3%). Half as much again (0.06, 0.0002, 0.25) wandered twice as far as
         // the recordings. A healthy engine stumbles at idle about twice a minute and never under load;
         // a tired one is the fuel's cyclic_variation and misfire above 1.
-        static constexpr double SPEED_SIGMA_CLEAN = 0.02;
-        static constexpr double SPEED_SIGMA_DILUTE = 0.04;
+        static constexpr double SPEED_SIGMA_CLEAN = 0.035;
+        static constexpr double SPEED_SIGMA_DILUTE = 0.065;
         static constexpr double KERNEL_DELAY_CLEAN = 0.00002;
         static constexpr double KERNEL_DELAY_DILUTE = 0.00015;
         static constexpr double PARTIAL_CLEAN = 0.0;
-        static constexpr double PARTIAL_AT_LIMIT = 0.002;
+        static constexpr double PARTIAL_AT_LIMIT = 0.0008;
         static constexpr double MISFIRE_AT_LIMIT = 0.0005;
         // The share kept of upstream's own draw of burning efficiency, which alone scattered an idling
         // engine's work by a quarter and so its speed by tens of rpm, far more than an engine's.
@@ -173,6 +194,7 @@ class CombustionChamber : public atg_scs::ForceGenerator {
         SeededRandom m_random;
         CycleRecord m_cycle;
         double m_valveNoiseEnergy;
+        double m_portScale = 1.0;
         double m_cycleWork;
         double m_cyclePeakPressure;
         double m_lastVolume;

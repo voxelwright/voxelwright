@@ -240,7 +240,7 @@ async function buildProfile(p, work) {
   writeWavFloat(wav, all)
   mkdirSync(OUT_DIR, { recursive: true })
   const mp3 = join(OUT_DIR, `${p.id}.mp3`)
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', wav, '-ac', '1', '-ar', String(RATE), '-c:a', 'libmp3lame', '-b:a', '80k', mp3])
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', wav, '-ac', '1', '-ar', String(RATE), '-c:a', 'libmp3lame', '-b:a', '128k', mp3])
   console.log(`${p.id}: ${plan.length} loops, ${(at / RATE).toFixed(1)} s, peak ${peak.toFixed(2)}, ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   return {
     file: `engines/${p.id}.mp3`, engine: p.engine, cars: p.cars, match: p.match, cylinders: p.cylinders, stroke: p.stroke ?? 4,

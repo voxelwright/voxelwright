@@ -171,10 +171,14 @@ public node gt_v8_engine {
             burning_efficiency_randomness: 0.15,
             turbulence_to_flame_speed_ratio: gt_flame_speed()
         ),
-        hf_gain: 0.012,
-        noise: 0.6,
-        jitter: 0.10,
-        simulation_frequency: 14000
+        tailpipe: 1.0,
+        silencer_loss: 8.0,
+        flow_noise: 0.7,
+        intake_sound: 1.15,
+        block_sound: 0.9,
+        mechanical_sound: 1.0,
+        cylinder_spread: 0.04,
+        simulation_frequency: 22050
     )
 
     gt_wires wires()
@@ -235,7 +239,7 @@ public node gt_v8_engine {
         runner_flow_rate: k_carb(260.0),
         runner_length: 9.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.996,
+        idle_throttle_plate_position: 0.9968,
         velocity_decay: 0.5
     )
 

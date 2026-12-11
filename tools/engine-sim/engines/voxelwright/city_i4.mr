@@ -117,10 +117,14 @@ public node city_i4_engine {
         redline: 6800 * units.rpm,
         fuel: fuel(max_burning_efficiency: 0.85),
         throttle_gamma: 2.0,
-        hf_gain: 0.005,
-        noise: 0.4,
-        jitter: 0.15,
-        simulation_frequency: 10000
+        tailpipe: 1.0,
+        silencer_loss: 16.0,
+        flow_noise: 0.55,
+        intake_sound: 0.9,
+        block_sound: 1.0,
+        mechanical_sound: 1.0,
+        cylinder_spread: 0.04,
+        simulation_frequency: 22050
     )
 
     wires wires()
@@ -179,7 +183,7 @@ public node city_i4_engine {
         runner_flow_rate: k_carb(250.0),
         runner_length: 16.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.9975,
+        idle_throttle_plate_position: 0.9988,
         velocity_decay: 0.5
     )
 

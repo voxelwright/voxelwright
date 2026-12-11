@@ -39,10 +39,14 @@ public node moped_single_engine {
         redline: 8500 * units.rpm,
         fuel: fuel(max_burning_efficiency: 0.85),
         throttle_gamma: 1.5,
-        hf_gain: 0.008,        // derivative-led: a sharp, buzzy pulse
-        noise: 0.2,
-        jitter: 0.3,           // rasp; at 0.4 the idle loop's hiss no longer survives MP3 as a clean loop
-        simulation_frequency: 20000
+        tailpipe: 1.0,
+        silencer_loss: 10.0,
+        flow_noise: 0.75,
+        intake_sound: 1.0,
+        block_sound: 0.85,
+        mechanical_sound: 1.1,
+        cylinder_spread: 0.0,
+        simulation_frequency: 22050
     )
 
     wires wires()
@@ -94,7 +98,7 @@ public node moped_single_engine {
         runner_flow_rate: k_carb(40.0),
         runner_length: 5.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.985,
+        idle_throttle_plate_position: 0.99375,
         velocity_decay: 0.5
     )
 

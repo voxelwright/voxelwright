@@ -1041,7 +1041,7 @@ export function living(o: {
   const selfSkinClipsScratch = new Map<number, SkinClip>()
   const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, shiftCut = 0, loadSmooth = 0.1, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -1079,7 +1079,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; shiftCut = 0; loadSmooth = 0.1; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -4344,6 +4344,7 @@ export function living(o: {
         const top = Math.max(120, riding.motor.top)
         const RATIOS = GEAR_RATIOS
         shiftCool = Math.max(0, shiftCool - dt)
+        shiftCut = Math.max(0, shiftCut - dt)
         popCool = Math.max(0, popCool - dt)
         const exhaustDir = [-at.front[0], 0.05, -at.front[2]] as const
         // Place exhaust tips cleanly at the rear bumper diffuser (combustion vehicles only — EVs & e-scooters have zero tailpipes).
@@ -4431,7 +4432,7 @@ export function living(o: {
           if (gear < 6 && shiftCool <= 0 && grounded && burnout === 0 && ((want > 0.91 && axes.go > 0.2) || fwdSpeed > hi)) {
             gear++
             shiftCool = 0.32
-            rpm = Math.max(0.46, rpm - 0.34)
+            shiftCut = 0.14
             o.audio?.event('shift', 0.68 + Math.min(0.3, Math.abs(axes.go) * 0.25), pt)
             o.input.pulse?.('shift', 0.5 + Math.min(0.4, Math.abs(axes.go) * 0.4))
             if (inside) cabin.jolt('shift', 0.45 + Math.min(0.45, Math.abs(axes.go) * 0.45))
@@ -4443,10 +4444,15 @@ export function living(o: {
           } else if (gear > 1 && want < 0.32 && shiftCool <= 0) {
             gear--
             shiftCool = 0.24
-            rpm = Math.min(0.78, rpm + 0.22)
-          } else {
-            rpm += (Math.min(0.99, want) - rpm) * Math.min(1, dt * (want > rpm ? 11 : 7))
           }
+          // Recompute target RPM for the active gear so shifts ramp smoothly over ~140 ms instead of teleporting in one frame.
+          const curHi = top * RATIOS[gear], curLo = gear === 1 ? 0 : top * RATIOS[gear - 1] * 0.62
+          let curWant = 0.2 + 0.78 * Math.max(0, Math.min(1.05, (Math.max(0, fwdSpeed) - curLo) / Math.max(18, curHi - curLo)))
+          if (burnout > 0 || !grounded) curWant = Math.max(curWant, 0.22 + Math.max(0, axes.go) * 0.74)
+          if (boosting) curWant = Math.max(curWant, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
+          if (drifting && axes.go > 0.2) curWant = Math.max(curWant, 0.68 + slipAmt * 0.24)
+          const rpmRate = shiftCut > 0 ? 15 : (curWant > rpm ? 11 : 7)
+          rpm += (Math.min(0.99, curWant) - rpm) * Math.min(1, dt * rpmRate)
           // High-RPM throttle lift-off overrun backfire pop, or aggressive drift entry pop!
           if (((wasThrottle > 0.65 && axes.go <= 0.05 && rpm > 0.54) || (drifting && !wasDrifting && rpm > 0.55)) && popCool <= 0 && horizSpeed > 32) {
             popCool = 0.72
@@ -4467,7 +4473,10 @@ export function living(o: {
         rough = grounded ? on.rough : 0
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
-        const load = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
+        const loadRaw = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
+        const loadTarget = isCombustion && shiftCut > 0 ? 0.08 : loadRaw
+        loadSmooth += (loadTarget - loadSmooth) * Math.min(1, dt * (loadTarget > loadSmooth ? 16 : 12))
+        const load = loadSmooth
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: riding.name })

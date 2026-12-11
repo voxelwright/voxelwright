@@ -50,6 +50,10 @@ class Intake : public Part {
         inline double getRunnerLength() const { return m_runnerLength; }
         inline double getPlenumCrossSectionArea() const { return m_crossSectionArea; }
         inline double getVelocityDecay() const { return m_velocityDecay; }
+        // Voxelwright: acoustic intake volume flow (m3/s) and throttle-plate jet noise power (J/step).
+        inline void resetAcousticState() { m_throttleNoiseEnergy = 0; m_stepInflowVolume = 0; }
+        inline double getThrottleNoiseEnergy() const { return m_throttleNoiseEnergy; }
+        inline double getStepInflowVolume() const { return m_stepInflowVolume; }
 
         GasSystem m_system;
         double m_throttle;
@@ -67,6 +71,8 @@ class Intake : public Part {
         double m_idleThrottlePlatePosition;
         double m_runnerLength;
         double m_velocityDecay;
+        double m_throttleNoiseEnergy;
+        double m_stepInflowVolume;
 
         GasSystem m_atmosphere;
 };
