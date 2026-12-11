@@ -387,11 +387,13 @@ void CombustionChamber::flow(double dt) {
 
     const double exhaustFlow = GasSystem::flow(flowParams);
 
-    if (exhaustFlow != 0 && p_ratio > 0 && p_ratio < 1) {
+    // Voxelwright: only OUTWARD blowdown (cylinder -> exhaust runner) radiates jet noise out the
+    // tailpipe. Reverse flow into a closed vacuum cylinder on overrun stays inside the block.
+    if (exhaustFlow > 0 && p_cylinder > p_runner && p_ratio > 0 && p_ratio < 1) {
         const double mach_2 = std::fmin(JET_MACH_LIMIT * JET_MACH_LIMIT, (2 / (hcr - 1)) * (std::pow(p_ratio, -(hcr - 1) / hcr) - 1));
         const double mach = std::sqrt(mach_2);
         const double speed_2 = mach_2 * c_upstream * c_upstream / (1 + 0.5 * (hcr - 1) * mach_2);
-        const double kinetic = 0.5 * std::abs(exhaustFlow) * molarMass * speed_2;   // J this step
+        const double kinetic = 0.5 * exhaustFlow * molarMass * speed_2;   // J this step
         m_valveNoiseEnergy += JET_ACOUSTIC_EFFICIENCY * mach_2 * mach_2 * mach * kinetic;
     }
 

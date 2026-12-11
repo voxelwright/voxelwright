@@ -41,20 +41,32 @@ exhaust. All of the simulator, its `.mr` engine language and the engines in
   Here each burn draws its own flame speed, kernel wait and, rarely, a
   partial burn or a misfire, from a seeded generator, more so the more burned
   gas is in the charge (`combustion_chamber`, `seeded_random.h`; the fuel's
-  `cyclic_variation` and `misfire` scale it). With an engine's `tailpipe`
-  input above 0 the sound is what the tailpipe radiates, in pascals at a
-  metre: the collector's outflow as a simple source, each exhaust valve's
-  flow passing the silencers as a wave (`silencer_loss`), and the valve
-  jets' hiss (`flow_noise`); `tailpipe: 0` is upstream's path. The
-  dynamometer can command a torque, which the soft and free loads use.
+  `cyclic_variation` and `misfire` scale it) alongside small per-cylinder
+  port variance (`cylinder_spread`). With an engine's `tailpipe` input above
+  0 the sound combines five physical radiation paths: (1) smooth linear
+  acoustic tailpipe outflow (`exhaust_system.cpp` `m_acousticFlow`, free of
+  the $\sqrt{|\Delta P|}$ orifice singularity), (2) each exhaust valve's
+  outward blowdown pulse delayed by its primary header (`silencer_loss`,
+  preserving unequal headers without collector comb cancellation), (3)
+  RPM- and Mach-scaled valve-jet exhaust turbulence (`flow_noise`) through a
+  physically parameterized cavity/pipe formant and silencer chain (replacing
+  the notched legacy WAV impulse responses), (4) intake airbox induction
+  pulses (`intake_sound`), and (5) engine-block low-end combustion thrust
+  plus a displacement-scaled steady engine-bay mechanical/throttle-jet bed
+  (`block_sound`, `mechanical_sound`); `tailpipe: 0` keeps upstream's path.
+  The dynamometer can command a torque, which the soft and free loads use
+  (with effective driveline inertia floored at 0.08 kg·m² so light
+  single-cylinder engines hold target speed smoothly under soft load).
 - Fixes: each exhaust channel filters its own air noise; piranha's path no
-  longer leaks or reads freed memory; the renderer starts the crank turning
-  the engine's way (the dyno holds whichever way it already turns); the
-  ignition module no longer loses a spark when the timing advance moves its
-  angle back across a step (about one burn in 330 at 4,500 rpm on a crank
-  free to vary).
-- `engines/voxelwright/`: the engines Voxelwright's cars play, written for
-  the game, and `profiles.json`, which car plays which.
+  longer leaks or reads freed memory; the renderer writes its temporary `.mr`
+  wrapper inside `--out` (immune to full `/tmp`) and lifts the anti-aliasing
+  low-pass when `tailpipe > 0`; the renderer starts the crank turning the
+  engine's way (the dyno holds whichever way it already turns); the ignition
+  module no longer loses a spark when the timing advance moves its angle back
+  across a step (about one burn in 330 at 4,500 rpm on a crank free to vary).
+- `engines/voxelwright/`: the eight combustion engines Voxelwright's cars
+  play (all moved to `tailpipe: 1.0`, `simulation_frequency: 22050`, soft
+  load and free idle), and `profiles.json`, which car plays which.
 
 ## Build and render
 

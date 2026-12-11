@@ -163,10 +163,14 @@ public node rally_boxer_engine {
             turbulence_to_flame_speed_ratio: turbulence_to_flame_speed_ratio()
         ),
         throttle_gamma: 2.0,
-        hf_gain: 0.01,
-        noise: 1.0,
-        jitter: 0.4,
-        simulation_frequency: 10000
+        tailpipe: 1.0,
+        silencer_loss: 11.0,
+        flow_noise: 0.7,
+        intake_sound: 1.05,
+        block_sound: 1.0,
+        mechanical_sound: 1.0,
+        cylinder_spread: 0.04,
+        simulation_frequency: 22050
     )
 
     wires wires()
@@ -225,7 +229,7 @@ public node rally_boxer_engine {
         runner_flow_rate: k_carb(300.0),
         runner_length: 12.0 * units.inch,
         idle_flow_rate: k_carb(0.0),
-        idle_throttle_plate_position: 0.9975,
+        idle_throttle_plate_position: 0.9988,
         velocity_decay: 1.0
     )
 
