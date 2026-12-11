@@ -1067,14 +1067,18 @@ const END_Q = new Float64Array(4)
 const FOOT_AT = new Float64Array(6)
 
 /**
- * Samples the highest valid ground elevation (world cells) under a shoe's footprint (heel, ankle, toe tip, and both
- * lateral sole edges) and returns the offset relative to `py` in model-space cells (`(ground - py) / scale`).
+ * Samples the highest valid ground elevation (world cells) along a foot's load-bearing centerline (ankle, midfoot,
+ * and ball/toe base) and returns the offset relative to `py` in model-space cells (`(ground - py) / scale`).
+ *
+ * Sampling the load-bearing arch instead of an inflated outer toe-box hull keeps each shoe grounded on the surface
+ * carrying its weight: an outer toe tip merely grazing an adjacent +1-voxel step no longer hoists the whole foot
+ * 10 cm into midair with a hiked knee (`plaza`), while a foot whose ankle, midfoot, or ball rests on a +1 step rises
+ * cleanly onto it (`lamp`, camber steps) and a heel on an upper tread never sinks when the toes overhang a lower tread.
  */
 function sampleFootGround(
   wm: Float32Array,
   ankle: number,
   toe: number,
-  sole: Float32Array | null,
   px: number, py: number, pz: number,
   cosYaw: number, sinYaw: number,
   scale: number,
@@ -1082,11 +1086,7 @@ function sampleFootGround(
 ): number {
   const ax = wm[ankle * 16 + 12], az = wm[ankle * 16 + 14]
   const tx = toe >= 0 ? wm[toe * 16 + 12] : ax
-  const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.5
-  let dx = tx - ax, dz = tz - az
-  const len = Math.hypot(dx, dz)
-  if (len > 1e-4) { dx /= len; dz /= len } else { dx = 0; dz = -1 }
-  const rx = -dz, rz = dx
+  const tz = toe >= 0 ? wm[toe * 16 + 14] : az - 1.4
 
   let best = -Infinity
   let hits = 0
@@ -1100,18 +1100,8 @@ function sampleFootGround(
     }
   }
   probe(ax, az)
-  if (sole) {
-    for (let k = 0; k < sole.length; k += 2) {
-      const al = sole[k], sd = sole[k + 1]
-      probe(ax + dx * al + rx * sd, az + dz * al + rz * sd)
-    }
-  } else {
-    const mx = 0.5 * (ax + tx), mz = 0.5 * (az + tz)
-    probe(ax - dx * 0.85, az - dz * 0.85)
-    probe(tx + dx * 0.85, tz + dz * 0.85)
-    probe(mx + rx * 0.7, mz + rz * 0.7)
-    probe(mx - rx * 0.7, mz - rz * 0.7)
-  }
+  probe(0.5 * (ax + tx), 0.5 * (az + tz))
+  probe(tx, tz)
   if (!hits) return 0
   return Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (best - py) / scale))
 }
@@ -1222,10 +1212,10 @@ function adjustPose(
       const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
       const dL = p.footGroundL !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundL - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, rig.soleL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legL[2], rig.toeL, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
       const dR = p.footGroundR !== undefined
         ? Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (p.footGroundR - py) / scale))
-        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, rig.soleR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
+        : p.footGround ? sampleFootGround(wm, rig.legR[2], rig.toeR, p.at[0], py, p.at[2], cosYaw, sinYaw, scale, p.footGround) : 0
 
       const ankleLiftL = FOOT_AT[1] - rig.ankleLY
       const ankleLiftR = FOOT_AT[4] - rig.ankleRY
@@ -1308,7 +1298,7 @@ function adjustPose(
         const along = kx * rx + ky * ry + kz * rz
         const px = kx - rx * along, py_ = ky - ry * along, pz = kz - rz * along
         if (Math.hypot(px, py_, pz) < 0.25 || px * fdx + pz * fdz < 0.1) {
-          kx += fdx * 0.5; kz += fdz * 0.5
+          kx = fdx; ky = 0; kz = fdz
         }
         solveTwoBone(asset, wm, inst.localR, legs[k], fx, fy + s, fz, kx, ky, kz, 1, END_Q)
       }
