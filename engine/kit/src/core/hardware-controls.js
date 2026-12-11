@@ -67,12 +67,20 @@ export function bindHardwareRange(input) {
   if (housing.classList.contains('vx-craft-dial')) rotary.plain(housing, on, sync);
   else on(input, 'input', sync);
   const form = input.form;
-  // Reset dispatches its event before the browser restores default input values.
-  const reset = () => queueMicrotask(sync);
+  // Reset dispatches its event before the browser restores default input values, and a
+  // microtask can still run first: wait for a new task.
+  let pending;
+  const reset = () => {
+    clearTimeout(pending);
+    pending = setTimeout(sync);
+  };
   if (form) on(form, 'reset', reset);
   sync();
   return {
     sync,
-    dispose: on.done,
+    dispose() {
+      clearTimeout(pending);
+      on.done();
+    },
   };
 }

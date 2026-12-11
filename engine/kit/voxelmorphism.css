@@ -3378,7 +3378,8 @@ p > span.vx-figure:only-child { display: grid; }
   /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
   .vx-craft-aperture {
     --vx: 2px;
-    --vx-focus: var(--vx-craft-ink);
+    /* The frame is dark in every build, so its focus ring stays light on ceramic too. */
+    --vx-focus: #f5f0e8;
     grid-template-columns: minmax(0, 1fr) 18px;
     gap: 5px;
     padding: 4px;
@@ -3430,9 +3431,12 @@ p > span.vx-figure:only-child { display: grid; }
 
   .vx-craft-key:focus-visible,
   .vx-craft-toggle:has(input:focus-visible) .vx-craft-toggle-slot,
-  .vx-craft-range:has(input:focus-visible) :is(.vx-craft-track, .vx-craft-dial-well),
-  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) {
+  .vx-craft-range:has(input:focus-visible) :is(.vx-craft-track, .vx-craft-dial-well) {
     outline: 2px solid var(--vx-craft-ink);
+    outline-offset: 1px;
+  }
+  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) {
+    outline: 2px solid var(--vx-focus);
     outline-offset: 1px;
   }
   @media (prefers-reduced-motion: reduce) {

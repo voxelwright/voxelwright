@@ -277,6 +277,45 @@ test('the recessed smoked scrub strip lights by segment and tracks native range 
   assert.equal(lit(), 0)
 })
 
+test('a form reset repaints after the default value returns, and never after dispose', async () => {
+  const segments = Array.from({ length: 8 }, () => new ElementStub())
+  const housing = new ElementStub()
+  housing.querySelectorAll = () => segments
+  housing.classList = { contains: () => false }
+  const input = new ElementStub()
+  input.closest = () => housing
+  input.form = new ElementStub()
+  Object.assign(input, { min: '0', max: '10', valueAsNumber: 10 })
+  const binding = bindHardwareRange(input)
+  const position = () => housing.properties.get('--vx-craft-position')
+  const nextTask = () => new Promise((resolve) => setTimeout(resolve, 5))
+  // A browser runs the listener, then its microtasks, and only then restores the default.
+  input.form.dispatchEvent(new Event('reset'))
+  await Promise.resolve()
+  input.valueAsNumber = 5
+  await nextTask()
+  assert.equal(position(), '0.5')
+  input.form.dispatchEvent(new Event('reset'))
+  input.valueAsNumber = 0
+  binding.dispose()
+  await nextTask()
+  assert.equal(position(), '0.5')
+})
+
+test('the aperture focus ring contrasts with its dark frame in every build', () => {
+  const frame = rule('.vx-craft-aperture')
+  const luminance = (hex) => [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0)
+  // A literal, so no enclosure's ink can darken it.
+  const ring = frame.match(/--vx-focus: (#[0-9a-f]{6});/i)?.[1]
+  const back = frame.match(/background: (#[0-9a-f]{6});/i)?.[1]
+  assert.ok(ring && back, 'the frame sets a literal focus colour and background')
+  assert.ok((luminance(ring) + .05) / (luminance(back) + .05) >= 3, `${ring} on ${back}`)
+  assert.match(rule('.vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible)'), /outline: 2px solid var\(--vx-focus\)/)
+})
+
 const names = {
   'tactile-brown': 'Tactile Brown', 'linear-red': 'Linear Red',
   'clicky-blue': 'Clicky Blue', 'silent-thock': 'Silent Thock',
