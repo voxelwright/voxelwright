@@ -256,6 +256,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       sound: () => deps.getEars()?.voice ?? null,
       telemetry: () => alive.telemetry ? { kmh: alive.telemetry.kmh, slip: alive.telemetry.slip, drifting: alive.telemetry.drifting } : null,
       car: () => (alive.riding ? deps.getPlayedHud()?.body() ?? null : null),
+      weather: () => march.rain > 0.25 ? 'rain' : marine.strength > 0.35 ? 'fog' : march.day < 0.25 ? 'night' : 'clear',
       onOpenChange: (isOpen, driving) => {
         me.phoneReading = isOpen && me.on && !driving
       },

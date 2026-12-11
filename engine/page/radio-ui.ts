@@ -70,9 +70,17 @@ export interface RadioPicker {
   dispose(): void
 }
 
+/** The now-playing waveform: fixed bar heights (a sound's silhouette), set moving while the radio plays (#1336). */
+const WAVE_BARS = Array.from({ length: 44 }, (_, i) => {
+  const h = 0.22 + 0.78 * Math.abs(Math.sin(i * 0.61) * Math.cos(i * 0.23 + 0.4))
+  return `<i style="--h:${h.toFixed(2)};--d:${((i * 37) % 9) * 0.07}s"></i>`
+}).join('')
+const EQ_GLYPH = '<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M2 6h1.6v4H2zm3-3h1.6v10H5zm3 2h1.6v6H8zm3-3h1.6v12H11zm3 4h1v4h-1z"/></svg>'
+const POWER_GLYPH = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>'
+
 const STYLE = /* css */ `
 #radio-picker {
-  --rp-accent: #d47245;
+  --rp-accent: var(--vx-vermilion, #ff4f24);
   --rp-bg: #17181c;
   --rp-surface: #212329;
   --rp-surface-hover: #2d2c31;
@@ -515,6 +523,53 @@ const STYLE = /* css */ `
   #radio-picker:has(.rp-body input:is([type="text"], [type="password"]):focus) .rp-now { display: none; }
 }
 
+/* BayOS Radio (#1336): an animated Vermilion waveform, a Vermilion play orb, FM | YouTube as one segmented pill,
+   and the station on air ringed in Vermilion with an equaliser glyph. */
+#radio-picker .rp-wave {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 2px;
+}
+#radio-picker .rp-wave i {
+  flex: 1 1 0;
+  min-width: 1px;
+  height: calc(var(--h, 0.5) * 100%);
+  border-radius: 2px;
+  background: var(--rp-accent);
+  opacity: 0.4;
+  transform-origin: center;
+  transform: scaleY(0.35);
+}
+#radio-picker[data-playing] .rp-wave i { opacity: 1; transform: none; animation: rp-wave 0.9s ease-in-out var(--d, 0s) infinite alternate; }
+@keyframes rp-wave { from { transform: scaleY(1); } to { transform: scaleY(0.35); } }
+#radio-picker .rp-ctrl.play { box-shadow: 0 6px 18px rgb(255 79 36 / 0.35); color: var(--vx-vermilion-ink, #1c0a05); }
+#radio-picker .rp-ctrl:is(.rp-prev, .rp-next) { background: transparent; }
+#radio-picker .rp-vol input[type="range"] { accent-color: var(--rp-accent); }
+#radio-picker .rp-providers { gap: 0; }
+#radio-picker .rp-providers:has(.rp-prov:not([hidden]) ~ .rp-prov:not([hidden])) {
+  margin: 10px 16px 8px;
+  padding: 3px;
+  border-radius: 12px;
+  background: #1c1d21;
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.5);
+}
+#radio-picker .rp-prov { border: 0; border-radius: 9px; background: transparent; }
+#radio-picker .rp-prov.on { background: #f4f1ec; color: #121316; border-color: transparent; }
+#radio-picker .rp-prov .dot { display: none; }
+#radio-picker .rp-item.active {
+  background: color-mix(in srgb, var(--rp-accent) 12%, #1a1b1f);
+  border-color: var(--rp-accent);
+}
+#radio-picker .rp-item.active :is(.rp-item-name, .rp-swatch) { color: var(--rp-accent); }
+#radio-picker .rp-on { display: inline-flex; align-items: center; background: transparent; color: var(--rp-accent); }
+#radio-picker .rp-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#radio-picker .rp-swatch-off { background: transparent; color: var(--rp-muted); }
+@media (prefers-reduced-motion: reduce) { #radio-picker[data-playing] .rp-wave i { animation: none; } }
+html[data-vx-motion="reduce"] #radio-picker[data-playing] .rp-wave i { animation: none; }
+
 /* The same picker becomes a page within the titanium chassis while playing. */
 #radio-picker.rp-docked {
   position: static;
@@ -528,14 +583,27 @@ const STYLE = /* css */ `
   border-radius: 0;
   box-shadow: none;
 }
-#radio-picker.rp-docked .rp-head { padding: 1px 10px 3px; }
-#radio-picker.rp-docked .rp-now { padding: 8px 10px; gap: 7px; grid-template-columns: 38px minmax(0, 1fr); }
+#radio-picker.rp-docked { --rp-bg: #121316; --rp-surface: #1a1b1f; background: var(--rp-bg); }
+#radio-picker.rp-docked .rp-head { padding: 10px 14px 8px; }
+#radio-picker.rp-docked .rp-title { font-size: 20px; white-space: nowrap; }
+#radio-picker.rp-docked .rp-now {
+  margin: 10px 12px 2px;
+  padding: 12px 14px;
+  gap: 8px;
+  grid-template-columns: 38px minmax(0, 1fr);
+  border: 1px solid rgb(255 255 255 / 0.09);
+  border-radius: 16px;
+  background: linear-gradient(180deg, #1e1f24, #16171a);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05);
+}
+#radio-picker.rp-docked .rp-transport { justify-content: center; }
+#radio-picker.rp-docked .rp-ctrl.play { min-width: 48px; height: 48px; }
 #radio-picker.rp-docked .rp-art { width: 38px; height: 38px; border-radius: 9px; }
-#radio-picker.rp-docked .rp-providers { display: flex; padding: 6px 8px; gap: 4px; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+#radio-picker.rp-docked .rp-providers { display: flex; padding: 3px; margin: 10px 12px 6px; gap: 0; overflow-x: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 #radio-picker.rp-docked .rp-prov { flex: 1 0 auto; min-height: 32px; padding: 4px 6px; font-size: 11px; gap: 4px; }
 #radio-picker.rp-docked .rp-prov .dot { width: 5px; height: 5px; }
-#radio-picker.rp-docked .rp-body { padding: 4px 8px 9px; gap: 6px; }
-#radio-picker.rp-docked .rp-item { padding: 6px; gap: 7px; border-radius: 9px; }
+#radio-picker.rp-docked .rp-body { padding: 4px 12px 10px; gap: 6px; }
+#radio-picker.rp-docked .rp-item { padding: 7px 10px; gap: 9px; border-radius: 12px; }
 #radio-picker.rp-docked .rp-item-name { font-size: 12px; }
 #radio-picker.rp-docked .rp-item-right { gap: 3px; }
 #radio-picker.rp-docked .rp-item:not(.active) .rp-tag { display: none; }
@@ -554,7 +622,9 @@ const STYLE = /* css */ `
 [data-panel="phone"].keyboard-up #radio-picker .rp-close { height: 32px; }
 [data-panel="phone"].mobile-drive-dock #radio-picker { overflow-y: auto; overscroll-behavior: contain; }
 [data-panel="phone"].mobile-drive-dock #radio-picker .rp-body { flex: none; overflow: visible; mask-image: none; }
-[data-panel="phone"].mobile-drive-dock #radio-picker .rp-art { display: none; }
+[data-panel="phone"].mobile-drive-dock #radio-picker .rp-art,
+[data-panel="phone"].mobile-drive-dock #radio-picker .rp-wave { display: none; }
+[data-panel="phone"].mobile-drive-dock #radio-picker .rp-now { margin: 4px 6px 0; padding: 6px 8px; }
 [data-panel="phone"].mobile-drive-dock #radio-picker .rp-meta { grid-column: 1 / -1; }
 
 @media (hover: hover) and (pointer: fine) {
@@ -663,6 +733,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
           <div class="rp-track-title"></div>
           <div class="rp-track-artist"></div>
         </div>
+        <div class="rp-wave" aria-hidden="true">${WAVE_BARS}</div>
         <div class="rp-transport">
           <button class="rp-ctrl rp-prev" type="button" aria-label="Previous track or station" title="Previous (,)"><svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M3 3h2v10H3zm10 0L6 8l7 5z"/></svg></button>
           <button class="rp-ctrl play rp-play" type="button" aria-label="Play or pause" title="Play / Pause">&#9654;</button>
@@ -758,6 +829,9 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
       img.src = item.artwork
       img.alt = ''
       sw.append(img)
+    } else if (item.id === 'off') {
+      sw.classList.add('rp-swatch-off')
+      sw.innerHTML = POWER_GLYPH
     } else {
       sw.textContent = item.freq ? item.freq : item.provider === 'youtube' ? 'YT' : item.provider === 'spotify' ? 'SP' : item.provider === 'apple' ? 'AM' : 'FM'
     }
@@ -787,8 +861,12 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     }
     if (isActive) {
       const tag = document.createElement('span')
-      tag.className = 'rp-tag'
-      tag.textContent = '✓ On'
+      tag.className = 'rp-tag rp-on'
+      tag.innerHTML = item.id === 'off' ? '' : EQ_GLYPH
+      const said = document.createElement('span')
+      said.className = 'rp-sr'
+      said.textContent = 'On'
+      tag.append(said)
       right.append(tag)
     } else if (!connected && item.embedUrl) {
       const prevBtn = document.createElement('button')
@@ -876,6 +954,7 @@ export function createRadioPicker(opts: { radio: Radio; input: Input }): RadioPi
     titleEl.title = titleEl.textContent
     artistEl.title = artistEl.textContent
     const playBtn = dialog.querySelector<HTMLButtonElement>('.rp-play')!
+    dialog.toggleAttribute('data-playing', st.playing)
     const verb = st.playing ? 'Pause' : 'Play'
     if (playBtn.getAttribute('aria-label') !== verb) {
       const path = st.playing ? 'M4 3h3v10H4zm5 0h3v10H9z' : 'M5 2l9 6-9 6z'

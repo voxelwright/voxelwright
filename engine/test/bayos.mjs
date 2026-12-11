@@ -1,0 +1,304 @@
+// BayOS, the in-world phone (#1336), checked in Node with no browser and no GPU: which shape it takes on a desk, an
+// upright phone, a phone on its side and while driving; how it stows (swipe, sky tap); the Stow key read from the live
+// binding; the weather line; that every app route exists with its own icon; that no app name or header can break
+// inside a word ("DoorSma / sh" in the Dec 10 landscape drawer); that the sheet and drawer rules match the numbers the
+// code uses; that the combat keys fade under them and come back however the phone closes; and that live ticks write
+// in place. What it looks like is left to the batched GPU look (desktop, 390x844 portrait, 844x390 landscape).
+//
+//   node engine/test/bayos.mjs
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createActions } from '../page/actions.ts'
+import { createDoorSmashApp } from '../page/delivery-ui.ts'
+import { BAYOS_HOME_ORDER, BAYOS_ROUTES, bayosForm, DRAWER_MAX_PX, DRAWER_MIN_PX, DRAWER_SHARE, drawerWidth, isSkyTap, SHEET_SHARE, sfWeatherLine, stowKey, swipeStows } from '../page/phone.ts'
+import { createFixerApp, fixerView } from '../page/police-ui.ts'
+import { createGarageApp } from '../page/garage.ts'
+import { here } from './kit.mjs'
+
+const failures = []
+const check = (what, fn) => {
+  try {
+    fn()
+    console.log(`  ok   ${what}`)
+  } catch (err) {
+    console.log(`  FAIL ${what}: ${(err instanceof Error ? err.message : String(err)).slice(0, 400)}`)
+    failures.push(what)
+  }
+}
+const read = (rel) => readFileSync(join(here, rel), 'utf8')
+const cssOf = (src) => (/const STYLE = \/\* css \*\/ `([\s\S]*?)`\n/.exec(src)?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '')
+const phoneSrc = read('page/phone.ts')
+const phoneCss = cssOf(phoneSrc)
+const dsSrc = read('page/delivery-ui.ts')
+const dsCss = cssOf(dsSrc)
+const policeSrc = read('page/police-ui.ts')
+const radioSrc = read('page/radio-ui.ts')
+const radioCss = cssOf(radioSrc)
+/** The body of the first rule whose selector list matches `sel` exactly (whitespace-insensitive). */
+const rule = (css, sel) => {
+  const norm = (s) => s.replace(/\s+/g, ' ').trim()
+  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (norm(m[1]) === norm(sel)) return m[2]
+  return null
+}
+
+// ── 1. Which shape: desk, sheet, drawer, strip, dock ──
+check('a mouse gets the titanium handset at any size, driving or not', () => {
+  for (const [vw, vh] of [[1280, 720], [1920, 1080], [500, 900]]) for (const driving of [false, true]) {
+    assert.equal(bayosForm({ coarse: false, vw, vh, driving, app: false }), 'desk')
+  }
+})
+check('touch upright on foot is the bottom sheet (no phone inside the phone), home or app', () => {
+  assert.equal(bayosForm({ coarse: true, vw: 390, vh: 844, driving: false, app: false }), 'sheet')
+  assert.equal(bayosForm({ coarse: true, vw: 390, vh: 844, driving: false, app: true }), 'sheet')
+})
+check('touch on its side on foot is the right drawer, home or app', () => {
+  assert.equal(bayosForm({ coarse: true, vw: 844, vh: 390, driving: false, app: false }), 'drawer')
+  assert.equal(bayosForm({ coarse: true, vw: 844, vh: 390, driving: false, app: true }), 'drawer')
+})
+check('driving on its side: the home screen is the top-centre strip, an app goes to the clear dock', () => {
+  assert.equal(bayosForm({ coarse: true, vw: 844, vh: 390, driving: true, app: false }), 'strip')
+  assert.equal(bayosForm({ coarse: true, vw: 844, vh: 390, driving: true, app: true }), 'dock')
+})
+check('driving upright keeps the dock clear of the car (#255)', () => {
+  assert.equal(bayosForm({ coarse: true, vw: 390, vh: 844, driving: true, app: false }), 'dock')
+})
+check('the form follows the state: open on foot, get in, open an app, go home, get out', () => {
+  const seq = [
+    { driving: false, app: false }, { driving: true, app: false }, { driving: true, app: true },
+    { driving: true, app: false }, { driving: false, app: false },
+  ].map((s) => bayosForm({ coarse: true, vw: 844, vh: 390, ...s }))
+  assert.deepEqual(seq, ['drawer', 'strip', 'dock', 'strip', 'drawer'])
+})
+
+// ── 2. Sizes: the CSS uses the numbers the code names ──
+check('the sheet is 76% of what is seen, full width, zoom-corrected', () => {
+  assert.equal(SHEET_SHARE, 0.76)
+  const body = rule(phoneCss, '.form-sheet .ph-chassis')
+  assert.ok(body, 'no .form-sheet .ph-chassis rule')
+  assert.match(body, /width:\s*calc\(100vw \/ var\(--hud-scale, 1\)\)/)
+  assert.match(body, /height:\s*calc\(var\(--ph-seen, calc\(100dvh \/ var\(--hud-scale, 1\)\)\) \* 0\.76\)/)
+  assert.match(rule(phoneCss, '[data-panel="phone"].form-sheet') ?? '', /left:\s*0;[\s\S]*right:\s*0;/)
+})
+check('the sheet drops the second status line and notch, and shows the titanium lip', () => {
+  assert.match(rule(phoneCss, '.form-sheet :is(.ph-status, .ph-notch), .form-sheet .ph-chassis::after') ?? '', /display:\s*none/)
+  assert.match(rule(phoneCss, '.form-sheet .ph-lip') ?? '', /display:\s*flex/)
+})
+check('the drawer is about a third of the width, full height, docked right', () => {
+  assert.equal(DRAWER_SHARE, 0.34)
+  const body = rule(phoneCss, '.form-drawer .ph-chassis')
+  assert.ok(body, 'no .form-drawer .ph-chassis rule')
+  assert.match(body, new RegExp(`width:\\s*clamp\\(${DRAWER_MIN_PX}px, calc\\(34vw \\/ var\\(--hud-scale, 1\\)\\), ${DRAWER_MAX_PX}px\\)`))
+  assert.match(body, /height:\s*var\(--ph-seen/)
+  assert.match(rule(phoneCss, '[data-panel="phone"].form-drawer') ?? '', /top:\s*0;[\s\S]*right:\s*0;[\s\S]*bottom:\s*0;/)
+  // 844x390 (a common phone on its side): the left two thirds stay on the street.
+  const w = drawerWidth(844)
+  assert.ok(w / 844 <= 0.35 && w / 844 >= 0.33, `drawer ${w}px is ${(w / 844 * 100).toFixed(1)}% of 844`)
+  assert.equal(drawerWidth(2000), DRAWER_MAX_PX)
+})
+check('the strip is one row at the top centre, holds no app, and its keys are 44 px targets', () => {
+  const pos = rule(phoneCss, '[data-panel="phone"].form-strip') ?? ''
+  assert.match(pos, /left:\s*50%/)
+  assert.match(pos, /transform:\s*translateX\(-50%\)/)
+  assert.match(pos, /bottom:\s*auto/)
+  assert.match(rule(phoneCss, '.form-strip .ph-chassis') ?? '', /height:\s*60px/)
+  assert.match(rule(phoneCss, '.form-strip .ph-screen') ?? '', /flex-direction:\s*row/)
+  assert.match(phoneCss, /\.form-strip :is\([^)]*\.ph-app-stage[^)]*\)/)
+  assert.match(rule(phoneCss, '.form-strip .ph-app-btn') ?? '', /min-width:\s*44px;\s*min-height:\s*44px/)
+})
+check('no form keeps the desk-only centring or driving offsets', () => {
+  assert.match(phoneCss, /\[data-panel="phone"\]\.form-desk \{ right: 50%; transform: translateX\(50%\); \}/)
+  assert.doesNotMatch(phoneCss, /\[data-panel="phone"\]:not\(\.mobile-drive-dock\) \{ right: 50%/)
+})
+
+// ── 3. Combat keys under the sheet and drawer ──
+check('Shoot, Aim, Jump, Reload and Weapon (the right arc) fade to 0 and take no touch, hit areas too', () => {
+  const on = 'html.phone-open:is([data-phone-form="sheet"], [data-phone-form="drawer"])'
+  assert.match(rule(phoneCss, `${on} #realm .act`) ?? '', /opacity:\s*0 !important/)
+  assert.match(rule(phoneCss, `${on} :is(#realm .act, #realm .act *, #realm .act *::before, #realm .act *::after)`) ?? '', /pointer-events:\s*none !important/)
+  // Keyed on phone-open, which closePhone and destroy both remove, and the form mark goes with it.
+  assert.match(phoneSrc, /const closePhone[\s\S]*?classList\.remove\('phone-open', 'phone-drive-dock'\)[\s\S]*?delete document\.documentElement\.dataset\.phoneForm/)
+  assert.match(phoneSrc, /destroy\(\) \{[\s\S]*?delete document\.documentElement\.dataset\.phoneForm/)
+})
+check('the left thumbstick, minimap and street stay live: nothing outside the right arc is faded', () => {
+  for (const m of phoneCss.matchAll(/html\.phone-open:is\(\[data-phone-form="sheet"\], \[data-phone-form="drawer"\]\) ([^{]+)\{/g)) {
+    assert.match(m[1], /#realm \.act/, `a rule under the sheet reaches beyond the right arc: ${m[1].trim()}`)
+  }
+})
+
+// ── 4. Stowing ──
+check('a swipe stows on distance or a flick, never on a nudge or an upward drag', () => {
+  assert.equal(swipeStows({ distance: 3, speed: 0, size: 640, moved: true }), false)
+  assert.equal(swipeStows({ distance: 30, speed: 0, size: 640, moved: true }), false)
+  assert.equal(swipeStows({ distance: 180, speed: 0, size: 640, moved: true }), true)
+  assert.equal(swipeStows({ distance: 40, speed: 1.4, size: 640, moved: true }), true, 'a flick projects past the threshold')
+  assert.equal(swipeStows({ distance: -80, speed: -1, size: 640, moved: true }), false)
+  assert.equal(swipeStows({ distance: 200, speed: 0, size: 640, moved: false }), false)
+})
+check('a tap on the sky above the sheet stows; a look drag, a long press or a tap on the sheet does not', () => {
+  const sheetTop = 203 // 844 x (1 - 0.76)
+  assert.equal(isSkyTap({ dx: 2, dy: 1, ms: 120, y: 90, sheetTop }), true)
+  assert.equal(isSkyTap({ dx: 40, dy: 3, ms: 120, y: 90, sheetTop }), false)
+  assert.equal(isSkyTap({ dx: 0, dy: 0, ms: 900, y: 90, sheetTop }), false)
+  assert.equal(isSkyTap({ dx: 0, dy: 0, ms: 100, y: 400, sheetTop }), false)
+})
+check('the sky tap is upright only, a listener (not an overlay), and leaves the minimap and keys their taps', () => {
+  assert.match(phoneSrc, /const onSkyDown[\s\S]*?form !== 'sheet'/)
+  assert.match(phoneSrc, /SKY_IGNORE = '[^']*#minimap/)
+  assert.match(phoneSrc, /SKY_IGNORE = '[^']*button/)
+  assert.match(rule(phoneCss, '[data-panel="phone-scrim"]') ?? '', /pointer-events:\s*none/)
+})
+check('the drawer swipes right, the others down, and the strip has no swipe', () => {
+  assert.match(phoneSrc, /const axis = form === 'drawer' \? 'x' : 'y'/)
+  assert.match(phoneSrc, /form === 'strip'\) return/)
+  assert.match(rule(phoneCss, '[data-panel="phone"].form-drawer.open') ?? '', /translate:\s*var\(--ph-drag, 0px\) 0/)
+})
+
+// ── 5. The Stow key reads the live binding ──
+check('Stow names the phone key by keyboard, B by pad on foot, the pad button driving, nothing by touch', () => {
+  const store = new Map()
+  const acts = createActions({ getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) })
+  const k = (device, padMenu) => stowKey(device, { key: acts.glyph('phone', 'keyboard'), pad: acts.glyph('phone', 'pad'), padMenu })
+  assert.equal(k('keys', true), '↑')
+  assert.equal(k('touch', true), '')
+  assert.equal(k('pad', true), 'B')
+  assert.equal(k('pad', false), acts.glyph('phone', 'pad'))
+  assert.ok(acts.rebind('phone', 'KeyP').ok)
+  assert.equal(k('keys', true), 'P', 'a rebind shows at once')
+})
+check('no Stow label is written by hand ([P] or [↑] in the markup)', () => {
+  assert.doesNotMatch(phoneSrc, /Stow \[(?!key\])/)
+  assert.match(phoneSrc, /<span class="ph-stow-key"><\/span>/)
+  assert.match(phoneSrc, /const syncPhoneBinding = \(\) => \{[\s\S]*?syncStowKey\(\)/)
+})
+check('on foot the phone is a pad menu (B backs out to stow); driving, the pad stays play\'s', () => {
+  assert.match(phoneSrc, /panel\.toggleAttribute\('data-pad-menu', isOpen && !opts\.driving\(\)\)/)
+  assert.match(phoneSrc, /panel\.removeAttribute\('data-pad-menu'\)/)
+})
+
+// ── 6. Home screen ──
+check('the weather line reads the world: "San Francisco · 64°F" mid-afternoon, cooler in fog and at night', () => {
+  assert.equal(sfWeatherLine(15, 'clear'), 'San Francisco · 64°F')
+  const t = (h, s) => Number(/(\d+)°F$/.exec(sfWeatherLine(h, s))[1])
+  assert.ok(t(15, 'fog') < t(15, 'clear'))
+  assert.ok(t(4, 'night') < t(15, 'clear'))
+  for (let h = 0; h < 24; h++) assert.ok(t(h, null) >= 52 && t(h, null) <= 64, `${h}:00 is ${t(h, null)}°F`)
+  assert.doesNotMatch(phoneSrc, /64°F'/, 'no fixed temperature written into the page')
+})
+check('the home grid is three columns in BayOS order with Messages\' place kept', () => {
+  assert.match(rule(phoneCss, '.ph-grid') ?? '', /grid-template-columns:\s*repeat\(3, minmax\(0, 1fr\)\)/)
+  assert.deepEqual([...BAYOS_HOME_ORDER], ['doorsmash', 'garage', 'fixer', 'radio', 'map', 'messages'])
+  assert.match(phoneSrc, /slot\.dataset\.slot = 'messages'/)
+})
+check('the status line has one 5G, and the Live Activity pill reads "DoorSmash · On shift · $75"', () => {
+  const status = /<div class="ph-status"[\s\S]*?<\/div>\s*<\/div>/.exec(phoneSrc)?.[0] ?? ''
+  assert.equal((status.match(/5G/g) ?? []).length, 2, 'once shown, once in its label') // `<span>5G</span>` and the aria-label
+  assert.match(phoneSrc, /class="ph-live-title">DoorSmash</)
+  assert.match(phoneSrc, /const sub = live \? `On shift · \$\{text\.slice\(2\)\}` : ''/)
+})
+
+// ── 7. Routes: every app BayOS opens exists, with its own tile ──
+check('every route exists: home, DoorSmash, Valet, Fixer, Radio, Map', () => {
+  assert.deepEqual([...BAYOS_ROUTES], ['home', 'doorsmash', 'garage', 'fixer', 'radio', 'map'])
+  const ctrl = { subscribe: () => () => {} }
+  assert.equal(createDoorSmashApp(ctrl).id, 'doorsmash')
+  assert.equal(createGarageApp({ model: 'sedan', color: 'Red' }, async () => true, () => null, () => []).id, 'garage')
+  assert.equal(createFixerApp({ snapshot: () => ({}), callFixer: () => ({ ok: true, reason: '' }), routeNearestGarage: async () => ({ ok: true }), surrender: () => true }).id, 'fixer')
+  assert.match(phoneSrc, /id: 'radio', name: 'Radio'/)
+  assert.match(phoneSrc, /tiles\.push\(\{ id: 'map', name: 'Map'/)
+})
+check('each app has a bespoke BayOS glyph and tile finish', () => {
+  for (const id of BAYOS_HOME_ORDER) {
+    assert.match(phoneSrc, new RegExp(`\\n  ${id}: solid\\(`), `no glyph for ${id}`)
+    assert.ok(rule(phoneCss, `.ph-app-btn[data-app-id="${id}"] .ph-app-ic`), `no tile for ${id}`)
+  }
+})
+
+// ── 8. Nothing breaks inside a word (the "DoorSma / sh" fault) ──
+/** Rules that let a word break mid-word, or a title that may wrap at all. */
+const wordBreakFaults = (css, sels) => {
+  const out = []
+  for (const sel of sels) {
+    const body = rule(css, sel)
+    if (!body) { out.push(`${sel}: missing`); continue }
+    if (/overflow-wrap:\s*anywhere|word-break:\s*break-all|overflow-wrap:\s*break-word/.test(body)) out.push(`${sel}: breaks inside words`)
+    if (!/white-space:\s*nowrap/.test(body)) out.push(`${sel}: may wrap`)
+  }
+  return out
+}
+check('app names, the DoorSmash brand, tabs and app headers stay one line', () => {
+  assert.deepEqual(wordBreakFaults(phoneCss, ['.ph-app-name', '.ph-live-title', '.ph-foot-btn']), [])
+  assert.deepEqual(wordBreakFaults(dsCss, ['.ds-title', '.ds-stats', '.ds-tab', '.ds-section', '.ds-status', '.ds-pay']), [])
+  assert.match(policeSrc, /\.fixer-app h2 \{[^}]*white-space:nowrap/)
+  assert.match(phoneCss, /\.ph-app-root \.garage h2 \{[^}]*white-space: nowrap/)
+  assert.match(radioCss, /#radio-picker\.rp-docked \.rp-title \{[^}]*white-space: nowrap/)
+  // (Only chat bubbles may break long user text anywhere.)
+  assert.doesNotMatch(phoneCss, /overflow-wrap:\s*anywhere|word-break:\s*break-all/)
+})
+check('the gate fails on the old phone (main before #1336: names broke anywhere in four columns)', () => {
+  const old = '.ph-app-name { max-width: 100%; font-size: 10px; font-weight: 650; text-align: center; overflow-wrap: anywhere; }'
+  assert.deepEqual(wordBreakFaults(old, ['.ph-app-name']), ['.ph-app-name: breaks inside words', '.ph-app-name: may wrap'])
+})
+check('in the 844 px drawer "DoorSmash" fits its column and the DoorSmash header fits its row', () => {
+  // Bold system sans averages ~0.62 em a glyph; a safe over-estimate.
+  const textPx = (s, px, em = 0.62) => s.length * px * em
+  const w = drawerWidth(844)
+  const col = (w - 3 - 32 - 8 - 2 * 8) / 3 // chassis rim, home padding, grid padding, two gaps
+  assert.ok(textPx('DoorSmash', 12) <= col, `"DoorSmash" ~${textPx('DoorSmash', 12).toFixed(0)}px in a ${col.toFixed(0)}px column`)
+  const row = w - 3 - 32 - 10 // rim, header padding, gap
+  const header = textPx('DoorSmash', 21, 0.6) + textPx('★ 4.85 · $75', 17, 0.55)
+  assert.ok(header <= row, `header ~${header.toFixed(0)}px in a ${row.toFixed(0)}px row`)
+})
+
+// ── 9. Fixer ──
+check('Fixer: 0★ is clear with a green LED; wanted lights Vermilion stars and a pulsing LED', () => {
+  const base = { phase: 'clear', stars: 0, cruisers: 0, officers: 0, fixerReady: false, fixerCooldown: 0, fixerDialing: false }
+  const clear = fixerView(base)
+  assert.deepEqual([clear.wanted, clear.stars, clear.led, clear.surrenderDisabled], [false, 0, 'clear', true])
+  assert.match(clear.line, /^0★ CLEAR/)
+  const hot = fixerView({ ...base, phase: 'wanted', stars: 3, cruisers: 5, fixerReady: true })
+  assert.deepEqual([hot.wanted, hot.stars, hot.led, hot.clearDisabled, hot.surrenderDisabled], [true, 3, 'wanted', false, false])
+  assert.equal(hot.line, '3★ WANTED · 5 cruisers')
+  assert.equal(fixerView({ ...base, phase: 'wanted', stars: 5, fixerReady: false }).clearLabel, 'Too hot at 5★ (Respray or Evade)')
+  assert.match(policeSrc, /\.fx-led\[data-state="wanted"\] \{[^}]*animation:fx-led/)
+  assert.match(policeSrc, /prefers-reduced-motion: reduce\) \{ \.fx-led\[data-state="wanted"\] \{ animation:none; \}/)
+  assert.match(policeSrc, /html\[data-vx-motion="reduce"\] \.fx-led\[data-state="wanted"\] \{ animation:none; \}/)
+  assert.match(policeSrc, /class="fx-btn fx-primary" data-act="clear"[\s\S]*data-act="garage"[\s\S]*class="fx-btn fx-danger" data-act="surrender"/)
+})
+
+// ── 10. Live ticks write in place (keyboard and pad focus never drop) ──
+check('DoorSmash\'s tick rewrites the shift line and countdowns in place, never rebuilds', () => {
+  const tick = /onTick\(dt\) \{([\s\S]*?)\n {8}\},\n {8}destroy\(\)/.exec(dsSrc)?.[1] ?? ''
+  assert.ok(tick, 'no onTick found')
+  assert.doesNotMatch(tick, /render\(|replaceChildren|innerHTML/)
+  assert.match(tick, /\.ds-left/)
+})
+check('Fixer\'s tick touches only what changed: no innerHTML, no rebuild', () => {
+  const refresh = /const refresh = \(\) => \{([\s\S]*?)\n {6}\}/.exec(policeSrc.slice(policeSrc.indexOf('export function createFixerApp')))?.[1] ?? ''
+  assert.ok(refresh)
+  assert.doesNotMatch(refresh, /innerHTML|replaceChildren/)
+})
+
+// ── 11. Guardrails ──
+check('chat and text inputs are 16 px or more unconditionally (iOS zooms into smaller)', () => {
+  assert.match(rule(dsCss, '.ds-chat-input') ?? '', /font:\s*500 16px/)
+  assert.match(phoneCss, /\.ph-screen :is\(input:not\(\[type="radio"\], \[type="range"\], \[type="checkbox"\], \[type="color"\]\), textarea\) \{\s*font-size: 16px;/)
+})
+check('motion, transparency and safe areas: the waveform and LED stop, the glass goes solid, the edges respect insets', () => {
+  assert.match(radioCss, /prefers-reduced-motion: reduce\) \{ #radio-picker\[data-playing\] \.rp-wave i \{ animation: none; \} \}/)
+  assert.match(phoneCss, /@media \(prefers-reduced-transparency: reduce\) \{[\s\S]*?\.ph-live \{ background: #2a2628; \}/)
+  assert.match(phoneCss, /\.form-sheet \.ph-homebar \{ height: max\(18px, env\(safe-area-inset-bottom, 0px\)\); \}/)
+  assert.match(phoneCss, /\.form-drawer \.ph-screen \{[^}]*padding-right: env\(safe-area-inset-right, 0px\)/)
+  assert.match(phoneCss, /\[data-panel="phone"\]\.form-strip \{\s*top: calc\(env\(safe-area-inset-top, 0px\) \+ 8px\)/)
+})
+check('one accent: the phone, DoorSmash, Fixer and Radio take Golden Gate Vermilion, focus rings never do', () => {
+  assert.match(phoneCss, /--ph-accent: var\(--vx-vermilion, #ff4f24\)/)
+  assert.match(dsCss, /--ds-accent: var\(--vx-vermilion, #ff4f24\)/)
+  assert.match(policeSrc, /--fx-accent: var\(--vx-vermilion, #ff4f24\)/)
+  assert.match(radioCss, /--rp-accent: var\(--vx-vermilion, #ff4f24\)/)
+  assert.doesNotMatch(phoneCss, /focus-visible[^{]*\{[^}]*outline: 2px solid var\(--ph-accent\)/)
+  assert.doesNotMatch(dsCss, /focus-visible[^{]*\{[^}]*outline: 2px solid var\(--ds-accent\)/)
+})
+
+console.log(failures.length ? `bayos: ${failures.length} failed` : 'bayos: ok')
+process.exit(failures.length ? 1 : 0)

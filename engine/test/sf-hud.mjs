@@ -730,9 +730,13 @@ try {
             // (Whole: under the status line, inside the screen's sides, and its name not cut short with an ellipsis.)
             const btn = c.querySelector('.ph-app-btn'), name = btn?.querySelector('.ph-app-name'), app = btn?.getBoundingClientRect()
             const foot = c.querySelector('.ph-foot')?.getBoundingClientRect(), body = c.querySelector('.ph-body')?.getBoundingClientRect()
-            const whole = !!app && !!foot && !!body && !!name && app.height > 0 && app.bottom <= foot.top + 0.5 && app.top >= body.top - 0.5
+            // (On its side at the home screen BayOS is one row at the top centre, #1336: the foot stands to the apps' right,
+            // and the names are put away for the icons alone.)
+            const strip = !!c.closest('.form-strip')
+            const whole = !!app && !!foot && !!body && !!name && app.height > 0 && app.top >= body.top - 0.5 && app.bottom <= body.bottom + 0.5
               && app.left >= body.left - 0.5 && app.right <= body.right + 0.5 && name.scrollWidth <= name.clientWidth + 0.5
-            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: whole, appBox: app && round(app), foot: foot && Math.round(foot.top) }
+              && (strip ? app.right <= foot.left + 0.5 : app.bottom <= foot.top + 0.5)
+            return { phone: round(r), car: round(car), onCar: meets(r, car), onRoad: meets(r, { ...car, top: car.top - road, bottom: car.top }), app: whole, strip, appBox: app && round(app), foot: foot && Math.round(strip ? foot.left : foot.top) }
           })
           check(Array.isArray(ph.phone) && !ph.onCar && !ph.onRoad, `drive: the phone opened keeps clear of the car and the road just ahead of it (${JSON.stringify(ph)})`)
           check(!!ph.app, `drive: the phone opened shows its first app whole, above its foot (${JSON.stringify(ph)})`)
