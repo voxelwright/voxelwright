@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { inflateRawSync } from 'node:zlib'
 import { assertPageDrawsLooks, bakeGlbToCar, readGlb, writeBakedCar } from '../sf/bake-mesh.mjs'
 import { controlsOf, exposedFaces, FINE_FACES, FINE_PART_CELLS, lookOver, lookWithin } from '../page/living.ts'
-import { HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
+import { HERO_ALL_PARTS, HERO_FLAG_DOUBLE_SIDED, HERO_PART_ID, MAX_HERO_LOD1_TRIANGLES, MAX_HERO_PART_ID } from '../page/hero-limits.mjs'
 import { createHeroFaceCoverer, heroFaceCovered, heroPaintFinish, vehicleHero, mechanicalOwnership } from '../page/hero-vehicle.ts'
 import { coatOf } from '../page/paint.ts'
 import { createStreetAndKept } from '../page/main/street-kept.ts'
@@ -2912,4 +2912,62 @@ test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId in
   } finally {
     globalThis.location = prevLocation
   }
+})
+
+test('a cockpit sub-mesh front door card swings on the exterior hinge and leaves with its panel (#1409)', async () => {
+  const { heroDoorFLPivot } = await import('../page/hero-mesh.ts')
+  const { heroSubMeshInstances, invertAffine4 } = await import('../page/hero-vehicle.ts')
+  const P = HERO_PART_ID
+  const meshOf = (...parts) => {
+    const vertices = new Uint8Array(20 * 8 * parts.length)
+    parts.forEach((part, k) => { for (let v = 0; v < 8; v++) vertices[(k * 8 + v) * 20 + 19] = part })
+    return { vertices }
+  }
+  const size = [184, 60, 80]
+  // The exterior's pivot reaches a mesh that carries a DOOR_FL card; a mesh without one (legacy cockpit) stays unhinged.
+  const exact = [110.5, 20, 4]
+  assert.deepEqual(heroDoorFLPivot(meshOf(P.COCKPIT, P.DOOR_FL, P.DOOR_FR), size, false, false, exact), exact, 'card mesh turns on the exact exterior hinge')
+  assert.equal(heroDoorFLPivot(meshOf(P.COCKPIT), size, false, false, exact), null, 'a legacy cockpit with no door card never rotates')
+  assert.equal(heroDoorFLPivot(meshOf(P.COCKPIT, P.DOOR_FR), size, false, false, exact), null, 'a lone DOOR_FR card never rotates (only the driver door opens)')
+  assert.notEqual(heroDoorFLPivot(meshOf(P.DOOR_FL), size, false, false), null, 'no exact pivot: the mesh keeps its own bounds-derived pivot')
+  // Affine inverse.
+  const t = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 7, -3, 5, 1]
+  const inv = invertAffine4(t)
+  assert.deepEqual([inv[0] * 7 + inv[12], inv[5] * -3 + inv[13], inv[10] * 5 + inv[14]], [0, 0, 0], 'inverse maps the translation back to the origin')
+  assert.equal(invertAffine4(new Array(16).fill(0)), null)
+
+  const released = []
+  const skin = (id, extra = {}) => ({ id, release: () => released.push(id), ...extra })
+  const hinge = [110.5, 20, 4]
+  const sub = (slot, transform) => ({ sub: { slot, id: slot, visibility: 'always', ...(transform ? { transform } : {}) }, skin: skin(slot) })
+  const subs = [sub('cockpit', [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 0, -2, 1]), sub('boltOn')]
+  const piece = (more = {}, hero = {}) => ({
+    cell: 0.25, rot: [0, 0, 0, 1], pos: [100, 10, 100], born: { com: [0, 0, 0], size: [10, 10, 10] },
+    deform: { impactCount: 0 },
+    hero: { skin: skin('body', { doorFLHinge: (fz, fn) => (fz === false && fn === false ? hinge : null) }), subs, original: {}, front: 0, planes: [], tint: [1, 0, 0, 1], partMask: HERO_ALL_PARTS, ...hero },
+    ...more,
+  })
+  const at = (p) => heroSubMeshInstances(p, [0, 0, 0], { eye: [100, 10, 101] })
+  const byId = (list, id) => list.find((i) => i.skin.id === id)
+
+  const open = at(piece({ doorFL: 0.8 }))
+  assert.deepEqual(byId(open, 'cockpit').doorFLHinge, [100.5, 20, 6], 'the exterior hinge, through the inverse of the sub transform, in cockpit rest cells')
+  assert.equal(byId(open, 'cockpit').doorFLOpen, 0.8, 'the cockpit turns by the exterior angle')
+  assert.equal(byId(open, 'boltOn').doorFLHinge, undefined, 'an independent accessory keeps its own behaviour')
+  assert.equal(byId(open, 'boltOn').partMask, HERO_ALL_PARTS)
+  assert.equal(byId(open, 'cockpit').partMask, HERO_ALL_PARTS, 'door still on: every card shows')
+  assert.equal(byId(at(piece({})), 'cockpit').doorFLHinge, undefined, 'door closed: no override')
+  assert.equal(byId(at(piece({ doorFL: 0.8 }, { skin: skin('body') })), 'cockpit').doorFLHinge, undefined, 'skin with no DOOR_FL: no override, legacy path')
+
+  const gone = (...bits) => (HERO_ALL_PARTS & ~bits.reduce((m, b) => m | (1 << b), 0)) >>> 0
+  const fl = at(piece({ doorFL: 0 }, { partMask: gone(P.DOOR_FL) }))
+  assert.equal(byId(fl, 'cockpit').partMask, gone(P.DOOR_FL), 'a detached driver panel drops its card, keeps the passenger card')
+  const fr = at(piece({}, { partMask: gone(P.DOOR_FR) }))
+  assert.equal(byId(fr, 'cockpit').partMask, gone(P.DOOR_FR), 'a detached passenger panel drops its card, keeps the driver card')
+  const both = at(piece({}, { partMask: gone(P.DOOR_FL, P.DOOR_FR, P.HOOD) }))
+  assert.equal(byId(both, 'cockpit').partMask, gone(P.DOOR_FL, P.DOOR_FR), 'both cards go with both panels; COCKPIT parts stay')
+  assert.equal(byId(both, 'cockpit').partMask & (1 << P.COCKPIT), 1 << P.COCKPIT)
+  const rear = at(piece({}, { partMask: gone(P.DOOR_RL) }))
+  assert.equal(byId(rear, 'cockpit').partMask, HERO_ALL_PARTS, 'a rear door leaving never touches the cockpit')
+  assert.equal(byId(both, 'boltOn').partMask, HERO_ALL_PARTS, 'accessories keep every part')
 })
