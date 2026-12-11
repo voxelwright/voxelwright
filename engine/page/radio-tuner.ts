@@ -1448,6 +1448,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     const isFootKey = !driving && actions.matches('radioNext', code)
 
     if (isDriveKey || isFootKey) {
+      // A press with no release (the pad's X) cannot be told from a hold: leave it to the caller, which opens the full picker.
+      if ((e as { readonly keydownOnly?: boolean } | undefined)?.keydownOnly) return false
       if (e?.shiftKey) {
         if (!e?.repeat) {
           cancelPendingKey()

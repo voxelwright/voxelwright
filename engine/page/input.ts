@@ -506,6 +506,8 @@ export function input(
   const dispatchKey = (code: string) => {
     if (top()?.text) return
     const synth = typeof KeyboardEvent === 'function' ? new KeyboardEvent('keydown', { code }) : ({ code, preventDefault() {} } as unknown as KeyboardEvent)
+    // A pad button or an on-screen key: no release follows, so nothing may wait for one (#1383).
+    Object.defineProperty(synth, 'keydownOnly', { value: true })
     if (!top()?.every && !still() && runAlways(code, synth)) return
     each((m) => m.key?.(code, synth))
   }
