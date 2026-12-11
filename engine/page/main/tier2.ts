@@ -198,6 +198,8 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const recoveryBusy = () => Boolean(recovery?.busy || recovery?.facilityPending)
   const racingNow = () => alive.race.keep || (racingBoot?.racing?.state ?? 'idle') !== 'idle'
   const playerHealth = new PlayerHealth((death) => {
+    // (The weapon wheel goes as it was on a death, and the world's pace with it, #1330.)
+    localUi?.playedHud?.choose(false)
     recovery?.onDeath(death)
     playFeat?.interiors?.exit()
   }, () => !recovery || recoveryBusy() || policeOutcome() || racingNow() || getPodiumActive() ||

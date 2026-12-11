@@ -43,6 +43,7 @@ import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PlayHud } from '../play-hud.ts'
+import { wheelTimeScale } from '../radial.ts'
 import { isPoliceSeed } from '../police.ts'
 import type { Puffs } from '../puffs.ts'
 import type { BONE as BONE_VAL, RAGDOLL_MODE as RAGDOLL_MODE_VAL } from '../ragdoll-bridge.ts'
@@ -334,9 +335,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let moverHanging = 0
   /**
    * How fast the world goes: its own pace (a shared world's), times the spells', times a race's Zone (features/racing.ts
-   * `timeScale`). The one product every clock of the world reads; the racing mix hears the Zone from it alone.
+   * `timeScale`), times the weapon wheel's slow motion while it is open alone (radial.ts `wheelTimeScale`, #1330: read
+   * from the wheel's state each frame, so every way it closes is back at 1x at once; a shared world never slows). The
+   * one product every clock of the world reads; the racing mix hears the Zone from it alone.
    */
-  const worldPace = () => (isMenuPaused() ? 0 : tempo.rate * spellRate * (getRacing()?.timeScale ?? 1))
+  const worldPace = () => (isMenuPaused() ? 0 : tempo.rate * spellRate * (getRacing()?.timeScale ?? 1) * wheelTimeScale({ open: Boolean(getPlayedHud()?.choosing), shared: far !== null }))
   /** T went down for time while the hands held nothing to throw (hands.ts takes T then): held, time is wound back. */
   let timeKey = false
   /** Whoever waits for a ragdoll's id, and for a cut's answer, in the order asked. */
