@@ -2,7 +2,7 @@
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, NIGHT_LIFT, NIGHT_LIFT_FALLOFF, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
-import { HERO_NIGHT_GLOW, HERO_NIGHT_LIFT, HERO_NIGHT_NO_PROBE, NIGHT_GLOW, NIGHT_GLOW_PALE, STYLE_C } from './style.ts'
+import { HERO_NIGHT_GLOW, HERO_NIGHT_LIFT, HERO_NIGHT_NO_GI, HERO_NIGHT_NO_PROBE, NIGHT_GLOW, NIGHT_GLOW_PALE, STYLE_C } from './style.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
@@ -17,7 +17,8 @@ import { DEVICE } from './bay.ts'
 
 export const HERO_INSTANCE_BYTES = 832
 export const HERO_SHADOW_BYTES = 624
-export const HERO_VIEW_BYTES = 272
+// Style C adds one vec4f to the view (`night`, #1117 round 5: x is 1 where the frame draws voxel GI, 0 where it does not).
+export const HERO_VIEW_BYTES = STYLE_C ? 288 : 272
 export const HERO_CUT_CORE = 7
 import { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
 export { HERO_SOOT, patrolPulseMask } from './hero-constants.ts'
@@ -1931,7 +1932,7 @@ ${HERO_SUBROLE_WGSL}
 struct View {
   vp: mat4x4f, prevVP: mat4x4f, jitterSize: vec4f, eye: vec4f,
   sun: vec4f, sunColour: vec4f, ambient: vec4f, tubeAnchor: vec4f, skySunExposure: vec4f,
-  envProbe: vec4f, localLampFrame: vec4f,
+  envProbe: vec4f, localLampFrame: vec4f,${STYLE_C ? ' night: vec4f,' : ''}
 }
 struct Instance {
   worldMat: mat4x4f, prevWorldMat: mat4x4f, planes: array<vec4f,4>,
@@ -3469,7 +3470,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
     let nightA = dot(max(baseCol, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
     let nightK = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
     let nightAmb = vec3f(${NIGHT_LIFT.map((v) => (v * HERO_NIGHT_LIFT).toFixed(4)).join(', ')}) + vec3f(${NIGHT_GLOW.map((v) => (v * HERO_NIGHT_GLOW).toFixed(4)).join(', ')}) * ((1.0 - clamp(n.y, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightA)));
-    amb += nightAmb * (nightK * nightK * studio * select(${HERO_NIGHT_NO_PROBE.toFixed(2)}, 1.0, view.envProbe.x > 0.01) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightA * nightA));
+    // Round 5: HERO_NIGHT_NO_GI times it where the frame draws no voxel GI (view.night.x 0, the Medium preset and below).
+    amb += nightAmb * (nightK * nightK * studio * select(${HERO_NIGHT_NO_PROBE.toFixed(2)}, 1.0, view.envProbe.x > 0.01) * select(${HERO_NIGHT_NO_GI.toFixed(2)}, 1.0, view.night.x > 0.5) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightA * nightA));
   }` : ''}
   if ((obj.sizeMode.w & ${HAS_ALBEDO_ATLAS}u) != 0u && in.tags.x != CUT_CORE) {
     // Indoor fill for textured cockpit / bay assemblies: neutral, a little dimmer than the open sky.
@@ -4999,6 +5001,8 @@ export interface HeroView {
     readonly softboxGain?: number
   }
   readonly lighting?: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer; readonly reflected?: boolean }
+  /** False where the frame draws no voxel GI (Style C's night fill, #1117 round 5); unset is on, as on the workbench. */
+  readonly giActive?: boolean
 }
 export interface HeroTarget {
   readonly width: number
@@ -6177,6 +6181,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       }
       const llo = view.localLightOffset ?? ZERO_V3_LOCAL
       viewWords[64] = llo[0]; viewWords[65] = llo[1]; viewWords[66] = llo[2]; viewWords[67] = view.lampPhases ?? patrolPulseMask(0)
+      if (STYLE_C) { viewWords[68] = view.giActive === false ? 0 : 1; viewWords[69] = 0; viewWords[70] = 0; viewWords[71] = 0 }
       device.queue.writeBuffer(slot.view,0,viewWords)
       const vGlobals = view.lighting?.globals ?? dummyGlobals
       const vSunMap = view.lighting && !view.lighting.reflected ? view.lighting.sunMap : dummySunView

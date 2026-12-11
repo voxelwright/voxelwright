@@ -1324,7 +1324,10 @@ struct WindowGlow { power: f32, tint: vec3f }
 fn litWindow(fine: vec3i) -> f32 {
   let w = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 23u);
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
-}
+}${STYLE_C ? `
+// Style C rain night (#1117 round 5, style.ts NIGHT_RAIN_SPILL): how much a lit room behind this brick throws onto it, by
+// litWindow's rooms (1.6 m by one 3 m storey), strongest at the windows' height and none by the floor slabs.
+fn rainSpill(fine: vec3i) -> f32 { let fy = f32(((fine.y % 30) + 30) % 30); return litWindow(fine) * smoothstep(3.0, 9.0, fy) * (1.0 - smoothstep(22.0, 29.0, fy)); }` : ''}
 // Coherent per-window night lighting (#352): bay.rs encodes procedural window states in GLASS colour
 // indices 248..255 so every cell of a window shares one on/off state and warmth without world-grid cuts.
 ${STYLE_C ? warmWindowWgsl('windowGlow', 'WindowGlow') : 'fn windowGlow'}(ci: u32, fine: vec3i) -> WindowGlow {
@@ -1767,9 +1770,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     skyShIrr = vec4f(shToned, shMix);
   }
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
-  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)))};
+  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
   ` : ''}${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
-  giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = 0.0;' : ''}
+  giOverride = vec4f(0.0);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   skyShIrr = vec4f(0.0);
   ${probe ? 'probeDiffuse = vec3f(col); probeClearcoat = vec3f(0.0); probeCoatFactor = 0.0; probeEnv = vec3f(0.0); probeRoughVal = surfRough;' : ''}
   if (USE_WATER_CAUSTICS && stuff != 5u && stuff != 15u && (g.flags & (4u | 8u | 16u | 32u)) == 0u) {

@@ -2632,9 +2632,10 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   let isSign = stuff == 15u && ci != 46u;
   let surfRough = select(m.rough, min(m.rough, 0.22), (hit.kind & 128u) != 0u);
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
-  ${STYLE_C ? `// Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree.
-  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)))};
-  ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = 0.0;' : ''}
+  ${STYLE_C ? `// Style C street glow (#1117 round 4), as the march's own cells take it, so a wall and its reflection agree; the rain
+  // night's lit-room spill (round 5) at its mean over the rooms (about 0.29 of them lit, at 0.68 on average, over 0.7 of the storey).
+  nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), '0.14')};
+  ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
     if (isSign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }

@@ -113,6 +113,18 @@ check('night-only looks are gated on the night weight, so dusk keeps today\'s la
   assert.match(readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8'), /const froxelNight = STYLE_C \? nightWeight\(march\.day\) : 0/, 'the froxel fog\'s cobalt night ambient follows the night weight, so dusk keeps today\'s')
 })
 
+check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off fill follows the frame\'s GI, so the clear night keeps round 4 (#1117 round 5)', () => {
+  const march = readFileSync(join(here, 'page/march.ts'), 'utf8')
+  assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain\) \+ nightGlowW\.y \* rain\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount')
+  for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL', 'HERO_NIGHT_NO_GI']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
+  const hero = readFileSync(join(here, 'page/hero-mesh.ts'), 'utf8')
+  assert.match(hero, /export const HERO_VIEW_BYTES = STYLE_C \? 288 : 272/, 'the view grows by exactly the Style C `night` vec4f')
+  assert.match(hero, /localLampFrame: vec4f,\$\{STYLE_C \? ' night: vec4f,' : ''\}/, 'the `night` vec4f is the view\'s last field, under Style C only')
+  assert.match(hero, /viewWords\[68\] = view\.giActive === false \? 0 : 1/, 'GI counts as on unless a caller says it is off (workbench and podium keep today\'s car)')
+  assert.match(hero, /select\(\$\{HERO_NIGHT_NO_GI\.toFixed\(2\)\}, 1\.0, view\.night\.x > 0\.5\)/, 'the GI-off boost fires only where the frame says GI is off')
+  assert.match(readFileSync(join(here, 'page/main/frame-overlays.ts'), 'utf8'), /heroViewScratch\.giActive = giActive/, 'the street car takes the frame\'s GI state')
+})
+
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
   const out = styleMod.makeSkyControlsScratch()
   const off = styleMod.DEFAULT_SKY_CONTROLS, c = styleMod.STYLE_C_SKY_CONTROLS

@@ -503,6 +503,15 @@ if (has('self-check')) {
     if (!giOff.some((f) => f.includes('flank')) || !giOff.some((f) => f.includes('lavender'))) bad.push('round 3\'s Medium (GI off) frame should fail its flank (8.2) and lavender walls (0.359)')
     if (judgeNightGiOff({ neutralShare: 0.137, patches: { flank: 85.1, pool: 121.7, wall: 92.4 } }, { paintShare: 0.41, paintSpread: 2.81, lavenderShare: 0.068, poolRedOverBlue: 1.21 }).length) bad.push('NR-01 should pass the GI-off judge')
   }
+  // Round 4 on the ROG Ally (eb8223dfe, Wave 6B-1): the clear night at Ultra passed; the rain night's upper red brick was a
+  // flat dark plane and Medium's car flank stayed dark. The passing clear night must keep passing.
+  {
+    if (judgeNightPatches({ road: 40.5, facade: 51.4, flank: 29.7, pool: 88.6 }).length || judgeNightLook({ paintSpread: 1.93, lavenderShare: 0.025, poolRedOverBlue: 1.309 }).length) bad.push('round 4\'s clear night at Ultra should pass')
+    const rain = judgeNightPatches({ road: 45.2, facade: 25, flank: 30.5 })
+    if (rain.length !== 1 || !rain[0].includes('facade')) bad.push('round 4\'s rain night at Ultra should fail its crushed upper facade (25) and nothing else')
+    for (const spread of [1.49, 1.55]) if (!judgeNightLook({ paintSpread: spread, lavenderShare: 0.006 }).some((f) => f.includes('flat facade'))) bad.push(`round 4's flat rain facade (${spread}) should fail`)
+    for (const flank of [20.4, 26]) if (!judgeNightGiOff({ neutralShare: 0.034, patches: { flank } }, {}).some((f) => f.includes('flank'))) bad.push(`round 4's Medium (GI off) flank (${flank}) should fail`)
+  }
   console.log(bad.length ? `style-c-sky --self-check FAILED: ${bad.join('; ')}` : 'style-c-sky --self-check: ok (plates pass, main and a dark sky fail)')
   process.exit(bad.length ? 1 : 0)
 }

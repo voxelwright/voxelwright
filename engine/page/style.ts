@@ -359,9 +359,30 @@ export const NIGHT_GLOW_TO_M = 16
 export const NIGHT_GLOW_EYE_M = 2
 export const NIGHT_GLOW_PALE = [0.3, 0.5] as const
 export const NIGHT_GLOW_FADE_M = [240, 360] as const
-/** WGSL expression: the street glow's weight (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the metre. */
-export const nightGlowAtWgsl = (p: string, cellsPerM: number): string =>
-  `(1.0 - smoothstep(${NIGHT_GLOW_FROM_M.toFixed(1)}, ${NIGHT_GLOW_TO_M.toFixed(1)}, (${p}.y - g.eye.y) / ${cellsPerM.toFixed(1)} + ${NIGHT_GLOW_EYE_M.toFixed(1)})) * (1.0 - smoothstep(${(NIGHT_GLOW_FADE_M[0] * cellsPerM).toFixed(1)}, ${(NIGHT_GLOW_FADE_M[1] * cellsPerM).toFixed(1)}, length(${p} - g.eye)))`
+/**
+ * Style C rain night on painted walls (#1117 round 5). On the Ally (Wave 6B-1) the rain night's tall red brick wall fell from
+ * the lit shop fronts to one flat dark plane above the lamps (upper brick luma 25 against the floor of 32, red paint p90/p10
+ * 1.49 at Ultra and 1.55 at Medium against 1.9): the cobalt lift and fill give red brick little (it reflects red), and the
+ * lit rooms threw nothing onto the brick about their windows. In rain, by the rain amount (`g.weather.x`) and only at night,
+ * on the same walls and paint the street glow reaches:
+ *  - the street glow on the lower storeys is (1 + NIGHT_RAIN_GLOW x rain) of the clear night's: the wet street and the
+ *    rain haze throw the shop fronts' light up the wall, so the lower storeys stand well clear of the upper ones;
+ *  - every storey takes NIGHT_RAIN_FLOOR of the glow, warm, so the upper brick reads as brick rather than a black plane;
+ *  - brick beside a lit room takes NIGHT_RAIN_SPILL more (the march's `litWindow` rooms, 1.6 m by one 3 m storey, strongest
+ *    at the windows' height), so the upper storeys are lit and dark by room, not one even value.
+ * The clear night (rain 0) and every daytime frame take none of it.
+ */
+export const NIGHT_RAIN_GLOW = 6.0
+export const NIGHT_RAIN_FLOOR = 1.0
+export const NIGHT_RAIN_SPILL = 1.6
+/**
+ * WGSL expression: the street glow's weights (`nightGlowW`) at point `p` of the march, whose cells are `cellsPerM` to the
+ * metre: x, the clear night's band (full on the lower storeys, gone up high), y, the rain night's floor and lit-room spill at
+ * every height (`spill`, a WGSL expression in 0..1 for the room behind the brick, or '0.0' where rooms are not known). Both
+ * fade out with distance before the far model.
+ */
+export const nightGlowAtWgsl = (p: string, cellsPerM: number, spill = '0.0'): string =>
+  `vec2f(1.0 - smoothstep(${NIGHT_GLOW_FROM_M.toFixed(1)}, ${NIGHT_GLOW_TO_M.toFixed(1)}, (${p}.y - g.eye.y) / ${cellsPerM.toFixed(1)} + ${NIGHT_GLOW_EYE_M.toFixed(1)}), ${NIGHT_RAIN_FLOOR.toFixed(2)} + ${NIGHT_RAIN_SPILL.toFixed(2)} * (${spill})) * (1.0 - smoothstep(${(NIGHT_GLOW_FADE_M[0] * cellsPerM).toFixed(1)}, ${(NIGHT_GLOW_FADE_M[1] * cellsPerM).toFixed(1)}, length(${p} - g.eye)))`
 /**
  * Style C night fill on the mesh car (hero-mesh.ts, #1117 round 4): its ambient is the sky fill alone (no GI and no night
  * lift), so dimming the fill for the walls would darken its flank (26 on the Ally at Ultra, 8 at Medium). It takes this share
@@ -379,6 +400,14 @@ export const FROXEL_NIGHT_GROUND = [0.05, 0.075, 0.17] as const
 /** The share of the street glow the mesh car takes: at the walls' full glow a blue car's flank read 43 against the plates' 33. */
 export const HERO_NIGHT_GLOW = 0.5
 export const HERO_NIGHT_NO_PROBE = 1.6
+/**
+ * The mesh car's night fill where the frame draws no voxel GI (the Medium preset and below, #1117 round 5). Every preset has a
+ * street probe, so HERO_NIGHT_NO_PROBE never fired there: on the Ally the Medium flank read 20.4 (clear) and 26 (rain) against
+ * Ultra's 29.7 and 30.5 and the floor of 28. The night fill is most of a night flank, so it takes this much more without GI;
+ * it stacks with HERO_NIGHT_NO_PROBE. The flag reaches the shader as `view.night.x` (1 GI on, 0 off; on by default, so the
+ * workbench and podium keep today's car).
+ */
+export const HERO_NIGHT_NO_GI = 2.6
 /** The share of its own surface shading (reflected sky, night fill, street lamps) a lit pane keeps at full night. */
 export const LIT_PANE_SURFACE = 0.12
 /**

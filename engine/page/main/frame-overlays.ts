@@ -147,6 +147,7 @@ interface MutableHeroView {
     localLights: GPUBuffer
     reflected: boolean
   }
+  giActive: boolean
 }
 
 interface MutableHeroTarget {
@@ -450,6 +451,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sky: undefined,
     envProbe: undefined,
     lighting: heroLightingScratch,
+    giActive: true,
   }
   const heroTargetScratch: MutableHeroTarget = {
     width: 0,
@@ -751,6 +753,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         dayFade,
         physSun,
         skyLutActive,
+        giActive,
         skyExposure,
         aerialStrength,
         shownDirect,
@@ -1077,6 +1080,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
 
         heroViewScratch.lampPhases = lampPhases
+        heroViewScratch.giActive = giActive
         heroViewScratch.sunColour = march.overlaySun
         heroViewScratch.ambient = march.overlayAmbient
         heroViewScratch.clipBelowY = reflected ? march.tubeLights.stageCenter[1] - oy : undefined
