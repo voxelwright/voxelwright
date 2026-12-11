@@ -1130,7 +1130,9 @@ export class World {
       const idx = prunedIndices[i]
       const prev = this.edits[idx]
       this.edits[idx] = { words: PRUNED_WORDS, box: prev.box }
-      releaseOwnedEditWords(prev)
+      // `newest` is the edit this very `edit()` call was given: its caller still hands the words on (the core, the
+      // walker), so they are left to the collector instead of detached.
+      if (prev !== newest) releaseOwnedEditWords(prev)
     }
     // Splice retired raw edit references out of overlapping `reach` columns in place (zero re-merge storms):
     // already-merged `ownedReachBytes` summaries do not reference retired raw `Int32Array`s and stay intact (#544).

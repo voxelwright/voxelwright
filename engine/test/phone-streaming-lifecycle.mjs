@@ -1149,6 +1149,22 @@ console.log('\n7. World transient edit compaction (w_edits bounded), retired buf
     check(since.length === 1 && since[0] === perm3 && world.editCount === seqBeforeRetire + 1,
       `editsSince() still tracks new edits after compaction (since=${since.length}, editCount=${world.editCount})`)
     world.close?.()
+
+    // Over budget, a distant edit can be pruned by its own `edit()` call, and the caller (`change()` in
+    // physics-bridge.ts) still hands those words to the core afterwards: they must not be detached.
+    const tight = new World(device, { grid: [4, 4, 4], levels: 1, poolWords: 512, workers: 1, maxEditsBytes: 40 })
+    tight.update([0, 0, 0])
+    const older = rows([20_000, 20_001, 10, 10, 8], [20_000, 10, 10, 20_001, 11, 11])
+    const olderBuffer = older.words.buffer
+    tight.edit(older)
+    const mine = rows([20_010, 20_011, 10, 10, 8], [20_010, 10, 10, 20_011, 11, 11])
+    const length = mine.words.length
+    tight.edit(mine)
+    check(tight.done()[1] !== mine && olderBuffer.byteLength === 0,
+      `over-budget distant edits are pruned and older words released (older=${olderBuffer.byteLength} B)`)
+    check(mine.words.length === length,
+      `edit() leaves the caller's words attached when it prunes that same edit (${mine.words.length}/${length} words)`)
+    tight.close?.()
   } finally {
     setBudgetTier('phone')
     globalThis.Worker = prevWorker
