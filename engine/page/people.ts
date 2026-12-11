@@ -281,6 +281,11 @@ export interface Person {
   vaulting?: { readonly t: number; readonly duration: number }
   /** Active prone get-up recovery progress after a knockdown (`person.ts`). */
   gettingUp?: { readonly t: number; readonly duration: number }
+  /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */
+  footGround?: ((x: number, z: number, refY?: number) => number) | null
+  /** Optional explicit ground elevation (world cells) under the left and right feet (#1078). */
+  footGroundL?: number
+  footGroundR?: number
 }
 
 /** A move under way: how far in (seconds), and what it is aimed at. */
@@ -1587,6 +1592,8 @@ export interface People {
   readonly drawn: { people: number; boxes: number; figures: number; hidden: number; ms: number }
   /** Optional skinned character renderer (`characters.ts`) attached lazily when player/NPC avatars are used. */
   characters?: CharacterRenderer | null
+  /** Optional ground sampler `(x, z, refY) -> feetY` (world cells) for per-foot skinned grounding (#1078). */
+  footGround?: ((x: number, z: number, refY?: number) => number) | null
   /** While the player's own character is still loading (#1059), their voxel figure is not drawn, so it never shows for a moment and swaps. */
   hideOwn?: boolean
   /** True when at least one skinned character was prepared for the current frame (for TSR aux normal/albedo pass). */
@@ -1804,6 +1811,7 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
     from: [],
     drawn,
     characters: null,
+    footGround: null,
     get hasSkinned() { return preparedSkinned },
     prepare(to, view, seconds, skipGroundDecal = false, temporal) {
       drawnWeapons.length = 0
@@ -1871,7 +1879,10 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
         // their right-hand props, ground shadow, dynamic sun shadow caster, and nameplate.
         // Someone with a character the renderer leaves out this frame (range, crowd budget, still loading) is not drawn
         // at all, shadow, name and all: never as the voxel figure (#1097).
+        const hadFootGround = p.footGround !== undefined
+        if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = self.footGround
         const placed = chars ? chars.claim(p, off) : 'figure'
+        if (!hadFootGround && self.footGround) (p as { footGround?: typeof self.footGround }).footGround = undefined
         if (placed === 'hidden') { drawn.hidden++; continue }
         const claimedBySkinned = placed === 'skinned'
         const boxBefore = n / EACH
