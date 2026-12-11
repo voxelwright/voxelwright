@@ -104,7 +104,7 @@ The core and the page choose a level by the same rule, `least_step` in [bay.rs](
 
 The distant mesh describes broad relief. Marin's streamed terrain resolution and the lidar tree shapes on Twin Peaks come from the release assets. Improving Twin Peaks for a postcard requires rebaking the affected crown and terrain data and restocking the far tiles. The full Bay bake is needed only if the upstream near-tree representation changes across the city.
 
-Run `node engine/test/far-bay-horizon.mjs` to check the terrain rays without a GPU. On a GPU host, run `node engine/test/far-bay-horizon.mjs --gpu --dist PATH --shots DIR` against a current SF build. The frame check uses 8 levels and an 8 × 8 × 8 grid to reproduce the sea cutoff. It reads the water and shore at noon and midnight from (53200, 400, 66600) metres, yaw 70°, pitch −5°, roll 0°, and vertical field of view 22°. Point `--dist` at a build from before the change to check the regression detector.
+Run `node engine/test/far-bay-horizon.mjs` to check the terrain rays without a GPU. On a GPU host, run `node engine/test/far-bay-horizon.mjs --gpu --dist PATH --shots DIR` against a current SF build. The frame check uses 8 levels and an 8 × 8 × 8 grid to reproduce the sea cutoff. It waits for the SF loading overlay to dismiss, hides DOM HUD overlays, and reads the open-Bay water and East Bay shore at noon, midnight, and fog (`0.55`) from (52600, 400, 61500) metres, yaw 53°, pitch −5°, roll 0°, and vertical field of view 22°. Point `--dist` at a build from before the change to check the regression detector.
 
 ## What a reader checks
 

@@ -1,5 +1,5 @@
 // #762. The default checks the shipped mesh and shader without a browser.
-// --gpu reads the SF frame and far depth at the same downtown camera at noon and night.
+// --gpu reads the SF frame and far depth over unobstructed open Bay water at noon, night, and fog.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -7,12 +7,19 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { arg, chrome, has, here, turn } from './kit.mjs'
 
-const CAMERA = { x: 53200, y: 400, z: 66600, yaw: 70, pitch: -5, fov: 22 }
+// Positioned over the central Bay north of Treasure Island/Bay Bridge so all 5 bearings cross pure sea
+// across the level-box handover (~4.0–4.7 km) before meeting the East Bay foothills (~12.5 km).
+const CAMERA = { x: 52600, y: 400, z: 61500, yaw: 53, pitch: -5, fov: 22 }
 const GRID = '8,8,8', LEVELS = '8', WIDTH = 1280, HEIGHT = 720
 const radians = (n) => n * Math.PI / 180
-const yaws = [68, 69, 70, 71, 72]
-const waterNear = 2250, waterFar = 6250, farOnly = 4100
+const yaws = [51, 52, 53, 54, 55]
+const waterNear = 2250, waterFar = 6800, farOnly = 4900
 const landPitch = -1.35, skyPitch = 2.5
+const SCENARIOS = [
+  { time: 'noon', hour: 12, fog: 0 },
+  { time: 'night', hour: 0, fog: 0 },
+  { time: 'fog', hour: 12, fog: 0.55 },
+]
 
 function rayAt(yaw, pitch) {
   const az = radians(yaw), el = radians(pitch)
@@ -48,10 +55,12 @@ async function headless() {
   const mesh = bayHorizonMesh()
   assert.equal(mesh.indices.byteLength % 4, 0, 'index upload is aligned')
   assert.ok(mesh.indices.subarray(0, mesh.indexCount).every((i) => i * 6 < mesh.verts.length), 'all indices address vertex data')
+  let waterRays = 0
   for (const yaw of yaws) {
     for (let r = waterNear; r <= waterFar; r += 250) {
       const pitch = -Math.atan(CAMERA.y / r) * 180 / Math.PI
       assert.ok(meshHit(mesh, yaw, pitch) > Math.hypot(CAMERA.y, r), `open Bay before the East Bay shore, bearing ${yaw} at ${r} m`)
+      waterRays++
     }
     const shore = meshHit(mesh, yaw, landPitch)
     assert.ok(shore >= 8500 && shore <= 19000, `East Bay foothills behind open water at bearing ${yaw}: ${shore} m`)
@@ -66,7 +75,7 @@ async function headless() {
     assert.equal(result.status, 0, result.stderr || result.error?.message)
     console.log(result.stdout.trim())
   }
-  console.log('Bay horizon: 5 bearings, 85 open-water rays, 5 foothill hits, 5 sky rays')
+  console.log(`Bay horizon: ${yaws.length} bearings, ${waterRays} open-water rays, ${yaws.length} foothill hits, ${yaws.length} sky rays`)
 }
 
 async function gpu() {
@@ -88,32 +97,88 @@ async function gpu() {
       if (message.type() === 'error' && /WGSL|GPUPipeline|pipeline failed|invalid shader|validation/i.test(message.text())) errors.push(message.text())
     })
     const params = new URLSearchParams({
-      arrival: '0', first: '0', rest: '0', roll: '0', fog: '0', rain: '0', clouds: '0',
+      arrival: '0', first: '0', rest: '0', roll: '0', boards: '0', street: '0', people: '0',
+      sound: '0', music: '0', fog: '0', rain: '0', clouds: '0',
       tier: 'desktop', quality: 'med', taa: '0', scale: '1', grid: GRID, levels: LEVELS,
       look: `${CAMERA.yaw},${CAMERA.pitch}`, fov: String(CAMERA.fov), hour: '12',
     })
     await page.goto(`${site.url}/sf/index.html?${params}`)
-    await page.waitForFunction(() => globalThis.engine?.seen?.whole > 0, null, { timeout: 180_000 })
-    await page.evaluate(({ x, y, z }) => {
+    await page.waitForFunction(
+      () => document.documentElement?.dataset?.failed === '1'
+        || (globalThis.engine?.seen?.whole > 0
+          && globalThis.engine?.world?.stats
+          && globalThis.engine?.realmControls
+          && !document.getElementById('loading')
+          && !document.getElementById('arrival-veil')),
+      null,
+      { timeout: 300_000 },
+    )
+    if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) {
+      throw new Error(`SF realm failed to boot: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
+    }
+    // With `?first=0&boards=0` on desktop, Tier 2 mounts `#realm .sky` (Settings) open by default, setting `engine.menuPaused`.
+    // Fold Settings before hiding HUD/crosshair overlays and positioning the camera.
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const state = await page.evaluate(() => {
+        const sky = document.querySelector('#realm-sky, #realm .sky')
+        const skyOpen = Boolean(sky && !sky.hasAttribute('hidden') && getComputedStyle(sky).display !== 'none')
+        return { paused: Boolean(globalThis.engine?.menuPaused), skyOpen }
+      })
+      if (!state.paused && !state.skyOpen) break
+      if (state.skyOpen) {
+        await page.evaluate(() => {
+          const fold = document.querySelector('#realm .fold')
+          if (fold instanceof HTMLElement) fold.click()
+        })
+      } else {
+        await page.keyboard.press('Escape').catch(() => {})
+      }
+      await page.waitForTimeout(200)
+    }
+    if (await page.evaluate(() => Boolean(globalThis.engine?.menuPaused))) {
+      throw new Error('engine.menuPaused remained true after dismissing settings/menu')
+    }
+    await page.addStyleTag({ content: 'body > :not(canvas) { visibility: hidden !important; }' })
+    await page.evaluate(({ x, y, z, yaw, pitch, fov }) => {
       const e = globalThis.engine
       e.me?.walk(false)
-      Object.assign(e.pose, { x, y, z })
+      Object.assign(e.pose, { x, y, z, yaw: radians(yaw), pitch: radians(pitch) })
+      e.fov = fov
       e.scale = 1
     }, CAMERA)
     await page.waitForFunction(() => {
       const e = globalThis.engine, s = e.world.stats
-      return s.wanted === 0 && s.stale === 0 && e.far.whole
+      return !e.settling && s.wanted === 0 && s.stale === 0 && s.made > 0 && e.far.whole
     }, null, { timeout: 120_000 })
-    const canvas = page.locator('canvas').first()
-    for (const [time, hour] of [['noon', 12], ['night', 0]]) {
-      await page.evaluate((h) => { globalThis.engine.hour = h }, hour)
-      await page.waitForFunction((h) => {
+    for (const { time, hour, fog } of SCENARIOS) {
+      await page.evaluate(({ h, f }) => {
         const e = globalThis.engine
-        return h === 12 ? e.march.day > 0.95 : e.march.day < 0.05
-      }, hour)
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+        e.realmControls?.sky?.set?.(f > 0 ? 'fog' : 'clear')
+        e.hour = h
+        e.fog = f
+        if (e.march) {
+          e.march.fog = f
+          e.march.front = 1e9
+        }
+        e.froxelFog?.reset?.()
+        e.skyLut?.invalidate?.()
+        e.envProbe?.invalidate?.()
+      }, { h: hour, f: fog })
+      await page.waitForFunction(({ h, f }) => {
+        const e = globalThis.engine
+        const dayOk = h === 12 ? e.march.day > 0.95 : e.march.day < 0.05
+        const fogOk = Math.abs(e.march.fog - f) < 0.02 && Math.abs(e.fog - f) < 0.02
+        const froxelOk = f === 0 || !e.froxelFog?.enabled || Boolean(e.froxelFog.active)
+        const giOk = !e.gi?.enabled || Boolean(e.gi.active)
+        return dayOk && fogOk && froxelOk && giOk
+      }, { h: hour, f: fog }, { timeout: 60_000 })
+      await page.evaluate(() => new Promise((done) => {
+        let left = 16
+        const tick = () => (--left <= 0 ? done() : requestAnimationFrame(tick))
+        requestAnimationFrame(tick)
+      }))
       const camera = await page.evaluate(() => globalThis.engine.view())
-      assert.deepEqual(camera.eye.map(Math.round), [CAMERA.x * 10, CAMERA.y * 10, CAMERA.z * 10], 'exact downtown eye')
+      assert.deepEqual(camera.eye.map(Math.round), [CAMERA.x * 10, CAMERA.y * 10, CAMERA.z * 10], 'exact Bay camera eye')
       const dot = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0)
       const point = (yaw, pitch) => {
         const ray = rayAt(yaw, pitch), forward = dot(ray, camera.forward)
@@ -166,7 +231,7 @@ async function gpu() {
           return Array.from(new Float32Array(read.getMappedRange()))
         } finally { read.destroy(); output.destroy(); input.destroy() }
       }, { points, width: WIDTH, height: HEIGHT })
-      const png = await canvas.screenshot({ path: join(shots, `bay-${time}.png`) })
+      const png = await page.screenshot({ path: join(shots, `bay-${time}.png`), timeout: 120_000 })
       const frame = pixelsIn(page, png)
       assert.deepEqual([frame.w, frame.h], [WIDTH, HEIGHT], 'expected full-size frame')
       const rgbAt = ([x, y]) => frame.data.subarray((y * WIDTH + x) * 4, (y * WIDTH + x) * 4 + 3)
@@ -184,9 +249,19 @@ async function gpu() {
         const landDepth = depths[sample++]
         assert.ok(landDepth > seaDepth(land) * 1.15 && 1 / (10 * landDepth) > 8000, `${time}: East Bay terrain must rise in front of the sea at ${land}`)
         assert.equal(depths[sample++], 0, `${time}: open sky above the ridge at ${sky}`)
-        assert.ok(Math.abs(luma(rgbAt(sky)) - luma(rgbAt(land))) >= 5, `${time}: hills visible against the sky at ${land}`)
+        const landRgb = rgbAt(land), skyRgb = rgbAt(sky)
+        const landLuma = luma(landRgb), skyLuma = luma(skyRgb)
+        if (time === 'noon') {
+          assert.ok(Math.abs(skyLuma - landLuma) >= 5, `${time}: hills visible against the sky at ${land}`)
+        } else if (time === 'night') {
+          assert.ok(landRgb[0] <= landRgb[2] + 6, `${time}: warm band on the hills at ${land}: ${landRgb}`)
+          assert.ok(landLuma <= skyLuma + 2 && skyLuma < 90, `${time}: midnight hills silhouette under night sky at ${land} (land=${landLuma.toFixed(1)}, sky=${skyLuma.toFixed(1)})`)
+        } else {
+          assert.ok(landRgb[0] <= landRgb[2] + 12, `${time}: warm band on the fogged hills at ${land}: ${landRgb}`)
+          assert.ok(landLuma >= 25 && skyLuma >= 25, `${time}: lit daytime fog horizon at ${land} (land=${landLuma.toFixed(1)}, sky=${skyLuma.toFixed(1)})`)
+        }
       }
-      console.log(`${time}: 5 continuous water columns, foothills above the shore and sky above the ridge`)
+      console.log(`${time}: ${yaws.length} continuous water columns, foothills above the shore and sky above the ridge`)
     }
     assert.deepEqual(errors, [], 'no renderer errors')
   } finally {
