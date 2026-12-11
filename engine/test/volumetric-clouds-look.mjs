@@ -6,8 +6,8 @@
 //      parity, exact 120 km LCM tile wrapping, and raymarch step/tap budget (cost <= main).
 //   2. Executes the real WGSL bodies of heightGradient() and evalSunEnergy() in JS to guard the grounded
 //      cumulus dome profile, Beer-Lambert lobe self-shadow contrast, sunlit rim response, and HG silver lining.
-//   3. Evaluates the exact tileable LUTs + density + occupancy + raymarcher across pier-day and golden-hour
-//      (default & Style C) to assert:
+//   3. Evaluates CPU copies of the LUTs (shipped sizes, 8-bit texels), density, occupancy and raymarcher across
+//      pier-day and golden-hour (default & Style C; the density copy is pinned to its WGSL) to assert:
 //        - Defect 1: 0% interior detail-erosion blue pinholes (while legacy main erosion fails > 50%).
 //        - Defect 2: golden-hour inner billow structure & warm-rim vs cool-shadow separation.
 //        - Defect 3: sculpted midday & golden-hour shaded lobe dynamic range (p90/p15).
@@ -16,6 +16,7 @@
 //
 //   node --test engine/test/volumetric-clouds-look.mjs
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import {
   CLOUD_LUT_DIMS,
@@ -347,8 +348,11 @@ function worley2(u, v, freq, seed) {
   return clamp(1.0 - Math.sqrt(minD2), 0, 1)
 }
 
+/** What an `rgba8unorm` texel holds of a written value. */
+const unorm8 = (v) => Math.round(clamp(v, 0, 1) * 255) / 255
+
 function buildHeadlessLuts() {
-  const shapeN = 32, detailN = 32, weatherN = CLOUD_LUT_DIMS.weatherSize
+  const { shapeSize: shapeN, detailSize: detailN, weatherSize: weatherN } = CLOUD_LUT_DIMS
   const shape = new Float32Array(shapeN * shapeN * shapeN * 4)
   for (let z = 0; z < shapeN; z++) {
     const w = (z + 0.5) / shapeN
@@ -395,6 +399,7 @@ function buildHeadlessLuts() {
       weather[idx + 3] = clamp(perlin2(u, v, 3.0, 401), 0.0, 1.0)
     }
   }
+  for (const tex of [shape, detail, weather]) for (let i = 0; i < tex.length; i++) tex[i] = unorm8(tex[i])
   return { shape, shapeN, detail, detailN, weather, weatherN }
 }
 
@@ -428,6 +433,15 @@ function sample2D(tex, N, u, v, out) {
 
 const luts = buildHeadlessLuts()
 const wScratch = [0, 0, 0, 0], sScratch = [0, 0, 0, 0], dScratch = [0, 0, 0, 0]
+
+// sampleDensityShipped() is a hand copy of the WGSL. This pin makes any change to the shader's code (not its comments
+// or spacing) fail until the copy has been brought level with it.
+const DENSITY_WGSL_SHA = 'ded55850b71cb8c7'
+test('the CPU density model is level with the shipped sampleCloudDensity() WGSL', () => {
+  const body = extractFn(capturedShaders.get('vol-clouds-trace'), 'sampleCloudDensity').body.replace(/\s+/g, ' ').trim()
+  const sha = createHash('sha256').update(body).digest('hex').slice(0, 16)
+  assert.equal(sha, DENSITY_WGSL_SHA, `sampleCloudDensity() changed: update sampleDensityShipped() to match, then set DENSITY_WGSL_SHA to '${sha}'`)
+})
 
 function sampleDensityShipped(px, py, pz, h, useDetail, p) {
   if (h <= 0.001 || h >= 0.999 || p.coverage <= 0.0001) return 0
