@@ -1036,3 +1036,36 @@ fn even_a_gap_cannot_enable_unbounded_outline_scans_on_refresh() {
     assert!(read(&cooked).is_some());
     assert!(read(&sff1(cooked, &[row(1912, 3)])).is_none());
 }
+
+/// The smooth walls (#1440) are shaded under their trim, so a front has that shade exactly where the trim is.
+#[test]
+fn a_wall_is_shaded_only_by_the_trim_its_period_has() {
+    let (mut belted, mut bare, mut bracketed, mut plain) = (0, 0, 0, 0);
+    for home in [true, false] {
+        for (year, land) in [(1890, 1), (1912, 2), (1937, 4), (2002, 3), (2002, 1), (0, 0)] {
+            let mut raw = block(home, 3);
+            if !home {
+                let style = 32u32 | 40 << 8 | 1 << 20;
+                style_bytes(&mut raw).copy_from_slice(&style.to_le_bytes());
+            }
+            let faces = install(sff1(raw, &[row(year, land)]), false);
+            let front = |f: &&street_faces::StreetFace| f.nz < -0.99 && f.width >= 150.0;
+            let belt = faces.iter().filter(front).filter(|f| f.form == 19.0 && f.ground < 254.0)
+                .map(|f| f.ground as i32).min();
+            let cornice = faces.iter().filter(front).any(|f| f.form == 13.0);
+            let ptr = wall_planes::bay_wall_field(300, 160);
+            // SAFETY: copied before the next query.
+            let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) }.to_vec();
+            let wall = field[field[3] as usize..].chunks_exact(wall_planes::PLANE)
+                .find(|p| p[4] < -0.99 && p[2] >= 75.0).expect("the front is a wall");
+            let (base, eave, trim) = (wall[5] as i32, wall[6] as i32, wall[7] as i32);
+            let lowest = base + (trim >> 8 & 255) * (trim & 255);
+            assert_eq!((lowest < eave - 6).then_some(lowest), belt, "{year} land {land} home {home}: belts");
+            assert_eq!(trim >> 16 & 1 == 1, cornice, "{year} land {land} home {home}: cornice");
+            if belt.is_some() { belted += 1 } else { bare += 1 }
+            if cornice { bracketed += 1 } else { plain += 1 }
+        }
+    }
+    assert!(belted > 0 && bare > 0 && bracketed > 0 && plain > 0, "{belted} {bare} {bracketed} {plain}");
+    clear();
+}

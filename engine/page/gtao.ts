@@ -446,7 +446,8 @@ ${visInput ? /* wgsl */ `
     );
   }
   let stuff = v0.w & 15u;
-  if (abs(rawN.y) < 0.5) {
+  let onWall = (v0.w & 0x20000000u) != 0u;
+  if (abs(rawN.y) < 0.5 && !onWall) {
     if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
       rawN = vec3f(0.0, 1.0, 0.0);
     } else if (stuff == 7u && cPx.y > 0) {
@@ -464,6 +465,8 @@ ${visInput ? /* wgsl */ `
   let nLenSq = dot(viewN, viewN);
   viewN = select(viewVec, viewN * inverseSqrt(max(nLenSq, 1e-12)), nLenSq > 1e-8);
   if (dot(viewN, viewVec) < 0.0) { viewN = -viewN; }
+  // A stepped wall's depth is its plane (wall-surface.ts), and its cells' faces are not.
+  if (onWall) { viewN = reconstructNormal(cPx, zC, viewPosFast(vec2f(cPx) + vec2f(0.5), zC, ndcScale, ndcBias), viewVec, ndcScale, ndcBias); }
 ` : /* wgsl */ `
   if (HAS_NORMAL) {
     var rawN = textureLoad(normalTex, clamp(fullPx, vec2i(0), renderLim), 0).xyz;

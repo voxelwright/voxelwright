@@ -47,6 +47,8 @@ export interface Core extends DisplayCore {
   hero_night(sort: number, which: number): number
   hero_reach(sort: number, which: number): number
   bay_road_epoch?(): number
+  bay_wall_field?(x: number, z: number): number
+  bay_wall_field_words?(): number
   bay_road_field?(x: number, z: number): number
   bay_road_field_words?(): number
   bay_sidewalks?(x: number, z: number): number

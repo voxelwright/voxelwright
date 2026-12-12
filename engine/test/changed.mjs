@@ -24,6 +24,7 @@ export const RULES = [
   [/^engine\/(page\/valet\/[^/]+\.webp|sf\/valet-(podium|portraits|fleet)\.mjs|test\/fixtures\/valet-roles\/[^/]+\.png)$/, "the Valet's portraits and fleet portrait pipeline (#938, #1260)", ['valet-pipeline', 'valet-portraits', 'garage']],
   [/^engine\/(test\/style-c-anchors|bay\/north-beach-shots)\.mjs$/, 'SF camera pairs and anchor measurements', ['style-c-anchors']],
   [/^engine\/test\/style-c-city\.mjs$/, "Style C's far-tower shader checks (its frame checks read a capture: --png)", ['style-c-city']],
+  [/^engine\/(page\/wall-surface\.ts|core\/src\/bay\/wall_planes\.rs|test\/style-c-finish\.mjs)$/, 'the smooth walls drawn over the voxels, and the shade under their trim (#1440)', ['types', 'style-c-finish', 'style-c-walls', ...REALM]],
   [/^engine\/test\/style-c-walls\.mjs$/, "Style C's wall colours near and far (its frame checks read a capture: --png)", ['style-c-walls']],
   [/^engine\/test\/far-bay-horizon\.mjs$/, 'the Bay horizon geometry (its SF frame check needs a build; run it with --gpu)', ['far-bay-horizon']],
   [/^engine\/test\/([a-z0-9.-]+)\.mjs$/, "a check's own script, or a helper of the checks that import it", (m) => script(m[1])],

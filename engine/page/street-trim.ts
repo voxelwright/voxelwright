@@ -146,46 +146,139 @@ fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
   if (border < casing + 0.37) { return dark * 0.36; }
   let ndc = i.curClip.xy / i.curClip.w;
   let ray = normalize(u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y));
-  let r = reflect(ray,i.norm);
-  let band = fract(dot(r.xz, vec2f(2.6,4.7)) + seed * 0.011);
-  let horizon = smoothstep(-0.08,0.45,r.y + 0.24*v - 0.12);
-  let view = mix(vec3f(0.012,0.031,0.045), vec3f(0.051,0.154,0.255), horizon);
-  let shade = shopHash(seed);
-  var glass = view * (0.45 + shade * 0.85) * (0.76 + band * 0.45);
-  // Sky broken by the roofline opposite. The reflection moves across the
-  // panes together, while roller shades and curtains belong to each room.
-  let az = dot(r.xz, vec2f(i.norm.z,-i.norm.x));
-  let pitch = 12.0 * az;
-  let neighbour = shopHash(floor(pitch));
-  let roof = 0.02 + neighbour * 0.29;
-  let shadowLine = smoothstep(roof - 0.014, roof + 0.014, r.y);
-  let reflected = fract(pitch * 3.0) < 0.58 && fract(r.y * 15.0) < 0.62;
-  let paint = mix(vec3f(0.045,0.095,0.13),vec3f(0.085,0.091,0.102),neighbour);
-  glass = mix(glass * 0.67 + paint * select(0.73,0.25,reflected),glass,shadowLine);
-  if (shade > 0.61 && v > 1.15 - shade * 0.50) {
-    glass += trim * (0.20 + 0.04 * fract(y*1.4));
-  }
-  let curtain = 1.0 - smoothstep(0.15,0.25,edge);
-  if (shade < 0.27) { glass += vec3f(0.064,0.047,0.033) * curtain; }
+  return sashRoom(i, ray, vec2f(uv.x * w, y), vec2f(w, height), border - casing, sun, sky);
+}
+// The home behind an upper sash (#1440): one box of a room seen with parallax, its dressing at the glass, and the
+// street mirrored in the pane. The pane's own byte (bay.rs \`window_glass\`) says whether it is lit and how warm, so
+// the cells a broken window shows are the same room.
+fn sashRoom(i: Out, ray: vec3f, at: vec2f, size: vec2f, border: f32, sun: vec3f, sky: vec3f) -> vec3f {
+  let seed = i.uvRect.y;
+  let pane = i.uvRect.w;
+  let day = u.day;
+  let night = 1.0 - day;
+  let h1 = shopHash(seed * 1.37 + size.x * 3.1 + 0.7);
+  let h2 = shopHash(seed * 2.91 + 17.3);
+  let h3 = shopHash(seed * 0.73 + 41.9);
+  let uv = at / size;
+  let right = vec3f(i.norm.z, 0.0, -i.norm.x);
+  let into = max(-dot(ray, i.norm), 0.06);
+  let slant = vec2f(dot(ray, right), ray.y) / into;
+
+  // The room: 2.6 to 4 m deep, a little wider than its window, floor and ceiling in their places.
+  let deep = 26.0 + 14.0 * h2;
+  let lo = vec2f(-7.0 - 8.0 * h3, -7.0);
+  let hi = vec2f(size.x + 7.0 + 8.0 * fract(h3 * 7.0), size.y + 3.5);
+  let toX = select((lo.x - at.x) / min(slant.x, -1e-3), (hi.x - at.x) / max(slant.x, 1e-3), slant.x > 0.0);
+  let toY = select((lo.y - at.y) / min(slant.y, -1e-3), (hi.y - at.y) / max(slant.y, 1e-3), slant.y > 0.0);
+  let d = min(deep, min(toX, toY));
+  let hit = at + slant * d;
+  let paper = select(select(select(vec3f(0.62,0.50,0.36), vec3f(0.40,0.47,0.36), h1 > 0.35), vec3f(0.60,0.34,0.24), h1 > 0.6), vec3f(0.34,0.42,0.50), h1 > 0.82);
+  var wall = paper;
+  if (d >= deep - 0.01) {
+    // A picture, a doorway or a bookcase on the far wall.
+    let q = (hit - lo) / (hi - lo);
+    let item = fract(h2 * 5.0);
+    if (item < 0.4) {
+      let frame = abs(q - vec2f(0.34 + 0.3 * h3, 0.60)) - vec2f(0.12, 0.13);
+      if (max(frame.x, frame.y) < 0.0) { wall = select(vec3f(0.10,0.075,0.05), vec3f(0.30,0.38,0.40) * (0.6 + 0.8 * h1), max(frame.x, frame.y) < -0.02); }
+    } else if (item < 0.7) {
+      if (q.y < 0.74 && abs(q.x - 0.3 - 0.4 * h3) < 0.14) { wall = paper * 0.34; }
+    } else if (q.y < 0.62 && abs(q.x - 0.5) < 0.36) {
+      let shelf = q.y * 16.0;
+      wall = select(mix(vec3f(0.36,0.13,0.08), vec3f(0.16,0.26,0.30), shopHash(floor(q.x * 46.0) + floor(shelf) * 13.0 + seed)), vec3f(0.20,0.11,0.06), fract(shelf) < 0.16);
+    }
+  } else if (toY < toX) { wall = select(vec3f(0.27,0.15,0.08), vec3f(0.74,0.70,0.62), slant.y > 0.0); }
+  // Light: the window by day, a lamp in one corner by night.
+  let lampAt = vec3f(mix(lo.x + 5.0, hi.x - 5.0, step(0.5, h2)), size.y * 0.62, deep * 0.7);
+  let gap = vec3f(hit, d) - lampAt;
+  let pool = 1.0 / (1.0 + dot(gap, gap) * 0.0065);
+  let daylight = mix(vec3f(dot(sky, vec3f(0.2126,0.7152,0.0722))), sky, 0.25) * (0.42 + 1.0 / (1.0 + d * 0.10));
   let lit = pane >= 249.0 && pane <= 253.0;
   // Lit rooms replace reflections completely at night. Unlit rooms retain the view of the sky.
   rejectPaneHistory = day > 0.0 || !lit;
-  let glow = mix(vec3f(1.38,0.58,0.119), vec3f(0.26,0.47,0.7), select(0.0,1.0,pane == 253.0));
-  let linen = curtain * (0.25 + 0.19 * sin(uv.x * 61.0));
-  let wall = 0.53 + 0.24 * v + 0.27 * smoothstep(0.03,0.3,edge);
-  var room = glow * (0.36 + shade * 0.86) * wall * (1.0 - linen);
-  if (shade < 0.45) {
-    let drape = 1.0 - smoothstep(0.21,0.25,edge-0.15*v);
-    room *= 1.0 - drape * (0.58 + 0.1 * sin(uv.x*49.0));
-  } else if (v < 0.19 + 0.17 * shade && uv.x > 0.28 + 0.38 * shade) {
-    room *= 0.27;
+  var lamp = mix(vec3f(1.0,0.47,0.14), vec3f(1.0,0.62,0.30), h3);
+  var power = 0.0;
+  if (pane == 249.0) { power = 0.72; lamp = vec3f(1.0,0.40,0.12); }
+  if (pane == 250.0) { power = 1.25; }
+  if (pane == 251.0) { power = 1.75; }
+  if (pane == 252.0) { power = 1.55; lamp = vec3f(1.0,0.74,0.46); }
+  if (pane == 253.0) { power = 1.0; lamp = vec3f(0.34,0.55,0.86); }
+  let glow = lamp * power * (0.40 * day + night);
+  var room = wall * (daylight * day + glow * (0.26 + 2.1 * pool));
+  let bulb = length((gap.xy - slant * gap.z) * vec2f(1.0, 1.25));
+  if (power > 0.0 && pane != 253.0 && fract(h1 * 9.0) < 0.6) { room += glow * (1.0 - smoothstep(1.5, 2.6, bulb)) * 1.6; }
+
+  // Dressing a hand's width behind the glass, so it slides a little against the frame.
+  let near = (at + slant * 1.6) / size;
+  let edge = min(near.x, 1.0 - near.x);
+  let cloth = mix(vec3f(0.86,0.80,0.68), select(vec3f(0.74,0.62,0.50), vec3f(0.56,0.62,0.60), h3 > 0.5), step(0.62, h2));
+  let front = mix(vec3f(dot(sky, vec3f(0.2126,0.7152,0.0722))), sky, 0.3) * 1.25 + sun * 0.34;
+  // Light reaches cloth from the street and, in a lit room, through it from behind.
+  let hung = cloth * (front * day + lamp * power * night * 0.62 + vec3f(0.020,0.026,0.048) * night);
+  let pleat = 0.80 + 0.20 * sin(near.x * size.x * 4.3 + 2.0 * sin(near.y * 5.0 + seed));
+  let kind = h1;
+  if (kind < 0.30) {
+    // Sheers drawn to either side, held back lower down.
+    let wide = 0.20 + 0.13 * h2 + 0.10 * smoothstep(0.35, 1.0, near.y);
+    room = mix(room, hung * pleat, 0.86 * (1.0 - smoothstep(wide - 0.015, wide + 0.015, edge)));
+  } else if (kind < 0.54) {
+    // A roller blind, at the height someone left it.
+    let drop = 0.36 + 0.50 * h2;
+    let hem = 1.0 - smoothstep(0.0, 0.016, abs(near.y - drop));
+    room = mix(room, hung * (0.94 - 0.35 * hem), step(drop, near.y) * 0.96);
+    room *= 1.0 - 0.45 * (1.0 - smoothstep(0.0, 0.09, drop - near.y)) * step(near.y, drop);
+  } else if (kind < 0.68) {
+    // Slats, half open.
+    let slat = near.y * size.y * 1.15;
+    let seen = smoothstep(0.9, 0.35, 1.15 * i.curClip.w * u.tanHalf * 0.0019);
+    let bar = mix(0.62, smoothstep(0.32, 0.44, abs(fract(slat) - 0.5) * 2.0), seen);
+    room = mix(room, hung * 0.9, bar * step(0.30 * step(0.6, h2), near.y));
+  } else if (kind < 0.80) {
+    // Curtains closed but for a gap.
+    let part = abs(near.x - 0.42 - 0.16 * h2);
+    room = mix(hung * pleat * 0.92, room, 1.0 - smoothstep(0.03, 0.05, part));
+  } else {
+    // A bare pane with a plant or a jar on the sill.
+    let pot = (near - vec2f(0.28 + 0.44 * h2, 0.0)) * size;
+    // Five leaves fanned from the pot, the middle ones tallest.
+    var leaf = 9.0;
+    var tip = 0.0;
+    for (var k = 0; k < 5; k++) {
+      let turn = (f32(k) - 2.0) * 0.48 + 0.2 * (shopHash(seed + f32(k)) - 0.5);
+      let stem = vec2f(sin(turn), cos(turn));
+      let q = pot - vec2f(0.0, 2.2);
+      let along = dot(q, stem) / (5.6 - 1.1 * abs(f32(k) - 2.0));
+      let across = abs(dot(q, vec2f(stem.y, -stem.x)));
+      let edgeAt = across - 0.95 * sqrt(max(along * (1.0 - along) * 4.0, 0.0));
+      if (along > 0.0 && along < 1.0 && edgeAt < leaf) { leaf = edgeAt; tip = along - 0.35 * step(across, 0.14); }
+    }
+    if (leaf < 0.0) { room = mix(vec3f(0.06,0.15,0.05), vec3f(0.24,0.42,0.13), tip) * (front * day * 1.2 + glow * 0.35 + vec3f(0.012) * night); }
+    if (pot.y < 2.5 && abs(pot.x) < 1.5 - 0.15 * pot.y) { room = vec3f(0.50,0.19,0.09) * (front * day + glow * 0.4 + vec3f(0.012) * night); }
   }
-  if (pane == 249.0) {room *= vec3f(0.62,0.55,0.5);}
-  if (pane == 252.0) {room *= vec3f(1.10,1.6,2.05);}
-  if (shade > 0.61 && v > 1.15 - shade * 0.50) { room *= 0.27 + 0.16 * fract(y*1.4); }
-  let light = (uv - vec2f(0.25 + shade * 0.5,0.66)) * vec2f(w,height);
-  room += glow * 0.7 / (1.0 + dot(light,light) * 0.39);
-  let shadow = 0.53 + 0.47 * smoothstep(casing, casing+1.12,border);
-  return mix(glass,select(view * 0.17,room,lit),night) * shadow;
+  room *= 0.62 + 0.38 * smoothstep(0.0, 3.2, size.y - at.y);
+
+  // The street in the pane. The roofs opposite move across neighbouring sashes together.
+  let r = reflect(ray, i.norm);
+  let az = dot(r.xz, right.xz);
+  let pitch = 9.0 * az;
+  let house = shopHash(floor(pitch) + 3.0);
+  let roof = 0.05 + house * 0.30;
+  let open = smoothstep(roof - 0.012, roof + 0.012, r.y);
+  let front2 = fract(pitch * 3.0) < 0.5 && fract(r.y * 13.0) < 0.55;
+  let opposite = mix(vec3f(0.30,0.24,0.18), vec3f(0.22,0.25,0.27), house) * select(1.0, 0.42, front2) * (sky * 0.9);
+  let haze = dot(sky, vec3f(0.2126,0.7152,0.0722));
+  // The pane mirrors the clear sky and its clouds, not the grey light they add up to.
+  let puff = smoothstep(0.15, 0.75, sin(az * 5.0 + 1.3 * sin(r.y * 7.0)) * sin(r.y * 9.0 + az * 3.0 + 0.8));
+  let clear = mix(vec3f(0.92, 1.05, 1.16), vec3f(0.34, 0.70, 1.30), smoothstep(0.05, 0.75, r.y)) * 1.9;
+  let above = haze * mix(clear, vec3f(2.5, 2.5, 2.45), puff * 0.7);
+  let cosine = clamp(-dot(ray, i.norm), 0.0, 1.0);
+  let grazing = pow(1.0 - cosine, 5.0);
+  let mirror = mix(0.17, 0.80, grazing) * (1.0 - 0.75 * night);
+  // Old glass is never flat: each pane leans its own way.
+  let sheen = 1.0 + 0.16 * (shopHash(seed + step(0.48, uv.y) * 5.0) - 0.5);
+  var glass = mix(room, mix(opposite, above, open) * sheen, mirror);
+  if (!lit) { glass += night * vec3f(0.006,0.010,0.026) * (0.5 + open); }
+  // The sash stands proud of the pane: its own shade along the head and the stiles.
+  return glass * (0.50 + 0.50 * smoothstep(0.0, 1.2, border));
 }
 `

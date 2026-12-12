@@ -9,6 +9,7 @@ import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
+import { WALL_PACK_WGSL, WALL_SURFACE } from './wall-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
@@ -46,9 +47,10 @@ fn unpackFace(idx: u32) -> vec3f {
   }
 }
 // Shared by shading, the normal prepass and wet reflections. Panes retain
-// exclusive use of the third floating-point channel when present.
+// exclusive use of the third floating-point channel when present. A smooth
+// wall (bit 29, wall-surface.ts) uses it too and is never a road.
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
-  return metaValue > 0.0 && ((packed & 0x010f000fu) == 6u || (packed & 0x010fff1fu) == 0x0607u);
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
 }
 // The primary surface is continuous but secondary rays traverse full cells.
 // Start above the containing block (including a partially filled cap). A
@@ -64,7 +66,8 @@ fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit:
   let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
   return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
-fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+  if (refinedWall(packed, metaValue)) { return wallNormal(metaValue); }
   if (refinedRoad(packed, metaValue)) {
     let code = u32(metaValue) - 1u;
     let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
@@ -96,6 +99,8 @@ fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
   if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
   let face = (v0.w >> 20u) & 7u;
   if (face == 0u) { return 0u; }
+  // Every step of a wall drawn on its plane (wall-surface.ts) is one surface.
+  if ((v0.w & 0x20000000u) != 0u) { return 201u + 13u * (v0.w >> 30u); }
   let level = (v0.w >> 16u) & 15u;
   let cell = bitcast<vec3i>(v0.xyz);
   let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
@@ -111,6 +116,7 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
   let aHit = ((a.w >> 23u) & 1u) != 0u;
   let bHit = ((b.w >> 23u) & 1u) != 0u;
   if (aHit && bHit) {
+    if ((a.w & b.w & 0x20000000u) != 0u) { return select(0.0, 1.0, (a.w >> 30u) == (b.w >> 30u)); }
     let fA = (a.w >> 20u) & 7u;
     let fB = (b.w >> 20u) & 7u;
     let lA = (a.w >> 16u) & 15u;
@@ -1127,7 +1133,7 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? ROAD_SURFACE + `
+${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + `
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
@@ -1138,7 +1144,13 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
     hit = roadHit(rd, t, cell, face, kind);
   }` : ''}
   let side = select(face, 3u, hit.y > 0.0);
-  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u)));
+  var bits = 0u;
+  ${world.options.surveyedWalls ? `// A pick (flag 16) places damage and edits: it needs the cell that was met, not the plane drawn over it.
+  if (level == 0u && hit.y == 0.0 && (g.flags & 16u) == 0u) {
+    let wall = wallHit(rd, t, cell, kind, face);
+    if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
+  }` : ''}
+  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
   // Opaque hits leave pane distance negative, carrying a signed water bias.
   textureStore(vis1Out, dest, vec4f(hit.x, hit.z - 1.0, hit.y, visWVal(hit.x, rd)));
 }

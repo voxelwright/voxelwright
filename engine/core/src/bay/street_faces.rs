@@ -441,7 +441,7 @@ pub extern "C" fn bay_street_face_count() -> usize {
 
 // The same bays and window openings as the voxels, in the wall's own plane.
 // The page adds the small mouldings without inventing another window grid.
-fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
+pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
     use super::{Probe, bay_window_layout, frontage, projected_module, stoop_spec, window_glass};
     const RANGE: f32 = 720.0;
     let mut ring_start = b.first;
@@ -638,7 +638,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             glass: mitre(sign > 0.0),
             ..face
         };
-        if long <= 480.0 && !matches!(mid.house.family, Family::Modern | Family::Masonry | Family::Quiet) {
+        if long <= 480.0 && mid.house.family.belted() {
             let uphill = [a, c]
                 .into_iter()
                 .map(|v| pack.ground(v[0], v[1]))
@@ -736,7 +736,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         }
         // Plain coping uses the same mitred lip as a stringcourse. Keep a
         // clear edge around short facets without adding Victorian brackets.
-        if !matches!(mid.house.family, Family::Legacy | Family::Victorian)
+        if !mid.house.family.bracketed()
             && a[2] & 131 == 131 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -748,7 +748,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if matches!(mid.house.family, Family::Legacy | Family::Victorian)
+        if mid.house.family.bracketed()
             && a[2] & 128 != 0 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
@@ -812,7 +812,10 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 });
             }
             let grade = pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32) - b.base;
-            let entry = stoop_spec(b, &p, top - grade);
+            // Where the wall is too low for a stoop, the plain doorway bay.rs cuts instead.
+            let entry = stoop_spec(b, &p, top - grade)
+                .map(|s| (s.center, s.half_w + 3.5))
+                .or_else(|| (a[2] >> 24 & 8 != 0).then(|| (frontage::paired_entry(p.long), frontage::ENTRY_HALF)));
             let base = p
                 .shop
                 .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
@@ -921,11 +924,11 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                     || wb.door != 0
                     || !wb.has_opening
                     || sill < grade + 3
-                    || wb.half < 3.0
+                    || wb.half < super::SLIMMEST_SASH
                     || (sill - grade < b.storey
                         && (a[2] >> 24 & 4 != 0
-                            || entry.is_some_and(|s| {
-                                (along - s.center).abs() < s.half_w + wb.half + 3.5
+                            || entry.is_some_and(|(centre, half)| {
+                                (along - centre).abs() < half + wb.half
                             })))
                     || (b.ground_floor == 1
                         && (p.shop.is_none() && sill - grade < 39 || floor == 0))
