@@ -1,10 +1,12 @@
 """Synthetic defects for the SF checkpoint. No browser or private data required."""
+import io
 import json
 from pathlib import Path
 import shutil
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 from urllib.error import HTTPError
 from unittest.mock import patch
 
@@ -121,6 +123,9 @@ class BuildingJudge(unittest.TestCase):
         data = struct.pack("<16i", *h)+row+outline
         self.assertEqual(count_edges(data, {})["reviewed"], 0)
         self.assertEqual(count_edges(data, record)["reviewed"], 2)
+        other = struct.pack("<6i", 0, 4, (2 << 8) | 9, WALL_BIT, 0, 0)
+        counts = count_edges(struct.pack("<16i", *h)+other+outline, record)
+        self.assertEqual((counts["streetEdges"], counts["reviewed"]), (2, 0))
         h[1] = 100
         self.assertEqual(count_edges(struct.pack("<16i", *h)+row+outline, record)["streetEdges"], 1)
 
@@ -143,7 +148,7 @@ class BuildingJudge(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
 
-            code = out / "code"
+            code = out / "private overlay"
             code.mkdir()
             dist = out / "dist"
             (dist / "sf").mkdir(parents=True)
@@ -158,6 +163,8 @@ class BuildingJudge(unittest.TestCase):
 
             def run(args, check):
                 self.assertTrue(check)
+                self.assertIn("--code", args)
+                self.assertEqual(args[args.index("--code")+1], code)
                 group = args[args.index("--only")+1].split(",")
                 self.assertLessEqual(len(group), 8)
                 seen.extend(group)
@@ -204,8 +211,51 @@ class BuildingJudge(unittest.TestCase):
                 project.assert_called_once_with(p, p/"out", name, row["square"], image, moved["yaw"], None)
             self.assertEqual(jpg.read_bytes(), b"original")
 
+    def test_cached_panorama_ids(self):
+        row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
+        name, image = row["place"], row["image"]
+        x, _, z = EYES[image]
+        with TemporaryDirectory() as tmp, patch("recognition.cells", return_value=(x*10, z*10)):
+            p = Path(tmp)
+            raw = p/"photos"/name
+            raw.mkdir(parents=True)
+            photo = io.BytesIO()
+            Image.new("RGB", (32, 16)).save(photo, "PNG")
+            (raw/(image+".jpg")).write_bytes(photo.getvalue())
+            camera = dict(computed_geometry={"coordinates": [0, 0]}, computed_rotation=[0, 0, 0])
+            for source, id_ in (("string", image), ("numeric", int(image)), ("archive", int(image))):
+                meta = json.dumps([dict(camera, id=id_)])
+                (raw/"cameras.json").write_text(meta)
+                with zipfile.ZipFile(p/(row["square"]+".zip"), "w") as archive:
+                    archive.writestr("naip.png", photo.getvalue())
+                    if source == "archive":
+                        archive.writestr("photos/cameras.json", meta)
+                        archive.writestr("photos/"+image+".jpg", photo.getvalue())
+                with patch("neighbourhood_panel.BAY", p), patch("building_judge.BAY", p):
+                    self.assertEqual(photographs([row], p, p, p/source), {})
+                self.assertTrue((p/source/(name+".jpg")).is_file())
+
+    def test_refresh_numeric_panorama(self):
+        from neighbourhood_panel import external_photo
+        row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            with zipfile.ZipFile(p/(row["square"]+".zip"), "w"):
+                pass
+            folder = p/row["place"]
+            folder.mkdir()
+            meta = folder/"cameras.json"
+            meta.write_text(json.dumps([dict(id=int(row["image"]))]))
+            (p/"keys").mkdir()
+            (p/"keys/mapillary.token").write_text("synthetic")
+            camera = dict(id=int(row["image"]), camera_type="spherical", thumb_2048_url="synthetic")
+            with patch("neighbourhood_panel.BAY", p), patch("neighbourhood_panel.fetch",
+                    side_effect=[json.dumps(camera), b"photo"]):
+                fresh = external_photo(p, p, row)
+                self.assertEqual(external_photo(p, p, row), fresh)
+            self.assertEqual(json.loads(meta.read_text()), [fresh[0]])
+
     def test_unavailable_panorama(self):
-        import zipfile
         row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
         with TemporaryDirectory() as tmp:
             p = Path(tmp)

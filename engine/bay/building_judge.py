@@ -239,7 +239,7 @@ def capture(out, dist, poses, rows, code, source):
         subprocess.run(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
                         "--building-source", json.dumps(source),
                         "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
-                        "--dist", dist, "--out", out, "--only", ",".join(names)], check=True)
+                        "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)], check=True)
         file = (out / "summary.json").rename(out / f"session-{i+1}.json")
         summary = json.loads(file.read_text())
         if any(summary[k] != v for k, v in source.items()) or source_digest(code, dist) != source["snapshot"]:
