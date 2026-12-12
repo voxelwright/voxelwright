@@ -59,15 +59,17 @@ fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
       let error = h - (p.y - g.sea);
       // Only the narrow height interval occupied by the original wearing
       // course. No fill across empty space, retaining walls or other decks.
-      let fine = (kind & 64u) != 0u;
+      // Match the solver's one-cell tolerance against the original top.
+      // An extra partial cell can be the fine cap of that same column.
+      let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
-      if (abs(error) <= select(0.72, 0.58, fine) && toward > 0.035 && dot(slope,slope) < 0.26) {
+      if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
         let fade = (1.0 - smoothstep(360.0, 480.0, t)) * smoothstep(0.035, 0.09, toward);
         let corrected = t - fade * clamp(distance, -3.0, 3.0);
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
         out = vec2f(max(0.0, corrected), f32(1u + grad.x + (grad.y << 11u)));
-      } else if (error > 0.72 && error < 7.5) {
+      } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }
     }

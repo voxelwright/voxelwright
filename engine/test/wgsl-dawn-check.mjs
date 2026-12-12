@@ -118,12 +118,12 @@ try {
           g.sea = -16.0;
           let cut = lane == 7u;
           let cell = vec3i(100000 + i32(x), select(21, 20, cut), -199990);
-          let h = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut), cell, 3u, 6u);
+          let h = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut), cell, 3u, select(6u, 70u, lane % 2u == 1u));
           let flags = packVis0W(6u, 0u, 3u, true, false, 0u);
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y);
-          let sun = roadSunPoint(p, flags, h.y, n) + n * 0.6;
+          let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea) + n * 0.6;
           result[272u + lane] = vec4f(sun.y - p.y, 0.0, 0.0, 0.0);
           result[lane] = vec4f(h, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
           // Inspect 32 adjacent samples per strip. Aggregate confined to
@@ -146,12 +146,13 @@ try {
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: roadModule, entryPoint: 'main' } })
       const field = new Float32Array(ROAD_WORDS)
       field.set([100000, -200000])
-      // The filtered grade falls just below the raw cut's rounding
+      // Exercise coarse and fine hits up to 0.875 cell below their
+      // voxel top. The filtered grade also falls below the raw cut's rounding
       // boundary. Using either plane for both tasks must fail this test.
       const plane = ROAD_SIDE * ROAD_SIDE
       for (let i = 0; i < plane; i++) {
         field[2 + i] = 21 + i % ROAD_SIDE
-        field[2 + plane + i] = field[2 + i] - 0.125
+        field[2 + plane + i] = field[2 + i] - 0.75
       }
       const input = device.createBuffer({ size: field.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(input, 0, field)
@@ -177,11 +178,11 @@ try {
       const hits = new Float32Array(copy.getMappedRange())
       const errors = []
       for (let i = 0; i < 7; i++) {
-        const t = 5.125 - (8.75 + i * 0.25) * 0.1
+        const t = 5.75 - (8.75 + i * 0.25) * 0.1
         if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
           errors.push(`wrong depth or slope at sample ${i}`)
         const bias = hits[4 * (272 + i)]
-        if (!(bias > 0.72 && bias < 1)) errors.push('sun receiver must clear the surface and stay below a one-cell curb')
+        if (!(bias > t - 4 && bias < 1)) errors.push('sun receiver must clear the surface and stay below a one-cell curb')
         if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
       if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')

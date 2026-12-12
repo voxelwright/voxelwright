@@ -1668,7 +1668,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
     if (g.sunMaps != 0u) {
-      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN);
+      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea);
       if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
       else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }

@@ -59,8 +59,9 @@ fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32) -> vec3f {
 // Both sun map samplers already lift the receiver by 0.6 texels along
 // the normal. Budget that into the clearance over a refined road so a
 // low curb still casts a shadow. Only L0 road hits carry a slope.
-fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f) -> vec3f {
-  return p + vec3f(0.0, select(0.0, 0.8 - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
+fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32) -> vec3f {
+  let lift = clamp(top - p.y + 0.025, 0.8, 1.025);
+  return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
 fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
   if (refinedRoad(packed, metaValue)) {
