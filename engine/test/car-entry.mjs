@@ -527,6 +527,73 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   const door = { hinge: [31.8, 5.1, 0.6], length: 12.35, top: 7.7, outer: [11.8, 1.55, 0.65], inner: [6.9, 2.4, 0.4] }
   const target = makeMockTarget({ occupied: true, spec: { size: [46, 13, 24], front: 0, kind: 'car', door,
     seats: [seat], cabin: { enclosed: true, seat, floorY: 2.6, ceilY: 12, halfW: 3.4 } } })
+  // The painted skin alone misses the glass sweeping into the player's
+  // jacket. Include the full depth of the trim up to the roof. Follow
+  // both directions, including the release after the panel stops moving.
+  const donor = loadPack('style-c.chr')
+  let waist = Infinity, shoulder = Infinity, headSpeed = 0, handGap = 0
+  let widest = 0, drift = 0, minLift = Infinity
+  for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+    const asset = borrowClips(loadPack(file), [donor])
+    for (const fps of [20, 60]) {
+      const car = makeMockTarget({ spec: target.spec })
+      const ctrl = createCarEntryController(), sample = car.sample()
+      const hinge = sample.placeLocal(door.hinge)
+      const a = actor(asset), { hips, armL, armR, head, legL, legR } = a.rig
+      let time = 0, lastHead
+      for (const exit of [false, true]) {
+        if (exit) assert.ok(ctrl.startExit(car, () => 40))
+        else assert.ok(ctrl.start(car, sample.placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal), Math.PI))
+        let contacts = 0, support, lift = 0
+        for (let f = 0; ctrl.active && f < fps * 4; f++) {
+          ctrl.step({ dt: 1 / fps, groundAt: () => 40 })
+          if (!ctrl.pose) break
+          a.pose({ ...ctrl.pose, seed: 1 }, time += 1 / fps)
+          const ce = ctrl.pose.carEntry
+          if (ce.phase !== 'open') { lastHead = undefined; continue }
+          const clip = asset.clips[asset.clipAliases.carOpen]
+          assert.ok(Math.abs(a.inst.activeTime - ce.t / ce.duration * clip.duration) < 1e-5,
+            `${file}: door clip lost sync during ${exit ? 'close' : 'open'} at ${ce.t}s`)
+          const left = a.world(legL[2]), right = a.world(legR[2])
+          widest = Math.max(widest, Math.hypot(left[0]-right[0], left[2]-right[2]))
+          if (ce.t / ce.duration <= 0.27) {
+            support ??= left
+            drift = Math.max(drift, Math.hypot(left[0]-support[0], left[2]-support[2]))
+            lift = Math.max(lift, right[1] - left[1])
+          }
+          const c = Math.cos(car.state.doorAngle), s = Math.sin(car.state.doorAngle)
+          const gap = node => {
+            const [x, y, z] = a.world(node).map((v, k) => v - hinge[k])
+            const along = -c*x - s*z, across = c*z - s*x
+            return Math.hypot(Math.max(0, -along, along - door.length),
+              Math.max(0, -across, across - door.inner[1]), Math.max(0, y + door.hinge[1] - car.spec.cabin.ceilY))
+          }
+          waist = Math.min(waist, gap(hips))
+          shoulder = Math.min(shoulder, gap(armL[0]), gap(armR[0]))
+          const pos = a.world(head)
+          if (lastHead) headSpeed = Math.max(headSpeed, distance(pos, lastHead) * fps)
+          lastHead = pos
+          const grip = ce.grip
+          if (grip?.weight === 1) {
+            handGap = Math.max(handGap, distance(a.palm(true), grip.at))
+            contacts++
+          }
+        }
+        minLift = Math.min(minLift, lift)
+        assert.ok(!ctrl.active && contacts > fps * 0.4, `${file}: missing low door contact`)
+      }
+    }
+  }
+  // Leave room for a jacket and keep the head below a run's 3.6 m/s
+  // during the step around the door, even while releasing the grip.
+  const result = `low door clearance ${(10*waist).toFixed(1)} cm at hips, ${(10*shoulder).toFixed(1)} cm at shoulder, peak head speed ${(headSpeed/10).toFixed(2)} m/s, palm gap ${(10*handGap).toFixed(1)} cm`
+  assert.ok(waist > 2.4 && shoulder > 1.2 && headSpeed < 36 && handGap < 0.5, result)
+  ok(`#1405 ${result} at 20 and 60 fps`)
+  // Take a short step into the turn, without sliding the supporting
+  // shoe or spreading the feet farther than a normal walking step.
+  const step = `support drift ${(drift*10).toFixed(1)} cm, step lift ${(minLift*10).toFixed(1)} cm, widest stance ${(widest*10).toFixed(1)} cm`
+  assert.ok(drift < 0.5 && minLift > 0.4 && widest < 6, step)
+  ok(`#1405 the turn to the door keeps one foot planted (${step})`)
   const ctrl = createCarEntryController(), sample = target.sample(), anc = computeCarEntryAnchors(target.spec)
   const pack = borrowClips(loadPack('resident-12-streetwear-sneakerhead.chr'), [loadPack('style-c.chr')])
   const player = actor(pack), raw = actor(pack), driver = actor(pack)

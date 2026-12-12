@@ -1408,29 +1408,15 @@ function adjustPose(
         forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
       }
       if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
-      const toes = [rig.toeL, rig.toeR]
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? shiftL : shiftR
         if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
-        const [a, b, c] = legs[k]
+        const c = legs[k][2]
         const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
         quatFromMat(wm, c * 16, FOOT_Q, 0)
         if (tiltAnkle) qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
         else { END_Q[0] = FOOT_Q[0]; END_Q[1] = FOOT_Q[1]; END_Q[2] = FOOT_Q[2]; END_Q[3] = FOOT_Q[3] }
-        let kx = wm[b * 16 + 12] - wm[a * 16 + 12], ky = wm[b * 16 + 13] - wm[a * 16 + 13], kz = wm[b * 16 + 14] - wm[a * 16 + 14]
-        const toe = toes[k]
-        let fdx = toe >= 0 ? wm[toe * 16 + 12] - fx : 0, fdz = toe >= 0 ? wm[toe * 16 + 14] - fz : -1
-        const fdl = Math.hypot(fdx, fdz)
-        if (fdl > 1e-4) { fdx /= fdl; fdz /= fdl } else { fdx = 0; fdz = -1 }
-        let rx = fx - wm[a * 16 + 12], ry = fy + s - wm[a * 16 + 13], rz = fz - wm[a * 16 + 14]
-        const rl = Math.hypot(rx, ry, rz) || 1
-        rx /= rl; ry /= rl; rz /= rl
-        const along = kx * rx + ky * ry + kz * rz
-        const px = kx - rx * along, py_ = ky - ry * along, pz = kz - rz * along
-        if (Math.hypot(px, py_, pz) < 0.25 || px * fdx + pz * fdz < 0.1) {
-          kx = fdx; ky = 0; kz = fdz
-        }
-        solveTwoBone(asset, wm, inst.localR, legs[k], fx, fy + s, fz, kx, ky, kz, 1, END_Q)
+        fitLeg(inst, legs[k], fx, fy + s, fz, 1, END_Q)
       }
     }
   }
@@ -1476,6 +1462,31 @@ function adjustPose(
   }
 }
 
+/** Carry the captured knee bend to a new ankle target. Project against
+ * the original leg first. Using the new target can reverse a shallow bend,
+ * and a raised shoe can point behind the runner during the swing. */
+function fitLeg(
+  inst: CharacterAnimInstance, leg: readonly [number, number, number],
+  x: number, y: number, z: number, weight: number, endRot?: Float64Array,
+): void {
+  const w = inst.worldMats
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
+  const ax = w[f] - w[h], ay = w[f+1] - w[h+1], az = w[f+2] - w[h+2]
+  const kx = w[k] - w[h], ky = w[k+1] - w[h+1], kz = w[k+2] - w[h+2]
+  const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
+  let px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
+  // Near extension, fade out capture noise toward model forward (-Z).
+  // A slightly hyperextended knee must fold forward to step onto a curb.
+  const bendSq = px*px + py*py + pz*pz
+  if (bendSq < 0.25 ** 2 && pz > -0.1) {
+    const keep = smoothstep01(Math.max(0, -pz) / 0.1)
+    px *= keep
+    py *= keep
+    pz = Math.min(0, pz) * keep - 0.25 * (1 - keep)
+  }
+  solveTwoBone(inst.asset, w, inst.localR, leg, x, y, z, px, py, pz, weight, endRot)
+}
+
 /** Keep the supporting shoe in world space as the actor turns. */
 function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
   const steps = p.carEntry?.steps ?? p.struck?.steps
@@ -1500,24 +1511,13 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     let tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
     let y = (x*m[4] + dy*m[5] + z*m[6]) * inv
     let tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
-    const toe = i ? rig.toeR : rig.toeL
     const f = leg[2] * 16 + 12
-    let px = toe < 0 ? 0 : wm[toe*16+12] - wm[f], py = 0, pz = toe < 0 ? -1 : wm[toe*16+14] - wm[f+2]
     let contact = weight
     if (catchAt) {
       // Cap the entire correction at 1.5 model cells, including height.
       // A blocked driver may have been diverted away from the pivot.
       const delta = Math.hypot(tx - wm[f], y - wm[f+1], tz - wm[f+2])
       if (delta > 1.5) contact *= 1.5 / delta
-      // Keep the knee's recorded bend as the lock fades in and out.
-      // Use the toe direction only for a straight leg.
-      const hip = leg[0]*16 + 12, knee = leg[1]*16 + 12
-      const ax = wm[f] - wm[hip], ay = wm[f+1] - wm[hip+1], az = wm[f+2] - wm[hip+2]
-      const kx = wm[knee] - wm[hip], ky = wm[knee+1] - wm[hip+1], kz = wm[knee+2] - wm[hip+2]
-      const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
-      if (Math.hypot(kx - along*ax, ky - along*ay, kz - along*az) > 0.01) {
-        px = kx - along*ax; py = ky - along*ay; pz = kz - along*az
-      }
     } else if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
       // Keep the swing from the capture. Only a supporting foot needs
       // a lock. Limit horizontal correction to 2.4 model cells (one shoe).
@@ -1528,7 +1528,7 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       tz = wm[f+2] + dz * fit
       y += Math.max(0, wm[f+1] - y) * swing
     }
-    solveTwoBone(asset, wm, localR, leg, tx, y, tz, px, py, pz, contact)
+    fitLeg(inst, leg, tx, y, tz, contact)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
 }
@@ -1662,7 +1662,7 @@ const palmRot = new Float64Array(4)
 
 /** Keep the palm on the moving contact through the final blended pose. The
  * target is in world cells, the arm solve in unscaled model cells. */
-function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number): void {
+function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false): void {
   if (weight < 1e-4) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
@@ -1677,13 +1677,17 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   const upper = Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2])
   const lower = Math.hypot(wm[c] - wm[b], wm[c+1] - wm[b+1], wm[c+2] - wm[b+2])
   const span = upper + lower + palm
+  // Share a low reach between the legs and torso. Account for the
+  // lowered shoulder before calculating the bend, then move the pelvis
+  // just once, leaving the recorded ankle positions in place.
+  const drop = opening && rig.legL && rig.legR ? Math.min(1.45, Math.max(0, wm[a+1] - y - span + 0.75)) : 0
   // A low handle needs a bend at the waist. Turn the torso only as far
   // as necessary, with a small reserve to keep the elbow unlocked.
   const spine = rig.spine[0]
   if (spine !== undefined) {
     const h = spine * 16 + 12
     const sx = wm[a] - wm[h], sy = wm[a+1] - wm[h+1], sz = wm[a+2] - wm[h+2]
-    const tx = x - wm[h], ty = y - wm[h+1], tz = z - wm[h+2]
+    const tx = x - wm[h], ty = y + drop - wm[h+1], tz = z - wm[h+2]
     const l = Math.hypot(sx, sy, sz), d = Math.hypot(tx, ty, tz)
     const ax = sy * tz - sz * ty, ay = sz * tx - sx * tz, az = sx * ty - sy * tx
     const al = Math.hypot(ax, ay, az)
@@ -1691,7 +1695,9 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
       const now = Math.atan2(al, sx * tx + sy * ty + sz * tz)
       const reach = Math.acos(Math.max(-1, Math.min(1, (l*l + d*d - (span - 0.2) ** 2) / (2*l*d))))
       if (now > reach) {
-        rotateNodeModelAxis(asset, wm, localR, spine, ax / al, ay / al, az / al, Math.min(0.76, now - reach) * weight)
+        const bend = Math.min(0.76, now - reach) * weight
+        rotateNodeModelAxis(asset, wm, localR, spine, ax / al, ay / al, az / al, bend)
+        if (opening && rig.neck >= 0) rotateNodeModelAxis(asset, wm, localR, rig.neck, ax / al, ay / al, az / al, -0.6 * bend)
         forwardKinematics(asset, localT, localR, localS, wm)
       }
     }
@@ -1699,11 +1705,11 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   // Shorter arms and low doors need the knees to give as well. Move the
   // pelvis by the remaining reach, preserving both shoe contacts and the
   // original knee poles. Never stretch a bone to make up the difference.
-  const rx = x - wm[a], ry = y - wm[a+1], rz = z - wm[a+2]
+  const rx = x - wm[a], ry = y + drop - wm[a+1], rz = z - wm[a+2]
   const distance = Math.hypot(rx, ry, rz)
-  if (distance > span - 0.05 && rig.hips >= 0 && rig.legL && rig.legR) {
-    const k = weight * Math.min(2.2, distance - span + 0.05) / distance
-    const dx = rx * k, dy = ry * k, dz = rz * k
+  if ((drop > 0 || distance > span - 0.05) && rig.hips >= 0 && rig.legL && rig.legR) {
+    const k = weight * Math.max(0, Math.min(2.2 - drop, distance - span + 0.05)) / Math.max(distance, 1e-5)
+    const dx = rx * k, dy = ry * k - drop * weight, dz = rz * k
     translateNodeModel(asset, wm, localT, rig.hips, dx, dy, dz)
     // Before recomputing the hierarchy the legs still have the previous
     // origin. Solve for the inverse displacement in that frame.
@@ -2089,7 +2095,7 @@ export function stepCharacterAnim(
     const grip = p.carEntry?.grip
     if (grip) {
       const { at, weight } = grip, m = inst.model
-      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight)
+      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open')
     }
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }

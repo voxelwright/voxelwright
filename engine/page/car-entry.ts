@@ -63,7 +63,7 @@ export const CAR_ENTRY_MAX_APPROACH_DIST = 95
 /** Hard timeout for `approach` so an obstructed vehicle can never soft-lock (seconds). */
 export const CAR_ENTRY_APPROACH_TIMEOUT_S = 4.5
 /** Phase durations (seconds) for the retimed clips from `style-c.chr` (`car_open`, `car_pull`, `car_enter`). */
-export const CAR_ENTRY_OPEN_DUR_S = 1.14
+export const CAR_ENTRY_OPEN_DUR_S = 1.40
 export const CAR_ENTRY_PULL_DUR_S = 1.79
 export const CAR_ENTRY_ENTER_DUR_S = 1.38
 /** Progress in `pull` when the seated driver joins the paired reach. */
@@ -96,7 +96,7 @@ export const CAR_ENTRY_ENTER_CLIP_YAW_OFFSET = 0.93
 const EXIT_MAX_SPEED_CELLS_PER_S = 3
 const EXIT_MAX_HEIGHT_CHANGE_CELLS = 4
 const EXIT_RISE_SECONDS = 1.09
-const EXIT_CLOSE_SECONDS = 1.02
+const EXIT_CLOSE_SECONDS = 1.26
 /** Minimum vehicle up-vector Y component (~56 deg tilt); a flipped/rolled vehicle aborts entry cleanly. */
 export const CAR_ENTRY_MAX_TILT_COS = 0.55
 /** Grace window (seconds) ignoring pre-held movement keys after starting entry so walking up + tapping F never self-cancels. */
@@ -556,6 +556,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   const safeExterior: [number, number, number] = [0, 0, 0]
   let hasSafeExterior = false
   let curYaw = 0
+  let arrivalYaw = 0
+  const arrival: Point = [0, 0, 0]
   let curStride = 0
   let curWalking = 0
   let curRunning = 0
@@ -676,6 +678,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
   const beginCommittedEntry = (t: CarEntryTarget, anc: CarEntryAnchors): void => {
     t.setHold?.(true)
     if (anc.hasDoor) {
+      arrivalYaw = curYaw
+      arrival[0] = curAt[0]; arrival[2] = curAt[2]
       startPhase('open', CAR_ENTRY_OPEN_DUR_S)
     } else {
       requestWake(t)
@@ -994,38 +998,42 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     }
     const swing = (fraction: number): boolean => {
       const u = doorAngle / DOOR_OPEN_MAX_RAD
-      const weight = smoothstep(0.09, CAR_ENTRY_OPEN_DOOR_START, fraction) * (1 - smoothstep(CAR_ENTRY_OPEN_DOOR_END, 0.89, fraction))
+      const weight = smoothstep(0.03, CAR_ENTRY_OPEN_DOOR_START, fraction) * (1 - smoothstep(CAR_ENTRY_OPEN_DOOR_END, 0.96, fraction))
       const clear = smoothstep(0.69, 1, fraction)
+      // Clear the inside edge of the glass as it swings behind the
+      // paint. Keep the pivot behind the opening until the hand lets go.
       const tip = panelPoint(anc.door.length, 0, 0)
-      // Lead with a half step back, circle the free edge, then step into
-      // the opening. Reversing these steps keeps the exit sweep clear too.
-      const back = 2.35 + 1.15 * smoothstep(0, 0.55, u)
-      const reach = (4.6 - anc.door.outer[1]) * (1 - u) - 2.8 * u
+      const back = 2.35 + (0.96 + anc.door.outer[1]) * smoothstep(0, 0.74, u)
+      const reach = (4.6 - anc.door.outer[1]) * (1 - u) - 0.85 * u
       const x = tip[0] - basis.fx * back - basis.rx * reach
       const z = tip[2] - basis.fz * back - basis.rz * reach
-      const step = smoothstep(0, 0.3, fraction)
-      const toX = doorWorld[0] + (x - doorWorld[0]) * step
-      const toZ = doorWorld[2] + (z - doorWorld[2]) * step
-      // Leave room for the bent knee as the hip rounds a low door.
-      const arc = 6.4 * clear * (1 - clear) * (1 - smoothstep(9.4, 10.8, anc.door.top))
+      const step = smoothstep(0, CAR_ENTRY_OPEN_DOOR_START, fraction)
+      const from = leaving ? doorWorld : arrival
+      const toX = from[0] + (x - from[0]) * step
+      const toZ = from[2] + (z - from[2]) * step
+      const arc = 6.0 * clear * (1 - clear)
       const dstX = toX + (threshold[0] - toX) * clear - basis.fx * arc
       const dstZ = toZ + (threshold[2] - toZ) * clear - basis.fz * arc
       if (!wayClear(curAt, dstX, dstZ)) return false
-      const settle = leaving || fraction >= 0.27 ? 1 : 1 - Math.exp(-dt * 18)
-      curAt[0] += (dstX - curAt[0]) * settle
-      curAt[2] += (dstZ - curAt[2]) * settle
+      curAt[0] = dstX
+      curAt[2] = dstZ
       curAt[1] = groundY(curAt[0], curAt[2], doorY)
-      const yaw = basis.doorFaceYaw - (0.98 + u * 1.13) * step * (1 - clear)
-      curYaw = lerpAngle(curYaw, yaw, settle)
+      const yaw = basis.doorFaceYaw - (1.2 + 0.82 * u) * (1 - smoothstep(0.73, 1, fraction))
+      curYaw = lerpAngle(leaving ? basis.doorFaceYaw : arrivalYaw, yaw, step)
       if (weight > 0) grip = { hand: 'right', at: panelPoint(...anc.door.outer), weight }
-      const plant = smoothstep(0, 0.21, fraction) * (1 - smoothstep(0.90, 1, fraction))
-      const pivot = foot(threshold, -1.65, -Math.min(4.6, anc.door.length * 0.31))
+      // Plant the left shoe before turning in. Step toward the door on
+      // the right, then transfer weight before stepping around the glass.
+      const plant = smoothstep(0, 0.13, fraction) * (1 - smoothstep(0.90, 1, fraction))
+      const pivot = foot(threshold, -1.95, -Math.min(4.2, anc.door.length * 0.27))
+      const brace = foot(doorWorld, -0.85, 1.05)
       steps = {
         weight: plant,
         left: fraction < 0.68
-          ? stride(foot(doorWorld, 1.45, 0.35), pivot, smoothstep(0.33, 0.58, fraction))
+          ? stride(foot(doorWorld, 1.75, -0.55), pivot, smoothstep(0.28, 0.53, fraction))
           : stride(pivot, foot(threshold, 1.5, -0.7), smoothstep(0.74, 0.97, fraction)),
-        right: stride(foot(doorWorld, -1.65, 1.95), foot(threshold, -1.35, 0.1), smoothstep(0.49, 0.74, fraction)),
+        right: fraction < 0.33
+          ? stride(foot(doorWorld, -1.45, -0.15), brace, smoothstep(0.03, 0.26, fraction))
+          : stride(brace, foot(threshold, -1.35, 0.1), smoothstep(0.52, 0.74, fraction)),
       }
       return true
     }

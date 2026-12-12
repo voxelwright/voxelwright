@@ -183,8 +183,8 @@
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
         { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
-        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
-        { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
+        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed and knees bend smoothly over uneven pavement and curbs. Weight shifts naturally through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
+        { "id": "chars-car-motion", "text": "Hands follow the door, bodies clear the glass and trim, and feet carry weight through entry and exit. The hips and knees share low reaches without a head lurch. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
       "signoffs": []
     },

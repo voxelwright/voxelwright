@@ -843,6 +843,43 @@ check(() => {
   ok('#1405 the elder keeps the original shuffle at low speed and takes longer steps to keep up')
 })
 
+// A running shoe points backwards as the heel comes up. Even a 2 mm change
+// of pavement used to swing the knee behind the thigh on that frame.
+check(() => {
+  let worst = 0, who = ''
+  for (const asset of packs) {
+    const { legL, legR, ankleLY, ankleRY } = limbRigFor(asset)
+    for (const pace of [14.5, 32, 45]) {
+      const level = createAnimInstance(asset), street = createAnimInstance(asset)
+      const curbs = [createAnimInstance(asset), createAnimInstance(asset)]
+      for (let f = 0; f < 100; f++) {
+        const p = { at: [0, 0, -pace * f * DT], yaw: 0, seed: 1, walking: 1, pace }
+        stepCharacterAnim(level, p, [0, 0, 0], f * DT)
+        stepCharacterAnim(street, { ...p, footGround: () => 0.02 }, [0, 0, 0], f * DT)
+        for (const [side, leg] of [legL, legR].entries()) {
+          const [, knee, ankle] = leg
+          const error = Math.hypot(...sub(world(street, knee), world(level, knee)))
+          if (error > worst) { worst = error; who = `${asset.name} at ${pace} cells/s, frame ${f}` }
+          // Raise just this foot by one 10 cm cell. When the shoe is
+          // bearing weight the knee must stay ahead of the hip-ankle line.
+          const curb = curbs[side]
+          stepCharacterAnim(curb, { ...p, footGroundL: 1 - side, footGroundR: side }, [0, 0, 0], f * DT)
+          if (local(level, ankle)[1] <= (side ? ankleRY : ankleLY) + 0.6) {
+            const [h, k, a] = leg.map(n => local(curb, n))
+            const axis = norm(sub(a, h)), thigh = sub(k, h)
+            assert.ok(thigh[2] < dot(thigh, axis) * axis[2],
+              `${asset.name}: knee reversed on the curb at ${pace} cells/s, side ${side}, frame ${f}`)
+          }
+        }
+      }
+    }
+  }
+  // Even a fully extended 90 cm leg bends only 3 cm for a 2 mm lift.
+  const result = `${who}, worst knee deviation ${(10 * worst).toFixed(1)} cm`
+  assert.ok(worst < 0.35, result)
+  ok(`#1405 both knees follow the recorded stride on raised pavement and bend forward on a curb across ${packs.length} rigs (${result})`)
+})
+
 // #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe
 // actually travels over the road, signed along the direction of travel, through several strides.
 for (const [label, pace, lateral, armed] of [
