@@ -1668,13 +1668,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
     if (g.sunMaps != 0u) {
-      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea);
+      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea, ROAD_UNIT);
       if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
       else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
     if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
-      let o = roadRayPoint(at, v0Center.w, roadMeta) + geomN * (0.05 / lvh.scale);
+      let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 / lvh.scale);
       var past = 0.0;
       var level = hit.level;
       sunny = 1.0;
@@ -2028,11 +2028,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
       ${probe ? 'probeEnv += tubeAdd; probeClearcoat += tubeAdd * tubeCoat;' : ''}
     }
-    // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
-    if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
-      let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
-      ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
-    }
+  }
+  // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
+  if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
+    let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
+    ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
   }
   return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet);
 }
@@ -2440,7 +2440,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z), n, stuff, hit.level, across);
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across);
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
@@ -2524,7 +2524,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
           let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
-          let startR = roadRayPoint(p, packed, v1.z) + n * (0.06 / scale);
+          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
           let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {

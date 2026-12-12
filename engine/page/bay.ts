@@ -2063,7 +2063,7 @@ function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer |
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
-export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean }): Promise<T> {
+export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean; roadMarks?: Uint8Array }): Promise<T> {
   const core = instance as Core
   opened.push(core)
   if (STREAM) core.bay_begin()
@@ -2077,9 +2077,17 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   const bridgesP = surveyedBridges()
   const [hList, lines] = await Promise.all([heroes(), markedSquares()])
   for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
-  // Which squares the road's marks cover (#450, sf/marks.mjs): there the bake's own paint is not drawn. The marks
-  // themselves come later, for the march and live movers (`marks`).
-  if (lines) { const at = core.bay_room(lines.byteLength); wasmView(Uint8Array, core.memory, at, lines.byteLength).set(new Uint8Array(lines)); if (core.bay_marks() < 0) throw new Error('marks this core does not read') }
+  // A server has the full graph up front. If it is damaged, keep the
+  // independent coverage file so the world can still start and swap cores.
+  const install = (bytes: Uint8Array) => {
+    const at = core.bay_room(bytes.byteLength)
+    wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(bytes)
+    return core.bay_marks() >= 0
+  }
+  if (!opts?.roadMarks || !install(opts.roadMarks)) {
+    if (opts?.roadMarks) console.warn('Invalid road marks, continuing without tire contact markings')
+    if (lines && !install(new Uint8Array(lines))) throw new Error('marks this core does not read')
+  }
   if (opts?.deferSurvey && owns) {
     const bDone = bridgesP
       .then((bridges) => { applyBridges(core, bridges) })

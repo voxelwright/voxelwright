@@ -217,71 +217,104 @@ fn band(d: f32, radius: f32) -> f32 {
     ((radius + 0.8 - d.abs()).clamp(0.0, 1.6).min(2.0 * radius)) / 1.6
 }
 
-/// Sample the same segment coordinates, widths, dash phase and deck ceiling
-/// as page/marks.ts. Average over the distance covered this physics step so
-/// even a fast wheel cannot jump a reflector between consecutive samples.
-pub fn contact([x, y, z]: [i32; 3], fx: f32, fz: f32, travel: [f32; 2]) -> Contact {
+/// Surveyed top cell before edits, for the support check between wheel hits.
+pub fn original(x: i32, z: i32) -> Option<i32> {
+    PACKS.with_borrow(|packs| {
+        pick(packs, x, z, 1)
+            .filter(|p| p.gstep == STEP)
+            .map(|p| p.ground(x, z))
+    })
+}
+
+impl Segment {
+    // Same widths, dash phase and deck ceiling as page/marks.ts.
+    fn sample(&self, dx: f32, dz: f32, y: i32, line: &mut Contact) {
+        let ceiling = (self.style >> 8) & 0xffff;
+        if ceiling != 0 && y + 1 >= ceiling as i32 - 6 {
+            return;
+        }
+        let t = dx * self.ux + dz * self.uz;
+        let d = (dx * self.uz - dz * self.ux).abs();
+        if d > 15.8 || t < -0.8 || t > self.len + 0.8 {
+            return;
+        }
+        let ends = band(t - self.len * 0.5, self.len * 0.5);
+        let kind = self.style & 15;
+        let paint = match kind {
+            1 => ends * band(d, 0.5),
+            2 => ends * band(d, 0.5) * band((t + 30.0).rem_euclid(90.0) - 45.0, 15.0),
+            3 => ends * (band(d - 1.0, 0.5) + band(d + 1.0, 0.5)),
+            4 if self.len > 4.0 => {
+                band(d, 15.0)
+                    * band(t - self.len * 0.5, self.len * 0.5 - 2.0)
+                    * band((t + 1.0).rem_euclid(12.0) - 6.0, 3.0)
+            }
+            5 => ends * band(d - 14.0, 1.0),
+            6 | 7 => {
+                let rail = if kind == 6 {
+                    band(d, 0.4) + band(d - 5.485, 0.45)
+                } else {
+                    band(d - 7.325, 0.45)
+                };
+                line.steel = line.steel.max(ends * rail);
+                0.0
+            }
+            _ => 0.0,
+        };
+        line.paint = line.paint.max(paint);
+        if kind == 2 || kind == 3 {
+            let along = if kind == 2 {
+                t.rem_euclid(90.0) - 60.0
+            } else {
+                t.rem_euclid(60.0) - 30.0
+            };
+            line.stud = line
+                .stud
+                .max(ends * (1.0 - (d * d + along * along) / 2.25).max(0.0));
+        }
+    }
+}
+
+/// Bin and clip each swept sample at its own position. Only check live
+/// support where there is a marking, once per column. A cut contributes
+/// zero but still counts towards the distance covered this step.
+pub fn contact(
+    [x, y, z]: [i32; 3],
+    fx: f32,
+    fz: f32,
+    travel: [f32; 2],
+    mut supported: impl FnMut(i32, i32) -> bool,
+) -> Contact {
     let mut c = Contact::default();
     MARKS.with_borrow(|m| {
-        let Some(ids) = m.lines.bins.get(&[x >> 8, z >> 8]) else {
-            return;
-        };
         let count = (travel[0].abs().max(travel[1].abs()) * 1.5)
             .ceil()
             .clamp(1.0, 10.0) as i32;
-        for &id in ids {
-            let s = &m.lines.segments[id as usize];
-            let ceiling = (s.style >> 8) & 0xffff;
-            if ceiling != 0 && y + 1 >= ceiling as i32 - 6 {
+        let scale = 1.0 / count as f32;
+        let mut checked = (x, z, true); // already verified by the suspension ray
+        for i in 0..count {
+            let k = (i as f32 + 0.5) * scale;
+            let (u, v) = (fx - travel[0] * k, fz - travel[1] * k);
+            let (cx, cz) = (x + u.floor() as i32, z + v.floor() as i32);
+            let Some(ids) = m.lines.bins.get(&[cx >> 8, cz >> 8]) else {
+                continue;
+            };
+            let mut sample = Contact::default();
+            for &id in ids {
+                let s = &m.lines.segments[id as usize];
+                s.sample((x - s.x) as f32 + u, (z - s.z) as f32 + v, y, &mut sample);
+            }
+            if sample.lift() == 0.0 {
                 continue;
             }
-            let (dx, dz) = ((x - s.x) as f32 + fx, (z - s.z) as f32 + fz);
-            let t = dx * s.ux + dz * s.uz;
-            let d = dx * s.uz - dz * s.ux;
-            if d.abs() > 24.0 || t < -9.0 || t > s.len + 9.0 {
-                continue;
+            if (checked.0, checked.1) != (cx, cz) {
+                checked = (cx, cz, supported(cx, cz));
             }
-            let dt = travel[0] * s.ux + travel[1] * s.uz;
-            let dd = travel[0] * s.uz - travel[1] * s.ux;
-            let mut line = Contact::default();
-            for i in 0..count {
-                let k = (i as f32 + 0.5) / count as f32;
-                let (t, d) = (t - dt * k, (d - dd * k).abs());
-                let ends = band(t - s.len * 0.5, s.len * 0.5);
-                if ends <= 0.0 {
-                    continue;
-                }
-                let kind = s.style & 15;
-                match kind {
-                    1 => line.paint += ends * band(d, 0.5),
-                    2 => {
-                        line.paint +=
-                            ends * band(d, 0.5) * band((t + 30.0).rem_euclid(90.0) - 45.0, 15.0)
-                    }
-                    3 => line.paint += ends * (band(d - 1.0, 0.5) + band(d + 1.0, 0.5)),
-                    4 if s.len > 4.0 => {
-                        line.paint += band(d, 15.0)
-                            * band(t - s.len * 0.5, s.len * 0.5 - 2.0)
-                            * band((t + 1.0).rem_euclid(12.0) - 6.0, 3.0)
-                    }
-                    5 => line.paint += ends * band(d - 14.0, 1.0),
-                    6 => line.steel += ends * (band(d, 0.4) + band(d - 5.485, 0.45)),
-                    7 => line.steel += ends * band(d - 7.325, 0.45),
-                    _ => {}
-                }
-                if kind == 2 || kind == 3 {
-                    let along = if kind == 2 {
-                        t.rem_euclid(90.0) - 60.0
-                    } else {
-                        t.rem_euclid(60.0) - 30.0
-                    };
-                    line.stud += ends * (1.0 - (d * d + along * along) / 2.25).max(0.0);
-                }
+            if checked.2 {
+                c.paint += sample.paint * scale;
+                c.steel += sample.steel * scale;
+                c.stud += sample.stud * scale;
             }
-            let scale = 1.0 / count as f32;
-            c.paint = c.paint.max(line.paint * scale);
-            c.steel = c.steel.max(line.steel * scale);
-            c.stud = c.stud.max(line.stud * scale);
         }
     });
     c
@@ -321,6 +354,10 @@ pub fn puddle([x, _, z]: [i32; 3], fx: f32, fz: f32, wet: f32) -> f32 {
 mod tests {
     use super::*;
 
+    fn contact(cell: [i32; 3], fx: f32, fz: f32, travel: [f32; 2]) -> Contact {
+        super::contact(cell, fx, fz, travel, |_, _| true)
+    }
+
     #[test]
     fn patch_sweeps_marks_across_bins_and_respects_decks() {
         let lines = Lines::read(&[196, 0, 600, 0, 2 | (70 << 8), 0, 100, 600, 100, 7]).unwrap();
@@ -338,6 +375,17 @@ mod tests {
                 && paint.grip(1.0) < paint.grip(0.0)
         );
         super::super::clear();
+    }
+
+    #[test]
+    fn sweep_includes_the_far_end_and_the_previous_bin() {
+        let lines = Lines::read(&[0, 0, 100, 0, 1, 100, 231, 200, 231, 4]).unwrap();
+        MARKS.with_borrow_mut(|marks| marks.lines = lines);
+        let end = contact([109, 20, 0], 0.1, 0.0, [10.0, 0.0]);
+        let across = contact([153, 20, 256], 0.0, 0.0, [0.0, 10.0]);
+        super::super::clear();
+        assert!(end.paint > 0.0 && end.grip(1.0) < 1.0);
+        assert!(across.paint > 0.0);
     }
 
     #[test]

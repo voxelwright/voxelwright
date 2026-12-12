@@ -15,13 +15,26 @@ fn roadWeight(a: f32) -> vec3f {
 }
 fn roadD(a: f32) -> vec3f { return vec3f(a - 0.5, -2.0*a, a + 0.5); }
 
+// Rounded bilinear survey top, reusing the same neighbourhood when the
+// correction crosses a column (at most three cells from the ray hit).
+fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
+  let v = vec2f(column - grid) * 0.1;
+  let col = vec3f(max(-v.x, 0.0), 1.0 - abs(v.x), max(v.x, 0.0));
+  let row = vec3f(max(-v.y, 0.0), 1.0 - abs(v.y), max(v.y, 0.0));
+  let raw = dot(vec3f(dot(a, col), dot(b, col), dot(c, col)), row);
+  return i32(floor(raw + 0.5001)) - 1;
+}
+
 // Returns t and a pair of slopes. Pack 2 x 11 bits into an exactly representable
 // positive float in the otherwise unused pane slot of an opaque hit. A negative
 // value tags exposed asphalt below the survey so paint never lines a pothole.
-fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
+fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
   var out = vec2f(t, 0.0);
-  let p = g.eye + rd * t;
-  let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a));
+  // The octree and ray use finest cells. The field, grade and projection
+  // limits use the survey's 10 cm cells, including at negative coordinates.
+  let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
+  let p = (g.eye + rd * t) / ROAD_UNIT;
+  let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
   let delta = anchor - vec2i(i32(roadField[0]), i32(roadField[1]));
   let uv = (vec2f(delta) + p.xz - 0.5) * 0.1;
   let ij = vec2i(floor(uv + 0.5));
@@ -35,11 +48,7 @@ fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
       // bilinear interpolation. Even a one-cell cut on the high side of a
       // rounding boundary must stay cut, regardless of the smoothed height.
       let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
-      let v = vec2f(cell.xz - grid) * 0.1;
-      let col = vec3f(max(-v.x, 0.0), 1.0 - abs(v.x), max(v.x, 0.0));
-      let row = vec3f(max(-v.y, 0.0), 1.0 - abs(v.y), max(v.y, 0.0));
-      let raw = dot(vec3f(dot(a, col), dot(b, col), dot(c, col)), row);
-      let original = i32(floor(raw + 0.5001)) - 1;
+      let original = roadOriginal(cell.xz, grid, a, b, c);
       if (cell.y < original) {
         return vec2f(t, select(0.0, -1.0, cell.y >= original - 7));
       }
@@ -56,7 +65,7 @@ fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
       let h = dot(rows, wz);
       let dx = roadD(f.x);
       let slope = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
-      let error = h - (p.y - g.sea);
+      let error = h - (p.y - g.sea / ROAD_UNIT);
       // Only the narrow height interval occupied by the original wearing
       // course. No fill across empty space, retaining walls or other decks.
       // Match the solver's one-cell tolerance against the original top.
@@ -65,10 +74,18 @@ fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
       if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
-        let fade = (1.0 - smoothstep(360.0, 480.0, t)) * smoothstep(0.035, 0.09, toward);
-        let corrected = t - fade * clamp(distance, -3.0, 3.0);
+        let fade = (1.0 - smoothstep(360.0, 480.0, t / ROAD_UNIT)) * smoothstep(0.035, 0.09, toward);
+        let corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
+        // A grazing ray can hit an intact lip then shift into a hole. Check
+        // the corrected column in the live tree before writing depth or paint.
+        let columnXZ = anchor + vec2i(floor((g.eye.xz + rd.xz * corrected) / ROAD_UNIT));
+        if (any(columnXZ != cell.xz)) {
+          let y = roadOriginal(columnXZ, grid, a, b, c);
+          let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
+          if ((live & 15u) != 6u) { return vec2f(t, -1.0); }
+        }
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
-        out = vec2f(max(0.0, corrected), f32(1u + grad.x + (grad.y << 11u)));
+        out = vec2f(corrected, f32(1u + grad.x + (grad.y << 11u)));
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }

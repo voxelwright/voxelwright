@@ -96,8 +96,13 @@ check(many.gaps === 0, `and is unbroken (${many.gaps} gaps)`)
 
 for (const slope of [-0.2, 0.2]) {
   const grade = await skid(12, x => 5.1 + x * slope)
+  check(grade.quads === 7, 'each straight grade segment needs just one quad')
   check(grade.samples > 0 && grade.gaps === 0 && grade.worst < 0.01, `a continuous ${slope * 100}% grade leaves no flat or buried pieces (worst ${grade.worst.toFixed(3)} cells)`)
 }
+
+// A quadratic crest through 21, 24.5, 25 at 0, 10 and 20 cells.
+const crest = await skid(20 / 0.94, x => x < 5 ? 21 + 0.4 * x : 25 - 0.02 * Math.max(0, 15 - x) ** 2)
+check(crest.samples > 0 && crest.gaps === 0 && crest.worst < 0.15, 'tire rubber follows the crest within 15 mm')
 
 if (failures.length) { console.log(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('effects-steam-skid: ok')

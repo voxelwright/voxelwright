@@ -135,16 +135,18 @@ fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
 // A crossing is a segment over 30 degrees off the nearest one, so lines all within 14 degrees of one of them (a
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
-fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec4f {
+fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
+  let ro = eye / ROAD_UNIT;
+  let t = distanceToHit / ROAD_UNIT;
   let nx = marks[2];
   if (nx == 0u || t > 4000.0) { return vec4f(col, 0.0); }
   // The march's numbers are measured from a corner near the eye (march.ts \`tell\`), which the fog's terms carry.
   let o = floor(ro);
-  let oi = vec2i(i32(g.fog.w), i32(g.fogTint.a)) + vec2i(i32(o.x), i32(o.z));
+  let oi = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT) + vec2i(i32(o.x), i32(o.z));
   let lp = (ro - o) + rd * t;
   let p = vec2f(lp.x, lp.z);
   // The surface's height in the world's cells (the march's corner is at -g.sea), against each mark's ceiling.
-  let wy = lp.y + o.y - g.sea;
+  let wy = lp.y + o.y - g.sea / ROAD_UNIT;
   let at = oi + vec2i(floor(p));
   let gx = (at.x >> ${SHIFT}u) - i32(marks[0]);
   let gz = (at.y >> ${SHIFT}u) - i32(marks[1]);

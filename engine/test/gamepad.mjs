@@ -468,6 +468,24 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   gp.rumble(onLine)
   check(m.effects.length === beforeLine + 1 && m.effects.at(-1).weakMagnitude > 0.3 && m.effects.at(-1).strongMagnitude > 0.1,
     'rolling over a reflector reaches both motors even at zero slip')
+  const quiet = { ...onLine, roadPulse: 0 }
+  const paint = { ...quiet, roadPulse: 1 / 3 }
+  const after = (ms, telemetry) => { nowMs += ms; gp.rumble(telemetry) }
+  after(1, paint)
+  after(16, { ...paint, roadPulse: 1 / 6 })
+  after(17, quiet)
+  after(17, quiet)
+  check(m.effects.length === beforeLine + 2 && m.effects.at(-1).weakMagnitude > 0.12 && m.effects.at(-1).weakMagnitude < 0.13,
+    'a brief paint crossing just after a pad refresh survives until the next refresh at its original strength')
+  after(51, quiet)
+  for (const reset of [null, { ...quiet, grounded: false }, { ...quiet, speed: 0 }]) {
+    after(100, onLine)
+    const count = m.effects.length
+    after(1, paint)
+    after(10, reset)
+    after(55, quiet)
+    check(m.effects.length === count, 'stopping, leaving the road or changing vehicles clears a pending crossing')
+  }
   gp.dispose()
 }
 

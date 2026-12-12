@@ -90,7 +90,7 @@ try {
       CHAR_SHADOW: CHAR_SHADOW_WGSL,
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: 'const SHADE_CUT: u32 = 0u;\nvar<private> tally: u32 = 0u;\n'
+      MARKS: 'const SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
@@ -107,6 +107,13 @@ try {
         struct MarkLooks { palette: array<vec4f, 64> }
         var<private> looks: MarkLooks;
         var<private> g: Frame;
+        var<private> ROAD_UNIT: f32 = 1.0;
+        var<private> trench: bool;
+        fn roadKind(cell: vec3i) -> u32 {
+          let c = vec3i(floor(vec3f(cell) / ROAD_UNIT));
+          if (trench && c.x >= 100005 && c.x < 100010) { return 0u; }
+          return select(0u, 6u, c.y == 21 && c.z == -199990);
+        }
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
       ` + ROAD_SURFACE + MARKS + `
         @compute @workgroup_size(8)
@@ -122,8 +129,8 @@ try {
           let flags = packVis0W(6u, 0u, 3u, true, false, 0u);
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
-          let ray = roadRayPoint(p, flags, h.y);
-          let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea) + n * 0.6;
+          let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
+          let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea, ROAD_UNIT) + n * 0.6;
           result[272u + lane] = vec4f(sun.y - p.y, 0.0, 0.0, 0.0);
           result[lane] = vec4f(h, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
           // Inspect 32 adjacent samples per strip. Aggregate confined to
@@ -141,6 +148,25 @@ try {
           let at = select(vec2f(track, select(60.0, 120.0, dash)), select(vec2f(30.0, 61.0), vec2f(12.0, 120.0), dash), lane % 4u == 3u);
           g.pixel = 0.001;
           result[264u + lane] = marked(vec3f(0.1), vec3f(at.x, 10.0, at.y), vec3f(0.0, -1.0, 0.0), 4.0, false);
+          // The same physical point at each octree resolution. The oblique
+          // ray strikes the far lip, then corrects towards the camera.
+          let unit = f32(1u << (lane % 3u));
+          ROAD_UNIT = unit;
+          g.eye *= unit;
+          g.sea *= unit;
+          g.fog.w *= unit;
+          g.fogTint.a *= unit;
+          let scaled = cell * i32(unit) + vec3i(i32(unit) - 1);
+          let sh = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut) * unit, scaled, 3u, 6u);
+          let lens = marked(vec3f(0.1), vec3f(30.28, 10.0, 60.0) * unit, vec3f(0.0, -1.0, 0.0), 4.0 * unit, false);
+          result[280u + lane] = vec4f(sh.x / unit, sh.y, lens.a, 0.0);
+          let dir = normalize(vec3f(1.0, -0.02, 0.0));
+          g.eye = (vec3f(10.0, 5.01, 10.5) - dir * 4.0) * unit;
+          let edge = vec3i(100010, 21, -199990) * i32(unit);
+          let solid = roadHit(dir, 4.0 * unit, edge, 1u, 6u);
+          trench = true;
+          let open = roadHit(dir, 4.0 * unit, edge, 1u, 6u);
+          result[288u + lane] = vec4f(solid.x / unit, solid.y, open.x / unit, open.y);
         }
       ` })
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: roadModule, entryPoint: 'main' } })
@@ -160,7 +186,7 @@ try {
         100000, -199940, 100180, -199940, 3, 100000, -199880, 100180, -199880, 2]).buffer)
       const lines = device.createBuffer({ size: marks.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
-      const size = (8 + 8 * 32 + 8 + 8) * 16
+      const size = 296 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -186,6 +212,13 @@ try {
         if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
       if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')
+      for (let i = 0; i < 8; i++) {
+        const a = (280 + i) * 4, b = (288 + i) * 4
+        if (Math.abs(hits[a] - hits[4 * i]) > 0.001 || hits[a + 1] !== hits[4 * i + 1] || !(hits[a + 2] > 0.99))
+          errors.push(`fine=${i % 3} changes grade, cut or lens placement at sample ${i}`)
+        if (!(hits[b] < 3 && hits[b + 1] > 0 && hits[b + 2] === 4 && hits[b + 3] === -1))
+          errors.push(`oblique ray failed to distinguish intact road from trench at fine=${i % 3}`)
+      }
       let edges = 0, within = 0
       for (let j = 1; j < 256; j++) {
         if (j % 32 === 0) continue

@@ -300,6 +300,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
   let lastRumbleAt = -Infinity
   let pulseUntil = -Infinity
+  let pendingRoad = 0
   let rumbleOn = false
   let gravelPhase = 0
 
@@ -336,6 +337,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   }
 
   const stopRumble = () => {
+    pendingRoad = 0
     if (!rumbleOn && pulseUntil <= now()) return
     rumbleOn = false
     pulseUntil = -Infinity
@@ -625,6 +627,9 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       }
       const pad = lastPad
       if (!pad?.vibrationActuator?.playEffect) return
+      // Paint can rise and fall between 50 ms actuator refreshes. Keep
+      // the peak independently of the sound envelope until this pad takes it.
+      pendingRoad = t.grounded && t.speed > 8 ? Math.max(pendingRoad, clamp(t.roadPulse ?? 0, 0, 1)) : 0
       const ts = now()
       if (ts < pulseUntil) return
       if (ts - lastRumbleAt < RUMBLE_STEP_MS) return
@@ -643,7 +648,8 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       // Subtle high-energy boost hum.
       const boostHum = clamp((t.boost ?? 0) * 0.16, 0, 0.16)
 
-      const pulse = t.grounded && t.speed > 8 ? clamp(t.roadPulse ?? 0, 0, 1) : 0
+      const pulse = pendingRoad
+      pendingRoad = 0
       const weak = clamp(0.38 * pulse + rpmPurr + slipWeak + gravelWeak + boostHum, 0, 1)
       const strong = clamp(0.15 * pulse + slipStrong + gravelStrong + speedNorm * (t.rough > 0.25 && t.grounded ? 0.04 : 0), 0, 1)
 

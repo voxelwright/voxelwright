@@ -125,6 +125,13 @@ try {
   const shadeSources = await marchShadeSources()
   check(shadeSources.length > 0 && shadeSources.every((s) => s.code.includes('retroLocalLights(') && s.code.includes('retro = RETRO_PAINT * paint')),
     `march.ts builds ${shadeSources.length} march-shade module(s) for a surveyed world with the retro loop and the lane-paint mask`)
+  check(shadeSources.every(({ code }) => {
+    // The GPU lobe test below only helps if a headlight can reach it in an ordinary street scene.
+    const start = code.indexOf('fn litPrimary('), call = code.indexOf('let retroAdd = retroLocalLights(', start)
+    const before = code.slice(start, call).replace(/\/\/[^\n]*/g, '')
+    return start >= 0 && call > start && before.split('{').length - before.split('}').length === 2
+      && /if \(USE_CLUSTER_LIGHTS && retro [^{]+\{\s*$/.test(before)
+  }), 'retroreflection is reachable with the studio floor, backdrop and tubes all off')
 
   const page = await open({ size: [320, 200], dpr: 1 })
   const harness = `${url}/night-racing-shade-harness.html`

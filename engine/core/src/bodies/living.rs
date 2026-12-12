@@ -738,6 +738,13 @@ fn surface_kind_at(ground: &mut Ground, cell: [i32; 3]) -> Kind {
     ground.live_kind_no_alloc(cell[0], cell[1], cell[2])
 }
 
+fn road_contact(ground: &mut Ground, cell: [i32; 3], fx: f32, fz: f32, travel: [f32; 2]) -> crate::bay::road::Contact {
+    crate::bay::road::contact(cell, fx, fz, travel, |x, z| {
+        let Some(y) = crate::bay::road::original(x, z) else { return false };
+        material(surface_kind_at(ground, [x, y, z])) == ASPHALT && !ground.solid_no_alloc(x, y + 1, z)
+    })
+}
+
 /// Speed-dependent wet grip multiplier: combines low-speed wet-film reduction (Bosch) with quadratic
 /// hydroplaning grip loss approaching/above ~100 km/h (278 cells/s, NASA Horne / Michelin). Applied
 /// consistently to both live ground materials and explicit `surface_grip` overrides.
@@ -1222,7 +1229,7 @@ impl Live {
             self.on += 1;
             let contact = if surface.is_some() {
                 let v = b.speed_at(r);
-                crate::bay::road::contact(hit_cell, fx, fz, [v[0] * h, v[2] * h])
+                road_contact(ground, hit_cell, fx, fz, [v[0] * h, v[2] * h])
             } else { crate::bay::road::Contact::default() };
             // Ask once per live column in rain. A roof, a deck or a cover
             // built by a player blocks rainfall. Explicit wetness still wins.

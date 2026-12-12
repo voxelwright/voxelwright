@@ -68,6 +68,33 @@ fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
 }
 
 #[test]
+fn a_cut_between_two_intact_contacts_removes_the_stud() {
+    let _street = street(0, &[[100, 101, 900, 101, 2]]);
+    let mut bodies = Bodies::new();
+    let sweep = |ground: &mut Ground| road_contact(ground, [160, 20, 104], 0.0, 0.1, [0.0, 6.0]);
+    let intact = sweep(&mut bodies.ground);
+    assert!(intact.stud > 0.3 && intact.grip(1.0) < 0.95);
+    bodies.change_boxes(vec![crate::scratch::BoxRun {
+        x0: 158,
+        x1: 163,
+        y0: 20,
+        y1: 21,
+        z0: 99,
+        z1: 104,
+        kind: 0,
+    }]);
+    for z in [98, 104] {
+        assert_eq!(
+            material(surface_kind_at(&mut bodies.ground, [160, 20, z])),
+            ASPHALT
+        );
+    }
+    let cut = sweep(&mut bodies.ground);
+    assert_eq!(cut.lift(), 0.0);
+    assert_eq!(cut.grip(1.0), 1.0);
+}
+
+#[test]
 fn running_follows_the_grade() {
     // A 5% grade has alternating flat and rising samples. Keep its
     // extra bounce below 1 cm/s, including the survey's rounding.

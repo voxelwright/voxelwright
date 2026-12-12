@@ -666,6 +666,8 @@
     "scripts/json-merge.mjs": "lines:^export const DRIVER"
   },
   "guide/engine-core.md": {
+    "engine/core/src/road.rs": "file",
+    "engine/core/src/bodies/living.rs": "lines:road::|road_contact\\(|surface_kind_at\\(|let (surveyed|refine|pool|film|damage|w_speed|mut w_surf|relief) =|w_surf \\*=|contact\\.grip\\(|foot\\.sheltered|relief_speed|road_pulse",
     "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/core/src/roofs.rs": "lines:^//! |^(Scan|Flat|Shed|Gable|Hip)( \\{|,)|^let parapet_w =|^let h = if parapet_h > 0|span_u < 15\\.0|^let try_cross =|^pub\\(crate\\) const (FITTED_ROOF|ROOF_BOX)_BAYC_BYTES",
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
@@ -715,6 +717,8 @@
     "engine/page/march-shade.ts": "lines:^override (AUTOTILE|TERRACE_SUN)|^if \\(AUTOTILE|^fn terraceUpSun|^var<private> sunBlock|farHillW = smoothstep|waterPaleW = max|distEnd = select\\(5600",
     "engine/page/march-shade-wgsl.ts": "lines:^fn evalStyleCWater|let (distCalm|midF|chopF|fineF|microF|crestRaw|sparkRaw) =",
     "engine/page/asphalt-look.ts": "file",
+    "engine/page/road-surface.ts": "file",
+    "engine/page/marks.ts": "file",
     "engine/page/march-trace.ts": "lines:v1\\.x < select\\(6000|let (distEnd|hitEnd) = select\\(",
     "engine/page/main.ts": "lines:^async function main\\(\\)|bootTier2",
     "engine/page/main/tier2.ts": "lines:^export async function bootTier2\\(",

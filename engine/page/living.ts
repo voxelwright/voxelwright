@@ -3207,8 +3207,11 @@ export function living(o: {
     }
     view(false, undefined, true)
     riding = thing?.alive ? thing : null
-    if (was !== riding) roadPulse = 0
-    if (was !== riding) { clearEntryNotice?.(); clearEntryNotice = undefined }
+    if (was !== riding) {
+      roadPulse = 0
+      o.input.rumble?.(null)
+      clearEntryNotice?.(); clearEntryNotice = undefined
+    }
     if (riding && (riding.controls ?? 'drive') === 'drive') {
       riding.parked = false
       riding.strobes = false
@@ -4540,7 +4543,7 @@ export function living(o: {
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         o.audio?.drive({ rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: riding.name })
-        o.input.rumble?.({ rpm, slip: slipAmt, rough, roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
+        o.input.rumble?.(worldRate <= 0 ? null : { rpm, slip: slipAmt, rough, roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
         roadPulse = Math.max(0, roadPulse - dt * 10)
         const motion = reducedMotion.matches ? 0 : 1
         boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - boostFovPunch) * Math.min(1, dt * 6.5)
