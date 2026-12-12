@@ -18,6 +18,25 @@ cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city
 
 `VILLAGE_BAY_ROOT` points these scripts and the page server at another root than `~/.village/engine/bay`.
 
+### North Beach comparison (#1437)
+
+This offline experiment needs the verified `pilot450/packs/551.7_4183.5.bay` seed, the three retained `sf-450-city/inputs` files and a built `engine/dist-sf` with BAY1 near tiles. Use a fresh output folder with space for a separate copy of the build. The city pin and the shared build stay untouched.
+
+```sh
+bay="$HOME/.village/engine/bay"
+PY="$bay/venv/bin/python"
+out=$(mktemp -d "$bay/north-beach.XXXXXX")
+"$PY" engine/bay/north_beach.py "$out"
+(cd engine/bay && NORTH_BEACH_DIST="$out/dist" "$PY" -m unittest test_north_beach)
+node engine/bay/north-beach-shots.mjs --out "$out/before"
+node engine/bay/north-beach-shots.mjs --dist "$out/dist" --out "$out/after"
+npm --prefix engine run sf -- --only sf-storefronts --style-c --dist "$out/dist"
+```
+
+On a timing host, append `--time-bake` to the Python bake command. It measures the pilot replay through verification of the rebuilt square and excludes copying the release. `counts.json` records split decisions and fallbacks. Read the staged tiles with the tests above to check the actual eaves, sashes, wall and trim codes.
+
+The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:

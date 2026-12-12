@@ -19,7 +19,13 @@ from frontage import rotation
 from street_graph import cells
 
 
-def enhance(pack, archive, observations, graph):
+def roof_returns(src, tw):
+    """Second highest of four 25 cm samples in mm. A single high return loses."""
+    fine = np.load(src.open("top_mm.npy")).reshape(tw, 2, tw, 2)
+    return np.sort(fine.transpose(0, 2, 1, 3).reshape(tw, tw, 4), axis=2)[:, :, 2]
+
+
+def enhance(pack, archive, observations, graph, *, photo_rows=None):
     buf = bytearray(pack.read_bytes())
     h = struct.unpack_from("<16i", buf)
     gw, tw = h[5], h[9]
@@ -44,16 +50,13 @@ def enhance(pack, archive, observations, graph):
         # Keep roof relief and parapets. The second highest of four measured subcells
         # rejects a single high return; retain the old roof where coverage is sparse.
         ids = np.load(src.open("footprint.npy"))[1::2, 1::2]
-        fine = np.load(src.open("top_mm.npy")).reshape(tw, 2, tw, 2)
-        heights = np.sort(fine.transpose(0, 2, 1, 3).reshape(tw, tw, 4), axis=2)[
-            :, :, 2
-        ]
+        heights = roof_returns(src, tw)
         inside = (ids > 0) & ~grow(ids == 0, 2)
         roof_cells = np.rint((heights.astype(float) / 1000 - 1) * 10)
         use = inside & (heights != -2147483648) & (np.abs(roof_cells - top) < 15)
         stats["roofCells"] = int(np.sum(use & (roof_cells != top)))
         top[use] = roof_cells[use].astype("<i2")
-        del fine, heights, roof_cells
+        del heights, roof_cells
         # A mapped sidewalk running at least six metres under one roof is evidence
         # for a covered public frontage. Require sampled points inside its outline.
         covered = Counter()
@@ -356,6 +359,8 @@ def enhance(pack, archive, observations, graph):
                         mat | (int(np.argmin(((table - rgb) ** 2).sum(1))) + 1) << 8
                     )
                     stats["photoWalls"] += 1
+                    if photo_rows is not None:
+                        photo_rows.add(building)
     temp = pack.with_suffix(".part")
     temp.write_bytes(buf)
     temp.replace(pack)

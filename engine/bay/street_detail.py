@@ -14,7 +14,7 @@ from PIL import Image, ImageDraw
 from shapely.geometry import Polygon, Point, shape
 from shapely.strtree import STRtree
 
-from street_furniture import bake as furniture, encode
+from street_furniture import bake as furniture, decode, encode
 from street_detail_sources import palm_kind
 from earth import style
 from street_sources import UTM
@@ -24,7 +24,7 @@ from bake import grow, rings
 
 
 class Square:
-    def __init__(self, path):
+    def __init__(self, path, *, with_fixtures=False):
         self.segments = []
         self.data = bytearray(path.read_bytes())
         self.h = list(struct.unpack_from("<16i", self.data))
@@ -44,7 +44,9 @@ class Square:
         self.rows = take("<i4", h[12] * 6, 6).tolist()
         self.verts = take("<i4", h[13] * 3, 3).tolist()
         self.trunks = take("<i4", h[14] * 4, 4).tolist()
-        if self.at != len(self.data) or h[4] != 10 or h[8] != 5:
+        if with_fixtures:
+            self.segments = decode(self.data[self.at:])
+        if (not with_fixtures and self.at != len(self.data)) or h[4] != 10 or h[8] != 5:
             raise ValueError("expected a complete full-resolution square")
         self.g2 = np.repeat(np.repeat(self.ground[:-1, :-1], 2, 0), 2, 1)
 
@@ -278,7 +280,6 @@ def facades(sq, src, detail, stats):
             stats["datedBuildings"] += 1
         units = max(units, int(float(lot.get("resunits") or 0)))
         home = units > 0
-        ground_floor = (row[4] >> 20) & 7
         if home:
             row[4] |= 1 << 16
         pts = np.array(poly[0])
@@ -309,52 +310,58 @@ def facades(sq, src, detail, stats):
         ]
         if not fronts:
             continue
-        # Do not attach synthetic bay extrusion (`features |= 1`) when the surveyed footprint already traces faceted bays (#60).
-        faceted_bays = len(pts) >= 7 and sum(1 for i in fronts if 5 <= length[i] <= 45) >= 3
-        main = max(fronts, key=lambda i: length[i])
-        for i in fronts:
-            # Flags describe this wall, not every elevation of the parcel.
-            features = 0
-            if home and not faceted_bays and (not year or year < 1960) and length[i] >= 35:
-                features |= 1
-            # Only emit protruding flat-parapet cornices where lidar confirmed a level eave (bit 128) and the edge is
-            # not an isolated short corner stub, avoiding floating white turrets on pitched gables (#60).
-            has_flat_eave = bool(sq.verts[row[0] + i][2] & 128)
-            if has_flat_eave and length[i] >= 14 and ((year and year < 1960) or stories >= 2):
-                features |= 2
-            if (
-                i == main
-                and home
-                and ground_floor in (0, 2)
-                and length[i] >= 45
-                and (ground_floor == 2 or (year >= 1920 and units <= 4))
-            ):
-                features |= 4
-            if i == main and home and ground_floor not in (1, 3, 5) and length[i] >= 25:
-                features |= 8
-            if ground_floor == 1 and length[i] >= 28:
-                features |= 16
-            if (
-                i == main
-                and 0 < year < 1950
-                and units >= 3
-                and stories >= 3
-                and length[i] >= 35
-            ):
-                features |= 32
-            sq.verts[row[0] + i][2] |= 3 | (features << 24)
-            for bit, name in enumerate(
-                (
-                    "bayFronts",
-                    "cornices",
-                    "garageFronts",
-                    "stoops",
-                    "awningFronts",
-                    "fireEscapes",
-                )
-            ):
-                if features & (1 << bit):
-                    stats[name] += 1
+        facade_features(sq, row, fronts, length, year, units, stories, stats)
+
+
+def facade_features(sq, row, fronts, length, year, units, stories, stats):
+    home = units > 0
+    ground_floor = (row[4] >> 20) & 7
+    # Do not attach synthetic bay extrusion (`features |= 1`) when the surveyed footprint already traces faceted bays (#60).
+    faceted_bays = len(length) >= 7 and sum(1 for i in fronts if 5 <= length[i] <= 45) >= 3
+    main = max(fronts, key=lambda i: length[i])
+    for i in fronts:
+        # Flags describe this wall, not every elevation of the parcel.
+        features = 0
+        if home and not faceted_bays and (not year or year < 1960) and length[i] >= 35:
+            features |= 1
+        # Only emit protruding flat-parapet cornices where lidar confirmed a level eave (bit 128) and the edge is
+        # not an isolated short corner stub, avoiding floating white turrets on pitched gables (#60).
+        has_flat_eave = bool(sq.verts[row[0] + i][2] & 128)
+        if has_flat_eave and length[i] >= 14 and ((year and year < 1960) or stories >= 2):
+            features |= 2
+        if (
+            i == main
+            and home
+            and ground_floor in (0, 2)
+            and length[i] >= 45
+            and (ground_floor == 2 or (year >= 1920 and units <= 4))
+        ):
+            features |= 4
+        if i == main and home and ground_floor not in (1, 3, 5) and length[i] >= 25:
+            features |= 8
+        if ground_floor == 1 and length[i] >= 28:
+            features |= 16
+        if (
+            i == main
+            and 0 < year < 1950
+            and units >= 3
+            and stories >= 3
+            and length[i] >= 35
+        ):
+            features |= 32
+        sq.verts[row[0] + i][2] |= 3 | (features << 24)
+        for bit, name in enumerate(
+            (
+                "bayFronts",
+                "cornices",
+                "garageFronts",
+                "stoops",
+                "awningFronts",
+                "fireEscapes",
+            )
+        ):
+            if features & (1 << bit):
+                stats[name] += 1
 
 
 STEPS = 64  # on a pavement sample: a flight of steps, drawn as level treads (core bay.rs `STEPS`)
