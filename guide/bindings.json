@@ -738,6 +738,7 @@
     "engine/page/style.ts": "lines:^export type VisualStyle|^export function readVisualStyle|[.]get[(]'style'[)]|^export const STYLE(_C)?:",
     "engine/page/bay-cook.ts": "lines:style = STYLE_C|core[.]bay_style",
     "engine/page/portal.ts": "lines:entered|stepping|gate === g|self[.]close[(]|left[.]set|realms[.]step|mine === asked",
+    "engine/test/shop-drive.mjs": "file",
     "engine/test/sign-words.mjs": "lines:ornament|fascias|flag|paint failure|failed paint|signed|sync[(]|[.]prepare",
     "engine/page/realms.ts": "lines:walkInShell|[Ss]hells|[Ss]napshot|edits\\[i\\]|JSON[.]stringify|previous =|entered|destination|o[.]far[.](go|ready)|arrived = true|o[.]came",
     "engine/test/tile-sharing.mjs": "lines:await bay\\.memory\\(|marks this core does not read|rejected survey|cancel-tiles|discard|assert[.]equal[(]await (pending|current)|tile-build|BAYC|BAY1|[.]need[(]|cooks|reads, cooks|postMessage|await read[(]|worker[.]terminate|bay_drop|dropped[(]live",
