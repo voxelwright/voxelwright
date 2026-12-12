@@ -1408,7 +1408,10 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     floats[2 + 8] = 0.25
     floats[2 + 9] = 24
     floats[2 + 11] = 1
+    assert.equal(readTold(raw).live[0].roadPulse, 0, 'sideways speed alone never rumbles the controller')
+    floats[2 + 10] = 1
     const state = readTold(raw).live[0]
+    assert.equal(state.roadPulse, 1)
     assert.equal(state.speed, 0)
     assert.equal(state.horizontalSpeed, 24)
     assert.deepEqual(state.frame, [0.25, 0, 0, 1])
@@ -1426,6 +1429,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     assert.equal(runtime.active, false)
     raw[2 + 7] = 0
     floats[2 + 9] = 0.5
+    floats[2 + 10] = 0
     const walker = readTold(raw).live[0]
     assert.equal(walker.horizontalSpeed, undefined)
     assert.deepEqual(walker.frame, [0.25, 0.5, 0, 1])

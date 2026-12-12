@@ -69,9 +69,8 @@ interface Seg {
   r: number; g: number; b: number
   a0: number; a1: number
   age: number
-  /** Whether its ends lie on different treads of a stepped road; and once found, its pieces on each tread as
-   * (from, to, height) triples along it (0 to 1). */
-  step: boolean; pieces: number[] | null
+  /** Cached (from, to, y0, y1) spans. Empty for a straight grade. */
+  pieces: number[] | null
 }
 
 export async function tracks(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Tracks> {
@@ -117,6 +116,7 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
   const skidBind = device.createBindGroup({ layout: bgl, entries: [{ binding: 0, resource: { buffer: uniforms } }] })
 
   const segs: Seg[] = []
+  const heights = new Float64Array(46) // one sample per cell, segments up to 45 cells
   let writeAt = 0
   const tails = new Map<number, { x: number; y: number; z: number; a: number }>()
   const skidData = new Float32Array(MAX_QUADS * 6 * FLOATS)
@@ -145,7 +145,7 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
         nx, nz, half: width * 0.5,
         r: colour[0], g: colour[1], b: colour[2],
         a0: prev.a, a1: a, age: 0,
-        step: Math.floor(prev.y) !== Math.floor(at[1]), pieces: null,
+        pieces: null,
       }
       if (segs.length < MAX_SEGS) segs.push(seg)
       else { segs[writeAt] = seg; writeAt = (writeAt + 1) % MAX_SEGS }
@@ -202,30 +202,53 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
         const a0 = s.a0 * fade, a1 = s.a1 * fade
         if (a0 < 0.01 && a1 < 0.01) continue
         if (nSkid >= MAX_QUADS) break
-        if (!s.step) { quad(s, s.ax, s.ay, s.az, s.bx, s.by, s.bz, a0, a1); continue }
         if (!s.pieces) {
           // Its treads, found once: the ground every cell along it, and each change of tread halved down to where the
           // riser is. A fast car on a steep hill crosses several risers between two marks.
           const probe = Math.max(s.ay, s.by) + 6, len = Math.hypot(s.bx - s.ax, s.bz - s.az)
           const at = (t: number) => ground(s.ax + (s.bx - s.ax) * t, probe, s.az + (s.bz - s.az) * t)
           const n = Math.max(2, Math.ceil(len)), pieces: number[] = []
-          let from = 0, height = s.ay, tread = Math.floor(s.ay)
+          // Sample even when both ends have the same height. A crest
+          // can otherwise hide the middle of the mark under the road.
+          heights[0] = s.ay
+          let continuous = true
           for (let k = 1; k <= n; k++) {
-            const t = k / n, h = k === n ? s.by : at(t)
-            if (Math.floor(h) === tread) continue
-            let lo = (k - 1) / n, hi = t
-            for (let j = 0; j < 6; j++) { const m = (lo + hi) / 2; if (Math.floor(at(m)) === tread) lo = m; else hi = m }
-            const cut = (lo + hi) / 2
-            pieces.push(from, cut, height)
-            from = cut; height = h; tread = Math.floor(h)
+            heights[k] = k === n ? s.by : at(k / n)
+            if (Math.abs(heights[k] - heights[k - 1]) > 0.55) continuous = false
           }
-          pieces.push(from, 1, s.by)
+          if (continuous) {
+            // Split only where the chord leaves the pavement by over 1 cm.
+            const fit = (lo: number, hi: number) => {
+              let worst = 0.1, split = -1
+              const slope = (heights[hi] - heights[lo]) / (hi - lo)
+              for (let k = lo + 1; k < hi; k++) {
+                const error = Math.abs(heights[k] - heights[lo] - slope * (k - lo))
+                if (error > worst) { worst = error; split = k }
+              }
+              if (split >= 0) { fit(lo, split); fit(split, hi) }
+              else if (lo || hi < n) pieces.push(lo / n, hi / n, heights[lo], heights[hi])
+            }
+            fit(0, n)
+          } else {
+            let from = 0, height = s.ay, tread = Math.floor(s.ay)
+            for (let k = 1; k <= n; k++) {
+              const h = heights[k]
+              if (Math.floor(h) === tread) continue
+              let lo = (k - 1) / n, hi = k / n
+              for (let j = 0; j < 6; j++) { const m = (lo + hi) / 2; if (Math.floor(at(m)) === tread) lo = m; else hi = m }
+              const cut = (lo + hi) / 2
+              pieces.push(from, cut, height, height)
+              from = cut; height = h; tread = Math.floor(h)
+            }
+            pieces.push(from, 1, s.by, s.by)
+          }
           s.pieces = pieces
         }
         const p = s.pieces
-        for (let k = 0; k < p.length && nSkid < MAX_QUADS; k += 3) {
-          const t0 = p[k], t1 = p[k + 1], y = p[k + 2]
-          quad(s, s.ax + (s.bx - s.ax) * t0, y, s.az + (s.bz - s.az) * t0, s.ax + (s.bx - s.ax) * t1, y, s.az + (s.bz - s.az) * t1, a0 + (a1 - a0) * t0, a0 + (a1 - a0) * t1)
+        if (!p.length) { quad(s, s.ax, s.ay, s.az, s.bx, s.by, s.bz, a0, a1); continue }
+        for (let k = 0; k < p.length && nSkid < MAX_QUADS; k += 4) {
+          const t0 = p[k], t1 = p[k + 1]
+          quad(s, s.ax + (s.bx - s.ax) * t0, p[k + 2], s.az + (s.bz - s.az) * t0, s.ax + (s.bx - s.ax) * t1, p[k + 3], s.az + (s.bz - s.az) * t1, a0 + (a1 - a0) * t0, a0 + (a1 - a0) * t1)
         }
       }
 

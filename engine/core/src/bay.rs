@@ -8,6 +8,9 @@
 //! The frame: a cell is 10 cm; x is east and z is south from 500,000 m east, 4,250,000 m north of UTM zone 10N;
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
+#[path = "road.rs"]
+pub mod road;
+
 use crate::arch;
 use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
@@ -97,26 +100,49 @@ struct SectorColCache {
 }
 
 /// Paint and rails on the road, from the street graph (#450, the page's `marks`): lane lines, centre lines, crossings
-/// and tracks. The march draws them as lines over the asphalt (page/marks.ts); the core needs only where they are
+/// and tracks. The march draws them as lines over the asphalt (page/marks.ts); sector workers only need where they are
 /// drawn, for there the bake's own paint and rails (class bits 32 and 64, settled per 50 cm sample from the aerial)
 /// are not: they were blocks and bands. Drawn as 10 cm cells here, a line at an angle to the cells was a staircase.
 #[derive(Default)]
 struct Marks {
+    lines: road::Lines,
     covers: Vec<[i32; 4]>,
+}
+
+const MAX_MARK_BYTES: usize = 128 << 20;
+
+/// Reserve the optional graph without trapping on memory pressure. Leave
+/// the staging buffer usable for the smaller coverage file on refusal.
+pub fn marks_room(bytes: usize) -> *mut u8 {
+    if bytes < 12 || bytes % 4 != 0 || bytes > MAX_MARK_BYTES {
+        return std::ptr::null_mut();
+    }
+    ROOM.with_borrow_mut(|r| {
+        r.clear();
+        if r.try_reserve_exact(bytes).is_err() { return std::ptr::null_mut(); }
+        r.resize(bytes, 0);
+        r.as_mut_ptr()
+    })
 }
 
 /// Takes the marks in the room (`room`): little-endian words, `MARK`, how many covered squares and how many segments,
 /// then the squares (x0, z0, x1, z1) and the segments (x0, z0, x1, z1, style). Returns the segments, or -1.
 pub fn marks() -> i32 {
     let bytes = ROOM.with_borrow_mut(std::mem::take);
-    if bytes.len() % 4 != 0 || bytes.len() > 128 << 20 { return -1; }
-    let w: Vec<i32> = bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    if bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return -1; }
+    let mut w = Vec::new();
+    if w.try_reserve_exact(bytes.len() / 4).is_err() { return -1; }
+    w.extend(bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    std::mem::drop(bytes);
     if w.len() < 3 || w[0] != 0x4b52_414d { return -1; }
     let (Ok(nc), Ok(ns)) = (usize::try_from(w[1]), usize::try_from(w[2])) else { return -1; };
     let Some(end) = nc.checked_mul(4).and_then(|n| n.checked_add(3)) else { return -1; };
     if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return -1; }
-    let covers = w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
-    MARKS.with_borrow_mut(|held| *held = Marks { covers });
+    let mut covers = Vec::new();
+    if covers.try_reserve_exact(nc).is_err() { return -1; }
+    covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
+    let Some(lines) = road::Lines::read(&w[end..]) else { return -1; };
+    MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
     bump_gen();
     ns as i32
 }
@@ -1158,7 +1184,7 @@ pub fn extra_mem_bytes() -> usize {
     let room = ROOM.with_borrow(|r| r.capacity());
     let cooked = COOKED.with_borrow(|c| c.capacity());
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
-    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16);
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes();
     let kerbs = KERBS.with_borrow(|k| {
         k.verts.capacity() * 8
             + k.polys.capacity() * 8
@@ -1213,6 +1239,7 @@ pub fn least_step(size: i32) -> i32 {
 
 /// Lets every pack go: the world is the town's again.
 pub fn clear() {
+    MARKS.with_borrow_mut(|m| *m = Marks::default());
     PACKS.with_borrow_mut(|p| p.clear());
     SPARE_PACKS.with_borrow_mut(Vec::clear);
     KERBS.with_borrow_mut(|k| *k = Kerbs::default());
@@ -15881,6 +15908,26 @@ mod tests {
 #[cfg(test)]
 mod header_limits {
     use super::*;
+
+    #[test]
+    fn marks_room_rejects_oversize_before_allocating_and_accepts_coverage_afterward() {
+        let capacity = ROOM.with_borrow(|r| r.capacity());
+        for bytes in [0, 8, 15, MAX_MARK_BYTES + 4, usize::MAX] {
+            assert!(marks_room(bytes).is_null());
+        }
+        assert_eq!(ROOM.with_borrow(|r| r.capacity()), capacity);
+        let coverage = [0x4b52_414di32, 1, 0, 0, 0, 2500, 2500];
+        let at = marks_room(coverage.len() * 4);
+        assert!(!at.is_null());
+        ROOM.with_borrow_mut(|r| {
+            for (word, value) in r.chunks_exact_mut(4).zip(coverage) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        });
+        assert_eq!(marks(), 0);
+        assert!(marked_place(42, 42));
+        MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
 
     #[test]
     fn marks_reject_impossible_counts() {

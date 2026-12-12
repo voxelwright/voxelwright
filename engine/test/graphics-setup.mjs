@@ -14,11 +14,27 @@ const { createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await impo
 const { QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../page/res-governor.ts')
 const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
-const { scaleRangeFor } = await import('../page/main/boot.ts')
+const { createCoreHandle, scaleRangeFor } = await import('../page/main/boot.ts')
 
 let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacing.due((t += 1000 / hz)); return t }
+
+ok('live core rollback disables road queries and the next upgrade restores them', () => {
+  const old = { ground_at: () => 10 }
+  const current = { ...old, bay_road_epoch: () => 7, bay_road_field: () => 32, world_road_top: () => 9.8 }
+  for (const first of [current, old]) {
+    const { core, swapInner } = createCoreHandle(first)
+    swapInner(old)
+    assert.equal(core.bay_road_epoch?.(), undefined)
+    assert.equal(core.bay_road_field?.(1, 2), undefined)
+    assert.equal(core.world_road_top?.(1, 2, 10) ?? 10, 10)
+    swapInner(current)
+    assert.equal(core.bay_road_epoch(), 7)
+    assert.equal(core.bay_road_field(1, 2), 32)
+    assert.equal(core.world_road_top(1, 2, 10), 9.8)
+  }
+})
 
 /** A simulated page at 165 Hz with configurable hardware auto-detect tier. */
 const page = (first = 'high', hwTier = 'high', defaultRate) => {
