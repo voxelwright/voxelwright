@@ -483,8 +483,13 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
     let energy = length(field.xyz);
     let sum = field.xyz / max(energy, 1e-5) - rd;
     let h = sum * inverseSqrt(max(dot(sum, sum), 1e-6));
-    let highlight = pow(saturate(dot(n, h)), 22.0) * min(energy, 1.0);
-    col += vec3f(1.0, 0.68, 0.38) * highlight * (1.0 - rough) * open * painted * g.weather.z;
+    let wet = g.weather.y * (1.0 - 0.6 * skin);
+    let highlight = pow(saturate(dot(n, h)), 22.0 - 9.0 * wet) * min(energy, 1.0);
+    // Light reflected up from the wet pavement reaches the undersides of
+    // cuffs and the chin. Keep its falloff tied to the actual lamp pool.
+    let reflected = wet * painted * pool * open * g.weather.z * smoothstep(0.65, 1.5, 1.0 - n.y);
+    col += vec3f(1.0, 0.62, 0.36) * (albedo * 0.48 + vec3f(0.045)) * reflected;
+    col += vec3f(1.0, 0.68, 0.38) * highlight * (1.0 + 2.0 * wet) * (1.0 - rough) * open * painted * g.weather.z;
     col += albedo * vec3f(1.0, 0.78, 0.48) * lamp * g.weather.z;
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
   }
@@ -508,9 +513,10 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // the street. Keep it off undersides and out of occluded creases.
   if (painted > 0.5) {
     let edge = 1.0 - saturate(dot(n, -rd));
-    let sheen = edge * edge * smoothstep(-0.45, 0.65, n.y) * open * exposure;
+    let wetEdge = night * g.weather.y;
+    let sheen = edge * (edge + wetEdge) * smoothstep(-0.45, 0.65, n.y) * open * exposure;
     let sky = mix(vec3f(0.23, 0.42, 0.88), g.lightFill.rgb, g.day);
-    col += sky * sheen * (1.0 - rough) * (1.0 - 0.6 * skin);
+    col += sky * sheen * (1.0 - rough + 0.35 * wetEdge) * (1.0 - 0.6 * skin);
   }
 
   // Wet clothes darken slightly in rain
