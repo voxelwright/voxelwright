@@ -1220,6 +1220,84 @@ pub fn grade_rows(cb: &ColumnBridges, ground_g: i32, x: i32, z: i32, low_y: i32,
     }
 }
 
+/// As `grade_rows`, writing horizontal quarter-cell slabs directly and gating against live post-edit sector cells
+/// so a blast or cut through an elevated deck never leaves floating 2.5 cm road wafers (#1418).
+#[allow(clippy::too_many_arguments)]
+pub fn grade_slabs_live(
+    cb: &ColumnBridges,
+    ground_g: i32,
+    cx: usize,
+    cz: usize,
+    low_y: i32,
+    cells: &[Kind],
+    edited: bool,
+    below_cut: bool,
+    above_filled: bool,
+    slabs: &mut Vec<crate::scratch::FineSlab>,
+) {
+    let side = crate::tree::SIDE;
+    for i in 0..cb.deck_n as usize {
+        let Some(d) = cb.decks[i] else { continue };
+        if d.on_barrier || d.on_sidewalk {
+            continue;
+        }
+        let top4 = d.top4;
+        let y = top4.div_euclid(4);
+        let fill = top4.rem_euclid(4);
+        if fill == 0 || y < low_y || y >= low_y + side as i32 {
+            continue;
+        }
+        if d.ramp_in && y <= ground_g {
+            continue;
+        }
+        let surf_kind = kind_at(cb, ground_g, d.top_g, 1);
+        if surf_kind == 0 {
+            continue;
+        }
+        let ly = (y - low_y) as usize;
+        let cell_idx = crate::tree::at(cx, ly, cz);
+        let live = cells[cell_idx];
+        if y <= d.top_g {
+            if kind_at(cb, ground_g, y, 1) != surf_kind || kind_at(cb, ground_g, y + 1, 1) != 0 {
+                continue;
+            }
+            if live != surf_kind {
+                continue;
+            }
+            if edited {
+                if ly + 1 < side {
+                    if cells[crate::tree::at(cx, ly + 1, cz)] != 0 {
+                        continue;
+                    }
+                } else if above_filled {
+                    continue;
+                }
+                if ly > 0 {
+                    if cells[crate::tree::at(cx, ly - 1, cz)] == 0 {
+                        continue;
+                    }
+                } else if below_cut {
+                    continue;
+                }
+            }
+        } else {
+            if kind_at(cb, ground_g, y, 1) != 0 || live != 0 {
+                continue;
+            }
+            if edited {
+                if ly > 0 {
+                    if cells[crate::tree::at(cx, ly - 1, cz)] != surf_kind {
+                        continue;
+                    }
+                } else if below_cut {
+                    continue;
+                }
+            }
+        }
+        slabs.push(crate::scratch::FineSlab { cell: cell_idx as u32, fill: fill as u8, kind: surf_kind });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

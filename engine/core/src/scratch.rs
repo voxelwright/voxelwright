@@ -29,6 +29,15 @@ pub struct BoxRun {
     pub kind: Kind,
 }
 
+/// A horizontal quarter-cell slab inside one sector cell: `0..fill` quarters filled with `kind`, `fill..4` air.
+/// Used by procedural Bay road/pavement/bank grading so horizontal slabs skip intermediate `Run` lists and block scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FineSlab {
+    pub cell: u32,
+    pub fill: u8,
+    pub kind: Kind,
+}
+
 /// How a shape meets cells bigger than its detail.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Meet {
@@ -74,7 +83,7 @@ pub struct Scratch {
     /// the tree says which it is (tree.rs `encode_fine`). A cell has the mark only while it has a block here that is
     /// neither empty nor all one kind: `fine_runs` alone gives the mark, and no shape or edit can (`plain`). A cell
     /// that lost its mark to a later shape may still be listed until the next edit of finer cells.
-    pub fine_of: std::collections::HashMap<u32, u32>,
+    pub fine_of: std::collections::HashMap<u32, u32, std::hash::BuildHasherDefault<crate::bodies::Mix>>,
     pub fine: Vec<[Kind; 512]>,
     /// Blocks of `fine` that are no cell's, to be used again; how many words each block is in the tree; the cells an
     /// edit being tried reaches, a bit each; and what it changed: the cell, what it was, its block before and now.
@@ -736,6 +745,117 @@ impl Scratch {
         }
         self.refused += !took as u32;
         took
+    }
+
+    /// Reclaims `fine_of` entries whose coarse cells lost the `FINE` bit to a later coarse edit so `tree::encode_fine`
+    /// can take its `plain_fast` path when no fine cells remain.
+    pub fn prune_stale_fine(&mut self) {
+        use crate::kinds::FINE;
+        if self.fine_of.is_empty() {
+            return;
+        }
+        let Scratch { cells, fine_of, spare, .. } = self;
+        fine_of.retain(|&i, slot| {
+            let keeps = cells[i as usize] & FINE != 0;
+            if !keeps {
+                spare.push(*slot);
+            }
+            keeps
+        });
+    }
+
+    /// Writes horizontal quarter-cell slabs (`0..fill` solid `kind`, `fill..4` air) directly into `fine` blocks,
+    /// enforcing the same atomic `FINE_BLOCKS` and `TREE_WORDS` budgets as `sector_fine_runs` without per-run loops,
+    /// 512-cell frequency counts, or `block_words` rescans.
+    pub fn fine_slabs(&mut self, slabs: &[FineSlab]) -> bool {
+        use crate::kinds::FINE;
+        if !self.finer {
+            self.refused += 1;
+            return false;
+        }
+        if slabs.is_empty() {
+            return true;
+        }
+        self.prune_stale_fine();
+        self.reached.clear();
+        self.reached.resize(CELLS / 64, 0);
+        let (mut blocks, mut words, mut leaves) = (0usize, 0usize, [0u64; 64]);
+        for (&i, &slot) in &self.fine_of {
+            blocks += 1;
+            let iu = i as usize;
+            let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+            if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                leaves[leaf / 64] |= 1 << (leaf % 64);
+                words += 64;
+            }
+            words += self.words[slot as usize] as usize;
+        }
+        let mut new_blocks = 0usize;
+        for slab in slabs {
+            let i = slab.cell as usize;
+            if i >= CELLS || !(1..=3).contains(&slab.fill) || plain(slab.kind) == 0 {
+                continue;
+            }
+            if self.reached[i / 64] >> (i % 64) & 1 != 0 {
+                continue;
+            }
+            self.reached[i / 64] |= 1 << (i % 64);
+            if let Some(&old_slot) = self.fine_of.get(&slab.cell) {
+                words = words + 3 - self.words[old_slot as usize] as usize;
+            } else {
+                blocks += 1;
+                new_blocks += 1;
+                let leaf = (i % SIDE) / 4 + 16 * ((i / SIDE % SIDE) / 4 + 16 * (i / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    words += 64;
+                }
+                words += 3;
+            }
+            if blocks > FINE_BLOCKS || PLAIN_WORDS + words > TREE_WORDS {
+                self.refused += 1;
+                return false;
+            }
+        }
+        if new_blocks > 0 {
+            let need = new_blocks.saturating_sub(self.spare.len());
+            if self.fine.capacity() < self.fine.len() + need {
+                self.fine.reserve_exact(need);
+                self.words.reserve_exact(need);
+            }
+            if self.fine_of.capacity() < self.fine_of.len() + new_blocks {
+                self.fine_of.reserve(new_blocks);
+            }
+        }
+        for slab in slabs {
+            let i = slab.cell as usize;
+            if i >= CELLS || !(1..=3).contains(&slab.fill) || plain(slab.kind) == 0 {
+                continue;
+            }
+            let k = plain(slab.kind);
+            let split = (slab.fill as usize) * 128;
+            let slot = match self.fine_of.get(&slab.cell).copied() {
+                Some(existing) => existing,
+                None => {
+                    let slot = match self.spare.pop() {
+                        Some(s) => s,
+                        None => {
+                            self.fine.push([0; 512]);
+                            self.words.push(0);
+                            self.fine.len() as u32 - 1
+                        }
+                    };
+                    self.fine_of.insert(slab.cell, slot);
+                    slot
+                }
+            };
+            let b = &mut self.fine[slot as usize];
+            b[..split].fill(k);
+            b[split..].fill(0);
+            self.cells[i] = k | FINE;
+            self.words[slot as usize] = 3;
+        }
+        true
     }
 
     /// Sets rows of cells in the finest copy: a piece taken out of the world (kind 0) or put down in it. The rows are
@@ -2097,5 +2217,55 @@ pub(crate) mod tests {
                 assert_ne!(direct.cells[at(gx as usize, gy as usize, gz as usize)], 0, "LOD {lod}: Edit::Boxes must not carve ground");
             }
         }
+    }
+
+    #[test]
+    fn fine_slabs_matches_fine_runs_and_prunes_stale_blocks() {
+        use crate::kinds::{ASPHALT, FINE, kind};
+        let asphalt = kind(ASPHALT, 9);
+        let mut by_runs = Scratch::new();
+        let mut by_slabs = Scratch::new();
+        by_runs.finer = true;
+        by_slabs.finer = true;
+        by_runs.start(0, 0, 0, 0);
+        by_slabs.start(0, 0, 0, 0);
+
+        let mut runs = Vec::new();
+        let mut slabs = Vec::new();
+        for (idx, fill) in [(at(4, 10, 6), 1u8), (at(5, 10, 6), 2u8), (at(6, 10, 6), 3u8)] {
+            let (x, y, z) = ((idx % SIDE) as i32, (idx / (SIDE * SIDE)) as i32, (idx / SIDE % SIDE) as i32);
+            for sy in 0..fill as i32 {
+                for sz in 0..4 {
+                    runs.push(Run { x0: x * 4, x1: x * 4 + 4, y: y * 4 + sy, z: z * 4 + sz, kind: asphalt });
+                }
+            }
+            slabs.push(FineSlab { cell: idx as u32, fill, kind: asphalt });
+        }
+        assert!(by_runs.fine_runs(&runs, 2));
+        assert!(by_slabs.fine_slabs(&slabs));
+        assert_eq!(by_runs.cells, by_slabs.cells);
+        for slab in &slabs {
+            assert_eq!(by_slabs.cells[slab.cell as usize], asphalt | FINE);
+            let b_runs = by_runs.fine[by_runs.fine_of[&slab.cell] as usize];
+            let b_slabs = by_slabs.fine[by_slabs.fine_of[&slab.cell] as usize];
+            assert_eq!(b_runs, b_slabs, "fine_slabs block must be bit-exact with fine_runs for fill={}", slab.fill);
+        }
+
+        // Clearing those cells and pruning stale fine entries empties `fine_of` cleanly.
+        by_slabs.boxes(&[BoxRun { x0: 4, x1: 7, y0: 10, y1: 11, z0: 6, z1: 7, kind: 0 }]);
+        by_slabs.prune_stale_fine();
+        assert!(by_slabs.fine_of.is_empty(), "prune_stale_fine must reclaim cleared fine blocks");
+
+        // Refuses atomically when `finer == false` or `FINE_BLOCKS` exceeded.
+        by_slabs.finer = false;
+        assert!(!by_slabs.fine_slabs(&slabs));
+        assert_eq!(by_slabs.refused, 1);
+        assert!(by_slabs.fine_of.is_empty());
+
+        by_slabs.finer = true;
+        let too_many: Vec<FineSlab> = (0..=FINE_BLOCKS).map(|i| FineSlab { cell: i as u32, fill: 2, kind: asphalt }).collect();
+        assert!(!by_slabs.fine_slabs(&too_many));
+        assert_eq!(by_slabs.refused, 2);
+        assert!(by_slabs.fine_of.is_empty(), "over-budget fine_slabs must leave scratch untouched");
     }
 }
