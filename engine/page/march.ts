@@ -17,7 +17,7 @@ import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
-import { grid as marksGrid } from './marks.ts'
+import { grid as marksGrid, type RoadProfiles } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
@@ -1223,7 +1223,7 @@ export interface Marcher {
   /** The world's buffers on the GPU are others than they were (world.ts `trade`): they are bound again. */
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
-  marks(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void): number
+  marks(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): number
   roadField(knots: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
