@@ -1038,7 +1038,7 @@ console.log('\n4. worker.ts world_budget(2, 4, 0, 0) & world.ts phone worker URL
           return {
             format: 'module',
             shortCircuit: true,
-            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}',
+            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}; export const levels = () => []',
           }
         }
         return nextLoad(url, context)
