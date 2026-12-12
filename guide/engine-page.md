@@ -769,10 +769,15 @@ cd engine
 npm run typecheck
 node test/all.mjs --changed       # the page checks that cover what you changed
 node test/bench.mjs               # frame cost before and after
+node test/shop-drive.mjs --dist /tmp/sf-qa2 --json /tmp/drive.json
 node test/drive-smooth.mjs        # going fast against standing: late frames, the page's thread, the sun's tiles
 node test/style-c-anchors.mjs --dist /tmp/sf-qa2 --prefs ultra --repeat 3   # 9 fixed SF anchor cameras + patch metrics & spread
 node test/style-c-surface.mjs --pier <pier-day.png> --hill <hill-day-car.png> --far-hill <hill-day-car.png> --fog <fog-dawn.png>  # plate-bounded pier roof, Bay water, far water, distant hillside & foliage check
 ```
+
+With a fresh SF build that exports `engine.walkIn.shopStats()`, `test/shop-drive.mjs` drives a coupe for 155 m on Columbus twice. It uses first-visit graphics at 1920 × 1080, street seed 1 and Style C, first with `shopWindows=0` and then with `shopWindows=1`. Both drives must pass the same two candidate shops. On the enabled drive the two bays must load while moving, appear together in the active and visible lists and have matching shell edits in the world. This drive stays outside, so it expects evictions and no room streaming. Visibility is a geometric test and cannot prove that stock is visible through glass.
+
+The JSON keeps watcher times in milliseconds, car and camera positions, manager snapshots, new shell bounds and bytes, and terrain counters together. Pool occupancy and retained edit bytes are separate high-water marks. Uploads cover all terrain and can arrive after a shop loads. A watcher gap over 150 ms fails either drive, even if the manager did not tick. From the repository root, run `node engine/test/play-gate.mjs --built --dist /tmp/sf-qa2 --profile desktop --seed 1 --query 'style=c&shopWindows=1'` separately and repeat with `shopWindows=0` for the chase. Only the play gate judges smoothness. Run `node engine/test/shop-drive.test.mjs` without a GPU to check the drive verdict on synthetic traces.
 
 `test/drive-smooth.mjs` carries the eye along a straight street at 180 km/h with the picture's size pinned and compares it with the same page standing still. `--curve` runs 0, 60, 120 and 180 km/h in one session, `--car` drives the summoned coupe, `--ahead` drives it with and without `drawAhead` in turn, `--busy` has a second page draw beside it, `--profile` adds Chrome's samples of the page's thread, and `--sf <folder>` serves this checkout's page over a San Francisco folder that `engine/sf/build.mjs` wrote, without copying its tiles.
 
