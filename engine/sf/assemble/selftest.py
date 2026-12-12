@@ -776,6 +776,11 @@ def uncut_cabin(bad):
     subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/filled.glb', f'{d}/wheels.json', '4600', f'{d}/g-filled.json'], check=True, capture_output=True)
     gf = json.load(open(f'{d}/g-filled.json'))
     if not gf['PASS']: bad.append(f'uncut_cabin: filled car failed interiorgate: {gf}'); return
+    # Asymmetric emblem: red left, blue right. Check the actual atlas and the driver's view in both axle orientations.
+    mark = np.zeros((64, 64, 4), np.uint8)
+    mark[8:56, 8:32] = [240, 0, 0, 255]
+    mark[8:56, 32:56] = [0, 0, 240, 255]
+    I.Image.fromarray(mark).save(f'{d}/brand.png')
     # Hold five differently sized bodies and glass spans, including an offset short cab, in both axle orientations.
     # Transform the sealed shell, then run the actual fitter and re-read its emitted GLB for each case.
     for kind, length, height, width, belt, tail, nose, sx, want in [
@@ -790,16 +795,34 @@ def uncut_cabin(bad):
         p[:, 0] = np.interp(p[:, 0], [-2.3, -1.2, 1.1, 2.3], [-length/2, tail, nose, length/2]) * sx
         p[:, 1] = np.interp(p[:, 1], [0, .85, 1.45], [0, belt, height])
         p[:, 2] *= sx * width / 1.9
-        v, n, tex, idx, report = I.build(p, t, u, mask, length * 1000, sx)
-        car, blobs = I.add_cabin(shell, buf, v, n, tex, idx, report)
+        emblem = f'{d}/brand.png' if kind in ('compact', 'truck') else None
+        v, n, tex, idx, report = I.build(p, t, u, mask, length * 1000, sx, bool(emblem))
+        car, blobs = I.add_cabin(shell, buf, v, n, tex, idx, report, emblem)
         blobs[0] = p.astype(np.float32).tobytes()
         glbw.save(f'{d}/{kind}.glb', car, buf, blobs)
         doc, data = glbw.load(f'{d}/{kind}.glb')
         c, ct = IG.cabin_of(doc, data)
         frame = I.Frame(p, length * 1000, sx)
-        fault = IG.entry_fault(doc, frame.to(c), ct)
+        node = next(a for a in doc['nodes'] if a['name'] == 'cabin')
+        prim = doc['meshes'][node['mesh']]['primitives'][0]
+        uv = I.accessor(doc, data, prim['attributes']['TEXCOORD_0'])
+        atlas = I.image(doc, data, doc['materials'][prim['material']]['pbrMetallicRoughness']['baseColorTexture']['index'])
+        tags = node['extras']['upholstery']
+        if len(set(map(tuple, tags))) != 3 or not all(np.any(np.all(uv == pair, axis=1)) for pair in tags):
+            bad.append(f'{kind}: missing upholstery panels'); return
+        if node['extras']['wheelBadgeFaces'] != (6 if emblem else 0) or atlas.shape[:2] != ((128, 256) if emblem else (16, 16)):
+            bad.append(f'{kind}: unexpected badge atlas'); return
+        if emblem:
+            face = uv[:, 0] > .5
+            xyz = frame.to(c)[face]
+            if (len(xyz) != 18 or xyz[:, 2].max() >= 0 or np.corrcoef(xyz[:, 2], uv[face, 0])[0, 1] < .99
+                    or np.corrcoef(xyz[:, 1], uv[face, 1])[0, 1] > -.99 or atlas[64, 180, 0] < 200 or atlas[64, 204, 2] < 200):
+                bad.append(f'{kind}: incorrect or mirrored steering emblem'); return
+        fault = IG.entry_fault(doc, frame.to(c), ct, uv)
         if fault or report['layout'] != want or IG.measure_poke(frame.to(p), t, frame.to(c), ct)[0]:
             bad.append(f"{kind}: {fault or report['layout']}, wanted {want} inside the shell"); return
+        if 'insert obscured' not in (IG.entry_fault(doc, frame.to(c), ct, np.zeros_like(uv)) or ''):
+            bad.append(f'{kind}: missing door upholstery passed'); return
         # Leaving a second copy of the card behind fails even though the closed view is identical.
         start, count = report['entry']['left']
         clipped = frame.to(c)

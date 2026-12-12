@@ -97,10 +97,13 @@ function simplifyPart(part, target) {
     pos[i * 3] = part.vertex[o]; pos[i * 3 + 1] = part.vertex[o + 1]; pos[i * 3 + 2] = part.vertex[o + 2]
     attr.set(part.vertex.subarray(o + 3, o + 8), i * 5)
   }
+  // The logo is on the horn pad's existing face. Keep its UV seam and all
+  // eight corners through phone reduction, including the coincident bevel ring.
+  const lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : null
   // Normals and UVs ride along so a collapse that would smear a chart or flip a shading edge costs more. Permissive lets the
   // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts).
-  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], null, target * 3, 1.0, ['Permissive'])
-  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, null, target * 3, 1.0)
+  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], lock, target * 3, 1.0, ['Permissive'])
+  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, lock, target * 3, 1.0)
   const to = new Int32Array(n).fill(-1)
   let used = 0
   for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
@@ -254,6 +257,9 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     const kind = partKind(p.name)
     if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
+    const upholstery = kind === 'cabin' ? p.extras?.upholstery : null
+    const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
+    if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
     const n = p.positions.length / 3
     const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
     for (let i = 0; i < n; i++) {
@@ -262,7 +268,24 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       const nl = Math.hypot(nx, ny, nz) || 1
       vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
     }
-    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null })
+    // Only tagged swatches are repaintable. Old cabins and arbitrary atlas UVs
+    // keep their original material. The three tags cover pads, bolsters and inserts.
+    if (upholstery != null) {
+      if (!Array.isArray(upholstery) || upholstery.length !== 3 || upholstery.some(pair =>
+        !Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite))) throw new Error('Invalid cabin upholstery swatches')
+      for (let j = 0; j < 3; j++) {
+        const [u, v] = upholstery[j]
+        let found = false
+        for (let i = 0; i < vertex.length; i += F) {
+          if (vertex[i + 6] !== u || vertex[i + 7] !== v) continue
+          if (vertex[i + 8] !== PART_KINDS.cabin) throw new Error('Duplicate cabin upholstery swatch')
+          vertex[i + 8] = 4 + j
+          found = true
+        }
+        if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
+      }
+    }
+    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
@@ -302,6 +325,17 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     parts: L.parts.map((p) => {
       const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
       const { index, ranges, animRanges, vertex = p.vertex, frame = p.frame } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name), { includeAnim: L.level <= 3, cut: L.level <= 1 })
+      // Check the final indices, including the phone mesh. A single shared UV
+      // across the bevel can smear the entire emblem down the side of the hub.
+      if (p.wheelBadgeFaces) {
+        let faces = 0
+        for (let i = 0; i < index.length; i += 3) {
+          const count = Number(vertex[index[i] * F + 6] > 0.5) + Number(vertex[index[i + 1] * F + 6] > 0.5) + Number(vertex[index[i + 2] * F + 6] > 0.5)
+          if (count === 3) faces++
+          else if (count) throw new Error(`${stem}: steering badge crosses the hub bevel`)
+        }
+        if (faces !== p.wheelBadgeFaces) throw new Error(`${stem}: steering badge lost triangles`)
+      }
       sections[`${stem}.vertex`] = vertex
       sections[`${stem}.index`] = index
       if (frame) sections[`${stem}.frame`] = frame
