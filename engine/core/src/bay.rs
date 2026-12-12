@@ -7996,6 +7996,24 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
     }
 }
 
+// Constrain the four edges of the footprint, sharing each correction
+// between both samples. A one-sided clamp shifts a survey jump into the
+// next cell. Ordinary grades keep all four measured heights.
+fn grade_samples([nw, n, w, c]: [f32; 4]) -> [f32; 4] {
+    let limit = |a: f32, b: f32| {
+        let d = b - a;
+        let shift = (d - d.clamp(-0.4, 0.4)) * 0.5;
+        (a + shift, b - shift)
+    };
+    let (nw, n) = limit(nw, n);
+    let (w, se) = limit(w, c);
+    let (nw, w) = limit(nw, w);
+    let (n, se) = limit(n, se);
+    // Never move the footprint out of its supported vertical band.
+    let offset = (se - c).clamp(-0.4, 0.4) - (se - c);
+    [nw + offset, n + offset, w + offset, se + offset]
+}
+
 fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], marks: &[[i32; 4]], kerbs: &[KerbEval], bridges_slice: &[BridgeSegEval], piers_slice: &[BridgePier], near_motorway: bool, x: i32, z: i32, size: i32, least: i32) -> OwnedColumn {
     let (heroes, hero_n) = heroes_from_slice(heroes_slice, x, z, size);
     let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
@@ -8153,11 +8171,8 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
         // a small rise at a knot. Match the four L0 footprints instead.
         // Keep the existing slope limit at abrupt lidar discontinuities.
         let height = |h: f32| ((h + 1.0 + kerb as f32) * 2.0).round() as i32;
-        let sample = |dx: i32, dz: i32| {
-            let reach = 0.4 * (dx + dz) as f32;
-            height(p.ground_height(x - dx, z - dz).clamp(ground_height - reach, ground_height + reach))
-        };
-        [sample(1, 1), sample(0, 1), sample(1, 0), height(ground_height)]
+        grade_samples([p.ground_height(x - 1, z - 1), p.ground_height(x, z - 1),
+            p.ground_height(x - 1, z), ground_height]).map(height)
     });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
@@ -10998,215 +11013,165 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 /// smoothly (0 stalls), while turning on L2 (40 cm) adds +2.3 s boot and a reproducible 167 ms chase stall at 5.5 s (#1114).
 const GRADED_MOST: i32 = 2;
 
-/// Tracks cuts up to two layers below a raised kerb and fills one layer above a sector,
-/// so `apply_fine` never pads a fine grade/curb cap over a cut across the sector floor seam and never carves under
-/// rubble that landed across the sector ceiling seam (#1418).
+/// The two layers below a raised kerb and the headroom above a carved
+/// surface. Keep the *last* material written, so a repair can restore support
+/// and a later blast tests the repair's material. Untouched planes cost nothing.
+#[derive(Default)]
 pub struct EditBoundary {
-    below: [u64; SIDE],
-    deeper: [u64; SIDE],
-    above: [u64; SIDE],
-    // L1 samples authored fine edits at cell centres. Record ownership
-    // separately from material so an explicit air write stays empty.
+    deeper: Vec<Kind>,
+    below: Vec<Kind>,
+    above: Vec<Kind>,
+    // Explicit air can suppress an otherwise invisible, still-pending cap.
+    // Authored fine strokes own their cells even if their kind did not change.
     authored: Vec<u64>,
-}
-
-impl Default for EditBoundary {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl EditBoundary {
     pub const fn new() -> Self {
-        Self { below: [0; SIDE], deeper: [0; SIDE], above: [0; SIDE], authored: Vec::new() }
+        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new() }
+    }
+
+    fn owns(&self, i: usize) -> bool {
+        self.authored.get(i / SIDE).is_some_and(|bits| (bits >> (i % SIDE)) & 1 != 0)
+    }
+
+    fn claim(&mut self, i: usize, width: usize, owned: bool) {
+        if self.authored.is_empty() {
+            if !owned { return; }
+            self.authored.resize(SIDE * SIDE, 0);
+        }
+        let mask = (u64::MAX >> (SIDE - width)) << (i % SIDE);
+        let row = &mut self.authored[i / SIDE];
+        if owned { *row |= mask; } else { *row &= !mask; }
     }
 
     pub fn coarse_stroke(&mut self, s: &mut Scratch, runs: &[Run], shift: u32) {
         debug_assert_eq!(s.lod, 1);
-        s.fine_runs_with(runs, shift, |i, end| {
-            if self.authored.is_empty() { self.authored.resize(SIDE * SIDE, 0); }
-            self.authored[i / SIDE] |= (u64::MAX >> (SIDE - (end - i))) << (i % SIDE);
-        });
+        s.fine_runs_with(runs, shift, |x0, x1, y, z, kind| self.write(x0, x1, y, z, kind, true));
     }
 
     #[inline]
-    pub fn below_cut(&self, cx: usize, cz: usize) -> bool {
-        (self.below[cz] >> cx) & 1 != 0
+    pub(crate) fn below_kind(&self, cx: usize, cz: usize) -> Option<Kind> {
+        self.below.get(cz * SIDE + cx).copied().filter(|&kind| kind != FINE)
+    }
+
+    #[inline]
+    fn below_cut(&self, cx: usize, cz: usize) -> bool {
+        self.below_kind(cx, cz) == Some(0)
     }
 
     #[inline]
     fn deeper_cut(&self, cx: usize, cz: usize) -> bool {
-        (self.deeper[cz] >> cx) & 1 != 0
+        self.deeper.get(cz * SIDE + cx) == Some(&0)
     }
 
     #[inline]
     pub fn above_filled(&self, cx: usize, cz: usize) -> bool {
-        (self.above[cz] >> cx) & 1 != 0
+        self.above.get(cz * SIDE + cx).is_some_and(|&v| v != 0 && v != FINE)
     }
 
-    #[inline]
-    fn mark_span(rows: &mut [u64; SIDE], x0: usize, x1: usize, z0: usize, z1: usize) {
-        if x0 >= x1 || z0 >= z1 {
-            return;
-        }
-        let w = x1 - x0;
-        let mask = if w >= 64 { u64::MAX } else { ((1u64 << w) - 1) << x0 };
-        for row in &mut rows[z0..z1] {
-            *row |= mask;
-        }
+    // No edit may set the FINE flag, so FINE alone denotes an untouched
+    // neighbour whose kind still comes from the original column.
+    fn write(&mut self, x0: usize, x1: usize, y: i64, z: usize, kind: Kind, stroke: bool) {
+        let kind = crate::scratch::plain(kind);
+        let plane = match y {
+            -2 => &mut self.deeper,
+            -1 => &mut self.below,
+            y if y == SIDE as i64 => &mut self.above,
+            y if (0..SIDE as i64).contains(&y) => {
+                self.claim(at(x0, y as usize, z), x1 - x0, stroke || kind == 0);
+                return;
+            }
+            _ => return,
+        };
+        if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
+        plane[z * SIDE + x0..z * SIDE + x1].fill(kind);
     }
 
-    #[inline]
     pub fn mark_box(&mut self, low: [i32; 3], lod: u32, b: &crate::scratch::BoxRun) {
-        let sh = lod.min(31);
-        let y_below_lo = (low[1] as i64 - 1) << sh;
-        let y_below_hi = (low[1] as i64) << sh;
-        let y_above_lo = (low[1] as i64 + SIDE as i64) << sh;
-        let y_above_hi = (low[1] as i64 + SIDE as i64 + 1) << sh;
-        let (by0, by1) = (b.y0 as i64, b.y1 as i64);
-        let hits_below = b.kind == 0 && by0 < y_below_hi && by1 > y_below_lo;
-        let hits_deeper = b.kind == 0 && by0 < y_below_lo && by1 > y_below_lo - (1i64 << sh);
-        let hits_above = b.kind != 0 && by0 < y_above_hi && by1 > y_above_lo;
-        if !hits_below && !hits_deeper && !hits_above {
-            return;
-        }
-        if b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1 {
-            return;
-        }
+        if b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1 { return; }
+        let span = |a: i32, b: i32, axis: usize| {
+            let start = (a as i64 >> lod) - low[axis] as i64;
+            let end = ((b as i64 - 1) >> lod) + 1 - low[axis] as i64;
+            (start, end)
+        };
         let side = SIDE as i64;
-        let x0 = ((b.x0 as i64 >> sh) - low[0] as i64).clamp(0, side) as usize;
-        let x1 = (((b.x1 as i64 - 1) >> sh) + 1 - low[0] as i64).clamp(0, side) as usize;
-        let z0 = ((b.z0 as i64 >> sh) - low[2] as i64).clamp(0, side) as usize;
-        let z1 = (((b.z1 as i64 - 1) >> sh) + 1 - low[2] as i64).clamp(0, side) as usize;
-        if hits_below {
-            Self::mark_span(&mut self.below, x0, x1, z0, z1);
-        }
-        if hits_deeper {
-            Self::mark_span(&mut self.deeper, x0, x1, z0, z1);
-        }
-        if hits_above {
-            Self::mark_span(&mut self.above, x0, x1, z0, z1);
+        let (x0, x1) = span(b.x0, b.x1, 0);
+        let (y0, y1) = span(b.y0, b.y1, 1);
+        let (z0, z1) = span(b.z0, b.z1, 2);
+        let (x0, x1) = (x0.max(0), x1.min(side));
+        if x0 >= x1 { return; }
+        for y in y0.max(-2)..y1.min(side + 1) {
+            for z in z0.max(0)..z1.min(side) {
+                self.write(x0 as usize, x1 as usize, y, z as usize, b.kind, false);
+            }
         }
     }
 
     #[inline]
     pub fn mark_run(&mut self, low: [i32; 3], lod: u32, r: &Run) {
-        let sh = lod.min(31);
-        let cy = (r.y as i64 >> sh) - low[1] as i64;
-        let hits_below = r.kind == 0 && (cy == -1 || cy == -2);
-        let hits_above = r.kind != 0 && cy == SIDE as i64;
-        if (!hits_below && !hits_above) || r.x0 >= r.x1 {
-            return;
-        }
-        let cz = (r.z as i64 >> sh) - low[2] as i64;
-        if cz < 0 || cz >= SIDE as i64 {
-            return;
-        }
+        if r.x0 >= r.x1 { return; }
         let side = SIDE as i64;
-        let x0 = ((r.x0 as i64 >> sh) - low[0] as i64).clamp(0, side) as usize;
-        let x1 = (((r.x1 as i64 - 1) >> sh) + 1 - low[0] as i64).clamp(0, side) as usize;
-        let cz = cz as usize;
-        if hits_below {
-            let mask = if cy == -2 { &mut self.deeper } else { &mut self.below };
-            Self::mark_span(mask, x0, x1, cz, cz + 1);
-        } else {
-            Self::mark_span(&mut self.above, x0, x1, cz, cz + 1);
-        }
+        let y = (r.y as i64 >> lod) - low[1] as i64;
+        let z = (r.z as i64 >> lod) - low[2] as i64;
+        if z < 0 || z >= side || y < -2 || y > side { return; }
+        let x0 = ((r.x0 as i64 >> lod) - low[0] as i64).max(0);
+        let x1 = (((r.x1 as i64 - 1) >> lod) + 1 - low[0] as i64).min(side);
+        if x0 < x1 { self.write(x0 as usize, x1 as usize, y, z as usize, r.kind, false); }
     }
 
-    pub fn mark_blast(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32, seed: u32) {
-        if radius <= 0 {
-            return;
-        }
-        let sh = lod.min(31);
-        let half = (1i64 << sh) / 2;
+    // Visit only the three neighbouring planes. Use the same centre, distance
+    // and material-dependent ragged edge as Scratch::blast.
+    pub fn mark_ball(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32, kind: Kind, seed: u32) {
+        if radius < 0 || (kind == 0 && radius == 0) { return; }
         let bb = crate::scratch::BlastBounds::new(centre, radius, seed);
-        // Any terrain material (earth, grass, sand, asphalt, concrete) has `gives <= 16`.
-        let r2_ground = bb.max_r2[EARTH as usize]
-            .max(bb.max_r2[ASPHALT as usize])
-            .max(bb.max_r2[CONCRETE as usize]);
-        let mark = |depth: i64, rows: &mut [u64; SIDE]| {
-            let wy = (((low[1] as i64) - depth) << sh) + half;
-            let dy = wy - bb.centre[1];
-            let dy2 = dy.saturating_mul(dy);
-            if dy2 > r2_ground {
-                return;
-            }
-            let side = SIDE as i64;
-            let reach = bb.max_reach;
-            let x0 = (((bb.centre[0] - reach) >> sh) - low[0] as i64).clamp(0, side) as usize;
-            let x1 = ((((bb.centre[0] + reach) >> sh) + 1) - low[0] as i64).clamp(0, side) as usize;
-            let z0 = (((bb.centre[2] - reach) >> sh) - low[2] as i64).clamp(0, side) as usize;
-            let z1 = ((((bb.centre[2] + reach) >> sh) + 1) - low[2] as i64).clamp(0, side) as usize;
-            let step = 1i64 << sh;
-            let wx_start = (((low[0] as i64) + x0 as i64) << sh) + half;
-            for cz in z0..z1 {
-                let wz = (((low[2] as i64) + cz as i64) << sh) + half;
-                let dz = wz - bb.centre[2];
-                let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
-                if dyz2 > r2_ground {
-                    continue;
-                }
-                let mut wx = wx_start;
-                let mut bits = 0u64;
-                for cx in x0..x1 {
-                    let dx = wx - bb.centre[0];
-                    if dyz2.saturating_add(dx.saturating_mul(dx)) <= r2_ground {
-                        bits |= 1u64 << cx;
-                    }
-                    wx += step;
-                }
-                rows[cz] |= bits;
-            }
+        let reach = if kind == 0 { bb.max_reach } else { radius as i64 };
+        let limit = reach.saturating_mul(reach);
+        let size = 1 << lod;
+        let half = (size / 2) as i64;
+        let span = |axis: usize| {
+            let start = ((bb.centre[axis] - reach) >> lod) - low[axis] as i64;
+            let end = ((bb.centre[axis] + reach) >> lod) + 1 - low[axis] as i64;
+            start.clamp(0, SIDE as i64) as usize..end.clamp(0, SIDE as i64) as usize
         };
-        mark(1, &mut self.below);
-        mark(2, &mut self.deeper);
-    }
-
-    pub fn mark_ball(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32) {
-        if radius < 0 {
-            return;
-        }
-        let sh = lod.min(31);
-        let half = (1i64 << sh) / 2;
-        let step = 1i64 << sh;
-        let c = centre.map(|v| v as i64);
-        let r = radius as i64;
-        let r2 = r.saturating_mul(r);
-        let side = SIDE as i64;
-        let x0 = (((c[0] - r) >> sh) - low[0] as i64).clamp(0, side) as usize;
-        let x1 = ((((c[0] + r) >> sh) + 1) - low[0] as i64).clamp(0, side) as usize;
-        let z0 = (((c[2] - r) >> sh) - low[2] as i64).clamp(0, side) as usize;
-        let z1 = ((((c[2] + r) >> sh) + 1) - low[2] as i64).clamp(0, side) as usize;
-        if x0 >= x1 || z0 >= z1 {
-            return;
-        }
-        let wx_start = (((low[0] as i64) + x0 as i64) << sh) + half;
-        let plane_y = low[1] as i64 + side;
-        let wy = (plane_y << sh) + half;
-        let dy = wy - c[1];
-        let dy2 = dy.saturating_mul(dy);
-        if dy2 > r2 {
-            return;
-        }
-        for cz in z0..z1 {
-            let wz = (((low[2] as i64) + cz as i64) << sh) + half;
-            let dz = wz - c[2];
-            let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
-            if dyz2 > r2 {
-                continue;
-            }
-            let mut wx = wx_start;
-            let mut bits = 0u64;
-            for cx in x0..x1 {
-                let dx = wx - c[0];
-                if dyz2.saturating_add(dx.saturating_mul(dx)) <= r2 {
-                    bits |= 1u64 << cx;
+        let mid = |axis: usize, i: i64| ((low[axis] as i64 + i) << lod) + half;
+        let dist = |axis: usize, w: i64| {
+            let d = w - bb.centre[axis];
+            d.saturating_mul(d)
+        };
+        PACKS.with_borrow(|packs| SECTOR_COLS.with_borrow(|cache| {
+            for (y, plane) in [(-2, &mut self.deeper), (-1, &mut self.below), (SIDE as i64, &mut self.above)] {
+                let wy = mid(1, y);
+                let dy2 = dist(1, wy);
+                if dy2 > limit { continue; }
+                for z in span(2) {
+                    let wz = mid(2, z as i64);
+                    let dyz = dy2.saturating_add(dist(2, wz));
+                    if dyz > limit { continue; }
+                    for x in span(0) {
+                        let wx = mid(0, x as i64);
+                        let d2 = dyz.saturating_add(dist(0, wx));
+                        if d2 > limit { continue; }
+                        let i = z * SIDE + x;
+                        if kind == 0 {
+                            let mut was = plane.get(i).copied().unwrap_or(FINE);
+                            if was == FINE {
+                                // The ceiling guard only needs to undo a previous
+                                // fill. The generator already tests native headroom.
+                                if y >= 0 { continue; }
+                                let oc = &cache.cols[i];
+                                let mut c = oc.as_column(packs);
+                                c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
+                                was = kind_at(&c, wx as i32, (wy - half) as i32, wz as i32, size);
+                            }
+                            if was == 0 || !bb.hits(wx, wy, wz, d2, was) { continue; }
+                        }
+                        if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
+                        plane[i] = crate::scratch::plain(kind);
+                    }
                 }
-                wx += step;
             }
-            self.above[cz] |= bits;
-        }
+        }));
     }
 }
 
@@ -11269,7 +11234,7 @@ fn coarse_grade_rows(
         if let Some((cells, lcx, lcz, b)) = live {
             let ly = (y - low_y) as usize;
             let i = at(lcx, ly, lcz);
-            if cells[i] != had || b.authored.get(i / SIDE).is_some_and(|bits| (bits >> lcx) & 1 != 0) {
+            if cells[i] != had || b.owns(i) {
                 // Higher layers can be buffered over air. Once the lower
                 // layer is lost, no amount of matching air restores support.
                 return;
@@ -11279,7 +11244,10 @@ fn coarse_grade_rows(
                     // A second raised layer rests on the first, still buffered in rows.
                     cells[at(lcx, ly - 1, lcz)] == kinds[n]
                 } else {
-                    !b.below_cut(lcx, lcz) && (kinds[n] != 0 || !b.deeper_cut(lcx, lcz))
+                    match b.below_kind(lcx, lcz) {
+                        Some(kind) => kind == c.ground,
+                        None => kinds[n] != 0 || !b.deeper_cut(lcx, lcz),
+                    }
                 };
                 if !supported {
                     return;
@@ -11362,7 +11330,7 @@ fn curb_rows(
         for y in y_lo..=y_hi {
             let ly = (y - low_y) as usize;
             let coarse = kind_at(c, x, y, z, 1);
-            if cells[at(lcx, ly, lcz)] != coarse {
+            if cells[at(lcx, ly, lcz)] != coarse || b.owns(at(lcx, ly, lcz)) {
                 return CurbOutcome::Edited;
             }
             // The kerb may add two layers over air. Compare the entire band
@@ -11626,15 +11594,13 @@ pub fn make_base(s: &mut Scratch) {
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
 }
 
-/// An authored fine stroke needs the graded surface to cut into. Only in
-/// those L0 sectors, remember which blocks grading put in previously empty
-/// cells. Later coarse edits can remove their support. A stroke that replaces
-/// a block gets its own slot and takes ownership, even if the kind is equal.
+/// Fine strokes need a surface to cut into. Remember the ungraded kind
+/// underneath each provisional slab, never its recyclable storage slot.
 #[derive(Default)]
-pub struct EarlyGrades(Option<Vec<(u32, u32)>>);
+pub struct EarlyGrades(Option<Vec<(u32, Kind)>>);
 
 impl EarlyGrades {
-    pub fn stroke(&mut self, s: &mut Scratch, edge: Option<&EditBoundary>, runs: &[Run], shift: u32) {
+    pub fn stroke(&mut self, s: &mut Scratch, edge: &mut EditBoundary, runs: &[Run], shift: u32) {
         if !(2..=3).contains(&shift) {
             s.fine_runs(runs, shift);
             return;
@@ -11645,40 +11611,32 @@ impl EarlyGrades {
             && (y..y + span).contains(&(r.y as i64)) && (z..z + span).contains(&(r.z as i64))) {
             return;
         }
-        let caps = self.0.get_or_insert_with(|| {
-            // One bit per cell, temporary, never allocated for a coarse-only cut.
-            let mut solid = vec![0u64; s.cells.len() / 64];
-            for (row, bits) in s.cells.chunks_exact(64).zip(&mut solid) {
-                for (x, &v) in row.iter().enumerate() {
-                    *bits |= ((v != 0) as u64) << x;
-                }
-            }
-            apply_fine(s, edge);
-            let mut added: Vec<_> = s.fine_of.iter()
-                .filter(|&(&i, _)| solid[i as usize / 64] >> (i % 64) & 1 == 0)
-                .map(|(&i, &slot)| (i, slot)).collect();
-            added.sort_unstable(); // bottom up, so stacked kerb blocks lose support together
-            added
+        self.0.get_or_insert_with(|| {
+            // Only sectors with an overlapping L0 fine stroke need a snapshot.
+            let base = s.cells.clone();
+            apply_fine(s, Some(edge));
+            s.fine_of.keys().filter_map(|&cell| {
+                let was = base[cell as usize];
+                (was & FINE == 0).then_some((cell, was))
+            }).collect()
         });
-        s.fine_runs(runs, shift);
-        caps.retain(|(i, slot)| s.fine_of.get(i) == Some(slot));
+        s.fine_runs_with(runs, shift, |x, _, y, z, _| edge.claim(at(x, y as usize, z), 1, true));
     }
 
     pub fn finish(self, s: &mut Scratch, edge: Option<&EditBoundary>) {
-        let Some(caps) = self.0 else { return apply_fine(s, edge) };
-        for (cell, _) in caps {
-            let i = cell as usize;
-            if s.cells[i] & FINE == 0 { continue; }
-            let cut = if i < SIDE * SIDE {
-                let (cx, cz) = (i % SIDE, i / SIDE);
-                edge.is_some_and(|b| b.below_cut(cx, cz) || (b.deeper_cut(cx, cz)
-                    && ground(s.low[0] + cx as i32, s.low[2] + cz as i32) == s.low[1] - 2))
-            } else {
-                s.cells[i - SIDE * SIDE] == 0
-            };
-            if cut { s.cells[i] = 0; }
+        if let Some(provisional) = self.0 {
+            let Some(b) = edge else { return };
+            // Re-evaluate both additions and carvings against final support and
+            // clearance. A committed stroke or a coarse replacement wins.
+            for (cell, was) in provisional {
+                let i = cell as usize;
+                if s.cells[i] & FINE != 0 && !b.owns(i) {
+                    s.cells[i] = was;
+                }
+            }
+            s.prune_stale_fine();
         }
-        s.prune_stale_fine();
+        apply_fine(s, edge);
     }
 }
 
@@ -11791,7 +11749,7 @@ pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
                                                 if ly > 0 {
                                                     s.cells[at(ucx, ly - 1, ucz)] == oc.ground
                                                 } else {
-                                                    !boundary.unwrap().below_cut(ucx, ucz)
+                                                    boundary.unwrap().below_kind(ucx, ucz).unwrap_or(oc.ground) == oc.ground
                                                 }
                                             } else {
                                                 true
@@ -11809,7 +11767,7 @@ pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
                             }
                         }
                         if oc.bridges.has_deck() {
-                            let below = boundary.is_some_and(|b| b.below_cut(ucx, ucz));
+                            let below = boundary.and_then(|b| b.below_kind(ucx, ucz));
                             let above = boundary.is_some_and(|b| b.above_filled(ucx, ucz));
                             bridges::grade_slabs_live(&oc.bridges, oc.g, ucx, ucz, low_y, &s.cells, edited, below, above, &mut slabs);
                         }
@@ -11825,6 +11783,7 @@ pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
             }
         });
     });
+    if let Some(b) = boundary { slabs.retain(|slab| !b.owns(slab.cell as usize)); }
     if !slabs.is_empty() { s.fine_slabs(&slabs); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 2); }
@@ -11841,6 +11800,18 @@ pub fn make(s: &mut Scratch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grade_samples_keep_cross_slope_flat_at_a_cliff() {
+        let [nw, n, w, c] = grade_samples([100.0, 100.7, 100.0, 100.7]);
+        assert_eq!([nw, n], [w, c]);
+        assert!((c - w - 0.4).abs() < 1e-5);
+        assert!((c + w - 200.7).abs() < 2e-5, "a sharp rise shifted into the next cell");
+        let [nw, n, w, c] = grade_samples([100.0, 100.0, 100.7, 100.7]);
+        assert_eq!([nw, w], [n, c]);
+        let ordinary = [100.0, 100.2, 100.1, 100.25];
+        assert_eq!(grade_samples(ordinary), ordinary);
+    }
 
     #[test]
     fn raised_pavement_needs_support_under_both_layers() {
@@ -13797,6 +13768,103 @@ mod tests {
 
         crate::fine_cells(0);
         crate::world_forget();
+        clear();
+    }
+
+    // Same 20% survey in both edit decoders. The street crosses the y=128
+    // sector seam at both 10 and 20 cm resolution.
+    fn replay_road(lod: u32, pos: [i32; 3], words: &[i32]) -> Kind {
+        let [x, y, z] = pos.map(|v| v >> lod);
+        let [sx, sy, sz] = [x, y, z].map(|v| v / 64);
+        let i = at((x % 64) as usize, (y % 64) as usize, (z % 64) as usize);
+        let mut s = Scratch::new();
+        s.finer = true;
+        crate::fill(&mut s, sx, sy, sz, lod, &crate::read_edits(words));
+        let read = |s: &Scratch| (s.cells[i], s.fine_of.get(&(i as u32)).map(|&slot| s.fine[slot as usize]));
+        let expected = read(&s);
+        crate::fill_encoded(&mut s, sx, sy, sz, lod, words, &mut vec![], &mut vec![]);
+        assert_eq!(read(&s), expected, "decoder disagreement at {pos:?} L{lod}");
+        expected.0
+    }
+
+    fn sloped_road() {
+        let bytes = pack();
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+    }
+
+    #[test]
+    fn road_replay_seam_follows_last_write() {
+        sloped_road();
+        let cap = [137, 128, 20];
+        let intact = replay_road(0, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        let asphalt = replay_road(0, [137, 127, 20], &[]) as i32;
+        for tag in [1, 2, 5] {
+            let write = |y, k| if tag == 5 { vec![5, 1, 137, 138, y, y + 1, 20, 21, k] }
+                else { vec![tag, 1, 137, 138, y, 20, k] };
+            let mut words = write(127, 0);
+            assert_eq!(replay_road(0, cap, &words), 0);
+            words.extend(write(127, kind(crate::kinds::WOOD, OWN) as i32));
+            assert_eq!(replay_road(0, cap, &words), 0, "wood cannot support an asphalt cap");
+            words.extend(write(127, asphalt));
+            assert_eq!(replay_road(0, cap, &words), intact, "restored support, tag {tag}");
+            words.extend(write(128, 0));
+            assert_eq!(replay_road(0, cap, &words), 0, "explicit cap cut, tag {tag}");
+        }
+        // A fill above the ceiling blocks carving only while it is still there.
+        let road_cell = [133, 127, 20];
+        let carved = replay_road(0, road_cell, &[]);
+        assert_ne!(carved & FINE, 0);
+        let mut words = vec![1, 1, 133, 134, 128, 20, asphalt];
+        assert_eq!(replay_road(0, road_cell, &words) & FINE, 0);
+        words.extend([1, 1, 133, 134, 128, 20, 0]);
+        assert_eq!(replay_road(0, road_cell, &words), carved);
+        clear();
+    }
+
+    #[test]
+    fn road_replay_blast_agrees_with_support_material() {
+        sloped_road();
+        for distance in [18, 2] {
+            let blast = [0, 137, 127, 20 + distance, 16, 0];
+            let support = replay_road(0, [137, 127, 20], &blast);
+            assert_eq!(support != 0, distance == 18);
+            assert_eq!(replay_road(0, [137, 128, 20], &blast) != 0, support != 0);
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_l1_stroke_through_centre_across_floor() {
+        sloped_road();
+        let cap = [137, 128, 11];
+        let intact = replay_road(1, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        for shift in [2, 3] {
+            for offset in [0, 1] {
+                let x = 137 << shift;
+                let stroke = [shift + 1, 1, x, x + 1, (127 << shift) + offset, 11 << shift, 0];
+                assert_eq!(replay_road(1, [137, 127, 11], &stroke) == 0, offset == 0);
+                assert_eq!(replay_road(1, cap, &stroke), if offset == 0 { 0 } else { intact });
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_mixed_strokes_preserve_owned_cells_and_recheck_carvings() {
+        sloped_road();
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        let first = [3, 1, 160 * 4, 160 * 4 + 1, 140 * 4, 80, wood];
+        let mut words = first.to_vec();
+        words.extend([5, 1, 137, 138, 127, 129, 20, 21, 0]);
+        words.extend([3, 1, 137 * 4, 137 * 4 + 1, 128 * 4, 80, wood]);
+        assert_eq!(material(replay_road(0, [137, 128, 20], &words)), crate::kinds::WOOD);
+        let road_cell = [143, 129, 20];
+        assert_ne!(replay_road(0, road_cell, &[]) & FINE, 0);
+        let fill = [1, 1, 143, 144, 130, 20, wood];
+        assert_eq!(replay_road(0, road_cell, &[first, fill].concat()), replay_road(0, road_cell, &fill));
         clear();
     }
 

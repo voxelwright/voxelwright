@@ -122,42 +122,52 @@ fn lane_surfaces_have_distinct_wet_grip_and_wheel_paths() {
 
 #[test]
 fn one_wheel_crosses_a_repair_and_an_inset_iron_cover() {
-    let _street = street(
-        0,
-        &[[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]],
-    );
-    let mut bodies = Bodies::new();
-    let mut sample = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.5, 0.0, [0.0; 2]);
-    assert!(sample(145, 101).lift() > sample(154, 101).lift());
-    assert!(sample(183, 101).lift() < -0.05);
-    assert_eq!(sample(183, 117).lift(), 0.0);
-    let id = car(&mut bodies, [100, 22, 100]);
-    bodies.set_env(Some(0.0), 0.8);
-    run(&mut bodies, 1.0, id, [0.0; 3]);
-    assert!(bodies.kick(id, [140.0, 0.0, 0.0]));
-    let mut hit = [false; 4];
-    let mut pulse = 0;
-    for _ in 0..125 {
-        bodies.drive(id, 0.35, 0.0, 0.0, false, false);
-        bodies.out.clear();
-        bodies.advance(STEP);
-        for (i, foot) in the(&bodies, id)
-            .live
-            .as_ref()
-            .unwrap()
-            .feet
-            .iter()
-            .enumerate()
-        {
-            if foot.relief < -0.05 {
-                hit[i] = true;
-                assert!(foot.surf < 0.5);
+    let lines = [[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]];
+    let drive = |cover: bool| {
+        let _street = street(0, if cover { &lines } else { &lines[..1] });
+        let mut bodies = Bodies::new();
+        let mut sample = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.5, 0.0, [0.0; 2]);
+        assert!(sample(145, 101).lift() > sample(154, 101).lift());
+        assert_eq!(sample(183, 101).lift() < -0.05, cover);
+        assert_eq!(sample(183, 117).lift(), 0.0);
+        let id = car(&mut bodies, [100, 22, 100]);
+        bodies.set_env(Some(0.0), 0.8);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        assert!(bodies.kick(id, [140.0, 0.0, 0.0]));
+        let mut hit = [false; 4];
+        let mut pulse = 0;
+        let mut vertical = [0.0; 125];
+        for speed in &mut vertical {
+            bodies.drive(id, 0.35, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            *speed = the(&bodies, id).vel[1];
+            for (i, foot) in the(&bodies, id)
+                .live
+                .as_ref()
+                .unwrap()
+                .feet
+                .iter()
+                .enumerate()
+            {
+                if foot.relief < -0.05 {
+                    hit[i] = true;
+                    assert!(foot.surf < 0.5);
+                }
+            }
+            for r in records(&bodies.out, LIVE) {
+                pulse = pulse.max((f32::from_bits(r[10]) * 3.0).round() as u32);
             }
         }
-        for r in records(&bodies.out, LIVE) {
-            pulse = pulse.max((f32::from_bits(r[10]) * 3.0).round() as u32);
-        }
-    }
+        (vertical, hit, pulse)
+    };
+    let (plain, _, _) = drive(false);
+    let (covered, hit, pulse) = drive(true);
+    // Same wet drive and same repair. A recessed lid should move the
+    // chassis perceptibly, well below the kick of mounting a full kerb.
+    let peak = plain.into_iter().zip(covered).map(|(a, b)| (a - b).abs() * 0.1).fold(0.0f32, f32::max);
+    eprintln!("wet cover peak chassis velocity difference {peak:.4} m/s");
+    assert!((0.001..0.10).contains(&peak));
     eprintln!("wet cover crossed by wheels {hit:?}, peak pulse {pulse}");
     assert_eq!(hit, [true, false, true, false]);
     assert!(pulse >= 2);

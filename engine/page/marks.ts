@@ -138,22 +138,26 @@ fn markBeaded(paint: vec3f, share: f32) -> vec4f { return vec4f(paint, markLum(p
 // inner faces for a cable car with the cable's slot between them (2 cm, in steel lips), 1435 mm for a streetcar. Steel
 // worn bright where wheels run, the groove and the slot dark with the road's grime.
 // The fourth number is the light its beads return, which steel has none of.
-fn markLines(col: vec4f, slot: u32, d: f32, w: f32, wear: f32) -> vec4f {
-  let steel = vec4f(0.26, 0.26, 0.27, 0.0);
-  let dark = vec4f(0.03, 0.028, 0.026, 0.0);
-  var c = col;
-  switch slot {
-    case 0u: { c = mix(c, markBeaded(looks.palette[2].rgb, 1.0), markBoth(d, 0.0, 0.5, w) * wear); }
-    case 1u: {
-      c = mix(c, steel, markBoth(d, 0.1, 0.4, w) + markBoth(d, 5.335, 5.935, w));
-      c = mix(c, dark, markBoth(d, 0.0, 0.1, w) + markBoth(d, 5.035, 5.335, w));
-    }
-    default: {
-      c = mix(c, steel, markBoth(d, 7.175, 7.775, w));
-      c = mix(c, dark, markBoth(d, 6.875, 7.175, w));
-    }
+fn markLines(col: vec4f, skin: ptr<function, vec3f>, slot: u32, d: f32, w: f32, wear: f32) -> vec4f {
+  // A continuous line covers the binder beneath it by exactly the same
+  // fraction in colour, roughness and wet film, including at crossings.
+  if (slot == 0u) {
+    let paint = markBoth(d, 0.0, 0.5, w) * wear;
+    *skin = mix(*skin, vec3f(0.66, 1.0, 0.0), paint);
+    return mix(col, markBeaded(looks.palette[2].rgb, 1.0), paint);
   }
-  return c;
+  var steel: f32;
+  var groove: f32;
+  if (slot == 1u) {
+    steel = markBoth(d, 0.1, 0.4, w) + markBoth(d, 5.335, 5.935, w);
+    groove = markBoth(d, 0.0, 0.1, w) + markBoth(d, 5.035, 5.335, w);
+  } else {
+    steel = markBoth(d, 7.175, 7.775, w);
+    groove = markBoth(d, 6.875, 7.175, w);
+  }
+  *skin = mix(mix(*skin, vec3f(0.36, 1.0, 0.0), steel), vec3f(0.72, 1.0, 0.0), groove);
+  let c = mix(col, vec4f(0.26, 0.26, 0.27, 0.0), steel);
+  return mix(c, vec4f(0.03, 0.028, 0.026, 0.0), groove);
 }
 // (#704) Whether the second walk over a square's segments, for where one line crosses another of its kind, is made
 // only where it can find one: where the square holds lines of that kind more than 14 degrees off the first of them.
@@ -446,8 +450,8 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   c = mix(c, markBeaded(white, beaded), min(inkWhite, 1.0) * hard);
   skin = mix(skin, vec3f(0.66, 1.0, 0.0), clamp(inkYellow + inkBow + inkWhite, 0.0, 1.0) * hard);
   for (var k = 0u; k < 3u; k++) {
-    c = markLines(c, k, near[k], wide[k], repaint);
-    if (cross[k] < 12.0) { c = markLines(c, k, cross[k], crossWide[k], repaint); }
+    c = markLines(c, &skin, k, near[k], wide[k], repaint);
+    if (cross[k] < 12.0) { c = markLines(c, &skin, k, cross[k], crossWide[k], repaint); }
   }
   c = mix(c, vec4f(iron.rgb, 0.0), iron.a);
   skin = mix(skin, vec3f(0.42, 1.0, 0.0), iron.a);

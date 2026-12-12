@@ -556,12 +556,12 @@ impl Scratch {
     /// through the middle of one of its cells sets or empties that cell, a later row over an earlier. So what rows put there, the same rows of
     /// kind 0 take away. It has no blocks and no limit, and takes rows the finest copy refused for a limit.
     pub fn fine_runs(&mut self, runs: &[Run], shift: u32) -> bool {
-        self.fine_runs_with(runs, shift, |_, _| {})
+        self.fine_runs_with(runs, shift, |_, _, _, _, _| {})
     }
 
-    /// Report exactly the spans replaced at coarse levels, including
-    /// writes of the value that was already there before surface grading.
-    pub fn fine_runs_with(&mut self, runs: &[Run], shift: u32, mut replaced: impl FnMut(usize, usize)) -> bool {
+    /// Report centre-sampled spans at coarse levels, including adjacent
+    /// layers used by the road grader. At L0 report only committed cells.
+    pub fn fine_runs_with(&mut self, runs: &[Run], shift: u32, mut replaced: impl FnMut(usize, usize, i64, usize, Kind)) -> bool {
         if !self.finer || !(2..=3).contains(&shift) {
             self.refused += 1;
             return false;
@@ -578,21 +578,29 @@ impl Scratch {
                     continue;
                 }
                 let (y, z) = ((r.y as i64 >> k) - low[1], (r.z as i64 >> k) - low[2]);
-                if y < 0 || y >= side || z < 0 || z >= side {
+                if y < -2 || y > side || z < 0 || z >= side {
                     continue;
                 }
                 let x0 = (((r.x0 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 let x1 = (((r.x1 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 if x0 < x1 {
-                    let i = at(x0, y as usize, z as usize);
-                    let end = i + (x1 - x0);
-                    self.cells[i..end].fill(plain(r.kind));
-                    replaced(i, end);
+                    let kind = plain(r.kind);
+                    if (0..side).contains(&y) {
+                        let i = at(x0, y as usize, z as usize);
+                        self.cells[i..i + (x1 - x0)].fill(kind);
+                    }
+                    replaced(x0, x1, y, z as usize, kind);
                 }
             }
             return true;
         }
-        self.sector_fine_runs(runs, shift)
+        if !self.sector_fine_runs(runs, shift) { return false; }
+        for &(cell, ..) in &self.tried {
+            let i = cell as usize;
+            let x = i % SIDE;
+            replaced(x, x + 1, (i / (SIDE * SIDE)) as i64, i / SIDE % SIDE, self.cells[i]);
+        }
+        true
     }
 
     /// Rows of fine subcells (`1 << shift` per sector cell, 4 or 8) in this sector's own cell coordinates
@@ -641,6 +649,7 @@ impl Scratch {
                 return false;
             }
         }
+        self.tried.clear();
         if reached == 0 {
             return true;
         }
@@ -652,7 +661,6 @@ impl Scratch {
             self.fine.reserve_exact(need_blocks);
             self.words.reserve_exact(need_blocks);
         }
-        self.tried.clear();
         if self.tried.capacity() < reached {
             self.tried.reserve_exact(reached);
         }

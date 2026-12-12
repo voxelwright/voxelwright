@@ -11,6 +11,8 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'nod
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { covering } from '../test/changed.mjs'
+import { roadFinishInstaller } from '../page/wasm.ts'
 import {
   COVER,
   STENCIL,
@@ -191,6 +193,38 @@ test('underDecks preserves upper payload byte and never splits glyphs, covers, c
   assert.equal(ceilingOf(stencils[1][4]), 250)
 })
 
+test('road relief retries an allocation refusal on a stationary camera and reloads once per replacement', () => {
+  let bytes = new Uint8Array(12).fill(7)
+  const install = roadFinishInstaller(() => bytes)
+  let attempts = 0, loads = 0
+  const core = {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    bay_marks_room() { return ++attempts === 1 ? 0 : 16 },
+    bay_road_finish() {
+      assert.deepEqual(new Uint8Array(core.memory.buffer, 16, bytes.length), bytes)
+      return ++loads
+    },
+  }
+  install(core, 0)
+  install(core, 16)
+  assert.deepEqual([attempts, loads], [1, 0])
+  install(core, 1000)
+  install(core, 15000)
+  assert.deepEqual([attempts, loads], [2, 1])
+  core.memory = new WebAssembly.Memory({ initial: 1 })
+  install(core, 15001)
+  bytes = new Uint8Array(12).fill(9)
+  install(core, 15002)
+  assert.deepEqual([attempts, loads], [4, 3])
+})
+
+test('changed-file checks cover the road data, fetcher, generator and suite', () => {
+  for (const file of ['road-surface.mjs', 'road-surface-fetch.mjs', 'road-surface-data.json', 'road-marks-test.mjs']) {
+    const { names } = covering(['engine/sf/' + file])
+    assert.ok(names.has('road-marks') && names.has('street'), file)
+  }
+})
+
 test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus-only, bike crossings, kerbs & PCI', () => {
   const g = syntheticIntersectionGraph({ includeDriveway: true })
 
@@ -272,6 +306,16 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.stencil && payloadOf(s[4]) === STENCIL.bus).length, 0)
 
   // 4. Measured kerb width fitting: narrow kerb pulls red transit strip inward so outer edge stays inside kerb!
+  const cramped = corridorMarksOf([syntheticIntersectionGraph({ nsKerbW: 48 })], { surfaceData: surfaceActive })
+  assert.equal(cramped.report.blocks['9001'].dirs.S.fitsKerb, false)
+  assert.ok(!cramped.segs.some((s) => [STYLE.transitRed, STYLE.whiteDash].includes(s[4] & 15)))
+  const tapered = syntheticIntersectionGraph()
+  for (const p of tapered.kerbs.find((k) => k.id === 'kES').line) p[1] = 44
+  const crossing = corridorMarksOf([tapered], { surfaceData: surfaceActive }).report.intersections[0].bikeCrossings
+  const east = crossing.find((c) => c.dir === 'E')
+  assert.deepEqual([east.offsetCells, east.outOffsetCells, east.a[1], east.b[1]], [41.5, 33.5, 42, 34])
+  const west = crossing.find((c) => c.dir === 'W')
+  assert.equal(west.a[1], west.b[1])
   const narrow = computeLaneLayout(surfaceActive.blocks['9001'], 'S', 58)
   assert.ok(narrow.fitsKerb && narrow.outerTravelEdge <= 56)
   const wide = computeLaneLayout(surfaceActive.blocks['9001'], 'S', 90)

@@ -26,6 +26,39 @@ export function installMarks(core: MarksCore, bytes: Uint8Array, coverage = fals
   return core.bay_marks() >= 0
 }
 
+interface FinishCore {
+  memory: WebAssembly.Memory
+  bay_marks_room?(bytes: number): number
+  bay_road_finish?(): number
+}
+
+/** Keep installation independent of field refreshes. A successful import
+ * bumps the survey epoch. Back off on memory pressure, including on a
+ * stationary camera, and start fresh for a replacement core or graph. */
+export function roadFinishInstaller(graph: () => Uint8Array | null) {
+  const states = new WeakMap<WebAssembly.Memory, { bytes: Uint8Array; due: number; delay: number }>()
+  return (core: FinishCore, now: number) => {
+    const bytes = graph()
+    if (!bytes || !core.bay_marks_room || !core.bay_road_finish) return
+    let state = states.get(core.memory)
+    if (state?.bytes !== bytes) {
+      state = { bytes, due: now, delay: 500 }
+      states.set(core.memory, state)
+    }
+    if (now < state.due) return
+    state.due = Infinity
+    if (bytes.length < 12 || bytes.length % 4 || bytes.length > MAX_MARK_BYTES) return
+    const ptr = core.bay_marks_room(bytes.length)
+    if (!ptr) {
+      state.due = now + state.delay
+      state.delay = Math.min(15000, state.delay * 2)
+      return
+    }
+    wasmView(Uint8Array, core.memory, ptr, bytes.length).set(bytes)
+    if (core.bay_road_finish() < 0) console.warn('Could not decode road relief')
+  }
+}
+
 /** Creates a typed-array view into `memory.buffer` at unsigned offset `ptr >>> 0`. */
 export const wasmView = <T extends ArrayBufferView>(
   Ctor: new (buffer: ArrayBuffer, byteOffset: number, length: number) => T,

@@ -380,8 +380,8 @@ export function computeLaneLayout(block, dir, rightKerb) {
     // 2-lane carriageway with outer transit lane (width 32, half-width 16) + inner general lane.
     const nominalTransitCenter = LANE_WIDTH + RED_TRANSIT_WIDTH / 2 // 49
     const transitCenter = availRight !== null ? Math.min(nominalTransitCenter, availRight - RED_TRANSIT_WIDTH / 2) : nominalTransitCenter
-    const dashOff = Math.max(20, transitCenter - RED_TRANSIT_WIDTH / 2)
-    const lane0Center = Math.max(12, dashOff / 2)
+    const dashOff = transitCenter - RED_TRANSIT_WIDTH / 2
+    const lane0Center = dashOff / 2
     const outerTravelEdge = transitCenter + RED_TRANSIT_WIDTH / 2
     return {
       lanes,
@@ -395,7 +395,7 @@ export function computeLaneLayout(block, dir, rightKerb) {
       bikeCenter: null,
       outerTravelEdge,
       rightKerb,
-      fitsKerb: availRight === null || outerTravelEdge <= availRight + 0.5,
+      fitsKerb: dashOff >= 24 && (availRight === null || outerTravelEdge <= availRight + 0.5),
     }
   }
 
@@ -416,7 +416,7 @@ export function computeLaneLayout(block, dir, rightKerb) {
       bikeCenter: null,
       outerTravelEdge,
       rightKerb,
-      fitsKerb: availRight === null || outerTravelEdge <= availRight + 0.5,
+      fitsKerb: transitCenter >= RED_TRANSIT_WIDTH / 2 && (availRight === null || outerTravelEdge <= availRight + 0.5),
     }
   }
 
@@ -424,8 +424,8 @@ export function computeLaneLayout(block, dir, rightKerb) {
     // 1 motor lane + adjacent Class II/IV bike lane (width 17, half-width 8.5).
     const nominalBikeCenter = LANE_WIDTH + BIKE_LANE_WIDTH / 2 // 41.5
     const bikeCenter = availRight !== null ? Math.min(nominalBikeCenter, availRight - BIKE_LANE_WIDTH / 2) : nominalBikeCenter
-    const bikeLineOff = Math.max(22, bikeCenter - BIKE_LANE_WIDTH / 2)
-    const lane0Center = Math.max(12, bikeLineOff / 2)
+    const bikeLineOff = bikeCenter - BIKE_LANE_WIDTH / 2
+    const lane0Center = bikeLineOff / 2
     const outerTravelEdge = bikeCenter + BIKE_LANE_WIDTH / 2
     return {
       lanes,
@@ -439,7 +439,7 @@ export function computeLaneLayout(block, dir, rightKerb) {
       bikeCenter,
       outerTravelEdge,
       rightKerb,
-      fitsKerb: availRight === null || outerTravelEdge <= availRight + 0.5,
+      fitsKerb: bikeLineOff >= 24 && (availRight === null || outerTravelEdge <= availRight + 0.5),
     }
   }
 
@@ -584,7 +584,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const layout = computeLaneLayout(block, dir, kerbs.right)
       blockLayouts.set(key, layout)
       if (!layout.fitsKerb) {
-        warnings.push(`CNN ${cnn} dir ${dir}: outerTravelEdge ${layout.outerTravelEdge.toFixed(1)} exceeds kerb ${kerbs.right?.toFixed(1)}`)
+        warnings.push(`CNN ${cnn} dir ${dir}: lanes do not fit kerb distance ${kerbs.right?.toFixed(1)}`)
       }
 
       // Record telemetry for this block/direction.
@@ -607,6 +607,8 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         hasBike: Boolean(layout.bike),
         fitsKerb: layout.fitsKerb,
       }
+
+      if (!layout.fitsKerb) continue
 
       // Clip longitudinal start/end clear of crosswalks and cross-street junctions.
       const startClip = startsAtCross ? CROSSWALK_CLEAR : startsAtJunc ? 4 : 0
@@ -852,7 +854,9 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       const inLayout = blockLayouts.get(`${incoming.block.cnn}:${dir}`)
       const outLayout = blockLayouts.get(`${outgoing.block.cnn}:${dir}`)
-      const bikeOff = inLayout?.bikeCenter ?? outLayout?.bikeCenter ?? (LANE_WIDTH + BIKE_LANE_WIDTH / 2)
+      if (inLayout?.fitsKerb === false || outLayout?.fitsKerb === false) continue
+      const inOff = inLayout?.bikeCenter ?? outLayout?.bikeCenter ?? (LANE_WIDTH + BIKE_LANE_WIDTH / 2)
+      const outOff = outLayout?.bikeCenter ?? inOff
 
       // Straight polyline from upstream crosswalk node through junction node to downstream crosswalk node.
       const pts = [incoming.road.line[0], incoming.road.line[1], outgoing.road.line[1]]
@@ -862,11 +866,11 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       const a = samplePolyline(pts, s0), b = samplePolyline(pts, s1)
       if (!a || !b) continue
-      const pa = [a.x + a.rx * bikeOff, a.z + a.rz * bikeOff]
-      const pb = [b.x + b.rx * bikeOff, b.z + b.rz * bikeOff]
+      const pa = [a.x + a.rx * inOff, a.z + a.rz * inOff]
+      const pb = [b.x + b.rx * outOff, b.z + b.rz * outOff]
       if (isClearOfCrosswalks(pa, pb, BIKE_LANE_WIDTH / 2, crosswalkSegs, 1)) {
         addSeg(pa, pb, packStyle(ROAD_STYLE.bikeCrossing))
-        crossingOutputs.push({ dir, offsetCells: bikeOff, a: pa.map(Math.round), b: pb.map(Math.round), lengthCells: Math.round(Math.hypot(pb[0] - pa[0], pb[1] - pa[1])) })
+        crossingOutputs.push({ dir, offsetCells: inOff, outOffsetCells: outOff, a: pa.map(Math.round), b: pb.map(Math.round), lengthCells: Math.round(Math.hypot(pb[0] - pa[0], pb[1] - pa[1])) })
       } else {
         warnings.push(`intersection ${ix.name} dir ${dir}: bike crossing intersected crosswalk strip`)
       }

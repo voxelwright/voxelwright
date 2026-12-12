@@ -1000,7 +1000,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // A 128 m survey follows the camera in 10 m strides. Refill on
       // streaming changes too, even if the camera has stayed still.
       if (bayOn && !indoors && !podiumActive && core.bay_road_field && core.bay_road_epoch) {
-        if (core.memory !== roadMemory) installRoadFinish(core)
+        installRoadFinish(core, now)
         const epoch = core.bay_road_epoch()
         if (epoch !== roadEpoch || core.memory !== roadMemory || Math.abs(v.eye[0] - roadX) > 100 || Math.abs(v.eye[2] - roadZ) > 100) {
           roadX = Math.floor(v.eye[0]); roadZ = Math.floor(v.eye[2]); roadEpoch = epoch; roadMemory = core.memory
@@ -1453,7 +1453,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     marksAsked = true
     void roadMarks().then((bytes) => {
       if (bytes) {
-        if (roadMemory === core.memory) installRoadFinish(core)
         try { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') }
         finally { releaseBuffer(bytes) }
       } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)

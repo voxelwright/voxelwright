@@ -1231,7 +1231,7 @@ pub fn grade_slabs_live(
     low_y: i32,
     cells: &[Kind],
     edited: bool,
-    below_cut: bool,
+    below: Option<Kind>,
     above_filled: bool,
     slabs: &mut Vec<crate::scratch::FineSlab>,
 ) {
@@ -1276,7 +1276,7 @@ pub fn grade_slabs_live(
                     if cells[crate::tree::at(cx, ly - 1, cz)] == 0 {
                         continue;
                     }
-                } else if below_cut {
+                } else if below == Some(0) {
                     continue;
                 }
             }
@@ -1289,7 +1289,7 @@ pub fn grade_slabs_live(
                     if cells[crate::tree::at(cx, ly - 1, cz)] != surf_kind {
                         continue;
                     }
-                } else if below_cut {
+                } else if below.is_some_and(|kind| kind != surf_kind) {
                     continue;
                 }
             }
@@ -1310,6 +1310,37 @@ mod tests {
             top_g: 100, top4: 400, soffit: 88, thick: 12, edge_dist: edge, signed, hl: 120.0, hr: 120.0, along,
             on_barrier: false, on_sidewalk: false, ramp_in: false, flags: FLAG_MOTORWAY | (5 << 6) | flags, y4: 400.0,
             weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side,
+        }
+    }
+
+    #[test]
+    fn repaired_deck_seams_use_final_support_and_clearance() {
+        use crate::bay::EditBoundary;
+        use crate::scratch::BoxRun;
+        use crate::tree::{SIDE, at};
+        let mut cb = ColumnBridges::EMPTY;
+        cb.deck_n = 1;
+        let mut d = lane_hit(15.0, 105.0, 40.0, (1.0, 0.0), 0);
+        d.top_g = 63;
+        d.soffit = 51;
+        let mut cells = vec![0; SIDE * SIDE * SIDE];
+        for (top4, floor, y) in [(257, 64, 63), (255, 0, 64)] {
+            d.top4 = top4;
+            cb.decks[0] = Some(d);
+            let surface = kind_at(&cb, 0, 63, 1);
+            assert_ne!(surface, 0);
+            cells[at(0, 63, 0)] = surface;
+            cells[at(0, 62, 0)] = surface;
+            let mut edge = EditBoundary::new();
+            let mut slabs = Vec::new();
+            let changes = if y == 63 { [0, surface] } else { [surface, 0] };
+            for (i, kind) in changes.into_iter().enumerate() {
+                edge.mark_box([0, floor, 0], 0, &BoxRun { x0: 0, x1: 1, y0: y, y1: y + 1, z0: 0, z1: 1, kind });
+                slabs.clear();
+                grade_slabs_live(&cb, 0, 0, 0, floor, &cells, true, edge.below_kind(0, 0),
+                    edge.above_filled(0, 0), &mut slabs);
+                assert_eq!(slabs.len(), i, "deck at {top4} quarters after write {i}");
+            }
         }
     }
 

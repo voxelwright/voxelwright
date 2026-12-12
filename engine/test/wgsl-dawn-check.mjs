@@ -32,7 +32,7 @@ try {
       { GTAO_WGSL },
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
-      { MARK_RAIN_WGSL, MARKS, grid },
+      { MARK_RAIN_WGSL, MARKS, grid, STYLES: S },
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
@@ -102,7 +102,7 @@ try {
     // probe is one look at a named point; what it must read is what a driver must get.
     async function streetReadback(device) {
       const X = 518000, Z = 664000
-      const { ROAD_STYLES: S, ROAD_STENCILS: W, ROAD_IRON: I } = await import('/page/road-markings.ts')
+      const { ROAD_STENCILS: W, ROAD_IRON: I } = await import('/page/road-markings.ts')
       const style = (kind, payload = 0, ceiling = 0) => (kind | ceiling << 8 | payload << 24) | 0
       const records = [], probes = [], errors = [], names = new Map()
       const seg = (x0, z0, x1, z1, st) => records.push([X + x0, Z + z0, X + x1, Z + z1, st])
@@ -126,6 +126,10 @@ try {
         }
         x += 200
       }
+      // A continuous stripe painted over the edge of a green cycle lane.
+      seg(at.green + 20, 8, at.green + 50, 8, style(S.whiteLine))
+      probe('boundary', at.green + 30, 8)
+      probe('inside cycle lane', at.green + 30, 6)
       probe('gap', at.dashes + 22, 0.1); probe('dash again', at.dashes + 36, 0.1)
       probe('seam', at.repair + 30, 12); probe('rim', at.manhole + 1, 5)
       // One coating in two pieces: the joint reads as the middle of a piece does.
@@ -182,7 +186,7 @@ try {
       seg(x, 0, x + 20, 0, style(S.repair, 8))
       probe('renewed', x + 10, 1)
       // Equal rainfall on bare tarmac, a white stop, and the two coatings.
-      for (const name of ['red', 'green', 'stop', 'bare']) {
+      for (const name of ['red', 'green', 'stop', 'bare', 'boundary', 'inside cycle lane']) {
         const p = [...probes[names.get(name)]]
         p[7] = 0.6
         names.set('rain ' + name, probes.length); probes.push(p)
@@ -259,6 +263,10 @@ try {
           if (name !== 'repair') for (const edge of ['out', 'past', 'before']) must(isBare(`${name} ${edge}`), `${name} spills ${edge} its rectangle`)
         }
       }
+      const stripe = read('rain boundary')
+      must(stripe.beads > 0.9 && stripe.water < 0.03 && stripe.lum > 0.9 * read('boundary').lum,
+        'white boundary retained the wet colour film of the green lane')
+      must(read('rain inside cycle lane').water > 0.15, 'white boundary stripped the adjacent coating')
       const red = read('red'), green = read('green')
       must(red.rgb[0] > red.rgb[1] * 2 && red.rgb[0] < 0.3 && green.rgb[1] > green.rgb[0] * 1.8, `coatings lost their colours: ${red.rgb} / ${green.rgb}`)
       must(read('U-turn').beads === 0 && read('divider').beads > 0.9 && read('gap at joint').beads === 0,
@@ -461,6 +469,7 @@ try {
       await copy.mapAsync(GPUMapMode.READ)
       const hits = new Float32Array(copy.getMappedRange())
       const errors = []
+      if (!hits.every(Number.isFinite)) errors.push('non-finite road depth, slope or finish sample')
       for (let i = 0; i < 7; i++) {
         const t = 5.75 - (8.75 + i * 0.25) * 0.1
         if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
