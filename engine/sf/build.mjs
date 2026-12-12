@@ -72,6 +72,7 @@ const SHELF = join(VILLAGE, 'kept-cars', 'shelf')
 const PYTHON = join(VILLAGE, 'bay', 'venv', 'bin', 'python')
 const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
+const browserCore = process.argv.includes('--browser-core')
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
@@ -178,7 +179,19 @@ if (missingPortraits.missingFiles.length) {
 }
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (existsSync(join(root, 'page/brands'))) cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
-if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core')
+const pageCorePath = join(root, 'page/core.wasm')
+let savedCoreBackup = null
+if (browserCore) {
+  const slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
+  const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
+  if (built.status !== 0 || !existsSync(slimPath)) fail('core/build.mjs --release --browser failed')
+  if (existsSync(pageCorePath)) {
+    savedCoreBackup = join(root, `page/.core-full.${process.pid}.bak`)
+    renameSync(pageCorePath, savedCoreBackup)
+  }
+  renameSync(slimPath, pageCorePath)
+}
+if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
@@ -188,6 +201,7 @@ let coreAssetHref = '../page/core.wasm'
 let landingScript = null
 let bundleCount = 0
 
+try {
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
@@ -196,7 +210,7 @@ if (esbuild) {
   ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
   coreAssetHref = `../assets/${coreAsset}`
 } else {
-  cpSync(join(root, 'page/core.wasm'), join(out, 'page/core.wasm'))
+  cpSync(pageCorePath, join(out, 'page/core.wasm'))
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
@@ -226,6 +240,11 @@ if (esbuild) {
   // What the controls and the faces need is there.
   for (const need of ['page/realm-ui.js', 'page/weather.js', 'page/typeface.js', 'kit/src/index.js', 'kit/src/engine.js', 'kit/src/core/fonts/block.js', 'kit/src/core/fonts/zakon.js', 'blocks/renderer.js', 'blocks/stage.js', 'kit/voxelmorphism.css', 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2', 'kit/fonts/vox-text/vox-text-400-normal.woff2', 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2']) {
     if (!existsSync(join(out, need))) { console.error(`${need} is not in ${relative(root, out)}: the realm's controls would not work`); process.exit(1) }
+  }
+}
+} finally {
+  if (savedCoreBackup && existsSync(savedCoreBackup)) {
+    renameSync(savedCoreBackup, pageCorePath)
   }
 }
 // The engine's page with the realm's record in it, and its script beside it.

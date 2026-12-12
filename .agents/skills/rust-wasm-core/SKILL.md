@@ -26,6 +26,11 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
 - `npm run core` (in `engine/`) builds the `fast-wasm` profile (opt-level 2, no LTO, 16 codegen units, incremental:
   about 5 s a rebuild against 35 s) and copies it to `engine/page/core.wasm`; `npm run core -- --release` builds the
   production profile, which CI and every deploy use. Without a flag, `CI` set means release.
+  Cargo features (`engine/core/Cargo.toml`, #1489): `default = ["offline-tools", "test-ffi"]` keeps offline Node mesh
+  baking/hero-topology/gate modules (`bake`, `hero_*`, `source_gate`, `BakeBuf`) and test-only FFI (`abi_check`,
+  `water_ffi`, test-only nav/eqs/perception/pillars exports) available for local checks and `engine/sf/*` bakers;
+  `npm run core:browser` (`node core/build.mjs --release --browser`, or `node sf/build.mjs --browser-core`) builds
+  with `--no-default-features` for the slim browser `engine/page/core.wasm`.
   The file is ignored by git. A fresh checkout needs it before the city page works.
 - The build passes `--remap-path-prefix` through `cargo --config`, which adds to the target's flags in
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.

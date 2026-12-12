@@ -604,6 +604,7 @@ fn fold(x: f64, y: f64, z: f64) -> u32 {
     (js_round((u * 0.5 + 0.5) * 1022.0) as u32) | ((js_round((v * 0.5 + 0.5) * 1022.0) as u32) << 10)
 }
 
+#[cfg(any(feature = "offline-tools", test))]
 #[inline]
 pub(crate) fn fold_oct(x: f64, y: f64, z: f64) -> u32 {
     fold(x, y, z)

@@ -88,12 +88,6 @@ pub extern "C" fn water_pour(x: i32, y: i32, z: i32, cells: f32, fluid: u32) -> 
     })
 }
 
-/// A body in the water at a place pushes `cells` of it aside. 1 if there was water there.
-#[unsafe(no_mangle)]
-pub extern "C" fn water_displace(x: f32, y: f32, z: f32, cells: f32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).water.displace(x, y, z, cells) as u32)
-}
-
 /// Of which layers the distance field is: 0 (as it begins) those under other water, which the heights cannot show;
 /// 1 all of them.
 #[unsafe(no_mangle)]

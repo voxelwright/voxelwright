@@ -21,6 +21,7 @@
 //! A vehicle given a pilot is the pilot's until it is taken off (`Bodies::pilot` with no line and a negative speed),
 //! whatever the page tells it meanwhile: the player's input takes over at handover only by the pilot being cleared.
 
+#[cfg(test)]
 use super::*;
 
 /// How far either side of a point the line's turn is read for its curvature (cells): 15 m, longer than the survey's
@@ -36,6 +37,9 @@ const YAW_DAMP: f32 = 0.06;
 /// The sideways grip a bend is taken at (cells a second squared, about 0.6 g) and the braking it is slowed by.
 const LAT_A: f32 = 60.0;
 const BRAKE_A: f32 = 55.0;
+/// Maximum braking-lookahead distance (cells, 10 km): prevents extreme/infinite speeds from stalling the worker.
+const MAX_LOOKAHEAD: f64 = 100_000.0;
+
 /// How fast the lane held moves to a new one (cells a second across: 2 m/s, a lane change in under two seconds).
 const SHIFT_SPEED: f32 = 20.0;
 /// The throttle's gain on the speed error (per cell a second).
@@ -152,13 +156,18 @@ impl Pilot {
 
     /// The line's curvature at `s` (1/cells, + bending right of travel), read over `BEND_HALF` either side.
     fn bend(&self, s: f64) -> f32 {
+        if !s.is_finite() {
+            return 0.0;
+        }
         let (a, b) = ((s - BEND_HALF).max(0.0), (s + BEND_HALF).min(self.length()));
         if b - a < 1.0 {
             return 0.0;
         }
-        let mut turn = self.way(b) - self.way(a);
-        while turn > std::f64::consts::PI { turn -= std::f64::consts::TAU; }
-        while turn < -std::f64::consts::PI { turn += std::f64::consts::TAU; }
+        let raw_turn = self.way(b) - self.way(a);
+        if !raw_turn.is_finite() {
+            return 0.0;
+        }
+        let turn = (raw_turn + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
         // (x east, z south: a way turning from +x towards +z turns to the right of travel.)
         (turn / (b - a)) as f32
     }
@@ -200,19 +209,23 @@ impl Pilot {
         self.s = s;
         let e = (right - self.offset_now as f64) as f32;
         self.off = e;
-        let v = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt();
+        let (vx, vz) = (vel[0] as f64, vel[1] as f64);
+        let v64 = (vx * vx + vz * vz).sqrt();
+        let v_finite = v64.is_finite();
+        let v = if v_finite { v64 as f32 } else { 0.0 };
         // The bend a little ahead, made the lane's own: a lane `d` right of a line bending right runs on a radius `d` shorter.
         let k_line = self.bend(s + (v * BEND_AHEAD_S) as f64);
         let k = k_line / (1.0 - k_line * self.offset_now).max(0.2);
         let (_, _, dx, dz) = self.point(s);
         // The way the car goes: its velocity, or (barely moving) the line's.
-        let (gx, gz) = if v > 15.0 { (vel[0] / v, vel[1] / v) } else { (dx as f32, dz as f32) };
+        let (gx, gz) = if v_finite && v64 > 15.0 { ((vx / v64) as f32, (vz / v64) as f32) } else { (dx as f32, dz as f32) };
         // Positive when the line's way is to the right of the car's.
         let heading = ((gx * dz as f32 - gz * dx as f32)).atan2(gx * dx as f32 + gz * dz as f32);
         let ff = (wheelbase * k).atan();
         let cross = -(CROSS * e).atan2(v + CROSS_SOFT);
         let damp = -YAW_DAMP * (yaw_rate - v * k);
-        self.steer = ff + heading + cross + damp;
+        let steer = ff + heading + cross + damp;
+        self.steer = if steer.is_finite() { steer } else { 0.0 };
         // Speed: the asked (following: the lead's along the line and the gap closed, the asked a cap), or what lets it
         // slow in time for the tightest bend within braking distance.
         let mut want = self.speed;
@@ -228,7 +241,9 @@ impl Pilot {
             want = (lead_along + (FOLLOW_GAIN * f.err).clamp(-FOLLOW_UNDER, FOLLOW_OVER)).clamp(0.0, self.speed);
         }
         if want > 0.0 {
-            let reach = (v * v / (2.0 * BRAKE_A)) as f64 + 300.0;
+            let max_reach = (self.length() - s).max(0.0).min(MAX_LOOKAHEAD);
+            let raw_reach = if v_finite { (v64 * v64) / (2.0 * BRAKE_A as f64) + 300.0 } else { max_reach };
+            let reach = if raw_reach.is_finite() { raw_reach.min(max_reach) } else { max_reach };
             let mut d = 0.0;
             while d <= reach {
                 let kb = self.bend(s + d).abs().max(1e-6);
@@ -240,8 +255,9 @@ impl Pilot {
         if s >= self.length() - 1.0 {
             want = 0.0;
         }
-        let along = vel[0] * dx as f32 + vel[1] * dz as f32;
-        self.go = if want <= 0.0 && along < 5.0 { 0.0 } else { ((want - along) * GAIN + if want > 0.0 { 0.35 } else { 0.0 }).clamp(-1.0, 1.0) };
+        let along = if v_finite { vel[0] * dx as f32 + vel[1] * dz as f32 } else { 0.0 };
+        let go = if want <= 0.0 && along < 5.0 { 0.0 } else { ((want - along) * GAIN + if want > 0.0 { 0.35 } else { 0.0 }).clamp(-1.0, 1.0) };
+        self.go = if go.is_finite() { go } else { 0.0 };
         (self.steer, self.go)
     }
 }
@@ -265,6 +281,33 @@ mod tests {
         let (_, right) = p.project(x as f64, z as f64);
         assert!((right + 10.0).abs() < 0.5, "10 cells outside a right bend is 10 left: {right}");
         assert!(Pilot::new(&[0.0, 0.0, 0.1, 0.0], 0.0, 1.0).is_none(), "one point is no line");
+    }
+
+    #[test]
+    fn fly_clamps_lookahead_for_extreme_and_infinite_speeds() {
+        let r = 2000.0f32;
+        let line: Vec<f32> = (0..=90)
+            .flat_map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * 0.02;
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect();
+        let mut p = Pilot::new(&line, 0.0, 300.0).unwrap();
+        for vel in [[1e12f32, 0.0], [f32::INFINITY, 0.0], [f32::NEG_INFINITY, 0.0], [f32::NAN, 0.0]] {
+            let (steer, go) = p.fly([0.0, -r as f64], vel, 0.0, 27.0, 1.0 / 120.0);
+            assert!(steer.is_finite(), "steer must stay finite for vel={vel:?}, got {steer}");
+            assert!(go.is_finite() && (-1.0..=1.0).contains(&go), "go must stay finite in [-1,1] for vel={vel:?}, got {go}");
+        }
+        // Curvature crossing +-PI heading (heading west along -X) must wrap smoothly.
+        let west: Vec<f32> = (0..=90)
+            .flat_map(|i| {
+                let a = std::f32::consts::PI - 0.9 + i as f32 * 0.02;
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect();
+        let wp = Pilot::new(&west, 0.0, 300.0).unwrap();
+        let kw = wp.bend(wp.length() / 2.0);
+        assert!((kw - 1.0 / r).abs() < 0.1 / r, "bend across +-PI wrap: {kw}");
     }
 }
 

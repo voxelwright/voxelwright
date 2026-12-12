@@ -435,10 +435,21 @@ impl Water {
 
     #[inline]
     fn col(&self, idx: usize) -> Option<&Column> {
-        match self.slot[idx] {
+        match self.slot.get(idx).copied().unwrap_or(0) {
             0 => None,
             s => Some(&self.cols[s as usize - 1]),
         }
+    }
+
+    #[inline]
+    fn neighbors(i: usize) -> [Option<usize>; 4] {
+        let (cx, cz) = (i % N, i / N);
+        [
+            (cx + 1 < N).then_some(i + 1),
+            (cx > 0).then(|| i - 1),
+            (cz + 1 < N).then_some(i + N),
+            (cz > 0).then(|| i - N),
+        ]
     }
 
     #[inline]
@@ -1758,7 +1769,8 @@ impl Water {
             let s = self.slot[i] as usize - 1;
             let (flow, link, fluid) = (self.cols[s].layers[k].flow, self.cols[s].layers[k].link, self.cols[s].layers[k].fluid);
             let mut gone = 0.0f32;
-            for (d, j) in [i + 1, i - 1, i + N, i - N].into_iter().enumerate() {
+            for (d, j) in Self::neighbors(i).into_iter().enumerate() {
+                let Some(j) = j else { continue };
                 let v = flow[d] * dt / (COL * COL) as f32;
                 if v <= 0.0 {
                     continue;
@@ -1860,7 +1872,9 @@ impl Water {
             // Over other water, and not running off an edge onto water below: it is a storey of its own, and the
             // page does not join its top to the tops of the storey under it (there is a deck between them).
             let col = &self.cols[self.slot[i] as usize - 1];
-            let falls = [i + 1, i - 1, i + N, i - N].into_iter().enumerate().any(|(d, j)| f[d] > 0.5 && self.col(j).is_some_and(|c| c.layers[l.link[d] as usize].bottom < l.bottom - 2.0));
+            let falls = Self::neighbors(i).into_iter().enumerate().any(|(d, j)| {
+                f[d] > 0.5 && j.and_then(|j| self.col(j)).is_some_and(|c| c.layers[l.link[d] as usize].bottom < l.bottom - 2.0)
+            });
             let over = (col.known().iter().any(|o| o.listed && o.bottom < l.bottom) && !falls) as u32;
             let word = &mut words[9 + (cx - x0) + w * (cz - z0)];
             if *word & 0x3ffff < top {
@@ -1910,15 +1924,16 @@ impl Water {
             let (bottom, top) = (l.bottom / unit, l.top() / unit);
             // Its side shows down to the lowest water beside it, or to its floor.
             let mut low = top;
-            for j in [i + 1, i - 1, i + N, i - N] {
-                let beside = self.col(j).and_then(|c| c.known().iter().filter(|o| self.in_field(c, o) && o.bottom / unit <= top && o.top() / unit >= bottom).map(|o| o.top() / unit).reduce(f32::max));
+            for j in Self::neighbors(i) {
+                let beside = j.and_then(|j| self.col(j)).and_then(|c| c.known().iter().filter(|o| self.in_field(c, o) && o.bottom / unit <= top && o.top() / unit >= bottom).map(|o| o.top() / unit).reduce(f32::max));
                 low = low.min(beside.unwrap_or(bottom).max(bottom));
             }
             let (y0, y1) = (((low - 0.5).floor() as i32).div_euclid(BRICK), ((top + 0.5).floor() as i32).div_euclid(BRICK));
             for bz in (cz - 1).div_euclid(BRICK)..=(cz + 1).div_euclid(BRICK) {
                 for bx in (cx - 1).div_euclid(BRICK)..=(cx + 1).div_euclid(BRICK) {
+                    let bxz = ((bx + 128) as u64 & 0xff) | (((bz + 128) as u64 & 0xff) << 8);
                     for by in y0..=y1.min(y0 + 255) {
-                        keys.push(bx as u64 | (bz as u64) << 8 | ((by + (1 << 24)) as u64) << 16);
+                        keys.push(bxz | (((by as i64 + (1i64 << 24)) as u64 & 0xffff_ffff) << 16));
                     }
                 }
             }
@@ -1926,7 +1941,9 @@ impl Water {
         keys.sort_unstable();
         keys.dedup();
         self.bricks.clear();
-        self.bricks.extend(keys.iter().map(|&k| [(k & 255) as i32, (k >> 16) as i32 - (1 << 24), (k >> 8 & 255) as i32]));
+        self.bricks.extend(keys.iter().map(|&k| {
+            [(k & 0xff) as i32 - 128, ((k >> 16) as i64 - (1i64 << 24)) as i32, ((k >> 8) & 0xff) as i32 - 128]
+        }));
         self.brick_keys = keys;
         self.bricks_at = Some((self.version, self.sdf_all));
         &self.bricks
@@ -2866,5 +2883,45 @@ mod tests {
             flank > 0.05,
             "rubble dam must divert floodwater around its open flank: flank={flank:.3}"
         );
+    }
+
+    #[test]
+    fn boundary_tell_step_and_sdf_bricks_do_not_underflow_or_corrupt_keys() {
+        let mut bodies = Bodies::new();
+        let at = [700, city::ground(700, 4070), 4070];
+        // Initialize window around `at` with a pour in the interior first so `low` is established.
+        assert!(bodies.water.pour_at(&mut bodies.ground, at[0], at[1] + 2, at[2], 12.0, FRESH));
+        let [low_x, low_z] = bodies.water.low;
+        // Pour next to both corners so natural flow reaches (cx=0, cz=0) and (cx=N-1, cz=N-1),
+        // and also populate exact corners c=0 and c=N*N-1 (as happens when water flows to the rim).
+        let y0 = city::ground(low_x, low_z) + 2;
+        let max_x = low_x + (N as i32 - 1) * COL;
+        let max_z = low_z + (N as i32 - 1) * COL;
+        let y1 = city::ground(max_x, max_z) + 2;
+        assert!(bodies.water.pour_at(&mut bodies.ground, low_x + COL, y0, low_z + COL, 40.0, FRESH));
+        bodies.water.step(&mut bodies.ground, TICK);
+        bodies.water.pour(&mut bodies.ground, 0, 16.0, y0, FRESH);
+        bodies.water.pour(&mut bodies.ground, N * N - 1, 16.0, y1, FRESH);
+
+        // 1. `tell()` must not underflow `i - N` / `i - 1` or OOB `i + N` / `i + 1`.
+        let words = bodies.water.tell();
+        assert!(words.len() >= 9);
+
+        // 2. `sdf_bricks()` must not underflow/OOB and must pack signed `bx = -1`/`bz = -1` cleanly.
+        bodies.water.sdf_cover(true);
+        let bricks = bodies.water.sdf_bricks().to_vec();
+        assert!(
+            bricks.iter().any(|b| b[0] == -1 && b[2] == -1),
+            "cx=0, cz=0 must produce brick (-1, by, -1), got {:?}",
+            bricks.iter().filter(|b| b[0] <= 0 || b[0] > 70 || b[2] <= 0 || b[2] > 70).take(8).collect::<Vec<_>>()
+        );
+        assert!(
+            bricks.iter().all(|b| (-1..=64).contains(&b[0]) && (-1..=64).contains(&b[2]) && b[1].abs() < 100_000),
+            "brick coordinates must stay in valid signed bounds, found bad brick: {:?}",
+            bricks.iter().find(|b| !(-1..=64).contains(&b[0]) || !(-1..=64).contains(&b[2]) || b[1].abs() >= 100_000)
+        );
+
+        // 3. `step()` must drain boundary cells without underflowing `i - 1` / `i - N` in the second pass.
+        bodies.water.step(&mut bodies.ground, TICK);
     }
 }

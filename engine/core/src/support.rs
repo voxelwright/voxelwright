@@ -101,6 +101,7 @@ impl Region {
 }
 
 /// A piece that fell: the rows of cells it was (in the world's finest cells), how far it dropped, and when.
+#[cfg(test)]
 pub struct Move {
     pub runs: Vec<Run>,
     pub drop: i32,
@@ -111,6 +112,7 @@ pub struct Move {
     pub high: [i32; 3],
 }
 
+#[cfg(test)]
 pub struct Settled {
     pub moves: Vec<Move>,
     /// Loose crumbs too small to be a piece, which are gone.
@@ -6083,6 +6085,7 @@ pub(crate) fn revalidate_loose(
 
 /// Lets everything in a region that is not held fall until it is. At most `rounds` times over: what lands may
 /// leave something perched. The region is left as the world then stands.
+#[cfg(test)]
 pub fn settle(r: &mut Region, rounds: u32) -> Settled {
     let [nx, _, nz] = r.size;
     let (n, layer) = (r.cells.len(), nx * nz);
@@ -6175,6 +6178,7 @@ pub fn settle(r: &mut Region, rounds: u32) -> Settled {
 /// A piece's outside as faces, for drawing it while it falls: each a row of cell faces along x (or along z for the faces
 /// that look along x). Two words a face: where it starts from the piece's low corner (10 bits each of x, y, z), then how
 /// many cells long (8 bits), which axis it looks along (2), which way (1), and the kind (16).
+#[cfg(test)]
 pub fn faces(m: &Move) -> Vec<u32> {
     let size = [(m.high[0] - m.low[0]) as usize, (m.high[1] - m.low[1]) as usize, (m.high[2] - m.low[2]) as usize];
     faces_of(&grid_of(&m.runs, m.low, size), size)

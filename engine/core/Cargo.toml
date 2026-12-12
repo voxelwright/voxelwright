@@ -9,6 +9,13 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["offline-tools", "test-ffi"]
+# Offline Node-only mesh baking, hero mesh topology/QEM/packing, source gates, and far-bake helpers.
+offline-tools = []
+# Test-only FFI exports (ABI layout JSON, water_ffi, and harness-only nav/eqs/perception/pillars inspection exports).
+test-ffi = []
+
 [profile.release]
 opt-level = 3
 lto = true
