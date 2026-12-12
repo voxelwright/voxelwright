@@ -129,15 +129,15 @@ PY=~/.village/engine/bay/venv/bin/python
 RUN=$(mktemp -d)
 npm --prefix engine run core -- --release
 node engine/sf/build.mjs --fast --out "$RUN/dist"
-ENGINE_TURNS=1 "$PY" engine/bay/building_judge.py --dist "$RUN/dist" \
+"$PY" engine/bay/building_judge.py --dist "$RUN/dist" \
   --refs "$REF1" "$REF2" "$REF3" --out "$RUN/default"
-"```
+```
 
-The default uses the checkout's release pin. To check an automatic trial with manual notes off, point `--dist` at the completed trial build, add `--trial-release` with its full manifest SHA-256 and use a new `--out`. The digest binds the build. Check the bake inputs separately. For a matched second run on the same build, add `--shop-windows` and use another new directory. This requests `shopWindows=1` and checks activation. Keep the default capture too. Run the physical entrance comparison separately on the matched bakes.
+The default uses the checkout's release pin. To check an automatic trial with manual notes off, point `--dist` at the completed trial build, add `--trial-release` with its full manifest SHA-256 and use a new `--out`. The digest binds the build. Check the bake inputs separately. For a matched second run on the same build, add `--shop-windows` and use another new directory. This requests `shopWindows=1`. A switched run stays incomplete unless first-pane hits show the switched glass across at least a quarter of a sampled shop interior. The judge reserves the GPU for one camera batch at a time. Keep the default capture too. Run the physical entrance comparison separately on the matched bakes.
 
 Exit 2 with a report means incomplete coverage. Exit 1 with a report means the judge found defects. A capture error without a report needs a fresh run. Read both lists even on an incomplete run. The [city pipeline](../../guide/city-pipeline.md#check-the-buildings-at-street-level) explains the evidence. Keep the entire run private.
 
-Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To replay the known faults in the original default captures on pin `97b6418b9d4b`, run `"$PY" engine/bay/test_building_judge.py --baseline "$RUN/default"`. It reads the frames, first-hit ranges and fitted geometry again, independently of the saved report. Use this last command only for the faulty baseline.
+Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To replay the known faults in the original default captures on pin `97b6418b9d4b`, run `"$PY" engine/bay/test_building_judge.py --baseline "$RUN/default"`. It reads the frames, first-hit ranges and fitted geometry again, independently of the saved report. Each `.depth` file holds a 960 × 540 grid of little-endian 16-bit words. The low 15 bits store the nearest range in decimetres, with zero for a miss. The high bit marks a visible switched pane. Use this last command only for the faulty baseline.
 
 ## Facade paint and evidence
 

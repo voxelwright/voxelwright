@@ -202,7 +202,9 @@ class View:
             if im.size != (1920, 1080) or self.pose["canvas"] != [1920, 1080]:
                 raise ValueError(f"{name} needs a native High frame")
             self.rgb = np.asarray(im.convert("RGB"))
-        self.depth = np.fromfile(root / (name+".depth"), "<u2").reshape(540, 960) / 10
+        raw = np.fromfile(root / (name+".depth"), "<u2").reshape(540, 960)
+        self.depth = (raw & 32767) / 10
+        self.displays = (raw & 32768) != 0
 
     def project(self, f, along, up, out=0):
         p = self.pose
@@ -246,10 +248,10 @@ class View:
 
 
 def interior(view, f):
-    """Rectify only the lights, excluding the exterior trim, transom, fascia and sidewalk."""
+    """Keep shop glass clear of signs and street. Include the casing on upper windows."""
     shop = f["form"] == 0
-    w = f["width"] - 5 if shop else f["width"] * (0.6 if f["form"] == 11 else 0.72)
-    low, high = (7.5, 23.5) if shop else (1, f["height"]-1)
+    w = f["width"] - 5 if shop else f["width"] * (0.9 if f["form"] == 11 else 1.1)
+    low, high = (7.5, 23.5) if shop else (-1.5, f["height"]+1.5)
     offset = 1.3 if shop else 0.84 if f["form"] == 11 else 1.22
     x, y, d, z = view.project(f, np.array([-w, w, w, -w])/2, np.array([high, high, low, low]), offset)
     if z.min() < 1 or w <= 0 or high <= low or x.max() < 0 or x.min() >= 1920 or y.max() < 0 or y.min() >= 1080:
@@ -261,11 +263,15 @@ def interior(view, f):
     u, v = np.meshgrid(np.linspace(-w/2, w/2, 144 if shop else 48), np.linspace(high, low, 60))
     px, py, distance, _ = view.project(f, u, v, offset)
     reduction = max(width/u.shape[1], height/u.shape[0])
-    rgb, mask = view.sample(px, py, distance, radius=.5*reduction if reduction > 1 else 0)
+    rgb, mask = view.sample(px, py, distance, radius=.5*reduction if reduction > 1 else 0, guard=True)
     if mask.mean() < 0.7:
         return None
+    # Mark only actual visible display glass, not every selected category
+    # or a world where the capability was turned on.
+    display = view.displays[np.clip((py/2).astype(int), 0, 539), np.clip((px/2).astype(int), 0, 959)]
     return rgb.astype(np.float32), mask, dict(quad=np.round(np.stack((x, y), axis=1), 1).tolist(),
-                                             visible=float(mask.mean()), rangeM=float(d.mean()))
+                                             visible=float(mask.mean()), display=float((mask & display).mean()),
+                                             rangeM=float(d.mean()))
 
 
 def blank_span(row):
@@ -427,6 +433,13 @@ def layout(rgb, mask, shop):
         mid = np.median(lum, axis=0)
         posts = mid < .65*np.maximum(np.roll(mid, -6), np.roll(mid, 6))
         mask[:, posts] = False
+    else:
+        # Fine overhead lines can be composited without writing depth.
+        # Remove narrow dark ridges that cross most of the opening.
+        dark = lum + 5 < .65*np.minimum(np.roll(lum, 3, 0), np.roll(lum, -3, 0))
+        dark[:3] = dark[-3:] = False
+        crossing = np.logical_or.reduce([np.roll(dark, d, 0) for d in range(-2, 3)]).mean(axis=1) > .5
+        mask[crossing] = False
     mask = inset(mask)
     # Pool signed central differences over small neighbourhoods. A bright
     # lamp can contribute only its own footprint, not the whole decision.
@@ -483,8 +496,14 @@ def compare_layout(a, b, shop):
                             shift=[dx, dy], overlap=float(mask.mean()), repeated=match >= math.sqrt(.5))
     if shop and best:
         best["fixtures"] = fixtures
-        best["repeated"] = ((best["repeated"] and sum(v >= .5 for v in best["bands"]) >= 2)
-                            or sum(f["correlation"] >= math.sqrt(.5) for f in fixtures) >= 2)
+        common = [f["shift"] for f in fixtures if f["correlation"] >= math.sqrt(.5)]
+        close = any(abs(a[0]-b[0]) <= 6 and abs(a[1]-b[1]) <= 3
+                    for i, a in enumerate(common) for b in common[i+1:])
+        best["repeated"] = (best["repeated"] and sum(v >= .5 for v in best["bands"]) >= 2) or close
+    elif best:
+        # A universal centre rail cannot show that heads and sills repeat.
+        first, _, last = best["bands"]
+        best["repeated"] &= min(first, last) >= .5
     return best
 
 
@@ -492,17 +511,43 @@ def matched_detail(near, far, mask):
     """Credit signed changes at the same locations, never total edge density."""
     # One-pixel margin for the filter footprint and another for differences.
     valid = inset(mask, 2)
-    a, b = [np.stack(np.gradient(luma(rgb)), axis=-1)[valid] for rgb in (near, far)]
+    a = np.stack(np.gradient(luma(near)), axis=-1)[valid]
+    field = np.stack(np.gradient(luma(far)), axis=-1)
+    field[~inset(mask)] = 0
+    # Allow one residual sample of registration for the complete face.
+    # Never choose offsets edge by edge, or change the reference set.
+    best, shift = field[valid], [0, 0]
+    unregistered = score = cosine(a, best)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            candidate = np.roll(field, (dy, dx), (0, 1))[valid]
+            agreement = cosine(a, candidate)
+            if agreement > score:
+                score, best, shift = agreement, candidate, [dx, dy]
     signal = np.linalg.norm(a, axis=1)
     # 12 display levels across a two-sample step. Flat near patches and
     # silhouettes are not evidence for or against retention.
     reference = signal >= 6
-    strength = np.linalg.norm(b, axis=1)
-    dot = (a*b).sum(axis=1)
+    strength = np.linalg.norm(best, axis=1)
+    dot = (a*best).sum(axis=1)
     aligned = (dot > math.sqrt(.5)*signal*strength) & (strength >= .5*signal)
     count, kept = int(reference.sum()), int((reference & aligned).sum())
     return dict(valid=len(a), reference=count, retained=kept, share=kept/count if count else None,
-                correlation=cosine(a, b), unmatched=int(((strength >= 6) & ~reference).sum()))
+                correlation=score, shift=shift, unregistered=unregistered,
+                unmatched=int(((strength >= 6) & ~reference).sum()))
+
+
+def relief(view, face, u, v, x, y, distance, mask):
+    """Unproject each near hit to the actual bay or recess in wall coordinates."""
+    camera = view.pose
+    i = np.clip((x-.5).astype(int)//2, 0, 959)
+    j = np.clip((y-.5).astype(int)//2, 0, 539)
+    ratio = np.where(mask, view.depth[j, i]/distance - 1, 0)
+    dx = face["x"] - 10*camera["x"] + u*face["nz"]
+    dz = face["z"] - 10*camera["z"] - u*face["nx"]
+    dy = face["y"] - 10*camera["y"] + v
+    return (u + ratio*(dx*face["nz"] - dz*face["nx"]), v + ratio*dy,
+            ratio*(dx*face["nx"] + dz*face["nz"]))
 
 
 def distance_faces(near, far, lots, out):
@@ -523,7 +568,11 @@ def distance_faces(near, far, lots, out):
             pitch = [float(np.median(np.abs(np.diff(t, axis=axis)))) for t, axis in ((x, 1), (y, 0))]
             if min(pitch) < 1:  # foreshortened below a native pixel
                 break
+            if view is far and samples:
+                x, y, d, z = view.project(face, *surface)
             pixels, mask = view.sample(x, y, d, front=2, behind=2, radius=.8*max(pitch), guard=True)
+            if not samples:
+                surface = relief(view, face, u, v, x, y, d, mask)
             samples.append(pixels)
             masks.append(mask)
             ranges.append(float(d.mean()))
@@ -535,6 +584,7 @@ def distance_faces(near, far, lots, out):
         file = f"distance-{i}.png"
         Image.fromarray(np.hstack([np.where(mask[..., None], p, 0) for p in samples]).astype(np.uint8)).save(out/file)
         records.append(dict(id=r["id"], rangeM=ranges, pixelsPerSample=pitches, file=file,
+                            reliefM=float(np.abs(surface[2]).max()/10),
                             sites=mask.size, visible=[int(m.sum()) for m in masks], **result))
     return records
 
@@ -561,6 +611,7 @@ def row_pairs(fronts):
 
 def rendered_rows(root, apertures, out, lots, survey):
     crops, pairs, coverage = {}, [], {}
+    upper = []
 
     def compare(a, b, kind, camera):
         result = compare_layout(crops[a], crops[b], kind not in ("upper", "neighbours"))
@@ -587,7 +638,10 @@ def rendered_rows(root, apertures, out, lots, survey):
             Image.fromarray(np.where(support[..., None], rgb, 0).astype(np.uint8)).save(out/file)
             regions.append(dict(file=file, face=f, support=float(support.mean()), **raw))
             faces.append(f)
+            if not shop and f["lot"]:
+                upper.append((name, f["lot"], file))
         coverage[name] = dict(candidates=len(candidates), regions=regions,
+                              displayHits=int(view.displays.sum()),
                               walls=wall_examples(view, lots, survey, out))
         for i, j in row_pairs(faces):
             a, b = faces[i].get("lot"), faces[j].get("lot")
@@ -610,7 +664,15 @@ def rendered_rows(root, apertures, out, lots, survey):
     # register across relighting, never count it as a neighbouring repeat.
     day, wet = slots["union"][0], slots["union-rain"][0]
     control = compare_layout(crops[day], crops[wet], True) if day and wet else None
-    return dict(views=coverage, slots=slots, pairs=pairs, relighting=control)
+    # Estimate how common the same pattern is outside the row. These
+    # unrelated lots can still share genuine windows. Never label a whole
+    # house copied on the strength of a matching pair of windows.
+    unrelated = []
+    for i, (name, lot, a) in enumerate(upper):
+        other, parent, b = upper[(i+len(upper)//2) % len(upper)]
+        if name != other and lot != parent and a < b:
+            unrelated.append(dict(a=a, b=b, match=compare_layout(crops[a], crops[b], False)))
+    return dict(views=coverage, slots=slots, pairs=pairs, relighting=control, unrelated=unrelated)
 
 
 def assess(structural, rows, distance):
@@ -621,6 +683,8 @@ def assess(structural, rows, distance):
         if not any(p["camera"] == name and p["kind"] in ("neighbours", "upper") and p["match"]
                    for p in rows["pairs"]):
             missing.append(f"No usable upper row on {name}")
+    if not any(p["match"] for p in rows["unrelated"]):
+        missing.append("No comparison between unrelated lots")
     for kind in ("neighbours", "upper", "shop", "union", "union-rain", "crossStreet"):
         results = [p["match"] for p in rows["pairs"] if p["kind"] == kind and p["match"]]
         repeats = sum(p["repeated"] for p in results)
@@ -631,13 +695,15 @@ def assess(structural, rows, distance):
     if not structural["walls"]:
         missing.append("No large walls")
     if structural["blank"]:
-        failures.append(f'{structural["blank"]} large walls with contiguous blank spans')
+        failures.append(f'{structural["blank"]} surveyed walls with blank spans, '
+                        f'{structural["visibleBlank"]} at least half visible')
     hill = structural["hill"]
     for band in ("entrance", "sill", "base", "cornice"):
         bands = [p["bands"][band] for p in hill["pairs"] if band in p["bands"]]
         if not any(abs(item["gradeM"]) >= .5 for item in bands):
             missing.append(f"No sloping {band} pairs")
-        bad = sum(item["continuous"] or item["reversed"] for item in bands)
+        # An extra storey downhill can reverse the eave legitimately.
+        bad = sum(item["continuous"] or (band != "cornice" and item["reversed"]) for item in bands)
         if bad:
             failures.append(f"{band} does not step with grade in {bad}/{len(bands)} pairs")
     if not hill["approaches"]:
@@ -660,6 +726,8 @@ def facade_checks(root, data, out=None):
     out.mkdir()
     structural = structure(data["lots"])
     rows = rendered_rows(root, data["apertures"], out, data["lots"], structural)
+    structural["visibleBlank"] = sum(w.get("blankVisible", 0) >= .5 for v in rows["views"].values()
+                                     for w in v["walls"])
     park = [r for r in data["lots"] if r["camera"] == "Painted Ladies"]
     distance = distance_faces(View(root, "park-near"), View(root, "park-far"), park, out)
     return dict(rows=rows, structure=structural, distance=distance, distanceCandidates=len(park),

@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
-import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, still, turn } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
 
 export const PROFILES = {
@@ -539,45 +539,85 @@ export function buildingCameras(poses) {
   ]
 }
 
-// A sparse material and range map from the same visibility buffer the marcher
-// shades. Cell addresses are in units of 2^level decimetres. Keep upright
-// surfaces only, excluding sky, horizontal roofs, pavement and reflections.
+// Read the page's final depth (including fitted joinery, wires and awnings).
+// vis0 alone sees only the voxel behind an overlay. Keep its samples for the
+// original diagnostics and consult the first pane in vis1 on switched runs.
 async function wallSamples(page, cam) {
-  const encoded = await page.evaluate(async ([x, y, z]) => {
-    const frame = await globalThis.engine.march.captureBuffers()
-    if (frame?.vis0?.kind !== 'packed' || frame.width !== 1920 || frame.height !== 1080) {
-      throw Error(`Expected 1920x1080 packed visibility, got ${frame?.width}x${frame?.height} ${frame?.vis0?.kind}`)
+  const { NEAR, FAR } = await import('../probe/gpu.ts')
+  const { DISPLAY_PANE } = await import('../page/storefront-layout.ts')
+  const encoded = await page.evaluate(async ({ at: [x, y, z], fov, near, far, display }) => {
+    const { gpu: { device }, march } = globalThis.engine
+    const scene = march.buildGlowLook().buffers
+    if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080') {
+      throw Error('Expected High depth and both visibility buffers at 1920x1080')
     }
-    const hits = frame.vis0.values, samples = new Uint8Array(480 * 270 * 4)
-    // Keep foreground hits too. Testing only upright masonry misses
-    // silhouettes against cars, trees, pavement and sky. Zero means unknown.
-    const depth = new Uint16Array(960 * 540)
-    for (let j = 1; j < frame.height; j += 2) for (let i = 1; i < frame.width; i += 2) {
-      const p = (j * frame.width + i) * 4, meta = hits[p + 3]
-      if (!(meta & (1 << 23))) continue
-      const size = (1 << ((meta >>> 16) & 15)) / 10
-      const distance = Math.hypot((hits[p] + 0.5)*size-x, (hits[p+1] + 0.5)*size-y, (hits[p+2] + 0.5)*size-z)
-      depth[(j >> 1)*960 + (i >> 1)] = Math.min(65535, Math.round(10 * distance))
+    // A read-only test probe. Take the nearest of four native depths to
+    // avoid stepping over a narrow occluder. Each fourth pixel also carries
+    // the original raw hit for the sparse material and range diagnostic.
+    const bytes = 960 * 540 * 4 + 480 * 270 * 16
+    const storage = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    try {
+      const module = device.createShaderModule({ code: `
+        @group(0) @binding(0) var depth: texture_depth_2d;
+        @group(0) @binding(1) var vis0: texture_2d<u32>;
+        @group(0) @binding(2) var vis1: texture_2d<f32>;
+        @group(0) @binding(3) var<storage, read_write> data: array<u32>;
+        @compute @workgroup_size(8, 8) fn readHits(@builtin(global_invocation_id) id: vec3u) {
+          if (id.y >= 540u) { return; }
+          let p = 2 * vec2i(id.xy);
+          let h = textureLoad(vis0, p, 0);
+          if (all(id.xy % vec2u(2u) == vec2u(1u))) {
+            let base = 960u*540u + ((id.y / 2u)*480u + id.x / 2u)*4u;
+            for (var i = 0u; i < 4u; i++) { data[base+i] = h[i]; }
+          }
+          let d = min(min(textureLoad(depth, p, 0), textureLoad(depth, p + vec2i(0,1), 0)),
+                      min(textureLoad(depth, p + vec2i(1,0), 0), textureLoad(depth, p + vec2i(1,1), 0)));
+          let hit = textureLoad(vis1, p, 0);
+          let ray = (vec2f(p) + 0.5 - vec2f(960, 540)) / ${540 / Math.tan(fov*Math.PI/360)};
+          let cells = ${near}.0 * sqrt(1.0 + dot(ray, ray)) / (1.0 - d * ${(far-near)/far});
+          // packPaneMeta stores the swatch and the four high kind flags.
+          let glass = (h.w & (1u << 24u)) != 0u && hit.y > 0.0;
+          let first = select(cells, min(hit.y, cells), glass);
+          let pane = glass && (u32(hit.z) & 4095u) == ${(display >> 8) | ((display & 240) << 4)}u
+                     && hit.y <= cells + 1.0;
+          data[id.y*960u+id.x] = select(0u, u32(min(round(first), 32767.0)), glass || d < 1.0) | (u32(pane) << 15u);
+        }` })
+      const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'readHits' } })
+      const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
+        entries: [scene.depth, scene.vis0, scene.vis1, { buffer: storage }].map((resource, binding) => ({ binding, resource })) })
+      const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+      pass.setPipeline(pipe); pass.setBindGroup(0, group); pass.dispatchWorkgroups(120, 68); pass.end()
+      encoder.copyBufferToBuffer(storage, 0, read, 0, bytes)
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const mapped = read.getMappedRange()
+      const depth = Uint16Array.from(new Uint32Array(mapped, 0, 960 * 540))
+      if (!depth.some(d => d & 32767)) throw Error('Empty depth readback')
+      const hits = new Uint32Array(mapped, 960 * 540 * 4), samples = new Uint8Array(480 * 270 * 4)
+      for (let p = 0; p < hits.length; p += 4) {
+        const meta = hits[p+3], face = (meta >>> 20) & 7
+        if (!(meta & (1 << 23)) || ![1, 2, 5, 6].includes(face)) continue
+        const size = (1 << ((meta >>> 16) & 15)) / 10
+        const metres = Math.hypot(hits[p]*size-x, hits[p+1]*size-y, hits[p+2]*size-z)
+        samples[p] = meta & 15
+        samples[p+1] = (meta >>> 8) & 255
+        samples[p+2] = Math.min(255, Math.round(metres / 2))
+        samples[p+3] = (meta >>> 24) & 1
+      }
+      return [samples, new Uint8Array(depth.buffer)].map(data => {
+        let bytes = ''
+        for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
+        return btoa(bytes)
+      })
+    } finally {
+      read.destroy()
+      storage.destroy()
     }
-    let at = 0
-    for (let j = 2; j < frame.height; j += 4) for (let i = 2; i < frame.width; i += 4, at += 4) {
-      const p = (j * frame.width + i) * 4, meta = hits[p + 3], face = (meta >>> 20) & 7
-      if (!(meta & (1 << 23)) || ![1, 2, 5, 6].includes(face)) continue
-      const size = (1 << ((meta >>> 16) & 15)) / 10
-      const metres = Math.hypot(hits[p] * size - x, hits[p + 1] * size - y, hits[p + 2] * size - z)
-      samples[at] = meta & 15
-      samples[at + 1] = (meta >>> 8) & 255
-      samples[at + 2] = Math.min(255, Math.round(metres / 2))
-      samples[at + 3] = (meta >>> 24) & 1
-    }
-    return [samples, new Uint8Array(depth.buffer)].map(data => {
-      let bytes = ''
-      for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
-      return btoa(bytes)
-    })
-  }, cam.at)
+  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE })
   return encoded.map(bytes => Buffer.from(bytes, 'base64'))
 }
+
 
 function checkBuildingRelease(actual, expected) {
   if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
@@ -699,7 +739,9 @@ async function runCli() {
   if (poses) watchJudge(stop)
 
   try {
-    giveBack = await turn()
+    // Two simultaneous SF sessions can exhaust shared graphics memory
+    // on the handheld. Yield between the judge's short camera batches.
+    giveBack = poses ? await quiet() : await turn()
     if (access) {
       // Exercise the actual static route without browser credentials on each run.
       const probe = await fetch(site.url + '/sf/current.json')

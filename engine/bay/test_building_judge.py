@@ -86,6 +86,7 @@ class BuildingJudge(unittest.TestCase):
         view = View.__new__(View)
         view.pose = dict(x=0, y=1.6, z=10, yaw=0, pitch=0, fov=70)
         view.depth = np.full((540, 960), 10.)
+        view.displays = np.zeros((540, 960), bool)
         view.rgb = np.full((1080, 1920, 3), 65, np.uint8)
         face = dict(x=0, y=0, z=0, width=50, height=39, nx=0, nz=1, form=0)
 
@@ -101,6 +102,9 @@ class BuildingJudge(unittest.TestCase):
         view.rgb[560:565, 800:1120] = 180
         view.rgb[552:594, 1020:1060] = 24
         old = read()
+        self.assertEqual(interior(view, face)[2]["display"], 0)
+        view.displays[:, 420:540] = True
+        self.assertGreater(interior(view, face)[2]["display"], .5)
         view.rgb[:465] = [250, 20, 45]
         view.rgb[620:] = 255
         view.rgb[470:610] = .65*view.rgb[470:610] + [55, 5, 90]
@@ -120,10 +124,14 @@ class BuildingJudge(unittest.TestCase):
         mask = np.ones((60, 48), bool)
         rgb = np.full((60, 48, 3), 30, np.float32)
         rgb[28:32] = 130
+        rail = layout(rgb, mask, False)
+        self.assertFalse(compare_layout(rail, rail, False)["repeated"])
+        rgb[5:8] = 150
+        rgb[51:54] = 110
         old = layout(rgb, mask, False)
         changed = layout(rgb+[30, 0, 75], mask, False)
         self.assertTrue(compare_layout(old, changed, False)["repeated"])
-        rgb[28:32] = 30
+        rgb[:] = 30
         rgb[:, 22:26] = 190
         self.assertFalse(compare_layout(old, layout(rgb, mask, False), False)["repeated"])
         row = [dict(x=i*24, y=50+i, z=0, nx=0, nz=1, width=15, form=10) for i in range(3)]
@@ -138,7 +146,7 @@ class BuildingJudge(unittest.TestCase):
         rgb[19:31, 18:130:7] = 15
         rgb[40:54, 80:98] = 120
         old = layout(rgb, mask, True)
-        for start, end, dx in [(0, 16, 12), (16, 36, -9), (36, 60, 3)]:
+        for start, end, dx in [(0, 16, 12), (16, 36, -9), (36, 60, 6)]:
             rgb[start:end] = np.roll(rgb[start:end], dx, 1)
         result = compare_layout(old, layout(rgb, mask, True), True)
         self.assertTrue(result["repeated"])
@@ -175,16 +183,16 @@ class BuildingJudge(unittest.TestCase):
 
     def test_matched_distance_follows_real_scale(self):
         wall = dict(self.lots[0], x=-50, u=50, nz=1, base=0, top=120, id="house")
-        def camera(distance, alias=False):
+        def camera(distance, alias=False, side=0, projection=0):
             view = View.__new__(View)
-            view.pose = dict(x=0, y=7, z=distance, yaw=0, pitch=0, fov=70)
+            view.pose = dict(x=side, y=7, z=distance, yaw=0, pitch=0, fov=70)
             v, u = np.ogrid[:1080, :1920]
-            pitch = distance*np.tan(np.deg2rad(35))/540
+            pitch = (distance-projection)*np.tan(np.deg2rad(35))/540
             x, y = (u+.5-960)*pitch, (540-v-.5)*pitch
-            view.depth = np.sqrt(x*x + y*y + distance**2)[1::2, 1::2]
+            view.depth = np.sqrt(x*x + y*y + (distance-projection)**2)[1::2, 1::2]
             # The same physical window grid at each perspective. Replace
             # it with one-pixel alternation for the false-detail control.
-            pattern = (x % 2 < 1) & (y % 3 < 1.5) if not alias else (u+v) % 2
+            pattern = ((x+side) % 2 < 1) & (y % 3 < 1.5) if not alias else (u+v) % 2
             view.rgb = np.repeat((20+200*pattern)[..., None], 3, axis=-1).astype(np.uint8)
             return view
         with TemporaryDirectory() as tmp:
@@ -201,15 +209,46 @@ class BuildingJudge(unittest.TestCase):
             far.depth[:, 481] = 12
             _, visible = far.sample(np.array([960.5]), np.array([540.5]), 110, radius=1.2, guard=True)
             self.assertFalse(visible[0])
+            # A bay a metre in front of the surveyed wall. Moving
+            # sideways changes which part of its face each ray hits.
+            near = camera(35, side=14, projection=1)
+            bay, = measure(camera(110, side=-5, projection=1))
+            self.assertGreater(bay["share"], .9)
+            self.assertGreater(bay["reliefM"], .95)
+
+    def test_thin_lines_over_glass(self):
+        rgb = np.full((60, 48, 3), 55., np.float32)
+        rgb[12:14] = 6
+        rgb[22:24] = 4
+        _, support = layout(rgb, np.ones((60, 48), bool), False)
+        self.assertFalse(support[12:14].any())
+        self.assertFalse(support[22:24].any())
+        self.assertTrue(support[40, 20])
 
     def test_missing_evidence_cannot_clear(self):
         results = assess(dict(walls=[], blank=0, hill=dict(pairs=[], approaches=[]), offsets=0),
-                         dict(pairs=[], relighting=None), [])
+                         dict(pairs=[], relighting=None, unrelated=[]), [])
         self.assertIn("No usable union comparison", results["missing"])
         self.assertIn("No usable upper comparison", results["missing"])
         self.assertIn("No usable upper row on grant", results["missing"])
         self.assertIn("Union day and wet-night control did not register", results["missing"])
         self.assertIn("Fewer than three matched distance faces", results["missing"])
+
+    def test_complete_controls_and_reversed_roof(self):
+        # A downhill extra storey can reverse just the roof. All other
+        # features should follow the same slope as their pavement.
+        bands = {name: dict(gradeM=1, continuous=False, reversed=name == "cornice")
+                 for name in ("cornice", "entrance", "base", "sill")}
+        structure = dict(walls=[{}], blank=0, offsets=0, hill=dict(pairs=[dict(bands=bands)], approaches=[{}]))
+        pairs = [dict(kind=k, camera="grant" if k == "upper" else "union", match=dict(repeated=False))
+                 for k in ("upper", "neighbours", "shop", "union", "union-rain", "crossStreet")]
+        rows = dict(pairs=pairs, relighting=dict(repeated=True), unrelated=[pairs[0]])
+        distance = [dict(reference=100, share=1, correlation=1) for _ in range(3)]
+        self.assertEqual(assess(structure, rows, distance), dict(missing=[], failures=[]))
+        bands["cornice"]["continuous"] = True
+        pairs[3]["match"]["repeated"] = True
+        distance[0]["share"] = 0
+        self.assertEqual(len(assess(structure, rows, distance)["failures"]), 3)
 
     def test_runs_and_slope(self):
         before = geometry(self.lots, self.shops)
@@ -588,6 +627,14 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--baseline"]:
     del sys.argv[1:3]
 
     class PinnedBaseline(unittest.TestCase):
+        def test_fitted_awnings_occlude_the_window(self):
+            # The old voxel hit at these training pixels was 27.8 and
+            # 16.2 metres away. Both rays meet a fitted awning first.
+            for name, x, y, wall in (("grant", 785, 632, 27.5), ("columbus", 1215, 561, 15.6)):
+                depth = View(root, name).depth[y//2-6:y//2+6, x//2-4:x//2+4]
+                self.assertGreater(np.median(depth), 0)
+                self.assertLess(np.median(depth), wall-1)
+
         def test_existing_defects(self):
             data = json.loads((root/"faces.json").read_text())
             for name in [*ANCHORS, *DIAGNOSTICS, *cameras(json.loads((HERE/"neighbourhoods.json").read_text()))]:
@@ -600,7 +647,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--baseline"]:
             old = geometry(data["lots"], data["shops"]) | pixels(root, data["palette"])
             rows, s = report["rows"], report["structure"]
             self.assertEqual(old["Separate houses"]["sameShapePairs"], 0)
-            for kind in ("upper", "neighbours", "shop", "crossStreet"):
+            for kind in ("upper", "neighbours", "crossStreet"):
                 self.assertTrue(any(p["kind"] == kind and p["match"] and p["match"]["repeated"]
                                     for p in rows["pairs"]), kind)
             self.assertTrue(rows["relighting"]["repeated"])

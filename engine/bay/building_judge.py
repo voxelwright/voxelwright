@@ -116,17 +116,19 @@ def captions(c, report):
         results = [p["match"] for p in pairs if p["match"] and p["kind"] in kind]
         return f'{sum(p["repeated"] for p in results)}/{len(results)}' if results else "missing"
     s = report["structure"]
+    controls = [p["match"] for p in report["rows"]["unrelated"] if p["match"]]
+    base = f'{sum(p["repeated"] for p in controls)}/{len(controls)}' if controls else "missing"
     faces = report["distance"]
     usable = sum(r["reference"] >= 25 for r in faces)
     return [
-        f'Separate houses    repeated upper layouts across lots {summary(["neighbours"])}',
-        f'Hill stepping    {s["continuous"]} continuous bands    {s["reversed"]} reversed',
+        f'Upper window matches    adjoining lots {summary(["neighbours"])}    unrelated lots {base}',
+        f'Hill stepping    {s["continuous"]} continuous bands    {s["reversed"]} reversals to inspect',
         "Walls    grain RMS {grainRms:.2f}    angled edge {edgeResidualPx:.2f} px".format(**c["Walls"]),
         f'Distance    {usable} matched faces    {sum(r["retained"] for r in faces)}/{sum(r["reference"] for r in faces)} changes retained',
         f'Windows    other upper repeats {summary(["upper"])}    estimated lit {c["Windows"]["lit"]}/{c["Windows"]["windows"]}',
         f'Shops    repeats {summary(["shop"])}    Union day {summary(["union"])}    wet {summary(["union-rain"])}    Union/Grant {summary(["crossStreet"])}',
         "Colour    S/V {wallSV[0]:.0%}/{wallSV[1]:.0%}    palette {paletteSV[0]:.0%}/{paletteSV[1]:.0%}    shade {corniceDrop:.1f}".format(**c["Colour"]),
-        f'Rooflines    blank spans on {s["blank"]}/{len(s["walls"])} large walls',
+        f'Blank spans    {s["blank"]}/{len(s["walls"])} surveyed walls    {s["visibleBlank"]} at least half visible',
         f'Entrances    approach offsets over 20 cm    {s["offsets"]}/{len(s["hill"]["approaches"])}',
         "Ironwork    dark area {darkShare:.1%}".format(**c["Ironwork"]),
     ]
@@ -293,7 +295,7 @@ def run_session(args):
 def capture(out, dist, poses, rows, code, source, shop_windows=False):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
-    groups = [list(ANCHORS), DIAGNOSTICS] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
+    groups = [list(ANCHORS), DIAGNOSTICS] + [[r["place"] for r in rows[i:i+4]] for i in range(0, len(rows), 4)]
     queries = set()
     for i, names in enumerate(groups):
         run_session(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
@@ -323,6 +325,12 @@ def report_run(out, dist, pointer, refs, rows, data, missing):
         report["missing"].append(f"Missing {len(missing)} panel photographs")
     if not refs:
         report["missing"].append("Missing three owner references")
+    if "shopWindows=1" in state["query"].split("&"):
+        visible = [r["file"] for v in report["rows"]["views"].values() for r in v["regions"]
+                   if not r["face"]["form"] and r["display"] >= .25]
+        report["switchedDisplays"] = visible
+        if not visible:
+            report["missing"].append("No sampled shop with visible switched glazing")
     if (pointer != json.loads((dist / "sf/current.json").read_text()) or
             sha256((dist / "sf" / pointer["manifest"]).read_bytes()).hexdigest() != pointer["release"]):
         raise ValueError("SF publication changed during capture")
