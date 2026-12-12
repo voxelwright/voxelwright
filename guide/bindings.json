@@ -604,6 +604,8 @@
     "scripts/checks.mjs": "checks"
   },
   "guide/city-pipeline.md": {
+    "engine/sf/road-marks-test.mjs": "lines:^test\\(",
+    "engine/test/street.mjs": "lines:arg\\('dist'|arg\\('parts'|has\\('no-build'|parts.includes\\('marks'|^check\\(",
     "engine/sf/marks.mjs": "file",
     "engine/sf/road-surface-fetch.mjs": "file",
     "engine/sf/road-surface-data.json": "file",

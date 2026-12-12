@@ -34,9 +34,9 @@ import {
   ROAD_STYLE,
   STENCIL,
   buildKerbIndex,
-  kerbDistancesAt,
-  obbIntersects,
   corridorMarksOf,
+  paintedCrossings,
+  COLOUR,
   centreLine,
   ownsCentre,
   loadRoadSurfaceData,
@@ -46,7 +46,7 @@ import {
 
 export const STYLE = ROAD_STYLE
 export { COVER, PAYLOAD_SHIFT, STENCIL, packStyle, payloadOf }
-export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
+export { COLOUR }
 const KIND_NAME = Object.fromEntries(Object.entries(STYLE).map(([k, v]) => [v, k]))
 const COLOUR_NAME = Object.fromEntries(Object.entries(COLOUR).map(([k, v]) => [v, k]))
 const STENCIL_NAME = Object.fromEntries(Object.entries(STENCIL).map(([k, v]) => [v, k]))
@@ -158,16 +158,17 @@ export function paintPlan(graphs, { tags = null } = {}) {
  * optional citywide pavement and lane records (sf/road-surface-data.json, #1420).
  */
 export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }, roadSurface = null } = {}) {
-  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
+  const covers = graphs.map((g) => squareOf(g.square)), segs = []
   const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style | 0])
   const planResult = paintPlan(graphs, { tags })
   const { roads, paint, tracks, trackNear } = planResult
   const kerbIndex = buildKerbIndex(graphs)
-  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, kerbIndex }) : { segs: [], handledRoadIds: new Set() }
+  const crossings = paintedCrossings(graphs, colours, kerbIndex)
+  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, crossings, kerbIndex }) : { segs: [], handledRoadIds: new Set() }
   const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
     if (corridor.handledRoadIds.has(r.id)) continue
-    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
+    const [a, b] = corridor.trimmed?.get(r.id) ?? r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
     if (l < 5 || plan.why === 'apart') continue
     const right = [-dz / l, dx / l], both = plan.both
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
@@ -184,96 +185,17 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     }
   }
   for (const s of corridor.segs) segs.push(s)
-  const crossings = []
-  for (const g of graphs) for (const c of g.crossings ?? []) {
-    if (seen.has(`c${c.id}`)) continue
-    seen.add(`c${c.id}`)
-    let style = ['zebra', 'ladder', 'marked', 'yes', 'zebra:bicolour', 'ladder:skewed', 'ladder:paired', 'zebra:paired'].includes(c.markings) ? STYLE.crossBars : c.markings === 'lines' ? STYLE.crossLines : 0
-    const colour = colours.ways[c.id.split('/')[0]] ?? colours.nodes[c.nodes[0]] ?? colours.nodes[c.nodes[1]]
-    // A rainbow crossing is six bands of colour, whatever its markings tag says of its lines.
-    if (colour === 'rainbow' && style) style = STYLE.crossBars
-    if (style && Math.hypot(c.line[1][0] - c.line[0][0], c.line[1][1] - c.line[0][1]) >= 20) {
-      crossings.push([c.line[0].map(Math.round), c.line[c.line.length - 1].map(Math.round), style | ((COLOUR[colour] ?? 0) << 4)])
-    }
+  // The last dash of a clipped lane can be a tiny stub at a zebra.
+  // End those runs in the preceding gap, keeping the dash phase.
+  for (const s of segs) {
+    if ((s[4] & 15) !== STYLE.whiteDash) continue
+    const dx = s[2] - s[0], dz = s[3] - s[1], length = Math.hypot(dx, dz)
+    const last = length % DECK_STEP
+    if (length <= DECK_STEP || last >= 10) continue
+    s[2] -= Math.round(dx * (last + 1) / length)
+    s[3] -= Math.round(dz * (last + 1) / length)
   }
-  // Merge collinear touching crossing halves (OSM splits crosswalks at street centrelines, which broke rainbow bar
-  // order and left mid-street gaps across regular crossings).
-  const ptKey = (p, style) => `${style}:${p[0]},${p[1]}`
-  const byEnd = new Map()
-  const dir = (a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l] }
-  for (let i = 0; i < crossings.length; i++) {
-    const [a, b, st] = crossings[i]
-    for (const p of [a, b]) { const k = ptKey(p, st); let list = byEnd.get(k); if (!list) byEnd.set(k, (list = [])); list.push(i) }
-  }
-  const joined = []
-  const usedCross = new Uint8Array(crossings.length)
-  for (let i = 0; i < crossings.length; i++) {
-    if (usedCross[i]) continue
-    usedCross[i] = 1
-    let [a, b, st] = crossings[i]
-    for (const end of [1, 0]) {
-      for (;;) {
-        const cur = end ? b : a, [ux, uz] = end ? dir(a, b) : dir(b, a)
-        const next = (byEnd.get(ptKey(cur, st)) ?? []).find((j) => {
-          if (usedCross[j]) return false
-          const [c, d] = crossings[j], other = c[0] === cur[0] && c[1] === cur[1] ? d : c
-          const [vx, vz] = dir(cur, other)
-          return ux * vx + uz * vz > 0.96
-        })
-        if (next === undefined) break
-        usedCross[next] = 1
-        const [c, d] = crossings[next], other = c[0] === cur[0] && c[1] === cur[1] ? d : c
-        if (end) b = other; else a = other
-      }
-    }
-    joined.push([a, b, st])
-  }
-  // At a shared graph node two 3 m crossings can weave through each
-  // other. Spread their mouths either side of the angle bisector, then
-  // cast back from the street to the curb. Both must fit or neither moves.
-  const mouths = new Map()
-  for (const [a, b] of joined) for (const [p, q] of [[a, b], [b, a]]) {
-    const key = p.join(',')
-    if (!mouths.has(key)) mouths.set(key, [])
-    mouths.get(key).push([p, q])
-  }
-  for (const pair of mouths.values()) {
-    if (pair.length !== 2 || !kerbIndex.segs.length) continue
-    const [[a, b], [c, d]] = pair
-    const [x, z] = dir(a, b), [u, v] = dir(c, d)
-    if (Math.abs(x * u + z * v) > 0.85 || Math.min(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(c[0] - d[0], c[1] - d[1])) < 80) continue
-    const [dx, dz] = dir([u, v], [x, z])
-    const fit = (end, shift) => {
-      const p = [a[0] + dx * shift, a[1] + dz * shift]
-      const [ix, iz] = dir(p, end)
-      const { left } = kerbDistancesAt(kerbIndex, p[0] + 40 * ix, p[1] + 40 * iz, ix, iz, 66)
-      if (left === null) return null
-      const tx = Math.round(p[0] + (40 - left) * ix), tz = Math.round(p[1] + (40 - left) * iz)
-      return Math.hypot(tx - a[0], tz - a[1]) <= 28 ? [tx, tz] : null
-    }
-    for (const shift of [16, 19, 22, 25, 28]) {
-      const p = fit(b, shift), q = fit(d, -shift)
-      if (!p || !q || obbIntersects(...p, ...b, 15.5, ...q, ...d, 15.5)) continue
-      a.splice(0, 2, ...p)
-      c.splice(0, 2, ...q)
-      break
-    }
-  }
-  // Where there is no reliable fit, restrict the paint to the part
-  // clear of the other approach. The two four-bit offsets leave the
-  // original endpoints in place for the survey and tyre contacts.
-  const setback = (a, b) => {
-    const [x, z] = dir(a, b)
-    let cells = 0
-    for (const [p, q] of mouths.get(a.join(',')) ?? []) {
-      if (p === a || p[0] !== a[0] || p[1] !== a[1]) continue
-      const [u, v] = dir(p, q)
-      const dot = x * u + z * v
-      if (Math.abs(dot) < 0.96) cells = Math.max(cells, 15 * Math.sqrt((1 + dot) / (1 - dot)) + 1)
-    }
-    return Math.min(15, Math.ceil(cells / 2), Math.max(0, Math.floor((Math.hypot(a[0] - b[0], a[1] - b[1]) - 10) / 4)))
-  }
-  for (const [a, b, style] of joined) add(a, b, style | (setback(a, b) << 24) | (setback(b, a) << 28))
+  for (const { a, b, style } of crossings) add(a, b, style)
   // The rails of the squares covered (street-tags.json holds the whole city's).
   const inside = (p) => covers.some((c) => p[0] >= c[0] - 50 && p[1] >= c[1] - 50 && p[0] < c[2] + 50 && p[1] < c[3] + 50)
   for (const t of tracks) {
@@ -328,6 +250,13 @@ export function underDecks({ covers, segs }, deckTop) {
     let from = 0, low = lowest(x0, z0, dx, dz, 0, Math.min(DECK_STEP, l))
     for (let t = DECK_STEP; t < l; t += DECK_STEP) {
       const next = lowest(x0, z0, dx, dz, t, Math.min(t + DECK_STEP, l))
+      // A sub-metre end of a 3.3 m wear strip can round to a point
+      // or rotate into a zebra. Keep it with the preceding piece and
+      // use the lower ceiling across the two, as for an atomic mark.
+      if (kind === STYLE.laneWear && l - t < 10) {
+        if (next !== null && (low === null || next < low)) low = next
+        break
+      }
       if ((next === null) === (low === null)) { if (next !== null && next < low) low = next; continue }
       put(from ? at(from) : [x0, z0], at(t), style, low)
       from = t; low = next

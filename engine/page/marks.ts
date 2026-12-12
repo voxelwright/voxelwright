@@ -375,20 +375,15 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       case 3u: { cover = markBoth(side, 0.5, 1.5, wq) * markBand(tt, 0.0, l, wu); }
       // Continental bars: 60 cm wide and 60 cm apart along the crossing, 3 m long across it.
       case 4u: {
-        let start = 2.0 + 2.0 * f32((style >> 24u) & 15u);
-        let end = l - 2.0 - 2.0 * f32(style >> 28u);
-        cover = markBoth(side, 0.0, 15.0, wq) * markBand(tt, start, end, wu) * markPeriodic(tt - start, 12.0, 6.0, wu);
+        cover = markBoth(side, 0.0, 15.0, wq) * markBand(tt, 2.0, l - 2.0, wu) * markPeriodic(tt - 2.0, 12.0, 6.0, wu);
         if (colour == 2u) {
-          let bar = min(u32(max(floor(((tt - start) / max(end - start, 12.0)) * 6.0), 0.0)), 5u);
+          let bar = min(u32(max(floor(((tt - 2.0) / max(l - 4.0, 12.0)) * 6.0), 0.0)), 5u);
           let bow = array<vec3f, 6>(vec3f(0.62, 0.03, 0.03), vec3f(0.8, 0.25, 0.02), vec3f(0.85, 0.66, 0.05), vec3f(0.05, 0.4, 0.08), vec3f(0.03, 0.12, 0.55), vec3f(0.3, 0.04, 0.4));
           bowPaint = select(bowPaint, bow[bar], cover > inkBow);
         }
       }
       // Two lines either side of the crossing.
-      case 5u: {
-        let start = 2.0 * f32((style >> 24u) & 15u);
-        cover = markBoth(side, 13.0, 15.0, wq) * markBand(tt, start, l - 2.0 * f32(style >> 28u), wu);
-      }
+      case 5u: { cover = markBoth(side, 13.0, 15.0, wq) * markBand(tt, 0.0, l, wu); }
       case ${ROAD_STYLES.transitRed}u: {
         let on = markBand(side, ${-ROAD_WIDTHS.transitRed / 2}.0, ${ROAD_WIDTHS.transitRed / 2}.0, wq) * markBand(tt, 0.0, l, wu);
         red += on;

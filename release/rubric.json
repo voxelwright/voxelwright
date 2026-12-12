@@ -156,7 +156,7 @@
         { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
         { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
         { "id": "art-sf-sidewalks", "text": "Ordinary SF sidewalks fit the curb, recorded city widths, slope and frontage, with legible crossings and varied street life. Compare on foot and from the car against the street references by day and wet night, with entrances clear and a continuous walking route beside steep parks (#1430).", "done": false },
-        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
+        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, clear turning space and continuous crosswalks at complex intersections, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
         { "id": "art-default-on", "text": "Style C cohesion floor signed off on all 7 anchor cameras & enabled by default", "done": false }
       ],
       "signoffs": []

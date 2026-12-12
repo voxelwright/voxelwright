@@ -536,21 +536,14 @@ impl Segment {
         if d > 16.8 || t < -0.8 || t > self.len + 0.8 {
             return;
         }
-        let (t, len) = if matches!(kind, 4 | 5) {
-            let start = ((self.style >> 24) & 15) as f32 * 2.0;
-            (t - start, self.len - start - (self.style >> 28) as f32 * 2.0)
-        } else {
-            (t, self.len)
-        };
-        if len <= 0.0 { return; }
-        let ends = band(t - len * 0.5, len * 0.5);
+        let ends = band(t - self.len * 0.5, self.len * 0.5);
         let paint = match kind {
             1 => ends * band(d, 0.5),
             2 => ends * band(d, 0.5) * band((t + 30.0).rem_euclid(90.0) - 45.0, 15.0),
             3 => ends * (band(d - 1.0, 0.5) + band(d + 1.0, 0.5)),
-            4 if len > 4.0 => {
+            4 if self.len > 4.0 => {
                 band(d, 15.0)
-                    * band(t - len * 0.5, len * 0.5 - 2.0)
+                    * band(t - self.len * 0.5, self.len * 0.5 - 2.0)
                     * band((t + 1.0).rem_euclid(12.0) - 6.0, 3.0)
             }
             5 => ends * band(d - 14.0, 1.0),
@@ -681,19 +674,6 @@ mod tests {
 
     fn contact(cell: [i32; 3], fx: f32, fz: f32, travel: [f32; 2]) -> Contact {
         super::contact(cell, fx, fz, travel, |_, _| true)
-    }
-
-    #[test]
-    fn tyres_respect_the_setbacks_at_both_ends_of_a_crossing() {
-        for (kind, d) in [(4, 0.0), (5, 14.0)] {
-            let s = Segment { x: 0, z: 0, ux: 1.0, uz: 0.0, len: 100.0,
-                style: kind | (8 << 24) | (12 << 28) };
-            for (x, expected) in [(5.0, false), (21.0, true), (69.0, true), (81.0, false)] {
-                let mut line = Contact::default();
-                s.sample(x, d, 0, &mut line);
-                assert_eq!(line.paint > 0.5, expected);
-            }
-        }
     }
 
     #[test]
