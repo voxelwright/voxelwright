@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { isValidWheelId } from '../page/wheel-pack.ts'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -12,9 +13,13 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'))
 
 export function checkEntry(header) {
   if (!header.doors?.fl) throw new Error('Missing driver door. Rerun Factory assembly and packing.')
-  for (const level of header.levels.filter(l => l.level <= 1)) {
+  for (const level of header.levels.filter(l => l.level <= 3)) {
     const moves = (name, glass) => level.parts.find(p => p.name === name)?.animRanges?.some(
-      ([, pane, anim, , count]) => anim === 1 && count > 0 && (pane >= 0) === glass)
+      ([, pane, anim, , count]) => anim === HUSK_ANIM_ID.DOOR_FL && count > 0 && (pane >= 0) === glass)
+    if (level.level >= 2) {
+      if (!moves('outside', false)) throw new Error(`L${level.level} shadow mesh needs a moving driver door`)
+      continue
+    }
     if (!moves('cabin', false) || !moves('outside', false) || !moves('outside', true)) {
       throw new Error(`L${level.level} driver door needs attached trim, skin and glass`)
     }
@@ -72,6 +77,10 @@ export function factoryAssets(lib, id, record) {
     return { file: join(lib, ref.url), name, wheel, sha256: ref.sha256 }
   }
   const result = [file(record.husk.desktop, id + '.bin'), file(record.husk.phone, id + '.phone.bin')]
-  if (record.husk.wheel) result.push(file(record.husk.wheel, record.motor.wheels.wheelId + '.bin', true))
+  const wheel = record.motor?.wheels?.wheelId
+  if (wheel || record.husk.wheel) {
+    if (!isValidWheelId(wheel)) throw new Error(`Invalid wheel for ${id}`)
+    result.push(file(record.husk.wheel, wheel + '.bin', true))
+  }
   return result
 }

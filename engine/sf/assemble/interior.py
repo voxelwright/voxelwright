@@ -91,6 +91,11 @@ def measure(P, tri, glass):
         'half_w_belt': pc(np.abs(mid[side, 2]), area[side], 10),
         'glass_share': float(area[g].sum() / area.sum()),
     }
+    upper = v[side].reshape(-1, 3)
+    weights = np.repeat(area[side], 3)
+    high = upper[:, 1] >= m['belt_y'] + .86 * (m['side_top_y'] - m['belt_y'])
+    m['upper_front'] = pc(upper[high, 0], weights[high], 98)
+    m['upper_width'] = pc(np.abs(upper[high, 2]), weights[high], 50)
     m['roof_y'] = max(m['ws_top_y'], m['side_top_y'])
     # The rear glass: facing back, behind the middle and over the beltline (lamp lenses and specks low on the tail are not).
     rear = g & (n[:, 0] < -0.45) & (mid[:, 0] < 0) & (mid[:, 1] > m['belt_y'] - 50)
@@ -128,6 +133,8 @@ def layout(m, floor_lo, roof_at):
                 fronts=row(hip), rears=row(rear) if bench else [], floorY=floor / 1000, belt=belt / 1000,
                 middle=0, sides=[hw / 1000] * 2, xBack=back / 1000, foot=[foot / 1000, m['ws_foot_y'] / 1000],
                 xf=face / 1000, top0=top / 1000)
+    spec['window'] = dict(top=m['side_top_y'] / 1000, front=m['upper_front'] / 1000,
+                          inset=max(0, hw - m['upper_width']) / 1000)
     # Keep the hinge at the foot of the side window, clear of the windscreen and front wing.
     spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
                            front=min(hip + 750, m['side_front_x'] + 20) / 1000,
@@ -204,7 +211,7 @@ def clamp_inside(V, T, scene, centre, P, tri):
             (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
             (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
         ], 0)
-        sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(4, len(T)).max(0)
+        sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(4, len(T)).max(0)
         bad_t = np.nonzero(sd > -6.0)[0]
         if not len(bad_t): break
         v_push = np.zeros(len(V), np.float64)
@@ -222,7 +229,7 @@ def clamp_inside(V, T, scene, centre, P, tri):
         (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
         (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
     ], 0)
-    sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(T)).max(0)
+    sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(7, len(T)).max(0)
     keep = sd <= -2.0
     dropped = int((~keep).sum())
     T = T[keep]
@@ -274,7 +281,7 @@ def build(pos, tri, uv, mask, length_mm, sx):
     widths = scene.cast_rays(o3d.core.Tensor(np.asarray(rays, np.float32)))['t_hit'].numpy()
     widths = widths[np.isfinite(widths) & (widths > m['half_w_belt'] * .8)]
     if len(widths):
-        m['half_w_belt'] = float(np.percentile(widths, 25))
+        m['half_w_belt'] = float(np.percentile(widths, 60))
     parts, lay = layout(m, floor_of(scene, m), roof_at)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])

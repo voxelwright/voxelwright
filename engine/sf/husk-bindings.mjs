@@ -26,6 +26,7 @@
 import { readPng } from './detail.mjs'
 import { PACK_VERTEX_FLOATS } from './oracle-diff.mjs'
 import { PANEL_NAMES, PANEL_ZONES } from './chassis.mjs'
+import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
 import { MM_PER_FINE } from './husk-read.mjs'
 
@@ -33,7 +34,7 @@ const F = PACK_VERTEX_FLOATS
 /** Fine cells (2.5 cm) per body cell (10 cm). */
 export const FINE_PER_CELL = 4
 /** Animation group ids for independent moving sub-ranges inside an HSK1 part (#1409). */
-export const HUSK_ANIM_ID = Object.freeze({ BODY: 0, DOOR_FL: 1 })
+export { HUSK_ANIM_ID }
 /** Breakaway panel index (Rust `Live::detached_panels` bit) to the HERO_PART_ID its triangles carry. */
 export const PANEL_PART = Object.freeze([
   HERO_PART_ID.FRONT_BUMPER, HERO_PART_ID.REAR_BUMPER, HERO_PART_ID.HOOD, HERO_PART_ID.TAILGATE, HERO_PART_ID.DOOR_FL, HERO_PART_ID.DOOR_FR,
@@ -331,6 +332,11 @@ function cutDoor(mesh, labels, planesFor) {
       extra.push(x + t * (value(array, extra, b * stride + k) - x))
     }
   }
+  function unit(extra, offset) {
+    const i = extra.length - offset
+    const len = Math.hypot(extra[i], extra[i + 1], extra[i + 2])
+    if (len > 1e-8) for (let j = i; j < i + 3; j++) extra[j] /= len
+  }
   const distance = (plane, i) => plane(value(vertex, added, i * F), value(vertex, added, i * F + 1), value(vertex, added, i * F + 2))
   for (let i = 0; i < index.length; i += 3) {
     const write = (poly, group) => {
@@ -351,7 +357,11 @@ function cutDoor(mesh, labels, planesFor) {
         if (da * db < 0) {
           const t = da / (da - db), v = (vertex.length + added.length) / F
           interpolate(vertex, added, F, a, b, t)
-          if (frame) interpolate(frame, tangents, 9, a, b, t)
+          unit(added, F - 3)
+          if (frame) {
+            interpolate(frame, tangents, 9, a, b, t)
+            for (const offset of [9, 6, 3]) unit(tangents, offset)
+          }
           inside.push(v); outside.push(v)
         }
         if (db >= 0) inside.push(b)
@@ -395,8 +405,8 @@ function classifyDoorFLGlass(geo, zone, entry) {
 /** Computes driver front-left door hinge pivot `[x, y, z]` in pack fine cells from `entry` and outer door skin (#1409). */
 function doorFLHinge(outside, L, entry) {
   const span = entry.front - entry.rear
-  const inset = Math.min(2.0, span * 0.05)
-  const hx = entry.front - inset
+  // Pivot on the front seam so the leading lip cannot sweep into the fender.
+  const hx = entry.front
   const hy = 0.5 * (entry.bottom + entry.top)
   let hzFront = Infinity, hzLower = Infinity
   if (outside && L?.anim) {
@@ -602,6 +612,8 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
         anim = new Uint8Array(t)
         const [firstTri, count] = parsedEntry.left
         for (let i = firstTri; i < firstTri + count; i++) anim[i] = HUSK_ANIM_ID.DOOR_FL
+        const [firstRight, rightCount] = parsedEntry.right
+        anim.fill(HUSK_ANIM_ID.DOOR_FR, firstRight, firstRight + rightCount)
         if (count > 0) anyDoorFL = true
       }
       labels.set(p.name, { part: new Uint8Array(t).fill(HERO_PART_ID.COCKPIT), pane: new Int16Array(t).fill(-1), geo: triangleGeometry(p.vertex, p.index), ...(anim ? { anim } : {}) })

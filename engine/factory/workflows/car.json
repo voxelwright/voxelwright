@@ -81,7 +81,7 @@
       "id": "pack", "label": "Game pack", "kind": "program", "tool": "node", "slot": "light",
       "about": "the HSK1 pack the game draws over the car's 10 cm coarse core (?husk=, #961, #1213)",
       "program": "engine/sf/husk-pack.mjs",
-      "deps": ["engine/sf/factory-car.mjs", "engine/sf/husk-read.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/page/wheel-pack.ts", "engine/sf/detail.mjs"],
+      "deps": ["engine/sf/factory-car.mjs", "engine/page/husk-car.ts", "engine/sf/husk-read.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/chassis.mjs", "engine/page/hero-limits.mjs", "engine/page/wheel-pack.ts", "engine/sf/detail.mjs"],
       "args": ["{assemble.car}", "{assemble.manifest}", "{dir}/car.bin", "--core", "{assemble.core}", "--phone-out", "{dir}/car.phone.bin"],
       "out": { "pack": "car.bin", "phone": "car.phone.bin" }
     }

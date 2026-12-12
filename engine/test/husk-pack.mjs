@@ -808,15 +808,16 @@ const faceSet = (index) => {
   assert.ok(Math.abs(aperture[1] - expectedFront) < 0.05, 'aperture front converted to fine cells')
   assert.ok(Math.abs(aperture[2] - expectedBottom) < 0.05, 'aperture bottom subtracts groundMm before dividing by 25')
   assert.ok(Math.abs(aperture[4] - expectedTop) < 0.05, 'aperture top subtracts groundMm before dividing by 25')
-  assert.ok(hinge[0] < expectedFront && hinge[0] > expectedFront - 3, `hinge x (${hinge[0]}) inset slightly behind front door seam (${expectedFront})`)
+  assert.ok(Math.abs(hinge[0] - expectedFront) < 0.01, `hinge x (${hinge[0]}) lies on front door seam (${expectedFront})`)
   assert.ok(Math.abs(hinge[1] - 0.5 * (expectedBottom + expectedTop)) < 0.05, 'hinge y centred vertically in aperture')
   assert.ok(hinge[2] <= -entryMm.halfWidth / 25 + 1e-2, `hinge z (${hinge[2]}) sits on outer left door skin`)
 
-  // L0 and L1 carry animRanges; L2..L4 omit them (no L0 leak onto coarse levels).
+  // The near levels use an exact cut. Shadow levels use the transferred labels.
   const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
   const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
   assert.ok(Array.isArray(l0Out.animRanges) && l0Out.animRanges.length > 0, 'L0 outside has animRanges')
-  assert.ok(Array.isArray(l0Cab.animRanges) && l0Cab.animRanges.length === 2, 'L0 cabin has 2 animRanges (static + left card)')
+  assert.ok(Array.isArray(l0Cab.animRanges) && l0Cab.animRanges.length === 3, 'L0 cabin splits static trim and both door cards')
+  assert.equal(l0Cab.animRanges.find(r => r[2] === 2)[4], rightTris * 3, 'passenger card leaves with its door')
   const l0CabDoorIdx = l0Cab.animRanges.filter((r) => r[2] === 1).reduce((a, r) => a + r[4], 0)
   assert.equal(l0CabDoorIdx, leftTris * 3, 'L0 cabin door animRange holds exact entry.left triangle count')
   assert.ok(l0Cab.animRanges.every((r) => r[0] === 10), 'L0 cabin animRanges keep part === COCKPIT')
@@ -831,6 +832,19 @@ const faceSet = (index) => {
   assert.ok(outBodyGlass > 0, 'L0 outside keeps fixed windshield/rear/right/rear-left glass static')
   assert.ok(l0Out.animRanges.filter((r) => r[2] === 1 && r[1] >= 0).every((r) => leftPaneIds.has(r[1])), 'only left-zone mask glass moves with driver door')
 
+  for (const level of pack.levels.filter(l => l.level <= 1)) {
+    const shell = level.parts.find(p => p.name === 'outside')
+    for (const [, pane, anim, start, count] of shell.animRanges) {
+      if (!anim) continue
+      for (const id of shell.index.subarray(start, start + count)) {
+        const [x, y, z, nx, ny, nz] = shell.vertex.subarray(id * 9, id * 9 + 6)
+        assert.ok(x >= aperture[0] - 0.01 && x <= aperture[1] + 0.01 && z < 0 &&
+          y >= aperture[2] - 0.01 && y <= (pane >= 0 ? aperture[4] + 2.01 : aperture[3] + 0.51),
+          'no spikes or roof metal on the hinged cut')
+        assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-4, 'unit normal at cut')
+      }
+    }
+  }
   // animRanges tile the index buffer identically to ranges.
   for (const part of [l0Out, l0Cab]) {
     let at = 0
@@ -868,11 +882,16 @@ const faceSet = (index) => {
     writeFileSync(join(dir, 'tourer.bin'), packBytes)
     assert.throws(() => addFactoryCar(lib, scratch, 'tourer'), /tourer.phone.bin/)
     assert.throws(() => checkEntry(legacyPack.header), /Missing driver door/)
+    const shutShadow = structuredClone(phoneDoorPack.header)
+    delete shutShadow.levels.find(l => l.level === 2).parts.find(p => p.name === 'outside').animRanges
+    assert.throws(() => checkEntry(shutShadow), /shadow mesh/)
     writeFileSync(join(dir, 'tourer.phone.bin'), phoneBytes)
     for (let i = 0; i < 2; i++) addFactoryCar(lib, scratch, 'tourer')
     const listing = JSON.parse(readFileSync(join(lib, 'index.json')))
     assert.deepEqual(listing.cars.map(c => c.id), ['tourer'])
-    const assets = factoryAssets(lib, 'tourer', JSON.parse(readFileSync(join(lib, 'tourer.json'))))
+    const saved = JSON.parse(readFileSync(join(lib, 'tourer.json')))
+    const assets = factoryAssets(lib, 'tourer', saved)
+    assert.throws(() => factoryAssets(lib, 'tourer', { husk: { ...saved.husk, wheel: {} } }), /Invalid wheel/)
     assert.deepEqual(assets.map(a => a.name), ['tourer.bin', 'tourer.phone.bin'])
     for (const asset of assets) checkEntry(inspectHuskPackFile(asset.name, readFileSync(asset.file)).header)
     ok('one reviewed car keeps its core, mobile and desktop door ranges in the release library')

@@ -396,11 +396,19 @@ function lampCentres(sums) {
   return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
-export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize, wheelId })
   const gpu = huskGpuBytes(bytes)
+  return { outPath, bytes, gpu, variant }
+}
+
+export function buildHuskPack(options) {
+  return publishPack(preparePack(options))
+}
+
+function publishPack({ outPath, bytes, gpu, variant }) {
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
   writeFileSync(tmp, bytes)
@@ -439,13 +447,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
+  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
   if (phoneOut) {
     const { checkEntry } = await import('./factory-car.mjs')
-    buildHuskPack({ glbPath, manifestPath, outPath: phoneOut, variant: 'phone', bodySize, wheelId })
-    for (const path of [outPath, phoneOut]) checkEntry(decodeHuskPack(readFileSync(path)).header)
+    if (variant !== 'desktop' || phoneOut === outPath) throw new Error('--phone-out needs separate desktop and phone paths')
+    const phone = preparePack({ glbPath, manifestPath, outPath: phoneOut, variant: 'phone', bodySize, wheelId })
+    for (const pack of [prepared, phone]) checkEntry(decodeHuskPack(pack.bytes).header)
+    publishPack(phone)
   }
-  const buf = readFileSync(outPath)
+  const out = publishPack(prepared)
+  const buf = prepared.bytes
   const { header, levels } = decodeHuskPack(buf)
   const gpu = huskGpuBytes(buf)
   console.log(`${out.path} (${variant}): ${out.bytes} bytes on disk, ${(gpu.total / 1e6).toFixed(2)} MB GPU (geom ${(gpu.geometry / 1e6).toFixed(2)} + tex ${(gpu.textures / 1e6).toFixed(2)}) in ${Math.round(performance.now() - t0)} ms`)

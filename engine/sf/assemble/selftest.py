@@ -802,6 +802,11 @@ def uncut_cabin(bad):
             bad.append(f"{kind}: {fault or report['layout']}, wanted {want} inside the shell"); return
         # Leaving a second copy of the card behind fails even though the closed view is identical.
         start, count = report['entry']['left']
+        clipped = frame.to(c)
+        frame_ids = ct[start:start + count].ravel()
+        clipped[frame_ids, 1] = np.minimum(clipped[frame_ids, 1], report['entry']['belt'])
+        if 'window frame missing' not in (IG.entry_fault(doc, clipped, ct) or ''):
+            bad.append(f'{kind}: frameless panel passed'); return
         blocked = np.vstack([ct, ct[start:start + count]])
         if 'blocks entry' not in (IG.entry_fault(doc, frame.to(c), blocked) or ''):
             bad.append(f'{kind}: missed the fixed wall across the entrance'); return

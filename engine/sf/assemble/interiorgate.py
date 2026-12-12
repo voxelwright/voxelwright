@@ -196,7 +196,7 @@ def measure_poke(P, tri, C, CT):
         (tv[:, 1] + tv[:, 2]) * 0.5,
         (tv[:, 2] + tv[:, 0]) * 0.5,
     ], 0)
-    sd = sc_out.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(CT)).max(0)
+    sd = sc_out.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(7, len(CT)).max(0)
     cross = I.shell_crossings(P, tri, C, CT, sc_out)
     bad = (sd >= -0.01) | cross
     return int(bad.sum()), round(float(max(sd.max(), 0.0)), 1)
@@ -222,6 +222,9 @@ def entry_fault(J, C, CT):
         if np.min(card[:, :, 2] * side) <= 0: return f'{name} trim spans both sides'
         if np.ptp(card[:, :, 0]) < 500 or np.ptp(card[:, :, 1]) < 200 or np.ptp(card[:, :, 2]) < 70:
             return f'{name} trim too small or flat'
+        # A panel ending at the belt leaves a loose sheet of glass when swung out.
+        if card[:, :, 1].max() < entry['belt'] + .6 * (entry['top'] - entry['belt']):
+            return f'{name} window frame missing'
         # Rays across the side must meet attached trim first, then gain clear space to the seat when it swings away.
         outside = np.max(card[:, :, 2] * side) + 100
         rays = [[x + dx, y + dy, side * outside, 0, 0, -side] for dx in (0, 90, 180) for dy in (60, 120, 180)]

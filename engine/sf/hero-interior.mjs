@@ -167,8 +167,10 @@ export function buildHeroInterior(id, { mesh, size, eye, seats, liner = false, l
     }
     return limit
   }
+  const window = sideY.length ? { top: sideY[Math.floor(0.96 * (sideY.length - 1))],
+    front: foot[0] - (ey - belt), inset: Math.max(0, halfLow - reach([ex, ey, middle], [0, 0, -1], halfLow)) } : null
   const { parts, layout, entry } = furnish({ eye: [ex, ey, ez], sy, before, fronts, rears, floorY, belt, middle,
-    sides: [shoulder(-1, halfLow), shoulder(1, halfHigh)], xBack, foot, xf, top0, liner, opening })
+    sides: [shoulder(-1, halfLow), shoulder(1, halfHigh)], xBack, foot, xf, top0, liner, opening, window })
 
   // Pull every vertex toward the cabin's middle until it lies its part's `clear` (CLEAR unless the part says) inside
   // the cabin air.

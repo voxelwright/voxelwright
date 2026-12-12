@@ -152,7 +152,7 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
   const doorFront = entry ? entry.front * 40 : -Infinity
   const midZ = outside.size[2] * 0.5
   const atDoor = ([x, y, z]) => entry && x >= entry.rear * 40 && x <= doorFront &&
-    Math.abs(z - midZ) > entry.halfWidth * 24 && y <= entry.belt * 40 + 3
+    midZ - z > entry.halfWidth * 24 && y <= entry.belt * 40 + 3
   const loops = paneLoops(exterior)
   if (loops.length < panes) throw new Error(`expected ${panes} pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
@@ -186,7 +186,7 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
         : 0
       // `windscreenApron: false` (a long raked windscreen whose side edges run beside the driver's head, the
       // pious's): its side returns keep their profile instead of dropping into the view out of the door glass.
-      const besideDoor = entry && loop !== windshield && p[0] >= entry.rear * 40 && p[0] <= doorFront
+      const besideDoor = entry && loop !== windshield && p[2] < midZ && p[0] >= entry.rear * 40 && p[0] <= doorFront
       const overlap = besideDoor || (loop === windshield && !windscreenApron) ? 0 : Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
       const lowerCowl = loop === windshield
         ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
@@ -266,7 +266,7 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
     // Old closed-cabin seals extend behind the driver's shoulder on some bodies.
     // End the fixed web at the hinge so it cannot span the open door.
     for (const [i, top] of seals.top.entries()) {
-      if (Math.min(top[0], seals.foot[i][0]) < doorFront) continue
+      if (side < 0 && Math.min(top[0], seals.foot[i][0]) < doorFront) continue
       vertices.push({ p: at(top), n: nIn }, { p: at(seals.foot[i]), n: nIn })
     }
     for (let i = 0; i < (vertices.length - base) / 2 - 1; i++) {

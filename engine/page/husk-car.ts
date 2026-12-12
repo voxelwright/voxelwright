@@ -26,8 +26,9 @@ type Q = readonly [number, number, number, number]
 export const HUSK_UNIT = 0.25
 
 /** Animation group ids carried on optional HSK1 `animRanges` (#1409). */
-export const HUSK_ANIM_BODY = 0
-export const HUSK_ANIM_DOOR_FL = 1
+export const HUSK_ANIM_ID = Object.freeze({ BODY: 0, DOOR_FL: 1, DOOR_FR: 2 })
+export const HUSK_ANIM_BODY = HUSK_ANIM_ID.BODY
+export const HUSK_ANIM_DOOR_FL = HUSK_ANIM_ID.DOOR_FL
 /** Minimum driver door angle (radians) that activates door animation (matches `hero-mesh.ts` #1279). */
 export const HUSK_DOOR_OPEN_EPS = 0.005
 
@@ -78,7 +79,7 @@ export interface HuskPartRange {
   readonly pane: number
   /** Window zone 0..3 (`front`, `rear`, `left`, `right`) for pane ranges, or -1 for non-glass ranges. */
   readonly zone: number
-  /** Optional animation group (`HUSK_ANIM_BODY = 0`, `HUSK_ANIM_DOOR_FL = 1`; omitted/0 on legacy packs, #1409). */
+  /** Attachment group, omitted on legacy packs. Only the driver door swings. */
   readonly anim?: number
   readonly firstIndex: number
   readonly indexCount: number
@@ -185,14 +186,18 @@ export function huskVisibleRanges(
   out.length = 0
   const mask = partMask >>> 0
   const glassBits = shatteredGlass >>> 0
-  const doorFLDetached = ((mask >>> HERO_PART_ID.DOOR_FL) & 1) === 0
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]
     if (r.indexCount <= 0) continue
     const anim = r.anim ?? 0
-    if (animFilter >= 0 && anim !== animFilter) continue
-    if (doorFLDetached && anim === HUSK_ANIM_DOOR_FL) continue
-    if (r.part >= 0 && r.part < 32 && ((mask >>> r.part) & 1) === 0) continue
+    const moving = anim === HUSK_ANIM_DOOR_FL
+    if (animFilter >= 0 && (moving ? HUSK_ANIM_DOOR_FL : HUSK_ANIM_BODY) !== animFilter) continue
+    // The measured aperture supersedes the coarse crash box. Its fixed surround
+    // may still carry the door's damage label. Legacy ranges have no anim field.
+    const part = moving ? HERO_PART_ID.DOOR_FL
+      : anim === HUSK_ANIM_ID.DOOR_FR ? HERO_PART_ID.DOOR_FR
+      : r.anim === HUSK_ANIM_BODY && r.part === HERO_PART_ID.DOOR_FL ? HERO_PART_ID.BODY : r.part
+    if (part >= 0 && part < 32 && ((mask >>> part) & 1) === 0) continue
     if (r.pane >= 0 && r.zone >= 0 && r.zone < 4 && ((glassBits >>> r.zone) & 1) !== 0) continue
     const prev = out.length > 0 ? out[out.length - 1] : null
     if (prev && prev.firstIndex + prev.indexCount === r.firstIndex) {

@@ -522,7 +522,11 @@ if (huskPacks.length) {
     let info
     try { info = inspectHuskPackFile(input.name ?? basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
     const key = `${info.id}:${info.variant}`
-    if (seenFiles.has(key)) fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
+    if (seenFiles.has(key)) {
+      // An explicit garage directory can include an already pinned model.
+      if (input.sha256 && bytes.equals(readFileSync(join(out, 'sf', 'husk', info.fileName)))) continue
+      fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
+    }
     seenFiles.set(key, file)
     copyFileSync(file, join(out, 'sf', 'husk', info.fileName))
     let entry = shipped.get(info.id)

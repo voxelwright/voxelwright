@@ -853,6 +853,15 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskCarHasOpenDoor({ doorFL: 0.5 }), true)
   assert.equal(huskCarHasOpenDoor({ doorFL: 0.5, partMask: (0xffffffff & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0 }), false, 'detached DOOR_FL suppresses door animation')
 
+  const surround = { part: HERO_PART_ID.DOOR_FL, pane: -1, zone: -1, firstIndex: 0, indexCount: 6 }
+  const passenger = { ...surround, part: HERO_PART_ID.COCKPIT, anim: huskCar.HUSK_ANIM_ID.DOOR_FR }
+  assert.deepEqual(huskVisibleRanges([passenger], ~(1 << HERO_PART_ID.DOOR_FR), 0), [])
+  assert.deepEqual(huskVisibleRanges([passenger], 0xffffffff, 0, [], HUSK_ANIM_BODY),
+    [{ firstIndex: 0, indexCount: 6 }], 'attached passenger card stays with the body while entering')
+  const lostDoor = ~(1 << HERO_PART_ID.DOOR_FL)
+  assert.deepEqual(huskVisibleRanges([surround], lostDoor, 0), [], 'old pack follows the damage label')
+  assert.deepEqual(huskVisibleRanges([{ ...surround, anim: HUSK_ANIM_BODY }], lostDoor, 0),
+    [{ firstIndex: 0, indexCount: 6 }], 'fixed metal outside the cut stays on the car')
   const animRanges = [
     { part: HERO_PART_ID.BODY, pane: -1, zone: -1, anim: HUSK_ANIM_BODY, firstIndex: 0, indexCount: 12 },
     { part: HERO_PART_ID.BODY, pane: -1, zone: -1, anim: HUSK_ANIM_DOOR_FL, firstIndex: 12, indexCount: 6 },
