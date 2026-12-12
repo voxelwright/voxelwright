@@ -39,9 +39,12 @@ and when to break them, is in `agentic-development`.
     first-class default on par with Opus; preferred for **server, backend,
     systems logic, QA tooling, and bugfixing**.
   - Fable, medium or high: the hardest design and engine problems.
-  - Sonnet and ChatGPT/Codex (Astra or Sol): use **only** for targeted, very
-    well-specified tasks with no room for assumptions; avoid ChatGPT/Codex
-    unless genuinely needed or capacity requires it.
+  - GPT-6.3 Astra (`codex`, `gpt-6.3-astra`, `reasoningEffort` tuned to
+    task): first-class default on par with Opus (owner, December 12, 2026).
+    While Gemini is short it takes Neon's and Hydrogen's work, and it may take
+    Opus's.
+  - Sonnet and the older Codex models (6.2 Astra or Sol): use **only** for
+    targeted, very well-specified tasks with no room for assumptions.
   - Image generation: strictly prefer the new **Nano Banana 3 via Antigravity
     CLI** (`agy`, or Antigravity's `image-generator` subagent) for all image
     assets, concept art, and stand-in references.

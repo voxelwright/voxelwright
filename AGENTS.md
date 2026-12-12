@@ -198,8 +198,12 @@ The owner had been first to spot six visible faults in 14 days.
     Opus, ask whether Sonnet would do it as well; if so, use Sonnet. In the
     car retro it found more of the known defects than Opus at half the cost,
     with more false alarms, so it never passes or fails work by itself.
-  - **ChatGPT/Codex** (`codex2`): `gpt-6.2-sol` and `gpt-6.2-astra` take
-    clearly defined coding tasks with a crisp stop condition.
+  - **ChatGPT/Codex GPT-6.3 Astra** (`codex`, `gpt-6.3-astra`,
+    `reasoningEffort` tuned to the task) is a first-class default on par
+    with Opus (owner, December 12, 2026). While Gemini is short, give it the
+    work that would have gone to Neon or Hydrogen, and it may take Opus's
+    work too. `gpt-6.2-sol` and `gpt-6.2-astra` still take clearly defined
+    coding tasks with a crisp stop condition.
   - **Image generation:** Strictly prefer the new **Nano Banana 3 via
     Antigravity CLI** (`agy`, or the Antigravity `image-generator` subagent
     when already in an Antigravity session) for all image generation work —
