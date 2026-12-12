@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import struct
+from itertools import chain
 from pathlib import Path
 
 from compact_store import split_tile
@@ -91,11 +92,32 @@ def replace(blob, changes, sq, seen):
     return result
 
 
+def source_state(roots):
+    """Detect file rewrites, additions and directory replacements even under the same terrain pin."""
+    state = {}
+    for root in roots:
+        if root.is_dir():
+            for path in chain((root,), root.rglob("*")):
+                if path.suffix != ".br":
+                    s = path.stat()
+                    state[path] = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    return state
+
+
 def snapshot(dist, output):
     """Keep both builds and their overlay independent of later rebuilds in the checkout."""
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
     sf = dist / "sf"
+    # sf/build.mjs writes credits after the page, road files and street libraries.
+    if not (sf / "CREDITS.txt").is_file():
+        raise ValueError("incomplete SF build")
+    folders = ("assets", "bay", "kit", "page", "sf")
+    optional = ("characters", "blocks", "make", "probe")
+    roots = ("page", "make", "kit/src", "blocks", "probe")
+    sources = [dist / folder for folder in folders + optional]
+    sources.extend(HERE.parent / folder for folder in roots)
+    before = source_state(sources)
     pointer = json.loads((sf / "current.json").read_text())
     old = pointer["release"]
     if not re.fullmatch("[0-9a-f]{64}", old) or pointer["manifest"] != f"releases/{old}/manifest.json":
@@ -105,20 +127,22 @@ def snapshot(dist, output):
         raise ValueError("expected a single release pin for the page and street libraries")
     baseline = output.parent / "baseline"
     renderer = output.parent / "renderer"
-    roots = ("page", "make", "kit/src", "blocks", "probe")
     if any(renderer.resolve().is_relative_to(HERE.parent / folder) for folder in roots):
         raise ValueError("stage outside the renderer source folders")
     baseline.mkdir(parents=True)
     renderer.mkdir()
-    optional = ("characters", "blocks", "make", "probe")
-    folders = ["assets", "bay", "kit", "page", "sf"]
-    folders.extend(folder for folder in optional if (dist / folder).is_dir())
-    for folder in folders:
+    for folder in folders + optional:
+        if folder in optional and not (dist / folder).is_dir():
+            continue
         shutil.copytree(
             dist / folder, baseline / folder, ignore=shutil.ignore_patterns("*.br", "releases")
         )
     release = Path("sf/releases") / old
     shutil.copytree(dist / release, baseline / release, ignore=shutil.ignore_patterns("*.br"))
+    for folder in roots:
+        shutil.copytree(HERE.parent / folder, renderer / folder)
+    if not (baseline / "sf/CREDITS.txt").is_file() or source_state(sources) != before:
+        raise ValueError("source build or renderer changed during copy")
     for path in (sf, baseline / "sf"):
         if (
             json.loads((path / "current.json").read_text()) != pointer
@@ -128,13 +152,11 @@ def snapshot(dist, output):
     if digest(baseline / release / "manifest.json") != old:
         raise ValueError("incorrect copied manifest digest")
     # The terrain manifest does not include the street graph's road markings.
-    # Derive both builds from one copy, and freeze the source roots served by sf-overlay.
+    # Derive both builds from the same checked copy.
     shutil.copytree(baseline, output)
     for receipt in (output / release).glob("panel-*"):
         if receipt.is_file():
             receipt.unlink()
-    for folder in roots:
-        shutil.copytree(HERE.parent / folder, renderer / folder)
     return old, output / release
 
 

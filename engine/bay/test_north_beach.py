@@ -236,6 +236,7 @@ class SourceBuild(unittest.TestCase):
         release.mkdir(parents=True)
         (release / "manifest.json").write_bytes(b"{}")
         (release / "panel-approved.json").write_bytes(b"{}")
+        (self.dist / "sf/CREDITS.txt").write_text("complete")
         self.page = self.dist / "sf/index.html"
         self.page.write_text(f"releases/{self.pin}/life/")
         pointer = {
@@ -276,17 +277,33 @@ class SourceBuild(unittest.TestCase):
             self.assertEqual((build / "characters/manifest.json").read_bytes(), b"{}")
             self.assertEqual((build / "characters/resident.chr").read_bytes(), b"pack")
 
+    def test_reject_partial_build(self):
+        (self.dist / "sf/CREDITS.txt").unlink()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            snapshot(self.dist, self.output)
+
+    def test_reject_same_pin_graph_rebuild_during_copy(self):
+        marks = self.dist / "bay/marks.bin"
+        marks.write_bytes(b"first")
+        self.reject_change_during_copy(marks)
+
+    def test_reject_renderer_rebuild_during_copy(self):
+        self.reject_change_during_copy(self.engine / "page/core.wasm")
+
     def test_reject_replaced_page_during_copy(self):
+        self.reject_change_during_copy(self.page)
+
+    def reject_change_during_copy(self, path):
         copytree = shutil.copytree
 
-        def change_page(src, dst, *args, **kwargs):
+        def change_file(src, dst, *args, **kwargs):
             result = copytree(src, dst, *args, **kwargs)
             if Path(dst).name == self.pin:
-                self.page.write_text("changed")
+                path.write_bytes(b"changed")
             return result
 
         with (
-            patch("north_beach_stage.shutil.copytree", change_page),
+            patch("north_beach_stage.shutil.copytree", change_file),
             self.assertRaisesRegex(ValueError, "changed during copy"),
         ):
             snapshot(self.dist, self.output)
