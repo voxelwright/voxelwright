@@ -4044,6 +4044,8 @@ pub struct SupportJob {
     dust: Vec<Run>,
     phone: bool,
     crush_tag: u32,
+    /// A rehire can recover missing stock cuts, never release rubble again.
+    pub(crate) display_only: bool,
 }
 
 impl SupportJob {
@@ -4162,6 +4164,7 @@ impl SupportJob {
             dust: Vec::new(),
             phone: false,
             crush_tag: 0,
+            display_only: false,
         }
     }
 
@@ -4302,7 +4305,7 @@ impl SupportJob {
         max_dims: [usize; 3],
         crush_tag: u32,
     ) -> bool {
-        if !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
+        if self.display_only || !self.is_unstarted() || self.crush_tag != crush_tag || size[0] == 0 || size[1] == 0 || size[2] == 0 {
             return false;
         }
         let a0 = self.region.low;

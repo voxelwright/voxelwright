@@ -25,6 +25,7 @@ import type { Shock } from '../residents.ts'
 import type { ShaderProbeBreakdown } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { Street } from '../street.ts'
+import { furniture } from '../street-furniture.ts'
 import type { StudioExtension } from '../studio/types.ts'
 import type { Born } from '../told.ts'
 import type { Tracks } from '../tracks.ts'
@@ -213,9 +214,13 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const hasDirt = alive.chunks().length > 0 || deps.getBodies() > 0 || deps.getBurning() > 0 || moving.size > 0 || world.done().length > 0
         if (!hasDirt) return
         for (const t of [...alive.things]) alive.vanish(t)
+        // A spawn can still be waiting for its first solver ID. Forget
+        // that request before the bridge stops accepting old replies.
+        if (!far) alive.forget()
         for (const piece of moving.values()) piece.destroy()
         for (const l of deps.getLying()) l.piece.destroy()
         moving.clear()
+        furniture.clear()
         deps.clearLying()
         deps.clearPutting()
         asked.length = 0
@@ -233,7 +238,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.setBurning(0)
         deps.setRunning(false)
         deps.setFlames(new Float32Array(0))
-        deps.getMoverWorker()?.postMessage({ forget: true })
+        if (!far) mover.postMessage({ forget: true })
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         core.world_forget()
         const podiumNow = deps.getPodiumActive()

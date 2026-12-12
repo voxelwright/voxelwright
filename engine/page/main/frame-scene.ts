@@ -1,7 +1,8 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { overheadWires, overheadWiresRevision } from '../bay.ts'
+import { overheadMasts, overheadWires, overheadWiresRevision } from '../bay.ts'
+import { tieWires } from '../wire-ties.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
@@ -16,6 +17,7 @@ import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
 import { hasHeroEngineBay, type HeroPosed } from '../hero-vehicle.ts'
 import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
+import { furniture, furnitureView } from '../street-furniture.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
   COUNT,
@@ -375,6 +377,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
   const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
   const wireAnchorScratch: [number, number, number] = [0, 0, 0]
+  /** The overhead lines tied to their poles, and the `furniture.told` and `furniture.stir` they were last tied and hung for. */
+  let wiresStrung: readonly number[] = []
+  let lastWireTold = -1
+  let lastWireStir = -1
   const marchAnchorScratch: [number, number, number] = [0, 0, 0]
 
   const planetTimingScratch: GPURenderPassTimestampWrites | undefined = clock
@@ -1056,6 +1062,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
         const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        if (!indoors && !podiumActive && !off.has('furniture') && !off.has('furnitureShadows')) furnitureView()?.castShadows(dynShadows, v.eye)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
@@ -1078,9 +1085,14 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (catenaryWires) {
         if (catenaryWanted) {
           const wRev = overheadWiresRevision()
-          if (wRev !== state.lastWireRev || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320) {
+          const strung = wRev !== state.lastWireRev || furniture.told !== lastWireTold || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320
+          if (strung || furniture.stir !== lastWireStir) {
             const wireRadius = phone ? 2800 : 4400
-            const spans = overheadWires(v.eye[0], v.eye[2], wireRadius)
+            if (strung) wiresStrung = tieWires(overheadWires(v.eye[0], v.eye[2], wireRadius), overheadMasts(v.eye[0], v.eye[2], wireRadius + 80), furniture.poles(v.eye[0], v.eye[2], wireRadius))
+            lastWireTold = furniture.told
+            // Lines tied to a pole that was knocked down go with it (#1450).
+            lastWireStir = furniture.stir
+            const spans = furniture.slack(wiresStrung)
             wireAnchorScratch[0] = Math.floor(v.eye[0] / 64) * 64
             wireAnchorScratch[1] = Math.floor(v.eye[1] / 64) * 64
             wireAnchorScratch[2] = Math.floor(v.eye[2] / 64) * 64

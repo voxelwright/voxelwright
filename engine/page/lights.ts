@@ -71,6 +71,15 @@ export const LIGHTS_BYTES = (HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGH
 export const LIGHT_CAR = 0
 export const LIGHT_STREET = 1
 export const LIGHT_EXTRA = 2
+const lampTint: [number, number, number] = [1, 0.78, 0.48]
+/** The colour of a street lamp's light, for `night` as `addStreetLamps` takes it. One array, written anew. */
+export function streetLampTint(nightW: number): readonly [number, number, number] {
+  const night = STYLE_C ? nightW : 0
+  lampTint[0] = 1.0 + (STREET_LAMP_TINT[0] - 1.0) * night
+  lampTint[1] = 0.78 + (STREET_LAMP_TINT[1] - 0.78) * night
+  lampTint[2] = 0.48 + (STREET_LAMP_TINT[2] - 0.48) * night
+  return lampTint
+}
 export type LightKind = typeof LIGHT_CAR | typeof LIGHT_STREET | typeof LIGHT_EXTRA
 
 export interface LocalLightsStats {
@@ -967,7 +976,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const night = STYLE_C ? nightW : 0
       const style = 1 + (STREET_LAMP_GAIN - 1) * night
       const power = 2.6 * Math.min(1, frameDark * 1.25) * style
-      const cr = (1.0 + (STREET_LAMP_TINT[0] - 1.0) * night) * power, cg = (0.78 + (STREET_LAMP_TINT[1] - 0.78) * night) * power, cb = (0.48 + (STREET_LAMP_TINT[2] - 0.48) * night) * power
+      const tint = streetLampTint(nightW), cr = tint[0] * power, cg = tint[1] * power, cb = tint[2] * power
       for (let i = 0; i < count; i += 3) {
         const lx = lamps[i], ly = lamps[i + 1], lz = lamps[i + 2]
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ

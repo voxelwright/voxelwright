@@ -9,7 +9,7 @@ import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
 import { wallFieldUpdater } from '../wall-surface.ts'
-import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, names as streetsNear, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
@@ -49,6 +49,8 @@ import { createFrameClock, stepFrameClock, type FrameClock } from '../steer.ts'
 import { streamProbe } from '../stream-probe.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { Street } from '../street.ts'
+import { furniture, furnitureView, type Crackle } from '../street-furniture.ts'
+import { createStreetNames } from '../street-names.ts'
 import type { TaaInput, TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -188,7 +190,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
+  readonly core: Pick<Core, 'ground_at' | 'surface4_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -267,6 +269,8 @@ export interface FrameLoopDeps {
   readonly getRewind: () => Rewind | null
   readonly getSmoke: () => Puffs | null
   readonly getDebris: () => Crumbs | null
+  /** The core as it is now: what holds the ground (bay.ts `holds`). */
+  readonly getInner: () => object
   readonly getRoadTracks: () => Tracks | null
   readonly getCarWheels: () => Wheels | null
   readonly getStaff: () => Wand | null
@@ -562,7 +566,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     right: readonly [number, number, number]
     tanHalfX: number
   } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const kindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
+  const heldAt = (x: number, z: number) => holds(deps.getInner(), x, z, x + 1, z + 1, 1)
+  const streetNames = createStreetNames(furniture, streetsNear)
+  const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  /** Where the ground's surface is, which is what a thing lies on: its top cell is a cell lower, or more where a road is graded. */
+  const surfaceAt = (x: number, z: number) => core.surface4_at ? core.surface4_at(Math.floor(x), Math.floor(z)) / 4 : core.ground_at(Math.floor(x), Math.floor(z)) + 1
   const clockWordsScratch = new BigUint64Array(18)
   const canvasSizeScratch: [number, number] = [1, 1]
   const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
@@ -997,6 +1007,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const carWheelsRef = getCarWheels()
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
+        if (bayOn && FURNITURE_ON) {
+          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
+          if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
+        }
         ph?.gathering.step(dt * worldRate)
         smokeRef?.step(dt * worldRate)
         if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
@@ -1213,7 +1227,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           encoder,
           blitSrc,
           backbufferView,
-          indoors || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          // Walk-ins stay in the street world. Shelter the player from the
+          // screen-space streaks without switching off rain on the street.
+          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
           march.under || pose.y > spaceY ? 0 : 1 - march.day,

@@ -956,7 +956,7 @@ impl Bodies {
             let (plane, pivot) = (self.lifting[0].planes[self.lifting[0].plane], self.lifting[0].pivot);
             if !batch.is_empty() {
                 self.wake_in_cells(low, high, 2);
-                made += self.take(batch, Vec::new(), None, usize::MAX);
+                made += self.take_cleave(batch, Vec::new());
                 self.hang_above(&plane, first, &[], pivot);
             }
         }
@@ -974,7 +974,7 @@ impl Bodies {
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();
         }
-        let made = self.take(pieces, dust, None, usize::MAX);
+        let made = self.take_cleave(pieces, dust);
         if let Some(plane) = self.cleaves.iter().rev().find(|p| p.at == at).copied() {
             self.hang_above(&plane, first, &[], None);
         }
