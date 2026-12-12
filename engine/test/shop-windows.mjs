@@ -101,6 +101,25 @@ function changedOutside(before, after, checkBottle = false) {
   assert.ok(changed / total < 0.05, 'a glass hit changed the shop outside the impact')
 }
 
+// Sample patches on the shoulders, above the paper bands. Under either
+// daylight or warm shop lighting the green bottle must be greener than
+// both neighbours. The second sky reflection reversed that relationship.
+function checkPigment(window) {
+  const { w, h, data } = decodePng(window)
+  const green = u => {
+    let sum = 0, count = 0
+    for (let y = Math.round(h * 0.47); y < h * 0.485; y++) {
+      for (let x = Math.round(w * (u - 0.006)); x < w * (u + 0.006); x++) {
+        const i = (y * w + x) * 4
+        sum += data[i+1] - data[i]
+        count++
+      }
+    }
+    return sum / count
+  }
+  assert.ok(green(0.5) > Math.max(green(0.444), green(0.55)) + 16, 'bottle pigments did not survive the glass')
+}
+
 async function capture(page, frames, settle) {
   mkdirSync(out, { recursive: true })
   const shot = name => page.screenshot({ path: join(out, name + '.png'), timeout: 120_000 })
@@ -161,14 +180,7 @@ async function capture(page, frames, settle) {
     assert.ok(bottle.t > pane.t, 'the bottle must be behind the glass')
     const remaining = [full[0], 0, full[2]]
     assert.deepEqual(await stock(), remaining, 'only the targeted bottle should break')
-    if (!night) {
-      // The middle bottle is green and the outer bottle amber. A second
-      // glass bounce used to paint all the bottles with the same cyan sky.
-      const { w, h, data } = decodePng(window)
-      const colour = (u, c) => data[(Math.floor(h * 0.47) * w + Math.floor(w * u)) * 4 + c]
-      assert.ok(colour(0.5, 1) > colour(0.5, 0) && colour(0.444, 0) > colour(0.444, 1),
-        'bottle pigments did not survive the glass')
-    }
+    checkPigment(window)
     if (!walk) return
     await approach(0, 3.8, 26)
     await onFoot()
