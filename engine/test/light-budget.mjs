@@ -93,19 +93,25 @@ const { createLocalLights, LIGHT_CAR } = await import('../page/lights.ts')
 const lights = createLocalLights(device)
 await lights.initClustered()
 const view = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
-await ok('only live mesh lamps supply a reflected head, at the original glass height', () => {
-  const draw = (positions, mesh) => {
-    lights.beginFrame(view, 0, 0, 0, 'high', 1, 0.8)
-    lights.addStreetLamps(positions, undefined, 1, mesh)
-    lights.finishFrame()
+await ok('only wet, live mesh lamps supply heads, including a hill and a distant lamp with no nearby pool', () => {
+  const light = createLocalLights(device)
+  const draw = (positions, mesh, wet = 0.8) => {
+    light.beginFrame(view, -10, 100, 30, 'high', 1, wet)
+    light.addStreetLamps(positions, undefined, 1, mesh)
+    light.finishFrame()
     return last(/^local lights$/).bytes
   }
-  const lamp = [-25, 84.2, 350]
-  // A light occupies four vec4s. Its pool starts below the lens.
-  const head = new Float32Array(draw(lamp, true)).slice(-16)
-  assert.ok(head[14] < 0 && Math.abs(head[1] - head[14] - lamp[1]) < 0.001)
-  assert.equal(new Uint32Array(draw([], true))[4], 0, 'the previous frame still supplies a head after removal')
-  assert.equal(new Float32Array(draw(lamp, false)).at(-2), 0, 'the voxel lens would reflect twice')
+  const lamp = [-25, 354.2, 900]
+  const live = draw(lamp, true)
+  assert.equal(new Uint32Array(live)[7], 1)
+  const head = new Float32Array(live).slice(-4)
+  assert.deepEqual(Array.from(head), [-15, Math.fround(254.2), 870, 0])
+  const far = new Uint32Array(draw([100, 30, 1400], true))
+  assert.equal(far[4], 0, 'only the mirror sees this one')
+  assert.equal(far[7], 1)
+  assert.equal(new Uint32Array(draw([], true))[7], 0, 'removed lamp still reflects')
+  assert.equal(new Uint32Array(draw(lamp, false))[7], 0, 'voxel glass would reflect twice')
+  assert.equal(new Uint32Array(draw(lamp, true, 0))[7], 0, 'unnecessary upload on dry asphalt')
 })
 
 /**
@@ -113,30 +119,28 @@ await ok('only live mesh lamps supply a reflected head, at the original glass he
  * behind a block, and the player's car. Returns the clustered lights staged (their positions, in staged order).
  */
 const street = (mesh = false) => {
-  lights.beginFrame(view, 0, 0, 0, 'high', 1, 0)
+  lights.beginFrame(view, 0, 0, 0, 'high', 1, 0.8)
   const lamps = []
   for (let i = 0; i < 40; i++) for (const x of [-90, 90]) lamps.push(x, 80, 100 + i * 95)
   for (let i = 0; i < 40; i++) lamps.push(1500 + (i % 4) * 300, 80, 200 + i * 60)
   lights.addStreetLamps(lamps, undefined, 1, mesh)
   lights.addVehicle(0, 0, 20, 0, 0, 1, 1, 0, 0, 0, 1, 0, 20, 9, 14, 1, 0, 0, 0, 0, true)
   lights.finishFrame()
+  const heads = new Uint32Array(last(/^local lights$/).bytes)[7]
   writes.length = 0
   lights.dispatchCluster(encoder, view, 1.7)
   const staged = new Float32Array(last(/^lights-cluster-lights$/)?.bytes ?? new ArrayBuffer(0))
   const at = []
   for (let i = 0; i < lights.clusterCount; i++) at.push([staged[i * 16], staged[i * 16 + 2]])
   const params = new Uint32Array(last(/^lights-cluster-params$/).bytes)
-  return { count: lights.clusterCount, perCluster: params[21], at, staged }
+  return { count: lights.clusterCount, perCluster: params[21], at, heads }
 }
 
-await ok('clustered wet reflections keep distant heads beyond the near lamp budget', () => {
-  const heads = ({ at, staged }) => at.filter(([x], i) => {
-    if (Math.abs(x) !== 90 || staged[16 * i + 13] >= -1) return false
-    assert.equal(staged[16 * i + 1] - staged[16 * i + 13], 80, 'reflected head moved from the lens')
-    return true
-  })
-  assert.equal(heads(street(true)).length, 80, 'expected both rows through 380 m')
-  assert.equal(heads(street(false)).length, 0, 'a voxel head already reflects in the trace')
+await ok('wet roads retain all 80 heads along 380 m and 40 off axis regardless of the direct light budget', () => {
+  assert.equal(street(true).heads, 120)
+  setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
+  assert.equal(street(true).heads, 120)
+  assert.equal(street(false).heads, 0)
 })
 
 await ok('lightsBudget: 48 clustered lights by importance, no per-cluster truncation below staged count; the road ahead and the player\'s beams first', () => {

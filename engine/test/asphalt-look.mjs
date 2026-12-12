@@ -421,3 +421,13 @@ test('every place the wet mirror roughness is worked out goes through asphWetRou
   assert.match(trace, /\$\{ASPHALT_WET_WGSL\}/, 'march-trace includes the helpers')
   assert.match(shade, /seen = asphWetSeen\(seen, /, 'the composite shapes what the wet road mirrors')
 })
+
+test('lamp visibility uses the traced origin, sampled direction and first hit on both reflection paths', () => {
+  for (const [file, trace] of [['march-shade', 'shadeTrace'], ['march-trace', 'reflTrace']]) {
+    const src = readFileSync(new URL(`../page/${file}.ts`, import.meta.url), 'utf8')
+    const calls = [...src.matchAll(/wetLampHeads\((\w+), (\w+), (\w+)\.t,/g)]
+    assert.equal(calls.length, 1, file)
+    const [[, origin, direction, hit]] = calls
+    assert.ok(src.slice(0, calls[0].index).includes(`let ${hit} = ${trace}(${origin}, ${direction},`), file)
+  }
+})

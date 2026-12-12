@@ -1783,6 +1783,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 7, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 16, visibility: C, buffer: {} },
     ],
   })
   const reflDenoiseLayout1 = device.createBindGroupLayout({
@@ -3248,6 +3249,7 @@ fn clayNormal(p: vec3f) -> vec3f {
           { binding: 6, resource: reflRawView! },
           { binding: 7, resource: { buffer: reflArgsBuf } },
           { binding: 8, resource: { buffer: reflListBuf } },
+          { binding: 16, resource: { buffer: localLights.buffer } },
         ],
       })
     }
