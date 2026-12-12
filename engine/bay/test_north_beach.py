@@ -178,21 +178,44 @@ class Building(unittest.TestCase):
         self.assertEqual(buildings[-1][1], [521, 265 | WALL_BIT, 40, 0])
         self.assertEqual(records, [struct.pack("<I", 10) + record[4:]])
 
-    def test_edge_majority_and_reviewed_material_survive_pilot_replay(self):
+    def painted_tile(self, width):
         head = struct.pack("<16i", 0x31594142, 0, 0, 0, 10, 1, 0, 0, 5, 1, 0, 0, 1, 4, 0, 0)
         row = struct.pack("<6i", 0, 4, 8 | 2 << 8, 265, 42, 0)
         verts = b"".join(struct.pack("<3i", *v) for v in self.outline)
         bare = head + bytes(6) + row + verts
-        paint = struct.pack("<4sIIiHH", b"SFPT", 1, 0, 20, 5, 5) + bytes([108]) * 25
+        if not width:
+            return bare
+        paint = struct.pack("<4sIIiHH", b"SFPT", 1, 0, 20, width, 5) + bytes([108]) * (width * 5)
+        return bare + paint
+
+    def test_edge_majority_and_reviewed_material_survive_pilot_replay(self):
         key = outline_key(self.outline)
         with tempfile.TemporaryDirectory() as tmp:
             tile = Path(tmp) / "tile.bay"
-            tile.write_bytes(bare + paint)
+            tile.write_bytes(self.painted_tile(5))
             self.assertEqual(protected([tile])[key], 8 | 108 << 8)
         changes = {key: [[0, 4, 9 | 38 << 8, 265, 38, 0]]}
-        for blob, expected in [(bare, 8 | 38 << 8), (bare + paint, 8 | 2 << 8)]:
+        for width, expected in [(0, 8 | 38 << 8), (5, 8 | 2 << 8)]:
+            blob = self.painted_tile(width)
             result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
             self.assertEqual(unpack(result)[2][0][1][0], expected)
+
+    def test_sparse_paint_keeps_indices_without_overriding_stronger_evidence(self):
+        key = outline_key(self.outline)
+        blob = self.painted_tile(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            sparse, full = Path(tmp) / "sparse.bay", Path(tmp) / "full.bay"
+            sparse.write_bytes(blob)
+            full.write_bytes(self.painted_tile(5))
+            self.assertIsNone(protected([sparse])[key])
+            for copies in ([sparse, full], [full, sparse]):
+                self.assertEqual(protected(copies)[key], 8 | 108 << 8)
+        for bit, expected in [(0, 2), (WALL_BIT, 38)]:
+            changes = {key: [[0, 4, 9 | 38 << 8, 265 | bit, 38, 0]]}
+            result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
+            _, _, buildings, _, records = unpack(result)
+            self.assertEqual(buildings[0][1][:2], [8 | expected << 8, 265 | bit])
+            self.assertEqual(records, unpack(blob)[4])
 
 
 class SourceBuild(unittest.TestCase):
