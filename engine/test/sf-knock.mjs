@@ -190,7 +190,11 @@ try {
       const fell = e.furniture.fallen.map((f) => f.at)
       await e.reset()
       await globalThis.K.settle(20_000)
-      return { fell: fell.length, lie: e.furniture.fallen.length, arcing: e.furniture.arcing, up: fell.filter(([x, y, z]) => e.kind(x, y + 10, z) !== 0 && e.furniture.near(x, z, 3).some((t) => !t.down)).length }
+      return { fell: fell.length, lie: e.furniture.fallen.length, arcing: e.furniture.arcing, up: fell.filter(([x, y, z]) => {
+        // (Far from the eye the core holds no tile to ask of.)
+        const here = Math.hypot(x / 10 - e.pose.x, z / 10 - e.pose.z) < 150
+        return (!here || e.kind(x, y + 10, z) !== 0) && e.furniture.near(x, z, 3).every((t) => !t.down)
+      }).length }
     })
     if (back?.fell) check(back.lie === 0 && back.arcing === 0 && back.up === back.fell, `the world put back: ${back.up} of the ${back.fell} that fell stand, ${back.lie} still lie`)
   }

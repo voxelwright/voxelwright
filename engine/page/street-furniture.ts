@@ -404,7 +404,7 @@ export function createFurniture() {
     /** A number that changes whenever there are poles not told of before: their lines are to be tied again (wire-ties.ts). */
     get told() { return told },
     /** Whether the makers have told of any yet. */
-    get known() { return placed.size > 0 },
+    get known() { return tiles.size > 0 },
     /** Who tells the makers to list a tile again when they next come to it. */
     set onForget(say: (tile: string) => void) { forget = say },
     /** A number that changes whenever `slack` would answer otherwise. */
