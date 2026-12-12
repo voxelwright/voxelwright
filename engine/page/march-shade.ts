@@ -1626,13 +1626,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
-    let bare = albedo;
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
     albedo = markings.rgb;
     if (!railsOnly) {
-      // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
-      let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
+      // Paint is the beads' light against the pixel's own, so a thin far line returns its share and steel returns none;
+      // beads flooded by rain return less.
+      let paint = markFinish.beads;
       retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
       // The inset lenses stand above the water film and return headlights
       // like sign sheeting. Without an aligned light they stay dark.
@@ -1652,10 +1652,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
     let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
-    albedo = asph.albedo;
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo * markFinish.lift, m.rough);
+    albedo = asph.albedo / markFinish.lift;
     n = asph.n;
-    asphRough = asph.rough;
+    asphRough = mix(asph.rough, markFinish.rough, markFinish.gloss);
+    // A wheel path holds its film: darker than the crown beside it and nearer a mirror, where paint keeps its value.
+    let film = smoothstep(0.05, 0.6, clamp(g.weather.y, 0.0, 1.0)) * markFinish.water;
+    albedo *= 1.0 - 0.22 * film;
+    asphRough = mix(asphRough, 0.3, 0.6 * film);
   }` : ''}
   if (farHillW > 0.0) {
     let blendedN = mix(n, hillFoldN, farHillW);

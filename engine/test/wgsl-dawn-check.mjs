@@ -95,6 +95,183 @@ try {
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
 
+    // A street's own surfacing (#1418), drawn by the real MARKS from real records at San Francisco's coordinates. Each
+    // probe is one look straight down at a named point; what it must read is what a driver must get.
+    async function streetReadback(device) {
+      const X = 518000, Z = 664000
+      const { ROAD_STYLES: S, ROAD_STENCILS: W, ROAD_IRON: I } = await import('/page/road-markings.ts')
+      const style = (kind, payload = 0, ceiling = 0) => (kind | ceiling << 8 | payload << 24) | 0
+      const records = [], probes = [], errors = [], names = new Map()
+      const seg = (x0, z0, x1, z1, st) => records.push([X + x0, Z + z0, X + x1, Z + z1, st])
+      // A name, where, a pixel's size in cells, and railsOnly.
+      const probe = (name, x, z, { across = 0.3, rails = 0 } = {}) => { names.set(name, probes.length); probes.push([x, z, 4, across, rails, 0, 0, 0]) }
+      // Every area style runs east at its own site; the driver's right is +z.
+      const sites = { red: style(S.transitRed), green: style(S.bikeGreen), dashes: style(S.bikeCrossing), stop: style(S.stopBar),
+        repair: style(S.repair, 12), drain: style(S.iron, I.drain), manhole: style(S.iron, I.manhole) }
+      const half = { red: 16, green: 8.5, dashes: 8.5, stop: 2.5, repair: 12, drain: 2.5 }
+      let x = 0
+      const at = {}
+      for (const [name, st] of Object.entries(sites)) {
+        at[name] = x
+        const l = name === 'drain' ? 12 : name === 'manhole' ? 2 : 60
+        seg(x, 0, x + l, 0, st)
+        probe(name, x + (name === 'manhole' ? 4 : 6), 0.1)
+        probe(`${name} rails`, x + 6, 0.1, { rails: 1 })
+        if (half[name]) {
+          probe(`${name} in`, x + 6, half[name] - 0.6); probe(`${name} out`, x + 6, half[name] + 0.8)
+          probe(`${name} past`, x + l + 0.9, 0.1); probe(`${name} before`, x - 0.9, 0.1)
+        }
+        x += 200
+      }
+      probe('gap', at.dashes + 22, 0.1); probe('dash again', at.dashes + 36, 0.1)
+      probe('seam', at.repair + 30, 12); probe('rim', at.manhole + 1, 5)
+      // One coating in two pieces: the joint reads as the middle of a piece does.
+      const joint = x; seg(x, 0, x + 40, 0, sites.red); seg(x + 40, 0, x + 80, 0, sites.red)
+      for (const [n, o] of [['joint', 40], ['joint middle', 30]]) probe(n, joint + o, -12, { across: 4 })
+      x += 200
+      // Under a deck: a surface at the ceiling is the deck's and takes nothing; the street far under it keeps its own.
+      const deck = x; for (const [i, [k, p]] of [[S.transitRed], [S.stencil, W.bus], [S.laneWear, 10], [S.repair, 12], [S.iron, 1]].entries()) seg(x, i * 60, x + 24, i * 60, style(k, p, 8))
+      for (let i = 0; i < 5; i++) for (let j = 0; j < 12; j++) probe(`deck ${i}.${j}`, deck + 1 + j * 2, i * 60 - 9 + j * 1.6)
+      x += 200
+      seg(x, 0, x + 24, 0, style(S.transitRed, 0, 2000)); probe('under deck', x + 6, 0.1)
+      x += 200
+      // One crossroads twice, its records given in the opposite order.
+      const pile = (o) => [[o, 0, o + 60, 0, sites.red], [o + 20, -40, o + 20, 40, style(S.bikeGreen)], [o + 5, 0, o + 29, 0, style(S.stencil, W.only)], [o, 0, o + 60, 0, style(S.laneWear, 20)],
+        [o + 34, -30, o + 34, 30, style(S.stopBar)], [o + 8, 6, o + 50, 6, style(S.repair, 6)], [o + 44, 3, o + 44, 9, style(S.iron, 0)], [o, -8, o + 60, -8, 1], [o + 20, 20, o + 20, -20, 5]]
+      // (Wear is keyed on the place: the two lie a whole 2048 cells apart, where it repeats.)
+      const heap = x; for (const r of pile(heap)) seg(...r)
+      for (const r of pile(heap + 2048).reverse()) seg(...r)
+      for (let j = 0; j < 40; j++) for (const o of [0, 2048]) probe(`heap ${o} ${j}`, heap + o + 2 + (j * 17) % 56, -14 + (j * 11) % 29)
+      x += 200
+      // Every stencil, going each of four ways: a 23 x 24 picture of it, the driver's right to the right and his way up.
+      const ways = [[1, 0], [0, -1], [-1, 0], [0, 1]], size = { bicycle: 11 }
+      for (const [w, code] of Object.entries(W)) for (const [k, [ux, uz]] of ways.entries()) {
+        const ox = x + k * 100, oz = code * 100
+        seg(ox, oz, ox + ux * 24, oz + uz * 24, style(S.stencil, code))
+        if (k === 0 || code === W.only || code >= W.left) for (let v = 0; v < 24; v++) for (let h = 0; h < 24; h++)
+          probe(`${w} ${k} ${h} ${v}`, ox + ux * (v + 0.5) - uz * (h - 11.5), oz + uz * (v + 0.5) + ux * (h - 11.5))
+        if (k === 0) { probe(`${w} beside`, ox + 12, oz + (size[w] ?? 23) / 2 + 1.2); probe(`${w} past`, ox + 25, oz); probe(`${w} far`, ox + 12, oz, { across: 30 }) }
+      }
+      x += 500
+      // A worn lane, a sound one, and a line: what wheels, oil and beads do.
+      for (const [n, pci] of [['worn', 15], ['sound', 95]]) {
+        seg(x, 0, x + 120, 0, style(S.laneWear, pci)); at[n] = x
+        for (let j = 0; j < 30; j++) for (const [part, side] of [['rut', 8], ['crown', 4.4], ['other rut', -8]]) probe(`${n} ${part} ${j}`, x + 10 + j * 3, side, { across: 1 })
+        x += 300
+      }
+      seg(x, 0, x + 60, 0, 1); seg(x, 40, x + 60, 40, 7)
+      probe('line', x + 20, 0.1); probe('line thin', x + 20, 0.1, { across: 8 }); probe('rail', x + 20, 47.5, { across: 0.1 })
+      probe('bare', x + 20, 100)
+
+      const code = `const SHADE_CUT: u32 = 0u;
+        const ROAD_UNIT = 1.0;
+        var<private> tally: u32;
+        struct Frame { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }
+        struct MarkLooks { palette: array<vec4f, 64> }
+        var<private> looks: MarkLooks;
+        var<private> g: Frame;
+        @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
+        @group(0) @binding(1) var<storage, read> probes: array<vec4f>;
+      ` + MARKS + `
+        @compute @workgroup_size(64)
+        fn main(@builtin(global_invocation_id) id: vec3u) {
+          if (id.x * 2u < arrayLength(&probes)) {
+            let p = probes[id.x * 2u];
+            let q = probes[id.x * 2u + 1u];
+            looks.palette[2] = vec4f(0.617, 0.617, 0.603, 1.0);
+            looks.palette[59] = vec4f(0.417, 0.417, 0.072, 1.0);
+            g.fog.w = ${X}.0; g.fogTint.a = ${Z}.0; g.sea = 0.0;
+            let rd = vec3f(0.0, -1.0, 0.0);
+            g.pixel = p.w / p.z;
+            // The surface is 6 cells up, as the decks' ceilings above take it.
+            result[id.x * 2u] = marked(vec3f(0.13), vec3f(p.x, 6.0 + p.z, p.y), rd, p.z, q.x > 0.5);
+            result[id.x * 2u + 1u] = vec4f(markFinish.beads, markFinish.lift, markFinish.gloss, markFinish.water);
+          }
+        }`
+      const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'main' } })
+      const from = (data) => { const b = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+      const size32 = probes.length * 32
+      const output = device.createBuffer({ size: size32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const copy = device.createBuffer({ size: size32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const bound = [output, from(new Float32Array(probes.flat())), from(grid(new Int32Array([0x4b52414d, 0, records.length, ...records.flat()]).buffer))]
+      const command = device.createCommandEncoder(), pass = command.beginComputePass()
+      pass.setPipeline(pipeline)
+      pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [0, 1, 6].map((binding, i) => ({ binding, resource: { buffer: bound[i] } })) }))
+      pass.dispatchWorkgroups(Math.ceil(probes.length / 64))
+      pass.end()
+      command.copyBufferToBuffer(output, 0, copy, 0, size32)
+      device.queue.submit([command.finish()])
+      await copy.mapAsync(GPUMapMode.READ)
+      const out = new Float32Array(copy.getMappedRange().slice(0))
+      copy.unmap()
+      const read = (name) => { const i = names.get(name) * 8; const [r, gr, b, lens, beads, lift, gloss, water] = out.subarray(i, i + 8); return { rgb: [r, gr, b], lum: 0.2126 * r + 0.7152 * gr + 0.0722 * b, lens, beads, lift, gloss, water } }
+      const bare = read('bare'), must = (ok, what) => { if (!ok) errors.push(what) }
+      const isBare = (name) => { const r = read(name); return r.rgb.every((c) => Math.abs(c - 0.13) < 1e-5) && r.lens === 0 && r.beads === 0 }
+      must(out.every(Number.isFinite), 'a probe is not a number')
+      must(isBare('bare') && bare.lift === 1 && bare.gloss === 0, 'unmarked road is changed')
+      for (const name of Object.keys(sites)) {
+        must(!isBare(name), `${name} draws nothing`)
+        must(isBare(`${name} rails`), `${name} is drawn on concrete (railsOnly)`)
+        must(read(name).lens === 0, `${name} claims a reflector's lens`)
+        if (half[name]) {
+          must(!isBare(`${name} in`), `${name} is narrower than its contract`)
+          // (A repair's poured seam stands a little proud of its cut.)
+          if (name !== 'repair') for (const edge of ['out', 'past', 'before']) must(isBare(`${name} ${edge}`), `${name} spills ${edge} its rectangle`)
+        }
+      }
+      const red = read('red'), green = read('green')
+      must(red.rgb[0] > red.rgb[1] * 2 && red.rgb[0] < 0.3 && green.rgb[1] > green.rgb[0] * 1.8, `coatings lost their colours: ${red.rgb} / ${green.rgb}`)
+      must(isBare('gap') && !isBare('dash again'), 'the crossing is not 15 cells in every 30')
+      must(read('seam').lum < 0.05 && read('seam').gloss > 0.8 && read('repair').lum < 0.08, 'a repair is not dark inside a darker, glossier seam')
+      must(read('drain').beads === 0 && read('manhole').beads === 0 && isBare('rim') && read('manhole').lum < 0.1, 'iron is bright, beaded or wider than its 70 cm')
+      must(read('stop').beads > 0.95 && read('stop').lum > 0.4 && red.beads < 0.4 && red.beads > 0.02, 'beads: a stop bar returns most, a coating little')
+      const [j0, j1] = [read('joint'), read('joint middle')].map((r) => r.rgb[0] - r.rgb[1])
+      must(Math.abs(j0 - j1) < 0.15 * j1, `a joint shows: ${j0} against ${j1}`)
+      for (const name of names.keys()) if (name.startsWith('deck ')) must(isBare(name), `${name} paints a deck over its street`)
+      must(!isBare('under deck'), 'a street far under its deck lost its coating')
+      for (let j = 0; j < 40; j++) {
+        const a = read(`heap 0 ${j}`), b = read(`heap 2048 ${j}`)
+        must(a.rgb.every((c, i) => Math.abs(c - b.rgb[i]) < 2e-3) && Math.abs(a.beads - b.beads) < 5e-3 && Math.abs(a.gloss - b.gloss) < 5e-3, `records in another order draw another road at ${j}: ${a.rgb} / ${b.rgb}`)
+      }
+      // Stencils as pictures: where the ink lies says which letter, which way round and which way up.
+      const picture = (w, k = 0) => Array.from({ length: 24 }, (_, v) => Array.from({ length: 24 }, (_, h) => Math.min(Math.max((read(`${w} ${k} ${h} ${v}`).lum - 0.13) / 0.45, 0), 1)))
+      const ink = (pic, h0, h1, v0, v1) => { let n = 0, all = 0; for (let v = v0; v < v1; v++) for (let h = h0; h < h1; h++) { n += pic[v][h]; all++ } return n / all }
+      for (const w of Object.keys(W)) {
+        const all = ink(picture(w), 0, 24, 0, 24), far = read(`${w} far`)
+        must(all > 0.07 && all < 0.6, `${w} covers ${all.toFixed(2)} of its box`)
+        must(isBare(`${w} past`) && isBare(`${w} beside`), `${w} runs outside its box`)
+        must(far.lum > 0.135 && far.lum < 0.45, `${w} far off is ${far.lum}, not its share of the pixel`)
+      }
+      const bus = picture('bus'), only = picture('only'), taxi = picture('taxi')
+      must(ink(bus, 0, 2, 4, 20) > 0.6 && ink(bus, 22, 24, 13, 19) < 0.35 && ink(bus, 9, 14, 20, 24) < 0.6 * ink(bus, 9, 14, 0, 3), 'BUS is mirrored or upside down')
+      must(ink(only, 12, 16, 0, 2) > 1.5 * ink(only, 12, 16, 22, 24) && ink(only, 18, 24, 22, 24) > ink(only, 18, 24, 0, 2), 'ONLY is mirrored or upside down')
+      must(ink(taxi, 0, 5, 22, 24) > 1.8 * ink(taxi, 0, 5, 0, 2) && ink(taxi, 20, 22, 6, 18) > 0.3, 'TAXI is mirrored or upside down')
+      const left = picture('left'), right = picture('right'), on = picture('straight')
+      must(ink(left, 4, 9, 14, 22) > 0.3 && ink(left, 4, 9, 0, 10) < 0.02 && ink(left, 17, 24, 0, 24) < 0.02, 'the left arrow does not point left')
+      must(ink(right, 15, 20, 14, 22) > 0.3 && ink(right, 15, 20, 0, 10) < 0.02 && ink(right, 0, 7, 0, 24) < 0.02, 'the right arrow does not point right')
+      must(ink(on, 7, 17, 15, 17) > 1.5 * ink(on, 7, 17, 2, 12) && ink(on, 7, 17, 22, 24) < 0.25, 'the arrow on does not point on')
+      const wheels = picture('bicycle')
+      must(ink(wheels, 6, 18, 0, 8) > 1.3 * ink(wheels, 6, 18, 16, 24), 'the bicycle stands on its rider')
+      for (const w of ['only', 'left', 'right']) for (let k = 1; k < 4; k++) {
+        const a = picture(w), b = picture(w, k)
+        let off = 0
+        for (let v = 0; v < 24; v++) for (let h = 0; h < 24; h++) off = Math.max(off, Math.abs(a[v][h] - b[v][h]))
+        must(off < 0.4, `${w} turned ${k * 90} degrees reads otherwise (${off.toFixed(2)})`)
+      }
+      const mean = (name, f) => Array.from({ length: 30 }, (_, j) => f(read(`${name} ${j}`))).reduce((a, b) => a + b) / 30
+      for (const part of ['rut', 'other rut']) {
+        must(mean(`worn ${part}`, (r) => r.lum) < 0.92 * mean('worn crown', (r) => r.lum), `a worn lane's ${part} does not show`)
+        must(mean(`worn ${part}`, (r) => r.water) > 0.5 && mean(`worn ${part}`, (r) => r.gloss) > 0.25, `a worn lane's ${part} neither polishes nor holds water`)
+      }
+      const depth = (n) => 1 - mean(`${n} rut`, (r) => r.lum) / mean(`${n} crown`, (r) => r.lum)
+      must(depth('worn') > 1.5 * depth('sound') && mean('sound crown', (r) => r.lum) < mean('worn crown', (r) => r.lum), 'condition does not age a lane')
+      // A line a tenth of a pixel wide still returns its own share of a headlight, no more; steel returns none.
+      const line = read('line'), thin = read('line thin'), share = (thin.lum * thin.beads) / (line.lum * line.beads)
+      must(line.beads > 0.95 && share > 0.1 && share < 0.16, `a thin line returns ${share.toFixed(3)} of a full one, not its eighth`)
+      must(read('rail').lum > 0.2 && read('rail').beads === 0, 'rails return headlights like paint')
+      return errors
+    }
+
     const { device } = await openGpu()
     try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
@@ -234,6 +411,7 @@ try {
           errors.push('raised reflector lenses must be distinct from their housing and lane paint')
       }
       copy.unmap()
+      const street = await streetReadback(device)
       const reports = await Promise.race([
         Promise.all(Object.entries(snippets).map(async ([label, code]) => {
           device.pushErrorScope('validation')
@@ -246,7 +424,7 @@ try {
         })),
         device.lost.then(({ reason, message }) => { throw new Error(`WebGPU device lost (${reason}): ${message}`) }),
       ])
-      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }]
+      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }, { label: 'Street coatings, stencils, lane wear, repairs and iron readback', errors: street }]
     } finally {
       device.destroy()
     }

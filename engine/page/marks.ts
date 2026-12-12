@@ -8,13 +8,15 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
+
 /**
- * A style's low four bits (sf/marks.mjs STYLE), its colour in the next two (0 white, 1 yellow, 2 rainbow), and from bit
+ * A style's low four bits (sf/marks.mjs STYLE; 8 to 15 are road-markings.ts ROAD_STYLES, whose top byte is their payload), its colour in the next two (0 white, 1 yellow, 2 rainbow), and from bit
  * 8 its ceiling: the top of the lowest deck over it, plus one (0: none). A surface at that height less CEILING_CLEAR
  * or over it is a deck's, and the street's mark is not drawn on it (#712: the streets under the Bay Bridge's approach
  * painted its deck).
  */
-export const STYLES = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7 } as const
+export const STYLES = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7, ...ROAD_STYLES } as const
 
 /** Where a style's ceiling begins (bit), and how far under it a surface must be for the mark to be drawn on it (cells). */
 export const CEILING_SHIFT = 8, CEILING_CLEAR = 5
@@ -25,7 +27,7 @@ const SHIFT = 8
 const WEAR_WRAP = 2047
 /** Whether a square's segments are walked a second time, for crossings, only where its lines run askew (#704, `marked` below): `?markcross=0` walks them always, as before. */
 const MARK_CROSSINGS_LAZY = new URLSearchParams(globalThis.location?.search ?? '').get('markcross') !== '0'
-/** How far from its segment a mark reaches (a crossing's bars, 1.5 m) and a little over for a footprint's width. */
+/** How far from its segment a mark reaches (a repair's half-width, 2 m at most) and a little over for a footprint's width. */
 const REACH = 24
 
 /**
@@ -71,12 +73,17 @@ export function grid(bytes: ArrayBuffer): Uint32Array<ArrayBuffer> | null {
 }
 
 /**
- * Marked asphalt at ray distance `t`. RGB carries its colour and alpha the area of raised reflector lens.
+ * Marked asphalt at ray distance `t`. RGB carries its colour and alpha the area of raised reflector lens; `markFinish`
+ * (road-markings.ts) carries what else its shading needs. What each layer covers is added up over the square's segments
+ * and laid once, from the binder up (lane wear, repairs, coatings, paint, rails, iron, reflectors), so the order the
+ * records come in never shows, and two pieces of one line meet with no seam.
  * Every position is whole cells (the march's corner near the eye and the cell `ro` is in) and a small remainder, so a
  * line keeps its edge to the millimetre half a megametre from the frame's origin, where a float steps by 6 mm.
  */
 export const MARKS = /* wgsl */ `
 @group(0) @binding(6) var<storage, read> marks: array<u32>;
+${ROAD_MARKINGS}
+var<private> markFinish: MarkFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0);
 // The share of [lo, hi] a box of half-width w round x covers.
 fn markBand(x: f32, lo: f32, hi: f32, w: f32) -> f32 { return clamp((min(hi, x + w) - max(lo, x - w)) / (2.0 * w), 0.0, 1.0); }
 // The same for a band either side of a line, lo to hi from it.
@@ -98,27 +105,46 @@ fn markWear(at: vec2i, fr: vec2f, across: f32) -> f32 {
   let l = (vec2f(c & vec2i(3)) + fr) * 0.25;
   let u = l * l * (3.0 - 2.0 * l);
   let patches = mix(mix(markHash(i), markHash(vec2i(j.x, i.y)), u.x), mix(markHash(vec2i(i.x, j.y)), markHash(j), u.x), u.y);
-  let chips = markHash(c * 5 + vec2i(floor(fr * 5.0)));
+  // Chips are round and 2 cm across, on a lattice turned off the world's grid so they never line up with it.
+  var chips = 0.0;
+  let close = 1.0 - smoothstep(0.05, 0.18, across);
+  if (close > 0.0) {
+    let g0 = vec2f(c) + fr;
+    let uv = vec2f(dot(g0, vec2f(4.0, 3.0)), dot(g0, vec2f(-3.0, 4.0)));
+    let chip = markHash(vec2i(floor(uv)) + vec2i(0, 32768));
+    let turn = fract(uv) - 0.5 + (vec2f(fract(chip * 61.0), fract(chip * 977.0)) - 0.5) * 0.5;
+    chips = smoothstep(0.80 - 0.30 * patches, 1.0, chip) * (1.0 - smoothstep(0.03, 0.17 + across, dot(turn, turn)));
+  }
   let flecks = markHash(c + vec2i(4096, 0));
   let worn = 0.07 + 0.03 * (patches - 0.5) * clamp((3.0 - across) / 2.0, 0.0, 1.0)
     + 0.09 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0)
-    + 0.40 * smoothstep(0.79, 1.0, chips) * (1.0 - smoothstep(0.05, 0.18, across));
+    + 0.75 * chips * close;
   return 1.0 - worn;
+}
+// How much a lane's tyres run over a point this far from its middle: two paths, each the width drivers wander over.
+fn markRolled(d: f32, w: f32) -> f32 {
+  let off = abs(d) - ${ROAD_RUT}.0;
+  let spread = 7.5 + w * w;
+  return exp(-off * off / spread) * sqrt(7.5 / spread);
 }
 // How much of the run to x falls on the first \`on\` of each \`period\`, and the share of [x - w, x + w] that does.
 fn markOn(x: f32, period: f32, on: f32) -> f32 { let n = floor(x / period); return n * on + clamp(x - n * period, 0.0, on); }
 fn markPeriodic(x: f32, period: f32, on: f32, w: f32) -> f32 { return clamp((markOn(x + w, period, on) - markOn(x - w, period, on)) / (2.0 * w), 0.0, 1.0); }
+fn markLum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+// A paint and the light its beads return: share of a fully beaded line's.
+fn markBeaded(paint: vec3f, share: f32) -> vec4f { return vec4f(paint, markLum(paint) * share); }
 // The bands of a line drawn round its nearest segment, d from it with a footprint w across: white, yellow, a cable car's
 // rails, a streetcar's. Rails: the worn top of each rail 6 cm wide, the groove inside it 3 cm, 1067 mm between their
 // inner faces for a cable car with the cable's slot between them (2 cm, in steel lips), 1435 mm for a streetcar. Steel
 // worn bright where wheels run, the groove and the slot dark with the road's grime.
-fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
-  let steel = vec3f(0.26, 0.26, 0.27);
-  let dark = vec3f(0.03, 0.028, 0.026);
+// The fourth number is the light its beads return, which steel has none of.
+fn markLines(col: vec4f, slot: u32, d: f32, w: f32, wear: f32) -> vec4f {
+  let steel = vec4f(0.26, 0.26, 0.27, 0.0);
+  let dark = vec4f(0.03, 0.028, 0.026, 0.0);
   var c = col;
   switch slot {
-    case 0u: { c = mix(c, looks.palette[2].rgb, markBoth(d, 0.0, 0.5, w) * wear); }
-    case 1u: { c = mix(c, looks.palette[59].rgb, markBoth(d, 0.5, 1.5, w) * wear); }
+    case 0u: { c = mix(c, markBeaded(looks.palette[2].rgb, 1.0), markBoth(d, 0.0, 0.5, w) * wear); }
+    case 1u: { c = mix(c, markBeaded(looks.palette[59].rgb, 1.0), markBoth(d, 0.5, 1.5, w) * wear); }
     case 2u: {
       c = mix(c, steel, markBoth(d, 0.1, 0.4, w) + markBoth(d, 5.335, 5.935, w));
       c = mix(c, dark, markBoth(d, 0.0, 0.1, w) + markBoth(d, 5.035, 5.335, w));
@@ -136,6 +162,7 @@ fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
 fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool) -> vec4f {
+  markFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0);
   let ro = eye / ROAD_UNIT;
   let t = distanceToHit / ROAD_UNIT;
   let nx = marks[2];
@@ -164,7 +191,23 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   let yellow = looks.palette[59].rgb;
   // Paint is worn the same at this spot whichever line it belongs to (rails are steel and are not).
   let wear = markWear(at, p - floor(p), across);
-  var c = col;
+  let reach = ${REACH}.0 + 0.5 * along;
+  // What each layer covers: red and green coating (and how much of it wheels run over), white, yellow and rainbow paint.
+  var red = 0.0;
+  var green = 0.0;
+  var rolled = 0.0;
+  var inkWhite = 0.0;
+  var inkYellow = 0.0;
+  var inkBow = 0.0;
+  var bowPaint = vec3f(0.0);
+  // The nearest lane's middle (how far off, to which side, its condition), the deepest a point is inside a repair, and iron.
+  var laneOff = 1e9;
+  var laneSide = 0.0;
+  var lanePci = 100.0;
+  var laneWide = 1.0;
+  var cutIn = -1e9;
+  var cutWide = 1.0;
+  var iron = vec4f(0.0);
   var reflector = 0.0;
   var rim = 0.0;
   var lens = 0.0;
@@ -186,9 +229,11 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   for (var i = first; i < last; i++) {
     if ((SHADE_CUT & 16384u) != 0u) { tally += 1u; }
     let s = segs + marks[marks[5] + i] * 5u;
+    let style = marks[s + 4u];
+    let kind = style & 15u;
+    if (railsOnly && kind != 6u && kind != 7u) { continue; }
     let a = vec2f(vec2i(i32(marks[s]), i32(marks[s + 1u])) - oi);
     let b = vec2f(vec2i(i32(marks[s + 2u]), i32(marks[s + 3u])) - oi);
-    let style = marks[s + 4u];
     let ceiling = (style >> ${CEILING_SHIFT}u) & 0xffffu;
     if (ceiling != 0u && wy >= f32(ceiling) - ${1 + CEILING_CLEAR}.0) { continue; }
     let d = b - a;
@@ -198,12 +243,12 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     let r = p - a;
     let tt = dot(r, u);
     let side = r.x * u.y - r.y * u.x;
+    // Nothing reaches further than this (\`REACH\`), so a square's other records cost no more.
+    if (abs(side) > reach || tt < -reach || tt > l + reach) { continue; }
     // The footprint's half-width across the segment and along it.
     let q = vec2f(-u.y, u.x);
     let wq = max(0.5 * length(vec2f(along * dot(q, v), across * (q.x * v.y - q.y * v.x))), 0.01);
     let wu = max(0.5 * length(vec2f(along * dot(u, v), across * (u.x * v.y - u.y * v.x))), 0.01);
-    let kind = style & 15u;
-    if (railsOnly && kind != 6u && kind != 7u) { continue; }
     // Raised buttons sit in the dash gap or between the two yellows.
     // Filter both axes on the same footprint as the paint. The dark edge
     // and inset return stay attached to the segment through camera motion.
@@ -222,7 +267,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       track = max(track, taper * (1.0 - smoothstep(0.4, 3.0, rut)));
     }
     let colour = (style >> 4u) & 3u;
-    var paint = select(white, yellow, colour == 1u);
+    let payload = style >> ${ROAD_PAYLOAD_SHIFT}u;
     var cover = 0.0;
     switch kind {
       // A dash of 3 m in every 9 m, 10 cm wide.
@@ -233,11 +278,39 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         if (colour == 2u) {
           let bar = min(u32(max(floor(((tt - 2.0) / max(l - 4.0, 12.0)) * 6.0), 0.0)), 5u);
           let bow = array<vec3f, 6>(vec3f(0.62, 0.03, 0.03), vec3f(0.8, 0.25, 0.02), vec3f(0.85, 0.66, 0.05), vec3f(0.05, 0.4, 0.08), vec3f(0.03, 0.12, 0.55), vec3f(0.3, 0.04, 0.4));
-          paint = bow[bar];
+          bowPaint = select(bowPaint, bow[bar], cover > inkBow);
         }
       }
       // Two lines either side of the crossing.
       case 5u: { cover = markBoth(side, 13.0, 15.0, wq) * markBand(tt, 0.0, l, wu); }
+      case ${ROAD_STYLES.transitRed}u: {
+        let on = markBand(side, ${-ROAD_WIDTHS.transitRed / 2}.0, ${ROAD_WIDTHS.transitRed / 2}.0, wq) * markBand(tt, 0.0, l, wu);
+        red += on;
+        rolled = max(rolled, on * markRolled(side, wq));
+      }
+      case ${ROAD_STYLES.bikeGreen}u: { green += markBand(side, ${-ROAD_WIDTHS.bikeGreen / 2}, ${ROAD_WIDTHS.bikeGreen / 2}, wq) * markBand(tt, 0.0, l, wu); }
+      // Through a junction: 1.5 m of green in every 3 m.
+      case ${ROAD_STYLES.bikeCrossing}u: { green += markBand(side, ${-ROAD_WIDTHS.bikeGreen / 2}, ${ROAD_WIDTHS.bikeGreen / 2}, wq) * markBand(tt, 0.0, l, wu) * markPeriodic(tt, 30.0, 15.0, wu); }
+      case ${ROAD_STYLES.stopBar}u: { cover = markBand(side, ${-ROAD_WIDTHS.stopBar / 2}, ${ROAD_WIDTHS.stopBar / 2}, wq) * markBand(tt, 0.0, l, wu); }
+      // (\`side\` is to the driver's left.)
+      case ${ROAD_STYLES.stencil}u: { if (abs(side) < ${ROAD_WIDTHS.stencil / 2} + wq && tt > -wu && tt < l + wu) { cover = markStencil(payload, -side, tt, l, wq, wu); } }
+      case ${ROAD_STYLES.laneWear}u: {
+        // Wheels do not stop at a record's end: its wear runs on for a metre, fading, and the next piece's takes over.
+        let past = max(max(-tt, tt - l), 0.0);
+        let off = abs(side) + past;
+        if (abs(side) < ${ROAD_WIDTHS.laneWear / 2} + wq && past < 12.0 && off < laneOff) {
+          laneOff = off; laneSide = side; laneWide = wq; lanePci = clamp(f32(payload), 0.0, 100.0);
+        }
+      }
+      case ${ROAD_STYLES.repair}u: {
+        let across = min(f32(payload), 20.0) - abs(side);
+        let ends = min(tt, l - tt);
+        if (min(across, ends) > cutIn) { cutIn = min(across, ends); cutWide = select(wu, wq, across < ends); }
+      }
+      case ${ROAD_STYLES.iron}u: {
+        let let_in = markIron(payload, -side, tt, l, wq, wu);
+        if (let_in.a > iron.a) { iron = let_in; }
+      }
       default: {
         var slot = -1;
         if (kind == 1u) { slot = 0; } else if (kind == 3u) { slot = 1; } else if (kind == 6u) { slot = 2; } else if (kind == 7u) { slot = 3; }
@@ -250,7 +323,9 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         }
       }
     }
-    c = mix(c, paint, cover * wear);
+    if (colour == 2u && kind == 4u) { inkBow = max(inkBow, cover); }
+    else if (colour == 1u && kind < ${ROAD_STYLES.transitRed}u) { inkYellow += cover; }
+    else { inkWhite += cover; }
   }
   if (min(min(near[0], near[1]), min(near[2], near[3])) < 12.0 && (askew != 0u || !MARK_CROSSINGS_LAZY)) {
     for (var i = first; i < last; i++) {
@@ -276,12 +351,84 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       if (dist < cross[slot]) { cross[slot] = dist; crossWide[slot] = max(0.5 * length(vec2f(along * dot(vec2f(-u.y, u.x), v), across * (-u.y * v.y - u.x * v.x))), 0.01); }
     }
   }
+  // The road itself: old binder goes pale and stony, new stays black; tyres polish two paths a lane, which wear, dip and
+  // at last craze, and oil drips between them. A mark's own rut stands in where no lane says where its wheels run.
+  let fr = p - floor(p);
+  let coated = min(red, 1.0) + min(green, 1.0) > 0.0;
+  let lane = laneOff < 1e8 && cutIn < 1.0;
+  var blot = 0.5;
+  if (coated || lane) { blot = mix(0.5, markField(at, fr, 4u), clamp((12.0 - across) / 8.0, 0.0, 1.0)); }
+  var tone = 1.0 - 0.19 * track * (1.0 - smoothstep(1.0, 5.0, across));
+  var rut = 0.0;
+  var age = 0.0;
+  var tar = 0.0;
+  if (lane) {
+    let held = 1.0 - smoothstep(0.0, 12.0, laneOff - abs(laneSide));
+    age = 1.0 - lanePci * 0.01;
+    rut = markRolled(laneSide, laneWide) * held * (0.8 + 0.4 * blot);
+    let drip = exp(-laneSide * laneSide / (7.0 + laneWide * laneWide)) * held;
+    tone = 1.0 + held * (0.10 * age - 0.20 * smoothstep(0.6, 0.95, 1.0 - age));
+    tone *= (1.0 - rut * (0.07 + 0.15 * age)) * (1.0 - drip * (0.06 + 0.06 * blot));
+    let broken = held * (1.0 - smoothstep(0.35, 0.8, 1.0 - age));
+    if (broken > 0.0) {
+      let spot = markField(at, fr, 6u);
+      // Poured crack seal wanders along the lane's two edges and goes off and on.
+      // Each edge reads its own stretch of the noise, so the two never wander together.
+      let hand = markField(at + select(vec2i(0), vec2i(701, 389), laneSide > 0.0), fr, 5u);
+      let snake = markBoth(abs(laneSide) - 13.2 - 4.4 * (hand - 0.5), 0.0, 0.16 + 0.16 * blot, laneWide);
+      tar = snake * smoothstep(0.50, 0.56, mix(spot, hand, 0.5)) * smoothstep(0.1, 0.4, broken);
+      // Crazing where a tired wheel path gave way: blocks near, their mean dirt once a pixel is wider than a crack.
+      let gone = clamp(rut, 0.0, 1.0) * smoothstep(0.35, 0.9, broken) * smoothstep(0.35, 0.6, 1.0 - spot);
+      if (gone > 0.01) {
+        let fine = 1.0 - smoothstep(0.12, 0.35, across);
+        var crack = 0.0;
+        if (fine > 0.0) { crack = 1.0 - smoothstep(0.02, 0.08 + across, markCraze(at, fr)); }
+        tone *= 1.0 - gone * mix(0.10, (0.30 + 0.35 * blot) * crack, fine);
+      }
+    }
+  }
+  var c = vec4f(col * tone, 0.0);
+  // skin: a roughness times its weight, the weight, and the share of it that is dark coating.
+  let polish = clamp(rut, 0.0, 1.0) * (0.12 + 0.34 * age);
+  var skin = vec3f(0.62 * polish, polish, 0.0);
+  if (cutIn > -1.0 - cutWide) {
+    // A trench filled with new black top, hand-poured tar along its saw cuts.
+    let hand = cutIn + 0.5 * (markField(at, fr, 2u) - 0.5) * (1.0 - smoothstep(0.2, 0.8, across));
+    let inside = markBand(cutIn, 0.0, 1e6, cutWide);
+    c = mix(c, vec4f(col * vec3f(0.50, 0.49, 0.50), 0.0), inside);
+    skin = mix(skin, vec3f(0.0), inside);
+    rut *= 1.0 - inside;
+    tar = max(tar, markBoth(hand, 0.0, 0.36, cutWide));
+  }
+  c = mix(c, vec4f(0.017, 0.017, 0.019, 0.0), tar * 0.92);
+  skin = mix(skin, vec3f(0.36, 1.0, 0.0), tar * 0.92);
+  if (coated) {
+    // Coating is thin: tyres take it off the stones in their paths first, in blots, and leave rubber on what holds.
+    let thin = rolled * (0.14 + 0.50 * smoothstep(0.25, 0.75, blot)) + 0.16 * smoothstep(0.5, 0.85, blot);
+    let keep = wear * (1.0 - thin);
+    let aged = (0.86 + 0.28 * blot) * (1.0 - 0.16 * rolled);
+    c = mix(c, markBeaded(vec3f(0.218, 0.038, 0.030) * aged, 0.22), min(red, 1.0) * keep);
+    skin = mix(skin, vec3f(0.76, 1.0, 1.0), min(red, 1.0) * keep);
+    c = mix(c, markBeaded(vec3f(0.045, 0.172, 0.080) * aged, 0.32), min(green, 1.0) * keep);
+    skin = mix(skin, vec3f(0.72, 1.0, 1.0), min(green, 1.0) * keep);
+  }
+  // Thick paint wears and loses its beads where wheels cross it.
+  let hard = wear * (1.0 - clamp(rut, 0.0, 1.0) * (0.06 + 0.24 * blot * age));
+  let beaded = 1.0 - 0.4 * clamp(rut, 0.0, 1.0);
+  c = mix(c, markBeaded(yellow, beaded), min(inkYellow, 1.0) * hard);
+  c = mix(c, markBeaded(bowPaint, 0.4 * beaded), inkBow * hard);
+  c = mix(c, markBeaded(white, beaded), min(inkWhite, 1.0) * hard);
+  skin = mix(skin, vec3f(0.66, 1.0, 0.0), clamp(inkYellow + inkBow + inkWhite, 0.0, 1.0) * hard);
   for (var k = 0u; k < 4u; k++) {
     c = markLines(c, k, near[k], wide[k], wear);
     if (cross[k] < 12.0) { c = markLines(c, k, cross[k], crossWide[k], wear); }
   }
-  let binder = c * (1.0 - 0.19 * track * (1.0 - smoothstep(1.0, 5.0, across)));
-  let edge = mix(binder, vec3f(0.028, 0.023, 0.021), rim);
+  c = mix(c, vec4f(iron.rgb, 0.0), iron.a);
+  skin = mix(skin, vec3f(0.42, 1.0, 0.0), iron.a);
+  let lum = max(markLum(c.rgb), 0.01);
+  markFinish = MarkFinish(clamp(c.a / lum, 0.0, 1.0), mix(1.0 / max(tone, 0.3), max(0.45 / lum, 1.0), skin.z), skin.x / max(skin.y, 1e-3), skin.y,
+    clamp(rut, 0.0, 1.0) * (0.4 + 0.6 * age) * (1.0 - iron.a) * (1.0 - clamp(inkWhite + inkYellow, 0.0, 1.0)));
+  let edge = mix(c.rgb, vec3f(0.028, 0.023, 0.021), rim);
   let housing = mix(edge, vec3f(0.54, 0.29, 0.045), reflector);
   return vec4f(mix(housing, vec3f(1.0, 0.78, 0.36), lens), lens);
 }
