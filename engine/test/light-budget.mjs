@@ -93,6 +93,21 @@ const { createLocalLights, LIGHT_CAR } = await import('../page/lights.ts')
 const lights = createLocalLights(device)
 await lights.initClustered()
 const view = { eye: [0, 50, 0], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.6 }
+await ok('only live mesh lamps supply a reflected head, at the original glass height', () => {
+  const draw = (positions, mesh) => {
+    lights.beginFrame(view, 0, 0, 0, 'high', 1, 0.8)
+    lights.addStreetLamps(positions, undefined, 1, mesh)
+    lights.finishFrame()
+    return last(/^local lights$/).bytes
+  }
+  const lamp = [-25, 84.2, 350]
+  // A light occupies four vec4s. Its pool starts below the lens.
+  const head = new Float32Array(draw(lamp, true)).slice(-16)
+  assert.ok(head[14] < 0 && Math.abs(head[1] - head[14] - lamp[1]) < 0.001)
+  assert.equal(new Uint32Array(draw([], true))[4], 0, 'the fallen lamp still reflects')
+  assert.equal(new Float32Array(draw(lamp, false)).at(-2), 0, 'the voxel lens would reflect twice')
+})
+
 /**
  * A night street as a race sees it: 80 lamps every 9.5 m along both sides of the 380 m of road ahead, 40 off to the side
  * behind a block, and the player's car. Returns the clustered lights staged (their positions, in staged order).

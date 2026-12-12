@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { within } from '../page/outline.ts'
 import { createFurniture, furnitureView, LAMP, openFurniture, POLE, rotate, setFurnitureView, sparksView, STOP } from '../page/street-furniture.ts'
-import { furnitureMesh, insulator, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
+import { furnitureMesh, insulator, LAMP_LIGHT, MATTER, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
 import { bladesAt, createStreetNames, signName } from '../page/street-names.ts'
 import { read as readTold } from '../page/told.ts'
 import { tieWires } from '../page/wire-ties.ts'
@@ -707,6 +707,25 @@ test('what the core says of a fall is read as it was written', () => {
   const buffer = new ArrayBuffer(10 * 4), u = new Uint32Array(buffer), i = new Int32Array(buffer), x = new Float32Array(buffer)
   u[0] = 18; u[1] = 8; u[2] = 42; u[3] = LAMP; i[4] = -5; i[5] = 100; i[6] = 2000; x[7] = -1; x[8] = 0; u[9] = 1
   assert.deepEqual(readTold(u).felled, [{ id: 42, what: LAMP, at: [-5, 100, 2000], toward: [-1, 0], how: 1 }])
+})
+
+test('the lamp glass exposes light along and across the road, including the distant mesh', () => {
+  const { words, ranges } = furnitureMesh(), bits = new Uint32Array(words.buffer)
+  for (const [first, count] of ranges.lamp) {
+    // A flush underside vanishes behind the rim at street level. Project
+    // the actual light-emitting triangles edge-on from all four directions.
+    const sides = new Set()
+    for (let i = first; i < first + count; i += 3) {
+      const at = i * VERTEX_WORDS
+      if (((bits[at + 6] >>> 8) & 255) !== MATTER.lens) continue
+      const edge = (j, axis) => words[at + j * VERTEX_WORDS + axis] - words[at + axis]
+      for (const axis of [0, 2]) {
+        const area = edge(1, axis) * edge(2, 1) - edge(1, 1) * edge(2, axis)
+        if (Math.abs(area) > 1e-5) sides.add(`${axis}/${Math.sign(area)}`)
+      }
+    }
+    assert.equal(sides.size, 4, 'light disappears at a grazing angle')
+  }
 })
 
 test('every face of every mesh looks the way its light falls', () => {

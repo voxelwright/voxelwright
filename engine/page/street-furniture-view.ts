@@ -8,7 +8,7 @@ import { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { LAMP, POLE, rotate, STOP, times, type Fallen, type Furniture, type Thing } from './street-furniture.ts'
-import { armDrop, BLADES_AT, furnitureMesh, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
+import { armDrop, BLADES_AT, furnitureMesh, LAMP_LIGHT, LENS_DEPTH, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
 import type { Blade } from './street-names.ts'
 
 /** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number). */
@@ -103,6 +103,11 @@ fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.x
   let mid = turned(in.turn, p) + in.foot.xyz + u.shift;
   let away = max(distance(mid, u.eye), 1.0);
   if (in.radius > 0.0) { p += n * max(away * u.pixel * 0.62 - in.radius, 0.0); }
+  // Keep the lit aperture at least a pixel deep, as for the pole. The
+  // upper edge stays attached to the housing even as a broken head turns.
+  if (mat == ${MATTER.lens}u && p.y < ${LAMP_LIGHT[1]}) {
+    p.y -= in.footWas.w * max(away * u.pixel * 1.8 - ${LENS_DEPTH}, 0.0);
+  }
   // What this one has not: its plaque, its transformer.
   let flags = u32(in.how.y + 0.5);
   if ((mat == ${MATTER.plaque}u && (flags & 1u) == 0u) || (mat == ${MATTER.can}u && (flags & 2u) == 0u)) { p = vec3f(0.0, -4.0, 0.0); }
@@ -217,12 +222,14 @@ fn lit(in: Out) -> vec4f {
     albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.34))) * vec3f(1.12, 1.06, 0.98), 0.45 * grain(vec2f(around * 1.7 + in.how.w * 23.0, in.own.y * 0.06)));
     albedo = mix(albedo, albedo * vec3f(0.62, 0.56, 0.5), smoothstep(14.0, 2.0, in.own.y) * 0.5);
   } else if (mat == ${MATTER.lens}u) {
-    // Four rows of LEDs behind a clear glass.
+    // Resolve individual diodes only when several pixels cover each one.
+    // Light in the bevel is diffuse. Its vertices have no LED coordinates.
     let cell = in.uv * vec2f(14.0, 8.0);
     let dot2 = length(fract(cell) - 0.5);
-    let led = mix(0.42, smoothstep(0.34, 0.16, dot2), near);
+    let resolved = select(1.0 - smoothstep(0.04, 0.12, wide), 0.0, all(in.uv == vec2f(0.0)));
+    let led = mix(0.42, smoothstep(0.34, 0.16, dot2), resolved);
     albedo = mix(vec3f(0.33, 0.33, 0.31), vec3f(0.75, 0.62, 0.28), led * 0.8);
-    bright = u.tint * (in.how.z * (2.0 + 15.0 * led));
+    bright = mix(u.tint, vec3f(1.0), 0.45) * (in.how.z * (15.0 + 60.0 * led));
   } else if (metal > 0.3 && in.own.y > -1.0 && mat < ${MATTER.name}u) {
     // Zinc's frost, faint, and the streaks under its joints.
     let spangle = grain(vec2f(around * 5.0, in.own.y * 1.3) + in.how.w * 31.0);

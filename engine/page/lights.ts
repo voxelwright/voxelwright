@@ -65,6 +65,7 @@ const GRID_DIM = 8
 const HEADER_FLOATS = 8 // grid(4) + info(4)
 const CELLS_U32 = (GRID_DIM * GRID_DIM) * 2 // 64 cells * 2 u32 (64-bit mask each) = 128 u32 = 512 bytes
 const LIGHT_FLOATS = 16 // 4 vec4f = 64 bytes per light
+const LAMP_DROP = 1.5 // cells between the lamp glass and the light below its housing
 export const LIGHTS_BYTES = (HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS) * 4
 
 /** Light category codes for fair budget sharing across vehicles, street lamps, and world/FX emitters. */
@@ -133,7 +134,7 @@ export interface LocalLightSink {
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
-  addStreetLamps(lamps: readonly number[], count?: number, night?: number): void
+  addStreetLamps(lamps: readonly number[], count?: number, night?: number, meshHeads?: boolean): void
 }
 
 export interface LocalLights extends LocalLightSink {
@@ -216,7 +217,8 @@ struct LocalLight {
   dirCone: vec4f,
   // rgb: pre-multiplied linear colour/intensity; w: 1 / max(cosInner - cosOuter, 0.001)
   colSpot: vec4f,
-  // x: 1 / (dHalf * dHalf), y: beam focus (0 smooth, 1 shaped dual-lobe headlight), z: shadowable (1 yes), w: specular boost
+  // x: 1 / (dHalf * dHalf), y: beam focus (0 smooth, 1 shaped dual-lobe headlight),
+  // z: shadowable (1 yes, 0 no, negative for an unshadowed lamp below its mesh lens by -z cells), w: specular boost
   shape: vec4f,
 }
 struct LocalLights {
@@ -963,7 +965,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         )
       }
     },
-    addStreetLamps(lamps, count = lamps.length, nightW = 0) {
+    addStreetLamps(lamps, count = lamps.length, nightW = 0, meshHeads = false) {
       if (frameDark <= 0.02 || count < 3) return
       const uniformReach = frameTier.streetReach
       const uniformReach2 = uniformReach * uniformReach
@@ -989,15 +991,15 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const score = (65 / (1 + dist * 0.008)) * inView
         if (d2 <= uniformReach2) {
           pushUniform(
-            lx, ly - 1.5, lz, // just beneath the glowing luminaire hood
+            lx, ly - LAMP_DROP, lz,
             0, -1, 0, cr, cg, cb,
-            215, 82, -0.05, 0.58, 0.0, 0.0, 1.0,
+            215, 82, -0.05, 0.58, 0.0, meshHeads ? -LAMP_DROP : 0, 1.0,
             score, LIGHT_STREET,
           )
         }
         if (hasCluster) {
           pushCluster(
-            lx, ly - 1.5, lz,
+            lx, ly - LAMP_DROP, lz,
             0, -1, 0, cr, cg, cb,
             215, 82, -0.05, 0.58, 0.0, 0.0,
             score, LIGHT_STREET,

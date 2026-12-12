@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
 import { arg, CHROME, has, here, launchChrome, quiet, still, turn } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
+import { startOpening } from '../page/intro/opening.ts'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -430,7 +431,7 @@ function runSelfCheck() {
   if (ANCHORS.length !== 9) throw new Error(`expected 9 anchors, got ${ANCHORS.length}`)
   const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
-    hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
+    hour: 15, rain: 0, scale: 1, giActive: true, mirrorsActive: true, preset: 'high', traffic: false }
   assert.equal(cameras.length, 10)
   const earlier = { pageErrors: [], contributed: true }
   const replacement = { pageErrors: [] }
@@ -441,10 +442,14 @@ function runSelfCheck() {
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
   for (const switched of [true, false]) {
+    const query = new URLSearchParams(buildingQuery('', switched))
+    assert.equal(startOpening(query, undefined, false, true), false, 'opening chase owns the building camera')
+    assert.equal(query.has('shopWindows'), switched)
     checkBuildingPose(cameras[5], { ...state, shopWindows: switched }, switched)
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, shopWindows: !switched }, switched), /shop display/)
   }
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, mirrorsActive: false }), /reflections/)
   for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, pose: { ...state.pose, ...change } }), /fixed High/)
   }
@@ -660,6 +665,11 @@ async function wallSamples(page, cam) {
 }
 
 
+function buildingQuery(style, shopWindows) {
+  // A fresh profile must reach free roam on both sides of a comparison.
+  return ['intro=0', style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&')
+}
+
 function checkBuildingRelease(actual, expected) {
   if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
 }
@@ -670,6 +680,7 @@ function checkBuildingContexts(contexts) {
 }
 
 export function checkBuildingPose(cam, state, shopWindows) {
+  if (!state.mirrorsActive) throw Error(`${cam.name}: High frame drawn without reflections`)
   if (shopWindows !== undefined) {
     assert.equal(state.shopWindows, shopWindows, `${cam.name}: wrong live shop display state`)
   }
@@ -724,7 +735,7 @@ async function runCli() {
   const source = poses ? { commit, snapshot, release, ...(paired && { verification: 'requires checkpoint.json' }) } : {}
   const shopWindows = poses && has('shop-windows')
   const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
-  const queryStr = poses ? [style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&') : arg('query', '')
+  const queryStr = poses ? buildingQuery(style, shopWindows) : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
@@ -966,7 +977,9 @@ async function runCli() {
             pitch: (cam.pitch * Math.PI) / 180,
           })
           e.fov = cam.fov
-          e.realmControls?.sky?.set?.(cam.weather.sky)
+          // Asking twice for rain restarts the glide to 100%. A second write
+          // of the same 80% falls between frames and cannot cancel that glide.
+          if (!building || e.realmControls?.sky?.weather !== cam.weather.sky) e.realmControls?.sky?.set?.(cam.weather.sky)
           e.hour = cam.hour
           e.fog = cam.weather.fog
           e.rain = cam.weather.rain
@@ -1078,7 +1091,7 @@ async function runCli() {
             const sceneAllowsClouds = wantClouds && cloudsEnabled && (e.march?.air?.clouds ?? 1) > 0.01
             const cloudsOk = cloudsReady && (!sceneAllowsClouds || Boolean(e.volClouds.active))
             return giOk && cloudsOk
-          }, needDayClouds, { timeout: 60_000, polling: 250 })
+          }, needDayClouds, { timeout: poses ? 180_000 : 60_000, polling: 250 })
         } catch {
           const state = await page.evaluate((wantClouds) => {
             const e = globalThis.engine
@@ -1097,7 +1110,7 @@ async function runCli() {
           if (state.giEnabled && !state.giActive) inactive.push('giActive')
           if (state.cloudsEnabled && !state.cloudsReady) inactive.push('volCloudsReady')
           else if (state.sceneAllowsClouds && !state.cloudsActive) inactive.push('volCloudsActive')
-          throw new Error(`${cam.name}: deferred pipeline readiness timed out after 60 s (inactive: ${inactive.join(', ') || 'unknown'})`)
+          throw new Error(`${cam.name}: deferred pipeline readiness timed out (inactive: ${inactive.join(', ') || 'unknown'})`)
         }
         // Warm shadow maps at the stream scale before the costly full-size draws.
         if (poses && cam.hour >= 5.5 && cam.hour <= 20.5) await still(page, { sun: true })
@@ -1135,14 +1148,20 @@ async function runCli() {
         // taken without it; at night that reads much brighter than what a player sees (#1117). Where the preset draws it,
         // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
         if (['high', 'ultra'].includes(prefs) && new URLSearchParams(queryStr).get('gi') !== '0') {
-          let gi = false
-          for (let tries = 0; tries < 3 && !gi; tries++) {
-            await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
-            await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 90_000, polling: 500 }).catch(() => null)
-            await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
-            gi = await page.evaluate(() => globalThis.engine?.gi?.active === true)
+          let ready = false
+          const lit = building => {
+            const e = globalThis.engine
+            return e.gi?.active && (!building || e.march.shadeDrawn.mirrors)
           }
-          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 3 tries; the frame records giActive: false`)
+          for (let tries = 0; tries < 3 && !ready; tries++) {
+            await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
+            // On a cold start GI can be active a full shader compile before
+            // the road reflects anything. Settle the variant that draws it.
+            await page.waitForFunction(lit, Boolean(poses), { timeout: 90_000, polling: 500 }).catch(() => null)
+            await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
+            ready = await page.evaluate(lit, Boolean(poses))
+          }
+          if (!ready) console.log(`  warn: ${cam.name}: lighting did not settle after 3 tries`)
         }
 
         // Read actual live render scale / camera / sun map state before capture.
@@ -1176,6 +1195,7 @@ async function runCli() {
             sunSpoiled: e.march?.sun?.spoiled ?? null,
             froxelActive: e.froxelFog?.active ?? false,
             giActive: e.gi?.active ?? false,
+            mirrorsActive: e.march?.shadeDrawn?.mirrors ?? false,
             restirActive: e.restir?.active ?? false,
             volCloudsActive: e.volClouds?.active ?? false,
             taaEnabled: e.taa?.enabled ?? false,
