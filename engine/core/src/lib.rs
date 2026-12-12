@@ -1393,7 +1393,7 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = default, non-zero = Style C.
+/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = previous look, non-zero = Style C (default).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_style(on: i32) {
     bay::style(on != 0);
@@ -6539,16 +6539,17 @@ mod tests {
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
-        bay_style(0);
+        bay_style(1);
         bay_roofs(1);
         bay::clear();
         world_forget();
     }
 
     #[test]
-    fn bay_style_flag_toggles_bumps_gen_and_is_noop() {
+    fn bay_style_defaults_on_and_toggling_bumps_gen() {
+        assert!(bay::is_style_c(), "a fresh core must use Style C");
         bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style must default to false");
+        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
         let gen0 = bay::pack_gen();
         bay_style(1);
         assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
@@ -6557,8 +6558,6 @@ mod tests {
         bay_style(-3);
         assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
         assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
-        bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
     }
 
     #[test]

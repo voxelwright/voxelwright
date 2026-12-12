@@ -39,7 +39,7 @@ thread_local! {
     static CAME: Cell<Option<([i32; 2], [i32; 2], i32)>> = const { Cell::new(None) };
     static HEROES: RefCell<Vec<Hero>> = const { RefCell::new(Vec::new()) };
     static LANDMARKS: Cell<bool> = const { Cell::new(true) };
-    static STYLE_C: Cell<bool> = const { Cell::new(false) };
+    static STYLE_C: Cell<bool> = const { Cell::new(true) };
     static FIT_ROOFS: Cell<bool> = const { Cell::new(true) };
     static MARKS: RefCell<Marks> = RefCell::new(Marks::default());
     static KERBS: RefCell<Kerbs> = RefCell::new(Kerbs::default());
@@ -803,7 +803,7 @@ pub fn landmarks(on: bool) {
     bump_gen();
 }
 
-/// Whether Style C rules are active in this core instance (reload-time flag, #1042): default off.
+/// Whether Style C rules are active in this core instance (reload-time flag, #1435): default on.
 pub fn style(on: bool) {
     STYLE_C.set(on);
     bump_gen();
@@ -12621,6 +12621,7 @@ mod tests {
 
     #[test]
     fn measured_crowns_have_openings_and_keep_the_trunk() {
+        style(false);
         let tint = colour(6, 5);
         let mut c = Column { g: 0, road_top4: None, ground: kind(EARTH, OWN), kerb: 0,
             what: What::Crown { foot: 25, top: 70, lower: None, trunk: None, tint, edge: 0.9 }, fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY };
@@ -12736,6 +12737,7 @@ mod tests {
 
     #[test]
     fn photographs_give_a_house_one_wall_colour_not_a_mosaic() {
+        style(false);
         let (cream, sky, window) = (colour(4, 7), colour(16, 1), colour(16, 6));
         // Mostly cream, windows dark, a few cells of whatever stood before the wall: the house is cream throughout.
         let mut cells = [cream; 30];
@@ -12758,6 +12760,7 @@ mod tests {
 
     #[test]
     fn photographs_as_evidence_name_the_wall_and_the_glass_and_an_unmarked_row_reads_as_before() {
+        style(false);
         let cream = colour(4, 7);
         let cells = [cream; 30];
         // The trim's kind is the row's fourth number; the 16 bits over it are the evidence.
@@ -12937,6 +12940,7 @@ mod tests {
 
     #[test]
     fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
+        style(false);
         // An 8-vertex house with a surveyed 3-sided bay front whose angled facets were left unmarked by erosion.
         let mut ring = [
             [0, 0, 3], [20, 0, 0], [32, -8, 0], [44, 0, 0], [64, 0, 3],
@@ -16809,6 +16813,7 @@ mod tests {
 
     #[test]
     fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing() {
+        style(false);
         let b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
             storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
@@ -16854,6 +16859,7 @@ mod tests {
 
     #[test]
     fn surveyed_bay_windows_get_3d_hood_sill_pilasters_without_double_bay_box() {
+        style(false);
         let b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(10, 8)), trim: kind(PLASTER, WHITE), glass: None,
             storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 3, base: 100,
@@ -16888,6 +16894,7 @@ mod tests {
 
     #[test]
     fn recessed_entry_stoop_carves_alcove_and_steps_without_sidewalk_or_road_intrusion() {
+        style(false);
         let mut bytes = Vec::new();
         let (gw, tw, gstep, tstep) = (33i32, 64i32, 10i32, 5i32);
         for v in [0x3159_4142i32, 0, 0, 320, gstep, gw, 0, 0, tstep, tw, 0, 0, 1, 4, 0, 0] {
@@ -16972,6 +16979,7 @@ mod tests {
 
     #[test]
     fn stepped_roofline_cornice_moulding_preserves_pitched_and_stepped_guards() {
+        style(false);
         let mut b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
             storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 5, base: 100,
@@ -17008,6 +17016,7 @@ mod tests {
 
     #[test]
     fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
+        style(false);
         // 1. Every Victorian front door seed stays high-contrast dark wood (shade 9 or grey 10..=11, never bright yellow-tan).
         for seed in 0..24u32 {
             let dk = victorian_door_kind(seed);
@@ -17475,6 +17484,7 @@ mod tests {
 
     #[test]
     fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
+        style(false);
         let b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(14, 1)), trim: kind(PLASTER, WHITE), glass: None,
             storey: 34, module: 32, home: true, special: 0, ground_floor: 0, seed: 42, base: 500,
