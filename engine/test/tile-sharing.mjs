@@ -76,15 +76,16 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   const url = build => '/page/core.wasm?v=' + build
   globalThis.fetch = async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), { headers: { 'Content-Type': 'application/wasm' } })
   globalThis.Worker = class {
-    postMessage({ id, buf }) {
+    postMessage({ id, buf, style }) {
       if (!buf) return
+      assert.equal(style, true, 'a normal launch cooks Style C tiles')
       cooks++
       queueMicrotask(() => this.onmessage({ data: { id, cooked: Uint8Array.of(66, 65, 89, 67).buffer } }))
     }
     terminate() {}
   }
   WebAssembly.instantiate = async () => ({ exports: {
-    memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_room: () => 0,
+    memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_style(on) { this.style = on }, bay_room: () => 0,
     bay_load() { this.kind = new TextDecoder().decode(new Uint8Array(this.memory.buffer, 0, 4)); return 1 },
   } })
   const channel = Promise.withResolvers()
@@ -93,6 +94,7 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
     const read = async build => {
       const module = await bay.compileCore(url(build))
       const core = await bay.open(url(build), { module })
+      assert.equal(core.style, 1, 'the active core and its replacement both use Style C')
       assert.equal(await bay.need(core, 2600, 5100, 2620, 5120, 1), true)
       return core.kind
     }

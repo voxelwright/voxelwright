@@ -5,7 +5,7 @@
 // (#1082) is checked the same way: the two builds differ by one constant, the WGSL is run against its CPU mirror, and
 // the step cleans the bake's per-cell speckle, settles the road inside worn asphalt's albedo, keeps paint, stays
 // monotone and darkens a soaked road. Style C's wet-night mirror (#1082 part 2, asphaltWetWgsl) is checked likewise: one
-// constant apart from the default build, an identity there, by day, dry and off asphalt; its scalar helpers run as
+// constant apart from the previous look, an identity there, by day, dry and off asphalt; its scalar helpers run as
 // JavaScript against their CPU mirrors; a reflection no brighter than the sky is dimmed and a light is not; and every
 // place the wet roughness is worked out (march-shade's mirror, march-trace's classifier and tracer) goes through it.
 // test/wgsl-dawn-check.mjs compiles the page's build in Chrome's WebGPU.
@@ -188,8 +188,8 @@ test('march-shade does not micro-bevel asphalt carriageway terraces (prevents br
   assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
 })
 
-test('Style C is one constant: the default build is the same WGSL with the branch switched off', () => {
-  assert.equal(ASPHALT_LOOK_WGSL, asphaltLookWgsl(false), 'Node has no ?style=c, so the page constant is the default build')
+test('Style C is one constant: the launch shader has the branch switched on', () => {
+  assert.equal(ASPHALT_LOOK_WGSL, asphaltLookWgsl(true))
   assert.match(plainCode, /const asphStyleC: bool = false;/)
   assert.match(code, /const asphStyleC: bool = true;/)
   const a = plainCode.split('\n'), b = code.split('\n')
@@ -341,8 +341,8 @@ function wgslWet(name, styleC) {
   return new Function(...params, lib + body)
 }
 
-test('Style C wet night is one constant: the default build differs only by the switch, and the page builds the default in Node', () => {
-  assert.equal(ASPHALT_WET_WGSL, asphaltWetWgsl(false))
+test('Style C wet night is one constant: the launch shader differs from the previous look only by the switch', () => {
+  assert.equal(ASPHALT_WET_WGSL, asphaltWetWgsl(true))
   const a = wetPlain.split('\n'), b = wetCode.split('\n')
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
   assert.deepEqual(diff, [['const asphWetStyleC: bool = false;', 'const asphWetStyleC: bool = true;']], 'only the switch differs')
@@ -355,7 +355,7 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
   const on = wgslWet('asphWetNight', true), off = wgslWet('asphWetNight', false)
   for (const stuff of [2, 6, 7]) for (const wet of [0, 0.3, 1]) for (const day of [0, 0.1, 0.25, 0.5, 1]) {
     assert.ok(Math.abs(on(stuff, wet, day) - asphaltWetNight(true, stuff, wet, day)) < 1e-9, `stuff ${stuff} wet ${wet} day ${day}`)
-    assert.equal(off(stuff, wet, day), 0, 'default build: always 0')
+    assert.equal(off(stuff, wet, day), 0, 'style off: always 0')
     assert.equal(asphaltWetNight(false, stuff, wet, day), 0)
   }
   assert.equal(asphaltWetNight(true, 6, 0, 0), 0, 'dry road (clear night): nothing changes')

@@ -73,9 +73,9 @@ export const ASPHALT = {
    */
   styleWetNightFrom: 0.08,
   styleWetNightTo: 0.4,
-  /** Style C wet night: the soaked road's mirror roughness is capped here (the default path stops at 0.24, a milky blur). */
+  /** Style C wet night: the soaked road's mirror roughness is capped here (the previous path stops at 0.24, a milky blur). */
   styleWetRough: 0.12,
-  /** Style C wet night: a soaked road's mirror between puddles (the default path's is 0.24); puddles keep 0.96. */
+  /** Style C wet night: a soaked road's mirror between puddles (the previous path's is 0.24); puddles keep 0.96. */
   styleWetMirror: 0.4,
   /**
    * Style C wet night: a reflection no brighter than the open sky in its direction (the overcast sky itself, haze, dark
@@ -182,7 +182,7 @@ export function asphaltCrackMask(cellX: number, cellZ: number, fx = 0.5, fz = 0.
 
 /**
  * `asphaltLook(worldCell, q, n, sharp, wetness, baseAlbedo, baseRough) -> AsphaltLook` (WGSL; no bindings), built for
- * the default look or Style C (`styleC`, a module-scope `const asphStyleC`).
+ * the previous look or Style C (`styleC`, a module-scope `const asphStyleC`).
  *
  * `worldCell` is the hit's corner in whole 10 cm world cells (`hit.cell * i32(1u << hit.level)`), `q` where in it the
  * ray met it in 10 cm cells: [0, 1]^3 for a fine cell; for a coarse one pass `q * f32(1u << hit.level)` and the
@@ -193,7 +193,7 @@ export function asphaltLookWgsl(styleC: boolean): string {
   return /* wgsl */ `
 struct AsphaltLook { albedo: vec3f, n: vec3f, rough: f32 }
 
-// Style C (#1082): clean arcade asphalt. Chosen when the shader is built; the default look never runs the branch.
+// Style C (#1082): clean arcade asphalt. Chosen when the shader is built; the previous look never runs the branch.
 const asphStyleC: bool = ${styleC ? 'true' : 'false'};
 
 // A lattice point's hash in [0, 1], all in integers.
@@ -332,7 +332,7 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
 `
 }
 
-/** The look as this page draws it: Style C's when `?style=c` is on, the default otherwise (march-shade.ts uses it). */
+/** The look as this page draws it: Style C unless `?style=default` (march-shade.ts uses it). */
 export const ASPHALT_LOOK_WGSL = asphaltLookWgsl(STYLE_C)
 
 /**
@@ -354,7 +354,7 @@ export function asphaltWetGain(ratio: number): number {
  * `asphaltWetWgsl(styleC)`: Style C's wet-night road mirror (#1082 part 2), helpers both march-shade.ts (inline and
  * split mirrors) and march-trace.ts (the split pass's classifier and tracer) include, so roughness agrees between the
  * GGX lobe, the denoiser and the composite. No bindings: the caller passes `g.day`. With the style off
- * (`asphWetStyleC` false) `asphWetNight` is 0 and every helper hands back its input: the default look is untouched.
+ * (`asphWetStyleC` false) `asphWetNight` is 0 and every helper hands back its input: the previous look is untouched.
  *
  * Why: a soaked road's mirror shows mostly the night's overcast sky, which the city lights from below into a milky
  * grey-brown; mixed over the dark wet binder it lifts the whole road to that grey. The artbook's wet night (C-01, NR-03)
@@ -365,7 +365,7 @@ export function asphaltWetGain(ratio: number): number {
  */
 export function asphaltWetWgsl(styleC: boolean): string {
   return /* wgsl */ `
-// Style C wet night (#1082). Chosen when the shader is built; the default look never runs the branch.
+// Style C wet night (#1082). Chosen when the shader is built; the previous look never runs the branch.
 const asphWetStyleC: bool = ${styleC ? 'true' : 'false'};
 
 // 0..1: how much of the wet-night mirror a top face takes (asphalt only, soaked, at night).
