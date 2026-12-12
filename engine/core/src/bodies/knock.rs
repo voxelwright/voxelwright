@@ -435,7 +435,8 @@ mod tests {
         let left = |rods: &[[i32; 8]]| {
             let _s = street(rods);
             let (bodies, id, out) = drive_at(50.0 * KMH, 2.0, 1.2);
-            let felt = records(&out, STRUCK).into_iter().filter(|s| s[9] & 4 != 0).map(|s| f32::from_bits(s[5])).fold(0.0, f32::max);
+            // As it is met, and as it rides up the bonnet and bounces there: neither is a crash, with its flash and dents.
+            let felt = records(&out, STRUCK).into_iter().filter(|s| s[9] & 4 != 0 || s[1] != 0).map(|s| f32::from_bits(s[5])).fold(0.0, f32::max);
             assert!(felt < 10.0 * KMH, "whoever drives feels a wall at {} km/h", felt / KMH);
             the(&bodies, id).vel[0]
         };

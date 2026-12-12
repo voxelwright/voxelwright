@@ -3198,7 +3198,17 @@ impl Bodies {
                 | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
-            found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: closing_speed, push, kinds: [0, 0], flags }, hardest));
+            // A sign that was knocked down bounces on the bonnet: told as the wall that would have cost the car as much, as
+            // the blow that felled it was (knock.rs), and not as a crash at that speed.
+            let told = if b != NONE && flags & 24 == 0 && (body.felled && flags & 2 != 0 || self.list[b].felled && flags & 1 != 0) {
+                let (one, two) = (body.inv_mass, self.list[b].inv_mass);
+                closing_speed * (one.min(two) / (one + two)).sqrt()
+            } else {
+                closing_speed
+            };
+            if told >= STRUCK_FROM {
+                found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: told, push, kinds: [0, 0], flags }, hardest));
+            }
             // Arm post-impact assist cooldown before `found.truncate(STRUCK_MOST)` so busy steps cannot drop it (#307).
             // Skip low-speed ground contacts while rollover recovery is already active so the recovery hop/roll does
             // not self-abort via `impact_cool`; body-vs-body collisions and high-speed impacts still arm it.

@@ -133,7 +133,7 @@ try {
           clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
           last = now
           const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
-          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null })
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
           if (keep && canvas.width) {
             const pic = new OffscreenCanvas(canvas.width, canvas.height)
             frames.push(pic)
@@ -162,10 +162,9 @@ try {
       // (The car rolls free, so some of what it loses is its own: the core's knock.rs has the sign beside an empty street.)
       check(fell >= 0, `${c.id}: it goes as one body`)
       if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (at least ${c.keeps * 100}%)`)
-      if (fell >= 0) {
-        const drop = log[fell].lies[1] - Math.min(...log.slice(fell).map((l) => l.lies?.[1] ?? Infinity))
-        check(drop > got.thing.high * 0.3, `${c.id}: its middle drops ${(drop / 10).toFixed(1)} m as it falls over`)
-      }
+      // (Not by how far it drops: a sign may ride off on the bonnet, and a pole come to rest against a house.)
+      const lean = Math.max(...log.map((l) => l.lean))
+      check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
     } else check(log.at(-1).car < 0, `${c.id}: the car is stopped by it`)
     if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
     check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
