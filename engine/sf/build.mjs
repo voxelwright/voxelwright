@@ -216,6 +216,7 @@ if (esbuild) {
     put(path.replace(/\.ts$/, '.js'), js(text))
   }
   put('kit/voxelmorphism.css', sheet)
+  cpSync(join(root, 'kit/src/core/audio'), join(out, 'kit/src/core/audio'), { recursive: true })
   for (const [, font] of sheet.matchAll(/url\("?(fonts\/[^")]+)/g)) {
     mkdirSync(dirname(join(out, 'kit', font)), { recursive: true })
     copyFileSync(join(root, 'kit', font), join(out, 'kit', font))

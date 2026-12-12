@@ -5,8 +5,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
+import { DISPLAY_PANE, fittedStorefront, storefrontId } from '../page/storefront-layout.ts'
+import { fasciaSpec, plainWall } from '../page/sign-slots.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
-import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
+import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
 import { RUN, RUN_FLOATS, shopJoinery as localJoinery } from '../page/shop-joinery.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
@@ -176,6 +178,146 @@ function shopJoinery(...args) {
   return panels
 }
 
+// Probe the daytime road sightline, not just the cells inside the fit.
+// The old recessed shelves passed the latter while hidden behind a wall.
+if (styleC) {
+  const { core } = loadNeighborhood('207_264', true)
+  const x = 519478, z = 662073
+  const stores = payload.shops.filter(s => Math.hypot(s.x - x/10, s.z - z/10) < 105)
+    .map(s => rawShopToMeta(s, payload))
+  const grocer = stores.find(p => p.category === 'grocery' && Math.hypot(p.x - 51963.3, p.z - 66195.6) < 3)
+  const ptr = core.bay_street_faces_local(x, z)
+  const runs = new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS).slice()
+  let run
+  for (let i = 0; i < runs.length; i += RUN_FLOATS) {
+    if (runs[i+RUN.form] !== 0) continue
+    if (Math.hypot(x + runs[i] - grocer.x*10, z + runs[i+2] - grocer.z*10) < 20) run = runs.slice(i, i+RUN_FLOATS)
+  }
+  assert.ok(run)
+  let sequence = 0, blueprints = 0
+  const manager = createWalkInManager({
+    shopWindows: true, land: core, hud: { panel: () => ({}), notice() {} },
+    pieces: { add: () => ({ destroy() {} }) }, shellRetained: () => true,
+    blueprintFor(place, q) { blueprints++; return synthesizeInteriorBlueprint(place, q) },
+    lay(e) { writeWorldEdit(core, { ...e, walkInShell: true }); return ++sequence },
+  })
+  for (let i = 0; i < 120; i++) manager.frame(1/60, {
+    x: x/10, y: 27.4, z: z/10, yaw: 80 * Math.PI / 180, onFoot: false, driving: false,
+  }, stores)
+  const [dx, grade, dz, width, nx, nz] = run
+  assert.equal(blueprints, 0, 'road view requested a room')
+  const room = manager.placementFor(grocer.id)
+  const raw = payload.shops.find(s => storefrontId(s) === grocer.id)
+  const shifted = fittedStorefront(raw, room)
+  assert.ok(Math.hypot(shifted.x*10 - x - dx, shifted.z*10 - z - dz) < 1, 'sign misses the fitted span')
+  const visible = new Map()
+  for (let u = -width/2; u < width/2; u += 0.5) {
+    let pane = false
+    for (let depth = -16; depth < 10; depth += 0.25) {
+      const scale = 1 + depth / -(nx*dx + nz*dz)
+      const at = [Math.floor(x + (dx - nz*u) * scale), grade+16, Math.floor(z + (dz + nx*u) * scale)]
+      const kind = core.world_kind(...at)
+      if (!kind) continue
+      if (kind === DISPLAY_PANE) { pane = at; continue }
+      if (pane && depth > 1 && depth < 9 && (kind & 15) === 11) visible.set(Math.floor(u), { at, kind, pane })
+      break
+    }
+  }
+  assert.ok(visible.size >= 2, 'no shelf labels visible through real street glass')
+  const lights = () => {
+    const lamps = []
+    manager.lights({ addSpot: (...light) => lamps.push(light), addPoint() {} })
+    return lamps.filter(([a, , c]) => Math.hypot(a - x - dx, c - z - dz) < width/2)
+  }
+  const lamps = lights()
+  assert.ok(lamps.some(([, b, , ax, dy, az, r, g, blue]) =>
+    b > grade+19 && dy < 0 && ax*nx + az*nz < 0 && r > g && g > blue), 'no warm light at the shelf')
+  const cut = ([x, y, z]) => writeCoreEdits(core,
+    boxes(Int32Array.of(x,x+1,y,y+1,z,z+1,0), [x,y,z,x+1,y+1,z+1]).words)
+  const { pane } = visible.values().next().value
+  cut(pane)
+  assert.deepEqual(lights(), lamps, 'the chip turned off a surviving light')
+  manager.ensureShop(grocer)
+  assert.ok(manager.isWalkInReady(grocer.id))
+  assert.equal(core.world_kind(...pane), 0, 'opening the room replaced the chipped pane')
+  for (const { at, kind } of visible.values()) assert.equal(core.world_kind(...at), kind, 'stock changed on approach')
+  assert.deepEqual(lights(), lamps, 'the room moved a display light')
+  crossThreshold(core, room, grocer)
+  const [a, b, c] = lamps[0]
+  cut([a + nx * 1.1, b + 2, c + nz * 1.1].map(Math.floor))
+  assert.equal(lights().length, lamps.length - 1, 'a broken header left its light on')
+  console.log('Columbus road: physical stock visible behind lit glass')
+}
+
+// A retail pin in a shared wall landed over a front door on the
+// Union training panel. Check the written cells and the actual trim.
+if (styleC) {
+  const { core } = loadNeighborhood('208_264', true)
+  const stores = payload.shops.filter(s => Math.hypot(s.x - 52164.5, s.z - 66135.9) < 90)
+    .map(s => rawShopToMeta(s, payload))
+  const florist = stores.find(s => s.category === 'florist' && Math.hypot(s.x - 52176.6, s.z - 66124.7) < 6)
+  assert.ok(florist)
+  const [ax, az] = [521778, 661245], length = Math.hypot(66, 11)
+  const u = (x, z) => ((x - ax) * -66 + (z - az) * 11) / length
+  const v = (x, z) => ((x - ax) * 11 + (z - az) * 66) / length
+  const portal = doors => {
+    const panels = shopJoinery(core, 521645, 661359, [], doors), found = []
+    for (let i = 0; i < panels.length; i += 20) {
+      const a = u(panels[i], panels[i+2]), b = v(panels[i], panels[i+2])
+      if (panels[i+3] === -17 && a >= 0 && a < 35 && Math.abs(b) < 4) found.push(...panels.slice(i, i+20))
+    }
+    return found
+  }
+  const entrance = portal([])
+  assert.equal(entrance.length, 20)
+  const edits = []
+  const manager = createWalkInManager({
+    shopWindows: true, land: core, hud: { panel: () => ({}), notice() {} },
+    blueprintFor: () => assert.fail('the drive requested a room'), shellRetained: () => true,
+    lay(e) { writeWorldEdit(core, { ...e, walkInShell: true }); return edits.push(e) },
+  })
+  for (let i = 0; i < 140; i++) manager.frame(1/60, {
+    x: 52164.5, y: 36.6, z: 66135.9, yaw: 34 * Math.PI / 180, onFoot: false, driving: true,
+  }, stores)
+  const fit = manager.placementFor(florist.id)
+  assert.ok(fit && manager.shopStats().active.some(s => s.id === florist.id && s.tier === 'bay'))
+  const raw = payload.shops.find(s => storefrontId(s) === florist.id)
+  const shifted = fittedStorefront(raw, fit)
+  const sign = fasciaSpec(shifted, {}, plainWall(shifted))
+  const signCenter = u(sign.at[0], sign.at[2]), signHalf = Math.hypot(sign.hu[0], sign.hu[2])
+  assert.ok(signCenter - signHalf >= 35 && signCenter + signHalf <= length, 'sign over the home door')
+  assert.equal(fittedStorefront(raw), raw, 'ordinary storefronts keep their directory position')
+  let reserved = 0, stock = 0, trench = 0
+  for (const { words: w } of edits) {
+    assert.equal(w[0], 1)
+    for (let i = 2; i < w.length; i += 5) {
+      const z = w[i+3] + 0.5
+      for (let x = w[i] + 0.5; x < w[i+1]; x++) {
+        const along = u(x, z), out = v(x, z)
+        if (Math.abs(out) > 15 || along < 0 || along > length) continue
+        if (w[i+4] === 0 && out > 2 && along >= 35 && w[i+2] <= fit.floorYCells + 6) {
+          const ground = core.ground_at(Math.floor(x), Math.floor(z))
+          const kerb = core.feet_at(Math.floor(x), Math.floor(z)) - 1
+          if (kerb <= ground + 5 && w[i+2] <= kerb) trench++
+        }
+        if (along < 35) reserved++
+        else if (out < -2 && out >= -9 && w[i+2] >= fit.floorYCells + 8 && w[i+2] <= fit.floorYCells + 20 &&
+          Math.abs(along - u(fit.doorX * 10, fit.doorZ * 10)) < fit.widthM * 4) {
+          // Coloured bottle glass or foliage in the stock band. A bare
+          // wooden rack, plaster return or projecting sash cannot pass.
+          const kind = w[i+4], mat = kind & 15
+          if (mat === 13 || (mat === 11 && kind !== DISPLAY_PANE && (kind >> 8) >= 16)) stock++
+        }
+      }
+    }
+  }
+  assert.equal(reserved, 0, 'the display edits the reserved home entrance')
+  assert.equal(trench, 0, 'the window cuts a trench in the sidewalk')
+  assert.ok(stock > 0, 'no physical stock beside the entrance')
+  assert.deepEqual(portal([fit]), entrance, 'lost the residential entry panels')
+  console.log('Union mixed frontage: entrance untouched, stock inside the display span')
+}
+
 if (styleC) {
   const memory = new WebAssembly.Memory({initial: 1})
   const example = new Float32Array(memory.buffer, 0, RUN_FLOATS)
@@ -289,7 +431,7 @@ if (styleC) {
     assert.ok(Math.abs(n.x - room.doorLocalX) - 0.28 >= 0.95 || n.z - 0.28 >= 2.05,
       n.id + ' blocks the approach behind the deli door')
   }
-  const shell = buildWalkInShellEdit(fitted, room, true)
+  const shell = buildWalkInShellEdit(fitted, room, deli)
   const before = nearby([room])
   const revision = core.bay_street_revision()
   nearby([room])
@@ -531,7 +673,7 @@ for (const [key, group] of tiles) {
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
     if (!fit) { missing.push(store.id); continue }
-    const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(store), fit, styleC && store.category === 'grocery')
+    const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(store), fit, styleC && store.category === 'grocery' ? store : undefined)
     writeCoreEdits(core, shell.words)
     for (const lateral of [-0.25, 0.25]) {
       for (let depth = -0.5 - (fit.recessM ?? 0); depth <= 1.6; depth += 0.25) {

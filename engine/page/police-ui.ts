@@ -664,6 +664,12 @@ export function createPoliceHud(mount: HTMLElement): PoliceHud {
   }
   healthCard.append(hpIc, hpTrack)
 
+  for (const pod of [wantedCard, healthCard]) {
+    pod.setAttribute('data-vx-surface', 'hardware')
+    pod.setAttribute('data-vx-hw', 'panel')
+    pod.setAttribute('data-vx-depth', '1')
+    pod.setAttribute('data-vx-gpu-ready', '')
+  }
   stack.append(wantedCard, healthCard)
 
   const bannerEl = doc.createElement('div')

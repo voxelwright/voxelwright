@@ -417,13 +417,29 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32)
         return None;
     }
     // Give horizontal runs at least one sample on either parity of the 20 cm grid.
-    let thickness = if size == 2 { 2.0 } else { 1.2 };
+    let thickness = if size == 2 { 2.0 } else if y >= 10 { 1.5 } else { 1.2 };
     let front = p.far >= 11.0 - thickness;
     let end = x.abs() >= half - thickness;
-    let post = ((x + half) / 5.0).fract() < thickness / 5.0;
-    let rail = (10..10 + size).contains(&y);
-    if y < size || (y < 10 + size && ((front && (rail || post || end)) || (end && (rail || p.far < 1.5)))) {
-        return Some(kind(STEEL, if rail { grey(5) } else { grey(8) }));
+    if y < 10 + size {
+        // Space posts between the two corners. A fixed pitch can merge
+        // the last upright with the end post on short walls.
+        let span = 2.0 * half - thickness;
+        let bays = (span / 6.0).round();
+        let pitch = span / bays;
+        let phase = (x + 0.5 * span) / pitch;
+        let post = (phase - phase.round()).abs() * pitch < thickness * 0.5;
+        let rail = y >= 10;
+        // Light through the deck between transverse bars. Keep its rim
+        // and stair bearings intact. At 20 cm the gaps are sub-cell.
+        // Centre bars on the stair bearings. Width above sqrt(2) keeps
+        // a face-connected path when the street runs at 45 degrees.
+        let bearing = half - 4.0;
+        let spacing = bearing / (bearing / 3.5).round();
+        let bar = (x - (x / spacing).round() * spacing).abs() < 0.75;
+        let deck = y < size && (size > 1 || p.far >= 9.0 || x.abs() >= half - 1.5 || p.far < 1.5 || bar);
+        if deck || (front && (rail || post || end)) || (end && (rail || p.far < 1.5 || (p.far - 5.5).abs() < thickness * 0.5)) {
+            return Some(kind(STEEL, if rail { grey(5) } else { grey(9) }));
+        }
     }
     if landing + b.storey + 10 < top - 5 && (3.0..9.8).contains(&p.far) {
         let run = (half - 4.0) * (2.0 * y as f32 / b.storey as f32 - 1.0);

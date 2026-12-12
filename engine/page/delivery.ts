@@ -13,6 +13,7 @@ import { FARE, createNorthBeach, type NorthBeach, type NorthBeachWorld } from '.
 import { FINISH, NICO } from './north-beach-course.ts'
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
+import { offerInteraction } from './hud-enter.ts'
 import {
   isCoffeeVenueCategory,
   SF_SPECIALIST_SKINS,
@@ -61,18 +62,13 @@ import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
 import { STRUCK_ROAD_LOAD, type Born, type Struck } from './told.ts'
 import { save } from './save.ts'
-import { storefrontId } from './storefront-layout.ts'
+import { hasStoreInterior, storefrontId } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
 const MAX_ACTIVE_ORDERS = 4
 const MAX_OFFERS = 4
-const FOOD_CATEGORIES = new Set([
-  'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',
-  'supermarket', 'grocery', 'corner_store', 'bodega', 'convenience_store', 'market',
-])
-
-export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.has(category)
+export { hasStoreInterior } from './storefront-layout.ts'
 
 export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
   const st = payload.styles[s.s]
@@ -911,6 +907,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let offers: DeliveryOrder[] = []
   let activeOrders: DeliveryOrder[] = []
   let routeStops: GpsStop[] = []
+  const withdrawnPickups = new Map<string, GpsStop>()
   let lastReceipt: DeliveryReceipt | null = null
   let orderSeq = 1
   let offerSpawnTimer = 2.0
@@ -1213,10 +1210,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const rebuildStopsForOrder = (order: DeliveryOrder) => {
     // Append pickup/shop stop then dropoff stop at the tail so user's existing stop order stays intact!
+    const door = opts.walkIn?.shopWindows ? opts.walkIn.placementFor(order.store.id) : undefined
     const pickStop: GpsStop = {
       id: `stop:pick:${order.id}`,
-      x: order.store.x,
-      z: order.store.z,
+      x: door?.doorX ?? order.store.x,
+      z: door?.doorZ ?? order.store.z,
       name: `${order.isSupermarket ? 'Shop' : 'Pickup'}: ${order.store.name}`,
       subtitle: order.store.address || (order.isSupermarket ? 'Supermarket Checklist' : 'Restaurant Counter'),
       kind: order.isSupermarket ? 'shop' : 'pickup',
@@ -1233,11 +1231,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       orderId: order.id,
       accent: '#10b981',
     }
-    routeStops.push(pickStop, dropStop)
+    if (opts.walkIn?.isDoorRejected(order.store.id) || opts.walkIn?.isResurveying(order.store.id)) withdrawnPickups.set(order.id, pickStop)
+    else routeStops.push(pickStop)
+    routeStops.push(dropStop)
     syncGpsFromStops()
   }
 
   const removeStopsForOrder = (orderId: string, kind?: 'pickup' | 'dropoff') => {
+    if (kind !== 'dropoff') withdrawnPickups.delete(orderId)
     routeStops = routeStops.filter((s) => {
       if (s.orderId !== orderId) return true
       if (!kind) return false
@@ -1409,6 +1410,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     opts.phone.dismissNotification?.()
     if (activeOrders.length === 0) {
       routeStops = []
+      withdrawnPickups.clear()
       syncGpsFromStops()
     }
     sfx('tap')
@@ -2111,15 +2113,27 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   /** A store just walked out of stays shut to the walk-in until the player has stepped clear of its door. */
   let doorLeftPlace: StorePlaceMeta | null = null
 
+  // A separate room on a mixed wall still needs a street-side pickup,
+  // walk-in trigger and return pose at the same point as the GPS stop.
+  const streetDoor = (store: StorePlaceMeta): StorePlaceMeta => {
+    const fit = opts.walkIn?.shopWindows && opts.walkIn.placementFor(store.id)
+    return fit && fit.sharedFront ? { ...store, x: fit.doorX, z: fit.doorZ, nx: fit.nx, nz: fit.nz, widthM: fit.widthM } : store
+  }
+
+  const entranceCueKey = (store: StorePlaceMeta, glyph: string, ground: number) =>
+    `enter:${store.id}:${glyph}:${store.x}:${ground}:${store.z}:${store.nx}:${store.nz}:${store.widthM}`
+
   const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
     const out: StorePlaceMeta[] = []
     const seen = new Set<string>()
     for (const o of activeOrders) {
       if (o.status === 'in_transit') continue
-      if (Math.abs(o.store.x - px) > 4 || Math.abs(o.store.z - pz) > 4) continue
-      if (!seen.has(o.store.id)) { seen.add(o.store.id); out.push(o.store) }
+      const store = streetDoor(o.store)
+      if (Math.abs(store.x - px) > 4 || Math.abs(store.z - pz) > 4) continue
+      if (!seen.has(store.id)) { seen.add(store.id); out.push(store) }
     }
-    for (const store of walkInCandidates) {
+    for (const candidate of walkInCandidates) {
+      const store = streetDoor(candidate)
       if (Math.abs(store.x - px) <= 4 && Math.abs(store.z - pz) <= 4 && !seen.has(store.id)) out.push(store)
     }
     return out
@@ -2193,6 +2207,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let scannedX = Infinity, scannedZ = Infinity
   let scannedPlaces: PlacesPayload | null = null
   let walkInCandidates: StorePlaceMeta[] = []
+  // Window-only businesses must never become delivery or entry targets.
+  let frontages: StorePlaceMeta[] = []
   let walkInSyncedOrderId = ''
 
   const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
@@ -2229,11 +2245,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       scannedZ = p.z
       scannedPlaces = payload
       walkInCandidates = []
+      frontages = []
       if (payload?.shops.length) {
         for (const shop of payload.shops) {
-          if (Math.abs(shop.x - p.x) <= 110 && Math.abs(shop.z - p.z) <= 110 && hasStoreInterior(shop.c)) {
-            walkInCandidates.push(rawShopToMeta(shop, payload))
-          }
+          if (Math.abs(shop.x - p.x) > 110 || Math.abs(shop.z - p.z) > 110) continue
+          const walkable = hasStoreInterior(shop.c)
+          if (!walkable && !opts.walkIn?.shopWindows) continue
+          const place = rawShopToMeta(shop, payload)
+          if (walkable) walkInCandidates.push(place)
+          if (opts.walkIn?.shopWindows) frontages.push(place)
         }
       } else if (opts.townFront) {
         walkInCandidates = fallbackStoresNear(p.x, p.z, true).filter(place => place.lot)
@@ -2450,15 +2470,42 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const d = Math.hypot(o.store.x - p.x, o.store.z - p.z)
         if (o.status !== 'in_transit' && d <= priorityM) { priorityOrd = o; priorityM = d }
       }
-      opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
+      opts.walkIn.frame(dt, p, opts.walkIn.shopWindows && payload?.shops.length ? frontages : walkInCandidates, priorityOrd?.store ?? null)
       let pickupMoved = false
-      for (const stop of routeStops) {
+      // A new Studio survey can restore a previously rejected entrance.
+      // Rejoin the order before its own dropoff, respecting other stops.
+      for (const [id, stop] of withdrawnPickups) {
+        const order = activeOrders.find(o => o.id === id)
+        if (!order || order.status === 'in_transit') { withdrawnPickups.delete(id); continue }
+        if (opts.walkIn.isDoorRejected(order.store.id)) continue
+        if (!opts.walkIn.placementFor(order.store.id) && !opts.walkIn.needsSeparateRoom(order.store)) continue
+        const drop = routeStops.findIndex(s => s.orderId === id && s.kind === 'dropoff')
+        routeStops.splice(drop < 0 ? routeStops.length : drop, 0, stop)
+        withdrawnPickups.delete(id)
+        pickupMoved = changed = true
+      }
+      for (let i = routeStops.length - 1; i >= 0; i--) {
+        const stop = routeStops[i]
         if (stop.kind !== 'pickup' && stop.kind !== 'shop') continue
         const order = activeOrders.find(o => o.id === stop.orderId)
-        const door = order && opts.walkIn.placementFor(order.store.id)
-        if (door && (stop.x !== door.doorX || stop.z !== door.doorZ)) {
-          stop.x = door.doorX
-          stop.z = door.doorZ
+        if (!order) continue
+        const store = order.store
+        // A rejected residential pin is different from an as-yet unmeasured
+        // shop. Keep the order card and dropoff, but withdraw this waypoint.
+        if (opts.walkIn.isDoorRejected(store.id)) {
+          withdrawnPickups.set(order.id, stop)
+          routeStops.splice(i, 1)
+          pickupMoved = changed = true
+          continue
+        }
+        const door = opts.walkIn.placementFor(store.id)
+        // During a Studio reload keep the last waypoint until a new fit
+        // arrives or the survey approves a separate room at the original pin.
+        if (!door && (!opts.walkIn.shopWindows || !opts.walkIn.needsSeparateRoom(store))) continue
+        const x = door?.doorX ?? store.x, z = door?.doorZ ?? store.z
+        if (stop.x !== x || stop.z !== z) {
+          stop.x = x
+          stop.z = z
           pickupMoved = true
         }
       }
@@ -2509,15 +2556,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (!bestKey) {
         for (const ord of activeOrders) {
           if (ord.status === 'in_transit') continue
-          const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
+          const store = streetDoor(ord.store)
+          const d = Math.hypot(store.x - p.x, store.z - p.z)
           if (d < 12) {
-            nearbyStore = ord.store
-            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(ord.store)) && atDoor(ord.store, p)) {
-              const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
-              bestKey = `enter:${ord.store.id}:${interactGlyph}`
-              bestText = `${interactGlyph}  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
-              bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
-              bestAct = () => { enterStore(ord.store) }
+            nearbyStore = store
+            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
+              const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
+              bestKey = entranceCueKey(store, interactGlyph, gy)
+              bestText = `${interactGlyph}  Enter ${store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
+              bestAt = [store.x * M, gy + 22, store.z * M]
+              bestAct = () => { enterStore(store) }
             }
             break
           }
@@ -2529,15 +2577,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         let bestD = 7.5
         let meta: StorePlaceMeta | null = null
         for (const candidate of walkInCandidates) {
-          const d = Math.hypot(candidate.x - p.x, candidate.z - p.z)
-          if (d < bestD) { bestD = d; meta = candidate }
+          const store = streetDoor(candidate)
+          const d = Math.hypot(store.x - p.x, store.z - p.z)
+          if (d < bestD) { bestD = d; meta = store }
         }
         if (meta) {
           const store = meta
           nearbyStore = store
           if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
             const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-            bestKey = `enter:${store.id}:${interactGlyph}`
+            bestKey = entranceCueKey(store, interactGlyph, gy)
             bestText = `${interactGlyph}  Enter ${store.name}`
             bestAt = [store.x * M, gy + 22, store.z * M]
             bestAct = () => { enterStore(store) }
@@ -2565,8 +2614,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         if (bestKey && bestAct) {
           const pos = bestAt
           const act = bestAct
-          const cue = opts.hud.cue(bestText, () => pos, act)
-          worldCue = { key: bestKey, remove: cue.remove, act }
+          const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+          const remove = touch
+            ? offerInteraction(bestText.slice(interactGlyph.length).trim(), act)
+            : opts.hud.cue(bestText, () => pos, act).remove
+          worldCue = { key: bestKey, remove, act }
           // Pushed now, so it is over the tools' mode: interact key does what the cue says and nothing under it.
           cueKeys = opts.input?.push({
             name: 'door',
@@ -2809,6 +2861,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       offers = []
       activeOrders = []
       routeStops = []
+      withdrawnPickups.clear()
       cargo.items = []
       cargo.configure(profile.activeVehicle, upgradesFor(profile.activeVehicle))
       orderClocks.clear()

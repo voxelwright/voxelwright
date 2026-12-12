@@ -8,6 +8,8 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 
 | File | What it holds |
 | --- | --- |
+| `studio-optics.mjs` | Checks the hardware shader on a WebGPU host by moving an HDR light and reading the rim, contact shadow, wheel selection, unlit fittings and light spill on each side of a key. |
+| `studio-render.mjs` | Checks the five local Studio pages on a WebGPU host with the SF data installed. Pass `--shots <directory>` to save the rendered views. |
 | `assemble.mjs` | Writes `dist/` for zahynailo.dev and `dist-world/` for the public single-player realm. With `--dev`, writes the staging realm to `dist-world-dev/` and blocks indexing. With `--world-only`, skips `dist/`. Both realm builds carry the browser fallback, launch artwork, PWA shell, cache headers and CSP. |
 | `landing.mjs` | zahynailo.dev's `/` (#708): lays the realm build's `landing/` page over the front page as one document whose `<head>` picks the live view (starting `import()` of the landing bundle immediately on WebGPU visits) or the plain front page (`?view=2d`, reduced motion, no WebGPU, a failed engine), lists the landing's files and their `_headers`, and overlays them for the site's dev server. |
 | `manifest.webmanifest`, `sw.js`, `icons/`, `make-icons.mjs` | The PWA manifest (`fullscreen` / `standalone`, shortcuts, `focus-existing` launch handler), Voxelmorphism PNG icons (`192`, `512`, `maskable`, `apple-touch-icon`) and service worker (shell precache, bounded LRU `/releases/*` tile cache with old-release pruning on `/current.json`, verified-tile tagging via `MARK_VERIFIED`/`X-VW-Verified` and corrupt-entry eviction via `EVICT_RELEASE_ASSET`, `/bay/*` stale-while-revalidate and offline `/weather` fallback). |
@@ -122,7 +124,7 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 | `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
 | `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
 | `/studio/finish/` | FF-03 Finish & Fittings. Preview seven hardware builds on the Signal Desk and save a custom build with **Apply to workspace**. The old `/studio/customize` path redirects here. |
-| `/studio/ui-kit` | Hardware UI Kit Workbench with interactive specimens, seven finish previews and WebGPU / CSS Lite modes. |
+| `/studio/ui-kit` | Hardware UI Kit Workbench with seven finishes and a live WebGPU waterfront under the touch controls. CSS Lite uses the packaged street image. |
 
 Assembly packages the current hardware controls and switch synthesizer for the Hub and Finish & Fittings. Both pages use the kit’s nine-field `vw.hwBuild` record on the game origin. The Hub dial saves brightness immediately. Edits on the Signal Desk stay in preview until applied.
 

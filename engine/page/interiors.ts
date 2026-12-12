@@ -149,6 +149,8 @@ export interface InteriorSystem {
   readonly streetAnchor: readonly [number, number, number] | null
   /** Grounded street-level exterior camera aligned with the storefront windows so the outside view never floats at 420 m. */
   exteriorView(roomView: View, fine?: number): View | null
+  /** Get the same materials as the full room without generating its contents. */
+  themeFor(place: StorePlaceMeta): InteriorBlueprint['theme']
   /** Synthesizes or retrieves a 1:1 override blueprint for any store/restaurant without entering it. */
   blueprintFor(place: StorePlaceMeta, driverQueueCount?: number): InteriorBlueprint
   /** Registers a custom 1:1 interior blueprint (by place id, brand id, or lowercased name). */
@@ -485,9 +487,13 @@ export function isSupermarketCategory(cat: string): boolean {
     || c === 'bodega' || c === 'convenience' || c === 'convenience_store' || c === 'mini_mart'
 }
 
-/** Synthesizes a distinct, non-cookie-cutter interior blueprint from real SF place metadata + brand theme. */
-export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint {
-  const seed = hashStr(`${place.id}|${place.name}|${place.x.toFixed(1)},${place.z.toFixed(1)}`)
+export function interiorSeed(place: StorePlaceMeta): number {
+  return hashStr(`${place.id}|${place.name}|${place.x.toFixed(1)},${place.z.toFixed(1)}`)
+}
+
+/** A distant frontage needs materials, never a furniture, sign or staff layout. */
+export function interiorPlan(place: StorePlaceMeta) {
+  const seed = interiorSeed(place)
   const cat = (place.category || 'restaurant').trim().toLowerCase()
   const isCoffee = isCoffeeVenueCategory(cat)
   const isRetail = isRetailVenueCategory(cat)
@@ -615,6 +621,13 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     lightIntensity = 1.48
   }
 
+  const theme: InteriorBlueprint['theme'] = { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind, lightColor, lightIntensity }
+  return { seed, cat, isCoffee, isRetail, style, mirror, variant, isMarket, archetype, widthM, depthM, heightM, theme }
+}
+
+/** Synthesizes a distinct, non-cookie-cutter interior blueprint from real SF place metadata + brand theme. */
+export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint {
+  const { seed, cat, isCoffee, isRetail, style, mirror, variant, isMarket, archetype, widthM, depthM, heightM, theme } = interiorPlan(place)
   const modules: InteriorModulePlacement[] = []
   const signs: InteriorSignPlacement[] = []
   const npcs: InteriorNpcPlacement[] = []
@@ -1019,7 +1032,7 @@ export function synthesizeInteriorBlueprint(place: StorePlaceMeta, driverQueueCo
     category: cat,
     brandId: place.brandId ?? null,
     room: { widthM: Math.round(widthM * 10) / 10, depthM: Math.round(depthM * 10) / 10, heightM: Math.round(heightM * 10) / 10 },
-    theme: { floor, wallKind, wainscotKind, floorKindA, floorKindB, ceilingKind, accentKind, trimKind, lightColor, lightIntensity },
+    theme,
     modules,
     signs,
     npcs: spacedNpcs,
@@ -1265,16 +1278,21 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
     return out
   }
 
-  const blueprintFor = (place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint => {
+  const overrideFor = (place: StorePlaceMeta) => {
     for (const kStr of keyVariants(place)) {
       const hit = overrides.get(kStr)
-      if (hit) {
-        const title = place.name.toUpperCase()
-        return {
-          ...hit,
-          name: place.name,
-          signs: hit.signs.map((s) => (s.id === 'menu-board' || s.id === 'market-banner') ? { ...s, title } : s),
-        }
+      if (hit) return hit
+    }
+  }
+
+  const blueprintFor = (place: StorePlaceMeta, driverQueueCount = 2): InteriorBlueprint => {
+    const hit = overrideFor(place)
+    if (hit) {
+      const title = place.name.toUpperCase()
+      return {
+        ...hit,
+        name: place.name,
+        signs: hit.signs.map((s) => (s.id === 'menu-board' || s.id === 'market-banner') ? { ...s, title } : s),
       }
     }
     return synthesizeInteriorBlueprint(place, driverQueueCount)
@@ -2104,6 +2122,7 @@ export function createInteriorSystem(opts: InteriorSystemOptions): InteriorSyste
       }
       return computeInteriorExteriorView(roomView, roomOrigin[1], localX, currentBp.exitPoint[0], exteriorPortal, opts.land, fine)
     },
+    themeFor: place => overrideFor(place)?.theme ?? interiorPlan(place).theme,
     blueprintFor,
     registerOverride(key, bp) {
       overrides.set(key.toLowerCase(), { ...bp, source: bp.source === 'procedural' ? 'custom-1to1' : bp.source })

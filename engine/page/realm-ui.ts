@@ -5,6 +5,7 @@
 //
 // Plain HTML and Voxelmorphism 2.0 CSS fallback (`.vx-deck`, `.vx-hw-key`) render razor-sharp with zero layout shift
 // when live WebGPU voxels adopt the `.vx-*` hooks (`?kit=plain` keeps it plain).
+import { clockFace } from './hw-ui/clock.ts'
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
 import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY, type Input } from './input.ts'
@@ -246,7 +247,7 @@ const UPSCALE_TITLES: Record<UpscaleMode, string> = {
 const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced', 'performance']
 
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
-const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
+const clock = (h: number) => { const m = Math.round(h * 60); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
 
 type TabId = SettingsTabId
 const TABS = SETTINGS_TABS
@@ -278,7 +279,7 @@ const STYLE = /* css */ `
 #realm .esc-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(8 12 16 / 0.44);
+  background: rgb(8 12 16 / 0.085);
   opacity: 1;
   transition: opacity var(--vx-panel-time, 300ms) var(--vx-panel-ease, cubic-bezier(0.23, 1, 0.32, 1));
   z-index: 1;
@@ -296,6 +297,11 @@ html.first #realm .esc-backdrop { display: none !important; }
   }
 }
 
+/* The modal may hand off to Report or the map. Tie this suppression to the actual
+   Settings panel so closing another dialog cannot reveal the underlying HUD. */
+html:not(.first):has(#realm.open > #realm-sky:not([hidden])) :is(#minimap, #aim, #realm .cues, #where, #hood-toast, .police-hud, [data-panel="drive-hud"], #realm .held, #realm .act) {
+  visibility: hidden !important; pointer-events: none !important;
+}
 /* ── Slim centered bolted Voxelmorphism 2.0 Settings Console (#realm-sky) ── */
 html:not(.first) #realm.open > .fold {
   opacity: 0 !important;
@@ -511,9 +517,13 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   scrollbar-width: thin;
   scrollbar-color: rgb(160 185 200 / 0.35) transparent;
 }
-#realm-sky .esc-panes.vx-fade-y {
-  mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.72) 1.5%, #000 3.5%, #000 92%, rgb(0 0 0 / 0.45) 97%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.72) 1.5%, #000 3.5%, #000 92%, rgb(0 0 0 / 0.45) 97%, transparent 100%);
+/* The kit's default list mask fades both ends. Keep the first and last
+   lines solid at their stops, including when the entire pane fits. */
+#realm-sky .esc-panes.vx-fade-y { mask-image: none; }
+#realm-sky .esc-aperture:has([data-fade-top="true"]) { --esc-mask-top: transparent; }
+#realm-sky .esc-aperture:has([data-fade-bottom="true"]) { --esc-mask-bottom: transparent; }
+#realm-sky .esc-aperture:has([data-fade-top="true"], [data-fade-bottom="true"]) .esc-panes.vx-fade-y {
+  mask-image: linear-gradient(var(--esc-mask-top, black), black 4%, black 94%, var(--esc-mask-bottom, black));
 }
 #realm-sky .esc-pane {
   display: flex;
@@ -1576,12 +1586,12 @@ export function realmControls(page: RealmPage) {
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <div class="esc-backdrop" aria-hidden="true" hidden></div>
-    <section class="vx-deck sky" id="realm-sky" role="dialog" aria-modal="false" aria-label="Settings console">
+    <section class="vx-deck sky" id="realm-sky" data-vx-hw="panel" data-vx-rails role="dialog" aria-modal="false" aria-label="Settings console">
       <i class="vx-screw tl" aria-hidden="true"></i>
       <i class="vx-screw tr" aria-hidden="true"></i>
       <i class="vx-screw bl" aria-hidden="true"></i>
       <i class="vx-screw br" aria-hidden="true"></i>
-      <div class="vx-plate esc-plate">
+      <div class="vx-plate esc-plate" data-vx-hw="none">
         ${craftHeaderMarkup(savedEnclosure())}
 
         <div class="esc-applying" role="status" aria-live="polite" hidden>
@@ -1590,11 +1600,11 @@ export function realmControls(page: RealmPage) {
         </div>
 
         <div class="esc-body">
-          <div class="esc-rail" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          <div class="esc-rail" data-vx-hw="cavity" data-vx-mounted role="tablist" aria-label="Settings categories" aria-orientation="vertical">
             ${TABS.map((t, idx) => tabKeyMarkup(t, idx === 0)).join('')}
           </div>
 
-          <div class="vx-craft-aperture esc-aperture">
+          <div class="vx-craft-aperture esc-aperture" data-vx-hw="none">
           <div class="esc-panes vx-fade-y">
             <!-- 1. WORLD & SKY -->
             <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world">
@@ -1907,6 +1917,7 @@ export function realmControls(page: RealmPage) {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'vx-button'
+      button.setAttribute('data-vx-hw', 'keycap')
       button.textContent = action.label
       button.addEventListener('click', () => action.run?.())
       captureRow.append(button)
@@ -1946,6 +1957,15 @@ export function realmControls(page: RealmPage) {
 
   const $ = <T extends Element>(s: string) => root.querySelector<T>(s)!
   const panel = $<HTMLElement>('#realm-sky')
+  // A physical groove needs a measured box even when its emitter is dark.
+  for (const label of panel.querySelectorAll('.vx-toggle-group > label')) {
+    label.setAttribute('data-vx-hw', 'keycap')
+    const led = document.createElement('i')
+    led.className = 'esc-option-led'
+    led.setAttribute('data-vx-hw', 'groove-led')
+    led.setAttribute('aria-hidden', 'true')
+    label.append(led)
+  }
   const backdrop = $<HTMLElement>('.esc-backdrop')
   const fold = $<HTMLButtonElement>('.fold')
   const panesScroll = $<HTMLElement>('.esc-panes')
@@ -3021,7 +3041,11 @@ export function realmControls(page: RealmPage) {
       syncSliderVisual(hourIn)
     }
     const said = clock(Number(hourIn.value))
-    if (hourOut.value !== said) hourOut.value = said
+    if (hourOut.value !== said || hourOut.dataset.time !== said) {
+      hourOut.value = said
+      hourOut.dataset.time = said
+      hourOut.style.setProperty('--clock-digits', clockFace(said))
+    }
     if (sky.weather !== shownWeather) { shownWeather = sky.weather; for (const w of weathers) w.checked = w.value === sky.weather }
     const t = page.tool()
     if (t !== shownTool) { shownTool = t; tools.forEach((el, i) => { el.checked = i === t }) }

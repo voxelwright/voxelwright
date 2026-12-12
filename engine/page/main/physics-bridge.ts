@@ -137,7 +137,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'uncoveredDisplayCut' | 'editCount'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -385,7 +385,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // A blast commits its crater here, then its detached glass on a solver
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.
-  const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0)
+  const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0, seq => world.editAt(seq))
   if (shopWindows) world.pendingDisplayHits = pendingDisplayHits
   let nextRetirementId = 1
   let lastMoverFailure: MoverFailure | null = null
@@ -438,9 +438,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       pendingDisplayHits.accept(committed.outcome)
     }
+    pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
       if (moverWorker || isLost()) return
+      // Hits made during backoff never reached the lost worker.
+      pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
     }
@@ -478,10 +481,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
-  if (manageTransient && shopWindows) world.onRetireWalkIns = groups => {
+  if (shopWindows) world.onRetireWalkIns = (groups, edits) => {
     const ids = Int32Array.from(groups.sort((a, b) => a - b))
     retireCoreEdits(getInner(), ids, ids.length)
     mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+    for (const { box } of edits) {
+      spoiled.push({ box })
+      getRubble()?.refresh(box)
+    }
+    markGiEditPending()
   }
   if (manageTransient) world.onRetireTransient = (groups, edits) => {
     const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
@@ -582,7 +590,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
-    if (manageTransient && shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
+    if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
     if (!adopted) world.edit(edit)
     trackLampEdit(edit)
     furniture.changed()

@@ -69,6 +69,14 @@ export function hardwareWorkspace(storage) {
 
 export function mountStudio(doc, win, { signal, navigate = href => win.location.assign(href) } = {}) {
   const root = doc.body
+  const instrument = root.querySelector('.signal-face')
+  if (instrument && win.navigator.gpu && signal) {
+    let lite = false
+    try { lite = win.localStorage.getItem('vw.studioLite') === '1' } catch { /* no storage */ }
+    if (!lite) void import('./ui-kit-gpu.ts').then(({ lightInstrument }) => {
+      if (!signal.aborted) return lightInstrument(instrument, root, signal)
+    })
+  }
   const find = selector => root.querySelector(selector)
   const all = selector => [...root.querySelectorAll(selector)]
   const hub = root.classList.contains('hub')

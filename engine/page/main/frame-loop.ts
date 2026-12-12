@@ -833,7 +833,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
       clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
       sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
-      frameCost?.begin(clockFrame || off.has('frameCost'))
+      const samplingCost = frameCost?.begin(clockFrame || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -1247,20 +1247,31 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           glowRcasSharp,
           ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
         )
-        // The hardware UI reads this frame's HDR picture and draws over the tone-mapped one, after the DOM is measured.
-        const hwUi = getHwUi?.()
-        if (hwUi && !off.has('hwui')) {
-          hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
-          hwUi.encode(encoder, blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
-        }
       }
       if (timed && clock) {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
         encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144)
       }
-      frameCost?.resolve(encoder, getScale())
+      const hwUi = getHwUi?.()
+      const drawUi = hwUi && !off.has('glow') && !off.has('hwui')
+      if (!drawUi) frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
+      // Submit the scene first. A failed UI pass must never invalidate the player's picture.
+      const uiBegan = performance.now()
+      if (drawUi) {
+        hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
+        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+      } else hwUi?.deactivate()
+      // DOM measurement and encoding are CPU work, even after the scene submit.
+      const uiWorkMs = performance.now() - uiBegan
+      if (drawUi && samplingCost && frameCost) {
+        // Include the separately submitted UI passes. Keep the readback independent
+        // of a rejected or empty UI command buffer. Only in-order GPUs sample here.
+        const readback = device.createCommandEncoder({ label: 'frame-cost-readback' })
+        frameCost.resolve(readback, getScale())
+        device.queue.submit([readback.finish()])
+      }
       frameCost?.submitted()
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
@@ -1307,7 +1318,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         void shaderProbeGpu.readback(doneProbe.uvs.length, srgbSamples).then(doneProbe.resolve, doneProbe.reject)
       }
       if (pose.y <= spaceY && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
-      const presentMs = texMs + (performance.now() - subBegan)
+      const presentMs = texMs + (performance.now() - subBegan - uiWorkMs)
       laps.present = presentMs
       spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
       telemetry?.onPresented(canvas)
