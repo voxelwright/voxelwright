@@ -1,0 +1,119 @@
+// Read the same cooked building styles and fitted details as the page. All
+// coordinates in this file are in decimetres except the places catalogue.
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
+import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
+import { palette } from '../page/palette.ts'
+import { buildingCameras } from '../test/style-c-anchors.mjs'
+
+const [dist, poses] = process.argv.slice(2)
+const json = file => JSON.parse(readFileSync(file))
+const manifest = join(dist, 'sf', json(join(dist, 'sf/current.json')).manifest)
+const level = json(manifest).levels.find(l => l.level === 0)
+const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+const lots = new Map()
+
+function load(core, bytes) {
+  const ptr = core.bay_room(bytes.length)
+  new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
+  if (core.bay_load() < 0) throw Error('Cannot load street tile')
+}
+
+function buildings(core, raw, ox, oz) {
+  const ptr = core.bay_room(raw.length)
+  new Uint8Array(core.memory.buffer, ptr, raw.length).set(raw)
+  const size = core.bay_cook(0)
+  if (size < 128) throw Error('Cannot cook street tile')
+  // BAYC v2, bay.rs write_bayc. Read the post-paint, post-neighbour colours.
+  const words = new Int32Array(core.memory.buffer, core.bay_cooked(), Math.floor(size / 4))
+  if (words[1] !== 2) throw Error('Update building judge for new BAYC layout')
+  const start = 32 + words[27] * 2, vertices = start + words[16] * 14 + words[26] * 11
+  const rows = []
+  for (let i = start; i < start + words[16] * 14; i += 14) {
+    const [first, n, colours, , storey, module, flags, seed, base, eave] = words.subarray(i, i + 10)
+    if ((flags & 12) || !(flags & 1 || (flags >> 4 & 7) === 1)) continue
+    const v = vertices + 3 * first
+    const id = words.subarray(i+10, i+14).join(',') + ',' + n
+    let ring = v, front
+    for (let j = v; j < v + 3 * n; j += 3) {
+      const x = words[j], z = words[j+1], f = words[j+2], k = f & 4 || j+3 === v+3*n ? ring : j + 3
+      if (f & 4) ring = j + 3
+      if (!(f & 2)) continue
+      const u = words[k], w = words[k+1], length = Math.hypot(u-x, w-z)
+      const distance = Math.hypot((x+u)/2 - ox, (z+w)/2 - oz)
+      if (length < 36 || distance > 600 || length <= (front?.length ?? 0)) continue
+      front = { x, z, u, w, length, distance, top: f & 128 ? f << 8 >> 16 : eave }
+    }
+    if (front && front.top > base + 38) rows.push({ id, ...front, colours, storey, module, seed, base,
+      residential: Boolean(flags & 1) && (flags >> 4 & 7) === 0 })
+  }
+  return rows
+}
+
+function sample({ at: [x, , z], name }, road) {
+  const ox = Math.round(x*10), oz = Math.round(z*10)
+  const core = new WebAssembly.Instance(wasm, {}).exports
+  core.bay_begin()
+  core.bay_style(1)
+  const rows = []
+  for (let i = Math.floor((ox-720)/level.size); i <= Math.floor((ox+720)/level.size); i++) {
+    for (let j = Math.floor((oz-720)/level.size); j <= Math.floor((oz+720)/level.size); j++) {
+      const tile = level.tiles[i + '_' + j]
+      if (!tile) continue
+      const bytes = readFileSync(join(dirname(manifest), tile.path))
+      load(core, bytes)
+      rows.push(...buildings(core, bytes, ox, oz))
+    }
+  }
+  const probe = (x, z) => {
+    const addr = core.bay_street_probe(x, z)
+    return new Int32Array(core.memory.buffer, addr, 8)
+  }
+  if (road) {
+    // A displaced survey point can be under a shop awning or on a plaza.
+    // Require clear carriageway under the eye and a metre either side.
+    for (const [dx, dz] of [[0, 0], [-10, 0], [10, 0], [0, -10], [0, 10]]) {
+      const p = probe(ox+dx, oz+dz)
+      if ((p[1] & 7) !== 0 || p[3] !== 0) throw Error(name + ': camera is off the road or obstructed')
+    }
+  }
+  for (const row of rows) {
+    const { x, z, u, w, length, id } = row
+    const previous = lots.get(id)
+    if (previous && (previous.length > length || previous.length === length && previous.distance <= row.distance)) continue
+    const dx = (u-x)/length, dz = (w-z)/length
+    const a = probe(x,z)[2], b = probe(u,w)[2]
+    // Query from the wall itself so even lots facing away from the camera
+    // have their fitted details. A culled wall must never count as blank.
+    const mx = Math.round((x+u)/2), mz = Math.round((z+w)/2)
+    const sign = probe(Math.floor(mx+3*dz), Math.floor(mz-3*dx))[3] === 1 ? -1 : 1
+    const ptr = core.bay_street_faces_local(mx, mz)
+    const runs = new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS)
+    let cornice = 0, raised = false, openings = 0, stone = 0
+    for (let i = 0; i < runs.length; i += RUN_FLOATS) {
+      const rx = runs[i] + mx - x, rz = runs[i+RUN.z] + mz - z
+      const along = rx*dx + rz*dz
+      if (Math.abs(runs[i+RUN.nx]*dz - runs[i+RUN.nz]*dx) < 0.95) continue
+      if (along < 0 || along > length || Math.abs(rx*dz - rz*dx) > 13) continue
+      const form = runs[i+RUN.form]
+      if ([0, 10, 11, 17, 20, 25].includes(form)) openings++
+      if (runs[i+RUN.seed] !== row.seed) continue
+      if (form === 13) cornice = runs[i+RUN.height]
+      if (form === 17 && runs[i+RUN.canopy] > 0) raised = true
+      if (form === 24) stone = Math.max(stone, runs[i+RUN.ground] + runs[i+RUN.height] - Math.min(a,b))
+    }
+    lots.set(id, { ...row, nx: sign*dz, nz: -sign*dx, a, b, cornice, raised, openings, stone })
+  }
+}
+
+const panel = json(poses)
+const cams = buildingCameras(panel)
+for (const cam of new Map(cams.map(c => [c.at.join(), c])).values()) sample(cam, panel[cam.name]?.road)
+const catalogue = json(join(dist, 'bay/places.json'))
+const shops = catalogue.shops.map(s => ({
+  x: s.x, z: s.z, nx: s.nx, nz: s.nz, width: s.w, category: s.c,
+  room: hasStoreInterior(s.c) ? synthesizeInteriorBlueprint(rawShopToMeta(s, catalogue)).archetype : null,
+}))
+console.log(JSON.stringify({ lots: [...lots.values()], shops, palette: [...palette()] }))
