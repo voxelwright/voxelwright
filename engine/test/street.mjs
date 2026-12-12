@@ -14,7 +14,7 @@
 //        page server draws them, as sf/street-shots.mjs draws them, measured by sf/street_checks.py (asphalt,
 //        terraces of roads and pavements, markings, yellow, rails, aliasing). Needs the GPU, the city's packs and
 //        graphs (~/.village/engine/bay): local only.
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -96,7 +96,13 @@ if (parts.includes('marks')) {
   check(!bare.length && nc >= 150, `${nc} squares covered, the panel's ${squares.length} places among them${bare.length ? ` but for ${bare.join(', ')}` : ''}`)
   // Read the actual release and exercise both consumers. A city can have
   // plenty of paint while only one neighbourhood has any road relief.
-  const coreModule = new WebAssembly.Module(readFileSync(join(dist, 'page/core.wasm')))
+  let wasm = join(dist, 'page/core.wasm')
+  if (!existsSync(wasm)) {
+    const assets = readdirSync(join(dist, 'assets')).filter(file => /^core-[0-9a-f]{8}\.wasm$/.test(file))
+    if (assets.length !== 1) throw new Error('Expected one bundled SF core, found ' + assets.length)
+    wasm = join(dist, 'assets', assets[0])
+  }
+  const coreModule = new WebAssembly.Module(readFileSync(wasm))
   const page = new WebAssembly.Instance(coreModule, {}).exports
   const mover = new WebAssembly.Instance(coreModule, {}).exports
   check(installMarks(mover, new Uint8Array(w.buffer)), 'the mover accepts the complete city graph')

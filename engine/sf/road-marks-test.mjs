@@ -38,6 +38,7 @@ import {
   computeLaneLayout,
   corridorMarksOf,
   loadRoadSurfaceData,
+  normalizeStreetName,
   obbIntersects,
   validateCorridorMarks,
 } from './road-surface.mjs'
@@ -235,10 +236,13 @@ test('a city file keeps a complete, bounded window as the camera crosses bins an
   const packet = (segs) => marksBytes({ covers: [], segs })
   const first = local(0, 0)
   assert.deepEqual(Buffer.from(first), packet([here, edge]))
-  assert.equal(local(128, 0), first)
+  assert.equal(local(100, 0), first)
+  assert.equal(local(180, 0), first, 'same profile set across a survey stride')
   assert.deepEqual(Buffer.from(local(7000, 0)), packet([far]))
   assert.deepEqual(Buffer.from(local(16000, 0)), packet([]))
-  assert.deepEqual(Buffer.from(local(-2000, -2000)), packet([]))
+  const empty = local(-2000, -2000)
+  assert.deepEqual(Buffer.from(empty), packet([]))
+  assert.equal(local(-3000, -3000), empty, 'empty space keeps its packet')
   assert.deepEqual(Buffer.from(local(0, 0)), packet([here, edge]))
 })
 
@@ -272,6 +276,35 @@ test('municipal joins keep the latest dated condition, active route extent and d
   assert.ok(of(STYLE.bikeGreen).length && of(STYLE.bikeGreen).every(([x, , end]) => x > end))
   assert.ok(of(STYLE.laneWear).every(s => payloadOf(s[4]) === 91))
   assert.equal(of(STYLE.repair).length, 0)
+})
+
+test('an asymmetric kerb fit emits one centreline for either numbering of the road nodes', () => {
+  const roadSurface = { pavement: { 1: ['divisadero street', 70] }, bikes: {}, transit: [] }
+  for (const [u, v] of [[1, 2], [2, 1]]) for (const side of [-1, 1]) {
+    const road = { name: 'Divisadero Street', cnn: '1', lanes: 2, highway: 'primary' }
+    const g = { square: '550.7_4179.5', roads: [
+      { ...road, id: '1/a', nodes: [u, v], line: [[0, 0], [550, 0]] },
+      { ...road, id: '1/b', nodes: [v, u], line: [[550, 0], [0, 0]] },
+    ], kerbs: [side * 40, -side * 85].map(z => ({ line: [[0, z], [550, z]] })) }
+    const counts = marksSummary(marksOf([g], { roadSurface })).byKind
+    assert.equal(counts.laneWear, 2)
+    assert.equal(counts.whiteDash, 2)
+    assert.equal(counts.yellowDouble, 1)
+  }
+})
+
+test('side labels retain the right block and a transit type alias still needs a parallel route', () => {
+  const data = deriveRoadData([
+    { cnn: '1', street_name: '19TH AV E/S', pci_score: '45', pci_change_date: '2025-05-01' },
+    { cnn: '2', street_name: 'O FARRELL ST', pci_score: '53', pci_change_date: '2025-05-01' },
+  ], [], [])
+  assert.equal(data.pavement[1][0], '19th avenue')
+  assert.equal(normalizeStreetName("O'Farrell Street"), data.pavement[2][0])
+  data.transit.push({ name: 'judah avenue', dir: 'E', red: true, taxi: false, line: [[0, 0], [500, 0]] })
+  const roads = [0, 2000].map((z, i) => ({ id: '4/' + i, name: 'Judah Street', nodes: [2 * i, 2 * i + 1],
+    cnn: String(3 + i), lanes: 1, line: [[0, z], [500, z]], highway: 'primary' }))
+  const { segs } = marksOf([{ square: '550.7_4179.5', roads }], { roadSurface: data })
+  assert.equal(segs.filter(s => (s[4] & 15) === STYLE.transitRed).length, 1)
 })
 
 test('one-way diagonal lanes use both kerbs and buffered cycle lanes leave room for parked cars', () => {
@@ -495,6 +528,28 @@ test('a junction split by intermediate nodes keeps its centre clear and connects
   const inside = segs.filter(([x, z, ex, ez]) => Math.abs(x) < 80 && Math.abs(ex) < 80 && Math.abs(z) < 80 && Math.abs(ez) < 80)
   assert.equal(inside.filter(s => (s[4] & 15) === STYLE.bikeCrossing).length, 2)
   assert.ok(inside.every(s => [STYLE.bikeCrossing, STYLE.iron].includes(s[4] & 15)), 'only bike crossings and a cover inside')
+})
+
+test('ordinary paint stays out of a divided junction even with missing or cross-street block IDs', () => {
+  const g = syntheticIntersectionGraph()
+  // The street crosses two carriageways. The link across the median
+  // and the east approach inherited the other street's block number.
+  for (const r of g.roads) if (r.nodes.includes(7) && r.nodes.includes(10)) {
+    r.nodes = r.nodes.map(n => n === 10 ? 11 : n)
+    r.line = r.line.map(([x, z]) => [x || 36, z])
+    r.cnn = '9001'
+    r.lanes = 2
+  }
+  const link = { cnn: null, name: '17th Street', highway: 'secondary', lanes: 2 }
+  g.roads.push({ ...link, id: '8/a', nodes: [10, 11], line: [[0, 0], [36, 0]] },
+    { ...link, id: '8/b', nodes: [11, 10], line: [[36, 0], [0, 0]] },
+    { ...link, id: '9/a', name: 'Mission Street', nodes: [11, 12], line: [[36, 0], [36, 95]], lanes: 1 })
+  const roadSurface = { pavement: { 9001: ['mission street', 70] }, bikes: {}, transit: [] }
+  const { segs } = marksOf([g], { roadSurface })
+  const lines = segs.filter(s => [STYLE.yellowDouble, STYLE.whiteDash].includes(s[4] & 15))
+  assert.ok(lines.some(([a, b, c]) => Math.max(a, c) > 95 && b === 0), 'keep the actual cross street')
+  assert.ok(lines.every(([x, z, ex, ez]) => Math.min(Math.hypot(x, z), Math.hypot(ex, ez)) >= 110),
+    'no dashes or yellow line crossing the median, junction interior or zebra')
 })
 
 test('a skew crossing trims the edge of the lane instead of removing the entire run', () => {

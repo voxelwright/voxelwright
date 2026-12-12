@@ -36,10 +36,10 @@ export function deriveRoadData(pciRows, transitRows, bikeRows) {
   const bikes = {}
   for (const { attributes: a } of bikeRows) {
     const dir = a.DIR?.trim().toUpperCase()
-    if (!a.CNN || !a.STREETNAME || !/^[NSEW]$/.test(dir) || !['CLASS II', 'CLASS IV'].includes(a.FACILITY_T)) continue
+    if (!a.CNN || !a.STREETNAME || !/^[NSEW]$/.test(dir) || !['CLASS II', 'CLASS IV'].includes(a.FACILITY_T?.trim().toUpperCase())) continue
     const name = normalizeStreetName(a.STREETNAME)
     const rows = bikes[a.CNN] ??= []
-    const green = a.SURFACE_TR?.includes('GREEN PAINT') ?? false
+    const green = a.SURFACE_TR?.toUpperCase().includes('GREEN PAINT') ?? false
     if (!rows.some(r => r[0] === name && r[1] === dir && r[2] === green)) rows.push([name, dir, green])
   }
   for (const rows of Object.values(bikes)) rows.sort()
@@ -56,8 +56,8 @@ export function deriveRoadData(pciRows, transitRows, bikeRows) {
       const { x, z } = place(lat, lon)
       return [x, z]
     })
-    transit.push({ name: normalizeStreetName(r.st_name), dir, red: r.redlane?.toLowerCase() === 'red lane',
-      taxi: r.taxi?.toLowerCase() === 'taxi allowed', line })
+    transit.push({ name: normalizeStreetName(r.st_name), dir, red: r.redlane?.trim().toLowerCase() === 'red lane',
+      taxi: r.taxi?.trim().toLowerCase() === 'taxi allowed', line })
   }
   transit.sort((a, b) => a.name.localeCompare(b.name, 'en') || a.line[0][0] - b.line[0][0] || a.line[0][1] - b.line[0][1])
   return { version: 2, sources, pavement, bikes, transit }

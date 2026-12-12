@@ -35,6 +35,7 @@ import {
   STENCIL,
   corridorMarksOf,
   centreLine,
+  ownsCentre,
   loadRoadSurfaceData,
   packStyle,
   payloadOf,
@@ -159,6 +160,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
   const planResult = paintPlan(graphs, { tags })
   const { roads, paint, tracks, trackNear } = planResult
   const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult }) : { segs: [], handledRoadIds: new Set() }
+  const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
     if (corridor.handledRoadIds.has(r.id)) continue
     const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
@@ -167,8 +169,15 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
     // The middle once a street: from the direction whose first node is the lesser, every 5 m of it clear of rails (a
     // way 123 m long had rails along 37 m of it, and its middle was clear of them).
-    if (plan.centre && r.nodes[0] < r.nodes[1]) centreLine(a, b, trackNear, add)
-    for (let k = 1; k < plan.lanes; k++) { const off = both ? k * LANE : (k - plan.lanes / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
+    if (plan.centre && ownsCentre(r)) {
+      const span = clip(a, b, 1.5)
+      if (span) centreLine(span[0], span[1], trackNear, add)
+    }
+    for (let k = 1; k < plan.lanes; k++) {
+      const off = both ? k * LANE : (k - plan.lanes / 2) * LANE
+      const span = clip(shift(a, off), shift(b, off), 0.5)
+      if (span) add(span[0], span[1], STYLE.whiteDash)
+    }
   }
   for (const s of corridor.segs) segs.push(s)
   const crossings = []

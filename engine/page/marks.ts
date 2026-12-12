@@ -8,6 +8,7 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
 
 /**
@@ -63,17 +64,18 @@ function profileWindow(grid: Uint32Array): RoadProfiles {
 
 function nearbyProfiles(gx: number, gz: number, nx: number, nz: number,
   bins: Uint32Array, ids: Uint32Array, records: Uint32Array): RoadProfiles {
-  // 40 m field radius + 12.8 m movement + up to 1 m survey snapping.
+  // 40 m field radius + one survey stride + up to 1 m survey snapping.
   // The bin index already includes the feature widths. Keep the 4096
   // reference guard local, even for an adversarial stack of repairs.
-  const reach = 540, stride = 128, limit = 4096
+  const reach = 400 + ROAD_STRIDE + 10, limit = 4096
   const seen = new Uint8Array(records.length / 5)
-  const picked = new Uint32Array(Math.min(limit, seen.length))
+  let picked = new Uint32Array(Math.min(limit, seen.length)), previous = new Uint32Array(picked.length)
+  let previousCount = -1
   let cx = Infinity, cz = Infinity, packet: Uint8Array
   return (x, z) => {
-    if (Math.abs(x - cx) <= stride && Math.abs(z - cz) <= stride) return packet
-    cx = x
-    cz = z
+    if (Math.abs(x - cx) <= ROAD_STRIDE && Math.abs(z - cz) <= ROAD_STRIDE) return packet
+    cx = Math.floor(x)
+    cz = Math.floor(z)
     const x0 = Math.max(0, ((x - reach) >> SHIFT) - gx), x1 = Math.min(nx - 1, ((x + reach) >> SHIFT) - gx)
     const z0 = Math.max(0, ((z - reach) >> SHIFT) - gz), z1 = Math.min(nz - 1, ((z + reach) >> SHIFT) - gz)
     let count = 0, refs = 0
@@ -89,14 +91,24 @@ function nearbyProfiles(gx: number, gz: number, nx: number, nz: number,
         }
       }
     }
+    // An unchanged set (even in a different bin order) can keep the
+    // installed packet. Avoid invalidating the survey and ground caches.
+    const size = refs > limit ? 0 : count // no order-dependent prefix
+    let same = size === previousCount
+    for (let i = 0; same && i < size; i++) same = seen[previous[i]] !== 0
     for (let i = 0; i < count; i++) seen[picked[i]] = 0
-    if (refs > limit) count = 0 // no order-dependent prefix
+    if (same) return packet
+    count = size
     const words = new Uint32Array(3 + count * 5)
     words[0] = 0x4b52414d
     words[2] = count
     for (let i = 0; i < count; i++) {
       for (let k = 0; k < 5; k++) words[3 + i * 5 + k] = records[picked[i] * 5 + k]
     }
+    previousCount = count
+    const swap = previous
+    previous = picked
+    picked = swap
     packet = new Uint8Array(words.buffer)
     return packet
   }
@@ -517,7 +529,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     let scuff = fine * (1.0 - wear) * (0.35 + 0.65 * grit);
     abrasion = (0.05 + 0.32 * scuff + 0.10 * age) * traffic;
     let keep = 1.0 - 0.3 * scuff - abrasion;
-    let aged = (0.94 + 0.12 * blot) * (1.0 - 0.22 * traffic) * (1.0 + 0.16 * fine * (grit - 0.5));
+    let aged = (0.89 + 0.22 * blot) * (1.0 - 0.40 * traffic) * (1.0 + 0.24 * fine * (grit - 0.5));
     c = mix(c, markBeaded(vec3f(0.188, 0.035, 0.026) * aged, 0.22), min(red, 1.0) * keep);
     skin = mix(skin, vec3f(0.76, 1.0, 1.0), min(red, 1.0) * keep);
     c = mix(c, markBeaded(vec3f(0.045, 0.172, 0.080) * aged, 0.32), min(green, 1.0) * keep);

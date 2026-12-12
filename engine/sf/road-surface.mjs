@@ -239,7 +239,7 @@ function slicePolyline(pts, s0, s1, offset = 0) {
     const rx = -dz / l, rz = dx / l
     const p0 = [a[0] + dx * f0 + rx * offset, a[1] + dz * f0 + rz * offset]
     const p1 = [a[0] + dx * f1 + rx * offset, a[1] + dz * f1 + rz * offset]
-    out.push([p0, p1])
+    out.push([p0, p1, i])
   }
   return out
 }
@@ -273,12 +273,22 @@ export function normalizeStreetName(name) {
   return String(name ?? '')
     .trim()
     .toLowerCase()
+    // The CNN identifies the carriageway. The graph omits DataSF's
+    // east and west side qualifiers and varies punctuation.
+    .replace(/\s+[nsew]\/s$/, '')
+    .replace(/['’.]/g, '')
+    .replace(/^(o|mc)\s+(?=[a-z])/, '$1')
+    .replace(/^bay shore\b/, 'bayshore')
+    .replace(/\bcir\b/g, 'circle')
+    .replace(/\bxing\b/g, 'crossing')
+    .replace(/\bjr\b/g, 'junior')
     .replace(/\b0(?=\d(st|nd|rd|th)\b)/g, '')
     .replace(/\bhwy\b/g, 'highway')
+    .replace(/\bhighway highway$/, 'highway')
     .replace(/\brd\b/g, 'road')
     .replace(/\bwy\b/g, 'way')
-    .replace(/\bst\b\.?/g, 'street')
-    .replace(/\bave?\b\.?/g, 'avenue')
+    .replace(/\bst\b/g, 'street')
+    .replace(/\bave?\b/g, 'avenue')
     .replace(/\baly\b\.?/g, 'alley')
     .replace(/\bblvd\b\.?/g, 'boulevard')
     .replace(/\bdr\b\.?/g, 'drive')
@@ -419,6 +429,10 @@ function chainMidblockEdges(edges, stopNodes) {
   return chains
 }
 
+// Both the ordinary painter and fitted lanes must pick the same owner
+// when only one direction fits between the kerbs.
+export const ownsCentre = road => road.nodes[0] < road.nodes[1]
+
 // Sample the whole centre line so a bend or partial parallel track
 // gets the same clearance on every street.
 export function centreLine(a, b, trackNear, add) {
@@ -437,10 +451,14 @@ export function centreLine(a, b, trackNear, add) {
 // the block's axis, then reject transverse edges. Keep diagonal streets.
 function cityBlocks(roads, data, paint) {
   const blocks = new Map()
+  // The transit inventory sometimes calls a street an avenue. This only
+  // selects candidates. The route geometry and direction still have to fit.
+  const routeKey = name => name.replace(/ (street|avenue)$/, '')
   const routes = new Map()
   for (const route of data.transit) {
-    if (!routes.has(route.name)) routes.set(route.name, [])
-    routes.get(route.name).push(route)
+    const key = routeKey(route.name)
+    if (!routes.has(key)) routes.set(key, [])
+    routes.get(key).push(route)
   }
   for (const r of roads.values()) {
     if (!r.cnn || !r.name || paint?.get(r.id)?.why === 'apart') continue
@@ -452,7 +470,7 @@ function cityBlocks(roads, data, paint) {
     const record = data.pavement[cnn]
     const pci = record?.[0] === name ? record[1] : null
     const bikes = data.bikes[cnn]?.filter(row => row[0] === name) ?? []
-    const transit = routes.get(name) ?? routes.get(name.replace(/ street$/, '')) ?? []
+    const transit = routes.get(routeKey(name)) ?? []
     if (pci === null && !bikes.length && !transit.length) continue
     const axis = Math.abs(dx) >= Math.abs(dz) ? 'EW' : 'NS'
     blocks.set(cnn, { cnn, streetName: r.name, name, axis, length, ux: dx / length, uz: dz / length, pci, bikes, routes: transit })
@@ -582,43 +600,44 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   // 2. Match road edges strictly to verified CNN blocks (CNN + streetName + axis alignment).
   const paint = paintPlanResult?.paint
   const blocks = data.blocks ? new Map(Object.entries(data.blocks)) : cityBlocks(roads, data, paint)
-  const matchedByBlockDir = new Map()
+  const matchedByBlockDir = new Map(), transitBlocks = new Set()
   const handledRoadIds = new Set()
   const boxes = new Map(), shortRuns = new Map()
 
   for (const r of roads.values()) {
     const cnn = String(r.cnn), block = blocks.get(cnn), plan = paint?.get(r.id)
-    if (!block || plan?.why === 'apart') continue
+    if (!r.name || plan?.why === 'apart') continue
     const [a, b] = r.line
     const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
     if (len < 1) continue
     let dir
-    if (block.name) {
-      if (normalizeStreetName(r.name) !== block.name || Math.abs(dx * block.ux + dz * block.uz) < 0.65 * len) continue
-      dir = block.axis === 'NS' ? (dz > 0 ? 'S' : 'N') : (dx > 0 ? 'E' : 'W')
-    } else {
-      if (r.name !== block.streetName) continue
+    const name = normalizeStreetName(r.name)
+    if (block?.name === name) {
+      const along = dx * block.ux + dz * block.uz
+      if (Math.abs(along) >= 0.65 * len)
+        dir = block.axis === 'NS' ? (along * block.uz > 0 ? 'S' : 'N') : (along * block.ux > 0 ? 'E' : 'W')
+    } else if (block && !block.name && r.name === block.streetName) {
       dir = edgeDirection(a, b, block.axis)
-      if (!dir) continue
     }
-    const spec = treatments(block, r, dir)
-    if (spec.pci === null && !spec.bike && !spec.transit) continue
-    const both = plan?.both ?? true
-    const lanes = block.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
+    // Junction geometry is independent of pavement records. Even a
+    // segment assigned to the cross street's CNN must clear the box.
     if (len < MAX_APPROACH) {
-      const key = normalizeStreetName(block.streetName) + ':' + dir
-      if (!shortRuns.has(key)) shortRuns.set(key, { street: block.streetName, dir, edges: [] })
+      const heading = dir ?? (Math.abs(dx) >= Math.abs(dz) ? (dx > 0 ? 'E' : 'W') : (dz > 0 ? 'S' : 'N'))
+      const key = name + ':' + heading
+      if (!shortRuns.has(key)) shortRuns.set(key, { street: r.name, dir: heading, edges: [] })
       shortRuns.get(key).edges.push(r)
     }
+    if (!dir) continue
+    const spec = treatments(block, r, dir)
+    if (spec.pci === null && !spec.bike && !spec.transit) continue
+    if (spec.transit?.active) transitBlocks.add(cnn)
+    const both = plan?.both ?? true
+    const lanes = block.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
     const key = [cnn, dir, both, lanes, plan?.centre, spec.transit?.red, spec.transit?.taxi, !!spec.bike, spec.bike?.green].join(':')
     if (!matchedByBlockDir.has(key)) matchedByBlockDir.set(key, {
       block: { ...spec, lanes: { [dir]: lanes } }, dir, both, centre: plan?.centre ?? both, edges: [],
     })
     matchedByBlockDir.get(key).edges.push(r)
-  }
-
-  if (!matchedByBlockDir.size) {
-    return { segs: [], handledRoadIds, report: { blocks: {}, intersections: [], warnings: [] } }
   }
 
   const kerbIndex = buildKerbIndex(graphs)
@@ -640,18 +659,31 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   // A crossing and the junction centre may have signal or turn nodes
   // between them. Follow the whole approach before splitting by lane
   // count or paint rules, so no fragment paints through the middle.
+  const markedJunctions = new Set(), links = []
   for (const { street, dir, edges } of shortRuns.values()) {
     for (const chain of chainMidblockEdges(edges, stopNodes)) {
       if (chain.length >= MAX_APPROACH) continue
       const { startNode: a, endNode: b } = chain
       const node = junctionNodes.has(a) && crossingNodes.has(b) ? a
         : junctionNodes.has(b) && crossingNodes.has(a) ? b : null
-      if (node === null) continue
+      if (node === null) {
+        if (junctionNodes.has(a) && junctionNodes.has(b)) links.push(chain)
+        continue
+      }
+      markedJunctions.add(node)
       for (const edge of chain.edges) handledRoadIds.add(edge.id)
       const key = node + '/' + normalizeStreetName(street)
       if (!boxes.has(key)) boxes.set(key, { node, street, edges: [] })
       boxes.get(key).edges.push({ startNode: a, endNode: b, pts: chain.pts, dir })
     }
+  }
+  // A divided cross street has a junction on each carriageway. Keep
+  // the short link through the median clear when both ends are marked.
+  for (const { startNode: a, endNode: b, edges } of links) {
+    if (!markedJunctions.has(a) || !markedJunctions.has(b)) continue
+    const street = normalizeStreetName(edges[0].name)
+    if ([...nodeStreets.get(a)].some(n => n !== street && nodeStreets.get(b).has(n)))
+      for (const edge of edges) handledRoadIds.add(edge.id)
   }
   for (const key of [...matchedByBlockDir.keys()].sort()) {
     const { block, dir, both, centre, edges } = matchedByBlockDir.get(key)
@@ -661,7 +693,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
     for (let ci = 0; ci < chains.length; ci++) {
       const chain = chains[ci]
-      // Skip tiny terminal junction stubs (< 35 cells, e.g. 2.5 m stub into Hoff St T-junction).
+      // Skip terminal junction stubs shorter than 3.5 m.
       if (chain.length < 35) continue
 
       const startsAtCross = crossingNodes.has(chain.startNode)
@@ -706,11 +738,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const sEndLong = chain.length - endClip
       if (sEndLong <= sStart + 10) continue
 
-      // (a) Double yellow centreline (once per two-way street, clear of crosswalks and rails).
+      // (a) Double yellow centreline (once per two-way edge, clear of crosswalks and rails).
       if (!layout.fitsKerb && paint) continue // retain the ordinary graph markings
       for (const r of chain.edges) handledRoadIds.add(r.id)
-      if (canonical && centre) {
-        for (const [p0, p1] of slicePolyline(chain.pts, sStart, sEndLong, 0)) {
+      if (centre) {
+        for (const [p0, p1, i] of slicePolyline(chain.pts, sStart, sEndLong, 0)) {
+          if (!ownsCentre(chain.edges[i])) continue
           const span = clearStrip(p0, p1, 1.5, crosswalkSegs)
           if (span) centreLine(span[0], span[1], trackNear, addSeg)
         }
@@ -757,9 +790,9 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           emitStrip(sStart, sEndLane, layout.outerTravelEdge, white, 0.5)
         if (layout.buffer) {
           emitStrip(sStart, sEndLane, edge - layout.buffer, white, 0.5)
-          for (let s = sStart + 30; s < sEndLane - 20; s += 60) {
+          for (let s = sStart + 20; s < sEndLane - layout.buffer - 4; s += 40) {
             const a = samplePolyline(chain.pts, s)
-            const b = samplePolyline(chain.pts, s + 16)
+            const b = samplePolyline(chain.pts, s + layout.buffer)
             const pa = [a.x + a.rx * (edge - layout.buffer), a.z + a.rz * (edge - layout.buffer)]
             const pb = [b.x + b.rx * edge, b.z + b.rz * edge]
             if (isClearOfCrosswalks(pa, pb, 0.5, crosswalkSegs)) addSeg(pa, pb, white)
@@ -869,7 +902,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       }
 
       // Motor vehicle lane straight arrows (payload 5) before approaching crosswalks.
-      if (layout.lane0Center !== null && hasStopBar && (layout.lanes > 1 || layout.bike || block.transit || block.routes?.length)) {
+      if (layout.lane0Center !== null && hasStopBar && (layout.lanes > 1 || layout.bike || transitBlocks.has(cnn))) {
         placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.lane0Center, STENCIL_WIDTH / 2, STENCIL.straight)
       }
 
@@ -1019,6 +1052,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   return {
     segs,
     handledRoadIds,
+    clip: (a, b, halfWidth) => clearStrip(a, b, halfWidth, crosswalkSegs),
     report: {
       verifiedCorridor: data.verifiedCorridor ?? null,
       blocks: blockReports,

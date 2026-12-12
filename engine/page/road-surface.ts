@@ -5,6 +5,7 @@ import { wasmView } from './wasm.ts'
 // The branch that refines a real L0 asphalt hit (#1406). The voxel traversal
 // still owns visibility, cuts, walls and material. The spline supplies depth
 // and slope before GTAO, paint, depth testing, motion vectors and reflections.
+export const ROAD_STRIDE = 100 // 10 m in survey cells
 export const ROAD_SIDE = 128
 export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
 export const FINISH_SIDE = 320
@@ -26,7 +27,7 @@ export function roadFieldUpdater() {
     }
     if (!active) return
     const current = core.bay_road_epoch()
-    const changed = epoch !== current || memory !== core.memory || Math.abs(eyeX - x) > 100 || Math.abs(eyeZ - z) > 100
+    const changed = epoch !== current || memory !== core.memory || Math.abs(eyeX - x) > ROAD_STRIDE || Math.abs(eyeZ - z) > ROAD_STRIDE
     if (!changed && now < due) return
     if (changed) delay = 500
     x = Math.floor(eyeX)
