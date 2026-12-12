@@ -16,7 +16,8 @@ const settle = p => p.evaluate(async () => {
 // Measure from the screenshot, including the GPU underlay and CSS paint.
 // Sampling an element's computed colour misses a black or missing GPU layer.
 async function pixels(p, selector) {
-  const png = await p.locator(selector).first().screenshot()
+  const part = typeof selector === 'string' ? p.locator(selector).first() : selector
+  const png = await part.screenshot()
   return p.evaluate(async data => {
     const img = new Image()
     img.src = 'data:image/png;base64,' + data
@@ -71,7 +72,7 @@ async function exerciseKit(p) {
 
 for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
   for (const [name, path] of Object.entries({ hub: '', finish: 'finish/', kit: 'ui-kit', audio: 'audio/', podium: 'podium/' })) {
-    const p = await page({ size: [width, height], dpr: 1, phone: width < 1000 })
+    const p = await page({ size: [width, height], dpr: width === 390 ? 2 : 1, phone: width < 1000 })
     const missing = new Set()
     p.on('response', r => {
       const path = new URL(r.url()).pathname
@@ -118,6 +119,18 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         check(!(await body.innerText()).includes('map unavailable'), label + ' has a street map')
       }
       if (name === 'audio' && width === 1440) {
+        // Exercise the same threshold crossing as the audio analyser, with
+        // no dependency on microphone permissions or the user's output.
+        const pin = surface.locator('.vx-craft-vu-row [data-vx-zone="emerald"]').first()
+        const dark = await pixels(p, pin)
+        await pin.evaluate(el => el.setAttribute('data-on', ''))
+        await settle(p)
+        const bright = await pixels(p, pin)
+        await pin.evaluate(el => el.removeAttribute('data-on'))
+        await settle(p)
+        const back = await pixels(p, pin)
+        check(delta(dark, bright) > 10 && delta(dark, back) < 1,
+          'the stereo meter lights the existing lens and returns to darkness')
         const slots = surface.locator('.variation-slots')
         await slots.waitFor()
         check(await slots.evaluate(el => el.getBoundingClientRect().bottom <= el.ownerDocument.querySelector('.transport').getBoundingClientRect().top),
@@ -129,6 +142,10 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       }
       if (name === 'kit' && width === 390) {
         check(await p.locator('[data-card="tachometer"] .ui-telemetry').isVisible(), 'compact gauge includes telemetry')
+        check(await p.locator('[data-workbench-gpu]').evaluate(el =>
+          el.width === Math.round(el.getBoundingClientRect().width * devicePixelRatio) &&
+          el.height === Math.round(el.getBoundingClientRect().height * devicePixelRatio)),
+        'the phone hardware canvas draws at native display resolution')
       }
       if (out) await p.screenshot({ path: join(out, name + width + '.png') })
       if (name === 'kit' && width === 1440) await exerciseKit(p)

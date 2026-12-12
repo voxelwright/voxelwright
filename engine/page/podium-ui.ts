@@ -220,6 +220,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 /* ── Collapsed corner toggle key (#podium-gear) ── */
 #podium-gear {
   position: fixed;
+  min-inline-size: 44px;
+  min-block-size: 44px;
   z-index: 7;
   right: max(12px, env(safe-area-inset-right, 0px));
   top: max(12px, env(safe-area-inset-top, 0px));
@@ -466,7 +468,7 @@ ${paintPickerCss('#podium-panel')}
   display: block;
 }
 #podium-panel .sel-wrap::after {
-  content: "▾";
+  content: "▾" / "";
   position: absolute;
   right: 9px;
   top: 50%;

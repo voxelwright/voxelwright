@@ -599,6 +599,24 @@ await check('the tachometer gets a hollow metal rim and switch banks expose the 
   assert.match(wgslFn('shadeLed'), /glint/)
 })
 
+await check('the stereo meter follows data-on and keeps its dBFS colour in spectrum mode', () => {
+  const { doc, canvas, rail } = scenePage()
+  const pin = new El('span', { class: 'vx-craft-led', 'data-vx-zone': 'amber' }, [640, 80, 9, 9])
+  rail.append(pin)
+  globalThis.getComputedStyle = () => ({ getPropertyValue: name => name === '--vx-craft-light' ? '#ffbe56' : '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const readPin = () => a.sync().find(p => p.kind === 'pinholeLed')
+    assert.equal(readPin().led, 0)
+    pin.setAttribute('data-on', '')
+    assert.equal(readPin().led, 1)
+    assert.deepEqual(readPin().color, cssColorToLinear('#ffbe56'))
+    assert.match(wgslFn('ledColor'), /c\.a < 0\.5 &&/)
+    pin.removeAttribute('data-on')
+    assert.equal(readPin().led, 0)
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+})
+
 await check('a raised overlay paints only its own controls and returns the underlying rail to CSS', () => {
   const { doc, canvas, rail } = scenePage()
   const modal = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [20, 30, 400, 200])

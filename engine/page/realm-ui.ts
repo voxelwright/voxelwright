@@ -1912,6 +1912,7 @@ export function realmControls(page: RealmPage) {
       const button = document.createElement('button')
       button.type = 'button'
       button.className = 'vx-button'
+      button.setAttribute('data-vx-hw', 'keycap')
       button.textContent = action.label
       button.addEventListener('click', () => action.run?.())
       captureRow.append(button)

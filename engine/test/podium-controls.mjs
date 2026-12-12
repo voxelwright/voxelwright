@@ -33,7 +33,7 @@ try {
     const graphics = panel.getByRole('tab', { name: 'Optics' })
     if (touch) await graphics.tap()
     else await graphics.press('Space')
-    assert.ok(await panel.getByLabel('Quality', { exact: true }).isVisible())
+    await panel.getByRole('combobox', { name: 'Quality', exact: true }).waitFor({ state: 'visible', timeout: 7000 })
     if (touch) await close.tap()
     else await page.keyboard.press('Escape')
     assert.ok(await panel.isHidden())

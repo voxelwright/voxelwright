@@ -3481,9 +3481,9 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
       .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
       .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
       .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
-  :is(.vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
-  :is(.vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
     border-color: transparent !important;

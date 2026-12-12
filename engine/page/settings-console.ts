@@ -643,8 +643,10 @@ html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
 /* ── Translucent builds (Prism Poly, Atomic Jade, Atomic Purple): the board inside shows through the plate ── */
 #realm-sky[data-vx-gpu] .esc-plate::before { display: none; }
 #realm-sky[data-vx-gpu][data-esc-translucent] .esc-pane > .esc-field {
-  background: rgb(255 255 255 / .035);
-  box-shadow: inset 0 0 0 1px #ffffff26, 0 1px 2px #0005;
+  /* This DOM layer is above the hardware texture, including the emitters.
+     Keep only the field edge here. The shader supplies the smoked backing. */
+  background: rgb(255 255 255 / .04);
+  box-shadow: inset 0 0 0 1px #ffffff38, 0 1px 2px #0005;
 }
 #realm-sky[data-esc-translucent] { --esc-stem: #ffffff17; --esc-copper: color-mix(in srgb, #d0813f 42%, transparent); }
 #realm-sky[data-esc-translucent] .esc-plate::before {
@@ -919,6 +921,16 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-look { flex-basis: 100%; }
 
 @media (min-width: 1000px) and (min-height: 620px) and (pointer: fine) {
+  /* Both desktop cases span 89.5% of the 16:9 view. Leave more sky
+     above the case, returning to centre if larger text needs the space. */
+  html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+    inline-size: min(1164px, calc(100vw / var(--hud-scale, 1) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+    top: clamp(50%, calc(100% - 304px - env(safe-area-inset-bottom, 0px)), 54.9%);
+  }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail {
+    padding: 18px; gap: 10px;
+  }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 26% minmax(0, 1fr); gap: 28px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-pane.world {
     display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.42fr);
     gap: 14px 16px;
@@ -934,6 +946,14 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
   }
   html:not(.first) #realm-sky .esc-pane.world[hidden] { display: none; }
   html:not(.first) #realm-sky .esc-rail .esc-tab { font-size: 15px; padding-inline: 14px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .vx-toggle-group { padding: 2px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .vx-toggle-group > label {
+    min-block-size: 40px; font-size: 13px; letter-spacing: 0;
+  }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .themes > label { font-size: 11px; }
+  html:not(.first) #realm-sky .world .capture-row > .vx-button {
+    text-transform: none; font-size: 13px; min-height: 40px; letter-spacing: 0;
+  }
 }
 /* ── TIME OF DAY: a chamfered metal cap riding a milled slot over a frosted segmented LED strip ── */
 #realm-sky .esc-tod .esc-slider { block-size: 40px; }

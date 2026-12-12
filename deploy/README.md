@@ -8,6 +8,7 @@ Builds and ships the Cloudflare Workers. `voxelwright` serves the San Francisco 
 
 | File | What it holds |
 | --- | --- |
+| `studio-optics.mjs` | Checks the hardware shader on a WebGPU host by moving an HDR light and reading the pixels of the rim, groove and adjacent wall. |
 | `studio-render.mjs` | Checks the five local Studio pages on a WebGPU host with the SF data installed. Pass `--shots <directory>` to save the rendered views. |
 | `assemble.mjs` | Writes `dist/` for zahynailo.dev and `dist-world/` for the public single-player realm. With `--dev`, writes the staging realm to `dist-world-dev/` and blocks indexing. With `--world-only`, skips `dist/`. Both realm builds carry the browser fallback, launch artwork, PWA shell, cache headers and CSP. |
 | `landing.mjs` | zahynailo.dev's `/` (#708): lays the realm build's `landing/` page over the front page as one document whose `<head>` picks the live view (starting `import()` of the landing bundle immediately on WebGPU visits) or the plain front page (`?view=2d`, reduced motion, no WebGPU, a failed engine), lists the landing's files and their `_headers`, and overlays them for the site's dev server. |

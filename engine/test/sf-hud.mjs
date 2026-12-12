@@ -1341,6 +1341,9 @@ try {
         const press = async sel => {
           // A clipped settings control may move while the aperture scrolls.
           // Let the browser wait for hit-testing and stable layout before input.
+          // Changing graphics presets warms pipelines for up to 15 seconds.
+          // Wait for the actual busy state to clear before measuring the next key.
+          await page.locator('#realm-sky[aria-busy="true"]').waitFor({ state: 'hidden', timeout: 17000 })
           const target = page.locator(sel)
           await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
           try {

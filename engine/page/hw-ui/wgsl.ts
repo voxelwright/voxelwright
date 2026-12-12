@@ -321,7 +321,8 @@ fn litMetal(f0: vec3f, n: vec3f, rough: f32, ao: f32, px: vec2f, reach: f32, amb
 
 fn ledColor(c: vec4f, flags: u32, px: vec2f) -> vec3f {
   var base = select(T.led.rgb, c.rgb * LED_GAIN, c.a > 0.5);
-  if ((flags & 16u) != 0u || T.led.a > 1.5) {
+  // Meter zones, health and other fixed signals keep their assigned colour.
+  if (c.a < 0.5 && ((flags & 16u) != 0u || T.led.a > 1.5)) {
     let w = 0.5 + 0.5 * sin(F.time * 1.3 + (px.x + px.y) * 0.004);
     base = mix(base, T.led2.rgb, w);
   }
@@ -377,7 +378,8 @@ fn pcb(q: vec2f, b: vec2f, scale: f32) -> vec4f {
   let dy = lane - offset;
   let end = 55.0 + 0.52 * b.x / scale + offset;
   let pad = 1.0 - smoothstep(1.35, 2.3, length(vec2f(dx - end, dy)));
-  let line = (1.0 - smoothstep(0.35, 1.1, abs(dy))) * step(dx, end);
+  let line = (1.0 - smoothstep(0.35, 1.1, abs(dy))) * step(dx, end)
+    * smoothstep(-114.0, -28.0, dx);
   let inside = smoothstep(14.0, 28.0, min(b.x - abs(q.x), b.y - abs(q.y)) / scale);
   // A row of ICs with individual tinned contacts behind the frosted cover.
   let local = vec2f(dx - end - 18.0, xy.y - bank * 74.0 - 28.0);
@@ -385,7 +387,7 @@ fn pcb(q: vec2f, b: vec2f, scale: f32) -> vec4f {
   let pin = (1.0 - smoothstep(1.0, 2.4, abs(abs(local.y) - 9.0))) *
     (1.0 - smoothstep(11.0, 13.0, abs(local.x))) * (0.5 + 0.5 * cos(local.x * 1.57));
   let metal = mix(T.trace.rgb, vec3f(0.68, 0.76, 0.72), pin);
-  return vec4f(mix(metal, vec3f(0.008, 0.014, 0.018), chip), max(max(line * 0.57, pad), max(chip, pin)) * inside);
+  return vec4f(mix(metal, vec3f(0.008, 0.014, 0.018), chip), max(max(line * 0.27, pad), max(chip, pin)) * inside);
 }
 
 // ---------- kinds ----------
@@ -524,7 +526,10 @@ fn shadeSocket(p: Prim, sd: f32, g: vec2f, amb: vec3f, lit: f32) -> vec3f {
   let ao = mix(0.32, 0.62, t);
   var floorCol = T.plate.rgb * 0.5;
   if (TRANSLUCENT && T.plate.a > 0.5) {
-    floorCol = glass(p.px, vec3f(0.0, 0.0, 1.0), T.optics.x, T.optics.w, p.depth, T.optics.y, T.sigma.rgb).col;
+    // The socket has a flat, roughened floor. The street diffuses
+    // through the resin instead of remaining in focus between caps.
+    let transmission = pyrAt(p.px, 2.6) * exp(-T.sigma.rgb * T.optics.w);
+    floorCol = T.plate.rgb * 0.42 + transmission * 0.24 / (1.0 + hwLuma(transmission) * F.exposure);
   }
   var col = litDielectric(floorCol, n, 0.5, ao, p.px, p.depth + 8.0 * p.scale, amb);
   // The LED sits at the socket's south edge: tight bounce off the walls, strongest close to it.

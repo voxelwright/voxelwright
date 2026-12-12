@@ -261,6 +261,7 @@ function valueOf(part: Part): number {
 
 function ledOf(part: Part): number {
   const own = part.el.getAttribute('data-vx-led')
+  if (own === null && part.el.hasAttribute('data-on')) return 1
   if (own === null && part.kind === 'cavity') return 0
   if (own === 'on') return 1
   if (own === 'off') return 0
@@ -329,7 +330,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   })
 
   const colorOf = (el: Element, kind: HwKind, style: CSSStyleDeclaration | null) => {
-    const found = cssColorToLinear(el.getAttribute('data-vx-color')) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
+    const zone = el.hasAttribute('data-vx-zone') ? style?.getPropertyValue('--vx-craft-light') : null
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color')) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }

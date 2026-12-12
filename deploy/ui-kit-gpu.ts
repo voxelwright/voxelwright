@@ -51,7 +51,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     }
     const { width, height } = canvas.getBoundingClientRect()
     if (width < 1 || height < 1) return
-    const dpr = Math.min(devicePixelRatio || 1, 1.5)
+    const dpr = Math.min(devicePixelRatio || 1, device.limits.maxTextureDimension2D / Math.max(width, height))
     const target = [Math.round(width * dpr), Math.round(height * dpr)] as const
     if (canvas.width !== target[0]) canvas.width = target[0]
     if (canvas.height !== target[1]) canvas.height = target[1]
@@ -184,7 +184,7 @@ export async function lightInstrument(root: HTMLElement, buildRoot: HTMLElement,
     function redrawFrame() { if (!frame) frame = requestAnimationFrame(paint) }
     redraw = redrawFrame
     observer.observe(root, { subtree: true, attributes: true, childList: true,
-      attributeFilter: ['aria-pressed', 'aria-selected', 'aria-checked', 'data-vx-led', 'hidden', 'class'] })
+      attributeFilter: ['aria-pressed', 'aria-selected', 'aria-checked', 'data-vx-led', 'data-on', 'hidden', 'class'] })
     if (buildRoot !== root) observer.observe(buildRoot, { attributes: true })
     size.observe(root)
     for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'input', 'change', 'keydown', 'keyup', 'scroll']) {
