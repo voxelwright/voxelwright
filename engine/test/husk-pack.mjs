@@ -9,10 +9,11 @@
 //                               (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench)
 
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
@@ -839,20 +840,43 @@ const faceSet = (index) => {
     }
     assert.equal(at, part.indexCount, `${part.name} animRanges cover whole index buffer`)
   }
-  for (const L of pack.levels.filter((x) => x.level >= 2)) {
+  for (const L of pack.levels.filter((x) => x.level >= 4)) {
     for (const p of L.parts) assert.equal(p.animRanges, undefined, `L${L.level} ${p.name} omits animRanges`)
   }
 
-  // huskDrawPlan splits mask glass into see-through `glass:mask` while preserving `anim` tags at L0 and omitting at L2.
+  // huskDrawPlan splits mask glass into see-through `glass:mask` while preserving `anim` tags at L0 and carrying them in the reduced shadow shells.
   const plan0 = huskDrawPlan(pack.header, 0)
   const glassDraw0 = plan0.draws.find((d) => d.key === 'glass:mask')
   assert.ok(glassDraw0 && glassDraw0.glass, 'L0 huskDrawPlan splits mask glass into glass:mask draw')
   assert.ok(glassDraw0.ranges.some((r) => r.anim === 1) && glassDraw0.ranges.some((r) => r.anim === 0), 'glass:mask preserves both animated driver glass and static glass')
   const plan2 = huskDrawPlan(pack.header, 2)
-  assert.ok(plan2.draws.every((d) => d.ranges.every((r) => r.anim === undefined)), 'L2 huskDrawPlan does not inherit L0 animRanges')
+  assert.ok(plan2.draws.some(d => d.ranges.some(r => r.anim === 1)), 'near shadow shell moves with the door')
+  assert.ok(pack.levels.find(l => l.level === 3).parts.find(p => p.name === 'outside').animRanges.some(r => r[2] === 1), 'far shadow shell moves with the door')
 
   // Phone pack (L1..L4) keeps header.doors and L1 animRanges.
-  const phoneDoorPack = decodeHuskPack(packHusk(read, manifest, { variant: 'phone' }))
+  const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
+  const phoneDoorPack = decodeHuskPack(phoneBytes)
+  const scratch = mkdtempSync(join(tmpdir(), 'factory-library-'))
+  try {
+    const dir = join(scratch, 'tourer'), lib = join(scratch, 'cars')
+    mkdirSync(dir)
+    mkdirSync(lib)
+    writeFileSync(join(lib, 'index.json'), JSON.stringify({ version: 1, cars: [] }))
+    writeFileSync(join(dir, 'car-meta.json'), JSON.stringify({ id: 'tourer', title: 'Tourer' }))
+    writeFileSync(join(dir, 'tourer.json'), JSON.stringify({ coreFrom: 'mesh', kind: 'car', size: [46, 14, 18],
+      body: { runs: 'sample' }, variants: [], motor: { front: 0 }, eye: [20, 10, 5], seats: [[20, 5, 5]] }))
+    writeFileSync(join(dir, 'tourer.bin'), packBytes)
+    assert.throws(() => addFactoryCar(lib, scratch, 'tourer'), /tourer.phone.bin/)
+    assert.throws(() => checkEntry(legacyPack.header), /Missing driver door/)
+    writeFileSync(join(dir, 'tourer.phone.bin'), phoneBytes)
+    for (let i = 0; i < 2; i++) addFactoryCar(lib, scratch, 'tourer')
+    const listing = JSON.parse(readFileSync(join(lib, 'index.json')))
+    assert.deepEqual(listing.cars.map(c => c.id), ['tourer'])
+    const assets = factoryAssets(lib, 'tourer', JSON.parse(readFileSync(join(lib, 'tourer.json'))))
+    assert.deepEqual(assets.map(a => a.name), ['tourer.bin', 'tourer.phone.bin'])
+    for (const asset of assets) checkEntry(inspectHuskPackFile(asset.name, readFileSync(asset.file)).header)
+    ok('one reviewed car keeps its core, mobile and desktop door ranges in the release library')
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
   assert.ok(phoneDoorPack.header.doors?.fl, 'phone variant retains header.doors.fl')
   assert.ok(phoneDoorPack.levels[0].parts.find((p) => p.name === 'outside').animRanges?.some((r) => r[2] === 1), 'phone L1 outside carries door animRanges')
 
@@ -878,7 +902,7 @@ const faceSet = (index) => {
   const badNodes = cutNodes.map((n) => (n.name === 'cabin' ? { ...n, extras: { entry: { rear: -500, front: 500, bottom: 200, belt: 600, top: 950, halfWidth: 850, left: [0, 999], right: [0, 0] } } } : n))
   assert.throws(() => packHusk(readGlbParts(glb(badNodes)), cutMan), /exceeds cabin triangle count/, 'out-of-bounds entry.left rejected')
 
-  ok(`driver door animation (#1409): hinge [${hinge.join(', ')}], L0 outside door ${outDoorMetal / 3} metal/trim + ${outDoorGlass / 3} glass tris, cabin card ${leftTris} tris; legacy & L2..L4 untouched`)
+  ok(`driver door animation (#1409): hinge [${hinge.join(', ')}], L0 outside door ${outDoorMetal / 3} metal/trim + ${outDoorGlass / 3} glass tris, cabin card ${leftTris} tris; legacy & L4 untouched`)
 }
 
 // ── Real packs (local only) ──

@@ -601,14 +601,18 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const name = slug(carId ?? job.inputs.name ?? `${job.inputs.brand?.name ?? 'car'}-${job.id.slice(-4)}`, 40) || `car-${job.id.slice(-4)}`
     const dir = store.garageDir(name)
     if (existsSync(dir)) throw Object.assign(new Error(`a car named ${name} is already in the garage; give another name`), { status: 409 })
-    mkdirSync(dir, { recursive: true })
     const asmDir = nodeDir(job, asm.id)
+    const coreSrc = asm.out.core && join(asmDir, asm.out.core)
+    const phone = pack.out.phone && join(nodeDir(job, pack.id), pack.out.phone)
+    if (!coreSrc || !existsSync(coreSrc) || !phone || !existsSync(phone)) {
+      throw Object.assign(new Error('Car needs its own core and both device packs. Retry on the current workflow.'), { status: 409 })
+    }
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(phone, join(dir, `${name}.phone.bin`))
     copyFileSync(join(nodeDir(job, pack.id), pack.out.pack), join(dir, `${name}.bin`))
     copyFileSync(join(asmDir, asm.out.car), join(dir, 'car.glb'))
     copyFileSync(join(asmDir, asm.out.manifest), join(dir, 'car.json'))
-    const coreSrc = asm.out.core ? join(asmDir, asm.out.core) : null
-    const hasCore = Boolean(coreSrc && existsSync(coreSrc))
-    if (hasCore) copyFileSync(coreSrc, join(dir, `${name}.json`))
+    copyFileSync(coreSrc, join(dir, `${name}.json`))
     const wheelBinSrc = join(asmDir, 'out', 'wheel.bin')
     const wheelMetaSrc = join(asmDir, 'out', 'wheel.json')
     let wheelId = null
@@ -631,7 +635,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (config.workbenchDir) {
       mkdirSync(join(config.workbenchDir, 'husk'), { recursive: true })
       copyFileSync(join(dir, `${name}.bin`), join(config.workbenchDir, 'husk', `${name}.bin`))
-      if (hasCore) copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
+      copyFileSync(coreSrc, join(config.workbenchDir, `${name}.json`))
       if (wheelId) {
         mkdirSync(join(config.workbenchDir, 'wheels'), { recursive: true })
         copyFileSync(wheelBinSrc, join(config.workbenchDir, 'wheels', `${wheelId}.bin`))
@@ -640,7 +644,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const meta = { id: name, title: job.title, brand: job.inputs.brand?.name ?? null, job: job.id, workflow: job.workflow, added: iso(), by, ...(wheelId ? { wheelId } : {}), gates: { fails: job.review?.fails ?? null, rows: job.review?.rows?.length ?? null } }
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify(meta, null, 1) + '\n')
     job.status = 'added'
-    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), ...(hasCore ? { core: join(dir, `${name}.json`) } : {}), ...(wheelId ? { wheelId } : {}) }
+    job.car = { id: name, dir, pack: join(dir, `${name}.bin`), phone: join(dir, `${name}.phone.bin`), core: join(dir, `${name}.json`), ...(wheelId ? { wheelId } : {}) }
     log(job, `added to the game as ${name} by ${by}`)
     save(job)
     return job

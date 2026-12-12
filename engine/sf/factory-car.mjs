@@ -1,0 +1,77 @@
+// A Factory car travels as one playable record and its content-addressed assets.
+// Role, spawn source and ownership never enter the recipe or select a mesh.
+import { createHash } from 'node:crypto'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { inspectHuskPackFile } from './husk-read.mjs'
+import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { isValidWheelId } from '../page/wheel-pack.ts'
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const json = path => JSON.parse(readFileSync(path, 'utf8'))
+
+export function checkEntry(header) {
+  if (!header.doors?.fl) throw new Error('Missing driver door. Rerun Factory assembly and packing.')
+  for (const level of header.levels.filter(l => l.level <= 1)) {
+    const moves = (name, glass) => level.parts.find(p => p.name === name)?.animRanges?.some(
+      ([, pane, anim, , count]) => anim === 1 && count > 0 && (pane >= 0) === glass)
+    if (!moves('cabin', false) || !moves('outside', false) || !moves('outside', true)) {
+      throw new Error(`L${level.level} driver door needs attached trim, skin and glass`)
+    }
+  }
+}
+
+export function addFactoryCar(lib, garage, id) {
+  if (!/^[a-z0-9_-]{1,64}$/.test(id)) throw new Error('Invalid Factory car id')
+  const dir = join(garage, id)
+  const meta = json(join(dir, 'car-meta.json'))
+  const record = json(join(dir, id + '.json'))
+  if (meta.id !== id || record.coreFrom !== 'mesh' || !record.body?.runs || !record.motor || !record.eye || !record.seats?.length) {
+    throw new Error(`${id} needs its own reviewed Factory core`)
+  }
+  const wheel = record.motor.wheels?.wheelId
+  const assets = new Map()
+  function keep(bytes) {
+    const sha256 = hash(bytes), url = sha256 + '.bin'
+    assets.set(url, bytes)
+    return { url, sha256 }
+  }
+  const pack = suffix => {
+    const name = id + suffix
+    const bytes = readFileSync(join(dir, name))
+    const { header, variant } = inspectHuskPackFile(name, bytes, { release: true })
+    if (header.variant !== variant || header.wheelId !== wheel) throw new Error(`Mismatched Factory pack ${name}`)
+    checkEntry(header)
+    return keep(bytes)
+  }
+  record.name = meta.title || id
+  record.husk = { desktop: pack('.bin'), phone: pack('.phone.bin') }
+  if (wheel) {
+    if (!isValidWheelId(wheel)) throw new Error('Invalid Factory wheel id')
+    const bytes = readFileSync(join(dir, wheel + '.wheel.bin'))
+    inspectWheelPackFile(wheel + '.bin', bytes)
+    record.husk.wheel = keep(bytes)
+  }
+  const indexPath = join(lib, 'index.json'), index = json(indexPath)
+  const body = JSON.stringify(record), path = id + '.json'
+  const row = { id, name: record.name, kind: record.kind, size: record.size, front: record.motor.front,
+    variants: record.variants.map(v => v.name), path, bytes: Buffer.byteLength(body), sha256: hash(body) }
+  const i = index.cars.findIndex(c => c.id === id)
+  if (i < 0) index.cars.push(row)
+  else index.cars[i] = row
+  for (const [url, bytes] of assets) writeFileSync(join(lib, url), bytes)
+  writeFileSync(join(lib, path), body)
+  writeFileSync(indexPath, JSON.stringify(index, null, 1))
+}
+
+// Resolve the pinned assets into the same named inputs as the local --husk and --wheel options.
+export function factoryAssets(lib, id, record) {
+  if (!record.husk?.desktop) return []
+  const file = (ref, name, wheel = false) => {
+    if (!/^[a-f0-9]{64}$/.test(ref?.sha256) || ref.url !== ref.sha256 + '.bin') throw new Error(`Invalid pack for ${id}`)
+    return { file: join(lib, ref.url), name, wheel, sha256: ref.sha256 }
+  }
+  const result = [file(record.husk.desktop, id + '.bin'), file(record.husk.phone, id + '.phone.bin')]
+  if (record.husk.wheel) result.push(file(record.husk.wheel, record.motor.wheels.wheelId + '.bin', true))
+  return result
+}

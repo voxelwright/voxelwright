@@ -266,7 +266,7 @@ export function classifyPaint(vertex, index, grid, mask) {
     const area = piece.reduce((a, i) => a + geo.area[i], 0)
     if (area < 0.25 * panelArea.get(p)) for (const i of piece) part[i] = p
   }
-  return { part, pane, geo, adj, glassShare, absent, panes: panes.map(({ ids, area, centre, zone }) => ({ triangles: ids.length, area, centre, zone })) }
+  return { part, pane, geo, glassShare, absent, panes: panes.map(({ ids, area, centre, zone }) => ({ triangles: ids.length, area, centre, zone })) }
 }
 
 const round2 = (v) => Math.round(v * 100) / 100
@@ -308,56 +308,68 @@ export function parseCabinEntry(raw, groundMm, cabinTriCount) {
   }
 }
 
-/**
- * Classifies driver-side (`DOOR_FL`) moving triangles on a paint or badge part using the cabin entry aperture (#1409):
- * includes lower exterior skin, upper door window frame/sash, fitted trim (handle/belt/mirror) and front-left mask glass
- * while leaving damage `(part, pane)` labels untouched.
- */
-function classifyDoorFLPaint(L, paneZones, entry) {
-  const { geo, adj, part, pane } = L
-  const t = geo.count
-  const anim = new Uint8Array(t)
-  const { rear, front, bottom, belt, top, halfWidth } = entry
-  const zMax = -halfWidth * 0.55
-  const yRoof = belt + (top - belt) * 0.85
-  const yUnder = bottom + Math.min(2.0, (belt - bottom) * 0.15)
-  const { FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, DOOR_FR } = HERO_PART_ID
-  let doorArea = 0
-  for (let i = 0; i < t; i++) {
-    const mx = geo.mid[i * 3], my = geo.mid[i * 3 + 1], mz = geo.mid[i * 3 + 2]
-    const ny = geo.nrm[i * 3 + 1], nz = geo.nrm[i * 3 + 2]
-    if (pane[i] >= 0) {
-      if (paneZones.get(pane[i]) === 2 && mz < 0 && mx >= rear && mx <= front && my >= bottom && my <= top + 1.0) {
-        anim[i] = HUSK_ANIM_ID.DOOR_FL
-        doorArea += geo.area[i]
-      }
-      continue
-    }
-    const p = part[i]
-    if (p === FRONT_BUMPER || p === REAR_BUMPER || p === HOOD || p === TAILGATE || p === DOOR_FR) continue
-    if (mz > zMax || mx < rear || mx > front || my < bottom || my > top) continue
-    if (nz >= 0.35) continue
-    if (my > yRoof && ny > 0.75 && nz > -0.35) continue
-    if (my < yUnder && ny < -0.65 && nz > -0.35) continue
-    anim[i] = HUSK_ANIM_ID.DOOR_FL
-    doorArea += geo.area[i]
-  }
-  if (doorArea > 0) {
-    // Fill small enclosed islands surrounded purely by driver-door triangles (e.g., handle pockets, mirror glass/recesses).
-    for (const piece of components(adj, (i) => anim[i] === HUSK_ANIM_ID.BODY)) {
-      let touchesDoor = false, pieceArea = 0, ok = true
-      for (const i of piece) {
-        if (pane[i] >= 0 && paneZones.get(pane[i]) !== 2) { ok = false; break }
-        const mx = geo.mid[i * 3], my = geo.mid[i * 3 + 1], mz = geo.mid[i * 3 + 2]
-        if (mz >= 0 || mx < rear - 4 || mx > front + 4 || my < bottom - 2 || my > top + 2) { ok = false; break }
-        pieceArea += geo.area[i]
-        for (const j of adj[i]) if (anim[j] === HUSK_ANIM_ID.DOOR_FL) touchesDoor = true
-      }
-      if (!ok || !touchesDoor || pieceArea >= 0.25 * doorArea) continue
-      for (const i of piece) anim[i] = HUSK_ANIM_ID.DOOR_FL
+// Split triangles crossing the aperture so long triangles cannot leave spikes on the
+// frame or carry part of the roof away. Interpolate the original UVs and tangent frame.
+// Do this after simplification on both near meshes to keep the edges straight on phones.
+function doorPlanes({ rear, front, bottom, belt, top, halfWidth }, glass) {
+  // Leave the roof and pillars on the shell. Only side glass travels above the belt.
+  const cap = glass ? top + 2 : belt + 0.5
+  return [
+    (x, y, z) => -z - halfWidth * 0.60,
+    (x) => x - rear, (x) => front - x,
+    (x, y) => y - bottom, (x, y) => cap - y,
+  ]
+}
+
+function cutDoor(mesh, labels, planesFor) {
+  const { vertex, index, frame } = mesh
+  const added = [], tangents = [], out = [], parts = [], panes = [], anim = []
+  const value = (array, extra, i) => i < array.length ? array[i] : extra[i - array.length]
+  function interpolate(array, extra, stride, a, b, t) {
+    for (let k = 0; k < stride; k++) {
+      const x = value(array, extra, a * stride + k)
+      extra.push(x + t * (value(array, extra, b * stride + k) - x))
     }
   }
-  return anim
+  const distance = (plane, i) => plane(value(vertex, added, i * F), value(vertex, added, i * F + 1), value(vertex, added, i * F + 2))
+  for (let i = 0; i < index.length; i += 3) {
+    const write = (poly, group) => {
+      for (let j = 2; j < poly.length; j++) {
+        out.push(poly[0], poly[j - 1], poly[j])
+        parts.push(labels.part[i / 3]); panes.push(labels.pane[i / 3]); anim.push(group)
+      }
+    }
+    let poly = [index[i], index[i + 1], index[i + 2]]
+    const planes = planesFor(labels.pane[i / 3])
+    if (!planes || planes.some(plane => poly.every(v => distance(plane, v) < 0))) { write(poly, 0); continue }
+    for (const plane of planes) {
+      if (poly.length < 3) break
+      const inside = [], outside = []
+      let a = poly.at(-1), da = distance(plane, a)
+      for (const b of poly) {
+        const db = distance(plane, b)
+        if (da * db < 0) {
+          const t = da / (da - db), v = (vertex.length + added.length) / F
+          interpolate(vertex, added, F, a, b, t)
+          if (frame) interpolate(frame, tangents, 9, a, b, t)
+          inside.push(v); outside.push(v)
+        }
+        if (db >= 0) inside.push(b)
+        if (db <= 0) outside.push(b)
+        a = b; da = db
+      }
+      if (outside.length >= 3 && poly.some(v => distance(plane, v) < 0)) write(outside, 0)
+      poly = inside
+    }
+    write(poly, HUSK_ANIM_ID.DOOR_FL)
+  }
+  const append = (array, extra) => {
+    const joined = new Float32Array(array.length + extra.length)
+    joined.set(array); joined.set(extra, array.length)
+    return joined
+  }
+  return { vertex: append(vertex, added), frame: frame && append(frame, tangents),
+    ...rangeIndices(Uint32Array.from(out), parts, panes, anim) }
 }
 
 /** Classifies driver-side (`DOOR_FL`) moving triangles on a cut glass pane (`pane_*`) node (#1409). */
@@ -549,7 +561,6 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
   for (let i = 0; i < outside.vertex.length; i += F) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], outside.vertex[i + k]); hi[k] = Math.max(hi[k], outside.vertex[i + k]) }
   const grid = bodyGrid(bodySize ?? recordBodySize(lo, hi, lengthMm))
   const labels = new Map(), panes = []
-  const paneZones = new Map()
   let glassIn = 0, glassAll = 0, paneArea = 0
   let anyDoorFL = false
   for (const p of base) {
@@ -561,7 +572,6 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
       for (const q of L.panes) {
         const id = panes.length
         panes.push({ id, zone: q.zone, zoneName: WINDOW_ZONES[q.zone], source: 'mask', part: p.name, triangles: q.triangles, areaCm2: Math.round(q.area * CM2_PER_FINE2), centre: q.centre.map((v) => Math.round(v * 100) / 100) })
-        paneZones.set(id, q.zone)
       }
       if (first) for (let i = 0; i < t; i++) if (L.pane[i] >= 0) L.pane[i] += first
       if (L.glassShare) {
@@ -572,7 +582,10 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
         }
       }
       if (parsedEntry) {
-        L.anim = classifyDoorFLPaint(L, paneZones, parsedEntry)
+        const metal = doorPlanes(parsedEntry, false), glass = doorPlanes(parsedEntry, true)
+        L.planes = pane => pane < 0 ? metal : panes[pane]?.zone === 2 ? glass : null
+        L.anim = Uint8Array.from({ length: t }, (_, i) => Number(L.planes(L.pane[i])?.every(f =>
+          f(L.geo.mid[3 * i], L.geo.mid[3 * i + 1], L.geo.mid[3 * i + 2]) >= 0)))
         if (!anyDoorFL && L.anim.some((v) => v === HUSK_ANIM_ID.DOOR_FL)) anyDoorFL = true
       }
       labels.set(p.name, L)
@@ -580,7 +593,6 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
       const geo = triangleGeometry(p.vertex, p.index), w = weighted(Array.from({ length: t }, (_, i) => i), geo)
       const id = panes.length, zone = paneNodeZone(p.name) ?? windowZone(w.normal)
       panes.push({ id, zone, zoneName: WINDOW_ZONES[zone], source: 'node', part: p.name, triangles: t, areaCm2: Math.round(w.area * CM2_PER_FINE2), centre: w.centre.map((v) => Math.round(v * 100) / 100) })
-      paneZones.set(id, zone)
       const anim = parsedEntry ? classifyDoorFLGlass(geo, zone, parsedEntry) : null
       if (anim && !anyDoorFL && anim.some((v) => v === HUSK_ANIM_ID.DOOR_FL)) anyDoorFL = true
       labels.set(p.name, { part: new Uint8Array(t).fill(HERO_PART_ID.GLASS_FIXED), pane: new Int16Array(t).fill(id), geo, ...(anim ? { anim } : {}) })
@@ -621,9 +633,10 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
 }
 
 /** Reorders one level's part by labels (level 0's own, or transferred from it) and returns its index, ranges and optional animRanges. */
-export function bindLevelPart(labels, part, isLevel0, { includeAnim = false } = {}) {
+export function bindLevelPart(labels, part, isLevel0, { includeAnim = false, cut = false } = {}) {
   const L = labels.get(part.name)
   const wantAnim = Boolean(includeAnim && L.anim)
+  if (cut && L.planes) return cutDoor(part, isLevel0 ? L : transferLabels(L, part.vertex, part.index), L.planes)
   if (isLevel0) return rangeIndices(part.index, L.part, L.pane, wantAnim ? L.anim : null)
   if (part.kind === 'paint' || part.kind === 'badge') {
     const { part: pl, pane, anim } = transferLabels(L, part.vertex, part.index)

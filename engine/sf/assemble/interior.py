@@ -128,11 +128,16 @@ def layout(m, floor_lo, roof_at):
                 fronts=row(hip), rears=row(rear) if bench else [], floorY=floor / 1000, belt=belt / 1000,
                 middle=0, sides=[hw / 1000] * 2, xBack=back / 1000, foot=[foot / 1000, m['ws_foot_y'] / 1000],
                 xf=face / 1000, top0=top / 1000)
+    # Keep the hinge at the foot of the side window, clear of the windscreen and front wing.
+    spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
+                           front=min(hip + 750, m['side_front_x'] + 20) / 1000,
+                           bottom=(floor + 73) / 1000)
     kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
     result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
     parts = [(np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side))
              for v, t, slot, side in result.pop('parts')]
-    result['entry']['top'] = m['roof_y']
+    entry = result['entry']
+    entry['top'] = m['side_top_y']
     result.update(rear_headroom_mm=round(room, 1), floor_y=floor, cushion_y=cushion, hip_x=hip, seat_z=offset,
                   eye_mm=[hip, eye, -offset], seats=[dict(side=side, hip_mm=[hip, cushion, z])
                                                      for side, z in [('left', -offset), ('right', offset)]])
@@ -261,6 +266,15 @@ def build(pos, tri, uv, mask, length_mm, sx):
         r = np.array([[x, m['belt_y'], 0, 0, 1, 0]], np.float32)
         t = float(scene.cast_rays(o3d.core.Tensor(r))['t_hit'].numpy()[0])
         return m['belt_y'] + (t if np.isfinite(t) else 0.0)
+    # Tapered greenhouses can be much narrower than the doors. Measure the inner skin below
+    # the window so the armrest and the back of the trim meet the actual door.
+    xs = np.linspace(m['side_back_x'] + 120, m['side_front_x'] - 120, 9)
+    rays = [[x, m['belt_y'] - dy, 0, 0, 0, side] for side in (-1, 1) for x in xs for dy in (45, 170)]
+    import open3d as o3d
+    widths = scene.cast_rays(o3d.core.Tensor(np.asarray(rays, np.float32)))['t_hit'].numpy()
+    widths = widths[np.isfinite(widths) & (widths > m['half_w_belt'] * .8)]
+    if len(widths):
+        m['half_w_belt'] = float(np.percentile(widths, 25))
     parts, lay = layout(m, floor_of(scene, m), roof_at)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])

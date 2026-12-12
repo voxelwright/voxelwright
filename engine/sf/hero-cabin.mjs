@@ -186,7 +186,7 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
         : 0
       // `windscreenApron: false` (a long raked windscreen whose side edges run beside the driver's head, the
       // pious's): its side returns keep their profile instead of dropping into the view out of the door glass.
-      const besideDoor = loop !== windshield && atDoor(p)
+      const besideDoor = entry && loop !== windshield && p[0] >= entry.rear * 40 && p[0] <= doorFront
       const overlap = besideDoor || (loop === windshield && !windscreenApron) ? 0 : Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
       const lowerCowl = loop === windshield
         ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
@@ -317,7 +317,9 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
   if (entry) for (const u of [0.32, 0.5, 0.68]) {
     const x = 40 * (entry.rear + u * (entry.front - entry.rear))
     for (let y = entry.bottom * 40 + 2; y < entry.belt * 40 + 1; y += 0.25) {
-      if (hits([x, y, 0], [x, y, eyeFine[2]])) throw new Error(`fixed cabin trim blocks the open door at ${x},${y}`)
+      const wall = midZ - entry.halfWidth * 40
+      // Stop at the inner face of the trim, short of the instrument panel and sloping windscreen.
+      if (hits([x, y, 0], [x, y, wall + 5])) throw new Error(`fixed cabin trim blocks the open door at ${x},${y}`)
     }
   }
   const blockedBy = {}

@@ -53,6 +53,7 @@ import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
+import { factoryAssets } from './factory-car.mjs'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
@@ -436,7 +437,7 @@ if (!noPacks) {
   }
   // 3. Cars: index + all vehicle JSONs in one pack.
   if (manifest.cars?.index && manifest.cars?.objects && !streetManifest) {
-    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path), ...extraCars.map((f) => `cars/${basename(f)}`)]
+    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path).filter(p => !p.endsWith('.bin')), ...extraCars.map((f) => `cars/${basename(f)}`)]
     packedFiles += writePack('cars.pack', carPaths); packCount++
     packsMeta.cars = 'packs/cars.pack'
   }
@@ -498,15 +499,28 @@ const preloads = [
 // ── Shipped HSK1 mesh car packs (#961, --husk / --husk-dir): both --fast and release builds ──
 // Copied to `sf/husk/<id>[.phone].bin` and recorded in `realm.husk` BEFORE `sf/index.html` is written so the page
 // enables shipped models automatically without 404s (and phones only fetch models with a validated `.phone.bin`).
+// The pin carries both device packs with their core. Leave the large streams out of cars.pack.
+if (manifest.cars?.index && !streetManifest) {
+  const lib = join(out, 'sf', dirname(pointer.manifest), 'cars')
+  for (const { id, path } of JSON.parse(readFileSync(join(lib, 'index.json'), 'utf8')).cars) {
+    const record = JSON.parse(readFileSync(join(lib, path), 'utf8'))
+    for (const asset of factoryAssets(lib, id, record)) {
+      if (manifest.cars.objects[asset.sha256 + '.bin']?.sha256 !== asset.sha256) fail(`missing pinned asset ${asset.name}`)
+      if (asset.wheel) wheelPacks.push(asset)
+      else huskPacks.push(asset)
+    }
+  }
+}
 if (huskPacks.length) {
   const shipped = new Map()
   const seenFiles = new Map()
   mkdirSync(join(out, 'sf', 'husk'), { recursive: true })
-  for (const file of huskPacks) {
+  for (const input of huskPacks) {
+    const file = input.file ?? input
     if (!existsSync(file)) fail(`--husk ${file} does not exist`)
     const bytes = readFileSync(file)
     let info
-    try { info = inspectHuskPackFile(basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
+    try { info = inspectHuskPackFile(input.name ?? basename(file), bytes, { release: !fast }) } catch (e) { fail(`--husk ${file}: ${e.message}`) }
     const key = `${info.id}:${info.variant}`
     if (seenFiles.has(key)) fail(`duplicate --husk pack for ${info.fileName}: ${seenFiles.get(key)} and ${file}`)
     seenFiles.set(key, file)
@@ -527,11 +541,12 @@ if (huskPacks.length) {
 if (wheelPacks.length) {
   const seenWheels = new Map()
   mkdirSync(join(out, 'sf', 'wheels'), { recursive: true })
-  for (const file of wheelPacks) {
+  for (const input of wheelPacks) {
+    const file = input.file ?? input
     if (!existsSync(file)) fail(`--wheel ${file} does not exist`)
     const bytes = readFileSync(file)
     let info
-    try { info = inspectWheelPackFile(basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${e.message}`) }
+    try { info = inspectWheelPackFile(input.name ?? basename(file), bytes) } catch (e) { fail(`--wheel ${file}: ${e.message}`) }
     if (seenWheels.has(info.id)) continue
     seenWheels.set(info.id, info)
     copyFileSync(file, join(out, 'sf', 'wheels', info.fileName))

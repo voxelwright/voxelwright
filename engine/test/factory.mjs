@@ -445,6 +445,10 @@ try {
   reviewRows.push({ gate: 'uncut', row: 'coarse_core', pass: false, why: 'no_fine_skin: fine look present' })
   assert.throws(() => factory.runner.add(id, { by: 'test', carId: 'Acme Blocked' }), /coarse-core gate/)
   reviewRows.pop()
+  assert.throws(() => factory.runner.add(id), /both device packs/)
+  const packNode = factory.runner.job(id).snapshot.nodes.find(n => n.out?.pack)
+  packNode.out.phone = 'car.phone.bin'
+  writeFileSync(join(factory.runner.nodeDir(factory.runner.job(id), packNode.id), packNode.out.phone), 'phone')
 
   // Add: the car goes to the garage and to the workbench's husk folder (plus `<name>.json` coarse core).
   assert.throws(() => factory.runner.portraitsArgs(id), /must be added/)
@@ -452,6 +456,7 @@ try {
   assert.equal(job.status, 'added')
   for (const f of ['acme-test.bin', 'acme-test.json', 'car.glb', 'car.json', 'car-meta.json', 'pics/car-side.png', 'badge.png']) assert.ok(existsSync(join(data, 'garage', 'acme-test', f)), `garage has ${f}`)
   assert.ok(existsSync(join(data, 'wb', 'husk', 'acme-test.bin')), 'the workbench reads it with ?husk=acme-test')
+  assert.equal(readFileSync(job.car.phone, 'utf8'), 'phone')
   assert.ok(existsSync(join(data, 'wb', 'acme-test.json')), 'the workbench has the car\'s own coarse core')
   const pArgs = factory.runner.portraitsArgs(id, { outDir: join(data, 'valet-out'), rolesDir: join(data, 'roles-out'), check: true })
   assert.ok(pArgs.args.includes('--husk') && pArgs.args.includes(join(data, 'garage', 'acme-test', 'acme-test.bin')) && pArgs.args.includes('--core') && pArgs.args.includes('--check'))

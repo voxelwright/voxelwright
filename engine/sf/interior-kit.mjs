@@ -172,7 +172,7 @@ function instruments(parts, { xf, top0, middle, floorY, half, eye, sy }) {
   panel(xf - 0.038, top0 - 0.019, ez, 0.349, 0.128, 0.127, 'dashTop')
   panel(xf - 0.106, top0 - 0.026, ez, 0.304, 0.094, 0.017, 'recess')
   for (const s of [-1, 1]) panel(xf - 0.116, top0 - 0.026, ez + s * 0.073, 0.071, 0.069, 0.008, 'display')
-  const wheelX = xf - 0.219, wheelY = Math.max(sy + 0.265, ey - 0.272)
+  const wheelX = xf - 0.219, wheelY = Math.max(sy + 0.245, Math.min(ey - 0.272, top0 - 0.025))
   steering(parts, wheelX, wheelY, ez, xf, clamp((half - Math.abs(ez - middle)) * 0.46, 0.133, 0.172))
   return [wheelX, wheelY, ez]
 }

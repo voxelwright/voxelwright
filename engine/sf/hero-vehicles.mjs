@@ -1,5 +1,5 @@
 // The hero vehicles (#584): the one table of what each curve-sliced car is, read by everything that bakes, serves,
-// drives or checks one. A new car is one entry here plus its own files: its cut spec (sf/cars/<id>-cuts.mjs), its
+// drives or checks one. Create new cars in Car Factory. Existing records refer to a cut spec (sf/cars/<id>-cuts.mjs), its
 // reviewed masks (sf/masks/<id>/), its source GLB and its reference pack. Every other table a hero used to need a
 // line in reads this one: the cut specs and modular packs (sf/hero-bake.mjs), the cabin colours (sf/cabin.mjs
 // `CABINS`), the drawn wheels (sf/bake-mesh.mjs `WHEEL_PRESETS`), the paints (sf/paints.mjs), the handling

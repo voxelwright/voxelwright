@@ -160,7 +160,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   const src = read('page/wheels.ts')
   assert.match(WHEELS_WGSL, /@group\(1\) @binding\(0\) var<uniform> g: Globals;\n@group\(1\) @binding\(1\) var sunMap: texture_2d_array<f32>;/, 'wheels: group 1 binds the march globals and sun maps')
   assert.equal([...WHEELS_WGSL.matchAll(/\bfn sunlit\(/g)].length, 1, 'wheels: the engine\'s own sunlit, once')
-  assert.match(WHEELS_WGSL, /let sunny = sunlit\(in\.seen \+ u\.eye, n, 0u\);[^\n]*\n\s+let sunCol = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
+  assert.match(WHEELS_WGSL, /let anchorP = in\.seen \+ u\.eye;[\s\S]*let sunny = sunlit\(anchorP, n, 0u\);[\s\S]*sunSeen = sunny;[\s\S]*let sunIrrad = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
   assert.match(src, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'wheels: the pipelines carry group 1')
   assert.match(src, /pass\.setBindGroup\(1, worldGroup\(\)\)/, 'wheels: group 1 is bound when drawn')
   for (const f of ['page/main/pipelines.ts', 'page/main/tier2.ts']) assert.match(read(f), /world: \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all \}\)/, `${f} hands the wheels the march's sun maps`)
