@@ -1,6 +1,7 @@
 // What the solver tells whoever draws (#146), read from the words the core writes (bodies.rs):
 // cells taken out of the world or put back, bodies born, bodies come to rest, dust, and where
 // every body is now.
+import { DISPLAY_CUT } from './wasm.ts'
 import { POSE_RECORD_WORDS, POSE_TAG, unpackPoseWords, type RagdollPoseRecord } from './ragdoll-bridge.ts'
 
 export type { RagdollPoseRecord } from './ragdoll-bridge.ts'
@@ -18,7 +19,7 @@ export interface Born {
 export interface Placed { id: number; pos: [number, number, number]; rot: [number, number, number, number] }
 export interface Told {
   /** Rows (`boxes` omitted: 5 words each) or 3D boxes (`boxes: true`: 7 words each) of cells set or emptied, in the order to apply them. */
-  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true }[]
+  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true; displayCut?: true }[]
   born: Born[]
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
@@ -74,14 +75,14 @@ const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FL
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER }
-const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER }
+const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
   const least = LEAST[tag] ?? 0
   if (n < least) return false
-  if ((tag === EDIT || tag === EDIT_BOXES) && n === least) return false
+  if ((tag === EDIT || tag === EDIT_BOXES || tag === DISPLAY_CUT) && n === least) return false
   if (tag === SKIN_CLIP) {
     if (n > SKIN_CLIP_MAX_WORDS) return false
     if (words) {
@@ -122,7 +123,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     // not one (#81): reading stops there with what was read. Words from another's server must not freeze the tab.
     if (!fits(tag, n, at, words.length, words)) break
     if (tag === EDIT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n) })
-    else if (tag === EDIT_BOXES) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true })
+    else if (tag === EDIT_BOXES || tag === DISPLAY_CUT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true, ...(tag === DISPLAY_CUT ? { displayCut: true as const } : {}) })
     else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1] & 0x7fffffff, carved: words[at + 1] >>> 31 === 1, size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
     else if (tag === GONE) told.gone.push(placed(at))
     else if (tag === DUST) told.dust.push({ at: [f[at], f[at + 1], f[at + 2]], kind: words[at + 3], amount: words[at + 4] })

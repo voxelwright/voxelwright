@@ -911,7 +911,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         i.last_pruned_focus_xz = i.last_focus_xz;
     }
     let managed = |ground: &bodies::Ground, at| {
-        ground.edit_is_transient(at) && (i.page_retires_edits || ground.edit_group(at).is_some())
+        ground.edit_group(at).is_some() || (i.page_retires_edits && ground.edit_is_transient(at))
     };
     let mut payload_bytes = 0;
     let mut transient = 0;
@@ -1681,11 +1681,9 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
         i.nav.sync_edits(&b.ground);
         let mut pruned = false;
         for at in 0..b.ground.edits.len() {
-            if !b.ground.edit_is_transient(at) {
-                continue;
-            }
             let matches = match b.ground.edit_group(at) {
                 Some(id) => groups.binary_search_by_key(&id, |&word| word as u32).is_ok(),
+                None if !b.ground.edit_is_transient(at) => false,
                 None => {
                     let serial = b.ground.edit_serial(at);
                     serial != 0 && serials.binary_search_by_key(&serial, |&word| word as u32).is_ok()
@@ -1706,10 +1704,52 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
-/// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
+/// Whether an edit reaches the timber trim within these inclusive cell bounds.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_edit_walk_in() {
-    tell_world_edit(-1, None, true);
+pub extern "C" fn world_trim_edited(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.trim_edited([x, y, z], [u, v, w])) as u32)
+}
+
+/// The durable cut record a mover can emit. Earlier cores knew about
+/// walk-ins but reported all detached cells as ordinary debris.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_display_cut_tag() -> u32 {
+    bodies::DISPLAY_CUT
+}
+
+/// Number of unfinished display hits the page can keep for replay.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_display_hit_limit() -> usize {
+    bodies::DISPLAY_HIT_LIMIT
+}
+
+/// 0 complete, 1 waiting for support, 2 incomplete due to overload (consumed once).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_display_status() -> u32 {
+    INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().map_or(0, |b| b.display_status()))
+}
+
+/// Opaque replay position for an unfinished hit, or -1 when settled.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_display_progress(x: i32, y: i32, z: i32, radius: i32, previous: i32) -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(-1, |b| b.display_progress([x, y, z], radius, previous)))
+}
+
+/// Close an interrupted blast after replay. Only the missing permanent
+/// display cuts are reported, with their usual solver serials.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i32, progress: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.resume_display_blast([x, y, z], radius, progress);
+        b.out.len()
+    })
+}
+
+/// Fitted walk-in geometry, in the same edit order on the page and the mover.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edit_walk_in(after: i32, group: u32) {
+    tell_world_edit(after, (group != 0).then_some(group), true);
 }
 
 fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
@@ -1740,10 +1780,10 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
-                if let Some(group) = group {
+                if walk_in {
+                    b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
+                } else if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
-                } else if walk_in {
-                    b.ground.push_walk_in(e);
                 } else {
                     b.ground.push(e, false, after);
                 }

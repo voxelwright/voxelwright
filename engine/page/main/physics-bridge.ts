@@ -4,11 +4,11 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
-import { replayEdits } from '../edits.ts'
+import { DisplayHits, replayEdits } from '../edits.ts'
 import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
 import type { Far } from '../far.ts'
 import type { EngineFrame } from '../feature-registry.ts'
@@ -21,7 +21,7 @@ import type { Link } from '../link.ts'
 import type { Living } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
-import type { Answer, Ask } from '../mover.ts'
+import type { Answer, Ask, DisplayReceipt } from '../mover.ts'
 import { paceProbe } from '../pace-probe.ts'
 import type { NAMED } from '../moves.ts'
 import type { People, Person } from '../people.ts'
@@ -39,11 +39,13 @@ import { sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
+import { SHOP_WINDOWS } from '../storefront-layout.ts'
+import { STYLE_C } from '../style.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -82,6 +84,7 @@ export interface FellStats {
 }
 
 export interface MoverProxy {
+  readonly shopWindows: boolean
   postMessage(ask: Ask): void
   onmessage: ((e: MessageEvent<Answer>) => void) | null
   onerror: ((e: ErrorEvent) => void) | null
@@ -133,7 +136,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'uncoveredDisplayCut' | 'editCount'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -375,7 +378,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
   const manageTransient = !far && moverBudget.tier === 2
-  let nextTransientId = 1
+  // Solo movers and their replacements use the boot module. Capture its
+  // protocol before Studio can replace the page's core independently.
+  const shopWindows = !far && BAY_ON && STYLE_C && SHOP_WINDOWS && supportsDisplayCuts(getInner())
+  // A blast commits its crater here, then its detached glass on a solver
+  // reply. Key by the actual crater so a replacement checks support at
+  // that point in the edit log, even for repeated hits at the same spot.
+  const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0)
+  if (shopWindows) world.pendingDisplayHits = pendingDisplayHits
+  let nextRetirementId = 1
   let lastMoverFailure: MoverFailure | null = null
   const moverTierQuery = () => {
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
@@ -385,15 +396,24 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     piece.destroy()
     releaseBuffer(piece.born.faces.buffer)
   }
+  // The worker posts each receipt immediately before its matching reply
+  // on the same FIFO channel. Only worker loss uses this copy.
+  let receipt: DisplayReceipt | undefined
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
-    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
+    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
     if (getPodiumActive()) w.postMessage({ podium: true })
-    w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+    w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { wasmOnly: number }>) => {
+      if (w !== moverWorker) return
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
+      if ('displayCuts' in e.data) {
+        if (shopWindows && e.data.age === moverAge && !getResetInProgress()) receipt = e.data
+        return
+      }
+      if (receipt && !e.data.failed && receipt.age === e.data.age && receipt.displayThrough === e.data.displayThrough) receipt = undefined
       heed.message?.(e as MessageEvent<Answer>)
     }
-    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
+    w.onerror = (e) => { e.preventDefault(); if (w !== moverWorker) return; heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
   /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
@@ -404,8 +424,25 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     moverWasmBytes = 0
     w.terminate()
     moverWorker = null
+    const committed = receipt
+    receipt = undefined
+    if (committed && committed.age === moverAge && !getResetInProgress()) {
+      const scratch = createToldScratch()
+      for (const words of committed.displayCuts) {
+        for (const { runs, box, displayCut } of readInto(words, scratch).edits) {
+          if (!displayCut) continue
+          putIfOverlapping(box)
+          applyDisplayCut(boxEdit(runs, box), committed.displayThrough)
+        }
+      }
+      pendingDisplayHits.accept(committed.outcome)
+    }
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
-    const rehire = () => { if (moverWorker || isLost()) return; moverWorker = hireMover(); moverLost() }
+    const rehire = () => {
+      if (moverWorker || isLost()) return
+      moverWorker = hireMover()
+      moverLost()
+    }
     const wait = rehireDelay(++moverLosses)
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
@@ -414,17 +451,36 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
   const repositioned = new Set<number>()
   const mover: MoverProxy = far ? (far as never) : {
+    shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
     postMessage: (ask: Ask) => {
+      if (ask.forget) {
+        // Both a local reset and Workbench stage clearing restart the
+        // edit sequence. Reject old replies even during rehire backoff.
+        moverAge++
+        pendingDisplayHits.clear()
+        receipt = undefined
+        heard = waiting = owed = hangOwed = moverHanging = 0
+        repositioned.clear()
+        for (const done of ragdollMade.splice(0)) done(0)
+        for (const done of cleftWaiters.splice(0)) done()
+        setTicking(false)
+        setTickSentAt(0)
+      }
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
         if (placement) repositioned.add(placement.id)
-        moverWorker.postMessage({ ...ask, age: moverAge })
+        moverWorker.postMessage({ ...ask, age: moverAge, ...(shopWindows ? { displayThrough: world.editCount } : {}) })
       } else if (ask.tick !== undefined) { setTicking(false); setTickSentAt(0) }
     },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
+  }
+  if (manageTransient && shopWindows) world.onRetireWalkIns = groups => {
+    const ids = Int32Array.from(groups.sort((a, b) => a - b))
+    retireCoreEdits(getInner(), ids, ids.length)
+    mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
   }
   if (manageTransient) world.onRetireTransient = (groups, edits) => {
     const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
@@ -507,6 +563,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
+    if (manageTransient && shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
     if (!adopted) world.edit(edit)
     trackLampEdit(edit)
     spoiled.push({ box: edit.box })
@@ -517,9 +574,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     getMe().edit(edit.words)
     getRubble()?.refresh(edit.box)
   }
+  const applyDisplayCut = (edit: Edit, through: number | undefined) => {
+    const cut = world.uncoveredDisplayCut(edit, through)
+    if (cut) change(cut)
+  }
   const changeTransient = (edits: Edit[], box: Edit['box'], serials: number[], rawBytes: number): void => {
     const transient: TransientEditGroup | undefined = manageTransient ? {
-      id: nextTransientId++, age: moverAge, serials, box,
+      id: nextRetirementId++, age: moverAge, serials, box,
       bytes: Math.max(rawBytes, edits.reduce((sum, edit) => sum + edit.words.byteLength, 0)),
     } : undefined
     for (const edit of edits) change(transient ? { ...edit, transient } : edit)
@@ -616,26 +677,28 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         if (at) deps.onCollision(speed, at, Boolean(rideBefore))
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
-      for (const { runs, box, boxes: isBoxes } of told.edits) {
+      for (const { runs, box, boxes: isBoxes, displayCut } of told.edits) {
         heard++
         if (isBoxes) {
           if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
           const be = boxEdit(runs, box)
           releaseBuffer(runs.buffer)
           putIfOverlapping(box)
-          changeTransient([be], box, [heard], be.words.byteLength)
+          if (displayCut) applyDisplayCut(be, answer.displayThrough)
+          else changeTransient([be], box, [heard], be.words.byteLength)
           continue
         }
         if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
         // is made again once for many of them. Cells taken out go at once, after any overlapping waiting rubble.
         if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
+        putIfOverlapping(box)
         const split = splitWideRemovals(runs, box)
         const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
-        putIfOverlapping(box)
         changeTransient(split, box, [heard], rawBytes)
       }
+      if (shopWindows) pendingDisplayHits.accept(answer)
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
       const lapBorn = told.born.length && streamOn() ? performance.now() : 0
       // Born first: a shard may be born and break again within the one answer. One born again under an id that is already
@@ -939,13 +1002,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
 
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
-  const struck = (at: readonly [number, number, number], radius: number, seen = true): void => {
+  const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
     put()
     const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
-    change(ball(at[0], at[1], at[2], radius, 0))
+    const crater = ball(at[0], at[1], at[2], radius, 0)
+    if (displayHit !== undefined) pendingDisplayHits.set(crater, displayHit)
+    change(crater)
     if (seen) {
       const blastCol = struckKind ? hue(struckKind) : null
-      smoke.blast(at, radius)
+      // A glass chip scatters shards. A fireball would obscure the hole.
+      if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius)
       shocks.push({ at, radius, t: folkClock.now() })
       getEars()?.blast(at, radius)
       blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
@@ -960,9 +1026,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     waiting++
     // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
     // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
-    mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: far ? heard : -1, spark } satisfies Ask)
+    const blast: V3 = [...at]
+    const ask: Ask = { blast, radius, after: far ? heard : -1, spark }
+    if (shopWindows) {
+      // Flush older rubble first. The crater in struck() is the next
+      // edit and its sequence survives both compaction and worker loss.
+      put()
+      ask.displayHit = world.editCount + 1
+    }
+    mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
-    if (!far) { struck(at, radius); deps.onBlast(at, radius) }
+    if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */

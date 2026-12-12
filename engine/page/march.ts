@@ -23,7 +23,8 @@ import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
-import { beamCode, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
+import { beamCode, glassClassWgsl, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -488,7 +489,7 @@ export const SUNLIT = sunlitText(false)
 
 /** Glass (#163), for the world and for bodies: transmission tint and grazing reflection strength. */
 export const GLASS = /* wgsl */ `
-fn glassTint(kind: u32, thick: f32) -> vec3f {
+${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}fn glassTint(kind: u32, thick: f32) -> vec3f {
   let ci = (kind >> 8u) & 255u;
   var base = looks.material[11].colour;
   if (ci != 0u && ci < 248u) { base = looks.palette[ci].rgb; }
@@ -498,6 +499,12 @@ fn glassTint(kind: u32, thick: f32) -> vec3f {
 fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
   let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
   return looks.material[11].mirror * (0.08 + 0.92 * pow(facing, 5.0));
+}
+// The short return faces of a stepped display pane are part of one sheet.
+// Keep them transmissive in both the visibility and shading passes.
+fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {
+  let mirror = glassMirror(rd, n);
+  return select(mirror, min(mirror, 0.12), displayPane(kind));
 }
 `
 
@@ -1326,7 +1333,7 @@ export interface Marcher {
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
-  readonly shadeDrawn: { key: string; wanted: boolean }
+  readonly shadeDrawn: { key: string; wanted: boolean; localLights: boolean }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
    *  this it is one plain ray a pixel. */
@@ -3778,7 +3785,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get glassReady() { return glassReady },
     get coldShadeDraws() { return coldShadeDraws },
     get gtaoRan() { return lastGtaoRan },
-    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted } },
+    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted, localLights: lastDrawnShade?.night ?? false } },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },
     get worldBindGroupLayout() { return beamLayout0 },
