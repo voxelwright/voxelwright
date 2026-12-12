@@ -363,7 +363,18 @@ export function buildCoarseCoreRecordFromAssembled({
     interiorKind: DEFAULT_INTERIOR_KIND,
   })
 
-  const { seats, eye, windscreen } = computeSeatsAndEyeFromCoarse(core.kinds, coarseSize, {
+  // The fitted cabin owns the visible seat and driver eye. Old packs predate those anchors.
+  const fitted = parts.find(p => p.name === 'cabin')?.extras?.occupants
+  const local = (p) => {
+    if (!Array.isArray(p) || p.length !== 3 || !p.every(Number.isFinite)) throw new Error('invalid cabin anchor')
+    const v = [coarseSize[0] / 2 + p[0] / 100, (p[1] - frame.groundMm) / 100, coarseSize[2] / 2 + p[2] / 100]
+    if (v.some((x, i) => x < 0 || x >= coarseSize[i])) throw new Error('cabin anchor outside body')
+    return v
+  }
+  if (fitted && (!Array.isArray(fitted.seats) || fitted.seats.length !== 2)) throw new Error('expected two front seat anchors')
+  const { seats, eye, windscreen } = fitted
+    ? { seats: fitted.seats.map(local), eye: local(fitted.eye), windscreen: null }
+    : computeSeatsAndEyeFromCoarse(core.kinds, coarseSize, {
     meshPositions: allPos,
     scale: 1 / FINE_PER_CELL,
     offset: [coarseSize[0] / 2, 0, coarseSize[2] / 2],

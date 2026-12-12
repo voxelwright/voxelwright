@@ -1,12 +1,12 @@
 // Restock the pinned San Francisco release with mesh cars (#584, #1260): one command per car added, no hand edits.
 //
-//   node engine/sf/ship-cars.mjs --baked <glb dir> [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
+//   node engine/sf/ship-cars.mjs [--garage <factory garage>] [--add id1,id2] [--lib <dir>] [--husk-dir <dir>] [--portraits[=all|missing]] [--skip-portraits] [--no-valet] [--pin] [--no-fetch]
 //
 // 1. The library starts as the pinned release's own `cars/` (engine/sf/pilot/current.json, read from the paint folder).
 //    When the pinned release is not yet staged locally and `deploy/data.json` names the same pin, `ship-cars.mjs`
 //    automatically runs `node deploy/data.mjs fetch` to restore it (pass `--no-fetch` to fail instead).
 // 2. The retired voxel cars (`RETIRED`) leave it, with any sidecar no remaining car names.
-// 3. Each `--add` id is baked into it from its GLB in `--baked` (sf/cars.mjs `--cars`, which merges the index).
+// 3. Each `--add` id imports its reviewed core and meshes from the Factory garage.
 // 4. `release.py --restock --cars` stages it beside the pin in the paint folder and prints the new digest.
 // 5. Unless `--no-valet`, updates `engine/page/valet/` and `valet-models.ts` via `sf/valet-fleet.mjs`, and unless
 //    `--skip-portraits`, photographs newly added or missing mesh cars on the podium via `sf/valet-podium.mjs`.
@@ -16,6 +16,8 @@
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
+import { addFactoryCar } from './factory-car.mjs'
+import { DEFAULT_DATA } from '../factory/store.mjs'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -33,7 +35,7 @@ const PAINT = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf
 const PY = join(homedir(), '.village', 'engine', 'bay', 'venv', 'bin', 'python')
 
 /** The files a car record names beside it (release.py `hero_sidecars`). */
-export const sidecarsOf = (car) => [car.heroMesh, car.heroLod1, car.heroSurfaceMask, ...(car.heroSubMeshes ?? []).map((s) => s?.descriptor)]
+export const sidecarsOf = (car) => [car.heroMesh, car.heroLod1, car.heroSurfaceMask, car.husk?.desktop, car.husk?.phone, car.husk?.wheel, ...(car.heroSubMeshes ?? []).map((s) => s?.descriptor)]
   .filter(Boolean).map((r) => r.url)
 
 /** Drops `ids` from the library in `dir` and every sidecar no car left in it names. Returns the ids it dropped. */
@@ -44,7 +46,7 @@ export function retire(dir, ids = RETIRED) {
   index.cars = index.cars.filter((c) => !ids.includes(c.id))
   for (const id of dropped) rmSync(join(dir, `${id}.json`), { force: true })
   const named = new Set(index.cars.flatMap((c) => sidecarsOf(JSON.parse(readFileSync(join(dir, c.path), 'utf8')))))
-  for (const f of readdirSync(dir)) if (/^[0-9a-f]{64}\.(hms|png)$/.test(f) && !named.has(f)) rmSync(join(dir, f))
+  for (const f of readdirSync(dir)) if (/^[0-9a-f]{64}\.(hms|png|bin)$/.test(f) && !named.has(f)) rmSync(join(dir, f))
   writeFileSync(indexPath, JSON.stringify(index, null, 1))
   return dropped
 }
@@ -122,8 +124,8 @@ function main(argv) {
   const arg = (name) => { const at = argv.indexOf(`--${name}`); return at >= 0 ? argv[at + 1] : undefined }
   const argsAll = (name) => argv.flatMap((a, i) => (a === `--${name}` && argv[i + 1] ? [resolve(argv[i + 1])] : []))
   const add = (arg('add') ?? '').split(',').filter(Boolean)
-  const baked = arg('baked')
-  if (add.length && !baked) throw new Error('--add needs --baked <glb dir>')
+  const garage = resolve(arg('garage') ?? join(DEFAULT_DATA, 'garage'))
+  if (arg('baked')) throw new Error('--add reads reviewed Car Factory cars. Use --garage <dir> for a different garage.')
   const huskDirs = argsAll('husk-dir')
   const portraitsFlag = argv.find((a) => a === '--portraits' || a.startsWith('--portraits='))
   const portraitsArg = portraitsFlag === '--portraits' ? 'all'
@@ -143,7 +145,7 @@ function main(argv) {
     for (const f of readdirSync(from)) copyFileSync(join(from, f), join(lib, f))
   }
   console.log('retired:', retire(lib).join(' ') || 'none left')
-  for (const id of add) run(process.execPath, ['engine/sf/cars.mjs', lib, '--baked', baked, '--cars', id], { stdio: ['ignore', 'pipe', 'inherit'] })
+  for (const id of add) addFactoryCar(lib, garage, id)
   // The same library restocked again is the release already staged (release.py refuses to overwrite it).
   const staged = spawnSync(PY, ['engine/sf/release.py', '--restock', '--cars', lib, '--base', pinHash, '-', PAINT], { cwd: repo, encoding: 'utf8' })
   const again = staged.stderr.match(/releases\/([0-9a-f]{64}) already exists/)

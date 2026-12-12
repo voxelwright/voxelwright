@@ -196,10 +196,47 @@ def measure_poke(P, tri, C, CT):
         (tv[:, 1] + tv[:, 2]) * 0.5,
         (tv[:, 2] + tv[:, 0]) * 0.5,
     ], 0)
-    sd = sc_out.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(CT)).max(0)
+    sd = sc_out.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(7, len(CT)).max(0)
     cross = I.shell_crossings(P, tri, C, CT, sc_out)
     bad = (sd >= -0.01) | cross
     return int(bad.sum()), round(float(max(sd.max(), 0.0)), 1)
+
+
+def entry_fault(J, C, CT):
+    """Probe the serialized cabin. A through-glass pass alone also accepts a fixed wall across the doorway."""
+    if C is None: return 'no cabin'
+    if len(CT) > 8000: return 'cabin exceeds the near mesh budget'
+    extras = next(n for n in J['nodes'] if n.get('name') == 'cabin').get('extras', {})
+    entry = extras.get('entry')
+    seats = extras.get('occupants', {}).get('seats', [])
+    if not entry or len(seats) != 2: return 'missing entry or front seat anchors'
+    import open3d as o3d
+    def distances(scene, rays):
+        return scene.cast_rays(o3d.core.Tensor(np.asarray(rays, np.float32)))['t_hit'].numpy()
+    full = I.body_scene(C, CT)
+    for name, side, (x, y, z) in zip(('left', 'right'), (-1, 1), seats):
+        start, count = entry.get(name, (-1, 0))
+        if start < 0 or count < 1 or start + count > len(CT): return f'{name} trim range missing'
+        panel = CT[start:start + count]
+        card = C[panel]
+        if np.min(card[:, :, 2] * side) <= 0: return f'{name} trim spans both sides'
+        if np.ptp(card[:, :, 0]) < 500 or np.ptp(card[:, :, 1]) < 200 or np.ptp(card[:, :, 2]) < 70:
+            return f'{name} trim too small or flat'
+        # A panel ending at the belt leaves a loose sheet of glass when swung out.
+        if card[:, :, 1].max() < entry['belt'] + .6 * (entry['top'] - entry['belt']):
+            return f'{name} window frame missing'
+        # Rays across the side must meet attached trim first, then gain clear space to the seat when it swings away.
+        outside = np.max(card[:, :, 2] * side) + 100
+        rays = [[x + dx, y + dy, side * outside, 0, 0, -side] for dx in (0, 90, 180) for dy in (60, 120, 180)]
+        shut = distances(I.body_scene(C, panel), rays)
+        fixed = distances(I.body_scene(C, np.delete(CT, np.s_[start:start + count], axis=0)), rays)
+        if np.count_nonzero(np.isfinite(shut) & (fixed > shut + 50)) < 6:
+            return f'{name} door panel missing or fixed trim blocks entry'
+        # A cushion supports the hip, a backrest supports the shoulders.
+        support = distances(full, [[x + 70, y + 135, z, 0, -1, 0], [x + 65, y + 235, z, -1, 0, 0]])
+        if not (35 <= support[0] <= 190 and 55 <= support[1] <= 330):
+            return f'{name} seat misses its occupant'
+    return None
 
 
 def main():
@@ -216,12 +253,14 @@ def main():
     belt = beltline_y(P, tri, panes)
     views, share, upper_share, worst, qualifying = measure(P, tri, panes, CP, CT, belt, ground_mm=ground_of(wheels))
     poke_tris, max_poke_mm = measure_poke(P, tri, CP, CT)
-    ok = C is not None and qualifying > 0 and share >= FLOOR and worst >= WORST and upper_share >= UPPER_FLOOR and poke_tris == 0
+    fault = entry_fault(J, CP, CT)
+    ok = fault is None and qualifying > 0 and share >= FLOOR and worst >= WORST and upper_share >= UPPER_FLOOR and poke_tris == 0
     why = ('no cabin node: the glass shows an empty shell' if C is None else
            f'cabin pokes outside or crosses the body: {poke_tris} triangles (max {max_poke_mm} mm outside)' if poke_tris > 0 else
+           fault if fault else
            f'no seats/headrests above the beltline: upper cabin share {upper_share:.1%} (floor {UPPER_FLOOR:.0%})' if upper_share < UPPER_FLOOR else
            f'{share:.0%} of visible pane glass area shows cabin (floor {FLOOR:.0%}), worst view {worst:.0%} (floor {WORST:.0%}), upper {upper_share:.0%}')
-    res = {'PASS': ok, 'why': why, 'share': round(share, 3), 'worst_view': round(worst, 3), 'upper_share': round(upper_share, 3),
+    res = {'PASS': ok, 'entry': fault is None, 'why': why, 'share': round(share, 3), 'worst_view': round(worst, 3), 'upper_share': round(upper_share, 3),
            'floor': FLOOR, 'worst_floor': WORST, 'upper_floor': UPPER_FLOOR,
            'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
            'belt_y_mm': round(belt, 1), 'cabin_triangles': 0 if CT is None else int(len(CT)), 'glass_triangles': int(panes.sum()), 'views': views}

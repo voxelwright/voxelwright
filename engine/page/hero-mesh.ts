@@ -487,6 +487,25 @@ export function heroDoorFLHinge(mesh: Pick<MeshData, 'vertices'>, size: V3, fron
   out[across] = hingeAcross
   return out
 }
+const doorFLPresence = new WeakMap<MeshData, boolean>()
+function meshHasDoorFL(mesh: MeshData): boolean {
+  let has = doorFLPresence.get(mesh)
+  if (has === undefined) {
+    has = false
+    const count = mesh.vertices.byteLength / VERTEX_BYTES
+    for (let i = 0; i < count && !has; i++) has = mesh.vertices[i * VERTEX_BYTES + 19] === HERO_PART_ID.DOOR_FL
+    doorFLPresence.set(mesh, has)
+  }
+  return has
+}
+/**
+ * The pivot a mesh's `DOOR_FL` vertices swing about: `exact` (the exterior's hinge handed to a cockpit sub-mesh) when
+ * the mesh carries any `DOOR_FL` card at all, else the pivot read from its own door bounds, `null` with no card.
+ */
+export function heroDoorFLPivot(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean, exact?: V3): V3 | null {
+  if (exact) return meshHasDoorFL(mesh) ? exact : null
+  return doorFLHingeOf(mesh, size, frontZ, frontNegative)
+}
 const doorFLHinges = new WeakMap<MeshData, (V3 | null | undefined)[]>()
 function doorFLHingeOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
   const key = (frontZ ? 2 : 0) | (frontNegative ? 1 : 0)
@@ -5119,6 +5138,8 @@ export interface HeroSkin {
   /** True when the skin has at least one glass (`layer === 1`) draw range (#957). */
   readonly hasGlass: boolean
   pick(instance: HeroInstance, eye: V3, dir: V3, maxDistance: number): HeroHit | undefined
+  /** This skin's driver-door hinge pivot in its own rest cells (`heroDoorFLHinge`); `null` without `DOOR_FL` vertices. */
+  doorFLHinge?(frontZ: boolean, frontNegative: boolean): V3 | null
   release(): void
 }
 export interface HeroInstance {
@@ -5164,6 +5185,12 @@ export interface HeroInstance {
   readonly lamps?: HeroLamps
   /** Front-left (driver) door swing-open angle in radians (`0` closed, #1279). */
   readonly doorFLOpen?: number
+  /**
+   * The exterior's driver-door hinge pivot in THIS skin's rest cells, for a cockpit sub-mesh whose `DOOR_FL` card must
+   * swing on the exterior panel's own line. Used only when the skin carries `DOOR_FL` vertices; unset, the pivot comes
+   * from the skin's own `DOOR_FL` bounds as it always has.
+   */
+  readonly doorFLHinge?: V3
 }
 export interface HeroView {
   /** Main camera light grid offset from this view (also used by the mirrored podium camera). */
@@ -5330,6 +5357,8 @@ export interface HeroShadowCaster {
   readonly frontZ?: boolean
   readonly frontNegative?: boolean
   readonly doorFLOpen?: number
+  /** As `HeroInstance.doorFLHinge`. */
+  readonly doorFLHinge?: V3
   readonly partMask?: number
   readonly ejected?: boolean
   readonly planes?: readonly HeroPlane[]
@@ -6268,6 +6297,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     const asset = lineage.value.asset
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
       get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
+      doorFLHinge: (frontZ, frontNegative) => doorFLHingeOf(asset.mesh, asset.size, frontZ, frontNegative),
       bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, hasGlass: asset.draws.some((r) => r.layer === 1), pick: (instance, eye, dir, max) => { const s = requireSkin(skin); return pickAsset(s.lineage.value.asset, instance, eye, dir, max, s.live) }, release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }
     skins.set(id,state)
@@ -6610,7 +6640,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
             words[base+204] = 0; words[base+205] = 0; words[base+206] = 0; words[base+207] = 0
           }
           const doorOpen = instance.doorFLOpen ?? 0
-          const doorHinge = doorOpen > 0.005 ? doorFLHingeOf(asset.mesh, asset.size, frontZFlag, frontNegFlag) : null
+          const doorHinge = doorOpen > 0.005 ? heroDoorFLPivot(asset.mesh, asset.size, frontZFlag, frontNegFlag, instance.doorFLHinge) : null
           if (doorHinge) {
             words[base+208] = doorHinge[0]; words[base+209] = doorHinge[1]; words[base+210] = doorHinge[2]; words[base+211] = doorOpen
           } else {
@@ -6978,7 +7008,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         shadowWordsF32[base + 155] = asset.gridPer || 1
         const shadowDoorOpen = caster.doorFLOpen ?? 0
         const shadowDoorHinge = shadowDoorOpen > 0.005
-          ? doorFLHingeOf(asset.mesh, asset.size, Boolean(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2)), Boolean(caster.frontNegative))
+          ? heroDoorFLPivot(asset.mesh, asset.size, Boolean(caster.frontZ ?? ((caster.deform?.front ?? 0) >= 2)), Boolean(caster.frontNegative), caster.doorFLHinge)
           : null
         if (shadowDoorHinge) {
           shadowWordsF32[base + 156] = shadowDoorHinge[0]

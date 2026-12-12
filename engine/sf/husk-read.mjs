@@ -62,6 +62,7 @@ export function readGlbParts(glbBytes) {
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       roughness: pbr.roughnessFactor ?? 1,
       blend: mat.alphaMode === 'BLEND',
+      extras: nd.extras ?? null,
     }
   })
 }
@@ -218,6 +219,7 @@ export function decodeHuskPack(buf) {
       const stem = stemOf(m.name, L.level)
       return {
         ...header.parts.find((h) => h.name === m.name), ...m,
+        animRanges: m.animRanges,
         vertex: copy(`${stem}.vertex`, Float32Array),
         index: copy(`${stem}.index`, Uint32Array),
         frameData: m.frame ? copy(`${stem}.frame`, Float32Array) : null,
