@@ -175,7 +175,9 @@ A folder name must match `NAME`: a lower-case letter or digit, then up to 23 mor
 
 No request, rule, model reply or typed text can become a plugin. Plugin code comes only from the checkout the server runs.
 
-**Upgrading to the Style C default.** Stop the old server, update the page and core together, then restart and reload every open tab. Use `?style=default` to keep the previous look. Skip `POST /core/look` for this upgrade. Older pages leave the style unset for the previous look, so a core-only update can paint new walls in Style C while the old shaders keep running. An `applied` receipt only confirms installation.
+**Upgrading to the Style C default.** Schedule the upgrade when players can leave and you can discard live simulation state in every awake realm. A compatible core swap can relight tracked fires. A server restart loses them, and rolling back the files cannot restore them.
+
+Stop the old server, update the page and core together, then restart and reload every open tab. Use `?style=default` to keep the previous look. Skip `POST /core/look` for this upgrade. Older pages leave the style unset for the previous look, so a core-only update can paint new walls in Style C while the old shaders keep running. An `applied` receipt only confirms installation.
 
 For compatible changes, build [the core](/engine-core#check-a-change) with `npm --prefix engine run core`, then send `POST /core/look`. Check `worlds[].error` first. If any realm failed, `changed` stays false and the server keeps its previous build identifier. On a retry or rollback, the server swaps only awake realms running a different build. The others keep their moving bodies and page receipts. The response lists only the attempted swaps in `worlds`. After a successful server-wide update, repeating the request with the file unchanged returns fresh `pages` counts without another swap.
 
