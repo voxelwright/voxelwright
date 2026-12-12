@@ -45,6 +45,11 @@ async function drive({ x, z, ux, uz, length, seed }) {
     width: innerWidth, height: innerHeight, dpr: devicePixelRatio, preset: e.graphics.preset, target: e.graphics.resolution.target }
   const realm = JSON.parse(document.querySelector('#realm[type="application/json"]').textContent)
   const frames = []
+  const shell = edit => ({ bytes: edit.words.byteLength, box: edit.box, group: edit.walkInGroup })
+  const door = ({ id }) => {
+    const fit = e.walkIn.placementFor(id)
+    return { id, x: fit?.doorX, z: fit?.doorZ }
+  }
   let seq = world.editCount, steer = 0, worstSamplerMs = 0, stop, timeout
   const error = await new Promise(resolve => {
     timeout = setTimeout(() => resolve('Drive timed out'), 45_000)
@@ -59,11 +64,16 @@ async function drive({ x, z, ux, uz, length, seed }) {
         // Independent of shopStats. Read only newly committed edits, including their actual spatial bounds.
         let shells = null
         if (seq !== world.editCount) {
-          shells = world.editsSince(seq).filter(edit => edit.walkInShell).map(edit => ({ bytes: edit.words.byteLength, box: edit.box }))
+          shells = world.editsSince(seq).filter(edit => edit.walkInShell).map(shell)
           seq = world.editCount
         }
-        frames.push({ at, drawn: e.frames, scale: e.scale, preset: e.graphics.preset, x: cx, z: cz, kmh, eyeX: e.pose.x, eyeZ: e.pose.z,
-          stats, shells, crashed: world.stats.crashed, refused: world.stats.refused, full: world.stats.full, failed: e.tiles.tally.failed,
+        // On transitions, check the live world as well. A fall in aggregate edit bytes
+        // could be an unrelated retirement, or masked by a load in the same frame.
+        const audit = !frames.length || stats?.events.length || along >= length
+        const live = audit ? world.done().filter(edit => edit.walkInShell && edit.words.length > 2).map(shell) : null
+        const doors = audit ? stats?.active.map(door) : null
+        frames.push({ at, drawn: e.frames, scale: e.scale, preset: e.graphics.preset, pinned: e.graphics.pinned, x: cx, z: cz, kmh, eyeX: e.pose.x, eyeZ: e.pose.z,
+          stats, shells, live, doors, crashed: world.stats.crashed, refused: world.stats.refused, full: world.stats.full, failed: e.tiles.tally.failed,
           uploadBytes: world.uploadBytes, editBytes: world.editBytes, poolBytes: world.stats.poolUsed * 4 })
         if (along >= length) return resolve(null)
         // Aim 20 m ahead. As in drive-smooth, integrate steering demand into short key presses.
@@ -210,12 +220,10 @@ export function summarize(frames) {
     uploadedBytes: peak.uploadDelta === null ? null : last.uploadBytes - first.uploadBytes }
 }
 
-// One mark must have one distinct, newly committed walk-in edit at that frontage.
-// Allow for a measured door set back from its catalogue point, as in fitWalkInFootprint.
-function backs({ bytes, box }, shop, event) {
+// The fitted doorway can be set back from the catalogue point or moved around a corner.
+function backs({ bytes, box }, door) {
   const [x0, y0, z0, x1, y1, z1] = box
-  return bytes > 0 && bytes === event.editBytes && x0 < x1 && y0 < y1 && z0 < z1 &&
-    shop.x * 10 >= x0 - 50 && shop.x * 10 < x1 + 50 && shop.z * 10 >= z0 - 50 && shop.z * 10 < z1 + 50
+  return bytes > 8 && y0 < y1 && x0 <= door.x * 10 && door.x * 10 < x1 && z0 <= door.z * 10 && door.z * 10 < z1
 }
 
 function checkRun(run, enabled, catalog) {
@@ -231,11 +239,17 @@ function checkRun(run, enabled, catalog) {
   assert.ok(frames.length > PLAY_BOUNDS.minFrames, 'Too few frames')
   const first = frames[0], last = frames.at(-1)
   assert.ok(Math.abs(along(first)) < 1 && along(last) >= route.length && last.at - first.at >= PLAY_BOUNDS.minSeconds * 1000, 'Incomplete traversal')
+  // A drive that spends much of the block stuck or racing away no longer
+  // exercises the same streaming rate. Allow acceleration from rest.
+  const speed = 3600 * (along(last) - along(first)) / (last.at - first.at)
+  assert.ok(speed >= 30 && speed <= 50, 'Average pace outside 40 ± 10 km/h')
   let prev
-  const backed = new Set(), passed = new Set(), candidates = new Set()
+  const groups = new Map()
+  const backed = new Set(), paired = new Set(), passed = new Set(), candidates = new Set()
   for (const f of frames) {
     const { stats: s } = f
     assert.ok(s && s.enabled === enabled && count(s.frame) && ms(s.timeMs) && s.timeMs <= f.at && ms(s.gapMs), 'Missing or invalid shopStats clock or switch')
+    assert.ok(f.preset === device.preset && f.pinned === false && Number.isFinite(f.scale) && f.scale > 0, 'Missing scale or graphics preset changed')
     assert.ok(count(f.drawn) && ms(f.at) && ms(f.kmh) && Math.abs(side(f)) < 4 && Math.hypot(f.x - f.eyeX, f.z - f.eyeZ) < 15, 'Car or camera left the route')
     assert.ok(count(f.uploadBytes) && count(f.editBytes) && count(f.poolBytes) && f.poolBytes > 0, 'Missing world counters')
     assert.ok(f.crashed === 0 && f.refused === 0 && f.full === 0 && f.failed === 0, 'World or tile failure')
@@ -272,13 +286,17 @@ function checkRun(run, enabled, catalog) {
           assert.ok(stores.delete(id) && editBytes === 0, 'Invalid eviction')
           totals.unloads++
           backed.delete(id)
+          paired.delete(id)
+          groups.delete(id)
         } else {
           assert.ok(action === 'load' ? !stores.has(id) : action === 'recover' && stores.has(id), 'Invalid load or recovery')
           stores.set(id, tier)
           if (action === 'load') totals.loads++
           if (editBytes) {
-            const index = shells.findIndex(shell => backs(shell, shop, event))
+            const door = f.doors.find(d => d.id === id)
+            const index = shells.findIndex(shell => shell.bytes === editBytes && door && backs(shell, door))
             assert.ok(index >= 0 && f.editBytes >= editBytes, 'Load without a matching world edit')
+            groups.set(id, shells[index].group)
             shells.splice(index, 1)
             totals.edits++
             totals.editBytes += editBytes
@@ -290,8 +308,20 @@ function checkRun(run, enabled, catalog) {
       assert.deepEqual(active, stores, 'Active set does not match events')
       for (const [key, delta] of Object.entries(totals)) assert.equal(s[key] - before[key], delta, 'Inconsistent ' + key)
     }
+    if (!prev || s.events.length || f === last) {
+      assert.equal(f.live.length, active.size, 'Live shells disagree with active bays after load or eviction')
+      const live = new Map(f.live.map(shell => [shell.group, shell]))
+      for (const id of active.keys()) {
+        const door = f.doors.find(d => d.id === id)
+        if (!prev) groups.set(id, f.live.find(shell => door && backs(shell, door))?.group)
+        const group = groups.get(id)
+        assert.ok(count(group) && live.has(group) && door && backs(live.get(group), door), 'Active bay missing its live shell')
+        live.delete(group)
+      }
+    }
     const seen = new Set(s.visible.filter(id => backed.has(id) && candidates.has(id) && active.has(id) && along(catalog.get(id)) >= along(f)))
-    if (seen.size >= 2) for (const id of seen) passed.add(id)
+    if (seen.size >= 2) for (const id of seen) paired.add(id)
+    for (const id of paired) if (along(f) >= along(catalog.get(id))) passed.add(id)
     prev = f
   }
   assert.ok(last.stats.frame > first.stats.frame && last.uploadBytes > first.uploadBytes, 'No manager ticks or terrain uploads')

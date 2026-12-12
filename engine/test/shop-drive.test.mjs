@@ -5,8 +5,9 @@ import { judge, route, summarize } from './shop-drive.mjs'
 
 const point = m => ({ x: route.x + route.ux * m, z: route.z + route.uz * m })
 const catalog = new Map([['a', { ...point(60), c: 'coffee' }], ['b', { ...point(75), c: 'florist' }]])
-function capture(enabled) {
+function capture(enabled, eviction = -56) {
   const frames = []
+  const live = new Map()
   let loads = 0, unloads = 0
   for (let i = 0; i <= route.length * 2; i++) {
     const p = point(i / 2), at = 100 + i * 50
@@ -17,20 +18,24 @@ function capture(enabled) {
       if (!enabled) continue
       const store = { id, tier: 'bay', category: shop.c, distanceM: Math.abs(ahead) }
       if (ahead === 41) queued.push(store)
-      if (ahead <= 40 && ahead > -56) active.push(store)
+      if (ahead <= 40 && ahead > eviction) active.push(store)
       if (ahead === 40) {
         loads++
         const x = Math.round(shop.x * 10), z = Math.round(shop.z * 10)
-        shells.push({ bytes: 200, box: [x - 10, 200, z - 10, x + 10, 230, z + 10] })
+        live.set(id, { group: loads, bytes: 200, box: [x - 10, 200, z - 10, x + 10, 230, z + 10] })
+        shells.push(live.get(id))
         events.push({ id, tier: 'bay', action: 'load', editBytes: 200 })
       }
-      if (ahead === -56) {
+      if (ahead === eviction) {
         unloads++
+        live.delete(id)
         events.push({ id, tier: 'bay', action: 'unload', editBytes: 0 })
       }
     }
     frames.push({ ...p, at, drawn: i + 1, kmh: 36, eyeX: p.x, eyeZ: p.z, shells,
-      poolBytes: 100000 + i, editBytes: loads * 200, uploadBytes: 1000 + i * 100,
+      live: [...live.values()], doors: active.map(({ id }) => ({ id, ...catalog.get(id) })),
+      preset: 'med', scale: 0.7, pinned: false,
+      poolBytes: 100000 + i, editBytes: live.size * 200, uploadBytes: 1000 + i * 100,
       crashed: 0, refused: 0, full: 0, failed: 0,
       stats: { enabled, frame: i + 1, timeMs: at - 10, gapMs: 50, visible, active, queued, events,
         bays: active.length, rooms: 0, loads, upgrades: 0, unloads, edits: loads, editBytes: loads * 200 } })
@@ -64,6 +69,23 @@ test('a manager tick can repeat without double-counting a load or hiding a watch
   assert.deepEqual(summary.stalls, [{ at: frames[41].at, gapMs: 151, drawn: frames[41].drawn }])
 })
 
+test('two bays together for one tick do not count if they vanish before passing', () => {
+  assert.match(judge([capture(false), capture(true, 24.5)], catalog).join(' '), /two visible/)
+})
+
+test('a recessed fitted door and a changing automatic render scale are valid', () => {
+  const runs = pair()
+  const frames = runs[1].frames
+  for (const frame of frames) {
+    if (frame.drawn > 50) frame.scale = 0.6
+    for (const door of frame.doors) if (door.id === 'a') door.x += 8
+  }
+  const { box } = frames[40].shells[0]
+  box[0] += 80
+  box[3] += 80
+  assert.deepEqual(judge(runs, catalog), [])
+})
+
 for (const [name, change, why] of [
   ['253d12626 has no manager telemetry', (_, on) => { on.frames[0].stats = null }, /shopStats/],
   ['chase does not see any shops', off => { for (const f of off.frames) f.stats.visible = [] }, /coverage/],
@@ -80,12 +102,21 @@ for (const [name, change, why] of [
   ['missed manager event', (_, on) => { on.frames[40].stats.events = [] }, /Unreported/],
   ['counter diverged', (_, on) => { on.frames[65].stats.loads++ }, /Inconsistent/],
   ['no simultaneous visible bays', (_, on) => { for (const f of on.frames) f.stats.visible = f.stats.visible.slice(0, 1) }, /two visible/],
-  ['no evictions', (_, on) => { for (const f of on.frames.slice(232)) Object.assign(f.stats, { active: on.frames[231].stats.active, bays: 2, unloads: 0, events: [] }) }, /evictions/],
+  ['no evictions', (_, on) => { for (const f of on.frames.slice(232)) {
+    const prev = on.frames[231]
+    Object.assign(f, { live: prev.live, doors: prev.doors })
+    Object.assign(f.stats, { active: prev.stats.active, bays: 2, unloads: 0, events: [] })
+  } }, /evictions/],
   ['stationary car', off => { for (const f of off.frames) Object.assign(f, point(0)) }, /traversal/],
   ['camera stayed at start', off => { for (const f of off.frames) f.eyeX = route.x }, /camera/],
   ['teleport', off => { Object.assign(off.frames[31], point(21)) }, /jumped/],
   ['skipped watcher', off => { off.frames.splice(15, 1) }, /watcher/],
   ['different seed', off => { off.seed++ }, /seed/],
+  ['preset changed mid-drive', (_, on) => { on.frames[30].preset = 'min' }, /preset/],
+  ['pinned resolution', (_, on) => { on.frames[30].pinned = true }, /scale/],
+  ['different driving pace', off => { for (const f of off.frames) f.at *= 2 }, /pace/],
+  ['eviction mark without actual retirement', (_, on) => { on.frames[232].live = on.frames[231].live }, /eviction/],
+  ['eviction of the wrong shell', (_, on) => { on.frames[232].live = [on.frames[231].live[0]] }, /live shell/],
   ['different preset', off => { off.device.preset = 'high' }, /Mismatched/],
   ['switch ignored', off => { off.frames[7].stats.enabled = true }, /switch/],
   ['page or GPU failure', off => { off.errors.push({ at: 900, message: 'device lost' }) }, /errors/],
