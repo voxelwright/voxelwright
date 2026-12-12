@@ -13,8 +13,9 @@
 //      car flipped, player knocked down/fatal damage in every phase, wake timeout, reset) leaves zero stuck flags
 //      and swings ajar doors smoothly back shut.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { read as readTold } from '../page/told.ts'
 import { actions } from '../page/actions.ts'
 import {
   CAR_ENTRY_APPROACH_TIMEOUT_S,
@@ -28,21 +29,28 @@ import {
   CAR_ENTRY_WAKE_WAIT_S,
   DOOR_OPEN_MAX_RAD,
   DOOR_STANDOFF_CELLS,
+  DRIVER_RISE_SECONDS,
+  driverFooting,
+  driverLanding,
+  seatTransfer,
   computeCarEntryAnchors,
   createCarEntryController,
   planApproachWaypoint,
   rotateQuat,
 } from '../page/car-entry.ts'
 import {
+  braceDriverArm,
+  cacheSupportSkin,
   chooseClipPlanForPerson,
   createAnimInstance,
   stepCharacterAnim,
   writeCharacterModelMatrix,
 } from '../page/character-anim.ts'
 import { BORROWED_CLIPS, borrowClips } from '../page/character-borrow.ts'
-import { parseCharacterPack } from '../page/character-format.ts'
-import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { heroDoorFLHinge } from '../page/hero-mesh.ts'
+import { CHR_STATIC_FLOATS, detectRightHandBasis, parseCharacterPack } from '../page/character-format.ts'
+import { HERO_LAYER_BYTE, HERO_PART_ID } from '../page/hero-limits.mjs'
+import { limbRigFor } from '../page/character-ik.ts'
+import { attachDriverGlass, driverDoorOf, heroDoorFLHinge } from '../page/hero-mesh.ts'
 import { NAMED } from '../page/moves.ts'
 import { createCarEntryRuntime, ENTRY_CAM_OVER } from '../page/main/car-entry-runtime.ts'
 import { createSocial } from '../page/social.ts'
@@ -144,10 +152,10 @@ function makeMockTarget(opts = {}) {
       state.doorAngle = rad
       if (rad > state.maxDoorAngle) state.maxDoorAngle = rad
     },
-    ejectOccupant(worldAt, outDir) {
+    ejectOccupant(worldAt, outDir, sample, pull) {
       if (!state.occupied) return false
       state.occupied = false
-      state.ejections.push({ worldAt: [...worldAt], outDir: [...outDir] })
+      state.ejections.push({ worldAt: [...worldAt], outDir: [...outDir], pull })
       return true
     },
     ensureAwake() { state.awakeCalls++ },
@@ -157,6 +165,27 @@ function makeMockTarget(opts = {}) {
     },
   }
   return target
+}
+
+// Inspect the final posed joints, after blending, placement, scale and IK.
+const distance = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
+function actor(asset) {
+  const inst = createAnimInstance(asset)
+  const rig = limbRigFor(asset)
+  const basisL = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: rig.armL[2] }, asset.bounds).basis
+  const anchor = [93, 11, 175]
+  const world = (node, basis) => {
+    const w = inst.worldMats, m = inst.model, o = node * 16
+    const v = [w[o+12], w[o+13], w[o+14]]
+    if (basis) {
+      const dir = [0, 1, 2].map(k => -w[o+k] * basis[3] - w[o+4+k] * basis[4] - w[o+8+k] * basis[5])
+      const scale = asset.rightHandPalmOffset / Math.hypot(...dir)
+      for (let k = 0; k < 3; k++) v[k] += dir[k] * scale
+    }
+    return [0, 1, 2].map(k => anchor[k] + m[k+12] + m[k]*v[0] + m[k+4]*v[1] + m[k+8]*v[2])
+  }
+  return { inst, rig, world, pose: (p, time, override) => stepCharacterAnim(inst, p, anchor, time, override),
+    palm: right => right ? world(rig.armR[2], asset.rightHandBasis) : world(rig.armL[2], basisL) }
 }
 
 console.log('1. Clip borrowing, alias resolution, playback, and 60 fps continuity')
@@ -240,6 +269,45 @@ console.log('1. Clip borrowing, alias resolution, playback, and 60 fps continuit
     assert.ok(maxJump <= 2.5, `${file}: max 60 fps joint step ${maxJump.toFixed(2)} <= 2.5 cells`)
   }
   ok(`carOpen/carPull/carEnter resolve, borrow, blend to inCar, and run cleanly at 60 fps across ${packSlugs.length} avatar packs`)
+}
+
+// Independently skin every vertex after the renderer has shed the source
+// buffers. A palm can look planted at the wrist while the fingers float.
+{
+  let worst = 0, samples = 0
+  const donor = loadPack('style-c.chr')
+  for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+    const asset = borrowClips(loadPack(file), [donor])
+    const { staticVertices: xyz, skinJoints, skinWeights } = asset
+    cacheSupportSkin(asset)
+    const inst = createAnimInstance({ ...asset, staticVertices: new Float32Array(), skinJoints: new Uint16Array(), skinWeights: new Uint16Array() })
+    const parts = asset.jointNodes.map(n => {
+      const name = asset.nodes[n].name
+      return /lefthand/i.test(name) ? 1 : /righthand/i.test(name) ? 2 : /forearm/i.test(name) ? 3 : 0
+    })
+    for (const phase of [0, 0.08, 0.14, 0.20, 0.24, 0.30, 0.36, 0.40, 0.46]) {
+      stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1, struck: { t: phase, way: [0, 0, -1], pronePhase: phase } }, [0, 0, 0], 1 + phase)
+      const m = inst.currJoints, lowest = [Infinity, Infinity, Infinity, Infinity]
+      for (let v = 0; v < asset.vertexCount; v++) {
+        let height = 0, total = 0
+        const o = v*CHR_STATIC_FLOATS
+        for (let k = 4*v; k < 4*v+4; k++) {
+          const j = skinJoints[k]*16
+          const weight = skinWeights[k] / 65535
+          height += (m[j+1]*xyz[o] + m[j+5]*xyz[o+1] + m[j+9]*xyz[o+2] + m[j+13]) * weight
+          total += weight
+        }
+        height = total < 0.0001 ? xyz[o+1] : height / total
+        const group = parts[skinJoints[4*v]]
+        lowest[group] = Math.min(lowest[group], height)
+      }
+      const error = Math.max(-Math.min(...lowest), phase <= 0.24 ? Math.max(...lowest.slice(0, 3)) : 0)
+      assert.ok(error < 0.2, `${file} at ${phase}, skin missed the pavement by ${10*error} cm`)
+      worst = Math.max(worst, error)
+      samples++
+    }
+  }
+  ok(`#1405 landing and recovery across ${samples} skinned poses, worst ground error ${(worst*10).toFixed(1)} cm`)
 }
 
 console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D alignment, and hero DOOR_FL hinge')
@@ -350,6 +418,184 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   const hingeNeg = heroDoorFLHinge(makeDoorMesh(doorPts), [184, 60, 80], false, true)
   assert.ok(hingeNeg && hingeNeg[0] < 75 && hingeNeg[2] <= 4.1, `DOOR_FL hinge mirrors cleanly for frontNegative (${JSON.stringify(hingeNeg)})`)
   ok('heroDoorFLHinge resolves front-outer A-pillar pivot for DOOR_FL vertices')
+  // Curved rear lip. The outer bounds do not form a vertex at the upper rear corner.
+  const curved = makeDoorMesh([[84, 12, 4], [128, 12, 4], [128, 46, 9], [90, 46, 10],
+    [85, 22, 5], [88, 41, 8], [104, 42, 12], [118, 36, 10]])
+  const door = driverDoorOf(curved, [188, 72, 92], 0, [0, 0, 0], 4)
+  assert.ok(door)
+  // Driver pane, rear side pane, opposite door, and a windshield which
+  // overlaps the door in side view. Re-tag only the first complete pane.
+  const panes = makeDoorMesh([[88, 46, 12], [122, 46, 12], [105, 60, 16],
+    [45, 46, 12], [75, 46, 12], [55, 60, 16],
+    [88, 46, 80], [122, 46, 80], [105, 60, 76],
+    [114, 60, 16], [114, 60, 76], [128, 46, 12]])
+  const n = curved.vertices.length / VERTEX_BYTES
+  const vertices = new Uint8Array([...curved.vertices, ...panes.vertices])
+  const indices = Uint16Array.from({ length: 12 }, (_, i) => n + i)
+  for (const i of indices) {
+    vertices[i * VERTEX_BYTES + 16] = HERO_LAYER_BYTE.GLASS
+    vertices[i * VERTEX_BYTES + 19] = HERO_PART_ID.GLASS_FIXED
+  }
+  const gpu = vertices.slice()
+  attachDriverGlass({ vertices, indices: new Uint8Array(indices.buffer),
+    ranges: [{ first: 0, count: indices.length, layer: HERO_LAYER_BYTE.GLASS }] }, [188, 72, 92], gpu)
+  for (const i of indices) {
+    assert.equal(vertices[i * VERTEX_BYTES + 19], HERO_PART_ID.GLASS_FIXED)
+    assert.equal(gpu[i * VERTEX_BYTES + 19], i < n + 3 ? HERO_PART_ID.DOOR_FL : HERO_PART_ID.GLASS_FIXED)
+  }
+  ok('#1405 driver glass swings with its panel without pulling the other panes or modifying the source mesh')
+  // A strip emitted back to front used to build a chain one link per
+  // triangle. Count map reads on a synchronous call, independent of CPU speed.
+  const count = 1024
+  const strip = makeDoorMesh(Array.from({ length: count }, (_, i) => [90 + i % 32, 46 + (i >> 5), 12]))
+  for (let i = 0; i < count; i++) strip.vertices[i * VERTEX_BYTES + 19] = HERO_PART_ID.GLASS_FIXED
+  const joined = new Uint8Array([...curved.vertices, ...strip.vertices])
+  const desc = Uint16Array.from({ length: (count - 2) * 3 }, (_, k) => n + count - 1 - Math.floor(k / 3) - k % 3)
+  const moved = joined.slice()
+  let reads = 0
+  const get = Map.prototype.get
+  try {
+    Map.prototype.get = function(key) { reads++; return get.call(this, key) }
+    attachDriverGlass({ vertices: joined, indices: new Uint8Array(desc.buffer),
+      ranges: [{ first: 0, count: desc.length, layer: HERO_LAYER_BYTE.GLASS }] }, [188, 72, 92], moved)
+  } finally { Map.prototype.get = get }
+  for (let i = n; i < n + count; i++) assert.equal(moved[i * VERTEX_BYTES + 19], HERO_PART_ID.DOOR_FL)
+  assert.ok(reads < count * 40, `long glass parent chains (${reads} reads)`)
+  ok('#1405 a descending strip of glass stays together with bounded parent lookups')
+  const hinge = door.hinge
+  const donor = loadPack('style-c.chr')
+  let gap = 0, clearance = Infinity, frames = 0, rigs = 0, drift = 0
+  for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+    const a = actor(borrowClips(loadPack(file), [donor]))
+    const { hips, spine, legL, legR, armL, armR } = a.rig
+    const body = [hips, spine[1], legL[1], legR[1], armL[0], armR[0]]
+    const target = makeMockTarget({ heading: 0.62, spec: { size: [47, 18, 23], front: 0, kind: 'car', door,
+      seats: [[25.4, 5.75, 8.2]], cabin: { enclosed: true, seat: [25.4, 5.75, 8.2], floorY: 5.75, ceilY: 17, halfW: 3.4 } } })
+    const ctrl = createCarEntryController(), sample = target.sample()
+    const start = sample.placeLocal(computeCarEntryAnchors(target.spec).doorStandLocal)
+    assert.ok(ctrl.start(target, start, Math.PI))
+    let time = 0, plant
+    for (const exit of [false, true]) {
+      if (exit) assert.ok(ctrl.startExit(target, () => 40))
+      for (let f = 0; ctrl.active && f < 180; f++) {
+        ctrl.step({ dt: 1 / 30, groundAt: () => 40 })
+        if (!ctrl.pose) break
+        a.pose({ ...ctrl.pose, seed: 1 }, time += 1/30)
+        const { t, duration } = ctrl.pose.carEntry
+        if (ctrl.phase === 'open' && t / duration > 0.33 && t / duration < 0.48) {
+          const ankle = a.world(legR[2])
+          plant ??= ankle
+          drift = Math.max(drift, Math.hypot(ankle[0] - plant[0], ankle[2] - plant[2]))
+        }
+        const angle = target.state.doorAngle
+        const c = Math.cos(angle), s = Math.sin(angle)
+        // Transform the original tagged mesh vertices exactly as in the shader.
+        const swing = ([x, y, z]) => sample.placeLocal([hinge[0] + (x-hinge[0])*c - (z-hinge[2])*s, y,
+          hinge[2] + (x-hinge[0])*s + (z-hinge[2])*c])
+        const h = swing(hinge), end = swing([21, hinge[1], hinge[2]])
+        const axis = end.map((v, k) => (v - h[k]) / door.length)
+        for (const joint of body) {
+          const pos = a.world(joint)
+          const d = Math.max(0, Math.min(door.length, axis.reduce((sum, v, k) => sum + v * (pos[k] - h[k]), 0)))
+          const nearest = h.map((v, k) => v + d * axis[k])
+          nearest[1] = Math.max(43, Math.min(51.5, pos[1]))
+          clearance = Math.min(clearance, distance(pos, nearest))
+        }
+        if (angle < 0.001 || angle > DOOR_OPEN_MAX_RAD - 0.001) continue
+        const outside = ctrl.phase === 'open' || ctrl.phase === 'close'
+        const vertex = outside ? [22, 10.25, 2] : [26, 10.5, 3]
+        gap = Math.max(gap, distance(a.palm(outside), swing(vertex)))
+        frames++
+      }
+      assert.equal(ctrl.active, false)
+    }
+    assert.ok(plant)
+    rigs++
+  }
+  assert.ok(drift < 0.5, `support foot slid ${(10*drift).toFixed(1)} cm`)
+  assert.ok(frames > rigs * 40, 'sample both reaches on entry and exit')
+  assert.ok(gap < 0.5, `palm misses the swinging door by ${(10*gap).toFixed(1)} cm`)
+  assert.ok(clearance > 1.75, `moving panel crossed the body at ${(10*clearance).toFixed(1)} cm`)
+  ok(`#1405 ${rigs} rigs, ${frames} moving-panel frames, palm gap ${(10*gap).toFixed(1)} cm, body clearance ${(10*clearance).toFixed(1)} cm, plant drift ${(10*drift).toFixed(1)} cm`)
+
+}
+
+// A low coupe and the shortest reach in the cast. The folded wrist used
+// to miss the other hand and the trailing arm couldn't reach the jamb.
+{
+  const seat = [24.6, 2.6, 9]
+  const door = { hinge: [31.8, 5.1, 0.6], length: 12.35, top: 7.7, outer: [11.8, 1.55, 0.65], inner: [6.9, 2.4, 0.4] }
+  const target = makeMockTarget({ occupied: true, spec: { size: [46, 13, 24], front: 0, kind: 'car', door,
+    seats: [seat], cabin: { enclosed: true, seat, floorY: 2.6, ceilY: 12, halfW: 3.4 } } })
+  const ctrl = createCarEntryController(), sample = target.sample(), anc = computeCarEntryAnchors(target.spec)
+  const pack = borrowClips(loadPack('resident-12-streetwear-sneakerhead.chr'), [loadPack('style-c.chr')])
+  const player = actor(pack), raw = actor(pack), driver = actor(pack)
+  assert.ok(ctrl.start(target, sample.placeLocal(anc.doorStandLocal), Math.PI))
+  let reach = 0, frame = 0, folds = 0, jamb = 0, correction = 0, innerGap = 0
+  const sub = (a, b) => a.map((v, i) => v - b[i])
+  const dot = (a, b) => a.reduce((s, v, i) => s + v*b[i], 0)
+  for (let i = 1; ctrl.active && i < 180; i++) {
+    ctrl.step({ dt: 1/30, groundAt: () => 40 })
+    if (!ctrl.pose) break
+    const p = { ...ctrl.pose, seed: 1 }, ce = p.carEntry
+    player.pose(p, i/30)
+    raw.pose({ ...p, carEntry: { ...ce, grip: undefined, steps: undefined } }, i/30)
+    if (ce.steps) for (const leg of [player.rig.legL, player.rig.legR]) {
+      const diff = sub(player.world(leg[2]), raw.world(leg[2]))
+      correction = Math.max(correction, Math.hypot(diff[0], diff[2]))
+    }
+    const eject = target.state.ejections[0]
+    if (ctrl.phase === 'pull' && eject?.pull.held) {
+      const { worldAt, outDir, pull } = eject
+      const at = [...worldAt], t = DRIVER_RISE_SECONDS - pull.elapsed
+      const transfer = seatTransfer(at, worldAt, sample.placeLocal(seat), sample.rot, 0, anc, t / DRIVER_RISE_SECONDS, true)
+      driver.pose({ seed: 2, at, frame: transfer.frame, yaw: 0, cabinHeight: anc.cabinHeight, cabinHalfW: anc.cabinHalfW,
+        struck: t < 0.31 ? { t: -t, way: outDir, pronePhase: driverLanding(-t) } : undefined,
+        carEntry: { phase: 'enter', t, duration: DRIVER_RISE_SECONDS, seatBlend: transfer.seatBlend,
+          grip: pull.grip, steps: driverFooting(worldAt, outDir, -t) } }, i/30)
+      if (ce.grip?.weight === 1 && pull.grip?.weight === 1) {
+        reach = Math.max(reach, distance(driver.palm(false), ce.grip.at))
+        folds++
+      }
+    }
+    if (ctrl.phase !== 'enter' || ce.grip?.weight !== 1) continue
+    if (ce.grip.hand === 'left') {
+      innerGap = Math.max(innerGap, distance(player.palm(false), ce.grip.at))
+      continue
+    }
+    frame = Math.max(frame, distance(player.palm(true), ce.grip.at))
+    jamb++
+    // Bending at the hips must preserve the recorded knee's bend plane.
+    for (const [hip, knee, ankle] of [player.rig.legL, player.rig.legR]) {
+      const axis = sub(player.world(ankle), player.world(hip))
+      const pole = a => {
+        const v = sub(a.world(knee), a.world(hip))
+        return v.map((q, k) => q - axis[k] * dot(axis, v) / dot(axis, axis))
+      }
+      const before = pole(raw), after = pole(player)
+      assert.ok(dot(before, after) > 0.99 * Math.hypot(...before) * Math.hypot(...after), 'knee pole twisted')
+    }
+  }
+  assert.ok(folds > 12 && reach < 0.1 && jamb >= 3 && frame < 0.1, `missed grip ${reach} or jamb ${frame}`)
+  assert.ok(innerGap < 0.25, `low door moved ${10 * innerGap} cm out of reach`)
+  assert.ok(correction < 2.5, `shoe moved ${10 * correction} cm from the take`)
+  ok('#1405 short arms hold the grip and low frame, knees keep their bend and foot corrections stay within a shoe length')
+  const exiting = actor(borrowClips(loadPack('resident-11-north-beach-writer.chr'), [loadPack('style-c.chr')]))
+  assert.ok(ctrl.startExit(target, () => 40))
+  let clearance = Infinity
+  for (let i = 0; ctrl.active && i < 100; i++) {
+    ctrl.step({ dt: 1/30, groundAt: () => 40 })
+    if (!ctrl.pose) break
+    exiting.pose({ ...ctrl.pose, seed: 1 }, i/30)
+    if (ctrl.phase !== 'close' || target.state.doorAngle < 1) continue
+    const [x, , z] = sub(exiting.world(exiting.rig.legL[1]), sample.placeLocal(door.hinge))
+    const c = Math.cos(target.state.doorAngle), s = Math.sin(target.state.doorAngle)
+    // Include the inner 17 cm of door trim, not just the painted skin.
+    const along = -c*x - s*z, across = c*z - s*x
+    clearance = Math.min(clearance, Math.hypot(Math.max(0, -along, along - door.length), Math.max(0, -across, across - 1.7)))
+  }
+  assert.ok(Number.isFinite(clearance) && clearance > 1, `knee only ${10*clearance} cm from the trim`)
+  ok(`#1405 the bent knee clears the low door by ${(10*clearance).toFixed(1)} cm`)
 }
 
 console.log('\n3. Full state-machine transitions: empty car, occupied car, duplicate press, and integrated street() ejection')
@@ -505,7 +751,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       async spawn(making) {
         const id = nextThingId++
         const t = { ...making, id, alive: true, state: { speed: 0 } }
-        spawnedThings.set(id, { thing: t, pos: [making.low[0] + making.size[0] * 0.5, making.low[1], making.low[2] + making.size[2] * 0.5], rot: [0, 0, 0, 1] })
+        spawnedThings.set(id, { thing: t, pos: [making.low[0] + making.size[0] * 0.5, making.low[1] + making.size[1] / 3, making.low[2] + making.size[2] * 0.5], rot: [0, 0, 0, 1] })
         this.things.push(t)
         return t
       },
@@ -601,6 +847,24 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
 
     let sawDriverStillSeatedInOpen = false
     let sawDriverEjectedOnStreet = false
+    const donor = loadPack('style-c.chr')
+    const player = actor(donor), driver = actor(borrowClips(loadPack('resident-05-dog-walker.chr'), [donor]))
+    let heldFrames = 0, handGap = 0, separation = Infinity
+    let seatFrames = 0, lastDriverAt, largestStep = 0, catchPlant, catchDrift = 0, lifted = 0, catchFrames = 0
+    let planted, footSlip = 0, bootFrames = 0, jambFrames = 0
+    let braced = 0, sleeveGap = 0, headRoom = Infinity, downFrames = 0, rose = false, onRoad, sliding = 0
+    const observeFall = (npc, phase) => {
+      if (!npc) return
+      driver.pose(npc, simSec)
+      if (npc.down > 0.98 && phase === 'enter') {
+        assert.ok(driver.world(driver.rig.hips)[1] < 43 && driver.world(driver.rig.head)[1] < 46)
+        assert.ok(npc.walking === 0 && npc.struck?.pronePhase < 0.23)
+        onRoad ??= [...npc.at]
+        sliding = Math.max(sliding, distance(npc.at, onRoad))
+        downFrames++
+      }
+      if (onRoad && npc.struck?.pronePhase > 0.58 && driver.world(driver.rig.head)[1] > 51) rose = true
+    }
     let sawDriverFleeingOnFoot = false
     let mountedFromStreet = false
     const stPhases = [streetCtrl.phase]
@@ -614,6 +878,44 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       const folkNow = st.folk(view, simSec)
       const npc = folkNow.find((p) => p.seed === driverSeed)
       if (r.phase === 'open' && npc?.inCar === true) sawDriverStillSeatedInOpen = true
+      observeFall(npc, r.phase)
+      if (npc?.struck?.pronePhase !== undefined && npc.struck.t < -0.15) {
+        const boot = driver.world(driver.rig.legL[2])
+        planted ??= boot
+        footSlip = Math.max(footSlip, distance(boot, planted))
+        bootFrames++
+      }
+      if (r.phase === 'enter' && streetCtrl.pose.carEntry.grip?.hand === 'right') {
+        player.pose({ ...streetCtrl.pose, seed: 1 }, simSec)
+        const grip = streetCtrl.pose.carEntry.grip
+        if (grip.weight === 1) {
+          assert.ok(distance(player.palm(true), grip.at) < 0.25, 'hand missed the door frame')
+          jambFrames++
+        }
+      }
+      if (npc && r.phase === 'pull') {
+        player.pose({ ...streetCtrl.pose, seed: 1 }, simSec)
+        const brace = streetCtrl.pose.carEntry.brace
+        if (brace) {
+          assert.equal(brace.seed, driverSeed)
+          braceDriverArm(player.inst, driver.inst, brace.weight)
+          if (brace.weight === 1) {
+            const wrist = driver.world(driver.rig.armL[2]), elbow = driver.world(driver.rig.armL[1])
+            const sleeve = wrist.map((v, i) => (v + elbow[i]) * 0.5)
+            sleeveGap = Math.max(sleeveGap, distance(player.palm(false), sleeve))
+            braced++
+          }
+        }
+        headRoom = Math.min(headRoom, distance(player.world(player.rig.head), driver.world(driver.rig.head)))
+        separation = Math.min(separation, distance(player.world(player.rig.hips), driver.world(driver.rig.hips)))
+        if (streetCtrl.pose.carEntry.grip?.weight === 1 && npc.carEntry?.grip?.weight === 1) {
+          handGap = Math.max(handGap, distance(player.palm(true), driver.palm(false)))
+          heldFrames++
+        }
+        if (lastDriverAt) largestStep = Math.max(largestStep, Math.hypot(...npc.at.map((v, k) => v - lastDriverAt[k])))
+        lastDriverAt = [...npc.at]
+        if (npc.carEntry?.seatBlend > 0 && npc.carEntry.seatBlend < 1) seatFrames++
+      }
       if (r.phase === 'pull' && npc && !npc.inCar && npc.activity === 'startled') sawDriverEjectedOnStreet = true
       if (npc && !npc.inCar && npc.activity === 'fleeing' && npc.walking === 1) sawDriverFleeingOnFoot = true
       if (r.completed) { mountedFromStreet = true; break }
@@ -624,6 +926,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       st.frame(0.04, lookView)
       const folkNow = st.folk(view, simSec)
       const npc = folkNow.find((p) => p.seed === driverSeed)
+      observeFall(npc, 'mounted')
       assert.ok(!npc || !npc.inCar, 'never leaves a ghost inCar seated driver after ejection')
       if (npc && !npc.inCar && npc.activity === 'fleeing' && npc.walking === 1) sawDriverFleeingOnFoot = true
     }
@@ -634,6 +937,20 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     assert.equal(sawDriverStillSeatedInOpen, true, 'NPC driver remained seated during open before pull')
     assert.equal(sawDriverEjectedOnStreet, true, 'NPC driver was physically ejected onto street during pull')
     assert.equal(sawDriverFleeingOnFoot, true, 'ejected NPC driver transitioned into fleeing pedestrian on foot')
+    assert.ok(heldFrames >= 18 && handGap < 0.5, `paired grip held for ${heldFrames} frames, gap ${10 * handGap} cm`)
+    assert.ok(separation > 4.5, `driver passes through player, hips ${10 * separation} cm apart`)
+    ok(`#1405 driver and player hold contact for ${heldFrames} frames and pass ${(10 * separation).toFixed(1)} cm apart`)
+    assert.ok(bootFrames >= 4 && footSlip < 0.5, `driver foot slid ${10*footSlip} cm in ${bootFrames} frames`)
+    assert.ok(jambFrames >= 3)
+    ok(`#1405 driver plants before release (slide ${(10*footSlip).toFixed(1)} cm), player braces on the frame to climb in`)
+    assert.ok(braced >= 10 && sleeveGap < 1, `second hand ${10 * sleeveGap} cm from forearm over ${braced} samples`)
+    assert.ok(headRoom > 2.8, `heads came within ${headRoom * 10} cm`)
+    ok(`#1405 second hand on sleeve for ${braced} samples, head separation ${(headRoom * 10).toFixed(1)} cm`)
+    assert.ok(rose && downFrames >= 12 && sliding < 0.15, `driver down for ${downFrames} samples, slid ${10 * sliding} cm, rose=${rose}`)
+    ok(`#1405 driver lands, stays down for ${downFrames} samples during entry, pushes up and runs`)
+    assert.ok(largestStep < 1.35, `driver jumped ${(10 * largestStep).toFixed(1)} cm in 30 ms during pull`)
+    assert.ok(seatFrames > 8, 'driver moves out of the seat through the open door')
+    ok(`#1405 the displaced driver rises through the doorway before fleeing (largest step ${(10 * largestStep).toFixed(1)} cm in 30 ms)`)
     ok('integrated street(): occupied traffic car plays open->pull->enter, ejects NPC driver onto street fleeing, leaves 0 ghost drivers')
 
     // Also verify autonomous PayMo robotaxi skips pull and has zero drivers!
@@ -691,6 +1008,69 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     assert.equal(held.hasOccupant(), true, 'the car still reports its driver')
     assert.ok(st.folk(againLook, simSec).some((p) => p.seed === trafficDriverSeed(again.id) && p.inCar === true), 'the driver is still drawn in the seat')
     ok('integrated street(): an abort before the ejection leaves the driver seated')
+    // Retry alongside a low obstacle. The driver has room to stagger,
+    // but a full-length landing would go through it.
+    mockLand.world_kind = (_, y) => y === 42 ? 1 : 0
+    assert.ok(streetCtrl.start(held, feetPos, 0))
+    const recovery = []
+    for (let step = 0; step < 260 && streetCtrl.active; step++) {
+      simSec += 0.03
+      streetCtrl.step({ dt: 0.03, groundAt: () => 40 })
+      st.frame(0.03, againLook)
+      const npc = st.folk(againLook, simSec).find(p => p.seed === trafficDriverSeed(again.id))
+      if (npc) driver.pose(npc, simSec)
+      assert.ok(!npc?.down)
+      if (npc?.struck) recovery.push({ at: [...npc.at], yaw: npc.yaw, seed: npc.seed, struck: npc.struck })
+      if (npc?.struck && npc.struck.t > 0.21 && npc.struck.t < 0.43) {
+        const left = driver.world(driver.rig.legL[2]), right = driver.world(driver.rig.legR[2])
+        catchPlant ??= left
+        catchDrift = Math.max(catchDrift, Math.hypot(left[0] - catchPlant[0], left[2] - catchPlant[2]))
+        lifted = Math.max(lifted, right[1] - left[1])
+        catchFrames++
+      }
+    }
+    assert.ok(catchFrames >= 6 && catchDrift < 0.5 && lifted > 0.55,
+      `driver catches balance for ${catchFrames} frames, foot slide ${10 * catchDrift} cm, lift ${10 * lifted} cm`)
+    ok(`#1405 the driver catches the shove on one foot (slide ${(10 * catchDrift).toFixed(1)} cm, other foot lifts ${(10 * lifted).toFixed(1)} cm)`)
+
+    // Replay the same street turn on every rig and independently sample
+    // its recorded stride, without contact fitting or a prior seat blend.
+    let samples = 0, maxFit = 0, worstSlide = 0
+    for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+      const asset = borrowClips(loadPack(file), [donor], ['walk', 'briskWalk'])
+      const a = actor(asset), raw = actor(asset)
+      const walk = asset.clipAliases.briskWalk ?? asset.clipAliases.walk
+      assert.notEqual(walk, undefined, file)
+      let plant
+      for (const p of recovery) {
+        const t = p.struck.t
+        a.pose(p, 1 + t)
+        assert.equal(a.inst.activeClip, walk, `${file} must use a captured step to recover`)
+        raw.pose(p, 1 + t, { clip: asset.clips[walk].name, time: a.inst.activeTime })
+        const l = a.rig.legL[2], r = a.rig.legR[2]
+        const foot = a.world(l)
+        maxFit = Math.max(maxFit, distance(foot, raw.world(l)))
+        assert.ok(distance(a.world(r), raw.world(r)) < 0.001, `${file} swing foot left its take at ${t}`)
+        if (t >= 0.21 && t <= 0.43) {
+          plant ??= foot
+          worstSlide = Math.max(worstSlide, Math.hypot(foot[0] - plant[0], foot[2] - plant[2]))
+        }
+        samples++
+      }
+    }
+    assert.ok(maxFit <= 1.501 && worstSlide < 0.5, `catch fit ${10*maxFit} cm, slide ${10*worstSlide} cm`)
+    ok(`#1405 ${samples} catch poses keep the swing intact, support correction ${(10*maxFit).toFixed(1)} cm, slide ${(10*worstSlide).toFixed(1)} cm`)
+
+    // Deflect the body away from the original contact, as at a wall.
+    const mid = recovery.find(p => p.struck.t >= 0.3)
+    const diverted = { ...mid, at: [mid.at[0]+5, mid.at[1], mid.at[2]] }
+    const fitted = actor(donor), raw = actor(donor)
+    fitted.pose(diverted, 1)
+    raw.pose(diverted, 1, { clip: donor.clips[donor.clipAliases.walk].name, time: fitted.inst.activeTime })
+    const ankle = fitted.rig.legL[2]
+    assert.ok(distance(fitted.world(ankle), raw.world(ankle)) <= 1.501, 'a wall stretched the step past 15 cm')
+    ok('#1405 a blocked driver limits the reach toward an unreachable foot contact')
+
   } finally {
     globalThis.document = origDoc
     globalThis.window = origWin
@@ -723,6 +1103,16 @@ console.log('\n4. Every interruption path leaves zero stuck flags and closes aja
   assert.equal(ctrl.phase, 'pull')
   assert.equal(t.state.awakeCalls, 1, 'the wake is asked for once the door is open')
   ok('a traffic car is woken only after the last cancellable phase')
+
+  for (let i = 0; i < 32 && !t.state.ejections.length; i++) ctrl.step({ dt: 0.03 })
+  const [{ pull }] = t.state.ejections
+  assert.ok(pull.held)
+  const heldAt = pull.elapsed
+  ctrl.step({ dt: 0 })
+  assert.equal(pull.elapsed, heldAt)
+  ctrl.step({ dt: 0.03, playerDown: true })
+  assert.ok(!pull.held && !pull.grip)
+  ok('#1405 pause holds both actors and an interrupted pull lets the driver go')
 
   const stuck = makeMockTarget({ occupied: true })
   stuck.ejectOccupant = () => false
@@ -980,7 +1370,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
 
   assert.ok(ENTRY_CAM_OVER <= 2.5, `ENTRY_CAM_OVER (${ENTRY_CAM_OVER}) stays low instead of 6.5 cells above eyes`)
 
-  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch) => {
+  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch, alive = { riding: null }) => {
     const pose = { x: startFeet[0] / M, y: (startFeet[1] + 16.5) / M, z: startFeet[2] / M, yaw: initYaw, pitch: initPitch }
     const me = {
       on: true,
@@ -998,7 +1388,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     }
     const runtime = createCarEntryRuntime({
       getMe: () => me,
-      getAlive: () => ({ riding: null }),
+      getAlive: () => alive,
       getStreetLife: () => null,
       input,
       pose,
@@ -1006,7 +1396,40 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
       kind: (_x, y, _z) => (y < 40 ? 1 : 0),
       groundUnder: () => 40,
     })
-    return { runtime, pose, me }
+    return { runtime, pose, me, input }
+  }
+
+  // Decode the actual LIVE layout. The car is sliding across its own
+  // forward axis, so the dash reads zero but a slow exit is unsafe.
+  {
+    const raw = new Uint32Array(14), floats = new Float32Array(raw.buffer)
+    raw.set([11, 12, 42])
+    raw[2 + 7] = 64
+    floats[2 + 8] = 0.25
+    floats[2 + 9] = 24
+    floats[2 + 11] = 1
+    const state = readTold(raw).live[0]
+    assert.equal(state.speed, 0)
+    assert.equal(state.horizontalSpeed, 24)
+    assert.deepEqual(state.frame, [0.25, 0, 0, 1])
+    const car = makeMockTarget()
+    const thing = { ...car.spec, id: 42, alive: true, motor: { front: 0 }, state }
+    const alive = { riding: thing, where: () => ({ at: car.sample().center, rot: car.sample().rot }),
+      placeLocal: (_, local) => car.sample().placeLocal(local), mount: () => { alive.riding = null } }
+    const { runtime } = makeMockRuntimeEnv([100, 40, 200], 0, 0, alive)
+    assert.equal(runtime.exitLiving(thing), false)
+    assert.equal(alive.riding, thing)
+    state.horizontalSpeed = 0
+    assert.ok(runtime.exitLiving(thing))
+    state.horizontalSpeed = 24
+    runtime.frame(1 / 60)
+    assert.equal(runtime.active, false)
+    raw[2 + 7] = 0
+    floats[2 + 9] = 0.5
+    const walker = readTold(raw).live[0]
+    assert.equal(walker.horizontalSpeed, undefined)
+    assert.deepEqual(walker.frame, [0.25, 0.5, 0, 1])
+    ok('#1405 a sideways slide prevents or interrupts a slow exit without changing steering or walker rotation')
   }
 
   // Test across multiple realistic arrival angles (facing driver door, rear-left 3/4, front-left 3/4) and pitches.
@@ -1014,6 +1437,18 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
   const anc0 = computeCarEntryAnchors(car0.spec)
   const doorW0 = car0.sample().placeLocal(anc0.doorStandLocal)
   const doorFaceYaw = Math.PI // front=+X -> right=+Z -> facing into door (+Z) has yaw = PI
+  {
+    const { runtime, pose, input } = makeMockRuntimeEnv(doorW0, doorFaceYaw, 0)
+    assert.ok(runtime.startForStreet(makeMockTarget({ occupied: true })))
+    input.turn = () => [0.13, -0.04]
+    runtime.frame(1/60)
+    input.turn = () => [0, 0]
+    for (let i = 0; i < 100; i++) runtime.frame(1/60)
+    assert.equal(runtime.controller.phase, 'pull')
+    assert.equal(pose.yaw, doorFaceYaw + 0.13)
+    assert.equal(pose.pitch, -0.04)
+    ok('#1405 turning the camera keeps manual framing throughout the pull')
+  }
   const scenarios = [
     { label: 'facing driver door, level pitch', yaw: doorFaceYaw, pitch: 0, offset: [0, 0] },
     { label: 'rear-left 3/4, level pitch', yaw: doorFaceYaw - 0.55, pitch: 0, offset: [-12, -12] },
@@ -1057,6 +1492,14 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
         const ej = car.state.ejections[0].worldAt
         subjects.push(['ejected driver waist', [ej[0], ej[1] + 9.0, ej[2]]])
       }
+      if (phase === 'pull' && runtime.controller.phaseTime > 1.45) {
+        const [x, y, z] = sample.placeLocal(anc.ejectLocal)
+        const head = projectNdc(pose, [x, y + 3, z - 12])
+        const top = projectNdc(pose, [p.at[0], p.at[1] + 17.6, p.at[2]])
+        const feet = projectNdc(pose, p.at)
+        assert.ok(Math.abs(head.ndcX) < 0.91 && Math.abs(head.ndcY) < 0.94, 'keep the landing in view')
+        assert.ok(top.ndcY - feet.ndcY > 0.75, 'player occupies at least 37.5% of the picture during the pull')
+      }
       for (const [name, pt] of subjects) {
         const proj = projectNdc(pose, pt)
         assert.ok(proj.z > 1, `${sc.label} [${phase}] ${name} in front of camera (z=${proj.z.toFixed(1)})`)
@@ -1077,6 +1520,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
         assert.ok(feetProj.ndcY > -0.85, `${sc.label} [${phase}] player feet NDC y=${feetProj.ndcY.toFixed(3)} stays visible above bottom edge`)
       }
     }
+    assert.ok(Math.abs(pose.yaw - Math.PI / 2) < 0.02, `mount snaps the camera by ${Math.round((pose.yaw - Math.PI / 2) * 180 / Math.PI)} degrees`)
     assert.deepEqual([...seenPhases].sort(), ['enter', 'open', 'pull'], `${sc.label}: visited open, pull, enter`)
     ok(`${sc.label}: waist/door/car/driver NDC y in [${Math.min(stats.open.minY, stats.pull.minY, stats.enter.minY).toFixed(2)}, ${Math.max(stats.open.maxY, stats.pull.maxY, stats.enter.maxY).toFixed(2)}]`)
   }
@@ -1149,6 +1593,244 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     assert.match(tier2Src, /isCarEntryActive:\s*\(\)\s*=>\s*Boolean\(carEntry\?\.active\)/, 'tier2.ts wires carEntry.active into play-features')
     ok('social Greet/Antagonize prompt is suppressed throughout carEntry and restored on exit')
   }
+}
+
+for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
+  const car = makeMockTarget()
+  const ctrl = createCarEntryController()
+  const start = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+  const a = actor(loadPack('style-c.chr'))
+  assert.ok(ctrl.start(car, start, 0))
+  let time = 0
+  while (time < 5 && ctrl.active) {
+    ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+    a.pose({ ...ctrl.pose, seed: 1 }, time += 1 / 60)
+    const ce = ctrl.pose.carEntry
+    if (ce.phase === phase && ce.t / ce.duration >= progress) break
+  }
+  assert.equal(ctrl.phase, phase)
+  const joints = [a.rig.hips, a.rig.spine[1], a.rig.armR[2]]
+  const before = joints.map(n => a.world(n))
+  if (phase === 'enter') car.state.alive = false
+  assert.ok(ctrl.step({ dt: 1 / 60, cancelPressed: true, groundAt: () => 40 }).aborted)
+  a.pose({ seed: 1, at: ctrl.safeExteriorAt, yaw: 0 }, time + 1 / 60)
+  const jump = Math.max(...joints.map((n, i) => distance(a.world(n), before[i])))
+  assert.ok(jump < 1, `interrupted ${phase} jumps ${(10 * jump).toFixed(1)} cm`)
+  ok(`#1405 cancelling during ${phase} blends from the displayed joints (first step ${(10 * jump).toFixed(1)} cm)`)
+}
+
+// #1405: crossing the seat used to drop the clip's yaw correction in one frame.
+// Check world-space joints, including the vehicle frame, through an actual mount.
+{
+  const asset = loadPack('style-c.chr')
+  let worst = 0, reachGap = 0
+  for (const front of [0, 1, 2, 3]) {
+    const base = makeMockTarget().spec
+    const seat = [[26, 3.1, 6.2], [20, 3.1, 13.8], [13.8, 3.1, 26], [6.2, 3.1, 20]][front]
+    const spec = { ...base, front, size: front < 2 ? [46, 15, 20] : [20, 15, 46], seats: [seat], cabin: { ...base.cabin, seat } }
+    const car = makeMockTarget({ heading: 0.64, spec })
+    const sample = car.sample(), anchors = computeCarEntryAnchors(spec)
+    const outside = sample.placeLocal(anchors.doorStandLocal)
+    const ctrl = createCarEntryController()
+    assert.ok(ctrl.start(car, outside, 0))
+    const inst = createAnimInstance(asset)
+    const world = node => {
+      const j = node * 16, w = inst.worldMats, m = inst.model
+      return [0, 1, 2].map(k => m[12 + k] + m[k] * w[j + 12] + m[4 + k] * w[j + 13] + m[8 + k] * w[j + 14])
+    }
+    const recordJump = (a, b) => {
+      for (let j = 0; j < a.length; j++) worst = Math.max(worst, Math.hypot(...a[j].map((v, k) => v - b[j][k])))
+    }
+    let last
+    for (let f = 0; f < 260; f++) {
+      const res = ctrl.step({ dt: 1 / 60, groundAt: () => 40 })
+      const p = ctrl.pose ?? { at: sample.placeLocal(anchors.seatLocal), yaw: anchors.localYaw, frame: sample.rot,
+        cabinHeight: anchors.cabinHeight, cabinHalfW: anchors.cabinHalfW, inCar: true }
+      stepCharacterAnim(inst, { ...p, seed: 1 }, [0, 0, 0], f / 60)
+      const joints = Array.from(asset.jointNodes, world)
+      if (res.doorOpenedNow) {
+        const hand = world(asset.bones.rightHand)
+        const right = rotateQuat(sample.rot, anchors.rightLocal)
+        const inward = right.reduce((sum, v, j) => sum + v * (hand[j] - outside[j]), 0)
+        reachGap = Math.max(reachGap, anchors.doorStandoff - inward)
+      }
+      if (res.completed) {
+        recordJump(joints, last)
+        assert.ok(ctrl.startExit(car, () => 40))
+        stepCharacterAnim(inst, { ...ctrl.pose, seed: 1 }, [0, 0, 0], (f + 1) / 60)
+        recordJump(Array.from(asset.jointNodes, world), joints)
+        break
+      }
+      last = joints
+    }
+    assert.equal(car.state.mountCalls, 1)
+  }
+  assert.ok(worst < 0.5, `joint jumps ${(worst * 10).toFixed(1)} cm when driving takes over`)
+  assert.ok(reachGap < 1.2, `door moves with the wrist still ${(reachGap * 10).toFixed(1)} cm from the panel`)
+  ok(`#1405 door starts within a hand's length, seat handoff moves joints at most ${(worst * 10).toFixed(1)} cm`)
+}
+
+{
+  const car = makeMockTarget({ heading: 0.76 })
+  const ctrl = createCarEntryController()
+  assert.ok(ctrl.startExit(car, () => 40))
+  const landing = [...ctrl.safeExteriorAt]
+  assert.equal(ctrl.pose.seatBlend, 1)
+  assert.equal(ctrl.startExit(car, () => 40), false)
+  let opened = 0, seat = 1, closed = false, done = false
+  for (let f = 0; f < 180 && ctrl.active; f++) {
+    const pose = ctrl.pose
+    assert.ok(pose.seatBlend <= seat, 'each frame takes weight off the seat')
+    seat = pose.seatBlend
+    const t = pose.carEntry.t
+    ctrl.step({ dt: 0 })
+    assert.equal(ctrl.pose.carEntry.t, t, 'pause holds the exit')
+    const result = ctrl.step({ dt: 1 / 60 })
+    if (result.doorOpenedNow) opened++
+    if (result.completed) done = true
+    if (result.phase === 'close') {
+      closed = true
+      assert.deepEqual(ctrl.safeExteriorAt, landing)
+      if (ctrl.pose.carEntry.t < 0.02) assert.ok(distance(ctrl.pose.at, landing) < 0.05, 'finishes on the walking body')
+      assert.equal(ctrl.pose.carEntry.phase, 'open')
+    }
+    if (result.phase === 'exit') assert.ok(ctrl.pose.carEntry.t < t, 'entrance clip runs backwards')
+  }
+  assert.ok(done && closed && seat === 0)
+  assert.equal(opened, 1)
+  assert.ok(car.state.maxDoorAngle > 1)
+  assert.equal(car.state.doorAngle, 0)
+  assert.equal(car.state.awakeCalls + car.state.mountCalls + car.state.ejections.length, 0)
+  assert.equal(ctrl.pose, null)
+  ok('#1405 rise, plant both feet, pull the door shut and release control without remounting')
+}
+{
+  for (const [opts, ground, wall] of [[{ speed: 8 }, 40], [{ roll: 2 }, 40], [{}, 30], [{}, NaN], [{}, 40, true]]) {
+    const car = makeMockTarget(opts)
+    const ctrl = createCarEntryController({ solidAt: () => Boolean(wall) })
+    assert.equal(ctrl.startExit(car, () => ground), false)
+    assert.equal(ctrl.active, false)
+    assert.equal(car.state.maxDoorAngle, 0)
+  }
+  const car = makeMockTarget()
+  const [sx, , sz] = car.sample().placeLocal(computeCarEntryAnchors(car.spec).thresholdLocal)
+  const blocked = (x, z) => Math.hypot(x - sx, z - sz) < 0.75
+  assert.equal(createCarEntryController({ solidAt: (x, y, z) => blocked(x, z) }).startExit(car, () => 40), false)
+  assert.equal(createCarEntryController().startExit(car, (x, z) => blocked(x, z) ? NaN : 40), false)
+  ok('#1405 moving, rolled, blocked and unsupported exits leave the ordinary dismount available')
+}
+{
+  for (const phase of ['exit', 'close']) {
+    for (const reason of ['player_down', 'too_fast', 'target_gone', 'too_far']) {
+      const car = makeMockTarget()
+      const ctrl = createCarEntryController()
+      assert.ok(ctrl.startExit(car, () => 40))
+      for (let f = 0; f < 120 && (ctrl.phase !== phase || ctrl.phaseTime < 0.2); f++) ctrl.step({ dt: 1 / 60 })
+      assert.equal(ctrl.phase, phase)
+      if (reason === 'too_fast') car.state.speed = 10
+      if (reason === 'target_gone') car.state.alive = false
+      if (reason === 'too_far') car.state.x += 10
+      assert.equal(ctrl.step({ dt: 1 / 60, playerDown: reason === 'player_down' }).aborted, reason)
+      assert.equal(ctrl.active, false)
+      for (let f = 0; f < 30; f++) ctrl.step({ dt: 1 / 60 })
+      assert.equal(car.state.doorAngle, 0)
+      assert.equal(car.state.mountCalls, 0)
+    }
+  }
+  ok('#1405 interrupted exits release the avatar and shut the door in both phases')
+}
+
+{
+  const car = makeMockTarget({ speed: 1.5 })
+  const ctrl = createCarEntryController()
+  assert.ok(ctrl.startExit(car, () => 40))
+  const landing = ctrl.safeExteriorAt
+  let last
+  for (let i = 0; ctrl.active && i < 160; i++) {
+    car.state.x = 100 + Math.min(2.5, i * car.state.speed / 60)
+    last = ctrl.pose.at
+    ctrl.step({ dt: 1/60, groundAt: () => 40 })
+  }
+  assert.ok(!ctrl.active && car.state.doorAngle === 0 && distance(last, landing) < 0.05,
+    `rolling exit missed walker by ${10*distance(last, landing)} cm`)
+  ok('#1405 closing a rolling door finishes at the original walking body')
+}
+{
+  for (const phase of ['exit', 'close']) for (const spot of ['doorStandLocal', 'thresholdLocal']) {
+    const car = makeMockTarget(), ctrl = createCarEntryController()
+    const bad = car.sample().placeLocal(computeCarEntryAnchors(car.spec)[spot])
+    assert.ok(ctrl.startExit(car, () => 40))
+    for (let i = 0; i < 120 && ctrl.phase !== phase; i++) ctrl.step({ dt: 1/60 })
+    assert.equal(ctrl.phase, phase)
+    const result = ctrl.step({ dt: 1/60, groundAt: (x,z) => Math.hypot(x-bad[0], z-bad[2]) < 0.1 ? 34 : 40 })
+    assert.equal(result.aborted, 'blocked', `${spot} dropped during ${phase}`)
+    assert.ok(!result.completed && !ctrl.pose && !car.state.mountCalls)
+  }
+  ok('#1405 a sudden drop under the sill or landing interrupts either phase of exit')
+}
+{
+  const car = makeMockTarget({ occupied: true })
+  let block = false
+  const ctrl = createCarEntryController({ solidAt: () => block })
+  const start = car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)
+  assert.ok(ctrl.start(car, start, 0))
+  const dt = 1/30
+  for (let i = 0; i < 150 && ctrl.active; i++) {
+    block = ctrl.phase === 'pull' && ctrl.phaseTime + dt >= CAR_ENTRY_PULL_EJECT_FRAC * CAR_ENTRY_PULL_DUR_S
+    const result = ctrl.step({ dt, groundAt: () => 40 })
+    if (block) assert.equal(result.aborted, 'blocked')
+  }
+  assert.ok(block && car.hasOccupant() && !car.state.ejections.length, 'blocked approach emptied an occupied seat')
+  ok('#1405 an obstruction on the first pull leaves the driver in the car')
+}
+
+{
+  const asset = loadPack('style-c.chr')
+  const p = { at: [103,42,203], seed: 2, yaw: 0.6, frame: qFromAxisAngle(1,0,1,0.23),
+    carEntry: { phase: 'enter', t: 0.18, duration: 1.1, seatBlend: 0.20 } }
+  const a = actor(asset)
+  a.pose(p, 1)
+  const m = a.inst.model
+  const scale = Math.hypot(m[4], m[5], m[6])
+  const targets = [a.rig.legL, a.rig.legR].map(leg => {
+    const ankle = a.world(leg[2])
+    ankle[1] += 1.5
+    return ankle
+  })
+  const step = (i, height) => [targets[i][0], targets[i][1] - height * scale, targets[i][2], 0]
+  const steps = { weight: 1, left: step(0, a.rig.ankleLY), right: step(1, a.rig.ankleRY) }
+  a.pose({ ...p, carEntry: { ...p.carEntry, steps } }, 1.02)
+  const worst = Math.max(...[a.rig.legL, a.rig.legR].map((leg, i) => distance(a.world(leg[2]), targets[i])))
+  assert.ok(worst < 0.01, `tilted foot target missed by ${10*worst} cm`)
+  ok('#1405 both shoes reach their world targets through a tilted and scaled seat frame')
+}
+{
+  const pack = loadPack('style-c.chr')
+  const landing = asset => {
+    const a = actor(asset)
+    a.pose({ at: [93,11,175], seed: 2, yaw: 0, struck: { t: 0.4, way: [0,0,-1], pronePhase: 0.08 } }, 1)
+    return a.world(a.rig.hips)
+  }
+  const original = landing(pack)
+  const weights = pack.skinWeights.map(w => Math.round(w / 3))
+  const scaled = { ...pack, nodes: pack.nodes.slice(), skinWeights: weights }
+  assert.ok(distance(original, landing(scaled)) < 0.001, 'normalizing the weights must preserve the landing')
+  // A fixed accessory a cell above the floor stays in bind space. Its
+  // position is extreme enough to be selected by the support sampler.
+  const xyz = new Float32Array(pack.staticVertices.length + CHR_STATIC_FLOATS)
+  xyz.set(pack.staticVertices)
+  xyz.set([-20, 1, 0], pack.staticVertices.length)
+  const skinWeights = new Uint16Array(pack.skinWeights.length + 4)
+  const skinJoints = new Uint16Array(pack.skinJoints.length + 4)
+  skinJoints.set(pack.skinJoints)
+  for (const weight of [0, 5]) {
+    skinWeights.set(pack.skinWeights)
+    skinWeights[pack.skinWeights.length] = weight
+    const fixed = { ...pack, nodes: pack.nodes.slice(), vertexCount: pack.vertexCount + 1,
+      staticVertices: xyz, skinWeights, skinJoints }
+    assert.ok(distance(original, landing(fixed)) < 0.001, 'near-zero weight must preserve bind height')
+  }
+  ok('#1405 landing matches normalized and unweighted GPU skinning')
 }
 
 console.log(`\ncar-entry: ${passed} checks passed`)

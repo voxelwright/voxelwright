@@ -14,12 +14,21 @@
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on the shipped packs.
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
 import { buildClipNameLookup, CHR_STATIC_FLOATS } from './character-format.ts'
-import { sampleClipPose } from './character-anim.ts'
+import { forwardKinematics, limbRigFor, quatFromMat, solveTwoBone } from './character-ik.ts'
+import { needsBriskWalk, sampleClipPose } from './character-anim.ts'
 import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
+
+/** Only bake these for playable avatars and NPCs that actually use them. */
+export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
+  'pistolAim1h', 'pistolFire1h', 'pistolAim2h', 'pistolFire67', 'pistolFireDeagle',
+  'rifleAim', 'rifleFire', 'awpFire', 'rifleHold', 'pistolHold2h',
+  'pistolDraw', 'rifleDraw', 'pistolHolster', 'rifleHolster', 'pistolSwap', 'pistolToRifle', 'rifleToPistol',
+]
 
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
   'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
+  'briskWalk', ...ACTION_CLIPS,
 ]
 
 const BAKE_FPS = 30
@@ -131,6 +140,7 @@ export function handsInSkin(asset: CharacterAsset): boolean {
 
 /** Whether `target`'s rig can wear a lent `key`. A slot it cannot is left empty for good. */
 export function canBorrow(target: CharacterAsset, key: CanonicalClipKey): boolean {
+  if (key === 'briskWalk') return needsBriskWalk(target)
   return !NEEDS_HANDS.has(key) || handsInSkin(target)
 }
 
@@ -145,6 +155,11 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   target.nodes.forEach((nd, i) => { const d = donorByName.get(normName(nd.name)); if (d !== undefined) match[i] = d })
   const tHips = target.bones.hips, dHips = donor.bones.hips
   if (tHips < 0 || dHips < 0 || match[tHips] !== dHips) return null
+
+  // Keep the target's scene frame. Some exports share an AuxScene by name
+  // but differ by a quarter turn. Baking that turn above the hips loses it
+  // when a borrowed upper body is layered on a native run (#1405).
+  for (let i = target.nodes[tHips].parent; i >= 0; i = target.nodes[i].parent) match[i] = -1
 
   const tb = bindLocals(target), db = bindLocals(donor)
   const tbq = new Float64Array(tn * 4), tbp = new Float64Array(tn * 3), tbs = new Float64Array(tn)
@@ -173,6 +188,8 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
   const rs = decomposeSimilarity(target.rootNorm, 0, rq, 0)
   const delta = new Float64Array(4), want = new Float64Array(4), inv = new Float64Array(4), loc = new Float64Array(4)
   const v = new Float64Array(3)
+  const legs = clipIdx === donor.clipAliases.walk ? limbRigFor(target) : null
+  const wm = legs ? new Float32Array(tn * 16) : null
   for (let f = 0; f < frames; f++) {
     sampleClipPose(donor, clip, times[f], dT, dR, dS)
     forward(donor, dT, dR, dS, dwq, dwp, dws)
@@ -208,6 +225,23 @@ export function retargetClip(target: CharacterAsset, donor: CharacterAsset, clip
       qmul(pq, po, tR, i * 4, twq, i * 4)
       tws[i] = ps * tS[i * 3]
     }
+    // A differently proportioned shoe can scuff the road in mid-swing even
+    // with matching bone rotations. Restore the recorded toe lift at bake time.
+    if (legs && wm) {
+      forwardKinematics(target, tT, tR, tS, wm)
+      for (let side = 0; side < 2; side++) {
+        const leg = side ? legs.legR : legs.legL
+        const toe = side ? legs.toeR : legs.toeL
+        if (!leg || toe < 0 || match[toe] < 0) continue
+        const dy = Math.min(0.5, dwp[match[toe] * 3 + 1] * hipScale - twp[toe * 3 + 1])
+        if (dy <= 0) continue
+        const [hip, knee, ankle] = leg
+        const a = ankle * 16, b = knee * 16, h = hip * 16
+        quatFromMat(wm, a, want, 0)
+        solveTwoBone(target, wm, tR, leg, wm[a + 12], wm[a + 13] + dy, wm[a + 14],
+          wm[b + 12] - wm[h + 12], wm[b + 13] - wm[h + 13], wm[b + 14] - wm[h + 14], 1, want)
+      }
+    }
     driven.forEach((i, k) => {
       const o = f * 4
       // Keep consecutive keys in one hemisphere so linear interpolation takes the short way.
@@ -241,7 +275,7 @@ export function borrowClips(
     if (aliases[key] !== undefined || !canBorrow(target, key)) continue
     for (const donor of donors) {
       if (donor === target) continue
-      const idx = donor.clipAliases[key]
+      const idx = donor.clipAliases[key === 'briskWalk' ? 'walk' : key]
       if (idx === undefined) continue
       const tag = `${donor.clips[idx].name} (from ${donor.name})`
       // A clip lent on an earlier call (the page lends one slot a frame) is found by its name and shared.

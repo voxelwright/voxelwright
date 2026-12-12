@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { UPHOLSTERY, upholsteryFor } from '../page/husk-materials.ts'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
 import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
@@ -160,7 +161,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   const src = read('page/wheels.ts')
   assert.match(WHEELS_WGSL, /@group\(1\) @binding\(0\) var<uniform> g: Globals;\n@group\(1\) @binding\(1\) var sunMap: texture_2d_array<f32>;/, 'wheels: group 1 binds the march globals and sun maps')
   assert.equal([...WHEELS_WGSL.matchAll(/\bfn sunlit\(/g)].length, 1, 'wheels: the engine\'s own sunlit, once')
-  assert.match(WHEELS_WGSL, /let sunny = sunlit\(in\.seen \+ u\.eye, n, 0u\);[^\n]*\n\s+let sunCol = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
+  assert.match(WHEELS_WGSL, /let anchorP = in\.seen \+ u\.eye;[\s\S]*let sunny = sunlit\(anchorP, n, 0u\);[\s\S]*sunSeen = sunny;[\s\S]*let sunIrrad = [^\n]*\* sunSeen;/, 'wheels: the sun on the wheel is shadowed per pixel, in the anchor frame')
   assert.match(src, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'wheels: the pipelines carry group 1')
   assert.match(src, /pass\.setBindGroup\(1, worldGroup\(\)\)/, 'wheels: group 1 is bound when drawn')
   for (const f of ['page/main/pipelines.ts', 'page/main/tier2.ts']) assert.match(read(f), /world: \(\) => \(\{ globals: march\.globals, sunMap: march\.sun\.all \}\)/, `${f} hands the wheels the march's sun maps`)
@@ -786,4 +787,124 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.equal(huskChunkBytes(6_000_000, 2), 4, 'tiny budgets clamp to 4 bytes')
   assert.equal(huskChunkBytes(12, 65_536), 12, 'small chunks are not over-read')
   ok('huskChunkBytes handles Infinity without 32-bit bitmask underflow and 4-byte aligns finite budgets')
+}
+
+// ── Driver door animation math, range filtering & street pass wiring (#1409) ──
+{
+  const { HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_DOOR_OPEN_EPS, huskCarHasOpenDoor, huskDoorModelMatrix } = huskCar
+  const { HERO_PART_ID } = await import('../page/hero-limits.mjs')
+
+  const finishes = new Set()
+  for (let seed = 0; seed < 128; seed++) {
+    const trim = upholsteryFor({ key: -1 - seed, cabinSeed: seed })
+    assert.equal(upholsteryFor({ key: seed + 137, cabinSeed: seed }), trim, 'waking a parked car keeps its trim')
+    assert.equal(upholsteryFor({ key: seed }), trim, 'standalone cars use their own id')
+    finishes.add(trim)
+  }
+  assert.deepEqual(finishes, new Set(UPHOLSTERY.map((_, i) => i + 1)), 'every finish, never the workbench fallback')
+  // 1. huskDoorModelMatrix matches hero-mesh.ts Ry(-doorFL) around hinge for arbitrary car poses & origins.
+  const hinge = [28.0, 26.0, -36.5]
+  const carWorld = new Float64Array(16)
+  const doorWorld = new Float64Array(16)
+  const pose = {
+    pos: [125.4, 18.2, -312.7],
+    rot: [0.05, 0.38268343, -0.02, 0.92229622], // normalized below
+    off: [21.5, 4.2, 10.8],
+    size: [46, 18, 22],
+  }
+  const qLen = Math.hypot(...pose.rot)
+  pose.rot = pose.rot.map((v) => v / qLen)
+  const origin = [64, 0, -320]
+  huskModelMatrix(carWorld, pose, origin)
+
+  // Angle 0 equals carWorld identically.
+  huskDoorModelMatrix(doorWorld, carWorld, hinge, 0)
+  for (let i = 0; i < 16; i++) assert.ok(Math.abs(doorWorld[i] - carWorld[i]) < 1e-12, `angle 0 element ${i}`)
+
+  // Non-zero angle matches hero-mesh.ts vertex rotation (`Ry(-angle)` about hinge) + `carWorld`, and leaves hinge fixed.
+  for (const angle of [0.15, 0.65, Math.PI / 2, 1.2]) {
+    huskDoorModelMatrix(doorWorld, carWorld, hinge, angle)
+    const h0 = transformPoint(carWorld, hinge)
+    const h1 = transformPoint(doorWorld, hinge)
+    assert.ok(Math.hypot(h0[0] - h1[0], h0[1] - h1[1], h0[2] - h1[2]) < 1e-10, `hinge invariant at ${angle} rad`)
+
+    const c = Math.cos(-angle), s = Math.sin(-angle)
+    for (const p of [[-12, 20, -36.5], [10, 42, -31.0], [28, 30, -33.0], [-5, 14, -37.2]]) {
+      const rx = p[0] - hinge[0], ry = p[1] - hinge[1], rz = p[2] - hinge[2]
+      const heroLocal = [hinge[0] + rx * c + rz * s, hinge[1] + ry, hinge[2] - rx * s + rz * c]
+      const want = transformPoint(carWorld, heroLocal)
+      const got = transformPoint(doorWorld, p)
+      assert.ok(Math.hypot(want[0] - got[0], want[1] - got[1], want[2] - got[2]) < 1e-10, `matches hero-mesh.ts doorFL rotation at ${angle} rad`)
+    }
+  }
+
+  // Physical direction at identity pose: rear of left door swings outward to -z, outward normal (-z) turns toward +x.
+  const idWorld = new Float64Array(16)
+  huskModelMatrix(idWorld, { pos: [0, 0, 0], rot: [0, 0, 0, 1], off: [23, 0, 11], size: [46, 18, 22] }, [0, 0, 0])
+  const open90 = huskDoorModelMatrix(new Float64Array(16), idWorld, [20, 24, -36], Math.PI / 2)
+  const rearClosed = transformPoint(idWorld, [-20, 24, -36])
+  const rearOpen = transformPoint(open90, [-20, 24, -36])
+  assert.ok(rearOpen[2] < rearClosed[2] - 9.9, 'at 90 deg, rear of driver door swings outward to -z by door length * HUSK_UNIT')
+  assert.ok(Math.abs(rearOpen[0] - transformPoint(idWorld, [20, 24, -36])[0]) < 1e-10, 'at 90 deg, door lies perpendicular along -z from hinge')
+  // Normal (0, 0, -1) transformed by upper-left 3x3 of open90 points along +x.
+  const nx = -open90[8], ny = -open90[9], nz = -open90[10]
+  assert.ok(nx > 0.24 && Math.abs(ny) < 1e-10 && Math.abs(nz) < 1e-10, 'left door outward normal rotates to +x at 90 deg')
+
+  // Aliasing safety: out === carWorld produces identical output.
+  const aliased = Float64Array.from(carWorld)
+  huskDoorModelMatrix(aliased, aliased, hinge, 0.85)
+  const fresh = huskDoorModelMatrix(new Float64Array(16), carWorld, hinge, 0.85)
+  for (let i = 0; i < 16; i++) assert.ok(Math.abs(aliased[i] - fresh[i]) < 1e-12, `aliasing safe element ${i}`)
+
+  // 2. huskCarHasOpenDoor + huskVisibleRanges animFilter & damage interaction.
+  assert.equal(huskCarHasOpenDoor({ doorFL: 0 }), false)
+  assert.equal(huskCarHasOpenDoor({ doorFL: HUSK_DOOR_OPEN_EPS }), false)
+  assert.equal(huskCarHasOpenDoor({ doorFL: 0.5 }), true)
+  assert.equal(huskCarHasOpenDoor({ doorFL: 0.5, partMask: (0xffffffff & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0 }), false, 'detached DOOR_FL suppresses door animation')
+
+  const surround = { part: HERO_PART_ID.DOOR_FL, pane: -1, zone: -1, firstIndex: 0, indexCount: 6 }
+  const passenger = { ...surround, part: HERO_PART_ID.COCKPIT, anim: huskCar.HUSK_ANIM_ID.DOOR_FR }
+  assert.deepEqual(huskVisibleRanges([passenger], ~(1 << HERO_PART_ID.DOOR_FR), 0), [])
+  assert.deepEqual(huskVisibleRanges([passenger], 0xffffffff, 0, [], HUSK_ANIM_BODY),
+    [{ firstIndex: 0, indexCount: 6 }], 'attached passenger card stays with the body while entering')
+  const lostDoor = ~(1 << HERO_PART_ID.DOOR_FL)
+  assert.deepEqual(huskVisibleRanges([surround], lostDoor, 0), [], 'old pack follows the damage label')
+  assert.deepEqual(huskVisibleRanges([{ ...surround, anim: HUSK_ANIM_BODY }], lostDoor, 0),
+    [{ firstIndex: 0, indexCount: 6 }], 'fixed metal outside the cut stays on the car')
+  const animRanges = [
+    { part: HERO_PART_ID.BODY, pane: -1, zone: -1, anim: HUSK_ANIM_BODY, firstIndex: 0, indexCount: 12 },
+    { part: HERO_PART_ID.BODY, pane: -1, zone: -1, anim: HUSK_ANIM_DOOR_FL, firstIndex: 12, indexCount: 6 },
+    { part: HERO_PART_ID.DOOR_FL, pane: -1, zone: -1, anim: HUSK_ANIM_DOOR_FL, firstIndex: 18, indexCount: 9 },
+    { part: HERO_PART_ID.GLASS_FIXED, pane: 0, zone: 2, anim: HUSK_ANIM_BODY, firstIndex: 27, indexCount: 6 },
+    { part: HERO_PART_ID.GLASS_FIXED, pane: 0, zone: 2, anim: HUSK_ANIM_DOOR_FL, firstIndex: 33, indexCount: 6 },
+  ]
+  assert.deepEqual(huskVisibleRanges(animRanges, 0xffffffff, 0), [{ firstIndex: 0, indexCount: 39 }], 'closed intact car merges all body+door ranges into 1 span')
+  assert.deepEqual(huskVisibleRanges(animRanges, 0xffffffff, 0, [], HUSK_ANIM_BODY), [
+    { firstIndex: 0, indexCount: 12 },
+    { firstIndex: 27, indexCount: 6 },
+  ], 'open-door body pass keeps only static ranges')
+  assert.deepEqual(huskVisibleRanges(animRanges, 0xffffffff, 0, [], HUSK_ANIM_DOOR_FL), [
+    { firstIndex: 12, indexCount: 15 },
+    { firstIndex: 33, indexCount: 6 },
+  ], 'open-door door pass keeps trim, door skin, and front-left glass')
+  assert.deepEqual(huskVisibleRanges(animRanges, 0xffffffff, 1 << 2, [], HUSK_ANIM_DOOR_FL), [
+    { firstIndex: 12, indexCount: 15 },
+  ], 'shattered left glass still hides front-left door window while open')
+  assert.deepEqual(huskVisibleRanges(animRanges, (0xffffffff & ~(1 << HERO_PART_ID.DOOR_FL)) >>> 0, 0), [
+    { firstIndex: 0, indexCount: 12 },
+    { firstIndex: 27, indexCount: 6 },
+  ], 'detached DOOR_FL hides door trim and front-left door glass along with door panel')
+
+  // 3. Street pass, street.ts, and living.ts wiring verification.
+  const read = (p) => readFileSync(join(here, p), 'utf8')
+  const passSrc = read('page/husk-street.ts'), streetSrc = read('page/street.ts'), livingSrc = read('page/living.ts')
+  assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
+  assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
+  assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')
+  assert.match(streetSrc, /key: t.id, cabinSeed: c.seed/, 'awake cars retain their seed')
+  assert.match(streetSrc, /key: -1 - c.id, cabinSeed: c.seed/, 'parked cars retain their seed')
+  assert.match(streetSrc, /const doorFL = t\.doorFL \?\? c\.doorFL \?\? 0[\s\S]*\.\.\.\(doorFL > 0 \? \{ doorFL \} : \{\}\)/, 'street.ts forwards doorFL for awake HSK1 cars')
+  assert.match(streetSrc, /\.\.\.\(c\.doorFL && c\.doorFL > 0 \? \{ doorFL: c\.doorFL \} : \{\}\)/, 'street.ts forwards doorFL for parked/asleep HSK1 cars')
+  assert.match(livingSrc, /\.\.\.\(t\.doorFL && t\.doorFL > 0 \? \{ doorFL: t\.doorFL \} : \{\}\)/, 'living.ts forwards doorFL for shared/living HSK1 cars')
+  ok('driver door animation (#1409): door matrix matches hero-mesh.ts, range filtering respects shattered glass & detached DOOR_FL, closed batching unaffected')
 }

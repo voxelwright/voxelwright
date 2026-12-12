@@ -17,6 +17,7 @@ import { createAnimInstance, crowdVariety, stepCharacterAnim, writeCharacterMode
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
 import { footGroundAt } from '../page/foot-ground.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../page/sf-resident-roster.ts'
 
 const DIR = new URL('../sf/characters/', import.meta.url).pathname
 let passed = 0
@@ -31,7 +32,8 @@ const raw = readdirSync(DIR).filter((f) => f.endsWith('.chr')).sort().map((f) =>
 })
 assert.ok(raw.length >= 20, `expected the shipped roster, found ${raw.length} packs`)
 // As the street has them: every pack lent the clips it lacks (character-borrow.ts).
-const packs = raw.map((a) => borrowClips(a, raw))
+const donors = [SF_PLAYER_SKIN, SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map(name => raw.find(a => a.name === name))
+const packs = raw.map((a) => borrowClips(a, donors))
 const byName = new Map(packs.map((a) => [a.name, a]))
 const player = byName.get('style-c')
 assert.ok(player, 'style-c ships')
@@ -827,6 +829,130 @@ check(() => {
   const hips = world(inst, rig.hips)
   assert.ok(Math.abs(hips[1] - y) < 20, `the hips sit ${(hips[1] - y).toFixed(1)} cells from the feet after the degenerate steps`)
   ok('a zero, tiny, five-second and backward step leave every joint finite and the body recovers')
+})
+
+check(() => {
+  const elder = byName.get('resident-10-chinatown-elder')
+  const inst = createAnimInstance(elder)
+  const gait = (pace, time) => stepCharacterAnim(inst, {
+    seed: 1, at: [0, 0, 0], walking: 1, yaw: 0, pace,
+  }, [0, 0, 0], time).activeClipIndex
+  assert.equal(gait(3, 0), elder.clipAliases.walk)
+  assert.notEqual(gait(14.5, DT), elder.clipAliases.walk)
+  assert.equal(gait(3, 2 * DT), elder.clipAliases.walk)
+  ok('#1405 the elder keeps the original shuffle at low speed and takes longer steps to keep up')
+})
+
+// #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe
+// actually travels over the road, signed along the direction of travel, through several strides.
+for (const [label, pace, lateral, armed] of [
+  ['walking', 14.5, 0, false], ['running', 32, 0, false], ['sprinting', 45, 0, false],
+  ['armed sprint', 45, 0, true], ['strafing right', 32, 1, true], ['strafing left', 32, -1, true],
+]) check(() => {
+  let worst = 0
+  for (const asset of packs) {
+    const inst = createAnimInstance(asset, asset === player ? null : crowdVariety(1405, asset.name))
+    const rig = limbRigFor(asset)
+    const tracks = [[], []]
+    const dx = lateral, dz = lateral ? 0 : -1
+    for (let frame = 0; frame < 180; frame++) {
+      const t = frame * DT
+      stepCharacterAnim(inst, {
+        at: [dx * pace * t, 0, dz * pace * t], seed: 1, yaw: 0, walking: 1, running: +(pace >= 24), pace,
+        weaponAnim: armed ? { tool: 'rifle', ads: true, fireAge: Infinity } : undefined,
+      }, [0, 0, 0], t)
+      if (frame < 45) continue
+      tracks[0].push(world(inst, rig.toeL))
+      tracks[1].push(world(inst, rig.toeR))
+    }
+    const slip = []
+    for (const track of tracks) {
+      const floor = Math.min(...track.map(p => p[1]))
+      for (let j = 1; j < track.length - 1; j++) {
+        if (track[j][1] > floor + 0.15) continue
+        const [x, , z] = sub(track[j + 1], track[j - 1])
+        slip.push(Math.abs(dx * x + dz * z) / (2 * DT * pace))
+      }
+    }
+    assert.ok(slip.length > 10, asset.name)
+    const median = slip.sort((a, b) => a - b)[Math.floor(slip.length / 2)]
+    worst = Math.max(worst, median)
+    assert.ok(median < 0.18, `${asset.name} ${label}: planted toe slides at ${(100 * median).toFixed(1)}% of travel speed`)
+  }
+  ok(`#1405 ${label} across ${packs.length} rigs, worst median toe slide ${(100 * worst).toFixed(1)}% of travel speed`)
+})
+
+check(() => {
+  for (const asset of packs) {
+    for (const tool of ['pistol', 'sixSeven', 'deagle', 'rifle', 'awp']) {
+      const inst = createAnimInstance(asset)
+      const aim = (f, fireAge) => stepCharacterAnim(inst, {
+        at: [0, 0, -f * 0.5], seed: 1, yaw: 0, walking: 1, running: 1, pace: 30,
+        weaponAnim: { tool, ads: true, fireAge, fireSeq: 1 },
+      }, [0, 0, 0], f * DT)
+      const ready = aim(0, Infinity).upperClipName
+      const fired = aim(1, 0).upperClipName
+      assert.ok(ready && fired && fired !== ready, `${asset.name} ${tool}: ${ready} -> ${fired}`)
+      assert.equal(inst.activeClip, asset.clipAliases.run)
+    }
+  }
+  ok(`#1405 ${packs.length} rigs keep running and play distinct aim and shot tracks for all five actions`)
+})
+
+check(() => {
+  // A scene helper and the head bone's +Z need not have the same orientation
+  // on two imports. Test the reach on the moving body as well as the donor.
+  for (const asset of packs) {
+    for (const tool of ['pistol', 'sixSeven', 'rifle']) {
+      const arms = [0, 1].map(walking => {
+        const inst = createAnimInstance(asset)
+        stepCharacterAnim(inst, { seed: 1, at: [0, 0, 0], yaw: 0, walking, pace: 32,
+          weaponAnim: { tool, ads: true, fireAge: Infinity },
+        }, [0, 0, 0], 0)
+        const wrist = tool === 'rifle' ? asset.bones.leftHand : asset.bones.rightHand
+        return sub(local(inst, wrist), local(inst, asset.bones.head))
+      })
+      for (const [x, , z] of arms) assert.ok(-z > Math.abs(x), `${asset.name} ${tool}: hand extends sideways or backwards (${x.toFixed(1)}, ${z.toFixed(1)})`)
+      assert.ok(Math.hypot(...sub(...arms)) < 0.1, `${asset.name}: switching to a moving base turned the ${tool} pose`)
+    }
+  }
+  ok('#1405 all rigs preserve the head-to-hand direction between standing and running')
+})
+
+check(() => {
+  // Walking into a stop used to fade the upper action out twice as fast as the
+  // standing pose came in. One frame of the underlying arm pump leaked through.
+  let lowest = Infinity
+  for (const asset of [player, byName.get('npc-s01-sfpd-patrol')]) {
+    for (let stop = 30; stop < 80; stop += 2) {
+      const inst = createAnimInstance(asset)
+      for (let f = 0; f < stop + 15; f++) {
+        stepCharacterAnim(inst, {
+          at: [0, 0, -Math.min(f, stop) * 0.5], seed: 1, yaw: 0, walking: +(f < stop), pace: f < stop ? 30 : 0,
+          weaponAnim: { tool: 'rifle', ads: true, fireAge: Infinity },
+        }, [0, 0, 0], f * DT)
+        if (f < stop) continue
+        const reach = local(inst, asset.bones.hips)[2] - local(inst, asset.bones.leftHand)[2]
+        lowest = Math.min(lowest, reach)
+      }
+    }
+  }
+  assert.ok(lowest > 4, `support hand fell back to ${(lowest * 10).toFixed(1)} cm in front of the hips on stopping`)
+  ok('#1405 coming to a stop at any stride phase keeps the hands up')
+})
+
+check(() => {
+  const inst = createAnimInstance(player)
+  const heights = []
+  for (let f = 0; f <= 32; f++) {
+    stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1, weaponAnim: {
+      tool: 'pistol', ads: true, fireAge: f === 0 ? Infinity : (f - 1) * DT, fireSeq: 1,
+    } }, [0, 0, 0], f * DT)
+    heights.push(local(inst, player.bones.rightHand)[1])
+  }
+  assert.ok(Math.max(...heights.slice(1, 9)) > heights[0] + 0.5, 'one-hand shot has no visible response within 120 ms')
+  assert.ok(Math.abs(heights.at(-1) - heights[0]) < 0.3, 'one-hand shot has not settled after half a second')
+  ok('#1405 one-hand shot responds on the beat and settles back to its starting stance')
 })
 
 if (failed.length) {

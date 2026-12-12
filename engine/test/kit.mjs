@@ -807,6 +807,7 @@ export async function start(opts) {
     broke.catch(() => {})   // it may fail before anything waits on it
     // Keep desktop feature tests on `desktop` even on integrated-GPU hosts (`?tier=auto` or `?tier=igpu` opts in, #811).
     const tierPin = !options?.phone && !/(?:^|&)tier=/.test(query) ? 'tier=desktop&' : ''
+    await options?.beforeGoto?.(p)
     await p.goto(`${url}/city?fly=0&${world ? 'shared=1&' : ''}${tierPin}${query}`)
     // Beside other checks on one GPU the engine can take a while to come up. A page that fails as it starts (a shader
     // that does not compile) will never have one: `broke` says so at once, not after the wait.

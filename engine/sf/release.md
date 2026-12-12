@@ -83,11 +83,13 @@ $PY engine/sf/release.py --restock --landing LANDING_DIR --base DIGEST - OUT
 
 Restock `--far` first, then cut the first view (`landing.mjs`) from that release and restock `--landing` with `--base` set to it, because a cut holds faces of the tiles it was made from.
 
-To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), bakes each `--add` car from its GLB, restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, builds and bundles. One car is one command:
+To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of this section and the next for them: it starts from the pinned release's `cars/` (running `node deploy/data.mjs fetch` automatically if the pinned release is not yet staged locally and `deploy/data.json` names it; pass `--no-fetch` to fail instead), drops the retired voxel cars (its `RETIRED` list, the one place they are named), imports each reviewed `--add` car from the Car Factory garage (override the folder with `--garage DIR`), restocks, updates Valet (`valet-fleet.mjs`) and photographs newly added or missing mesh cars on the podium (`valet-podium.mjs`, unless `--skip-portraits` / `--no-valet`), and with `--pin` verifies `node engine/test/valet-portraits.mjs`, pins, builds and bundles. One car is one command:
 
 ```sh
-flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --baked GLB_DIR --add steiner --pin
+flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add hoshi_wrt --pin
 ```
+
+The car record pins desktop, phone and optional wheel packs by content hash. The build lists them in the realm and keeps the large streams out of the car index download.
 
 If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own `cars/` (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
 

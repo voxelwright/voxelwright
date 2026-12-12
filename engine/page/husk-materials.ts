@@ -10,6 +10,31 @@
 //   - Per-instance `CarRec` paint colour, reference luminance, & finish encoding (`writeCarPaintRec`).
 //   - Shared WGSL PBR helpers (`HUSK_PBR_WGSL`) matching `hero-mesh.ts` automotive optics.
 
+// Coordinated sRGB leather and cloth trims. Pads carry the main colour, with
+// deeper side bolsters and matching door/console inserts. Roughness controls
+// the width of the highlights, independently of the exterior paint finish.
+export const UPHOLSTERY = [
+  { name: 'graphite cloth', rgb: [79, 83, 89], rough: 0.92 },
+  { name: 'slate cloth', rgb: [72, 88, 105], rough: 0.89 },
+  { name: 'oat cloth', rgb: [169, 158, 136], rough: 0.94 },
+  { name: 'graphite leather', rgb: [79, 83, 89], rough: 0.43 },
+  { name: 'saddle leather', rgb: [161, 94, 57], rough: 0.48 },
+  { name: 'oxblood leather', rgb: [112, 47, 46], rough: 0.46 },
+  { name: 'sand leather', rgb: [194, 169, 134], rough: 0.51 },
+] as const
+
+/** One-based so zero keeps the authored cabin in the workbench. */
+export function upholsteryFor(car: { readonly key: number; readonly cabinSeed?: number }): number {
+  const seed = car.cabinSeed ?? car.key
+  const h = Math.imul(seed ^ (seed >>> 16), 0x7feb352d)
+  return 1 + ((h ^ (h >>> 15)) >>> 0) % UPHOLSTERY.length
+}
+
+const upholsteryCases = UPHOLSTERY.map(({ rgb, rough }, i) => {
+  const linear = rgb.map(c => (((c / 255 + 0.055) / 1.055) ** 2.4).toFixed(6))
+  return `case ${i + 1}u: { return vec4f(${linear.join(', ')}, ${rough}); }`
+}).join('\n    ')
+
 /** Linear RGBA8 fallback texel when a part has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
 export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
 
@@ -164,6 +189,13 @@ struct HuskEnv {
  * with view-angle flop and distance-antialiased micro-flake).
  */
 export const HUSK_PBR_WGSL = /* wgsl */ `
+// Indexed once per upholstered vertex. No extra draws or material textures.
+fn upholstery(trim: u32) -> vec4f {
+  switch trim {
+    ${upholsteryCases}
+    default: { return vec4f(0.0); }
+  }
+}
 struct LitEnvResult {
   fill: vec3f,
   skyBase: vec3f,

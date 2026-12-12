@@ -137,11 +137,12 @@
       "outputs": ["{work}/car-masked.glb", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
     },
     {
-      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py"],
+      "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs"],
       "when": "keyViews",
       "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json"],
       "inputs": ["{work}/car-masked.glb", "{work}/wheels.json"],
-      "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"]
+      "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"],
+      "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] }]
     },
     {
       "name": "badge", "routes": ["uncut"], "tool": "python", "program": "badge.py", "budgetS": 20,

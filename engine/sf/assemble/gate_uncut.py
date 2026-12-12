@@ -84,6 +84,7 @@ rows = {'glass_iou': {'pass': bool(m['PASS']), 'why': m['why'], 'iou': m['glass_
         'crease': {'pass': bool(c['pass_at_0.8']['car']), 'share_of_source': share, 'why': 'the car keeps at least 80% of the faired source\'s crease turn'}}
 if ig_path:
     ig = json.load(open(ig_path))
+    rows['entry'] = {'pass': ig.get('entry') is True, 'why': 'both doorways and seat supports checked' if ig.get('entry') else ig['why']}
     rows['cabin'] = {'pass': bool(ig['PASS']), 'why': ig['why'], 'share': ig['share'], 'worst_view': ig['worst_view']}
 if bg_path:
     bg = json.load(open(bg_path))

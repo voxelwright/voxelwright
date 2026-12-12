@@ -326,6 +326,10 @@ export function createStreetMesh(o: {
     }
   }
   return {
+    driverDoor(m: StreetMeshModel) {
+      const t = types.get(m)
+      return t?.status === 'ready' ? t.root.driverDoor?.(t.front, t.look.low, t.look.per) : undefined
+    },
     /** Starts loading a model's mesh skins and optional paint appearance ahead of entry so cars never flash voxels. */
     warm(m: StreetMeshModel, paint = -1): void {
       if (!m.heroMesh || !m.motor) return

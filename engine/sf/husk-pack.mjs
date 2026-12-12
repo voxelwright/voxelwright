@@ -1,5 +1,5 @@
 // A generated car's GLB plus its manifest, as the workbench source view's multi-part pack (`HSK1`, #961).
-// Development only: the first in-engine look at a car that is not in the registry, not the #961 format.
+// The Factory uses this same pack for review and play.
 //
 // The container is ORC1's (oracle-diff.mjs `writeContainer`) under its own magic: ORC1 is one mesh in a registered
 // bake's pose with a wheel flag, read by the diff oracle's capture and its checks; this one is several parts, each
@@ -97,10 +97,13 @@ function simplifyPart(part, target) {
     pos[i * 3] = part.vertex[o]; pos[i * 3 + 1] = part.vertex[o + 1]; pos[i * 3 + 2] = part.vertex[o + 2]
     attr.set(part.vertex.subarray(o + 3, o + 8), i * 5)
   }
+  // The logo is on the horn pad's existing face. Keep its UV seam and all
+  // eight corners through phone reduction, including the coincident bevel ring.
+  const lock = part.wheelBadgeFaces ? Uint8Array.from({ length: n }, (_, i) => part.vertex[i * F + 6] > 0.5 ? 3 : 0) : null
   // Normals and UVs ride along so a collapse that would smear a chart or flip a shading edge costs more. Permissive lets the
   // simplifier cross the atlas's chart seams (without it the body stalls near 4,100 triangles with 1,700 charts).
-  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], null, target * 3, 1.0, ['Permissive'])
-  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, null, target * 3, 1.0)
+  let [idx] = Simplifier.simplifyWithAttributes(part.index.slice(), pos, 3, attr, 5, [0.05, 0.05, 0.05, 1, 1], lock, target * 3, 1.0, ['Permissive'])
+  if (idx.length / 3 > target * 1.15) [idx] = Simplifier.simplifySloppy(part.index.slice(), pos, 3, lock, target * 3, 1.0)
   const to = new Int32Array(n).fill(-1)
   let used = 0
   for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
@@ -254,6 +257,9 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     const kind = partKind(p.name)
     if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
+    const upholstery = kind === 'cabin' ? p.extras?.upholstery : null
+    const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
+    if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
     const n = p.positions.length / 3
     const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
     for (let i = 0; i < n; i++) {
@@ -262,7 +268,24 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
       const nl = Math.hypot(nx, ny, nz) || 1
       vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
     }
-    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null })
+    // Only tagged swatches are repaintable. Old cabins and arbitrary atlas UVs
+    // keep their original material. The three tags cover pads, bolsters and inserts.
+    if (upholstery != null) {
+      if (!Array.isArray(upholstery) || upholstery.length !== 3 || upholstery.some(pair =>
+        !Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite))) throw new Error('Invalid cabin upholstery swatches')
+      for (let j = 0; j < 3; j++) {
+        const [u, v] = upholstery[j]
+        let found = false
+        for (let i = 0; i < vertex.length; i += F) {
+          if (vertex[i + 6] !== u || vertex[i + 7] !== v) continue
+          if (vertex[i + 8] !== PART_KINDS.cabin) throw new Error('Duplicate cabin upholstery swatch')
+          vertex[i + 8] = 4 + j
+          found = true
+        }
+        if (!found) throw new Error(`Missing cabin upholstery swatch ${j}`)
+      }
+    }
+    base.push({ name: p.name, kind, vertex, index: p.indices, frame: null, wheelBadgeFaces })
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb'); meta.colour = `${p.name}.colour` }
@@ -290,27 +313,50 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     metas.push(meta)
   }
   // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
-  // buffer reordered into contiguous (part, pane) ranges.
-  const { labels, bindings } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), { lengthMm: frame.lengthMm, bodySize })
+  // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), near and shadow levels
+  // also order independent driver-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
+  const cabinPart = parts.find((p) => p.name === 'cabin')
+  const { labels, bindings, doors } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
+    lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
+  })
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
   const levels = buildLevels(base, levelSpecs).map((L) => ({
     level: L.level,
-    triangles: L.parts.reduce((a, p) => a + p.index.length / 3, 0),
     parts: L.parts.map((p) => {
       const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
-      const { index, ranges } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name))
-      sections[`${stem}.vertex`] = p.vertex
+      const { index, ranges, animRanges, vertex = p.vertex, frame = p.frame } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name), { includeAnim: L.level <= 3, cut: L.level <= 1 })
+      // Check the final indices, including the phone mesh. A single shared UV
+      // across the bevel can smear the entire emblem down the side of the hub.
+      if (p.wheelBadgeFaces) {
+        let faces = 0
+        for (let i = 0; i < index.length; i += 3) {
+          const count = Number(vertex[index[i] * F + 6] > 0.5) + Number(vertex[index[i + 1] * F + 6] > 0.5) + Number(vertex[index[i + 2] * F + 6] > 0.5)
+          if (count === 3) faces++
+          else if (count) throw new Error(`${stem}: steering badge crosses the hub bevel`)
+        }
+        if (faces !== p.wheelBadgeFaces) throw new Error(`${stem}: steering badge lost triangles`)
+      }
+      sections[`${stem}.vertex`] = vertex
       sections[`${stem}.index`] = index
-      if (p.frame) sections[`${stem}.frame`] = p.frame
-      return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: index.length, triangles: index.length / 3, frame: p.frame !== null, ranges }
+      if (frame) sections[`${stem}.frame`] = frame
+      return {
+        name: p.name, kind: p.kind, vertexCount: vertex.length / F, indexCount: index.length, triangles: index.length / 3, frame: frame !== null, ranges,
+        ...(animRanges ? { animRanges } : {}),
+      }
     }),
   }))
+  for (const L of levels) L.triangles = L.parts.reduce((n, p) => n + p.triangles, 0)
   // The header's parts reflect the top level present in this pack (L0 on desktop, L1 on phone).
   for (const m of metas) {
     const top = levels[0].parts.find((p) => p.name === m.name)
-    if (top) { m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame; m.ranges = top.ranges }
-    else { m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = [] }
+    if (top) {
+      m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame; m.ranges = top.ranges
+      if (top.animRanges) m.animRanges = top.animRanges
+    } else {
+      m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = []
+    }
   }
+  const hasAnyAnimRanges = levels.some((L) => L.parts.some((p) => p.animRanges && p.animRanges.length > 0))
   const header = {
     version: 3, variant, maxTextureSize: capTex || null, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
@@ -318,6 +364,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     parts: metas, wheels: huskWheels(manifest, frame),
     ...(resolvedWheelId ? { wheelId: resolvedWheelId } : {}),
     lamps: lampCentres(lampSums), levels, bindings,
+    ...(doors && hasAnyAnimRanges ? { doors } : {}),
   }
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (variant === 'phone') {
@@ -383,11 +430,19 @@ function lampCentres(sums) {
   return { head: pair(sums.head), tail: pair(sums.tail) }
 }
 
-export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
+function preparePack({ glbPath, manifestPath, outPath, variant = 'desktop', maxTextureSize, bodySize = null, wheelId = null } = {}) {
   const parts = readGlbParts(readFileSync(glbPath))
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const bytes = packHusk(parts, manifest, { source: glbPath.split('/').pop(), variant, maxTextureSize, bodySize, wheelId })
   const gpu = huskGpuBytes(bytes)
+  return { outPath, bytes, gpu, variant }
+}
+
+export function buildHuskPack(options) {
+  return publishPack(preparePack(options))
+}
+
+function publishPack({ outPath, bytes, gpu, variant }) {
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
   writeFileSync(tmp, bytes)
@@ -397,10 +452,11 @@ export function buildHuskPack({ glbPath, manifestPath, outPath, variant = 'deskt
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2)
-  let variant = 'desktop', bodySize = null, corePath = null, wheelId = null
+  let phoneOut = null, variant = 'desktop', bodySize = null, corePath = null, wheelId = null
   const pos = []
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--phone') variant = 'phone'
+    else if (args[i] === '--phone-out' && args[i + 1]) phoneOut = args[++i]
     else if (args[i] === '--core' && args[i + 1]) { corePath = args[++i] }
     else if (args[i] === '--wheel-id' && args[i + 1]) { wheelId = args[++i] }
     else if (args[i] === '--body-size') {
@@ -425,8 +481,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(2)
   }
   const t0 = performance.now()
-  const out = buildHuskPack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
-  const buf = readFileSync(outPath).buffer
+  const prepared = preparePack({ glbPath, manifestPath, outPath, variant, bodySize, wheelId })
+  if (phoneOut) {
+    const { checkEntry } = await import('./factory-car.mjs')
+    if (variant !== 'desktop' || phoneOut === outPath) throw new Error('--phone-out needs separate desktop and phone paths')
+    const phone = preparePack({ glbPath, manifestPath, outPath: phoneOut, variant: 'phone', bodySize, wheelId })
+    for (const pack of [prepared, phone]) checkEntry(decodeHuskPack(pack.bytes).header)
+    publishPack(phone)
+  }
+  const out = publishPack(prepared)
+  const buf = prepared.bytes
   const { header, levels } = decodeHuskPack(buf)
   const gpu = huskGpuBytes(buf)
   console.log(`${out.path} (${variant}): ${out.bytes} bytes on disk, ${(gpu.total / 1e6).toFixed(2)} MB GPU (geom ${(gpu.geometry / 1e6).toFixed(2)} + tex ${(gpu.textures / 1e6).toFixed(2)}) in ${Math.round(performance.now() - t0)} ms`)

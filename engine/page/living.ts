@@ -6,7 +6,7 @@ import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
-import type { HuskCarPose } from './husk-car.ts'
+import { huskStreet, type HuskCarPose } from './husk-car.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
 // moves: it says what the keys ask (go, turn, rise, roll, jump) again and again, and the solver's
@@ -519,10 +519,12 @@ export interface Living {
   drive(thing: Thing, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean): void
   /** Sets a thing still at a place (its middle, cells) turned so (a quaternion): one brought to life where it was drawn standing (#450). On this page's own solver only. */
   place(thing: Thing, at: readonly [number, number, number], rot: readonly [number, number, number, number]): void
-  /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
+  /** Hinge and palm contacts in body cells, when the driver's panel has loaded. */
+  driverDoor?(thing: Thing): import('./car-entry.ts').DriverDoor | undefined
   heroStatus(thing: Thing): { status: string; error?: string }
   /** The looks worn lately and what each was (#958, `wear`), and the street's kits made ahead (look-kit.ts `kitStats`): read by the play gate. */
   readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats; readonly occupancy: ReturnType<HeroRenderer['occupancyWrites']> | null }
+  /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   vanish(thing: Thing, opts?: { suppressDismount?: boolean }): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
   carved(thing: Thing): boolean
@@ -965,6 +967,8 @@ export function living(o: {
   person?: (id: number) => boolean
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   onEnter?: (thing: Thing) => boolean
+  /** A voluntary exit only. Wrecks and scripted dismounts must still release immediately. */
+  onExit?: (thing: Thing) => boolean
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   suppressEnter?: () => boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */
@@ -3424,6 +3428,11 @@ export function living(o: {
       return true
     },
     unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
+    driverDoor: (thing) => {
+      if (thing.husk) return huskStreet()?.driverDoorFor?.(thing.husk.id, thing.size)
+      const orig = origSkins.get(thing.id)
+      return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
+    },
     heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
     arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return heroRenderer?.occupancyWrites() ?? null } },
     vanish(thing, opts) {
@@ -3477,6 +3486,7 @@ export function living(o: {
           hide: worn.length ? worn : [body],
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         })
       }
@@ -4300,7 +4310,10 @@ export function living(o: {
       if (blocked) axes.go = axes.turn = axes.rise = 0
       const asked = blocked ? undefined : once
       once = undefined
-      if (asked === 'leave') { mount(null); return false }
+      if (asked === 'leave') {
+        if (!isDrive || !o.onExit?.(riding)) mount(null)
+        return false
+      }
       const boostAsk = isDrive && !blocked && !race.hold && (race.boost ?? (actions.held(o.input, 'sprint') || o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && o.fx ? Math.max(0, Math.min(1, o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.

@@ -1,17 +1,13 @@
 # The cabin behind an uncut car's glass (#1214): a parametric interior fitted to the body's own glass, written into the
 # car as a `cabin` node, so the game can draw the mask glass see-through without showing a hollow shell.
-#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json>
+#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json> [--badge <brand id | picture>]
 #
 # The glass is the mask map's R channel (lampmask.py) on the outside's UVs: a triangle is glass when R is over half at
 # its middle (as sf/husk-bindings.mjs `maskGlass`). From the glass alone it reads the cabin: the windshield (glass facing
 # forward), the side glass (facing across) and its beltline (the side glass's low edge), the roof line (the glass's top)
-# and how far back the side glass runs. wheels.json says which end is the front (the front axle's arch x). The cabin is
-# boxes in the car's frame (x forward, y up, z right; left-hand drive): floor, dash under the windshield's foot, door
-# cards to the beltline, two front seats with headrests, a steering wheel before the left seat, a centre console, a rear
-# bench with headrests where the side glass runs far enough behind the front seats (else a bulkhead), and a parcel shelf.
-# Every vertex is then pulled toward the cabin's middle until it is at least CLEAR mm inside the body, followed by a
-# triangle-level signed-distance pass so no face crosses a concave exterior recess. Colours come from a 4x4 palette texture.
-# No per-car numbers: every size is a share of the measured cabin or a fixed car-interior size in mm.
+# and how far back the side glass runs. Adapt the measurements to the shared interior kit (metres).
+# Fit the result to the sealed body in mm and preserve moving card ranges through clipping.
+import subprocess
 import os, sys, io, json, time
 import numpy as np
 from PIL import Image
@@ -19,13 +15,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import glbw  # noqa: E402
 
 CLEAR = 25.0          # mm every cabin vertex keeps inside the body
-PALETTE = {           # sRGB, readable through tinted glass at street scale with clear seat/headrest/dash separation
-    'seat': (96, 98, 108), 'headrest': (118, 120, 130), 'dash': (44, 46, 52), 'trim': (56, 58, 64), 'floor': (34, 36, 40),
-    'wheel': (22, 24, 28), 'console': (68, 70, 76), 'shelf': (60, 62, 68),
-}
-SLOTS = {k: i for i, k in enumerate(PALETTE)}
-
-
 def accessor(J, B, i):
     a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]
     n = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}[a['type']]
@@ -91,14 +80,22 @@ def measure(P, tri, glass):
     if ws.sum() < 4 or side.sum() < 4: raise SystemExit(f'interior: no windshield ({ws.sum()} triangles) or side glass ({side.sum()}) in the mask map')
     def pc(a, w, q):  # area-weighted percentile: a speck of glass at the tail must not move the cabin's end
         o = np.argsort(a); c = np.cumsum(w[o]); return float(a[o][min(np.searchsorted(c, q / 100 * c[-1]), len(o) - 1)])
+    # Use area-weighted triangle corners for the reach. Sparse panes have no centroids near either end.
+    def edge(group, axis, q):
+        return pc(v[group, :, axis].reshape(-1), np.repeat(area[group], 3), q)
     m = {
-        'ws_foot_x': pc(mid[ws, 0], area[ws], 95), 'ws_foot_y': pc(mid[ws, 1], area[ws], 3),
-        'ws_top_x': pc(mid[ws, 0], area[ws], 5), 'ws_top_y': pc(mid[ws, 1], area[ws], 97),
-        'belt_y': pc(mid[side, 1], area[side], 5), 'side_top_y': pc(mid[side, 1], area[side], 97),
-        'side_front_x': pc(mid[side, 0], area[side], 98), 'side_back_x': pc(mid[side, 0], area[side], 2),
+        'ws_foot_x': pc(mid[ws, 0], area[ws], 95), 'ws_foot_y': edge(ws, 1, 3),
+        'ws_top_x': pc(mid[ws, 0], area[ws], 5), 'ws_top_y': edge(ws, 1, 97),
+        'belt_y': edge(side, 1, 5), 'side_top_y': edge(side, 1, 97),
+        'side_front_x': edge(side, 0, 98), 'side_back_x': edge(side, 0, 2),
         'half_w_belt': pc(np.abs(mid[side, 2]), area[side], 10),
         'glass_share': float(area[g].sum() / area.sum()),
     }
+    upper = v[side].reshape(-1, 3)
+    weights = np.repeat(area[side], 3)
+    high = upper[:, 1] >= m['belt_y'] + .86 * (m['side_top_y'] - m['belt_y'])
+    m['upper_front'] = pc(upper[high, 0], weights[high], 98)
+    m['upper_width'] = pc(np.abs(upper[high, 2]), weights[high], 50)
     m['roof_y'] = max(m['ws_top_y'], m['side_top_y'])
     # The rear glass: facing back, behind the middle and over the beltline (lamp lenses and specks low on the tail are not).
     rear = g & (n[:, 0] < -0.45) & (mid[:, 0] < 0) & (mid[:, 1] > m['belt_y'] - 50)
@@ -107,115 +104,56 @@ def measure(P, tri, glass):
     return m
 
 
-def box(c, s, slot, tilt=0.0, steps=3):
-    """A box (centre, size, mm) tilted about z by `tilt` rad (positive leans its top backward), faces split steps x steps."""
-    V, T, U = [], [], []
-    t = np.linspace(-0.5, 0.5, steps + 1)
-    for ax in range(3):
-        for sgn in (-1, 1):
-            a, b = [i for i in range(3) if i != ax]
-            base = len(V)
-            for i in t:
-                for j in t:
-                    p = np.zeros(3); p[ax] = 0.5 * sgn; p[a] = i; p[b] = j; V.append(p)
-            outward = (sgn > 0) ^ (ax == 1)
-            for i in range(steps):
-                for j in range(steps):
-                    q = base + i * (steps + 1) + j; r = q + steps + 1
-                    T += [(q, r, q + 1), (q + 1, r, r + 1)] if outward else [(q, q + 1, r), (q + 1, r + 1, r)]
-    V = np.array(V) * np.asarray(s, float)
-    if tilt:
-        ct, st = np.cos(tilt), np.sin(tilt)
-        V = np.stack([V[:, 0] * ct - V[:, 1] * st, V[:, 0] * st + V[:, 1] * ct, V[:, 2]], 1)
-    return V + np.asarray(c, float), np.array(T), np.full(len(V), SLOTS[slot])
-
-
-def ring(c, radius, tube, tilt, slot, seg=14):
-    """A steering wheel rim: `seg` short boxes round a circle in the y-z plane, its top leaning back by `tilt`."""
-    parts = []
-    for k in range(seg):
-        a = 2 * np.pi * (k + 0.5) / seg; L = 2 * np.pi * radius / seg * 1.08
-        V, T, S = box((0, 0, 0), (tube, L, tube), slot, steps=1)
-        ca, sa = np.cos(a), np.sin(a)  # rotate about x so the box runs round the rim
-        V = np.stack([V[:, 0], V[:, 1] * ca - V[:, 2] * sa, V[:, 1] * sa + V[:, 2] * ca], 1)
-        V += np.array([0, radius * -sa, radius * ca])
-        ct, st = np.cos(tilt), np.sin(tilt)
-        V = np.stack([V[:, 0] * ct - V[:, 1] * st, V[:, 0] * st + V[:, 1] * ct, V[:, 2]], 1)
-        parts.append((V + np.asarray(c, float), T, S))
-    return parts
-
-
 def layout(m, floor_lo, roof_at):
-    """The cabin's boxes (mm, cabin frame) from `measure`'s numbers and the body's floor."""
-    belt, roof = m['belt_y'], m['roof_y']
-    floor = max(floor_lo, belt - 680.0)
-    hw = m['half_w_belt']
-    x_dash = m['ws_foot_x']                                   # the windshield's foot: the dash's front edge
-    # The cabin runs back to the side glass's end, or on to the rear glass's foot where that is close behind it
-    # (a hatch or a fastback, whose rear glass lies over the cabin's back).
-    x_back = m['side_back_x']
-    if m['rear_glass'] and m['side_back_x'] - 1500.0 < m['rear_foot_x'] < m['side_back_x']: x_back = m['rear_foot_x']
-    x_back = max(x_back, x_dash - 3000.0)
-    # The driver's hip: about 1.1 m behind the windshield's foot, and at least 0.45 m behind the side glass's front.
-    hip_x = min(x_dash - 1100.0, m['side_front_x'] - 450.0)
-    cush = floor + min(300.0, 0.42 * (belt - floor))         # seat cushion top
-    seat_z = 0.47 * hw
+    """Measure placement in mm. The kit owns the geometry shared with existing cars."""
+    belt, hw = m['belt_y'], m['half_w_belt']
+    floor = max(floor_lo + 25, belt - 680)
+    foot = m['ws_foot_x']
+    back = m['side_back_x']
+    side_back = back
+    if m['rear_glass'] and back - 1500 < m['rear_foot_x'] < back:
+        back = m['rear_foot_x']
+    back = max(back, foot - 3000)
+    # Bound travel by the back of the cab too. A short truck cab can be well ahead of the body centre.
+    hip = max(back + 305, min(foot - 1040, m['side_front_x'] - 450))
+    roof = roof_at(hip - 175)
+    cushion = floor + min(300, 0.42 * (belt - floor), max(150, roof - floor - 765))
+    eye = min(cushion + 705, roof - 140)
+    if foot - hip < 450 or eye - cushion < 400 or belt - floor < 310 or hw < 505:
+        raise SystemExit('interior: cannot fit an entry and two seats behind the measured glass')
+    offset = min(480, hw * 0.49)
+    face = min(hip + 620, foot - 100)
+    top = min(eye - 155, m['ws_foot_y'] - 25)
+    rear = hip - min(850, 0.69 * (hip - back))
+    room = roof_at(rear) - cushion
+    bench = hip - back >= 890 and hip - side_back >= 730 and room >= 690
+    def row(x):
+        return [[x / 1000, cushion / 1000, side * offset / 1000] for side in (-1, 1)]
+    spec = dict(eye=[hip / 1000, eye / 1000, -offset / 1000], sy=cushion / 1000, before=0,
+                fronts=row(hip), rears=row(rear) if bench else [], floorY=floor / 1000, belt=belt / 1000,
+                middle=0, sides=[hw / 1000] * 2, xBack=back / 1000, foot=[foot / 1000, m['ws_foot_y'] / 1000],
+                xf=face / 1000, top0=top / 1000)
+    spec['window'] = dict(top=m['side_top_y'] / 1000, front=m['upper_front'] / 1000,
+                          inset=max(0, hw - m['upper_width']) / 1000)
+    # Keep the hinge at the foot of the side window, clear of the windscreen and front wing.
+    spec['opening'] = dict(rear=max(back, hip - (346 if bench else 426)) / 1000,
+                           front=min(hip + 750, m['side_front_x'] + 20) / 1000,
+                           bottom=(floor + 73) / 1000)
+    kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
+    result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
     parts = []
-    L = x_dash - x_back
-    parts.append(box(((x_dash + x_back) / 2, floor - 15, 0), (L + 300, 30, 2 * hw + 200), 'floor', steps=8))
-    dash_top = m['ws_foot_y'] - 10
-    dash_depth = min(520.0, 0.45 * (x_dash - hip_x))
-    parts.append(box((x_dash - dash_depth / 2 + 120, (dash_top + floor) / 2 + 100, 0), (dash_depth + 240, dash_top - floor - 200, 2 * hw + 200), 'dash', steps=7))
-    parts.append(box((x_dash - dash_depth - 40, (dash_top + floor) / 2 + 60, 0), (80, dash_top - floor - 280, 2 * hw), 'dash', steps=4))
-    for zs in (-1, 1):  # door cards up to the beltline
-        parts.append(box(((x_dash + x_back) / 2, (belt - 10 + floor) / 2, zs * (hw + 60)), (L + 200, belt - 10 - floor, 140), 'trim', steps=8))
-    # Centre console from the dash to the seats.
-    cons_len = x_dash - dash_depth - hip_x + 150
-    parts.append(box((hip_x - 150 + cons_len / 2, (cush + floor) / 2 + 40, 0), (cons_len, cush - floor + 80, 0.30 * hw), 'console', steps=3))
-    seats = []
-    for zs in (-1, 1):  # two front seats; left-hand drive, the driver on the left (-z)
-        z = zs * seat_z; w = min(520.0, 0.78 * seat_z * 2 / 2 + 160)
-        parts.append(box((hip_x + 170, cush - 70, z), (500, 140, w), 'seat', steps=3))
-        back_h = min(580.0, max(260.0, roof - 210 - cush))
-        # Positive tilt leans +y backward (-x): backrest centre sits back so its base meets the cushion rear.
-        bc_x = hip_x - 70 - np.sin(0.26) * (back_h / 2)
-        bc = (bc_x, cush + back_h / 2, z)
-        parts.append(box(bc, (130, back_h, w), 'seat', tilt=0.26, steps=3))
-        hr_h = min(160.0, max(90.0, roof - CLEAR - 30 - (cush + back_h + 20)))
-        hr_y = cush + back_h + 20 + hr_h / 2
-        if hr_y + hr_h / 2 < roof - CLEAR:
-            hr_x = bc_x - np.sin(0.26) * (back_h / 2 + 20 + hr_h / 2)
-            parts.append(box((hr_x, hr_y, z), (100, hr_h, 0.56 * w), 'headrest', tilt=0.26, steps=2))
-        seats.append({'side': 'left' if zs < 0 else 'right', 'hip_mm': [hip_x, cush, z]})
-    # Steering wheel before the driver, its upper arc sitting near beltline height so it reads through the windscreen.
-    wx = hip_x + min(560.0, 0.5 * (x_dash - hip_x) + 150)
-    wy = min(roof - 230.0, max(cush + 330.0, belt - 30.0))
-    parts += ring((wx, wy, -seat_z), 185.0, 34.0, 0.42, 'wheel')
-    parts.append(box(((wx + x_dash - dash_depth) / 2 + 40, wy - 40, -seat_z), (max(60.0, x_dash - dash_depth - wx + 160), 50, 50), 'wheel', tilt=-0.35, steps=1))
-    # Behind the front seats: a rear bench where the side glass runs on far enough, else a bulkhead.
-    rear_room = hip_x - 70 - x_back
-    rx = hip_x - 70 - 0.55 * rear_room
-    # A rear bench where there is room behind the front seats (550 mm) and a sitting person's headroom (750 mm) over it.
-    if rear_room > 550 and roof_at(rx) - cush > 750:
-        parts.append(box((rx + 180, cush - 50, 0), (480, 160, 2 * hw), 'seat', steps=4))
-        bh = min(540.0, roof - 210 - cush)
-        rb_x = rx - 60
-        parts.append(box((rb_x, cush + bh / 2, 0), (140, bh, 2 * hw), 'seat', tilt=0.3, steps=4))
-        r_hr_h = min(150.0, max(90.0, roof_at(rx) - CLEAR - 30 - (cush + bh + 20)))
-        r_hr_y = cush + bh + 20 + r_hr_h / 2
-        if r_hr_y + r_hr_h / 2 < roof_at(rx) - CLEAR:
-            r_hr_x = rb_x - np.sin(0.3) * (bh / 2 + 20 + r_hr_h / 2)
-            for zs in (-1, 1):
-                parts.append(box((r_hr_x, r_hr_y, zs * seat_z), (95, r_hr_h, 220), 'headrest', tilt=0.3, steps=2))
-        bulk_x = rx - 260; kind = 'bench'
-    else:
-        bulk_x = hip_x - 70 - min(rear_room, 260) + 40; kind = 'two-seat'
-    # The bulkhead behind the last seats runs back to the cabin's end as one block under the shelf, so no bare floor or
-    # skin shows below the beltline behind the seats (a two-seater's rear deck, a sedan's or hatch's load floor).
-    deck = max(140.0, bulk_x - x_back + 180)
-    parts.append(box((bulk_x + 10 - deck / 2, (belt - 15 + floor) / 2, 0), (deck, belt - 15 - floor, 2 * hw + 180), 'trim', steps=8))
-    parts.append(box(((bulk_x + x_back) / 2 - 40, belt - 15, 0), (bulk_x - x_back + 220, 40, 2 * hw + 180), 'shelf', steps=7))
-    return parts, {'rear_headroom_mm': round(roof_at(rx) - cush, 1), 'floor_y': floor, 'cushion_y': cush, 'hip_x': hip_x, 'seat_z': seat_z, 'wheel': [wx, wy, -seat_z], 'layout': kind, 'seats': seats}
+    for v, t, slot, side, badge_uv in result.pop('parts'):
+        if badge_uv:
+            start = sum(len(p[0]) for p in parts)
+            result['hub_faces'] = sum(all(badge_uv[j] for j in face) for face in t)
+            result['hub_uv'] = [(start + i, uv) for i, uv in enumerate(badge_uv) if uv]
+        parts.append((np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side)))
+    entry = result['entry']
+    entry['top'] = m['side_top_y']
+    result.update(rear_headroom_mm=round(room, 1), floor_y=floor, cushion_y=cushion, hip_x=hip, seat_z=offset,
+                  eye_mm=[hip, eye, -offset], seats=[dict(side=side, hip_mm=[hip, cushion, z])
+                                                     for side, z in [('left', -offset), ('right', offset)]])
+    return parts, result
 
 
 def shell_crossings(P, tri, C, CT, sc_out=None):
@@ -278,7 +216,7 @@ def clamp_inside(V, T, scene, centre, P, tri):
             (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
             (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
         ], 0)
-        sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(4, len(T)).max(0)
+        sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(4, len(T)).max(0)
         bad_t = np.nonzero(sd > -6.0)[0]
         if not len(bad_t): break
         v_push = np.zeros(len(V), np.float64)
@@ -296,7 +234,7 @@ def clamp_inside(V, T, scene, centre, P, tri):
         (tri_v[:, 1] + tri_v[:, 2]) * 0.5,
         (tri_v[:, 2] + tri_v[:, 0]) * 0.5,
     ], 0)
-    sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32))).numpy().reshape(7, len(T)).max(0)
+    sd = scene.compute_signed_distance(o3d.core.Tensor(samples.astype(np.float32)), nsamples=5).numpy().reshape(7, len(T)).max(0)
     keep = sd <= -2.0
     dropped = int((~keep).sum())
     T = T[keep]
@@ -328,7 +266,7 @@ def floor_of(scene, m):
     return float(m['belt_y'] - np.median(t) + CLEAR) if len(t) else 0.0
 
 
-def build(pos, tri, uv, mask, length_mm, sx):
+def build(pos, tri, uv, mask, length_mm, sx, branded=False):
     """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report)."""
     F = Frame(pos, length_mm, sx)
     P = F.to(pos)
@@ -340,6 +278,15 @@ def build(pos, tri, uv, mask, length_mm, sx):
         r = np.array([[x, m['belt_y'], 0, 0, 1, 0]], np.float32)
         t = float(scene.cast_rays(o3d.core.Tensor(r))['t_hit'].numpy()[0])
         return m['belt_y'] + (t if np.isfinite(t) else 0.0)
+    # Tapered greenhouses can be much narrower than the doors. Measure the inner skin below
+    # the window so the armrest and the back of the trim meet the actual door.
+    xs = np.linspace(m['side_back_x'] + 120, m['side_front_x'] - 120, 9)
+    rays = [[x, m['belt_y'] - dy, 0, 0, 0, side] for side in (-1, 1) for x in xs for dy in (45, 170)]
+    import open3d as o3d
+    widths = scene.cast_rays(o3d.core.Tensor(np.asarray(rays, np.float32)))['t_hit'].numpy()
+    widths = widths[np.isfinite(widths) & (widths > m['half_w_belt'] * .8)]
+    if len(widths):
+        m['half_w_belt'] = float(np.percentile(widths, 60))
     parts, lay = layout(m, floor_of(scene, m), roof_at)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
     off = np.cumsum([0] + [len(p[0]) for p in parts[:-1]])
@@ -348,12 +295,31 @@ def build(pos, tri, uv, mask, length_mm, sx):
     V, T, pulled, dropped = clamp_inside(V, T, scene, centre, P, tri)
     if not len(T):
         raise SystemExit('interior: no cabin triangles remained inside the body shell (check exterior orientation/watertightness)')
+    # A dropped triangle must not shift trim onto the dashboard. Recompute the runs on the retained indices.
+    sides = np.concatenate([p[3] for p in parts])[T[:, 0]]
+    for side, name in [(-1, 'left'), (1, 'right')]:
+        ids = np.flatnonzero(sides == side)
+        if not len(ids) or ids[-1] - ids[0] + 1 != len(ids):
+            raise SystemExit(f'interior: missing or split {name} door trim')
+        lay['entry'][name] = [int(ids[0]), len(ids)]
     # Flat normals: every triangle its own three vertices.
     Vf = V[T].reshape(-1, 3); Sf = S[T].reshape(-1)
     a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
     n = np.cross(b - a, c - a); n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     Nf = np.repeat(n, 3, 0)
-    U = np.stack([(Sf % 4 + 0.5) / 4, (Sf // 4 + 0.5) / 4], 1)
+    # Keep the original 4x4 swatches in the left square. A branded car uses
+    # the right square for the hub face, with padding for minification.
+    def swatch(slot):
+        return [(slot % 4 + 0.5) / (8 if branded else 4), (slot // 4 + 0.5) / 4]
+    U = np.stack(swatch(Sf), 1)
+    lay['upholstery'] = [swatch(slot) for slot in lay['upholstery']]
+    hub = lay.pop('hub_uv')
+    lay['wheelBadgeFaces'] = lay.pop('hub_faces') * int(branded)
+    if branded:
+        for i, (u, v) in hub:
+            U[T.ravel() == i] = [(1 + u) / 2, v]
+        if not lay['wheelBadgeFaces'] or np.count_nonzero(U[:, 0] > .5) != 3 * lay['wheelBadgeFaces']:
+            raise SystemExit('interior: the steering wheel badge face was clipped')
     Tf = np.arange(len(Vf), dtype=np.uint32).reshape(-1, 3)
     # Back to the GLB's frame; a turn by sx about y keeps handedness, so winding holds.
     Pg = F.back(Vf); Ng = Nf.copy(); Ng[:, 0] *= sx; Ng[:, 2] *= sx
@@ -362,13 +328,29 @@ def build(pos, tri, uv, mask, length_mm, sx):
     return Pg.astype(np.float32), Ng.astype(np.float32), U.astype(np.float32), Tf, rep
 
 
-def palette_png():
+def palette_png(rep, emblem=None):
     im = np.zeros((4, 4, 3), np.uint8)
-    for k, i in SLOTS.items(): im[i // 4, i % 4] = PALETTE[k]
-    b = io.BytesIO(); Image.fromarray(im).resize((16, 16), Image.NEAREST).save(b, 'PNG'); return b.getvalue()
+    for i, colour in enumerate(rep['palette']): im[i // 4, i % 4] = colour
+    side = 128 if emblem else 16
+    atlas = Image.fromarray(im).resize((side, side), Image.NEAREST)
+    if emblem:
+        import badge
+        alpha, colour, _ = badge.load_icon(badge.resolve_badge(emblem))
+        if alpha is None: raise SystemExit(f'interior: {colour}')
+        # Keep the brand's enamel colours. Lift neutral ink to satin silver so
+        # even a dark monochrome mark reads against the matte horn pad.
+        ink = np.where((np.ptp(colour, axis=2) < .045)[..., None], np.maximum(colour, .55), colour)
+        pad = np.asarray(rep['hubColour'], float) / 255
+        face = badge.srgb(ink * alpha[..., None] + badge.lin(pad) * (1 - alpha[..., None]))
+        mark = Image.fromarray(np.rint(face * 255).astype(np.uint8)).resize((60, 60), Image.LANCZOS)
+        texture = Image.new('RGB', (side * 2, side), tuple(rep['hubColour']))
+        texture.paste(atlas)
+        texture.paste(mark, (side + (side - mark.width) // 2, (side - mark.height) // 2))
+        atlas = texture
+    b = io.BytesIO(); atlas.save(b, 'PNG'); return b.getvalue()
 
 
-def add_cabin(J, B, P, N, U, T):
+def add_cabin(J, B, P, N, U, T, rep, emblem=None):
     """Append a `cabin` node (one primitive, palette texture, rough, no coat) to the GLB's JSON; returns the new bytes."""
     J = json.loads(json.dumps(J))
     if any(n.get('name') == 'cabin' for n in J['nodes']): raise SystemExit('interior: the car already has a cabin node')
@@ -382,24 +364,29 @@ def add_cabin(J, B, P, N, U, T):
         J['accessors'].append(a); return len(J['accessors']) - 1
     ap = acc(P, 5126, 'VEC3', 34962, True); an = acc(N, 5126, 'VEC3', 34962); au = acc(U, 5126, 'VEC2', 34962)
     ai = acc(T.reshape(-1), 5125, 'SCALAR', 34963)
-    J.setdefault('images', []).append({'bufferView': view(palette_png()), 'mimeType': 'image/png', 'name': 'cabin_palette'})
+    J.setdefault('images', []).append({'bufferView': view(palette_png(rep, emblem)), 'mimeType': 'image/png', 'name': 'cabin_palette'})
     J.setdefault('samplers', []).append({'magFilter': 9728, 'minFilter': 9728})
     J.setdefault('textures', []).append({'source': len(J['images']) - 1, 'sampler': len(J['samplers']) - 1})
     J['materials'].append({'name': 'cabin', 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(J['textures']) - 1}, 'metallicFactor': 0, 'roughnessFactor': 0.8}})
     J['meshes'].append({'name': 'cabin', 'primitives': [{'attributes': {'POSITION': ap, 'NORMAL': an, 'TEXCOORD_0': au}, 'indices': ai, 'material': len(J['materials']) - 1}]})
-    J['nodes'].append({'name': 'cabin', 'mesh': len(J['meshes']) - 1})
+    J['nodes'].append({'name': 'cabin', 'mesh': len(J['meshes']) - 1, 'extras': {
+        'upholstery': rep['upholstery'], 'wheelBadgeFaces': rep['wheelBadgeFaces'],
+        'entry': rep['entry'], 'occupants': {'eye': rep['eye_mm'], 'seats': [s['hip_mm'] for s in rep['seats']]}}})
     J['scenes'][J.get('scene', 0)]['nodes'].append(len(J['nodes']) - 1)
     return J, blobs
 
 
 def main():
+    if len(sys.argv) != 6 and not (len(sys.argv) == 8 and sys.argv[6] == '--badge'):
+        raise SystemExit('usage: interior.py car.glb wheels.json length_mm out.glb report.json [--badge id_or_path]')
     glbp, wheelsp, length_mm, outp, repp = sys.argv[1:6]
     t0 = time.time()
     J, B = glbw.load(glbp)
     pos, tri, uv, mask = outside_of(J, B)
     sx = front_sign(json.load(open(wheelsp)))
-    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx)
-    J2, blobs = add_cabin(J, B, P, N, U, T)
+    emblem = sys.argv[7] if len(sys.argv) == 8 else None
+    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx, bool(emblem))
+    J2, blobs = add_cabin(J, B, P, N, U, T, rep, emblem)
     # glbw.save re-lays every view: the old ones from B, the new ones from `blobs`.
     glbw.save(outp, J2, B, blobs)
     rep['ms'] = round((time.time() - t0) * 1000)

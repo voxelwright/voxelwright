@@ -9,7 +9,7 @@ export const HUSK_MAGIC = 'HSK1'
 export const HUSK_RELEASE_MAX_FILE_BYTES = 25 * 1048576
 const HUSK_FILE_RE = /^([a-z0-9_-]{1,80})(\.phone)?\.bin$/i
 export const MM_PER_FINE = 25
-/** The vertex's ninth float: 0 paint (and the badge, lit as paint is), 2 cabin, 3 glass (1 is ORC1's wheel flag, left unused here). */
+/** The vertex's ninth float: 0 paint (and the badge, lit as paint is), 2 cabin, 3 glass, 4–6 upholstered pads, bolsters and inserts (1 is ORC1's wheel flag, left unused here). */
 export const PART_KINDS = Object.freeze({ paint: 0, badge: 0, cabin: 2, glass: 3 })
 /** A node's part kind by its name: `outside` and `lamp_*` paint, `badge` (and `badge_*`, the brand's emblem, #1373) badge, `cabin`, `pane_*` glass. */
 export const partKind = (name) => name === 'outside' || /^lamp_[a-z0-9_]+$/.test(name) ? 'paint' : /^badge(_[a-z0-9_]+)?$/.test(name) ? 'badge' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
@@ -62,6 +62,7 @@ export function readGlbParts(glbBytes) {
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       roughness: pbr.roughnessFactor ?? 1,
       blend: mat.alphaMode === 'BLEND',
+      extras: nd.extras ?? null,
     }
   })
 }
@@ -218,6 +219,7 @@ export function decodeHuskPack(buf) {
       const stem = stemOf(m.name, L.level)
       return {
         ...header.parts.find((h) => h.name === m.name), ...m,
+        animRanges: m.animRanges,
         vertex: copy(`${stem}.vertex`, Float32Array),
         index: copy(`${stem}.index`, Uint32Array),
         frameData: m.frame ? copy(`${stem}.frame`, Float32Array) : null,
