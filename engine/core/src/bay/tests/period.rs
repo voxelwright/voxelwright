@@ -6,16 +6,45 @@ fn row(year: i32, land: i32) -> [i32; 12] {
     [0, 42, 0, 200, -1, 140, 0, 0, year, land, 120, 1]
 }
 
+// The shared pack() fixture ends with a building, four vertices and a tree.
+fn building_offset(bytes: &[u8]) -> usize {
+    bytes.len() - (24 + 4 * 12 + 16)
+}
+
+fn style_bytes(raw: &mut [u8]) -> &mut [u8] {
+    let start = building_offset(raw) + 16;
+    &mut raw[start..start + 4]
+}
+
+fn vertex(raw: &mut [u8], corner: usize) -> &mut [u8] {
+    let start = building_offset(raw) + 24 + corner * 12;
+    &mut raw[start..start + 12]
+}
+
+fn set_corner(raw: &mut [u8], corner: usize, x: i32, z: i32) {
+    let v = vertex(raw, corner);
+    v[..4].copy_from_slice(&x.to_le_bytes());
+    v[4..8].copy_from_slice(&z.to_le_bytes());
+}
+
+fn set_width(raw: &mut [u8], width: i32) {
+    set_corner(raw, 1, 200 + width, 200);
+    set_corner(raw, 2, 200 + width, 400);
+}
+
+fn set_eave(raw: &mut [u8], corner: usize, height: i32, detail: u8) {
+    let flags = 3u32 | 128 | (height as u32) << 8 | u32::from(detail) << 24;
+    vertex(raw, corner)[8..].copy_from_slice(&flags.to_le_bytes());
+}
+
 fn block(home: bool, detail: u8) -> Vec<u8> {
     let mut bytes = pack();
     for g in bytes[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
         g.copy_from_slice(&140i16.to_le_bytes());
     }
-    let at = bytes.len() - (4 * 4 + 4 * 12 + 24);
     let style = 32u32 | 40 << 8 | u32::from(home) << 16;
-    bytes[at + 16..at + 20].copy_from_slice(&style.to_le_bytes());
-    let flags = 3u32 | 128 | 260 << 8 | u32::from(detail) << 24;
-    bytes[at + 32..at + 36].copy_from_slice(&flags.to_le_bytes());
+    style_bytes(&mut bytes).copy_from_slice(&style.to_le_bytes());
+    set_eave(&mut bytes, 0, 260, detail);
     bytes
 }
 
@@ -218,8 +247,7 @@ fn no_tenant_when_a_proposal_lacks_confidence() {
 #[test]
 fn fallback_on_existing_shop_preserves_continuous_canopies() {
     let mut raw = block(true, 16);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] |= 1 << 4;
+    style_bytes(&mut raw)[2] |= 1 << 4;
     let canopies = |bytes| {
         install(bytes, false)
             .into_iter()
@@ -237,12 +265,8 @@ fn fallback_on_existing_shop_preserves_continuous_canopies() {
 #[test]
 fn an_existing_single_shop_keeps_its_canopy_to_the_end_of_shop_range() {
     let mut raw = block(false, 16);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] |= 1 << 4;
-    for corner in [1, 2] {
-        let x = at + 24 + corner * 12;
-        raw[x..x + 4].copy_from_slice(&262i32.to_le_bytes());
-    }
+    style_bytes(&mut raw)[2] |= 1 << 4;
+    set_width(&mut raw, 62);
     let mut shop = CAFE;
     shop[2..5].copy_from_slice(&[0, 50, 12]);
     let mut gap = row(1930, 2);
@@ -264,8 +288,7 @@ fn an_existing_single_shop_keeps_its_canopy_to_the_end_of_shop_range() {
 #[test]
 fn existing_commercial_sections_survive_beside_a_partial_tenant() {
     let mut raw = block(false, 16);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] |= 1 << 4;
+    style_bytes(&mut raw)[2] |= 1 << 4;
     let runs = |bytes| {
         install(bytes, true)
             .into_iter()
@@ -291,8 +314,7 @@ fn a_reservation_never_restyles_a_special_building() {
     };
     for flag in [2, 8] {
         let mut raw = block(false, 3);
-        let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-        raw[at + 18] |= flag;
+        style_bytes(&mut raw)[2] |= flag;
         install(raw.clone(), false);
         let before = wall();
         install(sff1(raw, &[lobby]), true);
@@ -345,11 +367,7 @@ fn a_reservation_without_a_location_never_moves_a_garage_threshold() {
 fn narrow_shop_fits_beyond_a_raised_stoop_without_blocking_the_walk() {
     for cooked in [false, true] {
         let mut raw = block(true, 10);
-        let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-        for corner in [1, 2] {
-            let x = at + 24 + corner * 12;
-            raw[x..x + 4].copy_from_slice(&266i32.to_le_bytes());
-        }
+        set_width(&mut raw, 66);
         let mut shop = CAFE;
         shop[2..5].copy_from_slice(&[35, 66, 50]);
         install(sff1(raw.clone(), &[STOOP]), cooked);
@@ -381,9 +399,8 @@ fn narrow_shop_fits_beyond_a_raised_stoop_without_blocking_the_walk() {
 fn flat_caps_meet_at_the_corner_but_never_bridge_a_roof_step() {
     for (year, land) in [(1912, 1), (1935, 1), (1935, 4), (2000, 3), (0, 1)] {
         let mut raw = block(land == 1, 3);
-        let at = raw.len() - 4 * 4 - 4 * 12 + 12 + 8;
         for height in [260, 230] {
-            raw[at..at + 4].copy_from_slice(&(3i32 | 128 | height << 8).to_le_bytes());
+            set_eave(&mut raw, 1, height, 0);
             // Supply actual lower roof returns as well as the eave flag.
             // The normal lidar repair lifts a stale flag on a level roof.
             if height != 260 {
@@ -449,11 +466,7 @@ fn no_unanchored_entry_when_reservation_grade_is_far_below_the_street() {
 #[test]
 fn a_surveyed_facet_keeps_its_actual_sash_and_never_acquires_a_second_bay() {
     let mut raw = block(true, 3);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    for corner in [1, 2] {
-        let x = at + 24 + corner * 12;
-        raw[x..x + 4].copy_from_slice(&218i32.to_le_bytes());
-    }
+    set_width(&mut raw, 18);
     let faces = install(
         sff1(raw, &[[0, 42, 0, 18, -1, 140, 0, 0, 1890, 1, 120, 0]]),
         true,
@@ -469,8 +482,7 @@ fn a_surveyed_facet_keeps_its_actual_sash_and_never_acquires_a_second_bay() {
 #[test]
 fn an_already_commercial_gap_keeps_a_full_height_display_if_it_fits() {
     let mut raw = block(false, 16);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] |= 1 << 4;
+    style_bytes(&mut raw)[2] |= 1 << 4;
     let faces = install(sff1(raw, &[CAFE]), false);
     assert!(
         faces
@@ -494,7 +506,7 @@ fn copying_a_building_to_another_tile_does_not_relight_the_upper_floors() {
     let expected = lights(raw.clone(), record, false);
     assert!(!expected.is_empty());
     let mut moved = raw;
-    let at = moved.len() - 4 * 4 - 4 * 12 - 24;
+    let at = building_offset(&moved);
     moved[52..56].copy_from_slice(&5i32.to_le_bytes());
     moved[at..at + 4].copy_from_slice(&1i32.to_le_bytes());
     moved.splice(at + 24..at + 24, [0; 12]);
@@ -557,9 +569,7 @@ fn coping_stops_at_unpaired_ends_even_when_the_roof_steps_behind_them() {
 fn an_oblique_cap_needs_the_full_cell_on_the_wall() {
     let mut raw = block(true, 2);
     // A short diagonal facet turns onto a side without a street rail.
-    let end = raw.len() - 4 * 4 - 3 * 12;
-    raw[end..end + 4].copy_from_slice(&214i32.to_le_bytes());
-    raw[end + 4..end + 8].copy_from_slice(&213i32.to_le_bytes());
+    set_corner(&mut raw, 1, 214, 213);
     let mut facet = row(1912, 1);
     facet[3] = 19;
     for cooked in [false, true] {
@@ -629,12 +639,8 @@ fn a_narrow_reservation_does_not_step_a_door_header() {
 
 fn retail(detail: u8, len: i32) -> Vec<u8> {
     let mut raw = block(false, detail);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] |= 1 << 4;
-    for corner in [1, 2] {
-        let x = at + 24 + corner * 12;
-        raw[x..x + 4].copy_from_slice(&(200 + len).to_le_bytes());
-    }
+    style_bytes(&mut raw)[2] |= 1 << 4;
+    set_width(&mut raw, len);
     raw
 }
 
@@ -770,8 +776,7 @@ fn a_grade_correction_cannot_remove_the_last_headroom_over_a_stoop() {
             t.copy_from_slice(&179i16.to_le_bytes());
         }
     }
-    let flags = raw.len() - 4 * 4 - 4 * 12 + 8;
-    raw[flags..flags + 4].copy_from_slice(&(131i32 | 179 << 8 | 14 << 24).to_le_bytes());
+    set_eave(&mut raw, 0, 179, 14);
     let mut entry = STOOP;
     entry[5] = 146;
     for cooked in [false, true] {
@@ -824,8 +829,7 @@ fn a_clipped_run_only_visits_the_reservations_in_each_section() {
 #[test]
 fn the_highest_surviving_shop_clears_the_whole_upper_window() {
     let mut raw = retail(16, 200);
-    let style = raw.len() - 4 * 4 - 4 * 12 - 24 + 16;
-    raw[style] = 40;
+    style_bytes(&mut raw)[0] = 40;
     for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
         for x in 27..=28 {
             r[2 * x..2 * x + 2].copy_from_slice(&155i16.to_le_bytes());
@@ -854,9 +858,8 @@ fn the_highest_surviving_shop_clears_the_whole_upper_window() {
 
 #[test]
 fn the_adjacent_garage_cannot_move_a_short_stoops_jamb() {
-    let mut raw = retail(14, 25);
-    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
-    raw[at + 18] = 1;
+    let mut raw = block(true, 14);
+    set_width(&mut raw, 25);
     let mut home = STOOP;
     home[2..5].copy_from_slice(&[0, 10, 7]);
     let mut garage = GARAGE;
@@ -893,12 +896,23 @@ fn a_grid_peak_between_level_samples_blocks_the_display() {
 #[test]
 fn a_located_door_owns_the_glazing_on_its_near_face() {
     for cooked in [false, true] {
-        for (door, flag) in [(70, 4.), (-1, 0.)] {
+        for (door, flag) in [(70, 4.), (47, 4.), (93, 4.), (40, 0.), (99, 0.), (-1, 0.)] {
             let mut shop = CAFE;
             shop[4] = door;
             let faces = install(sff1(block(false, 2), &[shop]), cooked);
             let face = faces.iter().find(|f| f.form == 0.).unwrap();
-            assert_eq!(face.edited, flag);
+            assert_eq!(face.edited, flag, "door at {door}");
+            if flag == 4. {
+                for x in door - 4..door + 4 {
+                    assert_eq!(
+                        material(kind_single(200 + x, 144, 201)),
+                        WOOD,
+                        "door at {x}"
+                    );
+                }
+                let light = if door > 70 { door - 10 } else { door + 10 };
+                assert_eq!(material(kind_single(200 + light, 144, 201)), CONCRETE);
+            }
         }
     }
 }
@@ -906,10 +920,8 @@ fn a_located_door_owns_the_glazing_on_its_near_face() {
 #[test]
 fn a_diagonal_display_checks_the_interior_of_a_ground_patch() {
     let mut raw = block(false, 2);
-    let vertices = raw.len() - 4 * 4 - 4 * 12;
-    raw[vertices + 16..vertices + 20].copy_from_slice(&400i32.to_le_bytes());
-    raw[vertices + 24..vertices + 28].copy_from_slice(&300i32.to_le_bytes());
-    raw[vertices + 28..vertices + 32].copy_from_slice(&500i32.to_le_bytes());
+    set_corner(&mut raw, 1, 400, 400);
+    set_corner(&mut raw, 2, 300, 500);
     for (x, z) in [(20, 21), (21, 20)] {
         let i = 64 + 2 * (z * 65 + x);
         raw[i..i + 2].copy_from_slice(&154i16.to_le_bytes());
@@ -920,4 +932,107 @@ fn a_diagonal_display_checks_the_interior_of_a_ground_patch() {
         let faces = install(sff1(raw.clone(), &[shop]), cooked);
         assert!(faces.iter().all(|f| f.form != 0.));
     }
+}
+
+#[test]
+fn a_flagged_flat_door_has_priority_when_the_stoop_cannot_fit() {
+    for cooked in [false, true] {
+        let mut raw = block(true, 8);
+        set_width(&mut raw, 24);
+        let mut shop = CAFE;
+        shop[2..5].copy_from_slice(&[0, 24, 16]);
+        install(raw.clone(), cooked);
+        let door = opening(204, 211);
+        assert_eq!(material(kind_single(207, 154, 201)), WOOD);
+        let faces = install(sff1(raw, &[shop]), cooked);
+        assert!(faces.iter().all(|f| f.form != 0.));
+        assert!(door == opening(204, 211));
+        let mut longer = block(true, 8);
+        style_bytes(&mut longer)[0] = 24; // still a flat entry
+        assert!(
+            install(sff1(longer, &[CAFE]), cooked)
+                .iter()
+                .any(|f| f.form == 0.)
+        );
+    }
+}
+
+#[test]
+fn exterior_jamb_uses_the_same_clearance_as_the_stoop() {
+    let mut raw = block(true, 14);
+    set_eave(&mut raw, 0, 179, 14);
+    for t in raw[64 + 65 * 65 * 2..][..128 * 128 * 2].chunks_exact_mut(2) {
+        if *t == 260i16.to_le_bytes() {
+            t.copy_from_slice(&179i16.to_le_bytes());
+        }
+    }
+    let mut home = STOOP;
+    home[5] = 144;
+    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        g.copy_from_slice(&146i16.to_le_bytes());
+    }
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[home]), cooked);
+        assert!(faces.iter().any(|f| f.form == 17. && f.ground == 144.));
+        assert_eq!(kind_single(223, 160, 199), kind(PLASTER, grey(3)));
+    }
+}
+
+#[test]
+fn a_reservation_keeps_one_window_sill_across_the_retained_display() {
+    let mut raw = retail(16, 120);
+    style_bytes(&mut raw)[1] = 30;
+    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        g.copy_from_slice(&148i16.to_le_bytes());
+    }
+    let mut loading = row(1930, 2);
+    loading[3] = 14;
+    loading[6] = 3;
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[loading]), cooked);
+        PACKS.with_borrow(|packs| {
+            let pack = &packs[0];
+            for x in [212, 216] {
+                let (i, p) = pack.facade_idx(x, 199, 1).unwrap();
+                let w = bay_window_layout(&pack.buildings[i], &p, 55, 120, 47).unwrap();
+                assert_eq!(w.eff_foot, 16, "at {x}");
+            }
+        });
+        assert!(
+            faces
+                .iter()
+                .any(|f| f.form == 10. && f.x == -85. && f.ground == 188.)
+        );
+    }
+}
+
+#[test]
+fn a_falling_diagonal_checks_the_floor_owned_corner() {
+    let mut raw = block(false, 2);
+    set_corner(&mut raw, 0, 200, 220);
+    set_corner(&mut raw, 1, 220, 200);
+    let i = 64 + 2 * (21 * 65 + 21);
+    raw[i..i + 2].copy_from_slice(&147i16.to_le_bytes());
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[0, 28, 9]);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[shop]), cooked);
+        assert!(faces.iter().all(|f| f.form != 0.));
+    }
+}
+
+#[test]
+fn even_a_gap_cannot_enable_unbounded_outline_scans_on_refresh() {
+    let mut p = read(&block(false, 2)).unwrap();
+    p.verts.truncate(1);
+    p.verts.extend((200..400).map(|z| [400, z, 3]));
+    p.verts.extend((201..=400).rev().map(|x| [x, 400, 3]));
+    p.verts.extend((201..=400).rev().map(|z| [200, z, 3]));
+    p.verts.last_mut().unwrap()[2] |= 4;
+    p.buildings[0].count = p.verts.len();
+    p.edge_len = wall_lengths(&p.verts).collect();
+    let mut cooked = Vec::new();
+    write_bayc(&p, &mut cooked);
+    assert!(read(&cooked).is_some());
+    assert!(read(&sff1(cooked, &[row(1912, 3)])).is_none());
 }

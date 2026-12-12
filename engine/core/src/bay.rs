@@ -10625,9 +10625,12 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             // Recessed residential entry portal surround (overhead portico hood + flanking pilasters + flush
             // 20 cm doorstep threshold — never intruding into navigable sidewalks or road carriageways, #834).
             if size <= 2 && detail & 8 != 0 && !on_road {
-                if let Some(spec) = stoop_spec(b, p, *roof - c.g) {
+                // A fitted threshold already includes any stair landing.
+                // Test clearance from that same datum across the jambs.
+                let entry_y = p.house.threshold.map_or(c.g, |grade| b.base + grade);
+                if let Some(spec) = stoop_spec(b, p, *roof - entry_y) {
                     let dx = (p.along - spec.center).abs();
-                    let street_y = p.house.steps.or(p.house.threshold).map_or(street_y, |grade| up - grade);
+                    let street_y = p.house.steps.map_or(mid - entry_y, |grade| up - grade);
                     if p.house.steps.is_some() {
                         if let Some(k) = frontage::stair(b, p, dx, street_y) { return k; }
                     }

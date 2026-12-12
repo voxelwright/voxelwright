@@ -202,16 +202,20 @@ if (styleC) {
 
   // A located door already divides the voxel glazing. A second, seed-based
   // door at the end of the display would cover the real one.
-  const materialsFor = flags => {
+  const materialsFor = (flags, bladeHit = 0) => {
     example.set([0,100,0,60,0,1,4,1,flags,0,39,4])
-    const data = shopJoinery({ ...source, world_kind: () => 9 }, 0, 0, [], [])
+    const data = shopJoinery({ ...source, world_kind: () => 9, bay_street_blade_edited: () => bladeHit }, 0, 0, [], [])
     return Array.from(data.filter((_, i) => i % 20 === 3))
   }
   const ordinary = materialsFor(0)
   assert.ok(ordinary.includes(-1) && ordinary.includes(-2) && ordinary.includes(-9))
   assert.deepEqual(materialsFor(4), ordinary.filter(m => m !== -1))
   assert.deepEqual(materialsFor(4 | 1), [])
-  assert.deepEqual(materialsFor(4 | 2), materialsFor(2).filter(m => m !== -1))
+  for (const hit of [0, 1]) {
+    const panels = materialsFor(4 | 2, hit)
+    assert.equal(panels.includes(-9), hit === 0)
+    assert.ok(!panels.includes(-1))
+  }
 
   // A second sign blocks a proposed move down to the nearer fascia.
   // Leave the ornament in place and allow a later band to use the name.

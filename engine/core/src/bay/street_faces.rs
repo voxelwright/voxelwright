@@ -69,7 +69,7 @@ impl StreetFace {
                 [x + u.min(end_u), bottom, z + v.min(end_v)],
                 [x + u.max(end_u), top, z + v.max(end_v)]);
         }
-        crosses(a, b, |u, v| {
+        crosses::<false>(a, b, |u, v| {
             ground.edited_box([x + u, bottom, z + v], [x + u, top, z + v])
         })
     }
@@ -97,7 +97,7 @@ impl StreetFace {
 
 // Walk every 10 cm column crossed by a directed wall segment, including
 // both endpoints. Keep coordinates local until after the grid traversal.
-pub(super) fn crosses(a: (f32, f32), b: (f32, f32), mut hit: impl FnMut(i32, i32) -> bool) -> bool {
+pub(super) fn crosses<const SAMPLE_KNOTS: bool>(a: (f32, f32), b: (f32, f32), mut hit: impl FnMut(i32, i32) -> bool) -> bool {
     let (mut u, mut v) = (a.0.floor() as i32, a.1.floor() as i32);
     let (end_u, end_v) = (b.0.floor() as i32, b.1.floor() as i32);
     let du = (end_u - u).signum();
@@ -113,6 +113,11 @@ pub(super) fn crosses(a: (f32, f32), b: (f32, f32), mut hit: impl FnMut(i32, i32
         let tz = ((v + dv.max(0)) as f64 - a.1 as f64).abs() * dx;
         let step_u = u != end_u && (v == end_v || tx <= tz);
         let step_v = v != end_v && (u == end_u || tz <= tx);
+        // A descending diagonal crosses a grid knot whose floor-owned
+        // column is neither neighbour. Paint ignores point-only contact.
+        if SAMPLE_KNOTS && step_u && step_v && du != dv && hit(u + du.max(0), v + dv.max(0)) {
+            return true;
+        }
         if step_u { u += du; }
         if step_v { v += dv; }
     }
@@ -499,7 +504,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             out.push(StreetFace {
                 x, z, nx, nz, width: display.hi - display.lo, ground: s.grade as f32,
                 seed: seed as f32, canopy: display.canopy as u8 as f32,
-                edited: if s.entrance.is_some() { 4.0 } else { 0.0 },
+                edited: if display.entrance.is_some() { 4.0 } else { 0.0 },
                 form: 0.0, height: 39.0, glass: seed as f32,
             });
         }

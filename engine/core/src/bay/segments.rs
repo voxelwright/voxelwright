@@ -101,11 +101,22 @@ impl Pack {
                 outline = b.count;
                 // The cook writes these exact floats. Check once per outline
                 // before a cached length can control the pavement scan.
-                if self.cooked && edge < end {
+                if edge < end {
                     let walls = self.verts.get(b.first..end)?;
                     let cached = self.edge_len.get(b.first..end)?;
-                    if super::wall_lengths(walls).ne(cached.iter().copied()) {
+                    if self.cooked && super::wall_lengths(walls).ne(cached.iter().copied()) {
                         return None;
+                    }
+                    // A period alone can add coping to a previously bare
+                    // building. Budget the outline test and window modules
+                    // for every newly eligible street edge, once per building.
+                    if !b.home && b.ground_floor != 1 && b.special == 0 && b.storey <= 60 {
+                        for (wall, &length) in walls.iter().zip(cached) {
+                            if wall[2] & 2 != 0 && length >= 1. {
+                                let modules = (length / b.module as f32).floor().max(1.) as usize;
+                                work = work.checked_sub(outline)?.checked_sub(modules)?;
+                            }
+                        }
                     }
                 }
                 parent = word(4);
@@ -266,6 +277,7 @@ impl Family {
 pub(super) struct Display {
     pub lo: f32,
     pub hi: f32,
+    pub entrance: Option<f32>, // measured from the fitted left pier
     pub canopy: bool,
 }
 
@@ -409,9 +421,13 @@ impl Segment {
             long,
             ..Default::default()
         };
-        if let Some(entry) = super::stoop_spec(b, &p, eave - b.base) {
-            let half = entry.half_w + 3.65;
-            if self.overlaps(entry.center - half, entry.center + half) {
+        if looks >> 24 & 8 != 0 {
+            // front() still cuts a flat door on a wall too short for a stoop.
+            let (center, half) = super::stoop_spec(b, &p, eave - b.base).map_or_else(
+                || (frontage::paired_entry(long), frontage::ENTRY_HALF),
+                |entry| (entry.center, entry.half_w + 3.65),
+            );
+            if self.overlaps(center - half, center + half) {
                 return None;
             }
         }
@@ -455,13 +471,19 @@ impl Segment {
         } else {
             12.
         };
-        let (x, z) = point(self.entrance.map_or(mid, |u| u as f32), 0.);
+        // A full eight-cell opening must clear both three-cell piers.
+        // Keep the shop with its ordinary layout if the point clips a pier.
+        let door = self
+            .entrance
+            .map(|u| u as f32)
+            .filter(|&u| u - lo >= 7. && hi - u >= 7.);
+        let (x, z) = point(door.unwrap_or(mid), 0.);
         if (pack.ground(x, z) - self.grade).abs() > 6 {
             return None;
         }
         // The walk is sampled at integer columns. A grid-spacing stride
         // misses peaks both at grid knots and inside diagonal patches.
-        if super::street_faces::crosses((dx * lo, dz * lo), (dx * hi, dz * hi), |x, z| {
+        if super::street_faces::crosses::<true>((dx * lo, dz * lo), (dx * hi, dz * hi), |x, z| {
             pack.ground(a[0] + x, a[1] + z) > self.grade + 6
         }) {
             return None;
@@ -473,7 +495,12 @@ impl Segment {
                     .cell(x, z)
                     .is_some_and(|i| pack.class[i] & 7 != super::ROAD)
         });
-        Some(Display { lo, hi, canopy })
+        Some(Display {
+            lo,
+            hi,
+            entrance: door.map(|u| u - lo),
+            canopy,
+        })
     }
 }
 

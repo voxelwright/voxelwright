@@ -103,7 +103,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                     }
                     p.shop = Some(Shop {
                         index: s.lo,
-                        entrance: s.entrance.map(|u| u as f32 - display.lo),
+                        entrance: display.entrance,
                         width: display.hi - display.lo,
                         u: p.along - display.lo,
                         sill: grade + 6,
@@ -114,7 +114,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             }
             // The other end of the same window can stand above a higher
             // surviving shop. Look up only sections crossing this module.
-            if let (Some(mut belt), Some(shop)) = (p.house.lintel, existing) {
+            if let Some(shop) = existing {
                 let wall = wall_edge(pack, b, p);
                 let count = sections(p.long);
                 let first = (left / shop.width).floor().max(0.) as i32;
@@ -124,11 +124,10 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                     if segments::remaining(edge, lo, lo + shop.width)
                         .is_some_and(|(a, b)| a < left + module && b > left)
                     {
-                        let grade = Shop::grade_at(pack, b, wall, i as f32, count);
-                        belt = belt.max(grade + Shop::HEIGHT);
+                        let belt = Shop::grade_at(pack, b, wall, i as f32, count) + Shop::HEIGHT;
+                        p.house.lintel = Some(p.house.lintel.map_or(belt, |h| h.max(belt)));
                     }
                 }
-                p.house.lintel = Some(belt);
             }
             if let Some(belt) = p.house.lintel {
                 p.house.bay_base = p.house.bay_base.max(belt + 1);
