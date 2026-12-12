@@ -92,13 +92,13 @@ check('drive-soak and chaos-soak both put it to their verdict', () => {
 // The real mover.ts, booted as its worker is under a fake `self` and a fake core that counts what it is asked
 // (as test/worker-recovery.mjs does), stepped at 60 frames a second of a clock this check holds.
 const asked = new Map()
-let awake = 0, now = 10_000
+let awake = 0, leaves = 0, now = 10_000
 const memory = new WebAssembly.Memory({ initial: 2 })
 const fakeCore = new Proxy({}, {
   get(_, name) {
     if (name === 'memory') return memory
     if (typeof name !== 'string' || name === 'then') return undefined
-    return () => { asked.set(name, (asked.get(name) ?? 0) + 1); return name === 'bodies_count' ? awake : name === 'edits_room' || name === 'bodies_words' ? 64 : 0 }
+    return () => { asked.set(name, (asked.get(name) ?? 0) + 1); if (name.startsWith('world_edit')) awake = leaves; return name === 'bodies_count' ? awake : name === 'edits_room' || name === 'bodies_words' ? 64 : 0 }
   },
   has: () => true,
 })
@@ -123,15 +123,15 @@ const moverLooks = async (seconds, bodies) => {
   return { whole: (asked.get('bodies_asleep_unsupported') ?? 0) - whole, some: (asked.get('bodies_asleep_unsupported_some') ?? 0) - some }
 }
 const atRest = await moverLooks(10, 0), moving = await moverLooks(2, 3), cameToRest = await moverLooks(3, 0)
-// An edit told on its own, to a world it leaves at rest and to one it leaves something to do in.
-const toldOf = async (bodies) => {
-  awake = bodies
+// An edit told on its own, to a world at rest that it leaves so, to one it leaves something to do in, and to one that moves.
+const toldOf = async (before, after) => {
+  awake = before; leaves = after
   const n = posted.length
   step({ data: { edit: new Int32Array([1, 1, 0, 1, 0, 0, 0]), after: 0, age: 1 } })
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
   return posted.slice(n)
 }
-const quietEdit = await toldOf(0), busyEdit = await toldOf(1)
+const quietEdit = await toldOf(0, 0), busyEdit = await toldOf(0, 1), movingEdit = await toldOf(2, 3)
 performance.now = realNow
 globalThis.fetch = realFetch
 WebAssembly.instantiateStreaming = realInstantiate
@@ -149,7 +149,7 @@ check('the mover asks the whole once as things come to rest, and bounded looks w
 })
 
 check('an edit that leaves the solver something to do is answered, so that a page at rest steps it; another is not', () => {
-  assert.equal(quietEdit.length, 0)
+  assert.deepEqual([quietEdit.length, movingEdit.length], [0, 0])
   assert.deepEqual(busyEdit.map((a) => [a.bodies, a.released, a.step, a.failed]), [[1, false, undefined, undefined]])
 })
 
