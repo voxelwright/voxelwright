@@ -889,6 +889,9 @@ const YARD: u8 = 6;
 const CANOPY: u8 = 8;
 /// In a pack with no outlines (a coarse one, bay/tiles.py): a building stands over this sample.
 const BUILT: u8 = 16;
+/// Only on the L0 BAY1 wire. Coarse BUILT and CANOPY are mutually exclusive.
+/// A planted tree writes this pair only where it raises the stored top.
+const PLANTED_CROWN: u8 = CANOPY | BUILT;
 /// On a PAVEMENT sample: a flight of OSM's steps (bay/street_detail.py `paths`, #364). Its ground rises steadily and is
 /// left unramped, so its 10 cm cells are level treads. (On a ROAD sample the same bit is a rail.)
 const STEPS: u8 = 64;
@@ -1911,7 +1914,13 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     let shorts = |p: &[u8]| p.chunks_exact(2).map(|w| i16::from_le_bytes([w[0], w[1]])).collect::<Vec<_>>();
     let ground = shorts(take(gw.checked_mul(gw)?.checked_mul(2)?)?);
     let top = shorts(take(top_bytes)?);
-    let class = take(samples)?.to_vec();
+    let raw_class = take(samples)?;
+    // Decode before terrain repair so an authored crown never looks built.
+    let class = if head[8] == 5 {
+        raw_class.iter().map(|&c| if c & PLANTED_CROWN == PLANTED_CROWN { c & !BUILT } else { c }).collect()
+    } else {
+        raw_class.to_vec()
+    };
     let tint = take(samples)?.to_vec();
     let mut walls: Vec<u16> = if head[15] & 1 == 1 { take(top_bytes)?.chunks_exact(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect() } else { Vec::new() };
     if is_style_c() {
@@ -2059,7 +2068,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         level_street_mounds(&mut p);
     }
     despike_roofs(&mut p.top, &p.class, tw, p.tstep);
-    clean_canopy(&mut p);
+    clean_canopy(&mut p, raw_class);
     if p.tstep > 0 {
         for i in 0..p.trunks.len() {
             let tr = p.trunks[i];
@@ -3915,13 +3924,13 @@ fn median9(mut v: [i16; 9]) -> i16 {
 /// - Despikes narrow canopy cells jumping `> 4.5 m` above their 5x5 canopy neighborhood.
 /// - Drops phantom trunks whose recorded height no longer matches the cleaned canopy, and restores
 ///   a grounded trunk at the crown peak of any large tree (`>= 9` cells, `>= 2.8 m` tall) left trunkless.
-fn clean_canopy(p: &mut Pack) {
+fn clean_canopy(p: &mut Pack, raw_class: &[u8]) {
     if p.tstep != 5 || p.tw < 5 {
         return;
     }
     let tw = p.tw as usize;
     let n = tw * tw;
-    let palms: Vec<(i32, i32)> = p.trunks.iter().filter(|t| t[3] & TRUNK_PALM != 0).map(|t| (t[0], t[1])).collect();
+    let palms: Vec<(i32, i32)> = p.trunks.iter().filter(|t| t[3] & (TRUNK_PALM | TRUNK_PLANTED) == TRUNK_PALM).map(|t| (t[0], t[1])).collect();
     let near_tagged_palm = |p: &Pack, i: usize, j: usize| -> bool {
         if palms.is_empty() {
             return false;
@@ -3930,8 +3939,11 @@ fn clean_canopy(p: &mut Pack) {
         let z = p.tz0 + j as i32 * p.tstep + 2;
         palms.iter().any(|&(px, pz)| (x - px).abs() <= 25 && (z - pz).abs() <= 25)
     };
-    let is_real_canopy = |cls: u8, t: i16| {
-        t != NONE && cls & CANOPY != 0 && matches!(cls & 7, ROAD | PAVEMENT | GRASS_HERE)
+    // Keep planted crowns out of the survey flood, despiking, and measured
+    // trunk support. They cannot connect or rescue neighbouring lidar noise.
+    let is_survey = |p: &Pack, k: usize| {
+        p.top[k] != NONE && p.class[k] & CANOPY != 0 && matches!(p.class[k] & 7, ROAD | PAVEMENT | GRASS_HERE)
+            && raw_class[k] & PLANTED_CROWN != PLANTED_CROWN
     };
     let cell_ground = |p: &Pack, i: usize, j: usize| -> i32 {
         let x = p.tx0 + i as i32 * p.tstep + 2;
@@ -3954,40 +3966,14 @@ fn clean_canopy(p: &mut Pack) {
     sc.updates.clear();
     let CanopyScratch { visited, queue, canopy_cells, large_data, large_ranges, updates } = &mut *sc;
     let visited = &mut visited[..n];
-    // Yard canopy is excluded from the lidar flood. Mark the rest of a
-    // planted crown before that split can turn its fringe into a stray
-    // spike. Reuse the visit byte so the tile needs no second mask.
-    const SEEN: u8 = 1;
-    const SUPPORTED: u8 = 2;
-    for &[x, z, peak, flags] in &p.trunks {
-        if flags & (TRUNK_PLANTED | TRUNK_PALM) != TRUNK_PLANTED {
-            continue;
-        }
-        let r = ((flags >> 8) & 255).min(REACH);
-        let base = p.ground(x, z);
-        if r == 0 || peak < base + 28 || p.surface(x, z).0 & 7 == ROAD { continue; }
-        let cx = (x - p.tx0).div_euclid(5);
-        let cz = (z - p.tz0).div_euclid(5);
-        for j in (cz - r/5).max(0)..=(cz + r/5).min(p.tw - 1) {
-            for i in (cx - r/5).max(0)..=(cx + r/5).min(p.tw - 1) {
-                let k = j as usize * tw + i as usize;
-                let t = p.top[k] as i32;
-                if ((i-cx).pow(2) + (j-cz).pow(2)) * 25 <= r*r
-                    && t >= base + 28 && t <= peak && is_real_canopy(p.class[k], p.top[k])
-                {
-                    visited[k] |= SUPPORTED;
-                }
-            }
-        }
-    }
     for j in 0..tw {
         let row = j * tw;
         for i in 0..tw {
             let start = row + i;
-            if visited[start] & SEEN != 0 || !is_real_canopy(p.class[start], p.top[start]) {
+            if visited[start] != 0 || !is_survey(p, start) {
                 continue;
             }
-            visited[start] |= SEEN;
+            visited[start] = 1;
             queue.clear();
             queue.push(pack_xy(i, j));
             let mut head = 0usize;
@@ -3997,29 +3983,29 @@ fn clean_canopy(p: &mut Pack) {
                 head += 1;
                 if cx > 0 {
                     let nk = k - 1;
-                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] |= SEEN;
+                    if visited[nk] == 0 && is_survey(p, nk) {
+                        visited[nk] = 1;
                         queue.push(pack_xy(cx - 1, cy));
                     }
                 }
                 if cx + 1 < tw {
                     let nk = k + 1;
-                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] |= SEEN;
+                    if visited[nk] == 0 && is_survey(p, nk) {
+                        visited[nk] = 1;
                         queue.push(pack_xy(cx + 1, cy));
                     }
                 }
                 if cy > 0 {
                     let nk = k - tw;
-                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] |= SEEN;
+                    if visited[nk] == 0 && is_survey(p, nk) {
+                        visited[nk] = 1;
                         queue.push(pack_xy(cx, cy - 1));
                     }
                 }
                 if cy + 1 < tw {
                     let nk = k + tw;
-                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] |= SEEN;
+                    if visited[nk] == 0 && is_survey(p, nk) {
+                        visited[nk] = 1;
                         queue.push(pack_xy(cx, cy + 1));
                     }
                 }
@@ -4044,7 +4030,6 @@ fn clean_canopy(p: &mut Pack) {
                     for &pk in queue.iter() {
                         let (cx, cy) = unpack_xy(pk);
                         let k = cy * tw + cx;
-                        if visited[k] & SUPPORTED != 0 { continue; }
                         p.class[k] &= !CANOPY;
                         p.top[k] = NONE;
                     }
@@ -4067,7 +4052,7 @@ fn clean_canopy(p: &mut Pack) {
     // Stop scanning a cell's 5x5 window as soon as peers reaches 6 (the cell is never modified once peers >= 6).
     for &pk in canopy_cells.iter() {
         let (i, j) = unpack_xy(pk);
-        if visited[j * tw + i] & SUPPORTED != 0 || near_tagged_palm(p, i, j) {
+        if near_tagged_palm(p, i, j) {
             continue;
         }
         let k = j * tw + i;
@@ -4083,7 +4068,7 @@ fn clean_canopy(p: &mut Pack) {
             for nx in x0..=x1 {
                 let nk = row + nx;
                 let tv = p.top[nk];
-                if !is_real_canopy(p.class[nk], tv) {
+                if !is_survey(p, nk) {
                     continue;
                 }
                 if (tv as i32) >= peer_min {
@@ -4128,8 +4113,13 @@ fn clean_canopy(p: &mut Pack) {
         let (ci, cj) = (ci as usize, cj as usize);
         // Yard returns by themselves may be parts of roofs. Count them only as
         // support for an explicit planting. A nearby species match is insufficient.
-        let supports = |k: usize| is_real_canopy(p.class[k], p.top[k])
-            || (tr[3] & TRUNK_PLANTED != 0 && p.class[k] & (CANOPY | 7) == CANOPY | YARD && p.top[k] != NONE);
+        let supports = |k: usize| {
+            if tr[3] & TRUNK_PLANTED == 0 {
+                return is_survey(p, k);
+            }
+            p.top[k] != NONE && p.class[k] & CANOPY != 0
+                && matches!(p.class[k] & 7, ROAD | PAVEMENT | GRASS_HERE | YARD)
+        };
         let need_canopy = if tr[3] & TRUNK_PALM != 0 { 1 } else { 4 };
         let mut near_canopy = 0usize;
         'near: for ny in cj.saturating_sub(3)..=(cj + 3).min(tw - 1) {
@@ -4171,7 +4161,7 @@ fn clean_canopy(p: &mut Pack) {
         for &pk in comp {
             let (cx, cy) = unpack_xy(pk);
             let k = cy * tw + cx;
-            if !is_real_canopy(p.class[k], p.top[k]) {
+            if !is_survey(p, k) {
                 continue;
             }
             live += 1;
@@ -16225,6 +16215,35 @@ mod tests {
     }
 
     #[test]
+    fn a_planted_fringe_neither_preserves_survey_noise_nor_supports_a_measured_stem() {
+        let placed = [162, 162, 190, 2 | (36 << 8) | TRUNK_PLANTED | TRUNK_SPECIES_KNOWN];
+        let measured = [192, 162, 180, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+        let mut bytes = palm_test_pack(&[placed, measured], 0);
+        let tops = 64 + 41 * 41 * 2;
+        let classes = tops + 80 * 80 * 2;
+        for cls in &mut bytes[classes..classes + 80 * 80] {
+            *cls = (*cls & CANOPY) | YARD;
+        }
+        let root = 32 * 80 + 38;
+        bytes[classes + root] = YARD;
+        bytes[tops + 2*root..tops + 2*root + 2].copy_from_slice(&NONE.to_le_bytes());
+        // Four planted grass samples beside four lower, unplanted grass
+        // samples within the same radius. Only the latter enter lidar cleanup.
+        for j in 30..34 {
+            bytes[classes + j*80 + 36] = GRASS_HERE | PLANTED_CROWN;
+            bytes[classes + j*80 + 37] = GRASS_HERE | CANOPY;
+        }
+        let p = read(&bytes).unwrap();
+        assert_eq!(p.trunks, vec![placed]);
+        for j in 30..34 {
+            assert_eq!(p.top[j*80 + 36], 180);
+            assert_eq!(p.class[j*80 + 36], GRASS_HERE | CANOPY);
+            assert_eq!(p.top[j*80 + 37], NONE);
+        }
+        assert_eq!(p.trunk(192, 162).unwrap().1, placed);
+    }
+
+    #[test]
     fn planted_yard_crown_crosses_a_single_grass_return_but_lidar_noise_does_not() {
         let tr = [162, 162, 190, 2 | (36 << 8) | TRUNK_PLANTED | TRUNK_SPECIES_KNOWN | (1 << 19)];
         let mut bytes = palm_test_pack(&[tr], 0);
@@ -16239,6 +16258,7 @@ mod tests {
             bytes[classes + k] = GRASS_HERE | CANOPY;
             bytes[tops + 2*k..tops + 2*k + 2].copy_from_slice(&190_i16.to_le_bytes());
         }
+        bytes[classes + edge] = GRASS_HERE | PLANTED_CROWN;
         let p = read(&bytes).unwrap();
         assert_eq!(p.top[stray], NONE);
         assert_eq!(p.top[edge], 190);

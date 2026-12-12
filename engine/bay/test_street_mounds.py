@@ -95,6 +95,32 @@ class PlantTests(unittest.TestCase):
         self.assertFalse(sq.trunks)
         self.assertFalse((sq.cls & 8).any())
 
+    def test_palms_require_a_nearby_supporting_surface_before_writing(self):
+        for form in ("fan", "feather"):
+            sq = SyntheticSquare()
+            sq.cls.fill(7)  # ROCK
+            sq.cls[100, 104] = 6  # outside the loader's three-sample search
+            before = sq.cls.copy()
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, form))
+            np.testing.assert_array_equal(sq.cls, before)
+            self.assertTrue((sq.top == -32768).all() and not sq.tint.any() and not sq.trunks)
+            sq.cls[100, 103] = 6
+            # At the very edge of a narrow 30 m crown the only yard
+            # sample is more than 4.5 m below the peak.
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, form, height_m=30, radius_m=1.5))
+            self.assertFalse(sq.trunks or (sq.cls & 8).any())
+            self.assertTrue(street_detail.plant(sq, 520502, 670502, form))
+            self.assertEqual(len(sq.trunks), 1)
+
+    def test_crown_marks_only_written_samples_and_allows_overlapping_roots(self):
+        sq = SyntheticSquare()
+        sq.cls[100, 102] = 2 | 8
+        sq.top[100, 102] = 400  # taller survey return inside the planting radius
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "plane"))
+        self.assertEqual(sq.cls[100, 102], 2 | 8)
+        self.assertEqual(sq.cls[100, 100], 6 | 8 | 16)
+        self.assertTrue(street_detail.plant(sq, 520507, 670502, "cypress"))
+
     def test_grid_offsets_do_not_wrap_the_root_to_the_opposite_edge(self):
         sq = SyntheticSquare()
         sq.h[6] += 10

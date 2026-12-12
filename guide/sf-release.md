@@ -155,12 +155,12 @@ The body follows at byte 64, in this order:
 | --- | --- | --- |
 | ground | `gw²` × `i16` | Ground height, cells |
 | top | `tw²` × `i16` | Height of what stands (a roof, a crown). `-32768` means nothing stands there. |
-| class | `tw²` × `u8` | What the ground is. Low three bits: 0 road, 1 pavement, 2 grass, 5 water, 6 yard. 8: leaves overhead. 16: a building stands here (coarse packs). On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing, 64 a flight of steps (drawn unramped in level treads of two cells, 20 cm, where steps lie all round and no road within a metre; nothing short grows on it) and 128 a kerb. |
+| class | `tw²` × `u8` | The low three bits identify road (0), pavement (1), grass (2), earth (3), sand (4), water (5), yard (6) or rock (7). Flag 8 means canopy. In coarse packs flag 16 means a building. On a half-metre grid, flags 8 and 16 together mark a canopy sample raised by a planted tree. The loader strips flag 16 before terrain repair and excludes those samples from survey cleanup. On a road 32 is paint and 64 a rail; on pavement 32 is a flush crossing, 64 a flight of steps (drawn unramped in level treads of two cells, 20 cm, where steps lie all round and no road within a metre; nothing short grows on it) and 128 a kerb. |
 | tint | `tw²` × `u8` | A palette colour for the top |
 | walls | `tw²` × `u16` | Only with flag bit 0: the wall kind over each sample, in coarse packs |
 | buildings | count × 6 `int32` | First vertex, vertex count, wall kind, trim kind (bits 16 and up carry what photographs showed of the walls, `Evidence` in `bay.rs`), style bits, base height |
 | vertices | count × 3 `int32` | x, z, and flags for the side starting here: 1 open air, 2 street, 4 ends a ring, 128 an eave height in bits 8 to 23, facade cues in bits 24 to 29 |
-| trunks | count × 4 `int32` | x, z, crown top, thickness |
+| trunks | count × 4 `int32` | x, z, crown top, packed trunk word. Bits 0–7 give trunk radius and 8–15 give crown radius in cells. Bit 16 marks palms, 17 a known form, 18 a fan palm, 19–21 the broadleaf form and 22 an explicitly planted tree. |
 
 The building's style word packs cells per storey (bits 0 to 7), cells per bay (8 to 15), a home flag (16), a special form (17 and 18: 1 Coit Tower, 2 the Transamerica Pyramid, 3 a tall lobby or arcade), a triple-storey flag (19), the ground floor's use (20 to 22) and a seed (24 to 31).
 

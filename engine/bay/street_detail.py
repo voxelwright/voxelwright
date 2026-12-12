@@ -16,7 +16,7 @@ from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, encode
 from street_detail_sources import palm_kind
-from earth import metre_ground, style
+from earth import BUILT, CANOPY, metre_ground, style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
 from street_graph import cells
@@ -1589,6 +1589,9 @@ def inland_water(sq, detail, stats):
 TRUNK_PALM = 1 << 16  # species bit: palm tree (0 = broadleaf/untagged, core bay.rs `TRUNK_PALM`)
 TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy fallback on confirmed broadleaf
 TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
+# At full resolution buildings use outlines. Bit 16 paired with CANOPY
+# marks a tree sample written by plant(). Coarse tiles rebuild this byte.
+PLANTED_CROWN = CANOPY | BUILT
 TRUNK_PLANTED = 1 << 22  # authored by plant(), never inferred by an inventory match
 
 
@@ -1663,7 +1666,7 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     if buildings is None:
         buildings = planting_obstacles(sq)
     surface = int(sq.cls[j, i])
-    if buildings[j, i] or (surface & 7) in (0, 5) or surface & 16 or (surface & 7 == 1 and surface & STEPS):
+    if buildings[j, i] or (surface & 7) in (0, 5) or (surface & PLANTED_CROWN) == BUILT or (surface & 7 == 1 and surface & STEPS):
         return False
     base = metre_ground(sq.ground, x - h[6], z - h[7])
     if base is None or base <= -20:
@@ -1697,7 +1700,17 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     # or fewer. Yard returns do not join the street component.
     if not patch:
         return False
-    if not bits & TRUNK_PALM:
+    if bits & TRUNK_PALM:
+        # A palm needs one nearby sample that survives cleanup, no more
+        # than 4.5 m below its peak. A taller survey spike may disappear.
+        if not any(
+            abs(u-i) <= 3 and abs(v-j) <= 3 and sq.cls[v, u] & 7 in (0, 1, 2, 6)
+            and samples[u, v] >= base + tall - 45
+            and (samples[u, v] > sq.top[v, u] or sq.cls[v, u] & PLANTED_CROWN == PLANTED_CROWN)
+            for u, v in patch
+        ):
+            return False
+    else:
         # A tall tree needs a cluster around its leader, not just a long
         # one-sample strip. Match the six peers in clean_canopy's 5x5 window.
         if stem and tall > 60 and sum(
@@ -1720,7 +1733,7 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
             return False
     for u, v in patch:
         if samples[u, v] > sq.top[v, u]:
-            sq.cls[v, u] |= 8
+            sq.cls[v, u] |= PLANTED_CROWN if stem else CANOPY
             sq.top[v, u] = samples[u, v]
             if not stem:
                 sq.tint[v, u] = SHRUB_TINT
