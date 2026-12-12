@@ -24,6 +24,7 @@ import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cos
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
+import { weaponHasScope } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { loading } from '../loading.ts'
@@ -1217,13 +1218,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           getDriveEnergy(),
           getDriveDrift(),
           fxNow,
-          fxNow ? to.depth : null,
+          fxNow || ph?.me.scoped ? to.depth : null,
           portalMask,
           glowLook,
           march.day,
           worldRate,
           shown.low,
           glowRcasSharp,
+          ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
         )
         // The hardware UI reads this frame's HDR picture and draws over the tone-mapped one, after the DOM is measured.
         const hwUi = getHwUi?.()

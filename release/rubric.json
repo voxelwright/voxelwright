@@ -202,8 +202,8 @@
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
         { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
-        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
-        { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
+        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed and knees bend smoothly over uneven pavement and curbs. Weight shifts naturally through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
+        { "id": "chars-car-motion", "text": "Face the driver’s door and pull with the left hand. Keep the handle ahead of the left shoulder, the head up and the free arm relaxed. The body clears the glass and trim and the feet carry weight through entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
       "signoffs": []
     },
@@ -217,6 +217,8 @@
       "gates": [
         "node engine/test/combat-tools.mjs",
         "node engine/test/combat-aim-rig.mjs",
+        "node engine/test/character-motion.mjs",
+        "node engine/test/postfx-themes.mjs",
         "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
@@ -228,7 +230,7 @@
       ],
       "subchecks": [
         { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
-        { "id": "combat-aim", "text": "Free orbit and white dot in carry, crosshair on shots and held aim, one closer view or adjustable scope on mouse and controller", "done": false },
+        { "id": "combat-aim", "text": "Natural carry with free orbit and a white dot, crosshair on shots, two shoulder zoom levels with the character visible, and adjustable dedicated scopes with clear centers and optical edge effects on mouse and controller", "done": false },
         { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
         { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
       ],
