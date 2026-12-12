@@ -122,7 +122,7 @@ fn shopFinish(i: Out) -> vec3f {
   if (mat >= 6.0) {
     let canvas = array<vec3f,6>(vec3f(0.78,0.032,0.062), vec3f(0.024,0.31,0.25), vec3f(0.75,0.145,0.038),
       vec3f(0.075,0.195,0.46), vec3f(0.54,0.026,0.064), vec3f(0.035,0.30,0.16))[pattern];
-    let bands = 2.0 * round((w - 2.0) / 7.0) + 1.0;
+    let bands = 2.0 * round(w / 7.0);
     let s = uv.x * bands;
     let fold = abs(fract(s) - 0.5);
     let striped = pattern != 1u && pattern != 4u;
@@ -136,7 +136,8 @@ fn shopFinish(i: Out) -> vec3f {
       if (uv.y > 1.0 - uv.x * (3.0 / 5.88)) { discard; }
       fabric = canvas * 0.56;
     } else if (mat == 7.0) {
-      let bottom = fold * fold * 0.64;
+      // A straight piped hem for plain canvas, a scallop for stripes.
+      let bottom = select(0.035,fold * fold * 0.64,striped);
       if (uv.y < bottom) { discard; }
       if (uv.y - bottom < 0.075 || uv.y > 0.96) { fabric = cream * 0.78; }
       factor *= 0.89 + 0.18 * uv.y;

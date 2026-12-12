@@ -10,7 +10,7 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
   let day = u.day;
   let night = 1.0 - day;
   let sun = max(0.0, dot(i.norm,u.sun));
-  let sky = mix(vec3f(0.50,0.50,0.55), vec3f(0.75,0.76,0.78), day);
+  let sky = mix(vec3f(0.32,0.35,0.42), vec3f(0.75,0.76,0.78), day);
   let trim = mix(vec3f(1.0,0.90,0.74), vec3f(0.84,0.91,0.93), (seed%4.0)*0.24) *
     (sky + day * sun * vec3f(0.94,0.78,0.54) * (1.0-u.dull*0.72));
   let edge = min(uv.x,1.0-uv.x);
@@ -18,6 +18,19 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
   let v = uv.y;
   let y = v * height;
   let dark = trim * vec3f(0.25,0.26,0.3);
+  if (mat == 26.0) {
+    // Full-height boards under the cornice. A small bevel catches the
+    // light between the facets, and siding courses follow the local datum.
+    let top = (1.0 - v) * w;
+    let bevel = smoothstep(0.015,0.037,edge) - smoothstep(0.038,0.048,edge);
+    let corner = select(1.0,0.60 + 0.55*bevel,edge<0.052);
+    let course = top / 2.2;
+    let board = 0.953 + 0.059 * shopHash(floor(course)) + 0.035 * fract(course);
+    let occlusion = (0.45+0.55*smoothstep(1.3,7.3,top)) * (0.65+0.35*smoothstep(0.0,4.0,v*w));
+    let bounce = 0.88 + 0.18*i.norm.z - 0.14*i.norm.x;
+    let light = vec3f(0.20,0.24,0.33)*night + day*(bounce+sun*0.87);
+    return i.uvRect.yzw * light * occlusion * board * corner;
+  }
   if (mat == 25.0) {
     // Panelled carriage door, clerestory lights and a recessed handle.
     let teak = mix(vec3f(0.37,0.095,0.037),vec3f(0.048,0.161,0.185),seed%2.0) *
@@ -97,12 +110,12 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
     return trim * tone;
   }
   if (mat == 16.0) {
-    // Apron moulding frames the house paint on the spandrel.
-    let border = min(side, min(v,1.0-v)*4.75);
-    if (border > 1.05) { discard; }
-    let bevel = select(0.75,0.38,v>0.5);
-    let tone = select(bevel,0.93,border < 0.38 || (border>0.75 && border<0.9));
-    return trim * tone;
+    // A recessed field of the same paint, with a fine shadow at the
+    // top and sides. The reveal faces the sky at the bottom.
+    let border = min(side,min(v,1.0-v)*4.56);
+    if (border > 0.71) { discard; }
+    let lip = v < 0.16 || (border < 0.14 && v < 0.8);
+    return trim * select(select(0.16,0.38,border<0.27),0.72,lip);
   }
   if (mat == 18.0) {
     let ridges = fract(uv.x * 4.0);
@@ -124,7 +137,7 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
     return teak * select(select(0.50,1.6,panel>0.58),0.97,panel>0.74);
   }
   // Mortised frame, recessed stop and the meeting rail of the two sashes.
-  let casing = select(min(1.34, w * 0.114),0.94,mat == 11.0);
+  let casing = select(min(1.34, w * 0.114),0.78,mat == 11.0);
   let border = min(side, min(y,height-y));
   if (border < casing) {
     let moulding = select(0.75,1.03,border > 0.25 && border < casing - 0.34);

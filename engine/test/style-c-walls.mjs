@@ -147,11 +147,11 @@ function readPng(file) {
 }
 
 // Daytime Grant at 12:30. Trace the pitched row of canvas across the
-// near join. A broken return used to show the dark frame between colours.
+// near join. Both sections should share one striped fabric.
 function checkGrant(file) {
   const { w, h, data, ch } = readPng(file)
   if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
-  let gap = 0, run = 0, orange = 0, blue = 0
+  let gap = 0, run = 0, orange = 0, blue = 0, cream = 0
   for (let x = Math.round(w * 0.07); x < w * 0.129; x++) {
     const y = Math.round(h * 0.483 + (x - w * 0.07) * 0.11)
     const i = (y * w + x) * ch
@@ -159,6 +159,7 @@ function checkGrant(file) {
     run = r + g + b < 180 ? run + 1 : 0
     gap = Math.max(gap, run)
     if (r > b + 70) orange++
+    if (r > 150 && g > 140 && b > 100) cream++
     if (b > r + 70) blue++
   }
   let sky = 0, tower = 0
@@ -169,8 +170,9 @@ function checkGrant(file) {
       if (data[i] > data[i+2]+50) tower++
     }
   }
-  console.log(`Grant canopy gap: ${gap}px, wall painting: ${sky} blue and ${tower} red pixels`)
-  if (gap > w / 500 || Math.min(orange, blue) < w * 0.01) throw Error('The two awning hems do not meet')
+  console.log(`Grant canopy gap: ${gap}px, mismatched fabric: ${Math.min(orange,blue)}px, wall painting: ${sky} blue and ${tower} red pixels`)
+  if (Math.min(orange, blue) > w / 500) throw Error('Canopy colour changes in the middle of the shop')
+  if (gap > w / 500 || Math.min(cream, Math.max(orange, blue)) < w * 0.01) throw Error('The two awning hems do not meet')
   if (Math.min(sky, tower) < w * h * 0.00005) throw Error('Missing bridge painting above the Grant roofline')
 }
 

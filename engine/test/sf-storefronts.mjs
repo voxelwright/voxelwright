@@ -189,6 +189,13 @@ if (styleC) {
   const cover = closed.filter(q => q[3] === -6)
   assert.equal(cover.length, 1)
   assert.ok(Math.hypot(cover[0][4], cover[0][6]) * 2 >= run[RUN.width] - 2.01)
+  const joined = []
+  for (let i = 0; i < all.length; i += 20) {
+    if (all[i+3] !== -6 || Math.hypot(all[i]-run[0], all[i+2]-run[2]) > run[RUN.width]+2) continue
+    if (all[i+12]*run[RUN.nx]+all[i+14]*run[RUN.nz] > 0.99) joined.push(all[i+17])
+  }
+  assert.equal(joined.length, 2)
+  assert.equal(joined[0], joined[1], 'canvas changes colour mid-frontage')
   const lining = closed.find(q => q[3] === -22)
   assert.ok(lining && Math.hypot(lining[4], lining[6]) * 2 >= run[RUN.width] - 0.01,
     'a gap below the canopy exposes its ends from the sidewalk')
@@ -249,6 +256,24 @@ if (styleC) {
     }
     return hit
   }
+  // Three faces from the support to the crown, with narrower sashes
+  // and unbroken painted posts between them on every storey.
+  const tower = closePanels(street, 26, 510764, 659860, 16)
+  assert.equal(tower.length, 3, 'missing continuous bay cheeks or centre')
+  const lights = closePanels(street, 11, 510764, 659860, 16)
+  assert.equal(lights.length, 9)
+  const aprons = closePanels(street, 16, 510764, 659860, 16)
+  assert.equal(aprons.length, lights.length, 'an upper apron extends across the sashes below')
+  for (const apron of aprons) assert.ok(apron[9] < 3, 'the recessed panel exceeds the sill height')
+  for (const panel of tower) {
+    assert.ok(panel[1]-panel[9] <= 879 && panel[1]+panel[9] >= 963, 'paint stops between storeys')
+    const sashes = lights.filter(q => q[12]*panel[12]+q[14]*panel[14] > 0.99)
+    assert.equal(sashes.length, 3)
+    for (const q of sashes) {
+      assert.ok(Math.hypot(q[4], q[6]) + 1.4 < Math.hypot(panel[4], panel[6]), 'painted posts lost beside glass')
+    }
+  }
+  assert.equal(closePanels(street, 13, 510764, 659860, 17).length, 3, 'crown must wrap all three bay faces')
   // The downhill basement used to punch a door through the base with
   // barely two visible cells above grade. It is too short to be a doorway.
   assert.ok(closePanels(street, 24, 510759, 659746, 40).some(q =>

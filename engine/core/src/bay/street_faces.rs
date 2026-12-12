@@ -111,21 +111,29 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             };
             let low = grade(0.5 / count);
             let high = grade(1.0 - 0.5 / count);
+            // Keep a common canvas across a continuous head. Only a step
+            // down the hill can start a different fabric on the same edge.
+            let mut canvas = b.seed + 11 * (count as u32 / 2);
+            let mut previous = None;
             for k in 0..count as i32 {
                 let t = (k as f32 + 0.5) / count;
                 let x = a[0] as f32 + dx * t;
                 let z = a[1] as f32 + dz * t;
-                if (x - eye[0] as f32).powi(2) + (z - eye[1] as f32).powi(2)
-                    > (RADIUS * RADIUS) as f32
-                {
-                    continue;
-                }
                 let local_grade = grade(t);
                 let g = if (high - low).abs() <= 4 {
                     ((high + low + 1) / 2).clamp(local_grade - 1, local_grade + 2)
                 } else {
                     local_grade
                 };
+                if previous.is_some_and(|y: i32| (g - y).abs() >= 2) {
+                    canvas = b.seed + 11 * k as u32;
+                }
+                previous = Some(g);
+                if (x - eye[0] as f32).powi(2) + (z - eye[1] as f32).powi(2)
+                    > (RADIUS * RADIUS) as f32
+                {
+                    continue;
+                }
                 if b.eave_med > b.base && b.eave_med < g + 40 {
                     continue;
                 }
@@ -153,7 +161,7 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                     edited: 0.0,
                     form: 0.0,
                     height: 39.0,
-                    glass: 0.0,
+                    glass: canvas as f32,
                 });
             }
         }
@@ -223,7 +231,12 @@ pub extern "C" fn bay_street_faces(x: i32, z: i32) -> *const StreetFace {
                     let dz = row.nx.abs() * row.width * 0.5 + row.nz.abs() * 12.0;
                     let low = [
                         (row.x - dx) as i32,
-                        row.ground as i32 - if row.form == 11.0 { 6 } else { 1 },
+                        row.ground as i32
+                            - if row.form == 11.0 {
+                                (row.canopy as i32).max(9)
+                            } else {
+                                1
+                            },
                         (row.z - dz) as i32,
                     ];
                     let high = [
@@ -587,6 +600,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             let base = p
                 .shop
                 .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
+            let mut clad = false;
             for floor in 0..=top / b.storey {
                 let bottom = floor * b.storey;
                 let up = bottom + b.storey - 6;
@@ -618,31 +632,63 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                         continue;
                     }
                     let (span, flat, projection) = frontage::profile(half);
-                    let win = StreetFace {
-                        ground: (b.base + sill) as f32,
-                        height: (head - sill) as f32,
-                        form: 11.0,
-                        ..sash
+                    // The three painted faces run uninterrupted from the
+                    // support to the eaves. Keep each sash as a separate
+                    // opening so that it retains its own light and damage.
+                    let mut facet = |plane: StreetFace, side: f32| {
+                        if !clad {
+                            out.push(StreetFace {
+                                form: 26.0,
+                                ground: (b.base + base) as f32,
+                                height: (top - base) as f32,
+                                canopy: side,
+                                glass: (frontage::paint(b, &p) >> 8) as f32,
+                                ..plane
+                            });
+                        }
+                        // Leave room for the return of the roof soffit.
+                        let inset = if head >= top - 7 && head - sill >= 13 {
+                            2
+                        } else {
+                            0
+                        };
+                        // Only the first sash can have a tall blind apron
+                        // above a shop. Later aprons end at their own floor.
+                        let apron = sill - if clad { bottom } else { base };
+                        out.push(StreetFace {
+                            ground: (b.base + sill) as f32,
+                            height: (head - sill - inset) as f32,
+                            form: 11.0,
+                            canopy: apron as f32,
+                            ..plane
+                        });
                     };
-                    out.push(StreetFace {
-                        x: x + nx * projection,
-                        z: z + nz * projection,
-                        width: flat * 2.0,
-                        ..win
-                    });
+                    facet(
+                        StreetFace {
+                            x: x + nx * projection,
+                            z: z + nz * projection,
+                            width: flat * 2.0,
+                            ..sash
+                        },
+                        0.0,
+                    );
                     for s in [-1.0, 1.0] {
                         let u = s * (span + flat) * 0.5;
                         let depth = projection - (span - flat) * 0.5;
                         let k = std::f32::consts::FRAC_1_SQRT_2;
-                        out.push(StreetFace {
-                            x: x + dx * u + nx * depth,
-                            z: z + dz * u + nz * depth,
-                            nx: (nx + dx * s) * k,
-                            nz: (nz + dz * s) * k,
-                            width: (span - flat) / k,
-                            ..win
-                        });
+                        facet(
+                            StreetFace {
+                                x: x + dx * u + nx * depth,
+                                z: z + dz * u + nz * depth,
+                                nx: (nx + dx * s) * k,
+                                nz: (nz + dz * s) * k,
+                                width: (span - flat) / k,
+                                ..sash
+                            },
+                            -s * sign,
+                        );
                     }
+                    clad = true;
                     continue;
                 }
                 let sill = bottom + wb.eff_foot;

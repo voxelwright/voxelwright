@@ -1,11 +1,13 @@
 // Fine street-facing planes for the fitted shop bays returned by the Bay core.
 // They share the sign pass's depth, previous camera, instance buffer and fade.
 import { entranceCorridor, footprintsMeet, type Footprint } from './storefront-layout.ts'
+import { palette } from './palette.ts'
 import { signFits } from './sign-slots.ts'
 import type { SignSpec } from './storefront-signs.ts'
 import type { NeighborhoodLand } from './neighborhood.ts'
 import type { WalkInPlacement } from './walkin-interiors.ts'
 
+const paint = palette()
 export const RUN_FLOATS = 12
 export const RUN = { x: 0, ground: 1, z: 2, width: 3, nx: 4, nz: 5, seed: 6, canopy: 7, edited: 8, form: 9, height: 10, glass: 11 }
 export const MAX_PANELS = 5600
@@ -57,14 +59,39 @@ export function shopJoinery(
       }
     }
     if (form) {
-      const apron = form === 11 ? 8.05 : 1.45
+      const apron = form === 11 ? Math.max(8.3, canopy) : 1.45
       if (walkIn && y - apron < floor + 24) continue
       const glass = runs[i + RUN.glass]
       const face = (mat: number, u: number, low: number, high: number, depth: number, half: number, slope = 0) => {
         panels.push(wallX(u, depth), y + (low + high) / 2, wallZ(u, depth), -mat, rx * half, 0, rz * half, 1,
-          nx * slope, (high - low) / 2, nz * slope, 0, nx, 0, nz, 570, width, seed, height, glass)
+          nx * slope, (high - low) / 2, nz * slope, 0, nx, 0, nz, 570)
+        if (mat === 26) {
+          // Linear RGB of the actual wall, including changes of house
+          // paint along a row where the original colour was guessed.
+          const ci = (glass || 4) * 4
+          panels.push(height, paint[ci], paint[ci+1], paint[ci+2])
+        } else {
+          panels.push(width, seed, height, glass)
+        }
       }
-      if (form === 25) {
+      if (form === 26) {
+        // A single full-height body on each of the three wall planes.
+        // The intersections of adjacent offsets advance by tan(22.5°).
+        // Extend the outside ends of the two cheeks into the main wall.
+        const wrap = (mat: number, lo: number, hi: number, depth: number, slope = 0) => {
+          const lip = (depth + slope) * (Math.SQRT2 - 1) + 0.10
+          const tail = mat === 26 ? 4.25 : 0.2
+          const l = canopy < 0 ? tail : lip, r = canopy > 0 ? tail : lip
+          face(mat, (r - l) * 0.5, lo, hi, depth, h + (l + r) * 0.5, slope)
+        }
+        wrap(26, 0.45, height - 4, 2.16)
+        wrap(15, 0, 1.65, 2.95)
+        wrap(14, 0, 0, 1.22, 1.73)
+        wrap(13, height - 5.7, height + 0.1, 4.25)
+        wrap(14, height - 5.7, height - 5.7, 2.97, 1.28)
+        wrap(15, height - 0.75, height + 2.3, 5.55)
+        wrap(14, height - 0.75, height - 0.75, 4.88, 0.67)
+      } else if (form === 25) {
         face(25, 0, -2.5, height, 1.23, h)
         face(15, 0, height - 0.4, height + 1.2, 2.2, h + 0.55)
         face(14, 0, height - 0.4, height - 0.4, 1.65, h + 0.55, 0.55)
@@ -113,21 +140,28 @@ export function shopJoinery(
         }
         face(15, 0, height - 0.6, height + 2.55, 6.6, h + 3.65)
         face(14, 0, height - 0.6, height - 0.6, 3.1, h + 2.8, 3.6)
+      } else if (form === 11) {
+        const frame = 0.79 * h
+        face(11, 0, -0.42, height + 0.21, 2.43, frame)
+        face(12, 0, -1.31, 0.02, 3.13, frame + 0.4)
+        face(15, 0, height - 0.13, height + 0.96, 2.89, frame + 0.36)
+        if (canopy >= 7) {
+          face(16, 0, -6.28, -1.72, 2.39, frame)
+          face(15, 0, -8.3, -5.87, 3.15, h + 1.4)
+          face(14, 0, -8.3, -8.3, 2.52, h + 1.4, 0.63)
+          if (canopy > 18) {
+            // Above a high shop head the first full sash may be a storey
+            // away. Break up the blind apron with recessed wood panels.
+            face(16, 0, 3.0 - canopy, -10.2, 2.39, frame)
+          }
+        }
       } else {
-        const bay = form === 11
-        face(form, 0, -0.6, height + 0.75, bay ? 1.25 : 1.22, h + (bay ? 0.43 : 0.3))
-        face(12, 0, -1.45, 0.04, bay ? 2.12 : 2.15, h + 0.96)
-        face(15, 0, height - 0.14, height + 1.54, bay ? 2.18 : 2.05, h + 1.0)
-        // A closed underside hides the stepped voxels behind each sill.
-        const close = distance(i) < 350 * 350
-        if (close) {
+        face(form, 0, -0.6, height + 0.75, 1.22, h + 0.3)
+        face(12, 0, -1.45, 0.04, 2.15, h + 0.96)
+        face(15, 0, height - 0.14, height + 1.54, 2.05, h + 1.0)
+        if (distance(i) < 350 * 350) {
           face(14, 0, -1.45, -1.45, 0.94, h + 0.96, 1.22)
           face(14, 0, height - 0.14, height - 0.14, 0.94, h + 1.00, 1.22)
-        }
-        if (bay) {
-          face(16, 0, -6.2, -1.45, 1.23, h + 0.5)
-          face(15, 0, -8.05, -6.2, 1.99, h + 0.9)
-        } else if (close) {
           // Return the two sides of the casing into the actual opening.
           for (const s of [-1, 1]) {
             panels.push(wallX(s * (h + 0.3), 0.51), y + height * 0.5, wallZ(s * (h + 0.3), 0.51),
@@ -171,7 +205,7 @@ export function shopJoinery(
     // The negative material number distinguishes joinery from atlas lettering.
     const quad = (material: number, u: number, v: number, d: number, w: number, height: number, slope = 0) => {
       panels.push(wallX(u, d), y + v, wallZ(u, d), -material, rx * w, 0, rz * w, 1,
-        nx * slope, height, nz * slope, 0, nx, 0, nz, 830, width, seed, canopy, slot >= 0 ? 1 : 0)
+        nx * slope, height, nz * slope, 0, nx, 0, nz, 830, width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, slot >= 0 ? 1 : 0)
     }
     if (!walkIn) quad(1, 0, 14, 1.3, h, 18) // window and panelled door, below grade at the downhill end
     const cap = 37.5
@@ -181,7 +215,7 @@ export function shopJoinery(
       quad(4, side * (h - 1.1), 14, 2.7, 1.1, 18)
       // Return the two ends into shallow surveyed recesses.
       panels.push(wallX(side * h, -4), y + (cap - 4) / 2, wallZ(side * h, -4), -5, nx * 7.1, 0, nz * 7.1, 1,
-        0, (cap + 4) / 2, 0, 0, side * rx, 0, side * rz, 830, width, seed, canopy, 0)
+        0, (cap + 4) / 2, 0, 0, side * rx, 0, side * rz, 830, width, runs[i + RUN.glass], canopy, 0)
     }
     // Short double-sided enamel blade mounted above the awning. Leave room
     // for existing directory blades, and vary from block to block.
@@ -214,7 +248,7 @@ export function shopJoinery(
       quad(7, 0, 27.5, 13.8, h, 1.9)
       for (const side of [-1, 1]) {
         panels.push(wallX(side * h, 8.2), y + 29.42, wallZ(side * h, 8.2), -8,
-          nx * 5.6, 0, nz * 5.6, 1, 0, 2.94, 0, 0, side * rx, 0, side * rz, 830, width, seed, canopy, 0)
+          nx * 5.6, 0, nz * 5.6, 1, 0, 2.94, 0, 0, side * rx, 0, side * rz, 830, width, runs[i + RUN.glass], canopy, 0)
       }
     }
   }
