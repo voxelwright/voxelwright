@@ -670,7 +670,7 @@ test("the page hangs the lines again as the pole moves, and not while it lies st
 
 test('what the core says of a fall is read as it was written', () => {
   const buffer = new ArrayBuffer(10 * 4), u = new Uint32Array(buffer), i = new Int32Array(buffer), x = new Float32Array(buffer)
-  u[0] = 17; u[1] = 8; u[2] = 42; u[3] = LAMP; i[4] = -5; i[5] = 100; i[6] = 2000; x[7] = -1; x[8] = 0; u[9] = 1
+  u[0] = 18; u[1] = 8; u[2] = 42; u[3] = LAMP; i[4] = -5; i[5] = 100; i[6] = 2000; x[7] = -1; x[8] = 0; u[9] = 1
   assert.deepEqual(readTold(u).felled, [{ id: 42, what: LAMP, at: [-5, 100, 2000], toward: [-1, 0], how: 1 }])
 })
 

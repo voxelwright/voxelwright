@@ -651,7 +651,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         // Keep mover forget, moverAge bump, world swap, farModel forget, and core.world_forget in one atomic turn
         // so no strike/make/set/answer can land between them and desync mover vs world/core (#255).
         mover.postMessage({ forget: true } satisfies Ask)
-        bumpMoverAge()
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
         const rewind = getRewind()
         const combat = getCombat()
@@ -782,7 +781,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     clearPutting()
     asked.length = 0
     setHeard(0)
-    setWaiting(0)
+    setWaiting(world.pendingDisplayHits?.size ?? 0)
     setBodies(0)
     setBurning(0)
     setRunning(false)
@@ -792,7 +791,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     setFlames(new Float32Array(0))
     const ahead = getAhead()
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    for (const batch of replayEdits(world.done())) mover.postMessage(batch satisfies Ask)
+    for (const batch of replayEdits(world.done(), world.pendingDisplayHits)) mover.postMessage(batch satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
       void setDown(getSetDownGen())

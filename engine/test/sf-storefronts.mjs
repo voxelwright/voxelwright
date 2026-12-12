@@ -6,14 +6,14 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
-import { buildWalkInShellEdit, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
+import { buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
 import { RUN, RUN_FLOATS, shopJoinery as localJoinery } from '../page/shop-joinery.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
 import { writeCoreEdits, writeWorldEdit } from '../page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
-import { boxes } from '../page/edits.ts'
+import { boxes, moverEdit } from '../page/edits.ts'
 import { arg, here } from './kit.mjs'
 
 const styleC = process.argv.includes('--style-c')
@@ -265,7 +265,14 @@ if (styleC) {
   assert.ok(closed.some(q => q[3] === -1))
   const room = fitWalkInFootprint(deli, core, neighbors)
   assert.ok(room)
-  const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(deli), room)
+  const fitted = fitBlueprintToWalkIn(synthesizeInteriorBlueprint(deli), room)
+  assert.deepEqual(fitted.signs.map(s => s.id).sort(), ['exit-sign', 'market-banner'], 'overlapping department signs in the deli')
+  assert.ok(fitted.npcs.some(n => n.role === 'worker'), 'missing deli staff')
+  for (const n of fitted.npcs) {
+    assert.ok(Math.abs(n.x - room.doorLocalX) - 0.28 >= 0.95 || n.z - 0.28 >= 2.05,
+      n.id + ' blocks the approach behind the deli door')
+  }
+  const shell = buildWalkInShellEdit(fitted, room, true)
   const before = nearby([room])
   const revision = core.bay_street_revision()
   nearby([room])
@@ -284,9 +291,59 @@ if (styleC) {
   assert.ok(open.every(q => q[1] - Math.abs(q[9]) >= room.floorYCells + 24), 'the open door and display glass remain visible')
   assert.deepEqual(open, before, 'building the room changed its overhead trim')
   const replacement = loadNeighborhood('208_265', true).core
-  writeWorldEdit(replacement, edit)
+  const restored = moverEdit(edit, 0)
+  writeCoreEdits(replacement, restored.edit, restored.after, undefined, restored.walkInShell)
   assert.deepEqual(nearby([room], replacement), open, 'replaying the room in a new core lost its trim')
+  // Use a separate replay for the impact. The first cut through the glass
+  // used to drop a whole upper storey, blocking the real doorway (#1443).
+  const stock = across => {
+    const at = walkInLocalToWorld(room, room.doorLocalX + across, 1.65, 0.45)
+    return replacement.world_kind(...at.map(Math.floor))
+  }
+  const neighbour = stock(2.35)
+  assert.equal(neighbour & 15, 11, 'adjacent bottle is glass')
+  assert.ok((stock(1.85) >> 8) >= 16 && (stock(1.85) & 15) === 11, 'coloured glass behind the window')
+  for (const depth of [0.05, 0.45]) {
+    const at = walkInLocalToWorld(room, room.doorLocalX + 1.85, 1.65, depth)
+    let neck = false
+    const inspect = n => {
+      if (!n) return
+      for (const cut of read(new Uint32Array(replacement.memory.buffer, replacement.bodies_words(), n)).edits) {
+        if (cut.displayCut && cut.box[1] >= room.floorYCells + 18 && cut.box[4] > room.floorYCells + 20) neck = true
+      }
+    }
+    inspect(replacement.bodies_blast(...at.map(Math.floor), 1, -1, 0))
+    for (let tick = 0; tick < 90; tick++) inspect(replacement.bodies_advance(1 / 60))
+    assert.equal(neck, depth > 0.1, 'only the bottle hit leaves a permanent cut at the neck')
+    assert.equal(stock(2.35), neighbour, 'adjacent stock changed')
+    assert.equal(stock(1.85) === 0, depth > 0.1, 'only a direct hit breaks the bottle')
+    assert.deepEqual(nearby([room], replacement), open, 'window hit stripped the canopy')
+  }
+  // Each trial starts with the intact deli. A low hit also clips the timber
+  // below the glass. At the top, the blast's broad-phase box reaches the trim.
+  for (const [across, height, depth, material] of [
+    [1.85, 1.45, 0.45, 11], [1.85, 0.75, 0.45, 10], [1.85, 0.85, 0.45, 0],
+    [1.95, 0.85, 0.45, 11], [1.85, 2.15, 0.05, 11], [1.85, 2.25, 0.05, 11],
+  ]) {
+    const trial = loadNeighborhood('208_265', true).core
+    writeCoreEdits(trial, restored.edit, restored.after, undefined, restored.walkInShell)
+    const at = walkInLocalToWorld(room, room.doorLocalX + across, height, depth).map(Math.floor)
+    assert.equal(trial.world_kind(...at) & 15, material, 'unexpected material at ' + height + ' m')
+    const inspect = n => {
+      if (!n) return
+      for (const cut of read(new Uint32Array(trial.memory.buffer, trial.bodies_words(), n)).edits) {
+        assert.ok(cut.box[4] <= room.floorYCells + 24, 'upper storey fell after hit at ' + height + ' m')
+      }
+    }
+    inspect(trial.bodies_blast(...at, 1, -1, 0))
+    for (let tick = 0; tick < 90; tick++) inspect(trial.bodies_advance(1 / 60))
+    assert.deepEqual(nearby([room], trial), open, 'lost trim after hit at ' + height + ' m')
+  }
+  crossThreshold(replacement, room, deli)
   const px = Math.floor(run[0] + rx * 8), pz = Math.floor(run[2] + rz * 8)
+  const chip = [px, px + 1, g + 16, g + 17, pz, pz + 1, 0]
+  writeCoreEdits(core, boxes(Int32Array.from(chip), [px, g + 16, pz, px + 1, g + 17, pz + 1]).words)
+  assert.deepEqual(nearby([room]), open, 'a chip in a walk-in window removed the canopy')
   const hole = [px, px + 2, g + 33, g + 37, pz, pz + 2, 0]
   writeCoreEdits(core, boxes(new Int32Array(hole), [px, g + 33, pz, px + 2, g + 37, pz + 2]).words)
   assert.ok(nearby([room]).every(p => p[3] < -9), 'a walk-in fascia covers a cut in its backing')
@@ -457,7 +514,7 @@ for (const [key, group] of tiles) {
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
     if (!fit) { missing.push(store.id); continue }
-    const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(store), fit)
+    const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(store), fit, styleC && store.category === 'grocery')
     writeCoreEdits(core, shell.words)
     for (const lateral of [-0.25, 0.25]) {
       for (let depth = -0.5 - (fit.recessM ?? 0); depth <= 1.6; depth += 0.25) {

@@ -42,6 +42,7 @@ impl Bodies {
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
+        if !self.display_locals.is_empty() { self.resume_display_locals(); }
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
@@ -133,6 +134,7 @@ impl Bodies {
                 if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
                     break;
                 }
+                if self.refresh_display_gather() { continue; }
                 #[cfg(test)]
                 let phase_before = self.support_jobs[0].phase_name();
                 #[cfg(test)]

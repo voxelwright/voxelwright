@@ -1021,3 +1021,540 @@ fn shrapnel_shatters_dynamic_body_glass() {
     );
     assert!(saw_glass_dust, "shrapnel shattering dynamic-body glass must emit MAT_GLASS DUST");
 }
+
+#[test]
+fn an_overlapping_chip_counts_glass_across_a_cold_sector_boundary() {
+    let x = (X.div_euclid(SIDE as i32) + 1) * SIDE as i32;
+    let y = city::ground(x, Z) + 100;
+    let mut b = Bodies::new();
+    b.ground.push(Edit::Runs(vec![Run { x0: x, x1: x + 1, y, z: Z, kind: kind(GLASS, OWN) }]), false, None);
+    // A later solver edit inside the hit box puts the chip on the overlap path.
+    b.ground.push(Edit::Runs(vec![Run { x0: x - 2, x1: x - 1, y, z: Z, kind: 0 }]), true, None);
+    let mut removed = Vec::new();
+    b.ground.blast_stream_overlap([x - 2, y, Z], 1, Some(0), None, |_| {}, |at, k, _| removed.push((at, material(k))));
+    assert_eq!(removed, vec![([x, y, Z], GLASS)]);
+}
+
+#[test]
+fn a_glass_chip_only_releases_local_debris() {
+    // A loose glass fragment just above the hit, plus an unrelated overhang
+    // above the storey. A structural cut must still check both (#1443).
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let near = [X, y + 6, Z];
+    let high = [X, y + 32, Z];
+    for (mat, radius, shop, remote_falls) in [
+        (GLASS, 1, true, false), (WOOD, 1, true, false), (BRICK, 1, true, true),
+        (GLASS, 2, true, true), (GLASS, 1, false, true), (WOOD, 1, false, true),
+    ] {
+        let mut b = Bodies::new();
+        let source = Edit::Runs(vec![
+            Run { x0: X, x1: X + 1, y, z: Z, kind: kind(mat, OWN) },
+            Run { x0: X, x1: X + 1, y: y + 1, z: Z, kind: kind(GLASS, OWN) },
+        ]);
+        if shop { b.ground.push_walk_in(source, None); } else { b.ground.push(source, false, None); }
+        for (centre, mat) in [(near, GLASS), (high, WOOD)] {
+            b.ground.push(Edit::Ball { centre, radius: 1, kind: kind(mat, OWN) }, false, None);
+        }
+        let cell = |b: &mut Bodies, p| b.ground.region(p, [1; 3]).cells[0];
+        assert_eq!(cell(&mut b, high), kind(WOOD, OWN));
+        b.blast(at, radius, None, false);
+        for _ in 0..90 {
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+        }
+        assert_eq!(cell(&mut b, at), 0);
+        assert_eq!(cell(&mut b, near), 0);
+        assert_eq!(cell(&mut b, high) == 0, remote_falls, "material {mat}, radius {radius}, shop {shop}");
+    }
+}
+
+#[test]
+fn only_the_original_display_cells_survive_retiring_a_mixed_release() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x0, x1| Run { x0: X + x0, x1: X + x1, y, z: Z, kind: stock };
+    b.ground.push_walk_in(Edit::Runs(vec![row(0, 4)]), None);
+    // The same polish outside the shell and an ordinary edit inside it
+    // look identical to the eye. Only the two untouched spans are stock.
+    b.ground.push(Edit::Runs(vec![row(1, 2), row(4, 5)]), false, None);
+    b.take(Vec::new(), vec![row(0, 5)], None, 0);
+    let edits = &b.ground.edits;
+    assert_eq!(edits.len(), 4, "separate solver serials for stock and ordinary debris");
+    assert_eq!((b.ground.edit_serial(2), b.ground.edit_serial(3)), (1, 2));
+    assert!(b.ground.edit_is_transient(2));
+    assert!(!b.ground.edit_is_transient(3));
+    let Edit::Runs(runs) = &edits[2] else { panic!("expected transient rows") };
+    assert_eq!(runs.iter().map(|r| (r.x0-X, r.x1-X)).collect::<Vec<_>>(), [(1, 2), (4, 5)]);
+    let Edit::Boxes(cuts) = &edits[3] else { panic!("expected permanent cuts") };
+    assert_eq!(cuts.iter().map(|c| (c.x0-X, c.x1-X)).collect::<Vec<_>>(), [(0, 1), (2, 4)]);
+    b.ground.clear_edit(2);
+    assert_eq!(b.ground.region([X, y, Z], [5, 1, 1]).cells, [0, stock, 0, 0, stock]);
+}
+
+fn display_cut_count(b: &Bodies) -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i < b.out.len() {
+        n += usize::from(b.out[i] == DISPLAY_CUT);
+        i += 2 + b.out[i + 1] as usize;
+    }
+    n
+}
+
+#[test]
+fn recovering_a_chip_takes_only_remaining_display_glass_once() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x, y| Run { x0: x, x1: x + 1, y, z: Z, kind: stock };
+    b.ground.push_walk_in(Edit::Runs((y..y + 5).map(|h| row(X, h)).collect()), None);
+    let at = [X, y, Z];
+    // A player's own glass edit is loose too. It must survive recovery.
+    b.ground.push(Edit::Runs(vec![row(X + 4, y + 3)]), false, None);
+    let glass = |b: &mut Bodies, x| b.ground.region([x, y + 3, Z], [1; 3]).cells[0];
+    assert_eq!(glass(&mut b, X), stock);
+    b.replay_display_blast(at, 1);
+    drain_display(&mut b);
+    assert_eq!(glass(&mut b, X), 0);
+    assert_eq!(glass(&mut b, X + 4), stock);
+    assert_eq!(b.ground.edits.len(), 4);
+    assert!(!b.ground.edit_is_transient(3));
+    assert!(b.list.is_empty());
+    assert_eq!(display_cut_count(&b), 1);
+    b.out.clear();
+    b.replay_display_blast(at, 1);
+    drain_display(&mut b);
+    assert_eq!(display_cut_count(&b), 0);
+    assert_eq!(b.ground.edits.len(), 5, "a second crater adds no second cut");
+}
+
+#[test]
+fn trim_follows_the_ragged_edge_of_a_blast_in_wood() {
+    let at = [713, 800, 4060];
+    let wood = kind(WOOD, OWN);
+    for radius in [1, 2, 12] {
+        let mut b = Bodies::new();
+        b.ground.push(Edit::Ball { centre: at, radius, kind: 0 }, false, None);
+        for dy in -18..=18 {
+            for dx in -18..=18 {
+                let p = [at[0] + dx, at[1] + dy, at[2]];
+                let hit = |q: [i32; 3]| crate::scratch::blown(q.map(i64::from), wood, at.map(i64::from), radius.into(), crate::scratch::lumps(&at));
+                assert_eq!(b.ground.trim_edited(p, p), hit(p), "cell {p:?} radius {radius}");
+                let end = [p[0] + 3, p[1], p[2]];
+                let any = (p[0]..=end[0]).any(|x| hit([x, p[1], p[2]]));
+                assert_eq!(b.ground.trim_edited(p, end), any, "strip {p:?} radius {radius}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_live_display_check_rechecks_a_pillar_installed_after_gathering() {
+    let at = [700, 800, 4060];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    for (repair, force) in [(false, false), (true, false), (true, true)] {
+        let mut b = Bodies::new();
+        b.tier = Tier::Phone;
+        b.ground.push_walk_in(Edit::Boxes(vec![BoxRun {
+            x0: 700, x1: 701, y0: 803, y1: 805, z0: 4060, z1: 4061, kind: stock,
+        }]), None);
+        b.release_box(at, 2, [64, 96, 64], 5);
+        let (ready, _, _) = Bodies::gather_support_job_slice(
+            &mut b.support_jobs[0], &mut b.ground, usize::MAX, usize::MAX, false, true,
+        );
+        assert!(ready);
+        if repair {
+            b.ground.push(Edit::Boxes(vec![BoxRun {
+                x0: 700, x1: 701, y0: 740, y1: 803, z0: 4060, z1: 4061, kind: kind(BRICK, OWN),
+            }]), false, None);
+        }
+        if force { b.finish_front_support_job(); }
+        drain_display(&mut b);
+        assert_eq!(b.ground.region([700, 803, 4060], [1; 3]).cells[0], if repair { stock } else { 0 });
+    }
+}
+
+#[test]
+fn a_replayed_chip_waits_for_a_prop_and_never_releases_ordinary_wood() {
+    let at = [700, 800, 4060];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    for (repair, gathered, force) in [(true, false, false), (false, true, false), (true, true, false), (true, true, true)] {
+        let mut b = Bodies::new();
+        b.tier = Tier::Phone;
+        b.ground.push_walk_in(Edit::Boxes(vec![
+            BoxRun { x0: 700, x1: 701, y0: 800, y1: 805, z0: 4060, z1: 4061, kind: stock },
+            BoxRun { x0: 704, x1: 705, y0: 803, y1: 805, z0: 4060, z1: 4061, kind: wood },
+        ]), None);
+        b.replay_display_blast(at, 1);
+        assert_eq!(b.display_status(), 1);
+        assert!(b.busy() > 0);
+        if gathered {
+            // A cold slice can return after the last sector but before the solve.
+            b.resume_display_locals();
+            let (ready, _, _) = Bodies::gather_support_job_slice(
+                &mut b.support_jobs[0], &mut b.ground, usize::MAX, usize::MAX, false, true,
+            );
+            assert!(ready);
+        }
+        if repair {
+            b.ground.push(Edit::Boxes(vec![BoxRun {
+                x0: 700, x1: 701, y0: 740, y1: 803, z0: 4060, z1: 4061, kind: kind(BRICK, OWN),
+            }]), false, None);
+        }
+        if force { b.finish_front_support_job(); }
+        drain_display(&mut b);
+        assert_eq!(b.ground.region([700, 803, 4060], [1; 3]).cells[0], if repair { stock } else { 0 });
+        assert_eq!(b.ground.region([704, 803, 4060], [1; 3]).cells[0], wood);
+        assert!(b.list.is_empty());
+        assert_eq!(b.display_status(), 0);
+    }
+}
+
+#[test]
+fn a_phone_rehire_bounds_local_work_without_deciding_before_replay_finishes() {
+    let mut b = Bodies::new();
+    b.tier = Tier::Phone;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    for i in 0..=DISPLAY_HIT_LIMIT {
+        let x = 700 + 32 * i as i32;
+        b.ground.push_walk_in(Edit::Boxes(vec![BoxRun {
+            x0: x, x1: x + 1, y0: 800, y1: 805, z0: 4060, z1: 4061, kind: stock,
+        }]), None);
+        b.replay_display_blast([x, 800, 4060], 1);
+    }
+    assert_eq!(display_cut_count(&b), 0);
+    assert_eq!(b.display_locals.len(), DISPLAY_HIT_LIMIT);
+    assert_eq!(b.display_status(), 2);
+    assert_eq!(b.display_status(), 1);
+    for _ in 0..240 {
+        b.advance(1.0 / 60.0);
+        assert!(b.support_jobs.len() <= 4);
+        if !b.display_support_pending() { break; }
+        assert!(b.busy() > 0);
+    }
+    assert_eq!(b.display_status(), 0);
+    assert_eq!(display_cut_count(&b), DISPLAY_HIT_LIMIT);
+    assert!(b.list.is_empty());
+}
+
+#[test]
+fn a_replacement_cap_wins_even_before_the_page_hears_the_display_cut() {
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |y, kind| Run { x0: X, x1: X + 1, y, z: Z, kind };
+    for heard_reply in [false, true] {
+        for fitted in [false, true] {
+            let mut b = Bodies::new();
+            b.ground.push_walk_in(Edit::Runs((y..y + 5).map(|h| row(h, stock)).collect()), None);
+            b.blast([X, y, Z], 1, None, false);
+            assert_eq!(b.ground.own(), 1);
+            let cap = Edit::Runs(vec![row(y + 4, kind(WOOD, OWN))]);
+            let after = Some(usize::from(heard_reply));
+            if fitted { b.ground.push_walk_in(cap, after); } else { b.ground.push(cap, false, after); }
+            let cells = b.ground.region([X, y + 3, Z], [1, 2, 1]).cells;
+            assert_eq!(&cells[..2], &[0, kind(WOOD, OWN)], "heard {heard_reply}, fitted {fitted}");
+        }
+    }
+}
+
+#[test]
+fn a_wider_blast_recovers_display_glass_beyond_the_chip_box() {
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let beyond = [X + 18, y, Z];
+    let shell = || Edit::Runs(vec![Run { x0: X, x1: X + 19, y, z: Z, kind: stock }]);
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let mut live = Bodies::new();
+        live.tier = tier;
+        live.ground.push_walk_in(shell(), None);
+        live.blast(at, 2, None, false);
+        for _ in 0..90 { live.advance(1.0 / 60.0); }
+        assert_eq!(live.ground.region(beyond, [1; 3]).cells[0], 0);
+        let mut recovered = Bodies::new();
+        recovered.tier = tier;
+        recovered.ground.push_walk_in(shell(), None);
+        assert_eq!(recovered.ground.region(beyond, [1; 3]).cells[0], stock);
+        recovered.replay_display_blast(at, 2);
+        drain_display(&mut recovered);
+        assert_eq!(recovered.ground.region(beyond, [1; 3]).cells[0], 0);
+        assert!(recovered.list.is_empty());
+        assert_eq!(display_cut_count(&recovered), 1);
+    }
+}
+
+#[test]
+fn an_unheard_mixed_release_only_yields_the_repaired_display_cells() {
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    let row = |x0, x1, kind| Run { x0: X + x0, x1: X + x1, y, z: Z, kind };
+    for fitted in [false, true] {
+        let mut b = Bodies::new();
+        b.ground.push_walk_in(Edit::Runs(vec![row(0, 1, wood), row(1, 4, stock)]), None);
+        b.take(Vec::new(), vec![row(0, 1, wood), row(1, 4, stock)], None, 0);
+        assert_eq!(b.ground.own(), 2);
+        assert_eq!(b.ground.region([X, y, Z], [4, 1, 1]).cells, [0; 4]);
+        // One repair touches the ordinary removal and the middle of the display cut.
+        let repair = Edit::Runs(vec![row(0, 1, wood), row(2, 3, wood)]);
+        if fitted { b.ground.push_walk_in(repair, Some(0)); } else { b.ground.push(repair, false, Some(0)); }
+        assert_eq!(b.ground.region([X, y, Z], [4, 1, 1]).cells, [0, 0, wood, 0]);
+        assert_eq!(b.ground.own(), 2, "clipping must not invent solver serials");
+        assert_eq!(b.ground.walk_in_kind([X + 2, y, Z]), fitted.then_some(wood));
+    }
+}
+
+#[test]
+fn a_replayed_radius_one_hit_uses_the_same_material_test_as_the_live_hit() {
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let beyond = [X + 18, y, Z];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x, kind| Run { x0: x, x1: x + 1, y, z: Z, kind };
+    // An adjacent brick survives a chip. Only the materials actually removed count.
+    for (impact, neighbour, fitted, stays) in [
+        (BRICK, GLASS, true, false), (GLASS, BRICK, true, true),
+        (GLASS, WOOD, true, true), (GLASS, WOOD, false, false),
+    ] {
+        let mut live = Bodies::new();
+        let mut replay = Bodies::new();
+        for b in [&mut live, &mut replay] {
+            let hit = Edit::Runs(vec![row(X, kind(impact, OWN)), row(X + 1, kind(neighbour, OWN))]);
+            if fitted { b.ground.push_walk_in(hit, None); } else { b.ground.push(hit, false, None); }
+            b.ground.push_walk_in(Edit::Runs(vec![row(X + 18, stock)]), None);
+        }
+        live.blast(at, 1, None, false);
+        for _ in 0..90 { live.advance(1.0 / 60.0); }
+        replay.replay_display_blast(at, 1);
+        drain_display(&mut replay);
+        let expected = live.ground.region(beyond, [1; 3]).cells[0];
+        assert_eq!(expected == stock, stays, "impact {impact} neighbour {neighbour}");
+        assert_eq!(replay.ground.region(beyond, [1; 3]).cells[0], expected, "impact {impact} neighbour {neighbour}");
+    }
+}
+
+#[test]
+fn wide_replay_recovers_distant_stock_without_throwing_the_shelf_again() {
+    let at = [160, 800, 160];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    for tier in [Tier::Phone, Tier::Desktop] {
+        // A floating shelf reaches through the narrow scan's side wall.
+        // Only the delayed wide scan can see that neither end is held.
+        let mut b = Bodies::new();
+        b.tier = tier;
+        b.ground.push_walk_in(Edit::Boxes(vec![
+            BoxRun { x0: 180, x1: 256, y0: 800, y1: 808, z0: 160, z1: 168, kind: wood },
+            BoxRun { x0: 244, x1: 248, y0: 804, y1: 808, z0: 160, z1: 164, kind: stock },
+        ]), None);
+        b.replay_display_blast(at, 12);
+        // A still-undecided wide scan must see repairs in the rest of
+        // the replay before it may release the glass.
+        assert!(b.display_support_pending());
+        assert_eq!(b.ground.region([244, 805, 161], [1; 3]).cells[0], stock);
+        drain_display(&mut b);
+        assert_eq!(b.ground.region([244, 805, 161], [1; 3]).cells[0], 0);
+        assert_eq!(b.ground.region([244, 802, 161], [1; 3]).cells[0], wood);
+        assert!(b.list.is_empty());
+        assert_eq!(display_cut_count(&b), 1);
+    }
+}
+
+#[test]
+fn a_phone_burst_finishes_every_wide_display_check_before_acknowledging() {
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    for replay in [true, false] {
+        let mut b = Bodies::new();
+        b.tier = Tier::Phone;
+        let shops = [160, 608, 1056];
+        for x in shops {
+            b.ground.push_walk_in(Edit::Boxes(vec![
+                BoxRun { x0: x + 20, x1: x + 96, y0: 800, y1: 808, z0: 160, z1: 168, kind: wood },
+                BoxRun { x0: x + 84, x1: x + 88, y0: 804, y1: 808, z0: 160, z1: 164, kind: stock },
+            ]), None);
+            let at = [x, 800, 160];
+            if replay { b.replay_display_blast(at, 12); } else { b.blast(at, 12, None, false); }
+            assert!(b.far.len() <= 2);
+        }
+        // Even if the recent impacts roll over, each waiting shelf still
+        // needs the original point that made its loose blocks eligible.
+        if !replay {
+            for _ in 0..48 { b.ask_far([1600, 800, 160], 12); }
+        }
+        for _ in 0..480 {
+            assert!(b.far.len() <= 2);
+            if !b.display_support_pending() { break; }
+            b.advance(1.0 / 60.0);
+        }
+        assert!(!b.display_support_pending(), "display checks did not drain");
+        for x in shops {
+            assert_eq!(b.ground.region([x + 84, 805, 161], [1; 3]).cells[0], 0, "missed shop {x}, replay {replay}");
+            if replay { assert_eq!(b.ground.region([x + 84, 802, 161], [1; 3]).cells[0], wood); }
+        }
+    }
+}
+
+#[test]
+fn an_unstocked_room_does_not_extend_the_phone_queue() {
+    let mut b = Bodies::new();
+    b.tier = Tier::Phone;
+    for x in [160, 608, 1056] {
+        b.ground.push_walk_in(Edit::Runs(vec![Run { x0: x, x1: x + 1, y: 800, z: 160, kind: kind(GLASS, 109) }]), None);
+        b.ask_far([x, 800, 160], 12);
+    }
+    assert_eq!(b.far.len(), 2);
+    assert_eq!(b.display_impact_count(), 0);
+}
+
+#[test]
+fn a_cleave_box_keeps_loose_stock_with_its_transient_kerf() {
+    let mut b = Bodies::new();
+    let at = [160, 800, 160];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    b.ground.push_walk_in(Edit::Runs(vec![Run { x0: 160, x1: 161, y: 800, z: 160, kind: stock }]), None);
+    b.cleave_box([152, 792, 152], [16; 3], 0.0);
+    assert_eq!(b.ground.region(at, [1; 3]).cells[0], 0);
+    assert!(b.ground.edit_is_transient(1), "Cleave has no crater to replay after a worker loss");
+    b.ground.clear_edit(1);
+    assert_eq!(b.ground.region(at, [1; 3]).cells[0], stock);
+}
+
+fn resume_displaced_display(shelf: BoxRun) -> Bodies {
+    let mut b = Bodies::new();
+    b.tier = Tier::Phone;
+    let y1 = shelf.y1;
+    b.ground.push_walk_in(Edit::Boxes(vec![
+        shelf,
+        BoxRun { x0: 244, x1: 248, y0: y1 - 4, y1, z0: 160, z1: 164, kind: kind(GLASS, 109) | crate::kinds::POLISHED },
+    ]), None);
+    // C displaces B, then A finishes and lets B resume.
+    for x in [160, 608, 1056] { b.ask_far([x, 800, 160], 12); }
+    b.far[0].wait = 0.0;
+    b.far(usize::MAX);
+    assert!(b.far.iter().any(|job| job.display_only));
+    b
+}
+
+fn drain_display(b: &mut Bodies) {
+    for _ in 0..180 {
+        if !b.display_locals.is_empty() || !b.support_jobs.is_empty() {
+            b.advance(1.0 / 60.0);
+            continue;
+        }
+        for job in &mut b.far { job.wait = 0.0; }
+        b.far(usize::MAX);
+        if !b.display_support_pending() { return; }
+    }
+    panic!("display work did not finish");
+}
+
+fn shared_display_box(wave: bool) {
+    let wood = kind(WOOD, OWN);
+    let mut b = resume_displaced_display(BoxRun { x0: 180, x1: 256, y0: 800, y1: 808, z0: 160, z1: 168, kind: wood });
+    // Only the new hit reaches this separate piece. Both centres snap
+    // to the same wide box, but the old hit may only remove glass.
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: 96, x1: 116, y0: 800, y1: 808, z0: 120, z1: 132, kind: wood }]), false, None);
+    let at = [128, 800, 128];
+    if wave { b.schedule_far([0, 704, 0], at, 32, false, true); }
+    else { b.ask_far(at, 12); }
+    drain_display(&mut b);
+    assert_eq!(b.ground.region([108, 801, 124], [1; 3]).cells[0], 0, "ordinary collapse lost");
+    assert_eq!(b.ground.region([244, 805, 161], [1; 3]).cells[0], 0, "loose display retained");
+    assert_eq!(b.ground.region([244, 801, 161], [1; 3]).cells[0], wood, "displaced check made rubble");
+}
+
+#[test]
+fn display_recovery_keeps_an_ordinary_wave_in_the_same_box() { shared_display_box(true); }
+
+#[test]
+fn display_recovery_cannot_turn_into_rubble_on_a_later_hit() { shared_display_box(false); }
+
+#[test]
+fn an_already_waiting_neighbour_keeps_the_displaced_impact() {
+    neighbour_scan(false);
+    neighbour_scan(true);
+}
+
+fn neighbour_scan(restart: bool) {
+    let mut b = Bodies::new();
+    b.tier = Tier::Phone;
+    b.ground.push_walk_in(Edit::Boxes(vec![
+        BoxRun { x0: 164, x1: 176, y0: 800, y1: 808, z0: 156, z1: 164, kind: kind(WOOD, OWN) },
+        BoxRun { x0: 164, x1: 168, y0: 808, y1: 812, z0: 156, z1: 160, kind: kind(GLASS, 109) | crate::kinds::POLISHED },
+    ]), None);
+    // The middle job sees the wood but only the first impact reaches it.
+    for x in [191, 220, 1056] { b.ask_far([x, 800, 160], 12); }
+    assert_eq!(b.far[0].low, [64, 704, 0]);
+    if restart { b.ask_far([220, 800, 160], 12); }
+    drain_display(&mut b);
+    assert_eq!(b.ground.region([170, 801, 161], [1; 3]).cells[0], 0, "neighbour lost its impact");
+    assert!(!b.list.is_empty());
+}
+
+#[test]
+fn display_recovery_rechecks_support_below_the_current_slab() {
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let mut b = resume_displaced_display(BoxRun { x0: 24, x1: 296, y0: 800, y1: 816, z0: 24, z1: 296, kind: kind(WOOD, OWN) });
+    b.far(usize::MAX);
+    let next = b.far.iter().find_map(|f| f.found.as_ref()).unwrap().part.low[1];
+    assert!((804..=812).contains(&next));
+    b.ground.push(Edit::Boxes(vec![BoxRun { x0: 240, x1: 252, y0: 704, y1: 800, z0: 156, z1: 168, kind: kind(ROCK, OWN) }]), false, None);
+    drain_display(&mut b);
+    assert_eq!(b.ground.region([244, 813, 161], [1; 3]).cells[0], stock, "new support was ignored");
+    assert!(b.list.is_empty());
+}
+
+#[test]
+fn display_recovery_advances_through_retained_wood_on_a_phone() {
+    let wood = kind(WOOD, OWN);
+    let mut b = resume_displaced_display(BoxRun { x0: 24, x1: 296, y0: 800, y1: 816, z0: 24, z1: 296, kind: wood });
+    b.far(usize::MAX);
+    let next = b.far.iter().find_map(|f| f.found.as_ref()).unwrap().part.low[1];
+    // A second eviction gives the buffer back but keeps the exact height.
+    b.ask_far([1504, 800, 160], 12);
+    assert_eq!(b.display_passes[0].from_y, next);
+    drain_display(&mut b);
+    assert_eq!(b.ground.region([244, 813, 161], [1; 3]).cells[0], 0);
+    assert_eq!(b.ground.region([244, 801, 161], [1; 3]).cells[0], wood);
+    assert_eq!(b.ground.own(), 1);
+    assert!(b.list.is_empty());
+}
+
+#[test]
+fn display_recovery_bounds_both_distinct_boxes_and_coalesced_impacts() {
+    for step in [1, 448] {
+        let mut b = Bodies::new();
+        b.tier = Tier::Phone;
+        for i in 0..64 {
+            let x = 160 + step * i;
+            let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+            b.ground.push_walk_in(Edit::Runs(vec![Run { x0: x, x1: x + 1, y: 800, z: 160, kind: stock }]), None);
+            b.ask_far([x, 800, 160], 12);
+        }
+        let count = b.display_impact_count();
+        assert_eq!(count, DISPLAY_HIT_LIMIT, "retained {count} impacts");
+        assert_eq!(b.display_status(), 2, "the burst is incomplete");
+        assert_eq!(b.display_status(), 1, "report overflow once, keep processing");
+        assert!(b.far.len() <= 2);
+    }
+}
+
+#[test]
+fn tower_slab_is_transient_even_if_it_crosses_a_stocked_room() {
+    let mut b = Bodies::new();
+    let at = [160, 800, 160];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    b.ground.push_walk_in(Edit::Runs(vec![Run { x0: 160, x1: 161, y: 800, z: 160, kind: stock }]), None);
+    b.tall_far.push(TallFar { low: [0, 704, 0], wait: 0.25, blocks: None, next_col: 0, next_sy: 0,
+        recheck: false, recheck_low: None, cascade: false, cleave: None });
+    assert!(!b.display_support_pending());
+    // TallFar clears whole boxes and has no per-cell material provenance.
+    b.change_boxes(vec![BoxRun { x0: 160, x1: 168, y0: 800, y1: 808, z0: 160, z1: 168, kind: 0 }]);
+    assert_eq!(b.ground.region(at, [1; 3]).cells[0], 0);
+    assert!(b.ground.edit_is_transient(1));
+    b.ground.clear_edit(1);
+    assert_eq!(b.ground.region(at, [1; 3]).cells[0], stock);
+}

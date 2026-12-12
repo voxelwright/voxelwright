@@ -1,5 +1,23 @@
 use super::*;
 
+impl Found {
+    fn start_slab(&mut self, edits_gen_at: u64) {
+        self.edits_gen_at = edits_gen_at;
+        self.next = 0;
+        self.keys.clear();
+        let lo = self.part.low;
+        let hi = [0, 1, 2].map(|a| lo[a] + self.part.size[a] as i32);
+        let s = SIDE as i32;
+        for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
+            for sz in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
+                for sx in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
+                    self.keys.push([sx, sy, sz]);
+                }
+            }
+        }
+    }
+}
+
 impl Bodies {
     #[cfg(test)]
     pub(crate) fn has_found_far(&self) -> bool {
@@ -9,27 +27,121 @@ impl Bodies {
     /// Has a wide box round a place asked about in a moment (`far`). Boxes are whole sectors, so charges set near
     /// one another ask about the same box, and one that is waiting waits again from now.
     pub(super) fn ask_far(&mut self, at: [i32; 3], radius: i32) {
+        self.schedule_far(Self::far_low(at), at, radius, false, false);
+    }
+
+    fn far_low(at: [i32; 3]) -> [i32; 3] {
         let s = SIDE as i32;
-        let low = [(at[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s, (at[1] - s).div_euclid(s) * s, (at[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s];
-        if self.scars.len() >= 48 {
-            self.scars.remove(0);
+        [
+            (at[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
+            (at[1] - s).div_euclid(s) * s,
+            (at[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
+        ]
+    }
+
+    /// The page already holds cuts committed by earlier steps. Check any
+    /// remaining loose stock after the replacement has received the repairs.
+    pub(super) fn replay_display_far(&mut self, at: [i32; 3], radius: i32, layers: i32) {
+        let low = Self::far_low(at);
+        if self.ground.overlaps_display(low, WIDE) {
+            self.schedule_far(low, at, radius, true, false);
+            // The active slots can already be full on a second rehire.
+            let from_y = low[1] + layers.clamp(0, WIDE[1] as i32);
+            if let Some(job) = self.far.iter_mut().find(|j| j.display_only && j.impacts.contains(&(at, radius))) {
+                job.from_y = from_y;
+            } else if let Some(job) = self.display_passes.last_mut().filter(|j| j.impacts.contains(&(at, radius))) {
+                job.from_y = from_y;
+            }
         }
-        self.scars.push((at, radius));
-        match self.far.iter_mut().find(|f| f.low == low) {
-            Some(waiting) => {
-                self.ground.unpin_box_if(waiting.low, WIDE);
-                *waiting = Far::new(low, FAR_AFTER);
+    }
+
+    pub(super) fn display_impact_count(&self) -> usize {
+        self.far.iter().map(|f| f.impacts.len()).sum::<usize>()
+            + self.display_passes.iter().map(|p| p.impacts.len()).sum::<usize>()
+    }
+
+    pub(super) fn schedule_far(&mut self, low: [i32; 3], at: [i32; 3], radius: i32, display_only: bool, wave: bool) {
+        let impact = (at, radius);
+        if !display_only {
+            if self.scars.len() >= DISPLAY_HIT_LIMIT { self.scars.remove(0); }
+            self.scars.push(impact);
+        }
+        // A normal wave and a displaced check can share a box. Never let
+        // one inherit the other's impacts, progress or right to make debris.
+        let existing = self.far.iter().position(|f| {
+            f.low == low && f.display_only == display_only && (!display_only || f.impacts.contains(&impact))
+        });
+        let mut next = Far::new(low, if wave { 0.22 } else { FAR_AFTER }, display_only);
+        if let Some(k) = existing {
+            if wave && self.far[k].impacts.contains(&impact) { return; }
+            next.impacts = std::mem::take(&mut self.far[k].impacts);
+        }
+        if (!next.impacts.is_empty() || self.ground.overlaps_display(low, WIDE)) && !next.impacts.contains(&impact) {
+            if self.display_impact_count() + next.impacts.len() < DISPLAY_HIT_LIMIT {
+                next.impacts.push(impact);
+            } else {
+                self.display_overflow = true;
             }
-            None => {
-                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
-                if self.far.len() >= far_cap {
-                    let removed = self.far.remove(0);
-                    self.ground.unpin_box_if(removed.low, WIDE);
+        }
+        if let Some(k) = existing {
+            // An ordinary wave can join a gather until it has decided
+            // which blocks are loose. Leave unrelated tower work alone.
+            if wave && (self.far[k].found.is_none() || next.impacts.is_empty()) {
+                self.far[k].impacts = next.impacts;
+                return;
+            }
+            next.inherited = std::mem::take(&mut self.far[k].inherited);
+            self.ground.unpin_box_if(low, WIDE);
+            self.far[k] = next;
+        } else {
+            let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
+            if self.far.len() >= far_cap {
+                // Recovery never evicts a live collapse. For a new live
+                // check, give up a recovery slot first if one is available.
+                if display_only {
+                    self.defer_display(next);
+                    return;
                 }
-                self.far.push(Far::new(low, FAR_AFTER));
+                let k = self.far.iter().position(|f| f.display_only).unwrap_or(0);
+                let removed = self.far.remove(k);
+                self.ground.unpin_box_if(removed.low, WIDE);
+                self.defer_display(removed);
             }
+            self.far.push(next);
         }
         self.prune_ground_mutations();
+    }
+
+    fn defer_display(&mut self, job: Far) {
+        if job.impacts.is_empty() { return; }
+        if !job.display_only {
+            // Only overlapping jobs already in the queue could have used
+            // these scars. Keep that input until their own scan finishes.
+            for waiting in &mut self.far {
+                if waiting.display_only || !(0..3).all(|a| waiting.low[a].abs_diff(job.low[a]) < WIDE[a] as u32) {
+                    continue;
+                }
+                for &scar in &self.scars {
+                    if job.impacts.contains(&scar) && !waiting.inherited.contains(&scar) {
+                        if waiting.inherited.len() == DISPLAY_HIT_LIMIT { waiting.inherited.remove(0); }
+                        waiting.inherited.push(scar);
+                    }
+                }
+            }
+            self.scars.retain(|scar| !job.impacts.contains(scar));
+        }
+        self.display_passes.push(DisplayPass { low: job.low, from_y: job.from_y, impacts: job.impacts });
+    }
+
+    fn finish_far(&mut self, k: usize) {
+        self.far.remove(k);
+        if !self.display_passes.is_empty() {
+            let pass = self.display_passes.remove(0);
+            let mut job = Far::new(pass.low, 0.0, true);
+            job.impacts = pass.impacts;
+            job.from_y = pass.from_y;
+            self.far.push(job);
+        }
     }
 
     /// What a narrow box could not say: a thing wider than the box round a blast stands on that box's sides, which
@@ -50,6 +162,15 @@ impl Bodies {
             return 0;
         };
         let low = self.far[k].low;
+        // The next slab may stand on a repair below its fine gather.
+        // Reuse the coarse sector repair pass, retaining the exact cursor.
+        let job = &mut self.far[k];
+        if job.display_only && job.found.is_some()
+            && self.ground.changed_since(job.edit_gen, low, [0, 1, 2].map(|a| low[a] + WIDE[a] as i32))
+        {
+            job.blocks = job.found.take().map(|found| found.blocks);
+            job.repair_rounds = 0;
+        }
         #[cfg(test)]
         let t0 = std::time::Instant::now();
         if self.far[k].found.is_none() {
@@ -173,15 +294,28 @@ impl Bodies {
             self.far[k].repair_sectors = Vec::new();
             self.far[k].repair_next = 0;
             self.far[k].repair_rounds = repair_rounds;
-            let loose = support::far_loose(&blocks, &self.scars);
+            let job = &self.far[k];
+            let loose = if job.display_only {
+                support::far_loose(&blocks, &job.impacts)
+            } else {
+                // Keep an active box's own impacts if the recent history rolls over.
+                let recent = self.scars.len();
+                for &impact in job.impacts.iter().chain(&job.inherited) {
+                    if !self.scars[..recent].contains(&impact) { self.scars.push(impact); }
+                }
+                let loose = support::far_loose(&blocks, &self.scars);
+                self.scars.truncate(recent);
+                loose
+            };
             if self.tier == Tier::Phone {
                 crate::support::trim_phone_scratch();
             }
-            let Some((lo, mut hi)) = support::far_box(&blocks, &loose) else {
-                self.far.remove(k);
+            let Some((mut lo, mut hi)) = support::far_box(&blocks, &loose).filter(|(_, hi)| hi[1] > job.from_y) else {
+                self.finish_far(k);
                 self.prune_ground_mutations();
                 return 0;
             };
+            lo[1] = lo[1].max(job.from_y);
             // Bound `part: Region` memory on tall/wide collapses (<= 1.2 MB on phone, 5 MB tablet, 12 MB desktop) by
             // taking the bottom vertical slab first and scheduling a follow-up wave immediately above it (#544: on
             // phone snap down to `by = 4` so a full 320x320 box stays <= 410K cells = 0.8 MB instead of 3.28M = 6.6 MB).
@@ -193,7 +327,7 @@ impl Bodies {
             let dx = (hi[0] - lo[0]).max(1) as usize;
             let dz = (hi[2] - lo[2]).max(1) as usize;
             let dy = (hi[1] - lo[1]).max(1) as usize;
-            let mut clamped_top = false;
+            let top = hi[1];
             if dx.saturating_mul(dz).saturating_mul(dy) > max_far_cells {
                 let by = support::BLOCK as i32;
                 let min_dy = if self.tier == Tier::Phone { by } else { 32 };
@@ -201,23 +335,14 @@ impl Bodies {
                 let snapped_dy = ((max_dy / by) * by).max(min_dy);
                 if lo[1] + snapped_dy < hi[1] {
                     hi[1] = lo[1] + snapped_dy;
-                    clamped_top = true;
-                }
-            }
-            let s = SIDE as i32;
-            let mut keys = Vec::new();
-            for sy in lo[1].div_euclid(s)..=(hi[1] - 1).div_euclid(s) {
-                for sz in lo[2].div_euclid(s)..=(hi[2] - 1).div_euclid(s) {
-                    for sx in lo[0].div_euclid(s)..=(hi[0] - 1).div_euclid(s) {
-                        keys.push([sx, sy, sz]);
-                    }
                 }
             }
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
+            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen };
+            found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
-            if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={clamped_top}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, keys.len()) }
-            let edits_gen_at = self.ground.edit_gen;
-            self.far[k].found = Some(Found { blocks, loose, part, keys, next: 0, clamped_top, edits_gen_at });
+            if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, hi[1] < top, found.keys.len()) }
+            self.far[k].found = Some(found);
             self.prune_ground_mutations();
         }
         let found = self.far[k].found.as_mut().unwrap();
@@ -243,7 +368,10 @@ impl Bodies {
                 }
             }
         }
-        let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
+        let display_only = self.far[k].display_only;
+        let mut found = self.far[k].found.take().unwrap();
+        let next_y = found.part.low[1] + found.part.size[1] as i32;
+        let clamped_top = next_y < found.top;
         // Reconcile any fills/regrows/edits applied while `Found` was gathering sectors over multiple steps so
         // air-to-leaf fills or WOOD-to-LEAVES bridge edits inside `found.part` are reflected before `release_far`.
         // Reconcile sector-by-sector (`region_sector` with `avoid_evict: true, regather: true`) rather than
@@ -306,12 +434,28 @@ impl Bodies {
             &found.blocks,
             &found.loose,
             true,
-            found.clamped_top,
+            clamped_top,
             |_c, _want_kind| (true, None),
         );
         if self.tier == Tier::Phone {
             crate::support::trim_phone_scratch();
         }
+        // A display pass leaves the wood intact. Snapping a wave back
+        // to a sector could keep finding that same slab. Walk the original
+        // loose blocks bottom to top instead, reusing the bounded buffer.
+        if display_only && clamped_top {
+            self.recover_display_cuts(&pieces, &dust);
+            self.far[k].from_y = next_y;
+            found.part.low[1] = next_y;
+            found.part.size[1] = found.part.size[1].min((found.top - next_y) as usize);
+            found.part.cells.truncate(found.part.size.iter().product());
+            found.part.cells.fill(0);
+            found.start_slab(self.ground.edit_gen);
+            self.far[k].found = Some(found);
+            self.prune_ground_mutations();
+            return 0;
+        }
+        self.finish_far(k);
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
@@ -322,33 +466,44 @@ impl Bodies {
         #[cfg(test)]
         let t2 = std::time::Instant::now();
         let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
-        let made = self.take(pieces, dust, None, usize::MAX);
+        let made = if display_only {
+            self.recover_display_cuts(&pieces, &dust);
+            0
+        } else {
+            self.take(pieces, dust, None, usize::MAX)
+        };
         // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
         // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
-        let s = SIDE as i32;
         for w in waves {
-            let next_low = [
-                (w[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s,
-                (w[1] - s).div_euclid(s) * s,
-                (w[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
-            ];
-            if self.scars.len() >= 48 {
-                self.scars.remove(0);
-            }
-            self.scars.push((w, 32));
-            if !self.far.iter().any(|f| f.low == next_low) {
-                let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
-                if self.far.len() >= far_cap {
-                    let removed = self.far.remove(0);
-                    self.ground.unpin_box_if(removed.low, WIDE);
-                }
-                self.far.push(Far::new(next_low, 0.22));
-            }
+            let next_low = Self::far_low(w);
+            if display_only && !self.ground.overlaps_display(next_low, WIDE) { continue; }
+            self.schedule_far(next_low, w, 32, display_only, true);
         }
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
         let _ = (whole, n, cells, biggest);
         made
+    }
+
+    pub(super) fn fitting_chip(in_shop: bool, hit_materials: u16) -> bool {
+        let fittings = (1 << GLASS) | (1 << WOOD);
+        in_shop && hit_materials != 0 && hit_materials & !fittings == 0
+    }
+
+    pub(super) fn blast_support_size(&self, radius: i32, tall_owned: bool) -> [usize; 3] {
+        let max_side = match self.tier {
+            Tier::Phone => 96,
+            Tier::Tablet => SETTLE[0].min(128),
+            Tier::Desktop => SETTLE[0],
+        };
+        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
+        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
+        if tall_owned {
+            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
+            [side, max_y.min(144), side]
+        } else {
+            [rel_side, max_y, rel_side]
+        }
     }
 
     /// A blast at a point. What it empties does not all vanish: away from its middle the stuff comes out in lumps,
@@ -360,13 +515,6 @@ impl Bodies {
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);
-        let max_side = match self.tier {
-            Tier::Phone => 96,
-            Tier::Tablet => SETTLE[0].min(128),
-            Tier::Desktop => SETTLE[0],
-        };
-        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
-        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
         let s = SIDE as i32;
 
         let insert_at = self.ground.edit_insert_at(after);
@@ -385,12 +533,7 @@ impl Bodies {
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
         let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
-        let rel_size = if tall_owned {
-            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
-            [side, max_y.min(144), side]
-        } else {
-            [rel_side, max_y, rel_side]
-        };
+        let rel_size = self.blast_support_size(radius, tall_owned);
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (
             rel_low.map(|v| v.div_euclid(s)),
@@ -412,15 +555,20 @@ impl Bodies {
         let core_r2 = r2_f * 0.16;
         let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
 
+        // A one-cell chip needs the actual material set, including glass in
+        // cold sectors. Skipping those sectors would make support depend on cache state.
+        let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
+        let mut hit_materials = 0u16;
         if commutes {
             self.ground.blast_stream(
                 at,
                 radius,
                 Some(insert_at),
                 Some(rel_sbox),
-                true,
+                radius != 1,
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -447,6 +595,7 @@ impl Bodies {
                 Some(rel_sbox),
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -485,14 +634,16 @@ impl Bodies {
         if radius >= FAR_FROM && !tall_owned {
             self.ask_far(at, radius);
         }
-        made + self.release_box(at, radius, rel_size, usize::MAX)
+        // A bottle stands directly on its shelf. A chip through both must
+        // release loose stock without re-evaluating the storeys above (#1443).
+        // Keep the usual structural check outside the room and for masonry.
+        let local = Self::fitting_chip(in_shop, hit_materials);
+        let size = if local { Self::DISPLAY_SUPPORT } else { rel_size };
+        made + self.release_box(at, radius, size, usize::MAX)
     }
 
-    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
-    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
-    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
-    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
-    pub(super) fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+    /// Check the footprint without scheduling a second collapse on recovery.
+    pub(super) fn tall_far_center(at: [i32; 3]) -> Option<(i32, i32)> {
         let s = SIDE as i32;
         let probe_y = at[1] + 140;
         let (mut cx, mut cz) = (at[0], at[2]);
@@ -539,10 +690,17 @@ impl Bodies {
                 tall = true;
             }
         }
-        if !tall {
-            return false;
-        }
-        if self.scars.len() >= 48 {
+        tall.then_some((cx, cz))
+    }
+
+    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
+    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
+    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
+    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
+    pub(super) fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+        let Some((cx, cz)) = Self::tall_far_center(at) else { return false };
+        let s = SIDE as i32;
+        if self.scars.len() >= DISPLAY_HIT_LIMIT {
             self.scars.remove(0);
         }
         self.scars.push((at, radius));
@@ -1099,6 +1257,9 @@ impl Bodies {
                 }
             }
         }
+        // Tower waves clear whole structural slabs without classifying
+        // individual cells. They belong to transient tower debris, outside
+        // the local and regular wide display-cut protocol.
         self.change_boxes(clear_boxes);
 
         // Schedule the next upward progressive pancake wave if more building remains above this slice.
@@ -1117,7 +1278,7 @@ impl Bodies {
                 (next_y - 24).div_euclid(s) * s,
                 (use_cz - TALL_WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s,
             ];
-            if self.scars.len() >= 48 {
+            if self.scars.len() >= DISPLAY_HIT_LIMIT {
                 self.scars.remove(0);
             }
             self.scars.push(([next_cx, next_y, next_cz], 40));
