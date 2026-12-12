@@ -182,13 +182,14 @@ async function capture(page, frames, settle) {
     assert.deepEqual(await stock(), remaining, 'only the targeted bottle should break')
     checkPigment(window)
     if (!walk) return
-    await approach(0, 3.8, 26)
+    // Walk down the display side of the doorway and turn beyond the open leaf.
+    await approach(0.25, 3.8, 26)
     await onFoot()
     await page.keyboard.down('w')
     try {
       await page.waitForFunction(id => {
         const e = engine, r = e.walkIn.currentPlacement
-        return e.walkIn.currentPlace?.id === id && (r.doorX - e.pose.x) * r.nx + (r.doorZ - e.pose.z) * r.nz > 1.45
+        return e.walkIn.currentPlace?.id === id && (r.doorX - e.pose.x) * r.nx + (r.doorZ - e.pose.z) * r.nz > 1.75
       }, shop.id, { timeout: 120_000 })
     } catch (err) {
       await shot('stopped')

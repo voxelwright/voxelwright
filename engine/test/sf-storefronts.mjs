@@ -267,6 +267,11 @@ if (styleC) {
   assert.ok(room)
   const fitted = fitBlueprintToWalkIn(synthesizeInteriorBlueprint(deli), room)
   assert.deepEqual(fitted.signs.map(s => s.id).sort(), ['exit-sign', 'market-banner'], 'overlapping department signs in the deli')
+  assert.ok(fitted.npcs.some(n => n.role === 'worker'), 'missing deli staff')
+  for (const n of fitted.npcs) {
+    assert.ok(Math.abs(n.x - room.doorLocalX) - 0.28 >= 0.95 || n.z - 0.28 >= 2.05,
+      n.id + ' blocks the approach behind the deli door')
+  }
   const shell = buildWalkInShellEdit(fitted, room, true)
   const before = nearby([room])
   const revision = core.bay_street_revision()
