@@ -10,6 +10,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -152,8 +153,14 @@ test('factory takeLock recovers from empty/non-positive daemon.lock and emit pru
   try {
     const store = openStore(dir)
     const lockPath = join(store.dirs.root, 'daemon.lock')
+    // A brand-new empty lock must not be reclaimed immediately (concurrent starter between openSync and writeFileSync).
+    writeFileSync(lockPath, '')
+    assert.throws(() => takeLock(store), /starting|empty lock/i, 'fresh empty lock must respect grace period')
+    // Stale empty lock (past grace period) and invalid/non-positive PIDs are safely reclaimed.
+    const stale = new Date(Date.now() - 10_000)
     for (const bad of ['', '   \n', '0', '-1', 'not-a-pid']) {
       writeFileSync(lockPath, bad)
+      utimesSync(lockPath, stale, stale)
       const release = takeLock(store)
       assert.equal(readFileSync(lockPath, 'utf8'), String(process.pid), `lock not reclaimed for ${JSON.stringify(bad)}`)
       release()
@@ -251,6 +258,45 @@ setInterval(() => {}, 1000)
       })
       assert.equal(leaked.length, 0, `log.txt FD leaked after timeout: ${leaked.join(', ')}`)
     }
+
+    // Also verify runner.shutdown() aborts and awaits a detached child + grandchild cleanly before lock release
+    const pidFile2 = join(dir, 'grandchild-shutdown.pid')
+    writeFileSync(childScript, `
+import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+writeFileSync(${JSON.stringify(pidFile2)}, String(gc.pid))
+setInterval(() => {}, 1000)
+`)
+    writeFileSync(join(basesDir, 'shutdown-test.json'), JSON.stringify({
+      id: 'shutdown-test',
+      name: 'Shutdown Test',
+      inputs: { photos: { type: 'images', min: 1 } },
+      nodes: [
+        {
+          id: 'hang',
+          kind: 'program',
+          tool: 'node',
+          program: relative(repoRoot, relProgram),
+          args: [],
+          timeoutMin: 10,
+          out: { done: 'done.txt' },
+        },
+      ],
+    }))
+    runner.createJob({ workflow: 'shutdown-test', inputs: { photos: [photo] }, by: 'test' })
+    const startDeadline = Date.now() + 5000
+    while (Date.now() < startDeadline && !existsSync(pidFile2)) {
+      await new Promise((r) => setTimeout(r, 30))
+    }
+    assert.ok(existsSync(pidFile2), 'shutdown test child did not write grandchild-shutdown.pid')
+    const gc2 = Number(readFileSync(pidFile2, 'utf8').trim())
+    grandchildPid = gc2
+    await runner.shutdown(3000)
+    await new Promise((r) => setTimeout(r, 100))
+    let gc2Alive = false
+    try { process.kill(gc2, 0); gc2Alive = true } catch {}
+    assert.equal(gc2Alive, false, `grandchild process ${gc2} survived runner.shutdown()`)
   } finally {
     if (grandchildPid) { try { process.kill(grandchildPid, 'SIGKILL') } catch {} }
     rmSync(dir, { recursive: true, force: true })

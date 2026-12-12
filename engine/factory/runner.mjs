@@ -388,8 +388,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return job
   }
 
+  let shuttingDown = false
   /** Starts every step that can start. */
   function tick() {
+    if (shuttingDown) return
     if (ticking) { again = true; return }
     if (!ownsLock()) { if (!lost) console.error('factory: another process holds the lock; this one starts nothing'); lost = true; return }
     ticking = true
@@ -805,8 +807,42 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     tick()
   }
 
+  /** Aborts all running steps and awaits tracked child process groups before exit/lock release. */
+  async function shutdown(timeoutMs = 3000) {
+    shuttingDown = true
+    const detached = process.platform !== 'win32'
+    const killGroup = (child, sig) => {
+      if (!child) return
+      if (detached && child.pid) {
+        try { process.kill(-child.pid, sig); return } catch {}
+      }
+      try { child.kill(sig) } catch {}
+    }
+    const children = []
+    for (const track of running.values()) {
+      track.abort.abort()
+      if (track.child && track.child.exitCode === null && track.child.signalCode === null) {
+        children.push(track.child)
+      }
+    }
+    if (!children.length) return
+    await Promise.race([
+      Promise.all(children.map((child) => new Promise((res) => {
+        if (child.exitCode !== null || child.signalCode !== null) return res()
+        child.once('exit', () => res())
+        child.once('error', () => res())
+      }))),
+      new Promise((res) => setTimeout(() => {
+        for (const child of children) {
+          if (child.exitCode === null && child.signalCode === null) killGroup(child, 'SIGKILL')
+        }
+        res()
+      }, timeoutMs)),
+    ])
+  }
+
   return {
-    recover, tick, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
+    recover, tick, shutdown, createJob, retry, cancel, importStep, add, podium, portraitsArgs, portraits, summary,
     job: held,
     jobs: () => [...jobs.values()].sort((a, b) => b.id.localeCompare(a.id)),
     busy: () => ({ ...busy }), running: () => [...running.keys()],
