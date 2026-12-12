@@ -186,7 +186,10 @@ if (parts.includes('marks')) {
   })
   check(!stubs.length, `no lane divider ends in a sub-metre stub beyond rounding tolerance (${stubs.length})`)
   const zebras = segs.filter(s => (s[4] & 15) === STYLES.crossBars && ((s[4] >> 4) & 3) !== 2)
-  const scraps = zebras.filter(([a, b, c, d]) => Math.hypot(c - a, d - b) < 20 || Math.abs(Math.hypot(c - a, d - b) % 12 - 10) > 1.5)
+  const scraps = zebras.filter(([a, b, c, d]) => {
+    const length = Math.hypot(c - a, d - b)
+    return length < 22 || length % 12 < 10 || length % 12 > 11.5
+  })
   check(zebras.length > 0 && !scraps.length, `${zebras.length} zebra crossings with ${scraps.length} misaligned ends`)
   const bikes = segs.filter(s => (s[4] & 15) === STYLES.bikeCrossing)
   const slivers = bikes.filter(([a, b, c, d]) => {

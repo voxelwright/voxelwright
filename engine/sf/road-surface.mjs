@@ -92,6 +92,24 @@ const MARKED_CROSSINGS = new Set([
 
 export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
 
+// Snap the displacement outward as a unit. Rounding both endpoints
+// independently can clip the final bar. The extra length is at most
+// sqrt(2) cells, inside the gap after the final bar or dash.
+function snapPattern(a, b, target, half, crossings, buffer) {
+  const start = a.map(Math.round), end = b.map(Math.round)
+  const clear = (p, q) => isClearOfCrosswalks(p, q, half, crossings, buffer)
+  if (Math.hypot(end[0] - start[0], end[1] - start[1]) >= target && clear(start, end)) return [start, end]
+  const delta = b.map((v, i) => Math.sign(v - a[i]) * Math.ceil(Math.abs(v - a[i])))
+  const [x, z] = a.map((v, i) => Math.round((v + b[i] - delta[i]) / 2))
+  // A corner can constrain either end. Try a one-cell adjustment
+  // around the centred pattern if it touches another crossing.
+  for (const p of [[x, z], start, end.map((v, i) => v - delta[i]), [x + 1, z], [x - 1, z], [x, z + 1], [x, z - 1]]) {
+    const q = [p[0] + delta[0], p[1] + delta[1]]
+    if (clear(p, q)) return [p, q]
+  }
+  return [[x, z], [x + delta[0], z + delta[1]]]
+}
+
 // Use exactly the same crossing rectangles for the painter and its clearance tests.
 export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }) {
   const seen = new Set(), crossings = [], result = []
@@ -158,10 +176,14 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }) {
     // The shader leaves 20 cm at either end and paints 60 cm of
     // every 1.2 m. Keep two whole bars even on a 2 m refuge.
     const available = original - left - right
-    const pad = available < 22 ? (available - 22) / 2 : ((available - 10) % 12) / 2
+    const target = Math.max(22, 10 + 12 * Math.floor((available - 10) / 12))
+    const pad = (available - target) / 2
     const [ux, uz] = dir(a, b)
-    crossing.a = [a[0] + ux * (left + pad), a[1] + uz * (left + pad)].map(Math.round)
-    crossing.b = [b[0] - ux * (right + pad), b[1] - uz * (right + pad)].map(Math.round)
+    const from = [a[0] + ux * (left + pad), a[1] + uz * (left + pad)]
+    const to = [b[0] - ux * (right + pad), b[1] - uz * (right + pad)]
+    const [start, end] = snapPattern(from, to, target, CROSSWALK_HALF, corners, 0)
+    crossing.a = start
+    crossing.b = end
     corners.add(crossing.a, crossing.b)
   }
   return result
@@ -642,15 +664,8 @@ function fitBikeCrossing(a, b, inOff, outOff, crossings) {
     const target = 15 + 30 * Math.floor((length - 17) / 30)
     const inset = (length - target) / 2
     const [from, to] = slicePolyline(span, inset, length - inset)[0]
-    const start = from.map(Math.round), end = to.map(Math.round)
-    // Snapping a diagonal can cut the final dash short. Use at most
-    // one spare cell at either end, then check the actual painted strip.
-    const axis = Math.abs(end[0] - start[0]) >= Math.abs(end[1] - start[1]) ? 0 : 1
-    const step = Math.sign(end[axis] - start[axis])
-    const short = () => Math.hypot(end[0] - start[0], end[1] - start[1]) < target
-    if (short()) start[axis] -= step
-    if (short()) end[axis] += step
-    if (!short() && isClearOfCrosswalks(start, end, half, crossings, 1)) return { start, end, shift }
+    const [start, end] = snapPattern(from, to, target, half, crossings, 1)
+    if (isClearOfCrosswalks(start, end, half, crossings, 1)) return { start, end, shift }
   }
   return null
 }
@@ -688,7 +703,7 @@ function addStopBar(bars, bar, kerbs, crossings) {
 // Follow the physical street, independent of direction, compass quadrant,
 // lane count and survey block. A single intersection can contain several
 // forks and several named junctions (turn pockets, medians, streetcars).
-function junctionLimits(roads, paint, crossings, junctions, handled) {
+function junctionLimits(roads, paint, crossings, junctions, handled, transverseLayout) {
   const graph = new Map()
   for (const r of roads.values()) {
     if (paint?.get(r.id)?.why === 'apart' || r.bridge === 'yes' || r.tunnel === 'yes') continue
@@ -769,8 +784,14 @@ function junctionLimits(roads, paint, crossings, junctions, handled) {
         if (!(Math.abs(sine) > 0.5)) continue
         for (const r of traffic) {
           const lanes = r.lanesInferred ? 1 : r.lanes
-          const near = traffic.length === 1 ? lanes / 2 : (r.nodes[0] === node) === (sine > 0) ? lanes : 0
-          remaining = Math.max(remaining, near * LANE_WIDTH / Math.abs(sine) + CROSSWALK_GAP)
+          const outgoing = r.nodes[0] === node, right = outgoing === (sine > 0)
+          const layout = traffic.length === 1 && other.mouth && transverseLayout(other.end, r, outgoing)
+          const width = lanes * LANE_WIDTH
+          // Keep a lane clear around the mapped path as well. At a
+          // divided road the fit can shift an entire lane off its axis.
+          const near = layout ? Math.max(LANE_WIDTH / 2, right ? layout.outerTravelEdge : -layout.start)
+            : traffic.length === 1 ? width / 2 : right ? width : 0
+          remaining = Math.max(remaining, near / Math.abs(sine) + CROSSWALK_GAP)
         }
       }
       for (const { u, from: a, to: b, roads: pair } of steps) {
@@ -899,7 +920,36 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   const endKey = (street, node, dir, side) => [normalizeStreetName(street), node, dir, side].join(':')
   const bikeEnds = new Map(), coveredJunctions = new Set()
   const stopNodes = new Set([...crossingNodes, ...junctionNodes.keys()])
-  const trimmed = junctionLimits(roads, paint, crossingNodes, junctionNodes, handledRoadIds)
+  function fitChain(chain, block, dir, both) {
+    const kerbs = measureChainKerbs(kerbIndex, chain.pts)
+    let layout = computeLaneLayout(block, dir, kerbs.right, kerbs.left, both)
+    // Reject a squeezed-in facility without erasing the base travel lanes.
+    if (!layout.fitsKerb && block.name && (layout.transit || layout.bike))
+      layout = computeLaneLayout({ ...block, bike: null, transit: null }, dir, kerbs.right, kerbs.left, both)
+    return { kerbs, layout }
+  }
+  // Kerbs usually stop at the zebra. Measure the same one-way approach
+  // as the painter, beyond the crossing and in the direction of travel.
+  const oneWayEnds = new Map()
+  for (const { block, dir, both, edges } of matchedByBlockDir.values()) {
+    if (both) continue
+    for (const chain of chainMidblockEdges(edges, stopNodes)) {
+      if (chain.length < 35) continue
+      for (const [node, outgoing] of [[chain.startNode, true], [chain.endNode, false]]) {
+        if (!crossingNodes.has(node)) continue
+        if (!oneWayEnds.has(node)) oneWayEnds.set(node, [])
+        oneWayEnds.get(node).push({ chain, block, dir, outgoing })
+      }
+    }
+  }
+  const transverseLayout = (node, road, outgoing) => {
+    const match = oneWayEnds.get(node)?.find(e => e.outgoing === outgoing &&
+      normalizeStreetName(e.block.streetName) === normalizeStreetName(road.name))
+    if (!match) return null
+    const { layout } = fitChain(match.chain, match.block, match.dir, false)
+    return layout.fitsKerb ? layout : null
+  }
+  const trimmed = junctionLimits(roads, paint, crossingNodes, junctionNodes, handledRoadIds, transverseLayout)
   // Keep directed runs for pairing fitted bicycle lanes.
   for (const { street, dir, edges } of shortRuns.values()) {
     for (const chain of chainMidblockEdges(edges, stopNodes)) {
@@ -939,11 +989,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const startsAtJunc = junctionNodes.has(chain.startNode)
       const endsAtJunc = junctionNodes.has(chain.endNode)
 
-      const kerbs = measureChainKerbs(kerbIndex, chain.pts)
-      let layout = computeLaneLayout(block, dir, kerbs.right, kerbs.left, both)
-      // Reject a squeezed-in facility without erasing the base travel lanes.
-      if (!layout.fitsKerb && block.name && (layout.transit || layout.bike))
-        layout = computeLaneLayout({ ...block, bike: null, transit: null }, dir, kerbs.right, kerbs.left, both)
+      const { kerbs, layout } = fitChain(chain, block, dir, both)
       if (!layout.fitsKerb) {
         warnings.push(`CNN ${cnn} dir ${dir}: lanes do not fit kerb distance ${kerbs.right?.toFixed(1)}`)
       }

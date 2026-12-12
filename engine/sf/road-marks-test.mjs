@@ -609,6 +609,23 @@ test('an unmarked arm clears the transverse lanes across short splits and keeps 
   }
 })
 
+test('an unmarked arm stops at the fitted side of a one-way street', () => {
+  for (const [west, east, lanes, setback] of [
+    [103, 50, 3, 79], [76, 76, 3, 52.5], [50, 103, 3, 26],
+    [36, 70, 1, 19.5], // keep the mapped path clear at an open median, as on Point Lobos
+  ]) {
+    const g = syntheticIntersectionGraph({ nsKerbW: west, nsKerbE: east, crossOffset: 125 })
+    g.crossings = g.crossings.filter(c => !c.nodes.includes(6))
+    g.roads = g.roads.filter(r => r.name !== 'Mission Street' || r.line[0][1] < r.line[1][1])
+    for (const r of g.roads) if (r.name === 'Mission Street') r.lanes = lanes
+    const roadSurface = { pavement: { 9001: ['mission street', 70], 9002: ['mission street', 70] }, bikes: {}, transit: [] }
+    const { segs } = marksOf([g], { roadSurface })
+    const lines = segs.filter(([x, z, a, b, style]) => (style & 15) === STYLE.yellowDouble && z === 0 && b === 0 && x < 0 && a < 0)
+    const end = Math.max(...lines.flatMap(([x, , a]) => [x, a]))
+    assert.ok(Math.abs(end + setback) <= 0.5, `west kerb ${west}, expected setback ${setback}, got ${-end}`)
+  }
+})
+
 test('a zebra remains continuous across short rail splits and clears its perpendicular neighbour', () => {
   const crossing = (id, a, b) => ({ id: String(id), nodes: [id, id + 1], line: [a, b], markings: 'ladder' })
   const g = { square: '550.7_4179.5', roads: [], crossings: [
@@ -630,6 +647,27 @@ test('a shorter zebra yields to a full rainbow crossing', () => {
   const { segs: [white, rainbow] } = marksOf([g], { colours: { ways: { pride: 'rainbow' }, nodes: {} } })
   assert.deepEqual(rainbow.slice(0, 4), [100, 0, 100, 120])
   assert.ok(!obbIntersects(...white.slice(0, 4), 15, ...rainbow.slice(0, 4), 15))
+})
+
+test('a diagonal zebra retains its complete last bar on the cell grid', () => {
+  const g = { square: '550.7_4179.5', roads: [], crossings: [
+    { id: 'short', nodes: [1, 2], line: [[0, 0], [23, 23]], markings: 'zebra' },
+  ] }
+  const { segs: [[x, z, a, b]] } = marksOf([g])
+  const length = Math.hypot(a - x, b - z)
+  assert.ok(length >= 22 && length < 23.5, `rounded length ${length}`)
+})
+
+test('rounding a skew zebra between two neighbours preserves corner clearance', () => {
+  const g = { square: '550.7_4179.5', roads: [], crossings: [
+    { id: 'middle', nodes: [1, 2], line: [[-26, -160], [1, 6]], markings: 'zebra' },
+    { id: 'south', nodes: [3, 4], line: [[173, -13], [13, 12]], markings: 'zebra' },
+    { id: 'north', nodes: [5, 6], line: [[-38, -158], [-23, -137]], markings: 'zebra' },
+  ] }
+  const { segs: [middle, south, north] } = marksOf([g])
+  for (const neighbour of [south, north])
+    assert.ok(!obbIntersects(...middle.slice(0, 4), 15, ...neighbour.slice(0, 4), 15))
+  assert.ok(Math.hypot(middle[2] - middle[0], middle[3] - middle[1]) >= 130)
 })
 
 test('overlapping short refuges each retain two bars even when neither can be trimmed', () => {
