@@ -59,7 +59,8 @@ CLIMBS |= {f"realm-{c}" for c in CLIMBS}
 MARKS = HERE.parent / "dist-sf/bay/marks.bin"
 # sf/marks.mjs STYLE, and how far each reaches from its line (cells).
 WHITE_LINE, WHITE_DASH, YELLOW_DOUBLE, CROSS_BARS, CROSS_LINES, RAILS_CABLE, RAILS = 1, 2, 3, 4, 5, 6, 7
-REACH = {1: 0.5, 2: 0.5, 3: 1.5, 4: 15, 5: 15, 6: 6.0, 7: 7.8}
+REACH = {1: 0.5, 2: 0.5, 3: 1.5, 4: 15, 5: 15, 6: 6.0, 7: 7.8,
+         8: 16, 9: 8.5, 10: 8.5, 11: 2.5, 12: 11.5, 14: 20, 15: 3.5}
 
 
 def lum(rgb):
@@ -83,7 +84,10 @@ class Marks:
         w = np.frombuffer(path.read_bytes(), "<i4")
         self.segs = w[3 + w[1] * 4 :].reshape(-1, 5).astype(np.float64)
         self.by = {}
-        for i, (x0, z0, x1, z1, _) in enumerate(self.segs):
+        for i, (x0, z0, x1, z1, style) in enumerate(self.segs):
+            # Lane wear is asphalt. Keep it in the road luminance and terrace samples.
+            if int(style) & 15 == 13:
+                continue
             for gz in range(int(min(z0, z1) - 20) >> 8, (int(max(z0, z1) + 20) >> 8) + 1):
                 for gx in range(int(min(x0, x1) - 20) >> 8, (int(max(x0, x1) + 20) >> 8) + 1):
                     self.by.setdefault((gx, gz), []).append(i)
@@ -112,6 +116,8 @@ class Marks:
         """What paint the place is on, if any (as page/marks.ts draws it, unfiltered): 'white', 'yellow' (a centre
         line), 'crossing-yellow', 'rainbow' or None."""
         for s, colour, side, t, l, dist in self.near(x, z):
+            if s == 11 and abs(side) < 2.5 and 0 <= t <= l:
+                return "white"
             if s == WHITE_LINE and dist < 0.5:
                 return "white"
             if s == WHITE_DASH and abs(side) < 0.5 and 0 <= t <= l and t % 90 < 30:

@@ -6,6 +6,7 @@ import { readMappedTimestampBuffer, type Gpu, type Offscreen } from '../../probe
 import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
+import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
@@ -534,8 +535,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const seen: SeenTimestamps = deps.seen ?? { first: 0, near: 0, whole: 0 }
   let lastCoveredDraw = 0
   let marksAsked = false
-  let roadProfiles: Uint8Array | null = null
-  const installRoadFinish = roadFinishInstaller(() => roadProfiles)
+  let roadProfiles: RoadProfiles | null = null
+  let nearbyProfiles: Uint8Array | null = null
+  const installRoadFinish = roadFinishInstaller(() => nearbyProfiles)
   const updateRoadField = roadFieldUpdater()
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
@@ -1002,7 +1004,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // A 128 m survey follows the camera in 10 m strides. Refill on
       // streaming changes too, even if the camera has stayed still.
       const surveyActive = bayOn && !indoors && !podiumActive
-      if (surveyActive && core.bay_road_field && core.bay_road_epoch) installRoadFinish(core, now)
+      if (surveyActive && roadProfiles && core.bay_road_field && core.bay_road_epoch) {
+        nearbyProfiles = roadProfiles(v.eye[0], v.eye[2])
+        installRoadFinish(core, now)
+      }
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
       for (const level of world.moved) march.sun.age(level)
       // (Moving: more than a metre a second.)
@@ -1445,7 +1450,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     void roadMarks().then((bytes) => {
       if (bytes) {
         try {
-          if (march.marks(bytes, packet => { roadProfiles = packet }) < 0) console.error('marks.bin is not marks')
+          if (march.marks(bytes, profiles => { roadProfiles = profiles }) < 0) console.error('marks.bin is not marks')
         } finally { releaseBuffer(bytes) }
       } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
     })

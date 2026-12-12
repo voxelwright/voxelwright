@@ -8,6 +8,7 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
 
 /**
@@ -30,44 +31,112 @@ const MARK_CROSSINGS_LAZY = new URLSearchParams(globalThis.location?.search ?? '
 /** How far from its segment a mark reaches (a repair's half-width, 2 m at most) and a little over for a footprint's width. */
 const REACH = 24
 
+/** Request the profiles around the eye in 10 cm cells. A stable packet
+ * identity lets the installer skip work and retry refused imports at rest. */
+export type RoadProfiles = (x: number, z: number) => Uint8Array
+
+// Reuse the GPU grid's exact segment/bin intersections before its upload
+// buffer is released. Retain only profile records and their bin references.
+function profileWindow(grid: Uint32Array): RoadProfiles {
+  const [gx, gz, nx, nz, head, list, at, ns] = grid
+  const index = new Uint32Array(ns)
+  let n = 0
+  for (let i = 0; i < ns; i++) if ((grid[at + 5 * i + 4] & 15) >= STYLES.laneWear) index[i] = ++n
+  const records = new Uint32Array(n * 5)
+  for (let i = 0; i < ns; i++) if (index[i]) {
+    const start = at + i * 5
+    records.set(grid.subarray(start, start + 5), (index[i] - 1) * 5)
+  }
+  const bins = new Uint32Array(nx * nz + 1)
+  let refs = 0
+  for (let b = 0; b < nx * nz; b++) {
+    for (let j = grid[head + b]; j < grid[head + b + 1]; j++) if (index[grid[list + j]]) refs++
+    bins[b + 1] = refs
+  }
+  const ids = new Uint32Array(refs)
+  let cursor = 0
+  for (let j = list; j < at; j++) {
+    const id = index[grid[j]]
+    if (id) ids[cursor++] = id - 1
+  }
+  return nearbyProfiles(gx | 0, gz | 0, nx, nz, bins, ids, records)
+}
+
+function nearbyProfiles(gx: number, gz: number, nx: number, nz: number,
+  bins: Uint32Array, ids: Uint32Array, records: Uint32Array): RoadProfiles {
+  // 40 m field radius + one survey stride + up to 1 m survey snapping.
+  // The bin index already includes the feature widths. Keep the 4096
+  // reference guard local, even for an adversarial stack of repairs.
+  const reach = 400 + ROAD_STRIDE + 10, limit = 4096
+  const seen = new Uint8Array(records.length / 5)
+  let picked = new Uint32Array(Math.min(limit, seen.length)), previous = new Uint32Array(picked.length)
+  let previousCount = -1
+  let cx = Infinity, cz = Infinity, packet: Uint8Array
+  return (x, z) => {
+    if (Math.abs(x - cx) <= ROAD_STRIDE && Math.abs(z - cz) <= ROAD_STRIDE) return packet
+    cx = Math.floor(x)
+    cz = Math.floor(z)
+    const x0 = Math.max(0, ((x - reach) >> SHIFT) - gx), x1 = Math.min(nx - 1, ((x + reach) >> SHIFT) - gx)
+    const z0 = Math.max(0, ((z - reach) >> SHIFT) - gz), z1 = Math.min(nz - 1, ((z + reach) >> SHIFT) - gz)
+    let count = 0, refs = 0
+    for (let j = z0; j <= z1 && x0 <= x1; j++) {
+      const lo = bins[j * nx + x0], hi = bins[j * nx + x1 + 1]
+      refs += hi - lo
+      if (refs > limit) break
+      for (let i = lo; i < hi; i++) {
+        const id = ids[i]
+        if (!seen[id]) {
+          seen[id] = 1
+          picked[count++] = id
+        }
+      }
+    }
+    // An unchanged set (even in a different bin order) can keep the
+    // installed packet. Avoid invalidating the survey and ground caches.
+    const size = refs > limit ? 0 : count // no order-dependent prefix
+    let same = size === previousCount
+    for (let i = 0; same && i < size; i++) same = seen[previous[i]] !== 0
+    for (let i = 0; i < count; i++) seen[picked[i]] = 0
+    if (same) return packet
+    count = size
+    const words = new Uint32Array(3 + count * 5)
+    words[0] = 0x4b52414d
+    words[2] = count
+    for (let i = 0; i < count; i++) {
+      for (let k = 0; k < 5; k++) words[3 + i * 5 + k] = records[picked[i] * 5 + k]
+    }
+    previousCount = count
+    const swap = previous
+    previous = picked
+    picked = swap
+    packet = new Uint8Array(words.buffer)
+    return packet
+  }
+}
+
 /**
  * marks.bin as the march reads it: eight words of header (the grid's first square x and z, how many squares across
  * and down, where the offsets, the list and the segments begin, how many segments), then each square's first entry
  * in the list (one more than there are squares), the list of segments by square, and the segments (x0, z0, x1, z1,
  * style, cells). Null where the bytes are not marks.
  */
-export function grid(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void): Uint32Array<ArrayBuffer> | null {
+export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): Uint32Array<ArrayBuffer> | null {
   if (bytes.byteLength % 4) return null
   const w = new Int32Array(bytes)
   if (w.length < 3 || w[0] !== 0x4b52414d) return null
   const nc = w[1], ns = w[2]
   if (nc < 0 || ns < 0 || w.length !== 3 + nc * 4 + ns * 5) return null
   const segs = w.subarray(3 + nc * 4)
-  // Pick the profile records up during the existing bounds pass. The page
-  // already has the coverage file. It never needs to stage all the city's
-  // paint in Wasm during a frame. Keep the GPU and mover graphs complete.
-  const limit = 4096
-  const finish = onFinish ? new Int32Array(3 + Math.min(ns, limit) * 5) : null
-  let profiles = 0
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
   for (let i = 0; i < ns; i++) {
-    if (finish && (segs[i * 5 + 4] & 15) >= STYLES.laneWear) {
-      if (profiles < limit) finish.set(segs.subarray(i * 5, i * 5 + 5), 3 + profiles * 5)
-      profiles++
-    }
     const s = segs.subarray(i * 5, i * 5 + 4)
     x0 = Math.min(x0, s[0], s[2]); x1 = Math.max(x1, s[0], s[2]); z0 = Math.min(z0, s[1], s[3]); z1 = Math.max(z1, s[1], s[3])
   }
-  if (finish && onFinish) {
-    // Never publish an order-dependent prefix of an over-budget graph.
-    if (profiles > limit) {
-      console.warn('Road profile limit exceeded, using base survey')
-      profiles = 0
-    }
-    finish.set([w[0], 0, profiles])
-    onFinish(new Uint8Array(finish.buffer, 0, (3 + profiles * 5) * 4))
+  if (!ns) {
+    const empty = new Uint32Array(8)
+    onFinish?.(profileWindow(empty))
+    return empty
   }
-  if (!ns) return new Uint32Array(8)
   const gx0 = (x0 - REACH) >> SHIFT, gz0 = (z0 - REACH) >> SHIFT, nx = ((x1 + REACH) >> SHIFT) - gx0 + 1, nz = ((z1 + REACH) >> SHIFT) - gz0 + 1
   const count = new Uint32Array(nx * nz + 1)
   const each = (i: number, f: (k: number) => void) => {
@@ -89,6 +158,7 @@ export function grid(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void
   const fill = count.slice()
   for (let i = 0; i < ns; i++) each(i, (k) => { out[list + fill[k]++] = i })
   out.set(new Uint32Array(segs.buffer, segs.byteOffset, ns * 5), at)
+  onFinish?.(profileWindow(out))
   return out
 }
 
@@ -314,7 +384,14 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
         red += on;
         rolled = max(rolled, on * markRolled(side, wq));
       }
-      case ${ROAD_STYLES.bikeGreen}u: { green += markBand(side, ${-ROAD_WIDTHS.bikeGreen / 2}, ${ROAD_WIDTHS.bikeGreen / 2}, wq) * markBand(tt, 0.0, l, wu); }
+      case ${ROAD_STYLES.bikeGreen}u: {
+        let on = markBand(side, ${-ROAD_WIDTHS.bikeGreen / 2}, ${ROAD_WIDTHS.bikeGreen / 2}, wq) * markBand(tt, 0.0, l, wu);
+        green += on;
+        // One narrower path through the green coating. Broaden and
+        // attenuate it as the pixel grows, as for the paired motor ruts.
+        let spread = 6.0 + wq * wq;
+        rolled = max(rolled, on * 0.68 * exp(-side * side / spread) * sqrt(6.0 / spread));
+      }
       // Through a junction: 1.5 m of green in every 3 m.
       case ${ROAD_STYLES.bikeCrossing}u: { green += markBand(side, ${-ROAD_WIDTHS.bikeGreen / 2}, ${ROAD_WIDTHS.bikeGreen / 2}, wq) * markBand(tt, 0.0, l, wu) * markPeriodic(tt, 30.0, 15.0, wu); }
       case ${ROAD_STYLES.stopBar}u: { cover = markBand(side, ${-ROAD_WIDTHS.stopBar / 2}, ${ROAD_WIDTHS.stopBar / 2}, wq) * markBand(tt, 0.0, l, wu); }
@@ -394,7 +471,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     rut = markRolled(laneSide, laneWide) * held * (0.8 + 0.4 * blot);
     let drip = exp(-laneSide * laneSide / (7.0 + laneWide * laneWide)) * held;
     tone = 1.0 + held * (0.10 * age - 0.20 * smoothstep(0.6, 0.95, 1.0 - age));
-    tone *= (1.0 - rut * (0.07 + 0.15 * age)) * (1.0 - drip * (0.06 + 0.06 * blot));
+    tone *= (1.0 - rut * (0.135 + 0.09 * age)) * (1.0 - drip * (0.06 + 0.06 * blot));
     let broken = held * (1.0 - smoothstep(0.35, 0.8, 1.0 - age));
     if (broken > 0.0) {
       let spot = markField(at, fr, 6u);
@@ -441,20 +518,18 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   }
   c = mix(c, vec4f(0.017, 0.017, 0.019, 0.0), tar * 0.92);
   skin = mix(skin, vec3f(0.36, 1.0, 0.0), tar * 0.92);
+  var abrasion = 0.0;
   if (coated) {
     // Coating is thin: tyres take it off the stones in their paths first, in blots, and leave rubber on what holds.
     // Abrasion exposes small groups of stones. Lower-frequency traffic
     // density controls their occurrence, not a translucent grey stripe.
     let fine = 1.0 - smoothstep(0.18, 1.3, across);
     let grit = markField(at + vec2i(485, 132), fr, 0u);
-    let gritWear = mix(0.08, smoothstep(0.61, 0.82, 0.72 * grit + 0.28 * blot), fine);
-    let traffic = max(rolled, min(green, 1.0) * (0.30 + 0.35 * blot));
-    let erosion = (0.12 + 0.4 * traffic + 0.22 * age) * gritWear;
-    // Rubbed aggregate keeps some pigment. Expose dark binder in the
-    // deepest chips, without revealing the light survey colour under it.
-    let keep = clamp(1.0 - (1.0 - wear) * (0.35 + 0.75 * gritWear) - 0.58 * erosion, 0.0, 1.0);
-    c = mix(c, vec4f(min(c.rgb, vec3f(0.047, 0.045, 0.044)), 0.0), min(red + green, 1.0) * smoothstep(0.05, 0.23, erosion));
-    let aged = (0.92 + 0.16 * blot) * (1.0 - 0.18 * traffic) * (1.0 + 0.19 * fine * (grit - 0.5));
+    let traffic = clamp(rolled * (0.8 + 0.4 * blot), 0.0, 1.0);
+    let scuff = fine * (1.0 - wear) * (0.35 + 0.65 * grit);
+    abrasion = (0.05 + 0.32 * scuff + 0.10 * age) * traffic;
+    let keep = 1.0 - 0.3 * scuff - abrasion;
+    let aged = (0.89 + 0.22 * blot) * (1.0 - 0.40 * traffic) * (1.0 + 0.24 * fine * (grit - 0.5));
     c = mix(c, markBeaded(vec3f(0.188, 0.035, 0.026) * aged, 0.22), min(red, 1.0) * keep);
     skin = mix(skin, vec3f(0.76, 1.0, 1.0), min(red, 1.0) * keep);
     c = mix(c, markBeaded(vec3f(0.045, 0.172, 0.080) * aged, 0.32), min(green, 1.0) * keep);
@@ -463,7 +538,7 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
   // Thick paint wears and loses its beads where wheels cross it.
   // The reinstated line over a utility cut has a broken, thinner coat.
   let repaint = wear * (1.0 - repaired * (0.23 + 0.26 * blot));
-  let hard = repaint * (1.0 - clamp(rut, 0.0, 1.0) * (0.06 + 0.24 * blot * age));
+  let hard = repaint * (1.0 - abrasion) * (1.0 - clamp(rut, 0.0, 1.0) * (0.06 + 0.24 * blot * age));
   let beaded = 1.0 - 0.4 * clamp(rut, 0.0, 1.0);
   c = mix(c, markBeaded(yellow, beaded), min(inkYellow, 1.0) * hard);
   c = mix(c, markBeaded(bowPaint, 0.4 * beaded), inkBow * hard);

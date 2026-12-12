@@ -12,6 +12,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { covering } from '../test/changed.mjs'
+import { deriveRoadData } from './road-surface-fetch.mjs'
 import { grid } from '../page/marks.ts'
 import { ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { roadFinishInstaller } from '../page/wasm.ts'
@@ -24,6 +25,7 @@ import {
   marksIn,
   marksOf,
   marksSummary,
+  paintPlan,
   packStyle,
   payloadOf,
   said,
@@ -36,6 +38,7 @@ import {
   computeLaneLayout,
   corridorMarksOf,
   loadRoadSurfaceData,
+  normalizeStreetName,
   obbIntersects,
   validateCorridorMarks,
 } from './road-surface.mjs'
@@ -215,8 +218,112 @@ test('only bounded profile records reach the frame loop while the GPU gets every
     assert.deepEqual(gpu, grid(bytes))
     assert.equal(gpu[7], segs.length)
     structuredClone(bytes, { transfer: [bytes] })
-    assert.deepEqual(Buffer.from(finish), marksBytes({ covers: [], segs: expected }))
+    assert.deepEqual(Buffer.from(finish(0, 0)), marksBytes({ covers: [], segs: expected }))
   }
+})
+
+test('a city file keeps a complete, bounded window as the camera crosses bins and teleports', () => {
+  // One long profile touches several bins. Dense streets elsewhere must
+  // neither drop it nor be scanned on every frame.
+  const here = [-500, -300, 800, 330, packStyle(STYLE.laneWear, { payload: 28, ceiling: 245 })]
+  const edge = [535, 0, 545, 0, packStyle(STYLE.iron)]
+  const far = [7000, 0, 7070, 0, packStyle(STYLE.repair, { payload: 12 })]
+  const segs = [here, edge, far, ...Array(8192).fill([16000, 0, 16010, 0, STYLE.iron])]
+  const raw = Uint8Array.from(marksBytes({ covers: [], segs })).buffer
+  let local
+  const gpu = grid(raw, window => { local = window })
+  structuredClone([gpu, raw], { transfer: [gpu.buffer, raw] })
+  const packet = (segs) => marksBytes({ covers: [], segs })
+  const first = local(0, 0)
+  assert.deepEqual(Buffer.from(first), packet([here, edge]))
+  assert.equal(local(100, 0), first)
+  assert.equal(local(180, 0), first, 'same profile set across a survey stride')
+  assert.deepEqual(Buffer.from(local(7000, 0)), packet([far]))
+  assert.deepEqual(Buffer.from(local(16000, 0)), packet([]))
+  const empty = local(-2000, -2000)
+  assert.deepEqual(Buffer.from(empty), packet([]))
+  assert.equal(local(-3000, -3000), empty, 'empty space keeps its packet')
+  assert.deepEqual(Buffer.from(local(0, 0)), packet([here, edge]))
+})
+
+test('municipal joins keep the latest dated condition, active route extent and directional bikeways', () => {
+  const data = deriveRoadData([
+    { cnn: '1', street_name: '03RD ST', pci_score: '91', pci_change_date: '2025-09-15' },
+    { cnn: '1', street_name: '03RD ST', pci_score: '31', pci_change_date: '2023-01-01' },
+    { cnn: '1', street_name: '03RD ST', pci_score: '100' },
+  ], [
+    { st_name: '3rd St', direction: 'Both', status: 'Future corridor' },
+    { st_name: '3rd St', direction: 'Eastbound', status: 'Existing permanent transit lanes', redlane: 'red lane',
+      shape: { type: 'LineString', coordinates: [[-122.42, 37.78], [-122.419, 37.78]] } },
+  ], ['CLASS II', 'CLASS III'].map((facility, i) => ({
+    attributes: { CNN: 1, STREETNAME: '03RD ST', FACILITY_T: facility, DIR: i ? 'E' : 'w ', SURFACE_TR: 'GREEN PAINT' },
+  })))
+  assert.deepEqual(data.pavement[1], ['3rd street', 91, '2025-09-15'])
+  assert.deepEqual(data.bikes[1], [['3rd street', 'W', true]])
+  assert.equal(data.transit.length, 1)
+  const [a, b] = data.transit[0].line
+  const out = [b[0] + 640, b[1]]
+  const road = (u, v, from, to, name = '3rd Street') => ({
+    id: '45/' + u + '/' + v, name, cnn: '1', nodes: [u, v], line: [from, to], lanes: 2, highway: 'primary',
+  })
+  const graph = { square: '550.7_4179.5', roads: [road(1, 2, a, b), road(2, 1, b, a), road(2, 3, b, out), road(3, 2, out, b),
+    road(1, 4, a, [a[0], a[1] + 150]), road(5, 6, a, b, '4th Street'), { ...road(7, 8, a, b), bridge: 'yes' }] }
+  const { segs, handledRoadIds } = corridorMarksOf([graph], { surfaceData: data, paintPlanResult: paintPlan([graph]) })
+  const of = kind => segs.filter(s => (s[4] & 15) === kind)
+  assert.deepEqual([...handledRoadIds].sort(), ['45/1/2', '45/2/1', '45/2/3', '45/3/2'])
+  assert.equal(of(STYLE.transitRed).length, 1)
+  assert.ok(of(STYLE.transitRed)[0][2] <= b[0] + 2)
+  assert.ok(of(STYLE.bikeGreen).length && of(STYLE.bikeGreen).every(([x, , end]) => x > end))
+  assert.ok(of(STYLE.laneWear).every(s => payloadOf(s[4]) === 91))
+  assert.equal(of(STYLE.repair).length, 0)
+})
+
+test('an asymmetric kerb fit emits one centreline for either numbering of the road nodes', () => {
+  const roadSurface = { pavement: { 1: ['divisadero street', 70] }, bikes: {}, transit: [] }
+  for (const [u, v] of [[1, 2], [2, 1]]) for (const side of [-1, 1]) {
+    const road = { name: 'Divisadero Street', cnn: '1', lanes: 2, highway: 'primary' }
+    const g = { square: '550.7_4179.5', roads: [
+      { ...road, id: '1/a', nodes: [u, v], line: [[0, 0], [550, 0]] },
+      { ...road, id: '1/b', nodes: [v, u], line: [[550, 0], [0, 0]] },
+    ], kerbs: [side * 40, -side * 85].map(z => ({ line: [[0, z], [550, z]] })) }
+    const counts = marksSummary(marksOf([g], { roadSurface })).byKind
+    assert.equal(counts.laneWear, 2)
+    assert.equal(counts.whiteDash, 2)
+    assert.equal(counts.yellowDouble, 1)
+  }
+})
+
+test('side labels retain the right block and a transit type alias still needs a parallel route', () => {
+  const data = deriveRoadData([
+    { cnn: '1', street_name: '19TH AV E/S', pci_score: '45', pci_change_date: '2025-05-01' },
+    { cnn: '2', street_name: 'O FARRELL ST', pci_score: '53', pci_change_date: '2025-05-01' },
+  ], [], [])
+  assert.equal(data.pavement[1][0], '19th avenue')
+  assert.equal(normalizeStreetName("O'Farrell Street"), data.pavement[2][0])
+  data.transit.push({ name: 'judah avenue', dir: 'E', red: true, taxi: false, line: [[0, 0], [500, 0]] })
+  const roads = [0, 2000].map((z, i) => ({ id: '4/' + i, name: 'Judah Street', nodes: [2 * i, 2 * i + 1],
+    cnn: String(3 + i), lanes: 1, line: [[0, z], [500, z]], highway: 'primary' }))
+  const { segs } = marksOf([{ square: '550.7_4179.5', roads }], { roadSurface: data })
+  assert.equal(segs.filter(s => (s[4] & 15) === STYLE.transitRed).length, 1)
+})
+
+test('one-way diagonal lanes use both kerbs and buffered cycle lanes leave room for parked cars', () => {
+  const block = { lanes: { E: 3 } }
+  const layout = computeLaneLayout(block, 'E', 60, 80, false)
+  assert.deepEqual(layout.laneCenters, [-43, -10, 23])
+  assert.deepEqual(layout.dividers, [-26.5, 6.5])
+  const g = { square: '550.7_4179.5', roads: [
+    { id: '1/1/2', nodes: [1, 2], line: [[0, 0], [600, 600]], name: 'South Street', cnn: '1', lanes: 3 },
+  ] }
+  const data = { pavement: { 1: ['south street', 35] }, transit: [], bikes: {} }
+  const made = marksOf([g], { roadSurface: data })
+  const counts = marksSummary(made).byKind
+  assert.equal(counts.yellowDouble ?? 0, 0)
+  assert.equal(counts.whiteDash, 2)
+  assert.equal(counts.laneWear, 3)
+  const bike = computeLaneLayout({ bike: { dirs: ['N'] } }, 'N', 113)
+  assert.ok(bike.buffer >= 10 && 113 - bike.outerTravelEdge >= 22 && 113 - bike.outerTravelEdge <= 30)
+  assert.equal(bike.dividers.length, 0)
 })
 
 test('road relief retries an allocation refusal on a stationary camera and reloads once per replacement', () => {
@@ -403,6 +510,60 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   assert.ok(wide.fitsKerb && wide.transitCenter === 49 && wide.dashOff === 33)
 })
 
+test('a junction split by intermediate nodes keeps its centre clear and connects the bike lanes', () => {
+  const g = syntheticIntersectionGraph()
+  // A change in road classification inside the box, as at 21st and Valencia.
+  g.roads = g.roads.flatMap(r => {
+    if (!r.nodes.includes(7) || !r.nodes.includes(10)) return [r]
+    const [u, v] = r.nodes, [a, b] = r.line
+    return [
+      { ...r, id: '5/' + u + '/11', nodes: [u, 11], line: [a, [46, 0]], highway: 'residential' },
+      { ...r, id: '6/11/' + v, nodes: [11, v], line: [[46, 0], b] },
+    ]
+  })
+  const rows = [['17th street', 'E', true], ['17th street', 'W', true]]
+  const roadSurface = { pavement: { 9001: ['mission street', 62], 9002: ['mission street', 62], 8001: ['17th street', 55], 8002: ['17th street', 55] },
+    bikes: { 8001: rows, 8002: rows }, transit: [] }
+  const { segs } = marksOf([g], { roadSurface })
+  const inside = segs.filter(([x, z, ex, ez]) => Math.abs(x) < 80 && Math.abs(ex) < 80 && Math.abs(z) < 80 && Math.abs(ez) < 80)
+  assert.equal(inside.filter(s => (s[4] & 15) === STYLE.bikeCrossing).length, 2)
+  assert.ok(inside.every(s => [STYLE.bikeCrossing, STYLE.iron].includes(s[4] & 15)), 'only bike crossings and a cover inside')
+})
+
+test('ordinary paint stays out of a divided junction even with missing or cross-street block IDs', () => {
+  const g = syntheticIntersectionGraph()
+  // The street crosses two carriageways. The link across the median
+  // and the east approach inherited the other street's block number.
+  for (const r of g.roads) if (r.nodes.includes(7) && r.nodes.includes(10)) {
+    r.nodes = r.nodes.map(n => n === 10 ? 11 : n)
+    r.line = r.line.map(([x, z]) => [x || 36, z])
+    r.cnn = '9001'
+    r.lanes = 2
+  }
+  const link = { cnn: null, name: '17th Street', highway: 'secondary', lanes: 2 }
+  g.roads.push({ ...link, id: '8/a', nodes: [10, 11], line: [[0, 0], [36, 0]] },
+    { ...link, id: '8/b', nodes: [11, 10], line: [[36, 0], [0, 0]] },
+    { ...link, id: '9/a', name: 'Mission Street', nodes: [11, 12], line: [[36, 0], [36, 95]], lanes: 1 })
+  const roadSurface = { pavement: { 9001: ['mission street', 70] }, bikes: {}, transit: [] }
+  const { segs } = marksOf([g], { roadSurface })
+  const lines = segs.filter(s => [STYLE.yellowDouble, STYLE.whiteDash].includes(s[4] & 15))
+  assert.ok(lines.some(([a, b, c]) => Math.max(a, c) > 95 && b === 0), 'keep the actual cross street')
+  assert.ok(lines.every(([x, z, ex, ez]) => Math.min(Math.hypot(x, z), Math.hypot(ex, ez)) >= 110),
+    'no dashes or yellow line crossing the median, junction interior or zebra')
+})
+
+test('a skew crossing trims the edge of the lane instead of removing the entire run', () => {
+  const g = syntheticIntersectionGraph()
+  for (const crossing of g.crossings.slice(0, 2))
+    for (const p of crossing.line) p[1] += 0.4 * p[0]
+  const data = { blocks: { 9001: { cnn: '9001', streetName: 'Mission Street', axis: 'NS', lanes: { S: 2, N: 1 },
+    pci: 60, transit: { dirs: ['S'], active: true, red: true } } } }
+  const { segs } = corridorMarksOf([g], { surfaceData: data })
+  assert.deepEqual(validateCorridorMarks(segs, [g]), [])
+  assert.ok(segs.some(([x, z, ex, ez, style]) => (style & 15) === STYLE.transitRed && ez - z > 900))
+  assert.ok(segs.some(([x, z, ex, ez, style]) => (style & 15) === STYLE.laneWear && x < -30 && ez - z > 900))
+})
+
 test('exact 2D SAT crosswalk test distinguishes perpendicular clear ends from real overlaps', () => {
   // Perpendicular segment ending 18 cells before a crosswalk of half-width 15 -> CLEAR!
   assert.equal(obbIntersects(18, 0, 120, 0, 8.5, 0, -80, 0, 80, 15), false)
@@ -424,7 +585,11 @@ test('actual SF street graph: Mission St (16th-18th) & 17th St (Hoff-Capp) verif
   }
   const graph = JSON.parse(readFileSync(MISSION_SQ, 'utf8'))
   const surfaceData = loadRoadSurfaceData(DEFAULT_ROAD_SURFACE_URL)
-  const cor = corridorMarksOf([graph], { surfaceData })
+  // Isolate the original six blocks for the same detailed assertions. The
+  // surrounding square now has other routes and crossings of its own.
+  const pilot = new Set(['796000', '797000', '9116000', '9117000', '9118000', '9119000'])
+  const fixture = { ...graph, roads: graph.roads.map(r => pilot.has(r.cnn) ? r : { ...r, cnn: null }) }
+  const cor = corridorMarksOf([fixture], { surfaceData, paintPlanResult: paintPlan([fixture]) })
 
   assert.deepEqual(validateCorridorMarks(cor.segs, [graph]), [], 'zero geometry or crosswalk violations')
   assert.deepEqual(cor.report.warnings, [], 'zero corridor layout warnings')
@@ -471,10 +636,10 @@ test('actual SF street graph: Mission St (16th-18th) & 17th St (Hoff-Capp) verif
     const bytes = marksBytes(made)
     const sum = marksSummary(bytes)
     assert.equal(sum.squares, 1)
-    assert.equal(sum.byKind.transitRed, corSum.byKind.transitRed)
-    assert.equal(sum.byKind.bikeCrossing, 2)
-    assert.equal(sum.byKind.stencil, corSum.byKind.stencil)
-    assert.equal(sum.byKind.iron, corSum.byKind.iron)
+    assert.ok(sum.byKind.transitRed > corSum.byKind.transitRed)
+    assert.ok(sum.byKind.bikeCrossing > 2)
+    assert.ok(sum.byKind.stencil > corSum.byKind.stencil)
+    assert.ok(sum.byKind.iron > corSum.byKind.iron)
     assert.deepEqual(sum, marksSummary(made))
   } finally {
     rmSync(tmp, { recursive: true, force: true })
