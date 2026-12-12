@@ -519,6 +519,17 @@ fn shadeWheel(p: Prim, amb: vec3f) -> Shaded {
   return Shaded(col, coverage(outer * unit), vec3f(0.0), dropShadow(outer * unit, p.depth, 0.48));
 }
 
+// Fillet the intersection of the source and power banks with the centre
+// stack. One continuous cut gives the step, its specular lip and its shadow
+// the same profile, including the four concave corners.
+fn wingedPanel(q: vec2f, b: vec2f, r: f32) -> f32 {
+  let spine = sdShape(q, b * vec2f(0.67, 1.0), r, 0.0);
+  let arms = sdShape(q + vec2f(0.0, b.y * 0.37), b * vec2f(1.0, 0.49), r, 0.0);
+  let k = max(r * 1.6, 1.0);
+  let h = max(k - abs(spine - arms), 0.0);
+  return min(spine, arms) - h * h / (4.0 * k);
+}
+
 fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
   if ((p.flags & 1024u) != 0u) { return shadeWheel(p, amb); }
   var o: Shaded;
@@ -535,10 +546,19 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     let sdRing = abs(d) - halfBand;
     return Shaded(metal, coverage(sdRing), vec3f(0.0), dropShadow(sdRing, halfBand, 0.45));
   }
-  let sd = sdShape(p.q, p.b, p.r, p.ch);
+  let wings = (p.flags & 4096u) != 0u;
+  var sd = sdShape(p.q, p.b, p.r, p.ch);
+  if (wings) { sd = wingedPanel(p.q, p.b, p.r); }
   let bw = max(p.depth * 0.6, 2.0 * p.scale);
   var n = vec3f(0.0, 0.0, 1.0);
-  if (sd > -bw) { n = bevelNormal(sdGrad(p.q, p.b, p.r, p.ch), sd, bw, 2.6); }
+  if (sd > -bw) {
+    var normal = sdGrad(p.q, p.b, p.r, p.ch);
+    if (wings) {
+      normal = vec2f(wingedPanel(p.q + vec2f(1.0, 0.0), p.b, p.r),
+        wingedPanel(p.q + vec2f(0.0, 1.0), p.b, p.r)) - vec2f(sd);
+    }
+    n = bevelNormal(normal, sd, bw, 2.6);
+  }
   let reach = p.depth + 18.0 * p.scale;
   let rails = (p.flags & 128u) != 0u && min(p.b.x, p.b.y) > 135.0 * p.scale;
   let sideDist = (p.b.x - abs(p.q.x)) / p.scale;
@@ -647,7 +667,10 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
   o.col = col;
   o.cov = coverage(sd);
   o.glow = vec3f(0.0);
-  o.shade = dropShadow(sdShape(p.q - vec2f(0.0, p.depth * 0.5), p.b, p.r, p.ch), p.depth, 0.45);
+  let shadowQ = p.q - vec2f(0.0, p.depth * 0.5);
+  var shadow = sdShape(shadowQ, p.b, p.r, p.ch);
+  if (wings) { shadow = wingedPanel(shadowQ, p.b, p.r); }
+  o.shade = dropShadow(shadow, p.depth, 0.45);
   return o;
 }
 
@@ -732,7 +755,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   let side = sdGrad(faceQ, faceB, cr, cch);
   var n = bevelNormal(side, faceSd, shoulder, 1.2);
   n = normalize(n + vec3f(-dq * 0.08 * (1.0 - dish), 0.0));
-  let capBase = select(select(T.cap.rgb, T.primary.rgb, primary), p.color.rgb, p.color.a > 0.5);
+  let capBase = select(select(T.cap.rgb, T.primary.rgb, primary), p.color.rgb, p.color.a > 0.5 && (p.flags & 8192u) == 0u);
   let capTrans = select(T.cap.a, T.primary.a, primary);
   let lip = 1.0 - smoothstep(0.0, 4.0 * p.scale, -csd);
   let ao = (1.0 - 0.18 * p.press) * (1.0 - 0.45 * p.press * lip);
@@ -923,7 +946,7 @@ fn shadeFader(p: Prim, amb: vec3f) -> Shaded {
   let pos = (2.0 * p.value - 1.0) * max(b.x - capB.x, 0.0);
   let count = max(1.0, round(2.0 * b.x / (14.0 * p.scale)));
   let segment = fract((q.x / b.x + 1.0) * 0.5 * count);
-  let diffuser = smoothstep(0.015, 0.09, min(segment, 1.0 - segment));
+  let diffuser = smoothstep(0.04, 0.10, min(segment, 1.0 - segment));
   let fill = step(q.x, pos) * (1.0 - smoothstep(0.0, slot.y, abs(q.y)));
   col += ledColor(p.color, p.flags, p.px) * max(p.led, 0.6) * fill * diffuser * 0.9;
   // The carriage cap.

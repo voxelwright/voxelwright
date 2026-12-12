@@ -56,10 +56,11 @@ try {
       })
       return {
         left: sum(48, 4), right: sum(204, 4), lens: sum(103, 3), wall: sum(108, 2), far: sum(128, 4),
+        belowWing: sum(50, 8, 90, 8), lowerPanel: sum(120, 8, 90, 8),
         contact: data[(116 * 256 + 128) * 4 + 3], shadow: data[(125 * 256 + 128) * 4 + 3],
         rollerEdge: sum(125, 6, 14, 8), rollerMiddle: sum(125, 6, 60, 8),
-        carriageEdge: data[(64 * 256 + 38) * 4 + 3], carriage: sum(51, 8, 59, 10),
-        fill: sum(53, 2, 63, 2), gap: sum(61, 1, 63, 2),
+        carriageEdge: sum(38, 1, 63, 2), carriage: sum(51, 8, 59, 10),
+        fill: sum(53, 2, 63, 2), gap: sum(61, 2, 63, 2),
         lever: sum(65, 2, 63, 6), bezel: sum(54, 1, 62, 4),
         joint: sum(127, 2, 18, 9), flange: sum(134, 2, 18, 9),
         slots, hub: sum(124, 8, 60, 8), guided: sum(65, 4), south: sum(124, 8, 90, 2), corner: data[3],
@@ -85,6 +86,7 @@ try {
         metals.push([await draw('left', 0, true, [plate], preset), await draw('right', 0, true, [plate], preset)])
       }
       return { left, right, on, off, rest, sweeps, metals,
+        deck: await draw('left', 0, true, [{ ...plate, flags: HW_FLAG.wings | HW_FLAG.flush }]),
         roller: await draw('left', 0, false, [{ kind: 'roller', x: 112, y: 12, w: 32, h: 104 }]),
         low: await draw('left', 1, true, [{ ...fader, value: 0 }]),
         high: await draw('left', 1, true, [{ ...fader, value: 1 }]),
@@ -99,6 +101,9 @@ try {
   })
   const { left, right, on, off, rest, sweeps, litKey, darkKey } = result
   check(result.roller.rollerMiddle > result.roller.rollerEdge * 2, 'the metal barrel sits inside dark recesses at its ends')
+  check(result.deck.left > 0 && result.deck.lowerPanel > 0 && !result.deck.belowWing,
+    'the tuner has side wings around the switches and a narrow central readout')
+  // A shadow contributes alpha outside the slot. Only metal returns light there.
   check(!result.low.carriageEdge && result.low.carriage > 0 && result.high.fill > 2 * result.high.gap,
     'the fader stops inside the track and leaves dark breaks in its illuminated strip')
   check(result.metals.every(([near, far]) => near.left > far.left && far.right > near.right),

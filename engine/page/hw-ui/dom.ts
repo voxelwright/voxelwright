@@ -448,6 +448,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
           | (part.ring ? HW_FLAG.ring : 0)
           | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
         if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+        if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
         if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
         if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
         if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
@@ -455,6 +456,11 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         // its actual local position before shading the walls of its socket.
         p.emitterY = 0
         if (part.emitter && p.led > 0) {
+          const tint = cssColorToLinear(part.emitter.getAttribute('data-vx-color'))
+          if (tint && !p.color) {
+            p.flags |= HW_FLAG.lampTint
+            p.color = tint
+          }
           const lamp = part.emitter.getBoundingClientRect()
           if (lamp.width && lamp.height) {
             p.flags |= HW_FLAG.emitter | (lamp.height > lamp.width ? HW_FLAG.upright : 0)

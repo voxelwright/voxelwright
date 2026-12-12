@@ -46,6 +46,10 @@ export const HW_FLAG = Object.freeze({
   wheel: 1024,
   /** One-piece cover without contrasting trim. */
   flush: 2048,
+  /** Winged enclosure around a central readout and two switch banks. */
+  wings: 4096,
+  /** A colour override belongs to the light guide only, leaving the key material alone. */
+  lampTint: 8192,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */

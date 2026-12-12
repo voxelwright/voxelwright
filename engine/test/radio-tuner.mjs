@@ -326,7 +326,14 @@ try {
       ytLedBg,
       kbdTexts,
       toastDisplayWhileOpen: getComputedStyle(document.querySelector('[data-panel="radio-toast"]')).display,
-      hitOverGoal: deck.contains(document.elementFromPoint(640, 26)),
+      hitOverGoal: !document.querySelector('#garage-goal').checkVisibility()
+        && deck.contains(document.elementFromPoint(640, 100)),
+      rect: deck.getBoundingClientRect().toJSON(),
+      covers: [...deck.querySelectorAll('.rt-tile')].every(el => {
+        const art = el.querySelector('svg').getBoundingClientRect()
+        const name = el.querySelector('.rt-tile-name')
+        return Math.abs(art.width - art.height) < 1 && name.scrollHeight <= name.clientHeight + 1 && name.scrollWidth <= name.clientWidth
+      }),
       oledTitle: deck.querySelector('[data-rt-oled-title]')?.textContent?.trim(),
       oledSub: deck.querySelector('[data-rt-oled-sub]')?.textContent?.trim(),
     }
@@ -334,7 +341,10 @@ try {
 
   check(holdOpenSnap.isOpen && holdOpenSnap.keyWHeld, 'Hold Q opens deck without dropping KeyW movement')
   check(holdOpenSnap.toastDisplayWhileOpen === 'none', 'Opening deck suppresses [data-panel="radio-toast"]')
-  check(holdOpenSnap.hitOverGoal, 'Tuner deck stacks above #garage-goal (DELIVER THE K3)')
+  check(holdOpenSnap.hitOverGoal, 'Tuner takes the centre and hides the competing delivery prompt')
+  const { width, height, top } = holdOpenSnap.rect
+  check(Math.abs(width - 598) < 2 && Math.abs(top - 48) < 2 && Math.abs(height - 239) < 4 && holdOpenSnap.covers,
+    'The 1280×720 tuner matches the desktop silhouette with three complete square sleeves')
   check(holdOpenSnap.locks.lockExits === 1 && !holdOpenSnap.locks.locked, 'Hold Q unlocks pointer without closing deck via cancel()')
   check(holdOpenSnap.hasSurface && holdOpenSnap.alpha > 0.65 && holdOpenSnap.alpha < 0.96, `Smoked polycarbonate translucency preserved (alpha=${holdOpenSnap.alpha.toFixed(2)})`)
   check(holdOpenSnap.screwCount === 0, 'Zero corner screws rendered on deck')
@@ -674,6 +684,8 @@ try {
         heldGlow: window.__M.btn.classList.contains('is-radio-held'),
         inBounds: rect.left >= 0 && rect.right <= window.innerWidth + 1 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1,
         hits,
+        compact: rect.width <= 266 && [...deck.querySelectorAll('.rt-step-btn')].every(key => !key.offsetWidth)
+          && [...deck.querySelectorAll('.rt-tile-name')].every(name => name.scrollWidth <= name.clientWidth && name.scrollHeight <= name.clientHeight + 1),
         ytText,
         kbdVisible,
         leds,
@@ -681,6 +693,7 @@ try {
       }
     })
     check(mLayout.open && mLayout.heldGlow, `${vp.name}: hold lights Radio octagon Vermilion & opens upper sky deck`)
+    check(mLayout.compact, vp.name + ': touch deck fits all three sleeves with no desktop stepper bank')
     check(mLayout.inBounds && mLayout.hits.length === 0 && mLayout.rect.h >= 80, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads & readable height (hits=${JSON.stringify(mLayout.hits)})`)
     check(mLayout.ytText === 'YT' && !mLayout.kbdVisible && mLayout.leds.fm !== mLayout.leds.yt, `${vp.name}: compact YT label, PC legends omitted, recessed LED dots kept distinct`)
 

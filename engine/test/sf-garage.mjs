@@ -22,6 +22,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { decodePng } from '../sf/corridor-shots.mjs'
 import { plain } from '../player/serve.mjs'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
@@ -171,7 +172,30 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   check(mended.phase === 'paint' && mended.dents === 0 && mended.card, `the car is mended (${mended.dents} dents) and the respray card is up (${mended.phase})`)
   check(mended.resetKey && !mended.factoryFinish, 'the v1 respray card offers the curated selector with its FACTORY reset key, no freeform picker and no Factory finish (#1334, #1359, #1379)')
   await page.waitForTimeout(500)
-  await shot('paint')
+  // Test the composite, including any DOM matte above the WebGPU canvas.
+  // An opaque full-screen bay shadow used to hide every chip on a phone.
+  const panel = await page.evaluate(() => {
+    const root = document.getElementById('garage-card')
+    const swatches = [...root.querySelectorAll('[data-paint-grid]:not([hidden]) .paint-swatch')]
+    return {
+      fits: root.scrollHeight <= root.clientHeight + 1 && root.scrollWidth <= root.clientWidth + 1,
+      chips: swatches.filter(el => {
+        const r = el.getBoundingClientRect(), tray = el.closest('[data-paint-grid]').getBoundingClientRect()
+        return r.left >= tray.left - 1 && r.right <= tray.right + 1
+      }).map(el => {
+        const r = el.getBoundingClientRect()
+        return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]
+      }),
+    }
+  })
+  const frame = decodePng(await shot('paint'))
+  const colours = panel.chips.map(([x, y]) => {
+    const i = 3 * (y * frame.width + x)
+    return Array.from(frame.rgb.slice(i, i + 3))
+  })
+  const chromatic = colours.filter(rgb => Math.max(...rgb) - Math.min(...rgb) > 36).length
+  check(panel.fits && colours.length === 14 && chromatic >= 3,
+    `the seven-by-two tray is visible in the composited frame (${colours.length} chips, ${chromatic} coloured, fits=${panel.fits})`)
 
   // Pick a colour and a finish on the card, and spray.
   const pick = mobile ? 'tap' : 'click'

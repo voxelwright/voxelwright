@@ -85,73 +85,54 @@ export function cleanReadoutText(raw: string | undefined | null): string {
     .trim()
 }
 
+/** Square sleeve prints. Station names and frequencies remain live, selectable text. */
 export function stationArtworkSvg(id: string, accent: string, freqLabel: string): string {
-  const safeAccent = /^#[0-9a-f]{3,8}$/i.test(accent) ? accent : '#FF4F24'
-  const lower = id.toLowerCase()
-  if (lower.includes('twin') || lower.includes('91')) {
-    return `<svg viewBox="0 0 80 56" width="80" height="56" aria-hidden="true">
-      <defs>
-        <linearGradient id="rt-g-tp" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#172845"/>
-          <stop offset="65%" stop-color="#2c4870"/>
-          <stop offset="100%" stop-color="#0e141e"/>
-        </linearGradient>
-      </defs>
-      <rect width="80" height="56" rx="5" fill="url(#rt-g-tp)"/>
-      <circle cx="58" cy="18" r="7" fill="#c7e2ff" opacity="0.72"/>
-      <path d="M0 44 L18 25 L34 36 L52 19 L80 42 L80 56 L0 56 Z" fill="#101a2a"/>
-      <path d="M51 19 L51 8 M48 11 L54 11" stroke="${safeAccent}" stroke-width="1.6" stroke-linecap="round"/>
-      <path d="M0 39 Q22 33 44 38 T80 36" fill="none" stroke="rgba(220,236,255,0.42)" stroke-width="2.2"/>
-    </svg>`
+  const ink = /^#[0-9a-f]{3,8}$/i.test(accent) ? accent : '#FF4F24'
+  const sleeve = (body: string) => `<svg viewBox="0 0 100 100" aria-hidden="true" width="100" height="100">${body}</svg>`
+  if (id.startsWith('yt-') || freqLabel === 'YT') {
+    return sleeve(`<rect width="100" height="100" fill="#181323"/>
+      <circle cx="69" cy="34" r="43" fill="${ink}" opacity=".26"/>
+      <rect x="27" y="16" width="46" height="32" rx="9" fill="#131620" stroke="${ink}" stroke-width="2"/>
+      <path d="M46 24L60 32 46 40Z" fill="${ink}"/>`)
   }
-  if (lower.includes('fillmore') || lower.includes('funk') || lower.includes('98')) {
-    return `<svg viewBox="0 0 80 56" width="80" height="56" aria-hidden="true">
-      <defs>
-        <linearGradient id="rt-g-fm" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#2d1729"/>
-          <stop offset="60%" stop-color="#622b18"/>
-          <stop offset="100%" stop-color="#181214"/>
-        </linearGradient>
-      </defs>
-      <rect width="80" height="56" rx="5" fill="url(#rt-g-fm)"/>
-      <circle cx="40" cy="28" r="17" fill="#0d0e12" stroke="${safeAccent}" stroke-width="1.4" opacity="0.92"/>
-      <circle cx="40" cy="28" r="11" fill="none" stroke="rgba(255,216,130,0.28)" stroke-width="1"/>
-      <circle cx="40" cy="28" r="4.5" fill="${safeAccent}"/>
-      <circle cx="40" cy="28" r="1.4" fill="#111"/>
-      <rect x="6" y="42" width="16" height="4" rx="2" fill="rgba(255,220,160,0.4)"/>
-    </svg>`
+  if (/twin|91/i.test(id)) {
+    return sleeve(`<defs><linearGradient id="rt-peaks" x2="0" y2="1">
+      <stop stop-color="#44467e"/><stop offset=".38" stop-color="#d78a7b"/><stop offset=".63" stop-color="#ffd28d"/><stop offset="1" stop-color="#7c3644"/>
+      </linearGradient></defs>
+      <rect width="100" height="100" fill="url(#rt-peaks)"/>
+      <circle cx="78" cy="56" r="9" fill="#fff3bc"/>
+      <path d="M0 35L20 33 55 37 3 36M48 29L66 27 97 29Z" fill="#ffe0ad" opacity=".65"/>
+      <path d="M0 64L22 50 44 61 61 54 82 62 100 58V71H0" fill="#904452" opacity=".6"/>
+      <path d="M0 55L11 52 28 62 43 65 56 71 80 70 100 65V100H0" fill="#593345"/>
+      <path d="M0 59L22 67 40 70 72 86 100 83V100H0" fill="#241d33"/>
+      <path d="M16 64L18 34 20 64M13 42H23M17 34V29" stroke="#312039" stroke-width="1.4"/>
+      <path d="M0 99Q25 89 21 85T44 84T69 82T80 77T97 75" stroke="#ffa665" stroke-width="2" fill="none"/>
+      <path d="M2 73L43 81M51 68H100M72 71H99" stroke="#ffcc8b" stroke-dasharray="2 3 1 4"/>`)
   }
-  if (lower.startsWith('yt-') || freqLabel === 'YT') {
-    return `<svg viewBox="0 0 80 56" width="80" height="56" aria-hidden="true">
-      <defs>
-        <linearGradient id="rt-g-yt" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#191625"/>
-          <stop offset="55%" stop-color="#2f1c2e"/>
-          <stop offset="100%" stop-color="#101218"/>
-        </linearGradient>
-      </defs>
-      <rect width="80" height="56" rx="5" fill="url(#rt-g-yt)"/>
-      <circle cx="58" cy="18" r="14" fill="${safeAccent}" opacity="0.22"/>
-      <rect x="20" y="14" width="40" height="28" rx="7" fill="#14161c" stroke="${safeAccent}" stroke-width="1.5"/>
-      <path d="M36 22 L48 28 L36 34 Z" fill="${safeAccent}"/>
-    </svg>`
+  if (/fillmore|funk|98/i.test(id)) {
+    return sleeve(`<rect width="100" height="100" fill="#f6a63e"/>
+      <path d="M-8 0H108L56 100H44Z" fill="#bc431e"/>
+      <path d="M21 0H79L53 100H47Z" fill="#86321a"/>
+      <path d="M37 0H63L51 100H49Z" fill="#f29239"/>
+      <path d="M0 34L40 100H33L0 63M100 34L60 100H67L100 63" fill="#ffe0a4"/>
+      <path d="M13 18l2 5 6 1-6 2-2 5-2-5-5-2 5-1zm74-4 2 5 6 1-6 2-2 5-2-5-5-2 5-1z" fill="#fff1ae"/>`)
   }
-  // Default / 104.7 Bay Drive FM: Golden Gate silhouette over dusk bay water.
-  return `<svg viewBox="0 0 80 56" width="80" height="56" aria-hidden="true">
-    <defs>
-      <linearGradient id="rt-g-bd" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="#1b2438"/>
-        <stop offset="55%" stop-color="#5a312d"/>
-        <stop offset="100%" stop-color="#141822"/>
-      </linearGradient>
-    </defs>
-    <rect width="80" height="56" rx="5" fill="url(#rt-g-bd)"/>
-    <circle cx="56" cy="22" r="9" fill="${safeAccent}" opacity="0.86"/>
-    <path d="M22 14 L22 44 M50 18 L50 44" stroke="#e2522e" stroke-width="2.6" stroke-linecap="round"/>
-    <path d="M4 22 Q22 37 50 26 Q66 22 76 31" fill="none" stroke="#ff7a52" stroke-width="1.2"/>
-    <rect x="0" y="37" width="80" height="4" fill="#181b24"/>
-    <path d="M0 44 Q20 42 40 44 T80 43 L80 56 L0 56 Z" fill="#101824"/>
-  </svg>`
+  // The suspension cables run in front of the sun. Its broken reflection
+  // follows the sunset into the bay behind the near tower.
+  return sleeve(`<defs>
+      <linearGradient id="rt-bay" x2="0" y2="1"><stop stop-color="#10113c"/><stop offset=".41" stop-color="#713096"/>
+      <stop offset=".66" stop-color="#ff5886"/><stop offset=".67" stop-color="#912773"/><stop offset="1" stop-color="#0a1238"/></linearGradient>
+      <linearGradient id="rt-sun" x2="0" y2="1"><stop stop-color="#ffc363"/><stop offset=".9" stop-color="#ff3984"/></linearGradient>
+    </defs><rect width="100" height="100" fill="url(#rt-bay)"/>
+    <circle cx="51" cy="58" r="26" fill="url(#rt-sun)"/>
+    <path d="M2 50H100M0 54H100M0 59H100M0 65H100" stroke="#6f1d72" opacity=".6"/>
+    <path d="M8 70H80M34 74H93M23 79H72M28 83H52M40 88H60M25 93H47" stroke="#ff738b" stroke-width="2"/>
+    <path d="M0 50L12 58 27 62 50 65 79 58 100 50V69H0" fill="#251144"/>
+    <g fill="none" stroke="#140f2c"><path d="M18 39V100M24 39V99M74 48V78M78 48V78M0 78L100 62" stroke-width="3"/>
+    <path d="M0 64L20 40Q48 83 76 49L100 60M19 43H24M18 53H25M18 66H24M74 52H78M74 58H78" stroke-width="2"/>
+    <path d="M29 51V73M35 56V73M41 60V71M47 62V70M53 63V70M59 62V68M65 59V67M71 54V66" stroke-width=".8"/></g>
+    <path d="M0 76L100 60M17 39V96" stroke="#ff637a" stroke-width="1.3"/>
+    <path d="M0 95L95 67 100 71 15 100H0" fill="#161330"/>`)
 }
 
 export function orderedFmStations(state?: RadioState | null): readonly TunerStationItem[] {
@@ -270,16 +251,15 @@ function ensureTunerAssets(): void {
   --rt-emerald: #2EE578;
   --rt-ink: var(--vx-craft-ink, #f4f6fa);
   --rt-cap-ink: var(--vx-craft-cap-ink, #f4f6fa);
-  --rt-muted: rgba(212, 220, 232, 0.72);
   position: fixed;
   z-index: 28;
   left: 50%;
   top: max(12px, calc(var(--safe-t, 0px) + 10px));
   transform: translate3d(-50%, 0, 0) scale(var(--rt-scale, 1));
   transform-origin: top center;
-  width: min(612px, calc(100vw - 24px));
+  width: 598px;
   box-sizing: border-box;
-  padding: 10px 12px 9px;
+  padding: 14px 12px 9px;
   border-radius: 15px;
   background-color: rgba(16, 20, 27, 0.84);
   -webkit-backdrop-filter: blur(18px) saturate(1.28);
@@ -299,7 +279,7 @@ function ensureTunerAssets(): void {
   overflow: hidden;
   transition: opacity 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-[data-panel="radio-tuner"]::before {
+[data-panel="radio-tuner"]:not([data-vx-gpu="1"])::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -332,7 +312,10 @@ html.first [data-panel="radio-tuner"],
 html.workbench [data-panel="radio-tuner"] {
   display: none !important;
 }
-html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
+[data-panel="radio-tuner"]:not(.is-mobile):not([data-vx-gpu="1"]) {
+  clip-path: polygon(0 10%, 2% 7%, 13% 7%, 16% 0, 84% 0, 87% 7%, 98% 7%, 100% 10%, 100% 54%, 98% 56%, 85% 56%, 83% 60%, 83% 98%, 81% 100%, 19% 100%, 17% 98%, 17% 60%, 15% 56%, 2% 56%, 0 54%);
+}
+html:has([data-panel="radio-tuner"]:not([hidden])) :is([data-panel="radio-toast"], #garage-goal) {
   display: none !important;
 }
 [data-panel="radio-tuner"].is-closing {
@@ -344,17 +327,19 @@ html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
 }
 .rt-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: stretch;
-  gap: 8px;
-  min-width: 0;
+  grid-template-columns: 80px minmax(0, 1fr) 80px;
+  align-items: center;
+  gap: 12px;
 }
 .rt-sources {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 6px;
-  min-width: 96px;
+  padding: 4px;
+  border-radius: 11px;
+  background: #0d1014;
+  box-shadow: inset 0 3px 4px #000;
 }
+
 .rt-key {
   position: relative;
   appearance: none;
@@ -386,10 +371,11 @@ html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
 .rt-src-btn {
   flex: 1 1 0;
   min-height: 33px;
-  padding: 5px 10px 5px 10px;
+  padding: 6px;
   justify-content: flex-start;
-  gap: 8px;
-  font-size: 11px;
+  gap: 5px;
+  font-size: 9px;
+  letter-spacing: 0;
 }
 .rt-src-btn .rt-led-dot {
   width: 7px;
@@ -430,317 +416,225 @@ html:has([data-panel="radio-tuner"]:not([hidden])) [data-panel="radio-toast"] {
 }
 .rt-carousel {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr) 30px;
-  align-items: stretch;
-  gap: 6px;
+  grid-template-columns: 21px minmax(0, 1fr) 21px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
-  padding: 4px;
-  border-radius: 11px;
+  height: 118px;
+  padding: 6px 8px;
+  border-radius: 12px;
   background: rgba(10, 13, 18, 0.72);
-  border: 1px solid rgba(0, 0, 0, 0.55);
-  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 3px 7px #000b, 0 1px 0 #ffffff1f;
 }
 .rt-step-btn {
-  min-width: 30px;
-  min-height: 64px;
+  height: 92px;
   padding: 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--rt-cap-ink);
+  font-size: 22px;
+  font-weight: 400;
+  border-radius: 6px;
 }
 .rt-step-btn .rt-kbd {
-  top: 4px;
+  top: 3px;
   left: 50%;
   transform: translateX(-50%);
+  font-size: 14px;
 }
 .rt-stage {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  align-items: center;
+  grid-template-columns: 1fr 1.18fr 1fr;
+  gap: 12px;
   min-width: 0;
 }
+.rt-stage .rt-tile:only-child { grid-column: 2; }
 .rt-tile {
   position: relative;
   appearance: none;
   min-width: 0;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  background: rgba(13, 16, 22, 0.86);
-  color: #F4F1EA;
-  padding: 4px 4px 8px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-  overflow: hidden;
-  transition: opacity 110ms ease, border-color 110ms ease, transform 110ms ease, box-shadow 110ms ease;
-}
-.rt-tile.is-side {
-  opacity: 0.72;
-  transform: scale(0.96);
-}
-.rt-tile.is-center {
-  opacity: 1;
-  border-color: var(--rt-light);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--rt-light) 34%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-.rt-tile-art {
   width: 100%;
-  aspect-ratio: 10 / 7;
-  border-radius: 5px;
-  overflow: hidden;
-  background: #0c0f14;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  aspect-ratio: 1;
+  container-type: inline-size;
+  border: 2px solid #ffffff30;
+  border-radius: 9px;
+  background: #10121c;
+  color: #fff2d7;
+  padding: 0;
+  cursor: pointer;
+  box-shadow: 0 2px 5px #000b;
+  font: 800 12px/1 Arial, sans-serif;
 }
-.rt-tile-art svg {
+.rt-tile.is-side { opacity: 0.86; }
+.rt-tile.is-center {
+  border-color: var(--rt-light);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--rt-light) 46%, transparent);
+}
+.rt-tile-art, .rt-tile-art svg {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  display: block;
+  border-radius: inherit;
 }
+.rt-tile-art { overflow: hidden; }
 .rt-tile-label {
-  width: 100%;
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 4px;
-  font-size: 10px;
-  line-height: 1.1;
-  color: #F4F1EA;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.rt-tile-freq {
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
-  font-size: 9.5px;
-  font-weight: 700;
-  color: color-mix(in srgb, var(--vx-craft-led, #FF4726) 48%, #F4F1EA);
-}
-.rt-tile-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: #F4F1EA;
-}
-.rt-tile-led {
   position: absolute;
-  left: 20%;
-  right: 20%;
-  bottom: 3px;
-  height: 3px;
-  border-radius: 999px;
-  background: #12161d;
-  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.85);
+  inset: 12% 2% auto;
+  text-shadow: 0 1px 4px #190d31, 0 1px 1px #0008;
+  text-align: center;
 }
-.rt-tile.is-center .rt-tile-led {
+.rt-tile-freq, .rt-tile-name { display: block; }
+.rt-tile-freq { font-size: 17cqi; }
+.rt-tile-name {
+  font-size: 14cqi;
+  line-height: 1.03;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  max-height: 2.06em;
+}
+[data-rt-id="baydrive"] .rt-tile-label {
+  color: #a5e6ff;
+  font-style: italic;
+  text-shadow: 0 0 4px #0b49e9, 1px 2px #ed3996;
+}
+[data-rt-id="fillmore"] .rt-tile-label {
+  color: #ffdf99;
+  top: 20%;
+  text-shadow: 1px 1px #501d0e, -1px -1px #501d0e, 0 2px 3px #371004;
+  font: 900 17cqi/1 Georgia, serif;
+  letter-spacing: -0.04em;
+}
+[data-rt-id="fillmore"] .rt-tile-name { font-size: 17cqi; }
+.rt-tile-led {
+  display: none;
+  position: absolute;
+  top: calc(100% + 11px);
+  left: 15%;
+  width: 70%;
+  height: 4px;
+  border-radius: 4px;
+  pointer-events: none;
   background: var(--rt-light);
-  box-shadow: 0 0 8px var(--rt-light);
+  box-shadow: 0 0 9px var(--rt-light);
 }
+.rt-tile.is-center .rt-tile-led { display: block; }
 .rt-power-col {
-  display: flex;
-  align-items: stretch;
+  display: grid;
+  margin: 0 6px;
+  padding: 5px 6px 10px;
+  border-radius: 10px;
+  background: #101217;
+  box-shadow: inset 0 2px 5px #000c;
 }
 .rt-power-key {
-  min-width: 82px;
-  padding: 10px 10px 12px;
+  height: 53px;
+  padding: 5px 0 2px;
+  gap: 3px;
   flex-direction: column;
-  gap: 4px;
 }
-.rt-power-glyph {
-  font-size: 17px;
-  line-height: 1;
-  color: var(--rt-cap-ink);
-}
-.rt-power-label {
-  font-size: 10.5px;
-  letter-spacing: 0.1em;
-  font-weight: 700;
-  color: var(--rt-cap-ink);
-}
+.rt-power-glyph { font-size: 18px; line-height: 1; }
+.rt-power-label { font-size: 9px; font-weight: 500; }
 .rt-power-led {
-  width: 34px;
-  height: 4px;
-  margin-top: 2px;
-  border-radius: 999px;
+  position: absolute;
+  top: calc(100% + 4px);
+  width: 30px;
+  height: 5px;
+  border-radius: 4px;
   background: #101319;
-  border: 1px solid rgba(0, 0, 0, 0.8);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.1);
+  border: 1px solid #000c;
+  box-shadow: inset 0 1px 2px #000e, 0 1px 0 #ffffff1a;
 }
 .rt-power-key.is-on .rt-power-led {
   background: var(--rt-emerald);
-  border-color: rgba(46, 229, 120, 0.75);
-  box-shadow: 0 0 10px rgba(46, 229, 120, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  box-shadow: 0 0 10px #2ee578d9, inset 0 1px 0 #ffffff9c;
 }
 .rt-lower {
-  margin-top: 8px;
-  padding: 7px 10px 6px;
-  border-radius: 10px;
-  background: rgba(11, 14, 19, 0.88);
-  border: 1px solid rgba(0, 0, 0, 0.6);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.58), 0 1px 0 rgba(255, 255, 255, 0.08);
-  color: #f4f6fa;
+  margin: 25px auto 0;
+  width: 65%;
 }
 .rt-scrubber {
   position: relative;
-  height: 14px;
-  border-radius: 999px;
-  background: rgba(8, 10, 14, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.85);
+  height: 25px;
+  border-radius: 9px;
+  background: #0c0f13bc;
+  border: 1px solid #ffffff20;
+  box-shadow: inset 0 3px 4px #000a;
   cursor: ew-resize;
-  overflow: visible;
 }
-.rt-ticks {
+.rt-ticks, .rt-ticks::after {
   position: absolute;
-  inset: 3px 8px;
-  background: repeating-linear-gradient(
-    90deg,
-    rgba(218, 226, 238, 0.24) 0 1px,
-    transparent 1px 7px
-  );
+  inset: 8px 12px;
+  background: repeating-linear-gradient(90deg, #f2f3ff44 0 1px, transparent 1px 5px);
   pointer-events: none;
+}
+.rt-ticks::after {
+  content: '';
+  inset: -3px 0;
+  background: repeating-linear-gradient(90deg, #f2f3ff55 0 1px, transparent 1px 25px);
 }
 .rt-pip {
   position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 4px;
+  top: 0;
+  bottom: 0;
+  width: 3px;
   left: 50%;
   transform: translateX(-50%);
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--rt-light);
   box-shadow: 0 0 9px var(--rt-light);
   pointer-events: none;
   transition: left 110ms cubic-bezier(0.22, 1, 0.36, 1);
 }
+.rt-pip-lens {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: radial-gradient(white 0 12%, var(--rt-light) 35%);
+  box-shadow: 0 0 8px var(--rt-light);
+}
 .rt-oled {
-  margin-top: 6px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+  margin-top: 7px;
   text-align: center;
-  gap: 2px;
-  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: var(--rt-ink);
+  text-shadow: 0 1px 2px #0005;
 }
-.rt-oled-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #f4f6fa;
-}
-.rt-oled-sub {
-  font-size: 9.5px;
-  letter-spacing: 0.09em;
-  color: var(--rt-muted);
+.rt-oled-title, .rt-oled-sub {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 100%;
 }
+.rt-oled-title { font: 600 19px/1.25 'Space Grotesk', system-ui, sans-serif; }
+.rt-oled-sub { font: 400 12px/1.4 'Space Grotesk', system-ui, sans-serif; opacity: .76; }
 [data-panel="radio-tuner"].is-mobile {
-  padding: 6px 7px 6px;
-  border-radius: 13px;
+  padding: 6px 7px;
+  border-radius: 10px;
 }
-[data-panel="radio-tuner"].is-mobile .rt-row {
-  gap: 5px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-sources {
-  min-width: 50px;
-  gap: 4px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-src-btn {
-  min-height: 28px;
-  padding: 4px 6px;
-  gap: 5px;
-  font-size: 10px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-step-btn {
-  min-width: 20px;
-  min-height: 52px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-carousel {
-  grid-template-columns: 20px minmax(0, 1fr) 20px;
-  gap: 3px;
-  padding: 3px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-stage {
-  gap: 3px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-tile {
-  padding: 3px 2px 5px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-power-key {
-  min-width: 56px;
-  padding: 7px 5px 8px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-power-led {
-  width: 24px;
-}
-[data-panel="radio-tuner"].is-mobile .rt-lower {
-  margin-top: 5px;
-  padding: 4px 8px;
-}
-[data-panel="radio-tuner"].is-landscape {
-  padding: 4px 7px;
-  border-radius: 12px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-sources {
-  gap: 3px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-carousel {
-  padding: 2px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-tile {
-  padding: 2px 2px 4px;
-  gap: 2px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-tile-art {
-  aspect-ratio: 16 / 9;
-  max-height: 24px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-tile-label {
-  font-size: 9px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-step-btn {
-  min-height: 38px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-src-btn {
-  min-height: 20px;
-  padding: 2px 5px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-power-key {
-  padding: 3px 5px 4px;
-  gap: 1px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-power-glyph {
-  font-size: 14px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-power-label {
-  font-size: 9.5px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-lower {
-  margin-top: 2px;
-  padding: 2px 7px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-scrubber {
-  height: 7px;
-}
-[data-panel="radio-tuner"].is-landscape .rt-oled {
-  margin-top: 1px;
-  gap: 0;
-}
-[data-panel="radio-tuner"].is-landscape .rt-oled-title {
-  font-size: 10px;
-  line-height: 1.15;
-}
-[data-panel="radio-tuner"].is-landscape .rt-oled-sub {
-  font-size: 8.5px;
-  line-height: 1.15;
-}
+.is-mobile .rt-row { grid-template-columns: 39px minmax(0, 1fr) 39px; gap: 5px; }
+.is-mobile .rt-sources { padding: 0; gap: 2px; }
+.is-mobile .rt-src-btn { min-height: 0; height: 28px; padding: 0 4px; gap: 4px; font-size: 10px; }
+.is-mobile .rt-carousel { height: 64px; padding: 4px; grid-template-columns: 1fr; }
+.is-mobile .rt-step-btn { display: none; }
+.is-mobile .rt-stage { gap: 5px; grid-template-columns: 1fr 1.08fr 1fr; }
+.is-mobile .rt-tile { border-radius: 6px; border-width: 1px; }
+.is-mobile .rt-tile:not([data-rt-id="fillmore"]) .rt-tile-label { inset: auto 2% 6%; }
+.is-mobile .rt-tile-name { font-size: 13cqi; }
+.is-mobile .rt-tile-label { text-shadow: 0 1px 3px #000, 0 -1px 3px #0009; }
+.is-mobile .rt-power-glyph { font-size: 14px; }
+.is-mobile .rt-tile-led { top: calc(100% + 6px); height: 3px; }
+.is-mobile .rt-power-col { margin: 0; padding: 2px 2px 10px; }
+.is-mobile .rt-power-key { height: 46px; }
+.is-mobile .rt-power-label { font-size: 8px; }
+.is-mobile .rt-power-led { width: 26px; }
+.is-mobile .rt-lower { width: 100%; margin-top: 13px; }
+.is-mobile .rt-scrubber { height: 14px; }
+.is-mobile .rt-ticks { inset: 5px 8px; }
+.is-mobile .rt-oled { margin-top: 4px; }
+.is-mobile .rt-oled-title { font-size: 14px; }
+.is-mobile .rt-oled-sub { font-size: 10px; }
 
 /* Mobile live waveform octagon trigger (.rt-wave inside .drive-util [data-act="radio"] and [data-panel="radio-trigger"] .rt-trig) */
 .rt-wave {
@@ -844,7 +738,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   root.setAttribute('data-panel', 'radio-tuner')
   root.setAttribute('data-vx-surface', 'hardware')
   root.setAttribute('data-vx-hw', 'panel')
-  root.setAttribute('data-vx-depth', '1')
+  root.setAttribute('data-vx-depth', '6')
+  root.setAttribute('data-vx-flush', '')
   root.setAttribute('data-vx-gpu-ready', '')
   root.setAttribute('role', 'region')
   root.setAttribute('aria-label', 'Quick Radio Tuner')
@@ -852,7 +747,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
 
   root.innerHTML = `
     <div class="rt-row">
-      <div class="rt-sources">
+      <div class="rt-sources" data-vx-hw="cavity">
         <button type="button" data-vx-hw="keycap" class="rt-key rt-src-btn" data-rt-source="fm" aria-pressed="true">
           <span class="rt-led-dot" data-vx-hw="pinhole-led" aria-hidden="true"></span>
           <span class="rt-src-lbl">FM</span>
@@ -864,30 +759,30 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
           <span class="rt-kbd" data-rt-kbd="youtube">↓</span>
         </button>
       </div>
-      <div class="rt-carousel">
+      <div class="rt-carousel" data-vx-hw="cavity">
         <button type="button" data-vx-hw="keycap" class="rt-key rt-step-btn" data-rt-step="-1" aria-label="Previous station">
           <span class="rt-kbd" data-rt-kbd="prev">,</span>
-          <span aria-hidden="true">&lt;</span>
+          <span aria-hidden="true">‹</span>
         </button>
         <div class="rt-stage" data-rt-stage></div>
         <button type="button" data-vx-hw="keycap" class="rt-key rt-step-btn" data-rt-step="1" aria-label="Next station">
           <span class="rt-kbd" data-rt-kbd="next">.</span>
-          <span aria-hidden="true">&gt;</span>
+          <span aria-hidden="true">›</span>
         </button>
       </div>
-      <div class="rt-power-col">
+      <div class="rt-power-col" data-vx-hw="cavity">
         <button type="button" data-vx-hw="keycap" class="rt-key rt-power-key" data-rt-power aria-pressed="false" aria-label="Toggle Radio Power">
           <span class="rt-kbd" data-rt-kbd="power">Q</span>
           <span class="rt-power-glyph" aria-hidden="true">⏻</span>
           <span class="rt-power-label">RADIO</span>
-          <span class="rt-power-led" aria-hidden="true"></span>
+          <span class="rt-power-led" data-vx-hw="groove-led" data-vx-color="#2ee578" aria-hidden="true"></span>
         </button>
       </div>
     </div>
     <div class="rt-lower">
-      <div class="rt-scrubber" data-rt-scrubber role="slider" aria-label="Station frequency" aria-valuemin="0" aria-valuemax="2" aria-valuenow="1" tabindex="0">
+      <div class="rt-scrubber" data-vx-hw="cavity" data-vx-depth="3" data-rt-scrubber role="slider" aria-label="Station frequency" aria-valuemin="0" aria-valuemax="2" aria-valuenow="1" tabindex="0">
         <div class="rt-ticks" aria-hidden="true"></div>
-        <div class="rt-pip" data-rt-pip aria-hidden="true"></div>
+        <div class="rt-pip" data-rt-pip aria-hidden="true"><i class="rt-pip-lens" data-vx-hw="pinhole-led" data-vx-led="on"></i></div>
       </div>
       <div class="rt-oled">
         <div class="rt-oled-title" data-rt-oled-title>104.7 · BAY DRIVE FM</div>
@@ -997,6 +892,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     const w = typeof window !== 'undefined' ? window.innerWidth : 1280
     const h = typeof window !== 'undefined' ? window.innerHeight : 720
     root.classList.toggle('is-mobile', mobile)
+    root.toggleAttribute('data-vx-wings', !mobile)
     root.classList.toggle('is-landscape', mobile && w > h && h <= 520)
     ytLbl.textContent = mobile ? 'YT' : 'YOUTUBE'
     const driving = options.isDriving()
@@ -1045,11 +941,13 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
         card.innerHTML = `
           <div class="rt-tile-art">${item.svg}</div>
           <div class="rt-tile-label">
-            <span class="rt-tile-freq">${item.freq}</span>
-            <span class="rt-tile-name">${item.name}</span>
+            <span class="rt-tile-freq"></span>
+            <span class="rt-tile-name"></span>
           </div>
-          <div class="rt-tile-led" aria-hidden="true"></div>
+          ${isCenter ? '<div class="rt-tile-led" data-vx-hw="groove-led" aria-hidden="true"></div>' : ''}
         `
+        card.querySelector('.rt-tile-freq')!.textContent = item.freq
+        card.querySelector('.rt-tile-name')!.textContent = item.name
         card.addEventListener('pointerdown', (e) => {
           e.stopPropagation()
         })
@@ -1196,6 +1094,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
 
     root.style.setProperty('--rt-scale', '1')
     root.style.maxWidth = ''
+    root.style.zoom = ''
 
     const leftSelectors = '#minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"], #where'
     const rightSelectors = '#realm .held, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], #realm .fold'
@@ -1217,20 +1116,21 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       const rightBoxes = measureBoxes(rightSelectors).filter((r) => r.right > vw * 0.48 && r.top < vh * 0.55)
       const intersectsBand = (r: DOMRect, y0: number, y1: number) => r.bottom > y0 && r.top < y1
 
-      root.style.width = `${Math.min(440, vw - 24)}px`
+      root.style.width = `${Math.min(252, vw - 24)}px`
       const estH = Math.max(84, Math.ceil(root.getBoundingClientRect().height) || 96)
 
-      const topLeft = leftBoxes.filter((r) => intersectsBand(r, 8, 8 + estH))
-      const topRight = rightBoxes.filter((r) => intersectsBand(r, 8, 8 + estH))
+      const topY = Math.max(8, Math.round(vh * 0.057))
+      const topLeft = leftBoxes.filter((r) => intersectsBand(r, topY, topY + estH))
+      const topRight = rightBoxes.filter((r) => intersectsBand(r, topY, topY + estH))
       const topLeftEdge = topLeft.length ? Math.max(...topLeft.map((r) => r.right)) + 8 : 12
       const topRightEdge = topRight.length ? Math.min(...topRight.map((r) => r.left)) - 8 : vw - 12
       const topGap = topRightEdge - topLeftEdge
 
-      let deckTop = 8
+      let deckTop = topY
       let leftEdge = topLeftEdge
       let rightEdge = topRightEdge
 
-      if (topGap < 340) {
+      if (topGap < 246) {
         const topRightRow = rightBoxes.filter((r) => r.top < 36 && r.bottom <= 80)
         const belowTop = topRightRow.length ? Math.ceil(Math.max(...topRightRow.map((r) => r.bottom))) + 4 : 62
         const belowLeft = leftBoxes.filter((r) => intersectsBand(r, belowTop, belowTop + estH))
@@ -1245,7 +1145,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       }
 
       const gap = Math.max(180, rightEdge - leftEdge)
-      const naturalW = gap >= 320 ? Math.min(440, Math.floor(gap)) : 320
+      const naturalW = 252
       const scale = gap >= naturalW ? 1 : Math.min(1, gap / naturalW)
       const actualW = naturalW * scale
       const centerX = Math.max(leftEdge + actualW / 2, Math.min(rightEdge - actualW / 2, vw / 2))
@@ -1262,8 +1162,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
         ...measureBoxes(rightSelectors),
       ].filter((r) => r.top < vh * 0.45 && r.bottom < vh * 0.45)
       const clearTop = topBoxes.length ? Math.max(...topBoxes.map((r) => r.bottom)) + 8 : 74
-      const maxTop = Math.max(68, Math.min(clearTop, vh * 0.34))
-      root.style.width = `${Math.min(372, vw - 16)}px`
+      const maxTop = Math.max(68, Math.min(Math.max(clearTop, vh * 0.247), vh * 0.34))
+      root.style.width = `${Math.min(Math.max(252, vw * 0.55), 266, vw - 16)}px`
       root.style.left = '50%'
       root.style.top = `${Math.round(maxTop)}px`
       root.style.setProperty('--rt-scale', '1')
@@ -1271,9 +1171,11 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     }
 
     // Desktop 1280x720+ upper-center dash
-    root.style.width = `${Math.min(612, vw - 24)}px`
+    // Match the head unit's 46.7% span and 6.6% top margin in the 16:9 dash.
+    root.style.width = '598px'
     root.style.left = '50%'
-    root.style.top = '14px'
+    root.style.zoom = String(Math.min(vw / 1280, vh / 720))
+    root.style.top = '48px'
     root.style.setProperty('--rt-scale', '1')
   }
 
