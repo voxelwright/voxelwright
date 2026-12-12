@@ -14,6 +14,7 @@ pub(super) struct Shop {
     u: f32,
     sill: i32,
     pub(super) belt: i32,
+    pub(super) bay_base: i32,
 }
 
 impl Shop {
@@ -47,13 +48,32 @@ impl Shop {
             b.first + previous.iter().rposition(|v| v[2] & 4 != 0).map_or(0, |i| i + 1)
         };
         let c = pack.verts[end];
-        let t = (index + 0.5) / count;
-        let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * t).round() as i32;
-        let grade = pack.ground(at(0), at(1)) - b.base;
+        let grade_at = |section: f32| {
+            let t = (section + 0.5) / count;
+            let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * t).round() as i32;
+            pack.ground(at(0), at(1)) - b.base
+        };
+        let grade = grade_at(index);
         // A 3.6 m head leaves 2.3 m clear even under the 90 cm valance drop
         // four cells uphill from the midpoint. Check steeper pavements at the cell.
-        let belt = grade + 36;
-        Some(Self { index: index as i32, width, u: p.along - width * index, sill: grade + 6, belt })
+        const HEIGHT: i32 = 36;
+        let belt = grade + HEIGHT;
+        // A bay can straddle two level shopfronts. Use the higher lintel across
+        // its whole width, including both cheeks, without moving the floors above.
+        let mut highest = grade;
+        if b.home && !p.inside && count > 1.0 {
+            if let Some((_, centre, half)) = bay_module(b, p) {
+                let span = bay_span(half);
+                for edge in [centre - span, centre + span] {
+                    let section = (edge / width).floor();
+                    if section != index {
+                        highest = highest.max(grade_at(section));
+                    }
+                }
+            }
+        }
+        let bay_base = b.storey.max(highest + HEIGHT + 1);
+        Some(Self { index: index as i32, width, u: p.along - width * index, sill: grade + 6, belt, bay_base })
     }
 
     // Lacquered timber piers, a low tiled stall riser and a glazed entry beside the
@@ -135,6 +155,11 @@ impl Shop {
             if y >= 7 && pot + (y - 8).abs() <= 3 {
                 return kind(LEAVES, colour(8, if y >= 9 { 3 } else { 5 }));
             }
+            // A pool of warm light under each pendant. The four charcoal shades
+            // give the rear wall some depth by day and modulate its light at night.
+            let dist = lamp * lamp + (cap - 16) * (cap - 16);
+            let shade = match dist { 0..=12 => 10, 13..=35 => 11, 36..=70 => 12, _ => 13 };
+            return kind(PLASTER, grey(shade));
         }
         kind(PLASTER, grey(13))
     }
@@ -157,16 +182,45 @@ impl Shop {
             return None;
         }
         let (canvas, striped) = match (b.seed + self.index as u32 / 2) % 6 {
-            0 => (colour(0, 5), true),
+            0 => (colour(0, 9), true),
             1 => (colour(15, 5), true),
             2 => (colour(9, 9), true),
-            3 => (colour(0, 4), true),
+            3 => (colour(0, 8), true),
             4 => (colour(12, 5), false),
             _ => (colour(1, 5), true),
         };
         let stripe = (self.u / 3.5) as i32 & 1 == 0;
         Some(kind(PLASTER, if striped && stripe { colour(3, 0) } else { canvas }))
     }
+}
+
+/// Open ironwork. The stair treads recede behind the front railing, with a
+/// continuous sloping stringer connecting them to the next landing.
+pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32) -> Option<Kind> {
+    let half = (p.long * 0.5 - 1.0).min(15.0);
+    let x = p.along - p.long * 0.5;
+    if half < 9.0 || x.abs() > half || p.far >= 11.0 {
+        return None;
+    }
+    let y = (up + 2).rem_euclid(b.storey);
+    let landing = up - y;
+    if street_y - y < 23 || landing + 10 >= top - 5 || p.shop.is_some_and(|s| landing <= s.belt) {
+        return None;
+    }
+    let front = p.far >= 9.8;
+    let end = x.abs() >= half - 1.2;
+    let post = ((x + half) / 5.0).fract() < 0.22;
+    if y == 0 || (y <= 10 && ((front && (y == 10 || post || end)) || (end && (y == 10 || p.far < 1.5)))) {
+        return Some(kind(STEEL, if y == 10 { grey(5) } else { grey(8) }));
+    }
+    if landing + b.storey + 10 < top - 5 && (3.0..9.8).contains(&p.far) {
+        let run = (half - 4.0) * (2.0 * y as f32 / b.storey as f32 - 1.0);
+        let side = p.far >= 8.5 || p.far < 4.2;
+        if (x - run).abs() < 1.1 && (side || y % 2 == 0) {
+            return Some(kind(STEEL, grey(7)));
+        }
+    }
+    None
 }
 
 /// Stepped cap, regularly spaced brackets, a shadowed fascia and a lower rail.
@@ -189,11 +243,30 @@ pub(super) fn cornice(b: &Building, p: &Probe, down: i32) -> Option<Kind> {
     (p.far < reach).then_some(if frieze { b.wall } else { b.trim })
 }
 
+fn bay_span(half: f32) -> f32 {
+    (half - 1.5).min(16.5)
+}
+
+/// Index, centre and half width of the module, excluding the two end margins.
+pub(super) fn bay_module(b: &Building, p: &Probe) -> Option<(i32, f32, f32)> {
+    let module = b.module as f32;
+    if p.long < (module * 1.4).max(40.0) {
+        return Some((0, p.long * 0.5, p.long * 0.5));
+    }
+    let count = (p.long / module).floor();
+    let start = (p.long - count * module) * 0.5;
+    let index = ((p.along - start) / module).floor();
+    if index < 0.0 || index >= count || (count > 1.0 && (index as i32 + b.seed as i32) % 2 == 1) {
+        return None;
+    }
+    Some((index as i32, start + (index + 0.5) * module, module * 0.5))
+}
+
 /// A canted bay with one sash per face. Distance from the wall is the smaller of
 /// the front and the two 45-degree cheeks. Sills and belts wrap all three planes.
 pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i32, mu: f32, half: f32) -> Option<Kind> {
     let x = mu.abs();
-    let span = (half - 1.5).min(16.5);
+    let span = bay_span(half);
     let face = (span * 0.44).clamp(5.0, 7.0);
     let projection = (span - face + 2.0).min(10.0);
     let cheek = (x - face).max(0.0);
@@ -206,15 +279,16 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     let head = (b.storey - 5).min(top - 5 - floor * b.storey);
     let pal = VictorianPalette::from_building(b.wall, b.trim, b.seed);
     let depth = reach - p.far;
-    let first = up - b.storey;
+    let base = p.shop.map_or(b.storey, |shop| shop.bay_base);
+    let first = up - base;
     let crown = top - up;
-    let sill = 8;
+    let sill = 8.max(base + 3 - floor * b.storey);
     let glazed = head - sill >= 10;
-    if first <= 2 {
+    if first < 2 {
         // Spread the supports out from the wall into the first continuous belt.
         return (p.far < reach * (first + 1) as f32 / 3.0).then_some(if first == 0 { pal.accent } else { pal.trim });
     }
-    if crown <= 4 || fy == 0 || (glazed && (fy == sill - 1 || fy == head)) {
+    if first == 2 || crown <= 4 || fy == 0 || (glazed && (fy == sill - 1 || fy == head)) {
         let lip = if crown == 3 || fy == 0 || fy == head { 1.5 } else { 1.0 };
         return (depth >= -lip).then_some(pal.trim);
     }

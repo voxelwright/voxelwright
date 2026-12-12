@@ -1,5 +1,6 @@
 // Check every existing food and grocery doorway against the released SF tiles.
 // npm --prefix engine run sf -- --only sf-storefronts --dist <built SF directory>
+// npm --prefix engine run sf -- --only sf-storefronts --style-c --dist <built SF directory>
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -13,6 +14,7 @@ import { writeCoreEdits } from '../page/wasm.ts'
 import { boxes } from '../page/edits.ts'
 import { arg, here } from './kit.mjs'
 
+const styleC = process.argv.includes('--style-c')
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const payload = json(join(dist, 'bay/places.json'))
@@ -123,7 +125,7 @@ function checkFrontage(core, bp, fit, name) {
 const grocer = stores.find(s => Math.hypot(s.x - 52548.1, s.z - 66294.1) < 0.15 && s.category === 'supermarket')
 assert.ok(grocer, 'Neighborhood Grocer is present')
 const key = tileOf(grocer.x) + '_' + tileOf(grocer.z)
-const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key)
+const { core: grocerCore, neighbors: grocerNeighbors } = loadNeighborhood(key, styleC)
 const fit = fitWalkInFootprint(grocer, grocerCore, grocerNeighbors)
 assert.ok(fit && fit.nx !== 0 && fit.nz !== 0, 'Neighborhood Grocer uses the angled writer')
 const bp = synthesizeInteriorBlueprint(grocer)
@@ -154,7 +156,7 @@ console.log('2 Vallejo palette modes: neutral upper setback and intact low podiu
 if (process.argv.includes('--fixtures-only')) process.exit(0)
 
 for (const [key, group] of tiles) {
-  const { core, neighbors } = loadNeighborhood(key)
+  const { core, neighbors } = loadNeighborhood(key, styleC)
   for (const store of group) {
     const fit = fitWalkInFootprint(store, core, neighbors)
     if (!fit) { missing.push(store.id); continue }
@@ -175,4 +177,4 @@ for (const [key, group] of tiles) {
 assert.deepEqual(missing, [], 'storefronts without rooms')
 assert.ok(walked >= approachRegressions.size, 'missing historic SF doorway fixtures')
 console.log(walked + ' on-foot round trips')
-console.log(stores.length + ' SF storefronts fitted and checked for walkable doorway clearance')
+console.log(stores.length + (styleC ? ' Style C' : '') + ' SF storefronts fitted and checked for walkable doorway clearance')

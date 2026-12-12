@@ -1368,6 +1368,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
   // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
   // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
+  ${STYLE_C && world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
   if (ci >= 248u) {
     let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
     let floorCell = f32(((fine.y % 30) + 30) % 30);
@@ -2341,6 +2342,17 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (g.air.z > 0.0) { lamp1 = max(lamp1, screenOf(p1).a); }
     }
+    ${STYLE_C && world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
+    // Tint the lamp light by the actual fittings just behind the glass. The charcoal
+    // plaster backboard (bay/frontage.rs) gets a diffuse wash from the pendants.
+    if (NIGHT && pCi >= 254u && lamp1 > 0.0 && hit.t > pane1T && hit.t - pane1T < 6.0 / lv1.scale) {
+      let surface = hit.kind & 15u;
+      let pigment = (hit.kind >> 8u) & 255u;
+      let tint = vec3f(0.10) + 0.85 * looks.palette[pigment].rgb;
+      let backlight = 0.26 + 0.12 * (14.0 - f32(pigment));
+      let display = select(tint, vec3f(backlight), surface == 9u && pigment >= 11u && pigment <= 14u);
+      own1 *= mix(vec3f(1.0), display, lamp1);
+    }` : ''}
     var mir1 = glassMirror(rd, n1) * (1.0 - lamp1);
     own1 *= mix(0.1, 1.0, lamp1);
     var add1 = own1;

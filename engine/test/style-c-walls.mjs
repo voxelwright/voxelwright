@@ -9,6 +9,7 @@
 //   node engine/test/style-c-walls.mjs --tiles DIR     also the city's mix of wall hues on real tiles (a release's
 //                                                       tiles/0, BAY1): the 40 densest and hill-day-car's 204_263
 //   node engine/test/style-c-walls.mjs --front skyline-street.png   Style C desktop anchor, High (16:9)
+//   node engine/test/style-c-walls.mjs --night-shop grant.png   Grant Ave, wet night (pose below)
 //   node engine/test/style-c-walls.mjs --plates DIR    re-measure the artbook plates (private, not in the repo)
 //   node engine/test/style-c-walls.mjs --self-check    the classifier and the frame judge on made-up boxes
 //
@@ -143,6 +144,43 @@ function readPng(file) {
   const { w, h, data } = decodePng(readFileSync(file))
   return { w, h, data, ch: data.length / (w * h) }
 }
+
+// Grant at [52250.5, 23.6, 66732.6], yaw 144, pitch 11, fov 60, 22:00, rain 0.8.
+// The left shop's shelf should show several separate spines. The previous
+// emission covered all of them with yellow glass and horizontal blinds.
+function checkNightShop(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
+  let edges = 0, previous = 0
+  for (let x = Math.round(w * 0.02); x < w * 0.094; x += Math.round(w / 384)) {
+    let red = 0, n = 0
+    for (let y = Math.round(h * 0.678); y < h * 0.699; y++) {
+      red += data[(y * w + x) * ch]
+      n++
+    }
+    if (previous && Math.abs(previous - red / n) > 24) edges++
+    previous = red / n
+  }
+  // A capture taken before the night shader is ready still has visible shelves.
+  // Require warm backlighting in the gap to their right as well.
+  let warm = 0, samples = 0
+  for (let y = Math.round(h * 0.63); y < h * 0.69; y++) {
+    for (let x = Math.round(w * 0.11); x < w * 0.16; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 90 && data[i] > data[i + 2] + 32) warm++
+      samples++
+    }
+  }
+  if (warm * 2 < samples) throw Error('The display is not lit')
+  let glowing = 0
+  for (let x = Math.round(w * 0.06); x < w * 0.17; x++) {
+    const i = (Math.round(h * 0.477) * w + x) * ch
+    if (data[i] > 200 && data[i + 1] < 45 && data[i + 2] < 45) glowing++
+  }
+  console.log(`Grant display: ${edges} shelf contrast changes, ${glowing} luminous red canopy pixels`)
+  if (edges < 3 || glowing > 0.01 * w) throw Error('Expected visible shelf fittings and non-luminous fabric')
+}
+
 // Skyline-street, lower right display. The tall cyan slits in angled glass
 // were sky visible through two separate hits on a single stepped pane. A
 // normal display can have dark mullions, but no repeated bright sky stripes.
@@ -518,6 +556,7 @@ async function check() {
 
 if (args.includes('--self-check')) selfCheck()
 else if (many('--front').length) checkDisplay(arg('--front'))
+else if (many('--night-shop').length) checkNightShop(arg('--night-shop'))
 else if (many('--plates').length) plates(arg('--plates'))
 else if (many('--png').length) frames()
 else {

@@ -7401,6 +7401,7 @@ fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, size: i
 /// and 3D interior curtains/shutters behind glass.
 fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
     let detail = p.looks >> 24;
+    let base = p.shop.map_or(b.storey, |shop| shop.bay_base);
     // An outline can have bay facets on one side and a long, flat wall on
     // another. Only use that wall if there is room for three complete modules.
     let canted = is_style_c() && b.glass.is_none() && b.module >= 25 && b.storey <= 60;
@@ -7409,7 +7410,8 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
         || b.special != 0
         || !b.home
         || p.looks & 2 == 0
-        || up < b.storey
+        || up < base
+        || (p.shop.is_some() && base + 3 >= top - 3)
         || up > top - 3
         || street_y < 26
     {
@@ -7429,27 +7431,15 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     if !eligible && !(long_wall && detail & 2 != 0) {
         return None;
     }
-    let (bay, mu, bay_half_w) = if wide_front {
-        let count = (p.long / module).floor().max(1.0);
-        let within = p.along - (p.long - count * module) / 2.0;
-        if within < 0.0 || within >= count * module {
-            return None;
-        }
-        let bay = (within / module) as i32;
-        if count > 1.0 && (bay + b.seed as i32) % 2 == 1 {
-            return None;
-        }
-        (bay, within % module - module * 0.5, (module * 0.5 - 2.5).clamp(7.5, 11.5))
-    } else {
-        (0, p.along - p.long * 0.5, (p.long * 0.5 - 3.5).clamp(7.0, 11.0))
-    };
+    let (bay, centre, half) = frontage::bay_module(b, p)?;
+    let mu = p.along - centre;
     if canted {
-        let half = if wide_front { module } else { p.long } * 0.5;
-        if detail & 32 != 0 && (p.along - mu - p.long * 0.5).abs() < 13.0 + half.min(18.0) {
+        if detail & 32 != 0 && (centre - p.long * 0.5).abs() < 15.0 + half.min(18.0) {
             return None;
         }
         return frontage::bay(b, p, up, top, size, bay, mu, half);
     }
+    let bay_half_w = if wide_front { (half - 2.5).clamp(7.5, 11.5) } else { (half - 3.5).clamp(7.0, 11.0) };
     let (proj, front_half) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
     let base_out = (proj - (mu.abs() - front_half).max(0.0)).max(0.0);
     if base_out <= 0.1 {
@@ -7459,8 +7449,8 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     let fy = up.rem_euclid(b.storey);
     let floor = up.div_euclid(b.storey);
     // Stepped corbel support at the foot of the lowest bay storey so the bay never floats flat off the wall.
-    let corbel_sub = if up == b.storey { 2.0 } else if up == b.storey + 1 { 1.0 } else { 0.0 };
-    let eff_foot = 8;
+    let corbel_sub = if up == base { 2.0 } else if up == base + 1 { 1.0 } else { 0.0 };
+    let eff_foot = 8.max(base + 3 - floor * b.storey);
     let max_fy = top - 5 - floor * b.storey;
     let eff_head = (b.storey - 5).min(max_fy);
     let has_win = eff_head - eff_foot >= 8;
@@ -7468,7 +7458,7 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     let (out, trim_band) = if up >= top - 4 {
         let add = if up == top - 3 { 0.8 } else { 0.3 };
         (base_out + add, true)
-    } else if up == b.storey + 2 {
+    } else if up == base + 2 {
         (base_out + 0.3, true)
     } else if has_win && fy == eff_head {
         (base_out + 0.6, true)
@@ -7484,8 +7474,8 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
         let dentil = (p.along.floor() as i32).rem_euclid(2) == 0;
         return Some(if dentil && p.far >= base_out - 0.5 { pal.trim } else { pal.accent });
     }
-    if trim_band || up < b.storey + 2 {
-        return Some(if up == b.storey { b.wall } else if up == b.storey + 1 { pal.accent } else { pal.trim });
+    if trim_band || up < base + 2 {
+        return Some(if up == base { b.wall } else if up == base + 1 { pal.accent } else { pal.trim });
     }
     // Framed spandrel apron panel beneath each bay window sill.
     if has_win && fy >= 2 && fy < eff_foot - 1 && p.far >= out - 1.2 {
@@ -10334,8 +10324,15 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             if size <= 2 && detail & 8 != 0 && !on_road {
                 if let Some(spec) = stoop_spec(b, p, *roof - c.g) {
                     let dx = (p.along - spec.center).abs();
-                    if street_y >= spec.portal_h && street_y <= spec.portal_h + 2 && dx <= spec.half_w + 2.2 {
-                        let hood_out = match street_y - spec.portal_h {
+                    let dy = street_y - spec.portal_h;
+                    if is_style_c() && (-3..0).contains(&dy) && dx >= spec.half_w - 0.5
+                        && dx <= spec.half_w + 2.2 && p.far <= (5 + dy) as f32
+                    {
+                        return b.trim;
+                    }
+                    if (0..=2).contains(&dy) && dx <= spec.half_w + 2.2 {
+                        let hood_out = match dy {
+                            _ if is_style_c() => 4.0 + dy as f32,
                             0 => 2.0,
                             1 => 3.2,
                             _ => 2.4,
@@ -10383,12 +10380,20 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                     }
                 }
             }
-            if detail & 32 != 0 && up >= b.storey - 2 && up < top-5 && p.far <= 10.0 {
-                let along = p.along - p.long * 0.5;
-                let fy = (up + 2).rem_euclid(b.storey);
-                if along.abs() <= 12.0 && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
-                    || (along + 8.0).abs() < 3.0 && p.far >= 7.0 && ((along + 8.0).abs() >= 2.0 || fy % 4 == 0) {
-                    return kind(STEEL, if is_style_c() { grey(8) } else { grey(13) });
+            if detail & 32 != 0 && up >= b.storey - 2 && up < top - 5 {
+                if is_style_c() {
+                    if !on_road {
+                        if let Some(iron) = frontage::fire_escape(b, p, up, top, street_y) {
+                            return iron;
+                        }
+                    }
+                } else if p.far <= 10.0 {
+                    let along = p.along - p.long * 0.5;
+                    let fy = (up + 2).rem_euclid(b.storey);
+                    if along.abs() <= 12.0 && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
+                        || (along + 8.0).abs() < 3.0 && p.far >= 7.0 && ((along + 8.0).abs() >= 2.0 || fy % 4 == 0) {
+                        return kind(STEEL, grey(13));
+                    }
                 }
             }
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
@@ -14797,6 +14802,31 @@ mod tests {
     }
 
     #[test]
+    fn style_c_mixed_use_bays_have_level_supports_above_the_highest_shop() {
+        // The first bay stands over one shop, the second straddles a metre step
+        // between two canopies. Both sides must start above the uphill lintel.
+        let mut bytes = pack();
+        let row = bytes.len() - (4 * 4 + 4 * 12 + 24);
+        let flags = 30u32 | 36 << 8 | 1 << 16 | 1 << 20 | 2 << 24;
+        bytes[row + 16..row + 20].copy_from_slice(&flags.to_le_bytes());
+        bytes[row + 32..row + 36].copy_from_slice(&(3i32 | 19 << 24).to_le_bytes());
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = bytes);
+        assert_eq!(load(), 1);
+        for (x, belt, sill) in [(228, 181, 184), (297, 201, 207), (302, 201, 207)] {
+            let at = |y, depth| kind_single(x, y, 200 - depth);
+            assert_eq!(at(belt + 1, 8), 0, "unsupported projection at {x}");
+            assert_ne!(at(belt + 1, 3), 0, "missing bracket at {x}");
+            assert_eq!(material(at(belt + 3, 10)), PLASTER, "missing belt at {x}");
+            assert_eq!(material(at(sill, 11)), PLASTER, "missing sill at {x}");
+            assert_eq!(material(at(sill + 1, 9)), GLASS, "lost sash at {x}");
+        }
+        style(false);
+        clear();
+    }
+
+    #[test]
     fn style_c_bay_has_three_glazed_faces_and_a_continuous_sill() {
         let b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
@@ -14826,6 +14856,27 @@ mod tests {
         assert_eq!(face(0.5, 49).unwrap().1, PLASTER, "meeting rail");
         assert_eq!(face(0.5, 21), None, "clear ground floor");
         style(false);
+    }
+
+    #[test]
+    fn style_c_escape_has_an_open_rail_and_stairs_between_landings() {
+        let mut bytes = pack();
+        let row = bytes.len() - (4 * 4 + 4 * 12 + 24);
+        bytes[row + 32..row + 36].copy_from_slice(&(3i32 | 32 << 24).to_le_bytes());
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = bytes);
+        assert_eq!(load(), 1);
+        let steel = |x, y, depth| material(kind_single(x, y, 200 - depth)) == STEEL;
+        let width = |y| (284..316).filter(|&x| steel(x, y, 11)).count();
+        assert!(width(202) >= 28 && width(212) >= 28, "missing landing or handrail");
+        assert!((4..14).contains(&width(207)), "rail should have posts with air between");
+        for dy in [6, 16, 26] {
+            let x = 300 + (dy - 16) * 2 / 3;
+            assert!((x - 2..=x + 2).any(|u| steel(u, 202 + dy, 7)), "missing stair at {dy}");
+        }
+        style(false);
+        clear();
     }
 
     #[test]
@@ -15007,6 +15058,11 @@ mod tests {
         for y in 101..132 {
             assert_eq!(kind_at(&c_road, 79, y, 121, 1), 0, "stoop must never emit over ROAD at y={y}");
         }
+        super::style(true);
+        assert_eq!(material(kind_single(75, 130, z_stoop)), PLASTER, "projecting entrance hood");
+        assert_eq!(kind_single(75, 120, z_stoop), 0, "headroom below entrance hood");
+        assert_eq!(kind_at(&c_road, 79, 130, 121, 1), 0, "keep the road clear");
+        super::style(false);
         clear();
     }
 
