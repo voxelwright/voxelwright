@@ -2972,10 +2972,12 @@ export function playHud(o: {
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    const aimHalf = shooterTelemetry?.raised ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
+    // Shoulder aim keeps the body on screen. A head inside the crosshair
+    // must never hide it, even during the carry dot's 300 ms cooldown.
+    const aimHalf = 3.5
     const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
-    html.classList.toggle('aim-body', now - aimMetAt < 300)
+    html.classList.toggle('aim-body', !shooterTelemetry?.raised && now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t >= 0 && recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }

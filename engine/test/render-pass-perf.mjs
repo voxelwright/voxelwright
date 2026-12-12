@@ -136,6 +136,22 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
   const auxView = dev.makeView('surfaceAux')
   const src = { texture: colorTex, color: colorView, size: [1280, 720], allocSize: [1280, 720] }
 
+  // Begin with neither variant cached and hold the lens compilation open.
+  // The matching rain-only variant should still be requested and used.
+  const compile = dev.createRenderPipelineAsync
+  let finishScope
+  dev.createRenderPipelineAsync = desc => desc.fragment.constants?.SCOPE
+    ? new Promise(resolve => { finishScope = () => resolve(compile(desc)) }) : compile(desc)
+  const cold = enc => g(enc, src, swapView, 0.5, 1, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, src.size)
+  cold(dev.makeEncoder())
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const delayed = dev.makeEncoder()
+  cold(delayed)
+  const fallback = delayed.renderPasses.at(-1).pipelines[0].desc.fragment.constants
+  check(fallback.RAIN === 1 && fallback.SCOPE === 0, 'rain compiles independently while a cold scope variant is pending')
+  dev.createRenderPipelineAsync = compile
+  finishScope()
+
   // Warmup draw triggers async rain variant with 0 sync compiles; next frame after settle uses RCAS=1, RAIN=1.
   g(dev.makeEncoder(), src, swapView, 0.5, 1, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65)
   await new Promise((r) => setTimeout(r, 10))

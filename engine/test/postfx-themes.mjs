@@ -104,6 +104,7 @@ try {
     //   mode 3: Silhouette-guided EASU scene: slanted 18-deg isoluminant building silhouette between plane 10 and plane 24.
     //   mode 4: Frame interpolation scene: translating foreground box at shiftX with exact analytic velocity.
     //   mode 5: 32x-64x Cinema Photo Mode high-frequency slanted architectural grid (supports Halton jitter and 4x4 reference).
+    //   mode 6: high-frequency detail at three depths, broad bars at the lens rim. shiftX offsets the focus depth in cells.
     const GEN_WGSL = /* wgsl */ `
 struct GenU {
   // x: mode, y: shiftX (px), z: shiftY (px), w: velXpx
@@ -308,10 +309,11 @@ fn evalMode(fx: f32, fy: f32) -> Sample {
   } else if (mode == 6u) {
     s.valid = true;
     let nearPatch = abs(fx - 134.0) < 12.0;
-    let stripe = select(10.0, 2.0, nearPatch || abs(fx - 192.0) < 28.0);
+    let farPatch = abs(fx - 238.0) < 12.0;
+    let stripe = select(10.0, 2.0, nearPatch || farPatch || abs(fx - 192.0) < 28.0);
     s.col = vec3f(select(0.04, 0.8, fract(fx / (2.0 * stripe)) < 0.5));
     s.albedo = s.col;
-    s.z = select(300.0, 25.0, nearPatch);
+    s.z = select(select(300.0 + sx, 1000.0, farPatch), 25.0, nearPatch);
   } else {
     // Mode 5: Cinema Photo Mode high-frequency slanted grid (~18 deg) for 32x-64x Halton supersampling proof.
     let ca = 0.9510565;
@@ -1070,11 +1072,11 @@ struct DvOut {
     await device.queue.onSubmittedWorkDone()
 
     // #1427. Read actual composite pixels. The optical axis stays fixed, the
-    // outer bars bow and separate in color, and only the near patch softens.
+    // outer bars bow and separate in color, and detail off the focus plane softens.
     renderScene(6)
-    const captureLens = async (scope) => {
+    const captureLens = async (scope, look = null) => {
       const enc = device.createCommandEncoder()
-      blit(enc, srcA, outView, 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, scope ? [W, H] : undefined)
+      blit(enc, srcA, outView, 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, look, 1, 1, 0, 0, scope ? [W, H] : undefined)
       device.queue.submit([enc.finish()])
       return readRgba8(outTex)
     }
@@ -1097,7 +1099,29 @@ struct DvOut {
       bend = Math.max(bend, Math.abs(pixel(glass, x, 128) - pixel(flat, x, 128)))
       fringe = Math.max(fringe, Math.abs(pixel(glass, x, 128, cR) - pixel(glass, x, 128, cB)))
     }
-    const lens = { centerDelta, bend, fringe, near: contrast(glass, 132), sharp: contrast(flat, 132),
+    // Same stripe pattern at 100 m with focus at 30 m and at 60 m.
+    renderScene(6, { shiftX: 300 })
+    const distant = await captureLens(true)
+    // Generated skies overwrite scene color. Look down to keep the procedural
+    // horizon out of these sky pixels and compare the darkest texels off-grid.
+    renderScene(0)
+    const skyRatios = []
+    for (const theme of ['blueprint', 'retrowave']) {
+      const look = { theme, buffers, view: { eye: [0, 0, 0], forward: [0, -1, 0], right: [1, 0, 0], up: [0, 0, -1], tanHalf: 0.28 } }
+      const sky = img => Math.min(...Array.from({ length: 16 }, (_, i) => pixel(img, 22 + i, 10, cB)))
+      const normal = sky(await captureLens(false, look))
+      let through = normal
+      for (let i = 0; i < 40; i++) {
+        const themed = await captureLens(true, look)
+        through = sky(themed)
+        if (through < normal * 0.9) break
+        await new Promise(r => setTimeout(r, 10))
+      }
+      skyRatios.push(through / normal)
+    }
+    const lens = { centerDelta, bend, fringe, skyRatios,
+      far: contrast(glass, 236), distant: contrast(distant, 236), farSharp: contrast(flat, 236),
+      near: contrast(glass, 132), sharp: contrast(flat, 132),
       restored: after.every((v, i) => v === flat[i]) }
 
     // Clean teardown
@@ -1144,6 +1168,9 @@ struct DvOut {
   const lens = report.lens
   check(lens.centerDelta <= 1 && lens.bend > 40 && lens.fringe > 8 && lens.near < lens.sharp * 0.75 && lens.restored,
     `Scope glass keeps center detail, bends and fringes outer bars, defocuses nearer objects and clears on release (${JSON.stringify(lens)})`)
+  check(lens.far < lens.farSharp * 0.8 && lens.distant < lens.farSharp * 0.96 && lens.distant > lens.far,
+    'Detail at 100 m softens when focused at 30 m and less at 60 m')
+  check(lens.skyRatios.every(r => r > 0 && r < 0.9), 'Blueprint and Retrowave skies retain lens falloff')
   check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
   check(report.daylightDrop > 1 && report.nightEqual,
     `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)

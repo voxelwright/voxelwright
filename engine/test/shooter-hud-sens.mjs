@@ -164,7 +164,7 @@ const HARNESS = `<!doctype html>
     ui,
     me,
     input: controls,
-    project: () => null,
+    project: ([x, y]) => window.__headY === undefined ? null : [innerWidth / 2 + x * 7, window.__headY + (20 - y) * 7],
     fine: 1,
     tools,
     tool: () => tool,
@@ -807,6 +807,23 @@ try {
       `mobile (${label}): touch camera pan scales proportionally with active zoom FOV (${touchZoomDelta.ratio.toFixed(4)})`,
     )
 
+    if (label === 'landscape') {
+      // On this viewport the projected head can be 7 px below center. Move it
+      // through the dot too, to exercise the 300 ms carry suppression timer.
+      const overlap = await mPage.evaluate(() => {
+        const visible = (headY, zoomFactor) => {
+          window.__headY = innerHeight / 2 + headY
+          window.__hud.setShooter({
+            weaponName: '6.7 Pistol', active: true, raised: zoomFactor > 1, ads: zoomFactor > 1,
+            zoomStage: 0, hasScope: false, zoomFactor, spreadRad: 0.002, fovDeg: 48,
+          })
+          window.__tick()
+          return getComputedStyle(document.getElementById('aim')).visibility === 'visible'
+        }
+        return [visible(7, 1.5), visible(0, 1), visible(0, 1.2), visible(0, 1)]
+      })
+      check(overlap.join() === 'true,false,true,false', 'landscape shoulder crosshair stays visible over the body while the carry dot hides (' + overlap + ')')
+    }
     await mCtx.close()
   }
 

@@ -171,20 +171,29 @@ fn lensUv(uv: vec2f) -> vec2f {
   return uv - d * (0.052 * edge * edge);
 }
 
-fn lensColor(uv: vec2f, sharp: vec3f) -> vec3f {
-  if (!SCOPE) { return sharp; }
-  let d = uv - 0.5;
-  let radius = lensRadius(d);
+fn lensEdge(uv: vec2f) -> f32 {
+  return smoothstep(0.24, 0.58, lensRadius(uv - 0.5));
+}
+fn lensFalloff(edge: f32) -> f32 {
+  return 1.0 - 0.32 * edge * edge;
+}
+
+// RGB and the amount of softness, so dispersion can taper on defocused edges.
+fn lensFocus(uv: vec2f, sharp: vec3f) -> vec4f {
+  if (!SCOPE) { return vec4f(sharp, 0.0); }
+  let radius = lensRadius(uv - 0.5);
   let lo = u.srcStep.zw * 0.5;
   let hi = u.uvClamp;
   let q = uv * u.uvMax;
   var col = sharp;
-  // Perspective depth differences measure differences in reciprocal distance.
-  // Keep the center plane sharp. Soften objects well in front of or behind it.
+  // Undo the perspective depth scale (10 cells per metre). The offset
+  // cancels on subtraction. A larger difference in reciprocal metres gives a
+  // wider blur, with a sharp band around the focus plane and the optical axis.
+  const inverseMetres = 10.0 * ${((FAR - NEAR) / (FAR * NEAR)).toFixed(8)};
   let dims = vec2i(u.srcStep.xy);
   let z = textureLoad(scopeDepth, clamp(vec2i(uv * u.srcStep.xy), vec2i(0), dims - 1), 0);
   let focus = textureLoad(scopeDepth, dims / 2, 0);
-  let blur = smoothstep(0.002, 0.018, abs(z - focus)) * smoothstep(0.025, 0.12, radius);
+  let blur = smoothstep(0.001, 0.015, abs(z - focus) * inverseMetres) * smoothstep(0.025, 0.12, radius);
   if (blur > 0.01) {
     // Scale with the active picture, down to a one-texel sampling floor.
     let size = u.uvMax / u.srcStep.zw;
@@ -197,16 +206,26 @@ fn lensColor(uv: vec2f, sharp: vec3f) -> vec3f {
              + textureSampleLevel(picture, smooth_, clamp(q - dy, lo, hi), 0.0).rgb;
     col = mix(col, soft * 0.25, blur * 0.8);
   }
+  return vec4f(col, blur);
+}
+
+fn lensColor(uv: vec2f, sharp: vec3f) -> vec3f {
+  if (!SCOPE) { return sharp; }
+  let focused = lensFocus(uv, sharp);
+  var col = focused.rgb;
   // Dispersion increases smoothly toward the rim. Keep the center channel
   // aligned with the geometric image, and fade all channels into the housing.
-  let edge = smoothstep(0.24, 0.58, radius);
+  let edge = lensEdge(uv);
   if (edge > 0.001) {
-    let offset = d * u.uvMax * (0.004 * edge);
+    let offset = (uv - 0.5) * u.uvMax * (0.004 * edge);
+    let q = uv * u.uvMax;
+    let lo = u.srcStep.zw * 0.5;
+    let hi = u.uvClamp;
     let red = textureSampleLevel(picture, smooth_, clamp(q + offset, lo, hi), 0.0).r;
     let blue = textureSampleLevel(picture, smooth_, clamp(q - offset, lo, hi), 0.0).b;
-    col = mix(col, vec3f(red, col.g, blue), edge * (1.0 - 0.65 * blur));
+    col = mix(col, vec3f(red, col.g, blue), edge * (1.0 - 0.65 * focused.a));
   }
-  return max(col, vec3f(0.0)) * (1.0 - 0.32 * edge * edge);
+  return max(col, vec3f(0.0)) * lensFalloff(edge);
 }
 
 
@@ -1299,7 +1318,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         fragment: { module: glowMod, entryPoint: 'last', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { lastPipes[mask] = p }, (e) => { lastMaking[mask] = false; console.error('glow last variant failed', e) })
     }
-    return lastPipes[mask & 3] ?? lastPipes[mask & 1] ?? lastPlain
+    // Start the weather variant independently, even if the first rainy frame
+    // is scoped. Dropping the scope bit limits the fallback to one lookup.
+    if (mask & 4) return lastPipeFor(mask & 3)
+    return lastPipes[mask & 1] ?? lastPlain
   }
   const portalBlock = device.createBuffer({ label: 'glow portal', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const portalBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
@@ -1310,6 +1332,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const portalMaking = [false, false, false, false]
   const warmPortalVariant = (mask: number) => {
     if (!portalMod || portalPipes[mask] || portalMaking[mask]) return
+    if (mask & 4) warmPortalVariant(mask & 3)
     portalMaking[mask] = true
     void device.createRenderPipelineAsync({
       label: `glow lastPortal${variantLabel(mask)}`,
@@ -1487,7 +1510,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         fragment: { module: fp.module, entryPoint: 'lastFx', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { fp.pipes[mask] = p }, (e) => { fp.making[mask] = false; console.error('glow lastFx variant failed', e) })
     }
-    return fp.pipes[mask & 3] ?? fp.pipes[mask & 1] ?? fp.pipes[0]!
+    if (mask & 4) return fxPipeFor(fp, mask & 3)
+    return fp.pipes[mask & 1] ?? fp.pipes[0]!
   }
   const buildFx = async (): Promise<boolean> => {
     const fxModule = await shader(device, 'glow fx', `${HEAD}${DISPLAY}${FX}`)
@@ -1665,7 +1689,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         fragment: { module: ls.lookMod, entryPoint: 'lastLook', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { ls.lookPipes[mask] = p }, (e) => { ls.lookMaking[mask] = false; console.error('glow lastLook variant failed', e) })
     }
-    return ls.lookPipes[mask & 3] ?? ls.lookPipes[mask & 1] ?? ls.lookPipes[0]!
+    if (mask & 4) return lookPipeFor(ls, mask & 3)
+    return ls.lookPipes[mask & 1] ?? ls.lookPipes[0]!
   }
 
   const makeLookResources = (
