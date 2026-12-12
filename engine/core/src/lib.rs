@@ -86,6 +86,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
             let mut any_edit = false;
             let mut grades = bay::EarlyGrades::default();
             for e in edits {
+                if !matches!(e, Edit::Fine(..)) { grades.before_coarse(s, &boundary); }
                 match e {
                     Edit::Ball { centre, radius, kind: 0 } => {
                         let seed = lumps(centre);
@@ -106,10 +107,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                         any_edit = true;
                     }
                     Edit::Boxes(boxes) => {
-                        for b in boxes {
-                            boundary.mark_box(s.low, 0, b);
-                        }
-                        s.boxes(boxes);
+                        boundary.boxes(s, boxes);
                         any_edit = true;
                     }
                     // A sector that does not take them says so itself (`Scratch::refused`).
@@ -173,12 +171,11 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
             }
             Edit::Boxes(boxes) => {
                 if defer_bay_fine {
-                    for b in boxes {
-                        boundary.mark_box(s.low, lod, b);
-                    }
+                    boundary.boxes(s, boxes);
                     any_edit = true;
+                } else {
+                    s.boxes(boxes);
                 }
-                s.boxes(boxes);
                 laid.boxes(boxes);
             }
             Edit::Runs(runs) => {
@@ -262,6 +259,7 @@ fn fill_encoded(
         let mut i = 0usize;
         while i < words.len() {
             let tag = words[i];
+            if tag != 3 && tag != 4 { grades.before_coarse(s, &boundary); }
             if tag == 0 {
                 let Some(w) = words.get(i + 1..i + 6) else { break };
                 let centre = [w[0], w[1], w[2]];
@@ -292,24 +290,17 @@ fn fill_encoded(
                         continue;
                     }
                     let box_run = scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) };
-                    if defer_bay_fine {
-                        boundary.mark_box(s.low, 0, &box_run);
-                    }
-                    if (b[3] as i64) <= lo[1] || (b[2] as i64) >= hi[1] {
-                        if defer_bay_fine && (b[3] as i64) > lo[1] - 2 && (b[2] as i64) <= hi[1] {
-                            any_edit = true;
-                        }
-                        continue;
-                    }
+                    let (y0, y1) = if defer_bay_fine { (lo[1] - 2, hi[1] + 1) } else { (lo[1], hi[1]) };
+                    if (b[3] as i64) <= y0 || (b[2] as i64) >= y1 { continue; }
                     any_edit = true;
                     box_buf.push(box_run);
                     if box_buf.len() >= BOX_CHUNK {
-                        s.boxes(box_buf);
+                        if defer_bay_fine { boundary.boxes(s, box_buf); } else { s.boxes(box_buf); }
                         box_buf.clear();
                     }
                 }
                 if !box_buf.is_empty() {
-                    s.boxes(box_buf);
+                    if defer_bay_fine { boundary.boxes(s, box_buf); } else { s.boxes(box_buf); }
                     box_buf.clear();
                 }
             } else {
@@ -470,20 +461,13 @@ fn fill_encoded(
                     continue;
                 }
                 let box_run = scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) };
-                if defer_bay_fine {
-                    boundary.mark_box(s.low, lod, &box_run);
-                }
-                if (b[3] as i64) <= lo[1] || (b[2] as i64) >= hi[1] {
-                    if defer_bay_fine && (b[3] as i64) > ((s.low[1] as i64 - 2) << sh) && (b[2] as i64) < ((s.low[1] as i64 + side + 1) << sh) {
-                        any_edit = true;
-                    }
-                    continue;
-                }
+                let (y0, y1) = if defer_bay_fine { (lo[1] - (2 << sh), hi[1] + (1 << sh)) } else { (lo[1], hi[1]) };
+                if (b[3] as i64) <= y0 || (b[2] as i64) >= y1 { continue; }
                 any_edit = true;
                 box_buf.push(box_run);
             }
             if !box_buf.is_empty() {
-                s.boxes(box_buf);
+                if defer_bay_fine { boundary.boxes(s, box_buf); } else { s.boxes(box_buf); }
                 laid.boxes(box_buf);
                 box_buf.clear();
             }
@@ -1212,6 +1196,7 @@ pub extern "C" fn bay_road_field(x: i32, z: i32) -> *const f32 {
 pub extern "C" fn bay_road_field_words() -> usize { bay::road::field_words() }
 
 /// Install the compact subset used for render relief and foot placement.
+/// Return a segment count, -1 for invalid data, or -2 to retry after memory pressure.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_road_finish() -> i32 { bay::load_marks(true) }
 

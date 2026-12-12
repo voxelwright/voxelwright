@@ -225,6 +225,11 @@ fn braking_on_wet_paint_takes_longer() {
     let bus = stop(1.0, &[[0, 109, 999, 109, 8]]);
     let worn = stop(1.0, &[[0, 109, 999, 109, 13 | 31 << 24]]);
     eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet transit {bus:.2} m, wet worn {worn:.2} m, wet lines {paint:.2} m");
+    // Simcade handling targets at 18 m/s. Keep each stop within one metre
+    // of its intended mark, even if grip on every surface drifts together.
+    for (surface, metres, target) in [("dry", dry, 13.0), ("wet", wet, 18.0), ("transit", bus, 21.0)] {
+        assert!((metres - target).abs() <= 1.0, "{surface} stop {metres:.2} m, expected {target} ± 1 m");
+    }
     assert!(wet < bus && bus < paint && wet < worn);
     assert!(dry < wet && paint > 1.1 * wet);
 }

@@ -608,26 +608,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         fitsKerb: layout.fitsKerb,
       }
 
-      if (!layout.fitsKerb) continue
-
       // Clip longitudinal start/end clear of crosswalks and cross-street junctions.
       const startClip = startsAtCross ? CROSSWALK_CLEAR : startsAtJunc ? 4 : 0
       const endClip = endsAtCross ? CROSSWALK_CLEAR : endsAtJunc ? 4 : 0
-      // Approaching painted lanes (red transit, green bike, lane dash/stripe) stop cleanly at the stop bar when present.
-      const hasStopBar = endsAtCross && chain.length > STOP_BAR_SETBACK + startClip + 20
-      const laneEndClip = hasStopBar ? STOP_BAR_SETBACK + Math.ceil(STOP_BAR_WIDTH / 2) : endClip
-
       const sStart = startClip
       const sEndLong = chain.length - endClip
-      const sEndLane = chain.length - laneEndClip
       if (sEndLong <= sStart + 10) continue
-
-      // Helper to emit a longitudinal strip along [s0, s1] at lateral offset `off`.
-      const emitStrip = (s0, s1, off, style, halfW = 1) => {
-        for (const [p0, p1] of slicePolyline(chain.pts, s0, s1, off)) {
-          if (isClearOfCrosswalks(p0, p1, halfW, crosswalkSegs, 0)) addSeg(p0, p1, style)
-        }
-      }
 
       // (a) Double yellow centreline (once per two-way street, clear of crosswalks and rails).
       if (dir === canonicalCentreDir) {
@@ -636,6 +622,20 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           if (trackNear(mid) > 25 && isClearOfCrosswalks(p0, p1, 1.5, crosswalkSegs, 0)) {
             addSeg(p0, p1, packStyle(ROAD_STYLE.yellowDouble))
           }
+        }
+      }
+
+      if (!layout.fitsKerb) continue
+
+      // Approaching painted lanes (red transit, green bike, lane dash/stripe) stop cleanly at the stop bar when present.
+      const hasStopBar = endsAtCross && chain.length > STOP_BAR_SETBACK + startClip + 20
+      const laneEndClip = hasStopBar ? STOP_BAR_SETBACK + Math.ceil(STOP_BAR_WIDTH / 2) : endClip
+      const sEndLane = chain.length - laneEndClip
+
+      // Helper to emit a longitudinal strip along [s0, s1] at lateral offset `off`.
+      const emitStrip = (s0, s1, off, style, halfW = 1) => {
+        for (const [p0, p1] of slicePolyline(chain.pts, s0, s1, off)) {
+          if (isClearOfCrosswalks(p0, p1, halfW, crosswalkSegs, 0)) addSeg(p0, p1, style)
         }
       }
 

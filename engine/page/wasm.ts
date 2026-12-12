@@ -49,13 +49,12 @@ export function roadFinishInstaller(graph: () => Uint8Array | null) {
     state.due = Infinity
     if (bytes.length < 12 || bytes.length % 4 || bytes.length > MAX_MARK_BYTES) return
     const ptr = core.bay_marks_room(bytes.length)
-    if (!ptr) {
+    if (ptr) wasmView(Uint8Array, core.memory, ptr, bytes.length).set(bytes)
+    const result = ptr ? core.bay_road_finish() : -2
+    if (result === -2) {
       state.due = now + state.delay
       state.delay = Math.min(15000, state.delay * 2)
-      return
-    }
-    wasmView(Uint8Array, core.memory, ptr, bytes.length).set(bytes)
-    if (core.bay_road_finish() < 0) console.warn('Could not decode road relief')
+    } else if (result < 0) console.warn('Could not decode road relief')
   }
 }
 

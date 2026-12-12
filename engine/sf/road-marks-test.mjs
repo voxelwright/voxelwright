@@ -12,6 +12,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { covering } from '../test/changed.mjs'
+import { ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { roadFinishInstaller } from '../page/wasm.ts'
 import {
   COVER,
@@ -218,6 +219,58 @@ test('road relief retries an allocation refusal on a stationary camera and reloa
   assert.deepEqual([attempts, loads], [4, 3])
 })
 
+test('a decoder refusal retries after staging, malformed road data stops', () => {
+  let bytes = new Uint8Array(12)
+  const install = roadFinishInstaller(() => bytes)
+  let decodes = 0
+  const core = {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    bay_marks_room: () => 16,
+    bay_road_finish: () => [-2, 1, -1][decodes++],
+  }
+  for (const t of [0, 16, 499]) install(core, t)
+  assert.equal(decodes, 1)
+  for (const t of [500, 16000]) install(core, t)
+  assert.equal(decodes, 2)
+  bytes = new Uint8Array(12)
+  for (const t of [16001, 36000]) install(core, t)
+  assert.equal(decodes, 3)
+})
+
+test('a stationary survey serves the base on memory pressure and retries only incomplete detail', () => {
+  const update = roadFieldUpdater()
+  const memory = new WebAssembly.Memory({ initial: 3 })
+  const knots = new Float32Array(memory.buffer, 16, ROAD_WORDS + 1)
+  let epoch = 3, reads = 0
+  const core = {
+    memory, bay_road_epoch: () => epoch,
+    bay_road_field_words: () => knots.length,
+    bay_road_field(x, z) {
+      assert.deepEqual([x, z], [124, 215])
+      knots[0] = 87
+      knots[ROAD_WORDS] = ++reads <= 2 ? -1 : 0
+      return 16
+    },
+  }
+  const writes = []
+  const march = { roadField: (v) => writes.push([v[0], v[ROAD_WORDS]]) }
+  const tick = (t) => update(core, march, 124.9, 215.1, t, true)
+  for (const t of [0, 16, 499]) tick(t)
+  assert.deepEqual(writes, [[87, -1]])
+  for (const t of [500, 999, 1499]) tick(t)
+  assert.equal(reads, 2)
+  for (const t of [1500, 16000]) tick(t)
+  assert.deepEqual(writes, [[87, -1], [87, -1], [87, 0]])
+  epoch++
+  tick(16001)
+  assert.equal(reads, 4)
+  delete core.bay_road_field
+  tick(16002)
+  tick(16003)
+  assert.equal(writes.length, 5)
+  assert.deepEqual(writes.at(-1), [-32768, undefined])
+})
+
 test('changed-file checks cover the road data, fetcher, generator and suite', () => {
   for (const file of ['road-surface.mjs', 'road-surface-fetch.mjs', 'road-surface-data.json', 'road-marks-test.mjs']) {
     const { names } = covering(['engine/sf/' + file])
@@ -309,6 +362,9 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   const cramped = corridorMarksOf([syntheticIntersectionGraph({ nsKerbW: 48 })], { surfaceData: surfaceActive })
   assert.equal(cramped.report.blocks['9001'].dirs.S.fitsKerb, false)
   assert.ok(!cramped.segs.some((s) => [STYLE.transitRed, STYLE.whiteDash].includes(s[4] & 15)))
+  const yellow = (r) => r.segs.filter(([x, , endX, , style]) => x === 0 && endX === 0 && (style & 15) === STYLE.yellowDouble)
+  assert.ok(yellow(r1).length >= 2)
+  assert.deepEqual(yellow(cramped), yellow(r1), 'a rejected lane must keep the mapped centreline')
   const tapered = syntheticIntersectionGraph()
   for (const p of tapered.kerbs.find((k) => k.id === 'kES').line) p[1] = 44
   const crossing = corridorMarksOf([tapered], { surfaceData: surfaceActive }).report.intersections[0].bikeCrossings

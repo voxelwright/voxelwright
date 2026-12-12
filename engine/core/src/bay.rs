@@ -131,24 +131,44 @@ pub fn marks() -> i32 {
     load_marks(false)
 }
 
+#[derive(Debug, PartialEq)]
+enum MarkError {
+    Invalid,
+    Memory,
+}
+
+impl From<std::collections::TryReserveError> for MarkError {
+    fn from(_: std::collections::TryReserveError) -> Self { Self::Memory }
+}
+
 pub fn load_marks(surface_only: bool) -> i32 {
-    let bytes = ROOM.with_borrow_mut(std::mem::take);
-    if bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return -1; }
+    match decode_marks(ROOM.with_borrow_mut(std::mem::take), surface_only) {
+        Ok(n) => n,
+        // Retain the original bay_marks ABI for legacy workers.
+        Err(MarkError::Memory) if surface_only => -2,
+        Err(_) => -1,
+    }
+}
+
+fn decode_marks(bytes: Vec<u8>, surface_only: bool) -> Result<i32, MarkError> {
+    use MarkError::Invalid;
+    if bytes.len() < 12 || bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return Err(Invalid); }
     let mut w = Vec::new();
-    if w.try_reserve_exact(bytes.len() / 4).is_err() { return -1; }
+    w.try_reserve_exact(bytes.len() / 4)?;
     w.extend(bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
     std::mem::drop(bytes);
-    if w.len() < 3 || w[0] != 0x4b52_414d { return -1; }
-    let (Ok(nc), Ok(ns)) = (usize::try_from(w[1]), usize::try_from(w[2])) else { return -1; };
-    let Some(end) = nc.checked_mul(4).and_then(|n| n.checked_add(3)) else { return -1; };
-    if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return -1; }
+    if w[0] != 0x4b52_414d { return Err(Invalid); }
+    let nc = usize::try_from(w[1]).map_err(|_| Invalid)?;
+    let ns = usize::try_from(w[2]).map_err(|_| Invalid)?;
+    let end = nc.checked_mul(4).and_then(|n| n.checked_add(3)).ok_or(Invalid)?;
+    if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return Err(Invalid); }
     let mut covers = Vec::new();
-    if covers.try_reserve_exact(nc).is_err() { return -1; }
+    covers.try_reserve_exact(nc)?;
     covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
-    let Some(lines) = road::Lines::index(&w[end..], surface_only) else { return -1; };
+    let lines = road::Lines::index(&w[end..], surface_only)?;
     MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
     bump_gen();
-    ns as i32
+    Ok(ns as i32)
 }
 
 /// Whether the graph's marks are drawn at a column: then the bake's paint and rails are not.
@@ -11024,11 +11044,14 @@ pub struct EditBoundary {
     // Explicit air can suppress an otherwise invisible, still-pending cap.
     // Authored fine strokes own their cells even if their kind did not change.
     authored: Vec<u64>,
+    // A raised surface occupies air in the coarse pass. Keep only the
+    // parameters needed to test surviving slabs without allocating them.
+    blasts: Vec<([i64; 3], i64, u32)>,
 }
 
 impl EditBoundary {
     pub const fn new() -> Self {
-        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new() }
+        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), blasts: Vec::new() }
     }
 
     fn owns(&self, i: usize) -> bool {
@@ -11061,8 +11084,8 @@ impl EditBoundary {
     }
 
     #[inline]
-    fn deeper_cut(&self, cx: usize, cz: usize) -> bool {
-        self.deeper.get(cz * SIDE + cx) == Some(&0)
+    fn lost_base(&self, cx: usize, cz: usize, ground: Kind) -> bool {
+        self.deeper.get(cz * SIDE + cx).is_some_and(|&v| v != FINE && v != ground)
     }
 
     #[inline]
@@ -11088,24 +11111,8 @@ impl EditBoundary {
         plane[z * SIDE + x0..z * SIDE + x1].fill(kind);
     }
 
-    pub fn mark_box(&mut self, low: [i32; 3], lod: u32, b: &crate::scratch::BoxRun) {
-        if b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1 { return; }
-        let span = |a: i32, b: i32, axis: usize| {
-            let start = (a as i64 >> lod) - low[axis] as i64;
-            let end = ((b as i64 - 1) >> lod) + 1 - low[axis] as i64;
-            (start, end)
-        };
-        let side = SIDE as i64;
-        let (x0, x1) = span(b.x0, b.x1, 0);
-        let (y0, y1) = span(b.y0, b.y1, 1);
-        let (z0, z1) = span(b.z0, b.z1, 2);
-        let (x0, x1) = (x0.max(0), x1.min(side));
-        if x0 >= x1 { return; }
-        for y in y0.max(-2)..y1.min(side + 1) {
-            for z in z0.max(0)..z1.min(side) {
-                self.write(x0 as usize, x1 as usize, y, z as usize, b.kind, false);
-            }
-        }
+    pub fn boxes(&mut self, s: &mut Scratch, boxes: &[crate::scratch::BoxRun]) {
+        s.boxes_with::<true>(boxes, |x0, x1, y, z, kind| self.write(x0, x1, y, z, kind, false));
     }
 
     #[inline]
@@ -11120,11 +11127,18 @@ impl EditBoundary {
         if x0 < x1 { self.write(x0 as usize, x1 as usize, y, z as usize, r.kind, false); }
     }
 
+    #[inline]
+    fn cap_hit(&self, x: i32, y: i32, z: i32, kind: Kind) -> bool {
+        let pos = [x as i64, y as i64, z as i64];
+        self.blasts.iter().any(|&(centre, r, seed)| crate::scratch::blown(pos, kind, centre, r, seed))
+    }
+
     // Visit only the three neighbouring planes. Use the same centre, distance
     // and material-dependent ragged edge as Scratch::blast.
     pub fn mark_ball(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32, kind: Kind, seed: u32) {
         if radius < 0 || (kind == 0 && radius == 0) { return; }
         let bb = crate::scratch::BlastBounds::new(centre, radius, seed);
+        if kind == 0 { self.blasts.push((bb.centre, bb.r, seed)); }
         let reach = if kind == 0 { bb.max_reach } else { radius as i64 };
         let limit = reach.saturating_mul(reach);
         let size = 1 << lod;
@@ -11214,7 +11228,7 @@ fn coarse_grade_rows(
             if cells[at(lcx, (base - low_y) as usize, lcz)] != c.ground {
                 return;
             }
-        } else if base == low_y - 1 && b.below_cut(lcx, lcz) {
+        } else if base == low_y - 1 && b.below_kind(lcx, lcz).is_some_and(|v| v != c.ground) {
             return;
         }
     }
@@ -11246,10 +11260,11 @@ fn coarse_grade_rows(
                 } else {
                     match b.below_kind(lcx, lcz) {
                         Some(kind) => kind == c.ground,
-                        None => kinds[n] != 0 || !b.deeper_cut(lcx, lcz),
+                        None => kinds[n] != 0 || (!b.lost_base(lcx, lcz, c.ground)
+                            && !b.cap_hit(x, y * size - size / 2, z, c.ground)),
                     }
                 };
-                if !supported {
+                if !supported || b.cap_hit(x, y * size + size / 2, z, c.ground) {
                     return;
                 }
             } else {
@@ -11350,7 +11365,7 @@ fn curb_rows(
             if cells[at(lcx, (y_lo - 1 - low_y) as usize, lcz)] == 0 {
                 return CurbOutcome::Edited;
             }
-        } else if b.below_cut(lcx, lcz) || (c.g + c.kerb < low_y - 1 && b.deeper_cut(lcx, lcz)) {
+        } else if b.below_cut(lcx, lcz) || (c.g + c.kerb < low_y - 1 && b.lost_base(lcx, lcz, c.ground)) {
             return CurbOutcome::Edited;
         }
     }
@@ -11378,8 +11393,24 @@ fn curb_rows(
     if all_pave || all_road {
         return CurbOutcome::None;
     }
+    // The mixed kerb's coarse material is the majority among its solid
+    // subcells. Test that material on each pending layer, including a
+    // lower layer across the floor that the upper one would rest on.
+    let mut last = y_hi;
+    if let Some((_, _, _, b)) = live.filter(|l| !l.3.blasts.is_empty()) {
+        let paved = mask.iter().map(|v| v.count_ones() as i32).sum::<i32>();
+        for y in (c.g + c.kerb + 1)..=y_hi {
+            let road = (road_top8 - y * 8).clamp(0, 8) * (64 - paved);
+            let pave = (pave_top8 - y * 8).clamp(0, 8) * paved;
+            let kind = if pave > road || (pave == road && mask[0] & 1 == 0) { curb.pave_kind } else { curb.road_kind };
+            if b.cap_hit(x, y, z, kind) {
+                last = y - 1;
+                break;
+            }
+        }
+    }
     let mut emitted = false;
-    for y in y_lo..=y_hi {
+    for y in y_lo..=last {
         if c.fixtures.iter().any(|s| s.low <= y && y <= s.high) {
             continue;
         }
@@ -11433,7 +11464,7 @@ fn curb_rows(
             }
         }
     }
-    if emitted { CurbOutcome::Carved } else { CurbOutcome::None }
+    if emitted || last < y_hi { CurbOutcome::Carved } else { CurbOutcome::None }
 }
 
 /// A coarse column's ground under the sea (whose top is the world's zero, drawn by the page as a level plane) stays a
@@ -11623,20 +11654,20 @@ impl EarlyGrades {
         s.fine_runs_with(runs, shift, |x, _, y, z, _| edge.claim(at(x, y as usize, z), 1, true));
     }
 
-    pub fn finish(self, s: &mut Scratch, edge: Option<&EditBoundary>) {
-        if let Some(provisional) = self.0 {
-            let Some(b) = edge else { return };
-            // Re-evaluate both additions and carvings against final support and
-            // clearance. A committed stroke or a coarse replacement wins.
-            for (cell, was) in provisional {
-                let i = cell as usize;
-                if s.cells[i] & FINE != 0 && !b.owns(i) {
-                    s.cells[i] = was;
-                }
-            }
-            s.prune_stale_fine();
+    // Consecutive strokes share a graded base. Before any coarse edit,
+    // remove provisional layers so the next stroke always sees the new
+    // clearance and support. Never roll back a committed stroke.
+    pub fn before_coarse(&mut self, s: &mut Scratch, edge: &EditBoundary) {
+        let Some(provisional) = self.0.take() else { return };
+        for (cell, was) in provisional {
+            let i = cell as usize;
+            if !edge.owns(i) { s.cells[i] = was; }
         }
-        apply_fine(s, edge);
+        s.prune_stale_fine();
+    }
+
+    pub fn finish(self, s: &mut Scratch, edge: Option<&EditBoundary>) {
+        if self.0.is_none() { apply_fine(s, edge); }
     }
 }
 
@@ -11783,7 +11814,15 @@ pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
             }
         });
     });
-    if let Some(b) = boundary { slabs.retain(|slab| !b.owns(slab.cell as usize)); }
+    if let Some(b) = boundary {
+        slabs.retain(|slab| {
+            let i = slab.cell as usize;
+            if b.owns(i) { return false; }
+            if s.cells[i] != 0 || b.blasts.is_empty() { return true; }
+            !b.cap_hit(s.low[0] + (i % SIDE) as i32, low_y + (i / (SIDE * SIDE)) as i32,
+                s.low[2] + (i / SIDE % SIDE) as i32, slab.kind)
+        });
+    }
     if !slabs.is_empty() { s.fine_slabs(&slabs); }
     if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 2); }
@@ -11831,11 +11870,13 @@ mod tests {
             assert_eq!(rows.iter().any(|r| r.y >= 48), support != 0, "upper kerb cap must follow the lower layer");
         }
         let mut edge = EditBoundary::new();
-        edge.mark_run([0, 12, 0], 1, &Run { x0: 0, x1: 2, y: 21, z: 1, kind: 0 });
-        rows.clear();
-        coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 12,
-            Some((&cells, 0, 0, &edge)), &mut rows);
-        assert!(rows.is_empty(), "upper cap crossed the seam without support");
+        for kind in [0, kind(crate::kinds::WOOD, OWN), c.ground] {
+            edge.mark_run([0, 12, 0], 1, &Run { x0: 0, x1: 2, y: 21, z: 1, kind });
+            rows.clear();
+            coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 12,
+                Some((&cells, 0, 0, &edge)), &mut rows);
+            assert_eq!(!rows.is_empty(), kind == c.ground, "two-layer kerb over {kind}");
+        }
     }
 
     /// A pack of the bake's own shape, made here: a slope, a road and a pavement, one house.
@@ -13774,6 +13815,10 @@ mod tests {
     // Same 20% survey in both edit decoders. The street crosses the y=128
     // sector seam at both 10 and 20 cm resolution.
     fn replay_road(lod: u32, pos: [i32; 3], words: &[i32]) -> Kind {
+        replay_road_block(lod, pos, words).0
+    }
+
+    fn replay_road_block(lod: u32, pos: [i32; 3], words: &[i32]) -> (Kind, Option<[Kind; 512]>) {
         let [x, y, z] = pos.map(|v| v >> lod);
         let [sx, sy, sz] = [x, y, z].map(|v| v / 64);
         let i = at((x % 64) as usize, (y % 64) as usize, (z % 64) as usize);
@@ -13784,13 +13829,71 @@ mod tests {
         let expected = read(&s);
         crate::fill_encoded(&mut s, sx, sy, sz, lod, words, &mut vec![], &mut vec![]);
         assert_eq!(read(&s), expected, "decoder disagreement at {pos:?} L{lod}");
-        expected.0
+        expected
     }
 
     fn sloped_road() {
         let bytes = pack();
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
         assert_eq!(load(), 1);
+    }
+
+    #[test]
+    fn road_replay_partial_boxes_agree_with_l1_cuts_across_the_floor() {
+        sloped_road();
+        let cap = [137, 128, 11];
+        let support = [137, 127, 11];
+        let intact = replay_road(1, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        for y in [127, 129] {
+            let eighth = [5, 1, 136, 137, y, y + 1, 10, 11, 0];
+            assert_ne!(replay_road(1, support, &eighth), 0);
+            assert_eq!(replay_road(1, cap, &eighth), intact, "partial air box at {y}");
+            let whole = [5, 1, 136, 138, y - 1, y + 1, 10, 12, 0];
+            assert_eq!(replay_road(1, cap, &whole), 0, "explicit clear at {y}");
+        }
+        // Coverage accumulates inside an edit. Both sectors must agree at
+        // every threshold, including the survey's ground-band adjustment.
+        let mut boxes = vec![5, 0];
+        for y in 126..128 {
+            for z in 10..12 {
+                boxes.extend([136, 138, y, y + 1, z, z + 1, 0]);
+                boxes[1] += 1;
+                assert_eq!(replay_road(1, cap, &boxes) != 0, replay_road(1, support, &boxes) != 0);
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_direct_blast_on_cap_can_miss_its_support() {
+        sloped_road();
+        for (z, hit) in [(20, false), (26, true)] {
+            let blast = [0, 137, 130, z, 2, 0];
+            let cap = [137, 128, z];
+            let intact = replay_road(0, cap, &[]);
+            assert_ne!(intact & FINE, 0);
+            assert_ne!(replay_road(0, [137, 127, z], &blast), 0);
+            assert_eq!(replay_road(0, cap, &blast), if hit { 0 } else { intact });
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_rebuilds_the_grade_before_the_next_stroke() {
+        sloped_road();
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        let first = [3, 1, 160 * 4, 160 * 4 + 1, 120 * 4, 80, wood];
+        let fill = [1, 1, 133, 134, 128, 20, wood];
+        let cut = [3, 1, 133 * 4, 133 * 4 + 1, 127 * 4, 80, 0];
+        let cell = [133, 127, 20];
+        let mixed = [first, fill, cut].concat();
+        let expected = replay_road_block(0, cell, &[fill, cut].concat()).1.unwrap();
+        let got = replay_road_block(0, cell, &mixed).1.unwrap();
+        assert_eq!(expected.iter().filter(|&&k| k == 0).count(), 8);
+        assert!(got == expected, "a stale provisional carving survived under the fill");
+        assert_eq!(replay_road_block(0, [160, 120, 20], &mixed).1.unwrap()[0], wood as Kind);
+        clear();
     }
 
     #[test]
@@ -14158,15 +14261,26 @@ mod tests {
             }
         }
         let mut edge = EditBoundary::new();
+        let mut coarse = Scratch::new();
+        coarse.start(0, 0, 0, 1);
         let mut b = BoxRun { x0: 0, x1: 2, y0: -1, y1: -1, z0: 0, z1: 2, kind: 0 };
-        edge.mark_box([0; 3], 1, &b);
+        edge.boxes(&mut coarse, &[b]);
         assert!(!edge.below_cut(0, 0));
         b.y1 = 0;
         b.kind = kind(WOOD, OWN);
-        edge.mark_box([0; 3], 1, &b);
+        edge.boxes(&mut coarse, &[b]);
         assert!(!edge.below_cut(0, 0));
         b.kind = 0;
-        edge.mark_box([0; 3], 1, &b);
+        // At the survey edge this half-box covers air above the ground
+        // band. The guard must make the same decision as the owning sector.
+        let mut owner = Scratch::new();
+        owner.start(0, -1, 0, 1);
+        owner.cells[at(0, 63, 0)] = kind(WOOD, OWN);
+        owner.boxes(&[b]);
+        edge.boxes(&mut coarse, &[b]);
+        assert_eq!(edge.below_kind(0, 0), Some(owner.cells[at(0, 63, 0)]));
+        b.y0 = -2;
+        edge.boxes(&mut coarse, &[b]);
         assert!(edge.below_cut(0, 0));
 
         // 7. Wire-encoded `make_sector` (`fill_encoded`) must match `fill` bit-for-bit on broad cuts.
@@ -16835,6 +16949,15 @@ mod header_limits {
         assert_eq!(marks(), 0);
         assert!(marked_place(42, 42));
         MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
+
+    #[test]
+    fn road_finish_distinguishes_memory_pressure_from_bad_geometry() {
+        let refusal = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        assert_eq!(MarkError::from(refusal), MarkError::Memory);
+        let bad = [0x4b52_414d, 0, 1, i32::MIN, 0, i32::MAX, 1, 13];
+        ROOM.with_borrow_mut(|r| *r = bad.into_iter().flat_map(i32::to_le_bytes).collect());
+        assert_eq!(load_marks(true), -1);
     }
 
     #[test]

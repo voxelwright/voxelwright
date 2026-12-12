@@ -194,7 +194,7 @@ impl BlastBounds {
 /// as it gives (kinds.rs), the edge left ragged by `seed` where it crumbles. Cells in fours share a number, so the
 /// edge breaks in pieces bigger than a cell.
 #[inline]
-fn blown(at: [i64; 3], kind: Kind, centre: [i64; 3], r: i64, seed: u32) -> bool {
+pub(crate) fn blown(at: [i64; 3], kind: Kind, centre: [i64; 3], r: i64, seed: u32) -> bool {
     let m = material(kind);
     let lump = (hash3((at[0] >> 1) as i32, (at[1] >> 1) as i32, (at[2] >> 1) as i32, seed) & 15) as i64 - 8;
     let out = r * (gives(m) as i64 * 8 + crumbles(m) as i64 * lump) / 128;
@@ -1114,38 +1114,51 @@ impl Scratch {
     /// At `lod == 0`, fills contiguous X slices directly; at `lod > 0`, clears wholly covered coarse cells in O(1)
     /// and applies the same ground-band half-volume rule as `Scratch::rows` on partially covered boundary cells.
     pub fn boxes(&mut self, boxes: &[BoxRun]) {
-        if boxes.is_empty() {
-            return;
-        }
+        self.boxes_with::<false>(boxes, |_, _, _, _, _| {});
+    }
+
+    /// With grading, report only the spans actually replaced, including two
+    /// support layers and one layer of headroom beyond this sector. Partial
+    /// volumes on those planes share the owning sector's exact threshold.
+    pub(crate) fn boxes_with<const EDGES: bool>(
+        &mut self, boxes: &[BoxRun], mut replaced: impl FnMut(usize, usize, i64, usize, Kind),
+    ) {
+        if boxes.is_empty() { return; }
         let (k, side) = (self.lod, SIDE as i64);
         let low = self.low.map(|v| v as i64);
+        let below = if EDGES { 2 } else { 0 };
+        let height = side + below + i64::from(EDGES);
+        // Temporary overlap keys use padded Y, dense scratch never does.
+        let mut write = |cells: &mut [Kind], x0: usize, x1: usize, cy: usize, z: usize, kind: Kind| {
+            let y = cy as i64 - below;
+            if (0..side).contains(&y) {
+                let start = at(x0, y as usize, z);
+                cells[start..start + x1 - x0].fill(kind);
+            }
+            if EDGES { replaced(x0, x1, y, z, kind); }
+        };
         if k == 0 {
             for b in boxes {
-                let y0 = (b.y0 as i64 - low[1]).clamp(0, side) as usize;
-                let y1 = (b.y1 as i64 - low[1]).clamp(0, side) as usize;
+                let y0 = (b.y0 as i64 - low[1] + below).clamp(0, height) as usize;
+                let y1 = (b.y1 as i64 - low[1] + below).clamp(0, height) as usize;
                 let z0 = (b.z0 as i64 - low[2]).clamp(0, side) as usize;
                 let z1 = (b.z1 as i64 - low[2]).clamp(0, side) as usize;
                 let x0 = (b.x0 as i64 - low[0]).clamp(0, side) as usize;
                 let x1 = (b.x1 as i64 - low[0]).clamp(0, side) as usize;
-                if x0 >= x1 || y0 >= y1 || z0 >= z1 {
-                    continue;
-                }
-                let kind = plain(b.kind);
-                for y in y0..y1 {
+                if x0 >= x1 || y0 >= y1 || z0 >= z1 { continue; }
+                for cy in y0..y1 {
                     for z in z0..z1 {
-                        self.cells[at(x0, y, z)..at(x1, y, z)].fill(kind);
+                        write(&mut self.cells, x0, x1, cy, z, plain(b.kind));
                     }
                 }
             }
             return;
         }
-        if k > 30 {
-            return;
-        }
+        if k > 30 { return; }
         let step = 1i64 << k;
         let half = step >> 1;
-        let (sx0, sy0, sz0) = (low[0] << k, low[1] << k, low[2] << k);
-        let (sx1, sy1, sz1) = (sx0 + (side << k), sy0 + (side << k), sz0 + (side << k));
+        let (sx0, sy0, sz0) = (low[0] << k, (low[1] - below) << k, low[2] << k);
+        let (sx1, sy1, sz1) = (sx0 + (side << k), sy0 + (height << k), sz0 + (side << k));
         let mut any_partial = false;
         let full_vol = 1i64 << (3 * k);
         let mut tops: Vec<i64> = Vec::new();
@@ -1163,14 +1176,14 @@ impl Scratch {
             let cx0 = ((bx0 - sx0) >> k) as usize;
             let cx1 = (((bx1 - 1 - sx0) >> k) as usize).min(SIDE - 1);
             let cy0 = ((by0 - sy0) >> k) as usize;
-            let cy1 = (((by1 - 1 - sy0) >> k) as usize).min(SIDE - 1);
+            let cy1 = ((by1 - 1 - sy0) >> k) as usize;
             let cz0 = ((bz0 - sz0) >> k) as usize;
             let cz1 = (((bz1 - 1 - sz0) >> k) as usize).min(SIDE - 1);
             if b.kind != 0 {
                 let kind = plain(b.kind);
                 for cy in cy0..=cy1 {
                     for cz in cz0..=cz1 {
-                        self.cells[at(cx0, cy, cz)..=at(cx1, cy, cz)].fill(kind);
+                        write(&mut self.cells, cx0, cx1 + 1, cy, cz, kind);
                     }
                 }
                 continue;
@@ -1205,7 +1218,7 @@ impl Scratch {
                         let i = at(cx, cy, cz);
                         let vol = ox * oy_oz;
                         if vol == full_vol {
-                            self.cells[i] = 0;
+                            write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                             continue;
                         }
                         if tops.is_empty() {
@@ -1224,7 +1237,7 @@ impl Scratch {
                         if structural && cell_y0 > hi_g && yz_hits_mid {
                             let mx = cell_x0 + half;
                             if mx >= b.x0 as i64 && mx < b.x1 as i64 + hi_pad {
-                                self.cells[i] = 0;
+                                write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                                 continue;
                             }
                         }
@@ -1259,7 +1272,7 @@ impl Scratch {
                 let has = sh << (2 * k);
                 let [all_v, under_v, _] = counts.map(|n| n as i64);
                 if all_v >= full_vol || (has > 0 && under_v * 2 >= has) {
-                    self.cells[i] = 0;
+                    write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                 }
             }
         }

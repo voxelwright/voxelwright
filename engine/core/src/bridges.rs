@@ -1332,10 +1332,12 @@ mod tests {
             cells[at(0, 63, 0)] = surface;
             cells[at(0, 62, 0)] = surface;
             let mut edge = EditBoundary::new();
+            let mut sector = crate::scratch::Scratch::new();
+            sector.start(0, floor / 64, 0, 0);
             let mut slabs = Vec::new();
             let changes = if y == 63 { [0, surface] } else { [surface, 0] };
             for (i, kind) in changes.into_iter().enumerate() {
-                edge.mark_box([0, floor, 0], 0, &BoxRun { x0: 0, x1: 1, y0: y, y1: y + 1, z0: 0, z1: 1, kind });
+                edge.boxes(&mut sector, &[BoxRun { x0: 0, x1: 1, y0: y, y1: y + 1, z0: 0, z1: 1, kind }]);
                 slabs.clear();
                 grade_slabs_live(&cb, 0, 0, 0, floor, &cells, true, edge.below_kind(0, 0),
                     edge.above_filled(0, 0), &mut slabs);

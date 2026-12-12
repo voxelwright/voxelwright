@@ -1,7 +1,7 @@
 //! SF's wearing surface. Voxel rays decide *whether* a road is present and which
 //! deck it belongs to. Only refine a hit on the original asphalt top. Coordinates
 //! stay split into integer cells and small offsets all the way to a tyre patch.
-use super::{MARKS, PACKS, Pack, pick};
+use super::{MARKS, MarkError, PACKS, Pack, pick};
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
@@ -182,10 +182,11 @@ impl Lines {
     /// before allocating, including malformed files with enormous diagonals.
     #[cfg(test)]
     fn read(words: &[i32]) -> Option<Self> {
-        Self::index(words, false)
+        Self::index(words, false).ok()
     }
 
-    pub(super) fn index(words: &[i32], surface_only: bool) -> Option<Self> {
+    pub(super) fn index(words: &[i32], surface_only: bool) -> Result<Self, MarkError> {
+        use MarkError::Invalid;
         let mut lines = Self::default();
         let mut budget = 2_000_000usize;
         for s in words.chunks_exact(5) {
@@ -195,23 +196,25 @@ impl Lines {
                 continue;
             }
             let (x, z, ex, ez) = (s[0], s[1], s[2], s[3]);
-            let (dx, dz) = (ex.checked_sub(x)? as f32, ez.checked_sub(z)? as f32);
+            let (dx, dz) = (ex.checked_sub(x).ok_or(Invalid)? as f32, ez.checked_sub(z).ok_or(Invalid)? as f32);
             let len = (dx * dx + dz * dz).sqrt();
             if len < 0.5 {
                 continue;
             }
             let (x0, x1) = (
-                x.min(ex).checked_sub(24)? >> 8,
-                x.max(ex).checked_add(24)? >> 8,
+                x.min(ex).checked_sub(24).ok_or(Invalid)? >> 8,
+                x.max(ex).checked_add(24).ok_or(Invalid)? >> 8,
             );
             let (z0, z1) = (
-                z.min(ez).checked_sub(24)? >> 8,
-                z.max(ez).checked_add(24)? >> 8,
+                z.min(ez).checked_sub(24).ok_or(Invalid)? >> 8,
+                z.max(ez).checked_add(24).ok_or(Invalid)? >> 8,
             );
-            budget = budget
-                .checked_sub(((x1 - x0 + 1) as usize).checked_mul((z1 - z0 + 1) as usize)?)?;
+            let bins = ((x1 - x0 + 1) as usize)
+                .checked_mul((z1 - z0 + 1) as usize)
+                .ok_or(Invalid)?;
+            budget = budget.checked_sub(bins).ok_or(Invalid)?;
             let id = lines.segments.len() as u32;
-            lines.segments.try_reserve(1).ok()?;
+            lines.segments.try_reserve(1)?;
             lines.segments.push(Segment {
                 x,
                 z,
@@ -222,14 +225,14 @@ impl Lines {
             });
             for j in z0..=z1 {
                 for i in x0..=x1 {
-                    lines.bins.try_reserve(1).ok()?;
+                    lines.bins.try_reserve(1)?;
                     let bin = lines.bins.entry([i, j]).or_default();
-                    bin.try_reserve(1).ok()?;
+                    bin.try_reserve(1)?;
                     bin.push(id);
                 }
             }
         }
-        Some(lines)
+        Ok(lines)
     }
 
     /// Sample only non-empty bins, and only when the survey moves or
@@ -251,6 +254,10 @@ impl Lines {
                 }
                 if out.len() == START + 1 {
                     if out.try_reserve_exact(DETAIL * DETAIL).is_err() {
+                        // 0 is a complete field with no detail in this area.
+                        // A negative flag leaves the base survey usable and
+                        // asks the frame loop to try the detail again.
+                        out[START] = -1.0;
                         return;
                     }
                     out.resize(START + 1 + DETAIL * DETAIL, 0.0);

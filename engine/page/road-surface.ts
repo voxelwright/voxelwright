@@ -1,3 +1,7 @@
+import type { Core } from './main/types.ts'
+import type { Marcher } from './march.ts'
+import { wasmView } from './wasm.ts'
+
 // The branch that refines a real L0 asphalt hit (#1406). The voxel traversal
 // still owns visibility, cuts, walls and material. The spline supplies depth
 // and slope before GTAO, paint, depth testing, motion vectors and reflections.
@@ -5,6 +9,41 @@ export const ROAD_SIDE = 128
 export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
 export const FINISH_SIDE = 320
 export const ROAD_BUFFER_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
+
+type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words'>
+
+/** Publish usable heights even when relief could not fit. Only that negative
+ * flag needs another try at rest. A zero flag means the street is complete. */
+export function roadFieldUpdater() {
+  let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
+  let due = Infinity, delay = 500
+  return (core: SurveyCore, march: Pick<Marcher, 'roadField'>, eyeX: number, eyeZ: number, now: number, active: boolean) => {
+    if (!core.bay_road_field || !core.bay_road_epoch) {
+      // A live rollback must not render the previous core's survey.
+      if (memory) march.roadField(new Float32Array(ROAD_WORDS).fill(-32768))
+      memory = undefined
+      return
+    }
+    if (!active) return
+    const current = core.bay_road_epoch()
+    const changed = epoch !== current || memory !== core.memory || Math.abs(eyeX - x) > 100 || Math.abs(eyeZ - z) > 100
+    if (!changed && now < due) return
+    if (changed) delay = 500
+    x = Math.floor(eyeX)
+    z = Math.floor(eyeZ)
+    epoch = current
+    memory = core.memory
+    const ptr = core.bay_road_field(x, z)
+    const words = core.bay_road_field_words?.() ?? ROAD_WORDS
+    const knots = wasmView(Float32Array, memory, ptr, words)
+    march.roadField(knots)
+    due = Infinity
+    if (knots[ROAD_WORDS] < 0) {
+      due = now + delay
+      delay = Math.min(15000, delay * 2)
+    }
+  }
+}
 
 export const ROAD_SURFACE = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> roadField: array<f32>;
