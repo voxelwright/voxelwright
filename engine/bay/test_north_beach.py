@@ -265,6 +265,10 @@ class ReleasedFronts(unittest.TestCase):
         for (_, _, style, base), _ in self.copies(519576, 661783):
             self.assertEqual((base, style & 255, style >> 20 & 7), (240, 38, 1))
 
+    def test_columbus_sparse_edge_paint_does_not_hide_the_observed_white_shop(self):
+        for (wall, trim, style, _), _ in self.copies(519638, 661930):
+            self.assertEqual((wall >> 8, bool(trim & WALL_BIT), style >> 20 & 7), (2, True, 1))
+
     def test_union_green_casings_paired_windows_and_no_false_escape(self):
         for (wall, trim, style, _), vertices in self.copies(521766, 661174):
             self.assertTrue(trim & WALL_BIT)

@@ -385,7 +385,7 @@ def refit(sq, src, assessor, photo_rows, protected):
         x, z, u, v = shape.bounds
         # The release may have a reviewed wall or a majority of painted
         # cells absent from the pilot. Reserve its visible hue for neighbours.
-        fixed = [0, 0, protected[key]] if key in protected else original
+        fixed = [0, 0, protected[key]] if protected.get(key) is not None else original
         # Don't change landmarks or a house shared with a neighbouring square.
         if (
             not shape.is_valid
@@ -467,9 +467,9 @@ def refit(sq, src, assessor, photo_rows, protected):
                     # Two paired sashes on a 6.7 m front in both views.
                     row[4] = (row[4] & ~0xFF00) | max(16, int(width / 4)) << 8
                 stats["observedFronts"] += 1
-            if measured and key not in protected:
+            if measured and protected.get(key) is None:
                 row[3] |= WALL_BIT
-            if key in protected:
+            if key in protected and not row[3] & WALL_BIT:
                 houses.append((part, fixed, year, True))
             else:
                 houses.append((part, row, year, measured))

@@ -41,7 +41,13 @@ def protected(tiles):
                 result[outline_key(vertices)] = wall
             elif not painted.keys().isdisjoint(range(first, first + len(vertices))):
                 tint = painted_majority(painted, first, len(vertices))
-                result[outline_key(vertices)] = wall if tint is None else (wall & 255) | tint << 8
+                # Sparse texels still pin vertex indices, but the renderer
+                # has no whole-wall colour from them. Keep any stronger copy.
+                key = outline_key(vertices)
+                if tint is None:
+                    result.setdefault(key, None)
+                else:
+                    result[key] = (wall & 255) | tint << 8
     return result
 
 
@@ -67,7 +73,8 @@ def replace(blob, changes, sq, seen):
             wall = (wall & ~15) | (original[0] & 15)
             if original[1] & GLASS_BIT:
                 trim = (trim & 0x1FFFF) | (original[1] & ~0x1FFFF)
-            if original[1] & WALL_BIT or not painted.isdisjoint(range(first, first + len(vertices))):
+            has_paint = not painted.isdisjoint(range(first, first + len(vertices)))
+            if original[1] & WALL_BIT or (has_paint and not trim & WALL_BIT):
                 wall, trim = original[:2]
             rows.append((len(verts), count, wall, trim, style, base))
             verts.extend(sq.verts[start : start + count])
