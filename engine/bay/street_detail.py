@@ -1589,6 +1589,7 @@ def inland_water(sq, detail, stats):
 TRUNK_PALM = 1 << 16  # species bit: palm tree (0 = broadleaf/untagged, core bay.rs `TRUNK_PALM`)
 TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy fallback on confirmed broadleaf
 TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
+TRUNK_PLANTED = 1 << 22  # authored by plant(), never inferred by an inventory match
 
 
 # Species bits 19..21 share the existing BAY1 trunk word with the two palm flags.
@@ -1718,7 +1719,7 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
             if not stem:
                 sq.tint[v, u] = SHRUB_TINT
     if stem:
-        flags = stem | (reach << 8) | TRUNK_SPECIES_KNOWN | bits
+        flags = stem | (reach << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PLANTED | bits
         sq.trunks.append([int(x), int(z), base + tall, flags])
     return True
 
@@ -1749,6 +1750,13 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
     mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN | (7 << 19)
     palm_count, broad_count = 0, 0
     for tr in sq.trunks:
+        if tr[3] & TRUNK_PLANTED:
+            # A later inventory pass must preserve the chosen form.
+            if tr[3] & TRUNK_PALM:
+                palm_count += 1
+            else:
+                broad_count += 1
+            continue
         tx, tz = tr[0], tr[1]
         bx, bz = tx // 40, tz // 40
         best_ds, best_any = None, None

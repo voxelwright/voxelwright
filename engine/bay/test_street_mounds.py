@@ -83,7 +83,7 @@ class PlantTests(unittest.TestCase):
                 self.assertEqual(len(sq.trunks), int(bool(stem)))
                 if stem:
                     self.assertEqual(sq.trunks[0][3], bits | street_detail.TRUNK_SPECIES_KNOWN
-                                     | (round(radius * 10) << 8) | stem)
+                                     | street_detail.TRUNK_PLANTED | (round(radius * 10) << 8) | stem)
 
     def test_blocked_or_invalid_root_leaves_tile_untouched(self):
         sq = SyntheticSquare()
@@ -184,6 +184,19 @@ class PlantTests(unittest.TestCase):
                 self.assertEqual(out["top"][k], height)
                 self.assertTrue(out["class"][k] & 8)
                 self.assertTrue((out["ground"][z//10:z//10+2, 85:87] == 200).all())
+
+    def test_inventory_matching_keeps_planted_and_measured_trunks_distinct(self):
+        sq = SyntheticSquare()
+        sq.trunks = [[520502, 670502, 290, 2 | (25 << 8)], [520532, 670502, 290, 2 | (10 << 8)]]
+        self.assertTrue(street_detail.plant(sq, 520502, 670482, "plane", radius_m=1))
+        planted = sq.trunks[-1].copy()
+        with make_archive() as src:
+            street_detail.trees(sq, src, {"osmTrees": [[99, 520502, 670502, "broadleaf"]]}, Counter())
+        for tr in sq.trunks[:2]:
+            self.assertTrue(tr[3] & street_detail.TRUNK_SPECIES_KNOWN)
+            self.assertFalse(tr[3] & street_detail.TRUNK_PLANTED)
+        self.assertTrue(planted[3] & street_detail.TRUNK_PLANTED)
+        self.assertEqual(sq.trunks[-1], planted)
 
     def test_species_names_use_the_same_presets(self):
         for name, form in [("Ficus microcarpa", "ficus"), ("Eucalyptus globulus", "gum"),

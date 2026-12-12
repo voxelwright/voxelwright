@@ -899,10 +899,20 @@ const BLOCK: i32 = 6;
 const REACH: i32 = 64;
 /// Trunk species & style flags packed into `trunks[i][3]` above trunk radius (`0..=255`) and measured crown
 /// radius (`(v >> 8) & 255`): bit 16 = palm (0 = broadleaf/untagged), bit 17 = species matched during bake,
-/// bit 18 = fan palm (*Washingtonia* / *Trachycarpus*) vs feather/date palm (*Phoenix* / *Syagrus*).
+/// bit 18 = fan palm (*Washingtonia* / *Trachycarpus*) vs feather/date palm (*Phoenix* / *Syagrus*),
+/// bits 19..21 = broadleaf form, bit 22 = explicitly placed by street_detail.plant.
 const TRUNK_PALM: i32 = 1 << 16;
 const TRUNK_SPECIES_KNOWN: i32 = 1 << 17;
 const TRUNK_PALM_FAN: i32 = 1 << 18;
+const TRUNK_PLANTED: i32 = 1 << 22;
+
+// Several returns can match one inventory tree. A species label alone
+// cannot distinguish a narrow crown from a pole alongside that tree.
+fn lidar_pole(flags: i32, height: i32) -> bool {
+    let radius = (flags >> 8) & 255;
+    flags & (TRUNK_PALM | TRUNK_PLANTED) == 0 && (1..=12).contains(&radius) && height > 75
+}
+
 /// How far out of its outline a building may put cells: a bay window, a cornice.
 const OUT: i32 = 15;
 
@@ -2110,12 +2120,9 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
-            // Reject road roots for every tree. Only unclassified lidar returns
-            // can be mistaken for poles, since planted crowns can be as narrow as 1 m.
-            let measured = (t[3] >> 8) & 255;
-            let unclassified = t[3] & (TRUNK_PALM | TRUNK_SPECIES_KNOWN) == 0;
+            // Reject road roots even for deliberately planted trees.
             if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD
-                || (unclassified && (1..=12).contains(&measured) && t[2] - p.ground(t[0], t[1]) > 75))
+                || lidar_pole(t[3], t[2] - p.ground(t[0], t[1])))
             {
                 None
             } else {
@@ -3958,7 +3965,7 @@ fn clean_canopy(p: &mut Pack) {
         }
         let r = ((flags >> 8) & 255).min(REACH);
         let base = p.ground(x, z);
-        if r == 0 || peak < base + 28 || p.surface(x, z).0 & 7 == ROAD { continue; }
+        if r == 0 || peak < base + 28 || lidar_pole(flags, peak - base) || p.surface(x, z).0 & 7 == ROAD { continue; }
         let cx = (x - p.tx0).div_euclid(5);
         let cz = (z - p.tz0).div_euclid(5);
         for j in (cz - r/5).max(0)..=(cz + r/5).min(p.tw - 1) {
@@ -16148,7 +16155,7 @@ mod tests {
 
     #[test]
     fn narrow_tree_missing_root_sample_is_solid_before_any_kind_query() {
-        let tr = [162, 162, 190, 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let tr = [162, 162, 190, 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PLANTED | (1 << 19)];
         let mut bytes = palm_test_pack(&[tr], 0);
         let tops = 64 + 41 * 41 * 2;
         let k = 32 * 80 + 32;
@@ -16217,7 +16224,7 @@ mod tests {
 
     #[test]
     fn a_missing_root_return_still_respects_the_surveyed_road_edge() {
-        let tr = [162, 162, 190, 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let tr = [162, 162, 190, 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PLANTED | (1 << 19)];
         let mut bytes = palm_test_pack(&[tr], 160);
         let tops = 64 + 41 * 41 * 2;
         let k = 32 * 80 + 32;
@@ -16293,9 +16300,31 @@ mod tests {
     }
 
     #[test]
+    fn a_nearby_inventory_match_cannot_turn_a_lidar_pole_into_solid_wood() {
+        // Both survey returns match the same plane within 3.5 m. The
+        // narrow return has nearby canopy but no leaves over its base.
+        let species = TRUNK_SPECIES_KNOWN | (1 << 19);
+        let plane = [162, 162, 190, 2 | (25 << 8) | species];
+        let pole = [192, 162, 190, 2 | (10 << 8) | species];
+        let mut bytes = palm_test_pack(&[plane, pole], 0);
+        let tops = 64 + 41 * 41 * 2;
+        let k = 32 * 80 + 38;
+        bytes[tops + 2*k..tops + 2*k + 2].copy_from_slice(&NONE.to_le_bytes());
+        bytes[tops + 80 * 80 * 2 + k] &= !CANOPY;
+        clear();
+        ROOM.with_borrow_mut(|b| *b = bytes);
+        assert_eq!(load(), 1);
+        assert_eq!(material(kind_single(162, 110, 162)), WOOD);
+        assert!(!solid_single(192, 110, 162));
+        assert_eq!(kind_single(192, 110, 162), 0);
+        PACKS.with_borrow(|packs| assert_eq!(packs[0].trunk(192, 162).unwrap().1, plane));
+        clear();
+    }
+
+    #[test]
     fn narrow_plane_keeps_its_trunk_but_lidar_poles_and_road_roots_do_not() {
         // plant(..., "plane", radius_m=1.0) on flat ground, with a 9 m leader.
-        let flags = 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19);
+        let flags = 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PLANTED | (1 << 19);
         let plane = [162, 162, 190, flags];
         let pole = [282, 162, 180, 2 | (10 << 8)]; // below the legacy palm height threshold
         let road = [77, 162, 190, flags]; // canopy overlaps the kerb at x=80

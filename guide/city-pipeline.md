@@ -70,7 +70,7 @@ Choose `plane`, `ficus`, `gum`, `cypress`, `fan`, `feather`, `broadleaf` or `shr
 
 A shrub follows the interpolated grade. Place it outside taller crowns because the square stores a single canopy height per sample. Allow room for seven connected half-metre samples on pavement. A broadleaf tree over 6 m also needs at least six samples around its leader in a five-by-five window. A blocked site, an occupied shrub centre or an undersized pavement bed returns `False` and leaves the square untouched.
 
-Existing packs get branching crowns and tiered palms immediately. A fresh street bake also carries species from the DataSF Street Tree Inventory into matching trunks. Trees without a match keep their measured dimensions and use the general crown or the existing slender-palm inference. The distant survey mesh is separate.
+Existing packs get branching crowns and tiered palms immediately. A fresh street bake also carries species from the DataSF Street Tree Inventory into matching trunks. Only `plant` marks a trunk as deliberately placed. A later inventory pass preserves its chosen form. Trees without a match keep their measured dimensions and use the general crown or the existing slender-palm inference. The distant survey mesh is separate.
 
 ## Street life and street paint
 
