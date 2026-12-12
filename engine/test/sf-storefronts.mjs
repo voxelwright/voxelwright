@@ -299,14 +299,14 @@ if (styleC) {
     const at = walkInLocalToWorld(room, room.doorLocalX + across, 1.65, 0.45)
     return replacement.world_kind(...at.map(Math.floor))
   }
-  const neighbour = stock(2.25)
+  const neighbour = stock(2.35)
   assert.equal(neighbour & 15, 11, 'adjacent bottle is glass')
   assert.ok((stock(1.85) >> 8) >= 16 && (stock(1.85) & 15) === 11, 'coloured glass behind the window')
   for (const depth of [0.05, 0.45]) {
     const at = walkInLocalToWorld(room, room.doorLocalX + 1.85, 1.65, depth)
     replacement.bodies_blast(...at.map(Math.floor), 1, -1, 0)
     for (let tick = 0; tick < 90; tick++) replacement.bodies_advance(1 / 60)
-    assert.equal(stock(2.25), neighbour, 'adjacent stock changed')
+    assert.equal(stock(2.35), neighbour, 'adjacent stock changed')
     assert.equal(stock(1.85) === 0, depth > 0.1, 'only a direct hit breaks the bottle')
     assert.deepEqual(nearby([room], replacement), open, 'window hit stripped the canopy')
   }

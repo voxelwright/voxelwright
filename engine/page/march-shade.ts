@@ -8,6 +8,7 @@
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
@@ -2345,6 +2346,23 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
     let fade1 = smoothstep(${deps.THROUGH}, ${deps.THROUGH} * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
+    ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
+    // Highlight exposed cut edges where the adjacent ray goes through a hole.
+    if (pCi == 248u && pane1Level == 0u) {
+      add1 = own1 * 0.25 + vec3f(0.025, 0.042, 0.058) * mir1;
+      through1 = vec3f(0.93 * (1.0 - mir1));
+      if (across1 > 4.0) {
+        let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
+        for (var i = 0; i < 4; i++) {
+          let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
+          let other = textureLoad(vis1Tex, px + d * stepPx, 0);
+          if (other.y < 0.0 && (other.x < 0.0 || other.x > pane1T + 1.0)) {
+            add1 += vec3f(0.32, 0.55, 0.70) * select(0.55, 1.0, d.y < 0);
+            break;
+          }
+        }
+      }
+    }` : ''}
     if (fade1 < 1.0) {
       let room1 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
       add1 += through1 * (1.0 - fade1) * room1;
@@ -2358,6 +2376,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       lights = shadows * 2u;
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
+      ${STYLE_C && SHOP_WINDOWS ? 'if (pCi == 248u) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -2376,7 +2395,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
-      let glass = stuff == 11u && MIRRORS${STYLE_C ? ' && !((hit.kind & 128u) != 0u && (hit.kind >> 8u) >= 16u && (hit.kind >> 8u) < 248u)' : ''};
+      let glass = stuff == 11u && MIRRORS${STYLE_C && SHOP_WINDOWS ? ' && !((hit.kind & 128u) != 0u && (hit.kind >> 8u) >= 16u && (hit.kind >> 8u) < 248u)' : ''};
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -2388,7 +2407,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u;
+      let polished = (hit.kind & 128u) != 0u${STYLE_C && SHOP_WINDOWS ? ' && stuff != 11u' : ''};
+      ${STYLE_C && SHOP_WINDOWS ? 'if (stuff == 11u && !glass) { mirror = 0.0; }' : ''}
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
       // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.

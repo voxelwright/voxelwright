@@ -945,7 +945,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     change(ball(at[0], at[1], at[2], radius, 0))
     if (seen) {
       const blastCol = struckKind ? hue(struckKind) : null
-      smoke.blast(at, radius)
+      // A glass chip scatters shards. A fireball would obscure the hole.
+      if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius)
       shocks.push({ at, radius, t: folkClock.now() })
       getEars()?.blast(at, radius)
       blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)

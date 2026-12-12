@@ -6,6 +6,7 @@
 //   node test/walkin-offframe.mjs
 import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint } from '../page/walkin-interiors.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { dressWindow, getInteriorModuleKit } from '../page/interior-modules.ts'
 import * as walkIn from '../page/walkin-interiors.ts'
 
 const failures = []
@@ -92,6 +93,32 @@ const tick = async (player, priority = null) => {
   frame.bytes = packedBytes - bytes
 }
 const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
+
+// Read emitted surfaces, since counting cells also counted stock buried in solid slate.
+{
+  const { faces } = getInteriorModuleKit().fridge_wall.born
+  const rows = new Set()
+  for (let i = 0; i < faces.length; i += 2) {
+    const face = faces[i + 1], y = (faces[i] >> 10) & 1023
+    if (((face >> 8) & 7) === 2 && ((face >> 16) & 15) === 9 && face >>> 24 >= 16) {
+      for (const shelf of [0.33, 0.77, 1.21, 1.65]) if (y >= Math.round(shelf * 20) && y < (shelf + 0.4) * 20) rows.add(shelf)
+    }
+  }
+  check(rows.size === 4, 'each cooler shelf has stock faces visible through the doors')
+  const rack = []
+  dressWindow(rack, shops[1].id, 34, 50)
+  const span = y => {
+    const xs = new Set()
+    for (const [a, b, floor, top, , , kind] of rack) {
+      if ((kind & 15) === 11 && y >= floor && y < top) for (let x = a; x < b; x++) xs.add(x)
+    }
+    return xs
+  }
+  const bodies = span(16), necks = span(18)
+  check(necks.size >= 2 && [...necks].every(x => bodies.has(x - 1) && bodies.has(x) && bodies.has(x + 1)),
+    'bottle necks rise between two shoulders')
+  check(span(10).size !== bodies.size, 'the lower tier has a different stock silhouette')
+}
 
 // #1443. Only the visible grocer gets stock. On foot, keep the exact same
 // shell, including any holes left by the player while the furniture was cold.

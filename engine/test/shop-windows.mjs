@@ -13,7 +13,7 @@ const out = resolve(arg('out', '/tmp/shop-windows'))
 const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST || join(here, 'dist-sf')))
 const places = JSON.parse(readFileSync(join(dist, 'bay/places.json')))
 const shop = rawShopToMeta(places.shops.find(s => s.n === 'Molinari Delicatessen'), places)
-const measure = has('measure'), phone = has('phone'), walk = has('walk'), night = has('night')
+const measure = has('measure'), phone = measure && has('phone'), walk = has('walk'), night = has('night')
 
 // A stationary camera, 120 frame intervals before, through and after one room.
 // The tree pool is preallocated. Report occupancy separately from allocation.
@@ -80,15 +80,19 @@ async function measureShop(page) {
 
 // Window and adjacent entrance. Ignore one half-metre around the cut, allow
 // small shifts from temporal antialiasing, require 95% of the rest to stay put.
-function changedOutside(before, after, checkBottle = false) {
+function changedOutside(before, after, pane) {
   const { w, h, data: a } = decodePng(before), { data: b } = decodePng(after)
+  const previous = pane ? decodePng(pane).data : a
   let changed = 0, total = 0, local = 0
   for (let y = Math.floor(h * 0.31); y < h * 0.71; y++) {
     for (let x = Math.floor(w * 0.30); x < w * 0.70; x++) {
       const i = (y * w + x) * 4
-      const different = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i+1] - b[i+1]), Math.abs(a[i+2] - b[i+2])) > 32
-      if (Math.hypot(x - w / 2, y - h / 2) < h * 0.14) {
-        if (different) local++
+      const distance = Math.hypot(x - w / 2, y - h / 2)
+      const inside = distance < h * 0.14
+      const base = inside ? previous : a
+      const different = Math.max(Math.abs(base[i] - b[i]), Math.abs(base[i+1] - b[i+1]), Math.abs(base[i+2] - b[i+2])) > 32
+      if (inside) {
+        if (different && distance < h * 0.08) local++
         continue
       }
       if (different) changed++
@@ -97,33 +101,65 @@ function changedOutside(before, after, checkBottle = false) {
   }
   console.log('Outside impact:', changed, '/', total, (100 * changed / total).toFixed(2) + '%')
   // Even the 10 cm neck projects to over 1/50 of the frame height at 4.3 m.
-  if (checkBottle) assert.ok(local >= (h / 50) ** 2, 'breaking the bottle left no visible gap')
   assert.ok(changed / total < 0.05, 'a glass hit changed the shop outside the impact')
+  assert.ok(local >= (h / 50) ** 2, pane ? 'breaking the bottle left no visible gap' : 'invisible pane break')
 }
 
 // Sample patches on the shoulders, above the paper bands. Under either
 // daylight or warm shop lighting the green bottle must be greener than
 // both neighbours. The second sky reflection reversed that relationship.
-function checkPigment(window) {
+function checkPigment(window, pane) {
   const { w, h, data } = decodePng(window)
-  const green = u => {
+  const green = (u, pixels = data) => {
     let sum = 0, count = 0
     for (let y = Math.round(h * 0.47); y < h * 0.485; y++) {
       for (let x = Math.round(w * (u - 0.006)); x < w * (u + 0.006); x++) {
         const i = (y * w + x) * 4
-        sum += data[i+1] - data[i]
+        sum += pixels[i+1] - pixels[i]
         count++
       }
     }
     return sum / count
   }
-  assert.ok(green(0.5) > Math.max(green(0.444), green(0.55)) + 16, 'bottle pigments did not survive the glass')
+  assert.ok(green(0.5) > Math.max(green(0.435), green(0.565)) + 16, 'bottle pigments did not survive the glass')
+  assert.ok(green(0.5) >= green(0.5, decodePng(pane).data) * 0.8, 'glass washed out the green bottle')
+}
+
+// Fixed 1280 × 720 Columbus cameras. A sheet of sky across the sash, the old
+// teal wall across the lintel and a fire plume above a glass chip are all
+// much larger than a glint, a rain streak or the trim at an opening's edge.
+function checkFront(anchor, window, pane) {
+  const { data: street, w, h } = decodePng(anchor)
+  const { data: before } = decodePng(window), { data: after } = decodePng(pane)
+  const fraction = (pixels, x0, x1, y0, y1, matches) => {
+    let n = 0
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = (y * w + x) * 4
+      if (matches(pixels[i], pixels[i + 1], pixels[i + 2], i)) n++
+    }
+    return n / ((x1 - x0) * (y1 - y0))
+  }
+  assert.deepEqual([w, h], [1280, 720])
+  assert.ok(fraction(street, 880, 930, 446, 563, (r,g,b) => b > 180 && g > 155 && b - r > 40) < 0.1,
+    'reflected sky covers the deli window from the street')
+  assert.ok(fraction(before, 765, 945, 135, 190, (r,g,b) => g - r > 20 && b >= g - 8 && b > 40) < 0.25,
+    'old wall shows through the lintel')
+  assert.ok(fraction(before, 530, 750, 135, 250, (r,g,b,i) =>
+    Math.max(Math.abs(after[i] - r), Math.abs(after[i+1] - g), Math.abs(after[i+2] - b)) > 32) < 0.05,
+    'glass chip changed the lintel or left a plume above it')
+}
+
+function checkInside(inside) {
+  const { data, w, h } = decodePng(inside)
+  let white = 0
+  for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i+1], data[i+2]) > 245) white++
+  assert.ok(white / (w * h) < 0.02, 'near-white glare larger than the shelf lights')
 }
 
 async function capture(page, frames, settle) {
   mkdirSync(out, { recursive: true })
   const shot = name => page.screenshot({ path: join(out, name + '.png'), timeout: 120_000 })
-  await shot('anchor')
+  const anchor = await shot('anchor')
   const approach = (across, away, steps) => page.evaluate(async ({ s, across, away, steps }) => {
     const e = globalThis.engine, p = e.pose
     const x = p.x, z = p.z, yaw = Math.atan2(-s.nx, s.nz)
@@ -142,8 +178,8 @@ async function capture(page, frames, settle) {
     const e = globalThis.engine, r = e.walkIn.placementFor(id)
     if (!r) return null
     // Centre of each of the three labels on the upper shelf in this fitted room.
-    return [1.5, 1.9, 2.3].map(x => e.kind(
-      (r.doorX - x * r.nz - 0.5 * r.nx) * 10, r.floorYCells + 16, (r.doorZ + x * r.nx - 0.5 * r.nz) * 10))
+    return [1.35, 1.85, 2.35].map(x => e.kind(
+      (r.doorX - x * r.nz - 0.45 * r.nx) * 10, r.floorYCells + 16, (r.doorZ + x * r.nx - 0.45 * r.nz) * 10))
   }, shop.id)
   await approach(1.85, 5.2, 1)
   if (walk) {
@@ -155,8 +191,7 @@ async function capture(page, frames, settle) {
   await settle()
   const hit = async () => {
     const pick = await page.evaluate(() => engine.blast(1, false))
-    // Smoke and the impact flash change the lighting across the entire frame.
-    // Keep them in the movie, compare the cells once the flash has passed.
+    // Keep flying shards in the movie and compare the settled cut.
     await frames(48)
     await settle()
     return pick
@@ -174,13 +209,14 @@ async function capture(page, frames, settle) {
     assert.deepEqual(await stock(), full, 'the glass chip also broke a bottle')
     const bottle = await hit()
     const broken = await shot('broken')
-    changedOutside(window, broken, true)
+    changedOutside(window, broken, chipped)
     assert.equal(bottle?.material, 11, 'second hit must pick the bottle')
     assert.equal(bottle?.colour, full[1] >> 8, 'picked something other than the label')
     assert.ok(bottle.t > pane.t, 'the bottle must be behind the glass')
     const remaining = [full[0], 0, full[2]]
     assert.deepEqual(await stock(), remaining, 'only the targeted bottle should break')
-    checkPigment(window)
+    checkPigment(window, chipped)
+    checkFront(anchor, window, chipped)
     if (!walk) return
     // Walk down the display side of the doorway and turn beyond the open leaf.
     await approach(0.25, 3.8, 26)
@@ -197,7 +233,7 @@ async function capture(page, frames, settle) {
       throw err
     } finally { await page.keyboard.up('w') }
     await frames(12)
-    await shot('inside')
+    const inside = await shot('inside')
     await page.evaluate(async () => {
       const e = engine, r = e.walkIn.currentPlacement, start = e.pose.yaw
       const dx = r.doorX - 1.85 * r.nz - 0.45 * r.nx - e.pose.x
@@ -212,6 +248,7 @@ async function capture(page, frames, settle) {
     await settle()
     await shot('shelves')
     assert.deepEqual(await stock(), remaining, 'entering the deli replaced the window')
+    checkInside(inside)
   }
   if (!walk) return act()
   let failure
@@ -236,7 +273,10 @@ try {
     await frames(4)
     await page.waitForFunction(() => {
       const e = globalThis.engine, s = e.world.stats
-      return e.march.glassReady && e.march.shadeDrawn.wanted && !e.settling &&
+      // The fallback can be marked wanted while the room-light variant warms.
+      // Comparing across that transition darkened the shop even without a hit.
+      const shade = e.march.shadeDrawn
+      return e.march.glassReady && shade.wanted && (!e.march.localLights.count || shade.localLights !== false) && !e.settling &&
         !s.wanted && !s.stale && !s.flying && s.ready && e.neighborhood?.ready
     }, null, { timeout: 180_000 })
     await frames(24)

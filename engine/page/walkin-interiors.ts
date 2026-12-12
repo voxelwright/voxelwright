@@ -42,7 +42,7 @@ import type {
 const M = 10 // 10 world cells per metre
 import { DOOR_HALF_WIDTH_CELLS } from './storefront-layout.ts'
 
-const CONCRETE = 7, GLASS = 11, LAMP = 15
+const CONCRETE = 7, PLASTER = 9, WOOD = 10, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
 const WARM_LAMP = k(LAMP, hue(3, 1))
 
@@ -454,7 +454,10 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
     const rot = Math.abs(Math.sin(m.yaw ?? 0)) > 0.5
     const hx = m.collider ? m.collider[0] : (rot ? asset.halfZ : asset.halfX)
     const hz = m.collider ? m.collider[1] : (rot ? asset.halfX : asset.halfZ)
-    const x = Math.max(hx + 0.25, Math.min(fit.widthM - hx - 0.25, m.x * sx))
+    // Tuck the bread rack along the side wall, clear of the view through the stock.
+    const wallRack = compactDeli && rot && m.kind === 'aisle_bakery'
+    const targetX = wallRack ? (m.x * sx > fit.doorLocalX ? fit.widthM : 0) : m.x * sx
+    const x = Math.max(hx + 0.25, Math.min(fit.widthM - hx - 0.25, targetX))
     const z = Math.max(hz + 0.95, Math.min(fit.depthM - hz - 0.25, m.z * sz))
     // Keep front doorway entry corridor clear so the player walks smoothly through the door!
     if (asset.solid && (blocksDoor(x, z, hx, hz) || 2 * hx + 0.5 > fit.widthM || 2 * hz + 1.2 > fit.depthM)) continue
@@ -482,6 +485,10 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
         y: Math.min(fit.heightM - 0.35, 2.55),
         z: 0.28,
       }
+    }
+    if (compactDeli && s.id === 'market-banner') {
+      const x = fit.doorLocalX < fit.widthM / 2 ? 1.2 : fit.widthM - 1.2
+      return { ...s, x, y: mapY(2.85), z: mapZ(s.z), widthM: 2.2, heightM: 0.45, subtitle: undefined }
     }
     const maxW = Math.max(0.9, fit.widthM - 1.0)
     return {
@@ -557,6 +564,7 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
 
   return {
     ...bp,
+    theme: compactDeli ? { ...bp.theme, wallKind: k(PLASTER, hue(3, 1)), lightIntensity: 0.7 } : bp.theme,
     room: { widthM: fit.widthM, depthM: fit.depthM, heightM: fit.heightM },
     modules,
     signs,
@@ -617,15 +625,26 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement, di
   const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
   const frontOut = -ENTRY_CLEAR_CELLS - recess
   const frontIn = 10
+  // Unlit sash glass (248) transmits the real room even at night. On diagonal
+  // walls the marcher also joins the steps of this pane into one sheet.
+  const glazing = display ? k(GLASS, 248) : GLASS_CLR
   const frontage: Fitting[] = [
     [1, W - 1, 1, 7, 0, 1, wainscotKind],
     [1, W - 1, 7, H - 1, 0, 1, accentKind],
   ]
+  if (display) {
+    // Replace the old projecting sash across the jambs and lintel too.
+    const frame = k(WOOD, hue(10, 7)), bead = k(WOOD, hue(10, 5))
+    const top = Math.min(H - 1, doorH + 7)
+    frontage.push([0, W, 1, top, frontOut, 0, 0],
+      [0, W, 0, top, -1, 1, frame], [0, W, 0, 2, -2, 0, bead],
+      [0, W, 6, 7, -2, 0, bead], [0, W, doorH + 1, doorH + 2, -2, 0, bead])
+  }
   for (const [lo, hi] of [[4, d0 - 2], [d1 + 2, W - 4]]) {
     if (hi - lo < 4) continue
     frontage.push(
       [lo, hi, 7, doorH + 1, frontOut, 0, 0],
-      [lo, hi, 7, doorH + 1, 0, 1, GLASS_CLR],
+      [lo, hi, 7, doorH + 1, 0, 1, glazing],
       [lo, hi, 6, 7, 0, 1, trimKind],
     )
     if (display) dressWindow(frontage, bp.id, lo, hi)
@@ -637,7 +656,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement, di
     [d1, d1 + 1, 1, doorH + 2, -1, 1, trimKind],
     [d0 - 1, d1 + 1, doorH + 1, doorH + 2, -1, 1, trimKind],
     [d1, d1 + 1, 1, doorH, 1, frontIn, trimKind],
-    [d1, d1 + 1, 3, doorH - 1, 2, frontIn - 1, GLASS_CLR],
+    [d1, d1 + 1, 3, doorH - 1, 2, frontIn - 1, glazing],
     [d1, d1 + 1, 10, 11, 2, frontIn - 1, trimKind],
   )
 

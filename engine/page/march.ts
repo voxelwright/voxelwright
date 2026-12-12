@@ -1325,7 +1325,7 @@ export interface Marcher {
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
-  readonly shadeDrawn: { key: string; wanted: boolean }
+  readonly shadeDrawn: { key: string; wanted: boolean; localLights: boolean }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
    *  this it is one plain ray a pixel. */
@@ -3776,7 +3776,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get glassReady() { return glassReady },
     get coldShadeDraws() { return coldShadeDraws },
     get gtaoRan() { return lastGtaoRan },
-    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted } },
+    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted, localLights: lastDrawnShade?.night ?? false } },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },
     get worldBindGroupLayout() { return beamLayout0 },

@@ -1,5 +1,6 @@
 import type { RawShop } from './neighborhood.ts'
 
+export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') === '1'
 export const DOOR_HALF_WIDTH_CELLS = 9
 
 export function storefrontId(shop: RawShop): string {
