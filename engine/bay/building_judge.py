@@ -17,6 +17,7 @@ import argparse
 from contextlib import contextmanager
 from hashlib import file_digest, sha256
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -220,6 +221,8 @@ def source_digest(code, dist):
     digest = sha256()
     for label, root in (("engine", code), ("dist", dist)):
         for file in sorted(root.rglob("*")):
+            if file.is_symlink():
+                raise ValueError("Expected physical copies in the private capture")
             if file.is_file():
                 digest.update((label + "/" + file.relative_to(root).as_posix()).encode() + b"\0")
                 with file.open("rb") as stream:
@@ -292,14 +295,16 @@ def run_session(args):
             raise subprocess.CalledProcessError(child.returncode, args)
 
 
-def capture(out, dist, poses, rows, code, source, shop_windows=False):
+def capture(out, dist, poses, rows, code, source, shop_windows=False, *, paired=None):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
-    groups = [list(ANCHORS), DIAGNOSTICS] + [[r["place"] for r in rows[i:i+4]] for i in range(0, len(rows), 4)]
+    groups = [paired] if paired else [list(ANCHORS), DIAGNOSTICS] + [
+        [r["place"] for r in rows[i:i+4]] for i in range(0, len(rows), 4)]
     queries = set()
     for i, names in enumerate(groups):
         run_session(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
                      "--building-source", json.dumps(source),
+                     *(["--building-pairs"] if paired else []),
                      *(["--shop-windows"] if shop_windows else []),
                      "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
                      "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)])
@@ -312,6 +317,83 @@ def capture(out, dist, poses, rows, code, source, shop_windows=False):
         queries.add(summary["query"])
     if len(queries) != 1:
         raise ValueError("Source or page query changed between camera sessions")
+
+
+def checkpoint(study, pose_file, out):
+    """Verify a single merged renderer against both physical builds of one notes-off study."""
+    from north_beach import checkpoint_source
+    from full_run import digest, save
+
+    study, out = study.resolve(), out.resolve()
+    if out.is_relative_to(study) or out.is_relative_to(ENGINE.parent):
+        raise ValueError("Choose a fresh private --out outside the study and checkout")
+    sides = {"before": study / "baseline", "after": study / "dist"}
+    if any(d.is_symlink() or pose_file.resolve().is_relative_to(d) for d in sides.values()):
+        raise ValueError("Use physical builds and keep private poses outside both")
+    poses = json.loads(pose_file.read_text())
+    if (set(poses) != {"A", "B"} or poses["A"] == poses["B"] or
+            any(set(p) != {"street"} or len(p["street"]) != 5 or
+                not all(type(x) in (float, int) and math.isfinite(x) for x in p["street"]) for p in poses.values())):
+        raise ValueError("Provide two distinct anonymous street poses named A and B")
+    pins = json.loads((study / "comparison.json").read_text())
+    report = pins["study"]
+    if report["experiment"] != "checkpoint" or report["manualPhotoNotes"] is not False or pins["before"] == pins["after"]:
+        raise ValueError("Expected a notes-off checkpoint and two distinct releases")
+    for square, data in report["squares"].items():
+        if (data["manualPhotoNotes"] is not False or data["square"] != square or
+                digest(study / square / "after-frontages.json") != data["after"]["sha256"]):
+            raise ValueError("Check the study's automatic frontage inventories")
+    core = digest(ENGINE / "page/core.wasm")
+    identity = dict(commit=report["commit"], coreSha256=core, dirty=False)
+    if any(report.get(k) != v for k, v in identity.items()):
+        raise ValueError("Use the clean checkout and core that built the checkpoint")
+    pointers = {}
+    for side, dist in sides.items():
+        if checkpoint_source(dist, core) != identity:
+            raise ValueError(f"Rebuild {side} from the clean checkpoint revision")
+        pointer = json.loads((dist / "sf/current.json").read_text())
+        check_pointer(pointer, None if side == "before" else pins[side])
+        if pointer["release"] != pins[side] or digest(dist / "sf" / pointer["manifest"]) != pins[side]:
+            raise ValueError(f"Wrong {side} release or manifest")
+        pointers[side] = pointer
+
+    # These builds were already copied at staging. Freeze the renderer once,
+    # hash each served directory, and reserve a new output for both calls.
+    out.mkdir(mode=0o700, parents=True)
+    cameras = out / "poses.json"
+    save(cameras, poses)
+    result = dict(**identity, posesSha256=digest(cameras))
+    controls = ["A", "A-rain", "B", "B-rain", "columbus-road"]
+    with staging_directory(out) as tmp:
+        code = tmp / "engine"
+        original = snapshot(code, sides["before"], pointers["before"])
+        if not identity["commit"].startswith(original["commit"]) or digest(code / "page/core.wasm") != core:
+            raise ValueError("Renderer changed during capture setup")
+        candidate = dict(original, snapshot=source_digest(code, sides["after"]), release=pins["after"])
+        for side, dist in sides.items():
+            switched = side == "after"
+            source = candidate if switched else original
+            names = [*ANCHORS, "columbus-rain", "homes-rain", "hill-day-car-rain", *controls] if switched else controls
+            folder = out / side
+            capture(folder, dist, cameras, [], code, source, switched, paired=names)
+            frames = {}
+            for name in names:
+                frame = json.loads((folder / f"{name}.json").read_text())
+                if frame["camera"] != name or any(frame[k] != v for k, v in source.items()):
+                    raise ValueError(f"Wrong source for {side} camera {name}")
+                if ("shopWindows=1" in frame["query"].split("&")) != switched or frame["live"]["shopWindows"] is not switched:
+                    raise ValueError(f"Wrong shop window switch for {side} camera {name}")
+                path = folder / f"{name}.png"
+                with Image.open(path) as image:
+                    if image.size != (1920, 1080):
+                        raise ValueError(f"Wrong image size for {side} camera {name}")
+                    image.verify()
+                frames[name] = digest(path)
+            result[side] = dict(**source, shopWindows=switched, frames=frames)
+    if digest(cameras) != result["posesSha256"]:
+        raise ValueError("Paired poses changed during capture")
+    save(out / "checkpoint.json", result)
+    print(out / "checkpoint.json")
 
 
 def check_switched_displays(report):
@@ -353,14 +435,20 @@ def main():
     references = parser.add_mutually_exclusive_group(required=True)
     references.add_argument("--refs", type=Path, nargs=3, default=[])
     references.add_argument("--no-refs", action="store_true", help="Record missing owner references")
+    references.add_argument("--checkpoint", nargs=2, type=Path, metavar=("STUDY", "POSES"),
+                            help="Capture the published controls and switched candidate together")
     parser.add_argument("--shop-windows", action="store_true", help="Capture the opt-in display path")
     parser.add_argument("--trial-release", help="Expected full manifest digest for a local notes-off trial")
     parser.add_argument("--inputs", type=Path, default=CITY / "inputs")
     parser.add_argument("--panel", type=Path, default=PANEL)
-    parser.add_argument("--dist", type=Path, default=ENGINE / "dist-sf")
+    parser.add_argument("--dist", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    out, dist = args.out.resolve(), args.dist.resolve()
+    if args.checkpoint:
+        if args.dist or args.trial_release or args.shop_windows:
+            parser.error("--checkpoint chooses both releases and the candidate-only shop switch")
+        return checkpoint(*args.checkpoint, args.out)
+    out, dist = args.out.resolve(), (args.dist or ENGINE / "dist-sf").resolve()
     private = private_paths(dist, out, args.panel, args.inputs, args.refs)
     for ref in args.refs:
         with Image.open(ref) as img:

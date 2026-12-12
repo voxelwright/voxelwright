@@ -7,9 +7,10 @@
 //   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
 //       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
 //       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
-//       [--building-poses FILE --building-source JSON [--building-pairs]]
+//       [--building-poses FILE --building-source JSON [--shop-windows]]
 //       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
 //
+// Use building_judge.py --checkpoint for paired captures. It owns --building-pairs and verifies both sides.
 // The engine runs --self-check without a browser. Captures are explicit.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -439,6 +440,10 @@ function runSelfCheck() {
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
+  for (const switched of [true, false]) {
+    checkBuildingPose(cameras[5], { ...state, shopWindows: switched }, switched)
+    assert.throws(() => checkBuildingPose(cameras[5], { ...state, shopWindows: !switched }, switched), /shop display/)
+  }
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
   for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, pose: { ...state.pose, ...change } }), /fixed High/)
@@ -664,7 +669,10 @@ function checkBuildingContexts(contexts) {
   if (bad) throw Error('Building capture page error: ' + bad.pageErrors[0])
 }
 
-export function checkBuildingPose(cam, state) {
+export function checkBuildingPose(cam, state, shopWindows) {
+  if (shopWindows !== undefined) {
+    assert.equal(state.shopWindows, shopWindows, `${cam.name}: wrong live shop display state`)
+  }
   const p = state.pose
   const expected = [...cam.at, cam.yaw * Math.PI / 180, cam.pitch * Math.PI / 180, cam.fov, cam.hour, cam.weather.rain, 1]
   const actual = [p.x, p.y, p.z, p.yaw, p.pitch, p.fov, state.hour, state.rain, state.scale]
@@ -709,9 +717,11 @@ async function runCli() {
   const verbose = has('verbose')
   const vlog = (...a) => { if (verbose) console.log('  [v]', ...a) }
   const poses = arg('building-poses', '')
+  const paired = has('building-pairs')
   const { commit, snapshot, release } = poses ? JSON.parse(arg('building-source', '{}')) : {}
   if (poses && !(commit && snapshot && release)) throw Error('Run building_judge.py to provide the capture snapshot')
-  const source = poses ? { commit, snapshot, release } : {}
+  // Only the parent can verify both complete snapshots after the browser exits.
+  const source = poses ? { commit, snapshot, release, ...(paired && { verification: 'requires checkpoint.json' }) } : {}
   const shopWindows = poses && has('shop-windows')
   const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
   const queryStr = poses ? [style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&') : arg('query', '')
@@ -737,8 +747,10 @@ async function runCli() {
     process.exit(2)
   }
 
-  if (has('building-pairs') && !poses) throw Error('--building-pairs requires --building-poses')
-  const selectBuildings = has('building-pairs') ? checkpointCameras : buildingCameras
+  if (paired && (!poses || !arg('out', '') || !arg('code', '') || !arg('dist', ''))) {
+    throw Error('Use building_judge.py --checkpoint with a fresh --out for paired captures')
+  }
+  const selectBuildings = paired ? checkpointCameras : buildingCameras
   let selected = poses ? selectBuildings(JSON.parse(readFileSync(poses))) : ANCHORS
   if (onlyRaw) {
     const names = onlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
@@ -753,6 +765,7 @@ async function runCli() {
 
   const url = arg('url', '')
   if (poses && (url || has('built'))) throw Error('Building captures require the private overlay')
+  if (paired) mkdirSync(outDir, { mode: 0o700 }) // Refuse even a partial earlier run before opening the server.
   const access = poses ? buildingAccess() : null
   let site
   if (url) {
@@ -774,7 +787,7 @@ async function runCli() {
     }
   }
 
-  mkdirSync(outDir, { recursive: true })
+  if (!paired) mkdirSync(outDir, { recursive: true })
   let giveBack, browser
   const cleanup = () => { giveBack?.(); site.stop?.() }
   const stop = () => { cleanup(); process.exit(130) }
@@ -1158,6 +1171,7 @@ async function runCli() {
             rain: e.rain,
             hour: e.hour,
             traffic: e.street?.enabled,
+            shopWindows: Boolean(e.world.pendingDisplayHits),
             sunUndrawn: e.march?.sun?.undrawn ?? null,
             sunSpoiled: e.march?.sun?.spoiled ?? null,
             froxelActive: e.froxelFog?.active ?? false,
@@ -1169,7 +1183,7 @@ async function runCli() {
             carAfter,
           }
         }, Boolean(cam.car))
-        if (poses) checkBuildingPose(cam, liveState)
+        if (poses) checkBuildingPose(cam, liveState, paired ? shopWindows : undefined)
         if (liveState.deviceLost) {
           throw new Error(`WebGPU device lost before screenshot on ${cam.name}`)
         }
