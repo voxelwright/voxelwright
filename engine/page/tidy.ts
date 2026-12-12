@@ -4,7 +4,7 @@
 // page's thread (#704: up to 60 ms a column when merged in `World.update`).
 
 import type { Edit } from './edits.ts'
-import { stream } from './edits.ts'
+import { holdsFiner, stream } from './edits.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 /** The core's exports a merge needs (lib.rs `merge_rows`, `merged_words`; `edits_room` holds the edits it reads). */
@@ -45,8 +45,9 @@ export const maxMergeWordsOf = (tier: string): number => (tier === 'phone' ? 80_
  */
 export function planTidy(reach: readonly Edit[], mergeEdits: (edits: readonly Edit[]) => Edit, maxMergeWords: number): { out: Edit[]; created: Edit[] } | null {
   const out: Edit[] = []
-  const rows = (e: Edit) => e.words[0] === 1 || e.words[0] === 2
-  const fine = (e: Edit) => e.words[0] === 3 || e.words[0] === 4
+  // A mixed record must remain intact even if the first tag is a row.
+  const fine = (e: Edit) => holdsFiner(e.words)
+  const rows = (e: Edit) => (e.words[0] === 1 || e.words[0] === 2) && !fine(e)
   const nonEmpty = (e: Edit) => e.words.length > 0 && !(e.words[0] === 2 && (e.words.length < 2 || e.words[1] <= 0))
   const created: Edit[] = []
   const merge = (edits: readonly Edit[]) => { const m = mergeEdits(edits); created.push(m); return m }

@@ -13912,6 +13912,50 @@ mod tests {
     }
 
     #[test]
+    fn road_replay_a_prior_cut_two_sectors_away_changes_the_budget() {
+        // Two roads one sector apart vertically, both crossing the same column.
+        let mut bytes = pack();
+        for z in 4..65 {
+            for x in 0..65 {
+                let at = 64 + 2 * (65 * z + x);
+                bytes[at..at + 2].copy_from_slice(&(36 + 2 * x as i16).to_le_bytes());
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let low = [137, 64, 55];
+        let high = [137, 128, 10];
+        assert_ne!(replay_road(0, low, &[]) & FINE, 0);
+        assert_ne!(replay_road(0, high, &[]) & FINE, 0);
+        let clear_cell = |words: &mut Vec<i32>, y: i32, z: i32| {
+            for dy in 0..4 {
+                for dz in 0..4 { words.extend([548, 552, 4 * y + dy, 4 * z + dz, 0]); }
+            }
+        };
+        let mut earlier = vec![3, 16];
+        clear_cell(&mut earlier, 63, low[2]);
+        assert_eq!(replay_road(0, low, &earlier), 0);
+        // 16,383 complete wooden cells and the high support fit. Counting
+        // the lower road's now-absent cap would make this stroke too large.
+        let mut stroke = vec![3, 0];
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        for y in 76 * 4..80 * 4 {
+            for z in 0..64 * 4 {
+                let skip = y / 4 == 79 && z / 4 == 63;
+                stroke.extend([128 * 4, (192 - skip as i32) * 4, y, z, wood]);
+            }
+        }
+        clear_cell(&mut stroke, 64, low[2]);
+        clear_cell(&mut stroke, 127, high[2]);
+        stroke[1] = (stroke.len() as i32 - 2) / 5;
+        assert_ne!(replay_road(0, high, &stroke) & FINE, 0);
+        earlier.extend(stroke);
+        assert_eq!(replay_road(0, [137, 127, high[2]], &earlier), 0, "owner refused");
+        assert_eq!(replay_road(0, high, &earlier), 0, "peer refused");
+        clear();
+    }
+
+    #[test]
     fn road_replay_only_committed_neighbour_strokes_change_a_seam() {
         sloped_road();
         let support = [137, 127, 20];
