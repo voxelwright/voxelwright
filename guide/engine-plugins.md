@@ -175,7 +175,9 @@ A folder name must match `NAME`: a lower-case letter or digit, then up to 23 mor
 
 No request, rule, model reply or typed text can become a plugin. Plugin code comes only from the checkout the server runs.
 
-Build [the core](/engine-core#check-a-change) with `npm --prefix engine run core`, then send `POST /core/look`. Check `worlds[].error` first. If any realm failed, `changed` stays false and the server keeps its previous build identifier. On a retry or rollback, the server swaps only awake realms running a different build. The others keep their moving bodies and page receipts. The response lists only the attempted swaps in `worlds`. After a successful server-wide update, repeating the request with the file unchanged returns fresh `pages` counts without another swap.
+**Upgrading to the Style C default.** Stop the old server, update the page and core together, then restart and reload every open tab. Use `?style=default` to keep the previous look. Skip `POST /core/look` for this upgrade. Older pages leave the style unset for the previous look, so a core-only update can paint new walls in Style C while the old shaders keep running. An `applied` receipt only confirms installation.
+
+For compatible changes, build [the core](/engine-core#check-a-change) with `npm --prefix engine run core`, then send `POST /core/look`. Check `worlds[].error` first. If any realm failed, `changed` stays false and the server keeps its previous build identifier. On a retry or rollback, the server swaps only awake realms running a different build. The others keep their moving bodies and page receipts. The response lists only the attempted swaps in `worlds`. After a successful server-wide update, repeating the request with the file unchanged returns fresh `pages` counts without another swap.
 
 At startup and on each look the server hashes one copy of the file with SHA-256. A waking realm waits for a rollout in progress and starts from the last build accepted across the server. Every awake realm records its build, even before its first swap. On rollback the server checks each record before deciding the file is unchanged.
 

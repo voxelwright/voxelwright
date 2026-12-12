@@ -20,6 +20,8 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { crc32 } from 'node:zlib'
 import { farShader } from './style-c-city.mjs'
 import { decodePng } from './sf-towers.mjs'
@@ -569,7 +571,8 @@ async function check() {
 
   // The near: each wall of a guess, alone on a pack (no neighbours to move it), and a surveyed or photographed one.
   const wasm = resolve(here, arg('--wasm', 'page/core.wasm'))
-  const core = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasm)), {}).exports
+  const module = new WebAssembly.Module(readFileSync(wasm))
+  const core = new WebAssembly.Instance(module, {}).exports
   const guess = bakeGuess()
   bakeGuessed = (k) => (k & 15) === PLASTER && (k >> 8) >= 16 && guess.hues.includes(hueOf(k)) && guess.tones.includes(toneOf(k))
   const lone = (wall, trim = kind(PLASTER, WHITE)) => bay1([{ lo: [100, 100], hi: [176, 300], wall, trim, seed: 7 }])
@@ -579,6 +582,13 @@ async function check() {
   const probe = lone(kind(PLASTER, colour(3, 0)))
   const initial = cook(core, probe).walls[0]
   if (initial !== cook(core, probe, true).walls[0] || initial === cook(core, probe, false).walls[0]) fail('a fresh core must cook Style C walls')
+  // A replacement reads raw tiles. Its paint must match the page even when the core defaults to the other look.
+  for (const [search, on] of [['', true], ['?style=default', false]]) {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { search, module, probe } })
+    const [walls] = await once(worker, 'message')
+    const want = cook(core, probe, on).walls[0]
+    if (walls.some(w => w !== want)) fail(`${search || 'normal launch'}: initial and replacement walls ${walls} must both be ${want}`)
+  }
   for (const k of guessed) {
     const on = cook(core, lone(k), true).walls[0], off = cook(core, lone(k), false).walls[0]
     near.set(k, on)
@@ -665,6 +675,20 @@ async function check() {
   if (many('--tiles').length) await tiles(core, resolve(arg('--tiles')), fail, notes)
   else notes.push('tiles: not read (give --tiles <release>/tiles/0 for the city mix)')
   return { fails, notes }
+}
+
+// The style module reads location once, so give each launch a fresh module graph.
+if (parentPort) {
+  const { search, module, probe } = workerData
+  globalThis.location = { search }
+  const { open } = await import('../page/bay.ts')
+  const walls = []
+  for (const build of ['a', 'b']) {
+    const core = await open('/page/core.wasm?v=' + build.repeat(64), { module })
+    walls.push(cook(core, probe).walls[0])
+  }
+  parentPort.postMessage(walls)
+  process.exit(0)
 }
 
 const missing = missingCapture(args)
