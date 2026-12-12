@@ -378,9 +378,9 @@ fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
 }
 
 // Follow the material across LOD and the edge of the near-road grade
-// correction. Only the plain paving mix takes this response, never
-// coloured concrete, signs, or paint. Unsealed slabs absorb more water
-// than asphalt and their reflection stays a little broader.
+// correction. Paint and warning tiles on the plain paving mix share its
+// film. The slabs absorb more water than asphalt and their reflection
+// stays a little broader.
 fn asphWetPaving(packed: u32) -> bool {
   return asphWetStyleC && (packed & 0xff1fu) == 0x0607u;
 }
