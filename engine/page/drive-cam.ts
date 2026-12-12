@@ -455,13 +455,14 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         if (lookBackBlend < 0.002) lookBackBlend = 0
       }
 
-      // SF Hill Stunt Air-Cam: genuinely airborne (no wheels on ground and no hull touches, #333) for > 0.35s at speed.
+      // Clear a kerb without moving the eye. On a short ramp, pull back
+      // before the car crests, with the existing slower ease on landing.
       const inAir = feet === 0 && touches === 0
       const airborne = inAir && horizSpeed > 35
       if (airborne) airTime += dt
       else airTime = 0
-      const wantAir = airTime > 0.35 ? Math.min(1, (airTime - 0.35) / 0.45) * Math.min(1, horizSpeed / 90) : 0
-      const airRate = wantAir > airBlend ? 4.5 : 3.8
+      const wantAir = !reducedMotion && airTime > 0.12 ? smoothstep01(airTime, 0.12, 0.32) * Math.min(1, horizSpeed / 90) : 0
+      const airRate = wantAir > airBlend ? 10 : 3.8
       airBlend += (wantAir - airBlend) * (reducedMotion ? 1 : 1 - Math.exp(-dt * airRate))
       if (airBlend < 0.001) airBlend = 0
 

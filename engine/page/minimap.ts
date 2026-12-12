@@ -108,7 +108,16 @@ export interface MapSystemOptions {
    * checkpoints and rivals, features/racing.ts). `project` puts a world place (metres) on the canvas in CSS pixels, or
    * null behind the camera.
    */
-  layer?: (ctx: CanvasRenderingContext2D, map: { project(x: number, z: number): readonly [number, number, ...number[]] | null; pxPerMetre: number; bounds: null }) => void
+  layer?: (ctx: CanvasRenderingContext2D, map: {
+    project(x: number, z: number): readonly [number, number, ...number[]] | null
+    pxPerMetre: number; bounds: null
+    /** The clipped map in CSS pixels, and its heading for off-map bearings. */
+    width: number; height: number; yaw: number
+    /** Compass centre so a layer can keep rim markers clear of it. */
+    northX: number; northY: number
+    /** A short, centred badge legend on the layer, using the compass sprite cache. */
+    label(text: string, x: number, y: number): void
+  }) => void
   /**
    * Places of a kind the player can use, pinned on both maps (#711: the garages, features/garages.ts): a round badge
    * with a glyph, kept at the corner map's edge when off it, named on the full map.
@@ -229,6 +238,18 @@ function drawMarkers(
 
 export type MapWaypoint = GpsStop
 
+type DestMeta = {
+  categoryId?: string
+  categoryLabel?: string
+  address?: string
+  neighborhood?: string
+  kind?: string
+  isGarage?: boolean
+  /** A drop-off with its own physical trigger keeps guiding past the curb. */
+  manualArrival?: boolean
+  isDoorSmash?: boolean
+}
+
 export interface MapSystem {
   readonly open: boolean
   /** True when the fullscreen map is open in pre-entry starting-location picker mode. */
@@ -271,7 +292,7 @@ export interface MapSystem {
   closeEntry(): void
   toggle(open?: boolean): void
   setMode(mode: '2d' | '3d'): void
-  setDestination(x: number, z: number, name?: string): GpsRoute | null
+  setDestination(x: number, z: number, name?: string, meta?: DestMeta): GpsRoute | null
   clearDestination(): void
   /** Sets an ordered multi-stop GPS route (Apple Maps / Google Maps style) with numbered pins & reorder UI. */
   setWaypoints(stops: readonly MapWaypoint[], opts?: { onReorder?: (stops: MapWaypoint[]) => void }): MultiStopRoute | null
@@ -532,7 +553,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
 html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
-html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on) #hood-toast { visibility: hidden; }
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }
 @media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
@@ -2554,15 +2575,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let lastRenderedShift = false
   let sheetState: SheetSnap = 'dismissed'
   let baseViewportH = typeof innerHeight === 'number' ? innerHeight : 0
-  type DestMeta = {
-    categoryId?: string
-    categoryLabel?: string
-    address?: string
-    neighborhood?: string
-    kind?: string
-    isGarage?: boolean
-    isDoorSmash?: boolean
-  }
   let destMeta: DestMeta | null = null
 
   const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
@@ -4659,6 +4671,10 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
     const radius = cssW < 130 ? 6 : 7
+    const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, -Math.sin(cam.yaw), -Math.cos(cam.yaw), cssW, cssH, radius)
+    const nr = cssW < 130 ? 5.8 : 6.8
+    const inset = nr + 1.5
+    const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
     if (opts.layer) {
       const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
       const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
@@ -4669,7 +4685,23 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       ctx.beginPath()
       ctx.roundRect(clipInset, clipInset, cssW - clipInset * 2, cssH - clipInset * 2, clipR)
       ctx.clip()
-      try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
+      try {
+        opts.layer(ctx, {
+          project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null,
+          width: cssW, height: cssH, yaw: cam.yaw,
+          northX: nx, northY: ny,
+          label(text, x, y) {
+            const font = 'bold 10px system-ui, sans-serif'
+            if (!glyphs.draw(ctx, text, font, '#f4f1ea', x + pad, y + pad, dpr)) {
+              ctx.font = font
+              ctx.fillStyle = '#f4f1ea'
+              ctx.textAlign = 'center'
+              ctx.textBaseline = 'middle'
+              ctx.fillText(text, x, y)
+            }
+          },
+        })
+      } catch (e) { console.warn('minimap layer failed', e) }
       ctx.restore()
     }
     const marked = opts.markers?.()
@@ -4774,12 +4806,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 2. Clean recessed 'N' North compass pip gliding along the slim machined bezel.
     {
-      const northRel = -cam.yaw
-      const ndx = Math.sin(northRel), ndy = -Math.cos(northRel)
-      const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
-      const nr = cssW < 130 ? 5.8 : 6.8
-      const inset = nr + 1.5
-      const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
       ctx.save()
       ctx.shadowColor = 'rgba(0, 0, 0, 0.72)'
       ctx.shadowBlur = 4
@@ -5548,7 +5574,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (engaged && destination && route) {
       const activeLeg = multiRoute?.legs[0] ?? route
       progress = trackRoute(map, activeLeg, p.x, p.z)
-      if (progress.arrived && waypoints.length === 0) {
+      if (progress.arrived && waypoints.length === 0 && !destMeta?.manualArrival) {
         const reached = destination.name
         clearDestination()
         opts.hud.notice(`Arrived at ${reached}`, 3500)

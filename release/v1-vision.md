@@ -142,6 +142,18 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 
 Serves as both the **vertical-slice hook** (puts the player straight into high-energy action, leaving a great first impression and thirst for more) and the **organic tutorial** (gradually introducing driving, steering, boost, evading police, and using the garage).
 
+### Final script, Act 0 (#1456, December 12)
+
+Open in motion at dawn, westbound on the Bay Bridge. Give the player the wheel at 95 mph in a pearl-orange Toro Furia 6.0 with two Caliber Hawks behind. Dispatch and Unit 14 reveal the flagged Oakland Core as the player steers past a breakable barricade. Take the downtown exit to Fremont Street. This supersedes the chase down 101 South.
+
+On the streets, a third Hawk cuts in. Mack calls about boost, Unit 22 reacts, and the player can break sight in side streets. After a clean escape, guide the Toro into Mack’s Bay 2. End Act 0 there. Recovery lines accompany a quick retry after a wreck or containment. Returning players go straight to free roam. The garage story, identity and starter selection belong to later acts.
+
+Use the owner’s concept art for lighting, framing and mood. Frame the orange car between two distinct cruisers against a warm skyline and a cool dawn sky. Carry the contrast through blue-white exhaust downtown, moving light across a quiet side street and the glow beneath Bay 2’s partly raised shutter. Follow the final script for the time, route, vehicles and action when the illustrations differ.
+
+### After Bay 2 (#1086, December 12)
+
+Continue the approved script in Acts 1 and 2. The shutter closes, Mack takes the Blueprint Core from the Toro, and the workbench terminal becomes the name and character picker. Choose one of the three starters below, drive it out and install Valet from Mack’s phone message. Hand control to free roam with North Beach available. Remember the player, car and installation on the next visit.
+
 ### Beat Sheet
 1. **Cold open chase:** Player is already driving the high-performance **Toro Furia 6.0**, pursued by SFPD (**Caliber Hawk** cruisers). Gradual on-screen prompts introduce steering, driving, and boost.
 2. **Escape & delivery:** Player breaks sight / hides from the police and delivers the Furia to the designated garage.
@@ -167,6 +179,20 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
 ---
 
 ## Pillar 10 — Post-Intro Loop, Economy & Recovery (`v1:loop`)
+
+### Driving without a job (December 12)
+
+Make free roam rewarding across San Francisco, independent of the intro. Give landmarks readable jumps, breakable shortcuts that stay open and pursuit breakers. Offer short street dares on approach, one-button retries, personal bests and minimap ghosts. Let creative collisions with roadside props feed boost and combos, and let bystanders and local FM respond to nearby stunts and wrecks.
+
+### North Beach in free roam (#1455, December 12)
+
+Give someone fifteen minutes in North Beach and a reason to try the hill again. Make the pizza run available from free roam. Keep the trip independent of Act 0 and the later garage story.
+
+- Keep the pizza flat and the soup in its cup, or risk a quicker way through a breakable fence. A gap the player opens stays useful. Let the city's destructible materials, a ramp and the car's actual landing decide what happens.
+- Reward exploring on the way to work or driving for its own sake. Keep personal street and landmark records for jumps, drifts and clean combos. Let a driver retry quickly and see their best run as a ghost.
+- Let regular customers remember a delivery. Give the mechanic and local radio something specific to say about how the player drove. Leave room for chance encounters between orders.
+- Make a useful first upgrade attainable within ten minutes. Show the driver's collection, award special paint and wheel customization, and keep discoveries, trophies and local reputation across visits. Keep free test drives.
+- In a first-play session with five people, watch who chooses to keep playing after fifteen minutes, invents a solution or comes away with a story. Automated checks can verify the trip and its rewards. Only players can answer whether it was fun.
 
 ### Active Minutes 5–30 Loops (IN for Launch 1)
 1. **Police chases & shootouts** + **Garage / respray** (lose heat when unfollowed, respray/customize cars).

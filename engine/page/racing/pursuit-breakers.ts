@@ -324,6 +324,17 @@ export function containerGate(): BreakerBlueprint {
   })
 }
 
+// Loose rails and posts, as opposed to a fixed wall. The mover ploughs
+// through loose cells at bumper contact, emitting their actual coloured
+// fragments and reporting the cuts to the page (solver_step.rs).
+export const LOOSE = 16
+export function looseTimber(widthM: number) {
+  const bp = timberBarricade(widthM)
+  const cells = bp.grid.cells
+  for (let i = 0; i < cells.length; i++) if (cells[i]) cells[i] |= LOOSE
+  return bp
+}
+
 /**
  * A timber construction barricade across an alley's mouth: four posts and three striped planks. It shuts the alley
  * to the router while it stands; any car through it at more than a walking pace smashes it open, for good.
@@ -639,7 +650,7 @@ export class Breaker {
  */
 /** How near a cell's edge (cells) a turned centre may land and still be on it: a quarter turn's arithmetic error. */
 const EDGE = 1e-6
-export function stampBoxes(b: Breaker, groundY: number, kind?: number, only?: Box): { data: Int32Array; box: [number, number, number, number, number, number] } {
+export function stampBoxes(b: Pick<Breaker, 'blueprint' | 'ax' | 'az' | 'fx' | 'fz' | 'ox' | 'oz'>, groundY: number, kind?: number, only?: Box): { data: Int32Array; box: [number, number, number, number, number, number] } {
   const g = b.blueprint.grid, [w, h, d] = g.size, [ox, , oz] = g.origin
   let n = 0
   for (let y = 0; y < h; y++) for (let z = 0; z < d; z++) for (let x = 0; x < w; x++) {
