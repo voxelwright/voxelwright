@@ -442,7 +442,7 @@ export function explore(o: Needs): Explore {
       // A line being written is put away as its Esc does (the ask bar's, the eggs'): its mode would stay over the first
       // view's, and over the realm's keys on the next way in.
       const line = document.activeElement
-      if (line instanceof HTMLInputElement || line instanceof HTMLTextAreaElement) { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); line.blur() }
+      if (line instanceof HTMLInputElement || line instanceof HTMLTextAreaElement) { line.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })); line.blur() }
       // Off a ride first: its seat would have the eye and the keys under the first view's.
       o.alight()
       // The controls go at once, and a click is a click again (no pointer is taken): the first view's.

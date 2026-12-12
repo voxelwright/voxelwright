@@ -216,6 +216,37 @@ try {
   check(was[0] > 0.2 && now.thumb !== null && now.stick[0] > was[0], `the thumb that was down keeps steering after the side changed (stick x ${was[0].toFixed(2)} → ${now.stick[0].toFixed(2)})`)
   check(after7.thumb === null && after7.stick[0] === 0, `and lifting it lets the stick go (${after7.stick[0]})`)
 
+  // ── 7b. #1490: controls.has() detects menu modes even when a solid sub-mode is stacked over them ──
+  const stackHas = await page.evaluate(() => {
+    const c = window.__controls
+    const popMenu = c.push({ name: 'settings', solid: true, text: true, still: true })
+    const popSub = c.push({ name: 'sub-modal', solid: true, text: true })
+    const res = { top: c.top, liveSettings: c.live('settings'), hasSettings: c.has('settings'), hasMissing: c.has('lobbies') }
+    popSub()
+    popMenu()
+    return { ...res, afterPop: c.has('settings') }
+  })
+  check(stackHas.top === 'sub-modal' && !stackHas.liveSettings && stackHas.hasSettings && !stackHas.hasMissing && !stackHas.afterPop,
+    `#1490 controls.has() finds menu modes under a solid sub-mode (${JSON.stringify(stackHas)})`)
+
+  // ── 7c. #1490: pointerlockerror recovers cleanly and enables drag-look fallback without throwing ──
+  const lockRecovery = await page.evaluate(() => {
+    const c = window.__controls
+    const canvas = document.getElementById('c')
+    const origReq = canvas.requestPointerLock
+    canvas.requestPointerLock = () => Promise.reject(new DOMException('User exited lock', 'SecurityError'))
+    canvas.click()
+    document.dispatchEvent(new Event('pointerlockerror'))
+    // Drag on canvas should now turn the camera instead of leaving mouse-look dead
+    canvas.dispatchEvent(new MouseEvent('mousedown', { button: 0, clientX: 200, clientY: 200, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 240, clientY: 200, bubbles: true }))
+    window.dispatchEvent(new MouseEvent('mouseup', { button: 0, clientX: 240, clientY: 200, bubbles: true }))
+    const [dx] = c.turn()
+    canvas.requestPointerLock = origReq
+    return { dx }
+  })
+  check(lockRecovery.dx > 0, `#1490 pointerlockerror recovers with drag-look fallback (dx=${lockRecovery.dx.toFixed(4)})`)
+
   // ── 8. A pad alone (#382): menus by the d-pad, A and B; Menu asks for Settings; the wheel by the d-pad ──
   const pad = await ctx.newPage()
   pad.on('pageerror', (e) => errors.push(String(e)))

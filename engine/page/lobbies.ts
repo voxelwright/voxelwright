@@ -385,16 +385,9 @@ function build() {
     </footer>`
   document.body.append(d)
   const $ = <T extends Element>(s: string) => d.querySelector<T>(s)!
-  let kit: Kit | null = null, drawn = ''
-  if (new URLSearchParams(location.search).get('kit') !== 'plain') void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: Kit) => { kit = k; redraw() }).catch(() => {})
-  /** Parts that were hidden when the kit drew them are drawn as they are now. */
-  const redraw = () => {
-    if (!kit) return
-    const shown = [...d.querySelectorAll<HTMLElement>('.vx-well, .vx-button, .vx-toggle-group, .vx-table')].filter((el) => !el.closest('[hidden]')).map((el) => `${el.className}:${el.offsetWidth}x${el.offsetHeight}`).join()
-    if (shown === drawn) return
-    drawn = shown
-    requestAnimationFrame(() => { kit?.adopt(d); for (const el of d.querySelectorAll('.vx-well, .vx-button, .vx-toggle-group, .vx-table')) kit?.refresh?.(el) })
-  }
+  // Lobbies dialog stays on Voxelmorphism CSS without booting the legacy kit WebGPU stage (#1490).
+  const kit: Kit | null = null
+  const redraw = () => {}
   // Whether there is more of the body below what is seen (its edge of shade).
   const body = d.querySelector<HTMLElement>('.vx-dialog-body')!
   const more = () => { body.toggleAttribute('data-more', body.scrollHeight - body.scrollTop - body.clientHeight > 4); body.toggleAttribute('data-less', body.scrollTop > 4) }
@@ -437,7 +430,7 @@ function build() {
 }
 
 /** A key's words, changed in its own span (the kit draws the key in a canvas beside it). */
-const legend = (key: HTMLElement, words: string) => { const span = key.querySelector('span'); if (span && span.textContent !== words) { span.textContent = words; panel?.kit?.refresh?.(key) } }
+const legend = (key: HTMLElement, words: string) => { const span = key.querySelector('span'); if (span && span.textContent !== words) span.textContent = words }
 const line = (el: HTMLElement, text: string, bad: boolean | 'quiet' = false) => { el.textContent = text; if (bad) el.dataset.tone = bad === 'quiet' ? 'quiet' : 'bad'; else delete el.dataset.tone; if (bad === true && text) el.scrollIntoView({ block: 'nearest' }) }
 const touch = () => matchMedia('(pointer: coarse)').matches
 
@@ -850,7 +843,6 @@ function inLobby(p: NonNullable<typeof panel>, s: Seam & { door: Door }) {
   label.append(lamp, whose, nm, q)
   tag.append(label)
   document.body.append(tag)
-  if (p.kit) p.kit.adopt(tag); else void import(new URL('../kit/src/index.js', import.meta.url).href).then((k: Kit) => k.adopt(tag)).catch(() => {})
   tag.addEventListener('click', () => { show(); p.open(s.input) })
   addEventListener('pointerup', () => setTimeout(() => { if (document.activeElement === tag) tag.blur() }))
 
