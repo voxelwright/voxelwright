@@ -3256,9 +3256,14 @@ impl Bodies {
             let front = turn(b.rot, FRONTS[live.front as usize]);
             let touches = b.touched;
             let told = if live.heard < HOLD { [live.go, live.turn, live.rise] } else { [0.0; 3] };
-            let q = if live.rides() { [live.steer_rad, 0.0, 0.0, 1.0] } else { live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]) };
             let mut flags = live.aloft as u32;
+            let mut q = live.frame.unwrap_or([0.0, 0.0, 0.0, 1.0]);
             if live.rides() {
+                // Rolling vehicles have no walker rotation. Tag their steering
+                // and ground speed so a sideways skid cannot look parked.
+                flags |= 64;
+                let horizontal = (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt();
+                q = [live.steer_rad, horizontal, 0.0, 1.0];
                 if live.boost_on { flags |= 2; }
                 if live.launch_timer > 0.0 { flags |= 4; }
                 if live.detached_wheels & !live.carved_wheels != 0 || live.detached_panels != 0 || live.hull.as_ref().is_some_and(|h| h.is_crushed()) { flags |= 8; }
@@ -5931,6 +5936,22 @@ pub mod tests {
         // A NaN boost leaves the held boost as it was too.
         assert!(bodies.drive_aux(id, f32::NAN, f32::NAN, f32::NAN));
         assert!(the(&bodies, id).live.as_ref().unwrap().boost_ask, "a NaN boost must not clear a held boost");
+    }
+
+    #[test]
+    fn live_record_separates_sideways_motion_from_forward_speed() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "k3", low);
+        let car = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        car.vel = [0.0, -8.0, 24.0];
+        bodies.out.clear();
+        bodies.tell_live();
+        let rows = records(&bodies.out, LIVE);
+        let row = rows.iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).unwrap();
+        assert_eq!(f32::from_bits(row[1]), 0.0);
+        assert_ne!(row[7] & 64, 0);
+        assert_eq!(f32::from_bits(row[9]), 24.0);
     }
 
     /// Item 6 (#333): core reports `steer_rad` in LIVE records for rolling vehicles (matching physics angle

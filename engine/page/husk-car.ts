@@ -89,6 +89,8 @@ export interface HuskPartRange {
 export interface HuskCarPose {
   /** Stable while the car lives (a living thing's id, or a sleeping car's negative street id): keys its last pose. */
   readonly key: number
+  /** The street car keeps its seed across sleep/wake, even though its draw key changes. */
+  readonly cabinSeed?: number
   /** Where the body point `off` stands (world cells) and the body's turn (x, y, z, w). */
   readonly pos: V3
   readonly rot: Q
@@ -446,6 +448,8 @@ export interface HuskStreetPass {
   readonly lampAt: VehicleLampAt | null
   /** Lamp centres for any loaded model by street model id, or null if unknown or maskless. */
   lampAtFor(name: string): VehicleLampAt | null
+  /** Transform the loaded driver panel to the body's low-corner frame. */
+  driverDoorFor?(name: string, size: V3): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
 }

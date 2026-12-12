@@ -187,6 +187,7 @@ fn carPlane(i: u32, k: i32) -> vec4f { return vec4f(0.0); }
 fn carOccOrigin(i: u32) -> vec4f { return vec4f(0.0, 0.0, 0.0, 0.25); }
 fn carHasDeform(i: u32) -> bool { return false; }
 fn carCrashDetail(i: u32) -> f32 { return 1.0; }
+fn carTrim(i: u32) -> u32 { return 0u; }
 fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult { return DeformResult(p, n, 0.0, 0.0); }
 `
 export const CAR_REC_STRUCT_WGSL = /* wgsl */ `
@@ -200,7 +201,7 @@ struct CarRec {
   boxOffset: vec4f,
   planes: array<vec4f, 4>,
   occOrigin: vec4f,
-  crashInfo: vec4f,
+  crashInfo: vec4f, // texel, enabled, detail, upholstery index
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
@@ -221,6 +222,7 @@ fn carPlane(i: u32, k: i32) -> vec4f { return cars[i].planes[k]; }
 fn carOccOrigin(i: u32) -> vec4f { return cars[i].occOrigin; }
 fn carHasDeform(i: u32) -> bool { return cars[i].crashInfo.y > 0.5 && textureDimensions(crashGrid).x > 1u; }
 fn carCrashDetail(i: u32) -> f32 { return cars[i].crashInfo.z; }
+fn carTrim(i: u32) -> u32 { return u32(cars[i].crashInfo.w); }
 fn carCrashAt(q: vec3f, texel: f32) -> vec4f {
   let dim = vec3f(textureDimensions(crashGrid));
   return textureSampleLevel(crashGrid, crashSampler, q / (dim * texel), 0.0);
@@ -295,7 +297,7 @@ struct LitV {
   @location(2) uv: vec2f,
   @location(3) current: vec4f,
   @location(4) previous: vec4f,
-  // x: wheel/cabin kind (0 paint, 1 wheel, 2 cabin), y: deform scuff (0..1), z: deform crease (0..1).
+  // x: wheel/cabin kind (0 paint, 1 wheel, 2 cabin, 3 glass, 4–6 upholstery), y: deform scuff (0..1), z: deform crease (0..1).
   @location(5) wheelScuff: vec3f,
   @location(6) worldT: vec3f,
   @location(7) worldB: vec3f,
@@ -354,9 +356,16 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   }
   let clip = vec4f(cur.xy - u.jitterSize.xy * cur.w, cur.zw);
   // The piece's world matrix is a rotation and translation (cells are cubes), so frame axes carry like directions.
+  // Cloth and leather reuse the unused paint varying on cabin vertices.
+  var tint = carPaint(inst);
+  if (wheel > 3.5) {
+    let trim = upholstery(carTrim(inst));
+    let scale = select(select(0.42, 0.68, wheel > 5.5), 1.0, wheel < 4.5);
+    tint = vec4f(trim.rgb * scale, trim.w);
+  }
   return LitV(clip, world.xyz, (m * vec4f(nOut, 0.0)).xyz, uv, cur, prev, vec3f(wheel, scuff, crease),
     (m * vec4f(tOut, 0.0)).xyz, (m * vec4f(bOut, 0.0)).xyz, (m * vec4f(fnOut, 0.0)).xyz, carLamps(inst),
-    pOut, carPaint(inst), carFinish(inst), inst, restP);
+    pOut, tint, carFinish(inst), inst, restP);
 }
 
 @vertex fn vs(
@@ -426,6 +435,7 @@ fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
   let isCabin = wheel > 1.5;
   let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
   let rawAlbedo = textureSample(albedoTex, albedoSampler, in.uv).rgb;
+  if (wheel > 3.5 && in.paintTint.w > 0.0) { return in.paintTint.rgb; }
   let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, carRefLum(in.instIdx));
   return mix(tinted, MASK_GLASS_TINT, mask.r);
 }
@@ -473,6 +483,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let flakeGain = select(0.0, clamp(in.paintFinish.w - 1.0, 0.0, 1.0), finishOn);
 
   var rough = mix(select(select(clamp(rawRough * knobs.paint0.x + knobs.paint0.y, HUSK_MIN_ROUGH, 0.98), 0.92, isWheel), 0.62, isCabin), 0.05, smooth_);
+  if (wheel > 3.5 && in.paintTint.w > 0.0) { rough = in.paintTint.w; }
   var metal = select(clamp(rawMetal * knobs.paint1.x, 0.0, 1.0) * (1.0 - smooth_), 0.0, isWheel || isCabin);
   var coat = mix(select(clamp(rawCoat * knobs.paint0.z, 0.0, 1.0), 0.0, isWheel || isCabin), 1.0, smooth_);
   let coatR = mix(clamp(select(u.clipState.w, knobs.paint0.w, knobs.paint0.w >= 0.0), HUSK_MIN_ROUGH, 0.98), HUSK_MIN_ROUGH, smooth_);

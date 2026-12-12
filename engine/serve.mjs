@@ -1953,7 +1953,9 @@ const server = createServer((req, res) => {
         return
       }
       if (!/^[a-z0-9._-]{1,96}\.(chr|glb)$/i.test(rel)) { send(res, 403, 'invalid character file'); return }
-      const dirs = [LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR]
+      // A local avatar can predate new motion clips. The renderer can still
+      // borrow those clips from the shipped rig without replacing the avatar.
+      const dirs = url.searchParams.get('shipped') === '1' ? [SHIPPED_CHARACTERS_DIR] : [LOCAL_CHARACTERS_DIR, SHIPPED_CHARACTERS_DIR]
       for (const dir of dirs) {
         const cand = resolve(dir, rel)
         if (isInsideDir(dir, cand) && existsSync(cand)) {

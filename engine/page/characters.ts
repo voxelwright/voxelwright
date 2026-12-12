@@ -19,6 +19,8 @@ import {
   type CharacterMaterial,
 } from './character-format.ts'
 import {
+  braceDriverArm,
+  cacheSupportSkin,
   createAnimInstance,
   crowdVariety,
   stepCharacterAnim,
@@ -33,7 +35,7 @@ import { GI_SPECULAR_WGSL, giSpecularBindings, type VoxelGIPass } from './gi.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from './sf-resident-roster.ts'
-import { BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
+import { ACTION_CLIPS, BORROWED_CLIPS, borrowClips, canBorrow, handsInSkin } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from './bay.ts'
 import { releaseBuffer } from './wasm.ts'
@@ -508,7 +510,10 @@ interface GpuCharacterModel {
   lastUsedFrame: number
   /** How many donor packs its borrowing last planned against, and the slots still to bake. */
   borrowFor: number
+  needsActions: boolean
   borrowKeys: CanonicalClipKey[]
+  supplement?: AbortController
+  supplementWarning?: string
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
@@ -802,6 +807,7 @@ export function createCharacterRenderer(
   let farthestDrawn = -1, nearestLeftOut = -1, farthestDrawing = -1, nearestLeavingOut = -1
   let jointCursor = 0
   const queued: QueuedDraw[] = []
+  let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
   let preparedFormat: GPUTextureFormat | null = null
   let preparedWriteVel = false
   let preparedPanes: GPUTextureView | null = null
@@ -1200,6 +1206,7 @@ export function createCharacterRenderer(
   }
 
   function destroyModel(m: GpuCharacterModel): void {
+    m.supplement?.abort()
     m.staticBuf.destroy()
     m.skinBuf.destroy()
     m.indexBuf.destroy()
@@ -1242,6 +1249,7 @@ export function createCharacterRenderer(
   function shedUploadedCpuBuffers(asset: CharacterAsset, keepSource?: ArrayBuffer): CharacterAsset {
     // Warm `handsInSkin` cache (keyed on `asset.nodes`) before dropping `staticVertices`/`skinJoints`/`skinWeights`.
     handsInSkin(asset)
+    cacheSupportSkin(asset)
     const keepBufs = new Set<ArrayBufferLike>([
       asset.inverseBindMatrices.buffer,
       asset.rootNorm.buffer,
@@ -1459,12 +1467,17 @@ export function createCharacterRenderer(
       uploadMs: Math.round(performance.now() - t0),
       bytes,
       borrowFor: 0,
+      needsActions: false,
       borrowKeys: [],
     }
     models.set(id, loaded)
+    if (donorSlugs().includes(id)) invalidateBorrowPlans()
     evictedUntil.delete(id)
     evictIdleModels(id)
     lastError = null
+    // Publish the usable rig first. A slow optional response must never
+    // hold the phone upload queue or a dropped avatar's equip operation.
+    if (id === SF_PLAYER_SKIN) void completeDonor(loaded)
     return modelInfo(loaded)
   }
 
@@ -1479,15 +1492,83 @@ export function createCharacterRenderer(
   }
 
   /** Serializes phone `.chr` fetches/decodes/uploads so concurrent resident loads never stack 20-40 MB in `jsPageBacking` (#544). */
-  let phoneCharLoadChain: Promise<void> = Promise.resolve()
-  function withPhoneCharLoadSlot<T>(fn: () => Promise<T>): Promise<T> {
+  let phoneCharBusy = false
+  const phoneWaiters = new Set<() => void>()
+  async function withPhoneCharLoadSlot<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
     if (DEVICE !== 'phone') return fn()
-    const prev = phoneCharLoadChain
-    let release!: () => void
-    phoneCharLoadChain = new Promise<void>((r) => { release = r })
-    return prev.then(async () => {
-      try { return await fn() } finally { release() }
-    })
+    if (phoneCharBusy) {
+      // A cancelled decode must leave the queue entirely. A chained promise
+      // behind a stalled fetch would retain the old model via its callback.
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          phoneWaiters.delete(resume)
+          reject(signal?.reason)
+        }
+        const resume = () => {
+          signal?.removeEventListener('abort', cancel)
+          resolve()
+        }
+        phoneWaiters.add(resume)
+        signal?.addEventListener('abort', cancel, { once: true })
+      })
+    } else phoneCharBusy = true
+    try {
+      signal?.throwIfAborted()
+      return await fn()
+    } finally {
+      const next = phoneWaiters.values().next().value
+      if (next) { phoneWaiters.delete(next); next() }
+      else phoneCharBusy = false
+    }
+  }
+
+  function invalidateBorrowPlans(): void {
+    // A replacement or a late loan changes the available takes even
+    // though the number of loaded donors stays the same.
+    for (const model of models.values()) model.borrowFor = 0
+  }
+
+  async function completeDonor(model: GpuCharacterModel): Promise<void> {
+    const { bones, clipAliases } = model.asset
+    if (bones.leftFoot < 0 || bones.rightFoot < 0) return
+    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && clipAliases[k] === undefined)
+    if (!missing.length) return
+    const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
+    const stop = new AbortController()
+    model.supplement = stop
+    try {
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)])
+      const res = await fetch(url, { signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const buf = await res.arrayBuffer()
+      // A resident fetch may hold the phone slot indefinitely. Detach the
+      // queued bytes on replacement even if its turn never arrives.
+      const discard = () => releaseBuffer(buf)
+      signal.addEventListener('abort', discard, { once: true })
+      try {
+        // Only the decode needs a slot. Check identity again after waiting
+        // and append to the current asset so intervening loans survive.
+        await withPhoneCharLoadSlot(async () => {
+          if (models.get(model.id) !== model) return
+          const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
+          const ready = borrowClips(model.asset, [donor], missing)
+          if (ready !== model.asset) {
+            model.asset = ready
+            invalidateBorrowPlans()
+          }
+          const absent = missing.filter(key => ready.clipAliases[key] === undefined)
+          if (absent.length) throw new Error(`missing after retargeting: ${absent.join(', ')}`)
+        }, signal)
+      } finally {
+        signal.removeEventListener('abort', discard)
+        discard()
+      }
+    } catch (e) {
+      if (!stop.signal.aborted && models.get(model.id) === model) {
+        model.supplementWarning = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}`
+      }
+    } finally { model.supplement = undefined }
   }
 
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
@@ -1546,7 +1627,11 @@ export function createCharacterRenderer(
 
   /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
   function stepBorrow(): void {
-    if (residentRoster.length === 0 && specialistRoster.size === 0 && models.size <= 1) return
+    if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
+      // A standalone prop or partial rig cannot play full-body donor clips.
+      const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
+      if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
+    }
     const slugs = donorSlugs()
     const donors: CharacterAsset[] = []
     for (const slug of slugs) {
@@ -1555,21 +1640,26 @@ export function createCharacterRenderer(
       else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
     }
     if (!donors.length) return
+    let next: GpuCharacterModel | undefined
     for (const m of models.values()) {
       // The default skin borrows only while someone else is the player (it lacks `sit`, which others lend it).
       if (m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN) continue
       if (m.borrowFor !== donors.length) {
         m.borrowFor = donors.length
-        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined)
+        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined &&
+          (m.needsActions || !ACTION_CLIPS.includes(k)))
       }
-      const key = m.borrowKeys.shift()
-      if (key === undefined) continue
-      try {
-        m.asset = borrowClips(m.asset, donors, [key])
-      } catch (e) {
-        lastError = `lending ${key} to ${m.id}: ${e instanceof Error ? e.message : String(e)}`
-      }
-      return
+      if (!m.borrowKeys.length) continue
+      // Service the player and active combatants first, still only one bake a frame.
+      if (m.id === playerAvatarId) { next = m; break }
+      if (!next || (m.needsActions && !next.needsActions)) next = m
+    }
+    const key = next?.borrowKeys.shift()
+    if (!next || key === undefined) return
+    try {
+      next.asset = borrowClips(next.asset, donors, [key])
+    } catch (e) {
+      lastError = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
     }
   }
 
@@ -1620,6 +1710,8 @@ export function createCharacterRenderer(
       const { id } = resolveCharacterUrl(nameOrUrl)
       const info = await load(nameOrUrl, opts)
       playerAvatarId = id
+      const m = models.get(id)
+      if (m && !m.needsActions) { m.needsActions = true; m.borrowFor = 0 }
       return info
     },
     async setNpcDefaultAvatar(nameOrUrl, opts) {
@@ -1680,6 +1772,7 @@ export function createCharacterRenderer(
       anchorScratch[1] = anchor[1]
       anchorScratch[2] = anchor[2]
       queued.length = 0
+      brace = undefined
       jointCursor = 0
       lastDrawnTris = 0
     },
@@ -1725,6 +1818,7 @@ export function createCharacterRenderer(
       const model = models.get(id)
       if (!model) return decline('loading')
       model.lastUsedFrame = frameNo
+      if (p.weaponAnim && !model.needsActions) { model.needsActions = true; model.borrowFor = 0 }
       if (p.ragdollPose?.limbs?.length && !ragdollRigFor(model.asset)) return decline('ragdoll-rig')
       if (!p.own) {
         const clips = model.asset.clipAliases
@@ -1732,7 +1826,9 @@ export function createCharacterRenderer(
         if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
         // A rig that can never wear the phone clip stays skinned, standing idle; one still waiting for it does not.
         if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return decline('clip-phone')
-        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
+        // A displaced driver without the prone take can still show the
+        // available hit or idle clip until the recovery finishes.
+        if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
       // The pack was lent more clips: same skeleton, so keep playing where it was.
@@ -1766,6 +1862,9 @@ export function createCharacterRenderer(
       instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
+      if (p.own && p.carEntry?.brace && !clipOverride) {
+        brace = { player: inst, driver: p.carEntry.brace.seed, offset: jointCursor * 16, weight: p.carEntry.brace.weight }
+      }
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
@@ -1781,6 +1880,16 @@ export function createCharacterRenderer(
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false
+      // claim() can see the members of a pair in either order. Only bind
+      // to this frame's driver, never a pose left over from a previous draw.
+      if (brace) {
+        const driver = animInstances.get(brace.driver)
+        if (driver?.seenFrame === frameNo && driver !== brace.player) {
+          braceDriverArm(brace.player, driver, brace.weight)
+          currJointData.set(brace.player.currJoints, brace.offset)
+        }
+        brace = undefined
+      }
       // Evict stale animation instances not seen recently
       if (animInstances.size > MAX_CHAR_INSTANCES * 2) {
         for (const [seed, ai] of animInstances) {
@@ -2036,7 +2145,7 @@ export function createCharacterRenderer(
         activePlayerUpperClip: lastPlayerUpperClip,
         activePlayerTime: +lastPlayerTime.toFixed(3),
         override: clipOverride,
-        lastError,
+        lastError: lastError ?? models.get(SF_PLAYER_SKIN)?.supplementWarning ?? null,
         declined: { ...declined },
         drawRadius,
         farthestDrawn,

@@ -20,7 +20,7 @@ import {
   buildCrashField, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
   type CrashGridShown, type DeformState,
 } from './crash-field.ts'
-import { writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
+import { upholsteryFor, writeCarPaintRec, type HuskPaintOverride } from './husk-materials.ts'
 import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import { mipChainBytes } from './normal-oct.ts'
@@ -1053,7 +1053,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         recs[o + CAR_REC_CRASH_OFFSET] = crashEntry?.texel ?? 1
         recs[o + CAR_REC_CRASH_OFFSET + 1] = crashEntry ? 1 : 0
         recs[o + CAR_REC_CRASH_OFFSET + 2] = Number(crashSettings().detail)
-        recs[o + CAR_REC_CRASH_OFFSET + 3] = 0
+        recs[o + CAR_REC_CRASH_OFFSET + 3] = upholsteryFor(car)
         if (doorSlotIdx >= 0 && doorHinge) {
           const doOff = doorSlotIdx * CAR_REC_WORDS
           recs.copyWithin(doOff, o, o + CAR_REC_WORDS)
@@ -1451,6 +1451,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     },
     get lampAt() { return (models.find((m) => m.loaded !== null) ?? models[0])?.lampAt ?? null },
     lampAtFor: (modelName) => byName.get(modelName)?.lampAt ?? null,
+    driverDoorFor(name, size) {
+      const door = byName.get(name)?.loaded?.driverDoor
+      if (!door) return undefined
+      const [x, y, z] = door.hinge
+      return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
+    },
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     unload,
   }

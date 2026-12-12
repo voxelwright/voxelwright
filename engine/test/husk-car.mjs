@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { UPHOLSTERY, upholsteryFor } from '../page/husk-materials.ts'
 import * as huskCar from '../page/husk-car.ts'
 import * as huskPack from '../sf/husk-pack.mjs'
 import { GLASS_WGSL, HUSK_WORLD_WGSL, huskChunkBytes, huskDrawPlan, huskMaskGlassSplit } from '../page/husk-view.ts'
@@ -793,6 +794,14 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   const { HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_DOOR_OPEN_EPS, huskCarHasOpenDoor, huskDoorModelMatrix } = huskCar
   const { HERO_PART_ID } = await import('../page/hero-limits.mjs')
 
+  const finishes = new Set()
+  for (let seed = 0; seed < 128; seed++) {
+    const trim = upholsteryFor({ key: -1 - seed, cabinSeed: seed })
+    assert.equal(upholsteryFor({ key: seed + 137, cabinSeed: seed }), trim, 'waking a parked car keeps its trim')
+    assert.equal(upholsteryFor({ key: seed }), trim, 'standalone cars use their own id')
+    finishes.add(trim)
+  }
+  assert.deepEqual(finishes, new Set(UPHOLSTERY.map((_, i) => i + 1)), 'every finish, never the workbench fallback')
   // 1. huskDoorModelMatrix matches hero-mesh.ts Ry(-doorFL) around hinge for arbitrary car poses & origins.
   const hinge = [28.0, 26.0, -36.5]
   const carWorld = new Float64Array(16)
@@ -892,6 +901,8 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
   assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
   assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')
+  assert.match(streetSrc, /key: t.id, cabinSeed: c.seed/, 'awake cars retain their seed')
+  assert.match(streetSrc, /key: -1 - c.id, cabinSeed: c.seed/, 'parked cars retain their seed')
   assert.match(streetSrc, /const doorFL = t\.doorFL \?\? c\.doorFL \?\? 0[\s\S]*\.\.\.\(doorFL > 0 \? \{ doorFL \} : \{\}\)/, 'street.ts forwards doorFL for awake HSK1 cars')
   assert.match(streetSrc, /\.\.\.\(c\.doorFL && c\.doorFL > 0 \? \{ doorFL: c\.doorFL \} : \{\}\)/, 'street.ts forwards doorFL for parked/asleep HSK1 cars')
   assert.match(livingSrc, /\.\.\.\(t\.doorFL && t\.doorFL > 0 \? \{ doorFL: t\.doorFL \} : \{\}\)/, 'living.ts forwards doorFL for shared/living HSK1 cars')

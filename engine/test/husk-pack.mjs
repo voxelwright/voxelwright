@@ -13,13 +13,14 @@ import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
-import { huskDrawPlan } from '../page/husk-view.ts'
+import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
@@ -749,6 +750,55 @@ const faceSet = (index) => {
   ok('off by default: the husk view is imported only by the switch, and adds no draw until it is on')
 }
 
+// Use the actual steering hub, including the bevel coincident with its face.
+{
+  const { nodes, manifest } = syntheticCar()
+  const { parts } = furnish({
+    eye: [0, 1.15, -0.41], sy: 0.47, before: 0, fronts: [[0, 0.47, -0.41], [0, 0.47, 0.41]], rears: [],
+    floorY: 0.14, belt: 0.86, middle: 0, sides: [0.85, 0.85], xBack: -0.92, foot: [1, 0.89], xf: 0.8, top0: 0.83,
+  })
+  const swatch = name => {
+    const i = Object.keys(leather).indexOf(name)
+    return [(i % 4 + 0.5) / 8, (Math.floor(i / 4) + 0.5) / 4]
+  }
+  const verts = [], uv = []
+  for (const { P, T, slot, badgeUV } of parts) for (const tri of T) for (const i of tri) {
+    verts.push(...P[i])
+    const face = badgeUV?.[i]
+    uv.push(...(face ? [(1 + face[0]) / 2, face[1]] : swatch(slot)))
+  }
+  const upholstery = ['seat', 'bolster', 'insert'].map(swatch)
+  nodes[1] = mesh('cabin', verts, { uvs: Float32Array.from(uv), basePng: nodes[1].basePng, extras: { wheelBadgeFaces: 6, upholstery } })
+  const read = readGlbParts(glb(nodes))
+  for (const variant of ['desktop', 'phone']) {
+    for (const level of decodeHuskPack(packHusk(read, manifest, { variant })).levels) {
+      const cabin = level.parts.find(p => p.name === 'cabin')
+      if (level.level >= 2) { assert.ok(!cabin); continue }
+      const { index, vertex } = cabin
+      const tags = new Set()
+      let face = 0
+      for (let i = 0; i < index.length; i += 3) {
+        const kinds = Array.from(index.subarray(i, i + 3), j => vertex[j * 9 + 6] > 0.5 ? 'hub' : vertex[j * 9 + 8])
+        assert.equal(new Set(kinds).size, 1, 'no triangle smears the badge or mixes swatches')
+        if (kinds[0] === 'hub') face++
+        else tags.add(kinds[0])
+      }
+      assert.equal(face, 6, variant + ' keeps the six triangles of the badge face')
+      assert.deepEqual(tags, new Set([2, 4, 5, 6]))
+    }
+  }
+  const cabin = read.find(p => p.name === 'cabin')
+  const original = cabin.extras.upholstery
+  cabin.extras.upholstery = [original[0], original[1], [0.1, 0.1]]
+  assert.throws(() => packHusk(read, manifest), /Missing cabin upholstery swatch/)
+  cabin.extras.upholstery = [original[0], original[0], original[2]]
+  assert.throws(() => packHusk(read, manifest), /Duplicate cabin upholstery swatch/)
+  cabin.extras.upholstery = original
+  cabin.uvs[cabin.uvs.findIndex((x, i) => i % 2 === 0 && x > 0.5)] = 0
+  assert.throws(() => packHusk(read, manifest), /steering badge crosses/, 'mixed hub and bevel triangles fail packing')
+  ok('branded wheel face and all three upholstery panels survive desktop and phone reduction')
+}
+
 // ── Driver door animation ranges from cabin node.extras.entry (#1409) ──
 {
   // 1. Legacy pack without cabin extras.entry emits no doors metadata and no animRanges.
@@ -788,7 +838,7 @@ const faceSet = (index) => {
   // Cabin mm coordinates: bigCar's outside runs x [-2.3, 2.3] (4600 mm), y [0, 1.38] (1380 mm from shell min), z [-0.92, 0.92].
   // Note: left side mask glass runs across x ~[-0.5, 0.5], so setting rear=-350..front=750 splits front door glass from rear-left glass!
   const entryMm = {
-    rear: -350, front: 750, bottom: 180, belt: 880, top: 1320, halfWidth: 860,
+    rear: -350, front: 750, bottom: 180, belt: 720, top: 1320, halfWidth: 860,
     left: [staticTris, leftTris], right: [staticTris + leftTris, rightTris],
   }
   nodes[1] = { ...concatMesh([cabinStatic, cardL, cardR]), extras: { entry: entryMm } }
@@ -812,6 +862,21 @@ const faceSet = (index) => {
   assert.ok(Math.abs(hinge[1] - 0.5 * (expectedBottom + expectedTop)) < 0.05, 'hinge y centred vertically in aperture')
   assert.ok(hinge[2] <= -entryMm.halfWidth / 25 + 1e-2, `hinge z (${hinge[2]}) sits on outer left door skin`)
 
+  // The animation uses the same door hinge and two distinct surfaces.
+  // The inner card of this fixture is a vertical plane at z = -820 mm.
+  const entrySections = readContainer(packBytes.buffer, HUSK_MAGIC)
+  const grips = huskDriverDoor(pack.header.doors.fl, huskDrawPlan(pack.header), entrySections.section)
+  assert.deepEqual(grips.hinge, hinge.map(v => v / 4))
+  assert.ok(Math.abs(grips.length - 11) < 0.01)
+  assert.ok(Math.abs(grips.hinge[2] + grips.inner[1] + 8.2) < 0.01, 'inner palm hits the fitted door trim')
+  // The 720 mm belt puts the ray below the glass. Intersect bigCar's
+  // ellipsoid independently so a fallback to hinge depth fails the test.
+  const xMm = entryMm.front - 0.91 * (entryMm.front - entryMm.rear)
+  const yMm = entryMm.belt - 0.08 * (entryMm.belt - entryMm.bottom)
+  const outsideZ = -9.2 * Math.sqrt(1 - (xMm / 2300) ** 2 - ((yMm - 500) / 500) ** 2)
+  assert.ok(Math.abs(grips.hinge[2] - outsideZ) > 0.4)
+  assert.ok(Math.abs(grips.hinge[2] + grips.outer[1] - outsideZ) < 0.05, 'outer palm hits the ellipsoid within 5 mm')
+  assert.ok(grips.outer[0] > grips.inner[0], 'outside reach is closer to the rear seam')
   // The near levels use an exact cut. Shadow levels use the transferred labels.
   const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
   const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
@@ -870,6 +935,11 @@ const faceSet = (index) => {
   // Phone pack (L1..L4) keeps header.doors and L1 animRanges.
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phoneDoorPack = decodeHuskPack(phoneBytes)
+  const phoneGrips = huskDriverDoor(phoneDoorPack.header.doors.fl, huskDrawPlan(phoneDoorPack.header, 1),
+    readContainer(phoneBytes, HUSK_MAGIC).section)
+  assert.deepEqual(phoneGrips.hinge, grips.hinge)
+  assert.ok(Math.abs(phoneGrips.hinge[2] + phoneGrips.inner[1] + 8.2) < 0.01, 'phone palm hits the same inner trim')
+  assert.ok(Math.abs(phoneGrips.hinge[2] + phoneGrips.outer[1] - outsideZ) < 0.05, 'phone palm hits the ellipsoid within 5 mm')
   const scratch = mkdtempSync(join(tmpdir(), 'factory-library-'))
   try {
     const dir = join(scratch, 'tourer'), lib = join(scratch, 'cars')
