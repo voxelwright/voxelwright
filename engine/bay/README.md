@@ -20,7 +20,7 @@ cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city
 
 ### North Beach comparison (#1437)
 
-This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, five retained files from `$bay/sf-450-city/inputs` and a built `engine/dist-sf` with BAY1 near tiles. Supply `551.7_4183.5` with all five suffixes, `.zip` for observations, `.json.gz` for streets, `.detail.json.gz` for property records, `.fixtures.json.gz` for Public Works and `.stops.json.gz` for stop signs. The street libraries and terrain must share a release pin. Use a fresh output folder with space for two uncompressed builds. Build `engine/page/core.wasm` before staging if you plan to capture frames. The city pin and the shared build stay untouched.
+This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, five retained files from `$bay/sf-450-city/inputs` and a built `engine/dist-sf` with BAY1 near tiles. Supply `551.7_4183.5` with all five suffixes, `.zip` for observations, `.json.gz` for streets, `.detail.json.gz` for property records, `.fixtures.json.gz` for Public Works and `.stops.json.gz` for stop signs. The street libraries and terrain must share a release pin. Use a fresh output folder with space for two uncompressed builds. Build the WebAssembly core before staging if you plan to capture frames. The city pin and the shared build stay untouched.
 
 ```sh
 bay="$HOME/.village/engine/bay"
