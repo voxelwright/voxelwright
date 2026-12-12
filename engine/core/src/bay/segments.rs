@@ -172,11 +172,14 @@ impl Family {
         let Some(s) = rows.first() else {
             return Self::Quiet;
         };
+        // Landmark forms, tall halls and measured glazing already own
+        // their section. Tenant metadata cannot redesign those walls.
+        if b.special != 0 || b.storey > 60 || b.glass.is_some() {
+            return Self::Legacy;
+        }
         if !(35..=4000).contains(&s.height)
             || !(1850..=2026).contains(&s.year)
             || s.land == 0
-            || b.storey > 60
-            || b.special != 0
             || rows
                 .iter()
                 .any(|r| (r.year, r.land, r.height) != (s.year, s.land, s.height))
@@ -219,6 +222,12 @@ impl Segment {
                 self.usage,
                 Use::Garage | Use::Loading | Use::Lobby | Use::Home
             )
+    }
+
+    // A partial override blocks only the original bays it actually touches.
+    // Keep the same rule for cell samples and the matching street planes.
+    pub fn blocks_section(&self, left: f32, right: f32) -> bool {
+        self.replaces_run() && self.overlaps(left, right)
     }
 
     pub fn overlaps(&self, left: f32, right: f32) -> bool {
@@ -297,6 +306,16 @@ impl Segment {
         let (x, z) = point(self.entrance.map_or(mid, |u| u as f32), 0.);
         if (pack.ground(x, z) - self.grade).abs() > 6 {
             return None;
+        }
+        // The display and its head stay level. Check the whole span at
+        // the ground grid spacing, including both ends of a sloping wall.
+        let samples = ((hi - lo) / pack.gstep as f32).ceil() as i32;
+        for i in 0..=samples {
+            let u = lo + (hi - lo) * i as f32 / samples as f32;
+            let (x, z) = point(u, 0.);
+            if pack.ground(x, z) > self.grade + 6 {
+                return None;
+            }
         }
         let canopy = [lo, mid, hi].into_iter().all(|u| {
             let (x, z) = point(u, out);

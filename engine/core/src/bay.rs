@@ -7539,7 +7539,15 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
     let max_fy = top - 4 - floor * storey;
     // Spend part of the header on daylight above a raised shop fascia,
     // leaving at least three cells for the lintel and the floor above.
-    let eff_head = if p.shop.is_some() && floor > 0 && head - foot >= 12 && b.glass.is_none() {
+    // A trial fascia can cross a module boundary. Only the storey whose
+    // opening it actually shortens needs extra headroom, across the whole bay.
+    let lintel = p.house.lintel.filter(|_| floor > 0).or_else(|| p.shop.map(|shop| shop.belt));
+    let raised = if p.house.lintel.is_some() {
+        lintel.is_some_and(|belt| belt + 4 > floor * storey + foot)
+    } else {
+        p.shop.is_some()
+    };
+    let eff_head = if raised && floor > 0 && head - foot >= 12 && b.glass.is_none() {
         (storey - 3).min(max_fy)
     } else { head.min(max_fy) };
     let eff_foot = if door == 0 && floor > 0 && eff_head < foot + 10 {
@@ -7551,12 +7559,11 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
     } else {
         foot
     };
-    let lintel = p.house.lintel.or_else(|| p.shop.map(|shop| shop.belt));
     let eff_foot = lintel.map_or(eff_foot, |belt| eff_foot.max(belt + 4 - floor * storey));
     let eff_foot = if door == 0 && p.house.sill > 0 {
         eff_foot.max(p.house.sill - floor * storey)
     } else { eff_foot };
-    if p.shop.is_some() && floor > 0 && b.glass.is_none() && eff_head - eff_foot < 15 {
+    if raised && floor > 0 && b.glass.is_none() && eff_head - eff_foot < 15 {
         // A raised display cuts into this storey. Use one upright sash, not a
         // double-length rail squeezed into the gap over a shop sign.
         half = half.min(((eff_head - eff_foot) as f32 * 0.36).max(3.0));

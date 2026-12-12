@@ -50,15 +50,32 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
         }
         let edge = pack.segments_for(p.side as usize, 1);
         if edge.iter().any(|s| s.replaces_run()) {
-            p.looks &= !(16 << 24);
+            // Preserve complete, unclaimed commercial bays in the gaps.
+            p.shop = Shop::layout(pack, b, p).filter(|shop| {
+                let left = shop.index as f32 * shop.width;
+                !edge
+                    .iter()
+                    .any(|s| s.blocks_section(left, left + shop.width))
+            });
+            if p.shop.is_none() {
+                p.looks &= !(16 << 24);
+            }
             let module = (b.module as f32).min(p.long);
             let start = (p.long % module) * 0.5;
             let left = start + ((p.along - start) / module).floor() * module;
             for s in edge {
                 let here = (s.lo as f32..s.hi as f32).contains(&p.along);
                 let grade = s.grade - b.base;
-                if here && matches!(s.usage, Use::Home | Use::Garage) {
-                    p.house.threshold = Some(grade);
+                if here && s.entrance.is_some() {
+                    let entry = match s.usage {
+                        Use::Home => super::stoop_spec(b, p, b.eave_med - s.grade)
+                            .map(|spec| (spec.center, spec.half_w + 2.5)),
+                        Use::Garage if p.looks >> 24 & 4 != 0 => Some(garage_span(p.long)),
+                        _ => None,
+                    };
+                    if entry.is_some_and(|(u, half)| (p.along - u).abs() <= half) {
+                        p.house.threshold = Some(grade);
+                    }
                 }
                 let Some(display) = s.display else { continue };
                 // Even if only one cheek overhangs the shop, lift the entire
@@ -68,11 +85,17 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                     p.house.lintel = Some(p.house.lintel.map_or(belt, |h| h.max(belt)));
                 }
                 if (display.lo..display.hi).contains(&p.along) {
-                    if display.canopy { p.looks |= 16 << 24; }
+                    if display.canopy {
+                        p.looks |= 16 << 24;
+                    }
                     p.shop = Some(Shop {
-                        index: s.lo, entrance: s.entrance.map(|u| u as f32 - display.lo),
-                        width: display.hi - display.lo, u: p.along - display.lo,
-                        sill: grade + 6, belt, bay_base: b.storey.max(belt + 1),
+                        index: s.lo,
+                        entrance: s.entrance.map(|u| u as f32 - display.lo),
+                        width: display.hi - display.lo,
+                        u: p.along - display.lo,
+                        sill: grade + 6,
+                        belt,
+                        bay_base: b.storey.max(belt + 1),
                     });
                 }
             }
@@ -550,6 +573,16 @@ pub(super) fn stair(b: &Building, p: &Probe, dx: f32, y: i32) -> Option<Kind> {
     if dx < 7.0 {
         return (y <= tread).then_some(kind(CONCRETE, if y == tread { grey(2) } else { grey(5) }));
     }
+    if !matches!(p.house.family, Family::Legacy | Family::Quiet) {
+        // Follow the rake above a low stone cheek. Leave the full width
+        // between cheeks open, with posts at the landing, foot and middle.
+        if y <= tread + 1 {
+            return Some(if y == tread + 1 { b.trim } else { b.wall });
+        }
+        let rail = 17 - (p.far * 0.65).round() as i32;
+        let post = p.far <= 1.5 || (p.far - 5.).abs() < 0.8 || p.far >= 8.5;
+        return (dx < 8.8 && (y == rail || post && y <= rail)).then_some(kind(STEEL, grey(10)));
+    }
     let top = if p.far > 7.0 { 12 } else { tread + 6 };
     (y <= top).then_some(if y >= top - 1 { b.trim } else { b.wall })
 }
@@ -580,36 +613,36 @@ pub(super) fn garage_center(b: &Building, p: &Probe) -> f32 {
 impl Family {
     // Cope the whole wall once, including short returns. Only a level,
     // uninterrupted Victorian eave carries the projecting bracket rail.
-    pub(super) fn coping(self, b:&Building, p:&Probe, down:i32) -> Option<Kind> {
+    pub(super) fn coping(self, b: &Building, p: &Probe, down: i32) -> Option<Kind> {
         let (reach, mat) = match self {
-            Self::Victorian if p.looks & 2 != 0 => return cornice(b,p,down),
+            Self::Victorian if p.looks & 2 != 0 => return cornice(b, p, down),
             Self::Edwardian => match down {
-                -1..=0 => (5.0,b.trim),
-                1..=2 => (3.0,b.wall),
-                3..=4 => (2.0,b.trim),
+                -1..=0 => (5.0, b.trim),
+                1..=2 => (3.0, b.wall),
+                3..=4 => (2.0, b.trim),
                 _ => return None,
             },
             Self::Stucco => {
                 // Rounded tile lip and a short plaster return at each pier.
-                let end=p.along.min(p.long-p.along);
+                let end = p.along.min(p.long - p.along);
                 match down {
-                    -1..=0 => (2.8,kind(BRICK,colour(1,7))),
-                    1..=3 if end<4.0 => (2.,b.wall),
-                    1 => (1.4,b.trim),
-                    _=>return None,
+                    -1..=0 => (2.8, kind(BRICK, colour(1, 7))),
+                    1..=3 if end < 4.0 => (2., b.wall),
+                    1 => (1.4, b.trim),
+                    _ => return None,
                 }
             }
             Self::Masonry => match down {
-                -1..=0 => (3.,kind(CONCRETE, grey(4))),
-                1..=3 => (1.5,b.wall),
-                4 => (2.,b.trim),
+                -1..=0 => (3., kind(CONCRETE, grey(4))),
+                1..=3 => (1.5, b.wall),
+                4 => (2., b.trim),
                 _ => return None,
             },
             Self::Modern => match down {
-                0..=1 => (2.,kind(STEEL,grey(9))),
+                0..=1 => (2., kind(STEEL, grey(9))),
                 _ => return None,
             },
-            _ if (0..=1).contains(&down) => (1.5,b.trim),
+            _ if (0..=1).contains(&down) => (1.5, b.trim),
             _ => return None,
         };
         (p.far < reach).then_some(mat)
@@ -617,39 +650,51 @@ impl Family {
 
     // Half-width, sill, head. Keep a pier either side of the opening, even
     // as the module narrows or ends in one of the survey's short facets.
-    pub(super) fn opening(self, b:&Building, cap:f32) -> Option<(f32,i32,i32)> {
-        let (half,foot,head) = match self {
+    pub(super) fn opening(self, b: &Building, cap: f32) -> Option<(f32, i32, i32)> {
+        let (half, foot, head) = match self {
             Self::Legacy => return None,
-            Self::Quiet => (6.,8,b.storey-5),
-            Self::Victorian => (5.,7,b.storey-5),
-            Self::Edwardian => (10.,7,b.storey-5),
-            Self::Stucco => (15.,8,b.storey-6),
-            Self::Masonry => (cap-2.,6,b.storey-5),
-            Self::Modern => (cap,3,b.storey-3),
+            Self::Quiet => (6., 8, b.storey - 5),
+            Self::Victorian => (5., 7, b.storey - 5),
+            Self::Edwardian => (10., 7, b.storey - 5),
+            Self::Stucco => (15., 8, b.storey - 6),
+            Self::Masonry => (cap - 2., 6, b.storey - 5),
+            Self::Modern => (cap, 3, b.storey - 3),
         };
-        Some((super::measured_half(b,foot,head).unwrap_or(half).clamp(2.,cap),foot,head))
+        Some((
+            super::measured_half(b, foot, head)
+                .unwrap_or(half)
+                .clamp(2., cap),
+            foot,
+            head,
+        ))
     }
 
     // Side lights on stucco houses flank a wide, unbroken central pane.
     // A warehouse gets steel lights, a curtain wall only vertical mullions.
-    pub(super) fn glazing(self, w:&super::WindowBay, glass:Kind, trim:Kind) -> Option<Kind> {
-        let x=w.mu.abs();
-        let y=w.fy-w.eff_foot;
-        let height=w.eff_head-w.eff_foot;
-        let frame=kind(STEEL,grey(11));
-        let divisions=|spacing:f32|{
-            let count=(2.*w.half/spacing).round().max(1.);
-            let width=2.*w.half/count;
-            let u=(w.mu+w.half)/width;
-            (u-u.round()).abs()*width<0.55
+    pub(super) fn glazing(self, w: &super::WindowBay, glass: Kind, trim: Kind) -> Option<Kind> {
+        let x = w.mu.abs();
+        let y = w.fy - w.eff_foot;
+        let height = w.eff_head - w.eff_foot;
+        let frame = kind(STEEL, grey(11));
+        let divisions = |spacing: f32| {
+            let count = (2. * w.half / spacing).round().max(1.);
+            let width = 2. * w.half / count;
+            let u = (w.mu + w.half) / width;
+            (u - u.round()).abs() * width < 0.55
         };
-        let (bar,material)=match self {
-            Self::Edwardian => ((w.half>=8. && x<0.8) || y==height*3/5,trim),
-            Self::Stucco => ((w.half>=10. && (x-w.half*0.57).abs()<0.6) || y==height-4,trim),
-            Self::Masonry => (divisions(7.) || y==height/3 || y==height*2/3,frame),
-            Self::Modern => (divisions(14.),frame),
-            _=>return None,
+        let (bar, material) = match self {
+            Self::Edwardian => ((w.half >= 8. && x < 0.8) || y == height * 3 / 5, trim),
+            Self::Stucco => (
+                (w.half >= 10. && (x - w.half * 0.57).abs() < 0.6) || y == height - 4,
+                trim,
+            ),
+            Self::Masonry => (
+                divisions(7.) || y == height / 3 || y == height * 2 / 3,
+                frame,
+            ),
+            Self::Modern => (divisions(14.), frame),
+            _ => return None,
         };
-        Some(if bar {material} else {glass})
+        Some(if bar { material } else { glass })
     }
 }

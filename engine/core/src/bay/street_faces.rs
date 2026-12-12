@@ -155,7 +155,9 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
         let mut vertex = pack.verts[i];
         // Cut legacy runs before rotating the ring. A short tenant edge must
         // never be mistaken for a cheek connecting two neighbouring shops.
-        if pack.segments_for(i, 1).iter().any(|s| s.replaces_run()) {
+        // At 75 cells and up end_edge already isolates this wall. Filter
+        // its individual sections below, keeping the rest of the run.
+        if pack.edge_len[i] < 75.0 && pack.segments_for(i, 1).iter().any(|s| s.replaces_run()) {
             vertex[2] &= !2;
         }
         ring.push(vertex);
@@ -225,6 +227,8 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             let covered = faces[..faces.len() - 1]
                 .iter()
                 .any(|v| v[2] >> 24 & 16 != 0);
+            let original = i + 1 - lens.len() + (cut + start) % lens.len();
+            let segments = pack.segments_for(original, 1);
             let count = super::frontage::sections(len);
             let width = len / count;
             // A shared head and level hems across neighbouring tenants on a mild
@@ -264,6 +268,9 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 // overlapping eave limits its head, even on a corner lot.
                 let along = |v: [i32; 3]| ((v[0] - a[0]) as f32 * dx + (v[1] - a[1]) as f32 * dz) / len;
                 let left = k as f32 * width;
+                if segments.iter().any(|s| s.blocks_section(left, left + width)) {
+                    continue;
+                }
                 if faces.windows(2).any(|pair| {
                     let (u, v) = (along(pair[0]), along(pair[1]));
                     let eave = edge_eave(pair[0][2], b.eave_med);

@@ -260,3 +260,119 @@ fn an_existing_single_shop_keeps_its_canopy_to_the_end_of_shop_range() {
     assert!(far.iter().any(|f| f.form == 0. && f.x == 0. && f.z == 800.));
     clear();
 }
+
+#[test]
+fn existing_commercial_sections_survive_beside_a_partial_tenant() {
+    let mut raw = block(false, 16);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] |= 1 << 4;
+    let runs = |bytes| {
+        install(bytes, true)
+            .into_iter()
+            .filter(|f| f.form == 0. && f.x >= 0.)
+            .map(|f| (f.x, f.width, f.canopy, f.seed, f.glass))
+            .collect::<Vec<_>>()
+    };
+    let before = runs(raw.clone());
+    let cells = opening(307, 389);
+    assert_eq!(before.len(), 2);
+    assert_eq!(runs(sff1(raw, &[CAFE])), before);
+    assert!(cells == opening(307, 389));
+}
+
+#[test]
+fn a_reservation_never_restyles_a_special_building() {
+    let mut lobby = row(2010, 3);
+    lobby[6] = 4;
+    let wall = || {
+        (235..285)
+            .flat_map(|x| (175..251).map(move |y| kind_single(x, y, 201)))
+            .collect::<Vec<_>>()
+    };
+    for flag in [2, 8] {
+        let mut raw = block(false, 3);
+        let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+        raw[at + 18] |= flag;
+        install(raw.clone(), false);
+        let before = wall();
+        install(sff1(raw, &[lobby]), true);
+        assert!(before == wall(), "style flags {flag}");
+    }
+}
+
+#[test]
+fn shop_boundary_cannot_step_the_window_head_or_change_upper_floors() {
+    let upper = || {
+        (280..320)
+            .flat_map(|x| (204..255).map(move |y| kind_single(x, y, 201)))
+            .collect::<Vec<_>>()
+    };
+    install(sff1(block(true, 2), &[row(1930, 2)]), false);
+    let before = upper();
+    install(sff1(block(true, 2), &[CAFE]), true);
+    assert!(before == upper());
+    for y in 193..201 {
+        let glass = |x| material(kind_single(x, y, 201)) == GLASS;
+        assert_eq!(glass(299), glass(300), "split head at {y}");
+    }
+}
+
+#[test]
+fn buried_uphill_end_rejects_a_display_even_when_the_door_is_level() {
+    let mut raw = block(true, 2);
+    for row in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+        for x in 20..=26 {
+            row[x * 2..x * 2 + 2].copy_from_slice(&160i16.to_le_bytes());
+        }
+    }
+    let faces = install(sff1(raw, &[CAFE]), false);
+    assert!(faces.iter().all(|f| f.form != 0.));
+}
+
+#[test]
+fn a_reservation_without_a_location_never_moves_a_garage_threshold() {
+    let mut reserve = GARAGE;
+    reserve[4] = -1;
+    reserve[5] = 154;
+    let raw = block(true, 14);
+    install(sff1(raw.clone(), &[STOOP]), false);
+    let before = opening(312, 352);
+    install(sff1(raw, &[STOOP, reserve]), true);
+    assert!(before == opening(312, 352));
+}
+
+#[test]
+fn narrow_shop_fits_beyond_a_raised_stoop_without_blocking_the_walk() {
+    for cooked in [false, true] {
+        let mut raw = block(true, 10);
+        let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+        for corner in [1, 2] {
+            let x = at + 24 + corner * 12;
+            raw[x..x + 4].copy_from_slice(&266i32.to_le_bytes());
+        }
+        let mut shop = CAFE;
+        shop[2..5].copy_from_slice(&[35, 66, 50]);
+        install(sff1(raw.clone(), &[STOOP]), cooked);
+        let before = opening(200, 235);
+        let faces = install(sff1(raw, &[STOOP, shop]), cooked);
+        assert!(
+            faces
+                .iter()
+                .any(|f| f.form == 0. && f.x == -49.5 && f.width == 31.)
+        );
+        assert!(
+            faces
+                .iter()
+                .any(|f| f.form == 17. && (f.x + 81.52).abs() < 0.01)
+        );
+        assert!(before == opening(200, 235));
+        assert_eq!(material(kind_single(250, 154, 201)), GLASS);
+        for z in 175..200 {
+            assert_eq!(kind_single(218, 151, z), 0, "blocked at {z}");
+        }
+        assert!(
+            (190..199).any(|z| (150..160).any(|y| material(kind_single(226, y, z)) == STEEL)),
+            "missing handrail"
+        );
+    }
+}
