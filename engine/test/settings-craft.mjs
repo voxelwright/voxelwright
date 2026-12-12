@@ -16,6 +16,7 @@
 //     keep 100px, no hour labels touch and "SF now" fits; on a phone "Hold to reset world" fits its footer key.
 //
 //   node test/settings-craft.mjs
+import { clockFace } from '../page/hw-ui/clock.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -243,6 +244,15 @@ check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, h
   assert.match(rui, /<div class="esc-field esc-tod">[\s\S]*?faderMarks\(0, 24, \[0, 6, 12, 18, 24\], clock\)/)
 })
 
+check('the OLED lights seven distinct segments and the scale ends at 24:00', () => {
+  const digits = Array.from({ length: 10 }, (_, i) => clockFace('00:0' + i))
+  assert.equal(new Set(digits).size, 10)
+  const eight = decodeURIComponent(digits[8])
+  assert.ok(eight.includes('M2 1h9M12 3v7M12 14v7M2 23h9M1 14v7M1 3v7M2 12h9'))
+  const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
+  assert.doesNotMatch(rui.match(/const clock = .*/)[0], /% 1440/)
+})
+
 check('TIME OF DAY reads on a recessed amber OLED (and the world pane\'s first output is still that clock)', () => {
   const oled = one(/^#realm-sky output\.esc-tod-oled$/)
   assert.match(oled, /color:\s*#ffac3d/)
@@ -395,15 +405,16 @@ check('phone aperture: recessed window with machined lips over the scroll, nativ
   assert.match(rui, /<div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"><\/span><\/div>\s*<\/div>\s*<\/div>/)
 })
 
-check('scrollbar maths: thumb in proportion, never under its minimum, at the ends at the ends, and invertible', () => {
+check('scrollbar maths: machined carriage length, never under its minimum, at the ends at the ends, and invertible', () => {
   assert.deepEqual(apertureThumb(0, 400, 400, 300), { size: 300, offset: 0, scrollable: false })
   const top = apertureThumb(0, 1200, 400, 300)
-  assert.equal(top.size, 100)
+  assert.equal(top.size, 44)
+  assert.equal(apertureThumb(0, 3000, 400, 300).size, 40)
   assert.equal(top.offset, 0)
-  assert.equal(apertureThumb(800, 1200, 400, 300).offset, 200)
-  assert.equal(apertureThumb(400, 1200, 400, 300).offset, 100)
+  assert.equal(apertureThumb(800, 1200, 400, 300).offset, 256)
+  assert.equal(apertureThumb(400, 1200, 400, 300).offset, 128)
   assert.equal(apertureThumb(0, 100000, 400, 300).size, 28, 'a long pane keeps a grabbable thumb')
-  assert.equal(apertureThumb(9999, 1200, 400, 300).offset, 200, 'clamped')
+  assert.equal(apertureThumb(9999, 1200, 400, 300).offset, 256, 'clamped')
   for (const top of [0, 123, 400, 800]) assert.ok(Math.abs(apertureScrollFor(apertureThumb(top, 1200, 400, 300).offset, 1200, 400, 300) - top) < 1e-9)
   assert.equal(apertureScrollFor(-50, 1200, 400, 300), 0)
   assert.equal(apertureScrollFor(999, 1200, 400, 300), 800)
@@ -417,22 +428,22 @@ check('scrollbar follows the scroll and drives it: scroll, thumb drag, track pre
   }
   const sev = events()
   const scroller = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400, addEventListener: sev.addEventListener }
-  const track = part(300), thumb = part(100)
+  const track = part(300), thumb = part(44)
   const bar = bindApertureScrollbar({ scroller, track, thumb })
-  assert.equal(track.props.get('--esc-thumb-size'), '100.0px')
+  assert.equal(track.props.get('--esc-thumb-size'), '44.0px')
   assert.equal(track.attrs.get('data-scrollable'), 'true')
   scroller.scrollTop = 400; sev.fire('scroll')
-  assert.equal(track.props.get('--esc-thumb-at'), '100.0px', 'scrolling moves the thumb')
+  assert.equal(track.props.get('--esc-thumb-at'), '128.0px', 'scrolling moves the thumb')
   const pe = (clientY, target = thumb) => ({ clientY, pointerId: 1, target, preventDefault() {} })
-  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(250))
-  assert.equal(scroller.scrollTop, 600, 'dragging the thumb 50px of 200 travel scrolls a quarter of 800')
-  thumb.fire('pointerup', pe(250)); thumb.fire('pointermove', pe(400))
+  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(264))
+  assert.equal(scroller.scrollTop, 600, 'dragging the thumb 64px of 256 travel scrolls a quarter of 800')
+  thumb.fire('pointerup', pe(264)); thumb.fire('pointermove', pe(400))
   assert.equal(scroller.scrollTop, 600, 'a released thumb does not drag')
   track.fire('pointerdown', pe(100 + 300, track))
   assert.equal(scroller.scrollTop, 800, 'pressing the foot of the track goes to the end')
   track.fire('wheel', { deltaY: -120, deltaMode: 0, preventDefault() {} })
   assert.equal(scroller.scrollTop, 680, 'the wheel over the bar scrolls the panes')
-  assert.equal(track.props.get('--esc-thumb-at'), '170.0px')
+  assert.equal(track.props.get('--esc-thumb-at'), '217.6px')
   scroller.scrollHeight = 400; bar.sync()
   assert.equal(track.attrs.get('data-scrollable'), 'false')
 })
@@ -440,12 +451,12 @@ check('scrollbar follows the scroll and drives it: scroll, thumb drag, track pre
 check('scrollbar at a HUD zoom of 1.25: drag, track press and pixel wheel are measured in the element\'s own pixels', () => {
   const part = (h) => Object.assign(events(), { clientHeight: h, style: { setProperty() {} }, setAttribute() {}, setPointerCapture() {}, getBoundingClientRect: () => ({ top: 100 }) })
   const scroller = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400, addEventListener() {} }
-  const track = part(300), thumb = part(100)
+  const track = part(300), thumb = part(44)
   bindApertureScrollbar({ scroller, track, thumb, zoom: () => 1.25 })
   const pe = (clientY, target = thumb) => ({ clientY, pointerId: 1, target, preventDefault() {} })
-  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(262.5))
-  assert.equal(scroller.scrollTop, 200, '62.5 screen px is 50 of the 200 px travel')
-  thumb.fire('pointerup', pe(262.5))
+  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(280))
+  assert.equal(scroller.scrollTop, 200, '80 screen px is 64 of the 256 px travel')
+  thumb.fire('pointerup', pe(280))
   track.fire('pointerdown', pe(100 + 187.5, track))
   assert.equal(scroller.scrollTop, 400, 'a press at the middle of the zoomed track goes to the middle')
   track.fire('wheel', { deltaY: -125, deltaMode: 0, preventDefault() {} })
@@ -648,8 +659,11 @@ check('phone footer: "Hold to reset world" fits its third of the bank in a wide 
   const em = { H: 0.837, o: 0.687, l: 0.343, d: 0.716, ' ': 0.348, t: 0.478, r: 0.493, e: 0.678, s: 0.595, w: 0.924 }
   const width = (s) => [...s].reduce((n, c) => n + (em[c] + 0.01) * font, 0)
   for (const screen of [390, 320]) {
-    // The console is the screen less 16px, then 8px cheeks, 10px plate sides, three seats with 8px gaps, 6px key sides.
-    const room = (screen - 16 - 16 - 20 - 16) / 3 - 12
+    // Leave room for the walnut cheeks, plate and two gaps before
+    // splitting the bank into three equal keys with their own insets.
+    const chassis = Math.min(screen - 16, Math.max(320, .89 * screen))
+    const inset = Math.max(5, Math.min(14, screen * .10 - 26))
+    const room = (chassis - screen * .10 - 2 * inset - 8) / 3 - 8
     const lines = []
     for (const word of wraps ? label.split(' ') : [label]) {
       const joined = lines.length ? `${lines.at(-1)} ${word}` : word

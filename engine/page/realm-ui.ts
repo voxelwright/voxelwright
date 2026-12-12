@@ -5,6 +5,7 @@
 //
 // Plain HTML and Voxelmorphism 2.0 CSS fallback (`.vx-deck`, `.vx-hw-key`) render razor-sharp with zero layout shift
 // when live WebGPU voxels adopt the `.vx-*` hooks (`?kit=plain` keeps it plain).
+import { clockFace } from './hw-ui/clock.ts'
 import { OWN_HOUR, skies, UNSET, WEATHERS, type Weather } from './weather.ts'
 import { modes, MODES, type Mode, type ModesPage } from './modes.ts'
 import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY, type Input } from './input.ts'
@@ -246,7 +247,7 @@ const UPSCALE_TITLES: Record<UpscaleMode, string> = {
 const MANUAL_PRESETS: readonly UpscalePreset[] = ['native', 'quality', 'balanced', 'performance']
 
 const NAMES: Record<Weather, string> = { clear: 'Clear', overcast: 'Overcast', fog: 'Fog', rain: 'Rain' }
-const clock = (h: number) => { const m = Math.round(h * 60) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
+const clock = (h: number) => { const m = Math.round(h * 60); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}` }
 
 type TabId = SettingsTabId
 const TABS = SETTINGS_TABS
@@ -1581,7 +1582,7 @@ export function realmControls(page: RealmPage) {
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <div class="esc-backdrop" aria-hidden="true" hidden></div>
-    <section class="vx-deck sky" id="realm-sky" data-vx-hw="panel" role="dialog" aria-modal="false" aria-label="Settings console">
+    <section class="vx-deck sky" id="realm-sky" data-vx-hw="panel" data-vx-rails role="dialog" aria-modal="false" aria-label="Settings console">
       <i class="vx-screw tl" aria-hidden="true"></i>
       <i class="vx-screw tr" aria-hidden="true"></i>
       <i class="vx-screw bl" aria-hidden="true"></i>
@@ -1595,7 +1596,7 @@ export function realmControls(page: RealmPage) {
         </div>
 
         <div class="esc-body">
-          <div class="esc-rail" data-vx-hw="cavity" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          <div class="esc-rail" data-vx-hw="cavity" data-vx-mounted role="tablist" aria-label="Settings categories" aria-orientation="vertical">
             ${TABS.map((t, idx) => tabKeyMarkup(t, idx === 0)).join('')}
           </div>
 
@@ -1881,7 +1882,7 @@ export function realmControls(page: RealmPage) {
               <button class="vx-hw-key esc-util sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
               ${page.recovery ? '<button class="vx-hw-key esc-util esc-unstuck" type="button" hidden title="Free yourself when stuck">Unstuck</button>' : ''}
               <button class="vx-hw-key vx-hold esc-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="reset-lbl">Hold to reset world</span><span class="esc-hold-bar" aria-hidden="true"><span class="vx-hold-fill"></span></span></button>
-              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" data-vx-color="#ff4f24" aria-keyshortcuts="Escape" title="Resume play (Esc)">Resume</button>
+              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" aria-keyshortcuts="Escape" title="Resume play (Esc)">Resume</button>
             </div>
           </div>
         </div>
@@ -3036,7 +3037,11 @@ export function realmControls(page: RealmPage) {
       syncSliderVisual(hourIn)
     }
     const said = clock(Number(hourIn.value))
-    if (hourOut.value !== said) hourOut.value = said
+    if (hourOut.value !== said || hourOut.dataset.time !== said) {
+      hourOut.value = said
+      hourOut.dataset.time = said
+      hourOut.style.setProperty('--clock-digits', clockFace(said))
+    }
     if (sky.weather !== shownWeather) { shownWeather = sky.weather; for (const w of weathers) w.checked = w.value === sky.weather }
     const t = page.tool()
     if (t !== shownTool) { shownTool = t; tools.forEach((el, i) => { el.checked = i === t }) }

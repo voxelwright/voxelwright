@@ -34,6 +34,18 @@ export const HW_FLAG = Object.freeze({
   spectrum: 16,
   /** Annular metal bezel of a round gauge. */
   ring: 32,
+  /** A bank screwed to the case, with a countersink at every corner. */
+  mounted: 64,
+  /** Panel with full-depth removable side rails. */
+  rails: 128,
+  /** Key has a measured light guide. Its centre is in state.xw. */
+  emitter: 256,
+  /** The light guide runs along Y, perpendicular to a horizontal slot. */
+  upright: 512,
+  /** Octagonal eight-bay selector, value 0 or the selected number / 8. */
+  wheel: 1024,
+  /** One-piece cover without contrasting trim. */
+  flush: 2048,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */
@@ -59,6 +71,8 @@ export interface HwPrimitive {
   value?: number
   /** LED drive, 0 (dark, the groove still milled) to 1. */
   led?: number
+  /** Local Y of the key's light guide, as a fraction of its height. */
+  emitterY?: number
   /** Linear-light colour of a paint chip or an LED override. */
   color?: readonly [number, number, number]
   finish?: HwFinish
@@ -129,7 +143,7 @@ export function packPrimitives(
     f32[o + 8] = clamp01(p.value)
     f32[o + 9] = clamp01(p.led)
     f32[o + 10] = scale
-    f32[o + 11] = 0
+    f32[o + 11] = clamp01(p.emitterY)
     const c = p.color
     if (c && c.every(Number.isFinite)) {
       f32[o + 12] = Math.max(0, c[0]); f32[o + 13] = Math.max(0, c[1]); f32[o + 14] = Math.max(0, c[2]); f32[o + 15] = 1

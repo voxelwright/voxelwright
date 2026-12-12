@@ -60,8 +60,8 @@ function faders() {
 }
 function telemetry() {
   return `<div class="ui-telemetry">
-    <div class="ui-health" aria-label="Health" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="8">
-     ${Array.from({ length: 10 }, (_, i) => `<i class="vx-craft-led" data-vx-color="#38DB92" data-vx-led="${i < 8 ? 'on' : 'off'}" aria-hidden="true"></i>`).join('')}</div>
+    <div class="ui-health" data-vx-hw="aperture" aria-label="Health" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="8">
+     ${Array.from({ length: 10 }, (_, i) => `<i class="vx-craft-led" data-vx-hw="groove-led" data-vx-color="#38DB92" data-vx-led="${i < 8 ? 'on' : 'off'}" aria-hidden="true"></i>`).join('')}</div>
     <div class="ui-wanted" role="group" aria-label="Wanted level">${Array.from({ length: 5 }, (_, i) => `<button type="button" data-star="${i + 1}" aria-label="Wanted level ${i + 1}" aria-pressed="${i < 3}"><span aria-hidden="true">★</span></button>`).join('')}</div>
     <div class="ui-minimap" data-map role="region" aria-label="San Francisco minimap">
       <canvas data-map-lite aria-hidden="true"></canvas><canvas data-map-gpu aria-hidden="true" hidden></canvas>

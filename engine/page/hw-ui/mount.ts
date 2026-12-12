@@ -97,7 +97,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
     return report ?? settings ?? wheel
   }
-  function modalTarget(modal: Element | null | undefined, encoder: GPUCommandEncoder, width: number, height: number) {
+  function modalTarget(modal: Element | null | undefined, width: number, height: number) {
     const doc = canvas.ownerDocument
     const report = modal?.matches('[data-panel="feedback"]')
     const parent = report ? modal : modal?.parentElement
@@ -117,9 +117,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     }
     if (overlay.width !== width) overlay.width = width
     if (overlay.height !== height) overlay.height = height
-    const view = context!.getCurrentTexture().createView()
-    encoder.beginRenderPass({ colorAttachments: [{ view, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] }).end()
-    return view
+    return context!.getCurrentTexture().createView()
   }
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }
@@ -147,11 +145,12 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
           if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
         }
         renderer.setPrimitives(list)
-        const layer = modalTarget(modal, encoder, targetSize[0], targetSize[1])
+        const layer = modalTarget(modal, targetSize[0], targetSize[1])
         const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
-          time: (now - started) / 1000, exposure, scale: adapter.scale(),
+          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer,
         })
-        if (drew || layer) device.queue.submit([encoder.finish()])
+        if (drew) device.queue.submit([encoder.finish()])
+        else overlay?.remove()
         adapter.setActive(drew)
       } catch (e) {
         fail(e)

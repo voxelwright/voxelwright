@@ -339,6 +339,22 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
+/* One continuous housing under the map and its street header. On a
+   desktop the header extends above the map. On touch it sits inside.
+   Only this backing participates in the hardware pass. The cartography,
+   directions and hit target keep their own resolution and behaviour. */
+#minimap .mm-housing { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
+@media (pointer: fine) {
+  html.mm-headed:not(.first):not(.scoped) #minimap .mm-housing { top: calc(-1 * var(--mm-head-h)); }
+}
+#minimap:has(> .mm-housing[data-vx-gpu]),
+#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head {
+  background: transparent !important; box-shadow: none !important;
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+#minimap:has(> .mm-housing[data-vx-gpu])::before { content: none !important; }
+html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { color: #2a2824; }
+
 /* ── The header bar (#1329): the same smoked, bolted chassis carried up over the map. It says the street in general
    and its neighbourhood, or, driving a route with the next turn under 500 ft, the turn, its distance and a mint-teal
    arrow. On touch the header shares the existing map footprint. ── */
@@ -2284,6 +2300,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   mmRoot.setAttribute('aria-label', 'Open interactive map (M)')
   mmRoot.hidden = true
   mmRoot.innerHTML = /* html */ `
+    <i class="mm-housing" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-depth="3" data-vx-flush aria-hidden="true"></i>
     <i class="mm-screw tl" aria-hidden="true"></i>
     <i class="mm-screw tr" aria-hidden="true"></i>
     <i class="mm-screw bl" aria-hidden="true"></i>

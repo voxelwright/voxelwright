@@ -95,11 +95,11 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     }
     const surface = context.getCurrentTexture().createView()
     const cmd = device.createCommandEncoder()
-    cmd.beginRenderPass({ colorAttachments: [{ view: surface, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] }).end()
     const parts = chrome.sync()
     for (const part of parts) if (part.kind === 'touchGlass' && !part.color && tint) part.color = tint
     renderer.setPrimitives(parts)
-    const drew = renderer.encode(cmd, { color: sceneView, size: [w, h] }, surface, target, { exposure: 1, scale: chrome.scale(), time: performance.now() / 1000 })
+    const drew = renderer.encode(cmd, { color: sceneView, size: [w, h] }, surface, target, { clear: true, exposure: 1, scale: chrome.scale(), time: performance.now() / 1000 })
+    if (!drew) cmd.beginRenderPass({ colorAttachments: [{ view: surface, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] }).end()
     device.queue.submit([cmd.finish()])
     chrome.setActive(drew)
   }

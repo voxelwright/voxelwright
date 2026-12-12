@@ -521,13 +521,13 @@ try {
   // Backdrop click keeps draft text for the next F8 open (#384), then Send clears it
   await page.keyboard.press('F8')
   await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
-  await page.locator('[data-panel="feedback"] input.fb-text').fill('Draft preserved across backdrop click')
+  await page.locator('[data-panel="feedback"] textarea.fb-text').fill('Draft preserved across backdrop click')
   await page.locator('[data-panel="feedback"]').click({ position: { x: 4, y: 4 } })
   await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 5000 })
 
   await page.keyboard.press('F8')
   await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
-  const draftRestored = await page.locator('[data-panel="feedback"] input.fb-text').inputValue()
+  const draftRestored = await page.locator('[data-panel="feedback"] textarea.fb-text').inputValue()
   check(draftRestored === 'Draft preserved across backdrop click', `feedback modal keeps draft text after backdrop close ("${draftRestored}")`)
   await page.waitForFunction(() => {
     const img = document.querySelector('[data-panel="feedback"] .fb-shot')
@@ -541,7 +541,7 @@ try {
   await shotWrapLoc.click({ position: { x: Math.round(wrapBox.width * 0.52), y: Math.round(wrapBox.height * 0.48) } })
   await page.waitForSelector('[data-panel="feedback"] .fb-pin:not([hidden])', { timeout: 3000 })
   await page.locator('[data-panel="feedback"] .fb-cats button').first().click()
-  await page.locator('[data-panel="feedback"] input.fb-text').fill('Automated UI test: this wall looks off')
+  await page.locator('[data-panel="feedback"] textarea.fb-text').fill('Automated UI test: this wall looks off')
   await page.locator('[data-panel="feedback"] button.go').click()
   await page.waitForFunction(() => document.querySelector('[data-panel="feedback"]')?.hasAttribute('hidden'), null, { timeout: 8000 })
   check(true, 'F8 feedback modal submitted to /api/feedback and closed cleanly')
@@ -579,7 +579,7 @@ try {
   })
   await page.waitForSelector('[data-panel="feedback"]:not([hidden])', { timeout: 5000 })
   const offlineDialog = await page.evaluate(async () => {
-    const text = document.querySelector('[data-panel="feedback"] input.fb-text')?.value ?? ''
+    const text = document.querySelector('[data-panel="feedback"] textarea.fb-text')?.value ?? ''
     const dlVisible = !document.querySelector('[data-panel="feedback"] .fb-row button')?.hasAttribute('hidden')
     const queued = await globalThis.engine.recorder.pendingFeedbackCount()
     return { text, dlVisible, queued }

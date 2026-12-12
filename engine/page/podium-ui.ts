@@ -1018,6 +1018,30 @@ ${paintPickerCss('#podium-panel')}
     border-radius: 0 4px 4px 0;
   }
 }
+/* The floating desk leaves the showroom visible on both sides. Keep
+   fitStage's measured inset in sync with the edge of the camera bank. */
+@media (min-width: 1200px) and (min-height: 690px) {
+  body:has(#podium-panel:not([hidden])) {
+    --pod-margin: max(5.2vw, env(safe-area-inset-right, 0px));
+    --pod-base: max(5.5dvh, env(safe-area-inset-bottom, 0px));
+  }
+  #podium-panel { inline-size: clamp(302px, 22.4vw, 410px); right: var(--pod-margin); bottom: var(--pod-base); }
+  #podium-panel > .pod-inner { padding-inline: clamp(15px, 1.32vw, 24px); }
+  body:has(#podium-panel:not([hidden])) #podium-cheeks .cheek-r {
+    right: calc(var(--pod-margin) - 5px); bottom: var(--pod-base);
+  }
+  body:has(#podium-panel:not([hidden])) #podium-name {
+    left: 6.5vw; bottom: calc(var(--pod-base) + 1.9dvh);
+  }
+  body:has(#podium-panel:not([hidden])) #podium-cams {
+    left: auto; right: calc(var(--podium-rail) + 1vw); bottom: calc(var(--pod-base) + 1.9dvh);
+    transform: none; padding: 7px;
+  }
+  #podium-cams .vx-hw-key { min-block-size: 40px; padding-inline: clamp(11px, 1.08vw, 22px); font-size: 11px; }
+  #podium-name .podium-badge-plate { padding: 11px 15px; }
+  #podium-name .podium-badge-tag { font-size: 15px; }
+  #podium-panel .fld-lbl { font-weight: 500; letter-spacing: .065em; }
+}
 /* Milled vertical fader scrollbar (shown on the phone sheet only) */
 #podium-panel .pod-vscroll {
   position: absolute;

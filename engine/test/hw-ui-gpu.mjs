@@ -219,7 +219,7 @@ console.log('hw-ui-gpu: WGSL')
 
 await check('no discard, no reserved words, single display transform', () => {
   for (const src of [UI, UI_ENGINE, DOWN_WGSL]) assert.doesNotMatch(src, /\bdiscard\b/)
-  const reserved = ['pass', 'from', 'sample', 'filter', 'half', 'far', 'patch', 'cast', 'meta', 'target', 'active', 'smooth', 'set', 'type', 'self', 'module', 'layout', 'shared', 'common', 'precision', 'resource']
+  const reserved = ['pass', 'from', 'sample', 'filter', 'half', 'far', 'patch', 'cast', 'meta', 'target', 'active', 'ref', 'smooth', 'set', 'type', 'self', 'module', 'layout', 'shared', 'common', 'precision', 'resource']
   const names = [...UI.matchAll(/\b(?:let|var|fn|const|override)\s+(\w+)/g), ...UI.matchAll(/^\s*(\w+)\s*:\s*\w+/gm), ...UI.matchAll(/\(\s*(\w+)\s*:|,\s*(\w+)\s*:/g)]
     .flatMap(m => m.slice(1)).filter(Boolean)
   for (const n of names) assert.ok(!reserved.includes(n), `reserved name ${n}`)
@@ -372,18 +372,22 @@ await check('a dark scene keeps the studio light: Vermilion stays vivid, resin k
   // Scattered light still reaches the eye with no transmission. In direct
   // sunlight the smoked backing holds the contrast behind the legends.
   assert.match(wgslFn('shadePanel'), /through \+= body \* mix\(1\.0, [^;]*sunlight\)/)
-  assert.match(wgslFn('shadeKeycap'), /gl\.col \* 0\.12 \+ body/)
+  const gain = Number(/gl\.col \* [\d.]+ \+ body \* ([\d.]+)/.exec(wgslFn('shadeKeycap'))?.[1])
+  const resin = hexToLinear(KEYCAPS['frosted-jade'].cap)
+  assert.ok(srgb(aces(lit(resin[1]) * scatter * gain)) > 0.3, 'the frosted Jade key keeps its colour in shadow')
   // Bevels separate: the cap's top edge and every dielectric catch the key's highlight, which needs no probe.
   assert.match(wgslFn('shadeKeycap'), /rim \* \(0\.25 \+ 0\.75 \* facing\)/)
   assert.match(wgslFn('litDielectric'), /keySpec\(n, rough/)
   assert.match(wgslFn('shadeChip'), /keySpec\(n, max\(rough/, 'paint chips carry the clear coat highlight')
 })
 
-await check('an OFF toggle shows nothing of the scene: studio-lit opaque metal, a dark bezel, a bat inside its collar', () => {
+await check('an OFF toggle keeps its dark bezel separate from the reflective handle inside its collar', () => {
   // Wave 7D: FREE CAM (aria-checked="false") over a neon tube mirrored the tube in its ring and bat and read as ON;
   // its bat ran 1.5R out of a collar the CSS keeps it inside.
   const fn = wgslFn('shadeToggle')
-  for (const probe of ['envSpec(', 'litMetal(', 'sceneAt(', 'pyrAt(', 'glass(']) assert.ok(!fn.includes(probe), `shadeToggle reads no scene (${probe})`)
+  const collar = fn.slice(0, fn.indexOf('let batSd'))
+  for (const probe of ['envSpec(', 'litMetal(', 'sceneAt(', 'pyrAt(', 'glass(']) assert.ok(!collar.includes(probe), `the collar cannot reflect a lamp (${probe})`)
+  assert.match(fn, /if \(batSd < 0\.5\) \{[^}]*envSpec\(p\.px, bn/, 'only the raised handle reflects the scene')
   assert.ok(!wgslFn('litStudioMetal').includes('envSpec('), 'the studio metal has no probe')
   assert.match(fn, /select\(ringOff, ringOn, on\)/, 'the bezel is dark OFF and emerald only ON')
   assert.match(fn, /o\.glow = [^;]*select\(0\.0, 1\.0, on\)/, 'no halo OFF')

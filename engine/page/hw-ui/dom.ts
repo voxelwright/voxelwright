@@ -211,6 +211,7 @@ interface Part {
   clips: Element[]
   radius: number
   ring: boolean
+  emitter: Element | null
   chamfer: number
   depth: number | undefined
   color: [number, number, number] | null
@@ -331,7 +332,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
 
   const colorOf = (el: Element, kind: HwKind, style: CSSStyleDeclaration | null) => {
     const zone = el.hasAttribute('data-vx-zone') ? style?.getPropertyValue('--vx-craft-light') : null
-    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color')) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
+    const touch = kind === 'touchGlass' ? el.parentElement?.getAttribute('data-act') ?? el.getAttribute('data-touch') : null
+    const accent = touch === 'gas' ? '#2ee578' : touch === 'brake' || touch === 'radio' ? '#ff4726' : touch === 'boost' ? '#4be8ff' : null
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent) ?? (kind === 'paintChip' ? chipColor(el, style) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }
@@ -365,8 +368,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
           clips,
           radius: num(style?.borderTopLeftRadius),
           ring: el.hasAttribute('data-vx-ring'),
+          emitter: kind === 'keycap' ? el.querySelector('[data-vx-hw="groove-led"], .vx-craft-led, .vx-groove, .led') : null,
           // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
-          chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue('--_c')),
+          chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
           depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
           color: colorOf(el, kind, style),
           finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
@@ -443,6 +447,21 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
           | (part.ring ? HW_FLAG.ring : 0)
           | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
+        if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+        if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
+        if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted
+        if (part.el.hasAttribute('data-vx-rails')) p.flags |= HW_FLAG.rails
+        // A lamp may move to the bottom of the same key on a phone. Measure
+        // its actual local position before shading the walls of its socket.
+        p.emitterY = 0
+        if (part.emitter && p.led > 0) {
+          const lamp = part.emitter.getBoundingClientRect()
+          if (lamp.width && lamp.height) {
+            p.flags |= HW_FLAG.emitter | (lamp.height > lamp.width ? HW_FLAG.upright : 0)
+            p.value = (lamp.x + lamp.width * 0.5 - r.x) / r.width
+            p.emitterY = (lamp.y + lamp.height * 0.5 - r.y) / r.height
+          }
+        }
         p.clip = clip
         out.push(p)
       }

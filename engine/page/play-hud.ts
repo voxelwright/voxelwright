@@ -1155,7 +1155,7 @@ html .hud-lens { display: none; }
   :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
   :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
   html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
-  html[data-hud] .ph-trig-badge { z-index: 2; }
+  html[data-hud] .ph-trig-badge { z-index: 2; pointer-events: none; background: #e63116; color: white; }
   html[data-hud] .hud-lens {
     --c: var(--lens-c);
     --r: var(--lens-rim);
@@ -1259,15 +1259,37 @@ html .hud-lens { display: none; }
   html:not(.first)[data-hud].driving #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ── Driving (refs 54, 55): the rail in the top right ──
-     Upright, two rows right of the tachometer: Exit, Phone, Settings over Horn, Radio, Camera (four in a row do not
-     fit beside the minimap and the dial at 44 px each on a 390 px screen); Repair under them while damaged. On its
-     side one row of six: Horn, Radio, Camera, Exit, Phone, Settings, and Repair under its end. */
+     A narrow screen uses two rows of three. At 375px and up the lower row fits four
+     full 44px targets next to the dial. Landscape keeps the six keys on one row. */
   html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 52px); right: var(--m-right); gap: 8px; }
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
   /* (After the line above, which weighs the same: placed first, Exit stayed in the row and stood on Horn.) */
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
+  @media (orientation: portrait) {
+    /* The station notice is itself a link to the library. Keep it below
+       both rows so tapping then holding Radio reaches the same control. */
+    html[data-hud].driving:not(.first) [data-panel="radio-toast"] { top: calc(var(--m-top) + 104px); }
+    html[data-hud].driving:has(.drive-util [data-act="repair"]:not([hidden])) [data-panel="radio-toast"] { top: calc(var(--m-top) + 156px); }
+  }
+  @media (orientation: portrait) and (min-width: 375px) {
+    html[data-hud].driving {
+      --m-left: calc(env(safe-area-inset-left, 0px) + 8px);
+      --m-map-w: clamp(90px, calc(100vw - 292px), 124px);
+      --m-map-h: calc(var(--m-map-w) / 2);
+    }
+    html[data-hud].driving [data-panel="drive-hud"] {
+      left: calc(var(--m-left) + var(--m-map-w) + 5px);
+      --dh-size: clamp(76px, calc(100vw - 314px), 86px);
+    }
+    html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 46px); gap: 0; }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: relative; top: auto; right: auto; }
+    html[data-hud].driving .ph-trig-badge { top: 0; right: 0; }
+    html[data-hud].driving :is(.drive-util .vx-button, .ph-trig, #realm .fold) > .hud-lens {
+      inset: 4px; --lens-c: 10px;
+    }
+  }
   @media (orientation: landscape) {
     html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw, 284px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
@@ -1295,10 +1317,20 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .ic-brake .cal { stroke: var(--vx-vermilion, #ff4f24); }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] { --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.62); color: #4be8ff; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] > .hud-lens { --r: rgb(75 232 255 / 0.78); --rl: rgb(75 232 255 / 0.34); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .vx-label { flex-direction: row; gap: 8px; }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .hud-lbl { font: 700 15px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster :is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font: 700 11px/1 var(--hud-font); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .vx-label { justify-content: flex-end; block-size: 100%; padding-block-end: 14px; gap: 10px; box-sizing: border-box; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .hud-lbl { font: 700 14px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
+  /* The kit can wrap a key's legend after first paint. Keep the icon and
+     text on the same axis before and after that handover. */
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="brake"], [data-act="drift"], [data-act="gas"]) {
+    flex-direction: column; gap: 4px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] :is(.vx-label, .hud-ic) { flex-shrink: 0; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] .hud-ic { inline-size: 37px; block-size: 43px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"],
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .vx-label {
+    flex-direction: row; gap: 8px; color: #6ceaff;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font-size: 11px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="left"], [data-act="right"]) .hud-ic { inline-size: 36px; block-size: 36px; }
 }
 /* ── Quick World & Sandbox Menu (KeyK / D-pad ->): zero HUD clutter at rest, slim top-left hardware plate when open ── */
 html.quick-menu-open #over > #cues,
@@ -2070,9 +2102,11 @@ export function playHud(o: {
       if (!lens.hasAttribute('data-vx-gpu-ready')) {
         lens.setAttribute('data-vx-surface', 'hardware')
         lens.setAttribute('data-vx-hw', 'touch-glass')
-        lens.setAttribute('data-vx-chamfer', '10')
         lens.setAttribute('data-vx-gpu-ready', '')
-        if (el.classList.contains('shoot')) lens.setAttribute('data-vx-color', '#ff4726')
+        if (el.classList.contains('shoot')) {
+          lens.setAttribute('data-vx-kind', 'main')
+          lens.setAttribute('data-vx-color', '#ff4726')
+        }
       }
       if (el.firstElementChild !== lens) el.prepend(lens)
     }

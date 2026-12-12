@@ -38,9 +38,13 @@ const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vws-key
   <kbd aria-hidden="true">${shortcut.toUpperCase()}</kbd><span class="vx-label"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></a>`
 
 function audioPreview() {
-  const bars = Array.from({ length: 91 }, (_, i) => {
-    const height = 1 + (1 + Math.sin(i * .61)) * (4 + 23 * Math.sin(i * .123) ** 8) * Math.abs(Math.cos(i * 1.33))
-    return `M${i * 3 + 2} ${(40 - height).toFixed(1)}v${(height * 2).toFixed(1)}`
+  // A continuous fast trace inside the slower envelope, like the workbench's meter.
+  const bars = Array.from({ length: 274 }, (_, x) => {
+    const swell = (at, width) => Math.exp(-(((x - at) / width) ** 2))
+    const envelope = 2 + 33 * swell(39, 16) + 16 * swell(85, 17) + 28 * swell(134, 23) +
+      9 * swell(172, 13) + 23 * swell(208, 18) + 13 * swell(248, 8)
+    const height = envelope * (.18 + .82 * Math.abs(Math.cos(x * 1.33) * Math.sin(x * .57)))
+    return `M${x} ${(40 - height).toFixed(1)}v${(height * 2).toFixed(1)}`
   }).join('')
   return `<svg class="audio-wave" viewBox="0 0 274 80" preserveAspectRatio="none" aria-hidden="true"><path d="${bars}"/></svg>
     <div class="vws-scale" aria-hidden="true"><span>−24</span><span>−18</span><span>−12</span><span>−6</span><span>0 dB</span></div>`
@@ -50,8 +54,8 @@ function finishPreview() {
   const traces = scopePaths(1, 46, 0).map(d => `<path d="${d}"/>`).join('')
   const samples = finishes.map(([id, label]) => `<div><span class="socket"><i data-sample="${id}"></i></span><span>${label}</span></div>`).join('')
   return `<div class="vws-signal" data-vx-surface="software" aria-hidden="true"><strong>Signal Desk</strong><div class="vws-instrument">
-    <svg class="vx-craft-display" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vx-craft-knob"></span></div>
-    <div class="vx-craft-range"><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></div>
+    <svg class="vx-craft-display" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vws-mini-dial"></span></div>
+    <span class="vws-mini-track"></span>
     <div class="vws-samples">${samples}</div></div>`
 }
 
@@ -68,7 +72,7 @@ export function landingHtml(kitCss) {
 <link rel="stylesheet" data-studio-style href="${escape(kitCss)}"><link rel="stylesheet" data-studio-style href="${STUDIO_PREFIX}/hardware.css">
 <link rel="stylesheet" data-studio-style href="${hubPath}/deck.css">
 <meta name="studio-entry" data-studio-entry content="${hubPath}/deck.js"><script type="module" src="${STUDIO_PREFIX}/navigation.js"></script>
-</head><body class="vws" data-studio-page="hub" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate">
+</head><body class="vws" data-studio-page="hub" data-vx-surface="hardware" data-vx-look="lit"><div class="vws-mat vx-craft-mat"><div class="vws-deck"><div class="vws-face vx-craft-plate" data-vx-flush>
   <header class="vws-head"><div class="vws-brand"><span class="vws-oled"><img src="./icons/icon-192.png" width="34" height="34" alt=""></span><h1>Studio</h1></div>
   <div class="vws-controls">${pushbutton('gpu', 'WebGPU')}${pushbutton('audio', 'Audio')}
     <label class="vws-dial"><span class="vx-craft-range vx-craft-dial">
@@ -140,13 +144,13 @@ export const hubStyle = `
   box-shadow: inset 0 2px 4px #000a, 0 1px var(--vx-craft-bevel);
 }
 .vws-lens::before {
-  content: ''; width: 71%; aspect-ratio: 1; border-radius: inherit;
+  content: ''; width: 61%; aspect-ratio: 1; border-radius: inherit;
   background: radial-gradient(circle at 42% 35%, #53615b, #313b35 55%, #171e1a 78%);
   box-shadow: inset 0 1px 2px #fff4, 0 1px 3px #000; transition: transform 120ms ease-out;
 }
 .vws-toggle[aria-pressed="true"] .vws-lens::before {
   background: radial-gradient(circle at 45% 42%, #e0fff2 15%, #a7e3c9 56%, #4c9b7d 80%);
-  box-shadow: inset 0 1px 4px #fff9, 0 0 9px #57db9d8f; transform: scale(.93);
+  box-shadow: inset 0 1px 4px #fff9, 0 0 12px 2px #57db9d70;
 }
 .vws-toggle:active:not(:disabled) .vws-lens::before { transform: scale(.86); }
 .vws .vws-dial .vx-craft-range { min-block-size: 44px; min-inline-size: 44px; }
@@ -176,13 +180,13 @@ export const hubStyle = `
 .vws-beacon::before { content: ''; position: absolute; inset: -5px; border: 1px solid #ff7456; border-radius: 50%; animation: vws-pulse 2.3s ease-out infinite; }
 @keyframes vws-pulse { 0% { scale: .8; opacity: .95; } 75%, 100% { scale: 2.65; opacity: 0; } }
 .vws-coordinates { translate: 0 -50%; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 2px;
-  padding: 2px 4px; background: #11181df2; color: #ffa786; font: 600 clamp(.55rem, .85vw, .75rem)/1.3 ui-monospace, monospace; text-transform: uppercase; }
+  padding: 2px 4px; background: #0c1920b3; color: #ff9167; font: 540 clamp(.55rem, .85vw, .75rem)/1.3 ui-monospace, monospace; text-transform: uppercase; }
 .vws-coordinates[data-left] { translate: -100% -50%; }
 .vws-map-status:not(:empty) { position: absolute; inset: 10% 10% auto; text-align: center; color: #dfebef; }
 .vws-hero-controls { position: absolute; inset: auto 0 0; z-index: 3; pointer-events: none; display: grid; align-items: end;
   grid-template-columns: minmax(0, 1fr) minmax(140px, 15%); gap: 12px; padding: 13px 16px; }
 .vws-hero-controls .vws-cavity { pointer-events: auto; position: relative; isolation: isolate; }
-.vws-world img { display: block; width: min(100%, 350px); height: auto; }
+.vws-world img { display: block; width: min(100%, 330px); height: auto; }
 .vws-world p { color: #f0f2f3; font: 400 clamp(.8rem, 1vw, 1rem)/1.28 system-ui, sans-serif; }
 .vws-bays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(9px, 1.6vw, 25px); }
 .vws-bay {
@@ -205,9 +209,29 @@ export const hubStyle = `
 .vws-signal > strong { font-weight: 500; }
 .vws-instrument { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; align-items: center; }
 .vws-instrument svg { display: block; width: 100%; height: 100%; min-height: 0; fill: none; stroke: #70d2e0; stroke-width: .8; }
-.vws-instrument .vx-craft-knob { inline-size: clamp(12px, 1.5vw, 24px); }
-.vws .vws-signal .vx-craft-range { min-block-size: 8px; --vx-craft-thumb: 8px; --vx-craft-position: .46; }
-.vws .vws-signal .vx-craft-track { block-size: 4px; }
+/* The miniature sits inside a smoked window above the GPU. It is a
+   picture, so the interactive dial and fader selectors skip it. */
+.vws-instrument { min-height: 0; gap: 8%; padding-inline: 2%; }
+.vws-instrument svg {
+  background: radial-gradient(ellipse at 48% 45%, #20404f, #0c181f 68%);
+  border-radius: 3px; box-shadow: inset 0 2px 3px #000c, 0 1px #fff2;
+}
+.vws-instrument .vws-mini-dial {
+  display: block; inline-size: clamp(12px, 1.5vw, 24px); aspect-ratio: 1; border-radius: 50%;
+  background: conic-gradient(from -50deg,#6f5235,#ead8ac,#886337,#fbe6b2,#6f5235);
+  box-shadow: 0 0 0 2px #0a0c0e, inset 0 -2px #0006, 0 3px 3px #000b;
+}
+.vws-mini-track {
+  position: relative; display: block; margin: 3px 2%; height: 4px; border-radius: 2px;
+  background: linear-gradient(90deg, #76cdda 0 46%, #08090a 46%);
+  box-shadow: inset 0 1px 1px #000a, 0 1px #fff2;
+}
+.vws-mini-track::after {
+  content: ''; position: absolute; top: -3px; left: 45%; height: 10px; width: 7px;
+  background: linear-gradient(90deg,#676667,#e4ded0 40%,#6c6964); box-shadow: 1px 2px 2px #0009;
+}
+.vws-audio .audio-wave { stroke-width: 1; stroke: #5fb8cd; filter: drop-shadow(0 0 3px #41b5cd85); }
+.vws-podium img { transform: scaleX(-1); }
 .vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
 .vws .vws-samples .socket { height: clamp(14px, 2.15vw, 29px); padding: 2px; border-radius: 4px; }
 .vws-samples span + span { display: none; margin-top: 3px; }
@@ -219,14 +243,14 @@ export const hubStyle = `
 .vws-finish .vws-cavity { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
 .vws .vws-key { --vx: 3px; --_on: #fff7ef; --vws-key-face: var(--vx-craft-cap); --vws-key-skirt: #131416;
   display: grid; place-items: center; position: relative; text-decoration: none; cursor: pointer;
-  width: 100%; min-inline-size: 0; min-block-size: 44px; padding: 3px 7px 5px; border-radius: 4px; font: 640 clamp(.73rem, 1.2vw, 1rem)/1.08 system-ui,sans-serif;
+  width: 100%; min-inline-size: 0; min-block-size: 44px; padding: 3px 7px 5px; border-radius: 4px; font: 550 clamp(.73rem, 1.1vw, .94rem)/1.08 system-ui,sans-serif;
   white-space: normal; text-align: center; color: var(--vx-craft-cap-ink); }
 .vws .vws-key[data-vx-kind="main"] { --vws-key-face: linear-gradient(164deg,#ff8268,var(--vws-vermilion) 32%,#c72d14 98%); --vws-key-skirt: #741b0d; color: #fff7ef; font-size: 1.06rem; }
 .vws .vws-key:not([data-vx-live]) { background: var(--vws-key-face); box-shadow: inset 0 1px #ffffff58, inset 1px 0 #fff2, inset -2px -5px var(--vws-key-skirt); transform: none; }
 .vws .vws-key:not([data-vx-live])::before { content: none; }
 .vws .vws-key:not([data-vx-live]):active { transform: translateY(2px); }
 .vws .vws-key .vx-label { margin: 0; max-width: 100%; }
-.vws-key kbd { position: absolute; z-index: 2; inset: 5px auto auto 6px; font: 600 .65rem/1 ui-monospace, monospace; color: #fff7efaa; text-shadow: 0 1px #000b; pointer-events: none; }
+.vws-key kbd { position: absolute; z-index: 2; inset: 5px auto auto 6px; font: 550 .72rem/1 ui-monospace, monospace; color: #fff7efaa; text-shadow: 0 1px #000b; pointer-events: none; }
 .vws-bezel { display: flex; justify-content: end; padding: 8px var(--vws-gutter) 16px; }
 .vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 8%, #080809); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 650 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
 .vws-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -442,12 +466,12 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
   const pointers = new Map()
   const span = () => zoom * (viewport.classList?.contains('ui-minimap') ? 380 :
-    Math.max(1730, 6600 * viewport.clientHeight / viewport.clientWidth))
+    Math.max(2140, 6600 * viewport.clientHeight / viewport.clientWidth))
   function queueDraw() { if (!signal?.aborted) drawRequest ??= win.requestAnimationFrame(draw) }
   function recenter() {
     zoom = 1
     cx = anchor.x - span() * viewport.clientWidth / viewport.clientHeight * (viewport.classList?.contains('ui-minimap') ? 0 : .24)
-    cz = anchor.z - span() * .24
+    cz = anchor.z - span() * (viewport.clientWidth > 3 * viewport.clientHeight ? .18 : .24)
     queueDraw()
   }
   function readPosition() {

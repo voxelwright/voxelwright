@@ -9,7 +9,7 @@
 //     Reload only while armed), the get-in lens only beside a car; Radio (a waveform that moves only while music
 //     plays), Phone and Settings in one row at the top right, the weapon strip under them while armed and the stars
 //     under that; the shooter's other read-out, which stood under the arrival banner on a phone on its side, is gone.
-//   - Driving: the rail in two rows upright (Exit, Phone, Settings over Horn, Radio, Camera) and one row of six on its
+//   - Driving: the rail in two rows upright (Phone and Settings over Horn, Radio, Camera and Exit) and one row of six on its
 //     side; the round tachometer docked just right of the 2:1 minimap; Exit is the door and arrow, Radio the waveform.
 //   - Nothing meets anything (the flight recorder's own overlap test), every key is 44 px or more, all inside the safe
 //     area.
@@ -347,13 +347,31 @@ try {
     if (rail.every(Boolean)) {
       const [horn, radio, cam, leave, phone, gear] = rail
       const same = (ks) => ks.every((k) => Math.abs(k.top - ks[0].top) < 1)
-      if (screen.portrait) check(same([leave, phone, gear]) && same([horn, radio, cam]) && horn.top >= gear.bottom && cam.right <= gear.right + 1, 'upright: Exit, Phone, Settings over Horn, Radio, Camera')
+      if (screen.portrait) check(same([phone, gear]) && same([horn, radio, cam, leave]) && horn.top >= gear.bottom && cam.right <= leave.left && leave.right <= gear.right + 1, 'upright: Phone and Settings over Horn, Radio, Camera and Exit')
       else check(same(rail) && horn.right <= radio.left && radio.right <= cam.left && cam.right <= leave.left && leave.right <= phone.left && phone.right <= gear.left, 'on its side: one row of six, Horn to Settings')
     }
     const dial = at('.dh-dial'), dmap = at('#minimap')
     check(!!dial && !!dmap && dial.left >= dmap.right && dial.left - dmap.right <= 10 && Math.abs(dial.top - dmap.top) < 1 && dial.right - dial.left >= 76, `the tachometer is docked right of the minimap, as tall as it and the health strip (${dial ? `${Math.round(dial.left)},${Math.round(dial.top)} ${Math.round(dial.right - dial.left)} px` : 'not shown'})`)
+    const pedals = await page.evaluate(() => ['gas', 'drift', 'brake', 'boost'].every(act => {
+      const key = document.querySelector('.dt-cluster [data-act="' + act + '"]')
+      const icon = key.querySelector('.hud-ic').getBoundingClientRect()
+      const label = key.querySelector('.hud-lbl').getBoundingClientRect()
+      return act === 'boost' ? icon.right <= label.left && label.height >= 13 : icon.bottom <= label.top
+    }))
+    check(pedals, 'pedal legends sit below their icons and Boost is beside its bolt')
     const tag = at('.dh-drift')
     check(!!dial && !!tag && Math.abs((tag.left + tag.right) / 2 - (dial.left + dial.right) / 2) < 2 && tag.top >= dial.bottom, `DRIFT stands centred under the dial (${tag ? `${Math.round(tag.left)}..${Math.round(tag.right)} under ${Math.round(dial?.left)}..${Math.round(dial?.right)}` : 'not shown'})`)
+    if (screen.portrait) {
+      for (const width of [375, 400, 412]) {
+        await page.setViewportSize({ width, height: screen.height })
+        await page.evaluate(() => window.__tick())
+        const all = await look(page, DRIVE)
+        const [d, h] = ['.dh-dial', '[horn]'].map(n => all.find(k => k.name === n))
+        check(d && h && h.left - d.right >= 3, `${width}px: leave at least 3px between dial and the Horn target (${h && d ? h.left - d.right : 'missing'})`)
+      }
+      await page.setViewportSize({ width: screen.width, height: screen.height })
+      await page.evaluate(() => window.__tick())
+    }
     // On its side the goal keeps to the rail's row, between the dial and Horn: any taller, it hangs into the band where
     // notices and phone messages start. Also on the narrowest notched phone, 812 x 375.
     if (!screen.portrait) {
@@ -379,11 +397,13 @@ try {
       await new Promise((r) => requestAnimationFrame(r))
       const s = getComputedStyle(el)
       const r = el.getBoundingClientRect()
-      const out = { bottom: s.bottom, height: Math.round(r.height) }
+      const key = document.querySelector('.drive-util [data-act="radio"]').getBoundingClientRect()
+      const out = { bottom: s.bottom, height: Math.round(r.height), clearance: r.top - key.bottom }
       el.classList.remove('show')
       el.hidden = true
       return out
     })
+    check(toast.clearance >= 0, `station notice clears the drive rail, so Radio can still be held (${toast.clearance}px)`)
     check(toast.height > 0 && toast.height < 64, `driving radio-toast does not stretch vertically (${JSON.stringify(toast)})`)
     const accents = {}
     for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)

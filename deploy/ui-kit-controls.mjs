@@ -1,3 +1,4 @@
+import { clockFace } from '../engine/page/hw-ui/clock.ts'
 import * as hardware from '../engine/kit/src/core/hardware-theme.js'
 import { bindHardwareRange } from '../engine/kit/src/core/hardware-controls.js'
 import { auditionSwitchSound } from '../engine/kit/src/core/sound.js'
@@ -183,7 +184,11 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   function showTime() {
     const minutes = (time.valueAsNumber + offset.valueAsNumber + 1440) % 1440
-    find('[data-time-readout]').textContent = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
+    const readout = find('[data-time-readout]')
+    const value = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
+    readout.textContent = value
+    readout.style.setProperty('--clock-digits', clockFace(value))
+    readout.setAttribute('data-segmented', '')
     city.style.setProperty('--scene-light', String(.65 + .35 * Math.max(0, Math.sin(Math.PI * (minutes - 360) / 840))))
   }
   for (const input of [time, offset]) listen(input, 'input', showTime)

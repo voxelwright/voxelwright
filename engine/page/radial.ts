@@ -221,17 +221,24 @@ ${FINISH_CSS}
 .radial { position: absolute; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); display: grid; place-items: center; pointer-events: none; visibility: hidden; }
 .radial.on { visibility: visible; }
 /* The whole picture behind the wheel, blurred so the bays read over a sunlit street (#1330, #1376). Instant, as the wheel is. */
-.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.15); backdrop-filter: blur(2.5px) saturate(1.04); -webkit-backdrop-filter: blur(2.5px) saturate(1.04); }
+.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.15); backdrop-filter: blur(1px) saturate(1.04); -webkit-backdrop-filter: blur(1px) saturate(1.04); }
 .radial.on .veil { opacity: 1; }
 /* 0 ms open and close (data-vx-instant): the wheel is a tool, not a show. */
 .radial .pie { --d: min(760px, max(290px, 70vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+/* The play HUD is zoomed at the root. Measure against its safe content
+   box so large desktop windows cannot push the disc beyond the canvas. */
+.radial { container-type: size; }
+.radial .pie[data-vx-wheel] { --d: min(92cqw, 70.6cqh); }
 .radial.on .pie { opacity: 1; pointer-events: auto; }
-@media (pointer: coarse) { .radial .pie { --d: min(392px, 92vw, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px)); } }
+@media (pointer: coarse) {
+  .radial .pie, .radial .pie[data-vx-wheel] { --d: min(392px, 92cqw, calc(100cqh - 16px)); }
+}
 .radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; filter: drop-shadow(0 14px 26px rgb(0 0 0 / 0.5)); }
 /* The chassis: one machined octagon of the enclosure's material, a milled rim round its edge, standoffs at its corners. */
 .radial .chassis { fill: var(--rw-chassis); stroke: rgb(0 0 0 / 0.55); stroke-width: 0.9; stroke-linejoin: round; }
-.radial .pie[data-vx-gpu] .chassis { fill: none; }
-.radial .pie[data-vx-gpu] .wedge { fill-opacity: .45; }
+/* The SVG is the complete hardware fallback. The GPU shades each bay,
+   groove and screw, so no second copy of the disc sits over its highlights. */
+.radial .pie[data-vx-gpu][data-vx-wheel] svg.disc { visibility: hidden; }
 .radial .chassis-rim { fill: none; stroke: var(--rw-rim); stroke-width: 0.7; stroke-linejoin: round; }
 .radial .standoff { fill: var(--rw-bolt); stroke: rgb(0 0 0 / 0.6); stroke-width: 0.5; }
 .radial .standoff-cut { fill: none; stroke: rgb(0 0 0 / 0.55); stroke-width: 0.55; stroke-linecap: round; }
@@ -273,6 +280,27 @@ ${FINISH_CSS}
 .radial .pie.dense .slot .glyph { inline-size: 5.5cqi; block-size: 5.5cqi; font-size: 2.6cqi; }
 .radial .pie.dense .slot :is(.name, .tag .cat, .tag .sep) { display: none; }
 .radial .slot:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 3px; }
+/* The held marker stays below the caption while hovering a different bay. */
+.radial .pie[data-vx-wheel] .slot.mine::after {
+  content: ''; position: absolute; left: 50%; bottom: -0.86cqi; translate: -50% 0;
+  inline-size: 4.5cqi; block-size: 0.43cqi; background: var(--rw-led); border-radius: 1px;
+}
+/* One caption per bay. The hub holds the current name and variant count.
+   Keep the hit target and full accessible name on each button. */
+.radial .pie[data-vx-wheel] .slot :is(.label, .of) { display: none; }
+.radial .pie[data-vx-wheel] .slot { gap: 1.1cqi; }
+.radial .pie[data-vx-wheel] .slot svg { inline-size: 19cqi; block-size: 9.5cqi; }
+.radial .pie[data-vx-wheel] .slot .tag { font-size: clamp(8px, 2.04cqi, 16px); letter-spacing: 0; font-weight: 500; }
+.radial .pie[data-vx-wheel] .middle .word { font-size: 2.9cqi; font-weight: 500; letter-spacing: 0; }
+.radial .pie[data-vx-wheel] .middle .ammo { font: 400 6.4cqi/1 var(--vx-font, system-ui); color: #ff9b51; }
+.radial .pie[data-vx-wheel] .middle .hub-ic { block-size: 8.5cqi; }
+.radial .pie[data-vx-wheel] .middle .hub-ic svg { inline-size: 21cqi; block-size: 10.5cqi; }
+.radial .pie[data-vx-wheel] .middle .foot { display: flex; align-items: center; justify-content: center; gap: .38em; font-size: 2.1cqi; font-weight: 500; letter-spacing: 0; }
+.radial .pie[data-vx-wheel] .middle .slotno:not([hidden])::before { content: "· "; }
+@media (pointer: coarse) {
+  .radial .pie[data-vx-wheel] .middle .foot:has(.var:not([hidden])) { display: grid; gap: 0; }
+  .radial .pie[data-vx-wheel] .middle .var { height: 5cqi; }
+}
 /* The hub: a recessed dark smoked-glass OLED well on every enclosure, sunk under a dark wall with a lit lower lip. */
 .radial .hole { fill: rgb(4 6 8 / 0.94); stroke: rgb(0 0 0 / 0.8); stroke-width: 1.6; stroke-linejoin: round; }
 .radial .hole-lip { fill: none; stroke: var(--rw-rim); stroke-width: 0.6; stroke-linejoin: round; }
@@ -405,6 +433,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     pie.setAttribute('data-vx-surface', 'hardware')
     pie.setAttribute('data-vx-hw', 'panel')
     pie.setAttribute('data-vx-chamfer', 'octagon')
+    pie.setAttribute('data-vx-wheel', '')
     pie.setAttribute('data-vx-gpu-ready', '')
   }
   el.append(veil, pie)
@@ -596,6 +625,7 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
     if (i === marked) return
     if (marked >= 0) { tiles[marked].classList.remove('at'); wedges[marked].classList.remove('at'); slots[marked].classList.remove('at'); leds[marked].classList.remove('on') }
     marked = i
+    if (n === 8) pie.setAttribute('data-vx-value', String((i + 1) / 8))
     // (Only the marked bay's own groove lights: the eight grooves are all drawn at rest, none appears from nowhere.)
     if (i >= 0) { tiles[i].classList.add('at'); wedges[i].classList.add('at'); slots[i].classList.add('at'); leds[i].classList.add('on') }
     tell()

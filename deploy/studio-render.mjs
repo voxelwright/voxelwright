@@ -39,6 +39,13 @@ async function exerciseKit(p) {
     const canvas = el.querySelector('canvas:not([hidden])')
     return canvas && canvas.clientWidth <= el.clientWidth && canvas.clientHeight <= el.clientHeight
   }), 'the minimap canvas stays inside the specimen')
+  const health = p.locator('.ui-health .vx-craft-led')
+  const green = rgba => rgba.some((channel, i) => i % 4 === 1 && channel > 150 && channel > rgba[i - 1] * 1.25)
+  const lamps = []
+  for (let i = 0; i < 10; i++) lamps.push(green(await pixels(p, health.nth(i))))
+  const level = Number(await p.locator('.ui-health').getAttribute('aria-valuenow'))
+  check(level > 0 && level < 10 && lamps.every((on, i) => on === (i < level)),
+    'the ten visible health segments match the meter, including unlit grooves')
   const on = await pixels(p, groove)
   await radio.click()
   await settle(p)
@@ -96,6 +103,18 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
           const r = el.getBoundingClientRect(), c = el.ownerDocument.querySelector('body > canvas').getBoundingClientRect()
           return r.width > 0 && c.right >= r.right && c.bottom >= r.bottom
         }), label + ' inspector sits over the rendered showroom')
+        if (width === 1440) {
+          await panel.evaluate(el => Promise.all(el.ownerDocument.getAnimations()
+            .filter(a => a.effect?.getTiming().iterations === 1).map(a => a.finished.catch(() => {}))))
+          check(await panel.evaluate(el => {
+            const r = el.getBoundingClientRect(), doc = el.ownerDocument
+            const cameras = doc.querySelector('#podium-cams').getBoundingClientRect()
+            const badge = doc.querySelector('#podium-name').getBoundingClientRect()
+            return r.width >= innerWidth * .22 && r.width <= innerWidth * .23 &&
+              r.right <= .95 * innerWidth && cameras.right < r.left && badge.right < cameras.left &&
+              Math.abs(cameras.bottom - badge.bottom) < 2
+          }), 'the open inspector leaves a strip of the showroom beyond it and clears the two lower banks')
+        }
         if (out) await p.screenshot({ path: join(out, name + width + '.png') })
         await panel.getByRole('tab', { name: 'Optics' }).click()
         check(await panel.locator('select.quality').isVisible(), label + ' opens optics')
@@ -111,6 +130,11 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       check(await body.evaluate(el => el.scrollWidth <= el.ownerDocument.documentElement.clientWidth + 1), label + ' fits the viewport')
       if (name === 'hub') {
         await p.waitForFunction(() => document.querySelectorAll('[data-vx-gpu="1"]').length === 2)
+        if (width === 1440) {
+          const preview = await pixels(p, '.vws-instrument')
+          const brass = preview.filter((c, i) => i % 4 === 0 && c > 150 && c - preview[i + 2] > 32).length
+          check(brass > 32, 'the Signal Desk preview has a visible brass dial (' + brass + ' lit pixels)')
+        }
         const keys = await p.locator('[data-shortcut]').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()))
         check(keys.length === 5 && keys.every(r => r.left >= 0 && r.right <= width && r.width > 0 &&
           (width === 844 || r.bottom <= height)), label + ' has room for all five shortcuts')
@@ -121,6 +145,11 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       if (name === 'audio' && width === 1440) {
         // Exercise the same threshold crossing as the audio analyser, with
         // no dependency on microphone permissions or the user's output.
+        const tabs = surface.locator('.mode-tab .vx-craft-led')
+        const red = data => data.some((v, i) => i % 4 === 0 && v > 180 && v > data[i + 1] * 1.4)
+        const states = []
+        for (let i = 0; i < 4; i++) states.push(red(await pixels(p, tabs.nth(i))))
+        check(states.join() === 'true,false,false,false', 'only the selected Effects tab illuminates its recessed groove')
         const pin = surface.locator('.vx-craft-vu-row [data-vx-zone="emerald"]').first()
         const dark = await pixels(p, pin)
         await pin.evaluate(el => el.setAttribute('data-on', ''))
@@ -135,8 +164,17 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         await slots.waitFor()
         check(await slots.evaluate(el => el.getBoundingClientRect().bottom <= el.ownerDocument.querySelector('.transport').getBoundingClientRect().top),
           'the transport clears the entire variation and target slot bank')
+        check(await surface.locator('.form-actions').first().evaluate(el =>
+          el.getBoundingClientRect().bottom <= el.ownerDocument.querySelector('.transport').getBoundingClientRect().top),
+          'the save and regenerate row clears the transport')
       }
       if (name === 'finish') {
+        if (width === 1440) {
+          const rail = await p.locator('.rail').boundingBox()
+          const desk = await p.locator('.stage .signal').boundingBox()
+          check(rail.width < .32 * width && desk.width >= .38 * width && desk.x + desk.width < rail.x,
+            'the signal desk and inspector have their desktop proportions')
+        }
         const rows = await p.locator('[data-preset]').evaluateAll(nodes => nodes.map(n => n.offsetTop))
         check(rows.length === 7 && new Set(rows).size === 1, label + ' has one row of seven presets')
       }

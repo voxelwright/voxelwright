@@ -875,12 +875,12 @@ pb.seek.addEventListener('input', () => {
 const waveformRegistry = new Map()
 const WAVE = {
   saved: {
-    primary: '#ff4f24',
-    primaryLit: '#ff7b52',
-    primaryGlow: 'rgb(255 79 36 / 0.42)',
-    secondary: '#2dd47a',
-    secondaryLit: '#54f09d',
-    secondaryGlow: 'rgb(45 212 122 / 0.34)',
+    primary: '#58abb9',
+    primaryLit: '#9eeefa',
+    primaryGlow: 'rgb(85 194 211 / 0.36)',
+    secondary: '#6ab8c8',
+    secondaryLit: '#b2f6ff',
+    secondaryGlow: 'rgb(93 200 218 / 0.4)',
   },
   draft: {
     primary: '#f2b155',
@@ -912,11 +912,11 @@ function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
   const gap = Math.max(1, Math.round(dpr))
   const midY = Math.round(h / 2)
 
-  // Subtle recessed oscilloscope graticule + Vermilion center zero-axis.
+  // The zero line shares the phosphor tint of the measured envelope.
   ctx.fillStyle = 'rgb(255 255 255 / 0.045)'
   for (let i = 1; i < 12; i++) ctx.fillRect(Math.round((w * i) / 12), 0, gap, h)
   for (const y of [0.25, 0.75]) ctx.fillRect(0, Math.floor(h * y), w, gap)
-  ctx.fillStyle = 'rgb(255 79 36 / 0.42)'
+  ctx.fillStyle = colors.primaryGlow
   ctx.fillRect(0, midY, w, gap)
 
   // Draw the measured peak envelope. With no analysis the empty scope

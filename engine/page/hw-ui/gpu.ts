@@ -27,6 +27,8 @@ export interface HwUiFrame {
   exposure: number
   /** CSS px to target px. */
   scale: number
+  /** A dedicated transparent UI layer can clear in the same tile pass. */
+  clear?: boolean
 }
 
 export interface HwUiStats {
@@ -180,7 +182,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   }
 
   const downPass: GPURenderPassDescriptor = { label: 'hw-ui-pyramid', colorAttachments: [{ view: null as unknown as GPUTextureView, loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }] }
-  const uiAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' }
+  const uiAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }
   const uiPass: GPURenderPassDescriptor = { label: 'hw-ui', colorAttachments: [uiAttachment] }
   const downColor = (downPass.colorAttachments as GPURenderPassColorAttachment[])[0]
 
@@ -242,6 +244,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
         py.uiGroups.set(scene.color, ug)
       }
       uiAttachment.view = target
+      uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
       const pass = encoder.beginRenderPass(uiPass)
       pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
       pass.setPipeline(theme.translucent ? glassPipe : opaquePipe)

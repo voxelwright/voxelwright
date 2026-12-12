@@ -424,6 +424,19 @@ try {
           return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, expected: allSlots.length, twice: [...document.querySelectorAll('#realm .act .toolkey')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
         }, safe)
         check(p.within && p.off < 2, `the pie (radius ${Math.round(p.r)} px) is whole in the safe area and in its middle (${p.off.toFixed(1)} px off)`)
+        if (!phone && mode === 'default') {
+          const registered = await page.evaluate(() => {
+            const pie = document.querySelector('#realm .wheel.had .pie')
+            const hud = pie.closest('#realm')
+            const old = hud.style.zoom
+            try {
+              hud.style.zoom = '1.5'
+              const rect = pie.getBoundingClientRect()
+              return Math.abs(rect.height / innerHeight - .706) < .003 && Math.abs(rect.y * 2 + rect.height - innerHeight) < 2
+            } finally { hud.style.zoom = old }
+          })
+          check(registered, 'wheel stays centred and 70.6% of the view at 150% HUD scale')
+        }
         check(p.r >= 140, `the pie is large enough to read (radius ${Math.round(p.r)} px)`)
         check(p.expected >= 8 && p.slots.length === p.expected && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (${p.slots.length}/${p.expected} slots, farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
@@ -496,6 +509,24 @@ try {
         }, safe)
         if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
         else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
+        if (mode === 'default' && polish.mmSeen) {
+          const frame = await page.evaluate(() => {
+            const map = document.querySelector('#minimap'), head = map.querySelector('.mm-head')
+            const backing = map.querySelector('.mm-housing')
+            if (!backing) return { fits: false }
+            const w = backing.getBoundingClientRect(), m = map.getBoundingClientRect(), h = head.getBoundingClientRect()
+            const gpu = !!document.documentElement.dataset.vxHwui
+            const lit = backing.hasAttribute('data-vx-gpu')
+            const clear = [map, head].every(el => {
+              const s = getComputedStyle(el)
+              return s.backgroundImage === 'none' && s.backgroundColor === 'rgba(0, 0, 0, 0)'
+            })
+            return { fits: Math.abs(w.top - Math.min(m.top, h.top)) < 1 && Math.abs(w.bottom - m.bottom) < 1 &&
+              Math.abs(w.width - m.width) < 1, gpu, lit, clear }
+          })
+          check(frame.fits && frame.gpu === frame.lit && frame.lit === frame.clear,
+            'one hardware housing covers the map and street header, with CSS stepping aside only while lit (' + JSON.stringify(frame) + ')')
+        }
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         if (!phone && mode === 'default') {
           // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
@@ -1357,6 +1388,46 @@ try {
         }
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
+        if (phone && mode === 'default' && vw === 390 && vh === 844) {
+          const geometry = await page.evaluate(() => {
+            const rect = sel => document.querySelector(sel).getBoundingClientRect()
+            const box = rect('#realm-sky'), aperture = rect('.esc-aperture')
+            return [box.width / innerWidth, aperture.width / innerWidth,
+              (box.left - (innerWidth - box.right)) / 2]
+          })
+          check(Math.abs(geometry[0] - .887) <= .01 && Math.abs(geometry[1] - .72) <= .01 && Math.abs(geometry[2]) <= 1,
+            'portrait Settings case and aperture match the phone drawing, centred between the cheeks (' + geometry + ')')
+        }
+        if (!phone && mode === 'default' && vw === 1280 && vh === 720) {
+          // Reference 44 and 45 have the same panel bounds in a 2000×1125
+          // viewport. Reproject the live DOM boxes, allowing a CSS pixel for
+          // browser snapping. Full native RGBA comparison is a separate gate.
+          const layout = await page.evaluate(() => {
+            const read = selector => {
+              const r = document.querySelector(selector).getBoundingClientRect()
+              return [r.left, r.top, r.width, r.height].map(v => v * 2000 / innerWidth)
+            }
+            const fields = [...document.querySelectorAll('#esc-pane-world > .esc-field')]
+            return {
+              case: read('#realm-sky'), tab: read('#esc-tab-world'),
+              mode: read('#esc-pane-world .esc-field'), time: read('.esc-field.esc-tod'),
+              weather: read('#esc-pane-world .esc-field:has(.weather)'), look: read('.esc-field.esc-look'),
+              capture: read('#esc-pane-world .esc-field:has(.capture-row)'),
+              end: document.querySelector('.esc-tod .esc-fader-scale span:last-child').textContent,
+              fit: fields.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+            }
+          })
+          const reference = {
+            case: [104, 167, 1792, 902], tab: [198, 336, 392, 86],
+            mode: [667, 367, 382, 126], time: [1066, 367, 760, 126],
+            weather: [667, 511, 553, 127], look: [667, 656, 1160, 126], capture: [1075, 800, 751, 126],
+          }
+          for (const [part, box] of Object.entries(reference)) {
+            const diff = layout[part].map((v, i) => Math.round(v) - box[i])
+            check(diff.every(d => Math.abs(d) <= 3), 'Settings ' + part + ' follows the desktop drawing (x,y,w,h offsets ' + diff + ')')
+          }
+          check(layout.fit && layout.end === '24:00', 'world controls fit their wells and the 24-hour scale ends at 24:00')
+        }
         const laid = await panelLaid(page)
         check(laid.parts.includes('acts') && (laid.parts.includes('world') || laid.parts.includes('gfx')) && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings console opens cleanly (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         await press('#realm .sky #esc-tab-system')

@@ -1234,6 +1234,21 @@ a.vx-craft-key { color: inherit; }
 
 /* The recessed track must leave the lit caps visible behind its DOM labels. */
 .console-plate[data-vx-gpu] .vx-craft-tabs { background: transparent; }
+@media (min-width: 1150px) and (min-height: 760px) {
+  .desk-mat.vx-craft-mat {
+    padding-inline: 5.2vw;
+    padding-block: clamp(18px, calc(50dvh - 385px), 5.4dvh);
+  }
+  .app.vx-craft-deck.audio03-chassis {
+    width: min(100%, 1600px); padding-inline: clamp(24px, 2vw, 36px);
+  }
+  .deck { padding-inline: 16px; }
+  .mode-well { max-width: min(28vw, 428px); }
+  .mode-bank .vx-craft-key { font-family: var(--vx-font); font-weight: 500; }
+  .brand { padding: 6px 10px; border-radius: 6px; box-shadow: inset 0 1px 3px #000b, 0 1px #fff2; }
+  .scope-layout { grid-template-columns: minmax(0, 1.62fr) minmax(248px, 1fr); }
+  .detail textarea { font-size: 14px; }
+}
 @media (min-width: 960px) and (max-height: 900px) {
   .detail { gap: 7px; padding-block: 9px 16px; }
   .audition { gap: 6px; }
@@ -1242,4 +1257,9 @@ a.vx-craft-key { color: inherit; }
   .detail .console-seam { margin-block: 0; }
   .detail textarea { min-block-size: 58px; block-size: 64px; }
   .detail .ctl-fader .vx-craft-range { min-block-size: 27px; }
+  .detail .form, .detail .rack-col { gap: 5px; }
+  .detail .monitor-rack { padding-block: 5px; }
+  .detail .console-seam { block-size: 1px; }
+  .detail .prompt-field textarea { block-size: 56px; }
+  .detail .scope, .detail .vu-well { padding-block: 4px; }
 }

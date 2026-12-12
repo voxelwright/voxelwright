@@ -109,11 +109,27 @@ body { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) en
 }
 @media (min-width: 761px) {
   .stage { position: sticky; top: 12px; }
-  .signal { width: min(74%, 69svh, 39rem); }
+  .signal { width: min(74%, 75svh, 42rem); }
   .signal-face { gap: clamp(6px, 1.25vh, 14px); padding: clamp(14px, 2.2vh, 26px); }
   .signal .wave { height: clamp(40px, 6vh, 90px); }
   .stage-mat { min-height: clamp(340px, 67svh, 720px); }
   .rail .apply-bar { gap: 5px; }
+}
+@media (min-width: 1200px) {
+  .builder { grid-template-columns: minmax(0, 1fr) clamp(424px, 30.5%, 510px); }
+  .intro, .stage { margin-inline: 2vw; }
+  .stage { margin-top: 0; }
+  .stage-mat { position: relative; min-height: clamp(420px, 70svh, 790px); border-radius: 24px; }
+  .stage .signal { width: min(39vw, 76svh, 44rem); }
+  .signal-face { padding: clamp(20px, 2.65vh, 30px); gap: clamp(12px, 1.6vh, 19px); }
+  .signal-face .wave { height: clamp(48px, 7vh, 100px); }
+  .stage .hints { position: absolute; bottom: 12px; inset-inline: 0; margin: 0; }
+  .rail .apply-bar { flex-wrap: wrap; }
+  .rail .apply-bar label { flex: 1 1 37%; }
+  .rail .apply-bar .vx-craft-key { flex-basis: 100%; }
+  .rail .apply-bar select { min-width: 0; }
+  .rail .swatch { font-size: .71rem; }
+  .rail :is(.mats, .lenses) .swatch { font-size: .63rem; }
 }
 .swatch > span:last-child { overflow-wrap: anywhere; }
 .lenses .socket { width: 32px; height: 32px; padding: 4px; border-radius: 50%; margin-inline: auto; }
