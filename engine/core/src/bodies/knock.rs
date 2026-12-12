@@ -102,7 +102,7 @@ impl Body {
 }
 
 impl Bodies {
-    /// Cells left the world in this box: whether they were part of a thing is asked as the world next moves.
+    /// Cells left the world in this box, or came into it: whether they were part of a thing is asked as the world next moves.
     pub(crate) fn was_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         if crate::bay::on() && self.cut_boxes.len() < 64 {
             self.cut_boxes.push((lo, hi));
@@ -120,17 +120,26 @@ impl Bodies {
     /// Once a call, whether or not anything in the world moves: brings down what was cut, and takes away what lies where
     /// it stands again and what there is no more room for, the farthest from the last one first.
     pub(super) fn tend_the_fallen(&mut self) {
-        for (lo, hi) in std::mem::take(&mut self.cut_boxes) {
+        let cut = std::mem::take(&mut self.cut_boxes);
+        for &(lo, hi) in &cut {
             self.fell_cut(lo, hi);
         }
         let back = std::mem::take(&mut self.given_back);
         let mut lie: Vec<(u32, [i32; 3])> = self.list.iter().filter_map(|b| b.felled.map(|f| (b.id, f))).collect();
         let Some(&(_, at)) = lie.iter().max_by_key(|l| l.0) else { return };
-        if !back.is_empty() {
+        if !back.is_empty() || !cut.is_empty() {
             lie.retain(|&(id, [x, y, z])| {
                 let post = [x, y + 10, z];
-                let again = back.iter().any(|(lo, hi)| (0..3).all(|k| post[k] >= lo[k] && post[k] < hi[k]))
-                    && (self.ground.kind(x, y + 10, z) != 0 || !crate::bay::has_fine_pack(x, z));
+                let within = |boxes: &[([i32; 3], [i32; 3])]| boxes.iter().any(|(lo, hi)| (0..3).all(|k| post[k] >= lo[k] && post[k] < hi[k]));
+                // (Built there again or given back, it is of what it was made of; a wall someone puts there is not it.)
+                let again = if crate::bay::has_fine_pack(x, z) {
+                    (within(&back) || within(&cut)) && {
+                        let kind = self.ground.kind(x, y + 10, z);
+                        furniture::standing([x, z], [x + 1, z + 1]).iter().any(|f| f.at[1] == y && f.rods[0][7] as Kind == kind)
+                    }
+                } else {
+                    within(&back)
+                };
                 if again {
                     self.clear_away(id);
                 }
@@ -887,6 +896,29 @@ mod tests {
         bodies.advance(1.0 / 60.0);
         assert!(bodies.list.iter().all(|b| b.felled.is_none()), "and lies there too");
         assert!(records(&bodies.out, GONE).iter().any(|g| g[0] == id), "the page is told");
+    }
+
+    /// CodeRabbit on #1454: its cells filled in again, and it stood and lay there at once.
+    #[test]
+    fn a_lamp_built_again_cell_by_cell_does_not_lie_there_too() {
+        let _s = street(&lamp());
+        let mut bodies = Bodies::new();
+        let f = furniture::standing([AT[0], AT[2]], [AT[0] + 1, AT[2] + 1]).remove(0);
+        let cells: Vec<Run> = f.cells().into_iter().map(|[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: bodies.ground.kind(x, y, z) }).collect();
+        bodies.blast([AT[0] + 10, AT[1] + 4, AT[2]], 14, None, false);
+        bodies.advance(1.0 / 60.0);
+        let lies = |b: &Bodies| b.list.iter().any(|b| b.felled.is_some());
+        assert!(lies(&bodies) && standing_cells(&mut bodies) == 0);
+        // A wall put up where it stood is not the lamp.
+        let at = Run { x0: AT[0] - 2, x1: AT[0] + 3, y: AT[1] + 10, z: AT[2], kind: kind(WOOD, 3) };
+        bodies.change(vec![at]);
+        bodies.advance(1.0 / 60.0);
+        assert!(lies(&bodies), "a plank took the lamp off the street");
+        bodies.change(vec![Run { kind: 0, ..at }]);
+        bodies.advance(1.0 / 60.0);
+        bodies.change(cells);
+        bodies.advance(1.0 / 60.0);
+        assert!(standing_cells(&mut bodies) > 300 && !lies(&bodies), "it stands again, and lies there too");
     }
 
     #[test]

@@ -827,7 +827,7 @@ export const setFurnitureView = (view: FurnitureView | null, sparks: SparksView 
 /**
  * Opens what draws it, and what draws its sparks once that is there. What fails is tried again twice, some seconds
  * apart; then `cells` has the makers put the things' cells back in the picture, for they are as solid unseen.
- * Answered after the first try: nothing waits for the others.
+ * Answered after the first try: nothing waits for the others, nor for the sparks.
  */
 export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; wait?: (ms: number) => Promise<void> }, of: Furniture = furniture): Promise<void> {
   const wait = o.wait ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms) }))
@@ -841,7 +841,7 @@ export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: (
       return
     }
     setFurnitureView(view)
-    try { setFurnitureView(view, await o.sparks()) } catch (e) { console.error('street sparks failed to open:', e) }
+    void o.sparks().then((sparks) => { if (drawn === view) setFurnitureView(view, sparks) }, (e: unknown) => { console.error('street sparks failed to open:', e) })
   }
   return go(0)
 }

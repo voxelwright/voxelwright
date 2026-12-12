@@ -175,6 +175,22 @@ test('what draws it is tried again, waits for no sparks, and if it cannot be the
   } finally { console.error = said; setFurnitureView(null) }
 })
 
+test('sparks that never come hold nobody up', async () => {
+  const f = createFurniture(), said = console.error
+  let told = ''
+  console.error = (why) => { told = String(why) }
+  try {
+    const go = { cells: () => {}, lost: () => false, view: async () => ({ stats: {} }) }
+    setFurnitureView(null)
+    // (CodeRabbit on #1454: whatever shaders are made after these waited with them)
+    assert.equal(await Promise.race([openFurniture({ ...go, sparks: () => new Promise(() => {}) }, f).then(() => 'open'), new Promise((late) => setTimeout(late, 200, 'late'))]), 'open')
+    assert.ok(furnitureView() && !sparksView())
+    await openFurniture({ ...go, sparks: async () => { throw new Error('no module') } }, f)
+    await new Promise((turn) => setTimeout(turn, 1))
+    assert.match(told, /sparks/)
+  } finally { console.error = said; setFurnitureView(null) }
+})
+
 test('the world put back, everything stands, nothing lies about and nothing arcs', () => {
   const f = createFurniture(), p = bodyAt(LAMP_AT), step = world(f)
   f.hear('0_0', words([LAMP, LAMP_AT, 83]))
