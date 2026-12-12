@@ -1582,31 +1582,34 @@ export function fitLeg(
   if (weight < 1) for (const node of leg) blendRotation(blendR, localR, node * 4, weight)
 }
 
-/** A wall can divert the driver from the planted left foot. Bound the
- * ankle in model space, including height, and leave the other leg free. */
-function fitCatch(
+/** A step around the door can move one shoe length horizontally, with
+ * height set by the pavement. A diverted driver's catch also limits height. */
+function fitFootContact(
   inst: CharacterAnimInstance, leg: readonly [number, number, number],
-  x: number, y: number, z: number, weight: number,
+  x: number, y: number, z: number, weight: number, kind: 'step' | 'catch', swing = 0,
 ): void {
   const { asset, worldMats: wm, localT, localR, localS } = inst
-  const limit = 1.5, reach = limit - 1e-4 // allow for Float32 rounding
+  const catching = kind === 'catch'
+  const limit = catching ? 1.5 : 2.4, reach = limit - 1e-4 // allow for Float32 rounding
   const f = leg[2] * 16 + 12
   const ax = wm[f], ay = wm[f+1], az = wm[f+2]
   const dx = x - ax, dy = y - ay, dz = z - az
-  const fit = reach / Math.max(reach, Math.hypot(dx, dy, dz))
-  fitLeg(inst, leg, ax + dx * fit, ay + dy * fit, az + dz * fit, weight)
-  forwardKinematics(asset, localT, localR, localS, wm)
+  // Let a swinging foot keep the lift and most of the travel from the clip.
+  const distance = Math.hypot(dx, catching ? dy : 0, dz)
+  const fit = Math.min(1 - 0.65 * swing, reach / Math.max(1e-5, distance))
+  const targetY = catching ? ay + dy * fit : y + Math.max(0, -dy) * swing
+  fitLeg(inst, leg, ax + dx * fit, targetY, az + dz * fit, weight)
+  forwardKinematics(asset, localT, localR, localS, wm, leg)
 
   // Blended rotations trace an arc. Project any overshoot back onto
   // the limit using the blended knee direction and shoe orientation.
   const mx = wm[f] - ax, my = wm[f+1] - ay, mz = wm[f+2] - az
-  const moved = Math.hypot(mx, my, mz)
+  const moved = Math.hypot(mx, catching ? my : 0, mz)
   if (moved <= limit) return
   const s = reach / moved
   const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12
-  solveTwoBone(asset, wm, localR, leg, ax + mx*s, ay + my*s, az + mz*s,
+  solveTwoBone(asset, wm, localR, leg, ax + mx*s, catching ? ay + my*s : wm[f+1], az + mz*s,
     wm[k] - wm[h], wm[k+1] - wm[h+1], wm[k+2] - wm[h+2], 1)
-  forwardKinematics(asset, localT, localR, localS, wm)
 }
 
 /** Keep the supporting shoe in world space as the actor turns. */
@@ -1630,22 +1633,13 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     // the inverse of the tilted, uniformly scaled seat frame.
     const x = at[0] - anchor[0] - m[12], z = at[2] - anchor[2] - m[14]
     const dy = at[1] - anchor[1] - m[13] + scale * (i ? rig.ankleRY : rig.ankleLY)
-    let tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
-    let y = (x*m[4] + dy*m[5] + z*m[6]) * inv
-    let tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
-    if (catchAt) return fitCatch(inst, leg, tx, y, tz, weight)
-    if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
-      // Keep the swing from the capture. Only a supporting foot needs
-      // a lock. Limit horizontal correction to 2.4 model cells (one shoe).
-      const f = leg[2] * 16 + 12
-      const dx = tx - wm[f], dz = tz - wm[f+2]
-      const swing = smoothstep01(at[3])
-      const fit = Math.min(1 - 0.65 * swing, 2.4 / Math.max(1e-5, Math.hypot(dx, dz)))
-      tx = wm[f] + dx * fit
-      tz = wm[f+2] + dz * fit
-      y += Math.max(0, wm[f+1] - y) * swing
-    }
-    fitLeg(inst, leg, tx, y, tz, weight)
+    const tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
+    const y = (x*m[4] + dy*m[5] + z*m[6]) * inv
+    const tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
+    if (catchAt) fitFootContact(inst, leg, tx, y, tz, weight, 'catch')
+    else if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
+      fitFootContact(inst, leg, tx, y, tz, weight, 'step', smoothstep01(at[3]))
+    } else fitLeg(inst, leg, tx, y, tz, weight)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
 }

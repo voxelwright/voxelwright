@@ -536,8 +536,37 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   let knee = Infinity, freeArm = Infinity, lead = Infinity, forward = Infinity
   let elbow = Infinity, headRoom = Infinity, hipRatio = Infinity, armSwing = 0, footSpacing = Infinity
   let widest = 0, drift = 0, minLift = Infinity
+  const shoeTravel = { open: 0, pull: 0 }
   for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
     const asset = borrowClips(loadPack(file), [donor])
+    // Hold a frame on each contact ramp and vary only the weight. A high
+    // step can send the ankle outside the horizontal limit mid-blend even
+    // when the fully planted foot lands exactly on the capped target.
+    for (const [phase, duration] of [['open', CAR_ENTRY_OPEN_DUR_S], ['pull', CAR_ENTRY_PULL_DUR_S]]) {
+      const a = actor(asset), raw = actor(asset)
+      const { legL, legR, ankleLY, ankleRY } = a.rig
+      for (const fraction of [0.1, 0.95]) {
+        const carEntry = { phase, duration, t: fraction * duration }
+        const p = { at: [93, 11, 175], seed: 1, yaw: 0, carEntry }
+        raw.pose(p, 1 + fraction)
+        const left = raw.world(legL[2]), right = raw.world(legR[2])
+        const ground = p.at[1] + 3
+        for (let i = 0; i <= 40; i++) {
+          const steps = {
+            weight: i / 40,
+            left: [left[0] + 4, ground, left[2], 0],
+            right: [right[0] - 3.5, ground, right[2] + 2, 0],
+          }
+          a.pose({ ...p, carEntry: { ...carEntry, steps } }, 1 + fraction)
+          for (const [leg, start, height] of [[legL, left, ankleLY], [legR, right, ankleRY]]) {
+            const end = a.world(leg[2])
+            const moved = Math.hypot(end[0] - start[0], end[2] - start[2])
+            shoeTravel[phase] = Math.max(shoeTravel[phase], moved)
+            if (i === 40) assert.ok(Math.abs(end[1] - ground - height) < 0.01, file + ' missed the raised step')
+          }
+        }
+      }
+    }
     // Exercise both the normalized rig and each playable skin at its street height.
     for (const variety of [null, crowdVariety(1, asset.name, true)]) for (const fps of [20, 60]) {
       const car = makeMockTarget({ spec: target.spec })
@@ -625,6 +654,9 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   const step = `support drift ${(drift*10).toFixed(1)} cm, step lift ${(minLift*10).toFixed(1)} cm, widest stance ${(widest*10).toFixed(1)} cm`
   assert.ok(drift < 0.5 && minLift > 0.4 && widest < 6, step)
   ok(`#1405 the turn to the door keeps one foot planted (${step})`)
+  const travel = `maximum horizontal correction on a raised step, open ${shoeTravel.open.toFixed(5)} cells, pull ${shoeTravel.pull.toFixed(5)} cells`
+  assert.ok(Object.values(shoeTravel).every(d => d > 2.39 && d <= 2.4), travel)
+  ok(`#1405 ${travel}`)
   const ctrl = createCarEntryController(), sample = target.sample(), anc = computeCarEntryAnchors(target.spec)
   const pack = borrowClips(loadPack('resident-12-streetwear-sneakerhead.chr'), [loadPack('style-c.chr')])
   const player = actor(pack), raw = actor(pack), driver = actor(pack)
