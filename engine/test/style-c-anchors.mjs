@@ -10,7 +10,9 @@
 //       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
 //
 // A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
+import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -424,6 +426,17 @@ export function encodePngRgba(w, h, rgba) {
 /** Validates anchor table and runs pure-Node unit tests on measurement & spread math. */
 function runSelfCheck() {
   if (ANCHORS.length !== 9) throw new Error(`expected 9 anchors, got ${ANCHORS.length}`)
+  const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
+  const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
+    hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
+  assert.equal(cameras.length, 6)
+  assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
+  checkBuildingRelease('pinned', 'pinned')
+  checkBuildingPose(cameras[5], state)
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
+  for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
+    assert.throws(() => checkBuildingPose(cameras[5], { ...state, pose: { ...state.pose, ...change } }), /fixed High/)
+  }
   const seen = new Set()
   for (const a of ANCHORS) {
     if (seen.has(a.name)) throw new Error(`duplicate anchor name: ${a.name}`)
@@ -492,6 +505,96 @@ function formatRgb(rgb) {
   return rgb ? `${rgb[0].toFixed(0)},${rgb[1].toFixed(0)},${rgb[2].toFixed(0)}` : 'n/a'
 }
 
+// The #1414 street comparisons. Reuse the same weather, car and projection
+// as the anchor suite. Panel poses come from the solved recognition cameras.
+export function buildingCameras(poses) {
+  for (const [name, pose] of Object.entries(poses)) {
+    if (!/^[a-zA-Z0-9 -]+$/.test(name) || pose.street?.length !== 5 || !pose.street.every(Number.isFinite)) {
+      throw Error('Invalid building camera ' + name)
+    }
+  }
+  const day = ANCHORS.find(a => a.name === 'skyline-street')
+  const hill = ANCHORS.find(a => a.name === 'hill-day-car')
+  const grant = { ...day, name: 'grant', description: 'Grant day',
+    at: ANCHORS.find(a => a.name === 'night-clear-car').at, yaw: 144, pitch: 11, fov: 60 }
+  return [
+    { ...day, name: 'columbus' }, grant,
+    { ...grant, name: 'rain', description: 'Grant wet night', hour: 22, weather: { sky: 'rain', rain: 0.8, fog: 0 } },
+    { ...day, name: 'homes', description: 'Hillside homes', at: hill.at, yaw: -65, pitch: 9, hour: 14.5 },
+    hill,
+    ...Object.entries(poses).map(([name, { street: [x, y, z, yaw, pitch] }]) => ({
+      ...day, name, description: name, at: [x, y, z], yaw, pitch, fov: 70, hour: 15,
+    })),
+  ]
+}
+
+// A sparse material and range map from the same visibility buffer the marcher
+// shades. Cell addresses are in units of 2^level decimetres. Keep upright
+// surfaces only, excluding sky, horizontal roofs, pavement and reflections.
+async function wallSamples(page, cam) {
+  const encoded = await page.evaluate(async ([x, y, z]) => {
+    const frame = await globalThis.engine.march.captureBuffers()
+    if (frame?.vis0?.kind !== 'packed' || frame.width !== 1920 || frame.height !== 1080) {
+      throw Error(`Expected 1920x1080 packed visibility, got ${frame?.width}x${frame?.height} ${frame?.vis0?.kind}`)
+    }
+    const hits = frame.vis0.values, samples = new Uint8Array(480 * 270 * 4)
+    let at = 0
+    for (let j = 2; j < frame.height; j += 4) for (let i = 2; i < frame.width; i += 4, at += 4) {
+      const p = (j * frame.width + i) * 4, meta = hits[p + 3], face = (meta >>> 20) & 7
+      if (!(meta & (1 << 23)) || ![1, 2, 5, 6].includes(face)) continue
+      const size = (1 << ((meta >>> 16) & 15)) / 10
+      const metres = Math.hypot(hits[p] * size - x, hits[p + 1] * size - y, hits[p + 2] * size - z)
+      samples[at] = meta & 15
+      samples[at + 1] = (meta >>> 8) & 255
+      samples[at + 2] = Math.min(255, Math.round(metres / 2))
+      samples[at + 3] = (meta >>> 24) & 1
+    }
+    let bytes = ''
+    for (let i = 0; i < samples.length; i += 8192) bytes += String.fromCharCode(...samples.subarray(i, i + 8192))
+    return btoa(bytes)
+  }, cam.at)
+  return Buffer.from(encoded, 'base64')
+}
+
+function checkBuildingRelease(actual, expected) {
+  if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
+}
+
+export function checkBuildingPose(cam, state) {
+  const p = state.pose
+  const expected = [...cam.at, cam.yaw * Math.PI / 180, cam.pitch * Math.PI / 180, cam.fov, cam.hour, cam.weather.rain, 1]
+  const actual = [p.x, p.y, p.z, p.yaw, p.pitch, p.fov, state.hour, state.rain, state.scale]
+  if (!actual.every((n, i) => Number.isFinite(n) && Math.abs(n - expected[i]) < 0.001) ||
+      state.traffic !== false || !state.giActive || state.preset !== 'high' || p.canvas?.join() !== '1920,1080') {
+    throw Error(`${cam.name}: missed the fixed High camera. Expected ${expected}, got ${JSON.stringify(state)}`)
+  }
+}
+
+// A completed SF build can contain extra files copied from a staged release.
+// Guard every request before both the overlay and the static file handler.
+// The random credential stays in memory and is scoped to this loopback origin.
+function buildingAccess() {
+  const username = 'judge', password = randomBytes(32).toString('hex')
+  const expected = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+  return {
+    credentials: { username, password },
+    extraHandler(req, res) {
+      if (req.headers.authorization === expected) return false
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SF judge"', 'Cache-Control': 'no-store' })
+      res.end()
+      return true
+    },
+  }
+}
+
+// The judge keeps this pipe open for one session. Release the server even
+// when only the Python parent is stopped, including while waiting for a turn.
+export function watchJudge(stop) {
+  process.stdin.once('end', stop)
+  process.stdin.resume()
+  process.stdin.unref()
+}
+
 async function runCli() {
   if (has('self-check')) { runSelfCheck(); process.exit(0) }
 
@@ -501,7 +604,11 @@ async function runCli() {
   const settleFrames = Math.max(8, Number(arg('settle-frames', '20')))
   const verbose = has('verbose')
   const vlog = (...a) => { if (verbose) console.log('  [v]', ...a) }
-  const queryStr = arg('query', '')
+  const poses = arg('building-poses', '')
+  const { commit, snapshot, release } = poses ? JSON.parse(arg('building-source', '{}')) : {}
+  if (poses && !(commit && snapshot && release)) throw Error('Run building_judge.py to provide the capture snapshot')
+  const source = poses ? { commit, snapshot, release } : {}
+  const queryStr = poses ? ((await import('../page/style.ts')).readVisualStyle('') === 'c' ? '' : 'style=c') : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
@@ -524,19 +631,21 @@ async function runCli() {
     process.exit(2)
   }
 
-  let selected = ANCHORS
+  let selected = poses ? buildingCameras(JSON.parse(readFileSync(poses))) : ANCHORS
   if (onlyRaw) {
     const names = onlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
-    const known = new Set(ANCHORS.map((a) => a.name))
+    const known = new Set(selected.map((a) => a.name))
     const unknown = names.filter((n) => !known.has(n))
     if (!names.length || unknown.length) {
       console.error(`unknown camera${unknown.length > 1 ? 's' : ''} in --only: ${unknown.join(', ') || '(empty)'}. Valid cameras: ${ANCHORS.map((a) => a.name).join(', ')}`)
       process.exit(2)
     }
-    selected = ANCHORS.filter((a) => names.includes(a.name))
+    selected = selected.filter((a) => names.includes(a.name))
   }
 
   const url = arg('url', '')
+  if (poses && (url || has('built'))) throw Error('Building captures require the private overlay')
+  const access = poses ? buildingAccess() : null
   let site
   if (url) {
     site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
@@ -552,20 +661,26 @@ async function runCli() {
       site = { ...served, commit: 'built', address: `${served.url}/sf/index.html` }
     } else {
       const { overlay } = await import('./sf-overlay.mjs')
-      const served = await overlay(dist, resolve(arg('code', here)))
+      const served = await overlay(dist, resolve(arg('code', here)), { extraHandler: access?.extraHandler })
       site = { ...served, address: `${served.url}/sf/index.html` }
     }
   }
 
   mkdirSync(outDir, { recursive: true })
-  const giveBack = await turn()
-  let browser = null
-  const cleanup = () => { giveBack(); site.stop?.() }
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => { cleanup(); process.exit(130) })
-  }
+  let giveBack, browser
+  const cleanup = () => { giveBack?.(); site.stop?.() }
+  const stop = () => { cleanup(); process.exit(130) }
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, stop)
+  if (poses) watchJudge(stop)
 
   try {
+    giveBack = await turn()
+    if (access) {
+      // Exercise the actual static route without browser credentials on each run.
+      const probe = await fetch(site.url + '/sf/current.json')
+      await probe.body?.cancel()
+      assert.equal(probe.status, 401, 'SF judge files must reject anonymous requests')
+    }
     browser = await launchChrome({
       ...CHROME,
       headless: !has('headed'),
@@ -575,13 +690,23 @@ async function runCli() {
     const byCamera = new Map(selected.map((a) => [a.name, { runs: [], buffers: [], files: [], carInfo: null, device: null }]))
 
     const openSession = async () => {
-      const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
+      const context = await browser.newContext({
+        ...PROFILES[profileName], bypassCSP: true,
+        httpCredentials: access ? { ...access.credentials, origin: site.url } : undefined,
+      })
       if (prefs !== 'auto') {
         await context.addInitScript((tier) => {
           try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* ignore */ }
         }, prefs)
       }
+      if (poses) await context.addInitScript(() => localStorage.setItem('vw.tier', 'desktop'))
       const page = await context.newPage()
+      // Keep the number of simultaneous terrain workers within a handheld's
+      // memory budget, without putting benchmark switches on the page URL.
+      if (poses) {
+        const cdp = await context.newCDPSession(page)
+        await cdp.send('Emulation.setHardwareConcurrencyOverride', { hardwareConcurrency: 4 })
+      }
       const pageErrors = []
       page.on('pageerror', (e) => { pageErrors.push(e.message.slice(0, 240)); console.error(`  pageerror: ${e.message.slice(0, 240)}`) })
       page.on('console', (m) => {
@@ -591,20 +716,22 @@ async function runCli() {
       })
 
       const address = new URL(site.address)
-      // Freeze/disable noisy moving elements (traffic, pedestrians, floating boards/plane, idle rest, sound).
-      for (const [k, v] of Object.entries({ first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0', scale: '1' })) {
-        address.searchParams.set(k, v)
-      }
-      // On integrated-GPU hosts, boot.ts keeps BUDGET.maxCanvasPixels = 921_600 from the auto-detected `igpu` tier even
-      // when saved Graphics prefs ask for Ultra/High/Med, capping 3384x1289 down to 1556x592. Pinning `tier` + `quality`
-      // alongside the saved `village.resolution` guarantees true full-size Ultra/High/Med canvases while letting `min`
-      // keep its authentic 720p pixel cap and FAST_SHADE path.
-      if (prefs !== 'auto') {
-        address.searchParams.set('quality', prefs)
-        if (profileName === 'phone') address.searchParams.set('tier', 'phone')
-        else if (prefs === 'ultra') address.searchParams.set('tier', 'ultra')
-        else if (prefs === 'high' || prefs === 'med') address.searchParams.set('tier', 'desktop')
-        else if (prefs === 'min') address.searchParams.set('tier', 'igpu')
+      if (!poses) {
+        // Freeze/disable noisy moving elements (traffic, pedestrians, floating boards/plane, idle rest, sound).
+        for (const [k, v] of Object.entries({ first: '0', arrival: '0', boards: '0', street: '0', people: '0', sound: '0', music: '0', fire: '0', rest: '0', scale: '1' })) {
+          address.searchParams.set(k, v)
+        }
+        // On integrated-GPU hosts, boot.ts keeps BUDGET.maxCanvasPixels = 921_600 from the auto-detected `igpu` tier even
+        // when saved Graphics prefs ask for Ultra/High/Med, capping 3384x1289 down to 1556x592. Pinning `tier` + `quality`
+        // alongside the saved `village.resolution` guarantees true full-size Ultra/High/Med canvases while letting `min`
+        // keep its authentic 720p pixel cap and FAST_SHADE path.
+        if (prefs !== 'auto') {
+          address.searchParams.set('quality', prefs)
+          if (profileName === 'phone') address.searchParams.set('tier', 'phone')
+          else if (prefs === 'ultra') address.searchParams.set('tier', 'ultra')
+          else if (prefs === 'high' || prefs === 'med') address.searchParams.set('tier', 'desktop')
+          else if (prefs === 'min') address.searchParams.set('tier', 'igpu')
+        }
       }
       for (const [k, v] of new URLSearchParams(queryStr)) address.searchParams.set(k, v)
 
@@ -617,6 +744,14 @@ async function runCli() {
       )
       if (await page.evaluate(() => document.documentElement.dataset.failed === '1')) {
         throw new Error(`SF realm failed to boot: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
+      }
+      if (poses) {
+        // Read the resolved page source, including a pointer embedded in the HTML.
+        const release = await page.evaluate(async () => (await (await import('/page/bay.js')).where()).release)
+        checkBuildingRelease(release, source.release)
+        // The normal arrival takes control of the camera until the player lands.
+        await page.waitForFunction(() => globalThis.engine.homecoming?.landed && globalThis.engine.explore?.state === 'in' && !!globalThis.engine.street,
+          null, { timeout: 120_000 })
       }
       // With `?first=0&boards=0` on desktop, Tier 2 mounts `#realm .sky` (Settings) open by default, which sets
       // `engine.menuPaused = true` and pauses `alive.frame()` / `follow()` (leaving HMS1 hero cars hidden behind
@@ -670,11 +805,11 @@ async function runCli() {
           throw new Error(`canvas size ${device.canvas.join('x')} does not match full ${profileName} viewport ${wantW}x${wantH} (got capped or scaled)`)
         }
       }
-      return { context, page, pageErrors, device, targetScale: device.scale ?? 1 }
+      return { context, page, pageErrors, device, targetScale: poses ? 1 : (device.scale ?? 1) }
     }
 
     for (let r = 1; r <= repeat; r++) {
-      console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${site.commit})`)
+      console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${source.commit ?? site.commit})`)
       let session = await openSession()
 
       const captureCamera = async (cam) => {
@@ -682,11 +817,14 @@ async function runCli() {
         const tCam = Date.now()
         // 1. Drop render scale briefly during terrain streaming & hero car prep so rAF/worker queues stay responsive
         //    even at 3384x1289 Ultra on an iGPU, preventing GPU watchdog/TDR timeouts. Restored before settling.
-        await page.evaluate(({ cam, patch }) => {
+        await page.evaluate(({ cam, patch, building }) => {
           const e = globalThis.engine
           e.scale = 0.25
           if (e.me?.on) e.me.walk(false)
           e.carSummon?.clear?.()
+          // Keep moving vehicles clear of shopfronts and foundations. The
+          // fixed hill car is summoned separately, as in the anchor suite.
+          if (building) e.street.enabled = false
           e.off.add('people')
           const initY = cam.at[1] ?? Math.max(20, e.ground(cam.at[0], cam.at[2]) + (cam.eyeAboveGroundM ?? 2.0))
           Object.assign(e.pose, {
@@ -705,14 +843,17 @@ async function runCli() {
           e.skyLut?.invalidate?.()
           e.envProbe?.invalidate?.()
           if (patch) e.style?.setSky?.(patch)
-        }, { cam, patch: skyPatch })
+        }, { cam, patch: skyPatch, building: Boolean(poses) })
 
         // Wait for terrain & far city to stream at the new camera location.
         vlog(cam.name, 'waiting for world stream...')
         await page.waitForFunction(() => {
           const e = globalThis.engine, s = e.world?.stats
           return !e.settling && s?.wanted === 0 && s?.stale === 0 && s?.ready > 0 && e.far?.whole
-        }, null, { timeout: 120_000, polling: 200 }).catch(() => console.log(`  warn ${cam.name}: world not fully settled within 120 s`))
+        }, null, { timeout: 120_000, polling: 200 }).catch(error => {
+          if (poses) throw error
+          console.log(`  warn ${cam.name}: world not fully settled within 120 s`)
+        })
         vlog(cam.name, 'world streamed')
 
         // Re-check ground elevation once tiles at (x, z) have streamed in.
@@ -827,6 +968,8 @@ async function runCli() {
           else if (state.sceneAllowsClouds && !state.cloudsActive) inactive.push('volCloudsActive')
           throw new Error(`${cam.name}: deferred pipeline readiness timed out after 60 s (inactive: ${inactive.join(', ') || 'unknown'})`)
         }
+        // Warm shadow maps at the stream scale before the costly full-size draws.
+        if (poses && cam.hour >= 5.5 && cam.hour <= 20.5) await still(page, { sun: true })
         vlog(cam.name, 'restoring scale & settling sun + temporal passes...')
         await page.evaluate((scale) => {
           const e = globalThis.engine
@@ -841,7 +984,8 @@ async function runCli() {
         }, targetScale)
         // Only bake sun shadow tiles while the sun is above the horizon; night anchors have no sun light.
         if (cam.hour >= 5.5 && cam.hour <= 20.5) {
-          await still(page, { sun: true, limit: 20_000 }).catch(() => null)
+          if (poses) await still(page, { sun: true })
+          else await still(page, { sun: true, limit: 20_000 }).catch(() => null)
         }
         vlog(cam.name, `still done, running ${settleFrames} settle frames...`)
         const settledCount = await page.evaluate((frames) => new Promise((done) => {
@@ -895,6 +1039,7 @@ async function runCli() {
             fog: e.fog,
             rain: e.rain,
             hour: e.hour,
+            traffic: e.street?.enabled,
             sunUndrawn: e.march?.sun?.undrawn ?? null,
             sunSpoiled: e.march?.sun?.spoiled ?? null,
             froxelActive: e.froxelFog?.active ?? false,
@@ -906,6 +1051,7 @@ async function runCli() {
             carAfter,
           }
         }, Boolean(cam.car))
+        if (poses) checkBuildingPose(cam, liveState)
         if (liveState.deviceLost) {
           throw new Error(`WebGPU device lost before screenshot on ${cam.name}`)
         }
@@ -922,6 +1068,9 @@ async function runCli() {
         const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
         const pngPath = join(outDir, `${stem}.png`)
         const jsonPath = join(outDir, `${stem}.json`)
+        if (poses && ['columbus', 'grant', 'homes', 'hill-day-car'].includes(cam.name)) {
+          writeFileSync(join(outDir, `${stem}.walls`), await wallSamples(page, cam))
+        }
         writeFileSync(pngPath, pngBuf)
 
         const metrics = measureFrame(pngBuf, cam.patches)
@@ -931,6 +1080,7 @@ async function runCli() {
           repeatIndex: r,
           repeatTotal: repeat,
           commit: site.commit ?? 'unknown',
+          ...source,
           prefs,
           profile: profileName,
           query: queryStr,
@@ -993,7 +1143,7 @@ async function runCli() {
           await captureCamera(cam)
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
-          if (/WebGPU device lost|Target page, context or browser has been closed/i.test(msg)) {
+          if (/WebGPU device lost|Target crashed|Target page, context or browser has been closed/i.test(msg)) {
             console.warn(`  warn ${cam.name}: ${msg} — reopening fresh WebGPU context and retrying camera once`)
             await session.context.close().catch(() => {})
             session = await openSession()
@@ -1011,6 +1161,7 @@ async function runCli() {
     // Write canonical <camera>.png / <camera>.json (for repeat > 1) + side-by-side plates + summary.json.
     const summary = {
       commit: site.commit ?? 'unknown',
+      ...source,
       prefs,
       profile: profileName,
       query: queryStr,
@@ -1037,6 +1188,7 @@ async function runCli() {
           camera: cam.name,
           description: cam.description,
           commit: site.commit ?? 'unknown',
+          ...source,
           prefs,
           profile: profileName,
           query: queryStr,
