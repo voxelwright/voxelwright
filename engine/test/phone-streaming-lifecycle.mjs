@@ -1500,7 +1500,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   const neighSrc = readFileSync(new URL('../page/neighborhood.ts', import.meta.url), 'utf8')
   const farSrc = readFileSync(new URL('../page/far.ts', import.meta.url), 'utf8')
   const glowSrc = readFileSync(new URL('../page/glow.ts', import.meta.url), 'utf8')
-  check(neighSrc.includes("DEVICE === 'phone' ? { rows: 8 }"), 'neighborhood.ts caps phone storefront-sign-atlas to 8 rows (2 MB)')
+  check(neighSrc.includes("rows: DEVICE === 'phone' ? 8 : undefined"), 'neighborhood.ts caps phone storefront-sign-atlas to 8 rows (2 MB)')
   check(walkinSrc.includes("DEVICE === 'phone' ? { rows: 4 }") && walkinSrc.includes('signsPass.destroy()'),
     'walkin-interiors.ts caps phone atlas to 4 rows (1 MB) and destroys signsPass when leaving storefronts')
   check(farSrc.includes('isPhone ? 7_500 : 30_000') && farSrc.includes('stationary ? 0.45 : 0.55'),

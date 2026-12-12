@@ -448,14 +448,18 @@ try {
     e.folk.from.splice(e.folk.from.length - 1, 1)
     await e.folk.characters.setNpcDefaultAvatar(null)
   })
+  // Release the crowd scene and its GPU resources before starting the
+  // independent shared-world case on the same browser.
+  await page.context().close()
 
   // A world a server keeps goes on behind the menu, so its characters do too (#1135).
   const file = join(mkdtempSync(join(tmpdir(), 'engine-character-')), 'world.log')
   const server = await serve('/dev/null', ['--world', file])
   try {
     const shared = await (await browser.newContext({ viewport: { width: 640, height: 360 } })).newPage()
+    shared.on('pageerror', e => failures.push(`shared world: ${e.message}`))
     await shared.goto(`${server.url}/city?fly=0&shared=1&tier=desktop&scale=0.5&fire=0&people=0&rest=0`)
-    await shared.waitForFunction(() => globalThis.engine, null, { timeout: 90_000 })
+    await shared.waitForFunction(() => globalThis.engine?.avatar, null, { timeout: 90_000 })
     await standOnStreet(shared)
     await shared.evaluate(async (bytes) => {
       await globalThis.engine.avatar.loadFile(new File([new Uint8Array(bytes)], 'shared-hero.chr'), { equip: true })
