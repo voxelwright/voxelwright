@@ -808,7 +808,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
         return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
-      .then((renderer) => (ctrl.heroRenderer = renderer)))
+      .then(
+        (renderer) => (ctrl.heroRenderer = renderer),
+        // A failed early warmup must leave the first car free to try again (#1457).
+        (error: unknown) => { heroLoading = undefined; throw error },
+      ))
 
   const ensurePodiumRefl = () => {
     if (!getPodiumActive() || ctrl.podiumRefl) return
