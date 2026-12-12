@@ -518,6 +518,16 @@ export function chooseClipPlanForPerson(
     return { base: { clip, loop: false, rate: 0, drivenTime: p.struck.pronePhase * asset.clips[clip].duration }, upper: null }
   }
 
+  // A confined driver turns through one recorded step. Align each rig's
+  // left reach at 0.09 s and play one gait cycle per second into the run.
+  if (p.struck?.catchAt) {
+    const clip = asset.clipAliases.briskWalk ?? asset.clipAliases.walk
+    if (clip !== undefined) {
+      const time = timeAtGaitPhase(asset, clip, p.struck.t - 0.09)
+      return { base: { clip, loop: true, rate: 1, drivenTime: time }, upper: null }
+    }
+  }
+
   // 1b. Physical car-entry skeletal sequence (#1279: real clips car_open / car_pull / car_enter, full-body)
   if (p.carEntry) {
     const ce = p.carEntry
@@ -1463,20 +1473,20 @@ function adjustPose(
 /** Keep the supporting shoe in world space as the actor turns. */
 function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
   const steps = p.carEntry?.steps ?? p.struck?.steps
-  if (!steps || steps.weight <= 0) return
+  const catchAt = p.struck?.catchAt
+  // Only the left shoe bears weight during the turn. Let the recorded
+  // heel strike and toe-off run freely on either side of 0.21–0.43 s.
+  const age = p.struck?.t ?? 0
+  const weight = catchAt ? smoothstep01((age - 0.11) / 0.10) * (1 - smoothstep01((age - 0.43) / 0.10)) : steps?.weight
+  if (!weight || (catchAt && !isGaitClip(inst.asset, inst.activeClip))) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
   const scale = Math.hypot(m[0], m[1], m[2])
   const inv = 1 / (scale * scale)
-  if (p.struck?.steps && p.struck.pronePhase === undefined && rig.hips >= 0 && rig.legL && rig.legR) {
-    // Absorb the first landing through the knees before pushing up to run.
-    translateNodeModel(asset, wm, localT, rig.hips, 0, -0.85 * reelEnvelope(p.struck.t) * steps.weight, 0)
-    forwardKinematics(asset, localT, localR, localS, wm)
-  }
   for (let i = 0; i < 2; i++) {
     const leg = i ? rig.legR : rig.legL
-    if (!leg) continue
-    const at = i ? steps.right : steps.left
+    const at = i ? steps?.right : catchAt ?? steps?.left
+    if (!leg || !at) continue
     // Lift the ankle above the pavement in world space before applying
     // the inverse of the tilted, uniformly scaled seat frame.
     const x = at[0] - anchor[0] - m[12], z = at[2] - anchor[2] - m[14]
@@ -1486,8 +1496,23 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     let tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
     const toe = i ? rig.toeR : rig.toeL
     const f = leg[2] * 16 + 12
-    const px = toe < 0 ? 0 : wm[toe*16+12] - wm[f], pz = toe < 0 ? -1 : wm[toe*16+14] - wm[f+2]
-    if (p.carEntry && p.carEntry.phase !== 'enter') {
+    let px = toe < 0 ? 0 : wm[toe*16+12] - wm[f], py = 0, pz = toe < 0 ? -1 : wm[toe*16+14] - wm[f+2]
+    let contact = weight
+    if (catchAt) {
+      // Cap the entire correction at 1.5 model cells, including height.
+      // A blocked driver may have been diverted away from the pivot.
+      const delta = Math.hypot(tx - wm[f], y - wm[f+1], tz - wm[f+2])
+      if (delta > 1.5) contact *= 1.5 / delta
+      // Keep the knee's recorded bend as the lock fades in and out.
+      // Use the toe direction only for a straight leg.
+      const hip = leg[0]*16 + 12, knee = leg[1]*16 + 12
+      const ax = wm[f] - wm[hip], ay = wm[f+1] - wm[hip+1], az = wm[f+2] - wm[hip+2]
+      const kx = wm[knee] - wm[hip], ky = wm[knee+1] - wm[hip+1], kz = wm[knee+2] - wm[hip+2]
+      const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
+      if (Math.hypot(kx - along*ax, ky - along*ay, kz - along*az) > 0.01) {
+        px = kx - along*ax; py = ky - along*ay; pz = kz - along*az
+      }
+    } else if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
       // Keep the swing from the capture. Only a supporting foot needs
       // a lock. Limit horizontal correction to 2.4 model cells (one shoe).
       const dx = tx - wm[f], dz = tz - wm[f+2]
@@ -1497,8 +1522,7 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       tz = wm[f+2] + dz * fit
       y += Math.max(0, wm[f+1] - y) * swing
     }
-    solveTwoBone(asset, wm, localR, leg, tx, y, tz,
-      px, 0, pz, steps.weight)
+    solveTwoBone(asset, wm, localR, leg, tx, y, tz, px, py, pz, contact)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
 }
@@ -1997,11 +2021,11 @@ export function stepCharacterAnim(
     }
   }
 
-  // The drawn body turns to its facing over a few frames instead of at once (#1083); aiming, a ragdoll, a car seat,
-  // a vault or a jump across the map set it at once (the aim and the held weapon follow the drawn body).
+  // The drawn body turns to its facing over a few frames (#1083). The
+  // driver's pivot already has a timed turn tied to the planted shoe.
   const wa = p.weaponAnim
   const aiming = Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
-  if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.vaulting || aiming) inst.facing = targetYaw
+  if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
   inst.hasFacing = true
   // The legs' turn toward the way they go, relative to the drawn facing.
@@ -2061,7 +2085,7 @@ export function stepCharacterAnim(
       const { at, weight } = grip, m = inst.model
       reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight)
     }
-    if (p.carEntry?.steps || p.struck?.steps) plantFeet(inst, p, anchor)
+    if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
   inst.outModel.set(inst.model)

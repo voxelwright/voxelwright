@@ -184,7 +184,7 @@ function actor(asset) {
     }
     return [0, 1, 2].map(k => anchor[k] + m[k+12] + m[k]*v[0] + m[k+4]*v[1] + m[k+8]*v[2])
   }
-  return { inst, rig, world, pose: (p, time) => stepCharacterAnim(inst, p, anchor, time),
+  return { inst, rig, world, pose: (p, time, override) => stepCharacterAnim(inst, p, anchor, time, override),
     palm: right => right ? world(rig.armR[2], asset.rightHandBasis) : world(rig.armL[2], basisL) }
 }
 
@@ -1012,6 +1012,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     // but a full-length landing would go through it.
     mockLand.world_kind = (_, y) => y === 42 ? 1 : 0
     assert.ok(streetCtrl.start(held, feetPos, 0))
+    const recovery = []
     for (let step = 0; step < 260 && streetCtrl.active; step++) {
       simSec += 0.03
       streetCtrl.step({ dt: 0.03, groundAt: () => 40 })
@@ -1019,6 +1020,7 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       const npc = st.folk(againLook, simSec).find(p => p.seed === trafficDriverSeed(again.id))
       if (npc) driver.pose(npc, simSec)
       assert.ok(!npc?.down)
+      if (npc?.struck) recovery.push({ at: [...npc.at], yaw: npc.yaw, seed: npc.seed, struck: npc.struck })
       if (npc?.struck && npc.struck.t > 0.21 && npc.struck.t < 0.43) {
         const left = driver.world(driver.rig.legL[2]), right = driver.world(driver.rig.legR[2])
         catchPlant ??= left
@@ -1030,6 +1032,44 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     assert.ok(catchFrames >= 6 && catchDrift < 0.5 && lifted > 0.55,
       `driver catches balance for ${catchFrames} frames, foot slide ${10 * catchDrift} cm, lift ${10 * lifted} cm`)
     ok(`#1405 the driver catches the shove on one foot (slide ${(10 * catchDrift).toFixed(1)} cm, other foot lifts ${(10 * lifted).toFixed(1)} cm)`)
+
+    // Replay the same street turn on every rig and independently sample
+    // its recorded stride, without contact fitting or a prior seat blend.
+    let samples = 0, maxFit = 0, worstSlide = 0
+    for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+      const asset = borrowClips(loadPack(file), [donor], ['walk', 'briskWalk'])
+      const a = actor(asset), raw = actor(asset)
+      const walk = asset.clipAliases.briskWalk ?? asset.clipAliases.walk
+      assert.notEqual(walk, undefined, file)
+      let plant
+      for (const p of recovery) {
+        const t = p.struck.t
+        a.pose(p, 1 + t)
+        assert.equal(a.inst.activeClip, walk, `${file} must use a captured step to recover`)
+        raw.pose(p, 1 + t, { clip: asset.clips[walk].name, time: a.inst.activeTime })
+        const l = a.rig.legL[2], r = a.rig.legR[2]
+        const foot = a.world(l)
+        maxFit = Math.max(maxFit, distance(foot, raw.world(l)))
+        assert.ok(distance(a.world(r), raw.world(r)) < 0.001, `${file} swing foot left its take at ${t}`)
+        if (t >= 0.21 && t <= 0.43) {
+          plant ??= foot
+          worstSlide = Math.max(worstSlide, Math.hypot(foot[0] - plant[0], foot[2] - plant[2]))
+        }
+        samples++
+      }
+    }
+    assert.ok(maxFit <= 1.501 && worstSlide < 0.5, `catch fit ${10*maxFit} cm, slide ${10*worstSlide} cm`)
+    ok(`#1405 ${samples} catch poses keep the swing intact, support correction ${(10*maxFit).toFixed(1)} cm, slide ${(10*worstSlide).toFixed(1)} cm`)
+
+    // Deflect the body away from the original contact, as at a wall.
+    const mid = recovery.find(p => p.struck.t >= 0.3)
+    const diverted = { ...mid, at: [mid.at[0]+5, mid.at[1], mid.at[2]] }
+    const fitted = actor(donor), raw = actor(donor)
+    fitted.pose(diverted, 1)
+    raw.pose(diverted, 1, { clip: donor.clips[donor.clipAliases.walk].name, time: fitted.inst.activeTime })
+    const ankle = fitted.rig.legL[2]
+    assert.ok(distance(fitted.world(ankle), raw.world(ankle)) <= 1.501, 'a wall stretched the step past 15 cm')
+    ok('#1405 a blocked driver limits the reach toward an unreachable foot contact')
 
   } finally {
     globalThis.document = origDoc

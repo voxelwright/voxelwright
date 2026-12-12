@@ -41,7 +41,7 @@ import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { fitCabin, isWornLook } from './living.ts'
 import {
-  DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, DRIVER_RECOVERY_SECONDS, driverFooting, driverLanding, driverSlide, driverStumble, seatTransfer, stumbleDistance,
+  DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, DRIVER_RECOVERY_SECONDS, driverFooting, driverLanding, driverSlide, seatTransfer, stumbleDistance,
   type DriverPull, type CarEntryTarget, type CarEntryTargetPose,
 } from './car-entry.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
@@ -4321,10 +4321,10 @@ export function street(o: {
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
       const at = p.at as [number, number, number]
       at[0] = ed.x; at[1] = ed.y; at[2] = ed.z
-      // A falling driver leaves shoulder first. A driver with no space
-      // to fall staggers back facing the door, then turns to run.
-      const turn = ed.fall ? 1 : Math.min(1, ed.age / 0.63)
-      p.yaw = ed.yaw + Math.PI * (1 - turn * turn * (3 - 2 * turn))
+      // Turn over the left support in 0.56 seconds. Turning the other
+      // way would sweep that foot across the road as the right comes through.
+      const turn = ed.fall ? 1 : Math.min(1, ed.age / 0.56)
+      p.yaw = ed.yaw - Math.PI * (1 - turn * turn * (3 - 2 * turn))
       p.frame = undefined
       p.seed = ed.seed
       p.sfResident = true
@@ -4349,7 +4349,7 @@ export function street(o: {
       p.flinch = reeling ? 0.75 : 0.35
       p.down = 0
       p.glance = 0
-      p.struck = reeling && !ed.rise && !ed.fall ? { t: ed.age, way: ed.struckWay, steps: driverStumble(at, ed.struckWay, ed.age) } : undefined
+      p.struck = reeling && !ed.rise && !ed.fall ? { t: ed.age, way: ed.struckWay, catchAt: ed.catchAt } : undefined
       const sinceRelease = ed.rise ? ed.rise.pull.elapsed - DRIVER_RISE_SECONDS : ed.age
       const footing = ed.fall ? driverFooting(at, ed.struckWay, sinceRelease) : undefined
       if (ed.rise) {
@@ -8451,6 +8451,7 @@ export function street(o: {
     maxAge: number
     fleeDirX: number; fleeDirZ: number
     struckWay: [number, number, number]
+    catchAt?: [number, number, number]
     fall: boolean
     stride: number
   }
@@ -8487,6 +8488,14 @@ export function street(o: {
         if (pedCarBoxPen(box, worldAt[0] + d*ox, y, worldAt[2] + d*oz, 3.5) > 0) { fall = false; break }
       }
     }
+    // The left shoe lands 9 cm ahead and 2.5 cm left of release. Sample
+    // that patch once so a wall redirecting the driver cannot drag it.
+    let catchAt: EjectedDriver['catchAt']
+    if (!fall) {
+      const x = worldAt[0] + 0.9*ox + 0.25*oz, z = worldAt[2] + 0.9*oz - 0.25*ox
+      const ground = feetAt(x, z)
+      catchAt = [x, Math.abs(ground - y) <= 1.5 ? ground : y, z]
+    }
     pull.driverSeed = seed
     ejectedDrivers.push({
       fall,
@@ -8499,6 +8508,7 @@ export function street(o: {
       maxAge: 24,
       fleeDirX: ox, fleeDirZ: oz,
       struckWay: [ox, 0, oz],
+      catchAt,
       stride: 0,
     })
     return true

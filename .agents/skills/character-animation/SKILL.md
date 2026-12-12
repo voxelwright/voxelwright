@@ -16,7 +16,7 @@ Real skeletal clips only, authored once onto the single donor rig (`engine/sf/ch
    - Idle rate / start-phase stagger (`CrowdVariety`)
    - Slight weapon recoil kick
 
-   Follow the [vehicle contact rule](../../../release/v1-vision.md) (#1405). Fit a recorded reach or step to the panel, ground or other actor only during contact. Preserve the free foot’s swing and the knee bend plane. The current opening and pull fits cap horizontal shoe correction at 2.4 model cells. Each grip can use up to 0.76 radians of spine rotation and 2.2 model cells of pelvis travel to close the remaining gap. If a take needs more, change the take. Never stretch a limb or synthesize a replacement clip from joint angles.
+   Follow the [vehicle contact rule](../../../release/v1-vision.md) (#1405). Fit a recorded reach or step to the panel, ground or other actor only during contact. Preserve the free foot’s swing and the knee bend plane. The current opening and pull fits cap horizontal shoe correction at 2.4 model cells. For a driver turning in a tight space, use the rig’s measured walk phase, fit the supporting shoe by at most 1.5 model cells in total and leave the swinging leg untouched. Each grip can use up to 0.76 radians of spine rotation and 2.2 model cells of pelvis travel to close the remaining gap. If a take needs more, change the take. Never stretch a limb or synthesize a replacement clip from joint angles.
 
 3. **Machine boundary (strict):** Autonomous browser/desktop interaction on Mixamo is approved **only on non-MacBook machines** (`knz-omarchy` / `steamdeck`). **NEVER use the owner's MacBook browser or desktop.**
 

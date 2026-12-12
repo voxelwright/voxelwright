@@ -286,24 +286,10 @@ function pullTravel(u: number): number {
   return smoothstep(0.08, 1.20, u) / smoothstep(0.08, 1.20, 1)
 }
 
-// The first landing catches the shove. The other shoe comes around it as
-// the driver turns to run. Use the same decelerating travel as the street
-// so each support stays put regardless of the length of a simulation tick.
+// Root travel in cells after release, braking from 10 cells/s during the turn.
 export function stumbleDistance(t: number): number {
   const age = Math.max(0, Math.min(DRIVER_STUMBLE_SECONDS, t))
   return 10 * age * (1 - 0.5 * age / DRIVER_STUMBLE_SECONDS)
-}
-
-export function driverStumble(at: Point, way: Point, age: number): FootPlants {
-  const shoe = stepOrigin(at, way, stumbleDistance(age))
-  const catchAt = shoe(4.2, 0.45)
-  return {
-    weight: smoothstep(0, 0.09, age) * (1 - smoothstep(0.57, DRIVER_STUMBLE_SECONDS, age)),
-    left: age < 0.38
-      ? stride(shoe(0, 1.35), catchAt, smoothstep(0, 0.21, age))
-      : stride(catchAt, shoe(5.3, -1.25), smoothstep(0.43, 0.65, age)),
-    right: stride(shoe(0, -1.35), shoe(2.6, 1.45), smoothstep(0.2, 0.44, age)),
-  }
 }
 
 /** The captured pelvis reaches the cushion near frame 39 of 53. */

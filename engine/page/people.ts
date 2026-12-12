@@ -273,7 +273,14 @@ export interface Person {
   /** 0 standing to 1 lying on the ground. */
   down?: number
   /** Something struck them: how many seconds ago, and the way it pushed them (the world's axes). They reel that way and come upright again. */
-  struck?: { t: number; way: readonly [number, number, number]; steps?: FootPlants; pronePhase?: number }
+  struck?: {
+    t: number
+    way: readonly [number, number, number]
+    steps?: FootPlants
+    pronePhase?: number
+    /** The planted left shoe in world cells when a driver has room only to turn. */
+    catchAt?: readonly [number, number, number]
+  }
   /** What they hold up before them and look at (a phone), 0 to 1. */
   reading?: number
   /** Holding up a phone forward at eye/chest level to film something ahead, 0 to 1. */
