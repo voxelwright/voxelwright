@@ -17,6 +17,19 @@ pub(super) struct Shop {
     pub(super) bay_base: i32,
 }
 
+fn wall_edge(pack: &Pack, b: &Building, p: &Probe) -> ([i32; 3], [i32; 3]) {
+    let side = p.side as usize;
+    let a = pack.verts[side];
+    let end = if a[2] & 4 == 0 && side + 1 < b.first + b.count {
+        side + 1
+    } else {
+        let previous = &pack.verts[b.first..side];
+        b.first + previous.iter().rposition(|v| v[2] & 4 != 0).map_or(0, |i| i + 1)
+    };
+    let c = pack.verts[end];
+    (a, c)
+}
+
 impl Shop {
     // One cell of backing on the far side of the pane is too thin on a
     // diagonal. Carry the fittings into a second cell so the wall stays hidden.
@@ -39,15 +52,7 @@ impl Shop {
         let count = (p.long / 50.0).round().max(1.0);
         let width = p.long / count;
         let index = (p.along / width).floor().min(count - 1.0);
-        let side = p.side as usize;
-        let a = pack.verts[side];
-        let end = if a[2] & 4 == 0 && side + 1 < b.first + b.count {
-            side + 1
-        } else {
-            let previous = &pack.verts[b.first..side];
-            b.first + previous.iter().rposition(|v| v[2] & 4 != 0).map_or(0, |i| i + 1)
-        };
-        let c = pack.verts[end];
+        let (a, c) = wall_edge(pack, b, p);
         let grade_at = |section: f32| {
             let t = (section + 0.5) / count;
             let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * t).round() as i32;
@@ -194,9 +199,50 @@ impl Shop {
     }
 }
 
+// Every column of a landing needs the same start height, even when it
+// crosses an uphill lintel. Sample the wall at intervals below the 1 m
+// ground grid pitch, as well as both shop sections under the landing.
+pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
+    let centre = p.long * 0.5;
+    let half = (centre - 1.0).min(15.0);
+    if p.inside || p.looks >> 24 & 32 == 0 || p.far >= 11.0 || half < 9.0 || (p.along - centre).abs() > half {
+        return 0;
+    }
+    let (a, c) = wall_edge(pack, b, p);
+    let mut lowest = 0;
+    for i in -2..=2 {
+        let along = centre + half * i as f32 * 0.5;
+        let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * (along / p.long)).round() as i32;
+        lowest = lowest.max(pack.ground(at(0), at(1)) - b.base + 23);
+    }
+    if let Some(shop) = p.shop {
+        lowest = lowest.max(shop.belt + 1);
+        for along in [centre - half, centre + half] {
+            if (along / shop.width).floor() as i32 != shop.index {
+                if let Some(other) = Shop::layout(pack, b, &Probe { along, ..*p }) {
+                    lowest = lowest.max(other.belt + 1);
+                }
+            }
+        }
+    }
+    lowest
+}
+
+pub(super) fn fits_sash(storey: i32, base: i32, top: i32, canted: bool) -> bool {
+    let min_height = if canted { 10 } else { 8 };
+    let floor = base - base.rem_euclid(storey);
+    // One short apron is fine if the storey immediately above can take
+    // a complete sash. A blind bay would cover the flat wall's windows.
+    [floor, floor + storey].into_iter().any(|bottom| {
+        let head = (bottom + storey).min(top) - 5;
+        let sill = (bottom + 8).max(base + 3);
+        head - sill >= min_height
+    })
+}
+
 /// Open ironwork. The stair treads recede behind the front railing, with a
 /// continuous sloping stringer connecting them to the next landing.
-pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32) -> Option<Kind> {
+pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32) -> Option<Kind> {
     let half = (p.long * 0.5 - 1.0).min(15.0);
     let x = p.along - p.long * 0.5;
     if half < 9.0 || x.abs() > half || p.far >= 11.0 {
@@ -204,19 +250,22 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, street_y: 
     }
     let y = (up + 2).rem_euclid(b.storey);
     let landing = up - y;
-    if street_y - y < 23 || landing + 10 >= top - 5 || p.shop.is_some_and(|s| landing <= s.belt) {
+    if landing < p.escape_min || landing + 10 >= top - 5 {
         return None;
     }
-    let front = p.far >= 9.8;
-    let end = x.abs() >= half - 1.2;
-    let post = ((x + half) / 5.0).fract() < 0.22;
-    if y == 0 || (y <= 10 && ((front && (y == 10 || post || end)) || (end && (y == 10 || p.far < 1.5)))) {
-        return Some(kind(STEEL, if y == 10 { grey(5) } else { grey(8) }));
+    // Give horizontal runs at least one sample on either parity of the 20 cm grid.
+    let thickness = if size == 2 { 2.0 } else { 1.2 };
+    let front = p.far >= 11.0 - thickness;
+    let end = x.abs() >= half - thickness;
+    let post = ((x + half) / 5.0).fract() < thickness / 5.0;
+    let rail = (10..10 + size).contains(&y);
+    if y < size || (y < 10 + size && ((front && (rail || post || end)) || (end && (rail || p.far < 1.5)))) {
+        return Some(kind(STEEL, if rail { grey(5) } else { grey(8) }));
     }
     if landing + b.storey + 10 < top - 5 && (3.0..9.8).contains(&p.far) {
         let run = (half - 4.0) * (2.0 * y as f32 / b.storey as f32 - 1.0);
         let side = p.far >= 8.5 || p.far < 4.2;
-        if (x - run).abs() < 1.1 && (side || y % 2 == 0) {
+        if (x - run).abs() < 1.1 && (side || size == 2 || y % 2 == 0) {
             return Some(kind(STEEL, grey(7)));
         }
     }
