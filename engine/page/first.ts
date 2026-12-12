@@ -39,7 +39,7 @@ const STYLE = /* css */ `
 /* Until the visitor engages, nothing of the page's own is over the picture but the realm's settings key and the panel it
    opens (realm-ui.ts), with the weather, the hour and the graphics (#506): what is for playing, saying and putting the
    world back (its foot) is the realm's. Active radio toast & YouTube mini-player reveal cleanly over #over when playing. */
-html.first :is(#hud, #aim, #where, #over, #realm > :not(.fold, .sky)) { visibility: hidden; opacity: 0; }
+html.first :is(#hud, #aim, #where, #over, #realm > :not(.fold, .sky, [data-hw-overlay])) { visibility: hidden; opacity: 0; }
 html.first:has([data-panel="radio-toast"]:not([hidden]), [data-panel="radio-yt"]:not([hidden])) #over { visibility: visible; opacity: 1; }
 html.first #over > :not([data-panel="radio-toast"]):not([data-panel="radio-yt"]) { visibility: hidden; opacity: 0; }
 /* (Over the first view's own .part display: contents on a phone on its side, below: Credits and Radio show in the first view.) */
@@ -47,17 +47,28 @@ html.first #realm .sky .part.acts .foot > :not(.sky-credits-link):not(.radio) { 
 /* Keep the scrollable landing settings clear of the PLAY tower and BLOG. Upright phones have
    room on the left. In landscape the panel sits beside the corner keys, whose width is measured. */
 @media (pointer: coarse) and (orientation: portrait) {
-  html.first #realm.folds .sky { top: calc(max(12px, env(safe-area-inset-top)) + 72px); left: max(12px, env(safe-area-inset-left)); right: auto; inline-size: min(calc(100vw - 2 * max(12px, env(safe-area-inset-left)) - 64px), calc(var(--vx) * 76)); }
-  html.first #realm.folds .sky { max-block-size: 64dvh; }
-  /* (With the sky's keys, #524, its foot a cell less, so that its solid stands clear of BLOG's top.) */
-  html.first #realm.folds .sky:has(.modes) { padding-block-end: calc(var(--vx) * 4); }
+  html.first #realm.folds .sky {
+    top: calc(max(12px, env(safe-area-inset-top)) + 60px);
+    left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right));
+    inline-size: auto; block-size: min(610px, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 88px));
+  }
 }
+/* A landscape dock needs a usable scroll aperture below both rows of tabs. */
 @media (pointer: coarse) and (orientation: landscape) {
-  html.first #realm.folds .sky { top: max(20px, env(safe-area-inset-top)); left: calc(var(--first-corner-right, calc(max(22px, calc(env(safe-area-inset-left) + 16px)) + 78px)) + 14px); right: 45vw; inline-size: auto; padding-inline: calc(var(--vx) * 3); column-gap: calc(var(--vx) * 3); grid-template-columns: minmax(0, 1fr); max-block-size: 58dvh; }
-}
-/* On narrow landscape phones the panel fits below the corner keys. */
-@media (pointer: coarse) and (orientation: landscape) and (max-width: 759px) {
-  html.first #realm.folds .sky { top: calc(var(--first-corner-bottom, calc(max(20px, env(safe-area-inset-top)) + 44px)) + 12px); left: max(12px, env(safe-area-inset-left)); right: 36vw; }
+  html.first #realm.folds .sky {
+    top: max(10px, env(safe-area-inset-top));
+    left: calc(var(--first-corner-right, 100px) + 12px);
+    right: calc(env(safe-area-inset-right) + 70px);
+    inline-size: auto; max-inline-size: 590px;
+    block-size: calc(100dvh - max(10px, env(safe-area-inset-top)) - max(10px, env(safe-area-inset-bottom)));
+    max-block-size: none;
+  }
+  html.first #realm.folds #realm-sky .esc-hdr {
+    grid-template-areas: "brand badge studio close";
+    grid-template-columns: 1fr auto auto auto;
+  }
+  html.first #realm.folds #realm-sky .esc-rail { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, auto); }
+  html.first #realm.folds #realm-sky .esc-tab { min-block-size: 31px; padding: 3px; }
 }
 html.plain #hud { display: none; }
 /* A tap on the picture is a tap on a board (boards.ts), not on a link: no flash of the browser's own over the whole of it. */
@@ -93,7 +104,7 @@ html:has(#radio-picker[open]) #first .corner .first-radio { visibility: hidden; 
    over the Settings panel: the panel steps aside while they are open and comes back as they close (#255). */
 #first-credits { --vx: 3px; --safe-x: calc(env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px)); --safe-y: calc(env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px)); inline-size: min(calc(var(--vx) * 164), calc(100vw - 24px - var(--safe-x))); max-block-size: calc(100dvh - 24px - var(--safe-y)); inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px) !important; margin: auto !important; padding: calc(var(--vx) * 4) calc(var(--vx) * 5); gap: calc(var(--vx) * 2.5); background: rgba(15, 21, 32, 0.96); }
 #first-credits::backdrop { background: rgba(8, 12, 20, 0.35); }
-html:has(#first-credits:popover-open) #realm .sky { visibility: hidden; }
+html:has(#first-credits:popover-open) #realm :is(.sky, [data-hw-overlay]) { visibility: hidden; }
 #first-credits .credits-scroll { max-block-size: calc(100dvh - 24px - var(--safe-y) - var(--vx) * 30); overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--vx-steel) transparent; padding-inline-end: 4px; }
 #first-credits ul { margin: 0; padding: 0; list-style: none; display: grid; gap: calc(var(--vx) * 1.5); font-size: 0.8125rem; line-height: 1.4; color: var(--vx-ink-quiet); }
 #first-credits li a { color: var(--vx-ink); text-decoration: none; }

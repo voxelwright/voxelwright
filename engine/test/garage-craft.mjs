@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { BAY_FINISH_ORDER, FINISHES, MATTE_FINISH, PAINT_FAMILIES, paintBayCss, paintPicker, paintPickerHtml, paintShadeOf } from '../page/paint.ts'
 import { GARAGE_BADGE_HTML, GARAGE_CARD_HTML, GARAGE_STYLE, garageKeyAction, garageSubtitle } from '../page/garage-ui.ts'
-import { BAY_ANGLES, ORBIT_MOST, bayEye, fitBay, orbitEye, standing, toRoom } from '../page/garages.ts'
+import { BAY_ANGLES, ORBIT_MOST, bayEye, fitBay, orbitEye, phoneBayView, standing, toRoom } from '../page/garages.ts'
 import { HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8')
@@ -279,6 +279,23 @@ const eyes = () => {
     return { what: `${tall ? 'tall' : 'wide'}, nose ${noseIn ? 'in' : 'out'}`, car, eye: bayEye(bay, car, [way * bay.fit.nx, 0, way * bay.fit.nz], tall) }
   }))
 }
+check('the phone keeps both bumpers inside the frame after a drag hits the bay wall', () => {
+  const aspect = 390 / 844
+  const room = { ...bay, fit: { ...bay.fit, widthM: 9.4, depthM: 9.6 } }
+  const s = standing(room), car = [s.x, room.fit.floorYCells + 7, s.z]
+  for (const sign of [-1, 1]) for (const turn of [0, -.5, .5, -.65, .65, -ORBIT_MOST, ORBIT_MOST]) {
+    const fx = sign * room.fit.nx, fz = sign * room.fit.nz
+    const { eye, fov } = phoneBayView(room, car, [fx, 0, fz], turn, aspect, 60)
+    const { yaw, pitch } = eye
+    for (const end of [-22, 22]) for (const side of [-9, 9]) for (const rise of [-7, 8]) {
+      const x = car[0] + end * fx + side * fz - eye.at[0], z = car[2] + end * fz - side * fx - eye.at[2]
+      const depth = (x * Math.sin(yaw) - z * Math.cos(yaw)) * Math.cos(pitch) + (car[1] + rise - eye.at[1]) * Math.sin(pitch)
+      const width = depth * aspect * Math.tan(fov * Math.PI / 360)
+      const lateral = x * Math.cos(yaw) + z * Math.sin(yaw)
+      assert.ok(Math.abs(lateral) < width, 'turn ' + turn + ' put a corner at ' + lateral / width)
+    }
+  }
+})
 const away = (eye, car) => Math.hypot(car[0] - eye.at[0], car[2] - eye.at[2])
 const moved = (a, b) => Math.hypot(a.at[0] - b.at[0], a.at[2] - b.at[2])
 check('a drag starts from where the eye stands: a small turn moves it a little and keeps its distance (a phone\'s eye is out of the door)', () => {

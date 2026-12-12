@@ -308,7 +308,9 @@ console.log('phone portrait & safe area')
 const phone = /@media \(max-width: 640px\) \{([\s\S]*?)\n\}/g
 const phoneCss = [...css.matchAll(phone)].map((x) => x[1]).join('\n')
 check('collapsed: back keycap top-left, plate bottom-left, Vermilion inspector key bottom-right, full-width camera dock', () => {
-  assert.match(ts, /back\.href = '\/'[\s\S]*header\.append\(back, caption\)/)
+  assert.ok(ts.includes("const studioHref = window.self === window.top ? '/' : '/studio/'"))
+  assert.match(ts, /back\.href = studioHref[\s\S]*header\.append\(back, caption\)/)
+  assert.ok(ts.includes('<a href="${studioHref}">Studio</a>'), 'the expanded inspector uses the same return route')
   assert.match(phoneCss, /body:has\(#podium-panel\[hidden\]\) #podium-back \{ display: inline-flex; \}/)
   assert.match(phoneCss, /body:has\(#podium-panel\[hidden\]\) #podium-name \{\s*position: fixed;\s*left: max\(14px, env\(safe-area-inset-left, 0px\)\);[^}]*bottom: calc\(max\(12px, env\(safe-area-inset-bottom, 0px\)\) \+ var\(--podium-cams-h, 46px\) \+ 10px\)/)
   assert.match(phoneCss, /#podium-gear \{\s*top: auto;\s*right: max\(14px, env\(safe-area-inset-right, 0px\)\);\s*bottom: calc\(/)

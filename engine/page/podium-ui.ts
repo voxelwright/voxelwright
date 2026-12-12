@@ -8,6 +8,7 @@ import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPr
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
 import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
+import { podiumInsets } from './podium-frame.ts'
 import type { PodiumCamera } from './podium-camera.ts'
 import type { PodiumGraphics, PodiumRecord } from './podium.ts'
 import { brandForBake, setBrandMark } from './brands.ts'
@@ -96,9 +97,13 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 /* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), a desktop canvas
    keeps the whole viewport under the rail, so the pass draws #podium-panel over the picture it refracts, like the
-   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. A phone keeps its shelf. */
+   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. The phone shelf samples the same full-height stage. */
 @media (min-width: 641px) {
   html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; }
+}
+
+@media (max-width: 640px) {
+  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: 100dvh; }
 }
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
@@ -215,6 +220,8 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 /* ── Collapsed corner toggle key (#podium-gear) ── */
 #podium-gear {
   position: fixed;
+  min-inline-size: 44px;
+  min-block-size: 44px;
   z-index: 7;
   right: max(12px, env(safe-area-inset-right, 0px));
   top: max(12px, env(safe-area-inset-top, 0px));
@@ -461,7 +468,7 @@ ${paintPickerCss('#podium-panel')}
   display: block;
 }
 #podium-panel .sel-wrap::after {
-  content: "▾";
+  content: "▾" / "";
   position: absolute;
   right: 9px;
   top: 50%;
@@ -1011,6 +1018,30 @@ ${paintPickerCss('#podium-panel')}
     border-radius: 0 4px 4px 0;
   }
 }
+/* The floating desk leaves the showroom visible on both sides. Keep
+   fitStage's measured inset in sync with the edge of the camera bank. */
+@media (min-width: 1200px) and (min-height: 690px) {
+  body:has(#podium-panel:not([hidden])) {
+    --pod-margin: max(5.2vw, env(safe-area-inset-right, 0px));
+    --pod-base: max(5.5dvh, env(safe-area-inset-bottom, 0px));
+  }
+  #podium-panel { inline-size: clamp(302px, 22.4vw, 410px); right: var(--pod-margin); bottom: var(--pod-base); }
+  #podium-panel > .pod-inner { padding-inline: clamp(15px, 1.32vw, 24px); }
+  body:has(#podium-panel:not([hidden])) #podium-cheeks .cheek-r {
+    right: calc(var(--pod-margin) - 5px); bottom: var(--pod-base);
+  }
+  body:has(#podium-panel:not([hidden])) #podium-name {
+    left: 6.5vw; bottom: calc(var(--pod-base) + 1.9dvh);
+  }
+  body:has(#podium-panel:not([hidden])) #podium-cams {
+    left: auto; right: calc(var(--podium-rail) + 1vw); bottom: calc(var(--pod-base) + 1.9dvh);
+    transform: none; padding: 7px;
+  }
+  #podium-cams .vx-hw-key { min-block-size: 40px; padding-inline: clamp(11px, 1.08vw, 22px); font-size: 11px; }
+  #podium-name .podium-badge-plate { padding: 11px 15px; }
+  #podium-name .podium-badge-tag { font-size: 15px; }
+  #podium-panel .fld-lbl { font-weight: 500; letter-spacing: .065em; }
+}
 /* Milled vertical fader scrollbar (shown on the phone sheet only) */
 #podium-panel .pod-vscroll {
   position: absolute;
@@ -1224,9 +1255,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     return true
   }
   // A raised back keycap to the Studio, shown on phones while the inspector is collapsed (ref 38).
+  const studioHref = window.self === window.top ? '/' : '/studio/'
   const back = document.createElement('a')
   back.id = 'podium-back'
-  back.href = '/'
+  back.href = studioHref
   back.className = 'vx-machined sm'
   back.title = 'Back to the Studio'
   back.setAttribute('aria-label', 'Back to the Studio')
@@ -1375,7 +1407,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
             <label class="fld-group"><span class="note">Resolution preset</span><span class="sel-wrap"><select class="scale-preset podium-select">${graphics.upscaler.presets.filter((p) => !p.auto).map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}<option value="auto" disabled>Dynamic</option><option value="custom" disabled>Custom</option></select></span></label>
           </div>
           <footer class="pod-footer">
-            <span class="pod-links"><a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></span>
+            <span class="pod-links"><a href="${studioHref}">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></span>
             ${buildLabel ? `<span class="pod-build" title="${esc(record.subject || '')}">${esc(buildLabel)}</span>` : ''}
           </footer>
         </section>
@@ -1411,6 +1443,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
   const fitStage = () => {
+    podiumInsets.right = podiumInsets.bottom = 0
     if (root.hidden) {
       document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
       document.documentElement.style.setProperty('--podium-rail', '0px')
@@ -1422,6 +1455,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const cs = getComputedStyle(root)
     const rightInset = Number.parseFloat(cs.right) || 12
     const bottomInset = Number.parseFloat(cs.bottom) || 8
+    if (matchMedia('(max-width: 640px)').matches) podiumInsets.bottom = h + bottomInset + 6
+    else podiumInsets.right = w + rightInset + 8
     document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
     document.documentElement.style.setProperty('--podium-rail', `${Math.ceil(w + rightInset + 8)}px`)
     document.documentElement.style.setProperty('--podium-shelf', `${Math.ceil(h + bottomInset + 6)}px`)

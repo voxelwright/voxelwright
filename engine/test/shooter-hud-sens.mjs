@@ -175,6 +175,7 @@ const HARNESS = `<!doctype html>
   hud.setHitmarkers(ui.shooterPrefs.combatHitmarkers)
 
   window.__tick = () => { for (const fn of watchers) fn(16) }
+  window.__me = me
   window.__controls = controls
   window.__ui = ui
   window.__hud = hud
@@ -257,7 +258,10 @@ try {
   )
 
   // Verify `'foot'` default unarmed hides reticle vs `'shooter'` HUD mode + 4-pip dynamic crosshair + counter-strafe snap (#1269)
-  await page.evaluate(() => window.__tick())
+  // This harness reloads into Settings. Its modal hides the entire HUD,
+  // so return to play before testing visibility of individual overlays.
+  await page.evaluate(() => { window.__ui.fold(true); window.__tick() })
+  await page.waitForFunction(() => !document.querySelector('#realm.open > #realm-sky:not([hidden])'))
   const footState = await page.evaluate(() => ({
     hudMode: window.__hud.hudMode,
     shooterHud: document.documentElement.classList.contains('shooter-hud'),
@@ -595,6 +599,19 @@ try {
     await mPage.goto(`${server.url}/__shooter-hud-harness__`)
     await mPage.waitForFunction(() => window.__ready === true)
     await mPage.evaluate(() => { window.__ui.fold(true); window.__tick() })
+
+    const jump = await mPage.evaluate(() => {
+      window.__me.aloft = true
+      window.__tick()
+      const key = document.querySelector('#realm .act .use')
+      const { x, y, width, height } = key.getBoundingClientRect()
+      const available = key.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+      const falling = document.documentElement.classList.contains('freefall')
+      window.__me.aloft = false
+      window.__tick()
+      return available && !falling
+    })
+    check(jump, `mobile (${label}): a short jump keeps the normal touch action available`)
 
     // Non-weapon tool -> Use shown, Shoot/Reload/Aim hidden
     const nonWeapon = await mPage.evaluate(() => {

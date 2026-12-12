@@ -1,9 +1,12 @@
 /* UI v1 studio hardware. These tokens and painted parts belong to opted-in surfaces. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   :scope {
+    --vx-craft-font: system-ui, sans-serif;
     --vx-craft-ink: #f5f0e8;
-    --vx-craft-plate: linear-gradient(#202024, #121214 12%, #17171a);
-    --vx-craft-walnut: repeating-linear-gradient(94deg, #4a2b1b 0, #86583b 3px, #573623 7px, #71482e 13px);
+    --vx-craft-plate: radial-gradient(ellipse at 18% -15%, #ffffff0d, transparent 68%), linear-gradient(153deg, #303034, #232326 55%, #18181b);
+    --vx-craft-walnut: repeating-linear-gradient(93deg, #1d0e082b 0 1px, transparent 2px 8px),
+      repeating-linear-gradient(87deg, #bb75481c 0 1px, transparent 3px 13px),
+      linear-gradient(90deg, #4b2c1a, #875536 1%, #593722 2%, #6d432a 98%, #905732 99%, #472918);
     --vx-craft-case: var(--vx-craft-walnut);
     --vx-craft-rail: 10px;
     --vx-craft-bevel: #ffffff24;
@@ -21,9 +24,10 @@
     --vx-craft-carriage: linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%);
     --vx-craft-grain: repeating-linear-gradient(90deg, #0005 0 1px, #fff3 1px 2px, transparent 2px 4px);
     --vx-craft-mat-fiber:
-      repeating-linear-gradient(0deg, #0003 0 1px, transparent 1px 3px),
-      repeating-linear-gradient(90deg, #fff1 0 1px, transparent 1px 4px);
-    --vx-craft-mat-base: #202023;
+      repeating-linear-gradient(33deg, #0004 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(-33deg, #ffffff0b 0 1px, transparent 1px 3px),
+      radial-gradient(ellipse at 30% 0, #ffffff06, #0006);
+    --vx-craft-mat-base: #171719;
     --vx-craft-stitch: #85807480;
   }
 
@@ -253,7 +257,8 @@
     border-radius: 3px;
     background: var(--vx-craft-cap);
     color: var(--vx-craft-cap-ink);
-    box-shadow: inset 0 1px #fff5, inset 0 -2px #0004, 0 var(--vx-craft-rise) var(--vx-craft-skirt);
+    box-shadow: inset 0 1px 1px #fff5, inset 2px 0 2px #fff1, inset -2px -3px 3px #0004,
+      0 var(--vx-craft-rise) var(--vx-craft-skirt), 0 3px 5px #0008;
     transition: transform 125ms cubic-bezier(.2,.85,.32,1.2);
   }
   .vx-craft-key:active:not(:disabled) > .vx-craft-cap {
@@ -526,7 +531,10 @@
     aspect-ratio: 1;
     border-radius: 50%;
     background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
-    mask-image: conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    /* Leave the turned face and its witness line clear of the ticks. */
+    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
+      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    mask-composite: intersect;
   }
   .vx-craft-dial-well {
     position: absolute;
@@ -669,3 +677,7 @@
     .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; }
   }
 }
+
+[data-vx-instrument] { isolation: isolate; position: relative; }
+canvas.vx-instrument-gpu { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+canvas.vx-instrument-gpu[hidden] { display: none; }

@@ -24,7 +24,7 @@ const ORIGIN_WRITE_TIMEOUT_MS = 180_000
 const te = new TextEncoder()
 const td = new TextDecoder()
 
-export function audioCsp(hashes = []) {
+export function audioCsp(hashes = [], studioPage = false) {
   return [
     "default-src 'self'",
     `script-src 'self'${hashes.map((h) => ` ${h}`).join('')}`,
@@ -36,7 +36,7 @@ export function audioCsp(hashes = []) {
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    studioPage ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
   ].join('; ')
 }
 

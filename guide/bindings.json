@@ -1214,6 +1214,7 @@
     "site/generator/kit.mjs": "lines:^export const PARTS"
   },
   "guide/sound.md": {
+    "engine/sound/workbench/public/app.js": "lines:^(primary|secondary|primaryGlow):|^function waveScope",
     "engine/core/src/lib.rs": "lines:world_road_step|on_iron|c.pooling",
     "engine/page/sound/environment.ts": "file",
     "engine/page/sound/patch.ts": "lines:^export const (HOWS|ROLES|MODES_MOST)|^(bar|plate|bell|skin|string|tube|pipe|hollow|lump|cup): \\[|^for \\(const \\[key, lo, hi\\]|^if \\(!Array\\.isArray\\(m\\) \\|\\||^if \\(!Number\\.isInteger\\(p\\.count\\)|^if \\(!num\\(a\\.from|^how: How;|^pieces\\?: \\{|^air\\?: \\{",
@@ -1259,6 +1260,8 @@
     "engine/podium/build.mjs": "lines:^export function|^  const record =",
     "engine/page/podium-ui.ts": "lines:^export (const|function)|^const (FINISHES|CAMERAS)|addEventListener\\('storage'|saveHardwareBuild\\(|applyHardwareBuild\\(|wearBuild\\(",
     "deploy/studio.mjs": "lines:export const AUDIO_STUDIO|engine/page/valet/suv-Red",
+    "deploy/studio-render.mjs": "file",
+    "deploy/studio-optics.mjs": "file",
     "deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB \u00b7 VW-00|SIGNAL DESK \u00b7 SD-01|^const (colors|mats) =|HARDWARE FINISH",
     "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
   },
