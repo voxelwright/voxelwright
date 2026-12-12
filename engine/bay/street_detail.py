@@ -1705,11 +1705,17 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
             for u, v in patch
         ) < 6:
             return False
-        if surface & 7 in (1, 2):
+        if not stem or surface & 7 in (1, 2):
             street = {(u, v) for u, v in patch if sq.cls[v, u] & 7 in (0, 1, 2)}
-            connected = _plant_patch(street, (i, j))
-            if len(connected) <= 6 and (tall >= 18 or any(sq.cls[v, u] & 7 == 1 for u, v in connected)):
-                return False
+            # A planted trunk protects its crown fringe. Shrubs have no
+            # trunk, so each component separated by yard must survive alone.
+            for point in ([(i, j)] if stem else patch):
+                if point not in street:
+                    continue
+                connected = _plant_patch(street, point)
+                if len(connected) <= 6 and (tall >= 18 or any(sq.cls[v, u] & 7 == 1 for u, v in connected)):
+                    return False
+                street.difference_update(connected)
         elif stem and sum(sq.cls[v, u] & 7 == 6 for u, v in patch if abs(u-i) <= 3 and abs(v-j) <= 3) < 4:
             return False
     for u, v in patch:

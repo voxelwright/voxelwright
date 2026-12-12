@@ -3955,17 +3955,17 @@ fn clean_canopy(p: &mut Pack) {
     let CanopyScratch { visited, queue, canopy_cells, large_data, large_ranges, updates } = &mut *sc;
     let visited = &mut visited[..n];
     // Yard canopy is excluded from the lidar flood. Mark the rest of a
-    // confirmed crown before that split can turn its fringe into a stray
+    // planted crown before that split can turn its fringe into a stray
     // spike. Reuse the visit byte so the tile needs no second mask.
     const SEEN: u8 = 1;
     const SUPPORTED: u8 = 2;
     for &[x, z, peak, flags] in &p.trunks {
-        if flags & (TRUNK_SPECIES_KNOWN | TRUNK_PALM) != TRUNK_SPECIES_KNOWN {
+        if flags & (TRUNK_PLANTED | TRUNK_PALM) != TRUNK_PLANTED {
             continue;
         }
         let r = ((flags >> 8) & 255).min(REACH);
         let base = p.ground(x, z);
-        if r == 0 || peak < base + 28 || lidar_pole(flags, peak - base) || p.surface(x, z).0 & 7 == ROAD { continue; }
+        if r == 0 || peak < base + 28 || p.surface(x, z).0 & 7 == ROAD { continue; }
         let cx = (x - p.tx0).div_euclid(5);
         let cz = (z - p.tz0).div_euclid(5);
         for j in (cz - r/5).max(0)..=(cz + r/5).min(p.tw - 1) {
@@ -4127,9 +4127,9 @@ fn clean_canopy(p: &mut Pack) {
         }
         let (ci, cj) = (ci as usize, cj as usize);
         // Yard returns by themselves may be parts of roofs. Count them only as
-        // support for a known planting. They never seed inferred trunks in pass 1.
+        // support for an explicit planting. A nearby species match is insufficient.
         let supports = |k: usize| is_real_canopy(p.class[k], p.top[k])
-            || (tr[3] & TRUNK_SPECIES_KNOWN != 0 && p.class[k] & (CANOPY | 7) == CANOPY | YARD && p.top[k] != NONE);
+            || (tr[3] & TRUNK_PLANTED != 0 && p.class[k] & (CANOPY | 7) == CANOPY | YARD && p.top[k] != NONE);
         let need_canopy = if tr[3] & TRUNK_PALM != 0 { 1 } else { 4 };
         let mut near_canopy = 0usize;
         'near: for ny in cj.saturating_sub(3)..=(cj + 3).min(tw - 1) {
@@ -16023,12 +16023,34 @@ mod tests {
     }
 
     #[test]
-    fn a_tagged_yard_tree_survives_without_seeding_other_yard_returns() {
+    fn a_species_match_cannot_use_yard_spillover_to_support_a_measured_stem() {
+        let tr = [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        for fringe in [0, 4] {
+            let mut bytes = palm_test_pack(&[tr], 0);
+            let tops = 64 + 41 * 41 * 2;
+            let classes = tops + 80 * 80 * 2;
+            for cls in &mut bytes[classes..classes + 80 * 80] {
+                *cls = (*cls & CANOPY) | YARD;
+            }
+            let root = 32 * 80 + 32;
+            bytes[classes + root] = YARD;
+            bytes[tops + 2*root..tops + 2*root + 2].copy_from_slice(&NONE.to_le_bytes());
+            // A small grass fringe would also be discarded without the label.
+            let start = 31 * 80 + 30;
+            bytes[classes + start..classes + start + fringe].fill(GRASS_HERE | CANOPY);
+            let p = read(&bytes).unwrap();
+            assert!(p.trunks.is_empty(), "phantom stem with {fringe} grass returns");
+            assert!(p.top[start..start + fringe].iter().all(|&t| t == NONE));
+        }
+    }
+
+    #[test]
+    fn a_planted_yard_tree_survives_without_seeding_other_yard_returns() {
         let tr = [
             162,
             162,
             190,
-            2 | (25 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19),
+            2 | (25 << 8) | TRUNK_PLANTED | TRUNK_SPECIES_KNOWN | (1 << 19),
         ];
         let mut bytes = palm_test_pack(&[tr], 0);
         let start = 64 + 41 * 41 * 2 + 80 * 80 * 2;
@@ -16204,7 +16226,7 @@ mod tests {
 
     #[test]
     fn planted_yard_crown_crosses_a_single_grass_return_but_lidar_noise_does_not() {
-        let tr = [162, 162, 190, 2 | (36 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let tr = [162, 162, 190, 2 | (36 << 8) | TRUNK_PLANTED | TRUNK_SPECIES_KNOWN | (1 << 19)];
         let mut bytes = palm_test_pack(&[tr], 0);
         let tops = 64 + 41 * 41 * 2;
         let classes = tops + 80 * 80 * 2;

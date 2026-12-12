@@ -115,6 +115,24 @@ class PlantTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(sq.cls & 8), 7)
         self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
 
+    def test_shrub_checks_each_grass_or_pavement_patch_across_a_yard(self):
+        for root in (6, 2):
+            for fringe, height, accepted in ((2, 2.7, False), (1, 1.2, False),
+                                             (2, 1.7, True), (6, 2.7, True)):
+                with self.subTest(root=root, fringe=fringe, height=height):
+                    sq = SyntheticSquare()
+                    sq.cls[99:102, 99:102] = root
+                    # A yard strip separates the centre from five more samples.
+                    sq.cls[98:103, 103] = fringe
+                    before = sq.cls.copy()
+                    self.assertEqual(street_detail.plant(sq, 520502, 670502, "shrub",
+                                                         height_m=height, radius_m=2), accepted)
+                    if accepted:
+                        self.assertTrue((sq.cls[98:103, 103] & 8).all())
+                    else:
+                        np.testing.assert_array_equal(sq.cls, before)
+                        self.assertTrue((sq.top == -32768).all() and not sq.tint.any())
+
     def test_tall_plane_requires_a_supported_crown_before_writing(self):
         sq = SyntheticSquare()
         sq.cls.fill(1)
