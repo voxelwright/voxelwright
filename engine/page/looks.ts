@@ -842,9 +842,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   }
 
   // Retro 16-bit virtual pixel snapping (snaps both color and aux coords together so ink aligns to pixel blocks).
-  var sampleUv = outUv;
+  var sampleUv = lensUv(outUv);
   if (pixelGrid > 1.0) {
-    let gridPx = floor(outUv * srcSize / pixelGrid) * pixelGrid + pixelGrid * 0.5;
+    let gridPx = floor(sampleUv * srcSize / pixelGrid) * pixelGrid + pixelGrid * 0.5;
     sampleUv = clamp(gridPx / srcSize, vec2f(0.0005), vec2f(0.9995));
   }
 
@@ -854,7 +854,8 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let sprLo = vec2f(0.0005);
   let sprHi = max(sprLo, u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
-  let rawC = lookCleanRgb(sampleScene(picUv, srcLo, srcHi));
+  let focused = lensFocus(sampleUv, sampleScene(picUv, srcLo, srcHi));
+  let rawC = lookCleanRgb(focused.rgb);
 
   let auxPx = clamp(vec2i(floor(sampleUv * auxSize)), vec2i(0), auxMaxI);
   let surfC = loadSurfSample(auxPx, auxMaxI, hasVis, hasDepth);
@@ -1129,6 +1130,15 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
         outCol = mix(outCol, lk.inkCol.rgb, k);
       }
     }
+  }
+
+  if (SCOPE) {
+    // Generated skies and ink exist only here. Approximate their subpixel
+    // channel shift from the final color gradient, without shading them twice.
+    let edge = lensEdge(sampleUv);
+    let offset = clamp((sampleUv - 0.5) * srcSize * (0.004 * edge), vec2f(-0.65), vec2f(0.65));
+    let change = (dpdx(outCol.rb) * offset.x + dpdy(outCol.rb) * offset.y) * edge * (1.0 - 0.65 * focused.a);
+    outCol = max(vec3f(0.0), outCol + vec3f(change.r, 0.0, -change.g)) * lensFalloff(edge);
   }
 
   // Realm tint, 8-bit triangular dither (skipped on Retro 16-bit palette quantization), folded rain, and cinema letterbox bars.

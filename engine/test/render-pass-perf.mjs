@@ -12,6 +12,7 @@
 //
 //   node engine/test/render-pass-perf.mjs
 import { readFileSync } from 'node:fs'
+import { mock } from 'node:test'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
@@ -136,6 +137,22 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
   const auxView = dev.makeView('surfaceAux')
   const src = { texture: colorTex, color: colorView, size: [1280, 720], allocSize: [1280, 720] }
 
+  // Begin with neither variant cached and hold the lens compilation open.
+  // The matching rain-only variant should still be requested and used.
+  const compile = dev.createRenderPipelineAsync
+  let finishScope
+  dev.createRenderPipelineAsync = desc => desc.fragment.constants?.SCOPE
+    ? new Promise(resolve => { finishScope = () => resolve(compile(desc)) }) : compile(desc)
+  const cold = enc => g(enc, src, swapView, 0.5, 1, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, src.size)
+  cold(dev.makeEncoder())
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const delayed = dev.makeEncoder()
+  cold(delayed)
+  const fallback = delayed.renderPasses.at(-1).pipelines[0].desc.fragment.constants
+  check(fallback.RAIN === 1 && fallback.SCOPE === 0, 'rain compiles independently while a cold scope variant is pending')
+  dev.createRenderPipelineAsync = compile
+  finishScope()
+
   // Warmup draw triggers async rain variant with 0 sync compiles; next frame after settle uses RCAS=1, RAIN=1.
   g(dev.makeEncoder(), src, swapView, 0.5, 1, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65)
   await new Promise((r) => setTimeout(r, 10))
@@ -158,6 +175,69 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
     if (sp.length !== 1) failures.push(`glow steady frame ${i} had ${sp.length} swapchain passes`)
   }
   check(dev.bindGroupCreates === 0, `6 steady-state glow frames (plain/RCAS/rain) create 0 bind groups (got ${dev.bindGroupCreates})`)
+
+  // Scope optics should change sampling in the same composite, with one
+  // cached binding for each resolved color and scene depth pair.
+  const scoped = enc => g(enc, src, swapView, 0.5, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65, src.size)
+  const firstScope = dev.makeEncoder()
+  scoped(firstScope)
+  check(firstScope.renderPasses.at(-1).pipelines[0] === lastPipe, 'first scope frame keeps rain and sharpening during async compilation')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  dev.resetCounters()
+  const scopeEnc = dev.makeEncoder()
+  scoped(scopeEnc)
+  const scopePass = scopeEnc.renderPasses.filter(p => p.colors.some(c => c.view === swapView))
+  check(scopePass.length === 1 && scopeEnc.renderPasses.length === encWarm.renderPasses.length &&
+    scopePass[0].pipelines[0].desc.fragment.constants.SCOPE === 1 && dev.bindGroupCreates === 0,
+    'scope with rain and sharpening reuses bindings and adds no render pass')
+
+  const equip = dev.makeEncoder()
+  g(equip, src, swapView, 0, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, null, null, null, 1, 1, 0, 0, 'warm')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const ready = dev.makeEncoder()
+  g(ready, src, swapView, 0, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, src.size)
+  check(!equip.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE &&
+    ready.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE === 1,
+    'equip precompiles the lens and leaves the unscoped picture alone')
+
+  // A transient portal fallback failure must retry even if the lens pipeline
+  // is still compiling. Hold that request open across the next two frames.
+  const portal = { view: dev.makeView('mask'), uvMax: [1, 1], uvClamp: [1, 1] }
+  const drawPortal = () => {
+    const enc = dev.makeEncoder()
+    g(enc, src, swapView, 0.5, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, portal, null, 1, 1, 0, 0.65, src.size)
+    return enc.renderPasses.at(-1).pipelines[0].desc.fragment
+  }
+  const transient = new Error('initial portal fallback failure')
+  let attempts = 0, scopeAttempts = 0, finishPortal
+  dev.createRenderPipelineAsync = desc => {
+    const { entryPoint, constants } = desc.fragment
+    if (entryPoint === 'lastPortal' && constants.RAIN) {
+      if (constants.SCOPE) {
+        scopeAttempts++
+        return new Promise(resolve => { finishPortal = () => resolve(compile(desc)) })
+      }
+      attempts++
+      if (attempts === 1) return Promise.reject(transient)
+    }
+    return compile(desc)
+  }
+  const logged = mock.method(console, 'error', () => {})
+  try {
+    drawPortal()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  } finally { logged.mock.restore() }
+  check(logged.mock.callCount() === 1 && logged.mock.calls[0].arguments.includes(transient), 'portal reports the failed fallback')
+  drawPortal()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const recovered = drawPortal()
+  check(attempts === 2 && scopeAttempts === 1 && recovered.entryPoint === 'lastPortal' && recovered.constants.RAIN && recovered.constants.RCAS &&
+    !recovered.constants.SCOPE, 'portal mask, rain and sharpening recover while scope compilation is pending')
+  dev.createRenderPipelineAsync = compile
+  finishPortal()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const scopedPortal = drawPortal()
+  check(scopedPortal.entryPoint === 'lastPortal' && scopedPortal.constants.SCOPE, 'portal uses the scope variant once ready')
 
   // Look composite + motion blur + DoF: warm once, then steady-state creates 0 bind groups and 1 swapchain pass.
   const look = {
