@@ -35,6 +35,27 @@ const delta = (a, b) => a.reduce((sum, x, i) => sum + Math.abs(x - b[i]), 0) / a
 async function exerciseKit(p) {
   const radio = p.locator('.ui-key[data-radio]')
   const groove = '.ui-radio-led'
+  check(await p.locator('.ui-header').evaluate(head => !head.querySelector('[data-view]') &&
+    document.querySelector('.ui-bottom').getBoundingClientRect().right <= document.querySelector('.ui-main').getBoundingClientRect().left),
+  'the desktop workbench keeps view switches in the category rail')
+  // Removing the Lite image cannot remove the rendered bay. Steering moves
+  // nearby buildings more than the bridge at the horizon.
+  const window = p.locator('.ui-city')
+  const before = await pixels(p, window)
+  const src = await window.locator('img').evaluate(img => { const source = img.src; img.removeAttribute('src'); return source })
+  await settle(p)
+  const waterfront = await pixels(p, window)
+  await p.locator('[data-touch="left"]').click()
+  await p.waitForTimeout(350)
+  const turned = await pixels(p, window)
+  check(delta(before, waterfront) < 1 && delta(turned, waterfront) > 2,
+    'steering changes the rendered waterfront with the Lite street image removed')
+  await window.locator('img').evaluate(async (img, url) => { img.src = url; await img.decode(); img.parentElement.style.removeProperty('--scene-pan') }, src)
+  await p.waitForTimeout(350)
+  await p.locator('[data-throttle]').press('End')
+  await settle(p)
+  check(await p.locator('.dh-spd').textContent() === '205', 'the dial accepts direct keyboard rev changes')
+  await p.locator('[data-throttle]').evaluate(el => { el.value = '36'; el.dispatchEvent(new Event('input', { bubbles: true })) })
   check(await p.locator('.ui-minimap').evaluate(el => {
     const canvas = el.querySelector('canvas:not([hidden])')
     return canvas && canvas.clientWidth <= el.clientWidth && canvas.clientHeight <= el.clientHeight
@@ -67,6 +88,16 @@ async function exerciseKit(p) {
     await p.locator('[data-ui-theme]').first().selectOption(preset)
     await settle(p)
     const sample = await pixels(p, '[data-card="keycaps"]')
+    if (preset === 'glossy-white-ceramic') {
+      const lens = await pixels(p, '[data-touch="brake"]')
+      const values = lens.filter((_, i) => i % 4 === 1).sort((a, b) => a - b)
+      check(values[Math.floor(values.length / 2)] > 160 && values[Math.floor(values.length * .03)] < 90,
+        'the ceramic brake has a pale frosted body and a dark legend')
+      check(await p.locator('.ui-kit').evaluate(el => {
+        const css = getComputedStyle(el)
+        return css.backgroundImage.includes('242, 239, 234') || css.backgroundColor === 'rgb(242, 239, 234)'
+      }), 'the game shell lets Ceramic colour the space around the cards')
+    }
     paints.add(sample.filter((_, i) => i % 4 === 0).reduce((a, x) => a + x, 0))
     check(await p.locator('[data-card="keycaps"]' + lit).count(), preset + ' draws the key bank on the GPU')
     if (out) await p.screenshot({ path: join(out, 'kit-' + preset + '.png') })

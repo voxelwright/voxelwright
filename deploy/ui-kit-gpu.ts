@@ -1,4 +1,6 @@
 import { buildOf, cssColorToLinear, createHwUiAdapter, hwGpuDecision } from '../engine/page/hw-ui/dom.ts'
+import { HW_FLAG } from '../engine/page/hw-ui/primitives.ts'
+import { makeWaterfront } from './ui-kit-waterfront.ts'
 import { createHwUiRenderer } from '../engine/page/hw-ui/gpu.ts'
 
 // The bench and its street window are the scene source of the shared hardware pass.
@@ -16,12 +18,15 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
   const device = shared ?? await adapter!.requestDevice()
   if (!canvas.isConnected) { if (!shared) device.destroy(); return null }
   const format = nav.getPreferredCanvasFormat()
+  let street: Awaited<ReturnType<typeof makeWaterfront>> | undefined
   let renderer: Awaited<ReturnType<typeof createHwUiRenderer>> | undefined
   try {
     renderer = await createHwUiRenderer(device, { format })
+    if (city) street = await makeWaterfront(device)
     context.configure({ device, format, alphaMode: 'premultiplied' })
     if (!canvas.isConnected) throw new Error('UI Kit page left while WebGPU opened')
   } catch (error) {
+    street?.destroy()
     renderer?.destroy()
     if (!shared) device.destroy()
     throw error
@@ -40,7 +45,8 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
   })
   const sceneView = scene.createView()
   let disposed = false
-  let previous = ''
+  let previous = '', windowKey = ''
+  let ceramic = false
   let tint: [number, number, number] | null = null
   const render = () => {
     const decision = hwGpuDecision({ switchedOn: true, webgpu: true, reducedTransparency: reduced.matches, forcedColors: forced.matches })
@@ -56,47 +62,39 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     if (canvas.width !== target[0]) canvas.width = target[0]
     if (canvas.height !== target[1]) canvas.height = target[1]
     const card = (city ?? canvas).getBoundingClientRect()
-    const image = picture?.getBoundingClientRect() ?? card
     const style = getComputedStyle(picture ?? canvas)
-    const key = [width, height, card.left, card.top, card.width, card.height, image.left, image.width,
-      style.filter, picture?.naturalWidth, city?.hasAttribute('data-headlamps-on')].join('/')
-    if (key !== previous) {
-      previous = key
-      const glow = paint.createRadialGradient(w * 0.22, h * 0.15, 1, w * 0.35, h * 0.25, h * 1.4)
-      glow.addColorStop(0, '#857463')
-      glow.addColorStop(.42, '#424651')
-      glow.addColorStop(1, '#141920')
-      paint.fillStyle = glow
-      paint.fillRect(0, 0, w, h)
-      if (city && picture?.complete && picture.naturalWidth && card.width && card.height) {
-        const ratio = picture.naturalWidth / picture.naturalHeight
-        const coverWidth = Math.max(image.width, image.height * ratio)
-        const coverHeight = coverWidth / ratio
-        paint.save()
-        paint.scale(w / width, h / height)
-        paint.beginPath()
-        paint.rect(card.left, card.top, card.width, card.height)
-        paint.clip()
-        paint.filter = style.filter
-        paint.drawImage(picture, image.left + (image.width - coverWidth) / 2, image.top + (image.height - coverHeight) / 2,
-          coverWidth, coverHeight)
-        if (city.hasAttribute('data-headlamps-on')) {
-          paint.filter = 'none'
-          const lamp = paint.createRadialGradient(card.left + card.width * .54, card.bottom, 0,
-            card.left + card.width * .54, card.bottom, card.height * .65)
-          lamp.addColorStop(0, '#fff0aa9c')
-          lamp.addColorStop(1, '#fff0aa00')
-          paint.fillStyle = lamp
-          paint.fillRect(card.left, card.top, card.width, card.height)
-        }
-        paint.restore()
-      }
-      device.queue.copyExternalImageToTexture({ source: bench }, { texture: scene }, [w, h])
-    }
+    const transform = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform)
+    const headlights = city?.hasAttribute('data-headlamps-on') ?? false
+    const bounds = [width, height, card.left, card.top, card.width, card.height].join('/')
+    const key = [bounds, style.transform,
+      style.getPropertyValue('--scene-light'), headlights].join('/')
     const surface = context.getCurrentTexture().createView()
     const cmd = device.createCommandEncoder()
+    if (key !== previous) {
+      previous = key
+      if (windowKey !== bounds) {
+        windowKey = bounds
+        const glow = paint.createRadialGradient(w * 0.22, h * 0.15, 1, w * 0.35, h * 0.25, h * 1.4)
+        glow.addColorStop(0, '#857463')
+        glow.addColorStop(.42, '#424651')
+        glow.addColorStop(1, '#141920')
+        paint.fillStyle = glow
+        paint.fillRect(0, 0, w, h)
+        device.queue.copyExternalImageToTexture({ source: bench }, { texture: scene }, [w, h])
+      }
+      // The roller dollies the camera and steering shifts it across the
+      // carriageway. The change in parallax reaches both the window and lenses.
+      if (street && card.width > 0) {
+        street.draw(cmd, scene, card, [width, height], -transform.e / card.width * 22,
+          (transform.a - 1.15) * 48, Number(style.getPropertyValue('--scene-light')) || 1, headlights)
+      }
+    }
     const parts = chrome.sync()
-    for (const part of parts) if (part.kind === 'touchGlass' && !part.color && tint) part.color = tint
+    const opal = ceramic && !!city?.closest('[data-preview="desktop"]')
+    for (const part of parts) if (part.kind === 'touchGlass') {
+      if (!part.color && tint) part.color = tint
+      if (opal) part.flags = (part.flags ?? 0) | HW_FLAG.opal
+    }
     renderer.setPrimitives(parts)
     const drew = renderer.encode(cmd, { color: sceneView, size: [w, h] }, surface, target, { clear: true, exposure: 1, scale: chrome.scale(), time: performance.now() / 1000 })
     if (!drew) cmd.beginRenderPass({ colorAttachments: [{ view: surface, clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' }] }).end()
@@ -122,6 +120,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     draw,
     setTheme(build: unknown) {
       const theme = renderer.setTheme(build)
+      ceramic = theme.build.enclosure === 'glazed-ceramic'
       tint = cssColorToLinear(({ 'glazed-ceramic': '#58616a', 'jade-poly': '#173c35', 'purple-poly': '#302039' } as Record<string, string>)[theme.build.enclosure])
     },
     destroy() {
@@ -132,6 +131,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
       picture?.removeEventListener('load', draw)
       device.removeEventListener('uncapturederror', onError)
       chrome.destroy()
+      street?.destroy()
       scene.destroy()
       renderer.destroy()
       context.unconfigure()

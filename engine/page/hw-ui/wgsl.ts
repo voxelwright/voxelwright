@@ -664,6 +664,10 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     // Glaze: a clear coat over the ceramic.
     col += envSpec(p.px, n, 0.05, reach, amb) * schlick(vec3f(0.04), n.z) * T.capSigma.a;
   }
+  if ((p.flags & 64u) != 0u) {
+    let cq = (abs(p.q) - p.b) / p.scale + vec2f(10.0);
+    if (max(abs(cq.x), abs(cq.y)) < 7.0) { col = fastener(col, cq, p, amb); }
+  }
   o.col = col;
   o.cov = coverage(sd);
   o.glow = vec3f(0.0);
@@ -1067,7 +1071,9 @@ fn shadeTouchGlass(p: Prim, amb: vec3f) -> Shaded {
   // lip. Compress highlights so a sunlit wall never erases a white legend.
   let diffuse = mix(pyrAt(p.px, 2.3), frost.col, 0.30 + 0.70 * edge);
   let scatter = diffuse / (1.0 + 1.65 * hwLuma(diffuse) * F.exposure);
-  let base = mix(scatter, smoke, 0.53);
+  let opal = (p.flags & 16384u) != 0u;
+  let backing = select(smoke, T.plate.rgb * keyLight(n, amb), opal);
+  let base = mix(scatter, backing, select(0.53, 0.75, opal));
   let body = select(base, base * 0.26 + tint * 0.74, primary);
   let edgeLight = p.color.a * (0.025 + 0.16 * edge);
   let col = body + reflection + tint * (edgeLight + drive * (0.23 + 0.48 * edge))

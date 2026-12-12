@@ -167,7 +167,7 @@ Move the slotted **Time of day** fader or turn the stopped **Time offset** dial 
 
 ### Mobile capacitive glass
 
-The chamfered lenses sit over a lit game capture. They have the same footprint in WebGPU and CSS Lite. WebGPU reads the window's picture for refraction and frosted blur. Lite uses smoked translucent faces with backdrop blur. Press **Boost**, the steering arrows, **Drift**, **Brake** or **Gas** to try their press states and see the gauge react.
+WebGPU draws a small 3D waterfront with a suspension bridge, water, terraced houses and a skyline. Use the roller or steering buttons to move the camera. The same scene feeds the glass refraction and frosted blur. CSS Lite places the lenses over a street capture. Press **Boost**, the steering arrows, **Drift**, **Brake** or **Gas** to try their press states and see the gauge react.
 
 ### Overlays and menus
 

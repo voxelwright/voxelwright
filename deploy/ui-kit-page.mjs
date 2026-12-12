@@ -1,4 +1,5 @@
 import { HARDWARE_PRESETS } from '../engine/kit/src/core/hardware-theme.js'
+import { PEDAL_ICONS } from '../engine/page/pedal-icons.ts'
 import { FINISHES, paintPickerHtml } from '../engine/page/paint.ts'
 import { tachBoost, tachFace, tachNeedle } from '../engine/page/tachometer.ts'
 import { STUDIO_PREFIX } from './public-routes.mjs'
@@ -19,7 +20,7 @@ const modes = [
 const views = [['components', 'Components'], ['tokens', 'Tokens'], ['themes', 'Themes'], ['lab', 'Lab']]
 const themeOptions = Object.entries(HARDWARE_PRESETS).map(([id, { name }]) => `<option value="${id}">${escape(name)}</option>`).join('')
 const themeSelector = () => `<select data-ui-theme aria-label="Hardware finish"><option value="" hidden>Workspace build</option>${themeOptions}</select>`
-const card = (id, category, title, tag, anchor, content, keywords = '') => `<article class="ui-card vx-craft-plate" data-vx-depth="1" data-card="${id}" data-category="${category}" data-keywords="${keywords}" ${root}>
+const card = (id, category, title, tag, anchor, content, keywords = '') => `<article class="ui-card vx-craft-plate" data-vx-depth="3" data-vx-mounted data-vx-flush data-card="${id}" data-category="${category}" data-keywords="${keywords}" ${root}>
   ${screws}<header><h2>${title}</h2><span class="ui-tag">${tag}</span>${guide(anchor, title)}</header>
   <div class="ui-specimen">${content}</div></article>`
 
@@ -48,7 +49,7 @@ function tach() {
   return `<div class="dh-dial" data-tach><i class="dh-glass" aria-hidden="true"></i><i class="dh-bezel" data-vx-hw="panel" data-vx-ring aria-hidden="true"></i>
   ${tachFace()}${tachBoost()}${tachNeedle()}<i class="dh-hub" aria-hidden="true"></i>
   <span class="dh-top"><output class="dh-gear" aria-label="Gear">3</output><output class="dh-spd" aria-label="Speed">74</output><span class="dh-unit">KM/H</span></span></div>
-  <label class="ui-throttle">Revs <input data-throttle type="range" min="0" max="100" value="36" aria-label="Engine revs"></label>`
+  <label class="ui-throttle">Revs <input title="Drag to change revs" data-throttle type="range" min="0" max="100" value="36" aria-label="Engine revs"></label>`
 }
 function paint() {
   return paintPickerHtml({ name: 'workbench', bay: true, reset: false, gpu: true })
@@ -69,9 +70,9 @@ function telemetry() {
     </div></div>`
 }
 function touch() {
-  const lenses = [['boost', 'ϟ', 'Boost'], ['left', '‹', 'Steer left'], ['right', '›', 'Steer right'], ['drift', '↝', 'Drift'], ['brake', '◉', 'Brake'], ['gas', '▲', 'Gas']]
+  const lenses = [['boost', 'Boost'], ['left', 'Steer left'], ['right', 'Steer right'], ['drift', 'Drift'], ['brake', 'Brake'], ['gas', 'Gas']]
   return `<div class="ui-city" data-vx-hw="scene-window"><img src="${UI_KIT_PATH}/sf.webp" alt="San Francisco street in sunlight" width="1280" height="720" decoding="async">
-    <div class="ui-lenses">${lenses.map(([id, icon, name]) => `<button type="button" class="ui-glass" data-vx-hw="touch-glass" data-vx-chamfer="8" data-touch="${id}" aria-label="${name}"><span aria-hidden="true">${icon}</span>${id === 'left' || id === 'right' ? '' : `<small>${name}</small>`}</button>`).join('')}</div></div>`
+    <div class="ui-lenses">${lenses.map(([id, name]) => `<button type="button" class="ui-glass" data-vx-hw="touch-glass" data-vx-chamfer="octagon" data-touch="${id}" aria-label="${name}"><span aria-hidden="true">${PEDAL_ICONS[id]}</span>${id === 'left' || id === 'right' ? '' : `<small>${name}</small>`}</button>`).join('')}</div></div>`
 }
 const filter = (attribute, items, active) => items.map(([id, label]) => `<button type="button" data-${attribute}="${id}" aria-pressed="${id === active}">${groove}${escape(label)}</button>`).join('')
 const animation = () => `<div class="ui-play">${toggle('animate', 'Play All Animations')}<span>Play All Animations</span></div>`
@@ -92,7 +93,9 @@ export function uiKitHtml(kitCss) {
 </header>
 <div class="ui-deck">
   <aside class="ui-sidebar vx-craft-plate" data-vx-depth="1" ${root} aria-label="Component categories">
-    <div class="ui-category-list">${filter('category-filter', modes, 'all')}</div>${guide()}</aside>
+    <div class="ui-category-list">${filter('category-filter', modes, 'all')}</div>
+    <nav class="ui-bottom vx-craft-plate" data-vx-depth="1" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
+    ${guide()}</aside>
   <main class="ui-main">
     <div class="ui-toolbar vx-craft-plate" data-vx-depth="1" ${root}>
       <div class="ui-desktop-modes" role="group" aria-label="Preview mode">${filter('mode', [['desktop', 'Desktop UI'], ['mobile', 'Mobile UI']], 'desktop')}</div>
@@ -100,7 +103,7 @@ export function uiKitHtml(kitCss) {
         ${toggle('mobile-mode', 'Mobile preview', true)}<i class="ui-mode-dot vx-craft-led" data-mode-lamp="mobile" data-on aria-hidden="true"></i><span>Mobile</span></div>
       <label class="ui-finish"><span>Hardware finish</span>${themeSelector()}</label>
       <div class="ui-quick-builds" role="group" aria-label="Preview hardware finish">
-        ${Object.entries({ 'obsidian-walnut': 'Obsidian', 'atomic-purple': 'Atomic Purple', 'atomic-jade': 'Atomic Jade', 'glossy-white-ceramic': 'Ceramic' }).map(([id, label]) => `<button type="button" data-quick-build="${id}" aria-pressed="false">${label}</button>`).join('')}
+        ${Object.entries({ 'obsidian-walnut': 'Obsidian', 'atomic-purple': 'Atomic Purple', 'atomic-jade': 'Atomic Jade', 'glossy-white-ceramic': 'Ceramic' }).map(([id, label]) => `<button type="button" data-quick-build="${id}" aria-pressed="false">${label}${groove}</button>`).join('')}
       </div>
       <div class="ui-desktop-play">${animation()}</div>
       <a class="ui-fittings" href="${STUDIO_PREFIX}/finish/">Finish &amp; Fittings</a>
@@ -126,6 +129,5 @@ export function uiKitHtml(kitCss) {
       <button class="ui-demo vx-craft-key" type="button" data-sweep><span class="vx-craft-cap"><span class="vx-craft-legend">Test gauge sweep</span></span></button></section>
   </main>
 </div>
-<nav class="ui-bottom vx-craft-plate" data-vx-depth="1" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
 </body></html>`
 }

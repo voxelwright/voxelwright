@@ -128,11 +128,11 @@ For local development, install the engine and deploy packages with `npm ci --pre
 
 Open **UI Kit** from Studio Bay 3 or Finish & Fittings. **Studio** takes you back to the Hub, and the browser’s back and forward buttons move between all three pages in the same document. Leaving a page releases its drawing surfaces and map buffers. [UI Kit](https://voxels.world/studio/ui-kit)
 
-Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each card links directly to its kit guide. **⌘K** or **Ctrl+K** focuses search, and the desktop rail filters by component family. On a phone, **Components**, **Tokens**, **Themes** and **Lab** sit on a solid bottom rail that stays readable as cards scroll underneath. Each rail keeps an unlit groove cut into every inactive position.
+Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each card links directly to its kit guide. **⌘K** or **Ctrl+K** focuses search, and the desktop rail filters by component family. **Components**, **Tokens**, **Themes** and **Lab** sit below the desktop categories. On a phone they move to a solid bottom rail that stays readable as cards scroll underneath. Each rail keeps an unlit groove cut into every inactive position.
 
 The seven hardware finishes preview on every fitting without writing to the saved workspace. Use **Finish & Fittings** to save a custom build. **WebGPU** switches the shared renderer on and off, with CSS Lite available from first paint and after a device failure. **Audio** switches mechanical sounds and **Light** adjusts the preview's lamps.
 
-Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. The touch rig uses a San Francisco game capture for its street scene. Steering pans the view, the time fader changes the light and the pedals drive the tachometer. [Workbench specimens](/kit#workbench-specimens)
+Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. WebGPU draws the touch controls over a 3D San Francisco waterfront. The steering buttons move the camera across the road, the roller moves it forward and back, the time fader changes the light and the pedals drive the tachometer. CSS Lite uses a street capture. [Workbench specimens](/kit#workbench-specimens)
 
 ## The hosted Car Podium
 

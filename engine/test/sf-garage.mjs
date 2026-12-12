@@ -159,10 +159,16 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   // On an upright phone the deck covers the lower half (#1379): the car has to be in the bay's window above it.
   if (mobile) {
     const framed = await page.evaluate(() => {
-      const e = globalThis.engine, q = e.project(e.alive.where(e.alive.riding).at), r = document.getElementById('garage-bay').getBoundingClientRect()
-      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
+      const e = globalThis.engine, w = e.alive.where(e.alive.riding)
+      const q = e.project(w.at), r = document.getElementById('garage-bay').getBoundingClientRect()
+      const ends = [-22, 22].map(d => e.project(w.at.map((v, i) => v + d * w.front[i]))?.map(Math.round))
+      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, ends, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
     })
     const [left, top, right, bottom] = framed.window, c = framed.car
+    const [tail, nose] = framed.ends
+    check(tail && nose && nose[1] > tail[1] && Math.abs(nose[0] - tail[0]) >= (right - left) * .2 &&
+      framed.ends.every(([x, y]) => x > left && x < right && y > top && y < bottom),
+    `the delivery bay shows the front quarter and both ends of the car (${JSON.stringify(framed.ends)})`)
     check(!!c && bottom > top && c[0] > left && c[0] < right && c[1] > top && c[1] < bottom, `the car is in the bay's window above the deck (${JSON.stringify(framed)})`)
   }
   await page.waitForTimeout(600)
@@ -178,6 +184,9 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
     const root = document.getElementById('garage-card')
     const swatches = [...root.querySelectorAll('[data-paint-grid]:not([hidden]) .paint-swatch')]
     return {
+      hud: !!globalThis.engine.playHud,
+      blocked: ['[data-panel="radio-trigger"]', '#realm .act .use', '[data-panel="living"]'].filter(sel =>
+        document.querySelector(sel)?.checkVisibility({ opacityProperty: true, visibilityProperty: true })),
       fits: root.scrollHeight <= root.clientHeight + 1 && root.scrollWidth <= root.clientWidth + 1,
       chips: swatches.filter(el => {
         const r = el.getBoundingClientRect(), tray = el.closest('[data-paint-grid]').getBoundingClientRect()
@@ -188,6 +197,7 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
       }),
     }
   })
+  check(panel.hud && !panel.blocked.length, `the full HUD loaded and yielded to the respray controls (${panel.blocked.join(', ') || 'clear'})`)
   const frame = decodePng(await shot('paint'))
   const colours = panel.chips.map(([x, y]) => {
     const i = 3 * (y * frame.width + x)

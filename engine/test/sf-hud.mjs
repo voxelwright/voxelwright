@@ -946,6 +946,18 @@ try {
             if (radio) {
               await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: radio.x, y: radio.y, id: 22 }] })
               const opened = await until(page, () => !!document.querySelector('[data-panel="radio-tuner"]:not([hidden])'), 2500)
+              if (opened) {
+                if (saveShots) await realmShot(page, join(shots, `default-tuner-${NAMED[size]}.png`))
+                const clear = await tuner.evaluate(deck => {
+                  const r = deck.getBoundingClientRect()
+                  return [...document.querySelectorAll('#minimap, #where, [data-panel="drive-hud"], .drive-util .vx-button')].every(el => {
+                    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true
+                    const o = el.getBoundingClientRect()
+                    return r.right <= o.left || r.left >= o.right || r.top >= o.bottom || r.bottom <= o.top
+                  })
+                })
+                check(clear, 'the held radio clears the live map, gauge and driving keys')
+              }
               await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
               check(opened, 'holding Radio opens the quick tuner')
               if (await tuner.isVisible()) await page.keyboard.press('Escape')

@@ -50,6 +50,8 @@ export const HW_FLAG = Object.freeze({
   wings: 4096,
   /** A colour override belongs to the light guide only, leaving the key material alone. */
   lampTint: 8192,
+  /** White scattering layer for dark legends on the ceramic workbench. */
+  opal: 16384,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */
