@@ -199,6 +199,25 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   })
   check(panel.hud && !panel.blocked.length, `the full HUD loaded and yielded to the respray controls (${panel.blocked.join(', ') || 'clear'})`)
   const frame = decodePng(await shot('paint'))
+  if (!mobile) {
+    const extent = await page.evaluate(() => {
+      const e = globalThis.engine, w = e.alive.where(e.alive.riding)
+      const rail = document.getElementById('garage-card').getBoundingClientRect()
+      const [x, y, z] = w.at, [fx, , fz] = w.front
+      const points = []
+      // Project the delivery car's 4.4 m by 1.8 m footprint at sill and roof
+      // height. A centre point stays on screen even if both bumpers are lost.
+      for (const end of [-22, 22]) for (const side of [-9, 9]) for (const rise of [-7, 8]) {
+        points.push(e.project([x + end * fx + side * fz, y + rise, z + end * fz - side * fx]))
+      }
+      const xs = points.map(p => p?.[0]), ys = points.map(p => p?.[1])
+      return { left: Math.round(Math.min(...xs)), right: Math.round(Math.max(...xs)), rail: Math.round(rail.left),
+        top: Math.round(Math.min(...ys)), bottom: Math.round(Math.max(...ys)), height: innerHeight }
+    })
+    check(extent.left > extent.rail * 0.08 && extent.right < extent.rail * 0.92
+      && extent.top > 0 && extent.bottom < extent.height && extent.right - extent.left > extent.rail * 0.3,
+      `both bumpers and the wheels have room beside the desktop console (${JSON.stringify(extent)})`)
+  }
   const colours = panel.chips.map(([x, y]) => {
     const i = 3 * (y * frame.width + x)
     return Array.from(frame.rgb.slice(i, i + 3))
