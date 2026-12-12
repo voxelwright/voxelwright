@@ -758,6 +758,66 @@ await check('#1443: the page bounds rehire and distinguishes overload from compl
   assert.deepEqual(hits.map(hit => !!hit.displayIncomplete), hits.map((_, i) => i < 16 || i === 31))
 })
 
+await check('#1443: expiring replay must not retire a live mover’s support geometry', async () => {
+  const limit = (await loadCore()).world_display_hit_limit()
+  for (const finish of ['progress', 'prefix', 'lost', 'reset']) {
+    await withMockWorld({ levels: 1 }, ({ world }) => {
+      const retired = []
+      world.onRetireWalkIns = groups => retired.push(...groups)
+      const pending = world.pendingDisplayHits = new DisplayHits(limit, id => world.editAt(id))
+      for (const [group, z] of [[1, 0], [2, 12], [3, 4000]]) {
+        world.edit({ ...rows([0, 5, 800, z, 11], [0, 800, z, 5, 801, z + 1]), walkInShell: true, walkInGroup: group })
+      }
+      const first = world.editCount + 1
+      for (let i = 0; i <= limit; i++) {
+        const hit = ball(i ? 8000 : 0, 800, 0, 12, 0)
+        pending.set(hit, world.editCount + 1)
+        world.edit(hit)
+      }
+      assert.equal(pending.size, limit)
+      pending.accept({ displayIncomplete: world.editCount })
+      assert.equal(world.retireWalkIns([1, 2]), false, 'a replay eviction lost the live hit')
+      assert.equal(world.retireWalkIns([3]), true, 'an unrelated store stayed pinned')
+      assert.deepEqual(retired, [3])
+      pending.accept({ displayProgress: [[first, 4]] })
+      assert.equal(world.retireWalkIns([1, 2]), false, 'partial progress is not completion')
+      if (finish === 'progress') pending.accept({ displayProgress: [[first, -1]] })
+      if (finish === 'prefix') pending.accept({ displayDone: first })
+      if (finish === 'lost') pending.clearLiveChecks()
+      if (finish === 'reset') pending.clear()
+      assert.equal(world.retireWalkIns([1, 2]), true, 'stale protection after ' + finish)
+      assert.deepEqual(retired, [3, 1, 2])
+      assert.equal(pending.size, finish === 'reset' ? 0 : limit - 1, 'lost a replayable hit')
+    })
+  }
+})
+
+await check('#1443: disjoint overflow checks finish out of order across compaction', async () => {
+  await withMockWorld({ levels: 1 }, ({ world }) => {
+    world.onRetireWalkIns = () => {}
+    const pending = world.pendingDisplayHits = new DisplayHits(2, id => world.editAt(id))
+    for (let id = 1; id <= 69; id++) {
+      const x = id * 500
+      world.edit({ ...rows([x, x + 5, 800, 0, 11], [x, 800, 0, x + 5, 801, 1]), walkInShell: true, walkInGroup: id })
+    }
+    for (let id = 1; id <= 5; id++) {
+      const hit = ball(id * 500, 800, 0, 1, 0)
+      pending.set(hit, world.editCount + 1)
+      world.edit(hit)
+    }
+    assert.ok(world.retireWalkIns(Array.from({ length: 64 }, (_, i) => i + 6)))
+    assert.equal(world.done().length, 10, 'expected compaction before the receipts')
+    pending.accept({ displayProgress: [[71, -1]] })
+    assert.ok(world.retireWalkIns([2]))
+    assert.ok(!world.retireWalkIns([1]) && !world.retireWalkIns([3]))
+    pending.accept({ displayIncomplete: 70 })
+    assert.ok(world.retireWalkIns([1]))
+    assert.ok(!world.retireWalkIns([3]))
+    pending.accept({ displayDone: 74 })
+    assert.ok(world.retireWalkIns([3, 4, 5]))
+  })
+})
+
 await check('#1443: older unordered shell exports cannot bypass the solver edit position', () => {
   const calls = []
   const core = {

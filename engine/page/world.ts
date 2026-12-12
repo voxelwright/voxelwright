@@ -1207,9 +1207,9 @@ export class World {
       if ((e === newest && e.walkInGroup) || e.transient || e.words === PRUNED_WORDS || e.box[0] >= e.box[3]) return false
       const tag = e.words[0]
       if (tag !== 1 && tag !== 2) return false
-      if (e.walkInShell && this.pendingDisplayHits?.size) {
+      if (e.walkInShell && this.pendingDisplayHits) {
         if (reserved.has(e)) return false
-        for (const hit of this.pendingDisplayHits.keys()) {
+        for (const hit of this.supportHits(this.pendingDisplayHits)) {
           if (!needsSupportCheck(e.box, hit)) continue
           if (e.words.byteLength <= remaining) {
             reserved.add(e)
@@ -1640,6 +1640,19 @@ export class World {
     return (this.edits[this.editIndex(seq)]?.words.length ?? 0) > 2
   }
 
+  editAt(seq: number): Edit | undefined { return this.edits[this.editIndex(seq)] }
+
+  /** Only a replay overflow needs the older section of the log. Its
+   * stable sequence interval survives compaction of unrelated edits. */
+  private *supportHits(pending: DisplayHits) {
+    yield* pending.keys()
+    const window = pending.liveWindow
+    if (!window) return
+    for (let i = this.edits.length - 1; i >= 0 && this.editSeqs[i] >= window.from; i--) {
+      if (this.editSeqs[i] <= window.through && this.edits[i].displayLive === window) yield this.edits[i]
+    }
+  }
+
   private editIndex(seq: number): number {
     if (seq <= 0 || seq > this.editSeq) return -1
     let lo = 0, hi = this.editSeqs.length - 1
@@ -1661,10 +1674,10 @@ export class World {
     const indices = seqs.map(seq => this.editIndex(seq))
     // Check both tiers before touching either. Work on other blocks
     // must not pin every storefront along a drive.
-    if (this.pendingDisplayHits?.size) for (const at of indices) {
+    if (this.pendingDisplayHits) for (const at of indices) {
       const edit = this.edits[at]
       if (!edit?.walkInShell) continue
-      for (const hit of this.pendingDisplayHits.keys()) if (needsSupportCheck(edit.box, hit)) return false
+      for (const hit of this.supportHits(this.pendingDisplayHits)) if (needsSupportCheck(edit.box, hit)) return false
     }
     for (const at of indices) {
       const edit = this.edits[at]

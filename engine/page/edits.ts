@@ -14,6 +14,8 @@ export interface Edit {
   walkInGroup?: number
   /** The crater is committed, but overload ended its display recovery guarantee. */
   displayIncomplete?: true
+  /** Out of the replay FIFO, but the current mover still owns the support check. */
+  displayLive?: DisplayWindow
   /** Opaque solver position while the crater awaits a support decision. */
   displayCursor?: number
   box: readonly [number, number, number, number, number, number]
@@ -28,13 +30,21 @@ export interface DisplayOutcome {
   displayIncomplete?: number
 }
 
+interface DisplayWindow { from: number; through: number }
+
 /** Keep a bounded FIFO of replayable hits. Expiring a hit never
  * deletes its crater or prevents a live cut from landing. */
 export class DisplayHits extends Map<Edit, number> {
   readonly limit: number
-  constructor(limit: number) {
+  // Balls already live in the permanent edit log. Mark overflow there
+  // instead of growing another replay queue during a burst.
+  private readonly editAt?: (sequence: number) => Edit | undefined
+  liveWindow?: DisplayWindow
+
+  constructor(limit: number, editAt?: (sequence: number) => Edit | undefined) {
     super()
     this.limit = limit
+    this.editAt = editAt
   }
 
   override set(hit: Edit, sequence: number): this {
@@ -46,13 +56,45 @@ export class DisplayHits extends Map<Edit, number> {
   }
 
   abandon(hit: Edit) {
-    if (this.delete(hit)) hit.displayIncomplete = true
+    const id = this.get(hit)
+    if (id === undefined) return
+    const window = this.liveWindow ??= { from: id, through: id }
+    window.from = Math.min(window.from, id)
+    window.through = Math.max(window.through, id)
+    hit.displayLive = window
+    hit.displayIncomplete = true
+    this.delete(hit)
+  }
+
+  /** A replacement can only resume entries that still have replay slots. */
+  clearLiveChecks() {
+    this.liveWindow = undefined
+  }
+
+  override clear() {
+    super.clear()
+    this.clearLiveChecks()
+  }
+
+  private finishLive(window: DisplayWindow, id: number) {
+    if (id < window.from || id > window.through) return
+    const hit = this.editAt?.(id)
+    if (hit) delete hit.displayLive
+    if (id === window.from) window.from++
+    if (id === window.through) window.through--
   }
 
   accept({ displayDone, displayProgress, displayIncomplete }: DisplayOutcome) {
     if (!displayProgress && displayIncomplete === undefined && displayDone === undefined) return
+    const window = this.liveWindow
+    if (window) {
+      if (displayDone !== undefined) window.from = Math.max(window.from, displayDone + 1)
+      if (displayIncomplete !== undefined) this.finishLive(window, displayIncomplete)
+      if (displayProgress) for (const [id, position] of displayProgress) if (position === -1) this.finishLive(window, id)
+      if (window.from > window.through) this.clearLiveChecks()
+    }
     for (const [hit, id] of this) {
-      if (id === displayIncomplete) { this.abandon(hit); continue }
+      if (id === displayIncomplete) { hit.displayIncomplete = true; this.delete(hit); continue }
       const position = displayProgress?.find(([seq]) => seq === id)?.[1]
       if (position === -1 || (displayDone !== undefined && id <= displayDone)) this.delete(hit)
       else if (position !== undefined) hit.displayCursor = position

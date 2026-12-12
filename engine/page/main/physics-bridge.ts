@@ -137,7 +137,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'uncoveredDisplayCut' | 'editCount'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'onRetireWalkIns' | 'pendingDisplayHits' | 'editAt' | 'uncoveredDisplayCut' | 'editCount'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -385,7 +385,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // A blast commits its crater here, then its detached glass on a solver
   // reply. Key by the actual crater so a replacement checks support at
   // that point in the edit log, even for repeated hits at the same spot.
-  const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0)
+  const pendingDisplayHits = new DisplayHits(shopWindows ? getInner().world_display_hit_limit!() : 0, seq => world.editAt(seq))
   if (shopWindows) world.pendingDisplayHits = pendingDisplayHits
   let nextRetirementId = 1
   let lastMoverFailure: MoverFailure | null = null
@@ -438,9 +438,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       pendingDisplayHits.accept(committed.outcome)
     }
+    pendingDisplayHits.clearLiveChecks()
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
     const rehire = () => {
       if (moverWorker || isLost()) return
+      // Hits made during backoff never reached the lost worker.
+      pendingDisplayHits.clearLiveChecks()
       moverWorker = hireMover()
       moverLost()
     }
