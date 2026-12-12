@@ -806,9 +806,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         hm.setHeroSurfaceMaskTier(phone)
         hm.setHeroSurfaceMask(ctrl.heroSurfaceMaskOn)
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
-        // Only temporal super resolution adds a velocity attachment to the street's colour pass.
-        const writeVelocity = (deps.getUpscaleMode?.() ?? ctrl.upscaleMode) === 'tsr'
-        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat, writeVelocity)
+        return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
       .then((renderer) => (ctrl.heroRenderer = renderer)))
 

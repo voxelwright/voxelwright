@@ -106,7 +106,7 @@ function asKinds(texture) {
   return out
 }
 
-async function withRenderer(run, writeVelocity = true) {
+async function withRenderer(run) {
   const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
   globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
@@ -123,14 +123,14 @@ async function withRenderer(run, writeVelocity = true) {
       ranges: Uint32Array.of(0, 3, 0, 0, 3, 6, 0, 0, 9, 3, 1, 0), indices: Uint16Array.from({ length: 12 }, (_, i) => i), atlas: new Uint8Array(128 * 128 * 4) })
     const sha = createHash('sha256').update(mesh).digest('hex')
     const payload = mesh.buffer.slice(mesh.byteOffset, mesh.byteOffset + mesh.byteLength)
-    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float', writeVelocity)
+    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
     const kinds = intactKinds()
     const root = await renderer.loadSkin('model', 1, { descriptor: { version: 1, url: '/car.hms', sha256: sha, byteLength: mesh.byteLength }, baseline: { size: SIZE, kinds }, charts: [[0, 0, 0, 0, 1, 1]] })
     const loaded = rec.made.length
     const skin = renderer.forkSkin(root, 'car:1', 2)
     const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
       ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
-    const prepare = (live, more) => {
+    const prepare = (live, more, writeVelocity = true) => {
       const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
       return renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity, main: true }, [instance])
     }
@@ -149,35 +149,47 @@ async function withRenderer(run, writeVelocity = true) {
   }
 }
 
-for (const writeVelocity of [false, true]) {
-  test(`first car and first broken pane draw without synchronous compilation, velocity=${writeVelocity} (#1457)`, async (t) => {
-    // The browser releases the skin after the essential pipelines. Without rAF, Node would wait for every variant.
-    const raf = globalThis.requestAnimationFrame
-    globalThis.requestAnimationFrame = (cb) => setImmediate(cb)
-    t.after(() => { if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame })
-    await withRenderer(({ kinds, prepare, rec }) => {
-      const { after, dirty } = struck(kinds)
-      for (const live of [undefined, { kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }]) {
+test('the first car, broken pane and cut surface draw without synchronous compilation in either velocity mode (#1457)', async (t) => {
+  // The browser releases the skin after the essential pipelines. Without rAF, Node would wait for every variant.
+  const raf = globalThis.requestAnimationFrame
+  globalThis.requestAnimationFrame = (cb) => setImmediate(cb)
+  t.after(() => { if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame })
+  await withRenderer(({ kinds, prepare, rec }) => {
+    const { after, dirty } = struck(kinds)
+    const damage = { kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }
+    // TAA can start or stop between the skin loading and the first frame. Draw both before another warm-up turn.
+    for (const live of [undefined, damage]) {
+      for (const writeVelocity of [false, true]) {
         const draws = []
         let pipeline
         const pass = {
           setPipeline(p) { pipeline = p }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
           drawIndexed() { draws.push(pipeline.label) },
         }
-        const frame = prepare(live)
+        const frame = prepare(live, undefined, writeVelocity)
         frame.recordOpaque(pass)
         frame.recordGlass(pass, undefined, 1)
         frame.recordGlass(pass, undefined, 2)
         assert.equal(draws.length, 6, 'two body ranges and the multiply/add pair for both sides of the glass')
         assert.equal(draws.filter(label => !label.includes('/solid/')).length, live ? 6 : 1, 'only the mixed range needs clipping until the pane breaks')
+        frame.recordAux(pass)
+        assert.equal(draws.length, 9, 'the auxiliary pass draws each range once')
         frame.discard()
       }
-      assert.deepEqual(rec.syncPipelines, [], 'the first visible car must not stall the GPU process compiling pipelines')
-      const alternate = writeVelocity ? 'hero-colour/' : 'hero-colourVel/'
-      assert.ok(!rec.warmed.some(label => label.startsWith(alternate)), 'show the car before compiling the other output mode')
-    }, writeVelocity)
+    }
+    for (const writeVelocity of [false, true]) {
+      const cut = prepare(damage, { planes: [[1, 0, 0, -0.5]] }, writeVelocity)
+      let caps = 0
+      const pass = { setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {}, draw() { caps++ } }
+      cut.recordOpaque(pass)
+      cut.recordAux(pass)
+      assert.equal(caps, 2, 'the cut draws a cap in both colour and auxiliary passes')
+      cut.discard()
+    }
+    assert.deepEqual(rec.syncPipelines, [], 'the first visible car must not stall the GPU process compiling pipelines')
+    assert.ok(!rec.warmed.some(label => label.includes('/merged')), 'the first skin can use range draws before optional pipelines finish')
   })
-}
+})
 
 test('intact cars allocate zero pre-warmed occupancy textures; carved cars upload coarse occupancy on demand and update dirty boxes in place (#1141)', async () => {
   await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {

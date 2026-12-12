@@ -403,6 +403,11 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
 
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
   if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
+    // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
+    // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
+    if (streetMeshFlag && !stageWorkbench) {
+      void afterNearPaint.then(loadHeroRenderer).catch((error: unknown) => { console.warn('Street car pipelines failed:', error) })
+    }
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).

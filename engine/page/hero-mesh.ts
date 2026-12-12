@@ -5708,7 +5708,7 @@ function buildCarvedOccupancy(
 }
 
 /** A new device gets a fresh renderer. Reuse validated descriptors and the authoritative coarse core grids. */
-export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch, warmFormat?: GPUTextureFormat, writeVelocity = true): Promise<HeroRenderer> {
+export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch, warmFormat?: GPUTextureFormat): Promise<HeroRenderer> {
   const module = await shader(device,'hero-mesh',HERO_SHADER)
   const viewLayout = device.createBindGroupLayout({ label: 'hero-view', entries: [
     uniform(0,HERO_VIEW_BYTES,vStage()), uniform(1,TUBE_LIGHTS_BYTES,fStage()), uniform(2,WORKBENCH_KNOBS_BYTES,fStage()),
@@ -6223,8 +6223,8 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
     }
   }
-  // Warm the pass the street will actually draw before loadSkin resolves. A miss in pipe() can hold the GPU
-  // process for seconds even though the synchronous call returns immediately on the page (#1457).
+  // Street cars can draw with or without a velocity attachment while temporal rendering starts or changes.
+  // A miss in pipe() can hold the GPU process for seconds even when the call returns immediately (#1457).
   const streetVariants = (kind: 'colour' | 'colourVel', format: GPUTextureFormat): readonly Variant[] => [
     [kind, format, false, false, 0, false, false, true, 'back'],
     [kind, format, false, false, 0, false, false, true, 'none'],
@@ -6239,23 +6239,25 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     [kind, format, false, false, 2, false, false, false, 'none', 1],
     [kind, format, false, false, 2, false, false, false, 'none', 2],
   ]
-  const active = writeVelocity ? 'colourVel' : 'colour'
-  const alternate = writeVelocity ? 'colour' : 'colourVel'
   const coreVariants: readonly Variant[] = warmFormat
     ? [
-        ...streetVariants(active, warmFormat),
+        ...streetVariants('colour', warmFormat),
+        ...streetVariants('colourVel', warmFormat),
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'none'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
+        // A cut through the body can expose a cross-section on the first damaged frame.
+        ['colourVel', warmFormat, false, true, 0, false],
+        ['colour', warmFormat, false, true, 0, false],
+        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
       ]
     : []
   const secondaryVariants: readonly Variant[] = warmFormat
     ? [
         // Far cars already have range draws while mergedPipe waits for the one-draw version (#957).
-        [active, warmFormat, false, false, 0, false, true, true, 'back'],
+        ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
-        ...streetVariants(alternate, warmFormat),
-        [alternate, warmFormat, false, false, 0, false, true, true, 'back'],
+        ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
         ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
         ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
@@ -6279,9 +6281,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colour', warmFormat, false, false, 1, true, false, false, 'none', 2],
         ['colour', warmFormat, false, false, 2, true, false, false, 'none', 1],
         ['colour', warmFormat, false, false, 2, true, false, false, 'none', 2],
-        ['colourVel', warmFormat, false, true, 0, false],
-        ['colour', warmFormat, false, true, 0, false],
-        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
         ['colour', warmFormat, true, false, 0, false],
         ['colour', warmFormat, true, false, 1, false, false, false, 'none', 1],
         ['colour', warmFormat, true, false, 1, false, false, false, 'none', 2],
