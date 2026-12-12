@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildReport, loadLanes, loadRubric, normalizeLaneLabel, renderNextTerminal, validateLanes, validateRubric } from './release-status.mjs'
+import { buildReport, loadLanes, loadRubric, normalizeLaneLabel, renderNextTerminal, sortReadyIssues, validateLanes, validateRubric } from './release-status.mjs'
 
 test('release/rubric.json validates cleanly', () => {
   const rubric = loadRubric()
@@ -53,4 +53,26 @@ test('renderNextTerminal formats ready, needs-owner, and blocked queues cleanly'
   assert.match(out, /#947\s+\[gpu\] \[v1:cars\] Draw textured car/)
   assert.match(out, /#1081\s+Starter cars/)
   assert.match(out, /#1086\s+Intro onboarding/)
+})
+
+test('sortReadyIssues prioritizes manual override, unblock fan-out, pillar gap, and bugs', () => {
+  const rubric = {
+    pillars: [
+      { label: 'v1:perf', currentLevel: 'L1', targetLevel: 'L3', subchecks: [{ done: false }, { done: false }, { done: true }] },
+      { label: 'v1:sound', currentLevel: 'L1', targetLevel: 'L2', subchecks: [{ done: false }] },
+      { label: 'v1:cars', currentLevel: 'L1', targetLevel: 'L3', subchecks: [{ done: false }, { done: true }] },
+    ],
+  }
+  const issues = [
+    { number: 100, title: 'Normal sound', labels: [{ name: 'v1:sound' }] },
+    { number: 101, title: 'Normal cars', labels: [{ name: 'v1:cars' }] },
+    { number: 102, title: 'Perf feature', labels: [{ name: 'v1:perf' }] },
+    { number: 103, title: 'Perf bug', labels: [{ name: 'v1:perf' }, { name: 'bug' }] },
+    { number: 104, title: 'Unblocker', labels: [{ name: 'v1:sound' }] },
+    { number: 105, title: 'Manual P1', labels: [{ name: 'v1:sound' }, { name: 'priority:p1' }] },
+    { number: 106, title: 'Manual P0', labels: [{ name: 'v1:sound' }, { name: 'priority:p0' }] },
+  ]
+  const blockingCounts = new Map([[104, 3], [101, 1]])
+  const sorted = sortReadyIssues(issues, rubric, blockingCounts).map(r => r.issue.number)
+  assert.deepEqual(sorted, [106, 105, 104, 101, 103, 102, 100])
 })
