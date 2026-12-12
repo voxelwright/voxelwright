@@ -15961,6 +15961,40 @@ mod tests {
         b
     }
 
+    /// Whether a cell gives way (`yields_single`, #1447) is what the cell is, whether the column cache is warm or cold:
+    /// the cache answers the ground and the air over it, and a street tree's or a palm's leaves must not be taken for
+    /// either. Read over a broadleaf, a feather palm and a fan palm, every cell from the ground to over the crowns.
+    #[test]
+    fn what_gives_way_is_what_the_cell_is_in_tree_columns() {
+        let g = 100i32;
+        let broadleaf = [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+        let feather = [280, 160, g + 140, 2 | (18 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN];
+        let fan = [160, 300, g + 160, 1 | (14 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN];
+        let bytes = palm_test_pack(&[broadleaf, feather, fan], 0);
+        for warm in [false, true] {
+            clear();
+            ROOM.with_borrow_mut(|b| *b = bytes.clone());
+            assert_eq!(load(), 1);
+            let (mut leaves, mut cells) = (0, 0);
+            for &(cx, cz) in &[(162, 162), (280, 160), (160, 300)] {
+                for z in (cz - 40..=cz + 40).step_by(3) {
+                    for x in (cx - 40..=cx + 40).step_by(3) {
+                        for y in g - 4..g + 200 {
+                            if warm {
+                                solid_single(x, y, z);
+                            }
+                            let want = crate::kinds::gives_way(crate::kinds::material(kind_single(x, y, z)));
+                            assert_eq!(yields_single(x, y, z), want, "({x}, {y}, {z}), cache {}", if warm { "warm" } else { "cold" });
+                            cells += 1;
+                            leaves += (want > 0.0) as usize;
+                        }
+                    }
+                }
+            }
+            assert!(leaves > 1000, "the crowns were read: {leaves} leaf cells of {cells}");
+        }
+    }
+
     #[test]
     fn street_tree_has_forks_and_a_broken_outline() {
         let tr = [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN];
