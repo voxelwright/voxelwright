@@ -730,3 +730,75 @@ fn masonry_keeps_piers_without_sills_on_a_blind_storey() {
     let (_, pier) = pack.facade_idx(240, 199, 1).unwrap();
     assert_eq!(window_surround_at(b, &pier, 34, 46, 34, 1), Some(b.wall));
 }
+
+#[test]
+fn a_trial_limits_repeated_outline_scans_across_the_tile() {
+    // One straight frontage with three finely subdivided returns. All
+    // lengths and shop intervals are individually valid.
+    let mut p = read(&retail(16, 400)).unwrap();
+    p.verts.truncate(1);
+    p.verts.extend((200..600).map(|z| [600, z, 1]));
+    p.verts.extend((201..=600).rev().map(|x| [x, 600, 1]));
+    p.verts.extend((201..=600).rev().map(|z| [200, z, 1]));
+    p.verts.last_mut().unwrap()[2] |= 4;
+    p.buildings[0].count = p.verts.len();
+    p.buildings[0].high = [600, 600];
+    p.edge_len = wall_lengths(&p.verts).collect();
+    let mut cooked = Vec::new();
+    write_bayc(&p, &mut cooked);
+    let shops: Vec<_> = (0..16)
+        .map(|i| {
+            let mut s = CAFE;
+            s[2..5].copy_from_slice(&[i * 25, i * 25 + 25, i * 25 + 12]);
+            s
+        })
+        .collect();
+    assert!(read(&sff1(cooked.clone(), &shops[..1])).is_some());
+    assert!(read(&sff1(cooked, &shops)).is_none());
+}
+
+#[test]
+fn a_grade_correction_cannot_remove_the_last_headroom_over_a_stoop() {
+    let mut raw = block(true, 14);
+    // The eave is 39 cells above base and 34 above the actual walk.
+    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        g.copy_from_slice(&145i16.to_le_bytes());
+    }
+    let top = 64 + 65 * 65 * 2;
+    for t in raw[top..top + 128 * 128 * 2].chunks_exact_mut(2) {
+        if *t == 260i16.to_le_bytes() {
+            t.copy_from_slice(&179i16.to_le_bytes());
+        }
+    }
+    let flags = raw.len() - 4 * 4 - 4 * 12 + 8;
+    raw[flags..flags + 4].copy_from_slice(&(131i32 | 179 << 8 | 14 << 24).to_le_bytes());
+    let mut entry = STOOP;
+    entry[5] = 146;
+    for cooked in [false, true] {
+        let before = install(raw.clone(), cooked);
+        assert!(before.iter().any(|f| f.form == 17. && f.ground == 145.));
+        let faces = install(sff1(raw.clone(), &[entry]), cooked);
+        assert!(faces.iter().any(|f| f.form == 17. && f.ground == 145.));
+        assert_eq!(material(kind_single(218, 159, 204)), WOOD);
+    }
+}
+
+#[test]
+fn a_stair_and_its_recess_share_one_header() {
+    let mut entry = STOOP;
+    entry[4] = 20;
+    entry[5] = 146;
+    for cooked in [false, true] {
+        let raw = block(true, 10);
+        let header = || {
+            (167..=176)
+                .map(|y| kind_single(220, y, 200))
+                .collect::<Vec<_>>()
+        };
+        install(sff1(raw.clone(), &[STOOP]), cooked);
+        let before = header();
+        let faces = install(sff1(raw, &[entry]), cooked);
+        assert!(faces.iter().any(|f| f.form == 17. && f.ground == 140.));
+        assert_eq!(header(), before);
+    }
+}

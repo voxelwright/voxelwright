@@ -36,6 +36,9 @@ pub(super) fn sections(length: f32) -> f32 {
     (length / 50.0).round().max(1.0)
 }
 
+pub(super) const STOOP_CLEARANCE: i32 = 34;
+pub(super) const GARAGE_CLEARANCE: i32 = 26;
+
 pub(super) fn garage_span(length: f32) -> (f32, f32) {
     (length * 0.66, (length * 0.23).min(19.0))
 }
@@ -68,7 +71,8 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                 if let Some(entry) = s.threshold
                     && (p.along - entry.center).abs() <= entry.half
                 {
-                    p.house.threshold = Some(entry.grade - b.base);
+                    // The stair, recess and trim must all meet one landing.
+                    p.house.threshold = Some(p.house.steps.unwrap_or(entry.grade - b.base));
                 }
                 let Some(display) = s.display else { continue };
                 // Even if only one cheek overhangs the shop, lift the entire

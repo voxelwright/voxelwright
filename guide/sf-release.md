@@ -205,6 +205,8 @@ A private level-0 tile can opt into the experiment by appending `SFF1` after any
 
 The four magic bytes precede a positive little-endian `u32` count. Each record contains twelve little-endian `i32` words in the order below. Records sort by edge and start offset. Touching intervals are valid. The reader rejects overlaps, off-edge offsets, invalid codes, inconsistent parent keys, truncation and extra bytes. Before fitting a building, the cooked reader also checks its stored wall lengths against the outline. A proposed display longer than the ground grid’s diagonal cannot be checked and gets no new shop.
 
+Both readers limit the total fitting work before accepting the trailer. Count the parent’s vertices once per located home or garage and once per shop with nonzero confidence. For each such shop, add its length in metres rounded up. If the sum exceeds the number of surface grid cells plus the tile’s vertex count, the reader rejects the tile. This bounds repeated outline scans even when each proposal fits on its wall.
+
 | Words in order | Meaning |
 | --- | --- |
 | edge, parent | Absolute starting vertex in this tile and a positive building key shared across copies |

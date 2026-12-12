@@ -746,7 +746,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             if let Some(entry) = edge_rows.iter()
                 .filter(|s| s.usage == Use::Garage)
                 .find_map(|s| s.threshold)
-                .filter(|e| eave - e.grade >= 26)
+                .filter(|e| eave - e.grade >= frontage::GARAGE_CLEARANCE)
             {
                 let (x, z) = at(entry.center);
                 out.push(StreetFace {
@@ -763,7 +763,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 .steps.or(p.house.threshold)
                 .map_or_else(|| pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32), |g| g + b.base);
             let spec = stoop_spec(b, &p, eave - grade).unwrap_or(spec);
-            if eave - grade >= 34 {
+            if eave - grade >= frontage::STOOP_CLEARANCE {
                 out.push(StreetFace {
                     x,
                     z,

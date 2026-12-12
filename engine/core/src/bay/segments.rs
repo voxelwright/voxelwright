@@ -60,6 +60,11 @@ impl Pack {
         let mut buildings = self.buildings.iter();
         let mut end = 0;
         let mut parent = 0;
+        // Bound the entire synchronous fit by the work of reading the tile's
+        // raster and outlines. A per-shop limit alone allows many proposals
+        // to rescan the same long ring before load can return.
+        let mut work = self.class.len().checked_add(self.verts.len())?;
+        let mut outline = 0;
         for row in rows.chunks_exact(ROW_BYTES) {
             let word = |i: usize| i32::from_le_bytes([row[i], row[i + 1], row[i + 2], row[i + 3]]);
             let edge = usize::try_from(word(0)).ok()?;
@@ -92,6 +97,7 @@ impl Pack {
                     return None;
                 }
                 end = b.first.checked_add(b.count)?;
+                outline = b.count;
                 // The cook writes these exact floats. Check once per outline
                 // before a cached length can control the pavement scan.
                 if self.cooked && edge < end {
@@ -114,6 +120,25 @@ impl Pack {
             {
                 return None;
             }
+            let usage = match word(24) {
+                0 => Use::Fallback,
+                1 => Use::Shop,
+                2 => Use::Garage,
+                3 => Use::Loading,
+                4 => Use::Lobby,
+                5 => Use::Home,
+                _ => return None,
+            };
+            // Charge each potential point-in-polygon or closing-edge lookup
+            // by the size of its parent, plus the pavement scan for a shop.
+            if usage == Use::Shop && word(44) != 0 {
+                let span = (hi - lo) as usize;
+                work = work
+                    .checked_sub(outline)?
+                    .checked_sub(span.div_ceil(self.gstep as usize))?;
+            } else if matches!(usage, Use::Garage | Use::Home) && door != -1 {
+                work = work.checked_sub(outline)?;
+            }
             self.segments.push(Segment {
                 edge,
                 parent,
@@ -121,15 +146,7 @@ impl Pack {
                 hi,
                 entrance: (door != -1).then_some(door),
                 grade: word(20),
-                usage: match word(24) {
-                    0 => Use::Fallback,
-                    1 => Use::Shop,
-                    2 => Use::Garage,
-                    3 => Use::Loading,
-                    4 => Use::Lobby,
-                    5 => Use::Home,
-                    _ => return None,
-                },
+                usage,
                 category: word(28) as u8,
                 year: word(32),
                 land: word(36) as u8,
@@ -283,13 +300,16 @@ impl Segment {
             long: pack.edge_len[self.edge],
             ..Default::default()
         };
-        let (center, half) = match self.usage {
+        let eave = super::street_faces::edge_eave(p.looks, b.eave_med);
+        let (center, half, clearance) = match self.usage {
             Use::Home => {
-                let eave = super::street_faces::edge_eave(p.looks, b.eave_med);
                 let spec = super::stoop_spec(b, &p, eave - b.base)?;
-                (spec.center, spec.half_w + 2.5)
+                (spec.center, spec.half_w + 2.5, frontage::STOOP_CLEARANCE)
             }
-            Use::Garage if p.looks >> 24 & 4 != 0 => frontage::garage_span(p.long),
+            Use::Garage if p.looks >> 24 & 4 != 0 => {
+                let (u, half) = frontage::garage_span(p.long);
+                (u, half, frontage::GARAGE_CLEARANCE)
+            }
             _ => return None,
         };
         if !(self.lo as f32..self.hi as f32).contains(&center) {
@@ -299,8 +319,12 @@ impl Segment {
         let t = center / p.long;
         let axis = |i: usize| a[i] + ((c[i] - a[i]) as f32 * t).round() as i32;
         let walk = pack.ground(axis(0), axis(1));
-        // A different point in the reservation cannot lower this door.
-        let grade = if (center - point as f32).abs() <= 1. && (walk - self.grade).abs() <= 6 {
+        // Preserve the walk when a correction would bury the retained door
+        // in the eave, even if the survey point is close to its centre.
+        let grade = if (center - point as f32).abs() <= 1.
+            && (walk - self.grade).abs() <= 6
+            && eave - self.grade >= clearance
+        {
             self.grade
         } else {
             walk

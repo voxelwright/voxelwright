@@ -7306,7 +7306,7 @@ struct StoopSpec {
 #[inline]
 fn stoop_spec(b: &Building, p: &Probe, wall_h_over_ground: i32) -> Option<StoopSpec> {
     let detail = p.looks >> 24;
-    if !b.home || b.special != 0 || p.looks & 2 == 0 || detail & 8 == 0 || p.long < 25.0 || b.storey < 26 || wall_h_over_ground < 34 {
+    if !b.home || b.special != 0 || p.looks & 2 == 0 || detail & 8 == 0 || p.long < 25.0 || b.storey < 26 || wall_h_over_ground < frontage::STOOP_CLEARANCE {
         return None;
     }
     let has_garage = detail & 4 != 0;
