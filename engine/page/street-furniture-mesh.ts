@@ -11,7 +11,7 @@
 export const VERTEX_WORDS = 8
 
 /** What a vertex is, where its colour does not say: the shader reads it (street-furniture-view.ts). */
-export const MATTER = { plain: 0, lens: 1, wood: 2, atlas: 3, plaque: 4, can: 5, bare: 6 } as const
+export const MATTER = { plain: 0, lens: 1, wood: 2, atlas: 3, plaque: 4, can: 5, bare: 6, name: 7, block: 8, cap: 9 } as const
 type Matter = (typeof MATTER)[keyof typeof MATTER]
 
 type V3 = [number, number, number]
@@ -32,6 +32,8 @@ export const ATLAS = {
   stop: [0, 0, 0.5, 1], back: [0.5, 0, 0.75, 0.5], plaque: [0.75, 0, 1, 1 / 6], plaqueBack: [0.75, 0.25, 1, 0.4],
   tag: [0.75, 0.5, 0.875, 0.75],
 } as const satisfies Record<string, Patch>
+/** Where the parts of one street's print are in its own slot of the names' atlas: its plate, and its block's with the arrow to the left and to the right. */
+export const PRINT = { name: [0, 0, 0.6875, 1], left: [0.6875, 0, 1, 0.5], right: [0.6875, 0.5, 1, 1] } as const satisfies Record<string, Patch>
 
 class Build {
   private data = new Float32Array(1 << 14)
@@ -286,6 +288,33 @@ function stop(fine: boolean): Float32Array<ArrayBuffer> {
   return b.done()
 }
 
+/** A street's plate: 9 in high, and 30 in long for a short name (an instance says how much longer). Its block's. */
+export const PLATE = { w: 7.6, h: 2.3 } as const, BLOCK_PLATE = { w: 3.0, h: 1.2 } as const
+/** How high over the pavement a corner's two names are held, the post going up through them. */
+export const BLADES_AT = [29.5, 33.5] as const
+
+/**
+ * One street's name on the post over a stop sign: two plates with the post between them, and its block's over them.
+ * They run along z, which is turned to lie along the street with the block's houses at +z, so the arrow of the face at
+ * +x points left. The post's finial is on the upper one only.
+ */
+function blade(fine: boolean): Float32Array<ArrayBuffer> {
+  const b = new Build(), sides = fine ? 12 : 5
+  b.tube([[0, -0.9, 0, 0.31], [0, 4, 0, 0.31]], sides, ZINC)
+  if (fine) b.tube([[0, -0.1, 0, 0.42], [0, 0.26, 0, 0.42], [0, 0.34, 0, 0.32]], sides, DULL, { from: true })
+  const enamel: Stuff = { colour: [1, 1, 1], rough: 0.34 }
+  for (const [matter, size, y, left, right] of [[MATTER.name, PLATE, 1.5, PRINT.name, PRINT.name], [MATTER.block, BLOCK_PLATE, 3.36, PRINT.left, PRINT.right]] as const) {
+    const bare: Stuff = { ...ALUMINIUM, matter }, print: Stuff = { ...enamel, matter }
+    const out: [number, number][] = fine ? slab(size.w / 2, size.h / 2, 0.16) : [[size.w / 2, size.h / 2], [-size.w / 2, size.h / 2], [-size.w / 2, -size.h / 2], [size.w / 2, -size.h / 2]]
+    b.plate(out, [0.37, y, 0], 0.05, print, bare, bare, size, left, left)
+    b.plate(out, [-0.37, y, 0], 0.05, bare, print, bare, size, right, right)
+    if (fine) for (const z of [-0.5, 0.5]) for (const x of [0.4, -0.4]) b.box([x, y - size.h * 0.38, z], [0.03, 0.06, 0.06], DULL)
+  }
+  const cap: Stuff = { ...DULL, matter: MATTER.cap }
+  b.tube([[0, 3.95, 0, 0.36], [0, 4.2, 0, 0.36], [0, 4.3, 0, 0.16], [0, 4.5, 0, 0.14], [0, 4.62, 0, 0.27], [0, 4.8, 0, 0.27], [0, 4.92, 0, 0.12], [0, 5.35, 0, 0.03]], sides, cap, { from: true, to: true })
+  return b.done()
+}
+
 /** Splinters and torn steel where a thing broke off: low enough to drive over, as a real break leaves them. */
 function stub(r: number, high: number, s: Stuff, teeth: number): Float32Array<ArrayBuffer> {
   const b = new Build(), ring = Array.from({ length: teeth }, (_, k) => {
@@ -357,14 +386,14 @@ function steelPole(fine: boolean): Float32Array<ArrayBuffer> {
   return b.done()
 }
 
-export const SHAPES = ['lamp', 'lampFoot', 'torn', 'stop', 'stopStub', 'pole', 'poleStub', 'steelPole'] as const
+export const SHAPES = ['lamp', 'lampFoot', 'torn', 'stop', 'stopStub', 'blade', 'pole', 'poleStub', 'steelPole'] as const
 export type Shape = (typeof SHAPES)[number]
 export interface Mesh { words: Float32Array<ArrayBuffer>; /** First vertex and how many, near and far. */ ranges: Record<Shape, readonly [readonly [number, number], readonly [number, number]]> }
 
 /** Every shape, near and far, one after another in one buffer. */
 export function furnitureMesh(): Mesh {
   const make: Record<Shape, (fine: boolean) => Float32Array<ArrayBuffer>> = {
-    lamp, lampFoot, torn, stop, pole, steelPole, stopStub: () => stub(0.31, 0.7, ZINC, 9), poleStub: () => stub(1.56, 2.0, WOOD, 17),
+    lamp, lampFoot, torn, stop, blade, pole, steelPole, stopStub: () => stub(0.31, 0.7, ZINC, 9), poleStub: () => stub(1.56, 2.0, WOOD, 17),
   }
   const parts: Float32Array<ArrayBuffer>[] = [], ranges = {} as Record<Shape, [[number, number], [number, number]]>
   let at = 0
@@ -423,14 +452,22 @@ const LETTERS: Record<string, readonly [number, string]> = {
   8: [5.4, 'M2.7 4.7A2.35 2.35 0 0 1 2.7 0A2.35 2.35 0 0 1 2.7 4.7A2.65 2.65 0 0 1 2.7 10A2.65 2.65 0 0 1 2.7 4.7'],
   9: [5.2, 'M.3 7.7A2.45 2.3 0 0 0 5.2 7.4V3A2.6 3 0 0 0 0 3A2.6 2.8 0 0 0 5.2 3'],
   '-': [3, 'M0 5H3'],
+  "'": [0, 'M0 -.3V2.7'],
+  '.': [0, 'M0 9V10.4'],
 }
 type Ink = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
+const spell = (word: string) => [...word.toUpperCase()].map((c) => (c === ' ' ? null : LETTERS[c] ?? LETTERS['-']))
+const gapOf = (weight: number) => weight * 1.32
+/** How wide a word is in those letters, its capitals `high` tall over all. */
+export function wordWidth(word: string, high: number, weight = 1.5): number {
+  const all = spell(word)
+  let wide = weight
+  for (let i = 0; i < all.length; i++) wide += (all[i]?.[0] ?? 2.2) + (i + 1 < all.length ? gapOf(weight) + (all[i] ? 0 : 0.6) : 0)
+  return (wide * high) / (10 + weight)
+}
 /** Writes a word in those letters about a point, `high` tall, no wider than `most`: it is made narrower, not smaller. */
 export function letter(ink: Ink, word: string, x: number, y: number, high: number, most: number, colour: string, weight = 1.5): void {
-  const gap = weight * 1.32, all = [...word.toUpperCase()].map((c) => (c === ' ' ? null : LETTERS[c] ?? LETTERS['-']))
-  let wide = weight
-  for (let i = 0; i < all.length; i++) wide += (all[i]?.[0] ?? 2.2) + (i + 1 < all.length ? gap + (all[i] ? 0 : 0.6) : 0)
-  const tall = high / (10 + weight), narrow = Math.min(1, most / (wide * tall))
+  const gap = gapOf(weight), all = spell(word), tall = high / (10 + weight), wide = wordWidth(word, 10 + weight, weight), narrow = Math.min(1, most / (wide * tall))
   ink.save()
   ink.translate(x, y)
   ink.scale(tall * narrow, tall)
@@ -447,7 +484,37 @@ export function letter(ink: Ink, word: string, x: number, y: number, high: numbe
   ink.restore()
 }
 
-const RED = '#a9141f', WHITE = '#e9eae4'
+/** How high a street's name stands on its plate, and how much longer than the least plate it needs (cells). */
+const NAME_HIGH = 1.42
+export const plateLength = (name: string): number => Math.max(1, Math.min(1.75, (wordWidth(name, NAME_HIGH, 1.7) + 1.3) / PLATE.w))
+
+/** Prints a street's plate and its block's in a slot of `w` by `h`: black on white enamel with a black line round it. */
+export function paintName(ink: Ink, x: number, y: number, w: number, h: number, name: string, block: number): void {
+  ink.fillStyle = WHITE
+  ink.fillRect(x, y, w, h)
+  const part = (at: Patch, wide: number, high: number, paint: () => void) => {
+    ink.save()
+    // In cells, from its middle.
+    ink.translate(x + ((at[0] + at[2]) / 2) * w, y + ((at[1] + at[3]) / 2) * h)
+    ink.scale(((at[2] - at[0]) * w) / wide, ((at[3] - at[1]) * h) / high)
+    ink.strokeStyle = ink.fillStyle = INK
+    paint()
+    ink.restore()
+  }
+  const line = (wide: number, high: number, in_: number, thick: number) => { ink.lineWidth = thick; ink.beginPath(); ink.roundRect(-wide / 2 + in_, -high / 2 + in_, wide - 2 * in_, high - 2 * in_, 0.13); ink.stroke() }
+  const long = PLATE.w * plateLength(name)
+  part(PRINT.name, long, PLATE.h, () => { line(long, PLATE.h, 0.15, 0.06); letter(ink, name, 0, 0.02, NAME_HIGH, long - 0.9, INK, 1.7) })
+  if (block) for (const [at, way] of [[PRINT.left, -1], [PRINT.right, 1]] as const) part(at, BLOCK_PLATE.w, BLOCK_PLATE.h, () => {
+    line(BLOCK_PLATE.w, BLOCK_PLATE.h, 0.1, 0.05)
+    letter(ink, String(block), -way * 0.38, 0.02, 0.76, 1.7, INK, 1.6)
+    ink.scale(way, 1)
+    ink.lineWidth = 0.1
+    ink.beginPath(); ink.moveTo(0.62, 0); ink.lineTo(1.06, 0); ink.stroke()
+    ink.beginPath(); ink.moveTo(1.3, 0); ink.lineTo(1.0, -0.2); ink.lineTo(1.0, 0.2); ink.fill()
+  })
+}
+
+const RED = '#a9141f', WHITE = '#e9eae4', INK = '#15161a'
 /** The faces of the signs, painted once. 2048 by 1024: a 30 in plate is 0.75 mm a texel. */
 export function paintAtlas(ink: Ink, w: number, h: number): void {
   ink.fillStyle = '#85878a'

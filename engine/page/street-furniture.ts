@@ -9,6 +9,7 @@
 import { LAMP_FOOT, LAMP_LIGHT } from './street-furniture-mesh.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Piece } from './pieces.ts'
+import type { Blade } from './street-names.ts'
 import type { FurnitureView } from './street-furniture-view.ts'
 import type { SparksView } from './street-sparks.ts'
 
@@ -35,6 +36,8 @@ export interface Thing {
   readonly own: number
   /** A stop sign where every way stops: its plaque. */
   allWay: boolean
+  /** The plates with the streets' names over a stop sign: none yet asked for, or none there. */
+  blades: readonly Blade[] | null
   /** Whether its cells are gone, and since when by this clock (seconds) as the solver said. */
   down: boolean
   downAt: number
@@ -52,6 +55,8 @@ export interface Fallen {
   readonly was: { pos: V3; rot: Quat; set: boolean }
   headHit: boolean
   headY: number
+  /** Where its top was when its lines were last hung. */
+  top: V3
 }
 
 /** What the solver says as a thing falls (told.ts `felled`). */
@@ -118,12 +123,12 @@ export function createFurniture() {
   const placed = new Map<string, Thing>()
   const fallen = new Map<number, Fallen>()
   let arcs: Arc[] = [], pops: Pop[] = []
-  let clock = 0, revision = 0, checkAt = Infinity
+  let clock = 0, revision = 0, checkAt = Infinity, stir = 0
   const lampScratch: number[] = []
 
   const make = (w: ArrayLike<number>, o: number): Thing => {
     const x = w[o + 1], z = w[o + 3], turn = Math.atan2(-w[o + 6], w[o + 5])
-    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), allWay: false, down: false, downAt: -Infinity }
+    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), allWay: false, blades: null, down: false, downAt: -Infinity }
   }
   /** Three signs or more about one crossing: every way stops there. */
   const plaques = (near: readonly Thing[]) => {
@@ -189,12 +194,13 @@ export function createFurniture() {
       t.down = true
       t.downAt = clock
       revision++
+      stir++
       if (!piece) return
       piece.meshDrawn = true
       const low = piece.born.low, com = piece.born.com, thing = t
       const body: Fallen = {
         id: f.id, thing, piece, foot: [f.at[0] - low[0] - com[0], thing.top - low[1] - com[1], f.at[2] - low[2] - com[2]],
-        from: clock, was: { pos: [0, 0, 0], rot: [0, 0, 0, 1], set: false }, headHit: !live, headY: Infinity,
+        from: clock, was: { pos: [0, 0, 0], rot: [0, 0, 0, 1], set: false }, headHit: !live, headY: Infinity, top: [0, 0, 0],
       }
       fallen.set(f.id, body)
       if (!live) return
@@ -220,6 +226,7 @@ export function createFurniture() {
       if (!f) return
       f.piece.meshDrawn = false
       fallen.delete(id)
+      stir++
     },
     /** Cells of the world changed: what stands is asked about again. */
     changed(): void { checkAt = Math.min(checkAt, clock + 0.1) },
@@ -236,7 +243,7 @@ export function createFurniture() {
           const stands = kind(t.x, t.y + 10, t.z) !== 0
           // The word that it fell may come before its cells have gone from this core.
           if (stands && t.down && clock - t.downAt < 2) { checkAt = clock + 0.5; continue }
-          if (stands === t.down) { t.down = !stands; revision++ }
+          if (stands === t.down) { t.down = !stands; revision++; stir++ }
         }
       }
       // What a pop throws bounces on the ground under it, and SF's ground has a slope.
@@ -262,6 +269,10 @@ export function createFurniture() {
       }
       arcs = arcs.filter((a) => a.next < a.pops.length || a.glow > 0.01 || a.ember > 0.02)
       for (const f of fallen.values()) {
+        if (f.thing.what === POLE || f.thing.what === STEEL_POLE) {
+          const top = at(f, [0, f.thing.high, 0])
+          if (Math.hypot(top[0] - f.top[0], top[1] - f.top[1], top[2] - f.top[2]) > 0.25) { f.top = top; stir++ }
+        }
         if (f.headHit || f.thing.what !== LAMP) continue
         // Its glass breaks when the head stops falling: lower than it was, and no longer going down.
         const head = at(f, LAMP_LIGHT)
@@ -308,8 +319,53 @@ export function createFurniture() {
     bolts(put: (a: V3, b: V3, glow: number, seed: number, colour: V3, floor: number) => void): void {
       for (const a of arcs) if (a.glow > 0.06) put(a.on(), a.to(a.next), a.glow, hash(a.thing.x, a.thing.z, 2000 + Math.floor(clock * 38)), a.colour, Math.min(a.thing.top, a.on()[1] - 0.5))
     },
+    /**
+     * The overhead lines (`overheadWires`, eight numbers a span) as they hang once poles are down: an end that was tied
+     * to one goes with it and hangs by its own length, and a line too short to reach has torn and lies from the far pole
+     * to the ground. The same list when none is down.
+     */
+    slack(spans: readonly number[]): readonly number[] {
+      const poles: { thing: Thing; body: Fallen | undefined }[] = []
+      for (const thing of placed.values()) if (thing.down && (thing.what === POLE || thing.what === STEEL_POLE)) poles.push({ thing, body: [...fallen.values()].find((f) => f.thing === thing) })
+      if (!poles.length) return spans
+      const out = spans.slice()
+      for (let o = 0; o + 8 <= out.length; o += 8) {
+        const whole = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5]), long = whole + (8 * out[o + 6] ** 2) / (3 * Math.max(1, whole))
+        let tied = false, low = 0
+        for (const end of [0, 3]) for (const { thing, body } of poles) {
+          const p: V3 = [out[o + end] - thing.x, out[o + end + 1] - thing.top, out[o + end + 2] - thing.z]
+          if (Math.hypot(p[0], p[2]) > 14 || p[1] < thing.high * 0.5 || p[1] > thing.high + 12) continue
+          // (its place in the pole's own frame, and where that is now)
+          const now = body ? at(body, rotate([0, -thing.turnY, 0, thing.turnW], p)) : [thing.x, thing.top + 1, thing.z], other = 3 - end
+          const far: V3 = [out[o + other], out[o + other + 1], out[o + other + 2]], gap = Math.hypot(now[0] - far[0], now[1] - far[1], now[2] - far[2])
+          tied = true
+          low = thing.top + 0.6
+          if (gap <= long * 1.03 && now[1] > low + 1) { for (let k = 0; k < 3; k++) out[o + end + k] = now[k]; break }
+          // Torn: what is left hangs from the far pole and lies where it comes down.
+          const level = Math.hypot(now[0] - far[0], now[2] - far[2]) || 1, reach = Math.min(level, Math.sqrt(Math.max(0, long * long - (far[1] - low) ** 2)) * 0.8)
+          out[o + end] = far[0] + ((now[0] - far[0]) / level) * reach
+          out[o + end + 1] = low
+          out[o + end + 2] = far[2] + ((now[2] - far[2]) / level) * reach
+          break
+        }
+        if (!tied) continue
+        const gap = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5])
+        // A line's length over its gap is how deep it hangs, as far as the road lets it.
+        out[o + 6] = Math.min(Math.sqrt(Math.max(0, 3 * gap * (long - gap)) / 8), Math.max(out[o + 6], (out[o + 1] + out[o + 4]) / 2 - low))
+      }
+      return out
+    },
+    /** A number that changes whenever `slack` would answer otherwise. */
+    get stir() { return stir },
     /** The pops whose sparks are still in the air. */
     get pops(): readonly Pop[] { return pops },
+    /** The stop signs within reach that carry the streets' names and have not been told them: most do, as in the city. */
+    unnamed(x: number, z: number, within: number): Thing[] {
+      const out: Thing[] = []
+      for (const t of placed.values()) if (t.what === STOP && !t.blades && t.own > 0.25 && Math.hypot(t.x - x, t.z - z) < within) out.push(t)
+      return out.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))
+    },
+    named(): void { revision++ },
     foot: footOf,
     turn: turnOf,
     at,

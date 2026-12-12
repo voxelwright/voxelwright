@@ -17,7 +17,7 @@ const BOLTS = 8, PIECES = 14, FORKS = 3
 /** Seconds after which a pop's last spark is out. */
 export const SPARK_LIFE = 2.1
 
-const WGSL = /* wgsl */ `
+export const STREET_SPARKS_WGSL = /* wgsl */ `
 struct Pop { on: vec3f, age: f32, away: vec3f, size: f32, ground: vec3f, seed: f32, colour: vec3f, falls: f32 }
 struct Bolt { a: vec3f, glow: f32, b: vec3f, seed: f32, colour: vec3f, floor: f32 }
 struct U {
@@ -125,7 +125,7 @@ fn line(v: u32, head: vec3f, tail: vec3f, wide: f32, colour: vec3f, star: f32) -
   let last = smoothstep(0.80, 0.9, old) * (1.0 - smoothstep(0.93, 1.0, old));
   let star = select(0.0, last, r6 > 0.74);
   let start = exp(-age * 22.0);
-  let colour = mix(heat(t), pop.colour, start * 0.85) * (mix(5.5, 17.0, t * t) * fit + 26.0 * star + 12.0 * start);
+  let colour = mix(heat(t), pop.colour, start * 0.85) * (mix(5.5, 17.0, t * t) * fit + 26.0 * star + 5.0 * start);
   // As long as a shutter of a fortieth of a second would draw it.
   let tail = at - vel * min(age, 0.026);
   return line(v, at, tail, mix(0.05, 0.13, r3), colour * mix(0.7, 1.0, pop.size), star);
@@ -168,7 +168,7 @@ fn bent(b: Bolt, s: f32, fork: u32) -> vec3f {
   let ends = select(1.0, mix(0.45, 0.85, hash(u32(b.seed * 65535.0), 90u + fork)), fork > 0u);
   if ((k + 0.5) / ${PIECES}.0 > ends) { return none; }
   let power = b.glow * select(1.0, 0.4, fork > 0u);
-  return line(v, bent(b, k / ${PIECES}.0, fork), bent(b, (k + 1.0) / ${PIECES}.0, fork), select(0.16, 0.08, fork > 0u), mix(b.colour, vec3f(1.0), 0.45) * 46.0 * power, 0.0);
+  return line(v, bent(b, k / ${PIECES}.0, fork), bent(b, (k + 1.0) / ${PIECES}.0, fork), select(0.16, 0.08, fork > 0u), mix(b.colour, vec3f(1.0), 0.3) * 44.0 * power, 0.0);
 }
 
 fn glow(in: Out) -> vec3f {
@@ -215,7 +215,7 @@ struct Halo { @builtin(position) pos: vec4f, @location(0) at: vec2f, @location(1
   let soft = 0.11 / (r * r * 30.0 + 0.045) * edge;
   let p = abs(in.at);
   let rays = (exp(-p.x * 5.0 - p.y * 60.0) + 0.6 * exp(-p.y * 7.0 - p.x * 60.0)) * edge;
-  return vec4f((in.colour * soft * 2.4 + mix(in.colour, vec3f(in.colour.b), 0.5) * rays * 5.0) * smoothstep(-1.0, 7.0, in.high), 0.0);
+  return vec4f((in.colour * soft * 1.25 + mix(in.colour, vec3f(in.colour.b), 0.5) * rays * 5.0) * smoothstep(-1.0, 7.0, in.high), 0.0);
 }
 `
 
@@ -229,7 +229,7 @@ export interface SparksView {
 const FLOATS = 16 + 4 + 4 + 4 + 4 + POPS * 16 + BOLTS * 12
 
 export async function createSparksView(device: GPUDevice, format: GPUTextureFormat, from: Furniture): Promise<SparksView> {
-  const module = await shader(device, 'street-sparks', WGSL)
+  const module = await shader(device, 'street-sparks', STREET_SPARKS_WGSL)
   const own = device.createBindGroupLayout({ label: 'street-sparks', entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
   const layout = device.createPipelineLayout({ label: 'street-sparks', bindGroupLayouts: [own] })
   const added: GPUBlendState = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } }

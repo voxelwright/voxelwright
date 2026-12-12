@@ -22,7 +22,7 @@ const LAMP = 1, STOP = 2, POLE = 3
 const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
   { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-4.6, 1.5, 4.2], to: [0.5, 1.1, 0] },
-  { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.9, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
+  { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
   { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 35, falls: false, keeps: 0, arcs: false, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
   { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
 ]
@@ -66,15 +66,46 @@ try {
       const rough = [c.at[0], e.ground(c.at[0], c.at[1]), c.at[1]]
       K.look(rough, c.eye, c.to)
       await K.settle()
-      // The thing itself, by the list the makers gave; on a page without one, where the tiles have it.
-      const near = e.furniture?.near(c.at[0] * M, c.at[1] * M, 60)?.filter((t) => t.what === c.what && !t.down) ?? []
+      // One with a clear run at it: the nearest to the place given that a car can be driven at and on past, over even
+      // ground, and that can be watched from somewhere. A hedge in the way would be blamed on the thing. A page without
+      // the list (before #1450) is asked at the place itself.
+      const D = 9, air = (x, y, z) => e.kind(x * M, y * M, z * M) === 0
+      const run = (t, [gx, gz]) => {
+        let was = null
+        for (let s = -D - 2.5; s <= 9; s += 0.25) {
+          const g = e.ground(t.x / M + gx * s, t.z / M + gz * s)
+          if (was !== null && Math.abs(g - was) > 0.21) return false
+          was = g
+          for (let w = -1.1; w <= 1.11; w += 0.275) {
+            const x = t.x / M + gx * s - gz * w, z = t.z / M + gz * s + gx * w
+            if (Math.hypot(x - t.x / M, z - t.z / M) < 0.5) continue
+            for (const up of [0.45, 0.9, 1.5]) if (!air(x, g + up, z)) return false
+          }
+        }
+        return true
+      }
+      const sees = (at, eye) => { for (let k = 0; k <= 0.92; k += 0.015) if (!air(...[0, 1, 2].map((a) => at[a] + eye[a] + (c.to[a] - eye[a]) * k))) return false; return true }
+      const near = e.furniture?.near(c.at[0] * M, c.at[1] * M, 900)?.filter((t) => t.what === c.what && !t.down && Math.abs(t.x / M - c.at[0]) < 85) ?? []
       near.sort((a, b) => Math.hypot(a.x - c.at[0] * M, a.z - c.at[1] * M) - Math.hypot(b.x - c.at[0] * M, b.z - c.at[1] * M))
-      const thing = near[0], at = thing ? [(thing.x + 0.5) / M, thing.top / M, (thing.z + 0.5) / M] : [c.at[0], rough[1] || e.ground(c.at[0], c.at[1]), c.at[1]]
+      let thing = null, go = c.go, eye = c.eye
+      search: for (const t of near) for (const turned of [0, 4, 2, 6, 1, 7, 3, 5]) {
+        // The way it is sent and where it is watched from turn together, so every film has the same staging.
+        const a = (turned * Math.PI) / 4, way = ([x, z]) => [x * Math.cos(a) - z * Math.sin(a), x * Math.sin(a) + z * Math.cos(a)]
+        const g = way(c.go)
+        if (!run(t, g)) continue
+        for (const side of [1, -1]) {
+          const along = c.eye[0] * c.go[0] + c.eye[2] * c.go[1], off = (c.eye[2] * c.go[0] - c.eye[0] * c.go[1]) * side
+          const from = [g[0] * along - g[1] * off, c.eye[1], g[1] * along + g[0] * off]
+          if (sees([t.x / M, t.top / M, t.z / M], from)) { thing = t; go = g; eye = from; break search }
+        }
+      }
+      if (near.length && !thing) return { lost: near.length }
+      const at = thing ? [thing.x / M, thing.top / M, thing.z / M] : [c.at[0], rough[1] || e.ground(c.at[0], c.at[1]), c.at[1]]
       const foot = [Math.floor(at[0] * M), Math.round(at[1] * M), Math.floor(at[2] * M)]
-      K.look(at, c.eye, c.to)
+      K.look(at, eye, c.to)
       await K.settle(20_000)
       const stood = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      const D = 9, go = c.go, x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = -Math.atan2(go[1], go[0])
+      const x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = -Math.atan2(go[1], go[0])
       const set = () => { const g = e.ground(x, z) * M; return [x * M, g + 9, z * M] }
       if (!car) globalThis.T = await e.alive.spawn(e.car(set()))
       const t = globalThis.T
@@ -108,9 +139,11 @@ try {
       })
       globalThis.F = frames
       const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      return { thing, at, foot, stood, stands, log, was, before }
+      return { thing, at, foot, go, stood, stands, log, was, before }
     }, { c, car, keep: Boolean(film) })
+    if (got.lost) { check(false, `${c.id}: none of the ${got.lost} near there has a clear run at it`); continue }
     car = true
+    console.log(`     at ${got.at.map((v) => v.toFixed(1))}, going ${got.go.map((v) => v.toFixed(2))}`)
     const { log } = got, met = log.findIndex((l) => l.car > -24), fell = log.findIndex((l) => l.lies)
     // Its speed a little before the thing and well past it. Only their share is read: on a slow GPU the solver falls
     // behind the page's clock, both before and after.
@@ -120,6 +153,7 @@ try {
     check(got.stood, `${c.id}: it stands where the car is sent`)
     check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}`)
     if (c.falls) {
+      // (The car rolls free, so some of what it loses is its own: the core's knock.rs has the sign beside an empty street.)
       check(fell >= 0, `${c.id}: it goes as one body`)
       if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (at least ${c.keeps * 100}%)`)
       if (fell >= 0) {
@@ -133,7 +167,7 @@ try {
     if (film) {
       mkdirSync(resolve(film), { recursive: true })
       const n = await page.evaluate(() => globalThis.F.length)
-      for (let i = Math.max(0, met - 2); i < n; i++) {
+      for (let i = Math.max(0, met - 2); i < Math.min(n, met + 70); i += i < met + 24 ? 1 : 2) {
         const b64 = await page.evaluate(async (i) => { const b = await globalThis.F[i].convertToBlob({ type: 'image/png' }), u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768)); return btoa(s) }, i)
         writeFileSync(join(resolve(film), `${c.id}-${String(i).padStart(3, '0')}-${log[i].t.toFixed(2)}s-g${log[i].glow}.png`), Buffer.from(b64, 'base64'))
       }

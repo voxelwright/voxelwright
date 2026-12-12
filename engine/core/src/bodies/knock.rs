@@ -405,6 +405,18 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_sign_takes_next_to_nothing_of_a_cars_speed() {
+        let left = |rods: &[[i32; 8]]| {
+            let _s = street(rods);
+            let (bodies, id, _) = drive_at(50.0 * KMH, 2.0, 1.2);
+            the(&bodies, id).vel[0]
+        };
+        // Beside the same car on the same street with no sign there, or its own rolling to a stop would be blamed on it.
+        let (free, met) = (left(&[]), left(&stop()));
+        assert!(met > free * 0.95, "{met} cells a second of {free}");
+    }
+
+    #[test]
     fn a_wooden_pole_stands_at_forty_and_goes_at_eighty_and_a_steel_one_never() {
         for (stuff, kmh, falls) in [(WOOD, 40.0, false), (WOOD, 80.0, true), (STEEL, 80.0, false)] {
             let _s = street(&pole(stuff));

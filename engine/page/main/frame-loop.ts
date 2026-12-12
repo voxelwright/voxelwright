@@ -8,7 +8,7 @@ import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
-import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, names as streetsNear, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
@@ -48,7 +48,8 @@ import { createFrameClock, stepFrameClock, type FrameClock } from '../steer.ts'
 import { streamProbe } from '../stream-probe.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { Street } from '../street.ts'
-import { furniture, type Crackle } from '../street-furniture.ts'
+import { furniture, furnitureView, type Crackle } from '../street-furniture.ts'
+import { createStreetNames } from '../street-names.ts'
 import type { TaaInput, TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -565,6 +566,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
   const kindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
   const heldAt = (x: number, z: number) => holds(deps.getInner(), x, z, x + 1, z + 1, 1)
+  const streetNames = createStreetNames(furniture, streetsNear)
   const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
   const clockWordsScratch = new BigUint64Array(18)
@@ -1001,7 +1003,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const carWheelsRef = getCarWheels()
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
-        if (bayOn && FURNITURE_ON) furniture.step(dt * worldRate, v.eye, kindAt, heldAt, groundAtFloor, crackle)
+        if (bayOn && FURNITURE_ON) {
+          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, groundAtFloor, crackle)
+          if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
+        }
         ph?.gathering.step(dt * worldRate)
         smokeRef?.step(dt * worldRate)
         if (rewind && smokeRef) smokeRef.setClock(rewind.clock)

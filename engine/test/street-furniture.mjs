@@ -1,0 +1,209 @@
+// The street's lamps, stop signs and poles on the page (#1450), with no GPU: the list of what stands, what the core says
+// as one falls, the arc's timing (two players see one arc; no strobe), what hangs from a pole that went, and the meshes.
+// Run with node --test engine/test/street-furniture.mjs. In the game, drawn and driven into: test/sf-knock.mjs.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createFurniture, LAMP, POLE, STOP } from '../page/street-furniture.ts'
+import { furnitureMesh, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
+import { bladesAt, createStreetNames, signName } from '../page/street-names.ts'
+import { read as readTold } from '../page/told.ts'
+
+const LAMP_AT = [1000, 100, 2000], POLE_AT = [1200, 100, 2000]
+/** One tile's things as the core lists them: what, foot x y z, high, facing x z (thousandths), the pavement's top (tenths). */
+const words = (...things) => Int32Array.from(things.flatMap(([what, at, high, toward = [1, 0]]) => [what, ...at, high, toward[0] * 1000, toward[1] * 1000, (at[1] + 1) * 10]))
+const piece = () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], meshDrawn: false, born: { low: [0, 0, 0], com: [0, 0, 0] } })
+/** A body whose middle is at the foot, so its turn is about the foot. */
+const bodyAt = (at) => { const p = piece(); p.born.low = [at[0], at[1] + 1, at[2]]; p.pos = [at[0], at[1] + 1, at[2]]; return p }
+const world = (f, over = {}) => (dt) => f.step(dt, [1000, 120, 2000], over.kind ?? (() => 1), () => true, () => 100, over.crackle ?? null)
+const felled = (what, at, id = 7, toward = [1, 0]) => ({ id, what, at, toward, how: 1 })
+
+test('a tile is listed once, and a lamp that stands lights the street from its head', () => {
+  const f = createFurniture(), list = words([LAMP, LAMP_AT, 83])
+  f.hear('0_0', list)
+  const revision = f.revision
+  f.hear('0_0', list)
+  assert.equal(f.revision, revision)
+  assert.equal([...f.things].length, 1)
+  const at = f.lamps(1000, 2000, 500)
+  assert.equal(at.length, 3)
+  assert.ok(Math.hypot(at[0] - 1000 - LAMP_LIGHT[0], at[1] - 101 - LAMP_LIGHT[1], at[2] - 2000) < 1e-6, `${[...at]}`)
+})
+
+test('one turned to +z points its arm there', () => {
+  const f = createFurniture()
+  f.hear('0_0', words([LAMP, LAMP_AT, 83, [0, 1]]))
+  const at = f.lamps(1000, 2000, 500)
+  assert.ok(Math.abs(at[0] - 1000) < 0.01 && Math.abs(at[2] - 2000 - LAMP_LIGHT[0]) < 0.01, `${[...at]}`)
+})
+
+test('a lamp that falls goes dark, follows its body, and arcs the same for every player', () => {
+  const one = () => {
+    const f = createFurniture(), p = bodyAt(LAMP_AT), heard = [], step = world(f, { kind: () => 0, crackle: (at, size, kind) => heard.push(kind) })
+    f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+    f.felled(felled(LAMP, LAMP_AT), p, true)
+    assert.equal(f.lamps(1000, 2000, 500).length, 0, 'it still lights the street')
+    assert.ok(p.meshDrawn, "its cells are drawn over the mesh")
+    const lights = [], seen = new Map()
+    let most = 0
+    for (let t = 0; t < 6; t += 1 / 60) {
+      step(1 / 60)
+      for (const q of f.pops) seen.set(q.seed, q)
+      most = Math.max(most, f.pops.reduce((n, q) => n + q.sparks, 0))
+      f.lights({ addPoint: (...a) => lights.push(a) }, 1)
+    }
+    return { f, heard, lights, most, seen: [...seen.values()] }
+  }
+  const a = one(), b = one()
+  assert.deepEqual(a.seen, b.seen)
+  assert.ok(a.most > 120, `${a.most} sparks at most`)
+  assert.ok(a.lights.length > 60, 'its arcs light nothing')
+  assert.ok(a.lights.every((l) => l.every(Number.isFinite)))
+  assert.ok(a.heard.includes('arc'))
+  assert.equal(a.f.pops.length, 0, 'sparks that never go out')
+  assert.equal(a.f.arcing, 0, 'it arcs for ever')
+})
+
+test('no arc flashes brightly more than three times in any second', () => {
+  for (let k = 0; k < 40; k++) {
+    const f = createFurniture(), at = [1000 + k * 37, 100, 2000 - k * 53], step = (dt) => f.step(dt, at, () => 0, () => true, () => 100, null), born = new Map()
+    f.felled(felled(k & 1 ? POLE : LAMP, at), bodyAt(at), true)
+    for (let t = 0; t < 6; t += 1 / 120) { step(1 / 120); for (const q of f.pops) if (q.size > 0.5) born.set(q.seed, q.born) }
+    const bright = [...born.values()].sort((x, y) => x - y)
+    for (let i = 3; i < bright.length; i++) assert.ok(bright[i] - bright[i - 3] > 1, `four bright flashes in ${(bright[i] - bright[i - 3]).toFixed(2)} s at ${at}`)
+  }
+})
+
+test('a stop sign falls without a spark', () => {
+  const f = createFurniture()
+  f.hear('0_0', words([STOP, LAMP_AT, 27]))
+  f.felled(felled(STOP, LAMP_AT), bodyAt(LAMP_AT), true)
+  for (let t = 0; t < 2; t += 1 / 60) { world(f, { kind: () => 0 })(1 / 60); assert.equal(f.pops.length, 0) }
+})
+
+test('one that was already down when its tile came is down, and does not arc', () => {
+  const f = createFurniture()
+  f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+  world(f, { kind: () => 0 })(1 / 60)
+  assert.equal(f.lamps(1000, 2000, 500).length, 0)
+  assert.equal(f.arcing, 0)
+})
+
+test('its body gone, the page draws its cells again if it is born anew', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT)
+  f.felled(felled(LAMP, LAMP_AT), p, true)
+  f.gone(7)
+  assert.equal(p.meshDrawn, false)
+  assert.equal(f.fallen.size, 0)
+})
+
+const SPAN = [1200, 190, 2000, 1500, 190, 2000, 8, 0.2]
+const length = (s) => { const gap = Math.hypot(s[0] - s[3], s[1] - s[4], s[2] - s[5]); return gap + (8 * s[6] ** 2) / (3 * gap) }
+
+test('the lines of a pole that stands hang as they were strung', () => {
+  const f = createFurniture()
+  f.hear('0_0', words([POLE, POLE_AT, 96]))
+  const spans = [...SPAN]
+  assert.equal(f.slack(spans), spans)
+})
+
+test('a line goes down with its pole, and is never longer than it was', () => {
+  const f = createFurniture(), p = bodyAt(POLE_AT)
+  f.hear('0_0', words([POLE, POLE_AT, 96]))
+  f.felled(felled(POLE, POLE_AT), p, true)
+  const other = [3000, 190, 2000, 3300, 190, 2000, 8, 0.2]
+  // Towards the far pole, then away from it: slack at first, torn at last.
+  for (const way of [1, -1]) for (let turn = 0; turn <= 90; turn += 5) {
+    const a = (-way * turn * Math.PI) / 180
+    p.rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
+    const out = f.slack([...SPAN, ...other])
+    assert.deepEqual(out.slice(8), other, 'a line nowhere near moved')
+    assert.ok(out.every(Number.isFinite))
+    assert.ok(length(out) < length(SPAN) * 1.06, `${way > 0 ? 'towards' : 'away'} ${turn}°: ${length(out).toFixed(0)} cells of a line ${length(SPAN).toFixed(0)} long`)
+    assert.ok(out[1] >= 101 && (out[1] + out[4]) / 2 - out[6] > 100, `${turn}°: it hangs under the road`)
+    assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
+    if (turn === 90) assert.ok(out[1] < 106, `its end is ${out[1] - 101} cells up with the pole flat`)
+  }
+})
+
+test("the page hangs the lines again as the pole moves, and not while it lies still", () => {
+  const f = createFurniture(), p = bodyAt(POLE_AT), step = world(f, { kind: () => 0 })
+  f.felled(felled(POLE, POLE_AT), p, true)
+  step(1 / 60)
+  let was = f.stir
+  p.rot = [0, 0, Math.sin(0.1), Math.cos(0.1)]
+  step(1 / 60)
+  assert.notEqual(f.stir, was)
+  was = f.stir
+  for (let i = 0; i < 30; i++) step(1 / 60)
+  assert.equal(f.stir, was)
+})
+
+test('what the core says of a fall is read as it was written', () => {
+  const buffer = new ArrayBuffer(10 * 4), u = new Uint32Array(buffer), i = new Int32Array(buffer), x = new Float32Array(buffer)
+  u[0] = 17; u[1] = 8; u[2] = 42; u[3] = LAMP; i[4] = -5; i[5] = 100; i[6] = 2000; x[7] = -1; x[8] = 0; u[9] = 1
+  assert.deepEqual(readTold(u).felled, [{ id: 42, what: LAMP, at: [-5, 100, 2000], toward: [-1, 0], how: 1 }])
+})
+
+test('every face of every mesh looks the way its light falls', () => {
+  const { words: w, ranges } = furnitureMesh(), bits = new Uint32Array(w.buffer)
+  for (const shape of SHAPES) {
+    const [near, far] = ranges[shape]
+    assert.ok(near[1] > 0 && far[1] > 0 && far[1] <= near[1], `${shape}: ${near[1]} near, ${far[1]} far`)
+    for (const [first, n] of [near, far]) {
+      assert.equal(n % 3, 0)
+      let wrong = 0
+      for (let v = first; v < first + n; v += 3) {
+        const p = [0, 1, 2].map((k) => w.subarray((v + k) * VERTEX_WORDS, (v + k) * VERTEX_WORDS + 3)), s = (b) => (b << 24) >> 24
+        const a = [0, 1, 2].map((k) => p[1][k] - p[0][k]), b = [0, 1, 2].map((k) => p[2][k] - p[0][k])
+        const face = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], size = Math.hypot(...face)
+        assert.ok(Number.isFinite(size))
+        if (size < 1e-5) continue
+        let light = 0
+        for (let k = 0; k < 3; k++) { const q = bits[(v + k) * VERTEX_WORDS + 4]; light += face[0] * s(q) + face[1] * s(q >> 8) + face[2] * s(q >> 16) }
+        if (light < 0) wrong++
+      }
+      assert.equal(wrong, 0, `${shape}: ${wrong} of ${n / 3} triangles look the other way`)
+    }
+  }
+})
+
+/** Two streets crossing at (0, 0): Sanchez St along z with its 500s to the north (-z), 18th St along x with its 3500s to the west. */
+const SQUARE = {
+  square: '551.0_4179.0', at: [0, 0, 0], credit: '',
+  names: ['Sanchez St', '18th St', 'Freeway Ramp', 'Far St'],
+  ways: [{ name: 0, line: [[0, -2000], [0, 0], [0, 2000]] }, { name: 1, line: [[-2000, 10], [2000, -10]] }, { name: 2, line: [[60, -2000], [60, 2000]] }, { name: 3, line: [[-2000, 900], [2000, 900]] }],
+  addresses: [[60, -300, 541, 'Sanchez St'], [-60, -900, 480, 'Sanchez St'], [60, 300, 612, 'Sanchez St'], [-400, 60, 3577, '18th St'], [400, 60, 3421, '18th St'], [90, -90, 7, 'Far St']],
+}
+
+test("a corner's plates say which streets cross there, and which way their blocks lie", () => {
+  const [a, b] = bladesAt(70, -80, [SQUARE])
+  assert.deepEqual([a.name, a.block, a.toward.map((v) => Math.round(v) + 0)], ['SANCHEZ', 500, [0, -1]])
+  assert.deepEqual([b.name, b.block, b.toward.map((v) => Math.round(v) + 0)], ['18TH ST', 3400, [1, 0]])
+  // Over the crossing from it the same two streets go the other way.
+  const [c, d] = bladesAt(-70, 80, [SQUARE])
+  assert.deepEqual([c.block, c.toward.map((v) => Math.round(v) + 0), d.block, d.toward.map((v) => Math.round(v) + 0)], [600, [0, 1], 3500, [-1, 0]])
+})
+
+test('where one street goes by, or none does, the post says no more than is there', () => {
+  assert.deepEqual(bladesAt(1000, 70, [SQUARE]).map((b) => b.name), ['18TH ST'])
+  assert.deepEqual(bladesAt(0, 5000, [SQUARE]), [])
+})
+
+test("a street's name as its sign has it", () => {
+  for (const [raw, says] of [['Sanchez St', 'SANCHEZ'], ['09th Ave', '9TH AVE'], ['18th St', '18TH ST'], ["O'Farrell St", "O'FARRELL"], ['César Chávez St', 'CESAR CHAVEZ'], ['Geary Blvd', 'GEARY BLVD'], ['Broadway', 'BROADWAY'], ['St Francis Blvd', 'ST FRANCIS BLVD']]) assert.equal(signName(raw), says)
+})
+
+test('the posts near the eye are named once, and one in a square that has not come is asked about again', async () => {
+  const f = createFurniture(), corner = [70, 100, -80]
+  f.hear('0_0', words([STOP, corner, 27], [STOP, [1500, 100, 1500], 27]))
+  for (const t of f.things) t.own = 1
+  let loads = 0
+  const names = createStreetNames(f, async () => { loads++; return [SQUARE] }), settle = () => new Promise((r) => setTimeout(r, 5)), revision = f.revision
+  names.step(0, 0); await settle()
+  assert.deepEqual([...f.things].map((t) => t.blades?.length ?? null), [2, null])
+  assert.ok(f.revision > revision, 'the list is not drawn again')
+  for (let i = 0; i < 20; i++) { names.step(i, 0); await settle() }
+  assert.equal(loads, 1, `${loads} loads while it stood still`)
+  names.step(1500, 1400); await settle()
+  assert.deepEqual([...f.things].map((t) => t.blades?.length), [2, 0])
+})
