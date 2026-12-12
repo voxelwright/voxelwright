@@ -129,6 +129,8 @@ export const OUTSIDE_RUNNERS = {
   'car-lights.mjs': { kind: 'sf-closer', reason: 'standalone SF vehicle lighting WebGPU check (needs dist-sf)' },
   'march-cuts.mjs': { kind: 'sf-closer', reason: "the march's per-pixel cuts change what a frame costs and not what it shows: the same picture and fewer steps with each switched off through march.reshade (#704; needs a built SF folder of this checkout, GPU, a minute)" },
   'phone-street-evict.mjs': { kind: 'sf-closer', reason: 'standalone SF phone kerb-car eviction check (needs dist-sf)' },
+  'sf-north-beach.mjs': { kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },
+  'sf-act-zero.mjs': { kind: 'sf-closer', reason: 'Act 0 in the loaded city, the Bay Bridge, Fremont ramp, boost and garage (built SF, WebGPU)' },
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-knock.mjs': { kind: 'sf-closer', reason: 'a car against street lamps, a stop sign and wooden poles in a built SF realm (#1450): what falls, what stands, the arcs and their light (GPU, needs dist-sf, a few minutes)' },

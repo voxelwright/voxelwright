@@ -8,11 +8,12 @@ type V4 = readonly [number, number, number, number]
 /**
  * Instance `parts.y` (#584 livery): the low 16 bits are the parts painted in the livery's second colour, then whether
  * the livery is on, whether the plates are blank, the lamp signature in bits 18-23 (`packLamps`), and the grille style
- * in the top byte. `parts.z` and `parts.w` hold the roof and door boxes (`packLiveryBox`).
+ * in bits 24–27 and an empty registration mount in bit 28. `parts.z` and `parts.w` hold the roof and door boxes (`packLiveryBox`).
  */
 export const LIVERY_ON = 1 << 16
 export const LIVERY_BLANK_PLATES = 1 << 17
 export const LIVERY_GRILLE_SHIFT = 24
+export const LIVERY_BARE_MOUNTS = 1 << 28
 export const LIVERY_GRILLE = { own: 0, honeycomb: 1 } as const
 /** The livery's second colour: the hero's own default white. */
 export const LIVERY_SECONDARY: V4 = [.80,.81,.82,1]
@@ -32,6 +33,8 @@ export interface HeroLivery {
   readonly doors?: readonly [number, number, number, number]
   readonly grille: keyof typeof LIVERY_GRILLE
   readonly blankPlates: boolean
+  /** Instance-only. The street fleet keeps its normal registration. */
+  readonly bareMounts?: boolean
   readonly equipmentParts: number
 }
 
@@ -40,7 +43,8 @@ const packLiveryBox = (box: HeroLivery['roof']) => box ? (box[0] | box[1] << 8 |
 /** An instance's `parts` words: the part mask, then the livery (`LIVERY_ON` and its boxes only while it is on). */
 export function packLivery(partMask: number, livery: HeroLivery | undefined, on = false): [number, number, number, number] {
   if (!livery) return [partMask >>> 0, 0, 0, 0]
-  const style = (livery.blankPlates ? LIVERY_BLANK_PLATES : 0) | LIVERY_GRILLE[livery.grille] << LIVERY_GRILLE_SHIFT
+  const plates = livery.bareMounts ? LIVERY_BLANK_PLATES | LIVERY_BARE_MOUNTS : livery.blankPlates ? LIVERY_BLANK_PLATES : 0
+  const style = plates | LIVERY_GRILLE[livery.grille] << LIVERY_GRILLE_SHIFT
   return on
     ? [partMask >>> 0, ((livery.secondaryParts & 0xffff) | LIVERY_ON | style) >>> 0, packLiveryBox(livery.roof), packLiveryBox(livery.doors)]
     : [partMask >>> 0, style >>> 0, 0, 0]

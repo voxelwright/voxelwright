@@ -17,6 +17,9 @@ import {
 } from './delivery-vehicles.ts'
 import { formatDistance } from './gps.ts'
 import type { PhoneApp } from './phone.ts'
+import { FARE, greeting } from './north-beach.ts'
+import { runTime } from './north-beach-ui.ts'
+import { DRIFT, JUMP } from './north-beach-course.ts'
 
 type TabId = 'orders' | 'route' | 'cargo' | 'chat' | 'upgrades'
 
@@ -82,6 +85,12 @@ const STYLE = /* css */ `
   gap: 10px;
 }
 .ds-section { margin-top: 4px; font: 700 11.5px/1.2 -apple-system, system-ui, sans-serif; letter-spacing: 0.05em; color: var(--ds-muted); white-space: nowrap; }
+.ds-card.ds-beach { background:linear-gradient(120deg,#293e39,#192527 72%); border-color:#436057; }
+.ds-beach .ds-name { color:#fcf5e5; }
+.ds-beach .ds-meta { color:#c5d6d2; }
+.ds-beach .ds-btn { flex:1; }
+.ds-beach .ds-btn.primary { background:#91e4c4; color:#122622; }
+.ds-beach details summary { color:#f1c779; cursor:pointer; font-weight:600; min-height:24px; }
 .ds-card {
   flex: none;
   padding: 12px 14px;
@@ -399,6 +408,12 @@ html[data-vx-solid="1"] .ds-scroll { mask-image: none; }
 [data-panel="phone"].mobile-drive-dock .ds-card,
 [data-panel="phone"].mobile-drive-dock .ds-shift-card { padding: 6px 7px; border-radius: 10px; gap: 4px; }
 [data-panel="phone"].mobile-drive-dock .ds-btn { padding: 4px 6px; font-size: 10px; }
+/* Between the speedometer and the road, an upright phone can have room
+   for only one row of buttons. Keep the order actions ahead of the copy. */
+.mobile-drive-dock .ds-app:has(.ds-beach) .ds-hdr { display: none; }
+[data-panel="phone"].mobile-drive-dock .ds-beach { padding-top: 2px; }
+.mobile-drive-dock .ds-beach .ds-btns { order: -1; }
+.mobile-drive-dock .ds-beach .ds-btn { min-height: 44px; }
 [data-panel="phone"].mobile-drive-dock .ds-tabs { padding: 2px 3px 2px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab { padding: 2.5px 1px; font-size: 8.5px; gap: 1px; }
 [data-panel="phone"].mobile-drive-dock .ds-tab-ic svg { width: 12px; height: 12px; }
@@ -472,7 +487,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           <button type="button" class="ds-tab" data-tab="route"><span class="ds-tab-ic">${lineIcon('<path d="m3 6 6-2 6 2 6-2v14l-6 2-6-2-6 2ZM9 4v14m6-12v14"/>')}</span><span>GPS</span></button>
           <button type="button" class="ds-tab" data-tab="cargo"><span class="ds-tab-ic">${lineIcon('<path d="m3 8 9-4 9 4v9l-9 4-9-4Zm0 0 9 4 9-4m-9 4v9"/>')}</span><span>Cargo</span></button>
           <button type="button" class="ds-tab" data-tab="chat"><span class="ds-tab-ic">${lineIcon('<path d="M4 5h16v11h-9l-5 3v-3H4Zm4 5h8m-8 3h5"/>')}</span><span>Chat</span></button>
-          <button type="button" class="ds-tab" data-tab="upgrades"><span class="ds-tab-ic">${lineIcon('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2 2.3-2.3Z"/>')}</span><span>Upgrades</span></button>
+          <button type="button" class="ds-tab" data-tab="upgrades"><span class="ds-tab-ic">${lineIcon('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.3 2.3-2-2 2.3-2.3Z"/>')}</span><span>Gear</span></button>
         </div>
       `
       container.append(root)
@@ -566,7 +581,98 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         return Math.max(0, Math.round((ctrl.playNowMs - shiftStartPlayMs) / 1000))
       }
 
+      let updateStart: (() => void) | null = null
+      const renderNorthBeach = () => {
+        updateStart = null
+        const nb = ctrl.northBeach
+        if (!nb || ctrl.onShift || (ctrl.activeOrders.length && !nb.active)) return
+        const { result, history: h, records } = nb
+        const panel = document.createElement('section')
+        panel.className = 'ds-card ds-beach'
+        const row = document.createElement('div')
+        row.className = 'ds-row'
+        const title = document.createElement('span'), pay = document.createElement('span')
+        title.className = 'ds-name'
+        title.textContent = 'North Beach'
+        pay.className = 'ds-pay'
+        pay.textContent = result ? '+$' + result.paid.toFixed(2) : '$' + FARE + ' + tips'
+        row.append(title, pay)
+        panel.append(row)
+        const note = (text: string, holder: HTMLElement = panel) => {
+          const line = document.createElement('div')
+          line.className = 'ds-meta'
+          line.textContent = text
+          holder.append(line)
+          return line
+        }
+        const buttons = document.createElement('div')
+        buttons.className = 'ds-btns'
+        const action = (text: string, go: () => void, key: string) => {
+          const b = document.createElement('button')
+          b.type = 'button'
+          b.className = 'ds-btn ' + key + (buttons.childElementCount ? '' : ' primary')
+          b.textContent = text
+          b.onclick = go
+          buttons.append(b)
+        }
+        if (nb.pending) {
+          note('Picking up pizza and soup at Grant Ave…')
+          action('Cancel', () => nb.stop(), 'nb-cancel')
+        } else if (nb.orderId) {
+          note('June  ·  ' + greeting(h.last))
+          const soup = ctrl.cargo.itemsForOrder(nb.orderId).find(i => i.isLiquid)
+          if (soup && !soup.sealed) action('Seal the soup', () => ctrl.sealCargoItem(soup.id), 'nb-seal')
+          else note('Lid sealed. Stop beside June on Columbus Ave.')
+          action(soup?.sealed ? 'Lid sealed · Drive' : 'Drive', ctx.close, 'nb-resume')
+        } else {
+          note(result ? 'June  ·  ' + result.review : 'Pizza and soup to Columbus Ave. Follow GPS or jump the fence in Washington Square.')
+          if (result?.reward) note(result.reward)
+          if (records.bestSeconds) note('Best ' + runTime(records.bestSeconds) + '  ·  Beat the gold ghost on your map')
+          const reason = note('')
+          action(h.deliveries ? 'Run again' : 'Start at Grant Ave', () => {
+            if (nb.blocked()) { updateStart?.(); return }
+            void nb.start()
+          }, 'nb-start')
+          const start = buttons.querySelector<HTMLButtonElement>('.nb-start')!
+          updateStart = () => {
+            const blocked = nb.blocked()
+            if (reason.textContent !== blocked) reason.textContent = blocked
+            if (reason.hidden !== !blocked) reason.hidden = !blocked
+            if (start.disabled !== !!blocked) start.disabled = !!blocked
+          }
+          updateStart()
+          if (h.deliveries) {
+            const level = ctrl.upgradesFor(ctrl.activeVehicleId).fragileShock
+            const cost = PRACTICAL_UPGRADES.fragileShock.costs[level]
+            if (cost) action('Fit shocks  $' + cost, () => {
+              shopNotice = ctrl.buyUpgrade('fragileShock', ctrl.activeVehicleId).message
+              render()
+            }, 'nb-shocks')
+            else action('Upgrades', () => { tab = 'upgrades'; render() }, 'nb-shop')
+          }
+        }
+        panel.append(buttons)
+        if (shopNotice) note(shopNotice)
+        const list = document.createElement('details')
+        const summary = document.createElement('summary')
+        summary.textContent = h.rep + ' rep  ·  ' + h.deliveries + (h.deliveries === 1 ? ' run' : ' runs') + '  ·  Street records'
+        list.append(summary)
+        note((h.opened ? '✓ ' : '') + 'Break through the fence at Washington Square.', list)
+        note((h.clean ? '✓ ' : '') + 'Deliver a hot, intact order for Sea Glass pearl.', list)
+        note((h.bronze ? '✓ ' : '') + 'Bank a 6 m jump at the square or an 8 m slide on Union St for bronze wheels.', list)
+        const book = records.records
+        for (const street of [JUMP, DRIFT, ...book.map(r => r.street).filter(s => s !== JUMP && s !== DRIFT)]) {
+          const r = book.find(v => v.street === street)
+          if (!r) continue
+          note([street, r.bestCombo && r.bestCombo + ' pts', r.biggestJump && r.biggestJump + ' m air',
+            r.longestDrift && r.longestDrift + ' m slide'].filter(Boolean).join('  ·  '), list)
+        }
+        panel.append(list)
+        scrollEl.append(panel)
+      }
+
       const renderOrdersTab = () => {
+        renderNorthBeach()
         // 0. Shift status bar (when ON shift) OR Sign-Up card (when OFF shift)
         if (ctrl.onShift) {
           const sh = ctrl.shift
@@ -586,7 +692,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
             render()
           })
           scrollEl.append(bar)
-        } else {
+        } else if (!ctrl.northBeach?.active) {
           if (ctrl.lastShiftSummary && ctrl.playNowMs - seenShiftSummaryPlayMs < 120_000) {
             const sum = ctrl.lastShiftSummary
             const sc = document.createElement('div')
@@ -1246,13 +1352,21 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
 
       let tickAcc = 0
       return {
-        onShow() { render() },
+        onShow() {
+          const requested = ctrl.northBeach?.requestedTab
+          if (requested) {
+            tab = requested
+            scrollEl.scrollTop = 0
+          }
+          render()
+        },
         onTick(dt) {
-          if (tab === 'orders' && ctrl.onShift) {
+          if (tab === 'orders') updateStart?.()
+          if (tab === 'orders' && (ctrl.onShift || ctrl.activeOrders.length)) {
             tickAcc += dt
             if (tickAcc >= 1) {
               tickAcc = 0
-              const el = scrollEl.querySelector<HTMLElement>('.ds-shift-meta')
+              const el = ctrl.onShift && scrollEl.querySelector<HTMLElement>('.ds-shift-meta')
               if (el) {
                 const sh = ctrl.shift
                 const elapsedS = shiftElapsedSeconds()

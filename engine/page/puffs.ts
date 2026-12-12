@@ -107,6 +107,9 @@ const GRID_PUFFS_MAX = 384
 const LASTS = 8, KEPT = 384
 /** Below this heat the shader gives a puff with cover no glow: it is smoke, and the air's, no longer the engine's. */
 const GLOWS = 0.08
+// The same one-draw lifetime as the vent flames, but a facing quad like
+// other exhaust particles. Negative flame phases are always <= -1.
+const ATTACHED_JET = -0.5
 /** How far (cells) a fire nobody names may move in a frame and still be the same fire: 20 m/s at 10 frames a second. */
 const FIRE_REACH = 30
 /** Where a burning engine is this frame; its glowing puffs go with it (#1296). `lit` is the step it was first seen, `fed` the last it burned. */
@@ -962,25 +965,19 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
     exhaust(at, dir, pop = false, boost = false) {
       if (worldRate <= 0) return
       if (boost) {
-        // Sleek 3-stage nitrous jet hugging the diffuser nozzle: tight white-cyan core, electric-blue plume,
-        // and fiery amber-gold shock diamond kiss trailing cleanly out the tailpipe.
-        for (let k = 0; k < 3; k++) {
+        // The jet stays with the nozzle. One taper per pipe, refreshed at
+        // draw rate, so it is continuous through changes of speed and yaw.
+        const length = 6.9 + 0.85 * Math.sin(flamePhase * 3)
+        for (let k = 0; k < 8; k++) {
           const i = KEPT + (next++ % (MOST - KEPT))
-          const step = k * 0.85
-          p0[i * 3] = p[i * 3] = at[0] + dir[0] * step; p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dir[1] * step; p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dir[2] * step
-          v0[i * 3] = dir[0] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
-          v0[i * 3 + 1] = dir[1] * (26 + k * 16) + 0.35
-          v0[i * 3 + 2] = dir[2] * (26 + k * 16) + (Math.random() - 0.5) * 1.2
-          size0[i] = size[i] = k === 0 ? 1.0 : k === 1 ? 1.22 : 0.92
-          grow[i] = 1.6 + k * 0.75
-          life[i] = span[i] = 0.08 + k * 0.02
-          heat0[i] = heat[i] = k === 0 ? 1.0 : k === 1 ? 0.90 : 0.78
-          cool[i] = 6.0; rise[i] = 1.2; drag[i] = 5.4
-          born[i] = billowsInst.clock
-          tone.set(k === 2 ? [1.0, 0.55, 0.08, 0.0] : [0.08, 0.68, 1.0, 0.0], i * 4)
-          seed[i] = Math.floor(Math.random() * 65536)
-          late[i] = 0
-          wind[i] = 1
+          const t = k / 7, step = 0.2 + length * t
+          for (let d = 0; d < 3; d++) p[i * 3 + d] = at[d] + dir[d] * step
+          size[i] = 1.6 - t * t * 0.95
+          life[i] = span[i] = 2
+          heat[i] = 0.95 - 0.68 * t
+          tone[i * 4] = 0.08; tone[i * 4 + 1] = 0.68; tone[i * 4 + 2] = 1; tone[i * 4 + 3] = 0
+          seed[i] = k * 2971
+          late[i] = ATTACHED_JET
           rides[i] = null
         }
         dirty = true
@@ -1301,7 +1298,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
           const i = sorted[k], o = k * EACH
           packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
           packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
-          packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
+          packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i] === ATTACHED_JET ? 0 : late[i]
         }
         device.queue.writeBuffer(instances, 0, packed, 0, n * EACH)
       } else {
@@ -1341,7 +1338,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
             const i = tag
             packed[o] = p[i * 3] - ax; packed[o + 1] = p[i * 3 + 1] - ay; packed[o + 2] = p[i * 3 + 2] - az; packed[o + 3] = size[i]
             packed[o + 4] = tone[i * 4]; packed[o + 5] = tone[i * 4 + 1]; packed[o + 6] = tone[i * 4 + 2]; packed[o + 7] = tone[i * 4 + 3]
-            packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i]
+            packed[o + 8] = heat[i]; packed[o + 9] = seed[i]; packed[o + 10] = 1 - life[i] / span[i]; packed[o + 11] = late[i] === ATTACHED_JET ? 0 : late[i]
           } else {
             const g = tag - MOST
             const dens = gridDens[g]

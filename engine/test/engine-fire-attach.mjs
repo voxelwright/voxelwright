@@ -499,7 +499,7 @@ function wiringDeps() {
       for (let o = 0; o < drawn.length; o += 12) {
         out.push({
           at: [0, 1, 2].map((i) => drawn[o + i] + Math.floor(eye[i] / 64) * 64),
-          cover: drawn[o + 7], heat: drawn[o + 8], late: drawn[o + 11],
+          radius: drawn[o + 3], red: drawn[o + 4], blue: drawn[o + 6], cover: drawn[o + 7], heat: drawn[o + 8], late: drawn[o + 11],
         })
       }
       return out
@@ -513,6 +513,25 @@ function wiringDeps() {
   const flat = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
   const CELLS = 10 // world cells a metre
   const ENVELOPE = 2 * CELLS // no fire 2 m or more from the vent along the ground
+
+  // A live boost is a jet rooted at the pipe on each draw. A 95 mph
+  // moving nozzle must not leave disconnected glowing balls in the road.
+  {
+    const { smoke, particles } = await realPuffs()
+    let rooted = true
+    for (const dt of [1 / 120, 1 / 30, 1 / 12, 1 / 60]) {
+      const z = 500 - smoke.clock * 425, eye = [0, 18, z + 50]
+      smoke.exhaust([0, 3, z], [0, 0, 1], false, true)
+      smoke.step(dt)
+      const jet = particles(eye).sort((a, b) => a.at[2] - b.at[2])
+      rooted &&= jet.length >= 3 && Math.abs(jet[0].at[2] - z) < 0.5 &&
+        jet.at(-1).at[2] - z >= 4 && jet.at(-1).at[2] - z < 12 &&
+        jet.every((p, i) => p.blue > p.red && p.late === 0 && p.heat > 0.2 &&
+          (i === 0 || p.at[2] - jet[i - 1].at[2] <= p.radius + jet[i - 1].radius))
+    }
+    smoke.step(1 / 60)
+    check(rooted && smoke.live === 0, 'boost follows the current pipe through speed changes and goes dark on release')
+  }
 
   /** A burning saloon: its engine-bay point and source piece at a body position and heading. */
   function burningCar(id) {

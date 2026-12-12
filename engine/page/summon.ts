@@ -7,7 +7,7 @@ import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
-import type { Foot, Living, Making, Thing } from './living.ts'
+import type { Foot, Living, Making, Thing, WheelLook } from './living.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street.ts'
 
@@ -50,7 +50,7 @@ export interface SummonOptions {
  * A car to make again (#711): the garage's (a model and a colour), or a street model in the paint word it was drawn
  * in; `respray` is the coat a garage sprayed it since (paint.ts `coatOf`), which it wears instead.
  */
-export type Remade = ({ model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }) & { respray?: Coat }
+export type Remade = ({ model: CarModel; color: keyof typeof carColors } | { model: keyof typeof fleetModels; coat?: number }) & { respray?: Coat; rims?: 'bronze'; bareMounts?: boolean }
 
 export interface CarSummon {
   summon(choice?: CarChoice): Promise<Thing | null>
@@ -87,11 +87,18 @@ export interface CarSummon {
 export const carModels = { ...fleetModels, coupe: 'Sports coupe', kart: 'Racing kart' } as const
 export const carColors = { Red: 20, Blue: 180, Green: 100, White: 1, Silver: 5 } as const
 export type CarModel = keyof typeof carModels
-export interface CarChoice { model: CarModel; color: keyof typeof carColors; /** A bought car's own coat, worn instead of `color`. */ respray?: Respray }
+export interface CarChoice { model: CarModel; rims?: 'bronze'; color: keyof typeof carColors; /** A bought car's own coat, worn instead of `color`. */ respray?: Respray }
 /** A shop front (cells), facing `nx, nz` out into its street. */
 export interface Front { x: number; z: number; nx: number; nz: number }
 /** A car brought out to be looked at, and where it stands (cells, facing 0 north). */
 export interface Shown { thing: Thing; at: { x: number; y: number; z: number; yaw: number } }
+// The prize is a cosmetic wheel set. Keep axle positions, tyre radii,
+// suspension and caches untouched, even when two cars share a model.
+export const BRONZE_WHEELS: WheelLook = {
+  spokes: 6, paired: true, swept: 0.16, wide: 0.065, size: 0.71,
+  rim: [0.84, 0.56, 0.28], cap: [0.18, 0.13, 0.1], caliper: [0.13, 0.62, 0.52], rimFinish: [0.76, 0.33],
+}
+
 export const defaultCar: CarChoice = { model: 'coupe', color: 'Red' }
 
 function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyKinds: Uint16Array, bodySize: [number, number, number]): Omit<Making, 'low'> {
@@ -335,10 +342,15 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   }
 
   /** A car's data in its own paint, or in a garage's respray (a fresh build: a respray is not kept in the cache). */
-  const dataOf = (car: Remade): Promise<Omit<Making, 'low'>> => {
+  const factory = (car: Remade): Promise<Omit<Making, 'low'>> => {
     const r = car.respray
     if ('color' in car) return r ? buildCar(car.model, 12 | ((r.colour ?? carColors[car.color]) << 8) | (r.matte ? 0 : POLISHED), r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : loadCar({ model: car.model, color: car.color })
     return r ? opts.loadFleetCar(car.model, r.colour !== null ? r.colour << 8 : car.coat, r.matte, { hex: r.hex ?? null, finish: r.finish ?? null }) : opts.loadFleetCar(car.model, car.coat)
+  }
+  const dataOf = async (car: Remade) => {
+    const data = await factory(car)
+    return car.rims === 'bronze' && car.model !== 'scooter'
+      ? { ...data, motor: { ...data.motor, wheels: BRONZE_WHEELS } } : data
   }
   const SKY = 3000
   const WEIGHS = [0, 1.6, 2.6, 1.0, 1.6, 1.0, 2.2, 2.4, 1.9, 1.6, 0.6, 2.4, 7.8, 0.15, 1.6, 1.9]
@@ -446,7 +458,13 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       if (!keep && old?.alive) opts.alive.vanish(old, suppressedDismount ? { suppressDismount: true } : undefined)
       if (!keep && active?.alive && active !== old) opts.alive.vanish(active)
       if (!keep) active = null
-      const thing = await deliver(data, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
+      // A story car can have bare plate mounts. Clone the appearance
+      // before the asynchronous mesh load, never changing the fleet cache.
+      const look = car.bareMounts && data.hero ? { ...data, hero: { ...data.hero, livery: {
+        ...data.hero.livery ?? { variant: 'unregistered', primary: [1, 1, 1] as const, secondaryParts: 0, grille: 'own' as const, equipmentParts: 0 },
+        blankPlates: true, bareMounts: true,
+      } } } : data
+      const thing = await deliver(look, { x: at.x, y: at.y, z: at.z, heading: headingOf(at.yaw) })
       if (!thing) {
         if (suppressedDismount && !opts.alive.riding) opts.alive.mount(null)
         return null
@@ -466,7 +484,8 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       busy = true
       lastAt = now
       try {
-        const data = await (choice?.respray ? dataOf({ model: choice.model, color: choice.color, respray: coatOf(choice.respray) }) : loadCar(choice))
+        const data = await (choice ? dataOf({ model: choice.model, color: choice.color, rims: choice.rims,
+          ...(choice.respray ? { respray: coatOf(choice.respray) } : {}) }) : loadCar())
         const o = opts.origin()
         const spot = await findStreetSpot(o.x, o.z, data.size)
         if (request !== generation || opts.alive.riding) return null

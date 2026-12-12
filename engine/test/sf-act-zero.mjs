@@ -1,0 +1,291 @@
+// Act 0 on the real streets. Run on a fast SF build with --dist <directory>.
+// The test supplies steering. The retry case also cancels a pending garage route.
+import { strict as assert } from 'node:assert'
+import { mkdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { arg, has, here, launchChrome, turn } from './kit.mjs'
+import { plain } from '../player/serve.mjs'
+import { OPENING_M, TORO, downtownRoute } from '../page/intro/act-zero.ts'
+
+import { drive, BAY_ROUTE } from './lib/drive.mjs'
+
+const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'act-zero')))
+const route = downtownRoute()
+mkdirSync(out, { recursive: true })
+const back = await turn()
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { back(); process.exit(1) })
+const site = await plain(dist, '127.0.0.1', 0)
+const browser = await launchChrome()
+const page = await browser.newPage({ viewport: has('phone') ? has('landscape') ? { width: 844, height: 390 } : { width: 390, height: 844 } : { width: 1280, height: 720 }, hasTouch: has('phone') })
+const errors = []
+page.on('console', m => {
+  if (m.type() === 'error' && /frame error|device lost|unhandled|validation error/i.test(m.text())) {
+    errors.push(m.text().slice(0, 240))
+    console.error(errors.at(-1))
+  }
+})
+page.on('pageerror', e => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
+const shot = async name => { if (has('shots')) await page.screenshot({ path: join(out, name + '.png') }) }
+const read = () => page.evaluate(() => {
+  const e = globalThis.engine, hero = e.alive.riding && e.alive.pieces(e.alive.riding).worn[0]?.hero
+  return { failed: document.querySelector('#vw-fail-detail')?.textContent, state: e.intro?.state, scene: e.intro?.scene, m: Math.round(e.intro?.metres), model: e.alive.riding?.modelId,
+    hour: e.hour, fov:e.fov, lens:e.alive.telemetry?.fovAdd, mesh: e.alive.riding && e.alive.heroStatus(e.alive.riding), bareMounts: hero?.livery?.bareMounts, finish: hero?.paintMaterialId, speed: Math.round(e.alive.telemetry?.kmh ?? 0),
+    cops: e.intro?.police.length, stars: e.police?.stars, events: e.intro?.events.map(v => v.kind), saved: e.save.get('intro')?.state,
+    at: e.alive.rider?.at.map(v => Math.round(v / 10)), goal: e.garages?.delivery,
+    held: e.remembering?.held, text: document.querySelector('[data-panel="bay-run"]')?.innerText }
+})
+const wait = (check, timeout = 120_000) => page.waitForFunction(check, null, { timeout })
+try {
+  await page.goto(site.url + '/sf/index.html?newGame=1&sound=0&scale=' + arg('scale', '0.88') + '&weather=clear')
+  await wait(() => globalThis.engine?.intro && !document.querySelector('#loading'))
+  await wait(() => engine.intro.state === 'failed' || engine.alive.telemetry?.kmh > 0)
+  const start = await read()
+  console.log('Opening', start)
+  assert.equal(start.state, 'chase')
+  assert.equal(start.scene, 'bridge')
+  assert.equal(start.model, TORO.model)
+  assert.ok(start.bareMounts && start.finish === 1)
+  assert.equal(start.cops, 2)
+  assert.ok(start.hour > 6 && start.hour < 6.6, 'start with the sun low over the East Bay')
+  assert.ok(start.m < OPENING_M + 100, 'the car ran away while the game was loading')
+  assert.ok(start.held.includes('intro'))
+  assert.equal(start.saved, 'unseen')
+  if (has('drive')) await page.evaluate(() => engine.street.raceTraffic({ line: null, density: 0 }))
+  await wait(() => engine.intro.events.some(v => v.kind === 'barricade'))
+  await shot('bridge')
+  assert.ok(await page.evaluate(() => {
+    const toast = document.querySelector('#hood-toast')
+    const panel = document.querySelector('[data-panel="bay-run"]')
+    return panel?.getBoundingClientRect().width > 0 && (!toast || getComputedStyle(toast).visibility === 'hidden')
+  }), 'place label covers mission instructions')
+  assert.ok(start.fov >= (has('phone') && !has('landscape') ? 80 : 58), 'the driver needs a wide view')
+  if (has('phone')) {
+    const blocked = await page.evaluate(() => {
+      const strip = document.querySelector('[data-panel="bay-run"]').getBoundingClientRect()
+      return [...document.querySelectorAll('#minimap, [data-panel="drive-hud"], [data-panel="phone-trigger"], [data-panel="living"] button, .fold')].filter(el => {
+        const b = el.getBoundingClientRect()
+        return b.width && b.height && getComputedStyle(el).visibility !== 'hidden' &&
+          b.left < strip.right && b.right > strip.left && b.top < strip.bottom && b.bottom > strip.top
+      }).map(e => e.id || e.dataset.panel || e.getAttribute('aria-label'))
+    })
+    assert.deepEqual(blocked, [], 'driving controls must clear the prompt')
+  }
+  await page.keyboard.down('x')
+  await page.waitForTimeout(530)
+  await shot('behind')
+  await page.keyboard.up('x')
+  if (has('retry')) {
+    // Cancel in the same turn that requests the map. Even if it loads
+    // during recovery, a cancelled route must never appear on the GPS.
+    await page.evaluate(() => {
+      const g = engine.garages
+      g.deliver(engine.alive.riding)
+      g.onTick(0, { seconds: 0 })
+      g.cancelDelivery()
+    })
+    await wait(() => engine.map?.data, 15_000)
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    assert.equal(await page.evaluate(() => engine.map.destination), null, 'no late Bay 2 destination')
+    await page.evaluate(() => engine.alive.mount(null))
+    await wait(() => engine.intro.events.some(e => e.kind === 'wreck'))
+    await shot('retry')
+    await wait(() => engine.intro.events.some(e => e.kind === 'retry') && engine.intro.state === 'chase')
+    const fresh = await read()
+    assert.equal(fresh.scene, 'bridge')
+    assert.equal(fresh.cops, 2)
+    assert.equal(fresh.saved, 'unseen')
+    assert.equal(fresh.model, TORO.model)
+    const starts = await page.evaluate(() => engine.intro.events.filter(e => e.kind === 'begun').map(e => e.s))
+    assert.deepEqual(starts, [OPENING_M, OPENING_M], 'a retry starts in the same bridge lane')
+    assert.ok(fresh.held.includes('intro'))
+    await wait(() => engine.alive.telemetry?.kmh > 0 && engine.intro.metres > 1980, 10_000)
+    await page.locator('[data-panel="bay-run"] button').click()
+    await wait(() => globalThis.engine?.save && !engine.intro && engine.save.get('intro')?.state === 'skipped')
+  } else if (has('phone')) {
+    await page.locator('[data-panel="bay-run"] button').tap()
+    await wait(() => globalThis.engine?.save && !engine.intro && engine.save.get('intro')?.state === 'skipped')
+  } else {
+    const line = Array.from(route.line)
+    // Exercise cover on Ecker in the standard test. The optional long drive
+    // stays on Mission all the way to South Van Ness after the first turn.
+    // Only supply test-driver controls on streets in this release.
+    const town = [
+      [53325,67467],[53263,67405],[53186,67328],[53135,67277],[53128,67270],[53124,67266],
+      [53120,67264.8],[53116,67265.4],[53111,67268.8],[53033.7,67346.3],
+      ...(has('drive') ? [[52970,67410],[52885.4,67496]] : [
+      [52991,67389],[52983,67397],[52979.5,67399.4],[52976,67400.1],[52972,67399.3],
+      [52968.2,67396.5],[52954,67383],[52932.4,67362],[52929,67359],[52925.8,67357.6],[52922.4,67357.7],
+      [52919.4,67359.5],[52913,67365.4],[52870.4,67409.1],[52844,67435.9],[52839,67441.5],[52837.5,67445.7],
+      [52838.1,67449.1],[52840.6,67452.1],[52860,67470.8],[52877.4,67487.8],[52880,67492],
+      [52880.4,67496],[52878,67500.7],[52870,67509],
+      ]), [52846.4,67535.5],
+      [52778.8,67604.2],[52630,67749.5],[52461.9,67919.1],[52317.3,68069.7],[52219.1,68168.1],
+      [52066.5,68321.4],[51949.5,68440.4],[51786.9,68604.1],[51669.8,68721.8],[51541.8,68851.2],
+      [51436.7,68957.3],[51322.4,69071.3],[51270.9,69125],[51247.5,69154.8],[51230.6,69175.3],
+      [51215.7,69183.6],[51203.9,69193.5],[51198,69199],[51195,69205],[51196,69214],[51200.3,69230.4],
+      [51216.3,69295.9],[51243.8,69406.7],[51249.7,69430.5],[51261.5,69466.1],[51267.6,69477.3],
+      [51279.1,69495.3],[51281.1,69501],[51281.8,69509.7],[51280.4,69521.2],[51273.4,69572.6],
+      [51270.1,69605.3],[51268.4,69648.9],[51269.5,69677],[51275,69720],[51279,69775],[51288,69852],
+    ]
+    for (const [x, z] of town.slice(1)) line.push(x * 10, z * 10)
+    // Go through the open lanes before taking the right fork.
+    const steer = (offset, speed) => page.evaluate(({ line, offset, speed }) => engine.alive.pilot(engine.alive.riding, Float32Array.from(line), offset, speed), { line, offset, speed })
+    if (has('short')) {
+      await page.evaluate(() => engine.intro.jump(3910, 'chase'))
+      await wait(() => engine.intro.metres > 3900)
+    } else {
+      await steer(48, 365)
+      await wait(() => engine.intro.metres >= 2960)
+      await steer(20, 215)
+      await wait(() => engine.intro.metres >= 3230)
+    }
+    // The route, boost and braking are real driver inputs. Feed them on
+    // the page, so a slow screenshot cannot drive us past a whole block.
+    await steer(0, 165)
+    await page.evaluate(({ line, longDrive }) => {
+      const e = globalThis.engine, car = e.alive.riding, pts = Float32Array.from(line)
+      let burn = false, cleared = false, slowed = false
+      const advance = () => {
+        if (!e.intro || e.alive.riding !== car) return
+        const x = e.alive.rider.at[0]
+        if (!burn && e.intro.scene === 'boost' && x < 533090) {
+          e.alive.pilot(car, pts, 0, 410)
+          e.alive.race.boost = true
+          burn = true
+        }
+        if (burn && !cleared && (x < 532330 || e.intro.scene !== 'boost')) {
+          e.alive.race.boost = null
+          e.alive.pilot(car, pts, 0, 165)
+          if (longDrive) return
+          cleared = true
+        }
+        if (x < 512900 || e.alive.rider.at[2] > 692000) return
+        if (cleared && !slowed && x < 530380) {
+          slowed = true
+          e.alive.pilot(car, pts, 0, 65)
+        }
+        if (slowed && x < 528200) {
+          e.alive.pilot(car, pts, 0, 165)
+          return
+        }
+        requestAnimationFrame(advance)
+      }
+      requestAnimationFrame(advance)
+    }, { line, longDrive: has('drive') })
+    const end = Date.now() + 220_000
+    let s, last = 0
+    do {
+      await page.waitForTimeout(900)
+      s = await read()
+      if (s.failed) throw new Error(s.failed)
+      if (Date.now() >= last) { last = Date.now() + 5500; console.log('Road', s.m, s.speed, s.cops, s.scene, s.at, s.events.at(-1)) }
+    } while (s.scene === 'bridge' && !s.events.includes('retry') && Date.now() < end)
+    await shot('downtown')
+    console.log('Downtown', s)
+    assert.ok(s.events.includes('cutoff') && s.events.includes('downtown'))
+    assert.match(s.text, /BURN PAST THE ROADBLOCK|GET OFF THE MAIN GRID/)
+    await wait(() => engine.intro.events.some(v => v.kind === 'boost'), 30_000)
+    await shot('boost')
+    await wait(() => engine.intro.scene === 'hide' || engine.intro.events.some(v => v.kind === 'retry'))
+    const search = await read()
+    console.log('Search', search)
+    assert.equal(search.scene, 'hide')
+    assert.doesNotMatch(search.text, /Hit the boost|lighting up my scanner|Russian Hill/)
+    await shot('search')
+    const sweep = Date.now() + 110_000
+    let alley = false, hidden = false
+    while (Date.now() < sweep) {
+      const here = await read()
+      if (here.failed) throw new Error(here.failed)
+      if (here.state === 'escaped' || here.events.includes('retry')) break
+      if (here.at && here.at[0] < 52970 && !alley) { alley = true; await shot('alley') }
+      if (here.events.includes('lost') && !hidden) { hidden = true; await shot('sweep') }
+      console.log('Sweep', here.at, here.speed, here.events.at(-1))
+      await page.waitForTimeout(2400)
+    }
+    console.log('Escape', await read())
+    await shot('escape')
+    const escaped = await read()
+    assert.equal(escaped.state, 'escaped')
+    assert.equal(escaped.cops, 0)
+    assert.ok(escaped.events.includes('boost'))
+    assert.equal(escaped.goal, 'going')
+    assert.equal(escaped.saved, 'unseen')
+    assert.match(escaped.text, /BAY 2/)
+    assert.doesNotMatch(escaped.text, /Duck into|Visual lost|both cooked/)
+    assert.equal(escaped.stars, 0)
+    assert.ok(await page.evaluate(() => document.querySelector('#garage-goal')?.hidden))
+    await wait(() => engine.map?.route?.routed, 14_000)
+    const routeToBay = await page.evaluate(() => {
+      const r = engine.map.route
+      return { where: r.destName, metres: r.totalM }
+    })
+    assert.ok(routeToBay.metres > 2000 && /Bay 2/.test(routeToBay.where))
+    let entry = BAY_ROUTE
+    if (has('drive')) {
+      let still = 0, last = null, frame = 0
+      while (true) {
+        await page.waitForTimeout(1500)
+        const point = await read()
+        if (!point.at || point.scene !== 'garage') throw new Error('Drive interrupted')
+        assert.equal(point.stars, 0, 'a second pursuit started while delivering to Mack')
+        const [x,,z] = point.at
+        if (frame++ % 5 === 0) console.log('Town', point.at, point.speed, point.events.at(-1))
+        if (z >= 69738 && x < 51300) break
+        if (x < 51290 && z > 69675) await steer(0,75)
+        still = point.speed < 4 && last && Math.hypot(last[0]-x,last[2]-z) < 2 ? still+1 : 0
+        if (still > 6 || frame > 310) throw new Error('Stopped short of Bay 2 at ' + x + ', ' + z)
+        last = point.at
+      }
+      await page.evaluate(() => engine.alive.unpilot(engine.alive.riding))
+      entry = [[51278,69761],[51279.5,69768],[51282,69772],[51288.5,69774.5],[51294,69774.7],[51299,69774.4]]
+    } else {
+      await page.evaluate(() => engine.alive.unpilot(engine.alive.riding))
+      assert.ok(await page.evaluate(() => engine.intro.approachBay()))
+      await wait(() => engine.alive.rider.at[2] > 698500 && (engine.alive.telemetry?.kmh ?? 200) < 2)
+    }
+    await page.waitForTimeout(2800)
+    console.log('Approach', await read())
+    const arriving = drive(page, entry, e => e.garages.delivery === 'done', 60_000)
+    // Closing the browser on an earlier assertion also ends the pending drive.
+    void arriving.catch(() => {})
+    await wait(() => engine.alive.rider.at[2] < 697790 && engine.alive.rider.at[0] > 512850, 50_000)
+    const entering = await read()
+    assert.equal(entering.stars, 0, 'Mack’s scanner should still be quiet at the shutter')
+    if (entering.goal === 'going') {
+      assert.ok(await page.evaluate(() => /Bay 2/.test(engine.map.destination?.name)), 'keep guiding into the bay past the kerb')
+    }
+    await shot('shutter')
+    console.log('Arrival', await arriving)
+    await wait(() => engine.save.get('intro').state === 'completed', 5000)
+    const bay = await read()
+    console.log('Bay 2', bay)
+    assert.ok(bay.events.includes('delivered') && !bay.held.includes('intro'))
+    assert.equal(bay.goal, 'done')
+    assert.equal(bay.stars, 0)
+    const parked = await page.evaluate(() => engine.save.get('car'))
+    assert.equal(parked?.car.model, TORO.model)
+    assert.ok(parked.pose.x > 512890, 'the completed save includes the car inside the door')
+    assert.ok(bay.at[0] > 51289, 'the Toro must cross the threshold')
+    await page.waitForTimeout(1100)
+    await shot('delivered')
+    assert.ok(await page.evaluate(() => {
+      const card = document.querySelector('#garage-card')
+      return card.dataset.phase === 'paint' || (card.hasAttribute('data-handoff') &&
+        card.offsetHeight < innerHeight / 2 && document.querySelector('#garage-badge').hidden)
+    }), 'service card should leave the car in view')
+    await page.reload()
+    await wait(() => globalThis.engine?.save && !document.querySelector('#loading'))
+    assert.ok(await page.evaluate(() => !engine.intro && engine.save.get('intro')?.state === 'completed'))
+  }
+  assert.deepEqual(errors, [])
+  console.log('sf-act-zero: passed')
+} catch (e) {
+  await shot('failed').catch(() => {})
+  console.log(await read().catch(() => 'page unavailable'))
+  throw e
+} finally {
+  await browser.close()
+  site.stop()
+  back()
+}

@@ -10075,7 +10075,7 @@ export function street(o: {
         if (!c.driven || !c.emergency || !c.sirenActive || !c.thing?.alive || c.landing) continue
         const w = o.alive.where(c.thing)
         if (!w) continue
-        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: c.emergency, sirenActive: true, seed: c.seed }, simTime)
+        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: c.emergency, sirenActive: true, seed: c.seed }, simTime, c.emergency === 'police')
       }
       emitList(traffic)
       emitList(depotCars)

@@ -9,6 +9,8 @@
 // - Flat pay + time/condition/responsiveness/style bonuses + upfront/post tips + Stars & Death Stranding Likes
 // - Hangout spots with clusters of NPC delivery guys & parked scooters
 // - Integrated with core fleet: free Valet Delivery Scooter + delivery-specific upgrades for any vehicle + unified save.ts money
+import { FARE, createNorthBeach, type NorthBeach, type NorthBeachWorld } from './north-beach.ts'
+import { FINISH, NICO } from './north-beach-course.ts'
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
 import {
@@ -57,7 +59,7 @@ import type { PhoneNotification, PhoneOS } from './phone.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
-import type { Born, Struck } from './told.ts'
+import { STRUCK_ROAD_LOAD, type Born, type Struck } from './told.ts'
 import { save } from './save.ts'
 import { storefrontId } from './storefront-layout.ts'
 
@@ -253,6 +255,7 @@ export interface DeliveryLand {
 
 export interface DeliveryEngineOptions {
   land: DeliveryLand
+  northBeach?: NorthBeachWorld
   townFront?: (x: number, z: number, shop: number) => Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz' | 'widthM' | 'lot'> | null
   alive: Living
   hud: Hud
@@ -282,6 +285,7 @@ export interface DeliveryEngineOptions {
 }
 
 export interface DeliveryController {
+  readonly northBeach?: NorthBeach | null
   readonly profile: DriverProfile
   readonly rank: string
   readonly onShift: boolean
@@ -1243,11 +1247,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     syncGpsFromStops()
   }
 
-  const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean }): DeliveryOrder => {
+  const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean },
+    run?: { shop: StorePlaceMeta; greeting: string }): DeliveryOrder => {
     const p = opts.player()
     const wantMarket = gOpts?.supermarket ?? (gOpts?.pizza ? false : rand() < 0.24)
-    const store = pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
-    const dropoff = pickDropoffFrom(store.x, store.z)
+    const store = run?.shop ?? pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
+    const dropoff = run ? { ...FINISH, curbVerified: true } : pickDropoffFrom(store.x, store.z)
     const distToStore = Math.hypot(store.x - p.x, store.z - p.z)
     const distTrip = Math.hypot(dropoff.x - store.x, dropoff.z - store.z)
     const totalDist = Math.round(distToStore + distTrip)
@@ -1318,6 +1323,23 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       stylePoints: 0,
       styleNotes: [],
     }
+    if (run) {
+      // A regular with a standing order. No remote offer, random wait, or
+      // global shift. The normal pickup and receipt paths own the transaction.
+      order.code = '#NB'
+      order.basePay = FARE
+      order.tipMode = 'after'
+      order.upfrontTip = order.delayRemaining = order.delaySeconds = 0
+      order.etaSeconds = 90
+      order.customerName = 'June'
+      order.customerTrait = 'generous'
+      order.restaurantTrait = 'fast'
+      order.followUpText = run.greeting
+      order.followUpSent = true
+      order.chat.push({ id: 'june-' + id, from: 'customer', text: run.greeting, atMs: wallNow })
+      offers.push(order)
+      return order
+    }
     orderClocks.set(id, {
       offerExpiresPlayMs: playMs + 55_000,
       acceptedPlayMs: 0,
@@ -1340,6 +1362,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
 
   const startShift = (sOpts?: { focus?: ShiftFocus }): boolean => {
+    if (northBeach?.active) return false
     const focus = sOpts?.focus ?? shift.focus ?? 'citywide'
     if (shift.active) {
       if (shift.focus !== focus) { shift = { ...shift, focus }; emit() }
@@ -1435,6 +1458,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const idx = activeOrders.findIndex((o) => o.id === orderId)
     if (idx < 0) return
     const [ord] = activeOrders.splice(idx, 1)
+    if (northBeach?.orderId === orderId) northBeach.stop(false)
     ord.status = 'cancelled'
     orderClocks.delete(orderId)
     cargo.removeOrder(orderId)
@@ -1534,7 +1558,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const collectOrder = (orderId: string): boolean => {
     const order = activeOrders.find((o) => o.id === orderId)
-    if (!order) return false
+    if (!order || order.status === 'in_transit') return false
     if (order.isSupermarket && order.shoppingList.some((i) => !i.collected)) {
       opts.hud.notice('Finish your aisle checklist first!', 2400)
       return false
@@ -1668,6 +1692,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (idx < 0) return null
     const order = activeOrders[idx]
     if (order.status !== 'in_transit') return null
+    const featured = northBeach?.orderId === order.id ? northBeach : null
+    if (featured) {
+      if (!featured.atDoor() || cargo.itemsForOrder(order.id).length !== order.itemSpecs.length) return null
+      order.stylePoints += featured.tip
+    }
     activeOrders.splice(idx, 1)
     removeStopsForOrder(order.id)
     const b = beaconPieces.get(order.id)
@@ -1763,6 +1792,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
 
     order.status = 'delivered'
+    if (featured) {
+      const soup = items.some(i => i.isLiquid && i.integrity < 85)
+      const damaged = items.some(i => !i.isLiquid && i.integrity < 85)
+      featured.finish(anyEaten || order.middleFingerSent ? 'missing' : anyContam || soup ? 'soup' :
+        anyVertical || damaged ? 'pizza' : secEarly < 0 || avgTemp < 70 ? 'late' : 'perfect', receipt)
+    }
     profile.cash = moneyWallet.credit(totalPay)
     profile.stars = Math.round(((profile.stars * profile.ratingCount + starsEarned) / (profile.ratingCount + 1)) * 100) / 100
     profile.ratingCount++
@@ -2044,7 +2079,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       : report.spilledIds.length
       ? ' · Liquid spilled!'
       : ''
-    opts.hud.notice(`💥 ${report.zone.toUpperCase()} impact damaged cargo (-${report.totalDamage}%)${spillNote}`, 3800)
+    if (northBeach?.orderId) northBeach.impact(report.totalDamage, report.spilledIds.length > 0)
+    else opts.hud.notice(`💥 ${report.zone.toUpperCase()} impact damaged cargo (-${report.totalDamage}%)${spillNote}`, 3800)
     // Alert any customer whose food dropped below 55%
     for (const d of report.damagedItems) {
       if (d.integrity >= 55) continue
@@ -2158,6 +2194,24 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let scannedPlaces: PlacesPayload | null = null
   let walkInCandidates: StorePlaceMeta[] = []
   let walkInSyncedOrderId = ''
+
+  const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
+    available: () => !shift.active && !activeOrders.length,
+    pickup(shop, greeting) {
+      const model = vehicleIdOf(opts.alive.riding)
+      if (model && model !== profile.activeVehicle) {
+        profile.activeVehicle = model
+        cargo.configure(model, upgradesFor(model))
+      }
+      const order = generateOffer({ pizza: true, soup: true }, { shop, greeting })
+      if (!acceptOffer(order.id)) { declineOffer(order.id); return null }
+      if (!collectOrder(order.id)) { cancelOrder(order.id); return null }
+      return order
+    },
+    cancel: cancelOrder,
+    deliver: deliverOrder,
+    changed: emit,
+  }) : null
 
   const frame = (dt: number, seconds: number) => {
     if (!opts.engaged()) { clearWorldCue(); return }
@@ -2332,12 +2386,19 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             localRight = (dx * rx + dz * rz) / Math.max(4, rThing.size[2] * 0.5)
             localUp = dy / Math.max(4, rThing.size[1] * 0.5)
           }
-          handleImpactReport(cargo.applyImpact({ localFwd, localRight, localUp, speedCells: s.speed }))
+          // Normal suspension travel reaches the box from below, even
+          // when it was the front corner that touched down first.
+          const road = !!(s.flags & STRUCK_ROAD_LOAD)
+          handleImpactReport(cargo.applyImpact(road
+            ? { localFwd: 0, localRight: 0, localUp: -1, speedCells: s.speed }
+            : { localFwd, localRight, localUp, speedCells: s.speed }))
           changed = true
         }
       }
       lastStruck = struck[struck.length - 1]
     }
+
+    northBeach?.frame(stepDt)
 
     // 5. Manage 3D dropoff beacons & hangout parked mopeds outside
     const activeDropIds = new Set<string>()
@@ -2572,6 +2633,30 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
 
+    // Nico waits on the pavement by the breakable line. June stays at
+    // the curb for the handoff instead of disappearing at the stop.
+    if (northBeach?.bySquare && Math.hypot(NICO.x - eyeXM, NICO.z - eyeZM) < 90) {
+      const { x, z } = NICO
+      folkBuf.push({
+        at: [x * M, opts.land.feet_at(Math.round(x * M), Math.round(z * M)), z * M],
+        yaw: Math.atan2(eyeXM - x, z - eyeZM), seed: 14551, time: seconds,
+        sfSpecialist: SF_SPECIALIST_SKINS.courier, name: 'Nico',
+        says: northBeach.history.jump ? 'Show me that jump again!' : 'Straight through the stripes!',
+        move: { move: NAMED.wave, t: seconds * 0.72 }, moveName: 'wave',
+      })
+    }
+    if (northBeach?.atCurb && Math.hypot(FINISH.x - eyeXM, FINISH.z - eyeZM) < 95) {
+      const { x, z, seed } = FINISH
+      folkBuf.push({
+        at: [x * M, opts.land.feet_at(Math.round(x * M), Math.round(z * M)), z * M],
+        yaw: Math.atan2(eyeXM - x, z - eyeZM), seed, time: seconds, sfResident: true,
+        // Her spoken reaction is already on the receipt. Keep the same
+        // single-line plate as on approach throughout the handoff.
+        name: 'June',
+        move: { move: NAMED.wave, t: seconds * 0.7 }, moveName: 'wave',
+      })
+    }
+
     // 1. Clusters of NPC delivery guys at SF Hangout Spots (thermal backpacks + helmets + phones!)
     for (const h of hangouts) {
       if (Math.hypot(h.x - eyeXM, h.z - eyeZM) > 125) continue
@@ -2643,7 +2728,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           move: { move: NAMED.wave, t: seconds * 0.7 },
           moveName: 'wave',
           name: ord.customerName,
-          says: ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
+          says: northBeach?.orderId === ord.id ? undefined : ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
         })
       }
     }
@@ -2653,6 +2738,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   opts.phone.setStatusChip(`$${profile.cash.toFixed(0)}`)
 
   return {
+    northBeach,
     get profile() { return profile },
     get rank() { return driverRankFor(profile.likes, profile.completed) },
     get onShift() { return shift.active },
@@ -2714,6 +2800,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     lights,
     folk,
     resetProgress() {
+      northBeach?.reset(true)
       moneyWallet.reset(STARTING_MONEY)
       profile = defaultProfile(moneyWallet.balance)
       saveProfile(profile)
@@ -2734,6 +2821,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       emit()
     },
     destroy() {
+      northBeach?.destroy()
       unsubWallet()
       clearWorldCue()
       if (typeof window !== 'undefined') window.removeEventListener('voxelwright:crash', onCrashEvent)

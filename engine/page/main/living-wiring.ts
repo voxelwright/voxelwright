@@ -352,8 +352,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     hud: over,
     sound: () => getEars()?.voice ?? null,
     quiet: () => {
-      const s = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
-      return !introPlant('stunts') && (s === 'pursuit' || s === 'chase')
+      const intro = (globalThis as unknown as { engine?: { intro?: { state?: string; scene?: string } } }).engine?.intro, s = intro?.state
+      return !introPlant('stunts') && (s === 'pursuit' || s === 'chase' || intro?.scene === 'garage')
     },
   })
 
