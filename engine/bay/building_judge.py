@@ -15,20 +15,23 @@ temporary copy may remain inside that run's output directory.
 """
 import argparse
 from contextlib import contextmanager
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from building_checks import facade_checks, geometry, pixels
 from building_evidence import coverage
 from neighbourhood_panel import BAY, CITY, PANEL, external_photo
+from north_beach_stage import tree_digest
 from recognition import reference
 
 HERE = Path(__file__).resolve().parent
@@ -181,7 +184,7 @@ def private_paths(dist, out, panel, inputs, refs):
     return private
 
 
-def stage_build(dist, dest, private):
+def stage_build(dist, dest, private, *, physical=False):
     """Keep --fast release links, but reject links into private data and concurrent rebuilds."""
     def inventory():
         entries = {}
@@ -190,6 +193,8 @@ def stage_build(dist, dest, private):
             info = path.lstat()
             link = None
             if stat.S_ISLNK(info.st_mode):
+                if physical:
+                    raise ValueError("Expected physical copies in the private capture")
                 target = path.resolve(strict=True)
                 if any(target.is_relative_to(p) or p.is_relative_to(target) for p in private):
                     raise ValueError("SF build links to private data")
@@ -209,22 +214,24 @@ def stage_build(dist, dest, private):
     # Check directories too. sf/build.mjs removes and recreates its output
     # even when the release pin and the sizes of generated files stay equal.
     before = inventory()
-    shutil.copytree(dist, dest)
+    if physical and sys.platform == "darwin":
+        # APFS clones are independent files and share unchanged disk blocks.
+        subprocess.run(["/bin/cp", "-cR", dist, dest], check=True)
+    else:
+        shutil.copytree(dist, dest, symlinks=physical)
     if inventory() != before:
         raise ValueError("SF build changed during staging. Rerun after the build finishes.")
     return dest
 
 
-def source_digest(code, dist):
+def source_digest(code, dist, expected=None):
     """Bind the overlay and the complete private build, including generated road paint."""
-    digest = sha256()
-    for label, root in (("engine", code), ("dist", dist)):
-        for file in sorted(root.rglob("*")):
-            if file.is_file():
-                digest.update((label + "/" + file.relative_to(root).as_posix()).encode() + b"\0")
-                with file.open("rb") as stream:
-                    digest.update(file_digest(stream, "sha256").digest())
-    return digest.hexdigest()
+    combined = sha256()
+    tree_digest(code, "engine", combined=combined)
+    actual = tree_digest(dist, combined=combined)
+    if expected is not None and actual != expected:
+        raise ValueError("The study build differs from the files sealed at staging")
+    return combined.hexdigest()
 
 
 def stage_renderer_assets(dist):
@@ -238,23 +245,40 @@ def stage_renderer_assets(dist):
         shutil.copyfile(ENGINE / path, dest)
 
 
-def snapshot(code, dist, pointer):
+def snapshot(code, dist, pointer, *, revision=None, expected=None):
     # Match sf-overlay.mjs and run both Node readers from this private copy.
-    # Live source edits or a rebuild of core.wasm cannot split a checkpoint.
-    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ENGINE, text=True).strip()
-    for folder in ("page", "kit/src", "make", "probe", "blocks"):
-        for src in (ENGINE / folder).rglob("*"):
-            if src.is_file() and src.suffix in (".ts", ".mjs", ".js", ".json", ".wasm"):
-                dst = code / src.relative_to(ENGINE)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
-    for path in ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
-                 "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
-        (code / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ENGINE / path, code / path)
+    roots = ("page", "kit/src", "make", "probe", "blocks")
+    files = ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+             "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs")
+    extensions = (".ts", ".mjs", ".js", ".json", ".wasm")
+    if revision is None:
+        # Ordinary judge runs can measure work in progress.
+        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ENGINE, text=True).strip()
+        for folder in roots:
+            for src in (ENGINE / folder).rglob("*"):
+                if src.is_file() and src.suffix in extensions:
+                    dst = code / src.relative_to(ENGINE)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+        for path in files:
+            (code / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ENGINE / path, code / path)
+    else:
+        # A clean checkpoint must survive edits between preflight and the copy.
+        # Read tracked sources from the study commit and the compiled core from its build.
+        commit = revision
+        args = ["git", "archive", "--format=tar", commit, "--", *roots, *files]
+        with subprocess.Popen(args, cwd=ENGINE, stdout=subprocess.PIPE) as git:
+            with tarfile.open(fileobj=git.stdout, mode="r|") as archive:
+                for entry in archive:
+                    if entry.isfile() and Path(entry.name).suffix in extensions:
+                        archive.extract(entry, code, filter="data")
+        if git.returncode:
+            raise subprocess.CalledProcessError(git.returncode, args)
+        shutil.copyfile(dist / "page/core.wasm", code / "page/core.wasm")
     for dep in ("playwright", "playwright-core"):
         shutil.copytree(ENGINE / "node_modules" / dep, code / "node_modules" / dep)
-    return dict(commit=commit, snapshot=source_digest(code, dist), release=pointer["release"])
+    return dict(commit=commit, snapshot=source_digest(code, dist, expected), release=pointer["release"])
 
 
 @contextmanager
@@ -292,14 +316,16 @@ def run_session(args):
             raise subprocess.CalledProcessError(child.returncode, args)
 
 
-def capture(out, dist, poses, rows, code, source, shop_windows=False):
+def capture(out, dist, poses, rows, code, source, shop_windows=False, *, paired=None):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
-    groups = [list(ANCHORS), DIAGNOSTICS] + [[r["place"] for r in rows[i:i+4]] for i in range(0, len(rows), 4)]
+    groups = [paired] if paired else [list(ANCHORS), DIAGNOSTICS] + [
+        [r["place"] for r in rows[i:i+4]] for i in range(0, len(rows), 4)]
     queries = set()
     for i, names in enumerate(groups):
         run_session(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
                      "--building-source", json.dumps(source),
+                     *(["--building-pairs"] if paired else []),
                      *(["--shop-windows"] if shop_windows else []),
                      "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
                      "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)])
@@ -312,6 +338,87 @@ def capture(out, dist, poses, rows, code, source, shop_windows=False):
         queries.add(summary["query"])
     if len(queries) != 1:
         raise ValueError("Source or page query changed between camera sessions")
+
+
+def checkpoint(study, pose_file, out):
+    """Verify a single merged renderer against both physical builds of one notes-off study."""
+    from north_beach import checkpoint_source
+    from full_run import digest, save
+
+    study, out = study.resolve(), out.resolve()
+    if out.is_relative_to(study) or out.is_relative_to(ENGINE.parent):
+        raise ValueError("Choose a fresh private --out outside the study and checkout")
+    sides = {"before": study / "baseline", "after": study / "dist"}
+    if any(d.is_symlink() or pose_file.resolve().is_relative_to(d) for d in sides.values()):
+        raise ValueError("Use physical builds and keep private poses outside both")
+    poses = json.loads(pose_file.read_text())
+    if (set(poses) != {"A", "B"} or poses["A"] == poses["B"] or
+            any(set(p) != {"street"} or len(p["street"]) != 5 or
+                not all(type(x) in (float, int) and math.isfinite(x) for x in p["street"]) for p in poses.values())):
+        raise ValueError("Provide two distinct anonymous street poses named A and B")
+    comparison = (study / "comparison.json").read_bytes()
+    pins = json.loads(comparison)
+    report = pins["study"]
+    if report["experiment"] != "checkpoint" or report["manualPhotoNotes"] is not False or pins["before"] == pins["after"]:
+        raise ValueError("Expected a notes-off checkpoint and two distinct releases")
+    builds = report.get("buildSha256", {})
+    if not all(re.fullmatch("[0-9a-f]{64}", builds.get(side) or "") for side in sides):
+        raise ValueError("Rebuild the checkpoint to pin both complete study builds")
+    for square, data in report["squares"].items():
+        if (data["manualPhotoNotes"] is not False or data["square"] != square or
+                digest(study / square / "after-frontages.json") != data["after"]["sha256"]):
+            raise ValueError("Check the study's automatic frontage inventories")
+    core = digest(ENGINE / "page/core.wasm")
+    identity = dict(commit=report["commit"], coreSha256=core, dirty=False)
+    if any(report.get(k) != v for k, v in identity.items()):
+        raise ValueError("Use the clean checkout and core that built the checkpoint")
+    out.mkdir(mode=0o700, parents=True)
+    cameras = out / "poses.json"
+    save(cameras, poses)
+    result = dict(**identity, posesSha256=digest(cameras), comparisonSha256=sha256(comparison).hexdigest())
+    controls = ["A", "A-rain", "B", "B-rain", "columbus-road"]
+    with staging_directory(out) as tmp:
+        # Validate both private copies before opening a browser. A write to the
+        # original study during a session cannot reach the files being served.
+        copies = {}
+        for side, path in sides.items():
+            dist = copies[side] = stage_build(path, tmp / side, [out, pose_file], physical=True)
+            if checkpoint_source(dist, core) != identity:
+                raise ValueError(f"Rebuild {side} from the clean checkpoint revision")
+            pointer = json.loads((dist / "sf/current.json").read_text())
+            check_pointer(pointer, None if side == "before" else pins[side])
+            if pointer["release"] != pins[side] or digest(dist / "sf" / pointer["manifest"]) != pins[side]:
+                raise ValueError(f"Wrong {side} release or manifest")
+        code = tmp / "engine"
+        original = snapshot(code, copies["before"], {"release": pins["before"]},
+                            revision=identity["commit"], expected=builds["before"])
+        if digest(code / "page/core.wasm") != core:
+            raise ValueError("Renderer changed during capture setup")
+        candidate = dict(original, snapshot=source_digest(code, copies["after"], builds["after"]), release=pins["after"])
+        for side, dist in copies.items():
+            switched = side == "after"
+            source = candidate if switched else original
+            names = [*ANCHORS, "columbus-rain", "homes-rain", "hill-day-car-rain", *controls] if switched else controls
+            folder = out / side
+            capture(folder, dist, cameras, [], code, source, switched, paired=names)
+            frames = {}
+            for name in names:
+                frame = json.loads((folder / f"{name}.json").read_text())
+                if frame["camera"] != name or any(frame[k] != v for k, v in source.items()):
+                    raise ValueError(f"Wrong source for {side} camera {name}")
+                if ("shopWindows=1" in frame["query"].split("&")) != switched or frame["live"]["shopWindows"] is not switched:
+                    raise ValueError(f"Wrong shop window switch for {side} camera {name}")
+                path = folder / f"{name}.png"
+                with Image.open(path) as image:
+                    if image.size != (1920, 1080):
+                        raise ValueError(f"Wrong image size for {side} camera {name}")
+                    image.verify()
+                frames[name] = digest(path)
+            result[side] = dict(**source, buildSha256=builds[side], shopWindows=switched, frames=frames)
+    if digest(cameras) != result["posesSha256"]:
+        raise ValueError("Paired poses changed during capture")
+    save(out / "checkpoint.json", result)
+    print(out / "checkpoint.json")
 
 
 def check_switched_displays(report):
@@ -353,14 +460,20 @@ def main():
     references = parser.add_mutually_exclusive_group(required=True)
     references.add_argument("--refs", type=Path, nargs=3, default=[])
     references.add_argument("--no-refs", action="store_true", help="Record missing owner references")
+    references.add_argument("--checkpoint", nargs=2, type=Path, metavar=("STUDY", "POSES"),
+                            help="Capture the published controls and switched candidate together")
     parser.add_argument("--shop-windows", action="store_true", help="Capture the opt-in display path")
     parser.add_argument("--trial-release", help="Expected full manifest digest for a local notes-off trial")
     parser.add_argument("--inputs", type=Path, default=CITY / "inputs")
     parser.add_argument("--panel", type=Path, default=PANEL)
-    parser.add_argument("--dist", type=Path, default=ENGINE / "dist-sf")
+    parser.add_argument("--dist", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    out, dist = args.out.resolve(), args.dist.resolve()
+    if args.checkpoint:
+        if args.dist or args.trial_release or args.shop_windows:
+            parser.error("--checkpoint chooses both releases and the candidate-only shop switch")
+        return checkpoint(*args.checkpoint, args.out)
+    out, dist = args.out.resolve(), (args.dist or ENGINE / "dist-sf").resolve()
     private = private_paths(dist, out, args.panel, args.inputs, args.refs)
     for ref in args.refs:
         with Image.open(ref) as img:

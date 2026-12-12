@@ -18,8 +18,201 @@ from PIL import Image
 from building_checks import (ROWS, View, assess, blank_span, compare_layout, distance_faces, facade_checks, geometry, hill_rows,
                              interior, jagged, layout, matched_detail, pixel_index, pixels, row_pairs, wall_pixels, windows)
 from building_evidence import WALL_BIT, count_edges
-from building_judge import (ANCHORS, DIAGNOSTICS, EYES, HERE, ROAD_EYES, cameras, capture, check_pointer, photographs,
+from building_judge import (ANCHORS, DIAGNOSTICS, EYES, HERE, ROAD_EYES, cameras, capture, checkpoint, check_pointer, photographs,
                             check_switched_displays, private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
+from full_run import digest, save
+from north_beach_stage import tree_digest
+
+
+class PairedCapture(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.study, self.out, self.poses = root/"study", root/"frames", root/"poses.json"
+        save(self.poses, {"A": {"street": [1, 2, 3, 90, 0]}, "B": {"street": [4, 5, 6, 8, 0]}})
+        engine = self.engine = root/"repo/engine"
+        self.enterContext(patch("building_judge.ENGINE", engine))
+        for path in ("page/style.ts", "kit/src/index.ts", "make/maker.mjs", "blocks/renderer.ts", "probe/index.ts",
+                     "package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+                     "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
+            (engine/path).parent.mkdir(parents=True, exist_ok=True)
+            (engine/path).write_text("committed")
+        for dep in ("playwright", "playwright-core"):
+            (engine/"node_modules"/dep).mkdir(parents=True)
+        git = ["git", "-C", engine.parent, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "engine"], check=True)
+        subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
+        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        (engine/"sf/pilot").mkdir(parents=True)
+        core = engine/"page/core.wasm"
+        core.write_bytes(b"core")
+        identity = dict(commit=commit, dirty=False, coreSha256=digest(core))
+        self.enterContext(patch("north_beach.checkpoint_source", return_value=identity))
+        inventory = self.study/"square/after-frontages.json"
+        inventory.parent.mkdir(parents=True)
+        save(inventory, [])
+        square = dict(square="square", manualPhotoNotes=False, after=dict(sha256=digest(inventory)))
+        report = dict(**identity, manualPhotoNotes=False, experiment="checkpoint", squares={"square": square},
+                      buildSha256={})
+        pins = {}
+        for side, folder in (("before", "baseline"), ("after", "dist")):
+            sf = self.study/folder/"sf"
+            sf.mkdir(parents=True)
+            (sf.parent/"page").mkdir()
+            shutil.copyfile(core, sf.parent/"page/core.wasm")
+            (sf.parent/"bay").mkdir()
+            (sf.parent/"bay/marks.bin").write_bytes(b"original paint")
+            manifest = sf/"manifest.json"
+            save(manifest, {"side": side})
+            pin = pins[side] = digest(manifest)
+            rel = f"releases/{pin}/manifest.json"
+            (sf/rel).parent.mkdir(parents=True)
+            manifest.rename(sf/rel)
+            save(sf/"current.json", dict(version=1, release=pin, manifest=rel))
+            report["buildSha256"][side] = tree_digest(sf.parent)
+        shutil.copyfile(self.study/"baseline/sf/current.json", engine/"sf/pilot/current.json")
+        save(self.study/"comparison.json", dict(**pins, study=report))
+
+        self.run_session = self.enterContext(patch("building_judge.run_session", side_effect=self.frames))
+        self.png = root/"sample.png"
+        Image.new("RGB", (1920, 1080)).save(self.png)
+
+    def frames(self, args):
+        self.assertIn("--building-pairs", args)
+        out = args[args.index("--out")+1]
+        out.mkdir()
+        switched = "--shop-windows" in args
+        self.assertEqual(switched, out.name == "after")
+        source = json.loads(args[args.index("--building-source")+1])
+        source["query"] = "shopWindows=1" if switched else ""
+        names = args[args.index("--only")+1].split(",")
+        for name in names:
+            shutil.copyfile(self.png, out/f"{name}.png")
+            save(out/f"{name}.json", dict(**source, camera=name, live=dict(shopWindows=switched)))
+        save(out/"summary.json", dict(**source, cameras=dict.fromkeys(names)))
+
+    def test_two_complete_sides(self):
+        checkpoint(self.study, self.poses, self.out)
+        result = json.loads((self.out/"checkpoint.json").read_text())
+        self.assertEqual(self.run_session.call_count, 2)
+        controls = {"A", "A-rain", "B", "B-rain", "columbus-road"}
+        self.assertEqual(set(result["before"]["frames"]), controls)
+        self.assertEqual(set(result["after"]["frames"]), controls | set(ANCHORS) |
+                         {"columbus-rain", "homes-rain", "hill-day-car-rain"})
+        self.assertNotEqual(result["before"]["snapshot"], result["after"]["snapshot"])
+        self.assertEqual(result["comparisonSha256"], digest(self.study/"comparison.json"))
+        self.assertEqual(result["before"]["buildSha256"], tree_digest(self.study/"baseline"))
+        self.assertEqual(result["after"]["buildSha256"], tree_digest(self.study/"dist"))
+
+    def test_older_study_cannot_self_certify_at_capture(self):
+        comparison = self.study/"comparison.json"
+        pins = json.loads(comparison.read_text())
+        del pins["study"]["buildSha256"]
+        save(comparison, pins)
+        with self.assertRaisesRegex(ValueError, "pin both"):
+            checkpoint(self.study, self.poses, self.out)
+        self.run_session.assert_not_called()
+
+    def test_replaced_road_paint_cannot_inherit_the_study_pin(self):
+        for side in ("baseline", "dist"):
+            marks = self.study/side/"bay/marks.bin"
+            marks.write_bytes(b"replaced paint")
+            with self.assertRaisesRegex(ValueError, "study build"):
+                checkpoint(self.study, self.poses, self.out/side)
+            self.assertFalse((self.out/side/"checkpoint.json").exists())
+            marks.write_bytes(b"original paint")
+        self.run_session.assert_not_called()
+
+    def test_temporary_study_edit_never_reaches_the_server(self):
+        served = []
+
+        def edit(args):
+            dist = args[args.index("--dist")+1]
+            original = self.study/("dist" if "--shop-windows" in args else "baseline")/"bay/marks.bin"
+            original.write_bytes(b"temporary edit")
+            try:
+                served.append((dist/"bay/marks.bin").read_bytes())
+                self.frames(args)
+            finally:
+                original.write_bytes(b"original paint")
+
+        self.run_session.side_effect = edit
+        checkpoint(self.study, self.poses, self.out)
+        self.assertEqual(served, [b"original paint"] * 2)
+        self.assertFalse(list(self.out.glob(".building-judge-*")))
+
+    def test_edit_between_preflight_and_copy_cannot_enter_clean_frames(self):
+        def edited(out):
+            (self.engine/"page/style.ts").write_text("late edit")
+            (self.engine/"page/extra.js").write_text("untracked")
+            (self.engine/"page/core.wasm").write_bytes(b"late rebuild")
+            return staging_directory(out)
+
+        seen = []
+
+        def inspect(args):
+            code = args[args.index("--code")+1]
+            self.assertEqual((code/"page/core.wasm").read_bytes(), b"core")
+            seen.append(((code/"page/style.ts").read_text(), (code/"page/extra.js").exists()))
+            self.frames(args)
+
+        self.run_session.side_effect = inspect
+        with patch("building_judge.staging_directory", edited):
+            checkpoint(self.study, self.poses, self.out)
+        self.assertFalse(json.loads((self.out/"checkpoint.json").read_text())["dirty"])
+        self.assertEqual(seen, [("committed", False)] * 2)
+
+    def test_runner_rejects_shared_or_default_output_before_serving(self):
+        self.out.mkdir()
+        marker = self.out/"summary.json"
+        marker.write_text("previous")
+        args = ["node", HERE.parent/"test/style-c-anchors.mjs", "--building-pairs", "--building-poses", self.poses,
+                "--building-source", json.dumps(dict(commit="a", snapshot="b", release="c")),
+                "--dist", self.study, "--code", HERE.parent]
+        for extra, reason in (([], "--checkpoint"), (["--out", self.out, "--shop-windows"], "EEXIST")):
+            run = subprocess.run([*args, *extra], text=True, capture_output=True, timeout=15)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(reason, run.stderr)
+            self.assertEqual(marker.read_text(), "previous")
+
+    def test_interruption_cannot_mix_or_reuse_sides(self):
+        def stop(args):
+            if "--shop-windows" in args:
+                raise InterruptedError
+            self.frames(args)
+        self.run_session.side_effect = stop
+        with self.assertRaises(InterruptedError):
+            checkpoint(self.study, self.poses, self.out)
+        self.assertTrue((self.out/"before/session-1.json").is_file())
+        self.assertFalse((self.out/"checkpoint.json").exists())
+        with self.assertRaises(FileExistsError):
+            checkpoint(self.study, self.poses, self.out)
+        self.assertEqual(self.run_session.call_count, 2)
+
+    def test_rebuilt_renderer_or_candidate(self):
+        for flag in ("--code", "--dist"):
+            def change(args):
+                self.frames(args)
+                if "--shop-windows" in args:
+                    (args[args.index(flag)+1]/"main.js").write_text("rebuilt")
+            self.run_session.side_effect = change
+            out = self.out/flag
+            with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
+                checkpoint(self.study, self.poses, out)
+            self.assertFalse((out/"checkpoint.json").exists())
+
+    def test_live_switch_disagrees_with_requested_query(self):
+        def stale(args):
+            self.frames(args)
+            frame = args[args.index("--out")+1]/"A.json"
+            data = json.loads(frame.read_text())
+            data["live"]["shopWindows"] = True
+            save(frame, data)
+        self.run_session.side_effect = stale
+        with self.assertRaisesRegex(ValueError, "switch"):
+            checkpoint(self.study, self.poses, self.out)
+        self.assertFalse((self.out/"checkpoint.json").exists())
 
 
 class BuildingJudge(unittest.TestCase):
@@ -642,8 +835,8 @@ if (!createWalkGraph() || text('walk', 4) !== 'walk') process.exit(1)
             (dist/"current.json").write_text("{}")
             copy = shutil.copytree
 
-            def rebuild(src, dest):
-                copy(src, dest)
+            def rebuild(src, dest, **options):
+                copy(src, dest, **options)
                 (p/"replacement").write_bytes(b"new")
                 (p/"replacement").replace(src/"marks.bin")
 
