@@ -500,6 +500,12 @@ fn glassMirror(rd: vec3f, n: vec3f) -> f32 {
   let facing = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
   return looks.material[11].mirror * (0.08 + 0.92 * pow(facing, 5.0));
 }
+// The short return faces of a stepped display pane are part of one sheet.
+// Keep them transmissive in both the visibility and shading passes.
+fn sashMirror(kind: u32, rd: vec3f, n: vec3f) -> f32 {
+  let mirror = glassMirror(rd, n);
+  return select(mirror, min(mirror, 0.12), displayPane(kind));
+}
 `
 
 /** Where the far model takes over from the cells at a point p (far.ts), the same for both. */

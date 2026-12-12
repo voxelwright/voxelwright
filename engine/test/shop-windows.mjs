@@ -128,7 +128,7 @@ function checkPigment(window, pane) {
 // Fixed 1280 × 720 Columbus cameras. A sheet of sky across the sash, the old
 // teal wall across the lintel and a fire plume above a glass chip are all
 // much larger than a glint, a rain streak or the trim at an opening's edge.
-function checkFront(anchor, window, pane) {
+function checkFront(anchor, window, pane, furnished) {
   const { data: street, w, h } = decodePng(anchor)
   const { data: before } = decodePng(window), { data: after } = decodePng(pane)
   const fraction = (pixels, x0, x1, y0, y1, matches) => {
@@ -142,18 +142,70 @@ function checkFront(anchor, window, pane) {
   assert.deepEqual([w, h], [1280, 720])
   assert.ok(fraction(street, 880, 930, 446, 563, (r,g,b) => b > 180 && g > 155 && b - r > 40) < 0.1,
     'reflected sky covers the deli window from the street')
+  assert.ok(fraction(before, 1188, 1270, 225, 510, (r,g,b) => b > 180 && g > 150 && b - r > 40) < 0.04,
+    'reflected sky bars across the second display')
+  if (furnished) {
+    // The teal header of the cooler spans the doorway, even before entry.
+    assert.ok(fraction(before, 805, 949, 275, 330, (r,g,b) => g - r > 45 && b - r > 45 && g > 70 && b > 70) > 0.1,
+      'the furnished shop is missing its cooler')
+  }
   assert.ok(fraction(before, 765, 945, 135, 190, (r,g,b) => g - r > 20 && b >= g - 8 && b > 40) < 0.25,
     'old wall shows through the lintel')
   assert.ok(fraction(before, 530, 750, 135, 250, (r,g,b,i) =>
     Math.max(Math.abs(after[i] - r), Math.abs(after[i+1] - g), Math.abs(after[i+2] - b)) > 32) < 0.05,
     'glass chip changed the lintel or left a plume above it')
+  // A glint may cross a voxel (about 19 pixels), but two whole cells
+  // in an unbroken bright line made the hole look like a selection box.
+  for (const step of [1, w]) for (let row = 0; row < 112; row++) {
+    let run = 0
+    const start = w * 286 + 572 + row * (step === 1 ? w : 1)
+    for (let j = 0; j < 112; j++) {
+      const i = 4 * (start + j * step) + 2
+      run = after[i] - before[i] > 42 ? run + 1 : 0
+      assert.ok(run < 38, 'continuous bright outline around the cut')
+    }
+  }
 }
 
-function checkInside(inside) {
+function checkInside(inside, shelves) {
   const { data, w, h } = decodePng(inside)
   let white = 0
   for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i+1], data[i+2]) > 245) white++
   assert.ok(white / (w * h) < 0.02, 'near-white glare larger than the shelf lights')
+  // Look through the doors of the cooler for at least one bottle of
+  // each colour, allowing for a small variation in the walk's end point.
+  let red = 0, green = 0, blue = 0
+  for (let y = 285; y < 470; y++) for (let x = 500; x < 1120; x++) {
+    const i = 4 * (y * w + x)
+    const r = data[i], g = data[i+1], b = data[i+2]
+    if (r > g + 20 && r > b + 6) red++
+    if (g > r + 20 && g > b + 6) green++
+    if (b > r + 20 && b > g + 30) blue++
+  }
+  assert.ok(Math.min(red, green, blue) >= 16 * 32, 'missing stock behind the cooler doors')
+  // Look for long, bright streaks slanting across the plain wall left of
+  // the cooler. Compare both sides to reject trim and hard shadow edges.
+  let streaks = 0
+  for (let y = 50; y <= 410; y += 12) for (let x = 180; x < 395; x++) {
+    let bright = 0
+    for (let r = 0; r < 16; r++) {
+      const i = 4 * ((y + r) * w + x - Math.round(0.07 * r)) + 2
+      if (data[i] > Math.max(data[i - 16], data[i + 16]) + 8) bright++
+    }
+    if (bright >= 14) streaks++
+  }
+  assert.ok(streaks < 4, 'rain falls inside the shop')
+  // From the reverse view, the glazed door should show the street below
+  // the awning. A mirror on the stepped glass showed sky to the floor.
+  const reverse = decodePng(shelves).data
+  for (let x = 320; x < 480; x++) {
+    let run = 0
+    for (let y = 120; y < 520; y++) {
+      const i = 4 * (y * w + x)
+      run = reverse[i+2] > 180 && reverse[i+1] > 150 && reverse[i+2] - reverse[i] > 40 ? run + 1 : 0
+      assert.ok(run < h * 0.15, 'strip of sky across the door glass')
+    }
+  }
 }
 
 async function capture(page, frames, settle) {
@@ -223,7 +275,7 @@ async function capture(page, frames, settle) {
       Math.abs(e.box[0] - at[0]) <= 2 && Math.abs(e.box[2] - at[2]) <= 2), { start, at: bottle.at })
     assert.ok(removed, 'detached neck was not recorded with the permanent damage')
     checkPigment(window, chipped)
-    checkFront(anchor, window, chipped)
+    checkFront(anchor, window, chipped, walk)
     if (!walk) return
     // Walk down the display side of the doorway and turn beyond the open leaf.
     await approach(0.25, 3.8, 26)
@@ -253,9 +305,9 @@ async function capture(page, frames, settle) {
       }
     })
     await settle()
-    await shot('shelves')
+    const shelves = await shot('shelves')
     assert.deepEqual(await stock(), remaining, 'entering the deli replaced the window')
-    checkInside(inside)
+    checkInside(inside, shelves)
   }
   if (!walk) return act()
   let failure
@@ -273,6 +325,9 @@ try {
     : { viewport: measure ? { width: 1920, height: 1080 } : { width: 1280, height: 720 } }) })
   const errors = []
   page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
+  page.on('console', msg => {
+    if (msg.type() === 'error' && msg.text().includes('pieces pipeline failed')) errors.push(msg.text())
+  })
   const frames = n => page.evaluate(async n => {
     for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame)
   }, n)

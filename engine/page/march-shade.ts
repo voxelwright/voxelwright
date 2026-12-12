@@ -2339,7 +2339,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let display = select(tint, vec3f(backlight), surface == 9u && pigment >= 11u && pigment <= 14u);
       own1 *= mix(vec3f(1.0), display, lamp1);
     }` : ''}
-    var mir1 = glassMirror(rd, n1) * (1.0 - lamp1);
+    var mir1 = sashMirror(pane1Kind, rd, n1) * (1.0 - lamp1);
     own1 *= mix(0.1, 1.0, lamp1);
     var add1 = own1;
     if (mir1 > 0.0) {
@@ -2356,7 +2356,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
     if (displayPane(pane1Kind) && pane1Level == 0u) {
-      add1 = own1 * 0.25 + vec3f(0.025, 0.042, 0.058) * mir1;
+      add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
       through1 = vec3f(0.93 * (1.0 - mir1));
       if (across1 > 4.0) {
         let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
@@ -2364,7 +2364,12 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
           let other = textureLoad(vis1Tex, px + d * stepPx, 0);
           if (other.y < 0.0 && (other.x < 0.0 || other.x > pane1T + 1.0)) {
-            add1 += vec3f(0.32, 0.55, 0.70) * select(0.55, 1.0, d.y < 0);
+            // Catch the light on short facets of the cut. Anchor them to
+            // the pane so the highlights stay put as the camera moves.
+            let at = q1 + vec3f(lv1.cells & vec3i(2047));
+            let facet = noise2(vec2f(at.x + at.z, at.y) * 4.0);
+            let glint = smoothstep(0.34, 0.76, facet);
+            add1 += vec3f(0.38, 0.62, 0.78) * glint * select(0.65, 1.0, d.y < 0);
             break;
           }
         }

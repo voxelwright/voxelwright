@@ -1110,7 +1110,7 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   var out = leave;
   for (var j = 0; j < 3; j++) {
     let c = vec3i(floor(q0 + rd * (out * lv.scale)));
-    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || (kindAt(c, hit.level) & 15u) != 11u) { break; }
+    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || !windowGlass(kindAt(c, hit.level))) { break; }
     let side = ((vec3f(c) + ahead) - q0) * k;
     out = max(min(side.x, min(side.y, side.z)), out) + 0.002 / lv.scale;
   }
@@ -1198,7 +1198,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     var n1 = hit.n;
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
     let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
-    var mir1 = glassMirror(rd, n1);
+    var mir1 = sashMirror(hit.kind, rd, n1);
     if (polished) { mir1 = max(mir1, 0.62); }
     let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
     if (goes) {
@@ -1227,7 +1227,11 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           // first hit may be several cells back along a thick pane.
           let lv = g.level[pane1Level];
           let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
-          gap = sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior);
+          // A look back through the open glass door can also cross the
+          // display beside its hinge. Trace through both within the depth
+          // of the leaf instead of shading the second pane as a mirror.
+          gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
+                       10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
         }
         ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
           let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
