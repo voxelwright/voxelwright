@@ -67,11 +67,12 @@ const NIGHT_RIM = 0.03
 try {
   const page = await city(`quality=ultra&fire=0&rest=0${extra ? `&${extra}` : ''}`)
   await still(page)
+  await page.waitForFunction(() => !!globalThis.engine.avatar)
   await page.evaluate(async (pack) => {
     const e = globalThis.engine
     globalThis.lightStage = []
     e.folk.from.push(() => globalThis.lightStage)
-    await e.avatar.setNpc(91001, `/characters/${pack}.chr`)
+    await e.avatar.setNpc(91001, `/characters/${pack}.chr?shipped=1`)
   }, pack)
   for (const L of LIGHTS) {
     await page.evaluate((L) => {
@@ -101,8 +102,16 @@ try {
       globalThis.lightStage.length = 0
       globalThis.lightStage.push(put(91001, -L.apart), put(91002, L.apart))
     }, L)
-    await page.waitForTimeout(1200)
     await still(page)
+    // Shader compilation can outlast a wall-clock delay. Require an actual
+    // lit frame before taking the measurement, even on a busy integrated GPU.
+    await page.waitForFunction((disabled) => {
+      const e = globalThis.engine, s = e.avatar.status()
+      return e.gi?.active && s.drawnInstances > 0 && (disabled || s.giProbed > 0)
+    }, extra.includes('charGi=0'), { timeout: 60_000 })
+    await page.evaluate(async () => {
+      for (let i = 0; i < 12; i++) await new Promise(requestAnimationFrame)
+    })
     const png = await shotBuffer(page)
     writeFileSync(join(out, `${L.name}.png`), png)
     // Screen points of interest, in fractions of the frame.
