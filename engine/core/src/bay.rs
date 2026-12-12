@@ -2084,11 +2084,13 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         .iter()
         .enumerate()
         .filter_map(|(i, t)| {
-            // Never plant a tree trunk directly inside an asphalt carriageway, nor keep skinny poles (>7.5 m tall with
-            // measured crown radius <= 1.2 m) that lidar misclassified as tall green needles (tagged/classified palms stay).
+            // Reject road roots for every tree. Only unclassified lidar returns
+            // can be mistaken for poles, since planted crowns can be as narrow as 1 m.
             let measured = (t[3] >> 8) & 255;
-            let is_palm = t[3] & TRUNK_PALM != 0;
-            if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD || (!is_palm && measured > 0 && measured <= 12 && t[2] - p.ground(t[0], t[1]) > 75)) {
+            let unclassified = t[3] & (TRUNK_PALM | TRUNK_SPECIES_KNOWN) == 0;
+            if p.tstep > 0 && (p.surface(t[0], t[1]).0 & 7 == ROAD
+                || (unclassified && (1..=12).contains(&measured) && t[2] - p.ground(t[0], t[1]) > 75))
+            {
                 None
             } else {
                 Some(i as u32)
@@ -16010,6 +16012,24 @@ mod tests {
             });
         }
         clear();
+    }
+
+    #[test]
+    fn narrow_plane_keeps_its_trunk_but_lidar_poles_and_road_roots_do_not() {
+        // plant(..., "plane", radius_m=1.0) on flat ground, with a 9 m leader.
+        let flags = 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19);
+        let plane = [162, 162, 190, flags];
+        let pole = [282, 162, 180, 2 | (10 << 8)]; // below the legacy palm height threshold
+        let road = [77, 162, 190, flags]; // canopy overlaps the kerb at x=80
+        let packs = [read(&palm_test_pack(&[plane, pole, road], 80)).unwrap()];
+        assert_eq!(packs[0].trunk(162, 162), Some((0.0, plane)));
+        assert!(packs[0].trunk(282, 162).is_none());
+        assert!(packs[0].trunk(77, 162).is_none());
+        for size in [1, 2] {
+            let trunk = column(&packs, 162, 162, size);
+            assert_eq!(material(kind_at(&trunk, 162, 110, 162, size)), WOOD);
+            assert!((170..=190).any(|y| material(kind_at(&trunk, 162, y, 162, size)) == LEAVES));
+        }
     }
 
     #[test]
