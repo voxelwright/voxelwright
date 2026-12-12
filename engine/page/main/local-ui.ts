@@ -31,6 +31,7 @@ import type { Heavens } from '../almanac.ts'
 import type { footing as footingFn } from '../arrival.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import type { GT_COUPE } from '../car-sculpt.ts'
+import { furniture, furnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -686,6 +687,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         for (const piece of moving.values()) piece.destroy()
         for (const l of getLying()) l.piece.destroy()
         moving.clear()
+        furniture.clear()
         clearLying()
         clearPutting()
         asked.length = 0
@@ -774,6 +776,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     for (const piece of moving.values()) piece.destroy()
     for (const l of getLying()) l.piece.destroy()
     moving.clear()
+    furniture.bodiless()
     clearLying()
     clearPutting()
     asked.length = 0
@@ -1287,6 +1290,30 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       get shadowActive() { return getLastCatenaryShadowActive() },
       get count() { return getCatenaryWires()?.count ?? 0 },
       stats: () => getCatenaryWires()?.stats() ?? null,
+    },
+    /** The street's lamps, stop signs and poles (#1450): how many are known, which have fallen and lie as what body, how bright they arc, and what is drawn. */
+    furniture: {
+      get known() { return [...furniture.things].length },
+      near: (x: number, z: number, within: number) => [...furniture.things].filter((t) => Math.hypot(t.x - x, t.z - z) < within),
+      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, how: f.how, unlit: f.piece.unlit === true, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f), under: furniture.under(f), within: furniture.within(f) })) },
+      inCar: furniture.inCar,
+      /** How many street lamps shine within `within` cells of a column. */
+      lit: (x: number, z: number, within: number) => furniture.lamps(x, z, within).length / 3,
+      /** The ends of the overhead lines within `within` cells of a point, as they were last drawn. */
+      lines(at: readonly number[], within: number) {
+        const spans = furniture.hung, out: number[][] = []
+        for (let o = 0; o < spans.length; o += 8) for (const e of [o, o + 3]) if (Math.hypot(spans[e] - at[0], spans[e + 1] - at[1], spans[e + 2] - at[2]) < within) out.push(spans.slice(e, e + 3))
+        return out
+      },
+      /** Every line as it was last drawn, eight numbers a span (`slack`). */
+      get hung() { return furniture.hung },
+      get arcing() { return furniture.arcing },
+      get glow() { return furniture.glow },
+      /** Seconds of the world it has been moved on by. */
+      get clock() { return furniture.clock },
+      get drawn() { const view = furnitureView(); return view ? { ...view.stats } : null },
+      /** The sparks and bolts in the last picture that had any. */
+      get sparks() { const view = sparksView(); return view ? { ...view.stats } : null },
     },
   }))
 

@@ -40,6 +40,41 @@ On a timing host, append `--time-bake` to the Python bake command. It measures t
 
 The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
 
+### Local frontage trials (#1438)
+
+Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destination. This takes only the standard library. The three synthetic tiles share one 20 m wall running east from (60, 60) to (260, 60) in cells. `legacy.bay` has ordinary BAY1 bytes. `before.bay` adds the private records for the stoop at offset 18 and garage at 132. `after.bay` adds a café between them at offset 70. Use these to check direct loading and cooking with the #1439 reader. An older core should accept only the legacy file.
+
+The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
+
+For a real comparison, use an engine with the #1439 reader. Before copying either build, `segments` checks that the selected core loads the small fixture, cooks it with its records intact and loads the cooked result. It pins that core in `study.coreSha256`. Both sides freeze the same renderer and street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
+
+```sh
+bay="$HOME/.village/engine/bay"
+PY="$bay/venv/bin/python"
+out=$(mktemp -d "$bay/frontages.XXXXXX")
+reader=engine  # requires #1439 in the selected engine
+npm --prefix engine run core -- --release
+if [ "$reader" != engine ]; then npm --prefix "$reader" run core -- --release; fi
+node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
+for trial in whole segments; do
+  "$PY" engine/bay/north_beach.py "$out/$trial" --experiment "$trial" \
+    --square 551.7_4183.5 --dist "$out/source" --renderer-engine "$reader" --time-bake
+done
+(cd engine/bay && WHOLE_STUDY="$out/whole" SEGMENT_STUDY="$out/segments" \
+  "$PY" -m unittest test_frontage_trial test_frontage_segments test_frontage_study)
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase before
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase after
+node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
+```
+
+The captures use the saved renderer. The `--storefronts` command checks the after build with the saved core and the invoking checkout's JavaScript. For a separately selected engine, run the storefront test from that same revision to check its fitting and movement code. Use the paired entrance check to compare access across the two builds.
+
+To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
+
+Read `$out/segments/comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `$out/segments/before-frontages.json` and `$out/segments/after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building.
+
+Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:
@@ -120,6 +155,25 @@ $PY engine/bay/panel_gate.py --shots FOLDER     # the pixel gate on any folder o
 
 Start the engine's page server with `VILLAGE_BAY_ROOT=DEST` between `stage` and `capture`. `panel_gate.py` reads each picture before any score counts: thin uprights in the sky beyond the photograph's, shade on the street bluer than red by more than 22 (`SHADE_BLUE`), and a vision judge (`JUDGE_MODEL` in `render_checks.py`) that fails a defect two readings both name.
 
+## Check rendered buildings
+
+From the checkout root, use a fresh private build and an unused output directory. Set `REF1`, `REF2` and `REF3` to the three local reference paths. The judge uses the original recognition panel and its cached panoramas. Use `--no-refs` in place of `--refs` and the three paths on a machine missing the references.
+
+```sh
+PY=~/.village/engine/bay/venv/bin/python
+RUN=$(mktemp -d)
+npm --prefix engine run core -- --release
+node engine/sf/build.mjs --fast --out "$RUN/dist"
+"$PY" engine/bay/building_judge.py --dist "$RUN/dist" \
+  --refs "$REF1" "$REF2" "$REF3" --out "$RUN/default"
+```
+
+The default uses the checkout's release pin. To check an automatic trial with manual notes off, point `--dist` at the completed trial build, add `--trial-release` with its full manifest SHA-256 and use a new `--out`. This digest identifies the release manifest. Check the bake inputs separately. For a matched second run on the same build, add `--shop-windows` and use another new directory. This requests `shopWindows=1`. Compare both `release` and `snapshot` between the two reports. The snapshot covers the staged renderer and distribution. A switched run stays incomplete unless first-pane hits show switched glass across at least a quarter of each selected Union interior in both daylight and rain. The judge reserves the GPU for one camera batch at a time. Keep the default capture too. Run the physical entrance comparison separately on the matched bakes.
+
+Exit 2 with a report means incomplete coverage. Exit 1 with a report means the judge found defects. A capture error without a report needs a fresh run. Read both lists even on an incomplete run. The [city pipeline](../../guide/city-pipeline.md#check-the-buildings-at-street-level) explains the evidence. Keep the entire run private.
+
+Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To replay the known faults in the original default captures on pin `97b6418b9d4b`, run `"$PY" engine/bay/test_building_judge.py --baseline "$RUN/default"`. It reads the frames, first-hit ranges and fitted geometry again, independently of the saved report. Each `.depth` file holds a 960 × 540 grid of little-endian 16-bit words. The low 15 bits store the nearest range in decimetres, with zero for a miss. The high bit marks a visible switched pane. Use this last command only for the faulty baseline.
+
 ## Facade paint and evidence
 
 Wall paint from street photographs is a separate, slower job:
@@ -169,3 +223,18 @@ A change to `bake.py`, `street_detail.py` or `tiles.py` changes tile bytes, so i
 `check-street-mounds.mjs` (#1115) reads the same way (every 24th level-0 tile, `--every 1` for the whole city, or `--box`), every 50 cm, through the core's `bay_street_probe`. Instead of a blind 2D opening that bleeds across split-level hillside roads and shaves convex crests, it chains ground OSM road edges (`manifest.graph`, skipping bridges and tunnels), fits a 1D asymmetric IRLS smoothing spline along each corridor with junction curvature relaxation and smoothed cross-slope clamped to 18% behind rasterised `kerbs.bin` barriers, and fits a 3 m sidewalk strip along surveyed kerbs plus unkerbed OSM sidewalk lines (covering both concrete `PAVEMENT` and leafy NAIP-NIR `GRASS` tree mounds). It reports corridor mounds (>= 30 cm high over >= 1 m² with a >= 35% side, bound 0; fails with `--strict`), corridor potholes (>= 30 cm deep), off-corridor hillside bank overlaps separately, and mounds over surveyed `STEPS` or within 12 m of a surveyed bridge deck as kept. Pass `--baseline <file.json> --no-regressions` to fail if a repair creates any fresh mound or fresh pothole (matched one-to-one within 5 m against the same `sampleTiles`). Authoritative citywide flattening lives in `street_detail.py` (`street_mounds()` using bounded discrete harmonic interpolation with a pre-commit 35% step guard after `paths()`, plus `trees(..., replace_missing=True)` gated on flattened mounds or NAIP-NIR canopy), pinned by `test_street_mounds.py`, and shipped in the full 155-square SF rebake release `97b6418b9d4b` (default 120-tile sample: `126 -> 111` mounds vs `4ed220c9`, `check-carriageway` pass with Embarcadero `14/14 m` and Broadway `12/12 m`, `check-streets` pass with kerbs off-line `1.9%` and `47` graded lane risers). Each tile is read with 15 m of its neighbours so a mound across a seam is read whole and counted once: in the sampled tile holding its peak, else in the first sampled tile it reaches into.
 
 Both terrain bakes read inland water from the street-detail survey. An OSM multipolygon retains its outer shore and any islands. Eight mapped water features in Golden Gate Park and at the Palace of Fine Arts are retained in `sf-garden-water.json` for older archives of the three survey squares. Each polygon uses the same projected cells as the building footprints. Six still ponds also have measured levels in metres NAVD88. Run `~/.village/engine/bay/venv/bin/python engine/bay/mapped_water.py <inputs-dir>` to reproduce them from retained lidar. Near and distant ground both read these levels.
+
+### Check neighbouring entrances (#1436)
+
+Use the private paired studies from `north_beach.py`. Pass the directory baked with `--experiment segments` as `segments`. For the negative control, bake the same square and places catalogue with `--experiment whole` in a separate directory. Both studies must have manual photo notes disabled. Use a release core that reads the trial segments and fits the shops. The check defaults to the study's saved core. To test a later layout, supply the same `--wasm` file to both commands.
+
+```sh
+node engine/bay/entrance_check.mjs --study "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.mjs --study "$whole" --frontages "$segments" --wasm "$wasm"
+```
+
+The check verifies the release pins, near tiles, frontage files and street overlays. Each proposed shop beside an explicit entrance needs a newly glazed shopfront at the assigned grade and width. The same shop shifted slightly cannot count as an addition. A study without mixed walls cannot establish preservation.
+
+Each fitted stoop and garage must keep its position, clear width, orientation and threshold. The check reads cells across a player's width from the pavement through the door, including timber doors without separate trim and reserved sites for possible garages. A new obstruction, missing stair or lost door fails. The `face`, `entryFlag` and `possibleLastBay` observations can cover the same entrance, so count distinct locations when reporting losses. The North Beach whole-building control should exit 1 with entrance losses in the report.
+
+Run `npm --prefix engine run check -- --only entrance-check` for the small synthetic controls. Run the storefront walk-through separately to check playable doors.

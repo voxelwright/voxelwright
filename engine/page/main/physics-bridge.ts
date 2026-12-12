@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, FURNITURE_ON, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -43,6 +43,7 @@ import { SHOP_WINDOWS } from '../storefront-layout.ts'
 import { STYLE_C } from '../style.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
+import { furniture, type Near } from '../street-furniture.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
 import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../wasm.ts'
@@ -493,6 +494,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       getRubble()?.refresh(box)
       farModel.edited(box)
     }
+    furniture.changed()
     markGiEditPending()
   }
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
@@ -530,6 +532,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  const landing: Piece[] = []
+  /** What lives and moves (the cars), where the last step left each and where it is drawn. */
+  const cars = (): Near[] => {
+    const near: Near[] = []
+    for (const { id } of getAlive().things) {
+      const piece = moving.get(id), w = piece && went.get(piece)
+      if (piece && w) near.push({ born: piece.born, pos: w.toPos, rot: w.toRot, onPos: piece.pos, onRot: piece.rot })
+    }
+    return near
+  }
+  if (FURNITURE_ON) furniture.among(cars)
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     frameAt = now
@@ -544,7 +557,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
+      if (piece.meshDrawn && furniture.fallen.size) landing.push(piece)
     }
+    if (!landing.length) return
+    // What fell in the street, once every car is drawn where it is: it lands on them (#1450).
+    const near = cars()
+    for (const piece of landing) { const w = went.get(piece)!; furniture.meet(piece, w.toPos, w.toRot, piece.pos, piece.rot, near) }
+    landing.length = 0
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []
@@ -566,6 +585,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (manageTransient && shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
     if (!adopted) world.edit(edit)
     trackLampEdit(edit)
+    furniture.changed()
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
@@ -721,9 +741,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
           }
           dropMovingPiece(was)
+          if (furniture.gone(born.id)) piece.unlit = true
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
+      // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
+      if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.
@@ -732,7 +755,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (told.poses.length) ragdolls.ingestPoses(told.poses)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
-      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id) }
+      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id) }
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
@@ -838,6 +861,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       for (const { id } of told.gone) {
         const piece = moving.get(id)
         if (!piece) continue
+        furniture.gone(id)
         moving.delete(id)
         lying.push({ piece, shown: 0 })
         // Dust of what it is made of, where it came to rest.

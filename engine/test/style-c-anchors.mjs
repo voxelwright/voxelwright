@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
-import { arg, CHROME, has, here, launchChrome, still, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, still, turn } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
 
 export const PROFILES = {
@@ -429,7 +429,12 @@ function runSelfCheck() {
   const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
-  assert.equal(cameras.length, 6)
+  assert.equal(cameras.length, 10)
+  const earlier = { pageErrors: [], contributed: true }
+  const replacement = { pageErrors: [] }
+  earlier.pageErrors.push('late error')
+  assert.throws(() => checkBuildingContexts([earlier, replacement]), /late error/)
+  checkBuildingContexts([{ ...earlier, contributed: false }, replacement])
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
@@ -517,6 +522,10 @@ export function buildingCameras(poses) {
   const hill = ANCHORS.find(a => a.name === 'hill-day-car')
   const grant = { ...day, name: 'grant', description: 'Grant day',
     at: ANCHORS.find(a => a.name === 'night-clear-car').at, yaw: 144, pitch: 11, fov: 60 }
+  // The North Beach training view and two distances along the park panel
+  // sightline. Neither changes the original panel or the five anchor poses.
+  const union = { ...day, name: 'union', description: 'Union day',
+    at: [52164.5, 36.6, 66135.9], yaw: 34, pitch: 0, fov: 70, hour: 15 }
   return [
     { ...day, name: 'columbus' }, grant,
     { ...grant, name: 'rain', description: 'Grant wet night', hour: 22, weather: { sky: 'rain', rain: 0.8, fog: 0 } },
@@ -525,39 +534,103 @@ export function buildingCameras(poses) {
     ...Object.entries(poses).map(([name, { street: [x, y, z, yaw, pitch] }]) => ({
       ...day, name, description: name, at: [x, y, z], yaw, pitch, fov: 70, hour: 15,
     })),
+    { ...union, diagnostic: true },
+    { ...union, diagnostic: true, name: 'union-rain', description: 'Union wet night',
+      hour: 22, weather: { sky: 'rain', rain: 0.8, fog: 0 } },
+    { ...day, diagnostic: true, name: 'park-near', description: 'Park row near',
+      at: [49913.4, 67.5, 68852], yaw: 87, pitch: 0, fov: 70, hour: 15 },
+    { ...day, diagnostic: true, name: 'park-far', description: 'Park row far',
+      at: [49835.4, 78, 68856], yaw: 87, pitch: 0, fov: 70, hour: 15 },
   ]
 }
 
-// A sparse material and range map from the same visibility buffer the marcher
-// shades. Cell addresses are in units of 2^level decimetres. Keep upright
-// surfaces only, excluding sky, horizontal roofs, pavement and reflections.
+// Read the page's final depth (including fitted joinery, wires and awnings).
+// vis0 alone sees only the voxel behind an overlay. Keep its samples for the
+// original diagnostics and consult the first pane in vis1 on switched runs.
 async function wallSamples(page, cam) {
-  const encoded = await page.evaluate(async ([x, y, z]) => {
-    const frame = await globalThis.engine.march.captureBuffers()
-    if (frame?.vis0?.kind !== 'packed' || frame.width !== 1920 || frame.height !== 1080) {
-      throw Error(`Expected 1920x1080 packed visibility, got ${frame?.width}x${frame?.height} ${frame?.vis0?.kind}`)
+  const { NEAR, FAR } = await import('../probe/gpu.ts')
+  const { DISPLAY_PANE } = await import('../page/storefront-layout.ts')
+  const encoded = await page.evaluate(async ({ at: [x, y, z], fov, near, far, display }) => {
+    const { gpu: { device }, march } = globalThis.engine
+    const scene = march.buildGlowLook().buffers
+    if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080') {
+      throw Error('Expected High depth and both visibility buffers at 1920x1080')
     }
-    const hits = frame.vis0.values, samples = new Uint8Array(480 * 270 * 4)
-    let at = 0
-    for (let j = 2; j < frame.height; j += 4) for (let i = 2; i < frame.width; i += 4, at += 4) {
-      const p = (j * frame.width + i) * 4, meta = hits[p + 3], face = (meta >>> 20) & 7
-      if (!(meta & (1 << 23)) || ![1, 2, 5, 6].includes(face)) continue
-      const size = (1 << ((meta >>> 16) & 15)) / 10
-      const metres = Math.hypot(hits[p] * size - x, hits[p + 1] * size - y, hits[p + 2] * size - z)
-      samples[at] = meta & 15
-      samples[at + 1] = (meta >>> 8) & 255
-      samples[at + 2] = Math.min(255, Math.round(metres / 2))
-      samples[at + 3] = (meta >>> 24) & 1
+    // A read-only test probe. Take the nearest of four native depths to
+    // avoid stepping over a narrow occluder. Each fourth pixel also carries
+    // the original raw hit for the sparse material and range diagnostic.
+    const bytes = 960 * 540 * 4 + 480 * 270 * 16
+    const storage = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    try {
+      const module = device.createShaderModule({ code: `
+        @group(0) @binding(0) var depth: texture_depth_2d;
+        @group(0) @binding(1) var vis0: texture_2d<u32>;
+        @group(0) @binding(2) var vis1: texture_2d<f32>;
+        @group(0) @binding(3) var<storage, read_write> data: array<u32>;
+        @compute @workgroup_size(8, 8) fn readHits(@builtin(global_invocation_id) id: vec3u) {
+          if (id.y >= 540u) { return; }
+          let p = 2 * vec2i(id.xy);
+          let h = textureLoad(vis0, p, 0);
+          if (all(id.xy % vec2u(2u) == vec2u(1u))) {
+            let base = 960u*540u + ((id.y / 2u)*480u + id.x / 2u)*4u;
+            for (var i = 0u; i < 4u; i++) { data[base+i] = h[i]; }
+          }
+          let d = min(min(textureLoad(depth, p, 0), textureLoad(depth, p + vec2i(0,1), 0)),
+                      min(textureLoad(depth, p + vec2i(1,0), 0), textureLoad(depth, p + vec2i(1,1), 0)));
+          let hit = textureLoad(vis1, p, 0);
+          let ray = (vec2f(p) + 0.5 - vec2f(960, 540)) / ${540 / Math.tan(fov*Math.PI/360)};
+          let cells = ${near}.0 * sqrt(1.0 + dot(ray, ray)) / (1.0 - d * ${(far-near)/far});
+          // packPaneMeta stores the swatch and the four high kind flags.
+          let glass = (h.w & (1u << 24u)) != 0u && hit.y > 0.0;
+          let first = select(cells, min(hit.y, cells), glass);
+          let pane = glass && (u32(hit.z) & 4095u) == ${(display >> 8) | ((display & 240) << 4)}u
+                     && hit.y <= cells + 1.0;
+          data[id.y*960u+id.x] = select(0u, u32(min(round(first), 32767.0)), glass || d < 1.0) | (u32(pane) << 15u);
+        }` })
+      const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'readHits' } })
+      const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
+        entries: [scene.depth, scene.vis0, scene.vis1, { buffer: storage }].map((resource, binding) => ({ binding, resource })) })
+      const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
+      pass.setPipeline(pipe); pass.setBindGroup(0, group); pass.dispatchWorkgroups(120, 68); pass.end()
+      encoder.copyBufferToBuffer(storage, 0, read, 0, bytes)
+      device.queue.submit([encoder.finish()])
+      await read.mapAsync(GPUMapMode.READ)
+      const mapped = read.getMappedRange()
+      const depth = Uint16Array.from(new Uint32Array(mapped, 0, 960 * 540))
+      if (!depth.some(d => d & 32767)) throw Error('Empty depth readback')
+      const hits = new Uint32Array(mapped, 960 * 540 * 4), samples = new Uint8Array(480 * 270 * 4)
+      for (let p = 0; p < hits.length; p += 4) {
+        const meta = hits[p+3], face = (meta >>> 20) & 7
+        if (!(meta & (1 << 23)) || ![1, 2, 5, 6].includes(face)) continue
+        const size = (1 << ((meta >>> 16) & 15)) / 10
+        const metres = Math.hypot(hits[p]*size-x, hits[p+1]*size-y, hits[p+2]*size-z)
+        samples[p] = meta & 15
+        samples[p+1] = (meta >>> 8) & 255
+        samples[p+2] = Math.min(255, Math.round(metres / 2))
+        samples[p+3] = (meta >>> 24) & 1
+      }
+      return [samples, new Uint8Array(depth.buffer)].map(data => {
+        let bytes = ''
+        for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
+        return btoa(bytes)
+      })
+    } finally {
+      read.destroy()
+      storage.destroy()
     }
-    let bytes = ''
-    for (let i = 0; i < samples.length; i += 8192) bytes += String.fromCharCode(...samples.subarray(i, i + 8192))
-    return btoa(bytes)
-  }, cam.at)
-  return Buffer.from(encoded, 'base64')
+  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE })
+  return encoded.map(bytes => Buffer.from(bytes, 'base64'))
 }
+
 
 function checkBuildingRelease(actual, expected) {
   if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
+}
+
+function checkBuildingContexts(contexts) {
+  const bad = contexts.find(c => c.contributed && c.pageErrors.length)
+  if (bad) throw Error('Building capture page error: ' + bad.pageErrors[0])
 }
 
 export function checkBuildingPose(cam, state) {
@@ -608,7 +681,9 @@ async function runCli() {
   const { commit, snapshot, release } = poses ? JSON.parse(arg('building-source', '{}')) : {}
   if (poses && !(commit && snapshot && release)) throw Error('Run building_judge.py to provide the capture snapshot')
   const source = poses ? { commit, snapshot, release } : {}
-  const queryStr = poses ? ((await import('../page/style.ts')).readVisualStyle('') === 'c' ? '' : 'style=c') : arg('query', '')
+  const shopWindows = poses && has('shop-windows')
+  const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
+  const queryStr = poses ? [style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&') : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
@@ -674,7 +749,9 @@ async function runCli() {
   if (poses) watchJudge(stop)
 
   try {
-    giveBack = await turn()
+    // Two simultaneous SF sessions can exhaust shared graphics memory
+    // on the handheld. Yield between the judge's short camera batches.
+    giveBack = poses ? await quiet() : await turn()
     if (access) {
       // Exercise the actual static route without browser credentials on each run.
       const probe = await fetch(site.url + '/sf/current.json')
@@ -752,6 +829,13 @@ async function runCli() {
         // The normal arrival takes control of the camera until the player lands.
         await page.waitForFunction(() => globalThis.engine.homecoming?.landed && globalThis.engine.explore?.state === 'in' && !!globalThis.engine.street,
           null, { timeout: 120_000 })
+        if (shopWindows) {
+          await page.evaluate(async () => {
+            const e = globalThis.engine
+            await e.ensurePlayFeatures()
+            if (!e.walkIn || !e.world.pendingDisplayHits) throw Error('Shop window switch did not activate')
+          })
+        }
       }
       // With `?first=0&boards=0` on desktop, Tier 2 mounts `#realm .sky` (Settings) open by default, which sets
       // `engine.menuPaused = true` and pauses `alive.frame()` / `follow()` (leaving HMS1 hero cars hidden behind
@@ -811,6 +895,7 @@ async function runCli() {
     for (let r = 1; r <= repeat; r++) {
       console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${source.commit ?? site.commit})`)
       let session = await openSession()
+      const contexts = [{ pageErrors: session.pageErrors, contributed: false }]
 
       const captureCamera = async (cam) => {
         const { page, device, targetScale } = session
@@ -1068,8 +1153,10 @@ async function runCli() {
         const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
         const pngPath = join(outDir, `${stem}.png`)
         const jsonPath = join(outDir, `${stem}.json`)
-        if (poses && ['columbus', 'grant', 'homes', 'hill-day-car'].includes(cam.name)) {
-          writeFileSync(join(outDir, `${stem}.walls`), await wallSamples(page, cam))
+        if (poses) {
+          const [walls, depth] = await wallSamples(page, cam)
+          writeFileSync(join(outDir, `${stem}.walls`), walls)
+          writeFileSync(join(outDir, `${stem}.depth`), depth)
         }
         writeFileSync(pngPath, pngBuf)
 
@@ -1147,15 +1234,18 @@ async function runCli() {
             console.warn(`  warn ${cam.name}: ${msg} — reopening fresh WebGPU context and retrying camera once`)
             await session.context.close().catch(() => {})
             session = await openSession()
+            contexts.push({ pageErrors: session.pageErrors, contributed: false })
             await captureCamera(cam)
           } else {
             throw err
           }
         }
+        contexts.at(-1).contributed = true
       }
 
       if (session.pageErrors.length) console.error(`  session ${r} had ${session.pageErrors.length} page error(s): ${session.pageErrors[0]}`)
       await session.context.close()
+      if (poses) checkBuildingContexts(contexts)
     }
 
     // Write canonical <camera>.png / <camera>.json (for repeat > 1) + side-by-side plates + summary.json.

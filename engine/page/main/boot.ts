@@ -53,6 +53,7 @@ import { save } from '../save.ts'
 import { setSunSide } from '../sun.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
+import { furniture } from '../street-furniture.ts'
 import { SIDE, World } from '../world.ts'
 import { FINE, M, type Core } from './types.ts'
 
@@ -161,7 +162,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   const optionalQueries = new Set([
     'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
     'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
-    'world_stops', 'world_trim_edited', 'world_display_cut_tag',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at',
   ])
   const core = Object.defineProperties(
     {},
@@ -683,6 +684,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
     podium: podiumActive,
   })
+  world.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
+  furniture.onForget = (tile) => world.forgetFurniture(tile)
   // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
   const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")
