@@ -343,6 +343,17 @@ console.log('8. Stunts reset() discards active combo without banking on alive.fo
   alive.riding = null
   s.frame(1 / 60)
   ok(s.state.phase === 'idle' && s.records.totalBanked === 0, 'stunts.reset() before alive.forget() discards live combo with 0 banked')
+  alive.riding = scooter
+  for (let i = 0; i < 30; i++) s.frame(1 / 60)
+  assert.equal(s.state.phase, 'active')
+  alive.riding = makeScooter(8)
+  alive.telemetry.drifting = false
+  s.frame(1 / 60)
+  ok(s.state.phase === 'idle' && !s.records.totalBanked, 'a direct vehicle swap drops the old chain')
+  assert.ok(s.nearMiss({ kmh: 90 }))
+  alive.telemetry = null
+  s.frame(1 / 60)
+  ok(s.state.phase === 'idle' && !s.nearMiss({ kmh: 90 }), 'lost telemetry drops the combo and blocks stale near misses')
   s.destroy()
 }
 

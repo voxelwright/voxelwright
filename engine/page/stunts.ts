@@ -85,6 +85,15 @@ export type StuntFeedback = (
   meta?: { score?: number; multiplier?: number; newBest?: boolean },
 ) => void
 
+/** Page-local records hear the scorer directly, never the banner or a replayable window event. */
+export interface StreetStunts {
+  /** Consume the matching driving frame's street. An unnamed road is '', a missing frame is null. */
+  sample(): string | null
+  award(street: string, kind: StuntKind, metres: number): void
+  /** Only a clean timed bank pays out. Zero drops every pending distance. */
+  settle(score: number): void
+}
+
 export interface StuntEngine {
   step(sample: StuntSample): void
   stepIdle(dt: number, dismounted?: boolean): void
@@ -96,6 +105,7 @@ export interface StuntEngine {
   readonly state: StuntState
   readonly records: StuntRecords
   onFeedback: StuntFeedback | null
+  setStreetStunts(sink: StreetStunts | null): void
 }
 
 export interface Stunts {
@@ -120,6 +130,7 @@ const BUST_BANNER_SECONDS = 1.5
 const FADE_TAIL_SECONDS = 0.32
 const DRIFT_MIN_TIME = 0.22
 const DRIFT_MIN_POINTS = 25
+const DRIFT_MIN_KMH = 22
 const DRIFT_BREAK_GRACE = 0.18
 const AIR_MIN_TIME = 0.35
 /** How long a body with no wheel down must keep touching something before it is lying on its hull rather than scraping past it in the air (s, #333). */
@@ -220,6 +231,11 @@ export function createStuntEngine(o: {
   // Pending personal-best candidates committed when the combo banks cleanly.
   let pendingDriftM = 0
   let pendingJumpM = 0
+  let streetStunts: StreetStunts | null = null
+  let street: string | null = null
+  let driftStreet = ''
+  let moving = false
+  let streetEligible = true
 
   // Continuous drift tracking
   let driftActive = false
@@ -272,7 +288,7 @@ export function createStuntEngine(o: {
 
   const currentTotal = (): number => Math.round(currentBase() * multiplier)
 
-  const clearRun = () => {
+  const clearRun = (streetScore = 0) => {
     basePoints = 0
     multiplier = 1
     grace = 0
@@ -299,6 +315,10 @@ export function createStuntEngine(o: {
     speedTime = 0
     speedAwarded = false
     speedNext = 0
+    driftStreet = ''
+    const payout = streetEligible ? streetScore : 0
+    streetEligible = true
+    streetStunts?.settle(payout)
   }
 
   const ensureActive = (kind: StuntKind): boolean => {
@@ -321,13 +341,14 @@ export function createStuntEngine(o: {
     return bumped
   }
 
-  const awardInstant = (kind: StuntKind, stuntLabel: string, points: number) => {
+  const awardInstant = (kind: StuntKind, stuntLabel: string, points: number, metres = 0) => {
     const pts = Math.max(10, Math.round(points))
     const bumped = ensureActive(kind)
     basePoints += pts
     lastKind = kind
     label = stuntLabel
     chain.push({ kind, label: stuntLabel, points: pts })
+    streetStunts?.award(street ?? '', kind, metres)
     if (chain.length > 16) chain.shift()
     onFeedback?.(bumped ? 'tier' : 'stunt', { score: currentTotal(), multiplier })
   }
@@ -350,6 +371,7 @@ export function createStuntEngine(o: {
       chain.push({ kind: 'drift', label: dLabel, points: pts })
       if (chain.length > 16) chain.shift()
       pendingDriftM = Math.max(pendingDriftM, driftDistM)
+      streetStunts?.award(driftStreet, 'drift', driftDistM)
       grace = GRACE_SECONDS
     }
     driftActive = false
@@ -360,15 +382,15 @@ export function createStuntEngine(o: {
     driftTier = 0
   }
 
-  const bank = (): number => {
+  const bank = (timed = false): number => {
     if (phase !== 'active') return 0
     if (driftActive) commitDrift()
     const total = Math.round(basePoints * multiplier)
     const bankedMult = multiplier
     const bestDrift = pendingDriftM
     const bestJump = pendingJumpM
-    clearRun()
-    if (total <= 0) {
+    if (!Number.isSafeInteger(total) || total <= 0) {
+      clearRun()
       phase = 'idle'
       label = ''
       return 0
@@ -386,6 +408,8 @@ export function createStuntEngine(o: {
     phase = 'banked'
     bannerTimer = BANK_BANNER_SECONDS
     label = newBest ? 'NEW BEST · BANKED' : 'BANKED'
+    // Keep the existing get-out/manual payout, but it cannot short-circuit a street challenge's grace period.
+    clearRun(timed ? total : 0)
     onFeedback?.('bank', { score: total, multiplier: bankedMult, newBest })
     return total
   }
@@ -408,6 +432,9 @@ export function createStuntEngine(o: {
     if (!isDrivingNow) return false
     if (simTime - lastNearMissAt < NEARMISS_COOLDOWN) return false
     lastNearMissAt = simTime
+    // A window event's speed alone can't earn a street prize from a parked car. Traffic
+    // requires >65 km/h, so even the lower drift threshold leaves room for delayed poses.
+    if (!moving) streetEligible = false
     const detailKmh = typeof detail?.speedKmh === 'number' && Number.isFinite(detail.speedKmh)
       ? detail.speedKmh
       : typeof detail?.kmh === 'number' && Number.isFinite(detail.kmh)
@@ -424,10 +451,12 @@ export function createStuntEngine(o: {
   }
 
   const stepIdle = (dt: number, dismounted = false) => {
+    if (isDrivingNow && !dismounted) resetSession()
     isDrivingNow = false
     prevYaw = null
     prevAt = null
     lastKmh = 0
+    street = null
     if (dismounted) {
       if (phase === 'active' && currentBase() > 0) bank()
       else clearRun()
@@ -451,6 +480,10 @@ export function createStuntEngine(o: {
       stepIdle(dt, isDrivingNow)
       return
     }
+    const here = streetStunts?.sample() ?? null
+    // Crossing a street is fine. Entering/leaving the tracked driving frames breaks the chain.
+    if (isDrivingNow && (here === null) !== (street === null)) resetSession()
+    street = here
     isDrivingNow = true
     lastKmh = Math.max(0, sample.kmh)
 
@@ -464,6 +497,7 @@ export function createStuntEngine(o: {
     }
     prevAt = [sample.at[0], sample.at[1], sample.at[2]]
     const horizKmh = horizCellsPerSec * 0.36
+    moving = horizKmh >= DRIFT_MIN_KMH
 
     const yaw = Math.atan2(sample.front[0], -sample.front[2])
     const dyaw = prevYaw !== null ? wrap(yaw - prevYaw) : 0
@@ -568,7 +602,7 @@ export function createStuntEngine(o: {
               ? `Great Air ${m}m!`
               : `Airborne ${m}m`
           pendingJumpM = Math.max(pendingJumpM, landedDistM)
-          awardInstant('air', airLabel, pts)
+          awardInstant('air', airLabel, pts, landedDistM)
         } else if (up <= 0.55 && (phase === 'active' || wasShown)) {
           bust()
           return
@@ -580,8 +614,9 @@ export function createStuntEngine(o: {
     }
 
     // 3. Drift scoring (continuous speed × slip angle while grounded & sliding)
-    const driftingNow = sample.drifting && grounded && horizKmh >= 22
+    const driftingNow = sample.drifting && grounded && moving
     if (driftingNow) {
+      driftStreet = street ?? ''
       driftOffTime = 0
       driftTime += dt
       driftDistM += (horizCellsPerSec * dt) / 10
@@ -673,7 +708,7 @@ export function createStuntEngine(o: {
     if (phase === 'active') {
       if (!driftActive && !airShown && !(speedSustained && speedAwarded)) {
         grace = Math.max(0, grace - dt)
-        if (grace <= 0) bank()
+        if (grace <= 0) bank(!inAir && grounded && up > 0.65)
       }
     } else if (phase === 'banked' || phase === 'busted') {
       bannerTimer = Math.max(0, bannerTimer - dt)
@@ -685,24 +720,30 @@ export function createStuntEngine(o: {
     }
   }
 
+  function resetSession() {
+    clearRun()
+    phase = 'idle'
+    bannerTimer = 0
+    label = ''
+    lastBanked = 0
+    lastBusted = 0
+    newBest = false
+    prevYaw = null
+    prevAt = null
+    lastNearMissAt = -99
+    isDrivingNow = false
+    lastKmh = 0
+    street = null
+  }
+
   return {
     step,
     stepIdle,
     nearMiss,
     bust,
-    bank,
-    resetSession() {
-      clearRun()
-      phase = 'idle'
-      bannerTimer = 0
-      label = ''
-      lastBanked = 0
-      lastBusted = 0
-      newBest = false
-      prevYaw = null
-      prevAt = null
-      lastNearMissAt = -99
-    },
+    bank: () => bank(),
+    resetSession,
+    setStreetStunts(sink) { resetSession(); streetStunts = sink },
     get phase() { return phase },
     get records() { return { ...records } },
     get onFeedback() { return onFeedback },
@@ -954,13 +995,18 @@ export function stunts(o: {
         return
       }
       if (riding.id !== wasRidingId) {
+        if (wasRidingId !== 0) core.resetSession()
         wasRidingId = riding.id
         // Snapshot existing impacts on mount so pre-mount collisions never bust a fresh run.
         lastStruck = o.alive.struck[o.alive.struck.length - 1] ?? null
       }
       const tel = o.alive.telemetry
       const at = o.alive.where(riding)
-      if (!tel || !at) return
+      if (!tel || !at) {
+        core.resetSession()
+        render()
+        return
+      }
       const feet = riding.state ? riding.state.feet : riding.motor.feet.length
       const touches = riding.state ? riding.state.touches : 0
       if (bannerFadeLeft > 0) bannerFadeLeft = Math.max(0, bannerFadeLeft - dt)
