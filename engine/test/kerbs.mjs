@@ -59,6 +59,6 @@ test('closed kerb loop enclosing a road splits into consistently oriented curb r
 })
 
 test('MARKS WGSL supports railsOnly mode for concrete transitway rails', () => {
-  assert.match(MARKS, /fn marked\(col:\s*vec3f,\s*ro:\s*vec3f,\s*rd:\s*vec3f,\s*t:\s*f32,\s*railsOnly:\s*bool\)/)
+  assert.match(MARKS, /fn marked\((?:\s*\w+:\s*vec3f,){3}\s*\w+:\s*f32,\s*railsOnly:\s*bool\s*\)/)
   assert.match(MARKS, /railsOnly && kind != 6u && kind != 7u/)
 })

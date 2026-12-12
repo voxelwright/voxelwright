@@ -57,7 +57,7 @@ export interface PlayerSirenInfo {
 
 export interface LivingWiringDeps {
   readonly query: URLSearchParams
-  readonly core: Pick<Core, 'world_kind' | 'ground_at' | 'top_at' | 'world_under'>
+  readonly core: Pick<Core, 'world_kind' | 'ground_at' | 'top_at' | 'world_under' | 'world_road_top'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly far: Link | null
   readonly controls: Input
@@ -187,7 +187,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     const ix = Math.floor(x), iz = Math.floor(z), iy = Math.floor(y)
     if (core.world_under) {
       const hit = core.world_under(ix, iy, iz, 40)
-      if (hit !== -2147483648) return hit
+      if (hit !== -2147483648) return core.world_road_top?.(x, z, hit) ?? hit
       return core.ground_at(Math.round(x), Math.round(z))
     }
     for (let at = iy, end = at - 40; at > end; at--) if (core.world_kind(ix, at, iz)) return at + 1

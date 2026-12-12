@@ -1019,13 +1019,39 @@ pub extern "C" fn bay_begin() {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Takes the road's marks from the street graph in the room (`bay_room`; bay.rs `marks`): every core of a world is told
+/// Null on invalid size or allocation failure. The caller may retry with coverage alone.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_marks_room(bytes: usize) -> *mut u8 {
+    bay::marks_room(bytes)
+}
+
+/// Takes the road's marks from the street graph in the room (`bay_marks_room`; bay.rs `marks`): every core of a world is told
 /// the same before its sectors are made. Returns how many segments it holds, or -1 where the bytes are not marks.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_marks() -> i32 {
     let n = bay::marks();
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
     n
+}
+
+/// The local road survey for the primary visibility pass (#1406).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_road_field(x: i32, z: i32) -> *const f32 {
+    bay::road::field(x, z)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_road_epoch() -> u32 { bay::pack_gen() }
+
+/// Refine an existing height query for a shoe or a drawn tyre. A live
+/// material check rejects edits even when the new floor has the old height.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
+    if !bay::on() || top == i32::MIN { return top as f32; }
+    let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+    let Some(h) = bay::road::height([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
+    let mat = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
+    if mat == kinds::ASPHALT { h } else { top as f32 }
 }
 
 /// Takes surveyed kerb polylines from the street graph in the room (`bay_room`; bay.rs `kerbs`): every core of a world
