@@ -77,6 +77,7 @@ export const RULES = [
   [/^engine\/serve\.mjs$/, 'page server and websocket bridge', ['pillars-live', 'about', 'host-env', 'host-timing', 'realms', 'arrival', 'server-security', 'studio', 'telemetry', 'shared', 'plugins', 'plugged', 'swap', 'portal', 'blocks', 'vehicle-damage-snapshot']],
   [/^engine\/about\.mjs$/, 'server status and metadata', ['about', 'server-security']],
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
+  [/^engine\/bay\/entrance_check\.mjs$/, 'entrance preservation across two near-tile bakes', ['entrance-check']],
   [/^engine\/bay\/junction_graph\.py$/, 'the junction graph races route on, folded by the SF build', ['junction-graph', 'street-macro', 'sf-junctions']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
