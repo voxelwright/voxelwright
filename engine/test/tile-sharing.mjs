@@ -89,7 +89,9 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   await bay.preloadGround(next, [])
   await assert.rejects(bay.preloadGround(next, [[2600, 5100, 2620, 5120]]), /terrain preload failed/)
   bay.dropped(next)
+  const before = (await bay.memory()).page
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
+  assert.equal((await bay.memory()).page, before, 'a rejected survey does not retain its candidate core')
 }
 let requests = 0, available = false
 const extraRequests = new Map()

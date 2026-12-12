@@ -25,7 +25,17 @@ impl StreetFace {
         // Include the 13.8-cell valance and both canvas returns.
         let reach = if self.form == 0.0 && self.canopy > 0.0 { 14.0 } else { 12.0 };
         let apron = if self.form == 11.0 { (self.canopy as i32).max(9) } else { 1 };
-        self.bounds(x, z, reach, self.ground as i32 - apron, (self.ground + self.height) as i32 + 1)
+        // The portal cap projects 3.65 cells past each jamb and 2.55
+        // above the transom. edited_box includes the last touched cell.
+        let mut face = *self;
+        let cap = if self.form == 17.0 {
+            face.width += 2.0 * 3.65;
+            2.55
+        } else {
+            1.0
+        };
+        let top = (self.ground + self.height + cap).floor() as i32;
+        face.bounds(x, z, reach, self.ground as i32 - apron, top)
     }
 
     fn bounds(&self, x: i32, z: i32, reach: f32, bottom: i32, top: i32) -> ([i32; 3], [i32; 3]) {

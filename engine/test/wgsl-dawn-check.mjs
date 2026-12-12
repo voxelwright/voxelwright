@@ -284,7 +284,7 @@ try {
       const eye = [664000.03, 0, 520000]
       // Aim above the bottles (local y = 23). Straddle the room corner by
       // a quarter cell to clear the vertex depth bias without crossing a shelf.
-      async function sample(material, sunZ = -1, slope = 0) {
+      async function sample(material, sunZ = -1, slope = 0, wall = 0) {
         const k = 1 / Math.hypot(slope, 1)
         const view = { eye, forward: [k*slope, 0, k], right: [k, 0, -k*slope], up: [0, 1, 0], tanHalf: 0.5 }
         signs.sync([], { originX: 664000, originZ: 520000, data: new Float32Array([
@@ -295,7 +295,7 @@ try {
         const encoder = device.createCommandEncoder()
         const pass = encoder.beginRenderPass({
           colorAttachments: [colour, velocity].map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
-          depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+          depthStencilAttachment: { view: depth.createView(), depthClearValue: wall ? 100000 / 99999 * (1 - 1 / (wall * march.fineScale)) : 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
         })
         signs.record(pass)
         pass.end()
@@ -309,6 +309,13 @@ try {
         return pixel
       }
       const trim = await sample(15), back = await sample(15, 1), fascia = await sample(3)
+      // Seed the march depth buffer with opaque walls on either side of the 10 m rail.
+      const occlusion = []
+      for (const scale of [1, 2, 4]) {
+        march.fineScale = scale
+        occlusion.push([await sample(15, -1, 0, 90), await sample(15, -1, 0, 110)])
+      }
+      march.fineScale = 1
       const room = await sample(1, -1, 20.1 / 27.25), side = await sample(1, -1, 20.1 / 26.75)
       // Swap in a red aerial volume after the first draw. A stale bind
       // group or a pass that skips aerial perspective leaves the trim grey.
@@ -442,7 +449,7 @@ try {
         device.queue.writeBuffer = write
         painter.paint = paint
       }
-      return { trim, back, room, side, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+      return { trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
@@ -458,6 +465,8 @@ try {
   check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'Only parallax glass rejects history with half-float (2, 2)')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
+  check(street.occlusion.every(([near, far]) => near.rgb.every(c => c === 0) && same(far, trim)),
+    'A 9 m wall hides a 10 m rail while an 11 m wall leaves it visible at all three scales')
   check(same(street.shade, trim) && same(street.fineShade, trim), 'A building shades fitted trim in world and fine cells')
   check(same(street.fascia, street.shadedFascia) && !same(street.fascia, street.clearFascia), 'A shaded shop fascia keeps only its ambient light')
   check([street.missing, street.disabled, street.clear].every(p => same(p, lit)), 'Missing, disabled and unobstructed sun tiles leave the facade lit')

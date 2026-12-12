@@ -1082,6 +1082,162 @@ await check('D16: a core swap keeps fitted walls hidden until the old sectors le
   })
 })
 
+await check('D16: a realm reload retries missing tiles and a newer reload cancels the wait', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    const initial = await open('/page/core.wasm')
+    let main = initial, ready = false
+    const pose = { x: 10, z: 20 }, samples = [], published = [], reports = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core, x) {
+        samples.push(x)
+        // A teleport while the old target finishes must move the preload too.
+        if (samples.length === 2) pose.x = 4011
+        return ready
+      },
+      world: { options: {}, done: () => [], recore: url => published.push(url.split('=')[1]) },
+      setRecoreState() {}, getShadow: () => null, pose,
+    }, true)
+    const stream = new AbortController()
+    const far = { base: '/world', streamSignal: stream.signal, async fetch(path, init) {
+      const { receipt, state } = JSON.parse(init.body)
+      reports.push([path, receipt, state])
+      return new Response()
+    } }
+    const status = plugins(far, recore)
+    const send = core => far.onplugged({ core, receipt: core })
+    const wait = async n => {
+      const until = Date.now() + 3000
+      while (reports.length < n && Date.now() < until) await new Promise(f => setTimeout(f, 10))
+      if (reports.length < n) throw new Error('missing page report ' + n + ' ' + JSON.stringify(status.errors))
+    }
+    send('aa')
+    await wait(1)
+    const held = main === initial && !published.length
+    pose.x = 11
+    ready = true
+    await wait(2)
+    ready = false
+    send('bb')
+    await wait(3)
+    ready = true
+    send('cc')
+    await wait(4)
+    ready = false
+    send('dd')
+    await wait(5)
+    stream.abort()
+    ready = true
+    await new Promise(f => setTimeout(f, 550))
+    console.log(JSON.stringify({ held, samples, published, reports, errors: status.errors,
+      released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { held: true, samples: [100,110,40110,40110,40110,40110], published: ['aa','cc'], errors: {}, released: true,
+    reports: [['/world/core','aa','retrying'], ['/world/core','aa','applied'], ['/world/core','bb','retrying'], ['/world/core','cc','applied'], ['/world/core','dd','retrying']] })
+})
+
+await check('D16: a page starting up takes only the latest notification and reports a rejected build', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const frame = (kind, core) => {
+      const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+      const header = Buffer.alloc(12)
+      header.writeUInt32LE(kind)
+      header.writeUInt32LE(data.length, 8)
+      return Buffer.concat([header, data])
+    }
+    const stream = Buffer.concat([frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
+    const reports = [], loads = []
+    let reader, lastRequest
+    globalThis.fetch = async (path, init) => {
+      if (!init.body) return new Response(new ReadableStream({ start(c) { reader = c; c.enqueue(stream) } }))
+      reports.push([path, JSON.parse(init.body)])
+      lastRequest = init.signal
+      if (reports.length !== 2 && reports.length < 5) throw new Error('lost rejection')
+      return new Response()
+    }
+    const far = link('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve))
+    const status = plugins(far, async url => { loads.push(url); throw new Error('bad module') })
+    const listener = far.onplugged
+    far.onplugged = listener
+    await new Promise(resolve => setTimeout(resolve, 900))
+    const error = status.errors['the core']
+    reader.enqueue(frame(PLUGGED, 'cc'))
+    await new Promise(resolve => setImmediate(resolve))
+    reader.close()
+    await new Promise(resolve => setTimeout(resolve, 650))
+    console.log(JSON.stringify({ loads, reports, error, aborted: lastRequest.aborted }))
+  `)
+  assert.deepEqual(result, { loads: ['/page/core.wasm?v=bb', '/page/core.wasm?v=cc'], error: 'Error: bad module', aborted: true,
+    reports: ['bb', 'bb', 'cc'].map(receipt => ['/realm/hill/world/core', { receipt, state: 'failed' }]) })
+})
+
+await check('D16: leaving and returning cannot publish the previous stream’s in-flight core', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let builds = ['aa'], reads = 0, installs = 0
+    const reports = [], loads = []
+    globalThis.fetch = async (path, init) => {
+      if (!init) return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      if (init.body) { reports.push(JSON.parse(init.body).receipt); return new Response() }
+      return new Response(new ReadableStream({ start(c) {
+        for (const core of [null, ...builds]) {
+          const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+          const h = Buffer.alloc(12)
+          h.writeUInt32LE(core ? PLUGGED : NOW)
+          h.writeUInt32LE(data.length, 8)
+          c.enqueue(Buffer.concat([h, data]))
+        }
+      } }))
+    }
+    let main = await open('/page/core.wasm')
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain() { waiting.resolve(); return resume.promise },
+      world: { options: {}, done() { reads++; return [] }, recore() { installs++ } },
+    }, true)
+    const far = link('/world')
+    plugins(far, (url, ...args) => { loads.push(url.split('=')[1]); return recore(url, ...args) })
+    await waiting.promise
+    builds = []
+    await far.ready('/realm/hill/world')
+    far.go(() => {})
+    await far.ready('/world')
+    far.go(() => {})
+    resume.resolve(true)
+    await new Promise(resolve => setImmediate(resolve))
+    const stale = { reads, installs, reports: reports.length, released: (await memory()).page === main.memory.buffer.byteLength }
+    builds = ['bb', 'cc']
+    await far.ready('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve)) // both notifications are buffered before the crossing
+    far.go(() => {})
+    await new Promise(resolve => setTimeout(resolve, 250))
+    console.log(JSON.stringify({ stale, loads, reports, installs }))
+  `)
+  assert.deepEqual(result, { stale: { reads: 0, installs: 0, reports: 0, released: true }, loads: ['aa', 'cc'], reports: ['cc'], installs: 1 })
+})
+
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.
 
 // ── D18: World backs off deterministic { failed } columns with a cap while neighbors stream ───

@@ -29,6 +29,10 @@ const repo = resolve(here, '..')
 const args = process.argv.slice(2)
 const many = (name) => args.flatMap((a, i) => (a === name && args[i + 1] ? [args[i + 1]] : []))
 const arg = (name, fallback) => many(name)[0] ?? fallback
+const captureFlags = ['--front', '--grant', '--night-shop']
+function missingCapture(argv) {
+  return argv.find((flag, i) => captureFlags.includes(flag) && (!argv[i + 1] || argv[i + 1].startsWith('--')))
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The plates and what they measure.
@@ -370,6 +374,11 @@ function plates(dir) {
 
 function selfCheck() {
   const fails = []
+  for (const flag of captureFlags) {
+    if (!missingCapture([flag]) || !missingCapture([flag, '--tiles']) || missingCapture([flag, 'street.png'])) {
+      fails.push(`${flag} must require an image path`)
+    }
+  }
   const swatch = (rgb) => ({ w: 4, h: 4, ch: 3, data: Uint8Array.from({ length: 48 }, (_, i) => Math.round(rgb[i % 3] * 255)) })
   const kindOf = (rgb) => classify(boxMedian(swatch(rgb), [0, 0, 4, 4])).kind
   for (const [rgb, want] of [[[0.8, 0.8, 0.79], 'grey'], [[0.93, 0.88, 0.76], 'cream'], [[0.85, 0.55, 0.7], 'colour'], [[0.3, 0.3, 0.8], 'colour'], [[0.85, 0.85, 0.45], 'colour']]) {
@@ -653,6 +662,8 @@ async function check() {
   return { fails, notes }
 }
 
+const missing = missingCapture(args)
+if (missing) throw Error(`${missing} requires a PNG path`)
 if (args.includes('--self-check')) selfCheck()
 else if (many('--front').length) checkDisplay(arg('--front'))
 else if (many('--grant').length) checkGrant(arg('--grant'))

@@ -12,7 +12,7 @@ import {
   near,
   need,
   ON as BAY_ON,
-  open,
+  openPageCore,
   setBudgetTier,
   setTaken,
   setTileArrived,
@@ -329,7 +329,7 @@ export async function openGpuAndCore(): Promise<{ gpu: Gpu; innerInit: Core }> {
   // Defer awaiting kerbs.bin + bridges.bin so GPU pipelines, worker spin-up, and initial tiles overlap survey downloads.
   const [gpu, innerInit] = await Promise.all([
     openGpu(),
-    open<Core>(new URL('../core.wasm', import.meta.url).href, { deferSurvey: true }),
+    openPageCore<Core>(new URL('../core.wasm', import.meta.url).href),
   ])
   useFineCore(innerInit)
   return { gpu, innerInit }

@@ -175,7 +175,13 @@ A folder name must match `NAME`: a lower-case letter or digit, then up to 23 mor
 
 No request, rule, model reply or typed text can become a plugin. Plugin code comes only from the checkout the server runs.
 
-The core is swapped the same way: build it with `npm --prefix engine run core`, then `POST /core/look`. See [the core](/engine-core#check-a-change).
+Build [the core](/engine-core#check-a-change) with `npm --prefix engine run core`, then send `POST /core/look`. Check `worlds[].error` first. If any realm failed, `changed` stays false and the server keeps its previous build identifier. Repeating the request with the new file still on disk retries every awake realm, including ones that already succeeded. After a successful server-wide update, repeating the request with the file unchanged returns fresh `pages` counts without another swap.
+
+At startup and on each look the server hashes one copy of the file with SHA-256. A waking realm waits for a rollout in progress and starts from the last build accepted across the server. Every awake realm records its build, even before its first swap. On rollback the server checks each record before deciding the file is unchanged.
+
+A shared page gets its realm’s build hash in the HTML and fetches that version for itself and its workers. The server retains the last server-wide build and the builds still running in awake realms. A retired URL returns HTTP 410. If the build disappears during startup, the page asks the realm for its current hash and tries the new version once. The stream announces the running build on join and on each successful swap. When a portal opens, the destination buffers its latest announcement until the player crosses. A page already running that build confirms it without reinstalling it.
+
+Each count covers live streams that received the latest notification. A silent reader stays `unconfirmed`. A streaming page missing nearby tiles reports `retrying` and keeps the previous core active. It tries again at the player’s current position after half a second, doubling the delay up to 15 seconds. A newer reload cancels the wait. A page reports `failed` if it rejects the build, or `applied` when it installs the new core and tells its workers. Rebuilding the visible sectors can take longer. Reports use a receipt unique to the stream and build, so a late reply cannot confirm another update. After a network failure or a temporary server error, the page resends the same report without reinstalling the core. A new result or notification supersedes any pending retry. Closing the stream or leaving the realm cancels pending reports and prevents any unfinished installation from replaying edits or replacing the core. Returning to the same address opens a new stream.
 
 ## Check a change
 
@@ -186,6 +192,8 @@ node test/plugged.mjs           # every plugin's check; a world side with no che
 node test/rules.mjs             # rules run, change while running, survive a restart, stay in their box
 node test/rulewrite.mjs         # a rule written from words, with kept replies and no model
 node test/realms.mjs            # realms start, rest, survive a restart and stay apart
+node test/swap.mjs              # check startup, rollback and one install across three report attempts
+node test/frame-worker-fixes.mjs # retry missing tiles and supersede a pending reload
 node test/whole.mjs             # every event and want is still in the guide
 node test/ai-statetree.mjs      # StateTree, Smart Objects, affordances, stimulus bus and upgraded sight
 node test/world-living-city.mjs # live serve.mjs + world.mjs living-city API, blasts, social barks and rule wants

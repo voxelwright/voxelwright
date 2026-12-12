@@ -45,7 +45,7 @@ export interface Offer { rule: string; id: string; word: string; hold: boolean; 
 /** Something a rule shows people (rules/hands.mjs): a line, meters (how full, 0 to 1), a score, picks to choose from, and who it is for (null: everyone). All of it is text a rule wrote: to be put as text. */
 export interface Shown { rule: string; id: string; line: string; meters: { label: string; full: number; colour: string }[]; score: { label: string; value: string } | null; choice: { id: string; word: string }[] | null; to: string[] | null }
 /** What the world says of the engine's plugins (serve.mjs, frame 11): the page sides there are, or something for one of them. */
-export type Plugged = { list: { name: string; v: string }[] } | { plugin: string; state: unknown } | { plugin: string; once: unknown } | { plugin: string; gone: true } | { core: string }
+export type Plugged = { list: { name: string; v: string }[] } | { plugin: string; state: unknown } | { plugin: string; once: unknown } | { plugin: string; gone: true } | { core: string; receipt?: string }
 /** Something a world made ready has said: an ask as it was done, the core's words, or where someone there is. */
 export interface Held { echo?: Echo; words?: Uint32Array<ArrayBuffer>; here?: Someone }
 export const PILLAR = 15
@@ -135,6 +135,8 @@ export interface Link {
   readonly me: string
   /** Where the world this line is to is kept: `/world` is home, `/realm/<id>/world` another realm. */
   readonly base: string
+  /** Expires on disconnect or departure, even when the next stream has the same address. */
+  readonly streamSignal: AbortSignal
   /** What the realm says of itself, as far as has been read. */
   readonly realm: Realm
   /** The realm's record: once when all that was kept has been read, and again whenever someone changes it. */
@@ -195,11 +197,12 @@ export function link(base = '/world', via: Via | null = null): Link {
   /** What was said of plugins, as last said: the list (under '') and each one's state. For whoever listens later, and to be taken back when this world is left. */
   const plugs = new Map<string, Plugged>()
   let plugged: ((m: Plugged) => void) | null = null
+  let pendingCore: Plugged | undefined
   /** What this realm says of itself, and what of this world must be said to be gone when it is left: who is there, which things live. */
   let realm: Realm = { name: '', about: '' }
   const there = new Map<string, Someone>(), alive = new Set<string>()
   /** The stream being read, and one made ready beside it: what it has said so far, and whether all that was kept has come. */
-  interface Line { base: string; stop: AbortController; held: { kind: number; data: unknown }[] | null; realm: Realm; whole: boolean }
+  interface Line { core?: Plugged; base: string; stop: AbortController; held: { kind: number; data: unknown }[] | null; realm: Realm; whole: boolean }
   let line: Line, next: Line | null = null
   /** What the one made ready is, once all that was kept of it has been read. */
   let nextIs: Promise<Realm> | null = null
@@ -215,10 +218,16 @@ export function link(base = '/world', via: Via | null = null): Link {
     },
     onmessage: null, onerror: null, onecho: null, onhere: null, onsaid: null, onliving: null, onbodies: null, onblow: null, onrealm: null,
     get base() { return base },
+    get streamSignal() { return line.stop.signal },
     ready: () => Promise.reject(new Error('not yet')), go: () => false, held: () => [], onheld: null, release: () => {},
     get realm() { return realm },
     get onplugged() { return plugged },
-    set onplugged(f: ((m: Plugged) => void) | null) { plugged = f; if (f) for (const m of plugs.values()) f(m) },
+    set onplugged(f: ((m: Plugged) => void) | null) {
+      plugged = f
+      if (!f) return
+      for (const m of plugs.values()) f(m)
+      if (pendingCore) { if (!line.stop.signal.aborted) f(pendingCore); pendingCore = undefined }
+    },
     get onshown() { return sees },
     set onshown(f: ((shown: Shown[]) => void) | null) { sees = f; f?.(shown) },
     pick(rule, id, pick) { void fetch(`${base}/pick`, { method: 'POST', body: JSON.stringify({ by: self.me, rule, id, pick }) }).catch(() => {}) },
@@ -285,7 +294,15 @@ export function link(base = '/world', via: Via | null = null): Link {
     else if (kind === OFFERS) { offers = data as Offer[]; self.onoffers?.(offers) }
     else if (kind === BLOW) { const blow = data as Parameters<NonNullable<Link['onblow']>>[0]; if (blow.by === self.me) self.onblow?.(blow) }
     else if (kind === BODIES) self.onbodies?.(data as Parameters<NonNullable<Link['onbodies']>>[0])
-    else if (kind === PLUGGED) { const m = data as Plugged; if ('list' in m) plugs.set('', m); else if ('state' in m) plugs.set(m.plugin, m); else if ('gone' in m) plugs.delete(m.plugin); else if (!live) return; plugged?.(m) }
+    else if (kind === PLUGGED) {
+      const m = data as Plugged
+      if ('list' in m) plugs.set('', m)
+      else if ('state' in m) plugs.set(m.plugin, m)
+      else if ('gone' in m) plugs.delete(m.plugin)
+      else if (!live) return
+      else if ('core' in m && !plugged) pendingCore = m
+      plugged?.(m)
+    }
     else if (kind === LIVING) { const l = data as { thing: string; body: number }; if (l.body) alive.add(l.thing); else alive.delete(l.thing); self.onliving?.(l) }
     else if (kind === HERE) { const who = data as Someone; if (who.by === self.me) return; if (who.gone) there.delete(who.by); else there.set(who.by, who); self.onhere?.(who) }
     else if (kind === LOG || kind === STATE) {
@@ -335,7 +352,13 @@ export function link(base = '/world', via: Via | null = null): Link {
             const previous = l.held.findIndex(h => h.kind === PILLAR)
             if (previous >= 0) l.held.splice(previous, 1)
           }
-          if (kind === PLUGGED && ('once' in (data as Plugged) || 'core' in (data as Plugged))) continue
+          if (kind === PLUGGED) {
+            const m = data as Plugged
+            if ('once' in m) continue
+            // A doorway may stay open across several builds. Install only
+            // the last one, once the destination's history has been replayed.
+            if ('core' in m) { l.core = m; continue }
+          }
           if (kind === STATE || kind === HERE) { if (l.whole) { const last = l.held.findLastIndex((h) => h.kind === kind && (kind === STATE || (h.data as Someone).by === (data as Someone).by)); if (last >= 0) l.held.splice(last, 1) } else continue }
           if (kind === ECHO && (data as Echo).realm) l.realm = changed(l.realm, (data as Echo).realm!)
           l.held.push({ kind, data })
@@ -360,7 +383,7 @@ export function link(base = '/world', via: Via | null = null): Link {
   line = open(base)
   self.ready = (at) => {
     // Asked again for the one already held, it is the one held: nothing it has said since is lost.
-    if (next && next.base === at && nextIs) return nextIs.then(() => next?.base === at ? next.realm : self.ready(at))
+    if (next && !next.stop.signal.aborted && next.base === at && nextIs) return nextIs.then(() => next?.base === at ? next.realm : self.ready(at))
     next?.stop.abort()
     return nextIs = new Promise((resolve) => { next = open(at, (l) => resolve(l.realm)) })
   }
@@ -388,10 +411,12 @@ export function link(base = '/world', via: Via | null = null): Link {
     self.onbodies?.({ clock: { rate: 1, spare: [] }, can: {}, figure: {}, seat: {} })
     for (const name of plugs.keys()) if (name) plugged?.({ plugin: name, gone: true })
     plugs.clear()
+    pendingCore = undefined
     // All that was held, in order: what came before "now" is what was done before this page joined.
     const held = to.held
     to.held = null
     for (const h of held) say(h.kind, h.data)
+    if (to.core) say(PLUGGED, to.core)
     return true
   }
   return self

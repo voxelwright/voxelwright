@@ -5,7 +5,7 @@ import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
-import { compileCore, dropped, open, STREAM } from '../bay.ts'
+import { bootCoreURL, compileCore, dropped, open, STREAM } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools, ToolName } from '../combat-tools.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../crash-field.ts'
@@ -310,17 +310,24 @@ export interface ToolsApiController {
 
 /** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
 export function createRecore(deps: Pick<ToolsApiDeps,
-  'getInner' | 'swapInner' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
+  'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
 >, stream = STREAM) {
   const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
     setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
-  let latest = 0
-  return async (url: string) => {
+  let latest = 0, installed = bootCoreURL
+  let wake: (() => void) | undefined
+  return async (url: string, onRetry?: () => void, signal?: AbortSignal) => {
+    signal?.throwIfAborted()
     const began = performance.now(), request = ++latest
+    wake?.()
     const checkCurrent = () => {
+      signal?.throwIfAborted()
       if (request !== latest) throw new Error('Core reload superseded')
     }
+    // A matching join notification confirms boot without remaking the world.
+    // Manual reloads and recovery from a failed worker still replace the core.
+    if (signal && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
     const mod = await compileCore(url)
     checkCurrent()
     const next = await open<Core>(url, { module: mod })
@@ -328,13 +335,43 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       checkCurrent()
       applyMainBudget(next)
       if (stream) {
-        const ahead = getAhead()
-        const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)
-        const ready = await nearMain(next, bx, bz)
-        checkCurrent()
-        if (!ready) throw new Error('Core reload could not load nearby tiles')
+        // Only realm notifications retry. Reuse the unpublished core and follow
+        // the player, who can keep moving on the old build during a tile outage.
+        const target = () => {
+          const ahead = getAhead()
+          return [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)]
+        }
+        let delay = 500
+        for (;;) {
+          const [bx, bz] = target()
+          const ready = await nearMain(next, bx, bz)
+          checkCurrent()
+          if (ready) {
+            // The previous core fielded any movement while these tiles loaded.
+            const [x, z] = target()
+            if (x === bx && z === bz) break
+            continue
+          }
+          if (!onRetry) throw new Error('Core reload could not load nearby tiles')
+          if (delay === 500) onRetry()
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(finish, delay)
+            function finish() {
+              clearTimeout(timer)
+              signal?.removeEventListener('abort', finish)
+              wake = undefined
+              resolve()
+            }
+            wake = finish
+            signal?.addEventListener('abort', finish, { once: true })
+            if (signal?.aborted) finish()
+          })
+          checkCurrent()
+          delay = Math.min(15_000, delay * 2)
+        }
       }
       // The live core kept receiving edits while this one was loading.
+      checkCurrent()
       if (getPodiumActive()) next.world_podium?.(1)
       if (world.options.bricks) next.fine_cells(1)
       for (const edit of world.done()) writeWorldEdit(next, edit)
@@ -367,6 +404,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
       if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
     }
+    installed = url
     return performance.now() - began
   }
 }
@@ -1018,7 +1056,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   Object.assign(engineObj, { draws: pluginDraws })
   if (far) {
     const { plugins } = await import('../plugins.ts')
-    Object.assign(engineObj, { plugins: plugins(far) })
+    Object.assign(engineObj, { plugins: plugins(far, recore) })
   }
   // People (#218): which residents a rule of the world has taken off their rounds.
   Object.assign(engineObj, { takenOff })

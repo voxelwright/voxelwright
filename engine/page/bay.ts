@@ -25,7 +25,7 @@ export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
  * digest, sf/release.md), where the page reads its pointer, and where one arrives; or `release: null`, the generated
  * town. Its process (world.mjs) holds the same tiles as every core of a page in it, from the same pin.
  */
-export interface Ground { release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
+export interface Ground { core?: string; release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
 /**
  * The ground of the world this page is a view of (`?shared=1`, `?realm=`): written into the page by the server that
  * keeps it, read before anything is made, so that the page draws the world its process walks in. Null where the
@@ -1892,6 +1892,30 @@ export function compileCore(url: string): Promise<WebAssembly.Module> {
   return p
 }
 
+/** The exact module used for a shared page and its initial workers. The stream
+ * confirms this snapshot on join, or advertises a newer one if a swap raced boot. */
+export let bootCoreURL: string | undefined
+export async function openPageCore<T>(stock: string): Promise<T> {
+  if (!WORLD?.core) return open<T>(stock, { deferSurvey: true })
+  let url = `/page/core.wasm?v=${WORLD.core}`
+  try {
+    await compileCore(url)
+  } catch (err) {
+    // The server can retire the build between serving the HTML and the Wasm.
+    // Refresh the pin once, never falling through to the next file on disk.
+    const realm = query.get('realm')
+    const base = realm === null ? '/world' : `/realm/${encodeURIComponent(realm)}/world`
+    const response = await fetch(`${base}/ground`)
+    if (!response.ok) throw err
+    const { core } = await response.json() as Ground
+    if (!core || core === WORLD.core || !/^[0-9a-f]{64}$/.test(core)) throw err
+    url = `/page/core.wasm?v=${core}`
+  }
+  const instance = await open<T>(url, { deferSurvey: true })
+  bootCoreURL = url
+  return instance
+}
+
 /** Returns the cached compiled `WebAssembly.Module` promise for `url` (or the default core), if any. */
 export const compiledCore = (url?: string): Promise<WebAssembly.Module> | null =>
   url ? (compiledModules.get(url) ?? null) : defaultCoreModule
@@ -2063,9 +2087,21 @@ function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer |
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
-export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean; roadMarks?: Uint8Array }): Promise<T> {
+export async function prepare<T>(instance: object, opts?: PrepareOptions): Promise<T> {
   const core = instance as Core
   opened.push(core)
+  try {
+    await prepareRegistered(core, opts)
+    return instance as T
+  } catch (err) {
+    dropped(core)
+    throw err
+  }
+}
+
+type PrepareOptions = { deferSurvey?: boolean; roadMarks?: Uint8Array }
+
+async function prepareRegistered(core: Core, opts?: PrepareOptions) {
   if (STREAM) core.bay_begin()
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
@@ -2100,7 +2136,6 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
     applySurvey(core, kerbs, bridges)
   }
   for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
-  return core as unknown as T
 }
 
 const fromBase64 = (b64: string): ArrayBuffer => {

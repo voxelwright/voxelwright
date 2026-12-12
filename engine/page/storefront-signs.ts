@@ -171,7 +171,8 @@ const FAR = 100000.0;
   let clip = vec4f(
     dot(p, u.right) / (u.tanHalf * u.aspect),
     dot(p, u.up) / u.tanHalf,
-    FAR / (FAR - NEAR) * (d - NEAR),
+    // Keep w in world cells for reprojection. The march encodes depth at d * fineScale.
+    FAR / (FAR - NEAR) * (d - NEAR / u.fineScale),
     d,
   );
   out.curClip = clip;

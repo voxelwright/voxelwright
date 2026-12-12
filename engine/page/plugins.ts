@@ -50,7 +50,7 @@ export function passes(): Passes {
   }
 }
 
-export function plugins(far: Link): Plugins {
+export function plugins(far: Link, recore: (url: string, onRetry: () => void, signal: AbortSignal) => Promise<number>): Plugins {
   /** By name: the version wanted, the module's answer once it is in, and what it was last told is so. */
   const all = new Map<string, { v: string; api: PagePlugin | null; state?: unknown; coming: Promise<void> }>()
   const took: Record<string, number> = {}, errors: Record<string, string> = {}
@@ -75,9 +75,60 @@ export function plugins(far: Link): Plugins {
       } catch (e) { errors[name] = String(e); console.warn(`plugin ${name} did not load: ${e}`) }
     })
   }
+  let pending: AbortController | undefined
   far.onplugged = (m: Plugged) => {
-    // The core was built again and the world's process has taken it: this page takes it too (main.ts `recore`).
-    if ('core' in m) { if (/^[0-9a-f]+$/.test(m.core)) void (globalThis as unknown as { engine: { recore(url: string): Promise<number> } }).engine.recore(`/page/core.wasm?v=${m.core}`).then((ms) => { took['the core'] = ms }, (e) => { errors['the core'] = String(e) }); return }
+    // A join or a live update announces the build running in this realm.
+    if ('core' in m) {
+      if (!/^[0-9a-f]+$/.test(m.core) || far.streamSignal.aborted) return
+      pending?.abort()
+      pending = new AbortController()
+      const signal = AbortSignal.any([far.streamSignal, pending.signal])
+      const clear = () => {
+        delete took['the core']
+        delete errors['the core']
+      }
+      clear()
+      signal.addEventListener('abort', clear, { once: true })
+      const base = far.base
+      let reporting: AbortController | undefined
+      const report = async (state: 'retrying' | 'applied' | 'failed') => {
+        if (!m.receipt || signal.aborted) return
+        reporting?.abort()
+        reporting = new AbortController()
+        const stop = AbortSignal.any([signal, reporting.signal])
+        // Retry delivery of this result only while its stream and receipt
+        // still own it. A lost response never triggers another installation.
+        const body = JSON.stringify({ receipt: m.receipt, state })
+        for (let delay = 500; !stop.aborted; delay = Math.min(15_000, delay * 2)) {
+          try {
+            const res = await far.fetch(`${base}/core`, { method: 'POST', body,
+              signal: AbortSignal.any([stop, AbortSignal.timeout(10_000)]) })
+            if (res.ok || (res.status < 500 && res.status !== 408 && res.status !== 429)) return
+          } catch { /* Try again while this stream still wants the same result. */ }
+          if (stop.aborted) return
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(finish, delay)
+            function finish() { clearTimeout(timer); stop.removeEventListener('abort', finish); resolve() }
+            stop.addEventListener('abort', finish, { once: true })
+          })
+        }
+      }
+      void recore(`/page/core.wasm?v=${m.core}`, () => {
+        if (signal.aborted) return
+        errors['the core'] = 'Waiting for nearby tiles'
+        void report('retrying')
+      }, signal).then(ms => {
+        if (signal.aborted) return
+        delete errors['the core']
+        took['the core'] = ms
+        void report('applied')
+      }, err => {
+        if (signal.aborted) return
+        errors['the core'] = String(err)
+        void report('failed')
+      })
+      return
+    }
     if ('list' in m) {
       for (const name of [...all.keys()]) if (!m.list.some((p) => p.name === name)) { close(name); all.delete(name) }
       for (const p of m.list) if (/^[a-z0-9-]+$/.test(p.name) && /^[0-9a-f]+$/.test(p.v)) bring(p.name, p.v)

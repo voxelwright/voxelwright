@@ -323,6 +323,20 @@ if (styleC) {
   const portico = closePanels(street, 17, 510766, 659849, 3)
   assert.equal(portico.length, 1)
   assert.ok(portico[0][1]-portico[0][9] >= 854, 'the door sinks into the top landing')
+  // The lintel rises 2.55 cells above the transom and overhangs both posts.
+  const head = Math.round(portico[0][1] + portico[0][9])
+  const cap = closePanels(street, 15, 510766, 659849, 10)
+    .find(q => Math.abs(q[1] + q[9] - head - 2.55) < 0.01 && q[17] === portico[0][17])
+  assert.ok(cap, 'missing portico cap')
+  for (const end of [0, -0.99, 0.99]) {
+    const x = Math.floor(cap[0] + end * cap[4]), z = Math.floor(cap[2] + end * cap[6])
+    for (const y of [head + 3, head + 2]) {
+      writeCoreEdits(homes, boxes(new Int32Array([x,x+1,y,y+1,z,z+1,0]), [x,y,z,x+1,y+1,z+1]).words)
+      const cut = shopJoinery(homes, 510918, 659950, [], [])
+      assert.equal(closePanels(cut, 17, 510766, 659849, 3).length, Number(y > head + 2), 'wrong portal cap edit bounds')
+      homes.world_forget()
+    }
+  }
   const plinth = closePanels(street, 24, 510786, 659846, 69)
   for (const q of closePanels(street, 24, 510693, 659862, 115)) {
     const depth = (q[0]-510693.5)*q[12] + (q[2]-659861.9)*q[14]
