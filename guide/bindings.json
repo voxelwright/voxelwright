@@ -904,7 +904,7 @@
     "engine/page/gamepad.ts": "lines:^export const (STICK|TRIGGER|TOUCH)_DEADZONE|fireKey\\('Key|heldCodes\\.add\\('",
     "engine/page/play-hud.ts": "lines:^export const HUDS|get\\('hud'\\)|aim-body|shooter-aim|^const scoped =|shooterTelemetry[?][.]raised",
     "engine/page/combat-tools.ts": "lines:shoulderZoom|closeShoulder|^const (setAim|zoomBy) =|setScope[(]firearmStateOf",
-    "engine/page/person.ts": "lines:^export const (CANOPY|AS_IT_IS)|BEHIND[.]touchWide|weapon[?][.]shoulder|^const (aside|eyeOffset) =",
+    "engine/page/person.ts": "lines:^export const (CANOPY|AS_IT_IS)|pointer: coarse|touchWide|weapon[?][.]shoulder|^const (look|near|back|over|aside|eyeOffset) =|^room =|^o[.]pose[.][xyz] =",
     "engine/page/explore.ts": "lines:^const (STANDS|AGAIN|FLY|ROUND|BACK)\\b",
     "engine/page/modes.ts": "lines:^export const HOURS|^const WEATHER_EVERY",
     "engine/page/almanac.ts": "lines:^export (const|function) (weatherOf|heavens|sfHour|fresh)\\b",
