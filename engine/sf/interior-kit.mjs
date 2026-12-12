@@ -86,8 +86,12 @@ function steering(parts, x, y, z, face, radius) {
     parts.push(box([x - 0.017, y - 0.01, z + s * radius * 0.62], [0.006, 0.009, radius * 0.58], 'metal', { steps: 1 }))
   }
   parts.push(box([x - radius * 0.22, y - radius * 0.55, z], [0.024, radius, 0.042], 'metal', { tilt: -tilt, steps: 1 }))
-  parts.push(loft([x, y, z], [0.076, 0.115, 0.152], 'hub', 0.034, { axis: 0, lean: -0.4 }))
-  parts.push(loft([x - 0.041, y, z], [0.009, 0.027, 0.038], 'metal', 0.01, { axis: 0, bevel: false }))
+  // The first duplicated cap faces the driver. Project in the tilted face's plane
+  // with +z to the driver's right. A plain hub needs no separate cover or decal.
+  const hub = loft([x, y, z], [0.076, 0.115, 0.152], 'hub', 0.034, { axis: 0, lean: -0.4 })
+  hub.badgeUV = hub.P.map(([, py, pz], i) => i >= hub.P.length - 16 && i < hub.P.length - 8
+    ? [0.5 + (pz - z) / 0.132, 0.5 - (py - y) * Math.hypot(1, 0.4) / 0.132] : null)
+  parts.push(hub)
 }
 
 function chair(parts, x, y, z, w, height, floor) {
@@ -128,9 +132,12 @@ function door(parts, side, rear, front, bottom, belt, wall, window) {
     const size = [length * w, height * h, thick * 0.68]
     const p = loft(c, size, slot, Math.min(0.037, height * h / 3), { axis: 2, bevel })
     if (tilt) for (const q of p.P) q[0] += (q[1] - c[1]) * tilt
-    // Leave the sculpted insert planar. Only the backing reaches out to the curved skin.
-    if (slot === 'card') {
-      for (const q of p.P) if ((q[2] - wall) * side > -0.03) q[2] += side * 0.035
+    // Follow the inward rake of the glass at the belt. Otherwise the shell
+    // clamp can push the top of the backing through the insert and latch.
+    const rake = Math.min(0.06, (window?.inset ?? 0) * 0.25)
+    for (const q of p.P) {
+      if (slot === 'card' && (q[2] - wall) * side > -0.03) q[2] += side * 0.035
+      else q[2] -= side * rake * (q[1] - bottom) / height
     }
     p.door = side
     parts.push(p)

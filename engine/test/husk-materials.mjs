@@ -36,7 +36,7 @@ try {
       { openGpu, DEPTH, NEAR, FAR },
       { createEnvProbe },
       { createHuskGpu },
-      { CAR_REC_WORDS, LIT_WORDS, writeLitViewProj },
+      { CAR_REC_CRASH_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitViewProj },
       { HUSK_PAINT_FINISHES, writeCarPaintRec },
       { GLOBALS_BYTES },
       { createLocalLights, LIGHT_CAR, LIGHT_LAMP },
@@ -223,6 +223,8 @@ try {
       const lowStrip = buildPanelStrip([[0.125, 0.125], [0.375, 0.125], [0.625, 0.125], [0.875, 0.125]], 2)
       const maskStrip = buildPanelStrip([[0.125, 0.625], [0.375, 0.625], [0.625, 0.625], [0.375, 0.125]], 50)
       // Aux agreement strip: [body paint (wheel=0), cabin (wheel=2), wheel (wheel=1), masked glass (mask.r=1)].
+      const trimStrip = buildPanelStrip(Array(4).fill([0.375, 0.125]), 50, [4, 5, 6, 2])
+      const pad = buildQuads([{ cx: 0, cy: 50, u: 0.375, v: 0.125, wheel: 4 }])
       const auxStrip = buildPanelStrip([[0.375, 0.125], [0.375, 0.125], [0.375, 0.125], [0.125, 0.625]], 50, [0, 2, 1, 0])
       // Centered single quads at (0, 50, 0) so world (0, 0, 0) sits dead-center in the direct-sun GGX lobe (nh = 1.0).
       const centerDiel = buildQuads([{ cx: 0, cy: 50, u: 0.125, v: 0.125 }])
@@ -319,6 +321,7 @@ try {
           recs[o + 32] = inst.head ?? 0
           recs[o + 33] = inst.brake ?? 0
           writeCarPaintRec(recs, o, inst.paint ?? null)
+          recs[o + CAR_REC_CRASH_OFFSET + 3] = inst.trim ?? 0
         }
         device.queue.writeBuffer(carsBuf, 0, recs)
 
@@ -430,6 +433,20 @@ try {
         sun: [0.0, 0.3, 0.95, 1.0],
         sampleCoords: recolourPts,
       })
+      // Same atlas sample for all four panels. Only the first three take upholstery.
+      const trimCase = {
+        strip: trimStrip, instances: instRecolour.map((inst, i) => ({ ...inst, trim: i ? 5 : 2 })),
+        sampleCoords: recolourPts, useEnvProbe: false, sun: [0, 0.6, 0.8, 1], sunColour: [1, 1, 1, 1],
+      }
+      const trims = await renderAndSample(trimCase)
+      // The auxiliary buffer floors dark albedos at 0.25. Sand leather stays above the floor.
+      const trimAux = await renderAndSample({ ...trimCase, mode: 'aux', instances: instRecolour.map((inst, i) => ({ ...inst, trim: i ? 7 : 0 })) })
+      // Identical graphite albedo, different specular widths at normal incidence.
+      const glint = async trim => (await renderAndSample({
+        strip: pad, instances: [{ ...inst50[0], trim }], useEnvProbe: false, sun: [0, 0, 1, 1],
+        sunColour: [1, 1, 1, 1], ambient: [0, 0, 0, 1], sampleCoords: [[0, 0, 0]],
+      }))[0]
+      const cloth = await glint(1), leather = await glint(4)
       // Baked AO/panel shading preservation: col 0 (0.49) vs col 1 (0.245) with refLuminance=0.49;
       // dark black base (col 2, 0.030) with refLuminance=0.030 recolours cleanly to bright crimson without muddying.
       const shadeLit = await renderAndSample({
@@ -536,7 +553,7 @@ try {
       globalsBuf.destroy(); sunMapTex.destroy(); tubeBuf.destroy(); uniformBuf.destroy(); carsBuf.destroy(); skyShBuf.destroy()
       albedoTex.destroy(); goldAlbedoTex.destroy(); shadeAlbedoTex.destroy(); flatNormalTex.destroy()
       glassTintTex.destroy(); matTex.destroy(); altMatTex.destroy(); lobeMatTex.destroy(); maskTex.destroy()
-      for (const s of [pbrStrip, lowStrip, maskStrip, auxStrip, centerDiel, centerMetal, centerCoat, partAQuad, partBQuad]) {
+      for (const s of [pbrStrip, lowStrip, maskStrip, auxStrip, trimStrip, pad, centerDiel, centerMetal, centerCoat, partAQuad, partBQuad]) {
         s.vb.destroy(); s.fb.destroy(); s.ib.destroy()
       }
       colorTex.destroy(); depthTex.destroy(); readBuf.destroy()
@@ -545,7 +562,7 @@ try {
         noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
         perPart, fallbackMat,
         goldDiel, goldMetal, clearcoatPeak,
-        recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
+        trims, trimAux, cloth, leather, recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
         localDiel, localMetal,
         retroAligned, retroOffAxis, withSkySh, lowChassis, normalMapCase,
       }
@@ -636,6 +653,15 @@ try {
     `fs_aux agrees with litShade across body paint (${auxBody.slice(0, 3).map((v) => v.toFixed(2))}), cabin (${auxCabin.slice(0, 3).map((v) => v.toFixed(2))}), wheel (${auxWheel.slice(0, 3).map((v) => v.toFixed(2))}), and masked glass (${auxGlass.slice(0, 3).map((v) => v.toFixed(2))})`,
   )
 
+  const [slate, side, insert, hub, saddle, bolster, door, paintedHub] = results.trims
+  check(slate[2] > slate[0] && saddle[0] > saddle[2] && lum(slate) > lum(insert) && lum(insert) > lum(side)
+    && lum(saddle) > lum(door) && lum(door) > lum(bolster) && Math.abs(hub[0] - hub[2]) < 0.001 && Math.abs(paintedHub[0] - paintedHub[2]) < 0.001,
+    'two cars in one draw get coordinated seat, bolster and insert colours with an unchanged hub')
+  const [plain, , , original, sand, edge, accent, neutral] = results.trimAux
+  check(diff3(plain, original) < 0.001 && diff3(original, neutral) < 0.001 && sand[0] > accent[0] && accent[0] > edge[0],
+    'auxiliary albedo preserves authored trim at index zero and tracks the sand leather inserts')
+  check(lum(results.leather) > lum(results.cloth) * 1.5,
+    `graphite leather has a brighter glint than graphite cloth (${lum(results.leather).toFixed(3)} vs ${lum(results.cloth).toFixed(3)})`)
   // 5. Local-light metallic diffuse conservation
   const { localDiel, localMetal } = results
   check(

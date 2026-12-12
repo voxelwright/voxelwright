@@ -89,6 +89,8 @@ export interface HuskPartRange {
 export interface HuskCarPose {
   /** Stable while the car lives (a living thing's id, or a sleeping car's negative street id): keys its last pose. */
   readonly key: number
+  /** The street car keeps its seed across sleep/wake, even though its draw key changes. */
+  readonly cabinSeed?: number
   /** Where the body point `off` stands (world cells) and the body's turn (x, y, z, w). */
   readonly pos: V3
   readonly rot: Q
