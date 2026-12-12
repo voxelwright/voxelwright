@@ -68,6 +68,21 @@ fn road_weight(b: &Body) -> f32 {
     (b.size.iter().product::<usize>() as f32 * ON_THE_ROAD).min(1.0 / b.inv_mass)
 }
 
+/// How far from a post's middle line its shaft reaches (cells): past that it is an arm, a lamp's head or a sign's face.
+const SHAFT: f32 = 3.0;
+
+impl Body {
+    /// Where a push on a fallen post's shaft is taken: on its middle line, which a round post is pushed towards from any
+    /// side. `r` is from its middle of mass, as is the answer. Its cells make it square, and a push at one corner of that
+    /// spun a sign up to 76 rad/s, so that it stood on the bonnet of the car like a top.
+    pub(super) fn on_its_line(&self, r: V) -> V {
+        let Some(at) = self.felled else { return r };
+        let p = back(self.rot, r);
+        let [x, z] = [0, 2].map(|a| (at[a] - self.born[a]) as f32 - self.com[a] - p[a]);
+        if x.hypot(z) > SHAFT { r } else { add(r, turn(self.rot, [x, 0.0, z])) }
+    }
+}
+
 impl Bodies {
     /// Cells left the world in this box: whether they were part of a thing is asked as the world next moves.
     pub(crate) fn was_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
@@ -195,7 +210,7 @@ impl Bodies {
             let b = &self.list[i];
             let Some(hull) = b.live.as_ref().and_then(|l| l.hull.as_deref()) else { return };
             let foot = self.origin.corner(at);
-            super::hull::meet_standing(b, hull, [foot[0] + 0.5, foot[1], foot[2] + 0.5], high as f32, thick, found);
+            super::hull::meet_standing(b, hull, foot, high as f32, thick, found);
         }
     }
 
@@ -663,6 +678,46 @@ mod tests {
             under = under.max(AT[1] as f32 + 1.0 - low);
         }
         (longest, deepest, under)
+    }
+
+    /// The stop sign that stood on the bonnet like a top: on a street that rises its foot caught on the next step of it, and
+    /// a push at one corner of its square post spun it (76 rad/s at the most, and 2 s before it leaned). Hit low by a car at
+    /// speed, a thing goes over the car at once and turns about no line of its own, on any street and wherever it is met.
+    /// (A mast of 8 m let go at 10 degrees takes 1.8 s to topple: one that was struck is quicker.)
+    #[test]
+    fn what_a_car_sweeps_off_its_foot_goes_over_and_does_not_spin() {
+        let mut bad = Vec::new();
+        for (name, rods, kmh) in [("sign", stop(), 50.0), ("lamp", lamp(), 50.0), ("pole", pole(WOOD), 80.0)] {
+            for grade in [0.0, 0.1, 0.2, -0.1] {
+                for aside in [-6.0, -3.0, 0.3, 2.0, 5.0] {
+                    let _s = hill(&rods, grade);
+                    let mut bodies = Bodies::new();
+                    let id = car(&mut bodies, [AT[0] - 70, AT[1] + 6 - (70.0 * grade) as i32, AT[2] - 9]);
+                    run(&mut bodies, 0.6, id, [0.0; 3]);
+                    let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+                    b.pos[2] += aside;
+                    b.rouse();
+                    b.vel[0] = kmh * KMH;
+                    let (mut up, mut spun, mut fell) = (0, 0.0f32, false);
+                    for _ in 0..60 * 5 {
+                        run(&mut bodies, 1.0 / 60.0, id, [0.0; 3]);
+                        let Some(post) = bodies.list.iter().find(|b| b.felled.is_some()) else { continue };
+                        let line = turn(post.rot, [0.0, 1.0, 0.0]);
+                        if line[1] < 0.5 {
+                            fell = true;
+                            break;
+                        }
+                        up += 1;
+                        // (A lamp's arm does turn it.)
+                        spun = spun.max(if name == "lamp" { 0.0 } else { dot(line, post.spin).abs() });
+                    }
+                    if !fell || up > 90 || spun > 3.0 {
+                        bad.push(format!("{name}, {aside} aside, up {grade}: {:.2} s on its end, {spun:.0} rad/s about its own line", up as f32 / 60.0));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} of 60\n{}", bad.len(), bad.join("\n"));
     }
 
     /// The lamp that lay through the car it had fallen on, and drove off with it.

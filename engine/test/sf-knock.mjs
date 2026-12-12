@@ -6,8 +6,8 @@
 //   node test/sf-knock.mjs [--dist dist-sf] [--only lamp,sign,pole-slow,pole] [--film <folder>] [--hour 21.5]
 //
 // The release folder's tiles are served with this checkout's page and core over them (test/sf-overlay.mjs). `--film`
-// keeps the frames it read, named by case and by seconds after the car was let go. On the page before #1450 every case
-// but the slow pole fails: the car stopped dead at a lamp, drove through a sign, and neither moved.
+// keeps the frames it read, named by case and by seconds after the car was let go, and beside them what it read in each.
+// On the page before #1450 every case but the slow pole fails: the car stopped dead at a lamp, drove through a sign, and neither moved.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, has, here, launchChrome, parseOnly, turn } from './kit.mjs'
@@ -22,7 +22,7 @@ const LAMP = 1, STOP = 2, POLE = 3
 const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
   { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-5.6, 2.7, 4.9], to: [0.5, 1.2, 0] },
-  { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
+  { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
   { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 30, falls: false, keeps: 0, arcs: false, lines: true, eye: [-5.5, 2.2, 2.5], to: [0, 1.5, -0.9] },
   { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, lines: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
 ]
@@ -148,7 +148,7 @@ try {
           clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
           last = now
           const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
-          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, under: f ? +f.under.toFixed(1) : 0, within: f ? +(f.within ?? 99).toFixed(1) : 0, post: stood && !f ? +Math.max(...[3, 5, 7].map((up) => e.furniture?.inCar?.([foot[0] + 0.5, at[1] * M + up, foot[2] + 0.5]) ?? 0)).toFixed(1) : 0, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, under: f ? +f.under.toFixed(1) : 0, within: f ? +(f.within ?? 99).toFixed(1) : 0, post: stood && !f ? +Math.max(...[3, 5, 7].map((up) => e.furniture?.inCar?.([foot[0] + 0.5, at[1] * M + up, foot[2] + 0.5]) ?? 0)).toFixed(1) : 0, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, rot: f ? f.rot.map((v) => +v.toFixed(3)) : null, carAt: [...place, ...(e.alive.where(t)?.rot ?? [])].map((v) => +v.toFixed(3)), lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
           if (keep && canvas.width) {
             const pic = new OffscreenCanvas(canvas.width, canvas.height)
             frames.push(pic)
@@ -168,15 +168,21 @@ try {
     const { log } = got, met = log.findIndex((l) => l.car > -24), fell = log.findIndex((l) => l.lies)
     // Its speed a little before the thing and well past it. Only their share is read: on a slow GPU the solver falls
     // behind the page's clock, both before and after.
-    const pace = (a, b) => { const i = log.findIndex((l) => l.car > a), j = log.findIndex((l) => l.car > b); return i < 0 || j < 0 || j <= i ? 0 : (log[j].car - log[i].car) / (log[j].t - log[i].t) / 10 * 3.6 }
-    const before = pace(-80, -30), after = pace(15, 60)
+    // Through every frame between, not from one frame to one other: read so, the same sign at the same speed cost the car
+    // anything from 7% to 33%.
+    const pace = (a, b) => {
+      const l = log.filter((l) => l.car > a && l.car < b), mean = (of) => l.reduce((sum, v) => sum + of(v), 0) / l.length, t = mean((v) => v.t), x = mean((v) => v.car)
+      return l.length < 3 ? 0 : l.reduce((sum, v) => sum + (v.t - t) * (v.car - x), 0) / l.reduce((sum, v) => sum + (v.t - t) ** 2, 0) / 10 * 3.6
+    }
+    const before = pace(-80, -25), after = pace(10, 75)
     console.log(`     ${log.length} frames over ${log.at(-1)?.t} s; met it at ${log[met]?.t ?? '-'} s`)
     check(got.stood, `${c.id}: it stands where the car is sent`)
     check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}${fell >= 0 ? ` (by ${{ 1: 'the car', 2: 'a blow beside it', 4: 'a cut' }[log[fell].how]})` : ''}`)
     if (c.falls) {
-      // (The car rolls free, so some of what it loses is its own: the core's knock.rs has the sign beside an empty street.)
+      // (The car rolls free, uphill, and loses a fifth between the two by itself: what the thing alone costs it is the core's
+      // to say, knock.rs `a_stop_sign_takes_next_to_nothing_of_a_cars_speed`.)
       check(fell >= 0, `${c.id}: it goes as one body`)
-      if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (at least ${c.keeps * 100}%)`)
+      if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (${before.toFixed(0)} to ${after.toFixed(0)} km/h, at least ${c.keeps * 100}%)`)
       // (Not by how far it drops: a sign may ride off on the bonnet, and a pole come to rest against a house.)
       const lean = Math.max(...log.map((l) => l.lean))
       check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
@@ -199,6 +205,7 @@ try {
     check(c.arcs ? log[bright].glow > 0.5 && log.some((l) => l.glow > 0.3 && l.extra > 0) && Math.max(...log.map((l) => l.sparks)) > 60 : log.every((l) => l.glow === 0), `${c.id}: ${c.arcs ? `its wires arc (${log[bright].glow}), throw sparks (${Math.max(...log.map((l) => l.sparks))} at once), and light the street` : 'nothing arcs'}`)
     if (film) {
       mkdirSync(resolve(film), { recursive: true })
+      writeFileSync(join(resolve(film), `${c.id}.json`), JSON.stringify(log))
       const n = await page.evaluate(() => globalThis.F.length)
       for (let i = Math.max(0, met - 2); i < Math.min(n, met + 70); i += i < met + 24 ? 1 : 2) {
         const b64 = await page.evaluate(async (i) => { const b = await globalThis.F[i].convertToBlob({ type: 'image/png' }), u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768)); return btoa(s) }, i)

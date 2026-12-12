@@ -445,7 +445,7 @@ pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: boo
 /// Collides a vehicle's solid `Hull` against a post that fell (`Body::felled`), long and thin. Cell by cell it went
 /// through the shell of the car and lay in the cabin, where there is nothing to touch. Each of its points inside the
 /// hull leaves by the nearest way out: the top of the car there, a side or an end, or the underside it was driven over
-/// by. Never along the post itself, which is no way out of anything, and of two facing sides only the one the whole of
+/// by, and is pushed on the post's middle line (`Body::on_its_line`). Never along the post itself, which is no way out of anything, and of two facing sides only the one the whole of
 /// it is nearer, or they would hold it between them. Contacts as `meet_body`'s.
 pub(super) fn meet_post(veh: &Body, hull: &Hull, post: &Body, veh_is_first: bool, found: &mut Vec<(V, V, V, f32)>) {
     /// Under the car, and not in it, as far up as this (cells).
@@ -470,7 +470,8 @@ pub(super) fn meet_post(veh: &Body, hull: &Hull, post: &Body, veh_is_first: bool
             (1..far).map(|k| k as f32).find(|&k| !hull.holds(veh, add(p, scale(way, k)))).unwrap_or(far as f32)
         });
         (0..4).for_each(|k| all[k] += out[k]);
-        within.push((from, r, hull.local_top_y(veh, p[0], p[0], p[2], p[2]) - p[1], p[1] - lo[1], out));
+        let r = post.on_its_line(r);
+        within.push((add(apart, r), r, hull.local_top_y(veh, p[0], p[0], p[2], p[2]) - p[1], p[1] - lo[1], out));
     }
     let open = [0, 1, 2, 3].map(|k| dot(sides[k], along).abs() < 0.8 && all[k] <= all[k ^ 1]);
     for (from, r, top, bottom, out) in within {

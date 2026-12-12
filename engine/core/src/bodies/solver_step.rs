@@ -1000,11 +1000,17 @@ impl Bodies {
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
+                // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
+                // next riser, spun it round as it stood and kept it on the bonnet for a second.
+                if (rides || self.list[i].felled.is_some())
+                    && let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground)
+                {
+                    // (Its foot, that is: what lies rolls on its sides.)
+                    let r = if turn(rot, [0.0, 1.0, 0.0])[1] > 0.5 { self.list[i].on_its_line(r) } else { r };
+                    found.push((r, [0.0; 3], n, deep));
+                    continue;
+                }
                 if rides {
-                    if let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground) {
-                        found.push((r, [0.0; 3], n, deep));
-                        continue;
-                    }
                     // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
                     // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
                     if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
