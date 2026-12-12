@@ -1203,7 +1203,7 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .vx-toggle-group > label,
     html:not(.first) #realm-sky .world .capture-row > .vx-button {
       font: 548 13.42px/1.1 var(--vx-craft-font); letter-spacing: -.033em; min-height: 43px; padding-inline: 16.3px 10.7px; padding-block: 2.5px 6.5px;
-      color: var(--esc-cap-ink); border-radius: 8px;
+      color: var(--esc-cap-ink); border-radius: 6.5px;
     }
     #realm-sky .world .esc-option-led { left: 11.2px; width: 5.25px; height: 18.5px; margin-top: -1px; border-radius: 3px; }
     html:not(.first) #realm-sky[data-vx-lighting-mode="off"] .esc-rail .esc-tab:not([aria-selected="true"]),
@@ -1264,7 +1264,7 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
       font: 500 13.35px/1.1 var(--vx-craft-font); letter-spacing: -.024em; padding-block: 2px 5px;
     }
     #realm-sky[data-vx-surface="hardware"] .part.acts .foot > .esc-hold { min-width: 134px; padding: 5px 13px 4px; font-size: 12px; font-weight: 400; gap: 4px; text-shadow: none; }
-    #realm-sky[data-vx-surface="hardware"] .part.acts .foot > .esc-resume { min-width: 81px; }
+    #realm-sky[data-vx-surface="hardware"] .part.acts .foot > .esc-resume { min-width: 81px; font-weight: 560; }
   }
 }
 #realm-sky[data-vx-gpu] .esc-kbd-hints kbd.vx-craft-kbd {

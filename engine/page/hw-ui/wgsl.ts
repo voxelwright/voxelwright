@@ -79,9 +79,9 @@ fn down(@builtin(global_invocation_id) id: vec3u) {
 }
 `
 
-const guideRadius = 36
-const guideAxis = 0.53
-const insertRadius = 24
+const guideRadius = 38
+const guideAxis = 0.50
+const insertRadius = 18
 // A receiving key samples its foot, up to one skirt plus a shoulder
 // away from the affected pixel. Also include the bilinear filter.
 export const GUIDE_PADDING = Math.ceil(Math.max(guideRadius / guideAxis, insertRadius)) + 16
@@ -502,17 +502,20 @@ fn fastener(under: vec3f, q: vec2f, p: Prim, amb: vec3f) -> vec3f {
     opticalOffset = -normal.xy * (0.52 - 0.26 * T.metal.a);
     transmissionWeight = 0.0;
   }
-  let finish = select(vec3f(0.11, 0.115, 0.12), T.metal.rgb, insert);
-  let metal = litMetal(finish, normal, T.metal.a, 1.0, p.px, 12.0 * p.scale, amb, 0.25);
+  let finish = select(vec3f(0.11, 0.115, 0.12), T.metal.rgb * vec3f(0.96, 0.78, 0.48), insert);
+  let env = litMetal(finish, normal, T.metal.a, 1.0, p.px, 12.0 * p.scale, amb, 0.26);
+  let studio = litStudioMetal(finish, normal, T.metal.a, 1.0, amb, 0.24);
+  let metal = select(env, max(env, studio * 0.62), insert);
   let hex = max(abs(q.x), dot(abs(q), vec2f(0.5, 0.8660254))) - 1.86;
   let bevel = dot(d, vec2f(-0.41, -0.65));
-  let seat = mix(0.16, 0.52 + 0.32 * bevel, smoothstep(-0.5, 0.65, hex));
-  let rim = (1.0 - smoothstep(0.0, 0.7, abs(r - 4.2))) * (0.6 - 0.5 * bevel);
-  let land = (1.0 - smoothstep(0.0, 0.84, abs(r - 2.4))) * (0.23 - 0.21 * bevel);
+  let seat = mix(0.14, 0.60 + 0.34 * bevel, smoothstep(-0.45, 0.55, hex));
+  let rim = (1.0 - smoothstep(0.0, 0.85, abs(r - 4.15))) * (0.58 - 0.42 * bevel);
+  let land = (1.0 - smoothstep(0.0, 0.88, abs(r - 2.4))) * (0.26 - 0.20 * bevel);
   let drive = (1.0 - smoothstep(0.28, 0.79, abs(q.x + 0.63 * q.y))) * (1.0 - smoothstep(1.6, 2.6, r));
-  let head = metal * (seat + rim + land + select(0.0, 0.24 * drive, insert)) * select(1.2, 1.04, insert) + vec3f(0.036 * (rim + land)) / max(F.exposure, 1e-3);
-  let bore = mix(head, under * 0.40, smoothstep(4.40, 5.1, r));
-  return mix(bore, under, smoothstep(4.95, 6.05, r));
+  let head = metal * (seat + rim + land + select(0.0, 0.16 * drive, insert)) * select(1.2, 1.02, insert)
+    + select(vec3f(0.036), finish * vec3f(0.085, 0.058, 0.022), insert) * (rim + land) / max(F.exposure, 1e-3);
+  let bore = mix(head, under * 0.56, smoothstep(4.25, 5.20, r));
+  return mix(bore, under, smoothstep(5.00, 6.20, r));
 }
 
 // One octant in the same 208-unit coordinate system as the semantic
@@ -692,20 +695,20 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
       let uv = (p.q + par + p.b) / (2.0 * p.b);
       let parts = textureSampleLevel(boardMap, lin, uv, 0.0);
       let mat = parts.rgb / max(parts.a, 0.001);
-      let copper = T.trace.rgb * vec3f(0.62, 1.15, 1.63);
-      board = vec4f(vec3f(0.007, 0.012, 0.016) + copper * mat.r +
-        vec3f(0.96, 0.72, 0.32) * mat.g + T.plate.rgb * 2.35 * mat.b, parts.a);
+      let copper = T.trace.rgb * vec3f(0.76, 1.30, 1.56);
+      board = vec4f(vec3f(0.004, 0.009, 0.011) + copper * mat.r +
+        vec3f(0.86, 0.90, 0.82) * mat.g + T.plate.rgb * 1.65 * mat.b, parts.a);
     } else {
       board = pcb(p.q + par, p.b, p.scale);
     }
-    let lightIn = hwLuma(through) * 0.8 + hwLuma(amb) * 0.45 + keyLevel(amb) * 0.24
-      + select(0.0, 0.068 / max(F.exposure, 1e-3), rails);
+    let lightIn = hwLuma(through) * 0.8 + hwLuma(amb) * 0.45 + keyLevel(amb) * 0.26
+      + select(0.0, 0.072 / max(F.exposure, 1e-3), rails);
     // The solder mask and components occlude the street and a portion of
     // the diffuse backing. Keep the outer return above both layers.
-    let cover = board.a * T.sigma.a * select(0.52, 0.88, rails) * (1.0 - wall);
+    let cover = board.a * T.sigma.a * select(0.52, 0.92, rails) * (1.0 - wall);
     // Over a dark backdrop the resin still glows its own colour with the studio light it scatters back (deeper where
     // the wall is thick); over a bright one the light through it is the brighter and wins.
-    let body = mix(T.plate.rgb, T.cheek.rgb, wall * 0.6) * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER;
+    let body = mix(T.plate.rgb, T.cheek.rgb, wall * 0.55) * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER;
     let sunlight = smoothstep(STUDIO_AMB, 0.34, hwLuma(amb) * F.exposure);
     // The dark solder mask sits below the clear moulding. The thick,
     // polished wall returns a second highlight along its inner lip.
@@ -713,9 +716,9 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
     let lip = 1.0 - smoothstep(0.0, 1.35, abs((-sd - wallW * 0.77) / p.scale));
     transmissionWeight *= 1.0 - cover;
     through = mix(through, board.rgb * lightIn * (1.0 - wall * 0.5), cover);
-    let occlusion = select(0.0, 0.51 * cover, rails);
-    through += body * mix(1.0, 0.17, sunlight) * (1.0 - post) * (1.0 - occlusion);
-    through += body * (0.81 * mask + 0.45 * lip) * (1.0 - post);
+    let occlusion = select(0.0, 0.64 * cover, rails);
+    through += body * mix(1.0, 0.14, sunlight) * (1.0 - post) * (1.0 - occlusion);
+    through += body * (0.95 * mask + 0.62 * lip) * (1.0 - post);
     // The inner moulding is a clear return, with a seam at the plate
     // joint and a rounded second shoulder behind the removable side rail.
     if (rails) {
@@ -746,48 +749,49 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
       if (shoulder > 0.0 || inside > 0.0) {
         let side = p.q.y / p.b.y * 1.66;
         let joint = select(rib, (side - round(side)) * p.b.y / (1.66 * p.scale), inside > 0.0);
-        let cut = 1.0 - smoothstep(1.4, 3.7, abs(joint));
-        let ridge = 1.0 - smoothstep(0.0, 1.8, abs(joint + 4.0));
+        let cut = 1.0 - smoothstep(1.2, 4.2, abs(joint));
+        let ridge = 1.0 - smoothstep(0.0, 2.2, abs(joint + 3.6));
         let profile = max(shoulder * underLip, inside);
-        through *= 1.0 - cut * profile * 0.56;
-        through += body * profile * (0.68 * ridge + 1.44 * shoulder * (1.0 - cut)) * (1.0 - boss);
+        through *= 1.0 - cut * profile * 0.28;
+        through += body * profile * (0.58 * ridge + 1.25 * shoulder * (1.0 - cut * 0.5)) * (1.0 - boss);
       }
       through += body * (0.34 * broad + 0.47 * flank) * (1.0 - boss);
       through += vec3f(0.025, 0.046, 0.047) * lift * lift * (1.25 - 0.25 * p.q.x / p.b.x) / max(F.exposure, 1e-3);
       // A second layer of smoke over the board. The moulded return is
       // clear at its joint so the line of reflected sky stays visible.
-      let roll = 1.0 - smoothstep(0.1, 2.0, abs(top - 9.0));
-      through *= mix(0.428 + 0.12 * sunlight, 0.58, inside) + 0.17 * bevel + 0.34 * roll;
+      let roll = 1.0 - smoothstep(0.1, 1.8, abs(top - 8.5));
+      through *= mix(0.36 + 0.10 * sunlight, 0.64, inside) + 0.24 * bevel + 0.42 * roll;
       // Long soft reflection on the cover, with a second return from the
       // inner face. The two surfaces meet at a narrow dark gasket.
       let reflection = clamp(0.47 - p.q.x / (2.0 * p.b.x) - p.q.y / (2.0 * p.b.y), 0.0, 1.0);
-      let line = 1.0 - smoothstep(0.0, 1.35, abs(sideDist - 14.5));
-      let flange = 1.0 - smoothstep(0.3, 1.5, abs(seam - 2.0));
-      let seal = 1.0 - smoothstep(0.0, 1.2, abs(sideDist - 2.6));
-      let glaze = vec3f(0.019, 0.033, 0.033) * keyLevel(amb);
-      through += glaze * (0.74 * reflection * reflection + 3.25 * roll + inside * (0.48 + line) + 1.35 * flange);
+      let line = 1.0 - smoothstep(0.0, 1.85, abs(sideDist - 14.5));
+      let flange = 1.0 - smoothstep(0.25, 1.75, abs(seam - 2.4));
+      let seal = 1.0 - smoothstep(0.0, 1.35, abs(sideDist - 1.9));
+      let outerRim = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - 4.4));
+      let glaze = vec3f(0.022, 0.044, 0.043) * keyLevel(amb);
+      through += glaze * (0.78 * reflection * reflection + 4.0 * roll + inside * (0.80 + 1.45 * line + 1.40 * outerRim) + 2.35 * flange);
       // The outer side wall has a long light path below the top flange.
       // It darkens towards the foot, leaving a clear lip on the inside.
-      through *= (1.0 - 0.6 * seal) * (1.0 - inside * (0.18 + 0.39 * (1.0 - lift)));
-      through *= 1.0 - 0.28 * shoulder * (1.0 - inside);
+      through *= (1.0 - 0.24 * seal) * (1.0 - inside * (0.14 + 0.28 * (1.0 - lift)));
+      through *= 1.0 - 0.20 * shoulder * (1.0 - inside);
       // The rolled lip meets an undercut at the front of the lid.
-      let undercut = 1.0 - smoothstep(1.8, 6.7, abs(top - 3.3));
-      through *= 1.0 - 0.43 * undercut;
-      through += glaze * 3.1 * roll * reflection;
+      let undercut = 1.0 - smoothstep(1.6, 5.8, abs(top - 3.0));
+      through *= 1.0 - 0.36 * undercut;
+      through += glaze * 4.2 * roll * (0.45 + 0.55 * reflection);
       through += glaze * 0.39 * reflection * reflection * (1.0 - shoulder);
       // The inner shelf below the lid sits in the shadow of its flange.
       let shelf = smoothstep(24.0, 38.0, top) * (1.0 - smoothstep(62.0, 85.0, top));
-      through *= 1.0 - 0.18 * shelf * (1.0 - flank) * (1.0 - cover);
-      through *= 1.0 - 0.14 * smoothstep(0.1, 0.9, p.q.y / p.b.y) * (1.0 - flank);
+      through *= 1.0 - 0.22 * shelf * (1.0 - flank) * (1.0 - cover);
+      through *= 1.0 - 0.16 * smoothstep(0.1, 0.9, p.q.y / p.b.y) * (1.0 - flank);
       // Subsurface scatter is strongest over the clear top rail. The
       // solder mask is visible through the centre, even over a dark road.
-      through += T.plate.rgb * (0.011 + 0.048 * lift * lift + 0.12 * broad) / max(F.exposure, 1e-3);
+      through += T.plate.rgb * (0.008 + 0.056 * lift * lift + 0.24 * broad * smoothstep(20.0, 0.0, top)) / max(F.exposure, 1e-3);
       // Thicker, darker resin at the outside of the rail, a brighter
       // shoulder at the inner edge, and a separate lens around each boss.
-      let inner = 1.0 - smoothstep(0.5, 6.0, abs(sideDist - railWidth * 0.74));
+      let inner = 1.0 - smoothstep(0.4, 5.2, abs(sideDist - railWidth * 0.76));
       let barrel = 1.0 - smoothstep(0.0, 8.0, abs(length(cq / p.scale) - 8.5));
-      through *= 1.0 - 0.42 * (1.0 - smoothstep(4.0, 13.0, sideDist));
-      through += body * (0.29 * inner + 0.46 * barrel);
+      through *= 1.0 - 0.34 * (1.0 - smoothstep(3.5, 11.5, sideDist));
+      through += body * (0.56 * inner + 0.52 * barrel);
       through *= 1.0 - 0.24 * (1.0 - smoothstep(0.0, 3.5, abs(length(cq / p.scale) - 11.0)));
       through *= 1.0 + (hash21(floor(p.q)) - 0.5) * 0.09;
       let edgeY = edge - select(44.0, 40.0, p.q.y < 0.0);
@@ -807,30 +811,31 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         through += body * (0.45 * stud + 0.19 * smoothstep(8.0, 16.0, dx) * (1.0 - smoothstep(17.0, 36.0, dx)));
       }
       // Fresnel return from the inside of the bottom and side flanges.
-      let vertical = 1.0 - smoothstep(0.0, 1.9, abs(sideDist - railWidth));
+      let vertical = 1.0 - smoothstep(0.0, 1.7, abs(sideDist - railWidth));
       let rimEnd = 1.0 - smoothstep(1.0, 6.0, abs(edge - 11.0));
-      through += T.plate.rgb * (vertical * 0.70 + inside * 0.18 + rimEnd * 0.066) * (1.0 - lift);
+      let innerSeamGlow = 1.0 - smoothstep(0.0, 2.2, abs(sideDist - (railWidth - 3.0)));
+      through += T.plate.rgb * (vertical * 0.92 + innerSeamGlow * 0.38 + inside * 0.32 + rimEnd * 0.08) * (0.45 + 0.55 * (1.0 - lift));
       // Clear moulding turns under the plate and terminates at the
       // end cap. A stepped recess around the pin catches the sky.
-      let rebate = 1.0 - smoothstep(0.0, 1.2, abs(sideDist - railWidth - 2.0));
+      let rebate = 1.0 - smoothstep(0.0, 1.6, abs(sideDist - railWidth - 1.8));
       let corner = 1.0 - smoothstep(14.0, 21.0, edge);
       // The overhead light travels along the flange by internal
       // reflection. It is interrupted by each moulded rib. The return
       // at the foot is seen through the thicker base of the casting.
-      let terrace = mix(1.0, smoothstep(1.3, 4.0, abs(rib)), underLip);
+      let terrace = mix(1.0, smoothstep(1.3, 4.4, abs(rib)), underLip);
       let transmission = (1.0 - inside) * (1.0 - boss) / max(F.exposure, 1e-3);
-      let crown = 0.41 + 0.74 * smoothstep(5.0, 12.0, top);
-      let tint = T.plate.rgb + vec3f(0.023, 0.016, 0.019);
-      let sky = tint * (0.82 * crown + 0.60 * roll) * (0.24 + 0.76 * terrace);
-      let base = (T.plate.rgb * 0.215 + vec3f(0.010)) * (0.57 + 0.43 * terrace);
+      let crown = 0.56 + 0.84 * smoothstep(4.5, 11.5, top);
+      let tint = T.plate.rgb + vec3f(0.025, 0.036, 0.038);
+      let sky = tint * (0.98 * crown + 0.74 * roll) * (0.48 + 0.52 * terrace);
+      let base = (T.plate.rgb * 0.215 + vec3f(0.010)) * (0.64 + 0.36 * terrace);
       through += max(vec3f(0.0), mix(base, sky, lift) * transmission - through)
-        * (1.0 - smoothstep(20.0, 34.0, edge));
-      let crownLight = (1.0 - smoothstep(0.4, 5.0, abs(top - 5.0))) * reflection * reflection
-        * (1.0 + 0.89 * smoothstep(0.4, 1.0, -p.q.x / p.b.x));
-      through += vec3f(0.14, 0.16, 0.16) * crownLight / max(F.exposure, 1e-3);
-      through += vec3f(0.014, 0.018, 0.016) * broad * reflection / max(F.exposure, 1e-3);
-      through *= 1.0 - 0.37 * (1.0 - terrace) * shoulder * (1.0 - inside);
-      through += T.plate.rgb * (0.086 * lift * inside + 0.052 * inner);
+        * (1.0 - smoothstep(19.0, 32.0, edge));
+      let crownLight = (1.0 - smoothstep(0.3, 3.4, abs(top - 4.2))) * (0.55 + 0.45 * reflection * reflection)
+        * (1.0 + 0.55 * smoothstep(0.4, 1.0, -p.q.x / p.b.x));
+      through += vec3f(0.14, 0.20, 0.19) * crownLight / max(F.exposure, 1e-3);
+      through += vec3f(0.012, 0.019, 0.018) * broad * reflection / max(F.exposure, 1e-3);
+      through *= 1.0 - 0.18 * (1.0 - terrace) * shoulder * (1.0 - inside);
+      through += T.plate.rgb * (0.14 * (0.4 + 0.6 * lift) * inside + 0.085 * inner);
       let slide = abs(sideDist - railWidth * 0.41);
       let cutout = max(slide - 6.5, abs(edge - 15.0) - 5.75);
       let ledge = 1.0 - smoothstep(0.0, 1.4, abs(cutout));
@@ -838,8 +843,8 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
       through += T.plate.rgb * (0.10 * ledge + 0.14 * inside * corner);
       let notch = smoothstep(8.0, 9.5, edge) * (1.0 - smoothstep(17.0, 18.0, edge));
       let recessEdge = 1.0 - smoothstep(0.5, 1.6, abs(cutout));
-      through *= 1.0 - 0.30 * recessEdge * notch;
-      through *= 1.0 - 0.72 * rebate;
+      through *= 1.0 - 0.24 * recessEdge * notch;
+      through *= 1.0 - 0.42 * rebate;
       let connector = smoothstep(0.73, 1.0, abs(p.q.x) / p.b.x);
       let finger = smoothstep(0.28, 0.89, cos(sideDist * 1.6));
       let comb = (1.0 - smoothstep(0.0, 9.0, abs(edgeY - 32.0))) * finger;
@@ -858,10 +863,12 @@ fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
         through += glaze * (0.74 * bed + 1.8 * collar) * span * (1.0 - smoothstep(8.0, 11.0, pin));
       }
     }
-    // The brass inserts are above the emitting plane and screen it.
-    through += illumination(p.px) * (1.0 - 0.78 * wall) * (1.0 - boss);
+    // The brass inserts sit recessed inside molded acrylic bosses; panel screws sit
+    // slightly deeper behind the translucent cover than exposed rail screws.
+    through += illumination(p.px) * 0.22 * (1.0 - 0.78 * wall) * (1.0 - boss);
     if (boss > 0.0) {
-      through = mix(through, fastener(through, cq / (p.scale * select(1.0, 0.88, rails)), p, amb), select(0.78, 0.67, rails));
+      let recess = select(0.76, select(0.62, 0.80, abs(p.q.x) < mounts.x * 0.5 && p.q.y < 0.0), rails);
+      through = mix(through, fastener(through, cq / (p.scale * select(1.0, 0.88, rails)), p, amb), recess);
     }
     // Light pipes along the inside edge. Their source tracks the build's
     // brightness and mode, including complete extinction when switched off.
@@ -973,10 +980,10 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
   if (TRANSLUCENT && (p.flags & 2048u) != 0u) {
     // A shallow socket has a frosted floor. Put the frost over the
     // traces but below the switches, where it cannot veil their lamps.
-    let edge = 1.0 - smoothstep(1.0, 1.75, -sd / p.scale);
+    let edge = 1.0 - smoothstep(0.8, 1.55, -sd / p.scale);
     let tilt = 0.5 - 0.25 * (p.q.x / p.b.x + p.q.y / p.b.y);
-    let resin = T.plate.rgb * (0.132 + 0.114 * tilt + 0.22 * edge) * vec3f(1.0, 1.0, 1.14) + vec3f(0.018 + 0.017 * tilt + 0.042 * edge);
-    return Shaded(resin / max(F.exposure, 1e-3) + illumination(p.px) * 0.80, coverage(sd) * (0.64 + 0.28 * edge), vec3f(0.0), 0.0);
+    let resin = T.plate.rgb * (0.105 + 0.095 * tilt + 0.24 * edge) * vec3f(0.95, 1.05, 1.12) + vec3f(0.010 + 0.012 * tilt + 0.036 * edge);
+    return Shaded(resin / max(F.exposure, 1e-3) + illumination(p.px) * 0.07, coverage(sd) * (0.46 + 0.38 * edge), vec3f(0.0), 0.0);
   }
   var col = shadeSocket(p, sd, g, amb, p.led);
   // The lip catches the light the edge faces.
@@ -992,7 +999,7 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
       col += vec3f(0.015) * clamp(0.7 - p.q.y / p.b.y, 0.0, 1.0);
       col += T.plate.rgb * edge * (0.069 + 0.045 * max(0.0, -p.q.y / p.b.y)) / max(F.exposure, 1e-3);
       col *= mix(coverLight(p.px.y), 1.0, edge * 0.57);
-      col += illumination(p.px) * 0.64 + vec3f(0.006, 0.012, 0.014) * max(0.0, -p.q.y / p.b.y);
+      col += illumination(p.px) * 0.18 + vec3f(0.006, 0.012, 0.014) * max(0.0, -p.q.y / p.b.y);
       col += vec3f(0.006, 0.008, 0.005) * edge / max(F.exposure, 1e-3);
       // The centre is backed by the socket bank. The clear mounting
       // strip around its perimeter still shows the board below it.
@@ -1005,7 +1012,7 @@ fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
     }
     let cq = (abs(p.q) - p.b) / p.scale + vec2f(12.0);
     if (max(abs(cq.x), abs(cq.y)) < 7.0) {
-      col = mix(col, fastener(col, cq, p, amb), select(1.0, 0.78, TRANSLUCENT));
+      col = mix(col, fastener(col, cq, p, amb), select(1.0, 0.84, TRANSLUCENT));
       transmission *= smoothstep(4.8, 6.8, length(cq));
     }
   }
@@ -1032,7 +1039,7 @@ struct Guide {
 };
 
 const GUIDE_REACH = ${f(guideRadius)};
-const GUIDE_SHAPE = vec2f(0.96, ${f(guideAxis)});
+const GUIDE_SHAPE = vec2f(1.42, ${f(guideAxis)});
 const INSERT_REACH = ${f(insertRadius)};
 
 @vertex fn vsGuide(@builtin(vertex_index) vi: u32, p: PrimIn) -> Guide {
@@ -1065,18 +1072,22 @@ const INSERT_REACH = ${f(insertRadius)};
   let b = max(i.bounds.xy, vec2f(0.5));
   let outside = max(0.0, sdShape(i.q + i.offset, b, i.bounds.z, i.bounds.w));
   if ((i.flags & PRIMARY) != 0u) {
-    let radial = length(i.q / b);
-    let foot = 1.0 - smoothstep(0.87, 1.59, radial);
-    let fall = exp(-outside * 0.082) * (1.0 - smoothstep(0.6 * INSERT_REACH, INSERT_REACH, outside));
-    radiance = vec3f(1.0, 1.82, 3.4) * fall * foot * 0.048;
+    // Primary translucent key (Resume): amber glows ONLY out through the
+    // bottom-centre lower edge; the top and sides stay sealed in a dark gasket.
+    let nx = i.q.x / b.x;
+    let ny = i.q.y / b.y;
+    let bottomOnly = smoothstep(0.35, 0.96, ny);
+    let centerBand = exp(-nx * nx * 2.8);
+    let fall = exp(-outside * 0.16) * (1.0 - smoothstep(0.45 * INSERT_REACH, INSERT_REACH, outside));
+    radiance = vec3f(1.0, 1.52, 2.2) * fall * bottomOnly * centerBand * 0.065;
   } else {
+    // Tight horizontally around the lamp column; reaches across the rail joint
+    // onto the facing shoulder bevel of the next switch without fogging the case.
     let axis = select(GUIDE_SHAPE.yx, GUIDE_SHAPE, (i.flags & UPRIGHT) != 0u);
     let d = length(i.q * axis);
-    let scatter = exp(-0.00225 * d * d) * (1.0 - smoothstep(0.72 * GUIDE_REACH, GUIDE_REACH, d));
-    // At the edge of the key the light has to cross the retaining
-    // gasket. Farther out it falls off in the continuous sheet of resin.
-    let fall = exp(-outside * 0.107);
-    radiance = vec3f(1.0, 1.31, 2.2) * scatter * fall * 0.081;
+    let scatter = exp(-0.0022 * d * d) * (1.0 - smoothstep(0.74 * GUIDE_REACH, GUIDE_REACH, d));
+    let fall = exp(-outside * 0.072);
+    radiance = vec3f(1.0, 1.24, 1.72) * scatter * fall * 0.135;
   }
   let light = ledColor(i.color, i.flags, i.center) * i.drive;
   return vec4f(radiance * light, 0.0);
@@ -1110,30 +1121,36 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   let lamp = select(vec2f(-cb.x + 8.0 * p.scale, 0.0),
     (vec2f(p.value, p.emitterY) * 2.0 - 1.0) * p.b, guided);
   let delta = (p.q - lamp) / p.scale;
-  let emitter = delta * select(vec2f(0.53, 1.0), vec2f(1.0, 0.53), !guided || (p.flags & UPRIGHT) != 0u) / 13.0;
-  let local = exp(-dot(emitter, emitter) * select(1.0, select(0.61, 0.45, low), frosted));
+  let emitter = delta * select(vec2f(0.58, 1.0), vec2f(1.0, 0.58), !guided || (p.flags & UPRIGHT) != 0u) / 11.4;
+  let local = exp(-dot(emitter, emitter) * select(1.0, select(0.92, 0.72, low), frosted));
   // The socket and the cap's shadow on its floor.
   var col = vec3f(0.0);
   if (csd > -0.5) {
     col = shadeSocket(p, sd, sdGrad(p.q, p.b, p.r, p.ch), amb, select(p.led, 0.0, guided));
     if (frosted) {
       let outer = 1.0 - smoothstep(0.0, 1.0, abs(sd / p.scale + 0.44));
-      let rimTint = select(T.plate.rgb, T.primary.rgb * vec3f(0.087, 0.12, 0.19), primary);
-      col *= select(select(0.79, 1.16, low), 0.36, primary);
-      col += vec3f(0.010, 0.008, 0.006) * smoothstep(-1.0, -0.4, sd / p.scale);
+      let bcx = p.q.x / max(p.b.x * 0.62, 1.0);
+      let bottomCenter = smoothstep(0.32, 0.96, p.q.y / max(p.b.y, 1.0)) * exp(-bcx * bcx);
+      let rimTint = select(T.plate.rgb * 1.15, vec3f(0.028, 0.036, 0.034) + T.primary.rgb * 0.08 * bottomCenter, primary);
+      // Dark smoked gasket around the top and sides of primary keys (never pitch-black #000),
+      // and a rich dark-jade recessed groove around translucent switches.
+      col *= select(select(1.04, 1.18, low), 0.72, primary);
+      col += select(T.plate.rgb * 0.068, vec3f(0.020, 0.023, 0.021), primary) * smoothstep(-1.4, -0.30, sd / p.scale);
       if (primary) {
-        col += vec3f(0.110, 0.018, 0.004) * (1.0 - smoothstep(0.0, 1.35, csd / p.scale));
+        let lowerEdge = 1.0 - smoothstep(0.0, 2.0, csd / p.scale);
+        col += ledColor(vec4f(0.0), 0u, p.px) * T.led2.a * 0.24 * lowerEdge * bottomCenter;
       }
-      col += (rimTint + vec3f(0.050)) * outer * select(0.35, 0.16, primary) / max(F.exposure, 1e-3);
+      let outerLight = 0.28 + 0.72 * clamp(-sdGrad(p.q, p.b, p.r, p.ch).y * 0.65 - sdGrad(p.q, p.b, p.r, p.ch).x * 0.45, 0.0, 1.0);
+      col += (rimTint + select(vec3f(0.022), vec3f(0.020), primary)) * outer * outerLight * select(0.20, 0.22, primary) / max(F.exposure, 1e-3);
     }
-    if (guided) { col += ledColor(p.color, p.flags, p.px) * p.led * T.led2.a * local * select(0.41, 0.24, frosted); }
-    col *= 1.0 - select(0.6, 0.26, TRANSLUCENT && T.cap.a > 0.05) * exp(-max(csd, 0.0) / rise) * step(0.0, csd);
+    if (guided) { col += ledColor(p.color, p.flags, p.px) * p.led * T.led2.a * local * select(0.41, 0.22, frosted); }
+    col *= 1.0 - select(0.6, 0.12, TRANSLUCENT && T.cap.a > 0.05) * exp(-max(csd, 0.0) / rise) * step(0.0, csd);
   }
   // The cap: a dished top and a rounded shoulder.
   // The long bank keys sit almost flush. Square instrument keys keep
   // their taller shoulders and longer travel.
   let wide = smoothstep(1.15, 1.85, cb.x / max(cb.y, 0.5));
-  let resinSkirt = select(select(1.18, 1.21, primary), 1.02, low);
+  let resinSkirt = select(select(0.94, 0.98, primary), 0.86, low);
   let skirt = min(min(cb.x, cb.y) * 0.36, rise * select(select(mix(2.40, 1.16, wide), 0.57, low), resinSkirt, frosted));
   let faceShift = select(0.27, 0.17, primary);
   let faceQ = centerQ + vec2f(0.0, skirt * select(0.41, faceShift, frosted));
@@ -1161,23 +1178,22 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     let gl = glass(p.px, n, T.capOptics.z, mix(0.6, 1.2, 1.0 - smoothstep(0.0, shoulder * 2.0, -csd)), p.depth, T.capOptics.x, T.capSigma.rgb);
     opticalOffset = gl.tdir.xy * coverage(csd);
     transmissionWeight = 0.14 * capTrans * (1.0 - p.led * local) * coverage(csd);
-    // The stem's cross shows through frosted resin as a softer, darker silhouette.
-    let arm = max(0.5, min(cb.x, cb.y) * select(0.34, 0.42, low));
-    let cross = 1.0 - smoothstep(0.04, 0.27, min(abs(p.q.x), abs(p.q.y)) / arm);
+    // The stem's cross shows through frosted resin as a subtle, darker refracted silhouette.
+    let arm = max(0.5, min(cb.x, cb.y) * select(0.32, 0.38, low));
+    let cross = 1.0 - smoothstep(0.06, 0.32, min(abs(p.q.x), abs(p.q.y)) / arm);
     let dist = length(p.q) / arm;
-    let hub = max(1.0 - smoothstep(0.13, 0.50, dist), cross * (1.0 - smoothstep(0.76, 1.16, dist)));
-    let stem = max(hub, 1.0 - smoothstep(0.0, 0.23, abs(dist - 0.86)));
-    // Frosted resin scatters the studio light back in its own colour, so a cap over a black scene is still jade.
-    // A latched key brings the white diffuser up against the frosted
-    // face. It returns more ambient light even with the lamp off.
-    // The long latching tabs have a broad white backing. The smaller
-    // switch bodies carry a smoke layer under the active face.
-    let latched = select(vec3f(2.64, 0.94, 0.96), vec3f(1.84, 1.02, 1.12), low);
-    let backing = select(vec3f(1.50, 0.78, 0.96), latched, isActive);
-    let body = capBase * select(0.81, 1.0, isActive || primary) * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER * select(backing, vec3f(0.9), primary);
-    var through = (gl.col * 0.094 + body * select(KEY_RETURN, TAB_RETURN, low)) * (1.0 + select(0.62, 0.91, low) * stem * smoothstep(13.0, 23.0, cb.y / p.scale));
-    // The key's own LED lights the resin from inside.
-    through += ledColor(p.color, p.flags, p.px) * p.led * 0.128 * local;
+    let hub = max(1.0 - smoothstep(0.16, 0.56, dist), cross * (1.0 - smoothstep(0.70, 1.12, dist)));
+    let stemRing = 1.0 - smoothstep(0.0, 0.26, abs(dist - 0.86));
+    let stemVis = smoothstep(14.0, 24.0, cb.y / p.scale) * select(1.0, 0.45, isActive);
+    // Frosted resin scatters the studio light back in its own colour, preserving
+    // saturated jade rather than shifting red across the whole cap. A latched key
+    // lifts the translucent diffuser slightly even with the lamp off.
+    let latched = select(vec3f(1.22, 1.16, 1.14), vec3f(1.24, 1.22, 1.20), low);
+    let backing = select(vec3f(0.96, 1.16, 1.14), latched, isActive);
+    let body = capBase * select(0.98, 1.08, isActive || primary) * (amb * 0.55 + vec3f(keyLight(n, amb))) * RESIN_SCATTER * select(backing, vec3f(1.06, 0.96, 0.86), primary);
+    var through = (gl.col * 0.12 + body * select(KEY_RETURN, TAB_RETURN, low)) * (1.0 - select(0.14, 0.18, low) * hub * stemVis + 0.05 * stemRing * stemVis);
+    // The key's own LED warms the resin internally near the lamp without washing out the dish.
+    through += ledColor(p.color, p.flags, p.px) * vec3f(1.0, 0.92, 0.72) * p.led * 0.095 * local * local;
     let fr = schlick(vec3f(0.04), n.z);
     cap = mix(cap, through * (vec3f(1.0) - fr) + envSpec(p.px, n, T.capOptics.x, p.depth + 10.0 * p.scale, amb) * fr, capTrans) * ao;
   }
@@ -1188,124 +1204,103 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   cap *= mix(1.0, skirting, wall) * (1.0 - 0.11 * dq.y + mix(0.05, 0.064, min(1.0, 2.0 * capTrans)) * (hash21(floor(p.q)) - 0.5));
   cap += vec3f((1.0 - smoothstep(0.0, p.scale, abs(faceSd))) * max(0.0, -side.y - side.x * 0.5) * 0.066 * keyLevel(amb));
   if (TRANSLUCENT && capTrans > 0.05) {
-    // The polished skirt returns the scene on all four sides. Internal
-    // reflection concentrates it at the base, where the skirt meets the well.
+    // Machined translucent shoulder, narrow bright specular lip, and darker satin dish.
     let rimN = normalize(vec3f(side * 0.94, 1.0));
     let rimLight = max(envSpec(p.px, rimN, 0.18, 14.0 * p.scale, amb), amb * 0.52);
-    let line = 1.0 - smoothstep(0.3, 1.9, abs(csd / p.scale + 1.1));
-    cap += (wall * 0.08 + line * 0.43) * (rimLight * vec3f(0.21) + capBase * keyLevel(amb));
-    // Diffuse return from the frosted backing reaches the face even
-    // in shadow. The dye also colours the light trapped at the skirt.
-    let cloud = select(0.018, select(0.034, 0.036, low), isActive);
-    let scatter = select(vec3f(0.0), capBase * (0.067 + 0.20 * wall), !primary);
-    cap += (vec3f(cloud) * (1.0 - wall) + scatter) / max(F.exposure, 1e-3);
-    // Internal reflection along the polished bottom and right lips.
+    let edgeIn = -csd / p.scale;
+    let faceIn = -faceSd / p.scale;
+    let top = clamp(-side.y - 0.35 * side.x, 0.0, 1.0);
     let returnLight = smoothstep(0.0, 1.0, side.y + 0.42 * side.x);
-    let lipTint = capBase * (0.33 * wall + 0.07 * line) * returnLight;
-    cap += lipTint * (keyLevel(amb) + 0.26 / max(F.exposure, 1e-3));
-    let polish = exp(-abs(faceSd / p.scale + 0.7) * 0.82);
-    // Two returns, one from the outside arris and one from the
-    // underside of the clear face. A dark strip separates the pair.
-    let top = clamp(-side.y - 0.5 * side.x, 0.0, 1.0);
-    let channel = 1.0 - smoothstep(0.0, 2.0, abs(csd / p.scale + 1.45));
-    let recess = 1.0 - smoothstep(0.0, 2.3, abs(csd / p.scale + 1.95));
-    // On the short travel switches the light reaches around the
-    // shoulder. The deeper amber insert shadows the entire groove.
-    let shadow = select(select(0.37, 0.26, isActive), 0.64, primary);
-    cap *= 1.0 - recess * top * shadow;
-    cap += capBase * 0.10 * channel * returnLight;
-    cap *= 1.0 - 0.34 * line * returnLight;
-    cap += vec3f(0.059) * polish * (0.50 + 0.50 * top);
-    cap += vec3f(0.028) * line * top / max(F.exposure, 1e-3);
-    // The shoulder occludes the floor below the cap. Keep the reflected
-    // strip along the lower lip narrow even on the broad navigation bank.
-    cap *= 1.0 - 0.16 * line * max(0.0, side.y);
+    // Narrow crisp specular lip (~1 px) on the outer bevel, subtle dark undercut,
+    // and cohesive dark-jade shoulder transitioning cleanly into the satin dish.
+    let specLip = 1.0 - smoothstep(0.0, 1.00, abs(edgeIn - 0.85));
+    let outerUndercut = 1.0 - smoothstep(0.0, 1.20, abs(edgeIn - 2.15));
+    let stepRidge = 1.0 - smoothstep(0.0, 0.95, abs(faceIn - 0.45));
+    let stepShadow = 1.0 - smoothstep(0.0, 1.15, abs(faceIn + 0.55));
+    if (!primary) {
+      let dishTone = mix(select(1.00, 1.04, low), 0.96, wall);
+      cap *= dishTone;
+    }
+    cap += (wall * 0.04 + specLip * 0.13) * (rimLight * vec3f(0.12) + capBase * keyLevel(amb) * 0.85);
+    // Restrained jade internal scatter so the shoulder never turns into a pale cyan frame.
+    let scatter = select(vec3f(0.0), capBase * (0.075 + 0.095 * wall) * vec3f(0.94, 1.12, 1.10), !primary);
+    let cloud = select(0.016, select(0.024, 0.022, low), isActive);
+    cap += (vec3f(cloud) * (1.0 - wall) + scatter) / max(F.exposure, 1e-3);
+    // Delicate internal caustic along the polished bottom and right lips.
+    let lowerRim = 1.0 - smoothstep(0.1, 1.25, abs(edgeIn - 0.90));
+    let lipTint = capBase * vec3f(0.84, 1.12, 1.10) * (0.14 * wall + 0.24 * lowerRim) * returnLight;
+    cap += lipTint * (keyLevel(amb) + 0.20 / max(F.exposure, 1e-3));
+    // Apply narrow outer specular lip, subtle machined undercut, and concave inner dish step
+    // (top inner step sits in shadow while the lower inner lip catches soft return light).
+    let undercutStrength = select(select(0.30, 0.26, isActive), 0.34, primary);
+    cap *= 1.0 - outerUndercut * top * undercutStrength;
+    cap *= 1.0 - 0.22 * stepShadow * top;
+    let lipScale = select(1.0, 0.38, primary);
+    cap += (capBase * 0.34 + vec3f(0.044, 0.058, 0.057)) * specLip * (0.14 + 0.86 * top) * lipScale / max(F.exposure, 1e-3);
+    cap += (capBase * 0.14 + vec3f(0.012, 0.018, 0.017)) * stepRidge * (0.20 + 0.80 * returnLight) * lipScale / max(F.exposure, 1e-3);
+    // Keep the outer dark edge crisp along the lower skirt.
+    cap *= 1.0 - 0.18 * lowerRim * max(0.0, side.y) * (1.0 - select(0.0, 0.65, primary));
     if (low) {
-      let shade = 0.92 + 0.055 * smoothstep(0.45, 1.0, -dq.x);
+      let shade = 0.94 + 0.045 * smoothstep(0.45, 1.0, -dq.x);
       cap *= mix(shade, 1.0, wall);
     }
-    let shoulderLight = 1.0 - smoothstep(0.0, 8.0, abs(faceSd / p.scale + 2.5));
-    cap += capBase * select(0.082, 0.018, low) * shoulderLight * (1.0 - wall);
     // Facets on the two ends reflect the sky through a shorter path.
-    let end = smoothstep(0.63, 1.0, abs(dq.x));
-    cap += capBase * (0.023 + 0.13 * wall) * end;
-    if (!low) {
-      cap += vec3f(0.012) * polish * (1.0 - top);
-      cap += capBase * wall * (0.15 - 0.14 * flank);
-    }
+    let end = smoothstep(0.72, 1.0, abs(dq.x));
+    cap += capBase * (0.014 + 0.06 * wall) * end * select(1.0, 0.25, primary);
     if (!primary) {
       let light = coverLight(p.px.y);
       let across = select(0.70, 1.0, low) * (1.0 - 0.48 * wall);
-      // The frosted surface returns some light from the top of the
-      // clear lid even over the darkest part of the street.
-      let fill = select(vec3f(0.0), (vec3f(0.010) + 0.081 * capBase) / max(F.exposure, 1e-3), F.caseHeight > 0.0);
-      cap += fill * (1.0 - 0.62 * wall) * select(1.0, 0.72, low || isActive);
-      cap *= mix(1.0, max(light, select(0.66, 0.55, low)), across);
+      let fill = select(vec3f(0.0), (vec3f(0.005) + 0.085 * capBase) / max(F.exposure, 1e-3), F.caseHeight > 0.0);
+      cap += fill * (1.0 - 0.58 * wall) * select(1.0, 0.78, low || isActive);
+      cap *= mix(1.0, max(light, select(0.68, 0.58, low)), across);
     }
     if (!low) {
-      // Light reflected across the dished face catches the lower inside
-      // corner. The ribs behind a selected key scatter it across the skirt.
-      let grazing = exp(-abs(faceSd / p.scale + 1.3) * 0.61);
-      let innerLip = exp(-abs(csd / p.scale + 0.68) * 1.24);
-      let sideLight = 0.48 + 0.52 * returnLight;
-      // The concave joint under the face reflects a thin dark band,
-      // then a second brighter strip on the edge facing the softbox.
-      let edgeDepth = faceSd / p.scale;
-      let undercut = 1.0 - smoothstep(0.0, 1.0, abs(edgeDepth - 0.21));
-      let polishLine = 1.0 - smoothstep(0.0, 0.94, abs(edgeDepth + 1.07));
-      cap *= 1.0 - 0.41 * top * undercut;
-      cap += vec3f(0.036) * top * polishLine;
+      let grazing = exp(-abs(faceIn - 1.1) * 0.85);
+      let innerLip = exp(-abs(edgeIn - 0.85) * 1.55);
+      let sideLight = 0.42 + 0.58 * returnLight;
       if (primary) {
-        // The amber insert has a polished foot and a recessed top face.
+        // Translucent amber primary cap (Resume): deep burnt copper-orange flanks
+        // contrasting against an incandescent golden-amber bottom-centre edge,
+        // soft upper-left heart behind "esu", and crisp narrow top specular rim.
         let insertLight = ledColor(vec4f(0.0), 0u, p.px);
-        let dx = (dq.x + 0.23) * 2.72;
-        let guide = exp(-dx * dx);
-        cap *= vec3f(0.82, 0.76, 0.85) * (0.93 - 0.18 * dq.x);
-        cap *= 1.0 - 0.14 * top * (1.0 - wall) * grazing;
-        cap += insertLight * (0.002 + (0.155 - 0.089 * dq.y) * guide + 0.031 * wall * returnLight);
-        cap += capBase * ((0.12 + 0.124 * top) * innerLip + 0.084 * grazing * returnLight);
-        cap += vec3f(0.01, 0.006, 0.012) * (1.0 - top);
-        cap += capBase * 0.068 * grazing * (1.0 - wall);
-        cap += vec3f(0.003, 0.017, 0.009) * top * innerLip;
-        cap += (vec3f(0.012, 0.021, 0.002) + vec3f(0.025, 0.029, 0.019) * (1.0 - dq.y)) * guide;
-        cap *= 1.0 - smoothstep(0.42, 0.91, dq.x) * 0.087;
-        cap += capBase * 0.068 * max(0.0, -dq.y) * grazing;
-        cap *= 1.0 - 0.095 * smoothstep(0.50, 0.82, dq.y);
-        // Light collecting at the base of the inner wall softens the
-        // boundary between the vertical skirt and the dished face.
-        cap += capBase * 0.12 * polish * returnLight;
-        cap *= vec3f(1.0) - vec3f(0.29, 0.60, 0.78) * polish * top;
-        cap += vec3f(0.036, 0.012, 0.003) * returnLight * innerLip;
-        cap += capBase * 0.073 * returnLight * grazing;
+        let botOff = vec2f(dq.x * 1.75, (dq.y - 0.66) * 1.95);
+        let midOff = vec2f((dq.x + 0.12) * 1.65, (dq.y + 0.14) * 1.75);
+        let coreBot = exp(-dot(botOff, botOff));
+        let coreMid = exp(-dot(midOff, midOff));
+        let botCenter = smoothstep(0.18, 0.96, dq.y) * exp(-dq.x * dq.x * 2.4);
+        // Sculpt flanks into deeper burnt copper so corners & sides never form a flat peach frame.
+        let flankDark = wall * (1.0 - botCenter) * (0.34 + 0.34 * smoothstep(-0.2, 0.9, dq.x) + 0.20 * smoothstep(0.1, 0.95, dq.y));
+        cap *= vec3f(1.02, 0.86, 0.74) * (1.0 - 0.36 * flankDark);
+        cap += insertLight * (0.024 + 0.155 * coreBot + 0.145 * coreMid);
+        // Incandescent golden-amber edge focused tightly at bottom-centre.
+        cap += insertLight * vec3f(1.05, 0.88, 0.52) * (0.095 * wall + 0.135 * innerLip) * botCenter;
+        // Selective pale-amber specular highlight on the upper-left shoulder lip.
+        let topLeftBias = 0.25 + 0.75 * clamp(-dq.x * 0.9 + 0.35, 0.0, 1.0);
+        cap += vec3f(0.28, 0.16, 0.065) * specLip * top * topLeftBias / max(F.exposure, 1e-3);
       } else {
-        cap += capBase * (0.22 * grazing + 0.24 * innerLip) * sideLight;
+        cap += capBase * vec3f(0.84, 1.12, 1.08) * (0.09 * grazing + 0.15 * innerLip) * sideLight;
         if (isActive) {
-          cap += vec3f(0.024, 0.006, 0.004) * (wall + 0.45 * grazing) / max(F.exposure, 1e-3);
-          cap += vec3f(0.018) * innerLip / max(F.exposure, 1e-3);
-          cap *= vec3f(1.12, 1.01, 1.0) * (1.0 - 0.26 * local);
-          cap += vec3f(0.008, 0.002, 0.0) * (1.0 - wall);
-          cap *= 1.0 - 0.14 * top * polish;
-          cap += vec3f(0.027, 0.012, 0.007) * innerLip * returnLight;
+          // Frosted diffuser lift on active keys; warm amber stays tight around lamp.
+          cap += vec3f(0.014, 0.020, 0.018) * (1.0 - wall) / max(F.exposure, 1e-3);
         } else {
-          cap *= mix(vec3f(0.81, 0.91, 0.92), vec3f(1.0), wall);
-          cap *= 1.0 - 0.19 * wall * returnLight;
-          cap += capBase * 0.58 * returnLight * innerLip;
-          cap += capBase * 0.070 * wall * returnLight;
-          cap *= 1.0 - 0.13 * top * polish;
-          cap += capBase * (0.046 + 0.14 * grazing) * (1.0 - wall);
+          cap *= mix(vec3f(0.92, 1.02, 1.00), vec3f(1.0), wall);
+          cap += capBase * vec3f(0.84, 1.12, 1.10) * 0.22 * returnLight * innerLip;
+          cap += capBase * (0.036 + 0.06 * grazing) * (1.0 - wall);
         }
       }
     }
-    // The base of the light pipe is visible in the lip, below the
-    // diffuser. A narrow second return follows the milled edge.
-    let footLight = exp(-max(0.0, -csd / p.scale) * 0.66);
+    // Internal acrylic transmission from the key's own lamp: softly warms the frosted
+    // glass around the lamp and catches a controlled warm highlight along the left bevels.
+    let footLight = exp(-max(0.0, edgeIn) * 0.85);
     let lampLight = ledColor(p.color, p.flags, p.px) * p.led;
-    cap += lampLight * local * (0.013 + 0.014 * wall + footLight * (0.037 + 0.056 * returnLight));
-    // At the base of the diffuser the light has a much shorter path
-    // through the dye. The warm lamp overwhelms the cool reflection.
-    let hot = local * local * min(1.0, hwLuma(lampLight)) * select(0.31, 0.72, low);
-    cap *= vec3f(1.0) - vec3f(0.17, 0.34, 0.45) * hot;
-    cap += lampLight * local * local * select(0.009, 0.048, low);
+    let lcx = delta.x / 10.5;
+    let lampCol = exp(-lcx * lcx);
+    let bevelCatch = (specLip + lowerRim) * lampCol * (0.30 + 0.70 * smoothstep(0.35, 1.0, abs(dq.y)));
+    let bodyWarm = exp(-dot(delta / vec2f(22.0, 16.0), delta / vec2f(22.0, 16.0)));
+    cap += lampLight * vec3f(1.0, 0.90, 0.68) * (local * (0.022 + 0.022 * wall + footLight * (0.042 + 0.055 * returnLight)) + bevelCatch * 0.058 + bodyWarm * 0.018 * (1.0 - wall));
+    let hot = local * local * min(1.0, hwLuma(lampLight)) * select(0.24, 0.34, low);
+    cap *= vec3f(1.0) - vec3f(0.06, 0.20, 0.30) * hot;
+    cap += lampLight * vec3f(1.0, 0.90, 0.68) * local * local * select(0.018, 0.034, low);
   } else if (!primary && T.capSigma.a < 0.5 && T.cap.r < 0.06) {
     // The latched key has a pale diffuser. It remains visible with the
     // current turned off. The moulded return has no diffuser.
@@ -1335,25 +1330,26 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     // clear skirt. The dark gasket blocks it except on the polished edge.
     let transmitted = illumination(p.px);
     let gasket = 1.0 - smoothstep(0.0, 1.12, abs(sd / p.scale + 0.5));
-    col += transmitted * (select(0.16, 0.27, guided) + 0.69 * gasket);
-    let heel = 1.0 - smoothstep(0.0, 1.55, abs(csd / p.scale + 0.77));
+    col += transmitted * (select(0.08, 0.14, guided) + 0.38 * gasket) * select(1.0, 0.0, primary);
+    let heel = 1.0 - smoothstep(0.0, 1.6, abs(csd / p.scale + 0.85));
     let receiving = (!guided || p.led <= 0.0) && !primary;
     if (receiving) {
-      // Light enters at the nearest foot of the skirt. The sloped
-      // shoulder reflects it towards the observer a second time,
-      // several pixels in from the receiving edge.
-      let footPx = p.px + side * clamp(-csd - p.scale, 0.0, 12.0 * p.scale);
-      let shoulderReturn = 1.0 - smoothstep(0.6, 3.8, abs(faceSd / p.scale + 0.9));
-      cap += transmitted * (0.46 + wall + heel * 2.42);
-      cap += illumination(footPx) * shoulderReturn * 1.74;
-    } else {
-      cap += transmitted * (0.14 * wall + 0.16 * heel);
+      // Delicate, localized warm golden catch on the facing outer lip & shoulder
+      // bevel of the adjacent switch (always dimmer than the emitting key's rim).
+      let footPx = p.px + side * clamp(-csd + 2.0 * p.scale, 0.0, 14.0 * p.scale);
+      let footLightIn = illumination(footPx);
+      let shoulderReturn = 1.0 - smoothstep(0.25, 2.4, abs(faceSd / p.scale + 0.6));
+      let catchTint = vec3f(1.04, 0.90, 0.68);
+      cap += transmitted * catchTint * (0.05 + 0.72 * wall + heel * 2.15);
+      cap += footLightIn * catchTint * (heel * 0.95 + shoulderReturn * 1.45);
+    } else if (!primary) {
+      cap += transmitted * (0.08 * wall + 0.12 * heel);
     }
     if (low) {
       let returnLight = max(0.0, side.y + 0.31 * side.x);
-      cap += (capBase * 0.94 + vec3f(0.043)) * heel * returnLight * keyLevel(amb);
-      cap += capBase * 0.18 * (1.0 - smoothstep(0.4, 2.2, abs(faceSd / p.scale + 1.3)));
-      cap += capBase * 0.20 * smoothstep(0.5, 1.0, dq.y);
+      cap += (capBase * vec3f(0.84, 1.12, 1.10) + vec3f(0.022)) * heel * returnLight * keyLevel(amb);
+      cap += capBase * 0.08 * (1.0 - smoothstep(0.3, 1.8, abs(faceSd / p.scale + 1.0)));
+      cap += capBase * 0.08 * smoothstep(0.5, 1.0, dq.y);
     }
   }
   col = mix(col, cap, inCap);
@@ -1363,16 +1359,16 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   o.cov = coverage(sd);
   o.glow = vec3f(ring) * 1.4;
   if (TRANSLUCENT && primary && capTrans > 0.05) {
+    // Bottom-centre amber glow through the lower edge only; top and sides stay dark gasket.
     let source = ledColor(vec4f(0.0), 0u, p.px);
-    let socket = 1.0 - smoothstep(0.72, 1.66, length(dq));
-    o.col += source * T.led2.a * lip * socket * vec3f(0.74, 0.47, 0.33);
-    // A fine reflection along the rim remains visible on a freestanding
-    // key. Only a receiving surface can carry light beyond this return.
-    o.glow += source * T.led2.a * socket * 0.022 * (1.0 - smoothstep(0.0, 4.0, sd / p.scale));
+    let bottomCenter = smoothstep(0.32, 0.96, dq.y) * exp(-dq.x * dq.x * 2.4);
+    o.col += source * T.led2.a * lip * bottomCenter * vec3f(0.42, 0.26, 0.14);
+    o.glow += source * T.led2.a * bottomCenter * 0.085 * exp(-max(sd, 0.0) / (1.45 * p.scale)) * (1.0 - smoothstep(1.6, 3.8, sd / p.scale));
   }
-  // A standing cap shades the socket under its lower edge. Let that
-  // shadow fade into the next bank instead of drawing a black outline.
-  o.shade = select(0.0, dropShadow(sd - p.q.y / p.b.y * rise * 0.4, rise, 0.19), frosted);
+  // A standing cap shades only under its lower edge, fading to zero well inside the
+  // quad margin so neighbouring gaps never show a clipped shadow seam.
+  let underKey = smoothstep(-0.1, 0.8, p.q.y / max(p.b.y, 1.0)) * (1.0 - smoothstep(1.8 * p.scale, 3.6 * p.scale, sd));
+  o.shade = select(0.0, dropShadow(sd - p.q.y / p.b.y * rise * 0.4, rise, 0.16) * underKey, frosted);
   return o;
 }
 
@@ -1402,37 +1398,42 @@ fn shadeLed(p: Prim, amb: vec3f, isRound: bool) -> Shaded {
   let intensity = min(1.0, hwLuma(lc));
   // A deep channel has a dark retaining wall even under power.
   let slot = !isRound && p.b.y > 2.5 * p.b.x;
-  let diffuser = select(1.0, 1.0 - smoothstep(0.64, select(1.06, 1.31, TRANSLUCENT), across), slot);
-  let phosphor = select(0.09, 0.018, slot && TRANSLUCENT);
+  let diffuser = select(1.0, 1.0 - smoothstep(0.58, select(1.06, 1.18, TRANSLUCENT), across), slot);
+  let phosphor = select(0.09, 0.48, slot && TRANSLUCENT);
   if (slot && TRANSLUCENT) {
-    // A second frosted return through the lens rounds the hot centre.
-    col *= 0.91 + 0.03 * core;
-    col += vec3f(0.020, 0.012, 0.018) * (1.0 - edge) / max(F.exposure, 1e-3);
-    col += lc * vec3f(0.64, 0.71, 0.72) * p.led * diffuser;
+    // Smoked dark glass capsule when unlit; bright creamy white-gold core
+    // into rich tangerine edges when powered.
+    let power = clamp(intensity * p.led, 0.0, 1.0);
+    let smokedBody = vec3f(0.022, 0.025, 0.026) * (0.86 + 0.22 * (1.0 - edge)) / max(F.exposure, 1e-3);
+    col = mix(smokedBody, col * 0.36, power);
+    // Tiny crisp specular bead on the top cap of the unlit smoked glass lens.
+    let topCap = 1.0 - smoothstep(0.0, 0.72, abs((p.q.y + p.b.y) / p.scale - 0.95));
+    col += vec3f(0.045, 0.054, 0.058) * topCap * (1.0 - power) * (1.0 - edge) / max(F.exposure, 1e-3);
+    // Warm amber diffuser body with saturated tangerine edges.
+    col += lc * vec3f(0.26, 0.23, 0.12) * p.led * diffuser;
   }
-  col += (lc * p.led * drive * select(vec3f(1.0), vec3f(0.77, 0.65, 0.49), slot && TRANSLUCENT) + vec3f(phosphor * core * p.led * intensity)) * diffuser;
+  let filament = select(core * core, core * core * core, slot && TRANSLUCENT);
+  col += (lc * p.led * drive * select(vec3f(1.0), vec3f(0.32, 0.26, 0.11), slot && TRANSLUCENT) + select(vec3f(1.0, 0.84, 0.40), vec3f(1.0, 0.94, 0.74), slot && TRANSLUCENT) * (phosphor * filament * p.led * intensity)) * diffuser;
   let glint = 1.0 - smoothstep(0.0, 0.85, abs(sd + 0.8));
-  col += vec3f(0.035 * glint * max(0.0, -g.x - g.y));
+  col += vec3f(0.024 * glint * max(0.0, -g.x - g.y));
   o.col = col;
   o.cov = coverage(sd);
   // Local bounce onto the walls and plate round the groove.
   // finishSurface weights the spill by uncovered area. A second hard cutoff at
   // the lens boundary leaves a dark line when it crosses a pixel centre.
   if (slot && TRANSLUCENT) {
-    // The cylindrical light pipe sits below a thin polished retaining
-    // ring. Even the unpowered switches retain the undercut.
-    let ring = 1.0 - smoothstep(0.16, 1.13, sd / p.scale);
-    let bevel = 1.0 - smoothstep(0.0, 0.78, abs(sd / p.scale - 0.96));
+    // Sleek recessed pocket rim around the smoked capsule; soft amber diffusion when lit.
+    let ring = 1.0 - smoothstep(0.0, 0.56, sd / p.scale);
+    let bevel = 1.0 - smoothstep(0.0, 0.55, abs(sd / p.scale - 0.48));
     let power = clamp(intensity * p.led, 0.0, 1.0);
-    // Unpowered glass still mirrors a narrow strip of the top softbox.
-    let glintY = 1.0 - smoothstep(0.0, 2.0, abs((p.q.y + p.b.y) / p.scale - 2.2));
-    col += vec3f(0.071 * glintY * (1.0 - power) * (1.0 - edge));
-    let collar = vec3f(0.010 + 0.033 * bevel) + lc * p.led * vec3f(0.118, 0.249, 0.76);
-    let coreCov = 1.0 - smoothstep(-1.34, 0.47, sd / p.scale);
+    let collarOff = vec3f(0.008, 0.013, 0.013) + vec3f(0.022, 0.032, 0.032) * bevel * max(0.0, g.y + 0.4 * g.x);
+    let collarOn = lc * p.led * vec3f(0.22, 0.16, 0.08);
+    let collar = mix(collarOff, collarOn, power);
+    let coreCov = 1.0 - smoothstep(-0.65, 0.30, sd / p.scale);
     o.col = mix(collar, col, coreCov);
-    o.cov = max(o.cov, ring * mix(0.64, 0.59, power));
+    o.cov = max(o.cov, ring * mix(0.76, 0.56, power));
   }
-  o.glow = lc * p.led * T.led2.a * select(0.30, 0.24, slot && TRANSLUCENT) * exp(-max(sd, 0.0) / (select(2.05, 2.87, slot && TRANSLUCENT) * p.scale)) * (1.0 - smoothstep(4.0, 8.8, sd / p.scale));
+  o.glow = lc * p.led * T.led2.a * select(0.30, 0.19, slot && TRANSLUCENT) * exp(-max(sd, 0.0) / (select(2.05, 2.4, slot && TRANSLUCENT) * p.scale)) * (1.0 - smoothstep(3.6, 7.6, sd / p.scale));
   o.shade = 0.0;
   return o;
 }

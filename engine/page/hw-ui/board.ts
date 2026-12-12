@@ -13,12 +13,12 @@ export function consoleBoard(device: GPUDevice): GPUTexture | undefined {
   if (!ctx) return
   const copper = '#ff0000', solder = '#00ff00', plastic = '#0000ff'
   ctx.scale(2, 2)
-  ctx.lineWidth = 1.35
+  ctx.lineWidth = 1.25
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
   ctx.strokeStyle = copper
   const track = (...points: number[]) => {
-    ctx.globalAlpha = 0.46
+    ctx.globalAlpha = 0.56
     ctx.beginPath()
     ctx.moveTo(points[0], points[1])
     for (let i = 2; i < points.length; i += 2) ctx.lineTo(points[i], points[i + 1])
@@ -26,9 +26,9 @@ export function consoleBoard(device: GPUDevice): GPUTexture | undefined {
   }
   const via = (x: number, y: number, ...to: number[]) => {
     track(x, y, ...to)
-    ctx.globalAlpha = 0.48
+    ctx.globalAlpha = 0.62
     ctx.beginPath()
-    ctx.arc(x, y, 2.4, 0, Math.PI * 2)
+    ctx.arc(x, y, 2.3, 0, Math.PI * 2)
     ctx.stroke()
   }
   // A pair of signal lines from the upper connector and a fan to the right header.
@@ -84,19 +84,49 @@ export function consoleBoard(device: GPUDevice): GPUTexture | undefined {
       ctx.fillRect(px - 1.3, y + h / 2, 2.6, 7)
     }
   }
-  component(511, 49, 77, 26, 0, 251)
-  component(844, 54, 60, 20, 9, 171)
-  component(1046, 57, 38, 27, 6, 61)
+  // Upper header connector sits deeper behind the frosted upper lid flange.
+  ctx.save()
+  ctx.filter = 'blur(2.6px)'
+  component(511, 49, 76, 26, 0, 195)
+  for (let i = 0; i < 7; i++) {
+    ctx.globalAlpha = 0.72
+    ctx.fillStyle = solder
+    ctx.beginPath()
+    ctx.arc(489 + i * 7.2, 57, 2.1, 0, Math.PI * 2)
+    ctx.fill()
+  }
+  ctx.restore()
+  component(844, 54, 60, 20, 9, 145)
+  component(1046, 57, 38, 27, 6, 58)
   component(606, 278, 109, 101, 13, 12)
   component(840, 121, 41, 40, 6, 27)
   component(837, 329, 47, 39, 5, 21)
   component(1013, 324, 30, 31, 4, 16)
   component(994, 501, 48, 28, 5, 14)
   component(282, 503, 42, 30, 4, 21)
-  for (let i = 0; i < 7; i++) {
-    ctx.globalAlpha = 0.92
+  // Pair of small gull-wing DIP/SOIC packages with side leads above the right OLED readout.
+  ctx.save()
+  ctx.filter = 'blur(0.7px)'
+  for (const cy of [126, 168]) {
+    ctx.fillStyle = 'rgb(0,0,150)'
+    ctx.globalAlpha = 0.76
+    ctx.fillRect(1088, cy - 11, 20, 22)
     ctx.fillStyle = solder
-    ctx.fillRect(488 + i * 7, 52, 4.5, 7)
+    ctx.globalAlpha = 0.80
+    for (let i = 0; i < 4; i++) {
+      const py = cy - 8 + i * 5
+      ctx.fillRect(1082, py, 6, 2.2)
+      ctx.fillRect(1108, py, 5, 2.2)
+    }
+  }
+  ctx.restore()
+  // Dense secondary traces and vias feeding the right readout and top bus.
+  for (let i = 0; i < 4; i++) {
+    const x = 1072 - i * 6
+    via(x, 126 + i * 5, x, 195 + i * 4, 1042 - i * 4, 225 + i * 4)
+  }
+  for (let i = 0; i < 3; i++) {
+    via(724 + i * 14, 152 + i * 6, 724 + i * 14, 198 + i * 6, 686 + i * 8, 236 + i * 6)
   }
   // Small passives have a broader, out-of-focus reflection at the back.
   ctx.filter = 'blur(1.1px)'
@@ -110,7 +140,7 @@ export function consoleBoard(device: GPUDevice): GPUTexture | undefined {
     ctx.fill()
   }
   for (const [x, y, count] of [[164, 77, 11], [209, 69, 6], [167, 86, 2], [266, 74, 1], [334, 165, 1], [1080, 301, 2], [1040, 45, 2], [703, 47, 1], [756, 43, 2], [860, 87, 3],
-    [1126, 98, 4], [1126, 130, 4], [593, 107, 1], [1144, 280, 1], [1088, 307, 2], [391, 556, 4]]) {
+    [593, 107, 1], [1144, 280, 1], [1088, 307, 2], [391, 556, 4]]) {
     for (let i = 0; i < count; i++) {
       ctx.globalAlpha = 0.28
       ctx.fillStyle = ctx.shadowColor = i % 3 ? plastic : solder
