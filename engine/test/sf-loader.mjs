@@ -143,7 +143,7 @@ const runUnitChecks = async () => {
       fail() {},
     }
     globalThis.document = {
-      getElementById: (id) => (id === 'realm' ? { textContent: JSON.stringify({ id: 'sf', name: 'San Francisco', rules: { models: false } }) } : null),
+      getElementById: (id) => (id === 'realm' ? { textContent: JSON.stringify({ id: 'sf', name: 'San Francisco', rules: { models: false }, street: { life: 'life/', cars: 'cars/' } }) } : null),
     }
     globalThis.location = new URL(`http://127.0.0.1/sf/index.html${search}`)
     Object.defineProperty(globalThis, 'navigator', { value: { maxTouchPoints: 0, userAgent: 'Chrome' }, configurable: true })
@@ -304,6 +304,27 @@ const runUnitChecks = async () => {
         `import { LOCAL } from './page/local.ts'; process.exit(LOCAL === null ? 0 : 1)`,
       ], { cwd: here })
       check(cityCheck.status === 0, '/city (no #realm element -> LOCAL=null) keeps loader stage non-blocking')
+    }
+
+    // Street cars need a head start, without making the loader wait for a skin (#1457).
+    {
+      const { createStreetAndKept } = await import('../page/main/street-kept.ts')
+      const { behindNames } = await import('../page/main/behind-loader.ts')
+      const paint = Promise.withResolvers(), pending = new Promise(() => {})
+      const started = []
+      for (const [search, stageWorkbench] of [['', false], ['streetMesh=0', false], ['street=0', false], ['', true]]) {
+        createStreetAndKept({
+          me: {}, stageWorkbench, query: new URLSearchParams(`boards=0&neighborhood=0&${search}`),
+          nearPicture: Promise.resolve(), afterNearPaint: paint.promise, afterDissolve: pending,
+          loadHeroRenderer: () => { started.push(stageWorkbench ? 'workbench' : search); return pending },
+        })
+      }
+      await Promise.resolve()
+      check(started.length === 0, 'car pipelines leave the first near paint alone')
+      paint.resolve()
+      await paint.promise
+      check(started.length === 1 && started[0] === '', 'only mesh streets start car pipelines before the dissolve')
+      check(behindNames().every(name => name === 'street life'), 'the loader never waits for car pipelines')
     }
   } finally {
     if (prevLoading === undefined) delete globalThis.villageLoading
