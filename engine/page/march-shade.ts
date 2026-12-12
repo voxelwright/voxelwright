@@ -2452,6 +2452,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);
+            ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
+              let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
+              own *= film.x;
+              mirror = min(1.0, mirror + film.y);
+            }` : ''}
           }
         }
         if (isWater) {

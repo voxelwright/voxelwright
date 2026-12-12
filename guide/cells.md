@@ -42,7 +42,9 @@ The tree has three levels of nodes: a root that splits the sector into 4 × 4 ×
 | 2 | Where the children are, in words from the start of the sector (low 20 bits, `CHILD`). For a leaf, where its cells' kinds are, two kinds to a word. For a root or mid node, bits 20 to 31 hold the high corner of the box around its contents. |
 | 3 | The kind seen from far off in the low 16 bits, and `UNIFORM` (bit 31) when the node is all that kind. Bits 16 to 27 hold the content box: for a leaf both corners, 2 bits a number; for a root or mid node the low corner, 4 bits a number. |
 
-The content box lets a ray skip a whole node when it passes over a roof or a slab. The same words are what the ray marcher reads, what the solver collides with, and what is kept or sent. With finer cells on (`FINE`), a leaf adds one more word per cell pointing to a block of 4³ or 8³ smaller cells; `encode_fine` describes it.
+The content box lets a ray skip a whole node when it passes over a roof or a slab. With finer cells on (`FINE`), a leaf adds a pointer table for blocks of 4³ or 8³ smaller cells. Within one sector, `encode_fine` shares identical blocks, leaf tables and groups of leaves. Treat all three as immutable. Editing rebuilds the sector.
+
+In San Francisco, a 10 cm cell supports the road. Thin slabs on intact surfaces preserve grades and diagonal kerbs in the distance. Each 20 cm street cell samples the same four columns as its 10 cm neighbours and rounds each height to 5 cm. Coarse cuts remove support before the renderer builds those slabs. If an earlier fine edit already needed the slabs, a later cut discards any unsupported ones while keeping authored changes. Tyres and shoes check the live ground before using the continuous road profile.
 
 ## Edits and the world file
 

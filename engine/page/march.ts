@@ -4704,8 +4704,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       let useGi = runGi
       let useRestir = runRestir
       let useCaustics = wantCaustics
-      if (wantNight && splitReflOn && !reflTraceNightPipe && secondaryWarmStarted && !isReadback && !wantUnder) {
-        ensureReflNightPipelines()
+      if (wantNight && splitReflOn && secondaryWarmStarted && !isReadback && !wantUnder) {
+        // The night trace alone cannot display a wet road. Start the common
+        // classify/denoise passes with it, before speculative GI and ocean work.
+        if (rain > 0.01 && wantsMirrors && !reflClassifyPipe) ensureReflPipelines()
+        if (!reflTraceNightPipe) ensureReflNightPipelines()
       }
       const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
       const canSplitRefl = Boolean(

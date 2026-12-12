@@ -172,6 +172,20 @@ try {
       x += 200
       seg(x, 0, x + 24, 0, style(S.stencil, 9)); for (let j = 0; j < 24; j++) probe(`unknown ${j}`, x + j, (j * 7) % 23 - 11)
 
+      // The two yellow strokes must end at the stop, without a line
+      // curling around the gap. Check a continuous joint as well.
+      x += 200
+      seg(x, 0, x + 40, 0, 3); seg(x + 40, 0, x + 80, 0, 3)
+      probe('U-turn', x - 1, 0); probe('divider', x + 40, 1); probe('gap at joint', x + 40, 0)
+      seg(x, 0, x + 20, 0, style(S.repair, 8))
+      probe('renewed', x + 10, 1)
+      // Equal rainfall on bare tarmac, a white stop, and the two coatings.
+      for (const name of ['red', 'green', 'stop', 'bare']) {
+        const p = [...probes[names.get(name)]]
+        p[7] = 0.6
+        names.set('rain ' + name, probes.length); probes.push(p)
+      }
+
       // Bake the same stencil coverage for the solver. At 5 cm spacing
       // each sample integrates a 16 cm tread, including the holes in letters.
       const startInk = probes.length
@@ -207,7 +221,9 @@ try {
             g.pixel = p.w / away;
             // The surface is 6 cells up, as the decks' ceilings above take it.
             result[id.x * 2u] = marked(vec3f(0.13), vec3f(p.x - q.y, 6.0 + p.z, p.y), rd, away, q.x > 0.5);
-            result[id.x * 2u + 1u] = vec4f(markFinish.beads, markFinish.lift, markFinish.gloss, markFinish.water);
+            let film = coatingFilm(markFinish.coating, q.w, 0.0);
+            result[id.x * 2u] *= vec4f(vec3f(film.x), 1.0);
+            result[id.x * 2u + 1u] = vec4f(markFinish.beads, markFinish.lift, markFinish.gloss, select(markFinish.water, film.y, q.w > 0.0));
           }
         }`
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'main' } })
@@ -243,6 +259,16 @@ try {
       }
       const red = read('red'), green = read('green')
       must(red.rgb[0] > red.rgb[1] * 2 && red.rgb[0] < 0.3 && green.rgb[1] > green.rgb[0] * 1.8, `coatings lost their colours: ${red.rgb} / ${green.rgb}`)
+      must(read('U-turn').beads === 0 && read('divider').beads > 0.9 && read('gap at joint').beads === 0,
+        'yellow strokes curl into the central gap or break at their joint')
+      must(read('renewed').beads < read('divider').beads && read('renewed').lum < read('divider').lum * 0.9,
+        'fresh repair has pristine, uninterrupted old paint')
+      for (const name of ['red', 'green']) {
+        const wet = read('rain ' + name)
+        must(wet.lum < 0.72 * read(name).lum && wet.water > 0.15, 'wet ' + name + ' coating keeps its dry diffuse brightness or lacks a reflected film')
+      }
+      for (const name of ['bare', 'stop']) must(read('rain ' + name).lum === read(name).lum,
+        'pigment absorption spills onto ' + name)
       must(isBare('gap') && !isBare('dash again'), 'the crossing is not 15 cells in every 30')
       must(read('seam').lum < 0.05 && read('seam').gloss > 0.8 && read('repair').lum < 0.08, 'a repair is not dark inside a darker, glossier seam')
       must(read('drain').beads === 0 && read('manhole').beads === 0 && isBare('rim') && read('manhole').lum < 0.1, 'iron is bright, beaded or wider than its 70 cm')

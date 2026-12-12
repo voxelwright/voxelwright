@@ -561,6 +561,20 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   check(asyncRender.some(({ constants: c }) => c?.NIGHT && c.MIRRORS && c.SPLIT_REFL),
     'night reflection shading still warms on split-capable streets')
 
+  // At a rainy street spawn the secondary queue may still be busy with
+  // other passes. Both reflection dependencies must be requested together.
+  const wet = await marcher2(dev2, 'rg11b10ufloat', fakeWorld2, false, true, [1280, 720],
+    { deferNonCritical: true, fastShade: false, gtao: true, sparseVis: true, splitRefl: true, podium: false })
+  wet.rain = 0.42
+  wet.light([0, 1, 0], 0, 1)
+  const wetStart = asyncCompute.length
+  wet.warmSecondarySteps()
+  wet.draw(enc2, tgt2, view2, S2 | M2, 0)
+  await wet.whenWarm()
+  const requested = new Set(asyncCompute.slice(wetStart).map((p) => p.label))
+  check(['march-refl-classify', 'march-refl-denoise', 'march-refl-trace night'].every((k) => requested.has(k)),
+    'wet night starts both the reflection trace and its denoiser before background work')
+
   // Live fastShade tier switch AND lighting permutation switches (night/GI/ReSTIR/cluster) reuse lastDrawnShade with 0 sync compiles.
   const syncBeforeTier = syncPipes.length
   m2.fastShade = true

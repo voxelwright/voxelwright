@@ -7814,10 +7814,8 @@ struct OwnedColumn {
     ground: Kind,
     kerb: i32,
     curb: Option<CurbCarve>,
-    /// In cells of 20 cm and more, a street's (road's or pavement's) true top at the column's middle, in 10 cm cells,
-    /// and how it rises a 10 cm cell along x and along z: the plane its top cell is graded to (`coarse_grade_rows`,
-    /// #1114). None elsewhere and at 10 cm (`road_top4`).
-    graded: Option<[f32; 3]>,
+    /// L1 keeps the heights of the four corresponding L0 columns, in 5 cm units.
+    graded: Option<[i32; 4]>,
     what: OwnedWhat,
     fixtures: Vec<FixtureSpan>,
     heroes: [Option<(Hero, f32, f32)>; 2],
@@ -8150,12 +8148,16 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     // crowns, palms, and building eaves (`What::Crown`, `What::Palm`, `What::By`), keeping the 10 cm kerb height at L1.
     let graded = (size > 1 && size <= GRADED_MOST && tread.is_none() && matches!(class & 7, ROAD | PAVEMENT) && !p.steps(x, z, class)
         && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..))).then(|| {
-        let h = size / 2;
-        let (gx, gz) = ((p.ground_height(x + h, z) - p.ground_height(x - h, z)) / size as f32, (p.ground_height(x, z + h) - p.ground_height(x, z - h)) / size as f32);
-        // The bare earth's own slope across a cell, so a step of lidar in it is no plane: a street is never steeper than 40%.
-        let (gx, gz) = (gx.clamp(-0.4, 0.4), gz.clamp(-0.4, 0.4));
-        let kerb_add = if size <= 2 { kerb as f32 } else { 0.0 };
-        [ground_height + 1.0 + kerb_add, gx, gz]
+        // L0 samples at integer coordinates. Evaluating a tangent plane at
+        // subcell centres shifts that survey by half a cell and can reverse
+        // a small rise at a knot. Match the four L0 footprints instead.
+        // Keep the existing slope limit at abrupt lidar discontinuities.
+        let height = |h: f32| ((h + 1.0 + kerb as f32) * 2.0).round() as i32;
+        let sample = |dx: i32, dz: i32| {
+            let reach = 0.4 * (dx + dz) as f32;
+            height(p.ground_height(x - dx, z - dz).clamp(ground_height - reach, ground_height + reach))
+        };
+        [sample(1, 1), sample(0, 1), sample(1, 0), height(ground_height)]
     });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
@@ -11191,18 +11193,15 @@ impl EditBoundary {
     }
 }
 
-/// In cells of `size` (20 to 80 cm), grade a street's top cell to its true top (`graded`: the top at the column's
-/// middle and its rise along x and z), each quarter of it each way to its own height in quarters of the cell (5 to
-/// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
-/// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
-/// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
+/// Reproduce four near street columns in a 20 cm cell, to the nearest 5 cm.
+/// Only grade ground or air. Leave trunks, steps, fixtures and landmarks intact.
 /// `cx`, `cz` count the sector's cells; the rows are in quarters of them (`sector_fine_runs`, shift 2).
 /// When `live` is provided (edited sector), skips any cell altered or undermined by coarse edits (#1418).
 #[allow(clippy::too_many_arguments)]
 fn coarse_grade_rows(
     c: &Column,
     fixtures: &[FixtureSpan],
-    graded: [f32; 3],
+    graded: [i32; 4],
     x: i32,
     z: i32,
     size: i32,
@@ -11219,8 +11218,8 @@ fn coarse_grade_rows(
             }
         }
     }
-    let [mid, gx, gz] = graded;
-    let top = (mid / size as f32).floor() as i32;
+    debug_assert_eq!(size, 2);
+    let top = graded[3].div_euclid(4);
     let kinds = [top - 2, top - 1, top, top + 1, top + 2].map(|y| kind_at(c, x, y * size, z, size));
     // A graded top rests on solid ground underneath. Check the cell above each carved layer per-y below so an
     // overhanging tree crown (`What::Crown`) several cells above the street does not disable road grading (#1114).
@@ -11235,18 +11234,6 @@ fn coarse_grade_rows(
             }
         } else if base == low_y - 1 && b.below_cut(lcx, lcz) {
             return;
-        }
-    }
-    // Each sub-column's true top, in quarters of a cell, from the plane through the column's middle: in quarters of the
-    // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
-    // Emitting directly at shift 2 (4x4x4) gives bit-exact [Kind; 512] blocks with 4x fewer Run records (#544).
-    let mut t4 = [[0i32; 4]; 4];
-    let step = size as f32 / 8.0;
-    for (qz, row) in t4.iter_mut().enumerate() {
-        let dz = ((qz * 2) as f32 - 3.0) * step;
-        for (qx, t) in row.iter_mut().enumerate() {
-            let dx = ((qx * 2) as f32 - 3.0) * step;
-            *t = ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
         }
     }
     for (n, y) in (top - 1..=top + 1).enumerate() {
@@ -11299,7 +11286,7 @@ fn coarse_grade_rows(
             for qz in 0..4 {
                 let mut qx = 0;
                 while qx < 4 {
-                    let flips = |qx: usize| (t4[qz][qx] - y * 4 <= qy) == change;
+                    let flips = |qx: usize| (graded[(qz / 2) * 2 + qx / 2] - y * 4 <= qy) == change;
                     if !flips(qx) {
                         qx += 1;
                         continue;
@@ -12105,6 +12092,8 @@ mod tests {
                 for sx in 0..8 {
                     let t = top8(cx, 25, sx, 4);
                     let x = (256 + cx * 2) as f32 + (sx as f32 + 0.5) / 4.0;
+                    let near = surface4(x.floor() as i32, 51);
+                    assert!((t - near).abs() <= 1, "L1 lost its L0 column at x {x}: {t} vs {near}");
                     let truth = (100.0 + x * 0.2 + 1.0) * 4.0; // eighths of 20 cm are quarters of 10 cm
                     assert!((t as f32 - truth).abs() <= 3.0, "the drawn top at x {x} is {t} eighths, the ground's {truth}");
                     if let Some(p) = prev {

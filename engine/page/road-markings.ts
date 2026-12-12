@@ -21,7 +21,15 @@ export const ROAD_MARKINGS = /* wgsl */ `
 // its own albedo. lift: what its albedo is multiplied by going into asphaltLook and divided by coming out, so the asphalt's
 // value step neither flattens wear nor takes a dark coating for bare road. rough, gloss: a roughness and how much of it
 // holds. water: how much longer it stays under a film than the crown of the road (a wheel path's dip).
-struct MarkFinish { beads: f32, lift: f32, rough: f32, gloss: f32, water: f32 }
+struct MarkFinish { beads: f32, lift: f32, rough: f32, gloss: f32, water: f32, coating: f32 }
+
+// A soaked, pigmented binder loses diffuse colour under a smooth water
+// film. The second component is extra reflected light outside deep puddles.
+// Use the rain that actually reaches the road, including shelter.
+fn coatingFilm(coating: f32, wet: f32, puddle: f32) -> vec2f {
+  let film = coating * smoothstep(0.035, 0.55, wet);
+  return vec2f(1.0 - 0.57 * film, 0.32 * film * (1.0 - puddle));
+}
 
 // Value noise on a lattice of 2^k cells over the wrapped plane.
 fn markField(at: vec2i, fr: vec2f, k: u32) -> f32 {
