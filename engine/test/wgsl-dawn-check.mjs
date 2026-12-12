@@ -411,7 +411,10 @@ try {
           let lens = marked(vec3f(0.1), vec3f(30.28, 10.0, 60.0) * unit, vec3f(0.0, -1.0, 0.0), 4.0 * unit, false);
           let visibility = f32(lane % 2u);
           let facing = select(0.1, 0.8, lane >= 4u);
-          result[280u + lane] = vec4f(sh.x / unit, sh.y, lens.a, kerbVisibility(visibility, facing));
+          // An empty coarse GI probe by a kerb must not replace its
+          // outdoor light. A wall at the same distance still uses GI.
+          let ambient = mix(kerbVisibility(visibility, facing), 0.0, indirectWeight(85.0, true));
+          result[280u + lane] = vec4f(sh.x / unit, sh.y, lens.a, ambient * indirectWeight(85.0, false));
           let dir = normalize(vec3f(1.0, -0.02, 0.0));
           g.eye = (vec3f(10.0, 5.01, 10.5) - dir * 4.0) * unit;
           let edge = vec3i(100010, 21, -199990) * i32(unit);

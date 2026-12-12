@@ -1447,8 +1447,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         if (mk == 6u) { kOut += normalize(vec2f(kRing[i])); kRoad = true; }
         else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
       }
-      if (kRoad && kPave && length(kOut) > 1.2 && dot(kOut, n.xz) > 0.0) {
-        kerbFace = true;
+      let atEdge = kRoad && kPave && length(kOut) > 1.2;
+      kerbFace = kerbFace || atEdge;
+      if (atEdge && dot(kOut, n.xz) > 0.0) {
         let kn = normalize(kOut);
         n = vec3f(kn.x, 0.0, kn.y);
         face = n;
@@ -1759,7 +1760,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
-    let giMix = 1.0 - smoothstep(3200.0, 3900.0, hit.t);
+    let giMix = indirectWeight(hit.t, kerbFace);
     if (giMix > 0.001) {
       let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
       let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;

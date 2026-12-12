@@ -72,6 +72,12 @@ fn kerbVisibility(visibility: f32, facing: f32) -> f32 {
   return mix(0.5, visibility, smoothstep(0.18, 0.52, facing));
 }
 
+// The 80 cm radiance field can put a 10 cm vertical kerb inside the
+// ground. Retain the sky and ground bounce there, plus local occlusion.
+fn indirectWeight(distance: f32, kerbFace: bool) -> f32 {
+  return select(1.0 - smoothstep(3200.0, 3900.0, distance), 0.0, kerbFace);
+}
+
 fn gtaoMultiBounce(visibility: f32, albedo: vec3f) -> vec3f {
   let a = 2.0404 * albedo - vec3f(0.3324);
   let b = -4.7951 * albedo + vec3f(0.6417);
