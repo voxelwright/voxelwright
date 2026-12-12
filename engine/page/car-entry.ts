@@ -1003,37 +1003,39 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       // Clear the inside edge of the glass as it swings behind the
       // paint. Keep the pivot behind the opening until the hand lets go.
       const tip = panelPoint(anc.door.length, 0, 0)
-      const back = 2.35 + (0.96 + anc.door.outer[1]) * smoothstep(0, 0.74, u)
-      const reach = (4.6 - anc.door.outer[1]) * (1 - u) - 0.85 * u
+      const back = 2.35 + (1.2 + anc.door.outer[1]) * smoothstep(0, 0.68, u)
+      const reach = (4.75 - anc.door.outer[1]) * (1 - u) - 0.85 * u
       const x = tip[0] - basis.fx * back - basis.rx * reach
       const z = tip[2] - basis.fz * back - basis.rz * reach
       const step = smoothstep(0, CAR_ENTRY_OPEN_DOOR_START, fraction)
       const from = leaving ? doorWorld : arrival
       const toX = from[0] + (x - from[0]) * step
       const toZ = from[2] + (z - from[2]) * step
-      const arc = 6.0 * clear * (1 - clear)
+      const arc = 8 * clear * (1 - clear)
       const dstX = toX + (threshold[0] - toX) * clear - basis.fx * arc
       const dstZ = toZ + (threshold[2] - toZ) * clear - basis.fz * arc
       if (!wayClear(curAt, dstX, dstZ)) return false
       curAt[0] = dstX
       curAt[2] = dstZ
       curAt[1] = groundY(curAt[0], curAt[2], doorY)
-      const yaw = basis.doorFaceYaw - (1.2 + 0.82 * u) * (1 - smoothstep(0.73, 1, fraction))
+      // Face the panel with the left shoulder leading slightly. Follow
+      // the swinging handle, then square up to the seat on release.
+      const yaw = basis.doorFaceYaw - (0.23 + 0.77 * doorAngle) * (1 - smoothstep(0.73, 1, fraction))
       curYaw = lerpAngle(leaving ? basis.doorFaceYaw : arrivalYaw, yaw, step)
-      if (weight > 0) grip = { hand: 'right', at: panelPoint(...anc.door.outer), weight }
-      // Plant the left shoe before turning in. Step toward the door on
-      // the right, then transfer weight before stepping around the glass.
+      if (weight > 0) grip = { hand: 'left', at: panelPoint(...anc.door.outer), weight }
+      // Brace back on the right shoe. Clear the leading knee before the
+      // free edge arrives, then step through on the left.
       const plant = smoothstep(0, 0.13, fraction) * (1 - smoothstep(0.90, 1, fraction))
-      const pivot = foot(threshold, -1.95, -Math.min(4.2, anc.door.length * 0.27))
-      const brace = foot(doorWorld, -0.85, 1.05)
+      const pivot = foot(threshold, -3.15, -Math.min(5.5, anc.door.length * 0.44))
+      const brace = foot(doorWorld, -1.55, -1.2)
       steps = {
         weight: plant,
         left: fraction < 0.68
-          ? stride(foot(doorWorld, 1.75, -0.55), pivot, smoothstep(0.28, 0.53, fraction))
+          ? stride(foot(doorWorld, 1.75, -0.57), pivot, smoothstep(0.27, 0.48, fraction))
           : stride(pivot, foot(threshold, 1.5, -0.7), smoothstep(0.74, 0.97, fraction)),
         right: fraction < 0.33
           ? stride(foot(doorWorld, -1.45, -0.15), brace, smoothstep(0.03, 0.26, fraction))
-          : stride(brace, foot(threshold, -1.35, 0.1), smoothstep(0.52, 0.74, fraction)),
+          : stride(brace, foot(threshold, -1.35, 0.1), smoothstep(0.49, 0.74, fraction)),
       }
       return true
     }

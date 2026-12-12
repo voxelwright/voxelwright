@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
-import { createAnimInstance, crowdVariety, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
+import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
 import { footGroundAt } from '../page/foot-ground.ts'
@@ -878,6 +878,36 @@ check(() => {
   const result = `${who}, worst knee deviation ${(10 * worst).toFixed(1)} cm`
   assert.ok(worst < 0.35, result)
   ok(`#1405 both knees follow the recorded stride on raised pavement and bend forward on a curb across ${packs.length} rigs (${result})`)
+})
+
+// A nearly straight captured knee can sit just behind the hip-ankle
+// line. Sweep the bend through the old 2.5 cm cutoff on a 10 cm curb.
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  for (const leg of [legL, legR]) {
+    const inst = createAnimInstance(player)
+    const { localT, localR, localS, worldMats } = inst
+    const update = () => forwardKinematics(player, localT, localR, localS, worldMats)
+    stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], 0)
+    const [hip, knee, foot] = leg.map(n => local(inst, n))
+    const thigh = Math.hypot(...sub(knee, hip)), shin = Math.hypot(...sub(foot, knee))
+    const rest = localR.slice()
+    let last
+    for (let i = 0; i <= 160; i++) {
+      const bend = 0.2 + 0.002 * i
+      const y = hip[1] - Math.sqrt(thigh ** 2 - bend ** 2) - Math.sqrt(shin ** 2 - bend ** 2)
+      localR.set(rest)
+      update()
+      solveTwoBone(player, worldMats, localR, leg, hip[0], y, hip[2], 0, 0, 1, 1)
+      update()
+      fitLeg(inst, leg, hip[0], y + 1, hip[2], 1)
+      update()
+      const at = local(inst, leg[1])
+      if (last) assert.ok(Math.hypot(...sub(at, last)) < 0.15, `knee flipped at bend ${bend}`)
+      last = at
+    }
+  }
+  ok('#1405 a shallow backward bend changes continuously as the foot takes weight on a curb')
 })
 
 // #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe

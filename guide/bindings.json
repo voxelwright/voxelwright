@@ -841,7 +841,8 @@
   },
   "guide/gameplay.md": {
     "engine/page/world-map-ui.ts": "file",
-    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
+    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|const yaw = basis.doorFaceYaw|panelPoint.*door.outer|const brace = foot|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
+    "engine/page/character-anim.ts": "lines:^function (reachForGrip|plantFeet)|const (drop|roll|clavicle|bend) =|rotateNodeModelAxis.*(clavicle|rig.neck|free)|translateNodeModel.*rig.hips|reachForGrip\\(inst,",
     "engine/page/main/car-entry-runtime.ts": "lines:code === 'Escape'|thing\\.controls !== 'drive'|if \\(!me\\.on \\|\\| !me\\.feet\\) return false",
     "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",

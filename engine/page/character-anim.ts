@@ -1465,7 +1465,7 @@ function adjustPose(
 /** Carry the captured knee bend to a new ankle target. Project against
  * the original leg first. Using the new target can reverse a shallow bend,
  * and a raised shoe can point behind the runner during the swing. */
-function fitLeg(
+export function fitLeg(
   inst: CharacterAnimInstance, leg: readonly [number, number, number],
   x: number, y: number, z: number, weight: number, endRot?: Float64Array,
 ): void {
@@ -1478,11 +1478,25 @@ function fitLeg(
   // Near extension, fade out capture noise toward model forward (-Z).
   // A slightly hyperextended knee must fold forward to step onto a curb.
   const bendSq = px*px + py*py + pz*pz
-  if (bendSq < 0.25 ** 2 && pz > -0.1) {
-    const keep = smoothstep01(Math.max(0, -pz) / 0.1)
-    px *= keep
-    py *= keep
-    pz = Math.min(0, pz) * keep - 0.25 * (1 - keep)
+  if (bendSq < 0.5 ** 2 && pz > -0.1) {
+    // Fade by both the direction and the depth of the bend. Interpolate
+    // the angle in the plane normal to the leg: opposite vectors would
+    // cancel in a linear blend and flip the knee in a single frame.
+    const shallow = smoothstep01((0.5 - Math.sqrt(bendSq)) / 0.25)
+    const keep = 1 - shallow * smoothstep01(1 + pz / 0.1)
+    const length = Math.hypot(ax, ay, az), across = Math.hypot(ax, ay)
+    if (across > 1e-5) {
+      // At a backward pole, tiny lateral noise must not choose between
+      // two opposite arcs. Unwrap the turn toward the outside of this leg.
+      const outward = leg === limbRigFor(inst.asset).legL ? -1 : 1
+      let turn = Math.atan2(ax*py - ay*px, -length*pz)
+      if (outward * turn < -0.75 * Math.PI) turn += outward * 2 * Math.PI
+      const angle = keep * turn
+      const side = Math.sin(angle) / across, forward = Math.cos(angle) / (length * across)
+      px = -ay*side + ax*az*forward
+      py = ax*side + ay*az*forward
+      pz = -across*across*forward
+    }
   }
   solveTwoBone(inst.asset, w, inst.localR, leg, x, y, z, px, py, pz, weight, endRot)
 }
@@ -1677,10 +1691,23 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   const upper = Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2])
   const lower = Math.hypot(wm[c] - wm[b], wm[c+1] - wm[b+1], wm[c+2] - wm[b+2])
   const span = upper + lower + palm
-  // Share a low reach between the legs and torso. Account for the
-  // lowered shoulder before calculating the bend, then move the pelvis
-  // just once, leaving the recorded ankle positions in place.
-  const drop = opening && rig.legL && rig.legR ? Math.min(1.45, Math.max(0, wm[a+1] - y - span + 0.75)) : 0
+  // Lead a low pull with the collarbone. Once the handle is below
+  // the relaxed wrist, roll the shoulder toward it by up to 23 degrees
+  // before asking the knees or spine to make up the remaining distance.
+  const clavicle = right ? rig.shoulderR : rig.shoulderL
+  const roll = Math.min(0.4, Math.max(0, (wm[a+1] - y - span + 1.7) * 0.2)) * weight
+  if (opening && roll > 0 && clavicle >= 0 && asset.nodes[arm[0]].parent === clavicle) {
+    const h = clavicle * 16 + 12
+    const sx = wm[a] - wm[h], sy = wm[a+1] - wm[h+1], sz = wm[a+2] - wm[h+2]
+    const tx = x - wm[h], ty = y - wm[h+1], tz = z - wm[h+2]
+    const ax = sy * tz - sz * ty, ay = sz * tx - sx * tz, az = sx * ty - sy * tx
+    const al = Math.hypot(ax, ay, az)
+    if (al > 1e-4) {
+      rotateNodeModelAxis(asset, wm, localR, clavicle, ax / al, ay / al, az / al, roll)
+      forwardKinematics(asset, localT, localR, localS, wm)
+    }
+  }
+  const drop = opening && rig.legL && rig.legR ? Math.min(1, Math.max(0, wm[a+1] - y - span + 0.75)) : 0
   // A low handle needs a bend at the waist. Turn the torso only as far
   // as necessary, with a small reserve to keep the elbow unlocked.
   const spine = rig.spine[0]
@@ -1697,7 +1724,13 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
       if (now > reach) {
         const bend = Math.min(0.76, now - reach) * weight
         rotateNodeModelAxis(asset, wm, localR, spine, ax / al, ay / al, az / al, bend)
-        if (opening && rig.neck >= 0) rotateNodeModelAxis(asset, wm, localR, rig.neck, ax / al, ay / al, az / al, -0.6 * bend)
+        // Keep the captured gaze and let the free arm hang under its
+        // shoulder as the torso leans into the pull.
+        if (opening) {
+          if (rig.neck >= 0) rotateNodeModelAxis(asset, wm, localR, rig.neck, ax / al, ay / al, az / al, -bend)
+          const free = right ? rig.armL : rig.armR
+          if (free) rotateNodeModelAxis(asset, wm, localR, free[0], ax / al, ay / al, az / al, -0.7 * bend)
+        }
         forwardKinematics(asset, localT, localR, localS, wm)
       }
     }
@@ -1760,7 +1793,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   const blend = (1 - weight) / Math.max(1e-5, Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2]))
   solveTwoBone(asset, wm, localR, arm, x - ox, y - oy, z - oz,
     (wm[b] - wm[a]) * blend + (right ? 0.6 : -0.6) * weight, (wm[b+1] - wm[a+1]) * blend - weight,
-    (wm[b+2] - wm[a+2]) * blend + 0.4 * weight, weight, palmRot)
+    (wm[b+2] - wm[a+2]) * blend + (opening ? 1.4 : 0.4) * weight, weight, palmRot)
   forwardKinematics(asset, localT, localR, localS, wm)
 }
 

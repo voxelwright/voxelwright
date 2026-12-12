@@ -14,6 +14,8 @@ export interface LimbRig {
   readonly hips: number
   /** Spine, Spine1, Spine2 (whichever the rig has), pelvis to chest. */
   readonly spine: readonly number[]
+  readonly shoulderL: number
+  readonly shoulderR: number
   readonly neck: number
   readonly head: number
   /** [upper arm, forearm, hand] per side, or null. */
@@ -74,6 +76,8 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
   const rig: LimbRig = {
     hips: asset.bones.hips >= 0 ? asset.bones.hips : get('hips'),
     spine,
+    shoulderL: get('leftshoulder'),
+    shoulderR: get('rightshoulder'),
     neck: get('neck'),
     head: asset.bones.head >= 0 ? asset.bones.head : get('head'),
     armL: chain('leftarm', 'leftforearm', 'lefthand'),

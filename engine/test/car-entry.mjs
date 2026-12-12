@@ -504,7 +504,7 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
         if (angle < 0.001 || angle > DOOR_OPEN_MAX_RAD - 0.001) continue
         const outside = ctrl.phase === 'open' || ctrl.phase === 'close'
         const vertex = outside ? [22, 10.25, 2] : [26, 10.5, 3]
-        gap = Math.max(gap, distance(a.palm(outside), swing(vertex)))
+        gap = Math.max(gap, distance(a.palm(false), swing(vertex)))
         frames++
       }
       assert.equal(ctrl.active, false)
@@ -532,6 +532,8 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   // both directions, including the release after the panel stops moving.
   const donor = loadPack('style-c.chr')
   let waist = Infinity, shoulder = Infinity, headSpeed = 0, handGap = 0
+  let knee = Infinity, freeArm = Infinity, lead = Infinity, forward = Infinity
+  let elbow = Infinity, headRoom = Infinity, hipRatio = Infinity, armSwing = 0, footSpacing = Infinity
   let widest = 0, drift = 0, minLift = Infinity
   for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
     const asset = borrowClips(loadPack(file), [donor])
@@ -562,20 +564,37 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
             lift = Math.max(lift, right[1] - left[1])
           }
           const c = Math.cos(car.state.doorAngle), s = Math.sin(car.state.doorAngle)
-          const gap = node => {
-            const [x, y, z] = a.world(node).map((v, k) => v - hinge[k])
+          const gap = (node, depth = door.inner[1]) => {
+            const [x, y, z] = (Array.isArray(node) ? node : a.world(node)).map((v, k) => v - hinge[k])
             const along = -c*x - s*z, across = c*z - s*x
             return Math.hypot(Math.max(0, -along, along - door.length),
-              Math.max(0, -across, across - door.inner[1]), Math.max(0, y + door.hinge[1] - car.spec.cabin.ceilY))
+              Math.max(0, -across, across - depth), Math.max(0, y + door.hinge[1] - car.spec.cabin.ceilY))
           }
           waist = Math.min(waist, gap(hips))
           shoulder = Math.min(shoulder, gap(armL[0]), gap(armR[0]))
-          const pos = a.world(head)
+          knee = Math.min(knee, gap(legL[1]), gap(legR[1]))
+          const wrist = a.world(armR[2])
+          freeArm = Math.min(freeArm, gap(armR[1]), gap(wrist), gap(a.palm(true)))
+          // The reaching arm goes up to the painted surface at the grip.
+          elbow = Math.min(elbow, gap(armL[1], door.outer[1]))
+          const pos = a.world(head), l = a.world(armL[0]), r = a.world(armR[0])
+          const dx = r[0] - l[0], dz = r[2] - l[2], width = Math.hypot(dx, dz)
+          headRoom = Math.min(headRoom, pos[1] - (l[1] + r[1]) / 2)
+          hipRatio = Math.min(hipRatio, (a.world(hips)[1] - 40) / asset.bounds.standHipYCells)
+          armSwing = Math.max(armSwing, Math.hypot(wrist[0] - r[0], wrist[2] - r[2]))
+          // Signed spacing in the chest frame also catches crossed feet.
+          footSpacing = Math.min(footSpacing, (dx*(right[0] - left[0]) + dz*(right[2] - left[2])) / width)
           if (lastHead) headSpeed = Math.max(headSpeed, distance(pos, lastHead) * fps)
           lastHead = pos
           const grip = ce.grip
           if (grip?.weight === 1) {
-            handGap = Math.max(handGap, distance(a.palm(true), grip.at))
+            // An accurate palm alone allowed a sideways reach with the
+            // wrong arm. Measure the handle in the posed chest's frame.
+            assert.equal(grip.hand, 'left')
+            const x = grip.at[0] - (l[0] + r[0]) / 2, z = grip.at[2] - (l[2] + r[2]) / 2
+            lead = Math.min(lead, -(dx*x + dz*z) / width)
+            forward = Math.min(forward, (dz*x - dx*z) / width)
+            handGap = Math.max(handGap, distance(a.palm(false), grip.at))
             contacts++
           }
         }
@@ -589,6 +608,16 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   const result = `low door clearance ${(10*waist).toFixed(1)} cm at hips, ${(10*shoulder).toFixed(1)} cm at shoulder, peak head speed ${(headSpeed/10).toFixed(2)} m/s, palm gap ${(10*handGap).toFixed(1)} cm`
   assert.ok(waist > 2.4 && shoulder > 1.2 && headSpeed < 36 && handGap < 0.5, result)
   ok(`#1405 ${result} at 20 and 60 fps`)
+  const reachSide = `handle ${(10*lead).toFixed(1)} cm left and ${(10*forward).toFixed(1)} cm forward of chest, free arm ${(10*freeArm).toFixed(1)} cm and knee ${(10*knee).toFixed(1)} cm clear`
+  assert.ok(lead > 1 && forward > 1 && freeArm > 1 && knee > 0.9, reachSide)
+  assert.ok(elbow > 0.4, `left elbow only ${10 * elbow} cm from panel`)
+  ok(`#1405 left hand leads the turn (${reachSide})`)
+  // For a low pull keep the head above the collar and the hips well
+  // above sitting height. The free wrist should hang close to its shoulder.
+  const posture = `head ${(10*headRoom).toFixed(1)} cm above shoulders, hips at least ${Math.floor(100*hipRatio)}% of standing, free wrist within ${(10*armSwing).toFixed(1)} cm horizontally`
+  assert.ok(headRoom > 1 && hipRatio > 0.8 && armSwing < 3, posture)
+  ok(`#1405 upright door reach (${posture})`)
+  assert.ok(footSpacing > 1.2, `feet crossed or came within one shoe width (${10*footSpacing} cm)`)
   // Take a short step into the turn, without sliding the supporting
   // shoe or spreading the feet farther than a normal walking step.
   const step = `support drift ${(drift*10).toFixed(1)} cm, step lift ${(minLift*10).toFixed(1)} cm, widest stance ${(widest*10).toFixed(1)} cm`
@@ -1720,8 +1749,11 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
       stepCharacterAnim(inst, { ...p, seed: 1 }, [0, 0, 0], f / 60)
       const joints = Array.from(asset.jointNodes, world)
       if (res.doorOpenedNow) {
-        const hand = world(asset.bones.rightHand)
+        const hand = world(asset.bones.leftHand)
         const right = rotateQuat(sample.rot, anchors.rightLocal)
+        // Within 30° of facing the panel at first contact, on every car axis.
+        assert.ok(Math.sin(p.yaw) * right[0] - Math.cos(p.yaw) * right[2] > Math.cos(Math.PI / 6),
+          'turned sideways before opening the door')
         const inward = right.reduce((sum, v, j) => sum + v * (hand[j] - outside[j]), 0)
         reachGap = Math.max(reachGap, anchors.doorStandoff - inward)
       }
