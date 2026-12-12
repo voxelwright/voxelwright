@@ -108,8 +108,9 @@ def wall_pixels(rgb, visibility, palette):
             field &= np.roll(material, shift, axis) == material
     field[[0, -1], :] = False
     field[:, [0, -1]] = False
-    keep = field[y//4, x//4] & (contrast < 20) & (d <= 40)
+    keep = field[y//4, x//4] & (d <= 40)
     grain = (centre - adjacent.mean(axis=0))[keep]
+    keep &= contrast < 20  # Exclude edges for paint only, never censor strong grain.
     paint = sv(rgb[y[keep], x[keep]]/255)
     target = sv(palette[colour[y[keep]//4, x[keep]//4]])
     return grain, contrast[(26 <= d) & (d <= 34)], contrast[(100 <= d) & (d <= 300)], paint, target
@@ -148,8 +149,9 @@ def windows(day, night):
         return np.array([np.median(frame[y-5:y+6, x-4:x+5], axis=(0, 1)) for x, y in row])
     variance = [float(sample(day, row).var(axis=0).mean()) for row in ROWS]
     panes = np.concatenate([sample(night, row) for row in ROWS])
-    # Both cool and warm light count, but blue ambient reflections do not.
-    lit = int(np.sum(luma(panes) >= 70))
+    # Estimate occupied panes from the night image. A cool lamp can be
+    # blue-led, but saturated blue street reflections are bright as well.
+    lit = int(np.sum((luma(panes) >= 70) & (panes[:, 0] * 2 >= panes[:, 2])))
     return dict(rowVarianceRGB=variance, meanVariance=float(np.mean(variance)),
                 lit=lit, windows=len(panes), litShare=lit/len(panes))
 
@@ -167,7 +169,7 @@ def pixels(root, palette):
         vis = np.fromfile(root / (name + ".walls"), np.uint8).reshape(270, 480, 4)
         samples.append(wall_pixels(frame(name), vis, table))
     grain, near, far, paint, target = map(np.concatenate, zip(*samples))
-    if min(len(grain), len(near), len(far)) == 0:
+    if min(len(grain), len(near), len(far), len(paint)) == 0:
         raise ValueError("Missing wall pixels. Check visibility buffer and render scale.")
     near_edges, far_edges = float(np.mean(near > 12)), float(np.mean(far > 12))
     brick = frame("homes")

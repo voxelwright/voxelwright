@@ -1,5 +1,6 @@
 // Read the same cooked building styles and fitted details as the page. All
 // coordinates in this file are in decimetres except the places catalogue.
+import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
@@ -8,9 +9,16 @@ import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { palette } from '../page/palette.ts'
 import { buildingCameras } from '../test/style-c-anchors.mjs'
 
-const [dist, poses] = process.argv.slice(2)
+// Painted party walls (20) are blank even when decorated.
+const opening = form => [0, 10, 11, 17, 25].includes(form)
+if (process.argv[2] === '--self-check') {
+  assert.deepEqual([0, 10, 11, 13, 17, 19, 20, 24, 25].filter(opening), [0, 10, 11, 17, 25])
+  console.log('building_faces --self-check: ok (9 forms)')
+  process.exit(0)
+}
+
+const [dist, poses, manifest] = process.argv.slice(2)
 const json = file => JSON.parse(readFileSync(file))
-const manifest = join(dist, 'sf', json(join(dist, 'sf/current.json')).manifest)
 const level = json(manifest).levels.find(l => l.level === 0)
 const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
 const lots = new Map()
@@ -98,7 +106,7 @@ function sample({ at: [x, , z], name }, road) {
       if (Math.abs(runs[i+RUN.nx]*dz - runs[i+RUN.nz]*dx) < 0.95) continue
       if (along < 0 || along > length || Math.abs(rx*dz - rz*dx) > 13) continue
       const form = runs[i+RUN.form]
-      if ([0, 10, 11, 17, 20, 25].includes(form)) openings++
+      if (opening(form)) openings++
       if (runs[i+RUN.seed] !== row.seed) continue
       if (form === 13) cornice = runs[i+RUN.height]
       if (form === 17 && runs[i+RUN.canopy] > 0) raised = true

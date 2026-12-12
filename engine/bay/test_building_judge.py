@@ -4,6 +4,7 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 import numpy as np
@@ -11,7 +12,7 @@ from PIL import Image
 
 from building_checks import ROWS, geometry, jagged, pixels, wall_pixels, windows
 from building_evidence import WALL_BIT, count_edges
-from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs
+from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs, private_paths, source_digest
 
 
 class BuildingJudge(unittest.TestCase):
@@ -52,13 +53,19 @@ class BuildingJudge(unittest.TestCase):
             geometry(self.lots, [])
 
     def test_window_light_and_variance(self):
-        frame = np.zeros((1080, 1920, 3), np.uint8)
-        self.assertEqual(windows(frame, frame)["meanVariance"], 0)
+        day = np.zeros((1080, 1920, 3), np.uint8)
+        night = np.zeros_like(day)
+        self.assertEqual(windows(day, night)["meanVariance"], 0)
         x, y = ROWS[1][1]
-        frame[y-5:y+6, x-4:x+5] = [210, 130, 60]
-        result = windows(frame, frame)
+        day[y-5:y+6, x-4:x+5] = [210, 130, 60]
+        result = windows(day, night)
         self.assertGreater(result["meanVariance"], 0)
-        self.assertEqual(result["lit"], 1)
+        self.assertEqual(result["lit"], 0)
+        for (x, y), colour in zip(ROWS[2], ([210, 130, 60], [108, 154, 189], [50, 82, 150])):
+            night[y-5:y+6, x-4:x+5] = colour
+        self.assertEqual(windows(day, night)["lit"], 2)
+        self.assertEqual(windows(day, night)["meanVariance"], result["meanVariance"])
+        self.assertEqual(windows(np.zeros_like(day), night)["lit"], 2)
 
     def test_wall_mask_depth_and_colour(self):
         frame = np.full((32, 32, 3), 100, np.float32)
@@ -74,6 +81,10 @@ class BuildingJudge(unittest.TestCase):
         self.assertAlmostEqual(float(max(grain)), 5, places=4)
         self.assertTrue(np.all(paint[:, 0] == 0))
         self.assertTrue(np.all(palette == 1))
+        frame[18, 18] = 125
+        louder = wall_pixels(frame, vis, np.array([[0, 0, 0], [1, 0, 0]]))[0]
+        self.assertEqual(len(louder), len(grain))
+        self.assertGreater(np.mean(louder**2), np.mean(grain**2))
 
     def test_edge_iron_and_shadow(self):
         frame = np.zeros((1080, 1920, 3), np.uint8)
@@ -130,40 +141,90 @@ class BuildingJudge(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
 
-            revision = "a"
+            code = out / "code"
+            code.mkdir()
+            (out / "sf").mkdir()
+            (out / "sf/index.html").write_text("page")
+            (out / "bay").mkdir()
+            (out / "bay/places.json").write_text("{}")
+            core = code / "core.wasm"
+            core.write_bytes(b"before")
+            source = dict(commit="a", snapshot=source_digest(code, out), release="pinned")
 
             def run(args, check):
                 self.assertTrue(check)
                 group = args[args.index("--only")+1].split(",")
                 self.assertLessEqual(len(group), 8)
                 seen.extend(group)
-                (out / "summary.json").write_text(json.dumps(dict(commit=revision, query="")))
+                (out / "summary.json").write_text(json.dumps(dict(**source, query="")))
 
             with patch("building_judge.subprocess.run", side_effect=run):
-                capture(out, out, out/"poses.json", rows)
+                capture(out, out, out/"poses.json", rows, code, source)
             self.assertEqual(seen, list(ANCHORS) + [r["place"] for r in rows])
 
             def changed(args, check):
-                nonlocal revision
                 run(args, check)
-                revision = "b"
+                core.write_bytes(b"after")
 
             with patch("building_judge.subprocess.run", side_effect=changed):
                 with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
-                    capture(out, out, out/"poses.json", rows)
+                    capture(out, out, out/"poses.json", rows, code, source)
 
-    def test_cached_photos(self):
-        rows = json.loads((HERE / "neighbourhoods.json").read_text())
+    def test_project_again_from_private_copy(self):
+        row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
+        name, image = row["place"], row["image"]
         with TemporaryDirectory() as tmp:
             p = Path(tmp)
-            cache = p / "references"
-            cache.mkdir()
-            for row in rows:
-                Image.new("RGB", (960, 540)).save(cache / (row["place"] + ".jpg"))
-            self.assertEqual(photographs(rows, p, p, p/"out"), [])
-            Image.new("RGB", (540, 960)).save(cache / (rows[0]["place"] + ".jpg"))
-            with self.assertRaisesRegex(ValueError, "Wrong panel reference size"):
-                photographs(rows, p, p, p/"bad")
+            (p / "references").mkdir()
+            Image.new("RGB", (960, 540)).save(p / "references" / (name + ".jpg"))
+            raw = p / "photos" / name
+            raw.mkdir(parents=True)
+            (raw / "cameras.json").write_text("[]")
+            jpg = raw / (image + ".jpg")
+            jpg.write_bytes(b"original")
+
+            def fetch(inputs, cache, selected):
+                copy = cache / name / jpg.name
+                self.assertEqual(copy.read_bytes(), b"original")
+                copy.write_bytes(b"download")
+                return None
+
+            x, _, z = EYES[image]
+            with patch("building_judge.external_photo", side_effect=fetch), patch(
+                    "building_judge.reference", return_value=(x, z)) as project:
+                moved = dict(row, yaw=row["yaw"] + 10)
+                self.assertEqual(photographs([moved], p, p, p/"out"), [])
+                project.assert_called_once_with(p, p/"out", name, row["square"], image, moved["yaw"], None)
+            self.assertEqual(jpg.read_bytes(), b"original")
+
+    def test_unavailable_panorama(self):
+        import zipfile
+        row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            with zipfile.ZipFile(p / (row["square"] + ".zip"), "w"):
+                pass
+            (p / "keys").mkdir()
+            (p / "keys/mapillary.token").write_text("synthetic")
+            for code in (404, 401, 500):
+                error = HTTPError("https://example.invalid", code, "test", {}, None)
+                with patch("neighbourhood_panel.BAY", p), patch("urllib.request.urlopen", side_effect=error):
+                    if code == 404:
+                        self.assertEqual(photographs([row], p, p, p/"out"), [row["place"]])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
+                            photographs([row], p, p, p/str(code))
+
+    def test_private_routes(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            dist = p / "dist"
+            dist.mkdir()
+            (p / "alias").symlink_to(dist, target_is_directory=True)
+            private_paths(dist, p/"out", p/"panel", p/"inputs", [p/"ref"])
+            for args in ((dist/"out", p, p, []), (p, p/"alias", p, []), (p, p, p, [dist/"ref"])):
+                with self.assertRaisesRegex(ValueError, "served SF build"):
+                    private_paths(dist, *args)
 
 
 if __name__ == "__main__":

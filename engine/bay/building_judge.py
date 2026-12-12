@@ -4,13 +4,17 @@ python engine/bay/building_judge.py --refs one.webp two.webp three.png \
     --dist engine/dist-sf --out ~/.cache/sf-judge/checkpoint-1
 
 Use a fresh output directory and the current SF publication. Uses the recognition
-panel's private inputs and cache. Exit 2 leaves an explicitly incomplete sheet
+panel's private input archives and raw photos under --panel/photos. Place-only
+JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sheet
 and measurements if any panel photos are missing. Keep the whole directory local.
 """
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -60,22 +64,29 @@ def cameras(rows):
 
 
 def photographs(rows, inputs, panel, out):
+    """Project the selected panorama every time. A place-only JPEG has no yaw provenance."""
     out.mkdir()
     missing = []
     for row in rows:
         name, image = row["place"], row["image"]
-        path = out / (name + ".jpg")
-        cached = panel / "references" / path.name
-        if cached.exists():
-            with Image.open(cached) as photo:
-                if photo.size != (960, 540):
-                    raise ValueError(f"Wrong panel reference size for {name}")
-                photo.verify()
-            path.write_bytes(cached.read_bytes())
-            continue
+        # Seed a run-local cache from the panel's raw, ID-keyed source. The
+        # panel downloader may replace both the metadata and the panorama.
+        cache = out / "panoramas"
+        for file in ("cameras.json", image + ".jpg"):
+            src = panel / "photos" / name / file
+            if src.is_file():
+                (cache / name).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, cache / name / file)
         try:
-            source = external_photo(inputs, panel / "photos", row)
+            source = external_photo(inputs, cache, row)
         except FileNotFoundError:
+            missing.append(name)
+            continue
+        except RuntimeError as exc:
+            # frontage.fetch deliberately strips the URL and exposes only
+            # the HTTP status. Never swallow auth or transport errors.
+            if str(exc) != "HTTP 404":
+                raise
             missing.append(name)
             continue
         x, z = reference(inputs, out, name, row["square"], image, row["yaw"], source)
@@ -91,7 +102,7 @@ def captions(c):
         "Hill stepping    median {medianStepM:.2f} m    plain base up to {maxPlainBaseM:.2f} m".format(**c["Hill stepping"]),
         "Walls    grain RMS {grainRms:.2f}    angled edge {edgeResidualPx:.2f} px".format(**c["Walls"]),
         "Distance    edges at 30 m {nearShare:.1%}    at 100-300 m {farShare:.1%}".format(**c["Distance"]),
-        "Windows    row variance {meanVariance:.1f}    lit {lit}/{windows}".format(**c["Windows"]),
+        "Windows    row variance {meanVariance:.1f}    estimated lit {lit}/{windows}".format(**c["Windows"]),
         "Shops    repeated tenant type or room {repeated}/{pairs}".format(**c["Shops"]),
         "Colour    S/V {wallSV[0]:.0%}/{wallSV[1]:.0%}    palette {paletteSV[0]:.0%}/{paletteSV[1]:.0%}    shade {corniceDrop:.1f}".format(**c["Colour"]),
         "Rooflines    {cornicesPer100m:.2f} caps / 100 m    blank {blank}/{largeWalls}".format(**c["Rooflines"]),
@@ -138,28 +149,71 @@ def sheet(out, refs, rows, report):
     canvas.save(out / "sheet.jpg", quality=94, subsampling=0)
 
 
-def capture(out, dist, poses, rows):
+def private_paths(dist, out, panel, inputs, refs):
+    if any(p.resolve().is_relative_to(dist.resolve()) for p in (out, panel, inputs, *refs)):
+        raise ValueError("Keep private data outside the served SF build")
+    if any(p.resolve().is_relative_to(ENGINE.parent) for p in (out, panel)):
+        raise ValueError("Keep the private output and panel cache outside the checkout")
+
+
+def source_digest(code, dist):
+    """Identify the copied overlay, including uncommitted TS and the compiled core."""
+    digest = sha256()
+    for root, paths in ((code, sorted(code.rglob("*"))),
+                        (dist, [dist / "sf/index.html", dist / "bay/places.json"])):
+        for file in paths:
+            if file.is_file() and "node_modules" not in file.relative_to(root).parts:
+                digest.update(file.relative_to(root).as_posix().encode() + b"\0")
+                digest.update(sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def snapshot(code, dist, pointer):
+    # Match sf-overlay.mjs and run both Node readers from this private copy.
+    # Live source edits or a rebuild of core.wasm cannot split a checkpoint.
+    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ENGINE, text=True).strip()
+    for folder in ("page", "kit/src", "make", "probe", "blocks"):
+        for src in (ENGINE / folder).rglob("*"):
+            if src.is_file() and src.suffix in (".ts", ".mjs", ".js", ".json", ".wasm"):
+                dst = code / src.relative_to(ENGINE)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+    for path in ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+                 "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
+        (code / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ENGINE / path, code / path)
+    for dep in ("playwright", "playwright-core"):
+        shutil.copytree(ENGINE / "node_modules" / dep, code / "node_modules" / dep)
+    return dict(commit=commit, snapshot=source_digest(code, dist), release=pointer["release"])
+
+
+def capture(out, dist, poses, rows, code, source):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
     groups = [list(ANCHORS)] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
-    sources = set()
+    queries = set()
     for i, names in enumerate(groups):
-        subprocess.run(["node", ENGINE / "test/style-c-anchors.mjs", "--building-poses", poses,
+        subprocess.run(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
+                        "--building-source", json.dumps(source),
                         "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
                         "--dist", dist, "--out", out, "--only", ",".join(names)], check=True)
         file = (out / "summary.json").rename(out / f"session-{i+1}.json")
         summary = json.loads(file.read_text())
-        sources.add((summary["commit"], summary["query"]))
-    if len(sources) != 1:
+        if any(summary[k] != v for k, v in source.items()) or source_digest(code, dist) != source["snapshot"]:
+            raise ValueError("Source or SF publication changed between camera sessions")
+        queries.add(summary["query"])
+    if len(queries) != 1:
         raise ValueError("Source or page query changed between camera sessions")
 
 
 def report_run(out, dist, pointer, refs, rows, data, missing):
     checks = geometry(data["lots"], data["shops"]) | pixels(out, data["palette"])
     state = json.loads((out / "columbus.json").read_text())
-    report = dict(commit=state["commit"], query=state["query"], release=pointer["release"], roadEyes=ROAD_EYES,
+    report = dict(commit=state["commit"], query=state["query"], release=pointer["release"],
+                  snapshot=state["snapshot"], roadEyes=ROAD_EYES,
                   checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]), missingPhotos=missing)
-    if pointer != json.loads((dist / "sf/current.json").read_text()):
+    if (pointer != json.loads((dist / "sf/current.json").read_text()) or
+            sha256((dist / "sf" / pointer["manifest"]).read_bytes()).hexdigest() != pointer["release"]):
         raise ValueError("SF publication changed during capture")
     sheet(out, refs, rows, report)
     (out / "checks.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")
@@ -175,8 +229,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out, dist = args.out.resolve(), args.dist.resolve()
-    if out.is_relative_to(ENGINE.parent) or args.panel.resolve().is_relative_to(ENGINE.parent):
-        parser.error("Keep the private output and panel cache outside the checkout")
+    private_paths(dist, out, args.panel, args.inputs, args.refs)
     for ref in args.refs:
         with Image.open(ref) as img:
             img.verify()
@@ -187,9 +240,15 @@ def main():
     rows = json.loads((HERE / "neighbourhoods.json").read_text())
     poses = out / "poses.json"
     poses.write_text(json.dumps(cameras(rows), indent=2))
-    data = json.loads(subprocess.check_output(["node", HERE / "building_faces.mjs", dist, poses]))
     missing = photographs(rows, args.inputs, args.panel, out / "photos")
-    capture(out, dist, poses, rows)
+    with TemporaryDirectory(dir=out) as tmp:
+        code = Path(tmp)
+        source = snapshot(code, dist, pointer)
+        manifest = dist / "sf" / pointer["manifest"]
+        if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
+            raise ValueError("SF manifest differs from the pinned release")
+        data = json.loads(subprocess.check_output(["node", code / "bay/building_faces.mjs", dist, poses, manifest]))
+        capture(out, dist, poses, rows, code, source)
     report_run(out, dist, pointer, args.refs, rows, data, missing)
     if missing:
         parser.error("Incomplete comparisons. Missing photos for " + ", ".join(missing))

@@ -429,6 +429,8 @@ function runSelfCheck() {
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
   assert.equal(cameras.length, 6)
+  assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
+  checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
   for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
@@ -553,6 +555,10 @@ async function wallSamples(page, cam) {
   return Buffer.from(encoded, 'base64')
 }
 
+function checkBuildingRelease(actual, expected) {
+  if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
+}
+
 export function checkBuildingPose(cam, state) {
   const p = state.pose
   const expected = [...cam.at, cam.yaw * Math.PI / 180, cam.pitch * Math.PI / 180, cam.fov, cam.hour, cam.weather.rain, 1]
@@ -573,6 +579,9 @@ async function runCli() {
   const verbose = has('verbose')
   const vlog = (...a) => { if (verbose) console.log('  [v]', ...a) }
   const poses = arg('building-poses', '')
+  const { commit, snapshot, release } = poses ? JSON.parse(arg('building-source', '{}')) : {}
+  if (poses && !(commit && snapshot && release)) throw Error('Run building_judge.py to provide the capture snapshot')
+  const source = poses ? { commit, snapshot, release } : {}
   const queryStr = poses ? ((await import('../page/style.ts')).readVisualStyle('') === 'c' ? '' : 'style=c') : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
@@ -700,6 +709,9 @@ async function runCli() {
         throw new Error(`SF realm failed to boot: ${await page.evaluate(() => document.body.innerText.trim().replace(/\s+/g, ' ').slice(0, 300))}`)
       }
       if (poses) {
+        // Read the resolved page source, including a pointer embedded in the HTML.
+        const release = await page.evaluate(async () => (await (await import('/page/bay.js')).where()).release)
+        checkBuildingRelease(release, source.release)
         // The normal arrival takes control of the camera until the player lands.
         await page.waitForFunction(() => globalThis.engine.homecoming?.landed && globalThis.engine.explore?.state === 'in' && !!globalThis.engine.street,
           null, { timeout: 120_000 })
@@ -760,7 +772,7 @@ async function runCli() {
     }
 
     for (let r = 1; r <= repeat; r++) {
-      console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${site.commit})`)
+      console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${source.commit ?? site.commit})`)
       let session = await openSession()
 
       const captureCamera = async (cam) => {
@@ -1031,6 +1043,7 @@ async function runCli() {
           repeatIndex: r,
           repeatTotal: repeat,
           commit: site.commit ?? 'unknown',
+          ...source,
           prefs,
           profile: profileName,
           query: queryStr,
@@ -1111,6 +1124,7 @@ async function runCli() {
     // Write canonical <camera>.png / <camera>.json (for repeat > 1) + side-by-side plates + summary.json.
     const summary = {
       commit: site.commit ?? 'unknown',
+      ...source,
       prefs,
       profile: profileName,
       query: queryStr,
@@ -1137,6 +1151,7 @@ async function runCli() {
           camera: cam.name,
           description: cam.description,
           commit: site.commit ?? 'unknown',
+          ...source,
           prefs,
           profile: profileName,
           query: queryStr,
