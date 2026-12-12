@@ -837,7 +837,7 @@ export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: (
   const wait = o.wait ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms) }))
   let over = false
   const opened = (view: FurnitureView): void => {
-    if (over || o.lost()) return
+    if (over || o.lost()) { view.destroy(); return }
     over = true
     setFurnitureView(view)
     void o.sparks().then((sparks) => { if (drawn === view) setFurnitureView(view, sparks) }, (e: unknown) => { console.error('street sparks failed to open:', e) })

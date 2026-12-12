@@ -197,13 +197,16 @@ test('a view that never answers is given up, and one that is only slow is taken'
   try {
     for (const slow of [false, true]) {
       setFurnitureView(null)
-      let cells = 0, come
+      let cells = 0, come, freed = 0
       // (CodeRabbit on #1454: the things stayed solid and unseen, and held up every shader after them)
       const first = openFurniture({ view: () => new Promise((go) => { come = go }), sparks: async () => ({}), cells: () => { cells++ }, lost: () => false, wait: () => new Promise((go) => setTimeout(go, slow ? 50 : 1)), patience: 5 }, createFurniture())
       assert.equal(await Promise.race([first.then(() => 'on'), new Promise((late) => setTimeout(late, 1000, 'late'))]), 'on')
-      if (slow) come({ stats: {} })
+      if (slow) come({ stats: {}, destroy() { freed++ } })
       await new Promise((go) => setTimeout(go, 150))
       assert.deepEqual([Boolean(furnitureView()), cells], slow ? [true, 0] : [false, 1])
+      // One that comes after all that is not drawn, and keeps none of the GPU's memory.
+      if (!slow) { come({ stats: {}, destroy() { freed++ } }); await new Promise((go) => setTimeout(go, 1)) }
+      assert.deepEqual([Boolean(furnitureView()), freed], slow ? [true, 0] : [false, 1])
     }
   } finally { console.error = said; setFurnitureView(null) }
 })
