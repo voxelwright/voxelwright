@@ -139,6 +139,8 @@ The [North Beach comparison](https://github.com/voxelwright/voxelwright/blob/mai
 
 Test a general house rule on streets outside the block used to develop it. Include low porches, party walls or gaps, and a flat roof. Compare the compiled heights at the same survey returns before and after, then check the street pictures and tile loading cost. On 36th Avenue a proposed citywide fit smoothed two pitched roofs but raised porch columns by more than four metres on another block. `node engine/sf/check-roof-fronts.mjs /path/to/tiles/0` reads the two corrected fronts and the independent Sunset and Mission controls from the release. The Mission flat-roof camera looks down on five of those survey points. The street camera looks across the façade below them.
 
+On a mixed-use wall, test the same building with and without the new tenants. A shop needs to appear in its assigned section while each old entrance keeps its stairs, doorway and clear approach. [Check the fitted faces and wall cells](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#check-neighbouring-entrances-1436) before comparing the street views. A count alone can miss a lost door when another appears elsewhere. Keep the independent street comparisons free of hand-entered photo notes.
+
 The near-tile cutter uses measured cross sections for two pitched fronts on 36th Avenue. It matches a directed edge in each DataSF footprint and writes the contour into the half-metre height grid. The source records in `engine/bay/sf-roof-fronts.json` identify the corresponding OSM buildings and lidar square. [Northern footprint](https://www.openstreetmap.org/way/285266662) · [Southern footprint](https://www.openstreetmap.org/way/285266687)
 
 ## Place and check a landmark
