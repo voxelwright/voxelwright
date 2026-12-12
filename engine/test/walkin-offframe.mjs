@@ -276,22 +276,23 @@ function depths(edit, fit) {
     'a rotated bay owns depth 11 and excludes the touching extension at depth 12')
 }
 
-{
-  const store = { ...shops[1], category: 'cafe', x: 0, z: 0, nx: 0, nz: -1, widthM: 3.8, lot: { floorYCells: 400, depthM: 4 } }
+for (const category of ['cafe', 'grocery']) {
+  const store = { ...shops[1], category, x: 0, z: 0, nx: 0, nz: -1, widthM: 3.8, lot: { floorYCells: 400, depthM: 4 } }
   const edits = []
   const manager = createWalkInManager({ ...options, shopWindows: true, lay: e => edits.push(e) })
   const tick = onFoot => manager.frame(1 / 60, { x: 0, z: -8, y: 40.2, yaw: Math.PI, onFoot, driving: !onFoot }, [store])
   for (let i = 0; i < 45; i++) tick(false)
   const fit = manager.placementFor(store.id)
   const w = edits[0]?.words
-  const glass = z => {
+  const columns = (z, material) => {
     const xs = new Set()
     for (let i = 2; w && i < w.length; i += 5)
-      if (w[i+2] === 416 && w[i+3] === z && (w[i+4] & 15) === 11)
+      if (w[i+2] === 416 && w[i+3] === z && (w[i+4] & 15) === material)
         for (let x = w[i]; x < w[i+1]; x++) xs.add(x)
     return xs
   }
-  const pane = glass(0), stock = glass(4)
+  // At 1.6 m, look for the café lamp or the grocer’s glass bottles.
+  const pane = columns(0, 11), stock = columns(4, category === 'cafe' ? 15 : 11)
   // The hinged leaf at the far jamb also contains glass. Only count
   // merchandise seen through the pane and verify all 19 entry columns.
   const door = Math.round(fit?.doorX * 10)
@@ -300,7 +301,7 @@ function depths(edit, fit) {
     if (w[i] < door + 10 && w[i+1] > door - 9 && w[i+2] > 400 && w[i+2] < 424 &&
       w[i+3] >= 0 && w[i+3] < 12 && w[i+4]) blocked = true
   check(fit && !blocked && pane.size >= 4 && [...stock].filter(x => pane.has(x)).length >= 3,
-    'a 3.2 m café leaves a stocked pane beside the clear doorway')
+    `a 3.2 m ${category} leaves a stocked pane beside the clear doorway`)
   tick(true)
   check(edits.length === 1 && manager.work().cells > 0, 'the extension is staged at 8 m on foot')
   for (let f = 0; f < 45; f++) tick(false)

@@ -5,6 +5,8 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { LOCAL_LIGHTS_STRUCT } from './lights.ts'
+import { WET_LAMP_WGSL } from './lamp-reflections.ts'
 import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
@@ -2290,6 +2292,9 @@ struct EnvProbeParams {
 @group(1) @binding(13) var reflMetaOut: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(14) var<uniform> envProbeParams: EnvProbeParams;
 @group(1) @binding(15) var envProbeOut: texture_storage_2d_array<rgba16float, write>;
+${LOCAL_LIGHTS_STRUCT}
+@group(1) @binding(16) var<uniform> localLights: LocalLights;
+${WET_LAMP_WGSL}
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
@@ -2933,6 +2938,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
   let isGlass = windowGlass(packed);
 
+  var wetNight = 0.0;
   var effRough = looks.material[stuff].rough;
   if (polished) { effRough = min(effRough, 0.22); }
   if (isGlass) { effRough = 0.045; }
@@ -2949,7 +2955,8 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetStreet(packed, stuff, wp.localWet, g.day));
+      wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
     }
   }
 
@@ -2990,6 +2997,11 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     } else {
       seen = reflCol;
     }
+  }
+  if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
+    let lamp = wetLampHeads(startR, safe, hitR.t, effRough, g.pixel, v1.x);
+    seen += lamp.rgb;
+    if (lamp.w >= 0.0) { outReflT = min(outReflT, lamp.w); }
   }
   textureStore(reflRawOut, vec2i(hpx), vec4f(min(max(seen, vec3f(0.0)), vec3f(60000.0)), outReflT));
 }

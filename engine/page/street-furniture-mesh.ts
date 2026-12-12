@@ -164,6 +164,7 @@ export const NOMINAL = { lamp: 83, stop: 27, pole: 96, steelPole: 96 } as const
 
 /** A lamp's middle of light, in its own frame: under the glass of its head. */
 export const LAMP_LIGHT: V3 = [15.9, 84.2, 0]
+export const LENS_DEPTH = 0.8
 /** Where its wires come out when it has gone: at its foot. */
 export const LAMP_FOOT: V3 = [0, 0.9, 0]
 
@@ -213,9 +214,17 @@ function lamp(fine: boolean): Float32Array<ArrayBuffer> {
     }
   }
   for (const [i, way] of [[0, -1], [rings.length - 1, 1]] as const) for (let k = 1; k + 1 < round; k++) for (const j of [0, k, k + 1]) b.vertex(rings[i][j].p, [way, 0, 0], HEAD, 0)
-  const under = y - 0.5, glass: Stuff = { colour: [0.62, 0.64, 0.62], rough: 0.16, matter: MATTER.lens }
-  const g = (x: number, z: number): V3 => [x, under, z]
-  b.quad(g(14.0, -1.12), g(17.7, -1.12), g(17.7, 1.12), g(14.0, 1.12), [0, -1, 0], glass, [[0, 0], [1, 0], [1, 1], [0, 1]])
+  // A shallow diffuser below the retaining lip. The bevel still catches
+  // light when the player sees the fixture almost exactly edge-on.
+  const under = LAMP_LIGHT[1] + LENS_DEPTH / 2, glass: Stuff = { colour: [0.62, 0.64, 0.62], rough: 0.16, matter: MATTER.lens }
+  const pane = (h: number, x: number, z: number): V3[] =>
+    [[15.85 - x, h, -z], [15.85 + x, h, -z], [15.85 + x, h, z], [15.85 - x, h, z]]
+  const rim = pane(under, 1.85, 1.12), face = pane(under - LENS_DEPTH, 1.55, 0.82)
+  b.quad(face[0], face[1], face[2], face[3], [0, -1, 0], glass, [[0, 0], [1, 0], [1, 1], [0, 1]])
+  for (const [i, nx, nz] of [[0, 0, -1], [1, 1, 0], [2, 0, 1], [3, -1, 0]]) {
+    const j = (i + 1) % 4
+    b.quad(rim[i], rim[j], face[j], face[i], [nx, -0.3 / LENS_DEPTH, nz], glass)
+  }
   if (fine) {
     for (const [x, z, hx, hz] of [[15.85, -1.2, 1.95, 0.09], [15.85, 1.2, 1.95, 0.09], [13.95, 0, 0.09, 1.2], [17.75, 0, 0.09, 1.2]]) b.box([x, under, z], [hx, 0.1, hz], DULL)
     // The eye that turns it on at dusk.

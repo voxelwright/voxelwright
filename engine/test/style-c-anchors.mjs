@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
 import { arg, CHROME, has, here, launchChrome, quiet, still, turn } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
+import { startOpening } from '../page/intro/opening.ts'
 
 export const PROFILES = {
   'desktop-ultrawide': { viewport: { width: 3384, height: 1289 }, deviceScaleFactor: 1 },
@@ -430,7 +431,8 @@ function runSelfCheck() {
   if (ANCHORS.length !== 9) throw new Error(`expected 9 anchors, got ${ANCHORS.length}`)
   const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
-    hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
+    hour: 15, rain: 0, scale: 1, giActive: true, mirrorsActive: true, preset: 'high', traffic: false,
+    shadeDrawn: { wanted: true, mirrors: true, localLights: false }, lights: 0 }
   assert.equal(cameras.length, 10)
   const earlier = { pageErrors: [], contributed: true }
   const replacement = { pageErrors: [] }
@@ -441,10 +443,23 @@ function runSelfCheck() {
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
   for (const switched of [true, false]) {
+    const query = new URLSearchParams(buildingQuery('', switched))
+    assert.equal(startOpening(query, undefined, false, true), false, 'opening chase owns the building camera')
+    assert.equal(query.has('shopWindows'), switched)
     checkBuildingPose(cameras[5], { ...state, shopWindows: switched }, switched)
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, shopWindows: !switched }, switched), /shop display/)
   }
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, mirrorsActive: false }), /reflections/)
+  const shadeDrawn = { wanted: true, mirrors: true, localLights: false }
+  const warming = { gi: { active: true }, march: { shadeDrawn, localLights: { count: 1 } } }
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, lights: 1 }), /street lighting/)
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, shadeDrawn: { ...shadeDrawn, wanted: false } }), /street lighting/)
+  assert.equal(lightingReady(true, warming), false, 'the day shader is standing in for lit shops')
+  shadeDrawn.localLights = true
+  assert.equal(lightingReady(true, warming), true)
+  shadeDrawn.wanted = false
+  assert.equal(lightingReady(true, warming), false, 'previous view is still standing in')
   for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, pose: { ...state.pose, ...change } }), /fixed High/)
   }
@@ -583,15 +598,11 @@ export function buildingCameras(poses) {
 // Read the page's final depth (including fitted joinery, wires and awnings).
 // vis0 alone sees only the voxel behind an overlay. Keep its samples for the
 // original diagnostics and consult the first pane in vis1 on switched runs.
-async function wallSamples(page, cam) {
+async function buildingFrame(page, cam, readState) {
   const { NEAR, FAR } = await import('../probe/gpu.ts')
   const { DISPLAY_PANE } = await import('../page/storefront-layout.ts')
-  const encoded = await page.evaluate(async ({ at: [x, y, z], fov, near, far, display }) => {
+  return page.evaluate(async ({ at: [x, y, z], fov, near, far, display, readState }) => {
     const { gpu: { device }, march } = globalThis.engine
-    const scene = march.buildGlowLook().buffers
-    if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080') {
-      throw Error('Expected High depth and both visibility buffers at 1920x1080')
-    }
     // A read-only test probe. Take the nearest of four native depths to
     // avoid stepping over a narrow occluder. Each fourth pixel also carries
     // the original raw hit for the sparse material and range diagnostic.
@@ -625,6 +636,23 @@ async function wallSamples(page, cam) {
           data[id.y*960u+id.x] = select(0u, u32(min(round(first), 32767.0)), glass || d < 1.0) | (u32(pane) << 15u);
         }` })
       const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'readHits' } })
+      // The rendered canvas is live only until presentation. Like shotBuffer,
+      // take the image, state and depth in the same turn just after submit.
+      await new Promise((done, reject) => {
+        const timer = setTimeout(() => { off(); reject(Error('No building frame drawn')) }, 30_000)
+        const off = globalThis.engine.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
+      })
+      const live = readState()
+      const scene = march.buildGlowLook().buffers
+      const world = document.querySelector('body > canvas')
+      if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080' ||
+          world?.width !== 1920 || world.height !== 1080) {
+        throw Error('Expected High canvas, depth and both visibility buffers at 1920x1080')
+      }
+      const copy = document.createElement('canvas')
+      copy.width = world.width
+      copy.height = world.height
+      copy.getContext('2d', { alpha: false }).drawImage(world, 0, 0)
       const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
         entries: [scene.depth, scene.vis0, scene.vis1, { buffer: storage }].map((resource, binding) => ({ binding, resource })) })
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
@@ -646,19 +674,33 @@ async function wallSamples(page, cam) {
         samples[p+2] = Math.min(255, Math.round(metres / 2))
         samples[p+3] = (meta >>> 24) & 1
       }
-      return [samples, new Uint8Array(depth.buffer)].map(data => {
+      const encoded = [samples, new Uint8Array(depth.buffer)].map(data => {
         let bytes = ''
         for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
         return btoa(bytes)
       })
+      return { live, png: copy.toDataURL('image/png').split(',')[1], samples: encoded }
     } finally {
       read.destroy()
       storage.destroy()
     }
-  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE })
-  return encoded.map(bytes => Buffer.from(bytes, 'base64'))
+  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE, readState })
 }
 
+
+function buildingQuery(style, shopWindows) {
+  // A fresh profile must reach free roam on both sides of a comparison.
+  return ['intro=0', style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&')
+}
+
+// Playwright runs this in the page. A cold renderer can have GI and
+// mirrors but still be using the daylight shader for a lit street.
+function lightingReady(building, e = globalThis.engine) {
+  if (!e.gi?.active) return false
+  if (!building) return true
+  const shade = e.march.shadeDrawn
+  return shade.wanted && shade.mirrors && (shade.localLights || (!e.rain && !e.march.localLights.count))
+}
 
 function checkBuildingRelease(actual, expected) {
   if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
@@ -670,6 +712,10 @@ function checkBuildingContexts(contexts) {
 }
 
 export function checkBuildingPose(cam, state, shopWindows) {
+  if (!state.mirrorsActive || !state.shadeDrawn?.mirrors) throw Error(`${cam.name}: High frame drawn without reflections`)
+  if (!state.shadeDrawn.wanted || ((state.lights || state.rain) && !state.shadeDrawn.localLights)) {
+    throw Error(`${cam.name}: requested street lighting unavailable on captured frame`)
+  }
   if (shopWindows !== undefined) {
     assert.equal(state.shopWindows, shopWindows, `${cam.name}: wrong live shop display state`)
   }
@@ -724,7 +770,7 @@ async function runCli() {
   const source = poses ? { commit, snapshot, release, ...(paired && { verification: 'requires checkpoint.json' }) } : {}
   const shopWindows = poses && has('shop-windows')
   const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
-  const queryStr = poses ? [style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&') : arg('query', '')
+  const queryStr = poses ? buildingQuery(style, shopWindows) : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
@@ -966,7 +1012,9 @@ async function runCli() {
             pitch: (cam.pitch * Math.PI) / 180,
           })
           e.fov = cam.fov
-          e.realmControls?.sky?.set?.(cam.weather.sky)
+          // Asking twice for rain restarts the glide to 100%. A second write
+          // of the same 80% falls between frames and cannot cancel that glide.
+          if (!building || e.realmControls?.sky?.weather !== cam.weather.sky) e.realmControls?.sky?.set?.(cam.weather.sky)
           e.hour = cam.hour
           e.fog = cam.weather.fog
           e.rain = cam.weather.rain
@@ -1078,7 +1126,7 @@ async function runCli() {
             const sceneAllowsClouds = wantClouds && cloudsEnabled && (e.march?.air?.clouds ?? 1) > 0.01
             const cloudsOk = cloudsReady && (!sceneAllowsClouds || Boolean(e.volClouds.active))
             return giOk && cloudsOk
-          }, needDayClouds, { timeout: 60_000, polling: 250 })
+          }, needDayClouds, { timeout: poses ? 180_000 : 60_000, polling: 250 })
         } catch {
           const state = await page.evaluate((wantClouds) => {
             const e = globalThis.engine
@@ -1097,7 +1145,7 @@ async function runCli() {
           if (state.giEnabled && !state.giActive) inactive.push('giActive')
           if (state.cloudsEnabled && !state.cloudsReady) inactive.push('volCloudsReady')
           else if (state.sceneAllowsClouds && !state.cloudsActive) inactive.push('volCloudsActive')
-          throw new Error(`${cam.name}: deferred pipeline readiness timed out after 60 s (inactive: ${inactive.join(', ') || 'unknown'})`)
+          throw new Error(`${cam.name}: deferred pipeline readiness timed out (inactive: ${inactive.join(', ') || 'unknown'})`)
         }
         // Warm shadow maps at the stream scale before the costly full-size draws.
         if (poses && cam.hour >= 5.5 && cam.hour <= 20.5) await still(page, { sun: true })
@@ -1135,18 +1183,21 @@ async function runCli() {
         // taken without it; at night that reads much brighter than what a player sees (#1117). Where the preset draws it,
         // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
         if (['high', 'ultra'].includes(prefs) && new URLSearchParams(queryStr).get('gi') !== '0') {
-          let gi = false
-          for (let tries = 0; tries < 3 && !gi; tries++) {
+          let ready = false
+          for (let tries = 0; tries < 3 && !ready; tries++) {
             await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
-            await page.waitForFunction(() => globalThis.engine?.gi?.active === true, null, { timeout: 90_000, polling: 500 }).catch(() => null)
+            // On a cold start GI can be active a full shader compile before
+            // the road reflects anything. Settle the variant that draws it.
+            await page.waitForFunction(lightingReady, Boolean(poses), { timeout: 90_000, polling: 500 }).catch(() => null)
             await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
-            gi = await page.evaluate(() => globalThis.engine?.gi?.active === true)
+            ready = await page.evaluate(lightingReady, Boolean(poses))
           }
-          if (!gi) console.log(`  warn: ${cam.name}: global illumination not active after 3 tries; the frame records giActive: false`)
+          if (poses && !ready) throw Error(`${cam.name}: lighting did not settle after 3 tries`)
+          if (!ready) console.log(`  warn: ${cam.name}: lighting did not settle after 3 tries`)
         }
 
         // Read actual live render scale / camera / sun map state before capture.
-        const liveState = await page.evaluate((hasCar) => {
+        const readState = await page.evaluateHandle((hasCar) => () => {
           const e = globalThis.engine
           let carAfter = null
           if (hasCar && e.carSummon?.car) {
@@ -1176,6 +1227,9 @@ async function runCli() {
             sunSpoiled: e.march?.sun?.spoiled ?? null,
             froxelActive: e.froxelFog?.active ?? false,
             giActive: e.gi?.active ?? false,
+            mirrorsActive: e.march?.shadeDrawn?.mirrors ?? false,
+            shadeDrawn: e.march?.shadeDrawn ?? null,
+            lights: e.march?.localLights?.count ?? 0,
             restirActive: e.restir?.active ?? false,
             volCloudsActive: e.volClouds?.active ?? false,
             taaEnabled: e.taa?.enabled ?? false,
@@ -1183,6 +1237,13 @@ async function runCli() {
             carAfter,
           }
         }, Boolean(cam.car))
+        let liveState, building
+        try {
+          if (poses) building = await buildingFrame(page, cam, readState)
+          liveState = poses ? building.live : await readState.evaluate(read => read())
+        } finally {
+          await readState.dispose()
+        }
         if (poses) checkBuildingPose(cam, liveState, paired ? shopWindows : undefined)
         if (liveState.deviceLost) {
           throw new Error(`WebGPU device lost before screenshot on ${cam.name}`)
@@ -1196,12 +1257,12 @@ async function runCli() {
 
         // Capture screenshot directly while the WebGPU swapchain has a live presented frame (pausing before screenshot
         // can blank Chromium's WebGPU canvas on slow frames; use a generous timeout for heavy Ultra frames).
-        const pngBuf = await page.screenshot({ type: 'png', timeout: 120_000 })
+        const pngBuf = poses ? Buffer.from(building.png, 'base64') : await page.screenshot({ type: 'png', timeout: 120_000 })
         const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
         const pngPath = join(outDir, `${stem}.png`)
         const jsonPath = join(outDir, `${stem}.json`)
         if (poses) {
-          const [walls, depth] = await wallSamples(page, cam)
+          const [walls, depth] = building.samples.map(data => Buffer.from(data, 'base64'))
           writeFileSync(join(outDir, `${stem}.walls`), walls)
           writeFileSync(join(outDir, `${stem}.depth`), depth)
         }

@@ -174,7 +174,9 @@ use software styling. The hardware build does not set the shared HUD or software
 The [hardware craft specimen](showcase/hardware-craft.html) shows the markup and wiring with
 each preset. The headless hardware-craft gate checks the presets, DOM, stylesheet and synthesis.
 
-The engine can draw these same parts with WebGPU (#1360, `engine/page/hw-ui/`, behind `?hwui=1`).
+The engine draws these parts with WebGPU by default on supported devices (#1360, `engine/page/hw-ui/`).
+Use `?hwui=0` for CSS Lite. Forced colours, reduced transparency and the lowest graphics tier
+also keep the CSS. A measured modal layer shares the scene's viewport even when the HUD is zoomed.
 Its adapter reads the craft and machined classes above, or an explicit `data-vx-hw="<role>"`, inside
 roots that opt in with `data-vx-gpu-ready`, and sets `data-vx-gpu="1"` on each root it draws. `css/hardware-gpu.css` then removes only the painted
 fills, borders, shadows and blur inside that root, so the markup, text and layout stay the same

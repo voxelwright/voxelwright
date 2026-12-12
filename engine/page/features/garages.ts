@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -58,6 +58,7 @@ export interface GaragesInit {
   eye(): { at: readonly number[]; yaw: number; pitch: number }
   /** Whether the picture is taller than wide (a phone held upright: the card is a sheet at its foot). */
   tall(): boolean
+  aspect?(): number
   setEye(at: readonly number[], yaw: number, pitch: number): void
   /** The camera's lens (degrees up and down), and setting it. */
   fov(): number
@@ -109,10 +110,9 @@ const EYE_IN = 0.9, EYE_OUT = 0.7
 
 /** How fast the eye goes to a new place in the bay, once in (per second): the car made again facing the other way. */
 const EYE_FOLLOW = 3
-/** How far the eye is turned off the car (radians) so the card does not cover it: to the right of a wide picture, up from a tall one. */
-const CARD_YAW = 0.26, CARD_PITCH = -0.34
-/** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
-const TALL_FOV = 74
+/** The centre of the desktop bay sits left of screen centre by about a quarter of the half-field. */
+const BAY_OFFSET = 0.25
+
 
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
@@ -221,10 +221,20 @@ function takeEye(o: GaragesInit, on: boolean) {
         return
       }
       if (!bay || !w) { if (eyeLast) o.setEye(eyeLast.at, eyeLast.yaw, eyeLast.pitch); return }
-      const tall = o.tall(), to = orbitEye(bay, w.at, bayEye(bay, w.at, w.front, tall), orbit)
-      to.yaw += tall ? 0 : CARD_YAW
-      to.pitch += tall ? CARD_PITCH : 0
-      const lens = fovWas === null ? null : tall ? Math.max(fovWas, TALL_FOV) : fovWas
+      const tall = o.tall()
+      const aspect = o.aspect?.() ?? (tall ? 0 : 16 / 9)
+      const phone = tall ? phoneBayView(bay, w.at, w.front, orbit, aspect, fovWas ?? 0) : null
+      const to = phone?.eye ?? orbitEye(bay, w.at, bayEye(bay, w.at, w.front), orbit)
+      // A driving or arrival lens can be as narrow as 40 degrees. Fit a
+      // 10.8 m span across the picture at the car, so a 4.4 m body takes up
+      // about half the uncovered bay. Recompute as a drag moves the eye.
+      const range = Math.max(1, Math.hypot(to.at[0] - w.at[0], to.at[1] - w.at[1], to.at[2] - w.at[2]))
+      const half = Math.max(0.44, Math.min(1.5, 54 / (range * Math.max(1, aspect))))
+      const lens = fovWas === null ? null : phone?.fov ?? 360 / Math.PI * Math.atan(half)
+      if (!phone) {
+        to.yaw += Math.atan(BAY_OFFSET * Math.min(2, aspect) * half / Math.cos(to.pitch))
+        to.pitch += Math.atan(0.1 * half)
+      }
       if (eyeT < EYE_IN || !eyeLast) {
         // Into the bay from the chase eye, eased.
         const from = eyeFrom ?? to, u = ease(Math.min(1, eyeT / EYE_IN))

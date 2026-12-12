@@ -4,7 +4,7 @@
 // Immediately freeze-captures the WebGPU canvas (canvas only — never HTML DOM/API keys), crosshair pick,
 // and the last 30 s black-box trace before the user even finishes typing.
 // Inherits all 7 Finish & Fittings hardware craft builds (`vw.hwBuild`, #1351) via `data-vx-surface="hardware"`.
-import { applyHardwareBuild, HARDWARE_BUILD_KEY } from '../kit/src/core/hardware-theme.js'
+import { applyHardwareBuild, HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY } from '../kit/src/core/hardware-theme.js'
 import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -221,7 +221,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   height: 36px;
   margin: -17px 0 0 -17px;
   pointer-events: none;
-  filter: drop-shadow(0 0 7px rgb(255 71 36 / 0.88)) drop-shadow(0 1px 2px rgb(0 0 0 / 0.9));
+  filter: drop-shadow(0 1px 1px #120500e0) drop-shadow(0 0 2px #ff47264d);
 }
 [data-panel="feedback"] .fb-shot-cap {
   position: absolute;
@@ -335,7 +335,8 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
 }
 
 /* Recessed OLED note well (always >= 16 px to avoid iOS Safari auto-zoom) */
-[data-panel="feedback"] input.fb-text {
+[data-panel="feedback"] textarea.fb-text {
+  resize: none;
   width: 100%;
   padding: 10px 12px;
   border-radius: 4px;
@@ -352,8 +353,8 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   box-shadow: inset 0 2px 6px rgb(0 0 0 / 0.9);
   transition: border-color 110ms ease-out, box-shadow 110ms ease-out;
 }
-[data-panel="feedback"] input.fb-text::placeholder { color: rgb(186 198 212 / 0.56); }
-[data-panel="feedback"] input.fb-text:focus {
+[data-panel="feedback"] textarea.fb-text::placeholder { color: rgb(186 198 212 / 0.56); }
+[data-panel="feedback"] textarea.fb-text:focus {
   border-color: var(--_verm);
 }
 
@@ -420,6 +421,60 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
 
 [data-panel="feedback"] .fb-break { display: none; }
 
+/* Desktop field monitor. The captured image retains its aspect ratio and
+   pin coordinates even when its upper and lower edges need scrolling. */
+[data-panel="feedback"] .fb-shot-port { display: contents; }
+@media (pointer: fine) and (min-width: 840px) and (min-height: 640px) {
+  [data-panel="feedback"] { backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); background: #080b106e; }
+  [data-panel="feedback"] .fb-card { width: min(680px, max(636px, 50%)); border-radius: 19px; }
+  [data-panel="feedback"] .fb-plate { padding: 11px 21px 15px; gap: 12px; }
+  [data-panel="feedback"] .fb-groove { margin-inline: -22px; width: calc(100% + 44px); }
+  [data-panel="feedback"] h2 { font-size: 18px; font-weight: 500; }
+  [data-panel="feedback"] .fb-hint { font: 500 9.5px/1.15 var(--vx-mono, monospace); letter-spacing: 0; }
+  [data-panel="feedback"] .fb-shot-wrap {
+    aspect-ratio: auto; height: 282px; padding: 16px; border-radius: 14px;
+    background: conic-gradient(from 0deg, #101012 0deg 65deg, #373639 66deg 113deg, #69696a 116deg 244deg, #242426 247deg 294deg, #101012 296deg);
+    box-shadow: inset 0 4px 7px #000c, inset 0 -2px 6px #fff3, 0 1px #fff3;
+    grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr);
+  }
+  [data-panel="feedback"] .fb-shot-port {
+    display: block; width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: #89898770 #100f0e40; border-radius: 6px;
+    box-shadow: 0 1px 2px #000, 0 -1px 2px #fff3;
+  }
+  [data-panel="feedback"] .fb-shot-frame { min-height: 100%; height: auto; border-radius: 0; }
+  [data-panel="feedback"] .fb-shot { height: auto; }
+  [data-panel="feedback"] .fb-shot-cap { left: 24px; bottom: 24px; font-size: 12px; }
+  [data-panel="feedback"] .fb-pin { width: 58px; height: 62px; margin: -27px 0 0 -29px; }
+  [data-panel="feedback"] .fb-cats .vx-craft-key,
+  [data-panel="feedback"] .fb-row .vx-craft-key { min-height: 54px; font-size: 13.5px; font-weight: 500; border-radius: 8px; }
+  [data-panel="feedback"] .fb-cats .vx-craft-led { inset: auto 17% 6px; height: 4px; }
+  [data-panel="feedback"] textarea.fb-text {
+    height: 65px; padding: 10px; border-radius: 7px; background: #181819;
+    font: 400 16px/1.25 var(--vx-font, sans-serif);
+  }
+  [data-panel="feedback"] textarea.fb-text::placeholder { font: 400 12px/1.25 var(--vx-mono, monospace); }
+  [data-panel="feedback"] textarea.fb-text:focus { box-shadow: inset 0 1px 8px #000a, 0 0 10px #ff472626; }
+  [data-panel="feedback"] .fb-meta {
+    font-size: 9px; letter-spacing: -.03em; padding: 6px 9px;
+    min-width: 0;
+  }
+  [data-panel="feedback"] .fb-meta-full { display: flex; gap: .6em; }
+  [data-panel="feedback"] .fb-meta-place {
+    flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  [data-panel="feedback"] .fb-meta-counts {
+    flex: none; max-width: 50%; text-align: right;
+  }
+  [data-panel="feedback"] .fb-cats { position: relative; margin-top: 9px; }
+  [data-panel="feedback"] .fb-cats::before {
+    content: ""; position: absolute; inset: -12px -22px auto; height: 2px;
+    background: linear-gradient(#000a 50%, #ffffff14 50%);
+  }
+  [data-panel="feedback"] .vx-craft-cap .vx-craft-legend { font-weight: 400; }
+  [data-panel="feedback"] .fb-row .go > .vx-craft-cap { color: #fff7ed; }
+  [data-panel="feedback"] .fb-key-kbd { font-size: 10.5px; }
+}
 @media (hover: hover) and (pointer: fine) {
   [data-panel="feedback"] .vx-craft-key:hover:not(:disabled) > .vx-craft-cap { filter: brightness(1.08); }
 }
@@ -494,10 +549,16 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
     background: linear-gradient(180deg, var(--vx-craft-light, #ff4726), var(--vx-craft-secondary, #ff4726));
   }
 
-  [data-panel="feedback"] input.fb-text { min-height: 44px; }
+  [data-panel="feedback"] textarea.fb-text { min-height: 44px; }
   [data-panel="feedback"] .fb-row { display: flex; flex-wrap: nowrap; justify-content: stretch; gap: 8px; }
   [data-panel="feedback"] .fb-row .vx-craft-key { flex: 1 1 0; min-block-size: 42px; }
   [data-panel="feedback"] .fb-row .vx-craft-key > .vx-craft-cap { align-items: center; min-width: 0; text-align: center; padding: 6px 12px; }
+}
+
+/* Reserve the action row before allocating the monitor on a short phone. */
+@media (pointer: coarse) and (orientation: portrait) and (max-height: 610px) {
+  [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-shot-wrap { max-height: max(100px, calc(100dvh - 435px)); grid-template-rows: minmax(0, 1fr); }
+  [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-plate { gap: 6px; }
 }
 
 /* ── Mobile Portrait + Keyboard Open (59): 56 px thumbnail bar + 1 slim 3-col category row with vertical LED slits ── */
@@ -607,7 +668,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   [data-panel="feedback"][data-vx-kbd="1"] .fb-cats .vx-craft-key .fb-cat-txt { display: none; }
   [data-panel="feedback"][data-vx-kbd="1"] .fb-cats .vx-craft-legend::after { content: attr(data-short); }
 
-  [data-panel="feedback"][data-vx-kbd="1"] input.fb-text {
+  [data-panel="feedback"][data-vx-kbd="1"] textarea.fb-text {
     grid-column: 1 / -1;
     min-height: 48px;
   }
@@ -637,7 +698,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-groove { display: none; }
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-close.vx-craft-key { width: 28px; height: 28px; min-block-size: 28px; }
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-cats .vx-craft-key { min-block-size: 30px; }
-  [data-panel="feedback"][data-vx-kbd="1"].fb-tight input.fb-text { min-height: 44px; padding: 8px 10px; }
+  [data-panel="feedback"][data-vx-kbd="1"].fb-tight textarea.fb-text { min-height: 44px; padding: 8px 10px; }
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-meta { display: none; }
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-row { grid-column: 1 / -1; }
   [data-panel="feedback"][data-vx-kbd="1"].fb-tight .fb-row .vx-craft-key { flex: 1 1 0; min-block-size: 38px; }
@@ -690,7 +751,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-cats .vx-craft-key { min-block-size: 32px; font-size: 11px; }
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-cats .vx-craft-cap { padding: 4px 12px 4px 16px; }
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-cats .vx-craft-led { inset: 5px auto 5px 5px; }
-  [data-panel="feedback"]:not([data-vx-kbd="1"]) input.fb-text { grid-area: text; min-height: 40px; padding: 7px 10px; }
+  [data-panel="feedback"]:not([data-vx-kbd="1"]) textarea.fb-text { grid-area: text; min-height: 40px; padding: 7px 10px; }
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-status { grid-area: status; font-size: 11.5px; }
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-meta { grid-area: meta; min-height: 0; padding: 4px 8px; overflow: hidden; align-self: start; }
   [data-panel="feedback"]:not([data-vx-kbd="1"]) .fb-row { grid-area: row; align-self: end; }
@@ -798,7 +859,7 @@ html.feedback-open #over > :not([data-panel="feedback"]) {
   }
   [data-panel="feedback"][data-vx-kbd="1"] .fb-shot-frame { width: 100%; height: 100%; }
   [data-panel="feedback"][data-vx-kbd="1"] .fb-pin { width: 20px; height: 22px; margin: -11px 0 0 -10px; }
-  [data-panel="feedback"][data-vx-kbd="1"] input.fb-text {
+  [data-panel="feedback"][data-vx-kbd="1"] textarea.fb-text {
     order: 7;
     flex: 1 1 0;
     width: auto;
@@ -831,25 +892,27 @@ html[data-vx-solid="1"] [data-panel="feedback"]:not([data-vx-enclosure="glazed-c
 @media (prefers-contrast: more) {
   [data-panel="feedback"] .fb-card { border-color: rgb(255 255 255 / 0.7); }
   [data-panel="feedback"] .vx-craft-key,
-  [data-panel="feedback"] input.fb-text { border: 1px solid rgb(255 255 255 / 0.65); }
+  [data-panel="feedback"] textarea.fb-text { border: 1px solid rgb(255 255 255 / 0.65); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   [data-panel="feedback"] .vx-craft-cap,
   [data-panel="feedback"] .vx-craft-led::after,
-  [data-panel="feedback"] input.fb-text { transition: none; }
+  [data-panel="feedback"] textarea.fb-text { transition: none; }
 }
 html[data-vx-motion="reduce"] [data-panel="feedback"] .vx-craft-cap,
 html[data-vx-motion="reduce"] [data-panel="feedback"] .vx-craft-led::after,
-html[data-panel="feedback"] input.fb-text { transition: none; }
+html[data-panel="feedback"] textarea.fb-text { transition: none; }
 `
 
 const RETICLE_SVG = `<svg viewBox="0 0 32 34" width="100%" height="100%" aria-hidden="true">
-  <circle cx="16" cy="15" r="10.2" fill="none" stroke="#ff4726" stroke-width="2"/>
-  <circle cx="16" cy="15" r="4.8" fill="none" stroke="#ff7a55" stroke-width="1.35" opacity="0.9"/>
-  <path d="M16 1v5M16 24v5M2 15h5M25 15h5" stroke="#ff4726" stroke-width="2" stroke-linecap="round"/>
-  <path d="M12.2 24.4L16 32.5l3.8-8.1" fill="none" stroke="#ff4726" stroke-width="1.8" stroke-linejoin="round"/>
-  <circle cx="16" cy="15" r="2.1" fill="#ffd8cc"/>
+  <g fill="none" stroke="#ff4726" stroke-linejoin="round">
+    <circle cx="16" cy="15" r="11.5" stroke-width="1.35"/>
+    <circle cx="16" cy="15" r="8.5" stroke-width=".85"/>
+    <path d="M16 .5v7M16 22.5v6M1 15h7M24 15h7" stroke-width="1.35"/>
+    <path d="M11.2 25.3L16 32l4.8-6.7" stroke-width="1.6"/>
+  </g>
+  <circle cx="16" cy="15" r="1.9" fill="#ff4726"/>
 </svg>`
 
 const CLOSE_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>`
@@ -898,6 +961,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const panel = o.hud.panel('feedback')
   panel.hidden = true
   panel.setAttribute('data-vx-surface', 'hardware')
+  panel.setAttribute('data-vx-gpu-ready', '')
   if (typeof document !== 'undefined' && !document.querySelector('link[href$="voxelmorphism.css"]')) {
     const sheet = document.createElement('link')
     sheet.rel = 'stylesheet'
@@ -922,12 +986,15 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const POINT_AT = () => `${touch?.matches ? 'Tap' : 'Click'} image to point at a spot`
 
   const card = el('div', 'fb-card vx-craft-deck')
+  card.setAttribute('data-vx-hw', 'panel')
+  card.setAttribute('data-vx-flush', '')
   card.tabIndex = -1
   card.setAttribute('role', 'dialog')
   card.setAttribute('aria-modal', 'true')
   card.setAttribute('aria-label', 'Report what looks off')
 
   const plate = el('div', 'fb-plate vx-craft-plate')
+  plate.setAttribute('data-vx-hw', 'none')
 
   const head = el('div', 'fb-head')
   const titleEl = el('h2', '', 'Report what looks off')
@@ -983,7 +1050,12 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     thumbTitle.append(lead, tail)
   }
 
-  shotWrap.append(shotFrame, shotCap, thumbInfo)
+  const shotPort = el('div', 'fb-shot-port')
+  shotPort.append(shotFrame)
+  shotWrap.append(shotPort, shotCap, thumbInfo)
+  shotImg.addEventListener('load', () => {
+    if (!pin && shotPort.clientHeight > 0) shotPort.scrollTop = (shotPort.scrollHeight - shotPort.clientHeight) / 2
+  })
 
   const catsRow = el('div', 'fb-cats')
   catsRow.setAttribute('role', 'group')
@@ -1001,7 +1073,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       sendLegend.textContent = 'SEND'
       return
     }
-    sendLegend.textContent = pin ? 'Send pin' : selectedCat === 'feature' ? 'Send request' : 'Send report'
+    sendLegend.textContent = !pin && selectedCat === 'feature' ? 'Send request' : 'Send report'
   }
   for (const [id, label, shortLabel, landLabel] of CATEGORIES) {
     const b = el('button', 'vx-craft-key')
@@ -1020,13 +1092,8 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     b.setAttribute('aria-pressed', 'false')
     b.addEventListener('click', () => {
       selectedCat = selectedCat === id ? '' : id
-      for (const [k, btn] of catButtons) {
-        const on = k === selectedCat
-        btn.classList.toggle('on', on)
-        btn.setAttribute('aria-pressed', on ? 'true' : 'false')
-      }
       statusLine.hidden = true
-      syncSendLabel()
+      syncCatButtons()
     })
     catButtons.set(id, b)
     catsRow.append(b)
@@ -1035,14 +1102,17 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const rowBreak = el('div', 'fb-break')
   rowBreak.setAttribute('aria-hidden', 'true')
 
-  const textIn = el('input', 'fb-text')
-  textIn.type = 'text'
+  const textIn = el('textarea', 'fb-text')
+  textIn.rows = 1
   textIn.maxLength = 2000
   textIn.placeholder = 'Optional note (e.g. floating wall · car clipped curb · add Ferry Building)'
   textIn.setAttribute('aria-label', 'Optional note')
 
   const metaLine = el('div', 'fb-meta')
   const metaFull = el('span', 'fb-meta-full')
+  const metaPlace = el('span', 'fb-meta-place')
+  const metaCounts = el('span', 'fb-meta-counts')
+  metaFull.append(metaPlace, metaCounts)
   const metaShort = el('span', 'fb-meta-short')
   metaLine.append(metaFull, metaShort)
 
@@ -1075,6 +1145,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const sendBtn = el('button', 'vx-craft-key go')
   sendBtn.type = 'button'
   sendBtn.dataset.vxKind = 'main'
+  sendBtn.setAttribute('data-vx-color', '#ff4726')
   const enterKbd = el('span', 'fb-key-kbd fb-enter', 'Enter')
   enterKbd.setAttribute('aria-hidden', 'true')
   const sendCap = el('span', 'vx-craft-cap')
@@ -1103,7 +1174,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
 
   const syncCatButtons = () => {
     for (const [k, btn] of catButtons) {
-      const on = k === selectedCat
+      const on = k === (selectedCat || (pin ? 'spot' : ''))
       btn.classList.toggle('on', on)
       btn.setAttribute('aria-pressed', on ? 'true' : 'false')
     }
@@ -1239,17 +1310,17 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   }
 
   const updateMeta = () => {
-    if (!frozen) { metaFull.textContent = ''; metaShort.textContent = ''; return }
+    if (!frozen) { metaPlace.title = metaPlace.textContent = metaCounts.textContent = metaShort.textContent = ''; return }
     const parts: string[] = []
     const last = frozen.keyframes[frozen.keyframes.length - 1]
     if (last) parts.push(`pos ${last.pose[0]}, ${last.pose[1]}, ${last.pose[2]} m (${last.mode})`)
     if (frozen.pick?.geo?.tile) parts.push(`tile ${frozen.pick.geo.tile}`)
-    if (frozen.pick?.geo?.latLon) parts.push(`${frozen.pick.geo.latLon[0]}, ${frozen.pick.geo.latLon[1]}`)
+    if (!frozen.pick?.geo?.street && frozen.pick?.geo?.latLon) parts.push(`${frozen.pick.geo.latLon[0]}, ${frozen.pick.geo.latLon[1]}`)
     if (frozen.pick?.geo?.street) parts.push(frozen.pick.geo.street)
     if (frozen.pick?.nearVehicle) parts.push(`near ${frozen.pick.nearVehicle.name}`)
-    parts.push(`${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies`)
-    if (frozen.previousCrash) parts.push('includes previous crash')
-    metaFull.textContent = parts.join(' · ')
+    metaPlace.title = metaPlace.textContent = parts.join(' · ')
+    const counts = `${frozen.keyframes.length} frames · ${frozen.anomalies.length} anomalies`
+    metaCounts.textContent = (parts.length ? ' · ' : '') + counts + (frozen.previousCrash ? ' · includes previous crash' : '')
 
     const shortParts: string[] = []
     if (frozen.pick?.geo?.street) shortParts.push(frozen.pick.geo.street.toUpperCase())
@@ -1291,7 +1362,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     statusLine.hidden = true
     shotCap.textContent = `Pinned (${Math.round(mapped.u * 100)}%, ${Math.round(mapped.v * 100)}%)`
     syncThumbSummary()
-    syncSendLabel()
+    syncCatButtons()
     void o.recorder.pickAt(pin).then((picked) => {
       if (frozen && picked) { frozen.pick = picked; updateMeta() }
     })
@@ -1449,7 +1520,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
     }
   }
 
-  const focusables = () => [...card.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')]
+  const focusables = () => [...card.querySelectorAll<HTMLElement>('button:not([disabled]), textarea:not([disabled])')]
     .filter((b) => !b.hidden && b.getClientRects().length > 0)
 
   closeBtn.addEventListener('click', () => close())
@@ -1478,6 +1549,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
       }
       return
     }
+    if (e.key === 'Enter' && e.target === textIn && e.shiftKey) return
     if (e.key === 'Enter' && !e.isComposing && e.target !== cancelBtn && e.target !== dlBtn && e.target !== closeBtn) {
       if ((e.metaKey || e.ctrlKey) || e.target === textIn || pin || selectedCat) {
         e.preventDefault()
@@ -1510,7 +1582,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   addEventListener('storage', (e) => {
     if (!e.key || e.key === HARDWARE_BUILD_KEY) syncHardwareBuild()
   })
-  addEventListener('vx-hw-build', syncHardwareBuild)
+  addEventListener(HARDWARE_BUILD_EVENT, syncHardwareBuild)
 
   // One-line `/bug <message>` or `/feedback <message>` right in the existing ask bar!
   const BUG_CMD = /^\/(?:bug|feedback|report)\b(.*)$/i

@@ -410,6 +410,38 @@ export function orbitEye(bay: Bay, car: readonly number[], eye: { at: [number, n
   return eye
 }
 
+/** Fit the phone lens after the drag has been constrained by the walls. A corner
+ * needing more than a 120° lens gets the longer view down the bay instead. */
+export function phoneBayView(bay: Bay, car: readonly number[], front: readonly number[], turn: number, aspect: number, baseFov: number) {
+  let eye = orbitEye(bay, car, bayEye(bay, car, front), turn)
+  const distance = Math.hypot(car[0] - eye.at[0], car[2] - eye.at[2])
+  const half = 34 / (Math.max(aspect, 0.01) * Math.max(distance, 1))
+  const widest = Math.tan(Math.PI / 3)
+  const minimum = Math.tan(Math.max(74, baseFov) * Math.PI / 360)
+  const narrow = half > widest
+  if (narrow) eye = orbitEye(bay, car, bayEye(bay, car, front, true), turn)
+  let tangent = narrow ? minimum : Math.max(minimum, half)
+  // Tilting down to leave room for the sheet brings the near roof corner
+  // closer to the camera. Project the 4.4 × 1.8 m body at roof height.
+  const sin = Math.sin(eye.yaw), cos = Math.cos(eye.yaw)
+  for (let pass = 0; pass < 4 && aspect > 0; pass++) {
+    const pitch = eye.pitch - Math.atan(.48 * tangent)
+    const forward = Math.cos(pitch), up = Math.sin(pitch)
+    let needed = tangent
+    for (let end = -22; end <= 22; end += 44) for (let side = -9; side <= 9; side += 18) {
+      const x = car[0] - eye.at[0] + end * front[0] + side * front[2]
+      const z = car[2] - eye.at[2] + end * front[2] - side * front[0]
+      const depth = (x * sin - z * cos) * forward + (car[1] + 8 - eye.at[1]) * up
+      needed = Math.max(needed, Math.abs(x * cos + z * sin) / (Math.max(1, depth) * aspect * .96))
+    }
+    if (needed <= tangent) break
+    tangent = Math.min(needed, widest)
+  }
+  const fov = 360 / Math.PI * Math.atan(tangent)
+  eye.pitch -= Math.atan(.48 * tangent)
+  return { eye, fov }
+}
+
 /** The work's steps. */
 export type Phase = 'idle' | 'arriving' | 'repair' | 'paint' | 'spraying' | 'finishing' | 'leaving'
 /** How long each timed step takes (seconds): the car settles and the eye goes in, the mechanic works, the paint goes on. */

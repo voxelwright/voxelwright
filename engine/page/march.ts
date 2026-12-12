@@ -1336,7 +1336,7 @@ export interface Marcher {
   ablate: ReadonlySet<string> | null
   /** Debug only (#704): the key of the shading pipeline the last picture was drawn with, and whether it was the one
    *  asked for (not another variant standing in while that one compiles). A timing waits for `wanted`. */
-  readonly shadeDrawn: { key: string; wanted: boolean; localLights: boolean }
+  readonly shadeDrawn: { key: string; wanted: boolean; localLights: boolean; mirrors: boolean }
   /** Debug only (#704, main.ts `stepsBy`): a step-count picture (`COUNT`) is traced as a frame is, with the beam's head
    *  start, the sparse visibility's flat fill (a pixel it fills counts 1) and the look through glass, where without
    *  this it is one plain ray a pixel. */
@@ -1783,6 +1783,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 6, visibility: C, storageTexture: { access: 'write-only', format: 'rgba16float' } },
       { binding: 7, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 8, visibility: C, buffer: { type: 'read-only-storage' } },
+      { binding: 16, visibility: C, buffer: {} },
     ],
   })
   const reflDenoiseLayout1 = device.createBindGroupLayout({
@@ -3248,6 +3249,7 @@ fn clayNormal(p: vec3f) -> vec3f {
           { binding: 6, resource: reflRawView! },
           { binding: 7, resource: { buffer: reflArgsBuf } },
           { binding: 8, resource: { buffer: reflListBuf } },
+          { binding: 16, resource: { buffer: localLights.buffer } },
         ],
       })
     }
@@ -3788,7 +3790,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get glassReady() { return glassReady },
     get coldShadeDraws() { return coldShadeDraws },
     get gtaoRan() { return lastGtaoRan },
-    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted, localLights: lastDrawnShade?.night ?? false } },
+    get shadeDrawn() { return { key: lastShadeKey, wanted: lastShadeWanted, localLights: lastDrawnShade?.night ?? false, mirrors: lastDrawnShade?.mirrors ?? false } },
     get giRan() { return lastGiRan },
     get restirRan() { return lastRestirRan },
     get worldBindGroupLayout() { return beamLayout0 },

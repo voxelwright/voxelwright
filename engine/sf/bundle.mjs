@@ -20,6 +20,8 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   const coreHash = createHash('sha256').update(coreBytes).digest('hex').slice(0, 8)
   const coreAsset = `core-${coreHash}.wasm`
   put(`assets/${coreAsset}`, coreBytes)
+  // The kit resolves the two switch strokes relative to its bundled module.
+  for (const file of ['press.wav', 'release.wav', 'LICENSE']) put(`assets/audio/${file}`, readFileSync(join(root, 'kit/src/core/audio', file)))
   // The Brotli decoder (#1113, page/brotli.ts): fetched only where the browser has no DecompressionStream('brotli').
   const brotliBytes = readFileSync(join(root, 'page/brotli.wasm'))
   const brotliAsset = `brotli-${createHash('sha256').update(brotliBytes).digest('hex').slice(0, 8)}.wasm`

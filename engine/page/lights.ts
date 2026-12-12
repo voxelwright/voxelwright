@@ -65,7 +65,14 @@ const GRID_DIM = 8
 const HEADER_FLOATS = 8 // grid(4) + info(4)
 const CELLS_U32 = (GRID_DIM * GRID_DIM) * 2 // 64 cells * 2 u32 (64-bit mask each) = 128 u32 = 512 bytes
 const LIGHT_FLOATS = 16 // 4 vec4f = 64 bytes per light
-export const LIGHTS_BYTES = (HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS) * 4
+const LAMP_DROP = 1.5 // cells between the lamp glass and the light below its housing
+// Append a grid of the standing lenses, independent of the budget for
+// direct light pools. The whole uniform still fits within 16 KiB.
+const LAMP_GRID = HEADER_FLOATS + CELLS_U32 + MAX_LOCAL_LIGHTS * LIGHT_FLOATS
+const BUCKETS = LAMP_GRID + 8 // origin, inverse cell size, tint and height bounds
+const HEADS = BUCKETS + GRID_DIM * GRID_DIM
+const MAX_HEADS = 512
+export const LIGHTS_BYTES = (HEADS + MAX_HEADS * 4) * 4
 
 /** Light category codes for fair budget sharing across vehicles, street lamps, and world/FX emitters. */
 export const LIGHT_CAR = 0
@@ -133,7 +140,7 @@ export interface LocalLightSink {
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
-  addStreetLamps(lamps: readonly number[], count?: number, night?: number): void
+  addStreetLamps(lamps: readonly number[], count?: number, night?: number, meshHeads?: boolean): void
 }
 
 export interface LocalLights extends LocalLightSink {
@@ -222,11 +229,15 @@ struct LocalLight {
 struct LocalLights {
   // xy: XZ origin of the 8x8 spatial grid (anchor-relative cells); z: 1 / gridCellSize; w: wet (0..1)
   grid: vec4f,
-  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: pad
+  // x: active light count; y: quality (0=low, 1=medium, 2=high); z: flags (bit 0 = occlusion); w: mesh lens count
   info: vec4u,
   // 8x8 spatial grid of 64-bit masks (two cells packed per vec4u -> 32 vec4u)
   cells: array<vec4u, 32>,
   items: array<LocalLight, ${MAX_LOCAL_LIGHTS}>,
+  lampGrid: vec4f, // origin XZ, inverse cell size, lowest lens Y
+  lampTint: vec4f, // radiance RGB, highest lens Y
+  lampBuckets: array<vec4u, 16>,
+  lampHeads: array<vec4f, ${MAX_HEADS}>, // xyz anchor-relative, w previous head in bucket (1 based)
 }
 `
 
@@ -428,6 +439,12 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   const raw = new ArrayBuffer(LIGHTS_BYTES)
   const f32 = new Float32Array(raw)
   const u32 = new Uint32Array(raw)
+  let headCount = 0
+  const lampInvCell = GRID_DIM / (2 * CLUSTER_REACH)
+  const writeLights = (words: number) => {
+    u32[7] = headCount
+    device.queue.writeBuffer(buffer, 0, raw, 0, (headCount ? HEADS + headCount * 4 : words) * 4)
+  }
 
   // Flat candidate storage reused every frame.
   const candF32 = new Float32Array(MAX_CANDIDATES * CAND_STRIDE)
@@ -617,14 +634,15 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   }
 
   const clearUniform = () => {
-    if (activeCount === 0 && stats.total === 0) return
+    if (activeCount === 0 && stats.total === 0 && !headCount && !u32[7]) return
     activeCount = 0
     stats.total = 0; stats.car = 0; stats.street = 0; stats.extra = 0
     u32[4] = 0
-    device.queue.writeBuffer(buffer, 0, raw, 0, 32)
+    writeLights(HEADER_FLOATS)
   }
 
   const clear = () => {
+    headCount = 0
     clearUniform()
     clCandCount = 0
     if (clustered !== null) {
@@ -724,6 +742,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       frameTier = TIER[quality]
       frameDark = dark
       frameWet = wet
+      headCount = 0
       // Brake, hazard, flame & high-energy lights remain visible in daylight (0.48x), full strength at dusk/night.
       frameDayScale = 0.48 + 0.52 * Math.min(1, dark * 1.4)
       stats.quality = quality
@@ -963,7 +982,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         )
       }
     },
-    addStreetLamps(lamps, count = lamps.length, nightW = 0) {
+    addStreetLamps(lamps, count = lamps.length, nightW = 0, meshHeads = false) {
       if (frameDark <= 0.02 || count < 3) return
       const uniformReach = frameTier.streetReach
       const uniformReach2 = uniformReach * uniformReach
@@ -981,25 +1000,47 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const lx = lamps[i], ly = lamps[i + 1], lz = lamps[i + 2]
         const dx = lx - frameEyeX, dy = ly - frameEyeY, dz = lz - frameEyeZ
         const d2 = dx * dx + dy * dy + dz * dz
-        if (d2 > maxReach2) continue
         const ahead = dx * frameFwdX + dy * frameFwdY + dz * frameFwdZ
         if (ahead < -220) continue
+        if (meshHeads && frameWet > 0.01 && headCount < MAX_HEADS && d2 <= CLUSTER_REACH * CLUSTER_REACH) {
+          if (!headCount) {
+            u32.fill(0, BUCKETS, HEADS)
+            f32[LAMP_GRID] = frameEyeX - frameAncX - CLUSTER_REACH
+            f32[LAMP_GRID + 1] = frameEyeZ - frameAncZ - CLUSTER_REACH
+            f32[LAMP_GRID + 2] = lampInvCell
+            f32[LAMP_GRID + 3] = f32[LAMP_GRID + 7] = ly - frameAncY
+            f32[LAMP_GRID + 4] = cr
+            f32[LAMP_GRID + 5] = cg * 0.55 + cr * 0.45
+            f32[LAMP_GRID + 6] = cb * 0.55 + cr * 0.45
+          }
+          f32[LAMP_GRID + 3] = Math.min(f32[LAMP_GRID + 3], ly - frameAncY)
+          f32[LAMP_GRID + 7] = Math.max(f32[LAMP_GRID + 7], ly - frameAncY)
+          const x = Math.min(GRID_DIM - 1, Math.floor((dx + CLUSTER_REACH) * lampInvCell))
+          const z = Math.min(GRID_DIM - 1, Math.floor((dz + CLUSTER_REACH) * lampInvCell))
+          const bucket = BUCKETS + x + GRID_DIM * z, at = HEADS + headCount * 4
+          f32[at] = lx - frameAncX
+          f32[at + 1] = ly - frameAncY
+          f32[at + 2] = lz - frameAncZ
+          f32[at + 3] = u32[bucket]
+          u32[bucket] = ++headCount
+        }
+        if (d2 > maxReach2) continue
         const dist = Math.sqrt(d2)
         const inView = ahead > -40 ? 1.0 : 0.4
         const score = (65 / (1 + dist * 0.008)) * inView
         if (d2 <= uniformReach2) {
           pushUniform(
-            lx, ly - 1.5, lz, // just beneath the glowing luminaire hood
+            lx, ly - LAMP_DROP, lz,
             0, -1, 0, cr, cg, cb,
-            215, 82, -0.05, 0.58, 0.0, 0.0, 1.0,
+            215, 82, -0.05, 0.58, 0.0, 0, 1.0,
             score, LIGHT_STREET,
           )
         }
         if (hasCluster) {
           pushCluster(
-            lx, ly - 1.5, lz,
+            lx, ly - LAMP_DROP, lz,
             0, -1, 0, cr, cg, cb,
-            215, 82, -0.05, 0.58, 0.0, 0.0,
+            215, 82, -0.05, 0.58, 0.0, 0,
             score, LIGHT_STREET,
           )
         }
@@ -1067,7 +1108,6 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       u32[4] = n
       u32[5] = QUALITY_LEVEL[frameQuality]
       u32[6] = frameQuality === 'high' ? 1 : 0
-      u32[7] = 0
 
       // Clear 8x8 spatial tile 64-bit masks.
       u32.fill(0, HEADER_FLOATS, HEADER_FLOATS + CELLS_U32)
@@ -1128,7 +1168,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
       stats.total = n; stats.car = carN; stats.street = streetN; stats.extra = extraN
       // Upload header + 8x8 tile masks + active lights only (never copies unused tail slots).
-      device.queue.writeBuffer(buffer, 0, raw, 0, (itemsBase + n * LIGHT_FLOATS) * 4)
+      writeLights(itemsBase + n * LIGHT_FLOATS)
     },
     feedFroxel(froxel, maxLights = 64) {
       froxel.beginLights()

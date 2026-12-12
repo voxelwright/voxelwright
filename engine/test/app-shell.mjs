@@ -984,6 +984,9 @@ await check('main.ts wires default-on app shell, cold Studio skip, real SF relea
   assert.match(launch, /slow: shellMod\.appShellSlow\(location\.search\),/)
   assert.match(serve, /isStudioSpaRoute/)
   assert.match(serve, /\/studio\/bootstrap/)
+  const assets = serve.slice(serve.indexOf('async function studioAsset('), serve.indexOf('async function file('))
+  const invalid = assets.indexOf('return send(res, 404')
+  assert.ok(invalid >= 0 && assets.indexOf('studioUi') > invalid, 'reject invalid assets before starting a shared Studio build')
 })
 
 if (failures.length) {

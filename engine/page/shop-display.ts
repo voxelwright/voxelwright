@@ -1,6 +1,7 @@
 // #1443. Stock has one owner. Neither furnishing nor extending a room
 // calls the dresser again. Coordinates are local, half-open 10 cm cells.
-import { dressWindow, type Fitting } from './interior-modules.ts'
+import type { Fitting } from './interior-modules.ts'
+import { dressShopWindow } from './shop-props.ts'
 import type { StorePlaceMeta } from './interiors.ts'
 
 export const BAY_DEPTH = 12
@@ -18,8 +19,7 @@ export interface ShopWindowSlot {
 
 export function stockWindow(front: Fitting[], slot: ShopWindowSlot) {
   const boxes: Fitting[] = []
-  // Keep the original panel and its seed until the tenant kit (#1441) lands.
-  dressWindow(boxes, `proc:${slot.place.id}`, slot.lo, slot.hi)
+  dressShopWindow(boxes, slot)
   for (const box of boxes) {
     const [x0, x1, y0, y1, z0, z1] = box
     if (!box.every(Number.isInteger) || x0 < slot.lo || x1 > slot.hi || x0 >= x1 ||

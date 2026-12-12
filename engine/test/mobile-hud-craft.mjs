@@ -9,7 +9,7 @@
 //     Reload only while armed), the get-in lens only beside a car; Radio (a waveform that moves only while music
 //     plays), Phone and Settings in one row at the top right, the weapon strip under them while armed and the stars
 //     under that; the shooter's other read-out, which stood under the arrival banner on a phone on its side, is gone.
-//   - Driving: the rail in two rows upright (Exit, Phone, Settings over Horn, Radio, Camera) and one row of six on its
+//   - Driving: the rail in two rows upright (Phone and Settings over Horn, Radio, Camera and Exit) and one row of six on its
 //     side; the round tachometer docked just right of the 2:1 minimap; Exit is the door and arrow, Radio the waveform.
 //   - Nothing meets anything (the flight recorder's own overlap test), every key is 44 px or more, all inside the safe
 //     area.
@@ -43,6 +43,7 @@ const moduleCss = (name) => {
   return Function(`return \`${body}\``)()
 }
 const entryCss = ['entry', 'minimap', 'phone'].map(moduleCss).join('\n')
+const mapMarkup = /mmRoot\.innerHTML = \/\* html \*\/ `([\s\S]*?)`/.exec(readFileSync(here + 'page/minimap.ts', 'utf8'))[1]
 const radioTunerCss = /style\.textContent = `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/radio-tuner.ts`, 'utf8'))[1]
 
 const HARNESS = `<!doctype html>
@@ -61,7 +62,7 @@ const HARNESS = `<!doctype html>
   /* (The minimap's frame is minimap.ts's own; the map in it is not drawn here.) */
 </style></head>
 <body><canvas id="c"></canvas>
-<div id="minimap"></div>
+<div id="minimap">${mapMarkup}</div>
 <div id="over">
   <div data-panel="phone-trigger"><button class="vx-button ph-trig" type="button" aria-label="Open phone"><svg class="ph-ic" viewBox="0 0 20 20" width="18" height="18"><rect x="6" y="2" width="8" height="16" rx="2" fill="none" stroke="currentColor"/></svg><span class="ph-trig-badge">3</span></button></div>
   <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio" data-radio-waveform="1"></button></div>
@@ -77,7 +78,8 @@ const HARNESS = `<!doctype html>
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
-  import { offerEnter } from '/page/hud-enter.ts'
+  import { offerEnter, offerInteraction } from '/page/hud-enter.ts'
+  window.__offer = offerInteraction
   import { driveTouch } from '/page/drive-touch.ts'
   import { driveReadout } from '/page/living.ts'
   import { createPoliceHud } from '/page/police-ui.ts'
@@ -309,7 +311,62 @@ try {
     const lean = await look(page, `${ARC}, ${TOP}, ${PODS}`)
     await shot('on-foot-holstered')
     layout(lean, 'on foot, holstered')
+    const contextKey = await page.evaluate(async () => {
+      let taps = 0
+      const remove = window.__offer('Enter shop', () => taps++)
+      await window.__tick()
+      const key = document.querySelector('.vw-enter-key')
+      const first = key.dataset.icon
+      key.click()
+      window.__beside(true)
+      const wheel = key.dataset.icon
+      window.__beside(false)
+      const hand = key.dataset.icon
+      remove()
+      return [first, taps, wheel, hand, key.hidden, key.querySelectorAll('.hud-lens').length]
+    })
+    check(contextKey.join() === 'hand,1,wheel,hand,true,1', 'one lens follows the nearby interaction, yields to a car and clears on departure')
+    const prompts = await page.evaluate(async () => {
+      const remove = window.__offer('Enter shop', () => {})
+      const result = []
+      for (const input of ['keys', 'pad', 'touch']) {
+        document.documentElement.dataset.input = input
+        await window.__tick()
+        result.push(document.querySelector('.vw-enter-hint:not([hidden]) kbd')?.textContent ?? '')
+      }
+      remove()
+      return result
+    })
+    check(prompts.join() === 'E,Y,', 'the interaction hint follows keyboard, gamepad and touch on the same phone')
     const leanNames = lean.map((k) => k.name)
+    const mapState = await page.evaluate(() => {
+      const html = document.documentElement, map = document.getElementById('minimap')
+      const housing = map.querySelector('.mm-housing'), realm = document.getElementById('realm')
+      html.classList.add('mm-headed')
+      housing.dataset.vxGpu = '1'
+      const terrain = map.querySelector('.mm-gpu').getBoundingClientRect()
+      const overlay = map.querySelector('.mm-ov').getBoundingClientRect()
+      const head = map.querySelector('.mm-head').getBoundingClientRect()
+      const aligned = terrain.top >= head.bottom - 1 &&
+        Math.abs(terrain.top + terrain.bottom - overlay.top - overlay.bottom) < 1
+      const ring = ['police-wanted', 'police-searching'].every(state => {
+        const saved = map.className
+        map.classList.remove('police-wanted', 'police-searching')
+        map.classList.add(state)
+        const visible = getComputedStyle(map).boxShadow !== 'none'
+        map.className = saved
+        return visible
+      })
+      realm.classList.add('choosing')
+      const street = getComputedStyle(document.querySelector('#where > :first-child')).visibility === 'visible'
+      realm.classList.remove('choosing')
+      html.classList.remove('mm-headed')
+      delete housing.dataset.vxGpu
+      return { aligned, ring, street }
+    })
+    check(mapState.aligned, 'touch map and indicators share a viewport below the header')
+    check(mapState.ring, 'both minimap status rings survive GPU handoff')
+    check(mapState.street, 'the street line remains available when choosing hides the map')
     check(!leanNames.some((n) => ['.aim', '.reload', '.held', '.drive'].includes(n)), `holstered and away from cars: no Aim, Reload, weapon strip or get-in lens (${leanNames.join(' ')})`)
 
     // ── Driving ──
@@ -331,13 +388,39 @@ try {
     if (rail.every(Boolean)) {
       const [horn, radio, cam, leave, phone, gear] = rail
       const same = (ks) => ks.every((k) => Math.abs(k.top - ks[0].top) < 1)
-      if (screen.portrait) check(same([leave, phone, gear]) && same([horn, radio, cam]) && horn.top >= gear.bottom && cam.right <= gear.right + 1, 'upright: Exit, Phone, Settings over Horn, Radio, Camera')
+      if (screen.portrait) check(same([phone, gear]) && same([horn, radio, cam, leave]) && horn.top >= gear.bottom && cam.right <= leave.left && leave.right <= gear.right + 1, 'upright: Phone and Settings over Horn, Radio, Camera and Exit')
       else check(same(rail) && horn.right <= radio.left && radio.right <= cam.left && cam.right <= leave.left && leave.right <= phone.left && phone.right <= gear.left, 'on its side: one row of six, Horn to Settings')
     }
     const dial = at('.dh-dial'), dmap = at('#minimap')
     check(!!dial && !!dmap && dial.left >= dmap.right && dial.left - dmap.right <= 10 && Math.abs(dial.top - dmap.top) < 1 && dial.right - dial.left >= 76, `the tachometer is docked right of the minimap, as tall as it and the health strip (${dial ? `${Math.round(dial.left)},${Math.round(dial.top)} ${Math.round(dial.right - dial.left)} px` : 'not shown'})`)
+    const pedals = await page.evaluate(() => ['gas', 'drift', 'brake', 'boost'].every(act => {
+      const key = document.querySelector('.dt-cluster [data-act="' + act + '"]')
+      const icon = key.querySelector('.hud-ic').getBoundingClientRect()
+      const label = key.querySelector('.hud-lbl').getBoundingClientRect()
+      return act === 'boost' ? icon.right <= label.left && label.height >= 13 : icon.bottom <= label.top
+    }))
+    check(pedals, 'pedal legends sit below their icons and Boost is beside its bolt')
+    const engravings = await page.evaluate(() => {
+      const pedal = document.querySelector('.dt-cluster .ic-gas')
+      const holes = [...pedal.querySelectorAll('circle')].filter(c => c.getBoundingClientRect().width > 1)
+      const bolt = document.querySelector('.dt-cluster [data-act="boost"] .hud-ic path')
+      return holes.length === 8 && new Set(holes.map(c => c.cx.baseVal.value)).size === 2
+        && getComputedStyle(bolt).fill === 'rgb(108, 234, 255)'
+    })
+    check(engravings, 'the accelerator has twin rows of perforations and Boost carries the solid cyan bolt')
     const tag = at('.dh-drift')
     check(!!dial && !!tag && Math.abs((tag.left + tag.right) / 2 - (dial.left + dial.right) / 2) < 2 && tag.top >= dial.bottom, `DRIFT stands centred under the dial (${tag ? `${Math.round(tag.left)}..${Math.round(tag.right)} under ${Math.round(dial?.left)}..${Math.round(dial?.right)}` : 'not shown'})`)
+    if (screen.portrait) {
+      for (const width of [375, 400, 412]) {
+        await page.setViewportSize({ width, height: screen.height })
+        await page.evaluate(() => window.__tick())
+        const all = await look(page, DRIVE)
+        const [d, h] = ['.dh-dial', '[horn]'].map(n => all.find(k => k.name === n))
+        check(d && h && h.left - d.right >= 3, `${width}px: leave at least 3px between dial and the Horn target (${h && d ? h.left - d.right : 'missing'})`)
+      }
+      await page.setViewportSize({ width: screen.width, height: screen.height })
+      await page.evaluate(() => window.__tick())
+    }
     // On its side the goal keeps to the rail's row, between the dial and Horn: any taller, it hangs into the band where
     // notices and phone messages start. Also on the narrowest notched phone, 812 x 375.
     if (!screen.portrait) {
@@ -363,11 +446,13 @@ try {
       await new Promise((r) => requestAnimationFrame(r))
       const s = getComputedStyle(el)
       const r = el.getBoundingClientRect()
-      const out = { bottom: s.bottom, height: Math.round(r.height) }
+      const key = document.querySelector('.drive-util [data-act="radio"]').getBoundingClientRect()
+      const out = { bottom: s.bottom, height: Math.round(r.height), clearance: r.top - key.bottom }
       el.classList.remove('show')
       el.hidden = true
       return out
     })
+    check(toast.clearance >= 0, `station notice clears the drive rail, so Radio can still be held (${toast.clearance}px)`)
     check(toast.height > 0 && toast.height < 64, `driving radio-toast does not stretch vertically (${JSON.stringify(toast)})`)
     const accents = {}
     for (const act of ['gas', 'brake', 'boost']) accents[act] = await thumbOn(page, cdp, `.dt-cluster [data-act="${act}"]`)
