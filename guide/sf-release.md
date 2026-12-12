@@ -178,7 +178,7 @@ SF staging carries three reviewed residential footprints into the near tiles. At
 
 On loading a fine tile, the core samples the roof inside each ordinary building's footprint to fill low or missing lidar returns along its edge. It also smooths isolated roof spikes, reconstructs missing street eaves in memory (checking 0.6 m and 1.2 m inward so shallow ground-floor awnings or canopies do not pull a taller facade's eave down while preserving pitched roof slopes), and blends perimeter lidar dropouts into the neighbouring eave height without smearing > 2.0 m vertical setbacks into diagonal staircase ramps. Previously pinned BAY1 tiles receive these repairs when loaded by the updated core. At Vallejo by Prescott Court, the upper wall exposed above the lower wing has a neutral plaster finish. The storefront geometry check also samples this location in both palette modes.
 
-Two trailers may follow the trunks, in this order. Any other trailing bytes make the pack invalid.
+Published packs allow two optional trailers after the trunks, in the following order. Only private level-0 copies can add the [local frontage trial](#local-frontage-trial) at the end. The reader rejects all other trailing bytes.
 
 **`SFST`, street fixtures.** Lamps, poles, signs, wires. When loading a tile, `bay.rs` relocates standing fixtures (lamps, stop signs, hydrants, utility and sensed poles) whose base falls on asphalt onto the nearest street-grade pavement or verge clear of buildings—re-aiming relocated lamp arms back over the carriageway—and drops any with no off-road spot within reach. Standing lamp masts and poles stay visible through L3 (`size <= 8`) so fast-driving views keep solid obstacles visible ahead of the bumper, while overhead aerial cables (`radius <= 3 cm`) rasterize one subcell thick across L0–L2 (`2.5 cm` at L0/L1, `5 cm` at L2, whole at any slant) so wires stay slender and continue down the street past the L0 boundary on pinned tiles too, and are never drawn under 4.5 m over the ground beneath them (`CABLE_CLEAR`).
 
@@ -198,6 +198,25 @@ Two trailers may follow the trunks, in this order. Any other trailing bytes make
 | | `int32` | The wall's base height, cells |
 | | `u16`, `u16` | Width and height in texels |
 | | width × height bytes | Palette indices, row-major from the bottom. 0 leaves the procedural wall. |
+
+### Local frontage trial
+
+A private level-0 tile can opt into the experiment by appending `SFF1` after any fixtures and paint. The cook copies this tail to the end of `BAYC` and fits it again on load. Omitting the trailer keeps the published layout and the existing generator. Never repin a published release for this comparison.
+
+The four magic bytes precede a positive little-endian `u32` count. Each record contains twelve little-endian `i32` words in the order below. Records sort by edge and start offset. Touching intervals are valid. The reader rejects overlaps, off-edge offsets, invalid codes, inconsistent parent keys, truncation and extra bytes. Before fitting a building, the cooked reader also checks its stored wall lengths against the outline. A proposed display longer than the ground grid’s diagonal cannot be checked and gets no new shop.
+
+Both readers limit the total fitting work before accepting the trailer. Count the parent’s vertices once per located home or garage and once per shop with nonzero confidence. For each such shop, add twice the span in 10 cm cells plus two endpoints. Use the full wall length rounded up on a one-section wall, where a display can expand to fill it. A building newly eligible for near trim also costs one outline scan and its window module count per eligible street edge, even for a gap. If the sum exceeds the number of surface grid cells plus the tile’s vertex count, the reader rejects the tile. This bounds repeated outline scans even when each proposal fits on its wall.
+
+| Words in order | Meaning |
+| --- | --- |
+| edge, parent | Absolute starting vertex in this tile and a positive building key shared across copies |
+| lo, hi, entrance, grade | Half-open interval along the directed edge, an entrance offset from the same origin or −1, and absolute ground Y. Distances use 10 cm cells. |
+| use, category | 0 keeps ordinary generation, 1 proposes a shop. Codes 2 through 5 reserve a garage, loading bay, lobby or home entry respectively. Category is the local catalogue code from 1 to 22 or 0 when unknown. |
+| year, land, height, confidence | Construction year, land use, height in cells above base and tenant confidence. Zero means unknown. Land codes 1 through 5 mean residential, mixed, commercial, industrial and civic. Confidence 1 means inferred and 2 means existing evidence. |
+
+Style C fits each proposed shop against the eaves, pavement, actual stoop and garage spans, including a usable last-bay carriage door. A point in a protected entry cannot move that entry. A new display must clear the ordinary home door even when a recessed stoop cannot fit. A shop door needs seven cells on either side of its centre to clear the piers. A point closer to a pier leaves the ordinary display layout in place. Every wall column under a proposed display must clear the pavement, including peaks inside diagonal grid crossings. A retained entrance shares one threshold across its width, checked at the actual door centre. The home entry keeps its grade where its jamb overlaps a garage. Existing commercial bays keep a usable remainder at the original section grade, even on short isolated walls. Both readers fit canopies against the repaired sidewalk. An unknown tenant does not erase a surveyed construction year.
+
+Run `cargo test --manifest-path engine/core/Cargo.toml --lib bay::tests::period` to check emitted cells and faces. For paired bakes, use the same core for both sides and pass the absolute path to each private build to the storefront command above.
 
 ## FAR1: far faces
 

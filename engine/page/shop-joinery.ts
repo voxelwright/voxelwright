@@ -60,7 +60,7 @@ export function shopJoinery(
     const wallX = (u: number, out: number) => x + rx * u + nx * out
     const wallZ = (u: number, out: number) => z + rz * u + nz * out
     const form = runs[i + RUN.form], height = runs[i + RUN.height]
-    const edited = runs[i + RUN.edited]
+    const flags = runs[i + RUN.edited], edited = flags & 3
     if (form && (edited & 1)) continue
     const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
     let walkIn = false, floor = -Infinity
@@ -251,7 +251,9 @@ export function shopJoinery(
       normal(height, slope, 830)
       panels.push(width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, 0)
     }
-    if (!walkIn) quad(1, 0, 14, 1.3, h, 18) // window and panelled door, below grade at the downhill end
+    // A located door and its two lights already occupy the voxel wall.
+    // Keep the fascia and canopy, but never draw a second door at one end.
+    if (!walkIn && !(flags & 4)) quad(1, 0, 14, 1.3, h, 18)
     const cap = 37.5
     if (reserved !== undefined) fascias.set(reserved, panels.length + 19)
     quad(2, 0, (31 + cap) / 2, 3.1, h, (cap - 31) / 2)
