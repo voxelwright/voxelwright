@@ -9,7 +9,7 @@ from pathlib import Path
 from compact_store import split_tile
 from coverage import tile_keys
 from evidence_tile import GLASS_BIT, WALL_BIT, painted_majority, rows_at
-from full_run import digest, save, verify
+from full_run import HERE, digest, save, verify
 
 
 def outline_key(vertices):
@@ -92,7 +92,7 @@ def replace(blob, changes, sq, seen):
 
 
 def snapshot(dist, output):
-    """Copy a single generation before the bake. Check the copy, then work only there."""
+    """Keep both builds and their overlay independent of later rebuilds in the checkout."""
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
     sf = dist / "sf"
@@ -103,21 +103,39 @@ def snapshot(dist, output):
     page = (sf / "index.html").read_text()
     if set(re.findall(r"releases/([0-9a-f]{64})/", page)) != {old}:
         raise ValueError("expected a single release pin for the page and street libraries")
-    candidate = output / "sf/releases/candidate"
-    for folder in ("assets", "bay", "kit", "page", "sf"):
+    baseline = output.parent / "baseline"
+    renderer = output.parent / "renderer"
+    roots = ("page", "make", "kit/src", "blocks", "probe")
+    if any(renderer.resolve().is_relative_to(HERE.parent / folder) for folder in roots):
+        raise ValueError("stage outside the renderer source folders")
+    baseline.mkdir(parents=True)
+    renderer.mkdir()
+    optional = ("characters", "blocks", "make", "probe")
+    folders = ["assets", "bay", "kit", "page", "sf"]
+    folders.extend(folder for folder in optional if (dist / folder).is_dir())
+    for folder in folders:
         shutil.copytree(
-            dist / folder, output / folder, ignore=shutil.ignore_patterns("*.br", "releases")
+            dist / folder, baseline / folder, ignore=shutil.ignore_patterns("*.br", "releases")
         )
-    shutil.copytree(sf / "releases" / old, candidate, ignore=shutil.ignore_patterns("*.br", "panel-*"))
-    for path in (sf, output / "sf"):
+    release = Path("sf/releases") / old
+    shutil.copytree(dist / release, baseline / release, ignore=shutil.ignore_patterns("*.br"))
+    for path in (sf, baseline / "sf"):
         if (
             json.loads((path / "current.json").read_text()) != pointer
             or (path / "index.html").read_text() != page
         ):
             raise ValueError("source build changed during copy")
-    if digest(candidate / "manifest.json") != old:
+    if digest(baseline / release / "manifest.json") != old:
         raise ValueError("incorrect copied manifest digest")
-    return old, candidate
+    # The terrain manifest does not include the street graph's road markings.
+    # Derive both builds from one copy, and freeze the source roots served by sf-overlay.
+    shutil.copytree(baseline, output)
+    for receipt in (output / release).glob("panel-*"):
+        if receipt.is_file():
+            receipt.unlink()
+    for folder in roots:
+        shutil.copytree(HERE.parent / folder, renderer / folder)
+    return old, output / release
 
 
 def stage(name, dist, output, rebuild):
@@ -153,7 +171,7 @@ def stage(name, dist, output, rebuild):
         output / "sf/current.json",
         {"version": 1, "release": pin, "manifest": f"releases/{pin}/manifest.json"},
     )
-    save(output.parent / "comparison.json", {"before": old, "after": pin})
     page = output / "sf/index.html"
     page.write_text(page.read_text().replace(old, pin))
+    save(output.parent / "comparison.json", {"before": old, "after": pin})
     print(f"{len(seen)} outlines in {len(files)} verified tiles, release {pin}")

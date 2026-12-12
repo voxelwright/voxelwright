@@ -224,6 +224,11 @@ class SourceBuild(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dist = Path(tmp.name) / "control"
         self.output = Path(tmp.name) / "side"
+        self.engine = Path(tmp.name) / "engine"
+        for folder in ("page", "make", "kit/src", "blocks", "probe"):
+            (self.engine / folder).mkdir(parents=True)
+        (self.engine / "page/core.wasm").write_bytes(b"original core")
+        self.enterContext(patch("north_beach_stage.HERE", self.engine / "bay"))
         for folder in ("assets", "bay", "kit", "page"):
             (self.dist / folder).mkdir(parents=True)
         self.pin = hashlib.sha256(b"{}").hexdigest()
@@ -248,12 +253,35 @@ class SourceBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single release"):
             snapshot(self.dist, self.output.parent / "other")
 
+    def test_same_terrain_rebuild_cannot_change_the_control_or_renderer(self):
+        marks = self.dist / "bay/marks.bin"
+        marks.write_bytes(b"first graph")
+        snapshot(self.dist, self.output)
+        marks.write_bytes(b"later graph")
+        (self.engine / "page/core.wasm").write_bytes(b"later core")
+        study = self.output.parent
+        control = study / "baseline"
+        self.assertEqual((control / "bay/marks.bin").read_bytes(), b"first graph")
+        self.assertEqual((self.output / "bay/marks.bin").read_bytes(), b"first graph")
+        self.assertEqual((study / "renderer/page/core.wasm").read_bytes(), b"original core")
+        self.assertTrue((control / "sf/releases" / self.pin / "manifest.json").is_file())
+
+    def test_optional_resident_manifest_and_packs_travel_together(self):
+        roster = self.dist / "characters"
+        roster.mkdir()
+        (roster / "manifest.json").write_bytes(b"{}")
+        (roster / "resident.chr").write_bytes(b"pack")
+        snapshot(self.dist, self.output)
+        for build in (self.output, self.output.parent / "baseline"):
+            self.assertEqual((build / "characters/manifest.json").read_bytes(), b"{}")
+            self.assertEqual((build / "characters/resident.chr").read_bytes(), b"pack")
+
     def test_reject_replaced_page_during_copy(self):
         copytree = shutil.copytree
 
         def change_page(src, dst, *args, **kwargs):
             result = copytree(src, dst, *args, **kwargs)
-            if Path(dst).name == "candidate":
+            if Path(dst).name == self.pin:
                 self.page.write_text("changed")
             return result
 

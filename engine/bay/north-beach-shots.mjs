@@ -1,15 +1,16 @@
-// Private comparison for #1437. Use the same live renderer and the two release pins.
+// Private comparison for #1437. Both builds and the renderer are frozen at staging.
 // The first two cameras use the positions and yaw of the reserved Mapillary views.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { arg, here, launchChrome, still, turn } from '../test/kit.mjs'
+import { arg, has, launchChrome, still, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
 import { ANCHORS } from '../test/style-c-anchors.mjs'
 
 const study = arg('study'), phase = arg('phase')
 if (!study || !['before', 'after'].includes(phase)) throw new Error('Supply --study DIR --phase before|after')
 const pins = JSON.parse(readFileSync(join(study, 'comparison.json')))
-const dist = phase === 'before' ? arg('dist', join(here, 'dist-sf')) : join(study, 'dist')
+if (has('dist')) throw new Error('Both captures use the staged builds. Supply --dist to the bake instead.')
+const dist = join(study, phase === 'before' ? 'baseline' : 'dist')
 const out = join(study, phase)
 const release = JSON.parse(readFileSync(join(dist, 'sf/current.json'))).release
 if (!release || release !== pins[phase]) throw new Error('Release differs from the staged ' + phase + ' pin')
@@ -22,7 +23,7 @@ const views = [
 ].filter(camera => !only || camera.name === only)
 if (!views.length) throw new Error('Unknown camera ' + only)
 mkdirSync(out, { recursive: true })
-const site = await overlay(dist, here)
+const site = await overlay(dist, join(study, 'renderer'))
 const back = await turn()
 let browser
 try {
