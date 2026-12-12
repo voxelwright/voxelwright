@@ -167,7 +167,9 @@ impl Family {
     // The building owns the period, even when a side has no shops. Use only
     // dimensions and evidence that are the same on both copies of a tile seam.
     fn fit(b: &Building, rows: &[Segment]) -> Self {
-        let Some(s) = rows.iter().find(|s| s.confidence != 0) else {
+        // A gap can have a known parent and no tenant evidence. Never
+        // let the arrival of a cafe change the storeys above it.
+        let Some(s) = rows.first() else {
             return Self::Quiet;
         };
         if !(35..=4000).contains(&s.height)
@@ -205,22 +207,33 @@ impl Family {
 
 #[derive(Clone, Copy)]
 pub(super) struct Display {
+    pub lo: f32,
+    pub hi: f32,
     pub canopy: bool,
 }
 
 impl Segment {
+    pub fn replaces_run(&self) -> bool {
+        self.display.is_some()
+            || matches!(
+                self.usage,
+                Use::Garage | Use::Loading | Use::Lobby | Use::Home
+            )
+    }
+
     pub fn overlaps(&self, left: f32, right: f32) -> bool {
         (self.lo as f32) < right && (self.hi as f32) > left
     }
 
     // Evaluate a proposal once, before it reaches either the cell generator
     // or the street planes. A missed reservation must never bisect an entry.
-    fn fit_shop(&self, pack: &Pack, b: &Building) -> Option<Display> {
+    fn fit_shop(&self, pack: &Pack, b: &Building, single: bool) -> Option<Display> {
         let side = self.edge;
         let long = pack.edge_len[side];
         let looks = pack.verts[side][2];
         let eave = super::street_faces::edge_eave(looks, b.eave_med);
         if self.usage != Use::Shop
+            || self.confidence == 0
             || b.special != 0
             || b.storey > 60
             || looks & 3 != 3
@@ -262,7 +275,19 @@ impl Segment {
                 a[1] + (dz * u - dx * d).floor() as i32,
             )
         };
-        let mid = (self.lo as f32 + self.hi as f32) * 0.5;
+        // Keep the existing uninterrupted display where the wall already
+        // fits exactly one shop. A place locates its door. Its point width
+        // cannot shrink the existing canopy or imply a new party wall.
+        let (lo, hi) = if single
+            && b.ground_floor == 1
+            && looks >> 24 & 12 == 0
+            && frontage::sections(long) == 1.0
+        {
+            (0., long)
+        } else {
+            (self.lo as f32, self.hi as f32)
+        };
+        let mid = (lo + hi) * 0.5;
         let (x, z) = point(mid, 3.);
         let out = if pack.point_inside(b, x, z) {
             -12.
@@ -273,14 +298,14 @@ impl Segment {
         if (pack.ground(x, z) - self.grade).abs() > 6 {
             return None;
         }
-        let canopy = [self.lo as f32, mid, self.hi as f32].into_iter().all(|u| {
+        let canopy = [lo, mid, hi].into_iter().all(|u| {
             let (x, z) = point(u, out);
             pack.ground(x, z) <= self.grade + 3
                 && pack
                     .cell(x, z)
                     .is_some_and(|i| pack.class[i] & 7 != super::ROAD)
         });
-        Some(Display { canopy })
+        Some(Display { lo, hi, canopy })
     }
 }
 
@@ -302,9 +327,12 @@ impl Pack {
             let (here, next) = rest.split_at_mut(n);
             if !here.is_empty() {
                 let family = Family::fit(b, here);
-                for s in here {
-                    s.family = family;
-                    s.display = s.fit_shop(self, b);
+                for edge in here.chunk_by_mut(|a, b| a.edge == b.edge) {
+                    let single = edge.iter().filter(|s| s.usage != Use::Fallback).count() == 1;
+                    for s in edge {
+                        s.family = family;
+                        s.display = s.fit_shop(self, b, single);
+                    }
                 }
             }
             rest = next;

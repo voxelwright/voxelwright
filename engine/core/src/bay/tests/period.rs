@@ -178,7 +178,7 @@ fn modern_has_tall_glazing_and_no_classical_trim() {
 #[test]
 fn missing_or_conflicting_evidence_stays_quiet() {
     let mut unknown = row(1890, 1);
-    unknown[11] = 0;
+    unknown[10] = 0;
     let mut tall = row(1890, 1);
     tall[10] = 430;
     for record in [unknown, tall, row(0, 1), row(1890, 5)] {
@@ -187,5 +187,76 @@ fn missing_or_conflicting_evidence_stays_quiet() {
         assert!(reach(0) <= 2);
     }
     assert!(install(block(true, 3), false).iter().any(|f| f.form == 26.));
+    clear();
+}
+
+#[test]
+fn tenant_confidence_never_dates_the_building() {
+    let mut gap = row(1890, 2);
+    gap[11] = 0; // unknown tenant, known construction year
+    let raw = block(true, 3);
+    let mut shop = CAFE;
+    shop[8] = 1890;
+    let crown = |f: &street_faces::StreetFace| f.form == 13. || f.form == 26.;
+    let before = install(sff1(raw.clone(), &[gap]), false);
+    let after = install(sff1(raw, &[shop]), true);
+    assert_eq!(
+        before.iter().filter(|f| crown(f)).count(),
+        after.iter().filter(|f| crown(f)).count()
+    );
+    assert!(before.iter().any(crown));
+}
+
+#[test]
+fn no_tenant_when_a_proposal_lacks_confidence() {
+    let mut doubtful = CAFE;
+    doubtful[11] = 0;
+    let faces = install(sff1(block(true, 3), &[doubtful]), true);
+    assert!(faces.iter().all(|f| f.form != 0.));
+}
+
+#[test]
+fn fallback_on_existing_shop_preserves_continuous_canopies() {
+    let mut raw = block(true, 16);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] |= 1 << 4;
+    let canopies = |bytes| {
+        install(bytes, false)
+            .into_iter()
+            .filter(|f| f.form == 0.)
+            .map(|f| (f.x, f.z, f.width, f.ground, f.canopy))
+            .collect::<Vec<_>>()
+    };
+    let before = canopies(raw.clone());
+    assert_eq!(before.len(), 4);
+    let mut fallback = row(1911, 2);
+    fallback[11] = 0;
+    assert_eq!(canopies(sff1(raw, &[fallback])), before);
+}
+
+#[test]
+fn an_existing_single_shop_keeps_its_canopy_to_the_end_of_shop_range() {
+    let mut raw = block(false, 16);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] |= 1 << 4;
+    for corner in [1, 2] {
+        let x = at + 24 + corner * 12;
+        raw[x..x + 4].copy_from_slice(&262i32.to_le_bytes());
+    }
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[0, 50, 12]);
+    let mut gap = row(1930, 2);
+    gap[2..4].copy_from_slice(&[50, 62]);
+    gap[11] = 0;
+    let at_wall = install(sff1(raw, &[shop, gap]), true);
+    assert!(
+        at_wall
+            .iter()
+            .any(|f| f.form == 0. && f.x == -69. && f.width == 62. && f.canopy == 1.)
+    );
+    let ptr = street_faces::bay_street_faces_local(231, -600);
+    // SAFETY: access only until the next batch.
+    let far = unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) };
+    assert!(far.iter().any(|f| f.form == 0. && f.x == 0. && f.z == 800.));
     clear();
 }

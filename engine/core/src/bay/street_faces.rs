@@ -155,7 +155,7 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
         let mut vertex = pack.verts[i];
         // Cut legacy runs before rotating the ring. A short tenant edge must
         // never be mistaken for a cheek connecting two neighbouring shops.
-        if !pack.segments_for(i, 1).is_empty() {
+        if pack.segments_for(i, 1).iter().any(|s| s.replaces_run()) {
             vertex[2] &= !2;
         }
         ring.push(vertex);
@@ -449,7 +449,9 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         let dz = (c[1] - a[1]) as f32 / long;
         let at = |u: f32| ((a[0] - eye[0]) as f32 + dx * u, (a[1] - eye[1]) as f32 + dz * u);
         let (mx, mz) = at(long * 0.5);
-        if mx.abs().max(mz.abs()) > RANGE + long * 0.5 {
+        let edge_rows = pack.segments_for(edge, 1);
+        let range = if edge_rows.is_empty() { RANGE } else { RADIUS as f32 };
+        if mx.abs().max(mz.abs()) > range + long * 0.5 {
             continue;
         }
         let sign = if pack.point_inside(b, eye[0] + (mx + dz * 3.0).floor() as i32, eye[1] + (mz - dx * 3.0).floor() as i32) {
@@ -459,20 +461,21 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         };
         let (nx, nz) = (dz * sign, -dx * sign);
         let facing = -mx * nx - mz * nz;
-        if facing < -35.0 || facing > RANGE {
-            continue;
-        }
-        let edge_rows = pack.segments_for(edge, 1);
+        // Match the existing visibility radius of shop runs. The shorter
+        // sash range would drop distant awnings while crossing a street.
         for s in edge_rows {
             let Some(display) = s.display else { continue };
-            let (x, z) = at((s.lo as f32 + s.hi as f32) * 0.5);
-            if x*x + z*z > RANGE*RANGE { continue; }
+            let (x, z) = at((display.lo + display.hi) * 0.5);
+            if x*x + z*z > (RADIUS * RADIUS) as f32 { continue; }
             let seed = b.seed + s.lo as u32;
             out.push(StreetFace {
-                x, z, nx, nz, width: (s.hi - s.lo) as f32, ground: s.grade as f32,
+                x, z, nx, nz, width: display.hi - display.lo, ground: s.grade as f32,
                 seed: seed as f32, canopy: display.canopy as u8 as f32,
                 edited: 0.0, form: 0.0, height: 39.0, glass: seed as f32,
             });
+        }
+        if facing < -35.0 || facing > RANGE || mx.abs().max(mz.abs()) > RANGE + long * 0.5 {
+            continue;
         }
         let eave = edge_eave(a[2], b.eave_med);
         let top = eave - b.base;

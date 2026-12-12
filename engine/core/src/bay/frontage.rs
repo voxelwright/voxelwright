@@ -49,7 +49,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             p.house.family = first.family;
         }
         let edge = pack.segments_for(p.side as usize, 1);
-        if !edge.is_empty() {
+        if edge.iter().any(|s| s.replaces_run()) {
             p.looks &= !(16 << 24);
             let module = (b.module as f32).min(p.long);
             let start = (p.long % module) * 0.5;
@@ -64,14 +64,14 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                 // Even if only one cheek overhangs the shop, lift the entire
                 // module, including the recessed sash beside that cheek.
                 let belt = grade + 36;
-                if s.overlaps(left, left + module) {
+                if display.lo < left + module && display.hi > left {
                     p.house.lintel = Some(p.house.lintel.map_or(belt, |h| h.max(belt)));
                 }
-                if here {
+                if (display.lo..display.hi).contains(&p.along) {
                     if display.canopy { p.looks |= 16 << 24; }
                     p.shop = Some(Shop {
-                        index: s.lo, entrance: s.entrance.map(|u| (u - s.lo) as f32),
-                        width: (s.hi - s.lo) as f32, u: p.along - s.lo as f32,
+                        index: s.lo, entrance: s.entrance.map(|u| u as f32 - display.lo),
+                        width: display.hi - display.lo, u: p.along - display.lo,
                         sill: grade + 6, belt, bay_base: b.storey.max(belt + 1),
                     });
                 }
@@ -304,9 +304,9 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
         z = next(z, pack.gz0).min(hi[1]);
     }
     let edge = pack.segments_for(p.side as usize, 1);
-    if !edge.is_empty() {
+    if edge.iter().any(|s| s.replaces_run()) {
         for s in edge {
-            if s.display.is_some() && s.overlaps(centre - half, centre + half) {
+            if s.display.is_some_and(|d| d.hi > centre - half && d.lo < centre + half) {
                 lowest = lowest.max(s.grade - b.base + 37);
             }
         }
