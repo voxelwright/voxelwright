@@ -75,19 +75,26 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 // ── 2. Real Chrome WebGPU check: running on foot into a physical car ──
 const { city, check: kitCheck, finish } = await start()
 try {
-  const page = await city('fire=0&people=0&hour=11&scale=0.5', { size: [1280, 720], dpr: 1 })
-  await still(page)
   // Reproduce a local import shadowing the donor on a clean checkout too.
   // The shipped-only request must still reach the real server.
   const bytes = readFileSync(new URL('../sf/characters/style-c.chr', import.meta.url))
   const pack = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
   const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) })
-  await page.route('**/characters/style-c.chr', route => route.fulfill({ body: Buffer.from(legacy) }))
+  let legacyLoads = 0
+  const page = await city('fire=0&people=0&hour=11&scale=0.5', {
+    size: [1280, 720], dpr: 1,
+    beforeGoto: p => p.route('**/characters/style-c.chr', route => {
+      legacyLoads++
+      return route.fulfill({ body: Buffer.from(legacy) })
+    }),
+  })
+  await still(page)
   await page.evaluate(async () => {
     const e = globalThis.engine, x = 660, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
     await e.avatar.use('/characters/style-c.chr')
     globalThis.car = await e.alive.spawn(e.car([x, ground + 5, z]))
   })
+  kitCheck(legacyLoads > 0, 'the player loaded the older pack without the door takes')
   await page.waitForFunction(() => globalThis.engine.bodies === 0 && globalThis.engine.alive.where(globalThis.car), null, { timeout: 20_000 })
 
   // Place player on foot 3.5 m west of the car, facing east straight into the car, and spy on crash/glint/debris FX.
@@ -168,6 +175,22 @@ try {
   kitCheck(exit.clips.includes('car_enter') && exit.clips.includes('car_open') && exit.angle > 1 && exit.closed,
     `F plays the rise and door close on the live avatar (${JSON.stringify(exit)})`)
   kitCheck(exit.walking && exit.gap !== null && exit.gap < 1.5, 'the same on-foot body takes over at the landing')
+
+  const drop = () => page.evaluate(async () => {
+    const avatar = globalThis.engine.avatar
+    const raw = await (await fetch('/characters/style-c.chr')).arrayBuffer()
+    const model = await avatar.loadFile(new File([raw], 'style-c.chr'))
+    return { count: model.clips.length, hasEntry: model.clipAliases.carEnter !== undefined, error: avatar.status().lastError }
+  })
+  const shipped = '**/characters/style-c.chr?shipped=1'
+  await page.route(shipped, route => route.fulfill({ status: 404, body: '' }))
+  const failed = await drop()
+  kitCheck(!failed.hasEntry && failed.count > 0 && failed.error?.includes('HTTP 404'),
+    'a dropped avatar stays usable and reports a failed supplement')
+  await page.unroute(shipped)
+  const restored = await drop()
+  kitCheck(restored.hasEntry && restored.count > failed.count && !restored.error,
+    'dropping the older file again restores the missing door clips and clears the warning')
 } catch (err) {
   kitCheck(false, err instanceof Error ? err.stack : String(err))
 } finally {

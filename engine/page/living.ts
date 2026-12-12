@@ -519,10 +519,12 @@ export interface Living {
   drive(thing: Thing, go: number, turn: number, rise: number, once?: 'roll' | 'jump', boost?: boolean): void
   /** Sets a thing still at a place (its middle, cells) turned so (a quaternion): one brought to life where it was drawn standing (#450). On this page's own solver only. */
   place(thing: Thing, at: readonly [number, number, number], rot: readonly [number, number, number, number]): void
-  /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
+  /** Hinge and palm contacts in body cells, when the driver's panel has loaded. */
+  driverDoor?(thing: Thing): import('./car-entry.ts').DriverDoor | undefined
   heroStatus(thing: Thing): { status: string; error?: string }
   /** The looks worn lately and what each was (#958, `wear`), and the street's kits made ahead (look-kit.ts `kitStats`): read by the play gate. */
   readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats; readonly occupancy: ReturnType<HeroRenderer['occupancyWrites']> | null }
+  /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   vanish(thing: Thing, opts?: { suppressDismount?: boolean }): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */
   carved(thing: Thing): boolean
@@ -3426,6 +3428,10 @@ export function living(o: {
       return true
     },
     unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
+    driverDoor: (thing) => {
+      const orig = origSkins.get(thing.id)
+      return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
+    },
     heroStatus: (thing) => heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' },
     arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return heroRenderer?.occupancyWrites() ?? null } },
     vanish(thing, opts) {

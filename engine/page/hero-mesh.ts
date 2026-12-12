@@ -1,3 +1,4 @@
+import type { DriverDoor } from './car-entry.ts'
 // HMS1 exterior skins. Drawn over the coarse 10 cm structural core (with optional legacy 1:1 grid in tests).
 import { HERO_ALL_PARTS, HERO_FLAG_ALBEDO_ATLAS, HERO_PART_ID, HERO_SUBROLE_WGSL, HERO_SUBROLES, MAX_HERO_SUBROLE, HMS1_ATLAS_SIDES, MAX_HERO_PART_ID, MAX_HMS_BYTES, MAX_HMS_TRIANGLES, MODULAR_PART_START } from './hero-limits.mjs'
 import { DEPTH, shader } from '../probe/gpu.ts'
@@ -456,6 +457,10 @@ function windscreenFritOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegati
  * Returns `null` when the mesh carries no `DOOR_FL` vertices (e.g. sub-meshes or coarse LOD1 shells).
  */
 export function heroDoorFLHinge(mesh: Pick<MeshData, 'vertices'>, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
+  return measureDoor(mesh, size, frontZ, frontNegative)?.hinge ?? null
+}
+
+function measureDoor(mesh: Pick<MeshData, 'vertices'>, size: V3, frontZ: boolean, frontNegative: boolean) {
   const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
   const count = mesh.vertices.byteLength / VERTEX_BYTES
   let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity
@@ -485,17 +490,105 @@ export function heroDoorFLHinge(mesh: Pick<MeshData, 'vertices'>, size: V3, fron
   const out: [number, number, number] = [0, 0.5 * (lo1 + hi1), 0]
   out[axis] = hingeAlong
   out[across] = hingeAcross
-  return out
+  // Pick actual panel vertices. A point on the bounds can hang well
+  // outside a curved door, especially at the raked rear of a window.
+  const length = span - inset
+  const surface = (fromHinge: number, inboard: number, drop: number): V3 => {
+    const inside = doorMidAcross < size[across] * 0.5 ? 1 : -1
+    let best = Infinity
+    let point: V3 = out
+    for (let i = 0; i < count; i++) {
+      const o = i * VERTEX_BYTES
+      if (v.getUint8(o + 19) !== HERO_PART_ID.DOOR_FL) continue
+      const d = sign * (hingeAlong - readHalf(v.getUint16(o + axis * 2, true)))
+      const z = inside * (readHalf(v.getUint16(o + across * 2, true)) - hingeAcross)
+      const y = hi1 - readHalf(v.getUint16(o + 2, true))
+      const error = (d - fromHinge) ** 2 + (z - inboard) ** 2 + (y - drop) ** 2
+      if (error < best) { best = error; point = [d, z, y] }
+    }
+    return point
+  }
+  return { hinge: out, length, top: hi1, outer: surface(length * 0.93, length * 0.06, length * 0.025),
+    inner: surface(length * 0.56, length * 0.2, length * 0.07) }
 }
-const doorFLHinges = new WeakMap<MeshData, (V3 | null | undefined)[]>()
-function doorFLHingeOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
+
+/** The same rest-space pivot drives the hand, the painted panel and its shadow.
+ * Keep the vertex scan off the frame loop, including when a sleeping car wakes. */
+type DoorBounds = ReturnType<typeof measureDoor>
+const doorFLHinges = new WeakMap<MeshData, (DoorBounds | undefined)[]>()
+function doorBounds(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean) {
   const key = (frontZ ? 2 : 0) | (frontNegative ? 1 : 0)
   let table = doorFLHinges.get(mesh)
-  if (!table) { table = [undefined, undefined, undefined, undefined]; doorFLHinges.set(mesh, table) }
-  let hinge = table[key]
-  if (hinge === undefined) { hinge = heroDoorFLHinge(mesh, size, frontZ, frontNegative); table[key] = hinge }
-  return hinge
+  if (!table) { table = []; doorFLHinges.set(mesh, table) }
+  if (table[key] === undefined) table[key] = measureDoor(mesh, size, frontZ, frontNegative)
+  return table[key]
 }
+function doorFLHingeOf(mesh: MeshData, size: V3, frontZ: boolean, frontNegative: boolean): V3 | null {
+  return doorBounds(mesh, size, frontZ, frontNegative)?.hinge ?? null
+}
+
+export function driverDoorOf(mesh: MeshData, size: V3, front: number, low: V3, per: number): DriverDoor | undefined {
+  const d = doorBounds(mesh, size, front >= 2, (front & 1) !== 0)
+  if (!d || !(per > 0) || d.length < 4 * per) return undefined
+  const hinge = d.hinge.map((v, k) => low[k] + v / per) as [number, number, number]
+  const offset = (v: V3): V3 => [v[0] / per, v[1] / per, v[2] / per]
+  return { hinge, length: d.length / per, top: low[1] + d.top / per, outer: offset(d.outer), inner: offset(d.inner) }
+}
+/** Older fleet shells label all panes GLASS_FIXED. Attach the pane over
+ * the driver's panel on the GPU copy only. Weld coincident half-float
+ * positions across UV seams and move whole panes so glass cannot tear or
+ * pull a corner of the windshield out with the door. */
+export function attachDriverGlass(mesh: MeshData, size: V3, vertices: Uint8Array): void {
+  if (!mesh.ranges.some(r => r.layer === HERO_LAYER_ID.GLASS)) return
+  const along = size[0] >= size[2] ? 0 : 2, across = 2 - along
+  const panel = doorBounds(mesh, size, along === 2, false)
+  if (!panel) return
+  const side = size[across], left = panel.hinge[across] < side / 2
+  const v = new DataView(mesh.vertices.buffer, mesh.vertices.byteOffset, mesh.vertices.byteLength)
+  const indices = new Uint16Array(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength / 2)
+  const parent = new Map<number, number>()
+  const root = (i: number): number => {
+    while (parent.has(i)) i = parent.get(i)!
+    return i
+  }
+  const glass = new Map<number, number>()
+  const weld = new Map<number, number>()
+  for (const r of mesh.ranges) {
+    if (r.layer !== HERO_LAYER_ID.GLASS) continue
+    for (let j = r.first; j < r.first + r.count; j++) {
+      const i = indices[j], o = i * VERTEX_BYTES
+      if (mesh.vertices[o + 19] !== HERO_PART_ID.GLASS_FIXED) continue
+      if (!glass.has(i)) {
+        const key = v.getUint32(o, true) * 65536 + v.getUint16(o + 4, true)
+        const first = weld.get(key) ?? i
+        weld.set(key, first)
+        glass.set(i, first)
+      }
+      if (j % 3 === 0) continue
+      const a = glass.get(indices[j - j % 3])
+      if (a === undefined) continue
+      const u = root(a), w = root(glass.get(i)!)
+      if (u !== w) parent.set(Math.max(u, w), Math.min(u, w))
+    }
+  }
+  const panes = new Map<number, { min: number; max: number; side: boolean }>()
+  for (const [i, id] of glass) {
+    const k = root(id), o = i * VERTEX_BYTES
+    const p = panes.get(k) ?? { min: Infinity, max: -Infinity, side: true }
+    const x = readHalf(v.getUint16(o + along * 2, true)), z = readHalf(v.getUint16(o + across * 2, true))
+    p.min = Math.min(p.min, x)
+    p.max = Math.max(p.max, x)
+    if ((left ? z : side - z) > side * 0.36 || readHalf(v.getUint16(o + 2, true)) < panel.hinge[1]) p.side = false
+    panes.set(k, p)
+  }
+  const end = panel.hinge[along], start = end - panel.length
+  for (const [i, id] of glass) {
+    const p = panes.get(root(id))!
+    const overlap = Math.min(p.max, end) - Math.max(p.min, start)
+    if (p.side && overlap > 0.5 * (p.max - p.min)) vertices[i * VERTEX_BYTES + 19] = HERO_PART_ID.DOOR_FL
+  }
+}
+
 /**
  * How each car's live occupancy texture was written (#958): `whole` (made and packed whole, or with no box), `box` (a
  * revision's box only) and `ahead` (a slab filled ahead by `warmLive`).
@@ -1394,6 +1487,7 @@ async function prepareAssetPaced(
     // until `releasePreparedStaging` runs right after `uploadPreparedAsset` (#544).
     vertices = await scheduleHeroSlice(() => {
       checkLive()
+      attachDriverGlass(step1.mesh, restSize, occluded)
       return encodeBackingDepth(occluded, step1.backing, gridSize, gridPer, gridOrigin)
     })
     const maskSide = mask ? Math.round(Math.sqrt(mask.byteLength / 4)) : 0
@@ -5109,6 +5203,7 @@ fn shadowCarvedRimD(q: vec3f, cell: vec3i, mask: u32) -> f32 {
 `
 
 export interface HeroSkin {
+  driverDoor?(front: number, low: V3, per: number): DriverDoor | undefined
   readonly id: number | string
   readonly generation: number
   readonly lampSources: readonly HeroLamp[]
@@ -6267,6 +6362,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
     if (old) dropSkin(old)
     const asset = lineage.value.asset
     const skin: HeroSkin = { id, generation, skinParent: lineage.value.originId, heat: lineage.value.heat,
+      driverDoor: (front, low, per) => driverDoorOf(asset.mesh, asset.size, front, low, per),
       get lampSources() { return asset.lampSources ??= heroLampSources(asset.mesh, asset.size[2]/2) },
       bytes: lineage.value.asset.bytes, hasEngineBay: lineage.value.asset.mesh.hasEngineBay, hasGlass: asset.draws.some((r) => r.layer === 1), pick: (instance, eye, dir, max) => { const s = requireSkin(skin); return pickAsset(s.lineage.value.asset, instance, eye, dir, max, s.live) }, release: () => dropSkin(state) }
     const state: SkinState = { skin, lineage, parent }

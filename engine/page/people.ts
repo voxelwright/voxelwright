@@ -211,8 +211,19 @@ export function isTownEye(eyeX: number, eyeZ: number): boolean {
   return Math.hypot((Math.floor(eyeX / 1280) + 0.5) * 1280 - 700, (Math.floor(eyeZ / 800) + 0.5) * 800 - 4070) < 35000
 }
 
+/** World-space foot contacts for a step with a planted support. */
+export interface FootPlants {
+  readonly left: readonly [number, number, number]
+  readonly right: readonly [number, number, number]
+  readonly weight: number
+}
+
 /** Active physical car-entry skeletal clip phase (#1279), played directly from `car_open` / `car_pull` / `car_enter`. */
 export interface PersonCarEntryAnim {
+  /** Shoe contacts on the ground during the step around the door. */
+  readonly steps?: FootPlants
+  /** Palm contact in absolute world cells, including when the view origin shifts. */
+  readonly grip?: { hand: 'left' | 'right'; at: readonly [number, number, number]; weight: number }
   readonly phase: 'open' | 'pull' | 'enter'
   readonly t: number
   readonly duration: number
@@ -259,7 +270,7 @@ export interface Person {
   /** 0 standing to 1 lying on the ground. */
   down?: number
   /** Something struck them: how many seconds ago, and the way it pushed them (the world's axes). They reel that way and come upright again. */
-  struck?: { t: number; way: readonly [number, number, number] }
+  struck?: { t: number; way: readonly [number, number, number]; steps?: FootPlants }
   /** What they hold up before them and look at (a phone), 0 to 1. */
   reading?: number
   /** Holding up a phone forward at eye/chest level to film something ahead, 0 to 1. */

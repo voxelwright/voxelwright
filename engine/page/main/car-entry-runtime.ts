@@ -122,6 +122,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         size: thing.size,
         front: thing.motor.front,
         seats: thing.seats,
+        door: alive.driverDoor?.(thing),
         ...(thing.cabin ? { cabin: thing.cabin } : {}),
         kind: thing.controls === 'drive' && pt === 'scooter' ? 'scooter' : 'car',
       },

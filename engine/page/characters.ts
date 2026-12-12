@@ -1278,7 +1278,15 @@ export function createCharacterRenderer(
     }
   }
 
-  async function uploadAsset(id: string, asset: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
+  async function uploadAsset(id: string, source: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
+    // Both dropped files and local URLs can shadow the shipped donor. Keep
+    // their skin and existing takes, including when the supplement is offline.
+    let warning: string | null = null
+    let asset = source
+    if (id === SF_PLAYER_SKIN) {
+      try { asset = await completeDonor(source) }
+      catch (e) { warning = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}` }
+    }
     const t0 = performance.now()
     const g = await ensureGpu()
     const hasAo = Boolean(asset.ao)
@@ -1466,7 +1474,7 @@ export function createCharacterRenderer(
     models.set(id, loaded)
     evictedUntil.delete(id)
     evictIdleModels(id)
-    lastError = null
+    lastError = warning
     return modelInfo(loaded)
   }
 
@@ -1496,17 +1504,13 @@ export function createCharacterRenderer(
     const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && asset.clipAliases[k] === undefined)
     if (!missing.length || asset.bones.leftFoot < 0 || asset.bones.rightFoot < 0) return asset
     const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const buf = await res.arrayBuffer()
     try {
-      const res = await fetch(url)
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const buf = await res.arrayBuffer()
       const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
-      releaseBuffer(buf)
       return borrowClips(asset, [donor], missing)
-    } catch (e) {
-      lastError = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}`
-      return asset
-    }
+    } finally { releaseBuffer(buf) }
   }
 
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
@@ -1532,10 +1536,7 @@ export function createCharacterRenderer(
         const asset = parseCharacterAuto(buf, { name: id, source: url })
         const byteLength = buf.byteLength
         releaseBuffer(buf)
-        // A locally imported player can shadow the shipped donor. Fill its
-        // missing slots before lending from it, keeping the local skin and takes.
-        const ready = id === SF_PLAYER_SKIN ? await completeDonor(asset) : asset
-        return await uploadAsset(id, ready, byteLength)
+        return await uploadAsset(id, asset, byteLength)
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e)
         throw e

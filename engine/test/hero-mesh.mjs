@@ -1478,7 +1478,8 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.ok(gate > 0 && deposit > gate && deposit - gate < 400, 'the blow deposit sits under its gate')
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const overlays = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8')
-  assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) smoke\.draw\(/)
+  assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) \{\s*drawPuffs = smoke\.prepare\(/)
+  assert.match(overlays, /if \(drawPuffs && smoke\) smoke\.record\(/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
 })
@@ -1703,7 +1704,7 @@ test('repairLook clears heroPartMask and heroPlanes, fast-paths loaded orig.hero
   const prevMatch = globalThis.matchMedia
   const prevAdd = globalThis.addEventListener
   const el = () => ({
-    hidden: false, textContent: '', innerHTML: '', dataset: {}, className: '',
+    hidden: false, firstChild: { data: '' }, textContent: '', innerHTML: '', dataset: {}, className: '',
     style: { setProperty() {}, removeProperty() {} },
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     append() {}, replaceChildren() {}, remove() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},

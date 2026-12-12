@@ -40,7 +40,10 @@ import type { Me } from './person.ts'
 import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { fitCabin, isWornLook } from './living.ts'
-import { seatTransfer, type CarEntryTarget, type CarEntryTargetPose } from './car-entry.ts'
+import {
+  DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverStumble, seatTransfer, stumbleDistance,
+  type DriverPull, type CarEntryTarget, type CarEntryTargetPose,
+} from './car-entry.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
 import { KIT_REACH, KITS_KEPT, KITS_PER_SECOND, kitBytes, kitPacer, kitStats, kitsWanted, type LookKit } from './look-kit.ts'
 import type { Hud } from './hud.ts'
@@ -4330,7 +4333,7 @@ export function street(o: {
       p.cabinHalfW = undefined
       p.move = undefined
       p.time = seconds
-      const reeling = ed.age < 0.72
+      const reeling = ed.age < DRIVER_STUMBLE_SECONDS
       p.stride = ed.stride
       p.walking = reeling ? 0 : 1
       p.running = reeling ? 0 : 1
@@ -4344,9 +4347,10 @@ export function street(o: {
       p.flinch = reeling ? 0.75 : 0.35
       p.down = 0
       p.glance = 0
-      p.struck = reeling ? { t: ed.age, way: ed.struckWay } : undefined
+      p.struck = reeling && !ed.rise ? { t: ed.age, way: ed.struckWay, steps: driverStumble(at, ed.struckWay, ed.age) } : undefined
       if (ed.rise) {
-        const { seat, rot, cab, doorYaw, t } = ed.rise
+        const { seat, rot, cab, doorYaw, pull } = ed.rise
+        const t = pull.elapsed
         const frac = 1 - t / DRIVER_RISE_SECONDS
         const { frame, seatBlend } = seatTransfer(at, at, seat, rot, doorYaw, cab, frac, true)
         // Leave the final standing frames in world yaw for the turn into the run.
@@ -4354,8 +4358,7 @@ export function street(o: {
         p.yaw = p.frame ? 0 : doorYaw
         p.cabinHeight = cab.cabinHeight
         p.cabinHalfW = cab.cabinHalfW
-        p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - t, duration: DRIVER_RISE_SECONDS, seatBlend }
-        p.struck = undefined
+        p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - t, duration: DRIVER_RISE_SECONDS, seatBlend, grip: pull.grip }
       }
       const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
@@ -8428,10 +8431,9 @@ export function street(o: {
   }
 
   // ── Ejected NPC drivers pulled out of occupied traffic cars (#1279) ──
-  // The pull has just under a second left when the driver leaves the seat.
-  const DRIVER_RISE_SECONDS = 0.92
+  // Both actors share the rise clock until the shove releases the driver.
   interface EjectedDriver {
-    rise?: { seat: [number, number, number]; rot: [number, number, number, number]; cab: TrafficDriverCabin; doorYaw: number; t: number }
+    rise?: { seat: [number, number, number]; rot: [number, number, number, number]; cab: TrafficDriverCabin; doorYaw: number; pull: DriverPull }
     seed: number
     sfSpecialist?: Person['sfSpecialist']
     x: number; y: number; z: number
@@ -8443,7 +8445,7 @@ export function street(o: {
     stride: number
   }
   const ejectedDrivers: EjectedDriver[] = []
-  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number], sample: CarEntryTargetPose): boolean => {
+  const ejectDriver = (car: Car, worldAt: readonly [number, number, number], outDir: readonly [number, number, number], sample: CarEntryTargetPose, pull: DriverPull): boolean => {
     if (car.driverEjected || car.model.kind === 'robotaxi' || car.model.kind === 'cable' || car.model.kind === 'tram') return false
     car.driverEjected = true
     car.driven = false
@@ -8459,7 +8461,7 @@ export function street(o: {
     // Capture the seat at release. A disappearing car must never take the pedestrian with it.
     const cab = driverCabinOf(car.model)
     ejectedDrivers.push({
-      rise: cab?.enclosed ? { seat: sample.placeLocal(cab.seat), rot: [...sample.rot], cab, doorYaw: Math.atan2(-ox, oz), t: 0 } : undefined,
+      rise: cab?.enclosed ? { seat: sample.placeLocal(cab.seat), rot: [...sample.rot], cab, doorYaw: Math.atan2(-ox, oz), pull } : undefined,
       seed,
       sfSpecialist: car.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined,
       x: worldAt[0], y, z: worldAt[2],
@@ -8477,14 +8479,17 @@ export function street(o: {
     for (let i = ejectedDrivers.length - 1; i >= 0; i--) {
       const ed = ejectedDrivers[i]
       if (ed.rise) {
-        ed.rise.t += dt
-        if (ed.rise.t < DRIVER_RISE_SECONDS) continue
+        const pull = ed.rise.pull
+        if (pull.held) continue
+        pull.elapsed += dt
+        if (pull.elapsed < DRIVER_RISE_SECONDS) continue
         ed.rise = undefined
       }
       ed.age += dt
       if (ed.age >= ed.maxAge) { ejectedDrivers.splice(i, 1); continue }
-      const reeling = ed.age < 0.72
-      const speed = reeling ? 10 * Math.max(0, 1 - ed.age / 0.72) : 30
+      const reeling = ed.age < DRIVER_STUMBLE_SECONDS
+      const step = stumbleDistance(ed.age) - stumbleDistance(ed.age - dt)
+        + 30 * Math.max(0, Math.min(dt, ed.age - DRIVER_STUMBLE_SECONDS))
       let dx = reeling ? ed.struckWay[0] : ed.fleeDirX
       let dz = reeling ? ed.struckWay[2] : ed.fleeDirZ
       const probeDist = reeling ? 3.5 : 6.0
@@ -8502,7 +8507,6 @@ export function street(o: {
         }
         if (!reeling) { ed.fleeDirX = dx; ed.fleeDirZ = dz }
       }
-      const step = speed * dt
       const nx = ed.x + dx * step
       const nz = ed.z + dz * step
       if (!o.land.world_kind(Math.round(nx), Math.round(ed.y + 8), Math.round(nz))) {
@@ -8542,6 +8546,7 @@ export function street(o: {
         size: m.size,
         front,
         seats: m.seats,
+        door: (car.thing && o.alive.driverDoor?.(car.thing)) ?? streetMesh?.driverDoor(m),
         kind: m.kind,
         ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
       },
@@ -8599,8 +8604,8 @@ export function street(o: {
         car.doorFL = rad > 0.001 ? rad : 0
         if (car.thing) car.thing.doorFL = car.doorFL
       },
-      ejectOccupant(worldAt, outDir, sample) {
-        return ejectDriver(car, worldAt, outDir, sample)
+      ejectOccupant(worldAt, outDir, sample, pull) {
+        return ejectDriver(car, worldAt, outDir, sample, pull)
       },
       ensureAwake,
       completeMount() {
