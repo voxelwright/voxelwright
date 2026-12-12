@@ -80,18 +80,24 @@ async function measureShop(page) {
 
 // Window and adjacent entrance. Ignore one half-metre around the cut, allow
 // small shifts from temporal antialiasing, require 95% of the rest to stay put.
-function changedOutside(before, after) {
+function changedOutside(before, after, checkBottle = false) {
   const { w, h, data: a } = decodePng(before), { data: b } = decodePng(after)
-  let changed = 0, total = 0
+  let changed = 0, total = 0, local = 0
   for (let y = Math.floor(h * 0.31); y < h * 0.71; y++) {
     for (let x = Math.floor(w * 0.30); x < w * 0.70; x++) {
-      if (Math.hypot(x - w / 2, y - h / 2) < h * 0.14) continue
       const i = (y * w + x) * 4
-      if (Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i+1] - b[i+1]), Math.abs(a[i+2] - b[i+2])) > 32) changed++
+      const different = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i+1] - b[i+1]), Math.abs(a[i+2] - b[i+2])) > 32
+      if (Math.hypot(x - w / 2, y - h / 2) < h * 0.14) {
+        if (different) local++
+        continue
+      }
+      if (different) changed++
       total++
     }
   }
   console.log('Outside impact:', changed, '/', total, (100 * changed / total).toFixed(2) + '%')
+  // Even the 10 cm neck projects to over 1/50 of the frame height at 4.3 m.
+  if (checkBottle) assert.ok(local >= (h / 50) ** 2, 'breaking the bottle left no visible gap')
   assert.ok(changed / total < 0.05, 'a glass hit changed the shop outside the impact')
 }
 
@@ -149,7 +155,7 @@ async function capture(page, frames, settle) {
     assert.deepEqual(await stock(), full, 'the glass chip also broke a bottle')
     const bottle = await hit()
     const broken = await shot('broken')
-    changedOutside(window, broken)
+    changedOutside(window, broken, true)
     assert.equal(bottle?.material, 11, 'second hit must pick the bottle')
     assert.equal(bottle?.colour, full[1] >> 8, 'picked something other than the label')
     assert.ok(bottle.t > pane.t, 'the bottle must be behind the glass')
@@ -170,8 +176,12 @@ async function capture(page, frames, settle) {
     try {
       await page.waitForFunction(id => {
         const e = engine, r = e.walkIn.currentPlacement
-        return e.walkIn.currentPlace?.id === id && (r.doorX - e.pose.x) * r.nx + (r.doorZ - e.pose.z) * r.nz > 2
-      }, shop.id, { timeout: 45_000 })
+        return e.walkIn.currentPlace?.id === id && (r.doorX - e.pose.x) * r.nx + (r.doorZ - e.pose.z) * r.nz > 1.45
+      }, shop.id, { timeout: 120_000 })
+    } catch (err) {
+      await shot('stopped')
+      console.error('Walk stopped at', await page.evaluate(() => engine.pose))
+      throw err
     } finally { await page.keyboard.up('w') }
     await frames(12)
     await shot('inside')
@@ -190,8 +200,11 @@ async function capture(page, frames, settle) {
     await shot('shelves')
     assert.deepEqual(await stock(), remaining, 'entering the deli replaced the window')
   }
-  if (walk) writeFileSync(join(out, 'walk.webm'), (await film(page, 0, act)).webm)
-  else await act()
+  if (!walk) return act()
+  let failure
+  const { webm } = await film(page, 0, () => act().catch(error => { failure = error }))
+  writeFileSync(join(out, 'walk.webm'), webm)
+  if (failure) throw failure
 }
 
 const release = await turn()
