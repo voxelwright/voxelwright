@@ -1,6 +1,6 @@
 //! Private L0 frontage experiment. Keep the same optional tail on the cook
 //! worker's output so every core reads the same directed intervals.
-use super::Pack;
+use super::{Building, Pack, Probe, frontage};
 
 const ROW_BYTES: usize = 12 * 4;
 
@@ -29,6 +29,8 @@ pub(super) struct Segment {
     pub land: u8,
     pub height: i32,
     pub confidence: u8,
+    pub display: Option<Display>,
+    pub family: Family,
 }
 
 impl Pack {
@@ -58,7 +60,7 @@ impl Pack {
             if !len.is_finite()
                 || lo < 0
                 || lo >= hi
-                || hi > len.ceil() as i32
+                || hi > len.floor() as i32
                 || (door != -1 && !(lo..hi).contains(&door))
                 || self
                     .segments
@@ -107,6 +109,8 @@ impl Pack {
                 land: word(36) as u8,
                 height: word(40),
                 confidence: word(44) as u8,
+                display: None,
+                family: Family::Legacy,
             });
         }
         Some(())
@@ -144,5 +148,170 @@ impl Pack {
                 out.extend(word.to_le_bytes());
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Family {
+    #[default]
+    Legacy,
+    Quiet,
+    Victorian,
+    Edwardian,
+    Stucco,
+    Masonry,
+    Modern,
+}
+
+impl Family {
+    // The building owns the period, even when a side has no shops. Use only
+    // dimensions and evidence that are the same on both copies of a tile seam.
+    fn fit(b: &Building, rows: &[Segment]) -> Self {
+        let Some(s) = rows.iter().find(|s| s.confidence != 0) else {
+            return Self::Quiet;
+        };
+        if !(35..=4000).contains(&s.height)
+            || !(1850..=2026).contains(&s.year)
+            || s.land == 0
+            || b.storey > 60
+            || b.special != 0
+            || rows
+                .iter()
+                .any(|r| (r.year, r.land, r.height) != (s.year, s.land, s.height))
+        {
+            return Self::Quiet;
+        }
+        let width = (0..2)
+            .map(|i| b.high[i].abs_diff(b.low[i]))
+            .min()
+            .unwrap_or_default();
+        match (s.land, s.year) {
+            (1..=5, 1970..) if width >= 35 => Self::Modern,
+            (3 | 4, ..=1969) if width >= 40 => Self::Masonry,
+            (1 | 2, year)
+                if b.home && (40..=300).contains(&width) && (50..=180).contains(&s.height) =>
+            {
+                match year {
+                    ..=1905 => Self::Victorian,
+                    1906..=1919 => Self::Edwardian,
+                    1920..=1949 if s.height <= 130 => Self::Stucco,
+                    _ => Self::Quiet,
+                }
+            }
+            _ => Self::Quiet,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Display {
+    pub canopy: bool,
+}
+
+impl Segment {
+    pub fn overlaps(&self, left: f32, right: f32) -> bool {
+        (self.lo as f32) < right && (self.hi as f32) > left
+    }
+
+    // Evaluate a proposal once, before it reaches either the cell generator
+    // or the street planes. A missed reservation must never bisect an entry.
+    fn fit_shop(&self, pack: &Pack, b: &Building) -> Option<Display> {
+        let side = self.edge;
+        let long = pack.edge_len[side];
+        let looks = pack.verts[side][2];
+        let eave = super::street_faces::edge_eave(looks, b.eave_med);
+        if self.usage != Use::Shop
+            || b.special != 0
+            || b.storey > 60
+            || looks & 3 != 3
+            || self.hi - self.lo < 22
+            || eave < self.grade + 40
+        {
+            return None;
+        }
+        let mut p = Probe {
+            side: side as u32,
+            looks,
+            long,
+            ..Default::default()
+        };
+        if let Some(entry) = super::stoop_spec(b, &p, eave - b.base) {
+            let half = entry.half_w + 3.65;
+            if self.overlaps(entry.center - half, entry.center + half) {
+                return None;
+            }
+        }
+        if looks >> 24 & 4 != 0 {
+            let (u, half) = frontage::garage_span(long);
+            if self.overlaps(u - half, u + half) {
+                return None;
+            }
+        }
+        p.along = frontage::garage_center(b, &p);
+        if self.overlaps(p.along - 16., p.along + 16.)
+            && frontage::house(pack, b, &p).garage.is_some()
+        {
+            return None;
+        }
+        let (a, c) = frontage::wall_edge(pack, b, &p);
+        let dx = (c[0] - a[0]) as f32 / long;
+        let dz = (c[1] - a[1]) as f32 / long;
+        let point = |u: f32, d: f32| {
+            (
+                a[0] + (dx * u + dz * d).floor() as i32,
+                a[1] + (dz * u - dx * d).floor() as i32,
+            )
+        };
+        let mid = (self.lo as f32 + self.hi as f32) * 0.5;
+        let (x, z) = point(mid, 3.);
+        let out = if pack.point_inside(b, x, z) {
+            -12.
+        } else {
+            12.
+        };
+        let (x, z) = point(self.entrance.map_or(mid, |u| u as f32), 0.);
+        if (pack.ground(x, z) - self.grade).abs() > 6 {
+            return None;
+        }
+        let canopy = [self.lo as f32, mid, self.hi as f32].into_iter().all(|u| {
+            let (x, z) = point(u, out);
+            pack.ground(x, z) <= self.grade + 3
+                && pack
+                    .cell(x, z)
+                    .is_some_and(|i| pack.class[i] & 7 != super::ROAD)
+        });
+        Some(Display { canopy })
+    }
+}
+
+impl Pack {
+    pub(super) fn segments_for(&self, first: usize, count: usize) -> &[Segment] {
+        let start = self.segments.partition_point(|s| s.edge < first);
+        let rest = &self.segments[start..];
+        &rest[..rest.partition_point(|s| s.edge < first + count)]
+    }
+
+    pub(super) fn fit_segments(&mut self) {
+        if self.segments.is_empty() {
+            return;
+        }
+        let mut rows = std::mem::take(&mut self.segments);
+        let mut rest = rows.as_mut_slice();
+        for b in &self.buildings {
+            let n = rest.partition_point(|s| s.edge < b.first + b.count);
+            let (here, next) = rest.split_at_mut(n);
+            if !here.is_empty() {
+                let family = Family::fit(b, here);
+                for s in here {
+                    s.family = family;
+                    s.display = s.fit_shop(self, b);
+                }
+            }
+            rest = next;
+            if rest.is_empty() {
+                break;
+            }
+        }
+        self.segments = rows;
     }
 }

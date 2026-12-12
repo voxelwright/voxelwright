@@ -1,5 +1,6 @@
 //! Nearby joinery is drawn on the actual wall planes. A row of surveyed bays can
 //! have a dozen short returns at the parapet but just one shop at street level.
+use super::segments::{Family, Use};
 use super::{Building, PACKS, Pack, is_style_c, pick};
 use std::cell::RefCell;
 
@@ -113,7 +114,7 @@ thread_local! {
 
 const RADIUS: i32 = 830;
 
-fn edge_eave(flags: i32, fallback: i32) -> i32 {
+pub(super) fn edge_eave(flags: i32, fallback: i32) -> i32 {
     if flags & 128 != 0 { (flags >> 8) as i16 as i32 } else { fallback }
 }
 
@@ -151,7 +152,12 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
     let mut ring = Vec::with_capacity(b.count + 1);
     let mut lengths = Vec::with_capacity(b.count);
     for i in b.first..b.first + b.count {
-        let vertex = pack.verts[i];
+        let mut vertex = pack.verts[i];
+        // Cut legacy runs before rotating the ring. A short tenant edge must
+        // never be mistaken for a cheek connecting two neighbouring shops.
+        if !pack.segments_for(i, 1).is_empty() {
+            vertex[2] &= !2;
+        }
         ring.push(vertex);
         if vertex[2] & 4 == 0 && i + 1 < b.first + b.count {
             continue;
@@ -336,7 +342,7 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                         if b.ground_floor == 1 {
                             runs(p, b, [x, z], out);
                         }
-                        if b.home || b.ground_floor == 1 {
+                        if b.home || b.ground_floor == 1 || !p.segments_for(b.first, b.count).is_empty() {
                             joinery(p, b, [x, z], out);
                         }
                         let mut i = n;
@@ -456,6 +462,18 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if facing < -35.0 || facing > RANGE {
             continue;
         }
+        let edge_rows = pack.segments_for(edge, 1);
+        for s in edge_rows {
+            let Some(display) = s.display else { continue };
+            let (x, z) = at((s.lo as f32 + s.hi as f32) * 0.5);
+            if x*x + z*z > RANGE*RANGE { continue; }
+            let seed = b.seed + s.lo as u32;
+            out.push(StreetFace {
+                x, z, nx, nz, width: (s.hi - s.lo) as f32, ground: s.grade as f32,
+                seed: seed as f32, canopy: display.canopy as u8 as f32,
+                edited: 0.0, form: 0.0, height: 39.0, glass: seed as f32,
+            });
+        }
         let eave = edge_eave(a[2], b.eave_med);
         let top = eave - b.base;
         if top < 39 || top > (if party { 450 } else { 260 }) || b.storey < 20 || b.module < 10 {
@@ -541,8 +559,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 house: Default::default(),
                 escape_min: 0,
             };
-            p.shop = frontage::Shop::layout(pack, b, &p);
-            p.house = frontage::house(pack, b, &p);
+            frontage::fit(pack, b, &mut p);
             p
         };
         let mid = sample(long * 0.5);
@@ -584,16 +601,18 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             glass: mitre(sign > 0.0),
             ..face
         };
-        if long <= 480.0 {
+        if long <= 480.0 && !matches!(mid.house.family, Family::Modern | Family::Masonry | Family::Quiet) {
             let uphill = [a, c]
                 .into_iter()
                 .map(|v| pack.ground(v[0], v[1]))
                 .max()
                 .unwrap();
             let clearance = if b.ground_floor == 1 { 42 } else { 24 };
+            let head = edge_rows.iter().filter(|s| s.display.is_some())
+                .map(|s| s.grade + 42).max().unwrap_or(i32::MIN);
             for floor in 1..=top / b.storey {
                 let y = b.base + floor * b.storey;
-                if y >= uphill + clearance && y < eave - 6 {
+                if y >= (uphill + clearance).max(head) && y < eave - 6 {
                     out.push(StreetFace {
                         form: 19.0,
                         ground: y as f32,
@@ -640,12 +659,17 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                     });
                 };
                 let mut gaps = Vec::new();
+                for s in edge_rows {
+                    if s.display.is_some() || matches!(s.usage, Use::Loading | Use::Lobby) {
+                        gaps.push((s.lo as f32, s.hi as f32));
+                    }
+                }
                 if let Some(spec) = stoop_spec(b, &mid, eave - high) {
                     gaps.push((spec.center - spec.half_w, spec.center + spec.half_w));
                 }
                 if a[2] >> 24 & 4 != 0 {
-                    let half = (long * 0.23).min(19.0);
-                    gaps.push((long * 0.66 - half, long * 0.66 + half));
+                    let (u, half) = frontage::garage_span(long);
+                    gaps.push((u - half, u + half));
                 }
                 // A secondary street wall may have doors generated by the
                 // ground-floor window layout even without a surveyed entry.
@@ -677,7 +701,8 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if a[2] & 128 != 0 && long <= 480.0
+        if matches!(mid.house.family, Family::Legacy | Family::Victorian)
+            && a[2] & 128 != 0 && long <= 480.0
             && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
             out.push(StreetFace {
@@ -687,12 +712,23 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 ..rail
             });
         }
+        if a[2] >> 24 & 4 != 0 {
+            let (u, half) = frontage::garage_span(long);
+            if let Some(s) = edge_rows.iter().find(|s| s.usage == Use::Garage
+                && s.overlaps(u, u) && s.entrance.is_some() && eave - s.grade >= 26) {
+                let (x, z) = at(u);
+                out.push(StreetFace {
+                    x, z, form: 25.0, width: half * 2.0,
+                    ground: s.grade as f32, height: 23.0, ..face
+                });
+            }
+        }
         if let Some(spec) = stoop_spec(b, &mid, top) {
             let p = sample(spec.center);
             let (x, z) = at(spec.center);
             let grade = p
                 .house
-                .steps
+                .steps.or(p.house.threshold)
                 .map_or_else(|| pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32), |g| g + b.base);
             let spec = stoop_spec(b, &p, eave - grade).unwrap_or(spec);
             if eave - grade >= 34 {
@@ -822,8 +858,15 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                     clad = true;
                     continue;
                 }
+                // Keep the actual steel grid and picture windows visible.
+                // The generic near-plane sash would draw a meeting rail over them.
+                if floor > 0 && matches!(p.house.family, Family::Masonry | Family::Modern | Family::Stucco) {
+                    continue;
+                }
                 let sill = bottom + wb.eff_foot;
-                if p.house.garage.is_some_and(|g| sill < g + 28)
+                if edge_rows.iter().any(|s| s.display.is_some() && b.base + sill < s.grade + 40
+                    && s.overlaps(along - wb.half - 2.5, along + wb.half + 2.5))
+                    || p.house.garage.is_some_and(|g| sill < g + 28)
                     || wb.door != 0
                     || !wb.has_opening
                     || sill < grade + 3
