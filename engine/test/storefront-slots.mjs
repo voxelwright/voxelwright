@@ -40,5 +40,11 @@ const first = fasciaSpec(shop, style, m0)
 check(!signFits([first, beside], 0, first), 'a refitted fascia cannot move across a blade')
 check(signFits([first, beside], 0, { ...first, at: [first.at[0], 63, first.at[2]] }), 'a separate sign band remains usable')
 
+const angle = Math.PI / 9, c = Math.cos(angle), s = Math.sin(angle)
+const fixed = { ...first, at: [0,0,0], normal: [1,0,0], hu: [0,0,-11] }
+const moved = { ...first, id: 'turn', at: [17.9,0,15], normal: [c,0,s], hu: [11*s,0,-11*c] }
+check(signConflicts([fixed, moved]).length === 1 && !signFits([fixed, first], 1, moved),
+  'refitting the later sign agrees with the same-wall check at a bend')
+
 if (failures.length) { console.log(`\n${failures.length} failed`); process.exit(1) }
 console.log('\nstorefront signs: every slot holds one sign')

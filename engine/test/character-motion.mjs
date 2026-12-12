@@ -125,6 +125,100 @@ function wholeLoop(inst, person, look) {
   assert.ok(gone >= duration, `${inst.asset.name}: the standing loop was seen round once (${gone.toFixed(1)} of ${duration.toFixed(1)} s)`)
 }
 
+// Compare moving shoulders and skinned hands with each rig's own rest pose.
+// The knuckle pivot can be off centre, especially on the commuter, so check
+// the change in the visible hand's angle and each finger's local turn.
+check(() => {
+  let samples = 0, worst = 0, min = 1
+  for (const asset of packs) {
+    const rig = limbRigFor(asset), inst = createAnimInstance(asset)
+    asset.nodes.forEach((node, i) => {
+      inst.localT.set(node.translation, i * 3)
+      inst.localR.set(node.rotation, i * 4)
+      inst.localS.set(node.scale, i * 3)
+    })
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, inst.worldMats)
+    const span = () => Math.hypot(...sub(local(inst, rig.armL[0]), local(inst, rig.armR[0])))
+    const rest = span(), joints = bindJoints(asset)
+    const hands = [rig.armL, rig.armR].map(([, elbow, hand]) => {
+      const index = asset.nodes.findIndex(node => node.parent === hand && /handindex1$/i.test(node.name))
+      const knuckles = skinOf(asset, asset.jointNodes.indexOf(index))
+      assert.ok(knuckles.length, asset.name + ' has skinned knuckles')
+      const angle = palette => {
+        const wrist = local(inst, hand)
+        const forearm = norm(sub(wrist, local(inst, elbow)))
+        const palm = norm(sub(skinnedMiddle(asset, palette, knuckles), wrist))
+        return deg(Math.acos(Math.min(1, Math.max(-1, dot(forearm, palm)))))
+      }
+      return { angle, neutral: angle(joints), elbow, hand }
+    })
+    const digits = asset.nodes.flatMap((node, i) => /hand(index|thumb)/i.test(node.name) ? [i] : [])
+    for (const slot of ['idle', 'walk', 'briskWalk', 'run']) {
+      const clip = asset.clips[asset.clipAliases[slot]]
+      if (!clip) continue
+      for (let i = 0; i < 32; i++) {
+        stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], samples++ / 60,
+          { clip: slot, paused: true, time: clip.duration * i / 32 })
+        const at = asset.name + ' ' + slot
+        // The elder deliberately reaches forward in a separate, stooped take.
+        if (clip.name !== 'Old Man Idle') {
+          const ratio = span() / rest
+          min = Math.min(min, ratio)
+          assert.ok(ratio > 0.90 && ratio < 1.10, `${at} shoulders ${(100 * ratio).toFixed(1)}% of rest`)
+        }
+        for (const { angle, neutral, elbow, hand } of hands) {
+          if (slot === 'idle') {
+            const drop = local(inst, elbow)[1] - local(inst, hand)[1]
+            assert.ok(drop > 0.5, at + ' empty wrist should hang below the elbow')
+          }
+          const bend = Math.abs(angle(inst.currJoints) - neutral)
+          assert.ok(bend < 20, `${at} wrist changed by ${bend.toFixed(1)} degrees at the cuff`)
+          worst = Math.max(worst, bend)
+        }
+        for (const j of digits) {
+          const q = asset.nodes[j].rotation
+          const cosHalf = Math.abs(q.reduce((sum, x, k) => sum + x * inst.localR[4 * j + k], 0))
+          assert.ok(cosHalf > Math.cos(Math.PI / 12), `${at} ${asset.nodes[j].name} curls more than 30 degrees past rest`)
+        }
+      }
+    }
+  }
+  ok(`#1423 across ${samples} poses, shoulder width ≥ ${(100 * min).toFixed(1)}% of rest, wrist bend within ${worst.toFixed(1)}°`)
+})
+
+// Check actual posed heights rather than the normalized bind boxes. A few
+// centimetres of random variation alone still gave the cast one eye line.
+check(() => {
+  const heights = []
+  for (const a of raw) {
+    const variety = crowdVariety(1, a.name, true)
+    const inst = createAnimInstance(a, variety)
+    stepCharacterAnim(inst, { seed: 1, own: true, at: [0, 0, 0], yaw: 0 }, [0, 0, 0], 0)
+    let top = -Infinity, bottom = Infinity
+    for (let v = 0; v < a.vertexCount; v++) {
+      const y = skinnedMiddle(a, inst.currJoints, [v])[1] * inst.model[5]
+      top = Math.max(top, y)
+      bottom = Math.min(bottom, y)
+    }
+    const cm = (top - bottom) * 10
+    assert.ok(cm > 155 && cm < 195, `${a.name} stands ${cm.toFixed(1)} cm`)
+    heights.push(cm)
+    if (a.name === SF_PLAYER_SKIN) {
+      assert.ok(cm >= 180 && cm <= 184, `player stands ${cm.toFixed(1)} cm`)
+      const remote = crowdVariety(23, a.name)
+      assert.equal(remote.heightScale, variety.heightScale)
+      assert.notEqual(remote.phase, variety.phase)
+    }
+    const repeat = crowdVariety(21, a.name)
+    assert.deepEqual(crowdVariety(21, a.name), repeat)
+    assert.ok(Math.abs(repeat.heightScale / variety.heightScale - 1) <= 0.04)
+  }
+  heights.sort((a, b) => a - b)
+  const spread = heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)]
+  assert.ok(spread >= 10, `middle half of the cast differs by only ${spread.toFixed(1)} cm`)
+  ok(`#1423 distinct standing silhouettes across ${heights.length} rigs, middle half spans ${spread.toFixed(1)} cm`)
+})
+
 // ── #1078: soles on the ground ──
 check(() => {
   const HALF_CELL = 0.5
@@ -256,12 +350,19 @@ check(() => {
   // ankle, midfoot and ball of the right shoe sit on 0 while only the outermost toe bumper extends past x = 100 onto 1
   // — the right shoe must stay grounded on 0 (not hike +10 cm up).
   const founder = byName.get('resident-01-tech-founder')
-  const plazaInst = createAnimInstance(founder, crowdVariety(91001, founder.name))
-  const plazaPerson = { at: [98.0, 0, 100.5], yaw: 0, seed: 91001, footGround: stepGround }
-  stepCharacterAnim(plazaInst, plazaPerson, [0, 0, 0], 0)
-  const plazaRes = measureFeet(founder, plazaInst, plazaPerson, stepGround)
-  assert.equal(plazaInst.footOffR, 0, `outer-toe-graze stance must not hike right shoe up, got footOffR=${plazaInst.footOffR.toFixed(3)}`)
-  assert.ok(plazaRes.maxFloat <= MAX_ERR, `outer-toe-graze stance floated ${plazaRes.maxFloat.toFixed(2)} cells above ground`)
+  // Keep the exact original stance and repeat at the new stature, moving the
+  // step with the shoe. At a fixed 20 cm the taller rig's ball crosses it.
+  const variety = crowdVariety(91001, founder.name)
+  const originalScale = 0.9903966924285691
+  for (const heightScale of [originalScale, variety.heightScale]) {
+    const plazaInst = createAnimInstance(founder, { ...variety, heightScale })
+    const plazaPerson = { at: [100 - 2 * heightScale / originalScale, 0, 100.5], yaw: 0, seed: 91001, footGround: stepGround }
+    stepCharacterAnim(plazaInst, plazaPerson, [0, 0, 0], 0)
+    const plazaRes = measureFeet(founder, plazaInst, plazaPerson, stepGround)
+    assert.ok(plazaRes.ptsR.every(p => p[0] < 100), 'only the outside of the shoe may graze the step')
+    assert.equal(plazaInst.footOffR, 0, `outer-toe-graze stance must not hike right shoe up, got footOffR=${plazaInst.footOffR.toFixed(3)}`)
+    assert.ok(plazaRes.maxFloat <= MAX_ERR, `outer-toe-graze stance floated ${plazaRes.maxFloat.toFixed(2)} cells above ground`)
+  }
 
   let worstSinkAll = 0, worstFloatAll = 0, worstSampleErr = 0
   for (const asset of packs) {
@@ -851,7 +952,7 @@ for (const [label, pace, lateral, armed] of [
 ]) check(() => {
   let worst = 0
   for (const asset of packs) {
-    const inst = createAnimInstance(asset, asset === player ? null : crowdVariety(1405, asset.name))
+    const inst = createAnimInstance(asset, crowdVariety(1405, asset.name, asset === player))
     const rig = limbRigFor(asset)
     const tracks = [[], []]
     const dx = lateral, dz = lateral ? 0 : -1

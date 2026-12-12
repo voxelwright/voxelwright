@@ -50,7 +50,9 @@ export function passes(): Passes {
   }
 }
 
-export function plugins(far: Link, recore: (url: string, onRetry: () => void, signal: AbortSignal) => Promise<number>): Plugins {
+type WorkerBuilds = { sectors: string; shadow: string }
+export function plugins(far: Link, recore: (url: string, onRetry: () => void, signal: AbortSignal) => Promise<number>,
+  workers?: { changes: EventTarget; read: () => WorkerBuilds }): Plugins {
   /** By name: the version wanted, the module's answer once it is in, and what it was last told is so. */
   const all = new Map<string, { v: string; api: PagePlugin | null; state?: unknown; coming: Promise<void> }>()
   const took: Record<string, number> = {}, errors: Record<string, string> = {}
@@ -91,14 +93,15 @@ export function plugins(far: Link, recore: (url: string, onRetry: () => void, si
       signal.addEventListener('abort', clear, { once: true })
       const base = far.base
       let reporting: AbortController | undefined
-      const report = async (state: 'retrying' | 'applied' | 'failed') => {
+      let sequence = 0
+      const report = async (state: 'retrying' | 'applied' | 'failed', builds?: WorkerBuilds) => {
         if (!m.receipt || signal.aborted) return
         reporting?.abort()
         reporting = new AbortController()
         const stop = AbortSignal.any([signal, reporting.signal])
         // Retry delivery of this result only while its stream and receipt
         // still own it. A lost response never triggers another installation.
-        const body = JSON.stringify({ receipt: m.receipt, state })
+        const body = JSON.stringify({ receipt: m.receipt, state, ...(builds && { ...builds, sequence: ++sequence }) })
         for (let delay = 500; !stop.aborted; delay = Math.min(15_000, delay * 2)) {
           try {
             const res = await far.fetch(`${base}/core`, { method: 'POST', body,
@@ -121,7 +124,21 @@ export function plugins(far: Link, recore: (url: string, onRetry: () => void, si
         if (signal.aborted) return
         delete errors['the core']
         took['the core'] = ms
-        void report('applied')
+        if (!workers || !m.receipt) return void report('applied')
+        // Keep the terminal installation receipt. Subsequent reports describe
+        // the workers independently, including a later recovery on stock.
+        let last = workers.read()
+        void report('applied', last).then(() => {
+          if (signal.aborted) return
+          const refresh = () => {
+            const next = workers.read()
+            if (next.sectors === last.sectors && next.shadow === last.shadow) return
+            last = next
+            void report('applied', next)
+          }
+          workers.changes.addEventListener('change', refresh, { signal })
+          refresh()
+        })
       }, err => {
         if (signal.aborted) return
         errors['the core'] = String(err)

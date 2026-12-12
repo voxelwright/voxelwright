@@ -8,8 +8,8 @@ fn shopHash(x: f32) -> f32 {
   return fract(b * (b + b));
 }
 
-// A shelf behind the glass has a different velocity from the glass itself.
-var<private> parallaxDisplay: bool = false;
+// Reflections and displays move independently of their glass.
+var<private> rejectPaneHistory: bool = false;
 
 fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   let night = 1.0 - day;
@@ -94,15 +94,15 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
 }
 
 ${STREET_TRIM}
-fn shopFinish(i: Out, sun: f32) -> vec3f {
+fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
   let mat = -i.glow;
-  if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat,sun); }
+  if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat,sun,sky); }
   let w = i.uvRect.x;
   let seed = i.uvRect.y;
   let pattern = u32(seed) % 6u;
   let day = u.day;
   let night = 1.0 - day;
-  let light = vec3f(0.17,0.19,0.26) * night + (day * 0.65 + sun * 0.59) * (1.0 - u.dull * 0.26);
+  let light = sky + sun * 0.59;
   let paint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
     vec3f(0.16,0.072,0.042), vec3f(0.44,0.33,0.19), vec3f(0.035,0.17,0.155))[pattern];
   let cream = vec3f(1.06,0.87,0.61);
@@ -213,7 +213,7 @@ fn shopFinish(i: Out, sun: f32) -> vec3f {
   let ndc = i.curClip.xy / i.curClip.w;
   let viewRay = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let ray = vec2f(dot(viewRay.xz, vec2f(i.norm.z,-i.norm.x)),viewRay.y) / max(0.15,abs(dot(viewRay,i.norm)));
-  parallaxDisplay = true;
+  rejectPaneHistory = true;
   var glass = shopRoom(vec2f(x,y), ray, w, seed, day);
   glass *= 0.50 + 0.50 * smoothstep(0.0,1.25,min(border - 0.5,abs(y - 24.5)));
   if (transom) { glass = glass * 0.45 + night * vec3f(0.46,0.21,0.057); }

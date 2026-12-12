@@ -974,12 +974,15 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   assert.equal(res.memAfter, res.mem1, `opened[] must hold 1 core after recore, not leak old cores (before=${res.mem1}, after=${res.memAfter})`)
   // World bad recore URL must stop propagating after 3 consecutive failures.
   await withMockWorld({}, async ({ world, workers }) => {
-    world.update([0, 0, 0])
     world.recore('/bad/core.wasm')
     for (let i = 0; i < 3; i++) {
+      world.update([0, 0, 0])
       const cur = workers.at(-1)
-      cur.onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, y0: 0, sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 0, refused: 0, failed: '404' } })
+      const ask = cur.sent.find(m => m.id)
+      assert.ok(ask)
+      cur.onmessage({ data: { ...ask, failed: '404' } })
     }
+    assert.equal(world.coreReverted, true)
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
@@ -1022,12 +1025,12 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
       } }),
       getShadowAge: () => 0, me: { on: false }, pose: { x: 10, z: 20 }, march: { rain: 0 },
     }, true)
-    const first = recore(url+1)
+    const first = recore(url+1).then(() => false, e => /superseded/.test(e.message))
     await entered.promise
     const held = main === initial
     await recore(url+2)
     resume.resolve(true)
-    const superseded = await first.then(() => false, e => /superseded/.test(e.message))
+    const superseded = await first
     const rejected = await recore(url+3).then(() => false, e => /tiles/.test(e.message))
     const winner = await compileCore(url+2)
     const agreed = [worlds, states, shadows].every(list => list.length === 1 && list[0] === winner)
@@ -1039,6 +1042,223 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   `)
   assert.deepEqual(reload, { held: true, superseded: true, rejected: true, agreed: true,
     placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
+})
+
+await check('D16: old worker failures cannot reject a replacement or hold its columns', async () => {
+  await withMockWorld({ workers: 3 }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const pending = workers.map(w => [w, w.sent.find(m => m.id)])
+    assert.equal(pending.length, 3)
+    world.recore('/next.wasm')
+    for (const [w, ask] of pending) {
+      assert.ok(ask)
+      w.onmessage({ data: { ...ask, failed: 'old build' } })
+    }
+    assert.equal(world.coreReverted, false)
+    assert.equal(world.holdOff.size, 0)
+    assert.equal(world.coreFails, 0)
+    world.update([0, 0, 0])
+    assert.ok(workers.slice(3).every(w => w.sent.some(m => m.core === '/next.wasm')))
+  })
+})
+
+await check('D16: both pinned module downloads time out and the digest can be fetched again', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    const pins = [], types = { 'content-type': 'application/wasm' }
+    let stuck = true
+    globalThis.fetch = async url => {
+      if (url.endsWith('/ground')) return Response.json({ core: 'b'.repeat(64) })
+      pins.push(url.at(-1))
+      return new Response(stuck ? new ReadableStream() : readFileSync('./page/core.wasm'), { headers: types })
+    }
+    bay.setFetchTimeout(60)
+    const error = await Promise.race([bay.openPageCore('/stock').catch(e => e.message), new Promise(r => setTimeout(r, 800, 'hung'))])
+    const cleared = ['a','b'].every(k => !bay.compiledCore('/page/core.wasm?v=' + k.repeat(64)))
+    stuck = false
+    bay.setFetchTimeout(5000)
+    if (cleared) await bay.openPageCore('/stock')
+    console.log(JSON.stringify({ error, cleared, pins }))
+  `)
+  assert.deepEqual(result, { error: 'fetch timeout', cleared: true, pins: ['a','b','a'] })
+})
+
+await check('D16: a retired pin cannot hang on either the headers or body of the realm ground', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    bay.setFetchTimeout(40)
+    const outcomes = []
+    for (const phase of ['headers', 'body']) {
+      const stall = () => new Promise(() => {})
+      globalThis.fetch = async url => {
+        if (url.endsWith('/ground')) return phase === 'headers' ? stall() : { ok: true, json: stall }
+        throw new Error('pin retired')
+      }
+      outcomes.push(await Promise.race([bay.openPageCore('/stock').catch(e => e.message),
+        new Promise(r => setTimeout(r, 300, 'hung'))]))
+    }
+    console.log(JSON.stringify(outcomes))
+  `)
+  assert.deepEqual(result, ['pin retired','pin retired'])
+})
+
+await check('D16: failing pinned makers recover on stock, including after a later override', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bytes = readFileSync('./page/core.wasm'), calls = []
+    globalThis.fetch = async url => {
+      calls.push(String(url))
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const bay = await import('./page/bay.ts')
+    await bay.compileCore('/unrelated')
+    await bay.openPageCore('/stock')
+    const pin = await bay.compiledCore(bay.bootCoreURL)
+    const workers = []
+    globalThis.Worker = class {
+      constructor() { workers.push(this) }
+      postMessage(m) { if (m.tiles) m.tiles.close(); if ('wasm' in m) this.wasm = m.wasm }
+      terminate() {}
+    }
+    globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8 }
+    const { World } = await import('./page/world.ts')
+    const world = new World({ createBuffer() { return {} } }, {
+      grid: [4,4,4], levels: 1, poolWords: 16384, workers: 2, merge() {},
+    })
+    const settle = () => new Promise(r => setTimeout(r, 60))
+    await settle()
+    const boot = workers.every(w => w.wasm === pin) && !calls.includes('/stock')
+    const fail = async () => {
+      for (let i=0; i<3; i++) {
+        workers.at(-1).onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, failed: 'bad build' } })
+      }
+      await settle()
+      return world.coreReverted && world.workers.every(w => w.worker.wasm && w.worker.wasm !== pin)
+    }
+    const first = await fail()
+    world.recore('/new', new WebAssembly.Module(bytes))
+    const later = await fail()
+    workers.forEach(w => w.terminate())
+    console.log(JSON.stringify({ boot, first, later, stock: calls.filter(u => u === '/stock').length }))
+  `)
+  assert.deepEqual(result, { boot: true, first: true, later: true, stock: 1 })
+})
+
+await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async url => {
+      if (url === '/bad') throw new Error('manual failure')
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let main = await open('/initial')
+    const waiting = Promise.withResolvers(), tile = Promise.withResolvers(), published = []
+    let candidate, probes = 0
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain(core) {
+        candidate ??= core
+        if (core !== candidate) return new Promise(() => {})
+        probes++
+        waiting.resolve()
+        return tile.promise
+      },
+      world: { options: {}, done: () => [], recore(url) { published.push(url) } },
+    }, true, 180)
+    const wanted = recore('/realm', () => {}, new AbortController().signal).then(() => true, () => false)
+    await waiting.promise
+    const error = await recore('/bad').catch(e => e.message)
+    const stalled = recore('/slow').catch(e => e.message)
+    tile.resolve(true)
+    const timeout = await Promise.race([stalled, new Promise(r => setTimeout(r, 1200, 'hung').unref())])
+    if (timeout === 'hung') throw Error('Studio reload blocked the ready realm')
+    console.log(JSON.stringify({ error, timeout, resumed: await wanted, probes, published, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { error: 'manual failure', timeout: 'Studio core reload timed out', resumed: true, probes: 2, published: ['/realm'], released: true })
+})
+
+await check('D16: retries and rollback leave realms already on the target core running', async () => {
+  const { swapChangedRealms } = await import('../plugins.mjs')
+  const calls = []
+  const realms = ['west', 'east'].map(id => ({ id, world: {
+    coreVersion: 'A',
+    async swap() { calls.push(id); return id === 'east' ? { error: 'rejected' } : {} },
+    notifyCore(build) { this.coreVersion = build.core },
+  } }))
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'A' })
+  assert.deepEqual(calls, ['west', 'east', 'east', 'west'])
+  assert.deepEqual(realms.map(r => r.world.coreVersion), ['A', 'A'])
+})
+
+await check('D16: crossing an older portal remakes the traded sectors before showing current trim', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    await withMockWorld({ levels: 1 }, async ({ world: preview }) => {
+      const ready = 3, stale = 4
+      world.levels[0].state[0] = ready
+      preview.levels[0].state[1] = ready
+      world.trade(preview)
+      assert.equal(world.levels[0].state[1], ready)
+      assert.equal(world.corePending, false)
+      const replacement = new WebAssembly.Module(wasmBytes)
+      world.recore('/replacement.wasm', replacement)
+      world.trade(preview)
+      assert.ok(world.corePending, 'matching destination announcement must not expose a boot-build sector')
+      assert.equal(world.levels[0].state[0], stale)
+      world.levels[0].show(0, 0, 0)
+      assert.ok(world.corePending)
+      world.flush()
+      assert.equal(world.corePending, false)
+      preview.recore('/replacement.wasm', replacement)
+      preview.levels[0].state[1] = ready
+      preview.levels[0].show(1, 0, 0)
+      world.trade(preview)
+      assert.equal(world.corePending, false)
+      assert.equal(world.levels[0].state[1], ready, 'same-build crossing preserves uploaded slots')
+    })
+  })
+})
+
+await check('D16: only a clean step from the current replacement clears a shadow fallback', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    const { createPersonShadow } = await import('../page/main/physics-bridge.ts')
+    const player = createPersonShadow({
+      world, far: {}, folk: { from: [] }, presence: () => null, seedOf: () => 0, named: {},
+      person: () => ({ heard() {} }), read() {}, setInTheWay() {}, controls: { always() {} },
+      pose: {}, march: { rain: 0 }, report: { notes: [] }, getTelemetry() {}, isLost: () => true, rehireDelay: () => 0,
+    })
+    const w = player.shadow
+    const step = age => w.onmessage({ data: { age, step: true, words: new Uint32Array() } })
+    player.shadowCoreReverted = true
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'a healthy boot worker cannot confirm a replacement')
+    const prior = player.shadowAge
+    player.setRecoreState('/replacement.wasm', new WebAssembly.Module(wasmBytes))
+    step(prior)
+    w.onmessage({ data: { age: player.shadowAge, figure: 1, words: new Uint32Array() } })
+    assert.ok(player.shadowCoreReverted, 'an old step or a new figure is not a healthy step')
+    step(player.shadowAge)
+    assert.equal(player.shadowCoreReverted, false)
+    player.shadowLosses = 2
+    w.onmessage({ data: { age: prior, failed: 'closed on previous tick', figure: 1, words: new Uint32Array() } })
+    assert.equal(player.lastShadowReason, 'failed: closed on previous tick')
+    assert.equal(player.shadow, null)
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'the failed worker cannot undo the fallback')
+  })
 })
 
 await check('D16: a core swap keeps fitted walls hidden until the old sectors leave the GPU', async () => {
@@ -1184,6 +1404,61 @@ await check('D16: a page starting up takes only the latest notification and repo
     reports: ['bb', 'bb', 'cc'].map(receipt => ['/realm/hill/world/core', { receipt, state: 'failed' }]) })
 })
 
+await check('D16: a disconnected portal cannot take the origin stream or install its buffered core', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { realms } = await import('./page/realms.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    let destination, lost = Promise.withResolvers(), early = false
+    globalThis.fetch = async path => new Response(new ReadableStream({ start(c) {
+      const away = path.includes('/realm/')
+      if (away) destination = c
+      if (away && early) { c.close(); return }
+      const frames = []
+      for (const kind of away ? [NOW, PLUGGED] : [NOW]) {
+        const data = kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
+        const h = Buffer.alloc(12)
+        h.writeUInt32LE(kind)
+        h.writeUInt32LE(data.length, 8)
+        frames.push(h, data)
+      }
+      c.enqueue(Buffer.concat(frames))
+    } }))
+    const far = link('/world'), origin = far.streamSignal
+    const calls = []
+    far.onerror = () => lost.resolve()
+    far.onplugged = m => calls.push(m.core)
+    const hill = '/realm/hill/world'
+    await far.ready(hill)
+    destination.close()
+    await lost.promise
+    const crossed = far.go(() => calls.push('leave'))
+    if (crossed) throw Error('promoted the disconnected destination')
+    const places = realms({ far, made: () => ({ sectors: 0 }), leave: () => calls.push('leave'),
+      came: () => calls.push('came'), place: () => calls.push('place'), look() {} })
+    // Disconnect between the caller's readiness check and promotion.
+    const ready = far.ready
+    lost = Promise.withResolvers()
+    far.ready = async at => {
+      const realm = await ready(at)
+      destination.close()
+      await lost.promise
+      return realm
+    }
+    const refused = await places.step('hill').then(() => false, () => true)
+    far.ready = ready
+    early = true
+    const rejected = await far.ready(hill).then(() => false, () => true)
+    const kept = far.base === '/world' && !origin.aborted && places.here === 'home'
+    early = false
+    await far.ready(hill)
+    const retry = far.go(() => calls.push('retry'))
+    console.log(JSON.stringify({ refused, rejected, kept, retry, calls }))
+  `)
+  assert.deepEqual(result, { refused: true, rejected: true, kept: true, retry: true, calls: ['retry','cc'] })
+})
+
 await check('D16: leaving and returning cannot publish the previous stream’s in-flight core', async () => {
   const result = runFreshWorkerProbe(`
     import { readFileSync } from 'node:fs'
@@ -1195,10 +1470,18 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
     const { plugins } = await import('./page/plugins.ts')
     const { open, memory } = await import('./page/bay.ts')
     let builds = ['aa'], reads = 0, installs = 0
-    const reports = [], loads = []
+    const reports = [], loads = [], winner = Promise.withResolvers()
     globalThis.fetch = async (path, init) => {
-      if (!init) return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
-      if (init.body) { reports.push(JSON.parse(init.body).receipt); return new Response() }
+      if (!init) {
+        if (path.endsWith('cc')) await new Promise(r => setTimeout(r, 310))
+        return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      }
+      if (init.body) {
+        const receipt = JSON.parse(init.body).receipt
+        reports.push(receipt)
+        if (receipt === 'cc') winner.resolve()
+        return new Response()
+      }
       return new Response(new ReadableStream({ start(c) {
         for (const core of [null, ...builds]) {
           const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
@@ -1225,14 +1508,15 @@ await check('D16: leaving and returning cannot publish the previous stream’s i
     far.go(() => {})
     await far.ready('/world')
     far.go(() => {})
-    resume.resolve(true)
     await new Promise(resolve => setImmediate(resolve))
     const stale = { reads, installs, reports: reports.length, released: (await memory()).page === main.memory.buffer.byteLength }
+    resume.resolve(true)
     builds = ['bb', 'cc']
     await far.ready('/realm/hill/world')
     await new Promise(resolve => setImmediate(resolve)) // both notifications are buffered before the crossing
     far.go(() => {})
-    await new Promise(resolve => setTimeout(resolve, 250))
+    const deadline = setTimeout(() => winner.reject(Error('no report from the winning core')), 5000)
+    try { await winner.promise } finally { clearTimeout(deadline) }
     console.log(JSON.stringify({ stale, loads, reports, installs }))
   `)
   assert.deepEqual(result, { stale: { reads: 0, installs: 0, reports: 0, released: true }, loads: ['aa', 'cc'], reports: ['cc'], installs: 1 })

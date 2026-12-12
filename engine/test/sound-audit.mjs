@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict'
 import { BUS, CEILING, SET, Synth } from '../page/sound/dsp.ts'
 import { compile } from '../page/sound/patch.ts'
+import { ENVIRONMENT_SFX } from '../page/sound/environment.ts'
 import { HIT, WORLD } from '../page/sound/kinds.ts'
 import { IMPACT_PATCHES, WEAPON_PATCHES } from '../page/sound/combat.ts'
 import { RADIO_PATCHES } from '../page/sound/radio.ts'
@@ -317,10 +318,10 @@ console.log('4. Footsteps (elevated/flying/landing), water plunge, sirens & paus
 // Elevated bridge footsteps (eye at y=600 above ground=0)
 postedWorklet.length = 0
 let underWater = false
-let worldSamples = 0
+let worldSamples = 0, lastStep, road = false
 const playBefore = v.play
 v.play = (patch, how) => {
-  if (how?.sampleOnly) worldSamples++
+  if (how?.sampleOnly) { worldSamples++; lastStep = patch }
   return playBefore(patch, how)
 }
 const sceneWorld = hearing(v, {
@@ -332,7 +333,8 @@ const sceneWorld = hearing(v, {
   bodies: () => 0,
   hour: () => 14,
   making: () => false,
-  kind: () => 7,
+  kind: (_x, y) => road ? (y <= 20 ? 6 : 0) : 7,
+  roadStep: (x, z, y) => y === 20 && z === 1.25 ? (x === 2.5 ? 1 : 2) : 0,
   afoot: () => walker.on,
 }, { music: false })
 const noteCount = () => postedWorklet.reduce((n, m) => n + (m.notes ? m.notes.length / 12 : 0), 0)
@@ -355,6 +357,15 @@ function bodyFrame(x, y, feet, dt = 0.008, draw = true, steps = Math.round(dt * 
   })
   if (draw) walker.frame(dt)
 }
+
+// A recessed cover can put a shoe inside the unrefined top cell.
+road = true
+sceneWorld.environment.feet({ at: [2.5, 20.45, 1.25], speed: 35, kind: 'step' })
+check(lastStep === ENVIRONMENT_SFX.stepMetal, 'iron contact on the recessed asphalt top selects metal')
+sceneWorld.environment.feet({ at: [4.5, 21, 1.25], speed: 40, kind: 'land' })
+check(lastStep === ENVIRONMENT_SFX.landWater, 'a landing in standing water on asphalt selects a splash')
+road = false
+worldSamples = 0
 
 // Orbiting camera with stationary feet must stay silent.
 walker.walk(true)

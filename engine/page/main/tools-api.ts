@@ -5,7 +5,7 @@ import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
-import { bootCoreURL, compileCore, dropped, open, STREAM } from '../bay.ts'
+import { bootCoreURL, compileCore, dropped, open, STREAM, untilCancelled, workerBuild, workerBuilds } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools, ToolName } from '../combat-tools.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../crash-field.ts'
@@ -28,7 +28,7 @@ import type { GlowPass } from '../glow.ts'
 import type { Hands, hands as handsFn } from '../hands.ts'
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../held.ts'
 import type { Hud } from '../hud.ts'
-import { isShooterWeaponName, loadExperimentalTools, weaponHasScope, type ZoomStage } from '../hud-shell.ts'
+import { loadExperimentalTools } from '../hud-shell.ts'
 import type { Input, Mode } from '../input.ts'
 import type { Kept } from '../kept.ts'
 import type { link as linkFn } from '../link.ts'
@@ -105,7 +105,7 @@ export interface ToolsApiDeps {
   readonly getPodiumActive: () => boolean
   readonly getAhead: () => readonly [number, number, number] | null
   readonly setRecoreState: (url: string, mod: WebAssembly.Module) => void
-  readonly getShadow: () => { postMessage(ask: unknown): void } | null
+  readonly getShadow: () => Worker | null
   readonly getShadowAge: () => number
   readonly getShadowCoreReverted: () => boolean
   readonly budgetTier: BudgetTier
@@ -255,10 +255,6 @@ export interface ToolsApiDeps {
   readonly getCleave: () => Cleave | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getTelemetry: () => Recorder | null
-  readonly getManualZoomStage: () => ZoomStage
-  readonly setManualZoomStage: (s: ZoomStage) => void
-  readonly getAdsZoom: () => boolean
-  readonly setAdsZoom: (v: boolean) => void
   readonly setWeaponEquipTool: (t: ToolName | null) => void
   readonly setWeaponHeldFor: (t: number) => void
   readonly setTimeKey: (v: boolean) => void
@@ -312,25 +308,48 @@ export interface ToolsApiController {
 export function createRecore(deps: Pick<ToolsApiDeps,
   'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
   'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
->, stream = STREAM) {
+>, stream = STREAM, manualTimeoutMs = 12_000) {
   const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
     setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
-  let latest = 0, installed = bootCoreURL
-  let wake: (() => void) | undefined
-  return async (url: string, onRetry?: () => void, signal?: AbortSignal) => {
-    signal?.throwIfAborted()
-    const began = performance.now(), request = ++latest
-    wake?.()
+  let latest: AbortController | undefined, manual: AbortController | undefined, installed = bootCoreURL
+  const superseded = () => new Error('Core reload superseded')
+  // A Studio attempt is provisional. A failed attempt leaves the realm's
+  // candidate and receipt intact. A later realm announcement owns both.
+  return async (url: string, onRetry?: () => void, streamSignal?: AbortSignal) => {
+    streamSignal?.throwIfAborted()
+    const request = new AbortController()
+    manual?.abort(superseded())
+    if (streamSignal) {
+      latest?.abort(superseded())
+      latest = request
+      manual = undefined
+    } else manual = request
+    // Wake a waiting realm only once the manual candidate has been released.
+    const timeout = streamSignal ? undefined : new AbortController()
+    const signal = AbortSignal.any([request.signal, streamSignal ?? timeout!.signal])
+    const deadline = timeout && setTimeout(() => timeout.abort(new Error('Studio core reload timed out')), manualTimeoutMs)
+    try {
+      return await install(url, request, signal, onRetry, !!streamSignal)
+    } finally {
+      clearTimeout(deadline)
+      if (latest === request) latest = undefined
+      if (manual === request) manual = undefined
+      request.abort()
+    }
+  }
+
+  async function install(url: string, request: AbortController, signal: AbortSignal, onRetry: (() => void) | undefined, realm: boolean) {
+    const began = performance.now()
     const checkCurrent = () => {
-      signal?.throwIfAborted()
-      if (request !== latest) throw new Error('Core reload superseded')
+      signal.throwIfAborted()
+      if (realm ? request !== latest : request !== manual) throw superseded()
     }
     // A matching join notification confirms boot without remaking the world.
     // Manual reloads and recovery from a failed worker still replace the core.
-    if (signal && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
-    const mod = await compileCore(url)
+    if (realm && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
+    const mod = await untilCancelled(compileCore(url), signal)
     checkCurrent()
-    const next = await open<Core>(url, { module: mod })
+    const next = await open<Core>(url, { module: mod, signal })
     try {
       checkCurrent()
       applyMainBudget(next)
@@ -344,9 +363,16 @@ export function createRecore(deps: Pick<ToolsApiDeps,
         let delay = 500
         for (;;) {
           const [bx, bz] = target()
-          const ready = await nearMain(next, bx, bz)
+          const ready = await untilCancelled(nearMain(next, bx, bz), signal)
           checkCurrent()
           if (ready) {
+            // Wait for a provisional replacement before publishing, then
+            // check the eye again in case the player moved in the meantime.
+            if (realm && manual) {
+              await untilCancelled(new Promise<void>(r => manual!.signal.addEventListener('abort', () => r(), { once: true })), signal)
+              checkCurrent()
+              continue
+            }
             // The previous core fielded any movement while these tiles loaded.
             const [x, z] = target()
             if (x === bx && z === bz) break
@@ -358,13 +384,11 @@ export function createRecore(deps: Pick<ToolsApiDeps,
             const timer = setTimeout(finish, delay)
             function finish() {
               clearTimeout(timer)
-              signal?.removeEventListener('abort', finish)
-              wake = undefined
+              signal.removeEventListener('abort', finish)
               resolve()
             }
-            wake = finish
-            signal?.addEventListener('abort', finish, { once: true })
-            if (signal?.aborted) finish()
+            signal.addEventListener('abort', finish, { once: true })
+            if (signal.aborted) finish()
           })
           checkCurrent()
           delay = Math.min(15_000, delay * 2)
@@ -380,6 +404,7 @@ export function createRecore(deps: Pick<ToolsApiDeps,
       throw err
     }
     // No await between the last ownership check and notifying all consumers.
+    if (!realm) latest?.abort(superseded())
     const prev = getInner()
     swapInner(next)
     dropped(prev)
@@ -432,7 +457,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     tempo, moving, fell, leaning, loose, getLyingCount, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
     getResetInProgress, blockIfShielded, mover, afterDissolve,
     getCombat, getCleave, getEars, getTelemetry,
-    getManualZoomStage, setManualZoomStage, getAdsZoom, setAdsZoom, setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
+    setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
@@ -495,28 +520,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     // 7. Experimental (opt-in)
     { name: 'Torch', use: () => ignite(4) },
   ]
-  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
+  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
     name: 'fighting',
     // Drawing or holstering mid-walk keeps W down (#1330). The trigger and zoom are let go by pickTool.
     keepHeld: true,
     pointerDown: () => { const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
     pointerUp: () => { const v = view(); getCombat()?.primary(v.eye, baseAimForward(), false); return true },
-    rightClick: () => {
-      const combat = getCombat()
-      const v = view()
-      const combatTel = combat?.telemetry()
-      const hasScope = combatTel?.hasScope ?? weaponHasScope(tools[tool]?.name)
-      combat?.secondary(v.eye, baseAimForward())
-      if (hasScope) {
-        if (combatTel?.zoomStage === undefined) {
-          setManualZoomStage(((getManualZoomStage() + 1) % 3) as ZoomStage)
-        }
-      } else if (isShooterWeaponName(tools[tool]?.name)) {
-        setAdsZoom(!getAdsZoom())
-      }
-      return true
-    },
+    rightDown: () => getCombat()?.setAim(true) ?? false,
+    rightUp: () => getCombat()?.setAim(false),
+    zoom: (direction) => getCombat()?.zoomBy(direction) ?? false,
+    rightClick: () => { getCombat()?.secondary(view().eye, baseAimForward()); return true },
     key: (code) => {
       const combat = getCombat()
       if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
@@ -532,8 +546,6 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
-    setManualZoomStage(0)
-    setAdsZoom(false)
     const name = tools[i]?.name ?? ''
     const cleave = getCleave()
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
@@ -1056,7 +1068,10 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   Object.assign(engineObj, { draws: pluginDraws })
   if (far) {
     const { plugins } = await import('../plugins.ts')
-    Object.assign(engineObj, { plugins: plugins(far, recore) })
+    Object.assign(engineObj, { plugins: plugins(far, recore, {
+      changes: workerBuilds,
+      read: () => ({ sectors: world.sectorBuild, shadow: workerBuild(deps.getShadow()) }),
+    }) })
   }
   // People (#218): which residents a rule of the world has taken off their rounds.
   Object.assign(engineObj, { takenOff })

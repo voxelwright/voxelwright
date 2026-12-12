@@ -27,7 +27,6 @@ const SHOP_RADIUS = 115 // m: storefront signs & sidewalk props
 const SHOP_KEEP_RADIUS = 133 // m: hysteresis exit radius so signs/props don't flicker at the boundary
 const PLAZA_RADIUS = 195 // m: town squares, pavilions, benches, market stalls & gathering crowds
 const PLAZA_KEEP_RADIUS = 215 // m: hysteresis exit radius for active plazas
-const SIGN_MAX = 64
 
 export interface RawShop {
   n: string
@@ -111,6 +110,7 @@ export interface NeighborhoodLand {
   memory?: WebAssembly.Memory
   bay_street_faces_local?(x: number, z: number): number
   bay_street_face_count?(): number
+  bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
   bay_street_revision?(): bigint
   ground_at(x: number, z: number): number
   feet_at(x: number, z: number): number
@@ -1281,7 +1281,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const revision = streetMemory ? o.land.bay_street_revision?.() : undefined
     if (!dirty && revision === lastStreetRevision) return
 
-    // 3. Collect prioritized signs (plaza title signs first, then nearest storefront fascia & blade signs up to 64!)
+    // 3. Fit only the prioritized signs the atlas can actually draw.
     const signCandidates: { spec: SignSpec; prio: number }[] = []
     for (const b of activePlazas.values()) {
       const d = Math.hypot(b.plaza.x - eyeXM, b.plaza.z - eyeZM)
@@ -1290,12 +1290,12 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     for (const b of activeShops.values()) {
       const d = Math.hypot(b.shop.x - eyeXM, b.shop.z - eyeZM)
       for (const spec of b.signs) {
-        // Prioritize fascia signs slightly over blade signs when near the 64-slot cap
+        // Prioritize fascia signs slightly over blade signs when near the atlas limit
         signCandidates.push({ spec: { ...spec, maxDistCells: SHOP_KEEP_RADIUS * M }, prio: d + (spec.kind === 'blade' ? 16 : 0) })
       }
     }
     signCandidates.sort((a, b) => a.prio - b.prio)
-    activeSignSpecs = signCandidates.slice(0, SIGN_MAX).map((c) => c.spec)
+    activeSignSpecs = signCandidates.slice(0, signsPass.capacity).map((c) => c.spec)
     // Retained signs still need the eye's local origin while the walls reload.
     const panels = STYLE_C ? shopJoinery(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, activeSignSpecs,
       streetMemory ? fittedDoors(nearShops.map(({ s }) => s)) : [], o.keepClear) : undefined

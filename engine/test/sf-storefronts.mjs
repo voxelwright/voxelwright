@@ -12,6 +12,7 @@ import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
 import { writeCoreEdits, writeWorldEdit } from '../page/wasm.ts'
+import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
 import { boxes } from '../page/edits.ts'
 import { arg, here } from './kit.mjs'
 
@@ -187,6 +188,31 @@ if (styleC) {
   const heights = []
   for (let i=0;i<panels.length;i+=20) if (panels[i+3] === -16) heights.push(Math.round(100*panels[i+18]))
   assert.deepEqual(heights, [456,1080], 'apron shader needs both physical heights')
+  for (const form of [10, 11]) {
+    example[RUN.form] = form
+    const at = distance => {
+      example[RUN.z] = distance
+      const { data } = localJoinery(source, 0, 0, [], [])
+      const materials = Array.from(data.filter((_, i) => i % 20 === 3))
+      assert.equal(materials.filter(m => m === -21).length, 2, 'each sash requires both casing returns')
+      return materials
+    }
+    assert.deepEqual(at(360), at(340), 'sash returns disappear at 35 m')
+  }
+
+  // A second sign blocks a proposed move down to the nearer fascia.
+  // Leave the ornament in place and allow a later band to use the name.
+  const two = new Float32Array(memory.buffer, 0, 2 * RUN_FLOATS)
+  two.set([0,100,0,60,0,1,4,1,0,0,39,0, 1,121,0,60,0,1,5,1,0,0,39,0])
+  const sign = { id: 'deli', title: 'Deli', kind: 'fascia', at: [0,160,4], normal: [0,0,1], hu: [10,0,0], hv: [0,2,0], style: {} }
+  const signs = [sign, { ...sign, id: 'other', kind: 'plaza', at: [0,135,4] }]
+  const { data: fitted, fascias } = localJoinery({ ...source, world_kind: () => 9, bay_street_face_count: () => 2 }, 0, 0, signs, [])
+  const bands = []
+  for (let i=0;i<fitted.length;i+=20) if (fitted[i+3] === -2) bands.push(i+19)
+  assert.deepEqual(bands.map(i => fitted[i]), [0,0], 'both bands keep ornaments before lettering arrives')
+  assert.equal(fascias.get('deli'), bands[1], 'only the second band holds the sign reservation')
+  assert.equal(signs[0].at[0], 1)
+
 }
 
 if (styleC) {
@@ -242,9 +268,15 @@ if (styleC) {
   const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(deli), room)
   const before = nearby([room])
   const revision = core.bay_street_revision()
+  nearby([room])
   assert.equal(core.bay_street_revision(), revision, 'a static street was invalidated')
   assert.ok(before.some(q => q[3] === -2), 'fascia missing before opening')
-  const edit = { ...shell, walkInShell: true }
+  const snapshot = await encodeWorldSnapshot({
+    look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [],
+    edits: [shell, { ...shell, walkInShell: true }],
+  })
+  const { edits: [ordinary, edit] } = await decodeWorldSnapshot(snapshot)
+  assert.ok(!ordinary.walkInShell && edit.walkInShell, 'only the opened room keeps its role after restore')
   writeWorldEdit(core, edit)
   assert.notEqual(core.bay_street_revision(), revision, 'opening a shop did not invalidate the street')
   const open = nearby([room])
@@ -258,6 +290,15 @@ if (styleC) {
   const hole = [px, px + 2, g + 33, g + 37, pz, pz + 2, 0]
   writeCoreEdits(core, boxes(new Int32Array(hole), [px, g + 33, pz, px + 2, g + 37, pz + 2]).words)
   assert.ok(nearby([room]).every(p => p[3] < -9), 'a walk-in fascia covers a cut in its backing')
+  core.world_forget()
+  // Two remote cuts share a bounding box that spans the whole deli.
+  const cx = Math.floor(run[0]), cz = Math.floor(run[2])
+  const distant = [cx - 120, cx + 120].flatMap(t => [t, t+1, g, g+1, cz, cz+1, 0])
+  writeCoreEdits(core, boxes(Int32Array.from(distant), [cx-120,g,cz,cx+121,g+1,cz+1]).words)
+  assert.deepEqual(nearby([]), closed, 'empty space between cuts stripped the deli')
+  core.world_forget()
+  writeCoreEdits(core, boxes(Int32Array.of(cx,cx+1,g-3,g-2,cz,cz+1,0), [cx,g-3,cz,cx+1,g-2,cz+1]).words)
+  assert.ok(nearby([]).every(p => p[3] < -9), 'the downhill shop panel survived a cut below grade')
   core.world_forget()
   // A small cut between the mounting points must expose the underlying cells.
   const a = Math.floor(run[0] + rx * 8 - run[RUN.nx] * 5), b = Math.floor(run[2] + rz * 8 - run[RUN.nz] * 5)
@@ -292,6 +333,13 @@ if (styleC) {
       if (data[i+3] === -material && Math.hypot(data[i]-px, data[i+2]-pz) < radius) hit.push(data.slice(i,i+20))
     }
     return hit
+  }
+  // At the skyline-street camera the far yellow shop and the shop
+  // opposite must still fit once every nearer sash gets its returns.
+  core.world_forget()
+  const columbus = shopJoinery(core, 521300, 663620, [], [])
+  for (const [ax, az] of [[522013, 663982], [521888, 664203]]) {
+    assert.equal(closePanels(columbus, 6, ax, az, 2).length, 1, 'window trim displaced a distant canopy')
   }
   // Three faces from the support to the crown, with narrower sashes
   // and unbroken painted posts between them on every storey.
@@ -362,6 +410,18 @@ if (styleC) {
   const art = closePanels(intact, 20, 522824, 667745, 5)
   assert.equal(art.length, 1, 'Grant party wall must carry one mural across the surveyed seams')
   assert.ok(art[0][16] > 300 && art[0][1]+art[0][9] < 521, 'bridge painting must span the wall below the coping')
+  const cutCell = (a, b, c) => {
+    const [x, y, z] = [a, b, c].map(Math.floor)
+    writeCoreEdits(grant, boxes(new Int32Array([x,x+1,y,y+1,z,z+1,0]), [x,y,z,x+1,y+1,z+1]).words)
+    const panels = grantPanels()
+    grant.world_forget()
+    return panels
+  }
+  const [mural] = art
+  for (const offset of [10, 0]) {
+    const after = cutCell(mural[0] + offset * mural[12], mural[1], mural[2] + offset * mural[14])
+    assert.equal(closePanels(after, 20, mural[0], mural[2], 5).length, offset ? 1 : 0, 'mural edit depth')
+  }
   console.log('Grant: continuous painted wall across three survey edges')
   // Cut the outer tip of an actual enamel blade and the back of its upper
   // fixing separately. The undamaged shop underneath must remain fitted.
@@ -373,8 +433,13 @@ if (styleC) {
   assert.equal(brackets.length, 2)
   const fasciaBelow = data => closePanels(data, 2, blade[0], blade[2], blade[16])
     .find(q => q[17] === blade[17])
-  assert.ok(fasciaBelow(intact))
-  for (const [q, end, rise] of [[blade, 0.99, 7.5], [brackets[1], -0.99, 0]]) {
+  const band = fasciaBelow(intact)
+  assert.ok(band)
+  const side = Math.sign((band[0]-blade[0])*blade[12] + (band[2]-blade[2])*blade[14]) || 1
+  const miss = cutCell(band[0] + 6.9*band[12] + side*0.33*blade[16]*blade[12], blade[1],
+    band[2] + 6.9*band[14] + side*0.33*blade[16]*blade[14])
+  assert.equal(fittings(miss).length, 2, 'an edit at the opposite pier removed the blade')
+  for (const [q, end, rise] of [[blade, 0, -9.25], [blade, 0.99, 7.5], [brackets[1], -0.99, 0]]) {
     const x = Math.floor(q[0]+end*q[4]), y = Math.floor(q[1]+rise), z = Math.floor(q[2]+end*q[6])
     writeCoreEdits(grant, boxes(new Int32Array([x,x+1,y,y+1,z,z+1,0]), [x,y,z,x+1,y+1,z+1]).words)
     const cut = grantPanels()

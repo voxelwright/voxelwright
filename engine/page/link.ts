@@ -151,9 +151,9 @@ export interface Link {
    * Leaves this world for the one made ready, at once: the old stream is hung up on, living things and people of
    * the old world are said to be gone (as the world would say it), `between` is called for the page to put away
    * what else it holds of the old world, and everything held of the other is said in order, as what was done before
-   * this page joined. False if none is ready.
+   * this page joined. False if the expected destination has no live, complete stream.
    */
-  go(between: () => void): boolean
+  go(between: () => void, expectedBase?: string): boolean
   /** Lets go of the world made ready: its stream is hung up on, so that a realm nobody is in can rest. */
   release(): void
   /** What the world made ready has said so far, in order: its asks as echoes and the core's words (for whoever shows that world before the page is in it). Empty when none is ready. */
@@ -379,18 +379,27 @@ export function link(base = '/world', via: Via | null = null): Link {
     return l
   }
   const framed = (kind: number, data: unknown): Held => (kind === ECHO ? { echo: data as Echo } : kind === HERE ? { here: data as Someone } : { words: (data as Uint32Array<ArrayBuffer>).slice(4) })
-  self.held = () => (next?.held ?? []).filter((h) => h.kind === ECHO || h.kind === LOG || h.kind === HERE).map((h) => framed(h.kind, h.data))
+  self.held = () => (next?.stop.signal.aborted ? [] : next?.held ?? []).filter((h) => h.kind === ECHO || h.kind === LOG || h.kind === HERE).map((h) => framed(h.kind, h.data))
   line = open(base)
   self.ready = (at) => {
     // Asked again for the one already held, it is the one held: nothing it has said since is lost.
-    if (next && !next.stop.signal.aborted && next.base === at && nextIs) return nextIs.then(() => next?.base === at ? next.realm : self.ready(at))
+    if (next && !next.stop.signal.aborted && next.base === at && nextIs) {
+      return next.whole ? Promise.resolve(next.realm) : nextIs
+    }
     next?.stop.abort()
-    return nextIs = new Promise((resolve) => { next = open(at, (l) => resolve(l.realm)) })
+    return nextIs = new Promise((resolve, reject) => {
+      const closed = () => reject(new Error('Destination stream closed before its history arrived'))
+      next = open(at, l => {
+        l.stop.signal.removeEventListener('abort', closed)
+        resolve(l.realm)
+      })
+      next.stop.signal.addEventListener('abort', closed, { once: true })
+    })
   }
   self.release = () => { next?.stop.abort(); next = null; nextIs = null }
-  self.go = (between) => {
+  self.go = (between, expectedBase) => {
     const to = next
-    if (!to?.whole || !to.held) return false
+    if (!to?.whole || !to.held || to.stop.signal.aborted || (expectedBase !== undefined && to.base !== expectedBase)) return false
     next = null; nextIs = null
     line.stop.abort()
     // What lives and who is there, of the world left behind, are gone from this page: said as the world says it.

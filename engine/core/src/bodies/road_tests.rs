@@ -95,6 +95,85 @@ fn a_cut_between_two_intact_contacts_removes_the_stud() {
 }
 
 #[test]
+fn lane_surfaces_have_distinct_wet_grip_and_wheel_paths() {
+    let _street = street(
+        0,
+        &[
+            [100, 100, 400, 100, 8],
+            [100, 150, 400, 150, 10],
+            [100, 200, 400, 200, 11],
+            [100, 250, 400, 250, 13 | 20 << 24],
+            [100, 300, 400, 300, 13 | 95 << 24],
+        ],
+    );
+    let mut bodies = Bodies::new();
+    let mut at = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.0, 0.0, [0.0; 2]);
+    let bus = at(137, 100);
+    let stop = at(137, 200);
+    let bike = at(137, 150);
+    assert!(bus.grip(1.0) > stop.grip(1.0) && bus.grip(1.0) < 1.0);
+    assert!(bike.grip(1.0) < at(152, 150).grip(1.0));
+    assert!(bus.lift() < stop.lift() && stop.lift() > 0.02);
+    let old = at(137, 258);
+    let new = at(137, 308);
+    assert!(old.grip(1.0) < new.grip(1.0) && old.grip(0.0) > old.grip(1.0));
+    assert!(old.lift() < at(137, 250).lift() && old.lift() < new.lift());
+}
+
+#[test]
+fn one_wheel_crosses_a_repair_and_an_inset_iron_cover() {
+    let lines = [[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]];
+    let drive = |cover: bool| {
+        let _street = street(0, if cover { &lines } else { &lines[..1] });
+        let mut bodies = Bodies::new();
+        let mut sample = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.5, 0.0, [0.0; 2]);
+        assert!(sample(145, 101).lift() > sample(154, 101).lift());
+        assert_eq!(sample(183, 101).lift() < -0.05, cover);
+        assert_eq!(sample(183, 117).lift(), 0.0);
+        let id = car(&mut bodies, [100, 22, 100]);
+        bodies.set_env(Some(0.0), 0.8);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        assert!(bodies.kick(id, [140.0, 0.0, 0.0]));
+        let mut hit = [false; 4];
+        let mut pulse = 0;
+        let mut vertical = [0.0; 125];
+        for speed in &mut vertical {
+            bodies.drive(id, 0.35, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            *speed = the(&bodies, id).vel[1];
+            for (i, foot) in the(&bodies, id)
+                .live
+                .as_ref()
+                .unwrap()
+                .feet
+                .iter()
+                .enumerate()
+            {
+                if foot.relief < -0.05 {
+                    hit[i] = true;
+                    assert!(foot.surf < 0.5);
+                }
+            }
+            for r in records(&bodies.out, LIVE) {
+                pulse = pulse.max((f32::from_bits(r[10]) * 3.0).round() as u32);
+            }
+        }
+        (vertical, hit, pulse)
+    };
+    let (plain, _, _) = drive(false);
+    let (covered, hit, pulse) = drive(true);
+    // Same wet drive and same repair. A recessed lid should move the
+    // chassis perceptibly, well below the kick of mounting a full kerb.
+    let peak = plain.into_iter().zip(covered).map(|(a, b)| (a - b).abs() * 0.1).fold(0.0f32, f32::max);
+    eprintln!("wet cover peak chassis velocity difference {peak:.4} m/s");
+    assert!((0.001..0.10).contains(&peak));
+    eprintln!("wet cover crossed by wheels {hit:?}, peak pulse {pulse}");
+    assert_eq!(hit, [true, false, true, false]);
+    assert!(pulse >= 2);
+}
+
+#[test]
 fn running_follows_the_grade() {
     // A 5% grade has alternating flat and rising samples. Keep its
     // extra bounce below 1 cm/s, including the survey's rounding.
@@ -143,7 +222,15 @@ fn braking_on_wet_paint_takes_longer() {
     let dry = stop(0.0, &[]);
     let wet = stop(1.0, &[]);
     let paint = stop(1.0, &[[0, 101, 999, 101, 1], [0, 117, 999, 117, 1]]);
-    eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet lines {paint:.2} m");
+    let bus = stop(1.0, &[[0, 109, 999, 109, 8]]);
+    let worn = stop(1.0, &[[0, 109, 999, 109, 13 | 31 << 24]]);
+    eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet transit {bus:.2} m, wet worn {worn:.2} m, wet lines {paint:.2} m");
+    // Simcade handling targets at 18 m/s. Keep each stop within one metre
+    // of its intended mark, even if grip on every surface drifts together.
+    for (surface, metres, target) in [("dry", dry, 13.0), ("wet", wet, 18.0), ("transit", bus, 21.0)] {
+        assert!((metres - target).abs() <= 1.0, "{surface} stop {metres:.2} m, expected {target} ± 1 m");
+    }
+    assert!(wet < bus && bus < paint && wet < worn);
     assert!(dry < wet && paint > 1.1 * wet);
 }
 
@@ -262,7 +349,7 @@ fn a_roof_shelters_pavement_until_removed() {
 #[test]
 fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
     // 36 km/h with a shallow 9 degree crossing. A small change in spring
-    // travel still needs to survive quantisation in the two LIVE bits.
+    // travel still needs to survive quantisation into thirds in LIVE.
     let _street = street(0, &[[100, 93, 300, 125, 1]]);
     let mut bodies = Bodies::new();
     let id = car(&mut bodies, [100, 22, 100]);

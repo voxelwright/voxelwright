@@ -1134,6 +1134,7 @@ impl Live {
             press: f32,
             base: f32,
             surf: f32,
+            water_drag: f32,
             base_most: f32,
             along: f32,
             drive: f32,
@@ -1148,7 +1149,7 @@ impl Live {
             r: [0.0; 3], at_long: [0.0; 3], at_lat: [0.0; 3],
             wheel: [1.0, 0.0, 0.0], across: [0.0, 0.0, 1.0],
             local_along: 0.0, local_lat: 0.0, pressed: 0.0, spring: 0.0, damp: 0.0, v_up: 0.0,
-            press: 0.0, base: 1.0, surf: 1.0, base_most: 0.0, along: 0.0, drive: 0.0,
+            press: 0.0, base: 1.0, surf: 1.0, water_drag: 0.0, base_most: 0.0, along: 0.0, drive: 0.0,
             want_long: 0.0, long_cap: 0.0, lat_cap: 0.0, steers: false, drives: false,
         };
         let mut wheels = [EMPTY_WHEEL; MAX_FEET];
@@ -1215,8 +1216,8 @@ impl Live {
                 if refine && foot.asphalt && far > 0.0 {
                     let q = sub(add(start, scale(down, far)), o.corner(cell));
                     (fx, fz) = (q[0], q[2]);
-                    surface = crate::bay::road::height(cell, fx, fz);
-                    if let Some(y) = surface { far = ((start[1] - y) / -down[1]).max(0.0); }
+                    surface = crate::bay::road::profile(cell, fx, fz);
+                    if let Some((y, _)) = surface { far = ((start[1] - y) / -down[1]).max(0.0); }
                 }
                 (far <= foot.reach).then_some((far, cell))
             });
@@ -1354,13 +1355,17 @@ impl Live {
             // A deeper pool costs more grip as speed rises. Explicit test/track
             // overrides still own the whole dry surface.
             let mut w_surf = if rolling { wet_surface_factor(w_base, wet, w_speed) } else { 1.0 };
-            if rolling && surface.is_some() && self.surface_grip <= 0.0 {
-                let pool = crate::bay::road::puddle(hit_cell, fx, fz, wet);
+            let mut water_drag = 0.0;
+            if let Some((_, runoff)) = surface && rolling && self.surface_grip <= 0.0 {
+                let pool = contact.pooling(hit_cell, fx, fz, wet, runoff);
                 let speed = (w_speed / 278.0).min(1.25);
                 // Use the existing per-corner damage, so a damaged tyre on
                 // wet paint can let go while its opposite number still holds.
                 let damage = 1.0 - self.wheel_health.get(idx).copied().unwrap_or(1.0);
                 let film = 1.0 - pool * wet * (0.05 + 0.29 * speed * speed);
+                // Water displaced by this wheel resists motion even when
+                // coasting, with no drag from standing water at rest.
+                water_drag = 0.019 * pool * wet * speed * speed;
                 w_surf *= contact.grip(wet) * film * (1.0 - damage * (0.18 + 0.24 * wet));
             }
             foot.surf = w_surf;
@@ -1383,6 +1388,7 @@ impl Live {
                     press,
                     base: w_base,
                     surf: w_surf,
+                    water_drag,
                     base_most: 0.0,
                     along: 0.0,
                     drive: 0.0,
@@ -1579,7 +1585,7 @@ impl Live {
                     let v_pred_abs = v_pred.abs();
                     // 1. Rolling resistance (Chalmers c_rr = 0.01) + off-road surface drag (gated on dry base grip,
                     //    never wet paved asphalt hydroplaning) + damaged front wheel alignment drag (#584).
-                    let j_rr = ROLL_RESIST * w.press * h;
+                    let j_rr = (ROLL_RESIST + w.water_drag) * w.press * h;
                     let j_dmg_drag = if rolling && w.steers && (w.foot_idx as usize) < 4 {
                         let dmg = (1.0 - self.wheel_health[w.foot_idx as usize]).clamp(0.0, 1.0);
                         dmg * 0.22 * w.press * h * pull_speed_scale

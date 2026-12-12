@@ -35,6 +35,12 @@ seconds and kilograms.
 
 ## Our ground truth
 
+- **Road contacts (#1418).** Only an intact asphalt column can support the surveyed road profile.
+  Test a coarse cut both before and after an independent fine edit, including a sector boundary.
+  In `living.rs`, pooled water reduces each wheel's grip and adds rolling resistance proportional
+  to squared speed relative to 278 cells/s. Use `bodies/road_tests.rs` to check braking and
+  suspension response. Visual road slabs stay out of the body solver.
+
 - **Vehicle crash faces.** `Bodies::meetings` uses the solved impulse to pick one impact per car per step, scaling
   loose-body hits by the car's actual velocity change at the struck point (so light debris never crushes a hull or
   shears a wheel) and gating normal upright road landings and driveable ramp entries under `BELLY_CRUSH_FROM` (120

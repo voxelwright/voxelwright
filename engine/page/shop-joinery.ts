@@ -10,7 +10,8 @@ import type { WalkInPlacement } from './walkin-interiors.ts'
 const paint = palette()
 export const RUN_FLOATS = 12
 export const RUN = { x: 0, ground: 1, z: 2, width: 3, nx: 4, nz: 5, seed: 6, canopy: 7, edited: 8, form: 9, height: 10, glass: 11 }
-export const MAX_PANELS = 5600
+// Keep complete sash returns and the far shops in dense blocks (640 KiB).
+export const MAX_PANELS = 8192
 
 // The same integer origin is used by Wasm, the sign instances and the view.
 // World positions are reconstructed only in JS doubles for layout queries.
@@ -18,6 +19,8 @@ export interface StreetPanels {
   originX: number
   originZ: number
   data: Float32Array<ArrayBuffer>
+  /** Sign ID to ornament flag word. The atlas decides when the name is ready. */
+  fascias?: ReadonlyMap<string, number>
 }
 
 export function shopJoinery(
@@ -48,7 +51,7 @@ export function shopJoinery(
   const distance = (i: number) => (originX + runs[i] - eyeX) ** 2 + (originZ + runs[i + 2] - eyeZ) ** 2
   order.sort((a, b) => distance(a) - distance(b))
   const panels: number[] = []
-  const used = new Set<string>()
+  const fascias = new Map<string, number>()
   for (const i of order) {
     if (panels.length > (MAX_PANELS - 40) * 20) break
     const x = originX + runs[i + RUN.x], y = runs[i + RUN.ground], z = originZ + runs[i + RUN.z], width = runs[i + RUN.width]
@@ -167,10 +170,8 @@ export function shopJoinery(
         face(11, 0, -0.42, height + 0.21, 0.84, frame)
         face(12, 0, -1.45, 0.02, 2.16, frame + 0.4)
         face(15, 0, height - 0.13, height + 0.96, 1.4, frame + 0.36)
-        if (distance(i) < 350 * 350) {
-          face(14, 0, -1.45, -1.45, 0.78, frame + 0.4, 1.38)
-          face(14, 0, height - 0.13, height - 0.13, 0.5, frame + 0.36, 0.9)
-        }
+        face(14, 0, -1.45, -1.45, 0.78, frame + 0.4, 1.38)
+        face(14, 0, height - 0.13, height - 0.13, 0.5, frame + 0.36, 0.9)
         for (const s of [-1, 1]) {
           panels.push(wallX(s * frame, 0), y + height * 0.5, wallZ(s * frame, 0),
             -21, nx * 0.85, 0, nz * 0.85, 1, 0, height * 0.5 + 0.3, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
@@ -189,14 +190,12 @@ export function shopJoinery(
         face(form, 0, -0.6, height + 0.75, 1.22, h + 0.3)
         face(12, 0, -1.45, 0.04, 2.15, h + 0.96)
         face(15, 0, height - 0.14, height + 1.54, 2.05, h + 1.0)
-        if (distance(i) < 350 * 350) {
-          face(14, 0, -1.45, -1.45, 0.94, h + 0.96, 1.22)
-          face(14, 0, height - 0.14, height - 0.14, 0.94, h + 1.00, 1.22)
-          // Return the two sides of the casing into the actual opening.
-          for (const s of [-1, 1]) {
-            panels.push(wallX(s * (h + 0.3), 0.51), y + height * 0.5, wallZ(s * (h + 0.3), 0.51),
-              -21, nx * 0.74, 0, nz * 0.74, 1, 0, height * 0.5 + 0.6, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
-          }
+        face(14, 0, -1.45, -1.45, 0.94, h + 0.96, 1.22)
+        face(14, 0, height - 0.14, height - 0.14, 0.94, h + 1.00, 1.22)
+        // Return the two sides of the casing into the actual opening.
+        for (const s of [-1, 1]) {
+          panels.push(wallX(s * (h + 0.3), 0.51), y + height * 0.5, wallZ(s * (h + 0.3), 0.51),
+            -21, nx * 0.74, 0, nz * 0.74, 1, 0, height * 0.5 + 0.6, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
         }
       }
       continue
@@ -215,21 +214,24 @@ export function shopJoinery(
     let slot = -1, cost = Infinity
     for (let j = 0; j < signs.length; j++) {
       const s = signs[j]
-      if (s.kind !== 'fascia' || used.has(s.id) || s.normal[0] * nx + s.normal[2] * nz < 0.95) continue
+      if (s.kind !== 'fascia' || fascias.has(s.id) || s.normal[0] * nx + s.normal[2] * nz < 0.95) continue
       const dx = s.at[0] - x, dz = s.at[2] - z
       const along = dx * rx + dz * rz, out = dx * nx + dz * nz
       if (Math.abs(along) > h || out < -14 || out > 24) continue
       const score = Math.abs(along) + Math.abs(out) * 0.4
       if (score < cost) { slot = j; cost = score }
     }
+    let reserved: string | undefined
     if (slot >= 0) {
       const s = signs[slot]
-      used.add(s.id)
       const half = Math.min(h - 2.3, Math.max(11, s.title.length * 1.2))
       const candidate: SignSpec = { ...s, at: [wallX(0, 4.3), y + 34.68, wallZ(0, 4.3)], normal: [nx, 0, nz],
         hu: [rx * half, 0, rz * half], hv: [0, 2.28, 0], style: { ...s.style, glow: true } }
       // Preserve a shared wall's existing sign allocation on crowded corners.
-      if (signFits(signs, slot, candidate)) signs[slot] = candidate
+      if (signFits(signs, slot, candidate)) {
+        signs[slot] = candidate
+        reserved = s.id
+      }
     }
     // Local coordinates are across, up and out from the wall in 10 cm cells.
     // The negative material number distinguishes joinery from atlas lettering.
@@ -237,10 +239,11 @@ export function shopJoinery(
       panels.push(wallX(u, d), y + v, wallZ(u, d), -material, rx * w, 0, rz * w, 1,
         nx * slope, height, nz * slope, 0)
       normal(height, slope, 830)
-      panels.push(width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, slot >= 0 ? 1 : 0)
+      panels.push(width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, 0)
     }
     if (!walkIn) quad(1, 0, 14, 1.3, h, 18) // window and panelled door, below grade at the downhill end
     const cap = 37.5
+    if (reserved !== undefined) fascias.set(reserved, panels.length + 19)
     quad(2, 0, (31 + cap) / 2, 3.1, h, (cap - 31) / 2)
     quad(3, 0, cap, 3.6, h, 0.51)
     if (!walkIn) for (const side of [-1, 1]) {
@@ -251,7 +254,7 @@ export function shopJoinery(
     }
     // Short double-sided enamel blade mounted above the awning. Leave room
     // for existing directory blades, and vary from block to block.
-    if (!(edited & 2) && canopy && (seed % 7 === 4 || seed % 13 === 6) && width >= 36 && !signs.some(s =>
+    if (canopy && (seed % 7 === 4 || seed % 13 === 6) && width >= 36 && !signs.some(s =>
       s.kind === 'blade' && Math.hypot(s.at[0] - x, s.at[2] - z) < width)) {
       // The bracket needs masonry from the bottom fixing to the top
       // fixing. Try both outer piers, then the spaces between sashes.
@@ -262,7 +265,8 @@ export function shopJoinery(
         const out = dx * nx + dz * nz
         return out > -11 && out < 15 && Math.abs(dx * rx + dz * rz - u) < runs[j + RUN.width] / 2 + 2.0
       }))
-      if (pier !== undefined) {
+      if (pier !== undefined && (!(edited & 2) ||
+          land.bay_street_blade_edited?.(i / RUN_FLOATS, pier, originX, originZ) === 0)) {
         const u = pier
         for (const v of [42, 55]) {
           panels.push(wallX(u, -1.65), y + v, wallZ(u, -1.65), -5, nx * 7.35, 0, nz * 7.35, 1,
@@ -288,5 +292,5 @@ export function shopJoinery(
     panels[i] -= originX
     panels[i + 2] -= originZ
   }
-  return { originX, originZ, data: new Float32Array(panels) }
+  return { originX, originZ, data: new Float32Array(panels), fascias }
 }

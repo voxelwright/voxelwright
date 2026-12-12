@@ -14,7 +14,26 @@ impl Ground {
                     for &index in indices {
                         if self.edit_roles[index as usize] == EditRole::WalkIn { continue; }
                         let (a, b) = self.boxes[index as usize];
-                        if (0..3).all(|i| a[i] <= hi[i] && b[i] > lo[i]) { return true; }
+                        if (0..3).any(|i| a[i] > hi[i] || b[i] <= lo[i]) { continue; }
+                        // The column index and union box only find candidates.
+                        // Empty space between rows in a stroke is not damage.
+                        let touches = |r: &Run, shift: u32| {
+                            r.x0 < r.x1 && (r.x0 >> shift) <= hi[0] && ((r.x1 - 1) >> shift) >= lo[0]
+                                && (lo[1]..=hi[1]).contains(&(r.y >> shift))
+                                && (lo[2]..=hi[2]).contains(&(r.z >> shift))
+                        };
+                        let hit = match &self.edits[index as usize] {
+                            Edit::Boxes(boxes) => boxes.iter().any(|r| {
+                                r.x0 < r.x1 && r.y0 < r.y1 && r.z0 < r.z1
+                                    && r.x0 <= hi[0] && r.x1 > lo[0] && r.y0 <= hi[1] && r.y1 > lo[1]
+                                    && r.z0 <= hi[2] && r.z1 > lo[2]
+                            }),
+                            Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().any(|r| touches(r, 0)),
+                            Edit::Fine(rows, shift) => rows.iter().any(|r| touches(r, (*shift).min(31))),
+                            // A blast's reach also depends on the material.
+                            Edit::Ball { .. } => true,
+                        };
+                        if hit { return true; }
                     }
                 }
             }
@@ -2189,5 +2208,24 @@ impl Ground {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn fitted_faces_ignore_gaps_in_compound_edits() {
+    let mut ground = Ground::new();
+    let valid = BoxRun { x0: 9, x1: 10, y0: 0, y1: 1, z0: 0, z1: 1, kind: 0 };
+    for empty in [BoxRun { x0: 0, x1: 0, ..valid }, BoxRun { x0: 0, x1: 1, y1: 0, ..valid },
+                      BoxRun { x0: 0, x1: 1, z1: 0, ..valid }] {
+        ground.push(Edit::Boxes(vec![empty, valid]), false, None);
+        assert!(!ground.edited_box([-1; 3], [1; 3]));
+        assert!(ground.edited_box([9, 0, 0], [9, 0, 0]));
+    }
+    for shift in [0, 2, 3] {
+        let rows = [-5, 5].map(|x| Run { x0: x << shift, x1: (x << shift) + 1, y: 0, z: 0, kind: 0 });
+        let edit = if shift == 0 { Edit::Runs(rows.to_vec()) } else { Edit::Fine(rows.to_vec(), shift) };
+        ground.push(edit, false, None);
+        assert!(!ground.edited_box([-4, 0, 0], [4, 0, 0]));
+        assert!(ground.edited_box([-5, 0, 0], [-5, 0, 0]));
     }
 }

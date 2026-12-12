@@ -22,20 +22,72 @@ pub struct StreetFace {
 
 impl StreetFace {
     pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
-        // Include the 13.8-cell valance and both canvas returns.
-        let reach = if self.form == 0.0 && self.canopy > 0.0 { 14.0 } else { 12.0 };
-        let apron = if self.form == 11.0 { (self.canopy as i32).max(9) } else { 1 };
-        // The portal cap projects 3.65 cells past each jamb and 2.55
-        // above the transom. edited_box includes the last touched cell.
-        let mut face = *self;
-        let cap = if self.form == 17.0 {
-            face.width += 2.0 * 3.65;
-            2.55
-        } else {
-            1.0
+        // Project the two ends separately. The rail's mitres extend along
+        // the street, whereas its projection extends perpendicular to it.
+        // Dimensions are in cells, matching the outer panels in shop-joinery.
+        let (left, right, below, above) = match self.form as i32 {
+            // The downhill return reaches -4. The cap ends at +38.01.
+            // The enamel blade starts in its own band at +39.
+            0 => (0.0, 0.0, 4.0, 38.01),
+            10 => (1.0, 1.0, 1.45, self.height + 1.54),
+            11 => (1.4, 1.4, self.canopy.max(8.3), self.height + 0.96),
+            13 | 19 => {
+                let depth = if self.form == 13.0 { 8.2 } else { 3.1 };
+                (self.canopy * depth + 0.16, self.glass * depth + 0.16, 0.7, self.height + 0.3)
+            }
+            17 => (3.65, 3.65, 0.0, self.height + 2.55),
+            24 => (self.canopy + 0.18, self.glass + 0.18, 0.0, self.height),
+            25 => (0.55, 0.55, 2.5, self.height + 1.2),
+            26 => {
+                let lip = 5.55 * (std::f32::consts::SQRT_2 - 1.0) + 0.1;
+                (if self.canopy < 0.0 { 4.25 } else { lip },
+                 if self.canopy > 0.0 { 4.25 } else { lip }, 0.0, self.height + 2.3)
+            }
+            _ => (0.0, 0.0, 0.0, self.height),
         };
-        let top = (self.ground + self.height + cap).floor() as i32;
-        face.bounds(x, z, reach, self.ground as i32 - apron, top)
+        let mut face = *self;
+        let shift = (right - left) * 0.5;
+        face.x += self.nz * shift;
+        face.z -= self.nx * shift;
+        face.width += left + right;
+        let reach = if self.form == 0.0 && self.canopy > 0.0 { 14.0 } else { 12.0 };
+        face.bounds(x, z, reach, (self.ground - below).floor() as i32,
+                    (self.ground + above).floor() as i32)
+    }
+
+    // Walk the columns crossed by the plane. Even a short diagonal strip's
+    // bounding box includes cells that miss the paint or bracket.
+    fn panel_hit(&self, ground: &crate::bodies::Ground, x: i32, z: i32,
+        a: (f32, f32), b: (f32, f32), low: f32, high: f32) -> bool {
+        let bottom = (self.ground + low).floor() as i32;
+        let top = (self.ground + high).floor() as i32;
+        let (mut u, mut v) = (a.0.floor() as i32, a.1.floor() as i32);
+        let (end_u, end_v) = (b.0.floor() as i32, b.1.floor() as i32);
+        if u == end_u || v == end_v {
+            return ground.edited_box(
+                [x + u.min(end_u), bottom, z + v.min(end_v)],
+                [x + u.max(end_u), top, z + v.max(end_v)]);
+        }
+        let du = (end_u - u).signum();
+        let dv = (end_v - v).signum();
+        let dx = (b.0 as f64 - a.0 as f64).abs();
+        let dz = (b.1 as f64 - a.1 as f64).abs();
+        loop {
+            if ground.edited_box([x + u, bottom, z + v], [x + u, top, z + v]) { return true; }
+            if u == end_u && v == end_v { return false; }
+            // Compare the two next boundary times without division. Advance
+            // both axes on a corner, including when walking backwards.
+            let tx = ((u + du.max(0)) as f64 - a.0 as f64).abs() * dz;
+            let tz = ((v + dv.max(0)) as f64 - a.1 as f64).abs() * dx;
+            let step_u = u != end_u && (v == end_v || tx <= tz);
+            let step_v = v != end_v && (u == end_u || tz <= tx);
+            if step_u { u += du; }
+            if step_v { v += dv; }
+        }
+    }
+
+    fn point(&self, along: f32, out: f32) -> (f32, f32) {
+        (self.x + self.nz * along + self.nx * out, self.z - self.nx * along + self.nz * out)
     }
 
     fn bounds(&self, x: i32, z: i32, reach: f32, bottom: i32, top: i32) -> ([i32; 3], [i32; 3]) {
@@ -60,6 +112,10 @@ thread_local! {
 }
 
 const RADIUS: i32 = 830;
+
+fn edge_eave(flags: i32, fallback: i32) -> i32 {
+    if flags & 128 != 0 { (flags >> 8) as i16 as i32 } else { fallback }
+}
 
 // Start at a substantial street edge, then look through the small returns
 // between bays for the next face on the same bearing. Never turn a corner.
@@ -198,7 +254,16 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 {
                     continue;
                 }
-                if b.eave_med > b.base && b.eave_med < g + 40 {
+                // A section can span several surveyed edges. The lowest
+                // overlapping eave limits its head, even on a corner lot.
+                let along = |v: [i32; 3]| ((v[0] - a[0]) as f32 * dx + (v[1] - a[1]) as f32 * dz) / len;
+                let left = k as f32 * width;
+                if faces.windows(2).any(|pair| {
+                    let (u, v) = (along(pair[0]), along(pair[1]));
+                    let eave = edge_eave(pair[0][2], b.eave_med);
+                    u.min(v) < left + width && u.max(v) > left
+                        && eave > b.base && eave < g + 40
+                }) {
                     continue;
                 }
                 let mut clear = covered;
@@ -294,6 +359,11 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                 for row in out.iter_mut() {
                     let (low, high) = row.edit_bounds(x, z);
                     row.edited = bodies.ground.edited_box(low, high) as u8 as f32;
+                    if row.edited != 0.0 && row.form == 20.0 {
+                        let end = row.width * 0.5;
+                        row.edited = row.panel_hit(&bodies.ground, x, z, row.point(-end, 1.45),
+                            row.point(end, 1.45), 0.0, row.height) as u8 as f32;
+                    }
                     if row.edited == 0.0 && row.form == 0.0 && row.canopy > 0.0 {
                         // The page chooses a free pier across this run. The blade
                         // projects 14.5 cells and its fixings reach 9 cells inside.
@@ -310,6 +380,21 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     })
 }
 
+/// Only the page knows which pier was free. Refine a sign-band hit
+/// against that blade and both brackets on the current borrowed face.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_street_blade_edited(index: usize, pier: f32, x: i32, z: i32) -> u32 {
+    RUNS.with_borrow(|rows| {
+        let Some(row) = rows.get(index) else { return 1 };
+        let at = |d| row.point(pier, d);
+        crate::INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| {
+            row.panel_hit(&b.ground, x, z, at(5.5), at(14.5), 39.0, 58.0)
+                || [42.0, 55.0].into_iter().any(|y|
+                    row.panel_hit(&b.ground, x, z, at(-9.0), at(5.7), y - 0.45, y + 0.45))
+        }) as u32)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_street_face_count() -> usize {
     RUNS.with_borrow(Vec::len)
@@ -320,15 +405,30 @@ pub extern "C" fn bay_street_face_count() -> usize {
 fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
     use super::{Probe, bay_window_layout, frontage, projected_module, stoop_spec, window_glass};
     const RANGE: f32 = 720.0;
-    let mut first = b.first;
-    for edge in b.first..b.first + b.count {
-        let ring_start = first;
-        let a = pack.verts[edge];
-        let last = a[2] & 4 != 0 || edge + 1 == b.first + b.count;
-        let c = pack.verts[if last { first } else { edge + 1 }];
-        if last {
-            first = edge + 1;
+    let mut ring_start = b.first;
+    let mut ring_end = b.first;
+    let mut cut = b.first;
+    let mut painted_until = b.first;
+    for step in b.first..b.first + b.count {
+        if step == ring_end {
+            ring_start = step;
+            let rest = &pack.verts[step..b.first + b.count];
+            ring_end = step + rest.iter().position(|v| v[2] & 4 != 0).map_or(rest.len(), |k| k + 1);
+            let ring = &pack.verts[step..ring_end];
+            // Start at a change of use, or an extreme corner on an all-party
+            // ring. Keep physical edge indices for sash seeds and mitres.
+            cut = step + ring.iter().position(|v| v[2] & 131 != 128).unwrap_or_else(|| {
+                (0..ring.len()).min_by_key(|&k| (ring[k][0], ring[k][1])).unwrap()
+            });
         }
+        let edge_at = |s: usize| {
+            let index = cut + (s - ring_start);
+            if index < ring_end { index } else { index - (ring_end - ring_start) }
+        };
+        let edge = edge_at(step);
+        let a = pack.verts[edge];
+        let last = edge + 1 == ring_end;
+        let c = pack.verts[edge_at(step + 1)];
         let long = pack.edge_len[edge];
         // Windowless party walls above the neighbouring roofs can carry
         // painted masonry, but never substitute another row of fake openings.
@@ -356,11 +456,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if facing < -35.0 || facing > RANGE {
             continue;
         }
-        let eave = if a[2] & 128 != 0 {
-            (a[2] >> 8) as i16 as i32
-        } else {
-            b.eave_med
-        };
+        let eave = edge_eave(a[2], b.eave_med);
         let top = eave - b.base;
         if top < 39 || top > (if party { 450 } else { 260 }) || b.storey < 20 || b.module < 10 {
             continue;
@@ -382,32 +478,15 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if party {
             // A measured parapet can split one uninterrupted wall into short
             // chords. Choose one continuous, nearly coplanar run for the paint.
-            if top < 190
-                || long < 80.0
-                || edge > ring_start
-                    && pack.verts[edge - 1][2] & 131 == 128
-                    && pack.edge_len[edge - 1] > 70.0
-                    && {
-                        let v = pack.verts[edge - 1];
-                        ((a[0] - v[0]) as f32 * dx + (a[1] - v[1]) as f32 * dz)
-                            > 0.995 * pack.edge_len[edge - 1]
-                    }
-            {
+            if top < 190 || long < 80.0 || step < painted_until {
                 continue;
             }
             let mut end = c;
             let mut span = long;
-            let mut prev = edge;
-            while prev + 1 < b.first + b.count
-                && pack.verts[prev][2] & 4 == 0
-                && end[2] & 131 == 128
-            {
+            let mut prev = step;
+            while prev + 1 < ring_end && end[2] & 131 == 128 {
                 let j = prev + 1;
-                let next = if end[2] & 4 != 0 || j + 1 == b.first + b.count {
-                    pack.verts[ring_start]
-                } else {
-                    pack.verts[j + 1]
-                };
+                let next = pack.verts[edge_at(j + 1)];
                 let u = (next[0] - a[0]) as f32;
                 let v = (next[1] - a[1]) as f32;
                 let extent = u * dx + v * dz;
@@ -423,6 +502,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 prev = j;
             }
             if span >= 220.0 || (span >= 132.0 && b.seed % 4 == 0) {
+                painted_until = prev + 1;
                 let height = (span * 0.45).min(98.0);
                 let (x, z) = at(span * 0.5);
                 out.push(StreetFace {
@@ -474,13 +554,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 if edge > ring_start {
                     edge - 1
                 } else {
-                    let Some(offset) = pack.verts[edge..b.first + b.count]
-                        .iter()
-                        .position(|v| v[2] & 4 != 0)
-                    else {
-                        return 0.0;
-                    };
-                    edge + offset
+                    ring_end - 1
                 }
             } else if last {
                 ring_start
@@ -772,5 +846,54 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagonal_paint_checks_only_the_columns_it_crosses() {
+        let mut ground = crate::bodies::Ground::new();
+        let cell = |x, z| crate::Edit::Boxes(vec![crate::scratch::BoxRun {
+            x0: x, x1: x + 1, y0: 101, y1: 102, z0: z, z1: z + 1, kind: 0,
+        }]);
+        let wall = StreetFace {
+            x: 0.0, z: 0.0, nx: 0.0, nz: 1.0, width: 40.0, ground: 100.0,
+            height: 39.0, canopy: 0.0, glass: 0.0, form: 20.0, seed: 6.0, edited: 0.0,
+        };
+        let (a, b) = ((0.25, 0.5), (2.25, 2.5));
+        ground.push(cell(1, 0), false, None);
+        for (start, end) in [(a, b), (b, a)] {
+            assert!(!wall.panel_hit(&ground, 0, 0, start, end, 0.0, 39.0));
+        }
+        ground.push(cell(0, 1), false, None);
+        for (start, end) in [(a, b), (b, a)] {
+            assert!(wall.panel_hit(&ground, 0, 0, start, end, 0.0, 39.0));
+        }
+    }
+
+    #[test]
+    fn bounds_cover_both_ends_of_fitted_panels() {
+        let face = StreetFace {
+            x: 0.0, z: 0.0, nx: 0.0, nz: 1.0, width: 40.0, ground: 100.0,
+            height: 39.0, canopy: 1.0, glass: 0.0, form: 0.0, seed: 6.0, edited: 0.0,
+        };
+        // The end and height of each piece as drawn by shop-joinery.
+        for (form, height, u, y, z) in [
+            (0, 39, 0, -4, 1), (25, 24, 0, -3, 1), (25, 24, 20, 25, 2),
+            (13, 7, -29, 7, 8), (19, 2, -24, 2, 3), (24, 9, -22, 8, 1),
+            (11, 18, 21, -9, 3), (10, 18, -21, 19, 2), (17, 30, 23, 32, 6),
+            (26, 65, 24, 1, -1), (26, 65, -23, 67, 5),
+        ] {
+            let panel = StreetFace { form: form as f32, height: height as f32,
+                canopy: if form == 11 { 8.0 } else { 1.0 }, ..face };
+            let (lo, hi) = panel.edit_bounds(0, 0);
+            let cell = [u, y + 100, z];
+            assert!((0..3).all(|axis| (lo[axis]..=hi[axis]).contains(&cell[axis])),
+                "form {form} misses {cell:?} in {lo:?}..{hi:?}");
+        }
+        assert_eq!(face.edit_bounds(0, 0).1[1], 138, "the blade starts at +39");
     }
 }

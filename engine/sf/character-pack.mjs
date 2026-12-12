@@ -14,7 +14,7 @@
 //   - Auto-discovers exports in `~/.local/share/just-add-z/exports` (`--latest` or Studio one-click import)
 //
 // Usage:
-//   node engine/sf/character-pack.mjs <file.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--crease 0] [--ship]
+//   node engine/sf/character-pack.mjs <file.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--base-tex 2048] [--face 0] [--crease 0] [--ship]
 //   node engine/sf/character-pack.mjs --latest [--name slug] [--tris 16000]
 //   node engine/sf/character-pack.mjs --list
 
@@ -507,7 +507,7 @@ function hasMagick() {
   return hasMagickCache
 }
 
-function optimizeImages(images, materials, maxTexSize, warnings) {
+function optimizeImages(images, materials, maxTexSize, baseTexSize, warnings) {
   if (!maxTexSize || maxTexSize <= 0 || !images.length) return images
   if (!hasMagick()) {
     const msg = `ImageMagick ("magick") not found — skipped downscaling ${images.length} texture(s) to ${maxTexSize}px; packed textures may be oversized`
@@ -515,12 +515,14 @@ function optimizeImages(images, materials, maxTexSize, warnings) {
     warnings.push(msg)
     return images
   }
+  const baseImageIndices = new Set(materials.map((m) => m.baseColorImage))
   const normalImageIndices = new Set(materials.map((m) => m.normalImage).filter((i) => i >= 0))
   const scratch = mkdtempSync(join(tmpdir(), 'vw-chr-tex-'))
   try {
     return images.map((img, i) => {
       if (!img.bytes.byteLength) return img
       const isNormal = normalImageIndices.has(i)
+      const side = baseImageIndices.has(i) && !isNormal ? baseTexSize : maxTexSize
       const inExt = img.mimeType === 'image/jpeg' ? '.jpg' : img.mimeType === 'image/webp' ? '.webp' : '.png'
       const outExt = isNormal ? '.png' : '.webp'
       const outMime = isNormal ? 'image/png' : 'image/webp'
@@ -529,7 +531,7 @@ function optimizeImages(images, materials, maxTexSize, warnings) {
       writeFileSync(inPath, img.bytes)
       const args = [
         inPath,
-        '-resize', `${maxTexSize}x${maxTexSize}>`,
+        '-resize', `${side}x${side}>`,
         ...(isNormal ? ['-strip', 'PNG24:' + outPath] : ['-strip', '-quality', '90', outPath]),
       ]
       const res = spawnSync('magick', args, { stdio: 'ignore' })
@@ -554,6 +556,7 @@ export async function importCharacterGlb({
   targetTris = 16000,
   heightM = DEFAULT_CHARACTER_HEIGHT_CELLS / 10,
   maxTexSize = 1024,
+  baseTexSize,
   faceOffsetDeg = 0,
   keepRootMotion = false,
   facetCreaseDeg = DEFAULT_FACET_CREASE_DEG,
@@ -564,6 +567,7 @@ export async function importCharacterGlb({
   targetTris = Math.round(finiteNum(targetTris, 16000, 0, 500000))
   heightM = finiteNum(heightM, DEFAULT_CHARACTER_HEIGHT_CELLS / 10, 0.2, 20)
   maxTexSize = Math.round(finiteNum(maxTexSize, 1024, 0, 4096))
+  baseTexSize = Math.round(finiteNum(baseTexSize, maxTexSize, 1, 4096))
   faceOffsetDeg = finiteNum(faceOffsetDeg, 0, -360, 360)
   facetCreaseDeg = finiteNum(facetCreaseDeg, DEFAULT_FACET_CREASE_DEG, 0, 180)
   keepNormalMaps ??= facetCreaseDeg <= 0
@@ -674,7 +678,7 @@ export async function importCharacterGlb({
       return { ...m, normalImage: keptImages.length - 1 }
     })
   }
-  const images = optimizeImages(keptImages, materials, maxTexSize, warnings)
+  const images = optimizeImages(keptImages, materials, maxTexSize, baseTexSize, warnings)
 
   const asset = {
     ...parsed,
@@ -747,7 +751,8 @@ async function main() {
   if (has('--help') || has('-h')) {
     console.log([
       'Usage:',
-      '  npm --prefix engine run character -- <model.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--face 0] [--crease 0] [--ship]',
+      '  npm --prefix engine run character -- <model.glb> [--name slug] [--tris 16000] [--height 1.76] [--tex 1024] [--base-tex 2048] [--face 0] [--crease 0] [--ship]',
+      '    --base-tex  separate colour texture cap, e.g. 2048 for the player (defaults to --tex)',
       '    --crease  facet crease in degrees, e.g. 20: hard normals at sharper edges and the source\'s shading baked into a normal map (default 0: smooth, keeps the source\'s normal maps)',
       '  npm --prefix engine run character -- --latest [--name slug] [--tris 16000]',
       '  npm --prefix engine run character -- --list',
@@ -786,7 +791,7 @@ async function main() {
   const resolved = resolve(inputPath)
   if (!existsSync(resolved)) throw new Error(`file not found: ${resolved}`)
 
-  const parseCliNum = (flag, fallback) => {
+  const arg = (flag, fallback) => {
     const raw = opt(flag, undefined)
     if (raw === undefined) return fallback
     const n = Number(raw)
@@ -797,12 +802,13 @@ async function main() {
     glbPath: resolved,
     name: opt('--name', undefined),
     outDir: has('--ship') ? SHIPPED_CHARACTERS_DIR : resolve(opt('--out-dir', LOCAL_CHARACTERS_DIR)),
-    targetTris: parseCliNum('--tris', 16000),
-    heightM: parseCliNum('--height', 1.76),
-    maxTexSize: parseCliNum('--tex', 1024),
-    faceOffsetDeg: parseCliNum('--face', 0),
+    targetTris: arg('--tris', 16000),
+    heightM: arg('--height', 1.76),
+    maxTexSize: arg('--tex', 1024),
+    baseTexSize: arg('--base-tex', undefined),
+    faceOffsetDeg: arg('--face', 0),
     keepRootMotion: has('--keep-root-motion'),
-    facetCreaseDeg: parseCliNum('--crease', DEFAULT_FACET_CREASE_DEG),
+    facetCreaseDeg: arg('--crease', DEFAULT_FACET_CREASE_DEG),
   })
 
   console.log(

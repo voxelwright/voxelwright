@@ -91,7 +91,8 @@ try {
   const again = await until('the page retries lost confirmations', async () => {
     if (attempts !== 3) return
     const status = await w.send('/core/look', { method: 'POST' })
-    if (status.pages?.[0]?.applied === 1) return status
+    const page = status.pages?.[0]
+    if (page?.applied === 1 && page.workers?.sectors[r.core] === 1 && page.workers.shadow[r.core] === 1) return status
   })
   check(attempts === 3 && await page.evaluate(() => globalThis.installs) === 1,
     'a lost POST and a 503 take three confirmation attempts but only one installation')
@@ -101,11 +102,20 @@ try {
   const reports = again.pages?.[0]
   check(reports?.core === r.core && reports.applied === 1 && reports.unconfirmed === 1,
     'a page confirms the build separately from the world and a silent reader')
+  check(reports.workers.sectors[r.core] === 1 && reports.workers.shadow[r.core] === 1 && reports.workers.sectors.unknown === 1,
+    'the sector and foot workers independently acknowledged the new build')
   const receipt = w.said.find(m => m.core === r.core)?.receipt
   const report = state => w.post('core', { receipt, state })
   await report('retrying')
   check((await w.send('/core/look', { method: 'POST' })).pages?.[0]?.retrying === 1, 'a page waiting for tiles is reported separately')
   await report('applied')
+  const workerReport = (sequence, sectors) => w.post('core', { receipt, state: 'applied', sequence, sectors, shadow: r.core })
+  await workerReport(2, initial)
+  await workerReport(1, r.core)
+  const recovered = (await w.send('/core/look', { method: 'POST' })).pages[0]
+  check(recovered.applied === 2 && recovered.workers.sectors[initial] === 1 && recovered.workers.shadow[r.core] === 2,
+    'a worker rollback is visible independently of page dispatch and survives an out-of-order reply')
+  check((await workerReport(3, 'invalid')).refused === 400, 'unknown worker build values are refused')
   check((await report('retrying')).refused === 409, 'a late progress report cannot undo a completed reload')
 
   // Edits asked for while a swap is under way: none may miss the new core. Thirty are sent with the look, not after

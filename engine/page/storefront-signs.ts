@@ -9,8 +9,8 @@ import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
-import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
-import { AIR, FOG, GLOBALS, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { DYNAMIC_SHADOW_WGSL, dynamicShadowBindings, SKY_IRRADIANCE_WGSL, SURFACE_SKY_SH_WGSL, SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
+import { AIR, FOG, GLOBALS, LIGHT, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { signPainter, SLOT_H, SLOT_W, type SignPainter } from './sign-paint.ts'
 
 export interface SignStyle {
@@ -44,6 +44,7 @@ export interface SignSpec {
 }
 
 export interface StorefrontSigns {
+  readonly capacity: number
   /** Updates the active set of visible nearby signs (reuses cached atlas slots, zero per-frame repainting for unchanged ids). */
   sync(specs: readonly SignSpec[], panels?: StreetPanels): void
   /** Uploads sign uniforms before a render pass begins; returns true when at least one sign will draw. */
@@ -89,6 +90,12 @@ ${SHADE_EXTRA_WGSL}
 @group(0) @binding(6) var skyAerialTex: texture_3d<f32>;
 @group(0) @binding(7) var skyClampSampler: sampler;
 @group(0) @binding(8) var sunMap: texture_2d_array<f32>;
+@group(0) @binding(9) var<uniform> skySh: array<vec4f, 9>;
+${LIGHT}
+${SKY_IRRADIANCE_WGSL}
+${SURFACE_SKY_SH_WGSL}
+${DYNAMIC_SHADOW_WGSL}
+${dynamicShadowBindings(0, 10)}
 ${sunlitText(false)}
 ${NOISE}
 ${AIR}
@@ -96,13 +103,25 @@ ${FOG}
 ${SKY_AERIAL_WGSL}
 ${SURFACE_AIR_WGSL}
 
-fn streetColour(in: Out, sun: f32) -> vec3f {
+fn streetColour(in: Out, sun: vec3f) -> vec3f {
   let ndc = in.curClip.xy / in.curClip.w;
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let rd = normalize(ray);
   let dist = length(ray) * in.curClip.w * u.fineScale;
   let uv = ndc * vec2f(0.5,-0.5) + 0.5;
-  var col = surfaceAir(shopFinish(in, sun), hazeColour(rd), rd, dist, uv);
+  let n = normalize(in.norm);
+  skyShIrr = surfaceSkySH(n);
+  // Use the paint for the same dark-surface lift as the wall. Glazed
+  // displays and neon handle their own emission in shopFinish.
+  nightAlbedo = select(0.65, dot(in.uvRect.yzw, vec3f(0.2126,0.7152,0.0722)), in.glow == -26.0);
+  let ndv = abs(dot(n, rd));
+  var fill = ambientLight(n, ndv, u.sun, u.direct).irrad;
+  // Thin canvas also transmits diffuse light from its other side.
+  if (in.glow <= -6.0 && in.glow >= -8.0) {
+    skyShIrr = surfaceSkySH(-n);
+    fill += 0.85 * ambientLight(-n, ndv, u.sun, u.direct).irrad;
+  }
+  var col = surfaceAir(shopFinish(in, sun, fill), hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
   return col;
@@ -211,12 +230,21 @@ fn evalFs(in: Out) -> vec4f {
     if (behind > in.pos.w * 1.004) { discard; }
   }
   var ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
-  ${atmosphere ? `if (ndl > 0.0 && u.direct > 0.0 && (g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
-    let visibility = sunlit(g.eye + in.receiver, in.norm, 0u);
-    // A negative result means no level has drawn the tile yet.
+  ${atmosphere ? `// Only the march can trace a shadow ray through the world. In this
+  // mode leave its voxel surface visible. Atlas lettering is independent.
+  let shadows = (g.flags & ${SHADOWS}u) != 0u;
+  if (in.glow < 0.0 && shadows && g.sunMaps == 0u) { discard; }
+  if (ndl > 0.0 && shadows && g.sunMaps != 0u) {
+    let receiver = g.eye + in.receiver;
+    var visibility = sunlit(receiver, in.norm, 0u);
+    // When no tile is ready, only the underlying march can trace the blocker.
+    if (visibility < 0.0 && in.glow < 0.0) { discard; }
+    if (visibility > 0.001 && shadeExtra.atmoInfo.z > 0.5) {
+      visibility = min(visibility, sampleDynamicSunShadow(receiver + shadeExtra.anchorInfo.xyz, in.norm));
+    }
     if (visibility >= 0.0) { ndl *= visibility; }
   }` : ''}
-  ${STYLE_C ? `if (in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour' : 'shopFinish'}(in, u.direct * ndl), 1.0); }` : ''}
+  ${STYLE_C ? `if (in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour(in, g.lightSun.rgb * ndl)' : 'shopFinish(in, vec3f(u.direct * ndl), vec3f(0.32 + 0.43 * u.day))'}, 1.0); }` : ''}
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
   let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
@@ -242,7 +270,7 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 
 @fragment fn fs_vel(in: Out) -> SignVelOut {
   let col = evalFs(in);
-  ${STYLE_C ? 'if (parallaxDisplay) { return SignVelOut(col, vec2f(2.0)); }' : ''}
+  ${STYLE_C ? 'if (rejectPaneHistory) { return SignVelOut(col, vec2f(2.0)); }' : ''}
   if (u.hasPrevCam < 0.5) { return SignVelOut(col, vec2f(0.0)); }
   if (in.curClip.w <= 1e-4 || in.prevClip.w <= 1e-4) { return SignVelOut(col, vec2f(2.0, 2.0)); }
   let curNdc = in.curClip.xy / in.curClip.w;
@@ -256,7 +284,7 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'aerialView' | 'direct' | 'fineScale' | 'sun'> },
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'skySh' | 'aerialView' | 'direct' | 'fineScale' | 'sun' | 'dynShadowSource'> },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -278,6 +306,10 @@ export async function createStorefrontSigns(
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' as const } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
         { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'unfilterable-float' as const } },
+        { binding: 9, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 10, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+        { binding: 11, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'depth' as const } },
+        { binding: 12, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'comparison' as const } },
       ] : []),
     ],
   })
@@ -349,12 +381,12 @@ export async function createStorefrontSigns(
   }
   const none = nothing.createView()
 
-  let bound: { faced: GPUTextureView; aerial?: GPUTextureView; group: GPUBindGroup } | null = null
+  let bound: { faced: GPUTextureView; aerial?: GPUTextureView; skySh?: GPUBuffer; dyn?: ReturnType<Marcher['dynShadowSource']>; group: GPUBindGroup } | null = null
   const bindFor = (faced: GPUTextureView) => {
-    const aerial = march?.aerialView
-    if (!bound || bound.faced !== faced || bound.aerial !== aerial) {
+    const aerial = march?.aerialView, skySh = march?.skySh, dyn = march?.dynShadowSource()
+    if (!bound || bound.faced !== faced || bound.aerial !== aerial || bound.skySh !== skySh || bound.dyn !== dyn) {
       bound = {
-        faced, aerial,
+        faced, aerial, skySh, dyn,
         group: device.createBindGroup({
           layout: bgl,
           entries: [
@@ -362,12 +394,16 @@ export async function createStorefrontSigns(
             { binding: 1, resource: atlasView },
             { binding: 2, resource: sampler },
             { binding: 3, resource: faced },
-            ...(march && aerial ? [
+            ...(march && aerial && dyn ? [
               { binding: 4, resource: { buffer: march.globals } },
               { binding: 5, resource: { buffer: march.shadeExtra } },
               { binding: 6, resource: aerial },
               { binding: 7, resource: sampler },
               { binding: 8, resource: march.sun.all },
+              { binding: 9, resource: { buffer: march.skySh } },
+              { binding: 10, resource: { buffer: dyn.uniform } },
+              { binding: 11, resource: dyn.view },
+              { binding: 12, resource: dyn.sampler },
             ] : []),
           ],
         }),
@@ -408,6 +444,7 @@ export async function createStorefrontSigns(
     up: [0, 1, 0] as readonly [number, number, number],
     tanHalf: 1,
   }
+  let panels: StreetPanels | undefined
   let panelCount = 0
   let signCount = 0
   let activeCount = 0
@@ -444,6 +481,13 @@ export async function createStorefrontSigns(
         if (slotAsked[slot]) continue
         if (paintedNow < paintBudget) { ask(slot, spec); paintedNow++ } else pending = true
         continue
+      }
+      // The atlas upload succeeded and this instance will be drawn.
+      // Patch one float rather than uploading the block of panels again.
+      const word = panels?.fascias?.get(spec.id)
+      if (panels && word !== undefined && panels.data[word] !== 1) {
+        panels.data[word] = 1
+        device.queue.writeBuffer(instances, word * 4, panels.data, word, 1)
       }
       const col = slot % COLS
       const row = Math.floor(slot / COLS)
@@ -486,6 +530,7 @@ export async function createStorefrontSigns(
   }
 
   const self: StorefrontSigns = {
+    capacity: maxSigns,
     get count() {
       return signCount
     },
@@ -497,6 +542,7 @@ export async function createStorefrontSigns(
       currentSpecs = []
       hasPendingPaints = false
       paintedThisFrame = 0
+      panels = undefined
       panelCount = 0
       signCount = 0
       activeCount = 0
@@ -517,7 +563,7 @@ export async function createStorefrontSigns(
       originX = joinery?.originX ?? 0
       originZ = joinery?.originZ ?? 0
       panelCount = (joinery?.data.length ?? 0) / FLOATS_PER_INST
-      if (joinery?.data.length) device.queue.writeBuffer(instances, 0, joinery.data)
+      panels = joinery
       const capped = specs.length > maxSigns ? specs.slice(0, maxSigns) : specs
       wanted.clear()
       for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)
@@ -538,6 +584,13 @@ export async function createStorefrontSigns(
         slotOwner[slot] = spec.id
         slotOf.set(spec.id, slot)
         freeSlot(slot)
+      }
+      if (joinery?.data.length) {
+        for (const [id, word] of joinery.fascias ?? []) {
+          const slot = slotOf.get(id)
+          joinery.data[word] = slot !== undefined && slotPainted[slot] ? 1 : 0
+        }
+        device.queue.writeBuffer(instances, 0, joinery.data)
       }
       currentSpecs = capped
       // Share MAX_PAINTS_PER_FRAME across `sync()` and `prepare()` so entering a dense retail street stays budgeted.

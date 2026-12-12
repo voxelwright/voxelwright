@@ -1,8 +1,50 @@
+import type { Core } from './main/types.ts'
+import type { Marcher } from './march.ts'
+import { wasmView } from './wasm.ts'
+
 // The branch that refines a real L0 asphalt hit (#1406). The voxel traversal
 // still owns visibility, cuts, walls and material. The spline supplies depth
 // and slope before GTAO, paint, depth testing, motion vectors and reflections.
+export const ROAD_STRIDE = 100 // 10 m in survey cells
 export const ROAD_SIDE = 128
 export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
+export const FINISH_SIDE = 320
+export const ROAD_BUFFER_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
+
+type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words'>
+
+/** Publish usable heights even when relief could not fit. Only that negative
+ * flag needs another try at rest. A zero flag means the street is complete. */
+export function roadFieldUpdater() {
+  let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
+  let due = Infinity, delay = 500
+  return (core: SurveyCore, march: Pick<Marcher, 'roadField'>, eyeX: number, eyeZ: number, now: number, active: boolean) => {
+    if (!core.bay_road_field || !core.bay_road_epoch) {
+      // A live rollback must not render the previous core's survey.
+      if (memory) march.roadField(new Float32Array(ROAD_WORDS).fill(-32768))
+      memory = undefined
+      return
+    }
+    if (!active) return
+    const current = core.bay_road_epoch()
+    const changed = epoch !== current || memory !== core.memory || Math.abs(eyeX - x) > ROAD_STRIDE || Math.abs(eyeZ - z) > ROAD_STRIDE
+    if (!changed && now < due) return
+    if (changed) delay = 500
+    x = Math.floor(eyeX)
+    z = Math.floor(eyeZ)
+    epoch = current
+    memory = core.memory
+    const ptr = core.bay_road_field(x, z)
+    const words = core.bay_road_field_words?.() ?? ROAD_WORDS
+    const knots = wasmView(Float32Array, memory, ptr, words)
+    march.roadField(knots)
+    due = Infinity
+    if (knots[ROAD_WORDS] < 0) {
+      due = now + delay
+      delay = Math.min(15000, delay * 2)
+    }
+  }
+}
 
 export const ROAD_SURFACE = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> roadField: array<f32>;
@@ -15,6 +57,37 @@ fn roadWeight(a: f32) -> vec3f {
 }
 fn roadD(a: f32) -> vec3f { return vec3f(a - 0.5, -2.0*a, a + 0.5); }
 
+// A quarter-metre grid centred on the same survey. Rust samples the same
+// patch, iron and wheel-path profiles as the contact solver. The packed
+// integers are exact in f32, including signed relief and water retention.
+fn roadFinishSample(k: i32) -> vec2f {
+  let code = i32(roadField[k]);
+  return vec2f(f32((code << 24u) >> 24u), f32((code << 14u) >> 22u)) * 0.001;
+}
+fn roadFinishRow(k: i32, wx: vec3f, dx: vec3f) -> vec3f {
+  let a = roadFinishSample(k - 1);
+  let b = roadFinishSample(k);
+  let c = roadFinishSample(k + 1);
+  return vec3f(a * wx.x + b * wx.y + c * wx.z, dot(vec3f(a.x,b.x,c.x), dx));
+}
+fn roadFinish(p: vec2f, distance: f32) -> vec4f {
+  if (distance >= 280.0 || arrayLength(&roadField) <= ${ROAD_WORDS}u || roadField[${ROAD_WORDS}] != ${FINISH_SIDE}.0) { return vec4f(0.0); }
+  let uv = (p - vec2f(240.0)) * 0.4;
+  let ij = vec2i(floor(uv + 0.5));
+  if (any(ij < vec2i(1)) || any(ij >= vec2i(${FINISH_SIDE - 1}))) { return vec4f(0.0); }
+  let f = uv - vec2f(ij);
+  let k = ${ROAD_WORDS + 1} + ij.x + ij.y * ${FINISH_SIDE};
+  let wx = roadWeight(f.x);
+  let dx = roadD(f.x);
+  let a = roadFinishRow(k - ${FINISH_SIDE}, wx, dx);
+  let b = roadFinishRow(k, wx, dx);
+  let c = roadFinishRow(k + ${FINISH_SIDE}, wx, dx);
+  let wz = roadWeight(f.y);
+  let value = a * wz.x + b * wz.y + c * wz.z;
+  let dz = dot(vec3f(a.x,b.x,c.x),roadD(f.y));
+  return vec4f(value.xy, value.z * 0.4, dz * 0.4) * (1.0 - smoothstep(200.0,280.0,distance));
+}
+
 // Rounded bilinear survey top, reusing the same neighbourhood when the
 // correction crosses a column (at most three cells from the ray hit).
 fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32 {
@@ -25,11 +98,11 @@ fn roadOriginal(column: vec2i, grid: vec2i, a: vec3f, b: vec3f, c: vec3f) -> i32
   return i32(floor(raw + 0.5001)) - 1;
 }
 
-// Returns t and a pair of slopes. Pack 2 x 11 bits into an exactly representable
+// Returns t, a pair of slopes and a local bias for pooling. Pack 2 x 11 bits into an exactly representable
 // positive float in the otherwise unused pane slot of an opaque hit. A negative
 // value tags exposed asphalt below the survey so paint never lines a pothole.
-fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
-  var out = vec2f(t, 0.0);
+fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
+  var out = vec3f(t, 0.0, 0.0);
   // The octree and ray use finest cells. The field, grade and projection
   // limits use the survey's 10 cm cells, including at negative coordinates.
   let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
@@ -50,7 +123,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
       let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
       let original = roadOriginal(cell.xz, grid, a, b, c);
       if (cell.y < original) {
-        return vec2f(t, select(0.0, -1.0, cell.y >= original - 7));
+        return vec3f(t, select(0.0, -1.0, cell.y >= original - 7), 0.0);
       }
       // Only after checking the live column, use the filtered metre
       // survey for both derivatives and the surface intersection.
@@ -64,8 +137,10 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
       let rows = vec3f(dot(lo, wx), dot(mid, wx), dot(hi, wx));
       let h = dot(rows, wz);
       let dx = roadD(f.x);
-      let slope = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
-      let error = h - (p.y - g.sea / ROAD_UNIT);
+      let grade = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
+      let detail = roadFinish(vec2f(delta) + p.xz, t / ROAD_UNIT);
+      let slope = grade + detail.zw;
+      let error = h + detail.x - (p.y - g.sea / ROAD_UNIT);
       // Only the narrow height interval occupied by the original wearing
       // course. No fill across empty space, retaining walls or other decks.
       // Match the solver's one-cell tolerance against the original top.
@@ -73,7 +148,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
       let course = cell.y == original || (cell.y == original + 1 && (kind & 64u) != 0u);
       let toward = dot(slope, rd.xz) - rd.y;
       let distance = error / max(toward, 0.035);
-      if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
+      if (course && abs(h - f32(original + 1)) <= 1.0 && abs(error - detail.x) <= 1.0 && toward > 0.035 && dot(slope,slope) < 0.26) {
         let fade = (1.0 - smoothstep(360.0, 480.0, t / ROAD_UNIT)) * smoothstep(0.035, 0.09, toward);
         let corrected = max(0.0, t - ROAD_UNIT * fade * clamp(distance, -3.0, 3.0));
         // A grazing ray can hit an intact lip then shift into a hole. Check
@@ -82,10 +157,12 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec2f {
         if (any(columnXZ != cell.xz)) {
           let y = roadOriginal(columnXZ, grid, a, b, c);
           let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
-          if ((live & 15u) != 6u) { return vec2f(t, -1.0); }
+          if ((live & 15u) != 6u) { return vec3f(t, -1.0, 0.0); }
         }
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
-        out = vec2f(corrected, f32(1u + grad.x + (grad.y << 11u)));
+        let grade2 = dot(grade,grade);
+        let retention = detail.y - 0.24 * grade2 / (0.0036 + grade2);
+        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), retention * fade);
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }

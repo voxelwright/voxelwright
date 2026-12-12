@@ -130,23 +130,59 @@ pub fn marks_room(bytes: usize) -> *mut u8 {
 /// Takes the marks in the room (`room`): little-endian words, `MARK`, how many covered squares and how many segments,
 /// then the squares (x0, z0, x1, z1) and the segments (x0, z0, x1, z1, style). Returns the segments, or -1.
 pub fn marks() -> i32 {
-    let bytes = ROOM.with_borrow_mut(std::mem::take);
-    if bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return -1; }
+    load_marks(false)
+}
+
+#[derive(Debug, PartialEq)]
+enum MarkError {
+    Invalid,
+    Memory,
+    Budget,
+}
+
+impl From<std::collections::TryReserveError> for MarkError {
+    fn from(_: std::collections::TryReserveError) -> Self { Self::Memory }
+}
+
+pub fn load_marks(surface_only: bool) -> i32 {
+    match decode_marks(ROOM.with_borrow_mut(std::mem::take), surface_only) {
+        Ok(n) => n,
+        // Retain the original bay_marks ABI for legacy workers.
+        Err(MarkError::Memory) if surface_only => -2,
+        Err(MarkError::Budget) if surface_only => {
+            // Do not retain a previous graph's relief on a live replacement.
+            MARKS.with_borrow_mut(|held| held.lines = road::Lines::default());
+            bump_gen();
+            -3
+        }
+        Err(_) => -1,
+    }
+}
+
+fn decode_marks(bytes: Vec<u8>, surface_only: bool) -> Result<i32, MarkError> {
+    use MarkError::Invalid;
+    if bytes.len() < 12 || bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return Err(Invalid); }
     let mut w = Vec::new();
-    if w.try_reserve_exact(bytes.len() / 4).is_err() { return -1; }
+    w.try_reserve_exact(bytes.len() / 4)?;
     w.extend(bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
     std::mem::drop(bytes);
-    if w.len() < 3 || w[0] != 0x4b52_414d { return -1; }
-    let (Ok(nc), Ok(ns)) = (usize::try_from(w[1]), usize::try_from(w[2])) else { return -1; };
-    let Some(end) = nc.checked_mul(4).and_then(|n| n.checked_add(3)) else { return -1; };
-    if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return -1; }
+    if w[0] != 0x4b52_414d { return Err(Invalid); }
+    let nc = usize::try_from(w[1]).map_err(|_| Invalid)?;
+    let ns = usize::try_from(w[2]).map_err(|_| Invalid)?;
+    let end = nc.checked_mul(4).and_then(|n| n.checked_add(3)).ok_or(Invalid)?;
+    if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return Err(Invalid); }
     let mut covers = Vec::new();
-    if covers.try_reserve_exact(nc).is_err() { return -1; }
+    covers.try_reserve_exact(nc)?;
     covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
-    let Some(lines) = road::Lines::read(&w[end..]) else { return -1; };
-    MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
+    let lines = road::Lines::index(&w[end..], surface_only)?;
+    MARKS.with_borrow_mut(|held| {
+        // The page already has the coverage from marks-squares.bin. A
+        // compact profile packet must not discard it.
+        if !surface_only || !covers.is_empty() { held.covers = covers; }
+        held.lines = lines;
+    });
     bump_gen();
-    ns as i32
+    Ok(ns as i32)
 }
 
 /// Whether the graph's marks are drawn at a column: then the bake's paint and rails are not.
@@ -1683,7 +1719,21 @@ fn include_frontage_bounds(p: &mut Pack) {
         // height. A shorter, higher eave still projects into the next block.
         let edge = p.verts[b.first..b.first + b.count].iter().filter(|v| v[2] & 130 == 130)
             .map(|v| (v[2] >> 8) as i16).max().unwrap_or(eave);
-        let cap = edge.max(p.roofs.get(i).map_or(eave, |roof| roof.max_h.max(eave)));
+        let mut cap = edge.max(p.roofs.get(i).map_or(eave, |roof| roof.max_h.max(eave)));
+        // Unmeasured edges use top() or eave_near(). The farthest sample
+        // is hypot(6, 12) cells from the wall, plus one interpolation cell.
+        if p.tw > 0 && p.tstep > 0 && p.verts[b.first..b.first + b.count].iter().any(|v| v[2] & 130 == 2) {
+            let pad = 14 + p.tstep;
+            let sample = |v: i32| (v.div_euclid(p.tstep)).clamp(0, p.tw - 1) as usize;
+            let x0 = sample(b.low[0] - pad - p.tx0);
+            let x1 = sample(b.high[0] + pad - p.tx0);
+            for z in sample(b.low[1] - pad - p.tz0)..=sample(b.high[1] + pad - p.tz0) {
+                let row = z * p.tw as usize;
+                for &height in &p.top[row+x0..=row+x1] {
+                    cap = cap.max(height);
+                }
+            }
+        }
         for bz in block(b.low[1] - p.gz0 - OUT)..=block(b.high[1] - p.gz0 + OUT) {
             for bx in block(b.low[0] - p.gx0 - OUT)..=block(b.high[0] - p.gx0 + OUT) {
                 let k = (bz * p.bw + bx) as usize;
@@ -7986,10 +8036,8 @@ struct OwnedColumn {
     ground: Kind,
     kerb: i32,
     curb: Option<CurbCarve>,
-    /// In cells of 20 cm and more, a street's (road's or pavement's) true top at the column's middle, in 10 cm cells,
-    /// and how it rises a 10 cm cell along x and along z: the plane its top cell is graded to (`coarse_grade_rows`,
-    /// #1114). None elsewhere and at 10 cm (`road_top4`).
-    graded: Option<[f32; 3]>,
+    /// L1 keeps the heights of the four corresponding L0 columns, in 5 cm units.
+    graded: Option<[i32; 4]>,
     what: OwnedWhat,
     fixtures: Vec<FixtureSpan>,
     heroes: [Option<(Hero, f32, f32)>; 2],
@@ -8188,6 +8236,24 @@ fn apply_steep_slope(p: &Pack, x: i32, z: i32, class: u8, kerb_sdf: Option<f32>,
     }
 }
 
+// Constrain the four edges of the footprint, sharing each correction
+// between both samples. A one-sided clamp shifts a survey jump into the
+// next cell. Ordinary grades keep all four measured heights.
+fn grade_samples([nw, n, w, c]: [f32; 4]) -> [f32; 4] {
+    let limit = |a: f32, b: f32| {
+        let d = b - a;
+        let shift = (d - d.clamp(-0.4, 0.4)) * 0.5;
+        (a + shift, b - shift)
+    };
+    let (nw, n) = limit(nw, n);
+    let (w, se) = limit(w, c);
+    let (nw, w) = limit(nw, w);
+    let (n, se) = limit(n, se);
+    // Never move the footprint out of its supported vertical band.
+    let offset = (se - c).clamp(-0.4, 0.4) - (se - c);
+    [nw + offset, n + offset, w + offset, se + offset]
+}
+
 fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], marks: &[[i32; 4]], kerbs: &[KerbEval], bridges_slice: &[BridgeSegEval], piers_slice: &[BridgePier], near_motorway: bool, x: i32, z: i32, size: i32, least: i32) -> OwnedColumn {
     let (heroes, hero_n) = heroes_from_slice(heroes_slice, x, z, size);
     let half = if size == 1 { 0.5 } else { size as f32 * 0.5 };
@@ -8302,12 +8368,13 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     // crowns, palms, and building eaves (`What::Crown`, `What::Palm`, `What::By`), keeping the 10 cm kerb height at L1.
     let graded = (size > 1 && size <= GRADED_MOST && tread.is_none() && matches!(class & 7, ROAD | PAVEMENT) && !p.steps(x, z, class)
         && !matches!(what, OwnedWhat::In(.., false) | OwnedWhat::Mass(..))).then(|| {
-        let h = size / 2;
-        let (gx, gz) = ((p.ground_height(x + h, z) - p.ground_height(x - h, z)) / size as f32, (p.ground_height(x, z + h) - p.ground_height(x, z - h)) / size as f32);
-        // The bare earth's own slope across a cell, so a step of lidar in it is no plane: a street is never steeper than 40%.
-        let (gx, gz) = (gx.clamp(-0.4, 0.4), gz.clamp(-0.4, 0.4));
-        let kerb_add = if size <= 2 { kerb as f32 } else { 0.0 };
-        [ground_height + 1.0 + kerb_add, gx, gz]
+        // L0 samples at integer coordinates. Evaluating a tangent plane at
+        // subcell centres shifts that survey by half a cell and can reverse
+        // a small rise at a knot. Match the four L0 footprints instead.
+        // Keep the existing slope limit at abrupt lidar discontinuities.
+        let height = |h: f32| ((h + 1.0 + kerb as f32) * 2.0).round() as i32;
+        grade_samples([p.ground_height(x - 1, z - 1), p.ground_height(x, z - 1),
+            p.ground_height(x - 1, z), ground_height]).map(height)
     });
     let curb = if ramped && !bridges.has_deck() {
         let base_top4 = ((ground_height + 1.0) * 4.0).round() as i32;
@@ -11120,6 +11187,7 @@ pub fn span(sx: i32, sz: i32, lod: u32) -> (i32, i32) {
 }
 
 /// At eye level, carry the interpolated grade of the ground (a road's, a pavement's, a bank's) into its top 10 cm cell.
+#[cfg(test)]
 fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
     let Some(top4) = c.road_top4 else { return };
     let y = top4.div_euclid(4);
@@ -11152,13 +11220,190 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 /// smoothly (0 stalls), while turning on L2 (40 cm) adds +2.3 s boot and a reproducible 167 ms chase stall at 5.5 s (#1114).
 const GRADED_MOST: i32 = 2;
 
-/// In cells of `size` (20 to 80 cm), grade a street's top cell to its true top (`graded`: the top at the column's
-/// middle and its rise along x and z), each quarter of it each way to its own height in quarters of the cell (5 to
-/// 20 cm), as `grade_rows` does a 10 cm column: a coarse cell is what its middle is, so a graded street's top snaps to
-/// whole cells and is drawn as terraces a cell high (#1114). The cells at and round its true top are filled from the
-/// ground's kind or carved to air, only where they are that ground or air: never into a trunk, a step or a landmark.
+/// The two layers below a raised kerb and the headroom above a carved
+/// surface. Keep the *last* material written, so a repair can restore support
+/// and a later blast tests the repair's material. Untouched planes cost nothing.
+#[derive(Default)]
+pub struct EditBoundary {
+    deeper: Vec<Kind>,
+    below: Vec<Kind>,
+    above: Vec<Kind>,
+    // Explicit air can suppress an otherwise invisible, still-pending cap.
+    // Authored fine strokes own their cells even if their kind did not change.
+    authored: Vec<u64>,
+    // A raised surface occupies air in the coarse pass. Keep only the
+    // parameters needed to test surviving slabs without allocating them.
+    blasts: Vec<([i64; 3], i64, u32)>,
+}
+
+impl EditBoundary {
+    pub const fn new() -> Self {
+        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), blasts: Vec::new() }
+    }
+
+    fn owns(&self, i: usize) -> bool {
+        self.authored.get(i / SIDE).is_some_and(|bits| (bits >> (i % SIDE)) & 1 != 0)
+    }
+
+    fn claim(&mut self, i: usize, width: usize, owned: bool) {
+        if self.authored.is_empty() {
+            if !owned { return; }
+            self.authored.resize(SIDE * SIDE, 0);
+        }
+        let mask = (u64::MAX >> (SIDE - width)) << (i % SIDE);
+        let row = &mut self.authored[i / SIDE];
+        if owned { *row |= mask; } else { *row &= !mask; }
+    }
+
+    pub fn coarse_stroke(&mut self, s: &mut Scratch, runs: &[Run], shift: u32) {
+        debug_assert_eq!(s.lod, 1);
+        s.fine_runs_with(runs, shift, |x0, x1, y, z, kind| self.write(x0, x1, y, z, kind, true));
+    }
+
+    #[inline]
+    pub(crate) fn below_kind(&self, cx: usize, cz: usize) -> Option<Kind> {
+        self.below.get(cz * SIDE + cx).copied().filter(|&kind| kind != FINE)
+    }
+
+    #[inline]
+    fn below_cut(&self, cx: usize, cz: usize) -> bool {
+        self.below_kind(cx, cz) == Some(0)
+    }
+
+    #[inline]
+    fn lost_base(&self, cx: usize, cz: usize, ground: Kind) -> bool {
+        self.deeper.get(cz * SIDE + cx).is_some_and(|&v| v != FINE && v != ground)
+    }
+
+    #[inline]
+    pub fn above_filled(&self, cx: usize, cz: usize) -> bool {
+        self.above.get(cz * SIDE + cx).is_some_and(|&v| v != 0 && v != FINE)
+    }
+
+    // The bare FINE flag denotes an untouched neighbour. Only the owner of
+    // a committed stroke can supply a mixed (material | FINE) cell.
+    pub fn committed_neighbour(&mut self, x: usize, y: i64, z: usize, kind: Kind) {
+        self.write_plane(x, x + 1, y, z, kind);
+    }
+
+    fn write(&mut self, x0: usize, x1: usize, y: i64, z: usize, kind: Kind, stroke: bool) {
+        if (0..SIDE as i64).contains(&y) {
+            self.claim(at(x0, y as usize, z), x1 - x0, stroke || crate::scratch::plain(kind) == 0);
+        } else {
+            self.write_plane(x0, x1, y, z, crate::scratch::plain(kind));
+        }
+    }
+
+    fn write_plane(&mut self, x0: usize, x1: usize, y: i64, z: usize, kind: Kind) {
+        let plane = match y {
+            -2 => &mut self.deeper,
+            -1 => &mut self.below,
+            y if y == SIDE as i64 => &mut self.above,
+            _ => return,
+        };
+        if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
+        plane[z * SIDE + x0..z * SIDE + x1].fill(kind);
+    }
+
+    pub fn boxes(&mut self, s: &mut Scratch, boxes: &[crate::scratch::BoxRun]) {
+        s.boxes_with::<true>(boxes, |x0, x1, y, z, kind| self.write(x0, x1, y, z, kind, false));
+    }
+
+    #[inline]
+    pub fn mark_run(&mut self, low: [i32; 3], lod: u32, r: &Run) {
+        if r.x0 >= r.x1 { return; }
+        let side = SIDE as i64;
+        let y = (r.y as i64 >> lod) - low[1] as i64;
+        let z = (r.z as i64 >> lod) - low[2] as i64;
+        if z < 0 || z >= side || y < -2 || y > side { return; }
+        let x0 = ((r.x0 as i64 >> lod) - low[0] as i64).max(0);
+        let x1 = (((r.x1 as i64 - 1) >> lod) + 1 - low[0] as i64).min(side);
+        if x0 < x1 { self.write(x0 as usize, x1 as usize, y, z as usize, r.kind, false); }
+    }
+
+    #[inline]
+    fn cap_hit(&self, x: i32, y: i32, z: i32, kind: Kind) -> bool {
+        let pos = [x as i64, y as i64, z as i64];
+        self.blasts.iter().any(|&(centre, r, seed)| crate::scratch::blown(pos, kind, centre, r, seed))
+    }
+
+    fn original_neighbour(oc: &OwnedColumn, packs: &[Pack], x: i32, y: i32, z: i32, size: i32) -> Kind {
+        let mut c = oc.as_column(packs);
+        c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
+        kind_at(&c, x, y, z, size)
+    }
+
+    // Visit only the three neighbouring planes. Use the same centre, distance
+    // and material-dependent ragged edge as Scratch::blast.
+    pub fn mark_ball(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32, kind: Kind, seed: u32) {
+        if radius < 0 || (kind == 0 && radius == 0) { return; }
+        let bb = crate::scratch::BlastBounds::new(centre, radius, seed);
+        if kind == 0 { self.blasts.push((bb.centre, bb.r, seed)); }
+        let reach = if kind == 0 { bb.max_reach } else { radius as i64 };
+        let limit = reach.saturating_mul(reach);
+        let size = 1 << lod;
+        let half = (size / 2) as i64;
+        let span = |axis: usize| {
+            let start = ((bb.centre[axis] - reach) >> lod) - low[axis] as i64;
+            let end = ((bb.centre[axis] + reach) >> lod) + 1 - low[axis] as i64;
+            start.clamp(0, SIDE as i64) as usize..end.clamp(0, SIDE as i64) as usize
+        };
+        let mid = |axis: usize, i: i64| ((low[axis] as i64 + i) << lod) + half;
+        let dist = |axis: usize, w: i64| {
+            let d = w - bb.centre[axis];
+            d.saturating_mul(d)
+        };
+        PACKS.with_borrow(|packs| SECTOR_COLS.with_borrow(|cache| {
+            for (y, plane) in [(-2, &mut self.deeper), (-1, &mut self.below), (SIDE as i64, &mut self.above)] {
+                let wy = mid(1, y);
+                let dy2 = dist(1, wy);
+                if dy2 > limit { continue; }
+                for z in span(2) {
+                    let wz = mid(2, z as i64);
+                    let dyz = dy2.saturating_add(dist(2, wz));
+                    if dyz > limit { continue; }
+                    for x in span(0) {
+                        let wx = mid(0, x as i64);
+                        let d2 = dyz.saturating_add(dist(0, wx));
+                        if d2 > limit { continue; }
+                        let i = z * SIDE + x;
+                        if kind == 0 {
+                            let mut was = plane.get(i).copied().unwrap_or(FINE);
+                            if was == FINE {
+                                // The ceiling guard only needs to undo a previous
+                                // fill. The generator already tests native headroom.
+                                if y >= 0 { continue; }
+                                was = Self::original_neighbour(&cache.cols[i], packs, wx as i32, (wy - half) as i32, wz as i32, size);
+                            }
+                            if was == 0 || !bb.hits(wx, wy, wz, d2, was) { continue; }
+                        }
+                        if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
+                        plane[i] = crate::scratch::plain(kind);
+                    }
+                }
+            }
+        }));
+    }
+}
+
+/// Reproduce four near street columns in a 20 cm cell, to the nearest 5 cm.
+/// Only grade ground or air. Leave trunks, steps, fixtures and landmarks intact.
 /// `cx`, `cz` count the sector's cells; the rows are in quarters of them (`sector_fine_runs`, shift 2).
-fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: i32, z: i32, size: i32, cx: i32, cz: i32, low_y: i32, rows: &mut Vec<Run>) {
+/// When `live` is provided (edited sector), skips any cell altered or undermined by coarse edits (#1418).
+#[allow(clippy::too_many_arguments)]
+fn coarse_grade_rows(
+    c: &Column,
+    fixtures: &[FixtureSpan],
+    graded: [i32; 4],
+    x: i32,
+    z: i32,
+    size: i32,
+    cx: i32,
+    cz: i32,
+    low_y: i32,
+    live: Option<(&[Kind], usize, usize, &EditBoundary)>,
+    rows: &mut Vec<Run>,
+) {
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, size as f32 * 0.1).is_some() {
@@ -11166,24 +11411,22 @@ fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: 
             }
         }
     }
-    let [mid, gx, gz] = graded;
-    let top = (mid / size as f32).floor() as i32;
+    debug_assert_eq!(size, 2);
+    let top = graded[3].div_euclid(4);
     let kinds = [top - 2, top - 1, top, top + 1, top + 2].map(|y| kind_at(c, x, y * size, z, size));
     // A graded top rests on solid ground underneath. Check the cell above each carved layer per-y below so an
     // overhanging tree crown (`What::Crown`) several cells above the street does not disable road grading (#1114).
     if kinds[0] != c.ground {
         return;
     }
-    // Each sub-column's true top, in quarters of a cell, from the plane through the column's middle: in quarters of the
-    // cell each way and in height, so the tree keeps each block at 4 a side (3 words, not 17: tree.rs `encode_fine`).
-    // Emitting directly at shift 2 (4x4x4) gives bit-exact [Kind; 512] blocks with 4x fewer Run records (#544).
-    let mut t4 = [[0i32; 4]; 4];
-    let step = size as f32 / 8.0;
-    for (qz, row) in t4.iter_mut().enumerate() {
-        let dz = ((qz * 2) as f32 - 3.0) * step;
-        for (qx, t) in row.iter_mut().enumerate() {
-            let dx = ((qx * 2) as f32 - 3.0) * step;
-            *t = ((mid + gx * dx + gz * dz) * 4.0 / size as f32).round() as i32;
+    if let Some((cells, lcx, lcz, b)) = live {
+        let base = top - 2;
+        if base >= low_y && base < low_y + SIDE as i32 {
+            if cells[at(lcx, (base - low_y) as usize, lcz)] != c.ground {
+                return;
+            }
+        } else if base == low_y - 1 && b.below_kind(lcx, lcz).is_some_and(|v| v != c.ground) {
+            return;
         }
     }
     for (n, y) in (top - 1..=top + 1).enumerate() {
@@ -11199,13 +11442,51 @@ fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: 
         if fixtures.iter().any(|f| f.low < (y + 1) * size && y * size <= f.high) {
             continue;
         }
+        if let Some((cells, lcx, lcz, b)) = live {
+            let ly = (y - low_y) as usize;
+            let i = at(lcx, ly, lcz);
+            if cells[i] != had || b.owns(i) {
+                // Higher layers can be buffered over air. Once the lower
+                // layer is lost, no amount of matching air restores support.
+                return;
+            }
+            if had == 0 {
+                let supported = if ly > 0 {
+                    // A second raised layer rests on the first, still buffered in rows.
+                    cells[at(lcx, ly - 1, lcz)] == kinds[n]
+                } else {
+                    match b.below_kind(lcx, lcz) {
+                        Some(kind) => kind == c.ground,
+                        None => kinds[n] != 0 || (!b.lost_base(lcx, lcz, c.ground)
+                            && !b.cap_hit(x, y * size - size / 2, z, c.ground)),
+                    }
+                };
+                if !supported || b.cap_hit(x, y * size + size / 2, z, c.ground) {
+                    return;
+                }
+            } else {
+                let clear_above = if ly + 1 < SIDE {
+                    cells[at(lcx, ly + 1, lcz)] == 0 || cells[at(lcx, ly + 1, lcz)] == c.ground
+                } else {
+                    !b.above_filled(lcx, lcz)
+                };
+                let solid_below = if ly > 0 {
+                    cells[at(lcx, ly - 1, lcz)] != 0
+                } else {
+                    !b.below_cut(lcx, lcz)
+                };
+                if !clear_above || !solid_below {
+                    continue;
+                }
+            }
+        }
         // What changes: ground over a sub-column's top is carved to air; air under it is filled with the ground.
         let (kind, change) = if had == c.ground { (0, true) } else { (c.ground, false) };
         for qy in 0..4 {
             for qz in 0..4 {
                 let mut qx = 0;
                 while qx < 4 {
-                    let flips = |qx: usize| (t4[qz][qx] - y * 4 <= qy) == change;
+                    let flips = |qx: usize| (graded[(qz / 2) * 2 + qx / 2] - y * 4 <= qy) == change;
                     if !flips(qx) {
                         qx += 1;
                         continue;
@@ -11221,21 +11502,68 @@ fn coarse_grade_rows(c: &Column, fixtures: &[FixtureSpan], graded: [f32; 3], x: 
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CurbOutcome {
+    None,
+    Carved,
+    Edited,
+}
+
 /// Carve a kerb-straddling 10 cm column at 1.25 cm (8x8x8, shift 3) so diagonal block edges and rounded corners
-/// run straight and smooth instead of 10 cm staircases (#150). Returns true when fine runs were emitted.
-fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) -> bool {
+/// run straight and smooth instead of 10 cm staircases (#150).
+/// When `live` is provided (edited sector), skips columns whose coarse cells were altered by edits (#1418).
+#[allow(clippy::too_many_arguments)]
+fn curb_rows(
+    c: &Column,
+    curb: CurbCarve,
+    kerbs: &[KerbEval],
+    packs: &[Pack],
+    x: i32,
+    z: i32,
+    low_y: i32,
+    live: Option<(&[Kind], usize, usize, &EditBoundary)>,
+    rows: &mut Vec<Run>,
+) -> CurbOutcome {
     let road_top8 = curb.base_top4 * 2;
     let pave_top8 = road_top8 + 8;
     let y_lo = road_top8.div_euclid(8).min(c.g).max(low_y);
     let y_hi = (pave_top8 - 1).div_euclid(8).max(c.g + c.kerb).min(low_y + SIDE as i32 - 1);
     if y_lo > y_hi {
-        return false;
+        return CurbOutcome::None;
     }
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
             if heroes::surface_at(h.sort, u, w, c.g as f32 * 0.1, 0.1).is_some() {
-                return false;
+                return CurbOutcome::None;
             }
+        }
+    }
+    if let Some((cells, lcx, lcz, b)) = live {
+        for y in y_lo..=y_hi {
+            let ly = (y - low_y) as usize;
+            let coarse = kind_at(c, x, y, z, 1);
+            if cells[at(lcx, ly, lcz)] != coarse || b.owns(at(lcx, ly, lcz)) {
+                return CurbOutcome::Edited;
+            }
+            // The kerb may add two layers over air. Compare the entire band
+            // to its ungraded column, then check support only below the band.
+            if coarse == c.ground && y == c.g + c.kerb {
+                let clear_above = if ly + 1 < SIDE {
+                    cells[at(lcx, ly + 1, lcz)] == 0
+                } else {
+                    !b.above_filled(lcx, lcz)
+                };
+                if !clear_above && kind_at(c, x, y + 1, z, 1) == 0 {
+                    return CurbOutcome::Edited;
+                }
+            }
+        }
+        if y_lo > low_y {
+            if cells[at(lcx, (y_lo - 1 - low_y) as usize, lcz)] == 0 {
+                return CurbOutcome::Edited;
+            }
+        } else if b.below_cut(lcx, lcz) || (c.g + c.kerb < low_y - 1 && b.lost_base(lcx, lcz, c.ground)) {
+            return CurbOutcome::Edited;
         }
     }
     let mut mask = [0u8; 8];
@@ -11260,10 +11588,26 @@ fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x:
         mask[sz] = bits;
     }
     if all_pave || all_road {
-        return false;
+        return CurbOutcome::None;
+    }
+    // The mixed kerb's coarse material is the majority among its solid
+    // subcells. Test that material on each pending layer, including a
+    // lower layer across the floor that the upper one would rest on.
+    let mut last = y_hi;
+    if let Some((_, _, _, b)) = live.filter(|l| !l.3.blasts.is_empty()) {
+        let paved = mask.iter().map(|v| v.count_ones() as i32).sum::<i32>();
+        for y in (c.g + c.kerb + 1)..=y_hi {
+            let road = (road_top8 - y * 8).clamp(0, 8) * (64 - paved);
+            let pave = (pave_top8 - y * 8).clamp(0, 8) * paved;
+            let kind = if pave > road || (pave == road && mask[0] & 1 == 0) { curb.pave_kind } else { curb.road_kind };
+            if b.cap_hit(x, y, z, kind) {
+                last = y - 1;
+                break;
+            }
+        }
     }
     let mut emitted = false;
-    for y in y_lo..=y_hi {
+    for y in y_lo..=last {
         if c.fixtures.iter().any(|s| s.low <= y && y <= s.high) {
             continue;
         }
@@ -11317,7 +11661,7 @@ fn curb_rows(c: &Column, curb: CurbCarve, kerbs: &[KerbEval], packs: &[Pack], x:
             }
         }
     }
-    emitted
+    if emitted || last < y_hi { CurbOutcome::Carved } else { CurbOutcome::None }
 }
 
 /// A coarse column's ground under the sea (whose top is the world's zero, drawn by the page as a level plane) stays a
@@ -11328,15 +11672,15 @@ fn under_the_sea(g: i32, size: i32) -> i32 {
     if size > 1 && g < 0 { g.min(-(size / 2) - 1) } else { g }
 }
 
-/// Makes one sector of the Bay in `s`, at the coarseness `s` was started with.
-/// Caches the 4,096 column evaluations for the current `(low_x, low_z, lod)` across vertical sectors `sy`,
-/// hoists sector-invariant pack/hero/mark filters outside the loop, and early-exits above open/roof tops (#73).
-pub fn make(s: &mut Scratch) {
+/// Makes the coarse (10 cm at L0, `1 << lod` coarser) cells of one Bay sector plus breakable fine trim (overhead
+/// cables and Broadway tunnel trim). Procedural ground/curb/bridge/L1 grading is applied separately by [`apply_fine`]
+/// so edited sectors can run coarse edits first and avoid allocating fine caps on destroyed road columns (#1418).
+pub fn make_base(s: &mut Scratch) {
     let (k, size) = (s.lod, 1i32 << s.lod);
     let side = SIDE as i32;
     let mut cables = Vec::new();
-    let mut road = Vec::new();
-    let mut curbs = Vec::new();
+    let mut tunnel_road = Vec::new();
+    let mut tunnel_curbs = Vec::new();
     let epoch = PACK_GEN.get();
     let x_min = (s.low[0] << k) + size / 2;
     let z_min = (s.low[2] << k) + size / 2;
@@ -11346,8 +11690,6 @@ pub fn make(s: &mut Scratch) {
     let low_y = s.low[1] << k;
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let fine_cables = s.finer && s.fine_detail && k <= 2;
-    let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
-    let mut graded_rows = Vec::new();
     // Never rasterize thin cables into coarse solid voxels (at L1/L2 they use fine blocks when `s.finer`, or are omitted).
     let skip_cables = fine_cables || k > 0;
 
@@ -11403,38 +11745,10 @@ pub fn make(s: &mut Scratch) {
                     let x = ((s.low[0] + cx) << k) + half;
                     let oc = &cache.cols[row_base + cx as usize];
                     let has_fixtures = !oc.fixtures.is_empty();
-                    if fine_l0 {
+                    if fine_l0 && sector_tunnel {
                         let oc_gf = oc.road_top4.map(|t4| (t4 - oc.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(oc.g as f32);
-                        let on_tunnel_surf = sector_tunnel && {
-                            let (td, tw) = broadway_local(x, z);
-                            (-205.0..=BW_LEN + 250.0).contains(&td) && tw.abs() <= 112.0
-                        };
-                        let mut carved = false;
-                        if !on_tunnel_surf {
-                            if let Some(curb) = oc.curb {
-                                let mut c = oc.as_column(packs);
-                                if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                                carved = curb_rows(&c, curb, &cache.kerbs, packs, x, z, s.low[1], &mut curbs);
-                            }
-                            if !carved && oc.road_top4.is_some() {
-                                let mut c = oc.as_column(packs);
-                                if has_fixtures { c.fixtures = oc.fixtures.clone(); }
-                                grade_rows(&c, x, z, s.low[1], &mut road);
-                            }
-                        }
-                        if oc.bridges.has_deck() {
-                            bridges::grade_rows(&oc.bridges, oc.g, x, z, s.low[1], &mut road);
-                        }
-                        if sector_tunnel {
-                            tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut road);
-                            tunnel_rail_rows(x, z, s.low[1], &mut curbs);
-                        }
-                    }
-                    if graded_lod {
-                        if let Some(graded) = oc.graded {
-                            let c = oc.as_column(packs);
-                            coarse_grade_rows(&c, &oc.fixtures, graded, x, z, size, s.low[0] + cx, s.low[2] + cz, s.low[1], &mut graded_rows);
-                        }
+                        tunnel_fine_rows(x, z, s.low[1], oc_gf, &mut tunnel_road);
+                        tunnel_rail_rows(x, z, s.low[1], &mut tunnel_curbs);
                     }
                     if fine_cables && has_fixtures {
                         for fixture in &oc.fixtures {
@@ -11503,15 +11817,274 @@ pub fn make(s: &mut Scratch) {
             }
         });
     });
-    if !road.is_empty() { s.fine_runs(&road, 2); }
-    if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
+    if !tunnel_road.is_empty() { s.fine_runs(&tunnel_road, 2); }
+    if !tunnel_curbs.is_empty() { s.fine_runs(&tunnel_curbs, 3); }
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
+}
+
+impl EditBoundary {
+    /// A fine stroke cuts into the current surface. Grade only its columns,
+    /// then undo every provisional layer the stroke did not take ownership
+    /// of. The next edit and the final grade both see the new live support.
+    pub fn fine_stroke(
+        &mut self, s: &mut Scratch, runs: &[Run], shift: u32,
+        mut committed: impl FnMut(usize, i64, usize, Kind),
+    ) -> bool {
+        debug_assert_eq!(s.lod, 0);
+        if !(2..=3).contains(&shift) {
+            s.fine_runs(runs, shift);
+            return false;
+        }
+        let [x, y, z] = s.low.map(i64::from);
+        let mut columns = [0u64; SIDE];
+        for r in runs {
+            let ly = (r.y as i64 >> shift) - y;
+            let lz = (r.z as i64 >> shift) - z;
+            if r.x0 >= r.x1 || !(0..SIDE as i64).contains(&ly) || !(0..SIDE as i64).contains(&lz) {
+                continue;
+            }
+            let lo = ((r.x0 as i64 >> shift) - x).max(0);
+            let hi = (((r.x1 as i64 - 1) >> shift) + 1 - x).min(SIDE as i64);
+            if lo < hi { columns[lz as usize] |= (u64::MAX >> (SIDE as i64 - (hi - lo))) << lo; }
+        }
+        if columns.iter().all(|&row| row == 0) { return false; }
+
+        // Save the original kind, never a recyclable fine-block slot.
+        // An existing authored block is already excluded from grading.
+        let cells = || columns.iter().enumerate().flat_map(|(cz, &row)| {
+            (0..SIDE).filter(move |&cx| row & (1 << cx) != 0)
+                .flat_map(move |cx| (0..SIDE).map(move |cy| at(cx, cy, cz)))
+        });
+        let count = columns.iter().map(|row| row.count_ones() as usize).sum::<usize>();
+        let mut base = Vec::with_capacity(count * SIDE);
+        base.extend(cells().map(|i| s.cells[i]));
+        grade_columns(s, Some(self), Some(&columns));
+        s.fine_runs_with(runs, shift, |cx, _, cy, cz, kind| {
+            self.claim(at(cx, cy as usize, cz), 1, true);
+            if cy == 0 || cy >= SIDE as i64 - 2 { committed(cx, y + cy, cz, kind); }
+        });
+        for (i, was) in cells().zip(base) {
+            if !self.owns(i) && was & FINE == 0 { s.cells[i] = was; }
+        }
+        s.prune_stale_fine();
+        true
+    }
+}
+
+/// Applies procedural visual surface grading (`grade_rows`, `curb_rows`, `bridges::grade_slabs_live`, and L1
+/// `coarse_grade_rows`) onto `s`, reusing the warm `SECTOR_COLS` cache from [`make_base`]. When `boundary` is
+/// `Some` (an edited sector), checks live `s.cells` and `boundary` so destroyed or overlaid road/kerb/deck columns
+/// never allocate fine blocks or leave floating sub-cell caps over 10 cm cuts (#1418).
+pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
+    grade_columns(s, boundary, None);
+}
+
+fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, columns: Option<&[u64; SIDE]>) {
+    let (k, size) = (s.lod, 1i32 << s.lod);
+    let fine_l0 = s.finer && s.fine_detail && k == 0;
+    let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
+    if !fine_l0 && !graded_lod {
+        return;
+    }
+    let side = SIDE as i32;
+    let epoch = PACK_GEN.get();
+    let x_min = (s.low[0] << k) + size / 2;
+    let z_min = (s.low[2] << k) + size / 2;
+    let x_max = ((s.low[0] + side - 1) << k) + size / 2;
+    let z_max = ((s.low[2] + side - 1) << k) + size / 2;
+    let half = size / 2;
+    let low_y = s.low[1];
+    let edited = boundary.is_some();
+    let mut slabs = Vec::new();
+    let mut curbs = Vec::new();
+    let mut graded_rows = Vec::new();
+
+    PACKS.with_borrow(|packs| {
+        SECTOR_COLS.with_borrow(|cache| {
+            debug_assert!(cache.epoch == epoch && cache.low_x == s.low[0] && cache.low_z == s.low[2] && cache.lod == k && cache.cols.len() == SIDE * SIDE);
+            if cache.epoch != epoch || cache.low_x != s.low[0] || cache.low_z != s.low[2] || cache.lod != k || cache.cols.len() != SIDE * SIDE {
+                return;
+            }
+            let sector_tunnel = fine_l0 && sector_near_broadway_tunnel(x_min, z_min, x_max, z_max);
+            for cz in 0..side {
+                let row = columns.map_or(u64::MAX, |c| c[cz as usize]);
+                if row == 0 { continue; }
+                let z = ((s.low[2] + cz) << k) + half;
+                let row_base = (cz as usize) * SIDE;
+                let ucz = cz as usize;
+                for cx in 0..side {
+                    if row & (1 << cx) == 0 { continue; }
+                    let x = ((s.low[0] + cx) << k) + half;
+                    let ucx = cx as usize;
+                    let oc = &cache.cols[row_base + ucx];
+                    let has_fixtures = !oc.fixtures.is_empty();
+                    if fine_l0 {
+                        let on_tunnel_surf = sector_tunnel && {
+                            let (td, tw) = broadway_local(x, z);
+                            (-205.0..=BW_LEN + 250.0).contains(&td) && tw.abs() <= 112.0
+                        };
+                        let mut curb_outcome = CurbOutcome::None;
+                        if !on_tunnel_surf {
+                            if let Some(curb) = oc.curb {
+                                let mut c = oc.as_column(packs);
+                                if has_fixtures { c.fixtures = oc.fixtures.clone(); }
+                                let live = boundary.map(|b| (s.cells.as_slice(), ucx, ucz, b));
+                                curb_outcome = curb_rows(&c, curb, &cache.kerbs, packs, x, z, low_y, live, &mut curbs);
+                            }
+                            if curb_outcome == CurbOutcome::None {
+                                if let Some(top4) = oc.road_top4 {
+                                    let y = top4.div_euclid(4);
+                                    let fill = top4.rem_euclid(4);
+                                    if fill != 0
+                                        && y >= low_y
+                                        && y < low_y + side
+                                        && !oc.fixtures.iter().any(|f| f.low <= y && y <= f.high)
+                                    {
+                                        let mut hero_blocks = false;
+                                        for slot in 0..oc.hero_n as usize {
+                                            if let Some((h, u, w)) = oc.heroes[slot] {
+                                                if heroes::surface_at(h.sort, u, w, oc.g as f32 * 0.1, 0.1).is_some() {
+                                                    hero_blocks = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                        if !hero_blocks {
+                                            let ly = (y - low_y) as usize;
+                                            let cell_idx = at(ucx, ly, ucz);
+                                            let live = s.cells[cell_idx];
+                                            let base_y = oc.g + oc.kerb;
+                                            let emit = if y <= base_y {
+                                                if live != oc.ground {
+                                                    false
+                                                } else {
+                                                    let clear_above = if ly + 1 < SIDE {
+                                                        s.cells[at(ucx, ly + 1, ucz)] == 0
+                                                    } else if boundary.is_some_and(|b| b.above_filled(ucx, ucz)) {
+                                                        false
+                                                    } else if matches!(oc.what, OwnedWhat::Open)
+                                                        && oc.hero_n == 0
+                                                        && !has_fixtures
+                                                        && oc.bridges.is_empty()
+                                                        && !sector_tunnel
+                                                    {
+                                                        true
+                                                    } else {
+                                                        let mut c = oc.as_column(packs);
+                                                        if has_fixtures { c.fixtures = oc.fixtures.clone(); }
+                                                        kind_at(&c, x, y + 1, z, 1) == 0
+                                                    };
+                                                    let solid_below = !edited || if ly > 0 {
+                                                        s.cells[at(ucx, ly - 1, ucz)] != 0
+                                                    } else {
+                                                        !boundary.unwrap().below_cut(ucx, ucz)
+                                                    };
+                                                    clear_above && solid_below
+                                                }
+                                            } else if live != 0 {
+                                                false
+                                            } else if edited {
+                                                if ly > 0 {
+                                                    s.cells[at(ucx, ly - 1, ucz)] == oc.ground
+                                                } else {
+                                                    boundary.unwrap().below_kind(ucx, ucz).unwrap_or(oc.ground) == oc.ground
+                                                }
+                                            } else {
+                                                true
+                                            };
+                                            if emit {
+                                                slabs.push(crate::scratch::FineSlab {
+                                                    cell: cell_idx as u32,
+                                                    fill: fill as u8,
+                                                    kind: oc.ground,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if oc.bridges.has_deck() {
+                            let below = boundary.and_then(|b| b.below_kind(ucx, ucz));
+                            let above = boundary.is_some_and(|b| b.above_filled(ucx, ucz));
+                            bridges::grade_slabs_live(&oc.bridges, oc.g, ucx, ucz, low_y, &s.cells, edited, below, above, &mut slabs);
+                        }
+                    }
+                    if graded_lod {
+                        if let Some(graded) = oc.graded {
+                            let c = oc.as_column(packs);
+                            let live = boundary.map(|b| (s.cells.as_slice(), ucx, ucz, b));
+                            coarse_grade_rows(&c, &oc.fixtures, graded, x, z, size, s.low[0] + cx, s.low[2] + cz, low_y, live, &mut graded_rows);
+                        }
+                    }
+                }
+            }
+        });
+    });
+    if let Some(b) = boundary {
+        slabs.retain(|slab| {
+            let i = slab.cell as usize;
+            if b.owns(i) { return false; }
+            if s.cells[i] != 0 || b.blasts.is_empty() { return true; }
+            !b.cap_hit(s.low[0] + (i % SIDE) as i32, low_y + (i / (SIDE * SIDE)) as i32,
+                s.low[2] + (i / SIDE % SIDE) as i32, slab.kind)
+        });
+    }
+    if !slabs.is_empty() { s.fine_slabs(&slabs); }
+    if !curbs.is_empty() { s.fine_runs(&curbs, 3); }
     if !graded_rows.is_empty() { s.sector_fine_runs(&graded_rows, 2); }
+}
+
+/// Makes one sector of the Bay in `s`, at the coarseness `s` was started with.
+/// Caches the 4,096 column evaluations for the current `(low_x, low_z, lod)` across vertical sectors `sy`,
+/// hoists sector-invariant pack/hero/mark filters outside the loop, and early-exits above open/roof tops (#73).
+pub fn make(s: &mut Scratch) {
+    make_base(s);
+    apply_fine(s, None);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grade_samples_keep_cross_slope_flat_at_a_cliff() {
+        let [nw, n, w, c] = grade_samples([100.0, 100.7, 100.0, 100.7]);
+        assert_eq!([nw, n], [w, c]);
+        assert!((c - w - 0.4).abs() < 1e-5);
+        assert!((c + w - 200.7).abs() < 2e-5, "a sharp rise shifted into the next cell");
+        let [nw, n, w, c] = grade_samples([100.0, 100.0, 100.7, 100.7]);
+        assert_eq!([nw, w], [n, c]);
+        let ordinary = [100.0, 100.2, 100.1, 100.25];
+        assert_eq!(grade_samples(ordinary), ordinary);
+    }
+
+    #[test]
+    fn raised_pavement_needs_support_under_both_layers() {
+        let c = Column {
+            g: 21, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 1, what: What::Open,
+            fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        };
+        let mut cells = vec![0; SIDE * SIDE * SIDE];
+        let boundary = EditBoundary::new();
+        let mut rows = Vec::new();
+        cells[at(0, 9, 0)] = c.ground;
+        for support in [c.ground, 0] {
+            cells[at(0, 10, 0)] = support;
+            rows.clear();
+            coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 0,
+                Some((&cells, 0, 0, &boundary)), &mut rows);
+            assert_eq!(rows.iter().any(|r| r.y >= 48), support != 0, "upper kerb cap must follow the lower layer");
+        }
+        let mut edge = EditBoundary::new();
+        for kind in [0, kind(crate::kinds::WOOD, OWN), c.ground] {
+            edge.mark_run([0, 12, 0], 1, &Run { x0: 0, x1: 2, y: 21, z: 1, kind });
+            rows.clear();
+            coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 12,
+                Some((&cells, 0, 0, &edge)), &mut rows);
+            assert_eq!(!rows.is_empty(), kind == c.ground, "two-layer kerb over {kind}");
+        }
+    }
 
     /// A pack of the bake's own shape, made here: a slope, a road and a pavement, one house.
     fn pack() -> Vec<u8> {
@@ -11795,6 +12368,8 @@ mod tests {
                 for sx in 0..8 {
                     let t = top8(cx, 25, sx, 4);
                     let x = (256 + cx * 2) as f32 + (sx as f32 + 0.5) / 4.0;
+                    let near = surface4(x.floor() as i32, 51);
+                    assert!((t - near).abs() <= 1, "L1 lost its L0 column at x {x}: {t} vs {near}");
                     let truth = (100.0 + x * 0.2 + 1.0) * 4.0; // eighths of 20 cm are quarters of 10 cm
                     assert!((t as f32 - truth).abs() <= 3.0, "the drawn top at x {x} is {t} eighths, the ground's {truth}");
                     if let Some(p) = prev {
@@ -13444,6 +14019,642 @@ mod tests {
         clear();
     }
 
+    // Same 20% survey in both edit decoders. The street crosses the y=128
+    // sector seam at both 10 and 20 cm resolution.
+    fn replay_road(lod: u32, pos: [i32; 3], words: &[i32]) -> Kind {
+        replay_road_block(lod, pos, words).0
+    }
+
+    fn replay_road_block(lod: u32, pos: [i32; 3], words: &[i32]) -> (Kind, Option<[Kind; 512]>) {
+        let [x, y, z] = pos.map(|v| v >> lod);
+        let [sx, sy, sz] = [x, y, z].map(|v| v / 64);
+        let i = at((x % 64) as usize, (y % 64) as usize, (z % 64) as usize);
+        let mut s = Scratch::new();
+        s.finer = true;
+        crate::fill(&mut s, sx, sy, sz, lod, &crate::read_edits(words));
+        let read = |s: &Scratch| (s.cells[i], s.fine_of.get(&(i as u32)).map(|&slot| s.fine[slot as usize]));
+        let expected = read(&s);
+        crate::fill_encoded(&mut s, sx, sy, sz, lod, words, &mut vec![], &mut vec![]);
+        assert_eq!(read(&s), expected, "decoder disagreement at {pos:?} L{lod}");
+        expected
+    }
+
+    fn sloped_road() {
+        let bytes = pack();
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+    }
+
+    #[test]
+    fn road_replay_partial_boxes_agree_with_l1_cuts_across_the_floor() {
+        sloped_road();
+        let cap = [137, 128, 11];
+        let support = [137, 127, 11];
+        let intact = replay_road(1, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        for y in [127, 129] {
+            let eighth = [5, 1, 136, 137, y, y + 1, 10, 11, 0];
+            assert_ne!(replay_road(1, support, &eighth), 0);
+            assert_eq!(replay_road(1, cap, &eighth), intact, "partial air box at {y}");
+            let whole = [5, 1, 136, 138, y - 1, y + 1, 10, 12, 0];
+            assert_eq!(replay_road(1, cap, &whole), 0, "explicit clear at {y}");
+        }
+        // Coverage accumulates inside an edit. Both sectors must agree at
+        // every threshold, including the survey's ground-band adjustment.
+        let mut boxes = vec![5, 0];
+        for y in 126..128 {
+            for z in 10..12 {
+                boxes.extend([136, 138, y, y + 1, z, z + 1, 0]);
+                boxes[1] += 1;
+                assert_eq!(replay_road(1, cap, &boxes) != 0, replay_road(1, support, &boxes) != 0);
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_direct_blast_on_cap_can_miss_its_support() {
+        sloped_road();
+        for (z, hit) in [(20, false), (26, true)] {
+            let blast = [0, 137, 130, z, 2, 0];
+            let cap = [137, 128, z];
+            let intact = replay_road(0, cap, &[]);
+            assert_ne!(intact & FINE, 0);
+            assert_ne!(replay_road(0, [137, 127, z], &blast), 0);
+            assert_eq!(replay_road(0, cap, &blast), if hit { 0 } else { intact });
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_a_prior_cut_two_sectors_away_changes_the_budget() {
+        // Two roads one sector apart vertically, both crossing the same column.
+        let mut bytes = pack();
+        for z in 4..65 {
+            for x in 0..65 {
+                let at = 64 + 2 * (65 * z + x);
+                bytes[at..at + 2].copy_from_slice(&(36 + 2 * x as i16).to_le_bytes());
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        let low = [137, 64, 55];
+        let high = [137, 128, 10];
+        assert_ne!(replay_road(0, low, &[]) & FINE, 0);
+        assert_ne!(replay_road(0, high, &[]) & FINE, 0);
+        let clear_cell = |words: &mut Vec<i32>, y: i32, z: i32| {
+            for dy in 0..4 {
+                for dz in 0..4 { words.extend([548, 552, 4 * y + dy, 4 * z + dz, 0]); }
+            }
+        };
+        let mut earlier = vec![3, 16];
+        clear_cell(&mut earlier, 63, low[2]);
+        assert_eq!(replay_road(0, low, &earlier), 0);
+        // 16,383 complete wooden cells and the high support fit. Counting
+        // the lower road's now-absent cap would make this stroke too large.
+        let mut stroke = vec![3, 0];
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        for y in 76 * 4..80 * 4 {
+            for z in 0..64 * 4 {
+                let skip = y / 4 == 79 && z / 4 == 63;
+                stroke.extend([128 * 4, (192 - skip as i32) * 4, y, z, wood]);
+            }
+        }
+        clear_cell(&mut stroke, 64, low[2]);
+        clear_cell(&mut stroke, 127, high[2]);
+        stroke[1] = (stroke.len() as i32 - 2) / 5;
+        assert_ne!(replay_road(0, high, &stroke) & FINE, 0);
+        earlier.extend(stroke);
+        assert_eq!(replay_road(0, [137, 127, high[2]], &earlier), 0, "owner refused");
+        assert_eq!(replay_road(0, high, &earlier), 0, "peer refused");
+        clear();
+    }
+
+    #[test]
+    fn road_replay_only_committed_neighbour_strokes_change_a_seam() {
+        sloped_road();
+        let support = [137, 127, 20];
+        let cap = [137, 128, 20];
+        let asphalt = replay_road_block(0, support, &[]);
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        // The first stroke reaches 20,480 cells. The second reaches only
+        // 2,048 but each mixed 8³ block costs 273 words. Either limit must
+        // reject the whole stroke, including the last rows at the seam.
+        for (shift, layers, width) in [(2, 5, 64), (3, 1, 32)] {
+            let n = 1 << shift;
+            let mut words = vec![shift + 1, layers * 64 + n * n];
+            for y in 64..64 + layers {
+                for z in 0..64 { words.extend([128 * n, (128 + width) * n, y * n, z * n, wood]); }
+            }
+            let cut = words.len();
+            for y in 127 * n..128 * n {
+                for z in 20 * n..21 * n { words.extend([137 * n, 138 * n, y, z, 0]); }
+            }
+            assert_eq!(replay_road_block(0, support, &words), asphalt, "owner accepted shift {shift}");
+            assert_eq!(replay_road_block(0, cap, &words), intact, "refused stroke changed the cap at shift {shift}");
+            if shift == 3 {
+                // Each half fits alone. In order, the first half has already
+                // spent the words needed by the stroke reaching the seam.
+                let split = 2 + 32 * 5;
+                let first = [vec![4, 32], words[2..split].to_vec()].concat();
+                let last = [vec![4, 32 + n * n], words[split..].to_vec()].concat();
+                assert_eq!(replay_road_block(0, cap, &last), (0, None));
+                let both = [first, last].concat();
+                assert_ne!(replay_road(0, [128, 64, 0], &both) & FINE, 0);
+                assert_eq!(replay_road_block(0, support, &both), asphalt);
+                assert_eq!(replay_road_block(0, cap, &both), intact);
+            }
+            let accepted = [vec![shift + 1, n * n], words[cut..].to_vec()].concat();
+            words.extend(accepted);
+            assert_eq!(replay_road_block(0, support, &words), (0, None));
+            assert_eq!(replay_road_block(0, cap, &words), (0, None));
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_fine_support_across_the_floor() {
+        sloped_road();
+        let cap = [137, 128, 20];
+        let support = [137, 127, 20];
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        let asphalt = replay_road(0, support, &[]) as i32;
+        for shift in [2, 3] {
+            let n = 1 << shift;
+            let mut words = Vec::new();
+            for material in [0, asphalt] {
+                for y in 127 * n..128 * n {
+                    words.extend([shift + 1, n]);
+                    for z in 20 * n..21 * n {
+                        words.extend([137 * n, 138 * n, y, z, material]);
+                    }
+                }
+                assert_eq!(replay_road(0, support, &words), material as Kind);
+                assert_eq!(replay_road_block(0, cap, &words), if material == 0 { (0, None) } else { intact });
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_last_fine_stroke_can_remove_support() {
+        sloped_road();
+        let cap = [142, 129, 20];
+        let support = [142, 128, 20];
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        for shift in [2, 3] {
+            let n = 1 << shift;
+            for mut words in [vec![], vec![1, 1, 160, 161, 150, 20, 0]] {
+                words.extend([shift + 1, n * n]);
+                for y in 128 * n..129 * n {
+                    for z in 20 * n..21 * n {
+                        words.extend([142 * n, 143 * n, y, z, 0]);
+                    }
+                }
+                assert_eq!(replay_road_block(0, support, &words), (0, None));
+                assert_eq!(replay_road_block(0, cap, &words), (0, None), "floating cap at shift {shift}");
+                // Another stroke must start from the cleared column. Only
+                // the explicitly painted subcells should survive.
+                let wood = kind(crate::kinds::WOOD, OWN);
+                words.extend([shift + 1, 1, 142 * n, 142 * n + 1, 129 * n, 20 * n, wood as i32]);
+                let block = replay_road_block(0, cap, &words).1.unwrap();
+                assert_eq!(block[0], wood);
+                assert_eq!(block.iter().filter(|&&k| k != 0).count(), (8 / n).pow(3) as usize);
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_rebuilds_the_grade_before_the_next_stroke() {
+        sloped_road();
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        let first = [3, 1, 160 * 4, 160 * 4 + 1, 120 * 4, 80, wood];
+        let fill = [1, 1, 133, 134, 128, 20, wood];
+        let cut = [3, 1, 133 * 4, 133 * 4 + 1, 127 * 4, 80, 0];
+        let cell = [133, 127, 20];
+        let mixed = [first, fill, cut].concat();
+        let expected = replay_road_block(0, cell, &[fill, cut].concat()).1.unwrap();
+        let got = replay_road_block(0, cell, &mixed).1.unwrap();
+        assert_eq!(expected.iter().filter(|&&k| k == 0).count(), 8);
+        assert!(got == expected, "a stale provisional carving survived under the fill");
+        assert_eq!(replay_road_block(0, [160, 120, 20], &mixed).1.unwrap()[0], wood as Kind);
+        clear();
+    }
+
+    #[test]
+    fn road_replay_seam_follows_last_write() {
+        sloped_road();
+        let cap = [137, 128, 20];
+        let intact = replay_road(0, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        let asphalt = replay_road(0, [137, 127, 20], &[]) as i32;
+        for tag in [1, 2, 5] {
+            let write = |y, k| if tag == 5 { vec![5, 1, 137, 138, y, y + 1, 20, 21, k] }
+                else { vec![tag, 1, 137, 138, y, 20, k] };
+            let mut words = write(127, 0);
+            assert_eq!(replay_road(0, cap, &words), 0);
+            words.extend(write(127, kind(crate::kinds::WOOD, OWN) as i32));
+            assert_eq!(replay_road(0, cap, &words), 0, "wood cannot support an asphalt cap");
+            words.extend(write(127, asphalt));
+            assert_eq!(replay_road(0, cap, &words), intact, "restored support, tag {tag}");
+            words.extend(write(128, 0));
+            assert_eq!(replay_road(0, cap, &words), 0, "explicit cap cut, tag {tag}");
+        }
+        // A fill above the ceiling blocks carving only while it is still there.
+        let road_cell = [133, 127, 20];
+        let carved = replay_road(0, road_cell, &[]);
+        assert_ne!(carved & FINE, 0);
+        let mut words = vec![1, 1, 133, 134, 128, 20, asphalt];
+        assert_eq!(replay_road(0, road_cell, &words) & FINE, 0);
+        words.extend([1, 1, 133, 134, 128, 20, 0]);
+        assert_eq!(replay_road(0, road_cell, &words), carved);
+        clear();
+    }
+
+    #[test]
+    fn road_replay_blast_agrees_with_support_material() {
+        sloped_road();
+        for distance in [18, 2] {
+            let blast = [0, 137, 127, 20 + distance, 16, 0];
+            let support = replay_road(0, [137, 127, 20], &blast);
+            assert_eq!(support != 0, distance == 18);
+            assert_eq!(replay_road(0, [137, 128, 20], &blast) != 0, support != 0);
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_l1_stroke_through_centre_across_floor() {
+        sloped_road();
+        let cap = [137, 128, 11];
+        let intact = replay_road(1, cap, &[]);
+        assert_ne!(intact & FINE, 0);
+        for shift in [2, 3] {
+            for offset in [0, 1] {
+                let x = 137 << shift;
+                let stroke = [shift + 1, 1, x, x + 1, (127 << shift) + offset, 11 << shift, 0];
+                assert_eq!(replay_road(1, [137, 127, 11], &stroke) == 0, offset == 0);
+                assert_eq!(replay_road(1, cap, &stroke), if offset == 0 { 0 } else { intact });
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_mixed_strokes_preserve_owned_cells_and_recheck_carvings() {
+        sloped_road();
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        let first = [3, 1, 160 * 4, 160 * 4 + 1, 140 * 4, 80, wood];
+        let mut words = first.to_vec();
+        words.extend([5, 1, 137, 138, 127, 129, 20, 21, 0]);
+        words.extend([3, 1, 137 * 4, 137 * 4 + 1, 128 * 4, 80, wood]);
+        assert_eq!(material(replay_road(0, [137, 128, 20], &words)), crate::kinds::WOOD);
+        let road_cell = [143, 129, 20];
+        assert_ne!(replay_road(0, road_cell, &[]) & FINE, 0);
+        let fill = [1, 1, 143, 144, 130, 20, wood];
+        assert_eq!(replay_road(0, road_cell, &[first, fill].concat()), replay_road(0, road_cell, &fill));
+        clear();
+    }
+
+    /// Broad 10 cm road cuts (`Edit::Runs`, `Edit::Boxes`, and `Edit::Ball` blasts) at L0 and L1 must skip fine
+    /// asphalt grading on cut columns, leave zero floating sub-cell wafers above emptied 10 cm road cells (including
+    /// across a sector Y boundary `g == low_y - 1` and beneath settled rubble), skip fine kerb slivers on cut kerbs,
+    /// and preserve smooth grading on adjacent uncut roads, pavements, and user `Edit::Fine` (#1418).
+    #[test]
+    fn broad_road_cuts_skip_fine_caps_and_preserve_intact_grading() {
+        use crate::kinds::{BRICK, FINE, RUBBLE, WOOD};
+        use crate::scratch::{BoxRun, Run};
+        use crate::tree::Whole;
+        use crate::{Edit, fill};
+
+        let mut bytes = pack();
+        // Steep 20% slope along x (`100 + i * 2` per 10-cell grid step => +0.2 cell/cell) so road_top4 alternates
+        // between carving `g` and padding `g + 1`, and crosses the sector Y boundary `y = 128` around x = 140.
+        for j in 0..65usize {
+            for i in 0..65usize {
+                let h = 100i16 + (i as i16) * 2;
+                let off = 64 + (j * 65 + i) * 2;
+                bytes[off..off + 2].copy_from_slice(&h.to_le_bytes());
+            }
+        }
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()) };
+        assert_eq!(load(), 1);
+        // Diagonal kerb across sector (1, 1, 1) (x=64..128, z=64..128) to test cut vs intact kerbs too.
+        assert_eq!(take_kerbs(&[(false, vec![[70, 90], [120, 120]])]), 1);
+
+        // 1. L0 exact 10 cm cut (`Edit::Runs` clearing y <= g) over road strip x in 72..108, z in 68..86.
+        let mut runs = Vec::new();
+        for z in 68..86i32 {
+            for x in 72..108i32 {
+                let g = ground(x, z);
+                for y in g - 6..=g {
+                    runs.push(Run { x0: x, x1: x + 1, y, z, kind: 0 });
+                }
+            }
+        }
+        let mut intact = Scratch::new();
+        intact.finer = true;
+        fill(&mut intact, 1, 1, 1, 0, &[]);
+
+        let mut cut = Scratch::new();
+        cut.finer = true;
+        fill(&mut cut, 1, 1, 1, 0, &[Edit::Runs(runs.clone())]);
+
+        let mut checked_padded = 0usize;
+        for z in 68..86i32 {
+            for x in 72..108i32 {
+                let g = ground(x, z);
+                let (cx, cz) = ((x - 64) as usize, (z - 64) as usize);
+                let lgy = (g - 64) as usize;
+                let lcap = (g + 1 - 64) as usize;
+                assert_eq!(cut.cells[at(cx, lgy, cz)], 0, "cut road cell ({x},{g},{z}) must be air");
+                assert_eq!(cut.cells[at(cx, lcap, cz)], 0, "no floating fine cap above cut road ({x},{},{z})", g + 1);
+                assert!(!cut.fine_of.contains_key(&(at(cx, lgy, cz) as u32)), "cut road cell must not hold a fine block");
+                assert!(!cut.fine_of.contains_key(&(at(cx, lcap, cz) as u32)), "cell above cut road must not hold a fine block");
+                if surface4(x, z) > (g + 1) * 4 {
+                    assert_ne!(intact.cells[at(cx, lcap, cz)] & FINE, 0, "intact sloped road keeps padded grade cap");
+                    checked_padded += 1;
+                }
+            }
+        }
+        assert!(checked_padded > 100, "expected sloped road columns with padded caps, got {checked_padded}");
+        assert!(
+            cut.fine_of.len() + checked_padded <= intact.fine_of.len(),
+            "broad cut must avoid allocating fine blocks on cut road columns (cut={}, intact={})",
+            cut.fine_of.len(),
+            intact.fine_of.len()
+        );
+
+        // Adjacent uncut road columns & uncut pavement columns retain full fine grading.
+        let mut intact_road_fine = 0usize;
+        let mut intact_pave_fine = 0usize;
+        for z in 64..128i32 {
+            for x in 112..126i32 {
+                let g = ground(x, z);
+                let top_mat = material(top(x, z));
+                let (cx, cz) = ((x - 64) as usize, (z - 64) as usize);
+                let has_fine = (g..=g + 2)
+                    .filter(|&y| (64..128).contains(&y))
+                    .any(|y| cut.cells[at(cx, (y - 64) as usize, cz)] & FINE != 0);
+                if has_fine {
+                    if top_mat == ASPHALT { intact_road_fine += 1; }
+                    if top_mat == CONCRETE { intact_pave_fine += 1; }
+                }
+            }
+        }
+        assert!(intact_road_fine > 20, "uncut road columns must keep smooth fine grading ({intact_road_fine})");
+        assert!(intact_pave_fine > 20, "non-asphalt pavement columns must keep smooth fine grading ({intact_pave_fine})");
+
+        // 2. L0 `Edit::Boxes` cut through the diagonal kerb (x in 80..92, z in 94..106) leaves zero floating kerb slivers.
+        let kerb_box = BoxRun { x0: 80, x1: 92, y0: 110, y1: 120, z0: 94, z1: 106, kind: 0 };
+        let mut kerb_cut = Scratch::new();
+        kerb_cut.finer = true;
+        fill(&mut kerb_cut, 1, 1, 1, 0, &[Edit::Boxes(vec![kerb_box])]);
+        for z in 94..106i32 {
+            for x in 80..92i32 {
+                let g = ground(x, z);
+                let (cx, cz) = ((x - 64) as usize, (z - 64) as usize);
+                for y in g..=g + 2 {
+                    if (64..128).contains(&y) {
+                        assert_eq!(kerb_cut.cells[at(cx, (y - 64) as usize, cz)], 0, "cut kerb ({x},{y},{z}) must leave no fine sliver");
+                    }
+                }
+            }
+        }
+
+        // 3. Sector Y-boundary cut (`g == 127`, padded cap would land at `y == 128` = `cy == 0` of sector `sy = 2`):
+        // find a road column where `ground(x, z) == 127` and `surface4(x, z) > 128 * 4`.
+        let mut seam_col = None;
+        'seam: for z in 10..60i32 {
+            for x in 128..190i32 {
+                if ground(x, z) == 127 && surface4(x, z) > 128 * 4 {
+                    seam_col = Some((x, z));
+                    break 'seam;
+                }
+            }
+        }
+        let (sx_col, sz_col) = seam_col.expect("20% sloped pack must cross y=127->128 with a padded grade cap");
+        let mut seam_intact = Scratch::new();
+        seam_intact.finer = true;
+        fill(&mut seam_intact, 2, 2, 0, 0, &[]);
+        assert_ne!(
+            seam_intact.cells[at((sx_col - 128) as usize, 0, sz_col as usize)] & FINE,
+            0,
+            "intact sector (2,2,0) must have padded grade cap at cy=0"
+        );
+        // Cut stops at y1 = 128 (clears y = 120..128, i.e., up to g = 127, not entering sy = 2's y >= 128).
+        let seam_box = BoxRun { x0: sx_col - 2, x1: sx_col + 3, y0: 120, y1: 128, z0: sz_col - 2, z1: sz_col + 3, kind: 0 };
+        let mut seam_cut = Scratch::new();
+        seam_cut.finer = true;
+        fill(&mut seam_cut, 2, 2, 0, 0, &[Edit::Boxes(vec![seam_box])]);
+        assert_eq!(
+            seam_cut.cells[at((sx_col - 128) as usize, 0, sz_col as usize)],
+            0,
+            "sector Y-boundary cut clearing y=127 must suppress floating cap at y=128 (cy=0)"
+        );
+
+        // 4. Rubble landed on a carved road cell (`y == g`, `surface4 < (g + 1) * 4`) suppresses under-rubble carving.
+        let mut carved_col = None;
+        'carved: for z in 68..86i32 {
+            for x in 72..108i32 {
+                let g = ground(x, z);
+                if surface4(x, z) < (g + 1) * 4 {
+                    carved_col = Some((x, g, z));
+                    break 'carved;
+                }
+            }
+        }
+        let (rx, rg, rz) = carved_col.expect("sloped road must have carved top columns");
+        let check_rubble = |encoded: bool| {
+            let words = [3, 1, 0, 1, 0, 0, kind(WOOD, OWN) as i32,
+                1, 1, rx, rx + 1, rg + 1, rz, (kind(BRICK, grey(4)) | RUBBLE) as i32];
+            let mut s = Scratch::new();
+            s.finer = true;
+            if encoded {
+                crate::fill_encoded(&mut s, 1, 1, 1, 0, &words, &mut vec![], &mut vec![]);
+            } else {
+                fill(&mut s, 1, 1, 1, 0, &crate::read_edits(&words));
+            }
+            s.cells[at((rx - 64) as usize, (rg - 64) as usize, (rz - 64) as usize)]
+        };
+        assert_eq!(check_rubble(false), check_rubble(true), "out-of-sector stroke prematurely graded the road");
+        let rubble = Edit::Runs(vec![Run { x0: rx, x1: rx + 1, y: rg + 1, z: rz, kind: kind(BRICK, grey(4)) | RUBBLE }]);
+        let mut with_rubble = Scratch::new();
+        with_rubble.finer = true;
+        fill(&mut with_rubble, 1, 1, 1, 0, &[rubble]);
+        assert_eq!(
+            with_rubble.cells[at((rx - 64) as usize, (rg - 64) as usize, (rz - 64) as usize)] & FINE,
+            0,
+            "carved road cell under settled rubble must stay solid 10 cm with no air gap"
+        );
+
+        // 5. Blast (`Edit::Ball`) + user `Edit::Fine` in the same sector: blast leaves no floating cap, user Fine survives.
+        let (bx, bz) = (90i32, 76i32);
+        let bg = ground(bx, bz);
+        let ufx = 112i32;
+        let ufy = ground(ufx, 76) + 3;
+        let user_fine = Edit::Fine(
+            vec![Run { x0: ufx * 4, x1: ufx * 4 + 2, y: ufy * 4, z: 76 * 4, kind: kind(WOOD, OWN) }],
+            2,
+        );
+        let mut blast_and_fine = Scratch::new();
+        blast_and_fine.finer = true;
+        fill(&mut blast_and_fine, 1, 1, 1, 0, &[Edit::Ball { centre: [bx, bg, bz], radius: 14, kind: 0 }, user_fine]);
+        for z in (bz - 18).max(64)..=(bz + 18).min(127) {
+            for x in (bx - 18).max(64)..=(bx + 18).min(127) {
+                let g = ground(x, z);
+                if !(64..127).contains(&g) { continue; }
+                let (cx, cz) = ((x - 64) as usize, (z - 64) as usize);
+                if blast_and_fine.cells[at(cx, (g - 64) as usize, cz)] == 0 && surface4(x, z) > (g + 1) * 4 {
+                    assert_eq!(
+                        blast_and_fine.cells[at(cx, (g + 1 - 64) as usize, cz)],
+                        0,
+                        "blast crater rim ({x},{g},{z}) must not leave floating fine cap"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            material(blast_and_fine.cells[at((ufx - 64) as usize, (ufy - 64) as usize, 76 - 64)]),
+            WOOD,
+            "user Edit::Fine must still apply alongside road blast"
+        );
+
+        // 6. L1 (`lod == 1`, 20 cm cells) road cut must also skip coarse_grade_rows caps over emptied coarse road cells.
+        let l1_box = BoxRun { x0: 280, x1: 340, y0: 130, y1: 185, z0: 20, z1: 80, kind: 0 };
+        let mut l1_cut = Scratch::new();
+        l1_cut.finer = true;
+        fill(&mut l1_cut, 2, 1, 0, 1, &[Edit::Boxes(vec![l1_box])]);
+        for cz in 12..38usize {
+            for cx in 14..40usize {
+                for cy in 1..60usize {
+                    let wy = (64 + cy as i32) * 2;
+                    if wy >= 134 && wy < 180 {
+                        assert_eq!(l1_cut.cells[at(cx, cy, cz)], 0, "L1 cut ({cx},{cy},{cz}) must not leave floating grade cap");
+                    }
+                }
+            }
+        }
+
+        // Unrelated edits must leave *every* graded kerb, road and raised pavement unchanged.
+        for (sx, sy, sz, lod) in [(1, 1, 1, 0), (0, 0, 0, 1), (0, 1, 0, 1)] {
+            let mut before = Scratch::new();
+            before.finer = true;
+            fill(&mut before, sx, sy, sz, lod, &[]);
+            let mut after = Scratch::new();
+            after.finer = true;
+            let far = Run { x0: 64, x1: 65, y: 300, z: 70, kind: 0 };
+            fill(&mut after, sx, sy, sz, lod, &[Edit::Runs(vec![far])]);
+            let changed = before.cells.iter().zip(&after.cells).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "unrelated edit altered {changed} cells at L{lod}, sy={sy}");
+            for (i, slot) in &before.fine_of {
+                assert_eq!(before.fine[*slot as usize], after.fine[after.fine_of[i] as usize]);
+            }
+            if lod == 1 && sy == 0 {
+                // At L1 a fine stroke through the cell centre replaces the entire graded cell.
+                let i = *before.fine_of.keys().min().unwrap() as usize;
+                let [x, y, z] = [(i % SIDE) as i32, (i / SIDE / SIDE) as i32, (i / SIDE % SIDE) as i32].map(|a| a * 8 + 4);
+                let wood = kind(WOOD, OWN);
+                let stroke = Run { x0: x, x1: x + 1, y, z, kind: wood };
+                fill(&mut after, sx, sy, sz, lod, &[Edit::Fine(vec![stroke], 2)]);
+                assert_eq!(after.cells[i], wood, "L1 stroke replaced by grading");
+                crate::fill_encoded(&mut after, sx, sy, sz, lod, &[3, 1, x, x + 1, y, z, wood as i32], &mut vec![], &mut vec![]);
+                assert_eq!(after.cells[i], wood, "encoded L1 stroke replaced by grading");
+                let mut base = Scratch::new();
+                base.finer = true;
+                base.start(sx, sy, sz, lod);
+                make_base(&mut base);
+                // The author's value can match the ungraded cell. A deliberate
+                // empty cell must stay empty even where grading would raise it.
+                for empty in [true, false] {
+                    let i = before.fine_of.keys().map(|&v| v as usize).filter(|&i| (base.cells[i] == 0) == empty).min().unwrap();
+                    let [x, y, z] = [(i % SIDE) as i32, (i / SIDE / SIDE) as i32, (i / SIDE % SIDE) as i32].map(|a| a * 8 + 4);
+                    let words = [3, 1, x, x + 1, y, z, base.cells[i] as i32];
+                    for encoded in [false, true] {
+                        if encoded {
+                            crate::fill_encoded(&mut after, sx, sy, sz, lod, &words, &mut vec![], &mut vec![]);
+                        } else {
+                            fill(&mut after, sx, sy, sz, lod, &crate::read_edits(&words));
+                        }
+                        assert_eq!(after.cells[i], base.cells[i], "same-kind L1 stroke replaced by grading, encoded={encoded}");
+                    }
+                }
+            }
+        }
+
+        // Reversing independent authored fine and coarse edits cannot resurrect a procedural cap.
+        let paint = [ufx * 4, ufx * 4 + 2, ufy * 4, 76 * 4, kind(WOOD, OWN) as i32];
+        let mut mixed = vec![3, 1];
+        mixed.extend(paint);
+        mixed.extend([1, runs.len() as i32]);
+        for r in &runs { mixed.extend([r.x0, r.x1, r.y, r.z, r.kind as i32]); }
+        for encoded in [false, true] {
+            let mut result = Scratch::new();
+            result.finer = true;
+            if encoded {
+                crate::fill_encoded(&mut result, 1, 1, 1, 0, &mixed, &mut vec![], &mut vec![]);
+            } else {
+                fill(&mut result, 1, 1, 1, 0, &crate::read_edits(&mixed));
+            }
+            assert_eq!(material(result.cells[at((ufx - 64) as usize, (ufy - 64) as usize, 12)]), WOOD);
+            for z in 68..86 {
+                for x in 72..108 {
+                    let i = at((x - 64) as usize, (ground(x, z) - 63) as usize, (z - 64) as usize);
+                    assert_eq!(result.cells[i], 0, "cap above later cut at {x},{z}, encoded={encoded}");
+                    assert!(!result.fine_of.contains_key(&(i as u32)));
+                }
+            }
+        }
+        let mut edge = EditBoundary::new();
+        let mut coarse = Scratch::new();
+        coarse.start(0, 0, 0, 1);
+        let mut b = BoxRun { x0: 0, x1: 2, y0: -1, y1: -1, z0: 0, z1: 2, kind: 0 };
+        edge.boxes(&mut coarse, &[b]);
+        assert!(!edge.below_cut(0, 0));
+        b.y1 = 0;
+        b.kind = kind(WOOD, OWN);
+        edge.boxes(&mut coarse, &[b]);
+        assert!(!edge.below_cut(0, 0));
+        b.kind = 0;
+        // At the survey edge this half-box covers air above the ground
+        // band. The guard must make the same decision as the owning sector.
+        let mut owner = Scratch::new();
+        owner.start(0, -1, 0, 1);
+        owner.cells[at(0, 63, 0)] = kind(WOOD, OWN);
+        owner.boxes(&[b]);
+        edge.boxes(&mut coarse, &[b]);
+        assert_eq!(edge.below_kind(0, 0), Some(owner.cells[at(0, 63, 0)]));
+        b.y0 = -2;
+        edge.boxes(&mut coarse, &[b]);
+        assert!(edge.below_cut(0, 0));
+
+        // 7. Wire-encoded `make_sector` (`fill_encoded`) must match `fill` bit-for-bit on broad cuts.
+        let mut words = vec![1i32, runs.len() as i32];
+        for r in &runs {
+            words.extend([r.x0, r.x1, r.y, r.z, r.kind as i32]);
+        }
+        crate::fine_cells(1);
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr(), crate::edits_room(words.len()), words.len()) };
+        let enc_words = crate::make_sector(1, 1, 1, 0);
+        assert!(enc_words > 1);
+        let enc_tree = unsafe { std::slice::from_raw_parts(crate::tree_words(), enc_words) }.to_vec();
+        let mut dir_tree = Vec::new();
+        let Whole::Tree(dir_words) = crate::tree::encode_fine(&cut.cells, &cut.fine_of, &cut.fine, &mut dir_tree) else {
+            panic!("expected tree");
+        };
+        assert_eq!(enc_words, dir_words);
+        assert_eq!(enc_tree, dir_tree, "fill_encoded and fill must produce identical trees on broad road cuts");
+        crate::edits_room(0);
+        crate::fine_cells(0);
+        KERBS.with_borrow_mut(|k| *k = Kerbs::default());
+        clear();
+    }
+
     #[test]
     fn kerbs_reject_bad_bytes() {
         assert_eq!(take_kerbs(&[(false, vec![[0, 0], [50, 0]])]), 1);
@@ -15005,6 +16216,27 @@ mod tests {
     }
 
     #[test]
+    fn style_c_unsurveyed_eave_uses_roof_samples_across_the_block_edge() {
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = pack());
+        assert_eq!(load(), 1);
+        PACKS.with_borrow_mut(|packs| {
+            let p = &mut packs[0];
+            p.roofs.clear();
+            p.buildings[0].eave_med = 180;
+            p.verts[0][2] = 3 | (2 << 24);
+            p.top.fill(220);
+            p.highs.fill(180);
+            include_frontage_bounds(p);
+            let k = ((191 - p.gz0) >> BLOCK) * p.bw + ((255 - p.gx0) >> BLOCK);
+            assert!(p.highs[k as usize] >= 220);
+        });
+        style(false);
+        clear();
+    }
+
+    #[test]
     fn style_c_high_street_eave_carries_over_the_block_edge() {
         clear();
         style(true);
@@ -15156,6 +16388,35 @@ mod tests {
     }
 
     #[test]
+    fn style_c_shop_uses_the_eave_over_each_section() {
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = pack());
+        assert_eq!(load(), 1);
+        // The two 5 m edges form one stepped run. Only one roof clears its fascia.
+        for (left, right, fallback, side) in [(240, 150, 150, -1), (150, 240, 240, 1), (0, 150, 240, -1)] {
+            PACKS.with_borrow_mut(|packs| {
+                let p = &mut packs[0];
+                let b = &mut p.buildings[0];
+                b.count = 5;
+                b.ground_floor = 1;
+                b.eave_med = fallback;
+                let shop = |h| 3 | (16 << 24) | if h == 0 { 0 } else { 128 | (h << 8) };
+                p.verts = vec![[200,200,shop(left)], [250,200,shop(right)], [300,200,1],
+                               [300,400,1], [200,400,5]];
+                p.edge_len = vec![50.0,50.0,200.0,100.0,200.0];
+            });
+            let ptr = street_faces::bay_street_faces_local(250,160);
+            let faces = unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) };
+            let shops: Vec<_> = faces.iter().filter(|r| r.form == 0.0).collect();
+            assert_eq!(shops.len(), 1);
+            assert!(shops[0].x * side as f32 > 0.0);
+        }
+        style(false);
+        clear();
+    }
+
+    #[test]
     fn style_c_split_shop_is_independent_of_the_first_vertex() {
         clear();
         style(true);
@@ -15181,6 +16442,49 @@ mod tests {
             assert_eq!((shop.x, shop.z, shop.width, shop.canopy), (0.0, 40.0, 30.0, 1.0));
             let (lo, hi) = shop.edit_bounds(215, 160);
             assert!(lo[2] <= 186 && hi[2] >= 200, "the full valance must yield to edits");
+        }
+        style(false);
+        clear();
+    }
+
+    #[test]
+    fn style_c_party_walls_only_skip_edges_already_painted() {
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = pack());
+        assert_eq!(load(), 1);
+        for (lengths, expected) in [([75, 110, 120], vec![220.0]), ([220, 190, 40], vec![210.0, 220.0])] {
+            PACKS.with_borrow_mut(|packs| {
+                let p = &mut packs[0];
+                let b = &mut p.buildings[0];
+                b.count = 6;
+                b.home = true;
+                b.ground_floor = 1;
+                b.seed = 7;
+                let mut x = 100;
+                p.verts.clear();
+                p.edge_len.clear();
+                for len in lengths {
+                    p.verts.push([x, 200, 128 | (360 << 8)]);
+                    p.edge_len.push(len as f32);
+                    x += len;
+                }
+                p.verts.extend([[x,200,1], [x,400,1], [100,400,5]]);
+                p.edge_len.extend([200.0, (x - 100) as f32, 200.0]);
+            });
+            for rotation in 0..6 {
+                let ptr = street_faces::bay_street_faces_local(260,160);
+                let faces = unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) };
+                let paint: Vec<_> = faces.iter().filter(|r| r.form == 20.0).map(|r| r.width).collect();
+                assert_eq!(paint, expected, "ring offset {rotation}");
+                PACKS.with_borrow_mut(|packs| {
+                    let p = &mut packs[0];
+                    p.verts[5][2] &= !4;
+                    p.verts.rotate_left(1);
+                    p.edge_len.rotate_left(1);
+                    p.verts[5][2] |= 4;
+                });
+            }
         }
         style(false);
         clear();
@@ -16527,6 +17831,31 @@ mod header_limits {
         assert_eq!(marks(), 0);
         assert!(marked_place(42, 42));
         MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
+
+    #[test]
+    fn compact_finish_keeps_coverage_and_drops_stale_profiles_over_budget() {
+        let install = |words: &[i32], surface_only| {
+            ROOM.with_borrow_mut(|r| *r = words.iter().copied().flat_map(i32::to_le_bytes).collect());
+            load_marks(surface_only)
+        };
+        assert_eq!(install(&[0x4b52_414d, 1, 0, 0, 0, 100, 100], false), 0);
+        assert_eq!(install(&[0x4b52_414d, 0, 1, 20, 20, 40, 20, 13], true), 1);
+        assert!(marked_place(42, 42));
+        assert!(MARKS.with_borrow(|m| m.lines.bytes() > 0));
+        assert_eq!(install(&[0x4b52_414d, 0, 1, 32, 32, 17000, 17000, 13], true), -3);
+        assert!(marked_place(42, 42));
+        assert_eq!(MARKS.with_borrow(|m| m.lines.bytes()), 0);
+        MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
+
+    #[test]
+    fn road_finish_distinguishes_memory_pressure_from_bad_geometry() {
+        let refusal = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+        assert_eq!(MarkError::from(refusal), MarkError::Memory);
+        let bad = [0x4b52_414d, 0, 1, i32::MIN, 0, i32::MAX, 1, 13];
+        ROOM.with_borrow_mut(|r| *r = bad.into_iter().flat_map(i32::to_le_bytes).collect());
+        assert_eq!(load_marks(true), -1);
     }
 
     #[test]

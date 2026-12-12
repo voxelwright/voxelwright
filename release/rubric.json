@@ -102,7 +102,7 @@
         "engine/sf/cars/"
       ],
       "subchecks": [
-        { "id": "cars-road-contact", "text": "Continuous running and tire contact on hills, perceptible separator bumps and progressive grip across surface and water conditions. Voxel cuts still remove support.", "done": false },
+        { "id": "cars-road-contact", "text": "Continuous running and tire contact on hills, perceptible separator bumps and progressive grip across surface and water conditions. Repairs, covers and drainage change local contact across city neighbourhoods. Large voxel cuts remove support and its fine surface together.", "done": false },
         { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },
         { "id": "cars-entry", "text": "All cars use one Car Factory workflow and meet the same third-person cabin standard through glass and during entry across vehicle layouts and driving roles, with branded steering wheels and stable per-car upholstery", "done": false },
         { "id": "cars-fleet-lineup", "text": "Cold critic approves side-by-side fleet lineup (day + rainy night)", "done": false },
@@ -149,7 +149,7 @@
         { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
         { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
         { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
-        { "id": "art-roads", "text": "Continuous grades, readable paint and raised markers on destructible roads in the Style C artbook look (day & wet night)", "done": false },
+        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
         { "id": "art-default-on", "text": "Style C cohesion floor signed off on all 7 anchor cameras & enabled by default", "done": false }
       ],
       "signoffs": []
@@ -193,8 +193,8 @@
       ],
       "subchecks": [
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
-        { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
-        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
+        { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
+        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
         { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
         { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
@@ -209,6 +209,8 @@
       "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
       "gates": [
         "node engine/test/combat-tools.mjs",
+        "node engine/test/combat-aim-rig.mjs",
+        "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
       "watchedPaths": [
@@ -219,6 +221,7 @@
       ],
       "subchecks": [
         { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
+        { "id": "combat-aim", "text": "Free orbit and white dot in carry, crosshair on shots and held aim, one closer view or adjustable scope on mouse and controller", "done": false },
         { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
         { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
       ],

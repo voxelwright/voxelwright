@@ -1,7 +1,7 @@
 // The paint and rails on San Francisco's roads (#450), from the city run's street graphs, its street tags (sf/street-tags.json) and
 // the colours OSM gives crossings (sf/crossing-colours.mjs); sf/build.mjs writes them as `bay/marks.bin` beside the
 // tiles, and the page server (serve.mjs) the same for its own. The march draws them as lines (page/marks.ts); the core
-// reads only the squares they cover, where the bake's own paint is not drawn (bay.rs `marks`).
+// uses them for road contact. Terrain workers read only the coverage squares to suppress baked paint.
 //
 //   node sf/marks.mjs <graph dir> <out.bin> [--tags sf/street-tags.json] [--colours sf/crossing-colours.json]
 //
@@ -20,14 +20,34 @@
 //
 // The file: little-endian int32 words, 'MARK', the count of squares covered and of segments, each square's x0, z0, x1,
 // z1, then each segment's x0, z0, x1, z1 and style (cells of 10 cm, x east and z south of the frame's origin). A
-// style's low four bits are STYLE, the next two its colour (COLOUR), and bits 8 to 23 its ceiling (CEILING_SHIFT).
+// style's low four bits are STYLE (1..15), the next two its colour (COLOUR), bits 8 to 23 its deck ceiling
+// (CEILING_SHIFT), and bits 24 to 31 its payload (PAYLOAD_SHIFT, read via style >>> 24).
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { CEILING_SHIFT } from '../page/marks.ts'
+import {
+  COVER,
+  DEFAULT_ROAD_SURFACE_URL,
+  NON_SPLIT_KINDS,
+  PAYLOAD_SHIFT,
+  ROAD_STYLE,
+  STENCIL,
+  corridorMarksOf,
+  centreLine,
+  ownsCentre,
+  loadRoadSurfaceData,
+  packStyle,
+  payloadOf,
+} from './road-surface.mjs'
 
-export const STYLE = { whiteLine: 1, whiteDash: 2, yellowDouble: 3, crossBars: 4, crossLines: 5, railsCable: 6, rails: 7 }
+export const STYLE = ROAD_STYLE
+export { COVER, PAYLOAD_SHIFT, STENCIL, packStyle, payloadOf }
 export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
+const KIND_NAME = Object.fromEntries(Object.entries(STYLE).map(([k, v]) => [v, k]))
+const COLOUR_NAME = Object.fromEntries(Object.entries(COLOUR).map(([k, v]) => [v, k]))
+const STENCIL_NAME = Object.fromEntries(Object.entries(STENCIL).map(([k, v]) => [v, k]))
+const COVER_NAME = Object.fromEntries(Object.entries(COVER).map(([k, v]) => [v, k]))
 const HERE = dirname(fileURLToPath(import.meta.url))
 const LANE = 33
 const GRID = new Set(['primary', 'secondary', 'tertiary', 'primary_link', 'secondary_link', 'tertiary_link'])
@@ -131,30 +151,35 @@ export function paintPlan(graphs, { tags = null } = {}) {
 
 /**
  * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
- * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json.
+ * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json, and `roadSurface`
+ * optional citywide pavement and lane records (sf/road-surface-data.json, #1420).
  */
-export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} } } = {}) {
+export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }, roadSurface = null } = {}) {
   const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
-  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style])
-  const { roads, paint, tracks, trackNear } = paintPlan(graphs, { tags })
+  const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style | 0])
+  const planResult = paintPlan(graphs, { tags })
+  const { roads, paint, tracks, trackNear } = planResult
+  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult }) : { segs: [], handledRoadIds: new Set() }
+  const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
+    if (corridor.handledRoadIds.has(r.id)) continue
     const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
     if (l < 5 || plan.why === 'apart') continue
     const right = [-dz / l, dx / l], both = plan.both
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
     // The middle once a street: from the direction whose first node is the lesser, every 5 m of it clear of rails (a
     // way 123 m long had rails along 37 m of it, and its middle was clear of them).
-    if (plan.centre && r.nodes[0] < r.nodes[1]) {
-      const n = Math.max(1, Math.ceil(l / 50)), at = (k) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
-      let from = null
-      for (let k = 0; k <= n; k++) {
-        const clear = trackNear(at(k)) > 25 && (k === n || trackNear(at(k + 0.5)) > 25)
-        if (clear && from === null) from = k
-        if ((!clear || k === n) && from !== null) { const to = clear ? k : k - 1; if (to > from) add(at(from), at(to), STYLE.yellowDouble); from = null }
-      }
+    if (plan.centre && ownsCentre(r)) {
+      const span = clip(a, b, 1.5)
+      if (span) centreLine(span[0], span[1], trackNear, add)
     }
-    for (let k = 1; k < plan.lanes; k++) { const off = both ? k * LANE : (k - plan.lanes / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
+    for (let k = 1; k < plan.lanes; k++) {
+      const off = both ? k * LANE : (k - plan.lanes / 2) * LANE
+      const span = clip(shift(a, off), shift(b, off), 0.5)
+      if (span) add(span[0], span[1], STYLE.whiteDash)
+    }
   }
+  for (const s of corridor.segs) segs.push(s)
   const crossings = []
   for (const g of graphs) for (const c of g.crossings ?? []) {
     if (seen.has(`c${c.id}`)) continue
@@ -225,10 +250,12 @@ const DECK_READ = 20
  * The marks with a ceiling on every segment a deck stands over (`deckTop(x, z)`: the top, in cells, of the lowest deck
  * over that column, or null; `coreDecks` reads the core's). A line is cut into pieces of DECK_STEP where a deck begins
  * or ends over it, so the street beyond keeps its paint, and each piece under a deck takes the lowest top along it.
- * A crossing is never cut (its bars are spaced from its ends) and takes the lowest over its whole length.
+ * Crossings, bike crossings, stop bars, stencils, repair patches and iron covers are never split and take the lowest
+ * ceiling over their whole length; bits 24..31 (payload) are always preserved (#1418).
  */
 export function underDecks({ covers, segs }, deckTop) {
   const out = []
+  const ceilingMask = 0xffff << CEILING_SHIFT
   const lowest = (x0, z0, dx, dz, from, to) => {
     let low = null
     for (let t = from; ; t = Math.min(to, t + DECK_READ)) {
@@ -237,12 +264,15 @@ export function underDecks({ covers, segs }, deckTop) {
       if (t >= to) return low
     }
   }
-  const put = (a, b, style, low) => out.push([a[0], a[1], b[0], b[1], low === null ? style : (style & ((1 << CEILING_SHIFT) - 1)) | (Math.min(0xfffe, Math.max(0, low)) + 1) << CEILING_SHIFT])
+  const put = (a, b, style, low) => out.push([
+    a[0], a[1], b[0], b[1],
+    low === null ? style : ((style & ~ceilingMask) | ((Math.min(0xfffe, Math.max(0, low)) + 1) << CEILING_SHIFT)) | 0,
+  ])
   for (const s of segs) {
     const [x0, z0, x1, z1, style] = s, l = Math.hypot(x1 - x0, z1 - z0), kind = style & 15
     if (!l) { out.push(s); continue }
     const dx = (x1 - x0) / l, dz = (z1 - z0) / l, at = (t) => [Math.round(x0 + dx * t), Math.round(z0 + dz * t)]
-    if (kind === STYLE.crossBars || kind === STYLE.crossLines || l <= DECK_STEP) { put([x0, z0], [x1, z1], style, lowest(x0, z0, dx, dz, 0, l)); continue }
+    if (NON_SPLIT_KINDS.has(kind) || l <= DECK_STEP) { put([x0, z0], [x1, z1], style, lowest(x0, z0, dx, dz, 0, l)); continue }
     // Pieces of DECK_STEP from the segment's start, the last shorter; neighbours both under a deck, or both not, are one.
     let from = 0, low = lowest(x0, z0, dx, dz, 0, Math.min(DECK_STEP, l))
     for (let t = DECK_STEP; t < l; t += DECK_STEP) {
@@ -280,18 +310,75 @@ export async function coreDecks({ wasm, bridges, heroes }) {
   }
 }
 
-/** The marks of every graph in a folder, with the rails and crossing colours the repo keeps (sf/street-tags.json, sf/crossing-colours.json). */
-export function marksIn(dir, tags = join(HERE, 'street-tags.json'), colours = join(HERE, 'crossing-colours.json')) {
+/** The marks of every graph in a folder, with the rails, crossing colours, and verified road-surface data the repo keeps. */
+export function marksIn(
+  dir,
+  tags = join(HERE, 'street-tags.json'),
+  colours = join(HERE, 'crossing-colours.json'),
+  roadSurface = DEFAULT_ROAD_SURFACE_URL,
+) {
   const graphs = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')))
-  return marksOf(graphs, { tags: JSON.parse(readFileSync(tags, 'utf8')), colours: JSON.parse(readFileSync(colours, 'utf8')) })
+  return marksOf(graphs, {
+    tags: JSON.parse(readFileSync(tags, 'utf8')),
+    colours: JSON.parse(readFileSync(colours, 'utf8')),
+    roadSurface: loadRoadSurfaceData(roadSurface),
+  })
+}
+
+/** Structured summary counts of marks (accepts either { covers, segs } or marksBytes Buffer/Uint8Array). */
+export function marksSummary(input) {
+  const byKind = {}, byStyle = {}, stencils = {}, covers = {}
+  let squares = 0, segments = 0, underDeck = 0, bytes = 0
+  let pciCount = 0, pciMin = Infinity, pciMax = -Infinity
+
+  const tallyStyle = (s) => {
+    const kind = s & 15, c = (s >> 4) & 3, p = payloadOf(s)
+    const kName = KIND_NAME[kind] ?? `kind${kind}`
+    byKind[kName] = (byKind[kName] ?? 0) + 1
+    const sName = c && kind <= 7 ? `${kName}/${COLOUR_NAME[c] ?? c}` : kName
+    byStyle[sName] = (byStyle[sName] ?? 0) + 1
+    if (ceilingOf(s) !== null) underDeck++
+    if (kind === STYLE.stencil) {
+      const sn = STENCIL_NAME[p] ?? `p${p}`
+      stencils[sn] = (stencils[sn] ?? 0) + 1
+    } else if (kind === STYLE.iron) {
+      const cn = COVER_NAME[p] ?? `p${p}`
+      covers[cn] = (covers[cn] ?? 0) + 1
+    } else if (kind === STYLE.laneWear) {
+      pciCount++
+      if (p < pciMin) pciMin = p
+      if (p > pciMax) pciMax = p
+    }
+  }
+
+  if (input instanceof Uint8Array || Buffer.isBuffer(input)) {
+    bytes = input.byteLength
+    const w = new Int32Array(input.buffer, input.byteOffset, input.byteLength / 4)
+    squares = w[1]; segments = w[2]
+    for (let i = 0; i < segments; i++) tallyStyle(w[3 + squares * 4 + i * 5 + 4])
+  } else {
+    squares = input.covers.length; segments = input.segs.length
+    bytes = (3 + squares * 4 + segments * 5) * 4
+    for (const seg of input.segs) tallyStyle(seg[4])
+  }
+
+  return {
+    squares,
+    segments,
+    underDeck,
+    bytes,
+    byKind,
+    byStyle,
+    stencils,
+    covers,
+    pci: pciCount ? { count: pciCount, min: pciMin, max: pciMax } : { count: 0, min: null, max: null },
+  }
 }
 
 /** What some marks hold, in words: squares, segments and each style's count. */
 export function said(bytes) {
-  const w = new Int32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4), nc = w[1], ns = w[2], by = {}
-  let under = 0
-  for (let i = 0; i < ns; i++) { const s = w[3 + nc * 4 + i * 5 + 4], c = (s >> 4) & 3, name = `${Object.keys(STYLE).find((k) => STYLE[k] === (s & 15))}${c ? '/' + Object.keys(COLOUR)[c] : ''}`; by[name] = (by[name] ?? 0) + 1; if (ceilingOf(s) !== null) under++ }
-  return `${nc} squares, ${ns} segments (${under} under a deck), ${bytes.length} bytes ${JSON.stringify(by)}`
+  const s = marksSummary(bytes)
+  return `${s.squares} squares, ${s.segments} segments (${s.underDeck} under a deck), ${s.bytes} bytes ${JSON.stringify(s.byStyle)}`
 }
 
 /** The squares some marks cover, with no segments (marks-squares.bin): all the core reads (bay.rs `marks`). */

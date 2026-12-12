@@ -26,6 +26,7 @@ import {
   SKY_LUT_WGSL,
   SHADE_EXTRA_WGSL,
   SURFACE_AIR_WGSL,
+  SURFACE_SKY_SH_WGSL,
   STYLE_C_WATER_NORMAL_WGSL,
   STYLE_C_WATER_REFL,
   WIRE_SHADOW_WGSL,
@@ -141,6 +142,7 @@ ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
 ${SURFACE_AIR_WGSL}
+${SURFACE_SKY_SH_WGSL}
 ${skyLutBindings(3, 3)}
 ${STYLE_C_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
@@ -1380,6 +1382,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var face = n;
   let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
   var slope = false;
+  var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
   if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
@@ -1400,6 +1403,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       tread = hit.level <= 2u;
     }
     ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
+      kerbFace = kerb;
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
       let kRing = array<vec2i, 8>(vec2i(2,0), vec2i(2,2), vec2i(0,2), vec2i(-2,2), vec2i(-2,0), vec2i(-2,-2), vec2i(0,-2), vec2i(2,-2));
       var kOut = vec2f(0.0);
@@ -1410,7 +1414,9 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         if (mk == 6u) { kOut += normalize(vec2f(kRing[i])); kRoad = true; }
         else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
       }
-      if (kRoad && kPave && length(kOut) > 1.2 && dot(kOut, n.xz) > 0.0) {
+      let atEdge = kRoad && kPave && length(kOut) > 1.2;
+      kerbFace = kerbFace || atEdge;
+      if (atEdge && dot(kOut, n.xz) > 0.0) {
         let kn = normalize(kOut);
         n = vec3f(kn.x, 0.0, kn.y);
         face = n;
@@ -1591,13 +1597,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
-    let bare = albedo;
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
     albedo = markings.rgb;
     if (!railsOnly) {
-      // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
-      let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
+      // Paint is the beads' light against the pixel's own, so a thin far line returns its share and steel returns none;
+      // beads flooded by rain return less.
+      let paint = markFinish.beads;
       retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
       // The inset lenses stand above the water film and return headlights
       // like sign sheeting. Without an aligned light they stay dark.
@@ -1617,10 +1623,14 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
     let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
-    albedo = asph.albedo;
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo * markFinish.lift, m.rough);
+    albedo = asph.albedo / markFinish.lift;
     n = asph.n;
-    asphRough = asph.rough;
+    asphRough = mix(asph.rough, markFinish.rough, markFinish.gloss);
+    // A wheel path holds its film: darker than the crown beside it and nearer a mirror, where paint keeps its value.
+    let film = smoothstep(0.05, 0.6, clamp(g.weather.y, 0.0, 1.0)) * markFinish.water;
+    albedo *= 1.0 - 0.22 * film;
+    asphRough = mix(asphRough, 0.3, 0.6 * film);
   }` : ''}
   if (farHillW > 0.0) {
     let blendedN = mix(n, hillFoldN, farHillW);
@@ -1676,7 +1686,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (USE_GTAO) {
       if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        var ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         aoScalar = ao;
         ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
         specAo = mix(ao, 1.0, 0.25);
@@ -1716,7 +1727,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let surfMet = select(m.metallic, max(m.metallic, 0.65), stuff == 12u && (((hit.kind & 128u) != 0u) || ci == 0u));
   let linZPrimary = max(hit.t * dot(rd, g.forward), NEAR);
   if (USE_GI && !bwSmooth && shadows > 0u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u && shadeExtra.moonshotInfo.z > 0.001) {
-    let giMix = 1.0 - smoothstep(3200.0, 3900.0, hit.t);
+    let giMix = indirectWeight(hit.t, kerbFace);
     if (giMix > 0.001) {
       let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
       let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
@@ -1733,19 +1744,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
-  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
-    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
-    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
-    let aboveSh = 0.5 + 0.5 * n.y;
-    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
-    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
-    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
-    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
-    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
-    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
-    skyShIrr = vec4f(shToned, shMix);
-  }
+  skyShIrr = surfaceSkySH(n);
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
   ` : ''}${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
@@ -2416,7 +2415,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across);
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
@@ -2424,6 +2423,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);
+            ${world.options.surveyedWalls ? `if (stuff == 6u && markFinish.coating > 0.0) {
+              let film = coatingFilm(markFinish.coating, wp.localWet, wp.puddle);
+              own *= film.x;
+              mirror = min(1.0, mirror + film.y);
+            }` : ''}
           }
         }
         if (isWater) {

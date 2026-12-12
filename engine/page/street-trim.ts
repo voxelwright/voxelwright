@@ -1,7 +1,7 @@
 // Close detail along the real wall and the angled cheeks of projecting bays.
 // The march supplies the wall's sun visibility and draws the voxel backing.
 export const STREET_TRIM = /* wgsl */ `
-fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
+fn streetTrim(i: Out, mat: f32, sun: vec3f, sky: vec3f) -> vec3f {
   let uv = i.uv;
   let w = i.uvRect.x;
   let seed = i.uvRect.y;
@@ -9,9 +9,8 @@ fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
   let pane = i.uvRect.w;
   let day = u.day;
   let night = 1.0 - day;
-  let sky = mix(vec3f(0.32,0.35,0.42), vec3f(0.75,0.76,0.78), day);
-  let trim = mix(vec3f(1.0,0.90,0.74), vec3f(0.84,0.91,0.93), (seed%4.0)*0.24) *
-    (sky + sun * vec3f(0.94,0.78,0.54) * (1.0-u.dull*0.72));
+  let trim = mix(vec3f(1.58,1.48,1.35), vec3f(1.38,1.52,1.64), (seed%4.0)*0.24) *
+    (sky + sun * 0.58);
   let edge = min(uv.x,1.0-uv.x);
   let side = edge * w;
   let v = uv.y;
@@ -26,14 +25,13 @@ fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
     let course = top / 2.2;
     let board = 0.953 + 0.059 * shopHash(floor(course)) + 0.035 * fract(course);
     let occlusion = (0.45+0.55*smoothstep(1.3,7.3,top)) * (0.65+0.35*smoothstep(0.0,4.0,v*w));
-    let bounce = 0.88 + 0.18*i.norm.z - 0.14*i.norm.x;
-    let light = vec3f(0.20,0.24,0.33)*night + day*bounce+sun*0.87;
+    let light = sky + sun * 0.87;
     return i.uvRect.yzw * light * occlusion * board * corner;
   }
   if (mat == 25.0) {
     // Panelled carriage door, clerestory lights and a recessed handle.
     let teak = mix(vec3f(0.37,0.095,0.037),vec3f(0.048,0.161,0.185),seed%2.0) *
-      (sky + day * 0.30 + sun * 0.79);
+      (sky + sun * 0.79);
     if (side < 1.63 || y > height - 1.13) { return trim * select(0.64,0.98,side>0.45); }
     if (side < 2.12 || y > height - 1.62) {return dark * 0.55;}
     let sx = abs(fract((uv.x*w-2.12)/(w-4.24)*4.0)-0.5)*2.0;
@@ -85,7 +83,7 @@ fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
     if (border < 0.38 || (brick < 0.09 && border < 1.8)) {discard;}
     if (border < 1.35) {paint = vec3f(0.92,0.75,0.55);}
     return mix(paint,vec3f(0.59,0.53,0.43),0.10+brick*0.21) * (0.92+0.08*brick) *
-      (vec3f(0.083,0.113,0.21)*night + vec3f(0.71*day+0.37*sun));
+      (vec3f(0.083,0.113,0.21)*night + 0.71*day+0.37*sun);
   }
   if (mat == 13.0) {
     // Paired brackets and a recessed frieze with small dentils at half pitch.
@@ -124,7 +122,7 @@ fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
     return trim * (0.8 + ridges * 0.27);
   }
   if (mat == 17.0) {
-    let teak = vec3f(0.31,0.092,0.034) * (sky + 0.45 * day);
+    let teak = vec3f(0.31,0.092,0.034) * (sky + sun * 0.45);
     let inset = min(abs(fract(uv.x*2.0)-0.5)*2.0,1.0);
     if (v > 0.79) {
       if (v < 0.85 || side < 1.0 || inset > 0.94) { return trim * 0.83; }
@@ -170,6 +168,8 @@ fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
   let curtain = 1.0 - smoothstep(0.15,0.25,edge);
   if (shade < 0.27) { glass += vec3f(0.064,0.047,0.033) * curtain; }
   let lit = pane >= 249.0 && pane <= 253.0;
+  // Lit rooms replace reflections completely at night. Unlit rooms retain the view of the sky.
+  rejectPaneHistory = day > 0.0 || !lit;
   let glow = mix(vec3f(1.38,0.58,0.119), vec3f(0.26,0.47,0.7), select(0.0,1.0,pane == 253.0));
   let linen = curtain * (0.25 + 0.19 * sin(uv.x * 61.0));
   let wall = 0.53 + 0.24 * v + 0.27 * smoothstep(0.03,0.3,edge);

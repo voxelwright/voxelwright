@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url'
 import { CHANNELS, KEYS_MOST, NAMED as MOVES } from './page/moves.ts'
 import { CARRIED, WORN } from './page/wear.ts'
 import { OWN } from './page/keys.ts'
-import { found as pluginsFound } from './plugins.mjs'
+import { found as pluginsFound, swapChangedRealms } from './plugins.mjs'
 import { foreign, named, tailnet } from './guard.mjs'
 import { RULES_MOST, SOURCE_MOST } from './rules/run.mjs'
 import { door } from './mind/door.mjs'
@@ -654,12 +654,7 @@ async function coreLookNow() {
     const pages = pageUpdates()
     if (pages.every(p => p.core === now)) return { core: now, changed: false, worlds: [], pages }
   }
-  const worlds = []
-  for (const r of realms.values()) if (r.world) {
-    const world = r.world, went = await world.swap(build.bytes)
-    worlds.push({ realm: r.id, ...went })
-    if (!went.error) world.notifyCore(build)
-  }
+  const worlds = await swapChangedRealms(realms, build)
   if (worlds.some((w) => w.error)) return { core: activeBuild?.core ?? '', changed: false, worlds, pages: pageUpdates() }
   activeBuild = build
   // A plugin that needed something the old core did not have is tried again.
@@ -1286,21 +1281,36 @@ function open(of) {
       return announcedBuild.core === version ? announcedBuild.bytes : null
     },
     coreStatus() {
-      const counts = { core: announcedBuild.core, unconfirmed: 0, retrying: 0, applied: 0, failed: 0 }
+      const counts = { core: announcedBuild.core, unconfirmed: 0, retrying: 0, applied: 0, failed: 0,
+        workers: { sectors: {}, shadow: {} } }
       for (const reader of readers) {
         const report = coreReports.get(reader)
-        if (report) counts[report.state]++
+        if (!report) continue
+        counts[report.state]++
+        for (const name of ['sectors','shadow']) {
+          const build = report[name] ?? 'unknown'
+          counts.workers[name][build] = (counts.workers[name][build] ?? 0) + 1
+        }
       }
       return counts
     },
     async reportCore(req, res) {
-      const reply = await body(req, 160)
+      const reply = await body(req, 320)
       if (typeof reply?.receipt !== 'string' || !['retrying', 'applied', 'failed'].includes(reply.state)) return send(res, 400, 'invalid core report')
+      const workerUpdate = reply.sequence !== undefined || reply.sectors !== undefined || reply.shadow !== undefined
+      const valid = value => typeof value === 'string' && /^(?:[a-f0-9]{64}|stock|other|idle|pending|failed|mixed)$/.test(value)
+      if (workerUpdate && (reply.state !== 'applied' || !Number.isSafeInteger(reply.sequence) || reply.sequence < 1
+        || !valid(reply.sectors) || !valid(reply.shadow))) return send(res, 400, 'invalid worker builds')
       for (const reader of readers) {
         const report = coreReports.get(reader)
         if (report?.receipt !== reply.receipt) continue
         // A slow progress message must not undo a final result.
         if (report.state !== reply.state && report.state !== 'unconfirmed' && report.state !== 'retrying') break
+        if (workerUpdate && reply.sequence > (report.sequence ?? 0)) {
+          report.sequence = reply.sequence
+          report.sectors = reply.sectors
+          report.shadow = reply.shadow
+        }
         report.state = reply.state
         return send(res, 200, '{}', TYPES['.json'])
       }

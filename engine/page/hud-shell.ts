@@ -662,6 +662,8 @@ export interface ShooterTelemetry {
   readonly hasScope: boolean
   readonly zoomStage: ZoomStage
   readonly zoomFactor: number
+  /** Shoulder aim or a live shot, independent of magnification. */
+  readonly raised?: boolean
   /** True when aiming down sights (ADS) on either a non-scoped firearm zoom or a scoped optic. */
   readonly ads?: boolean
   readonly fovDeg?: number

@@ -229,7 +229,7 @@ function conflict(a: Slot, b: Slot): string | null {
 /** Only the moved fascia can introduce a new conflict. */
 export function signFits(specs: readonly SignSpec[], at: number, proposed: SignSpec): boolean {
   const slot = slotOf(proposed)
-  return specs.every((s, i) => i === at || !conflict(slot, slotOf(s)))
+  return specs.every((s, i) => i === at || !(i < at ? conflict(slotOf(s), slot) : conflict(slot, slotOf(s))))
 }
 
 /**

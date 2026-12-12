@@ -64,6 +64,20 @@ fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
 `
 
 export const GTAO_WGSL = /* wgsl */ `
+// At grazing angles the 10 cm kerb projects to a strip narrower than
+// the AO filter. Its depth neighbours are mostly the pavement and gutter.
+// A vertical face above an open road sees half its hemisphere past the
+// ground plane. Return to measured visibility as the face turns into view.
+fn kerbVisibility(visibility: f32, facing: f32) -> f32 {
+  return mix(0.5, visibility, smoothstep(0.18, 0.52, facing));
+}
+
+// The 80 cm radiance field can put a 10 cm vertical kerb inside the
+// ground. Retain the sky and ground bounce there, plus local occlusion.
+fn indirectWeight(distance: f32, kerbFace: bool) -> f32 {
+  return select(1.0 - smoothstep(3200.0, 3900.0, distance), 0.0, kerbFace);
+}
+
 fn gtaoMultiBounce(visibility: f32, albedo: vec3f) -> vec3f {
   let a = 2.0404 * albedo - vec3f(0.3324);
   let b = -4.7951 * albedo + vec3f(0.6417);
@@ -219,6 +233,26 @@ export const SKY_LUT_WGSL = /* wgsl */ `
 ${SKY_VIEW_SAMPLE_WGSL}
 ${SKY_IRRADIANCE_WGSL}
 ${SKY_AERIAL_WGSL}
+`
+
+// The same directional sky fill for marched walls and fitted surfaces.
+export const SURFACE_SKY_SH_WGSL = /* wgsl */ `
+fn surfaceSkySH(n: vec3f) -> vec4f {
+  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
+    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let aboveSh = 0.5 + 0.5 * n.y;
+    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
+    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
+    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
+    return vec4f(shToned, shMix);
+  }
+  return vec4f(0.0);
+}
 `
 
 // Opaque walls and their fitted detail must use the same aerial exposure,
