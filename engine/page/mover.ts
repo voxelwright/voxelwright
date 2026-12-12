@@ -500,11 +500,17 @@ async function handle(data: Ask): Promise<void> {
       core.ragdoll_stand_up?.(ask.ragdollStandUp)
     }
     if (ask.ignite) core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius ?? 3)
+    const rested = (ask.edit || ask.retireEdits) && core.bodies_count() === 0
     if (ask.edit?.length) writeCoreEdits(core, ask.edit, ask.after, ask.editGroup, ask.walkInShell)
     if (ask.retireEdits) retireCoreEdits(core, ask.retireEdits, ask.retireGroupCount ?? 0)
     // Orders and edits told on their own are answered by the next step. Everything else in the ask was done above, so
     // the one primary it may carry (`Ask`) is done below and answered: none is left undone for want of an answer (#398).
-    if (!answered(ask)) return
+    if (!answered(ask)) {
+      // An edit may leave the solver something to do where nothing moves (a pole it cut the foot of, #1450): the page,
+      // which steps a world only while it is busy, is told that it is. (Where something moved already it steps anyway.)
+      if (rested && core.bodies_count() > 0) post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength }, ask.age)
+      return
+    }
     if (ask.ragdoll) {
       const ragdoll = core.ragdoll_spawn(ask.ragdoll[0], ask.ragdoll[1], ask.ragdoll[2])
       post({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll }, ask.age)

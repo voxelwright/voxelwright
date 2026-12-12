@@ -195,6 +195,7 @@ impl Bodies {
             }
             self.let_out();
         }
+        self.tend_the_fallen();
         // Wake sleeping bodies attached to an active winch, motorized joint, thruster, or cable before stepping.
         if self.joints.active_count() > 0
             || !self.joints.thrusters().is_empty()
@@ -818,6 +819,7 @@ impl Bodies {
         });
         // What lives is moved by its motor; then what pulls and what touches.
         self.motors(h);
+        self.knock_down(h);
         self.touches.clear();
         self.parted.clear();
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
@@ -1000,11 +1002,17 @@ impl Bodies {
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
+                // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
+                // next riser, spun it round as it stood and kept it on the bonnet for a second.
+                if (rides || self.list[i].felled.is_some())
+                    && let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground)
+                {
+                    // (Its foot, that is: what lies rolls on its sides.)
+                    let r = if turn(rot, [0.0, 1.0, 0.0])[1] > 0.5 { self.list[i].on_its_line(r) } else { r };
+                    found.push((r, [0.0; 3], n, deep));
+                    continue;
+                }
                 if rides {
-                    if let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground) {
-                        found.push((r, [0.0; 3], n, deep));
-                        continue;
-                    }
                     // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
                     // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
                     if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
@@ -1034,6 +1042,7 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
+            self.held_off(i, &mut found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());
             }
@@ -1135,11 +1144,19 @@ impl Bodies {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(a, ha, b, true, &mut found);
                     skip_cells = true;
+                } else if b.felled.is_some() {
+                    self.paired += b.points.len() as u32;
+                    hull::meet_post(a, ha, b, true, &mut found);
+                    skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(b, hb, a, false, &mut found);
+                    skip_cells = true;
+                } else if a.felled.is_some() {
+                    self.paired += a.points.len() as u32;
+                    hull::meet_post(b, hb, a, false, &mut found);
                     skip_cells = true;
                 }
             }
@@ -1583,7 +1600,7 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool, f32)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
@@ -1596,16 +1613,22 @@ impl Bodies {
                 });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments, glances)) = worst {
+            if let Some((at, push, id, live, fragments, glances, energy)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
+                // A fallen lamp's mast breaks a window, never the pavement it lands on.
+                let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());
+                // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
+                // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
+                // broken bonnet. A car itself has had its turn (`knock_down`).
+                let stands = self.by_a_thing(at, energy);
+                if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -1639,6 +1662,8 @@ impl Bodies {
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
+                // A lamp or a pole that was knocked down bends at the worst, and stays whole.
+                None if b.felled.is_some() => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {

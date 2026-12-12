@@ -1,4 +1,4 @@
-"""Re-pin a private copy of a built SF release with only #1437's near building rows replaced."""
+"""Re-pin private copies of an SF build for a single survey-square comparison."""
 
 import json
 import re
@@ -6,11 +6,20 @@ import shutil
 import stat
 import struct
 from pathlib import Path
+from typing import NamedTuple
+
+import frontage_trial
 
 from compact_store import split_tile
 from coverage import tile_keys
 from evidence_tile import GLASS_BIT, WALL_BIT, painted_majority, rows_at
 from full_run import HERE, digest, save, verify
+
+
+class Refit(NamedTuple):
+    changes: dict
+    square: object
+    segments: dict | None = None
 
 
 def outline_key(vertices):
@@ -114,7 +123,7 @@ def source_state(roots):
     return state
 
 
-def snapshot(dist, output):
+def snapshot(dist, output, *, renderer_engine=None):
     """Keep both builds and their overlay independent of later rebuilds in the checkout."""
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
@@ -122,22 +131,28 @@ def snapshot(dist, output):
     # sf/build.mjs writes credits after the page, road files and street libraries.
     if not (sf / "CREDITS.txt").is_file():
         raise ValueError("incomplete SF build")
-    folders = ("assets", "bay", "kit", "page", "sf")
-    optional = ("characters", "blocks", "make", "probe")
+    folders = ("bay", "kit", "page", "sf")
+    # An unbundled --fast build loads page/main.js directly.
+    optional = ("assets", "characters", "blocks", "make", "probe")
     roots = ("page", "make", "kit/src", "blocks", "probe")
+    engine = (renderer_engine or HERE.parent).resolve()
+    if renderer_engine and not (engine / "page/core.wasm").is_file():
+        raise ValueError("build the selected renderer core before staging")
     sources = [dist / folder for folder in folders + optional]
-    sources.extend(HERE.parent / folder for folder in roots)
+    sources.extend(engine / folder for folder in roots)
     before = source_state(sources)
     pointer = json.loads((sf / "current.json").read_text())
     old = pointer["release"]
     if not re.fullmatch("[0-9a-f]{64}", old) or pointer["manifest"] != f"releases/{old}/manifest.json":
         raise ValueError("incorrect base pointer")
     page = (sf / "index.html").read_text()
+    if "../assets/" in page and not (dist / "assets").is_dir():
+        raise ValueError("missing bundled assets")
     if set(re.findall(r"releases/([0-9a-f]{64})/", page)) != {old}:
         raise ValueError("expected a single release pin for the page and street libraries")
     baseline = output.parent / "baseline"
     renderer = output.parent / "renderer"
-    if any(renderer.resolve().is_relative_to(HERE.parent / folder) for folder in roots):
+    if any(renderer.resolve().is_relative_to(engine / folder) for folder in roots):
         raise ValueError("stage outside the renderer source folders")
     baseline.mkdir(parents=True)
     renderer.mkdir()
@@ -150,7 +165,7 @@ def snapshot(dist, output):
     release = Path("sf/releases") / old
     shutil.copytree(dist / release, baseline / release, ignore=shutil.ignore_patterns("*.br"))
     for folder in roots:
-        shutil.copytree(HERE.parent / folder, renderer / folder)
+        shutil.copytree(engine / folder, renderer / folder)
     if not (baseline / "sf/CREDITS.txt").is_file() or source_state(sources) != before:
         raise ValueError("source build or renderer changed during copy")
     for path in (sf, baseline / "sf"):
@@ -170,12 +185,75 @@ def snapshot(dist, output):
     return old, output / release
 
 
-def stage(name, dist, output, rebuild):
+def remap(blob, segments, copies):
+    """Bind to the final tile order, including earlier splits, holes and closing edges."""
+    rows = []
+    for first, _, vertices in unpack(blob)[2]:
+        key = outline_key(vertices)
+        if key not in segments:
+            continue
+        copies.add(key)
+        for row in segments[key]:
+            edge = row.edge
+            a = vertices[edge]
+            b = vertices[0 if a[2] & 4 else edge + 1]
+            if a[2] & 3 != 3 or row.hi**2 > (b[0] - a[0])**2 + (b[1] - a[1])**2:
+                raise ValueError("trial interval outside street edge")
+            rows.append(row._replace(edge=first + edge))
+    return rows
+
+
+def repin(root, old, files, model):
+    release = root / "sf/releases" / old
+    manifest = json.loads((release / "manifest.json").read_text())
+    tiles = manifest["levels"][0]["tiles"]
+    seen, copies = set(), set()
+    additions = records = 0
+    for key, rel in files.items():
+        path = release / rel
+        blob = replace(path.read_bytes(), model.changes, model.square, seen)
+        path.write_bytes(blob)
+        x, z = map(int, key.split("_"))
+        verify(path, x * 2500, z * 2500, 2500, 10, 5, 80, 0)
+        if model.segments is not None:
+            rows = remap(blob, model.segments, copies)
+            tail = frontage_trial.encode(rows)
+            with path.open("ab") as f:
+                f.write(tail)
+            with path.open("rb") as f:
+                f.seek(len(blob))
+                if frontage_trial.decode(f.read()) != rows:
+                    raise ValueError(f"incorrect trial records in {key}")
+            additions += len(tail)
+            records += len(rows)
+        tiles[key].update(bytes=path.stat().st_size, sha256=digest(path))
+    if not seen or model.changes.keys() - seen:
+        raise ValueError(f"absent from release: {len(model.changes.keys() - seen)} changed outlines")
+    if model.segments is not None and copies != model.segments.keys():
+        raise ValueError("unmapped frontage segments")
+    for receipt in release.glob("panel-*"):
+        if receipt.is_file():
+            receipt.unlink()
+    save(release / "manifest.json", manifest)
+    pin = digest(release / "manifest.json")
+    if pin == old:
+        raise ValueError("refit did not change the release")
+    release.rename(release.with_name(pin))
+    save(root / "sf/current.json", {
+        "version": 1, "release": pin, "manifest": f"releases/{pin}/manifest.json",
+    })
+    page = root / "sf/index.html"
+    page.write_text(page.read_text().replace(old, pin))
+    print(f"{len(seen)} outlines in {len(files)} verified tiles, release {pin}")
+    return pin, dict(tiles=len(files), records=records, trailerBytes=additions)
+
+
+def stage(name, dist, output, rebuild, *, renderer_engine=None):
     """Publish the side build only after its new pin and comparison are complete."""
     if output.exists() or (output.parent / "comparison.json").exists():
         raise ValueError("use a fresh study directory")
     pending = output.with_name("." + output.name + ".building")
-    old, candidate = snapshot(dist, pending)
+    old, candidate = snapshot(dist, pending, renderer_engine=renderer_engine)
     manifest = json.loads((candidate / "manifest.json").read_text())
     tiles = manifest["levels"][0]["tiles"]
     files = {}
@@ -189,27 +267,12 @@ def stage(name, dist, output, rebuild):
         if tiles[key]["path"] != str(relative) or digest(candidate / relative) != tiles[key]["sha256"]:
             raise ValueError(f"incorrect base tile {key}")
         files[key] = relative
-    changes, sq = rebuild(protected(candidate / rel for rel in files.values()))
-    seen = set()
-    for key, rel in files.items():
-        path = candidate / rel
-        path.write_bytes(replace(path.read_bytes(), changes, sq, seen))
-        x, z = map(int, key.split("_"))
-        verify(path, x * 2500, z * 2500, 2500, 10, 5, 80, 0)
-        tiles[key].update(bytes=path.stat().st_size, sha256=digest(path))
-    if not seen or changes.keys() - seen:
-        raise ValueError(f"absent from release: {len(changes.keys() - seen)} changed outlines")
-    save(candidate / "manifest.json", manifest)
-    pin = digest(candidate / "manifest.json")
-    if pin == old:
-        raise ValueError("refit did not change the release")
-    candidate.rename(candidate.with_name(pin))
-    save(
-        pending / "sf/current.json",
-        {"version": 1, "release": pin, "manifest": f"releases/{pin}/manifest.json"},
-    )
-    page = pending / "sf/index.html"
-    page.write_text(page.read_text().replace(old, pin))
+    before, after, report = rebuild(protected(candidate / rel for rel in files.values()))
+    control = old
+    if before is not None:
+        control, report["controlTiles"] = repin(output.parent / "baseline", old, files, before)
+    trial, report["trialTiles"] = repin(pending, old, files, after)
+    if control == trial:
+        raise ValueError("the experiment produced no difference")
     pending.rename(output)
-    save(output.parent / "comparison.json", {"before": old, "after": pin})
-    print(f"{len(seen)} outlines in {len(files)} verified tiles, release {pin}")
+    save(output.parent / "comparison.json", {"before": control, "after": trial, "study": report})

@@ -18,6 +18,10 @@ if (![pins.before, pins.after].every(pin => /^[a-f0-9]{64}$/.test(pin)) || pins.
   throw new Error('Expected two distinct release pins')
 }
 if (has('dist') || has('wasm')) throw new Error('Use the staged builds and core. Supply --dist to the bake instead.')
+const wasm = resolve(study, 'renderer/page/core.wasm')
+if (pins.study?.coreSha256 && createHash('sha256').update(readFileSync(wasm)).digest('hex') !== pins.study.coreSha256) {
+  throw new Error('Saved core differs from the SFF1 preflight')
+}
 const dist = resolve(study, phase === 'before' ? 'baseline' : 'dist')
 const out = join(study, phase)
 const { release, manifest } = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
@@ -26,8 +30,9 @@ if (release !== pins[phase] || manifest !== `releases/${release}/manifest.json` 
   throw new Error('Release differs from the staged ' + phase + ' pin')
 }
 if (storefronts) {
+  console.log('After-only storefront check using the saved core and this checkout’s JavaScript')
   execFileSync(process.execPath, [join(here, 'test/sf-storefronts.mjs'), '--style-c', '--dist', dist,
-    '--wasm', resolve(study, 'renderer/page/core.wasm')], { stdio: 'inherit' })
+    '--wasm', wasm], { stdio: 'inherit' })
   process.exit(0)
 }
 const only = arg('only')
