@@ -13,6 +13,11 @@ export interface Edit {
   box: readonly [number, number, number, number, number, number]
 }
 
+/** New construction and imported snapshots must give the live solver the same role as replay. */
+export function moverEdit(edit: Edit, after: number) {
+  return { edit: edit.words, after, walkInShell: edit.walkInShell }
+}
+
 /** A batch of page edits and the original solver edits that produced it. */
 export interface TransientEditGroup {
   readonly id: number
@@ -22,15 +27,19 @@ export interface TransientEditGroup {
   readonly box: Edit['box']
 }
 
+function recordEnd(words: Int32Array, i: number): number {
+  if (words[i] === 0) return i + 6
+  if (i + 1 >= words.length || words[i + 1] < 0) return Infinity
+  return i + 2 + words[i + 1] * (words[i] === 5 ? 7 : 5)
+}
+
 /** A single edit may contain mixed records. Stop at the same incomplete
  * record as the core. With a visitor, report every complete fine stroke. */
 export function holdsFiner(words: Int32Array, visit?: (begin: number, end: number, shift: number) => void): boolean {
   let found = false
   for (let i = 0; i < words.length;) {
     const tag = words[i]
-    if (tag === 0) { i += 6; continue }
-    if (i + 1 >= words.length || words[i + 1] < 0) break
-    const end = i + 2 + words[i + 1] * (tag === 5 ? 7 : 5)
+    const end = recordEnd(words, i)
     if (end > words.length) break
     if (tag === 3 || tag === 4) {
       if (!visit) return true
@@ -40,6 +49,43 @@ export function holdsFiner(words: Int32Array, visit?: (begin: number, end: numbe
     i = end
   }
   return found
+}
+
+/** The row merger subtracts boxes but would append replacement rows.
+ * Mask each stroke by the world cells it owns, including partial fine
+ * cells. A late coarse cut would otherwise erase the fine work. */
+export function rowMask({ words, box }: Edit): Edit {
+  const grain = words[0] === 3 ? 4 : words[0] === 4 ? 8 : 1
+  const mask = new Int32Array(2 + words[1] * 7)
+  mask[0] = 5
+  let j = 2
+  for (let r = 2; r < words.length; r += 5) {
+    if (words[r] >= words[r + 1]) continue
+    mask[j] = Math.floor(words[r] / grain)
+    mask[j + 1] = Math.ceil(words[r + 1] / grain)
+    mask[j + 2] = Math.floor(words[r + 2] / grain)
+    mask[j + 3] = mask[j + 2] + 1
+    mask[j + 4] = Math.floor(words[r + 3] / grain)
+    mask[j + 5] = mask[j + 4] + 1
+    j += 7
+  }
+  mask[1] = (j - 2) / 7
+  return { words: mask.subarray(0, j), box }
+}
+
+/** Preserve balls and boxes in mixed edits so blasts still use material resistance. */
+export function* ownershipMasks({ words, box }: Edit): Generator<Edit> {
+  for (let i = 0; i < words.length;) {
+    const tag = words[i], end = recordEnd(words, i)
+    if (end > words.length) return
+    const record = { words: words.subarray(i, end), box }
+    if (tag === 0 || tag === 5) yield record
+    else if (words[i + 1] > 0) {
+      const mask = rowMask(record)
+      if (mask.words[1]) yield mask
+    }
+    i = end
+  }
 }
 
 /** How far from its centre a ball can change a cell. A blast reaches glass 44 sixteenths of its radius away (kinds.rs). */
@@ -73,15 +119,28 @@ export function stream(edits: readonly Edit[]): Int32Array {
   return out
 }
 
-/** Replays packed edits in order while keeping the solver's transient ground policy. */
-export function* replayEdits(edits: readonly Edit[]) {
+/** An unfinished blast ends its batch. The replacement mover applies the
+ * crater and checks support in one ask, before any later repair. */
+export function* replayEdits(edits: readonly Edit[], pending?: ReadonlyMap<Edit, number> | null) {
   let start = 0
   while (start < edits.length) {
     const editGroup = edits[start].transient?.id, walkInShell = edits[start].walkInShell
     let end = start + 1
-    while (end < edits.length && edits[end].transient?.id === editGroup && edits[end].walkInShell === walkInShell) end++
+    while (end < edits.length && !pending?.has(edits[end - 1]) &&
+      edits[end].transient?.id === editGroup && edits[end].walkInShell === walkInShell) end++
     const batch = edits.slice(start, end).filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
-    if (batch.length) yield { edit: stream(batch), editGroup, walkInShell, after: -1 }
+    if (batch.length) {
+      const last = edits[end - 1], displayHit = pending?.get(last)
+      // Replay the pending crater exactly once in the support call. Its
+      // material test needs the cells immediately before the hit.
+      if (displayHit !== undefined) batch.pop()
+      const ask = { edit: stream(batch), editGroup, walkInShell, after: -1 }
+      if (displayHit === undefined) yield ask
+      else {
+        const [, x, y, z, radius] = last.words
+        yield { ...ask, displayHit, radius, release: [x, y, z] as [number, number, number] }
+      }
+    }
     start = end
   }
 }

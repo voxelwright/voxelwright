@@ -1529,17 +1529,7 @@ fn far_repair_rounds_bound_prevents_livelock_under_continuous_edits() {
         let mut b = Bodies::new();
         let low = [0, 0, 0];
         b.scars.push(([160, 80, 160], 12));
-        b.far.push(Far {
-            low,
-            wait: 0.0,
-            found: None,
-            blocks: None,
-            next_sector: 0,
-            edit_gen: 0,
-            repair_sectors: Vec::new(),
-            repair_next: 0,
-            repair_rounds: 0,
-        });
+        b.far.push(Far::new(low, 0.0, false));
         // Pump one small edit per tick into already-sampled cold sectors inside `low..low+WIDE`.
         let mut finished = false;
         for tick in 0..240 {
@@ -1605,17 +1595,7 @@ fn phone_tier_trims_support_scratch_and_serializes_far() {
     job.set_phone(true);
     b.support_jobs.push(job);
     b.scars.push(([160, 80, 160], 14));
-    b.far.push(Far {
-        low,
-        wait: 10.0,
-        found: None,
-        blocks: None,
-        next_sector: 0,
-        edit_gen: 0,
-        repair_sectors: Vec::new(),
-        repair_next: 0,
-        repair_rounds: 0,
-    });
+    b.far.push(Far::new(low, 10.0, false));
     assert_eq!(b.far(4), 0, "phone far() must defer while a SupportJob is queued");
     assert!(b.far[0].blocks.is_none(), "phone far() must not allocate Blocks while a SupportJob is queued");
 

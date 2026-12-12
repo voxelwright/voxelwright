@@ -1,14 +1,12 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
-import { SHOP_WINDOWS } from '../storefront-layout.ts'
-import { STYLE_C } from '../style.ts'
 import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
-import type { Edit } from '../edits.ts'
+import { moverEdit, type Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
 import type { AutoStoresFeature } from '../features/auto-stores.ts'
 import type { DeliveryFeature } from '../features/delivery.ts'
@@ -73,7 +71,7 @@ export interface PlayFeaturesDeps {
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y'>
   readonly getInner: () => object
   readonly world: Pick<World, 'done' | 'editCount' | 'hasLiveEdit' | 'recoverWalkIn'>
-  readonly mover: { postMessage(ask: Ask): void }
+  readonly mover: { readonly shopWindows: boolean; postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly getHeard: () => number
   readonly put: () => void
@@ -205,7 +203,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     deps.getTelemetry()?.noteUnreplayableEdit('lay')
     put()
     change(edit, false)
-    mover.postMessage({ edit: edit.words, after: deps.getHeard(), walkInShell: edit.walkInShell } satisfies Ask)
+    mover.postMessage(moverEdit(edit, deps.getHeard()) satisfies Ask)
     deps.setGrassNeedsRefresh(true)
     return world.editCount
   }
@@ -285,7 +283,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
     })
     walkInSys = !far ? createWalkInManager({
-      shopWindows: BAY_ON && STYLE_C && SHOP_WINDOWS,
+      shopWindows: mover.shopWindows,
       device,
       format: sceneFormat,
       pieces: falling,
@@ -293,9 +291,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       input: controls,
       land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
-      lay: (edit, first) => {
-        const room = first === undefined ? edit : world.recoverWalkIn(edit, first)
-        return layCells({ ...room, walkInShell: true })
+      lay: (edit, first, covers) => {
+        const room = first === undefined ? edit : world.recoverWalkIn(edit, first, covers)
+        return room && layCells({ ...room, walkInShell: true })
       },
       shellRetained: laidStill,
       onPlacement: deps.onStorefrontPlacement,

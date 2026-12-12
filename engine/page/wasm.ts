@@ -69,6 +69,20 @@ export const wasmView = <T extends ArrayBufferView>(
 
 import type { Edit } from './edits.ts'
 
+// Older movers understand the walk-in edit but cannot report which cuts
+// survive phone eviction. Negotiate the actual record understood by told.ts.
+export const DISPLAY_CUT = 17
+export interface DisplayCore {
+  world_display_cut_tag?(): number
+  world_edit_walk_in?(after: number): void
+  bodies_replay_display_blast?(x: number, y: number, z: number, radius: number): number
+  bodies_support_pending?(): number
+}
+export function supportsDisplayCuts(core: DisplayCore): boolean {
+  return !!core.world_edit_walk_in && !!core.bodies_replay_display_blast && !!core.bodies_support_pending &&
+    core.world_display_cut_tag?.() === DISPLAY_CUT
+}
+
 export interface CoreEditSink {
   readonly memory: WebAssembly.Memory
   edits_room(words: number): number

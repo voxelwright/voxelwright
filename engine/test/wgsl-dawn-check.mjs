@@ -618,9 +618,10 @@ try {
       // The second cell of a diagonal sash touches the previous one along
       // an edge. Two parallel sheets have an intervening cell of air.
       const { SASH_GAP_WGSL, glassClassWgsl } = await import('/page/march-trace.ts')
+      const { DISPLAY_CUT_WGSL } = await import('/page/march-shade.ts')
       const gaps = await device.createComputePipelineAsync({ layout: 'auto', compute: {
-        module: device.createShaderModule({ code: SASH_GAP_WGSL + glassClassWgsl(true) + `
-          @group(0) @binding(0) var<storage,read_write> values: array<vec4f, 2>;
+        module: device.createShaderModule({ code: SASH_GAP_WGSL + glassClassWgsl(true) + DISPLAY_CUT_WGSL + `
+          @group(0) @binding(0) var<storage,read_write> values: array<vec4f, 4>;
           @compute @workgroup_size(1) fn gaps() {
             let pane = (248u << 8u) | 11u;
             values[0] = vec4f(sashGap(pane,pane,vec3i(0,0,2)), sashGap(pane,pane,vec3i(-1,0,1)),
@@ -629,19 +630,25 @@ try {
             let classified = vec4<bool>(windowGlass(bottle), windowGlass(bottle | (3u << 20u)),
                                         windowGlass(pane) && !displayPane(pane), windowGlass(pane | 128u) && displayPane(pane | 128u));
             values[1] = select(vec4f(0), vec4f(1), classified);
+            let res = vec2i(400,300);
+            values[2] = select(vec4f(0), vec4f(1), vec4<bool>(onScreenPane(vec2i(-1,0), res),
+              onScreenPane(vec2i(400,0), res), onScreenPane(vec2i(0,300), res), onScreenPane(res - vec2i(1), res)));
+            values[3] = vec4f(cutGlint(vec3f(0),1).g, cutGlint(vec3f(0.1),1).g,
+                              cutGlint(vec3f(0.2),1).g, cutGlint(vec3f(0.2),0).g);
           }` }), entryPoint: 'gaps',
       } })
-      const gapBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const gapBuffer = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const cmd = device.createCommandEncoder(), probe = cmd.beginComputePass()
       probe.setPipeline(gaps)
       probe.setBindGroup(0, device.createBindGroup({ layout: gaps.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: gapBuffer } }] }))
       probe.dispatchWorkgroups(1)
       probe.end()
-      cmd.copyBufferToBuffer(gapBuffer, 0, copy, 0, 32)
+      cmd.copyBufferToBuffer(gapBuffer, 0, copy, 0, 64)
       device.queue.submit([cmd.finish()])
       await copy.mapAsync(GPUMapMode.READ)
-      const paneProbe = new Float32Array(copy.getMappedRange(), 0, 8)
-      const paneGaps = [...paneProbe.slice(0, 4)], windowGlass = [...paneProbe.slice(4)]
+      const paneProbe = new Float32Array(copy.getMappedRange(), 0, 16)
+      const paneGaps = [...paneProbe.slice(0, 4)], windowGlass = [...paneProbe.slice(4,8)]
+      const viewport = [...paneProbe.slice(8,12)], glint = [...paneProbe.slice(12)]
       copy.unmap()
       const globals = new Float32Array(GLOBALS_BYTES / 4)
       globals[26] = 0.5
@@ -867,7 +874,7 @@ try {
         device.queue.writeBuffer = write
         painter.paint = paint
       }
-      return { sashes, beforeAerial, diffuse, paneGaps, windowGlass, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+      return { sashes, beforeAerial, diffuse, paneGaps, windowGlass, viewport, glint, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
@@ -887,6 +894,9 @@ try {
   check(room.rgb.some(v => v > 0) && side.rgb.some(v => v > 0), 'Both sides of the display corner have visible colour')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
+  check(street.viewport.join() === '0,0,0,1', 'Cut edges exclude neighbours outside the active image after a resize')
+  const [darkCut, dimCut, brightCut, matteCut] = street.glint
+  check(darkCut === 0 && dimCut > 0 && brightCut === dimCut * 2 && matteCut === 0, 'Cut facets follow pane lighting and emit no light of their own')
   check(street.windowGlass.join() === '0,0,1,1', 'Stock ignores window glow and only polished unlit panes get the display treatment')
   check(street.paneGaps.every((v,i) => i === 1 ? v === 1.5 : v < 0.011), 'Only diagonal steps of one sash bridge the air gap between hits')
   check(street.phoneSigns.length === 32 && street.phoneSigns.at(-1) === 'Shop 31', 'Phone fascias only use the first 32 signs in priority order')

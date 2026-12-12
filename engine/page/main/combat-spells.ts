@@ -11,7 +11,7 @@ import type { CarPlay } from '../carplay.ts'
 import type { Cleave, CleaveCut } from '../cleave.ts'
 import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
-import type { Edit, rows as rowsFn } from '../edits.ts'
+import { moverEdit, type Edit, type rows as rowsFn } from '../edits.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { First } from '../first.ts'
@@ -503,7 +503,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         put()
         for (const e of edits) {
           change(e)
-          mover.postMessage({ edit: e.words, after: getHeard() } satisfies Ask)
+          mover.postMessage(moverEdit(e, getHeard()) satisfies Ask)
         }
         setGrassNeedsRefresh(true)
       },

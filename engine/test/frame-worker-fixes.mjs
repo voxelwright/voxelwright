@@ -245,6 +245,90 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
   }
 })
 
+await check('#1443: a stocked solo mover keeps its live shell across an incompatible core reload', async () => {
+  // Hide just the cut protocol export. This module still understands walk-ins.
+  const legacy = Buffer.from(wasmBytes)
+  const tag = legacy.indexOf('world_display_cut_tag')
+  if (tag >= 0) legacy[tag] = 88
+  const module = await WebAssembly.compile(legacy)
+  const w = await loadWorkerModule('../page/mover.ts')
+  try {
+    const glass = 11 | 128 | (109 << 8)
+    const bottle = [0, 1, 2, 3, 4].flatMap(d => [700, 701, 800 + d, 4060, glass])
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    w.dispatch({ edit: Int32Array.of(1, 5, ...bottle), walkInShell: true, after: 0 })
+    w.dispatch({ module })
+    w.dispatch({ blast: [700, 800, 4060], radius: 1, after: 0, displayHit: 1 })
+    w.dispatch({ tick: 1 / 60 })
+    assert.ok(await waitFor(() => w.posted.some(m => m.step)), 'step after rollback')
+    const answers = w.posted.filter(m => m.words)
+    assert.ok(answers.every(m => !m.failed), 'the existing solver must keep running')
+    assert.ok(answers.flatMap(m => read(m.words).edits).some(e => e.displayCut && e.box[1] === 803),
+      'the first hit after rollback lost the durable neck cut')
+    assert.equal(answers.find(m => m.displayDone)?.displayDone, 1, 'missing chip acknowledgement')
+    // Rehire reads the intact shelf before applying the pending crater.
+    // A repeated hit on the same cell after a repair leaves no loose stock.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const shelf = { ...editsMod.rows(bottle, [700, 800, 4060, 701, 805, 4061]), walkInShell: true }
+    const crater = editsMod.ball(700, 800, 4060, 1, 0)
+    const repair = editsMod.boxes(Int32Array.of(700, 701, 775, 803, 4060, 4061, 8), [700, 775, 4060, 701, 803, 4061])
+    for (const ask of editsMod.replayEdits([shelf, crater, repair], new Map([[crater, 2]]))) w.dispatch(ask)
+    w.dispatch({ release: [700, 800, 4060], radius: 1, displayHit: 3 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.released).length === 2), 'both support queries answered')
+    const recovered = w.posted.filter(m => m.released)
+    assert.deepEqual(recovered.map(m => m.displayDone), [2, 3])
+    assert.deepEqual(recovered.map(m => read(m.words).edits.map(e => e.displayCut)), [[true], []])
+    // A phone can have a large support job pending while a disjoint
+    // shop reports its own cut immediately. Completion is a separate signal.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [0, 800, 4060], radius: 12, after: -1 })
+    const nearby = [0, 1, 2, 3, 4].flatMap(d => [0, 1, 800 + d, 4060, glass])
+    w.dispatch({ edit: Int32Array.of(1, 5, ...nearby), walkInShell: true, after: -1 })
+    w.dispatch({ blast: [0, 800, 4060], radius: 1, after: -1, displayHit: 4 })
+    w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayHit: 7 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.words).length === 3), 'three blast replies')
+    const immediate = w.posted.filter(m => m.words).at(-1)
+    assert.ok(read(immediate.words).edits.some(e => e.displayCut), 'expected a synchronous second cut')
+    assert.equal(immediate.displayDone, undefined, 'first support job must still be pending')
+    assert.equal(immediate.displayThrough, 7, 'the cut belongs to the second hit')
+    assert.deepEqual(recovered.map(m => m.displayThrough), [2, 3], 'replay must use the original edit positions')
+    for (let i = 0; i < 90; i++) w.dispatch({ tick: 1 / 60, displayThrough: 8 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 90), 'deferred steps')
+    const deferred = w.posted.find(m => m.step && read(m.words).edits.some(e => e.displayCut))
+    assert.equal(deferred?.displayThrough, 8, 'a delayed job uses the edits seen by the support step')
+    assert.equal(w.posted.find(m => m.displayDone)?.displayDone, 7, 'both chips can retire together')
+    // The last 1.8 m of this run reaches beyond the chip-sized box.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const wide = { ...editsMod.rows([700, 719, 800, 4060, glass], [700, 800, 4060, 719, 801, 4061]), walkInShell: true }
+    const larger = editsMod.ball(700, 800, 4060, 2, 0)
+    for (const ask of editsMod.replayEdits([wide, larger], new Map([[larger, 9]]))) w.dispatch(ask)
+    assert.ok(await waitFor(() => w.posted.some(m => m.displayDone === 9)), 'wide support check acknowledged')
+    const wideCut = read(w.posted.find(m => m.displayDone === 9).words).edits
+    assert.ok(wideCut.some(e => e.displayCut && e.box[3] === 719), 'lost glass outside the chip-sized box')
+    // A radius-12 hit schedules a second, wider support pass after 0.25 s.
+    // The local queue can drain well before that pass starts.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [700, 800, 4060], radius: 12, after: -1, displayHit: 10 })
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: 10 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120), 'wide follow-up support steps')
+    const wideSteps = w.posted.filter(m => m.step)
+    const done = wideSteps.findIndex(m => m.displayDone === 10)
+    assert.ok(done >= 14, 'acknowledged before the wide support pass could start, step ' + done)
+    assert.ok(wideSteps[done].bodies === 0, 'support work remained at acknowledgement')
+    const { supportsDisplayCuts } = await import('../page/wasm.ts')
+    const old = new WebAssembly.Instance(module, {}).exports
+    assert.equal(typeof old.world_edit_walk_in, 'function')
+    assert.equal(supportsDisplayCuts(old), false, 'old boot cores cannot enable stocked windows')
+    assert.equal(supportsDisplayCuts((await WebAssembly.instantiate(wasmBytes, {})).instance.exports), true)
+  } finally { w.restoreFetch() }
+})
+
 // ── D2: explicit Answer.step flag, bare { edit } returns early, shadow waiting preserved ──────
 await check('D2: non-step mover replies never masquerade as step; bare { edit } emits no reply; ignite/reset clean', async () => {
   const w = await loadWorkerModule('../page/mover.ts')
@@ -1720,6 +1804,9 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
   assert.equal(fits(15, 6, 2, 8), false, '0-box EDIT_BOXES (n=6) must be rejected')
   assert.equal(fits(15, 10, 2, 12), false, 'unaligned EDIT_BOXES (n=10) must be rejected')
   assert.equal(fits(15, 13, 2, 15), true, '1-box EDIT_BOXES (n=13) accepted')
+  assert.equal(fits(17, 6, 2, 8), false, 'empty display cut')
+  assert.equal(fits(17, 12, 2, 14), false, 'truncated display cut')
+  assert.equal(fits(17, 13, 2, 15), true, 'complete display box')
   // BORN (tag 2): 11 header + 2*k faces
   assert.equal(fits(2, 12, 2, 14), false, 'odd-word BORN faces (n=12) must be rejected')
   assert.equal(fits(2, 11, 2, 13), true, '0-face BORN (n=11) accepted')

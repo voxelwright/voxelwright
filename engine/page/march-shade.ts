@@ -60,6 +60,17 @@ export const NEAR_PROBES = new URLSearchParams(globalThis.location?.search ?? ''
  */
 export const LAZY_MIRROR_SKY = new URLSearchParams(globalThis.location?.search ?? '').get('lazysky') !== '0'
 
+// A stepped sash can cross the active image edge inside a larger allocation.
+export const DISPLAY_CUT_WGSL = /* wgsl */ `
+fn onScreenPane(p: vec2i, res: vec2i) -> bool {
+  return all(p >= vec2i(0)) && all(p < res);
+}
+fn cutGlint(light: vec3f, facet: f32) -> vec3f {
+  // Fresh facets reflect the pane's sun, sky and local light before tinting.
+  return vec3f(1.3, 1.7, 2.1) * light * smoothstep(0.34, 0.76, facet);
+}
+`
+
 export interface ShadeCodeDeps {
   GLOBALS: string
   SCREEN: string
@@ -510,6 +521,7 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 
 ${deps.LIGHT}
 ${deps.GLASS}
+${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
 ${deps.AIR}
 ${deps.NOISE}
@@ -2340,6 +2352,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       own1 *= mix(vec3f(1.0), display, lamp1);
     }` : ''}
     var mir1 = sashMirror(pane1Kind, rd, n1) * (1.0 - lamp1);
+    let paneLight = own1;
     own1 *= mix(0.1, 1.0, lamp1);
     var add1 = own1;
     if (mir1 > 0.0) {
@@ -2362,14 +2375,15 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
         for (var i = 0; i < 4; i++) {
           let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
-          let other = textureLoad(vis1Tex, px + d * stepPx, 0);
+          let neighbour = px + d * stepPx;
+          if (!onScreenPane(neighbour, vec2i(g.res))) { continue; }
+          let other = textureLoad(vis1Tex, neighbour, 0);
           if (other.y < 0.0 && (other.x < 0.0 || other.x > pane1T + 1.0)) {
             // Catch the light on short facets of the cut. Anchor them to
             // the pane so the highlights stay put as the camera moves.
             let at = q1 + vec3f(lv1.cells & vec3i(2047));
             let facet = noise2(vec2f(at.x + at.z, at.y) * 4.0);
-            let glint = smoothstep(0.34, 0.76, facet);
-            add1 += vec3f(0.38, 0.62, 0.78) * glint * select(0.65, 1.0, d.y < 0);
+            add1 += cutGlint(paneLight, facet) * select(0.65, 1.0, d.y < 0);
             break;
           }
         }

@@ -23,7 +23,8 @@ const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) 
 ok('street queries and walk-in edits follow live upgrades and rollbacks', () => {
   const old = { memory: {} }
   const current = { memory: {}, bay_street_faces_local: (x,z) => x+z, bay_street_revision: () => 3n,
-    bay_street_face_count: () => 5, world_edit_walk_in: after => after, world_trim_edited: (...box) => box[5] }
+    world_stops: (x, y, z) => x + 10 * y + 100 * z,
+    bay_street_face_count: () => 5, world_display_cut_tag: () => 17, world_edit_walk_in: after => after, world_trim_edited: (...box) => box[5] }
   for (const first of [old, current]) {
     const { core, swapInner } = createCoreHandle(first)
     swapInner(old)
@@ -32,6 +33,8 @@ ok('street queries and walk-in edits follow live upgrades and rollbacks', () => 
     assert.equal(core.bay_street_revision(), 3n)
     assert.equal(core.bay_street_faces_local(4,6), 10)
     assert.equal(core.bay_street_face_count(), 5)
+    assert.equal(core.world_stops(1, 2, 3), 321)
+    assert.equal(core.world_display_cut_tag(), 17)
     assert.equal(core.world_edit_walk_in(17), 17)
     assert.equal(core.world_trim_edited(1, 2, 3, 4, 5, 6), 6)
     const mem = core.memory

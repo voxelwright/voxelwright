@@ -92,7 +92,7 @@ const RISER_COS: f32 = 0.707;
 pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
     let at = origin.out(cell);
     // A wall stands on what is under it: the underside of a ledge is not a face to slide along.
-    if !ground.solid(at[0], at[1] - 1, at[2]) {
+    if !ground.stops(at[0], at[1] - 1, at[2]) {
         return None;
     }
     // The face is read at the point's height or, for a point skimming the road at a wall's foot (its own cell the
@@ -107,7 +107,7 @@ pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, grou
                 return None;
             }
             // The grid's own way out, kept unless it is a riser's (`RISER_COS`), or the point is buried past it.
-            let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) };
+            let mut solid = |c: [i32; 3]| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) };
             match way_back(p, cell, r, &mut solid).or_else(|| way_deep(p, cell, r, &mut solid)) {
                 Some((axis, _)) if dot(axis, n) >= RISER_COS => return None,
                 None => return None,
@@ -119,7 +119,7 @@ pub(super) fn ride_wall_contact(p: V, cell: [i32; 3], r: V, origin: Origin, grou
             while (k as f32) * 0.25 <= WALL_DEEP {
                 let q = add(p, scale(n, k as f32 * 0.25));
                 let c = origin.out([q[0].floor() as i32, 0, q[2].floor() as i32]);
-                if !ground.solid(c[0], y, c[2]) {
+                if !ground.stops(c[0], y, c[2]) {
                     return Some((n, (k as f32 - 0.5) * 0.25));
                 }
                 k += 1;
@@ -139,7 +139,7 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
             if dx * dx + dz * dz > WALL_READ * WALL_READ || (dx == 0 && dz == 0) {
                 continue;
             }
-            if !ground.solid(at[0] + dx, at[1], at[2] + dz) {
+            if !ground.stops(at[0] + dx, at[1], at[2] + dz) {
                 gx += dx;
                 gz += dz;
                 open += 1;
@@ -160,13 +160,13 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
 pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
     let at = origin.out(cell);
     // Do not pull an upper-body point upward through a ceiling or bridge underside hit from below.
-    if r[1] >= 0.0 && (1..=4).any(|d| !ground.solid(at[0], at[1] - d, at[2])) {
+    if r[1] >= 0.0 && (1..=4).any(|d| !ground.stops(at[0], at[1] - d, at[2])) {
         return None;
     }
     // Find the surface top (first air cell) within 8 cells (0.8 m) above `at`. Tall building walls return None.
     let mut k_top = 0i32;
     for k in 1..=8 {
-        if !ground.solid(at[0], at[1] + k, at[2]) {
+        if !ground.stops(at[0], at[1] + k, at[2]) {
             k_top = k;
             break;
         }
@@ -177,16 +177,16 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
     let y0 = at[1] + k_top;
     // Surface top at neighbour column `(x, z)` when continuous within ±2 cells vertically.
     let col_near = |ground: &mut Ground, x: i32, y_ref: i32, z: i32| -> Option<i32> {
-        if ground.solid(x, y_ref, z) {
+        if ground.stops(x, y_ref, z) {
             for d in 1..=2 {
-                if !ground.solid(x, y_ref + d, z) {
+                if !ground.stops(x, y_ref + d, z) {
                     return Some(y_ref + d);
                 }
             }
             None
         } else {
             for d in 1..=3 {
-                if ground.solid(x, y_ref - d, z) {
+                if ground.stops(x, y_ref - d, z) {
                     return Some(y_ref - d + 1);
                 }
             }
@@ -206,7 +206,7 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
                     span = s;
                 }
                 None => {
-                    if s < k_top && !ground.solid(nx, at[1], nz) {
+                    if s < k_top && !ground.stops(nx, at[1], nz) {
                         return None;
                     }
                     break;

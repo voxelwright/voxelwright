@@ -111,7 +111,7 @@ export interface WalkInManagerOptions {
   /** The finest terrain tiles covering the whole prospective room have arrived. */
   terrainReady?: (place: StorePlaceMeta) => boolean
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
-  lay: (edit: Edit, firstSequence?: number) => number
+  lay: (edit: Edit, firstSequence?: number, covers?: number[]) => number | null
   shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
@@ -916,7 +916,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
   let builds = 0
-  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; firstSequence: number; editIndex: number }>()
+  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; firstSequence: number; editIndex: number | null; covers: number[] }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
   let nearbyPlaces: readonly StorePlaceMeta[] = []
@@ -1148,7 +1148,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   }
   const needsShell = (id: string) => {
     const cached = carvedMeta.get(id)
-    return !cached || !opts.shellRetained(cached.editIndex)
+    // A permanent fill can replace the entire room. If a row covering
+    // some or all of it retires, recover those cells on the next visit.
+    return !cached || (cached.editIndex !== null && !opts.shellRetained(cached.editIndex)) ||
+      cached.covers.some(seq => !opts.shellRetained(seq))
   }
   const playerForward = (yaw: number): [number, number] => {
     const y = Number.isFinite(yaw) ? yaw : 0
@@ -1194,9 +1197,16 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const layShell = (j: ShopJob) => {
     if (!j.edit || !needsShell(j.place.id)) return
     const cached = carvedMeta.get(j.place.id)
-    const editIndex = opts.lay(j.edit, cached?.firstSequence)
+    const covers: number[] = []
+    const editIndex = opts.lay(j.edit, cached?.firstSequence, covers)
+    if (editIndex === null) {
+      if (!cached) throw new Error('Initial shell must have a sequence')
+      cached.editIndex = null
+      cached.covers = covers
+      return
+    }
     lastWork.laid++
-    carvedMeta.set(j.place.id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount, firstSequence: cached?.firstSequence ?? editIndex, editIndex })
+    carvedMeta.set(j.place.id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount, firstSequence: cached?.firstSequence ?? editIndex, editIndex, covers })
     if (!cached) carvedFits.push(j.fit)
   }
   /** One shell or furniture slice, or publication of the complete room. */

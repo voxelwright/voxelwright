@@ -1068,3 +1068,176 @@ fn a_glass_chip_only_releases_local_debris() {
         assert_eq!(cell(&mut b, high) == 0, remote_falls, "material {mat}, radius {radius}, shop {shop}");
     }
 }
+
+#[test]
+fn only_the_original_display_cells_survive_retiring_a_mixed_release() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x0, x1| Run { x0: X + x0, x1: X + x1, y, z: Z, kind: stock };
+    b.ground.push_walk_in(Edit::Runs(vec![row(0, 4)]), None);
+    // The same polish outside the shell and an ordinary edit inside it
+    // look identical to the eye. Only the two untouched spans are stock.
+    b.ground.push(Edit::Runs(vec![row(1, 2), row(4, 5)]), false, None);
+    b.take(Vec::new(), vec![row(0, 5)], None, 0);
+    let edits = &b.ground.edits;
+    assert_eq!(edits.len(), 4, "separate solver serials for stock and ordinary debris");
+    assert_eq!((b.ground.edit_serial(2), b.ground.edit_serial(3)), (1, 2));
+    assert!(b.ground.edit_is_transient(2));
+    assert!(!b.ground.edit_is_transient(3));
+    let Edit::Runs(runs) = &edits[2] else { panic!("expected transient rows") };
+    assert_eq!(runs.iter().map(|r| (r.x0-X, r.x1-X)).collect::<Vec<_>>(), [(1, 2), (4, 5)]);
+    let Edit::Boxes(cuts) = &edits[3] else { panic!("expected permanent cuts") };
+    assert_eq!(cuts.iter().map(|c| (c.x0-X, c.x1-X)).collect::<Vec<_>>(), [(0, 1), (2, 4)]);
+    b.ground.clear_edit(2);
+    assert_eq!(b.ground.region([X, y, Z], [5, 1, 1]).cells, [0, stock, 0, 0, stock]);
+}
+
+#[test]
+fn recovering_a_chip_takes_only_remaining_display_glass_once() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x, y| Run { x0: x, x1: x + 1, y, z: Z, kind: stock };
+    b.ground.push_walk_in(Edit::Runs((y..y + 5).map(|h| row(X, h)).collect()), None);
+    let at = [X, y, Z];
+    // A player's own glass edit is loose too. It must survive recovery.
+    b.ground.push(Edit::Runs(vec![row(X + 4, y + 3)]), false, None);
+    let glass = |b: &mut Bodies, x| b.ground.region([x, y + 3, Z], [1; 3]).cells[0];
+    assert_eq!(glass(&mut b, X), stock);
+    b.replay_display_blast(at, 1);
+    assert_eq!(glass(&mut b, X), 0);
+    assert_eq!(glass(&mut b, X + 4), stock);
+    assert_eq!(b.ground.edits.len(), 4);
+    assert!(!b.ground.edit_is_transient(3));
+    assert!(b.list.is_empty());
+    assert_eq!(b.out[0], DISPLAY_CUT);
+    b.out.clear();
+    b.replay_display_blast(at, 1);
+    assert!(b.out.is_empty());
+    assert_eq!(b.ground.edits.len(), 5, "a second crater adds no second cut");
+}
+
+#[test]
+fn a_replacement_cap_wins_even_before_the_page_hears_the_display_cut() {
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |y, kind| Run { x0: X, x1: X + 1, y, z: Z, kind };
+    for heard_reply in [false, true] {
+        for fitted in [false, true] {
+            let mut b = Bodies::new();
+            b.ground.push_walk_in(Edit::Runs((y..y + 5).map(|h| row(h, stock)).collect()), None);
+            b.blast([X, y, Z], 1, None, false);
+            assert_eq!(b.ground.own(), 1);
+            let cap = Edit::Runs(vec![row(y + 4, kind(WOOD, OWN))]);
+            let after = Some(usize::from(heard_reply));
+            if fitted { b.ground.push_walk_in(cap, after); } else { b.ground.push(cap, false, after); }
+            let cells = b.ground.region([X, y + 3, Z], [1, 2, 1]).cells;
+            assert_eq!(&cells[..2], &[0, kind(WOOD, OWN)], "heard {heard_reply}, fitted {fitted}");
+        }
+    }
+}
+
+#[test]
+fn a_wider_blast_recovers_display_glass_beyond_the_chip_box() {
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let beyond = [X + 18, y, Z];
+    let shell = || Edit::Runs(vec![Run { x0: X, x1: X + 19, y, z: Z, kind: stock }]);
+    for tier in [Tier::Desktop, Tier::Phone] {
+        let mut live = Bodies::new();
+        live.tier = tier;
+        live.ground.push_walk_in(shell(), None);
+        live.blast(at, 2, None, false);
+        for _ in 0..90 { live.advance(1.0 / 60.0); }
+        assert_eq!(live.ground.region(beyond, [1; 3]).cells[0], 0);
+        let mut recovered = Bodies::new();
+        recovered.tier = tier;
+        recovered.ground.push_walk_in(shell(), None);
+        assert_eq!(recovered.ground.region(beyond, [1; 3]).cells[0], stock);
+        recovered.replay_display_blast(at, 2);
+        assert_eq!(recovered.ground.region(beyond, [1; 3]).cells[0], 0);
+        assert!(recovered.list.is_empty());
+        assert_eq!(recovered.out[0], DISPLAY_CUT);
+    }
+}
+
+#[test]
+fn an_unheard_mixed_release_only_yields_the_repaired_display_cells() {
+    let y = city::ground(X, Z) + 100;
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    let row = |x0, x1, kind| Run { x0: X + x0, x1: X + x1, y, z: Z, kind };
+    for fitted in [false, true] {
+        let mut b = Bodies::new();
+        b.ground.push_walk_in(Edit::Runs(vec![row(0, 1, wood), row(1, 4, stock)]), None);
+        b.take(Vec::new(), vec![row(0, 1, wood), row(1, 4, stock)], None, 0);
+        assert_eq!(b.ground.own(), 2);
+        assert_eq!(b.ground.region([X, y, Z], [4, 1, 1]).cells, [0; 4]);
+        // One repair touches the ordinary removal and the middle of the display cut.
+        let repair = Edit::Runs(vec![row(0, 1, wood), row(2, 3, wood)]);
+        if fitted { b.ground.push_walk_in(repair, Some(0)); } else { b.ground.push(repair, false, Some(0)); }
+        assert_eq!(b.ground.region([X, y, Z], [4, 1, 1]).cells, [0, 0, wood, 0]);
+        assert_eq!(b.ground.own(), 2, "clipping must not invent solver serials");
+        assert_eq!(b.ground.walk_in_kind([X + 2, y, Z]), fitted.then_some(wood));
+    }
+}
+
+#[test]
+fn a_replayed_radius_one_hit_uses_the_same_material_test_as_the_live_hit() {
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let beyond = [X + 18, y, Z];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let row = |x, kind| Run { x0: x, x1: x + 1, y, z: Z, kind };
+    // An adjacent brick survives a chip. Only the materials actually removed count.
+    for (impact, neighbour, fitted, stays) in [
+        (BRICK, GLASS, true, false), (GLASS, BRICK, true, true),
+        (GLASS, WOOD, true, true), (GLASS, WOOD, false, false),
+    ] {
+        let mut live = Bodies::new();
+        let mut replay = Bodies::new();
+        for b in [&mut live, &mut replay] {
+            let hit = Edit::Runs(vec![row(X, kind(impact, OWN)), row(X + 1, kind(neighbour, OWN))]);
+            if fitted { b.ground.push_walk_in(hit, None); } else { b.ground.push(hit, false, None); }
+            b.ground.push_walk_in(Edit::Runs(vec![row(X + 18, stock)]), None);
+        }
+        live.blast(at, 1, None, false);
+        for _ in 0..90 { live.advance(1.0 / 60.0); }
+        replay.replay_display_blast(at, 1);
+        let expected = live.ground.region(beyond, [1; 3]).cells[0];
+        assert_eq!(expected == stock, stays, "impact {impact} neighbour {neighbour}");
+        assert_eq!(replay.ground.region(beyond, [1; 3]).cells[0], expected, "impact {impact} neighbour {neighbour}");
+    }
+}
+
+#[test]
+fn wide_replay_recovers_distant_stock_without_throwing_the_shelf_again() {
+    let at = [160, 800, 160];
+    let stock = kind(GLASS, 109) | crate::kinds::POLISHED;
+    let wood = kind(WOOD, OWN);
+    for tier in [Tier::Phone, Tier::Desktop] {
+        // A floating shelf reaches through the narrow scan's side wall.
+        // Only the delayed wide scan can see that neither end is held.
+        let mut b = Bodies::new();
+        b.tier = tier;
+        b.ground.push_walk_in(Edit::Boxes(vec![
+            BoxRun { x0: 180, x1: 256, y0: 800, y1: 808, z0: 160, z1: 168, kind: wood },
+            BoxRun { x0: 244, x1: 248, y0: 804, y1: 808, z0: 160, z1: 164, kind: stock },
+        ]), None);
+        b.replay_display_blast(at, 12);
+        assert!(b.display_support_pending());
+        assert_eq!(b.ground.region([244, 805, 161], [1; 3]).cells[0], stock);
+        assert!(b.out.is_empty());
+        for _ in 0..120 {
+            b.advance(1.0 / 60.0);
+            if !b.display_support_pending() { break; }
+        }
+        assert!(!b.display_support_pending());
+        assert_eq!(b.ground.region([244, 805, 161], [1; 3]).cells[0], 0);
+        assert_eq!(b.ground.region([244, 802, 161], [1; 3]).cells[0], wood);
+        assert!(b.list.is_empty());
+        assert!(b.out.contains(&DISPLAY_CUT));
+    }
+}

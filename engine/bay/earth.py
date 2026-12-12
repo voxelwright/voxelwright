@@ -579,6 +579,20 @@ def draw(frame, x0, z0, n, step, zoom, fine):
     return {'ground': cells, 'top': top, 'class': cls, 'tint': tint, 'mass': mass, 'rows': rows, 'verts': verts, 'trunks': trunks, 'land': bool((~low).any())}
 
 
+def metre_ground(ground, x, z):
+    """Bilinear ground at a cell relative to a 1 m grid, as in Pack::ground_height."""
+    i, u = divmod(int(x), 10)
+    j, v = divmod(int(z), 10)
+    if not (0 <= i < ground.shape[1] - 1 and 0 <= j < ground.shape[0] - 1):
+        return None
+    a, b, c, d = map(int, ground[j:j+2, i:i+2].flat)
+    if min(a, b, c, d) <= -30:
+        return int(ground[j + int(v > 5), i + int(u > 5)])
+    north = a * (10 - u) + b * u
+    south = c * (10 - u) + d * u
+    return (north * (10 - v) + south * v + 50) // 100
+
+
 def coarsen(t, c, n, m, k, level):
     """Samples k by k brought down to one (the last axis holds them): what stands, what the ground is, a colour, the wall."""
     mid = (k // 2) * k + k // 2

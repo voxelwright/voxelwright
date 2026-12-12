@@ -147,6 +147,8 @@ A realm with no sign that leads in (the game's first view when it is kept with `
 
 Your body (`engine/page/person.ts`) runs at 4.5 m/s with Shift and walks at a third of that. It jumps 0.74 m (`AS_IT_IS`). Space in the air opens a canopy when there are 3 m clear below. It sinks at 4 m/s, steers at 7.5 m/s with the walking keys, and folds when your feet touch something (`CANOPY`). It is a round dome 3.6 m across, sewn of twelve panels in orange and cream courses, on twelve lines down to the risers in your hands, and it fills from folded over its first half second (`CHUTE` in `engine/page/people.ts`). A long coat's skirt is two panels that swing with the thighs (`SKIRT_SWING`), and meadow grass grows ankle to shin high (`BLADE_TALLEST` in `engine/page/grass.ts`); `engine/test/world-art.mjs` measures all three.
 
+Leaves give way to you, as they do to everything that moves (`gives_way` in `engine/core/src/kinds.rs`). You wade through a hedge or a bush at about half your pace, rustling and shedding a few leaves, and you cannot stand on a tree's crown: you drop through it. A car pushes through a bush without a hit and loses only a little speed. Above 14 km/h it tears a gap in the hedge. A brick dropped on a canopy falls through it, slowed. Trunks, walls and everything else still stop you.
+
 B leaves the body and flies the eye free (`walk` in `engine/page/main/camera.ts`). It starts at 12 m/s. The mouse wheel multiplies the speed by 1.25 or 0.8, between 1 and 400 m/s, and Shift multiplies it by 5. Above 400 m the eye also speeds up with height, so space is reachable.
 
 ## Driving
@@ -582,7 +584,7 @@ At zero health, you return on foot with full health at a clear spot by the hospi
 
 In solo play, falling or driving into the Bay briefly fades the screen to black and returns you to clear ground by the nearest shore. You return on foot if the shore has no room for your car. A car comes back facing away from the water, so holding the throttle does not drive you straight back in. If a rolling car lands on its side or roof, hold a steering direction when the flip prompt appears. The same steering control works on keyboard, gamepad and touch.
 
-If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. If no nearby spot fits, you stay where you are and see a notice.
+If you get wedged, use the **Unstuck** prompt or choose **Unstuck** in the pause menu. The keyboard shortcut defaults to Backslash when that key is available. The prompt shows your current shortcut, which you can change in Controls. Unstuck moves you to nearby flat ground and brings your current car along if you're driving it. If no nearby spot fits, you stay where you are and see a notice. Wading through a hedge or a bush never counts as being wedged.
 
 Quick Race suspends health damage. A hospital or police-station recovery already pending waits until you leave the race. The nearest hospital or police station comes from the city map, so in the Bay a recovery waits for the map to load while you keep playing. If the map does not load within 12 seconds you are moved to clear ground and told why. Using Unstuck while you wait does not restart those 12 seconds.
 

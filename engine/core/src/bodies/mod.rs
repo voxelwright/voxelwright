@@ -13,7 +13,7 @@
 
 use crate::broadphase::{Aabb, Broadphase, IslandSolver};
 use crate::hash::hash3;
-use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, material, rubble, weighs};
+use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, gives_way, material, rubble, weighs};
 use crate::scratch::{BoxRun, Run, Scratch};
 use crate::support::{self, Region};
 use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
@@ -136,6 +136,13 @@ const STEPS: f32 = 3.0;
 const FEW_STEPS: f32 = 5.0;
 const MANY: usize = 48;
 /// How still, for how long, before a body is cells again.
+/// How fast a car goes (cells a second) before it tears what gives way to it (#1447): over 14 km/h it breaks through a
+/// hedge, leaving the leaves its points went through gone; slower it pushes through and the hedge stays whole.
+const TEARS: f32 = 40.0;
+/// The most cells of leaves torn in one step, by all bodies: about what one car's front takes at 100 km/h.
+const TORN: usize = 512;
+/// How often a body moving through leaves rustles and throws a few (seconds of its own time).
+const RUSTLE: f32 = 0.12;
 const STILL_SPEED: f32 = 4.0;
 const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
@@ -462,7 +469,7 @@ impl RunIndex {
 // Walk-in shells change collision like any other edit, but they are expected
 // architecture. They do not invalidate the trim above the shop.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EditRole { Ordinary, Transient, WalkIn }
+enum EditRole { Ordinary, Transient, WalkIn, DisplayCut }
 
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
@@ -1175,6 +1182,7 @@ pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its fr
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
+pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts from walk-in stock only
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
@@ -1791,6 +1799,8 @@ pub struct Bodies {
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
 /// waits, and, once it has been asked, what came loose and is being gathered.
 struct Far {
+    // A replacement worker restores only missing permanent cuts.
+    display_only: bool,
     low: [i32; 3],
     wait: f32,
     blocks: Option<support::Blocks>,
@@ -1803,8 +1813,9 @@ struct Far {
 }
 
 impl Far {
-    fn new(low: [i32; 3], wait: f32) -> Self {
+    fn new(low: [i32; 3], wait: f32, display_only: bool) -> Self {
         Self {
+            display_only,
             low,
             wait,
             blocks: None,

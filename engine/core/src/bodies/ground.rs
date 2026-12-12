@@ -874,10 +874,46 @@ impl Ground {
         self.own_count
     }
 
-    /// The first retained solver edit that the author of an incoming edit had not yet heard.
+    /// The first retained solver edit the author had not yet heard.
     pub(super) fn edit_insert_at(&self, after: Option<usize>) -> usize {
-        after.and_then(|heard| self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard))
+        let Some(heard) = after else { return self.edits.len() };
+        if heard >= self.own_count { return self.edits.len(); }
+        self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard)
             .unwrap_or(self.edits.len())
+    }
+
+    /// Preserve the original order of every unheard rubble edit. Only the
+    /// single-row display cuts yield their repaired cells, just as on the
+    /// page. Keep the original serial and conservative spatial index even
+    /// when the repair covers the entire cut. The middle insertion below
+    /// invalidates the cached sectors containing the changed spans.
+    fn clip_display_cuts(&mut self, first: usize, repair: &Edit, (lo, hi): ([i32; 3], [i32; 3])) {
+        for i in first..self.edits.len() {
+            if self.edit_roles[i] != EditRole::DisplayCut { continue; }
+            let (a, b) = self.boxes[i];
+            if (0..3).any(|k| a[k] >= hi[k] || b[k] <= lo[k]) { continue; }
+            let Edit::Boxes(cuts) = &mut self.edits[i] else { unreachable!() };
+            let mut laid = crate::scratch::Laid::within(a, b);
+            let rows: Vec<_> = cuts.iter().map(|c| Run { x0: c.x0, x1: c.x1, y: c.y0, z: c.z0, kind: 0 }).collect();
+            laid.take(&rows, false);
+            match repair {
+                Edit::Ball { centre, radius, kind: 0 } => laid.blast(*centre, *radius, crate::scratch::lumps(centre)),
+                Edit::Ball { centre, radius, .. } => laid.ball(*centre, *radius),
+                Edit::Boxes(boxes) => laid.boxes(boxes),
+                Edit::Runs(rows) | Edit::Rows(rows) | Edit::Fine(rows, _) => {
+                    let shift = match repair { Edit::Fine(_, shift) => (*shift).min(31), _ => 0 };
+                    for r in rows {
+                        if r.x0 >= r.x1 { continue; }
+                        let (y, z) = (r.y >> shift, r.z >> shift);
+                        if y < a[1] || y >= b[1] || z < a[2] || z >= b[2] { continue; }
+                        laid.boxes(&[BoxRun { x0: r.x0 >> shift, x1: ((r.x1 - 1) >> shift) + 1, y0: y, y1: y + 1, z0: z, z1: z + 1, kind: 0 }]);
+                    }
+                }
+            }
+            *cuts = laid.rows().into_iter().map(|r| BoxRun {
+                x0: r.x0, x1: r.x1, y0: r.y, y1: r.y + 1, z0: r.z, z1: r.z + 1, kind: 0,
+            }).collect();
+        }
     }
 
     pub(crate) fn push_walk_in(&mut self, edit: Edit, after: Option<usize>) {
@@ -887,10 +923,14 @@ impl Ground {
     }
 
     /// Check the exact stroke at the impact, not the bounding box of a rotated room.
-    pub(super) fn walk_in_fitting(&self, [x, y, z]: [i32; 3]) -> bool {
+    pub(super) fn walk_in_kind(&self, [x, y, z]: [i32; 3]) -> Option<Kind> {
         let key = [x, y, z].map(|v| v.div_euclid(SIDE as i32));
-        let Some((Some((pos, kind)), _)) = self.eval_edits_at(x, y, z, key, false) else { return false };
-        matches!(material(kind), 0 | GLASS | WOOD) && self.edit_roles[self.sector_edits[&key][pos] as usize] == EditRole::WalkIn
+        let (pos, kind) = self.eval_edits_at(x, y, z, key, false)?.0?;
+        (self.edit_roles[self.sector_edits[&key][pos] as usize] == EditRole::WalkIn).then_some(kind)
+    }
+
+    pub(super) fn walk_in_fitting(&self, at: [i32; 3]) -> bool {
+        self.walk_in_kind(at).is_some_and(|kind| matches!(material(kind), 0 | GLASS | WOOD))
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
@@ -933,6 +973,7 @@ impl Ground {
         let at = if ours { self.edits.len() } else { self.edit_insert_at(after) };
         let b = reach(&e);
         let last = at == self.edits.len();
+        if !last { self.clip_display_cuts(at, &e, b); }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.
             (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),

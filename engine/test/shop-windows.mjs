@@ -1,5 +1,5 @@
 // #1443. Columbus at the delivery deli, over the same released SF tiles.
-// node engine/test/shop-windows.mjs [--code PATH/engine] [--out DIR] [--walk] [--night]
+// node engine/test/shop-windows.mjs [--code PATH/engine] [--out DIR] [--walk] [--night] [--interrupt]
 // node engine/test/shop-windows.mjs --measure [--phone]  (performance host only)
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -13,6 +13,7 @@ const out = resolve(arg('out', '/tmp/shop-windows'))
 const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST || join(here, 'dist-sf')))
 const places = JSON.parse(readFileSync(join(dist, 'bay/places.json')))
 const shop = rawShopToMeta(places.shops.find(s => s.n === 'Molinari Delicatessen'), places)
+const interrupt = has('interrupt')
 const measure = has('measure'), phone = measure && has('phone'), walk = has('walk'), night = has('night')
 
 // A stationary camera, 120 frame intervals before, through and after one room.
@@ -260,7 +261,15 @@ async function capture(page, frames, settle) {
     assert.ok(full?.every(kind => (kind & 15) === 11 && (kind >> 8) >= 16), 'missing glass stock')
     assert.deepEqual(await stock(), full, 'the glass chip also broke a bottle')
     const start = await page.evaluate(() => engine.world.editCount)
+    if (interrupt) await page.evaluate(() => {
+      if (!globalThis.lostHit.worker) throw new Error('the test did not find the solo mover')
+      globalThis.lostHit.armed = true
+    })
     const bottle = await hit()
+    if (interrupt) {
+      await page.waitForFunction(() => globalThis.lostHit.dropped && engine.mended.movers > 0, null, { timeout: 30_000 })
+      await settle()
+    }
     const broken = await shot('broken')
     changedOutside(window, broken, chipped)
     assert.equal(bottle?.material, 11, 'second hit must pick the bottle')
@@ -276,7 +285,45 @@ async function capture(page, frames, settle) {
     assert.ok(removed, 'detached neck was not recorded with the permanent damage')
     checkPigment(window, chipped)
     checkFront(anchor, window, chipped, walk)
-    if (!walk) return
+    if (interrupt) {
+      assert.equal(await page.evaluate(start => engine.world.editsSince(start).filter(e => e.words[0] === 0 && e.words[5] === 0).length, start),
+        1, 'recovering a missed cut repeated the blast')
+      // Two consecutive failures leave the bridge without a worker during
+      // backoff. Hit the next bottle in that very turn, before any rehire.
+      const gap = await page.evaluate(id => {
+        const e = globalThis.engine, r = e.walkIn.placementFor(id)
+        const at = [Math.floor((r.doorX - 2.35 * r.nz - 0.45 * r.nx) * 10), r.floorYCells + 16,
+          Math.floor((r.doorZ + 2.35 * r.nx - 0.45 * r.nz) * 10)]
+        const start = e.world.editCount, movers = e.mended.movers
+        const fail = () => globalThis.lostHit.worker.dispatchEvent(new ErrorEvent('error', { message: 'test mover failure', cancelable: true }))
+        fail()
+        fail()
+        e.strike(at, 1, false)
+        const pending = [...e.world.pendingDisplayHits].map(([hit, seq]) => ({
+          at: Array.from(hit.words.subarray(1, 4)), atCrater: e.world.editsSince(seq - 1)[0] === hit,
+        }))
+        return { start, movers, at, during: e.mended.movers, pending }
+      }, shop.id)
+      assert.equal(gap.during, gap.movers + 1, 'the second failure must trigger rehire backoff')
+      assert.deepEqual(gap.pending, [{ at: gap.at, atCrater: true }], 'only the unfinished crater should prevent shell pruning')
+      await page.waitForFunction(n => engine.mended.movers > n, gap.during, { timeout: 30_000 })
+      await settle()
+      assert.deepEqual(await stock(), [full[0], 0, 0])
+      assert.equal(await page.evaluate(() => engine.world.pendingDisplayHits.size), 0, 'the finished chip still holds its shell')
+      assert.ok(await page.evaluate(({ start, at }) => engine.world.editsSince(start).some(e =>
+        !e.transient && e.words[0] === 5 && e.box[4] > at[1] + 2 && Math.abs(e.box[0] - at[0]) <= 2 && Math.abs(e.box[2] - at[2]) <= 2), gap),
+        'a hit during rehire backoff left a floating neck')
+      return
+    }
+    if (!walk) {
+      // Damage came first. Staging the fine furniture must not redraw stock.
+      assert.equal(await page.evaluate(id => engine.walkIn.isWalkInReady(id), shop.id), false)
+      await onFoot()
+      await settle()
+      assert.deepEqual(await stock(), remaining, 'first furnishing replaced the damaged display')
+      await shot('furnished')
+      return
+    }
     // Walk down the display side of the doorway and turn beyond the open leaf.
     await approach(0.25, 3.8, 26)
     await onFoot()
@@ -323,6 +370,24 @@ try {
   const page = await browser.newPage({ bypassCSP: true, ...(phone
     ? { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true }
     : { viewport: measure ? { width: 1920, height: 1080 } : { width: 1280, height: 720 } }) })
+  if (interrupt) await page.addInitScript(() => {
+    const probe = globalThis.lostHit = { armed: false, dropped: false }
+    globalThis.Worker = class extends Worker {
+      postMessage(m, transfer) {
+        if (m?.budget?.shopWindows) {
+          probe.worker = this
+          this.addEventListener('message', event => {
+            if (!probe.armed || !event.data?.released) return
+            probe.armed = false
+            probe.dropped = true
+            event.stopImmediatePropagation()
+            this.dispatchEvent(new ErrorEvent('error', { message: 'test lost blast reply', cancelable: true }))
+          })
+        }
+        return super.postMessage(m, transfer)
+      }
+    }
+  })
   const errors = []
   page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
   page.on('console', msg => {

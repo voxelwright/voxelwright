@@ -779,7 +779,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     clearPutting()
     asked.length = 0
     setHeard(0)
-    setWaiting(0)
+    setWaiting(world.pendingDisplayHits?.size ?? 0)
     setBodies(0)
     setBurning(0)
     setRunning(false)
@@ -789,7 +789,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     setFlames(new Float32Array(0))
     const ahead = getAhead()
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    for (const batch of replayEdits(world.done())) mover.postMessage(batch satisfies Ask)
+    for (const batch of replayEdits(world.done(), world.pendingDisplayHits)) mover.postMessage(batch satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
       void setDown(getSetDownGen())
