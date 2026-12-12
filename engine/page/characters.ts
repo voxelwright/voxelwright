@@ -1471,6 +1471,7 @@ export function createCharacterRenderer(
       borrowKeys: [],
     }
     models.set(id, loaded)
+    if (donorSlugs().includes(id)) invalidateBorrowPlans()
     evictedUntil.delete(id)
     evictIdleModels(id)
     lastError = null
@@ -1491,15 +1492,41 @@ export function createCharacterRenderer(
   }
 
   /** Serializes phone `.chr` fetches/decodes/uploads so concurrent resident loads never stack 20-40 MB in `jsPageBacking` (#544). */
-  let phoneCharLoadChain: Promise<void> = Promise.resolve()
-  function withPhoneCharLoadSlot<T>(fn: () => Promise<T>): Promise<T> {
+  let phoneCharBusy = false
+  const phoneWaiters = new Set<() => void>()
+  async function withPhoneCharLoadSlot<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
     if (DEVICE !== 'phone') return fn()
-    const prev = phoneCharLoadChain
-    let release!: () => void
-    phoneCharLoadChain = new Promise<void>((r) => { release = r })
-    return prev.then(async () => {
-      try { return await fn() } finally { release() }
-    })
+    if (phoneCharBusy) {
+      // A cancelled decode must leave the queue entirely. A chained promise
+      // behind a stalled fetch would retain the old model via its callback.
+      await new Promise<void>((resolve, reject) => {
+        const cancel = () => {
+          phoneWaiters.delete(resume)
+          reject(signal?.reason)
+        }
+        const resume = () => {
+          signal?.removeEventListener('abort', cancel)
+          resolve()
+        }
+        phoneWaiters.add(resume)
+        signal?.addEventListener('abort', cancel, { once: true })
+      })
+    } else phoneCharBusy = true
+    try {
+      signal?.throwIfAborted()
+      return await fn()
+    } finally {
+      const next = phoneWaiters.values().next().value
+      if (next) { phoneWaiters.delete(next); next() }
+      else phoneCharBusy = false
+    }
+  }
+
+  function invalidateBorrowPlans(): void {
+    // A replacement or a late loan changes the available takes even
+    // though the number of loaded donors stays the same.
+    for (const model of models.values()) model.borrowFor = 0
   }
 
   async function completeDonor(model: GpuCharacterModel): Promise<void> {
@@ -1518,8 +1545,7 @@ export function createCharacterRenderer(
       // A resident fetch may hold the phone slot indefinitely. Detach the
       // queued bytes on replacement even if its turn never arrives.
       const discard = () => releaseBuffer(buf)
-      if (stop.signal.aborted) return discard()
-      stop.signal.addEventListener('abort', discard, { once: true })
+      signal.addEventListener('abort', discard, { once: true })
       try {
         // Only the decode needs a slot. Check identity again after waiting
         // and append to the current asset so intervening loans survive.
@@ -1527,14 +1553,15 @@ export function createCharacterRenderer(
           if (models.get(model.id) !== model) return
           const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
           const ready = borrowClips(model.asset, [donor], missing)
-          if (ready === model.asset) return
-          model.asset = ready
-          // Residents may already have looked for the missing clips while
-          // this download was pending. The number of donors hasn't changed.
-          for (const m of models.values()) m.borrowFor = 0
-        })
+          if (ready !== model.asset) {
+            model.asset = ready
+            invalidateBorrowPlans()
+          }
+          const absent = missing.filter(key => ready.clipAliases[key] === undefined)
+          if (absent.length) throw new Error(`missing after retargeting: ${absent.join(', ')}`)
+        }, signal)
       } finally {
-        stop.signal.removeEventListener('abort', discard)
+        signal.removeEventListener('abort', discard)
         discard()
       }
     } catch (e) {
@@ -1799,7 +1826,9 @@ export function createCharacterRenderer(
         if (p.move?.move === NAMED.sit && clips.sit === undefined) return decline('clip-sit')
         // A rig that can never wear the phone clip stays skinned, standing idle; one still waiting for it does not.
         if (((p.reading ?? 0) > 0.05 || (p.filming ?? 0) > 0.05) && clips.phoneRead === undefined && canBorrow(model.asset, 'phoneRead')) return decline('clip-phone')
-        if ((p.down ?? 0) > 0.35 && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
+        // A displaced driver without the prone take can still show the
+        // available hit or idle clip until the recovery finishes.
+        if ((p.down ?? 0) > 0.35 && p.struck?.pronePhase === undefined && clips.getUpProne === undefined && clips.fall === undefined) return decline('clip-down')
       }
       let inst = animInstances.get(p.seed)
       // The pack was lent more clips: same skeleton, so keep playing where it was.

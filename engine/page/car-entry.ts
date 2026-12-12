@@ -93,7 +93,8 @@ export const CAR_ENTRY_CLOSE_DOOR_END = 0.81
 export const CAR_ENTRY_ENTER_CLIP_YAW_OFFSET = 0.93
 // Leave a stationary car with the same captured sit and reach, scrubbed in reverse.
 // Keep the quick dismount for a moving or overturned vehicle.
-const EXIT_MAX_SPEED = 3
+const EXIT_MAX_SPEED_CELLS_PER_S = 3
+const EXIT_MAX_HEIGHT_CHANGE_CELLS = 4
 const EXIT_RISE_SECONDS = 1.09
 const EXIT_CLOSE_SECONDS = 1.02
 /** Minimum vehicle up-vector Y component (~56 deg tilt); a flipped/rolled vehicle aborts entry cleanly. */
@@ -544,6 +545,7 @@ export interface CarEntryControllerOptions {
 export function createCarEntryController(options: CarEntryControllerOptions = {}): CarEntryController {
   const { solidAt } = options
   let phase: CarEntryPhase = 'idle'
+  let exitGround: CarEntryStepInput['groundAt']
   let phaseTime = 0
   let phaseDuration = 0
   let totalTime = 0
@@ -625,6 +627,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     moveGraceCleared = false
     target = null
     anchors = null
+    exitGround = undefined
     doorAngle = 0
     doorOpenedSent = false
     occupantEjected = false
@@ -793,21 +796,26 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return true
   }
 
+  const exitHeight = (ground: NonNullable<CarEntryStepInput['groundAt']>, point: readonly number[]): number => {
+    const y = ground(point[0], point[2], point[1])
+    return Math.abs(y - point[1]) <= EXIT_MAX_HEIGHT_CHANGE_CELLS ? y : NaN
+  }
+
   const startExit: CarEntryController['startExit'] = (next, groundAt) => {
     if (phase !== 'idle') return false
     const anc = computeCarEntryAnchors(next.spec)
     const sample = next.sample()
-    if (!anc.hasDoor || !sample?.alive || sample.speed > EXIT_MAX_SPEED) return false
+    if (!anc.hasDoor || !sample?.alive || sample.speed > EXIT_MAX_SPEED_CELLS_PER_S) return false
     const basis = worldBasis(sample, anc)
     if (basis.upY < CAR_ENTRY_MAX_TILT_COS) return false
-    const [x, refY, z] = sample.placeLocal(anc.doorStandLocal)
-    const y = groundAt(x, z, refY)
-    if (!Number.isFinite(y) || Math.abs(y - refY) > 4) return false
+    const stand = sample.placeLocal(anc.doorStandLocal)
+    const [x, , z] = stand
+    const y = exitHeight(groundAt, stand)
+    if (!Number.isFinite(y)) return false
     // Check the whole landing and the path from the sill. A blocked side keeps
     // the normal dismount's search for a clear alternative.
     const sill = sample.placeLocal(anc.thresholdLocal)
-    const sillY = groundAt(sill[0], sill[2], sill[1])
-    if (!Number.isFinite(sillY) || Math.abs(sillY - sill[1]) > 4) return false
+    if (!Number.isFinite(exitHeight(groundAt, sill))) return false
     if (solidAt) {
       const span = (sill[0] - x) * basis.fx + (sill[2] - z) * basis.fz
       for (let across = -2; across <= anc.doorStandoff; across += 0.5) {
@@ -824,6 +832,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     target = next
     anchors = anc
     lastAbortReason = null
+    exitGround = groundAt
     startPhase('exit', EXIT_RISE_SECONDS)
     return step({ dt: 0, groundAt }).active
   }
@@ -854,7 +863,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     if (basis.upY < CAR_ENTRY_MAX_TILT_COS) return abort('flipped', true)
 
     const leaving = phase === 'exit' || phase === 'close'
-    const maxSpeed = leaving ? EXIT_MAX_SPEED : phase === 'approach' ? CAR_ENTRY_MAX_TARGET_SPEED : CAR_ENTRY_MAX_COMMITTED_SPEED
+    const maxSpeed = leaving ? EXIT_MAX_SPEED_CELLS_PER_S : phase === 'approach' ? CAR_ENTRY_MAX_TARGET_SPEED : CAR_ENTRY_MAX_COMMITTED_SPEED
     if (sample.speed > maxSpeed) return abort('too_fast', true)
 
     // Player cancellation & movement override during `approach` or `open`.
@@ -977,7 +986,19 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       threshold[0] += basis.rx * inward
       threshold[2] += basis.rz * inward
     }
-    threshold[1] = groundY(threshold[0], threshold[2], doorY)
+    if (leaving) {
+      const ground = input.groundAt ?? exitGround!
+      threshold[1] = exitHeight(ground, threshold)
+      if (!Number.isFinite(threshold[1]) || !Number.isFinite(exitHeight(ground, doorWorld))
+          || !Number.isFinite(exitHeight(ground, safeExterior))) return abort('blocked', true)
+      // The walker already exists. After the panel shuts, finish the step
+      // at the original landing even if the vehicle crept a few centimetres.
+      if (phase === 'close') {
+        const settle = 1 - smoothstep(0.1, CAR_ENTRY_OPEN_DOOR_START, 1 - phaseTime / phaseDuration)
+        doorWorld[0] += (safeExterior[0] - doorWorld[0]) * settle
+        doorWorld[2] += (safeExterior[2] - doorWorld[2]) * settle
+      }
+    } else threshold[1] = groundY(threshold[0], threshold[2], doorY)
     // Alternate supports. While one shoe is planted the other clears
     // the pavement. The same contacts work in reverse on the way out.
     const foot = (origin: Point, forward: number, inward: number): Point => {
@@ -1071,16 +1092,6 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       ejectWorld[1] = groundY(ejectWorld[0], ejectWorld[2], doorY)
       const seat = sample.placeLocal(anc.seatLocal)
       const elapsed = phaseTime - CAR_ENTRY_PULL_EJECT_FRAC * CAR_ENTRY_PULL_DUR_S
-      if (!occupantEjected && elapsed >= 0) {
-        pull = { elapsed, held: true }
-        const outDir: [number, number, number] = [-basis.rx, 0, -basis.rz]
-        const didEject = activeTarget.ejectOccupant?.(ejectWorld, outDir, sample, pull) ?? false
-        // Never climb in on top of a driver who is still in the seat.
-        if (!didEject && activeTarget.hasOccupant()) return abort('eject_failed', true)
-        occupantEjected = didEject
-        occupantEjectedNow = didEject
-      }
-
       // Reach into the cabin, step rearward to leave a lane for the
       // driver, then pivot and extend the arm to send them past the sill.
       const u = clamp01(elapsed / DRIVER_RISE_SECONDS)
@@ -1098,6 +1109,15 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const x = threshold[0] + (basis.fx * along - basis.rx * back) * step
       const z = threshold[2] + (basis.fz * along - basis.rz * back) * step
       if (!wayClear(curAt, x, z)) return abort('blocked', true)
+      if (!occupantEjected && elapsed >= 0) {
+        pull = { elapsed, held: true }
+        const outDir: [number, number, number] = [-basis.rx, 0, -basis.rz]
+        const didEject = activeTarget.ejectOccupant?.(ejectWorld, outDir, sample, pull) ?? false
+        // Never climb in on top of a driver who is still in the seat.
+        if (!didEject && activeTarget.hasOccupant()) return abort('eject_failed', true)
+        occupantEjected = didEject
+        occupantEjectedNow = didEject
+      }
       curAt[0] = x; curAt[1] = groundY(x, z, doorY); curAt[2] = z
       curYaw = basis.doorFaceYaw - (0.10 + 1.01 * sweep + 0.88 * shove) * step
       setSafeExterior(...curAt)

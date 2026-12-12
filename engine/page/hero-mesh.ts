@@ -2192,6 +2192,17 @@ export function heroPickMove(deform: DeformState | undefined, p: V3, layer: numb
   return [p[0], p[1], p[2]]
 }
 
+// Driver glass swings with DOOR_FL but the wreck can lose its glass
+// independently of that panel. Apply the same test in every render pass.
+const HERO_PART_VISIBLE = /* wgsl */ `
+fn partVisible(tags: vec4u, mask: u32) -> bool {
+  let panel = 1u << min(tags.w, 31u);
+  let pane = tags.x == ${HERO_LAYER_ID.GLASS}u && tags.w == ${HERO_PART_ID.DOOR_FL}u;
+  let required = panel | select(0u, ${1 << HERO_PART_ID.GLASS_FIXED}u, pane);
+  return (mask & required) == required;
+}
+`
+
 export const HERO_SHADER = /* wgsl */ `
 ${CRASH_SHADING_WGSL}
 ${TUBE_LIGHTS_STRUCT}
@@ -2312,9 +2323,7 @@ fn vertexAt(p: vec3f, n: vec3f, uv: vec2f, tags: vec4u, rect: vec4f, supportP: v
   return SurfaceVertex(clip, p, world.xyz, (obj.worldMat * vec4f(bent.norm, 0)).xyz,
     uv, cur, prev, tags, rect, vec4f(supportP, bent.scuff), n, bakedAO);
 }
-fn partVisible(part: u32) -> bool {
-  return ((obj.parts.x >> min(part, 31u)) & 1u) != 0u;
-}
+${HERO_PART_VISIBLE}
 @vertex fn meshVertex(@location(0) p: vec4f, @location(1) n: vec2f, @location(2) uv: vec2f,
                      @location(3) tags: vec4u, @location(4) rect: vec4f) -> SurfaceVertex {
   let rn = octNormal(n);
@@ -2323,7 +2332,7 @@ fn partVisible(part: u32) -> bool {
   var out = vertexAt(p.xyz, rn, uv, tags, rect, p.xyz - rn * depth, p.w);
   // Every corner of a triangle carries its part, so a hidden part leaves the
   // whole triangle outside the clip volume.
-  if (!partVisible(tags.w)) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }
+  if (!partVisible(tags, obj.parts.x)) { out.position = vec4f(2.0, 2.0, 2.0, 1.0); }
   return out;
 }
 @vertex fn capVertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) supportP: vec3f) -> SurfaceVertex {
@@ -2443,7 +2452,7 @@ fn carvedRimDist(q: vec3f, cell: vec3i, occVal: u32, dim: vec3i) -> vec4f {
 fn occStatus(in: SurfaceVertex, front: bool) -> u32 {
   if (in.world.y < view.tubeAnchor.w) { return 0u; }
   let layer = in.tags.x;
-  if (layer != CUT_CORE && !partVisible(in.tags.w)) { return 0u; }
+  if (layer != CUT_CORE && !partVisible(in.tags, obj.parts.x)) { return 0u; }
   if (layer == 1u && ((PANE_SIDE == 1u && front) || (PANE_SIDE == 2u && !front))) { return 0u; }
   if (!front && layer != 1u && layer != 5u && layer != CUT_CORE && (obj.sizeMode.w & 4u) == 0u && (in.tags.y & 4u) == 0u
       && !shellOpened() && !crashOpened(in)) { return 0u; }
@@ -5120,16 +5129,14 @@ fn shadowProjectClip(localWorldPos: vec3f) -> vec4f {
   return vec4f(ndcX, ndcY, depth, 1.0);
 }
 
-fn shadowPartVisible(part: u32) -> bool {
-  return ((obj.planeMode.z >> min(part, 31u)) & 1u) != 0u;
-}
+${HERO_PART_VISIBLE}
 
 // Early-Z depth-only vertex shader for intact, crumpled, and panel-detached HMS1 cars (no fragment stage, #1141).
 @vertex fn vs_shadow_solid(
   @location(0) p: vec4f,
   @location(3) tags: vec4u,
 ) -> @builtin(position) vec4f {
-  if (!shadowPartVisible(tags.w)) { return vec4f(2.0, 2.0, 2.0, 1.0); }
+  if (!partVisible(tags, obj.planeMode.z)) { return vec4f(2.0, 2.0, 2.0, 1.0); }
   let moved = shadowMovePos(p.xyz, tags);
   let worldPos = (obj.worldMat * vec4f(moved, 1.0)).xyz;
   return shadowProjectClip(worldPos);
@@ -5159,7 +5166,7 @@ struct ShadowCarvedV {
   let rn = octNormal(n);
   let depth = f32(tags.y >> 4u) * 0.25 * obj.occScale.w;
   let support = p.xyz - rn * depth;
-  if (!shadowPartVisible(tags.w)) {
+  if (!partVisible(tags, obj.planeMode.z)) {
     return ShadowCarvedV(vec4f(2.0, 2.0, 2.0, 1.0), p.xyz, support, rn, tags.x);
   }
   let moved = shadowMovePos(p.xyz, tags);

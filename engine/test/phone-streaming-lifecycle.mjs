@@ -366,27 +366,35 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     const pack = parseCharacterPack(shipped())
     const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) }).buffer
     const serve = globalThis.fetch
-    let finishBody, signal
+    const requests = []
     globalThis.fetch = async (url, opts) => {
       if (url.endsWith('/style-c.chr?shipped=1')) {
-        signal = opts?.signal
-        return { ok: true, arrayBuffer: () => new Promise(resolve => { finishBody = resolve }) }
+        return { ok: true, arrayBuffer: () => new Promise(finish => requests.push({ finish, signal: opts.signal })) }
       }
       if (url.endsWith('/style-c.chr')) return { ok: true, arrayBuffer: async () => legacy.slice(0) }
       return serve(url)
     }
     const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+    const drop = async (buffer = legacy.slice(0)) => {
+      const before = requests.length
+      await renderer.loadBuffer('style-c', buffer)
+      await nextTurn()
+      assert.equal(requests.length, before + 1, 'a new supplement started for this drop')
+      const request = requests[before]
+      assert.equal(request.signal.aborted, false)
+      return request
+    }
     const base = renderer.setPlayerAvatar('style-c')
     const residentLoad = renderer.load('resident-05-dog-walker')
     await nextTurn()
-    assert.ok(finishBody, 'supplement body requested')
+    assert.equal(requests.length, 1, 'supplement body requested')
     const pending = renderer.stats()
     check(pending.playerAvatar === 'style-c' && pending.loadedModels.length === 2,
       'a stalled donor download allows the base avatar and the next phone resident to load')
     const residentHasDoor = () => renderer.stats().loadedModels.find(m => m.id === 'resident-05-dog-walker')?.clipAliases.carEnter !== undefined
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
     assert.equal(residentHasDoor(), false)
-    finishBody(shipped())
+    requests[0].finish(shipped())
     const [baseInfo] = await Promise.all([base, residentLoad])
     await nextTurn()
     const info = () => renderer.stats().loadedModels.find(m => m.id === 'style-c')
@@ -394,6 +402,25 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       'the late take reaches the already equipped rig')
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
     check(residentHasDoor(), 'a resident who tried before the supplement arrived borrows the new take')
+    renderer.unload()
+    const incomplete = await drop()
+    await renderer.load('resident-05-dog-walker')
+    const falling = { avatar: 'resident-05-dog-walker', at: [0, 0, 0], seed: 7, yaw: 0,
+      down: 1, struck: { t: 0.38, way: [0,0,-1], pronePhase: 0.02 } }
+    check(renderer.claim(falling) === 'skinned', 'the displaced driver stays drawn before learning the prone take')
+    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
+    assert.equal(residentHasDoor(), false)
+    await renderer.loadBuffer('style-c', shipped())
+    assert.ok(incomplete.signal.aborted)
+    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20+f) / 60)
+    check(residentHasDoor(), 'a complete replacement donor gives an existing resident the missing door take')
+    const foreign = parseCharacterPack(legacy.slice(0))
+    const nodes = foreign.nodes.map((node, i) => i === foreign.bones.hips ? { ...node, name: 'UnmatchedPelvis' } : node)
+    const incompatible = await drop(writeCharacterPack({ ...foreign, nodes }).buffer)
+    incompatible.finish(shipped())
+    await nextTurn()
+    check(info() && info().clipAliases.carEnter === undefined && /carEnter/.test(renderer.stats().lastError),
+      'a downloaded take that cannot be retargeted leaves the rig equipped and names the missing take')
     // A completed download can be parked behind a resident request. Drop
     // the old bytes as soon as the model goes away, even if that slot stalls.
     let unblock
@@ -404,32 +431,58 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
     await nextTurn()
     assert.ok(unblock)
     for (const replace of [true, false]) {
-      await renderer.loadBuffer('style-c', legacy.slice(0))
+      const pending = await drop()
       const bytes = shipped()
-      finishBody(bytes)
+      pending.finish(bytes)
       await nextTurn()
       assert.ok(bytes.byteLength > 0 && info()?.clipAliases.carEnter === undefined)
+      let oldClip
+      if (replace && globalThis.gc) {
+        assert.equal(renderer.claim({ avatar: 'style-c', at: [0,0,0], seed: 78, yaw: 0 }), 'skinned')
+        oldClip = new WeakRef(renderer.animOf(78).asset.clips[0])
+      }
       if (replace) await renderer.loadBuffer('style-c', legacy.slice(0))
       else renderer.unload('style-c')
       check(bytes.byteLength === 0, `queued donor detached immediately on ${replace ? 'replacement' : 'unload'}`)
+      if (oldClip) {
+        renderer.beginFrame([0, 0, 0], 1)
+        await nextTurn()
+        globalThis.gc()
+        check(!oldClip.deref(), 'a stalled resident does not retain the replaced rig’s decoded clips')
+      }
     }
+    const deadline = new AbortController()
+    const timeout = AbortSignal.timeout
+    let expired
+    try {
+      AbortSignal.timeout = ms => ms === 15_000 ? deadline.signal : timeout(ms)
+      expired = await drop()
+    } finally { AbortSignal.timeout = timeout }
+    const late = shipped()
+    expired.finish(late)
+    await nextTurn()
+    assert.ok(late.byteLength > 0)
+    deadline.abort(new DOMException('phone decode timed out', 'TimeoutError'))
+    await nextTurn()
+    check(!late.byteLength && /timed out/.test(renderer.stats().lastError),
+      'the decode wait expires and frees donor bytes before the resident returns')
     unblock()
     await waiting
     await nextTurn()
     globalThis.fetch = normal
-    await renderer.loadBuffer('style-c', legacy.slice(0))
+    check(info()?.clipAliases.carEnter === undefined && /timed out/.test(renderer.stats().lastError),
+      'the expired download cannot publish when the queue resumes')
+    const stale = await drop()
+    const current = await drop()
+    assert.ok(stale.signal.aborted && !current.signal.aborted)
+    stale.finish(shipped())
     await nextTurn()
-    const stale = finishBody, oldSignal = signal
-    await renderer.loadBuffer('style-c', legacy.slice(0))
-    await nextTurn()
-    stale(shipped())
-    await nextTurn()
-    check(oldSignal?.aborted && info()?.clipAliases.carEnter === undefined && !renderer.stats().lastError,
+    check(info()?.clipAliases.carEnter === undefined && !renderer.stats().lastError,
       'a replaced avatar cancels its supplement and ignores a stale response')
     renderer.unload()
-    finishBody(shipped())
+    current.finish(shipped())
     await nextTurn()
-    check(signal?.aborted && renderer.stats().loadedModels.length === 0 && !renderer.stats().lastError,
+    check(current.signal.aborted && renderer.stats().loadedModels.length === 0 && !renderer.stats().lastError,
       'unloading during a supplemental request leaves no ghost avatar or error')
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap

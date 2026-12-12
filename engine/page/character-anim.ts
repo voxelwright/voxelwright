@@ -1466,7 +1466,8 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   if (!steps || steps.weight <= 0) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
-  const inv = 1 / (m[0] ** 2 + m[2] ** 2)
+  const scale = Math.hypot(m[0], m[1], m[2])
+  const inv = 1 / (scale * scale)
   if (p.struck?.steps && p.struck.pronePhase === undefined && rig.hips >= 0 && rig.legL && rig.legR) {
     // Absorb the first landing through the knees before pushing up to run.
     translateNodeModel(asset, wm, localT, rig.hips, 0, -0.85 * reelEnvelope(p.struck.t) * steps.weight, 0)
@@ -1476,15 +1477,19 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     const leg = i ? rig.legR : rig.legL
     if (!leg) continue
     const at = i ? steps.right : steps.left
+    // Lift the ankle above the pavement in world space before applying
+    // the inverse of the tilted, uniformly scaled seat frame.
     const x = at[0] - anchor[0] - m[12], z = at[2] - anchor[2] - m[14]
-    let y = (at[1] - anchor[1] - m[13]) / m[5] + (i ? rig.ankleRY : rig.ankleLY)
+    const dy = at[1] - anchor[1] - m[13] + scale * (i ? rig.ankleRY : rig.ankleLY)
+    let tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
+    let y = (x*m[4] + dy*m[5] + z*m[6]) * inv
+    let tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
     const toe = i ? rig.toeR : rig.toeL
     const f = leg[2] * 16 + 12
     const px = toe < 0 ? 0 : wm[toe*16+12] - wm[f], pz = toe < 0 ? -1 : wm[toe*16+14] - wm[f+2]
-    let tx = (x*m[0] + z*m[2]) * inv, tz = (x*m[8] + z*m[10]) * inv
     if (p.carEntry && p.carEntry.phase !== 'enter') {
       // Keep the swing from the capture. Only a supporting foot needs
-      // a lock. Limit the horizontal correction to one shoe length.
+      // a lock. Limit horizontal correction to 2.4 model cells (one shoe).
       const dx = tx - wm[f], dz = tz - wm[f+2]
       const swing = smoothstep01(at[3])
       const fit = Math.min(1 - 0.65 * swing, 2.4 / Math.max(1e-5, Math.hypot(dx, dz)))
@@ -1527,7 +1532,12 @@ export function cacheSupportSkin(asset: CharacterAsset): Float32Array {
     const name = asset.nodes[jointNodes[skinJoints[j]]].name
     const side = /left(hand|forearm)/i.test(name) ? 1 : /right(hand|forearm)/i.test(name) ? 2 : 0
     samples.push(side, xyz[i], xyz[i+1], xyz[i+2])
-    for (let k = 4*v; k < 4*v + 4; k++) samples.push(skinJoints[k]*16, skinWeights[k]/65535)
+    // Match skinMatrix's normalization and identity fallback. A negative
+    // matrix offset marks an unweighted vertex that stays at bind height.
+    const k = 4*v
+    const sum = skinWeights[k] + skinWeights[k+1] + skinWeights[k+2] + skinWeights[k+3]
+    if (sum / 65535 < 0.0001) samples.push(-1, 0, 0, 0, 0, 0, 0, 0)
+    else for (let n = k; n < k + 4; n++) samples.push(skinJoints[n]*16, skinWeights[n] / sum)
   }
   const result = Float32Array.from(samples)
   supportSkin.set(asset.nodes, result)
@@ -1542,6 +1552,7 @@ function writeJointPalette(inst: CharacterAnimInstance): void {
 }
 
 const low = new Float64Array(3)
+/** Phase is a normalized fraction of the recorded prone take. Heights are in model cells. */
 function groundLanding(inst: CharacterAnimInstance, phase: number): void {
   const { asset, currJoints: m, worldMats: w, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
@@ -1550,8 +1561,9 @@ function groundLanding(inst: CharacterAnimInstance, phase: number): void {
   writeJointPalette(inst)
   low.fill(Infinity)
   for (let i = 0; i < samples.length; i += 12) {
-    let h = 0
-    for (let k = i+4; k < i+12; k += 2) {
+    const fixed = samples[i+4] < 0
+    let h = fixed ? samples[i+2] : 0
+    if (!fixed) for (let k = i+4; k < i+12; k += 2) {
       const j = samples[k]
       h += samples[k+1] * (m[j+1]*samples[i+1] + m[j+5]*samples[i+2] + m[j+9]*samples[i+3] + m[j+13])
     }
@@ -2037,6 +2049,7 @@ export function stepCharacterAnim(
     // before solving the shared grip so the wrist stays with the player.
     if (p.carEntry?.phase === 'enter' && p.carEntry.steps) {
       const hips = asset.bones.hips
+      // Up to 0.95 model cells of give, eased over 0.22 seconds.
       const bend = p.carEntry.steps.weight * smoothstep01((p.carEntry.t - 0.04) / 0.22)
       translateNodeModel(asset, wm, inst.localT, hips, 0, -0.95 * bend, 0)
       forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)

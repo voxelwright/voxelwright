@@ -156,7 +156,14 @@ try {
   // motion. Releasing the seat must not bypass the animation or spawn a second body.
   await page.waitForFunction(() => globalThis.engine.avatar.status().activePlayerClip === 'Driving', null, { timeout: 5000 })
   kitCheck(await page.evaluate(() => {
-    const { alive } = globalThis.engine
+    const { alive, me } = globalThis.engine
+    const heard = me.heard
+    globalThis.exitFigures = []
+    me.heard = function(answer, told) {
+      if (answer.figure > 0) globalThis.exitFigures.push(answer.figure)
+      return heard.call(this, answer, told)
+    }
+    globalThis.restoreHeard = () => { me.heard = heard }
     alive.view(true)
     return alive.inside
   }), 'enter the Seat camera before stepping out')
@@ -176,7 +183,8 @@ try {
         if (e.me.id) body ||= e.me.id
       } else if (!e.alive.riding && e.me.feet) break
     }
-    return { clips: [...seen], angle, closed: !globalThis.car.doorFL,
+    globalThis.restoreHeard()
+    return { clips: [...seen], angle, closed: !globalThis.car.doorFL, figures: globalThis.exitFigures, body,
       turn: e.me.feet && yaw !== undefined ? Math.acos(Math.cos(e.me.feet.yaw - yaw)) : null,
       walking: !e.alive.riding && !e.me.carEntryPose && body > 0 && body === e.me.id,
       gap: outside && e.me.feet ? Math.hypot(outside[0] - e.me.feet.at[0], outside[2] - e.me.feet.at[2]) : null }
@@ -184,6 +192,7 @@ try {
   kitCheck(exit.clips.includes('car_enter') && exit.clips.includes('car_open') && exit.angle > 1 && exit.closed,
     `F plays the rise and door close on the live avatar (${JSON.stringify(exit)})`)
   kitCheck(exit.walking && exit.gap !== null && exit.gap < 1.5, 'the same on-foot body takes over at the landing')
+  kitCheck(exit.figures.length === 1 && exit.figures[0] === exit.body, 'the mover created exactly one walking body during exit')
   kitCheck(exit.turn !== null && exit.turn < 0.12, `leaving Seat keeps the door-facing heading (turn ${exit.turn} rad)`)
 
   const drop = () => page.evaluate(async () => {

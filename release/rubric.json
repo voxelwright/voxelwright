@@ -165,6 +165,8 @@
         "engine/page/character-ik.ts",
         "engine/page/car-entry.ts",
         "engine/page/main/car-entry-runtime.ts",
+        "engine/page/main/tier2.ts",
+        "engine/page/main/living-wiring.ts",
         "engine/page/living.ts",
         "engine/page/street.ts",
         "engine/page/hero-mesh.ts",
