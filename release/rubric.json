@@ -197,6 +197,8 @@
       "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
       "gates": [
         "node engine/test/combat-tools.mjs",
+        "node engine/test/combat-aim-rig.mjs",
+        "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
       "watchedPaths": [
@@ -207,6 +209,7 @@
       ],
       "subchecks": [
         { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
+        { "id": "combat-aim", "text": "Free orbit and white dot in carry, crosshair on shots and held aim, one closer view or adjustable scope on mouse and controller", "done": false },
         { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
         { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
       ],

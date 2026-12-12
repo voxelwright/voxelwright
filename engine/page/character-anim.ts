@@ -389,7 +389,7 @@ function pickAlias(asset: CharacterAsset, ...keys: CanonicalClipKey[]): number {
 }
 
 /** Resolves the weapon action clip (fire > swap/draw/holster > ADS aim > ready hold) for a `PersonWeaponAnim`. */
-function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim): ClipChoice | null {
+function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim, own: boolean): ClipChoice | null {
   const tool = wa.tool
 
   // 1. Active weapon fire recoil (highest priority — interrupts draw/swap/aim immediately for snappy shooting!)
@@ -454,6 +454,12 @@ function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim): ClipChoi
       fam === 'pistol1h' ? pickAlias(asset, 'pistolAim1h', 'pistolAim2h', 'aim') :
       fam === 'rifle' ? pickAlias(asset, 'rifleAim', 'rifleHold', 'aim') : -1
     if (aimIdx >= 0) return { clip: aimIdx, loop: true, rate: 1 }
+  }
+
+  // The ordinary idle leaves one hand by the thigh. Layer it over walking legs too.
+  if (own && (fam === 'pistol1h' || fam === 'pistol2h')) {
+    const idle = pickAlias(asset, 'idle')
+    if (idle >= 0) return { clip: idle, loop: true, rate: 1 }
   }
 
   // 4. Armed ready hold / carry stance
@@ -601,7 +607,7 @@ export function chooseClipPlanForPerson(
   // (#1131). `stepCharacterAnim` reels the chest the way it was pushed and brings it upright again.
   let action: ClipChoice | null = null
   if (p.weaponAnim) {
-    action = chooseWeaponClip(asset, p.weaponAnim)
+    action = chooseWeaponClip(asset, p.weaponAnim, !!p.own)
   }
   if (!action && p.moveName) {
     const named = findClipIndex(asset, p.moveName)

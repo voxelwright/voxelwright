@@ -1788,22 +1788,22 @@ export function playHud(o: {
     scopeEl.dataset.panel = 'awp-scope'
     scopeEl.setAttribute('aria-hidden', 'true')
     scopeEl.hidden = true
-    scopeEl.innerHTML =
-      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">' +
-        '<line x1="0" y1="500" x2="1000" y2="500" stroke="#080b0e" stroke-width="1.6"/>' +
-        '<line x1="500" y1="0" x2="500" y2="1000" stroke="#080b0e" stroke-width="1.6"/>' +
-        '<line x1="420" y1="494" x2="420" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="460" y1="495" x2="460" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="540" y1="495" x2="540" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="580" y1="494" x2="580" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="494" y1="420" x2="506" y2="420" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="495" y1="460" x2="505" y2="460" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="495" y1="540" x2="505" y2="540" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="494" y1="580" x2="506" y2="580" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<circle cx="500" cy="500" r="2.2" fill="#e83b32"/>' +
-        '<circle cx="500" cy="500" r="265" fill="none" stroke="rgba(16,22,28,0.85)" stroke-width="3"/>' +
-      '</svg>' +
-      '<span class="scope-zoom">2.2×</span>'
+    // A clear center and tapered outer posts. Mirror the same fine graduations on both sides.
+    const ticks = Array.from({ length: 9 }, (_, i) => {
+      const x = 56 + i * 30, h = i % 4 === 0 ? 10 : 5
+      return `M${x} -${h}v${2 * h} M-${x} -${h}v${2 * h}`
+    }).join(' ')
+    scopeEl.innerHTML = `
+      <svg viewBox="-500 -500 1000 1000" fill="currentColor">
+        <path d="M-500 -5H-340L-322 0L-340 5H-500Z M500 -5H340L322 0L340 5H500Z
+                 M-4 -500V-315L0 -298L4 -315V-500Z M-4 500V315L0 298L4 315V500Z"/>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M-340 0H-56 M56 0H340 M0 -315V-52 M0 52V315 M-12 -52H12 M-12 52H12 ${ticks}"/>
+          <path stroke-width="1.1" d="M-480 140H480 M-362 140Q-173 140 -70 418 M362 140Q173 140 70 418 M-180 224H180"/>
+        </g>
+        <circle r="3.1" stroke="#f5ebd6" stroke-opacity=".6" stroke-width=".8"/>
+      </svg>
+      <span class="scope-zoom">2.2×</span>`
     document.body.append(scopeEl)
   }
   const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
@@ -1882,7 +1882,7 @@ export function playHud(o: {
     currentReloadProgress = reloadProgress
     const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
-    html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('shooter-aim', active && Boolean(t?.raised) && !ads)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
     html.classList.toggle('ads-optic', adsOptic)
@@ -2998,7 +2998,7 @@ export function playHud(o: {
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    const aimHalf = shooterTelemetry?.active ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
+    const aimHalf = shooterTelemetry?.raised ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
     const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
     html.classList.toggle('aim-body', now - aimMetAt < 300)
@@ -3048,7 +3048,7 @@ export function playHud(o: {
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
     if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueFly = !shooterTelemetry?.raised && !shooterTelemetry?.ads && !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
     const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
@@ -3225,11 +3225,11 @@ export function playHud(o: {
       const reticle: 'dot' | 'cross' | 'scope' | 'none' =
         currentHudMode === 'drive' || currentHudMode === 'race' || currentHudMode === 'garage'
           ? 'none'
-          : currentZoomStage > 0
+          : currentZoomStage > 0 || shooterTelemetry?.ads
             ? 'scope'
-            : shooterTelemetry?.active || currentHudMode === 'build'
+            : shooterTelemetry?.raised || currentHudMode === 'build'
               ? 'cross'
-              : isReticleArmed(false)
+              : isReticleArmed()
                 ? 'dot'
                 : 'none'
       return {

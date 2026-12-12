@@ -1572,6 +1572,8 @@ export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
   if (!(rLenSq > 0.25)) return false
   const tool = p.weaponAnim?.tool ?? null
   if (weaponAnimFamilyOf(tool) === 'other') return false
+  // Let a lowered sidearm follow the wrist and a carried rifle follow both palms.
+  if (p.own && !p.move?.aim && !p.weaponAnim?.ads) return false
   const tr = p.weaponAnim?.transition
   if (tr && tr.t < tr.duration) {
     const frac = tr.t / Math.max(0.05, tr.duration)

@@ -159,6 +159,10 @@ export interface Mode {
   pointerUp?(): boolean | void
   /** The second button (a right click) with the pointer held. True if this mode took it. */
   rightClick?(): boolean | void
+  /** Held secondary (RMB/L2). Touch keeps rightClick as a single tap. */
+  rightDown?(): boolean
+  rightUp?(): void
+  zoom?(direction: 1 | -1): boolean
   /** The head about to be turned, by mouse, thumb or stick (radians: right, up). True if this mode took it: the view stays where it is (the Cleave's brush is steered instead). */
   move?(dx: number, dy: number): boolean | void
   /** Whatever this mode was in the middle of is called off: Escape, the pointer let go of, the window left. */
@@ -495,8 +499,28 @@ export function input(
   }
   /** A right click: whether a mode took it. */
   const secondary = () => { let took = false; each((m) => { if (m.rightClick?.() === true) took = true; return took }); return took }
+  let aimingBy: Mode | null = null
+  const releaseAim = () => {
+    const owner = aimingBy
+    aimingBy = null
+    owner?.rightUp?.()
+  }
+  const holdSecondary = () => {
+    let took = false
+    each((m) => {
+      if (m.rightDown?.()) { aimingBy = m; took = true }
+      else took = m.rightClick?.() === true
+      return took
+    })
+    return took
+  }
+  const zoom = (direction: 1 | -1) => {
+    let took = false
+    each((m) => { took = m.zoom?.(direction) === true; return took })
+    return took
+  }
   /** Every live mode that was in the middle of something calls it off, and a press that is down ends. */
-  const cancel = () => { release(); for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
+  const cancel = () => { release(); releaseAim(); for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
   const live = (name: string) => {
     for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].name === name) return true; if (stack[i].solid) return false }
     return false
@@ -601,7 +625,10 @@ export function input(
   const pad = gamepad({
     key: dispatchKey,
     use,
-    secondary,
+    secondary: holdSecondary,
+    secondaryUp: releaseAim,
+    primary: (down) => (down ? live('fighting') && press(true) : press(false)),
+    zoom,
     hasFirearm: () => hasFirearmFn?.() ?? false,
     isMounted: () => live('mounted'),
     isNearVehicle: () => live('beside') || live('take'),
@@ -688,10 +715,10 @@ export function input(
     if (phone || still() || document.pointerLockElement !== canvas) return
     if (e.button === 0) press(true)
     // (with the pointer held a browser says `click` for the second button too: one a mode took is that mode's, as a press is)
-    else if (e.button === 2) pressTaken = secondary()
+    else if (e.button === 2) pressTaken = holdSecondary()
   })
   // The button comes up wherever the pointer is: a press a mode took must always end.
-  addEventListener('mouseup', (e) => { if (e.button === 0 && !phone) press(false) })
+  addEventListener('mouseup', (e) => { if (e.button === 0 && !phone) press(false); if (e.button === 2 && !phone) releaseAim() })
   canvas.addEventListener('click', () => {
     if (phone || still()) return
     if (document.pointerLockElement === canvas) { if (pressTaken) pressTaken = false; else use() }
@@ -734,7 +761,7 @@ export function input(
     if (e.isTrusted && performance.now() - lastRawPointerAt < 100) return
     applyMouseDelta(e.movementX, e.movementY)
   }, { passive: true })
-  addEventListener('wheel', (e) => { if (!written(e.target)) each((m) => m.wheel?.(e.deltaY)) }, { passive: true })
+  addEventListener('wheel', (e) => { if (!written(e.target) && e.deltaY) each((m) => m.zoom?.(e.deltaY < 0 ? 1 : -1) || m.wheel?.(e.deltaY)) }, { passive: true })
   // A phone: the left half of the screen is a stick to move by, the right half turns the head.
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch') return
@@ -797,7 +824,7 @@ export function input(
     pulse(kind: RumbleImpact, intensity?: number) { pad.pulse(kind, intensity) },
     push(mode) {
       // A press held under a solid mode ends as it is covered: its owner would not hear what comes next (#383).
-      if (mode.solid) release()
+      if (mode.solid) { release(); releaseAim() }
       // A terminal mode (e.g. fatal GPU loss) stays at the top so deferred imports cannot steal keys from it.
       const termAt = mode.terminal ? -1 : stack.findIndex((m) => m.terminal)
       if (termAt >= 0) stack.splice(termAt, 0, mode)
@@ -808,6 +835,7 @@ export function input(
       return () => {
         const at = stack.indexOf(mode)
         if (at < 0) return
+        if (aimingBy === mode) releaseAim()
         stack.splice(at, 1)
         if (mode.neutralMovement) movementLocks--
         if (pressedBy === mode) pressedBy = null
