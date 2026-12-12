@@ -86,37 +86,7 @@ interface HeroPrepResult {
   glassSkins: readonly HeroSkin[]
 }
 
-interface MutableHeroInstance {
-  skin: HeroInstance['skin']
-  worldMat: HeroInstance['worldMat']
-  deform: HeroInstance['deform']
-  deformScale: HeroInstance['deformScale']
-  deformOrigin: HeroInstance['deformOrigin']
-  live: HeroInstance['live']
-  planes: HeroInstance['planes']
-  sheetThickness: HeroInstance['sheetThickness']
-  ejected: HeroInstance['ejected']
-  hasEngineBay: HeroInstance['hasEngineBay']
-  frontZ: HeroInstance['frontZ']
-  frontNegative: HeroInstance['frontNegative']
-  paintTint: HeroInstance['paintTint']
-  paintMaterialId: HeroInstance['paintMaterialId']
-  lampMask: HeroInstance['lampMask']
-  glassCrack: HeroInstance['glassCrack']
-  crackCenter: HeroInstance['crackCenter']
-  heatGain: HeroInstance['heatGain']
-  partMask: HeroInstance['partMask']
-  opaqueGlass: HeroInstance['opaqueGlass']
-  coarse: HeroInstance['coarse']
-  cabin: HeroInstance['cabin']
-  wrecked: HeroInstance['wrecked']
-  strobes: HeroInstance['strobes']
-  livery: HeroInstance['livery']
-  liveryOn: HeroInstance['liveryOn']
-  lamps: HeroInstance['lamps']
-  doorFLOpen: HeroInstance['doorFLOpen']
-  doorFLHinge: HeroInstance['doorFLHinge']
-}
+type MutableHeroInstance = { -readonly [K in keyof HeroInstance]: HeroInstance[K] }
 
 interface MutableHeroView {
   localLightOffset: [number, number, number]

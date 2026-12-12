@@ -3,7 +3,7 @@
 import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
-import { ON as BAY_ON, STREAM, holds, nameRoad, underfoot } from '../bay.ts'
+import { ON as BAY_ON, STREAM, ground, holds, nameRoad, underfoot, unpin } from '../bay.ts'
 import type { CombatTools } from '../combat-tools.ts'
 import type { Crumbs } from '../crumbs.ts'
 import { moverEdit, type Edit } from '../edits.ts'
@@ -20,15 +20,18 @@ import type { Hands } from '../hands.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { InteriorSystem } from '../interiors.ts'
+import type { IntroFeature } from '../features/intro.ts'
+import { highwayTest, afterOpening } from '../intro/opening.ts'
+import { save } from '../save.ts'
 import { introPlant } from '../intro/plant.ts'
 import type { Link } from '../link.ts'
 import type { Living, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
-import type { MapSystem } from '../minimap.ts'
+import type { MapSystem, MapSystemOptions } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { PlacesPayload } from '../neighborhood.ts'
-import { hexToPaint, type Respray } from '../paint.ts'
+import { coatOf, hexToPaint, type Respray } from '../paint.ts'
 import type { People, Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { PhoneOS } from '../phone.ts'
@@ -83,6 +86,7 @@ export interface PlayFeaturesDeps {
   readonly far: Link | null
   readonly others: { readonly name: string } | null
   readonly me: Me
+  readonly stunts: import('../stunts.ts').StuntEngine
   readonly alive: Living
   readonly pose: Pose
   readonly view: () => View
@@ -107,6 +111,7 @@ export interface PlayFeaturesDeps {
   readonly getCachedPlaces: () => PlacesPayload | null
   readonly ensurePlacesPayload: () => Promise<PlacesPayload | null>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
+  readonly remembering: import('../remember.ts').Remember
   readonly carSummon: CarSummon
   readonly garageChoice: CarChoice
   readonly summonCarNow: () => Promise<Thing | null>
@@ -121,6 +126,7 @@ export interface PlayFeaturesDeps {
   readonly garagesWanted: boolean
   readonly deliveryAsked: boolean
   readonly introAsked: boolean
+  readonly finishLoading: () => void
   readonly laid: { readonly w: number; readonly h: number }
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly getFov: () => number
@@ -160,6 +166,7 @@ export interface PlayFeaturesController {
   ensurePlayFeatures(): Promise<void>
   startDelivery(): Promise<void>
   startIntro(): Promise<void>
+  mapLayer: NonNullable<MapSystemOptions['layer']>
   layCells(edit: Edit): number
   laidStill(index: number): boolean
   isBeforeGarageDoor(xM: number, zM: number, reach?: number, width?: number): boolean
@@ -201,6 +208,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   let walkInSys: WalkInManager | null = null
   let walkInPushWrapped = false
   let delivery: DeliveryFeature | null = null
+  let intro: IntroFeature | null = null
+  // Mack's clear call lasts through the drop-off. The free-roam wanted
+  // system must not start a second chase on the way to the shutter.
+  const inIntro = () => !!intro?.scene || intro?.state === 'waiting' || intro?.state === 'pursuit' || intro?.state === 'chase'
   let garagesFeat: GaragesFeature | null = null
   let policeFeat: PoliceFeature | null = null
   let storesFeat: AutoStoresFeature | null = null
@@ -226,6 +237,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   }
   const laidStill = (seq: number) => world.hasLiveEdit(seq)
 
+  // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
+  const reach = async (x: number, z: number) => {
+    const gx = Math.round(x), gz = Math.round(z)
+    mover.postMessage({ bay: [gx, gz] } as never)
+    deps.getShadow()?.postMessage({ bay: [gx, gz] } as never)
+    const inner = deps.getInner()
+    if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+  }
+
   const ensurePlayFeatures = (): Promise<void> => (playFeaturesPromise ??= Promise.all([
     import('../social.ts'),
     import('../phone.ts'),
@@ -233,11 +253,13 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     import('../walkin-interiors.ts'),
     import('../garage.ts'),
     import('../features/delivery.ts'),
+    import('../north-beach-course.ts'),
+    import('../delivery.ts'),
     garagesWanted ? import('../garages.ts') : Promise.resolve(null),
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
     !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' ? import('../features/auto-stores.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -337,6 +359,112 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       }
     }
     const del = features.registerAndStart(deliveryFeature, {
+      northBeach: BAY_ON && !far && !stageWorkbench ? {
+        engine: deps.stunts,
+        lay: layCells,
+        retained: laidStill,
+        ready: (x, z) => holds(deps.getInner(), Math.round(x * M) - 290, Math.round(z * M) - 290, Math.round(x * M) + 290, Math.round(z * M) + 290, 1),
+        radioVolume: () => {
+          const station = deps.getEars()?.radio.state
+          return station?.playing && station.provider === 'fm' ? station.volume : 0
+        },
+        bulletin(headline, location) {
+          const radio = deps.getEars()?.radio
+          if (!radio) return ''
+          const station = radio.state.station.name
+          radio.receiveBulletin({
+            eventId: 'street-' + performance.now(), origin: station, district: location, hops: 0,
+            headline, cue: headline,
+          })
+          return station
+        },
+        busy(continuing = false) {
+          if (inIntro() || garagesFeat?.delivery === 'going') return 'Finish the garage delivery first.'
+          if (policeFeat?.phase === 'busted' || (!continuing && policeFeat?.stars)) return 'Lose the police first.'
+          const racing = deps.getRacing()
+          if (racing && racing.state !== 'idle') return 'Finish the race first.'
+          if (garagesFeat && garagesFeat.phase !== 'idle') return 'Leave the garage first.'
+          if (interiorSys?.active || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'Head back to the street first.'
+          return ''
+        },
+        async prepare(live, signal) {
+          const original = alive.riding
+          const gx = Math.round(START.x * M), gz = Math.round(START.z * M)
+          const [places] = await Promise.all([ensurePlacesPayload(), deps.ensureMap(), reach(gx, gz)])
+          const shop = places?.shops.find(s => s.c === 'pizza' && Math.hypot(s.x - PIZZA.x, s.z - PIZZA.z) < 2)
+          if (!places || !shop || !live() || original !== alive.riding) return null
+          // A camera update may evict a destination on a phone between
+          // loading the map and placing the vehicle. Keep the pickup patch
+          // pinned until the mover has acknowledged it. Water means no road.
+          const tileOwner = deps.getInner(), pins: object[] = []
+          try {
+            const missing = await ground(tileOwner, gx - 50, gz - 50, gx + 51, gz + 51, 1, 8000, pins)
+            if (missing || !live() || tileOwner !== deps.getInner() || original !== alive.riding) return null
+            const y = core.feet_at(gx, gz)
+            if (!(y > 0)) return null
+            deps.getStreetLife()?.warmAt(gx, gz)
+            const driving = original?.alive && !original.state?.wrecked && (original.controls ?? 'drive') === 'drive' ? original : null
+            const here = driving && alive.where(driving)?.at
+            const shopMeta = rawShopToMeta(shop, places)
+            // Never spawn a second body on top of a car already at Grant.
+            // 65 cells (6.5 m) covers the longest car. Check the same
+            // 18-cell height tolerance as the physics placement check.
+            if (driving && here && Math.hypot(here[0] - gx, here[2] - gz) < 65) {
+              if (Math.abs(here[1] - y) > 18 || !driving.state) return null
+              return { car: driving, shop: shopMeta }
+            }
+            // Test the landing with a spare body. The driver's own vehicle
+            // stays where it is, with its original condition, until acceptance.
+            const { model, color, respray, rims } = garageChoice
+            const kind = driving ? carKindOf(driving) : null
+            const ask = (kind && remadeOf(kind, null)) ?? { model, color, rims, ...(respray ? { respray: coatOf(respray) } : {}) }
+            const staged = await carSummon.remake(ask, { x: gx, y, z: gz, yaw: START.yaw }, null, undefined, true)
+            if (!staged) return null
+            const valid = () => live() && tileOwner === deps.getInner() && original === alive.riding &&
+              staged.alive && !staged.state?.wrecked && (!driving || (driving.alive && !driving.state?.wrecked))
+            if (!valid()) { alive.vanish(staged); return null }
+            const onFoot = me.on
+            deps.remembering.hold('pickup', true)
+            const undo = () => {
+              deps.remembering.hold('pickup', false)
+              if (tileOwner !== deps.getInner() || !staged.alive) return
+              if (alive.riding === staged) {
+                alive.mount(null, { suppressDismount: true })
+                if (original?.alive) alive.mount(original)
+                else if (onFoot) me.walk(true)
+              }
+              alive.vanish(staged)
+            }
+            signal.addEventListener('abort', undo, { once: true })
+            const settled = pickupSettled(staged.state, gx, y, gz)
+            alive.place(staged, [gx, y + 8, gz], headingQuat(staged.motor.front, START.yaw - Math.PI / 2))
+            const end = performance.now() + 8000
+            while (performance.now() < end) {
+              await new Promise(requestAnimationFrame)
+              if (!valid()) return null
+              const landing = alive.where(staged)
+              if (!landing || !settled(staged.state, landing.at)) continue
+              if (!driving) {
+                carKinds.set(staged, { from: 'summon', model, color, respray, rims })
+                me.walk(false)
+                alive.mount(staged)
+              }
+              return {
+                car: driving ?? staged, shop: shopMeta, pickupAt: landing.at,
+                accept() {
+                  signal.removeEventListener('abort', undo)
+                  if (driving) {
+                    alive.vanish(staged)
+                    alive.place(driving, landing.at, headingQuat(driving.motor.front, START.yaw - Math.PI / 2))
+                  } else carSummon.adopt(staged)
+                  deps.remembering.hold('pickup', false)
+                },
+              }
+            }
+            return null
+          } finally { unpin(pins) }
+        },
+      } : undefined,
       townFront: BAY_ON ? undefined : (x, z, shop) => {
         const ptr = core.town_shop_front(Math.round(x * M), Math.round(z * M), shop)
         if (!ptr) return null
@@ -381,7 +509,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
     })
     delivery = del
-    phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null))
+    phoneOs.registerApp(createGarageApp(garageChoice, summonCarNow, () => far ? 'Available in solo play' : alive.riding ? 'Summon on foot' : null, undefined, del.ctrl?.northBeach?.history))
     const deliveryCtrl = del.ctrl!
     phoneOs.registerApp(del.phoneApp())
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
@@ -391,11 +519,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
         open: garagesOpen,
+        driverNote: () => deliveryCtrl.northBeach?.mechanic(deliveryCtrl.upgradesFor(deliveryCtrl.activeVehicleId).fragileShock) ?? '',
         places: ensurePlacesPayload,
         ready: (x, z) => holds(deps.getInner(), Math.floor(x * M) - 260, Math.floor(z * M) - 260, Math.ceil(x * M) + 260, Math.ceil(z * M) + 260, 1),
         lay: layCells,
         retained: laidStill,
-        riding: () => alive.riding,
+        riding: () => intro?.state === 'chase' ? null : alive.riding,
         where: (t) => (t.alive ? alive.where(t) : null),
         speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
@@ -441,7 +570,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
         mist: (at, colour) => smoke.paint([at[0], at[1], at[2]], [0, 0, 0], colour, true),
         jet: (at, toward, colour) => smoke.paint([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], colour),
-        route: (x, z, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(x, z, name)),
+        ensureMap: deps.ensureMap,
+        route: (x, z, name) => !!deps.getMapSys()?.setDestination(x, z, name, { isGarage: true, manualArrival: true }),
         unroute: () => deps.getMapSys()?.clearDestination(),
         openMap: () => deps.getMapSys()?.toggle(true),
       })
@@ -464,11 +594,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         },
         // A showroom holds the player still, so it stays shut while anything is after them or already has the screen.
         closedBecause: () => {
-          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
           const racing = deps.getRacing()
           if (policeFeat && policeFeat.stars > 0) return 'The Auto Store won’t open its doors with the police after you.'
           if (racing && racing.state !== 'idle') return 'The Auto Store opens after the race.'
-          if (introSt === 'pursuit' || introSt === 'chase') return 'No time to shop: lose them first.'
+          if (inIntro()) return 'Finish the garage delivery first.'
           if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
           if (interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
           return null
@@ -551,7 +680,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           }
         },
         suspended: () => {
-          const introSt = (globalThis as unknown as { engine?: { intro?: { state?: string } } }).engine?.intro?.state
           const racing = deps.getRacing()
           return Boolean(
             far ||
@@ -559,8 +687,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             storesFeat?.open ||
             (first && !first.engaged) ||
             (racing && racing.state !== 'idle') ||
-            introSt === 'pursuit' ||
-            introSt === 'chase'
+            inIntro()
           )
         },
         body: deps.playerHealth,
@@ -650,10 +777,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     const { DELIVERY_START } = await import('../garages.ts')
     const gx = Math.round(DELIVERY_START.x * M), gz = Math.round(DELIVERY_START.z * M)
     me.walk(false)
-    mover.postMessage({ bay: [gx, gz] } as never)
-    deps.getShadow()?.postMessage({ bay: [gx, gz] } as never)
-    const inner = deps.getInner()
-    if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
+    await reach(gx, gz)
     deps.getStreetLife()?.warmAt(gx, gz)
     const thing = await carSummon.remake({ model: 'suv' }, { x: gx, y: core.ground_at(gx, gz), z: gz, yaw: DELIVERY_START.yaw })
     if (!thing) { over.notice('The K3 could not be brought out. Reload to try again.', 6000); return }
@@ -672,32 +796,49 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   }
   if (garagesWanted && !far && deliveryAsked) void firstPicture.then(startDelivery)
 
-  /**
-   * `?intro=1` (#712): the chase. The K3 is made black on the Bay Bridge with the player at its wheel and driven for
-   * them by the core until the handover; the police are the Caliber Interceptor (`?police=` names another model, for a
-   * check that must fail on it). Escaping calls the delivery.
-   */
+  // Act 0 starts the player in the Toro. Only the long highway check uses the pilot.
   const startIntro = async () => {
     await ensurePlayFeatures()
     if (!garagesFeat) return
-    const [{ introFeature }, { HANDOVER_M, START_M }] = await Promise.all([import('../features/intro.ts'), import('../intro/chase.ts')])
+    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }] = await Promise.all([
+      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'),
+    ])
+    const act = !highwayTest(query)
+    if (act) {
+      save.set('intro', { state: 'unseen' })
+      save.flush()
+      void deps.ensureMap()
+    }
     me.walk(false)
     const solid = (x: number, y: number, z: number) => { const k = core.world_kind(x, y, z) & 15; return k !== 0 && k !== 5 }
-    // The world round a place for the page's core and the physics' (the mover's and its shadow's), as a car put there needs.
-    const reach = async (x: number, z: number) => {
-      const gx = Math.round(x), gz = Math.round(z)
-      mover.postMessage({ bay: [gx, gz] } as never)
-      deps.getShadow()?.postMessage({ bay: [gx, gz] } as never)
-      const inner = deps.getInner()
-      if (STREAM) await Promise.all([underfoot(inner, gx, gz), nearMain(inner, gx, gz)])
-    }
     // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
     if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
-    const intro = features.registerAndStart(introFeature, {
+    intro = features.registerAndStart(introFeature, {
+      opening: act ? {
+        hud: openingHud(over, () => controls.device === 'pad' || controls.device === 'touch' ? controls.device : 'keyboard', () => deps.getEars()?.voice ?? null, () => intro?.skip()),
+        reveal: deps.finishLoading,
+        boosted: () => !!alive.telemetry?.boosting,
+        inCar: (car) => alive.riding === car,
+        delivered: () => garagesFeat?.delivery === 'done',
+        cancelDelivery: () => garagesFeat?.cancelDelivery(),
+        finish: (scene) => {
+          const done = scene === 'done'
+          if (done) {
+            deps.remembering.hold('intro', false)
+            deps.remembering.tick()
+          }
+          save.set('intro', done ? { state: 'completed' } : { state: 'skipped', stage: scene })
+          save.flush()
+          delete document.documentElement.dataset.bayRun
+          const href = afterOpening(location.href)
+          if (!done) { location.replace(href); return }
+          history.replaceState(history.state, '', href)
+        },
+      } : undefined,
       road: nameRoad,
       police: query.get('police') || 'patrol',
-      from: Number(query.get('from') ?? START_M),
-      handover: Number(query.get('handover') ?? HANDOVER_M),
+      from: act ? OPENING_M : Number(query.get('from') ?? START_M),
+      handover: act ? OPENING_M : Number(query.get('handover') ?? HANDOVER_M),
       street: () => deps.getStreetLife(),
       ready: (x, z) => holds(deps.getInner(), Math.floor(x) - 260, Math.floor(z) - 260, Math.ceil(x) + 260, Math.ceil(z) + 260, 1),
       roadTop: (x, z, layer) => {
@@ -711,6 +852,23 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       makeK3: async (at) => {
         const gx = Math.round(at.x), gz = Math.round(at.z)
         await reach(gx, gz)
+        if (act) {
+          const { model, respray } = TORO
+          const thing = await carSummon.remake({ model, respray: coatOf(respray), bareMounts: true }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
+          if (!thing) return null
+          // Show the finished car in the very first moving frame. A missing
+          // mesh still has the usual voxel fallback.
+          const until = performance.now() + 14000
+          while (thing.hero && thing.alive && performance.now() < until) {
+            const status = alive.heroStatus(thing).status
+            if (status === 'ready' || status === 'failed') break
+            await new Promise(requestAnimationFrame)
+          }
+          if (!thing.alive) return null
+          carKinds.set(thing, { from: 'street', model, paint: -1, name: fleetModels[model], respray })
+          alive.mount(thing)
+          return thing
+        }
         // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
         const coat = 15 << 8
         const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
@@ -729,7 +887,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         race: alive.race,
       },
       lay: layCells,
-      deliver: () => garagesFeat?.deliver(),
+      deliver: car => garagesFeat?.deliver(car),
       notice: (text, ms) => over.notice(text, ms),
     })
     Object.assign((globalThis as unknown as { engine: object }).engine, { intro })
@@ -759,6 +917,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     actions.onChange(syncSoloPhoneKey)
   }
   resetting.add(() => {
+    delivery?.ctrl?.northBeach?.reset()
     if (interiorSys?.active) interiorSys.exit()
     walkInSys?.reset()
   })
@@ -776,6 +935,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     ensurePlayFeatures,
     startDelivery,
     startIntro,
+    mapLayer(ctx, map) { intro?.mapLayer(ctx, map); delivery?.ctrl?.northBeach?.mapLayer(ctx, map) },
     layCells,
     laidStill,
     isBeforeGarageDoor,

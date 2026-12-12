@@ -1,4 +1,4 @@
-// The intro's chase played (#712, page/features/intro.ts): `?intro=1` in the San Francisco realm from static files, in
+// The intro's chase played (#712, page/features/intro.ts): `?intro=1&route=101` in the San Francisco realm from static files, in
 // Chrome with WebGPU. Three legs on one page:
 //
 //   pack      the K3 is driven for the player from `--from` to the handover (`--handover`); every sample, every police
@@ -61,7 +61,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height } })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(e.message))
-  const q = ['intro=1', 'sound=0', 'scale=0.5', `hour=${hour}`, `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
+  const q = ['intro=1', 'route=101', 'sound=0', 'scale=0.5', `hour=${hour}`, `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
   const began = Date.now()
   await page.goto(`${site.url}/sf/index.html?${q.join('&')}`)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || ['pursuit', 'chase', 'failed'].includes(globalThis.engine?.intro?.state), null, { timeout: 420_000 })

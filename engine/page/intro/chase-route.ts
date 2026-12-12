@@ -14,6 +14,10 @@ export const CHASE_ROUTE = {
   /** Metres driven where the bridge lands at the Rincon anchorage, where the ramp to 101 leaves I-80, and where it joins 101 South. */
   marks: { anchorage: 3292, interchange: 5562, lick: 5975 },
   /**
+   * Act 0 follows the bridge to this point, then takes the downtown ramp to Fremont Street.
+   */
+  downtown: { fork: 4, points: [535511, 678126, 535218, 678204, 534747, 678445, 534643, 678490, 534517, 678529, 534395, 678550, 534277, 678565, 534157, 678572, 534041, 678572, 533933, 678564, 533815, 678550, 533700, 678528, 533588, 678498, 533482, 678462, 533376, 678421, 533277, 678375, 533184, 678325, 533098, 678270, 533017, 678212, 532925, 678138, 532850, 678071, 532778, 678001, 532389, 677615, 532047, 677276, 531994, 677219, 531944, 677160, 531898, 677098, 531859, 677031, 531827, 676959, 531802, 676886, 531785, 676813, 531774, 676735, 531770, 676658, 531775, 676587, 531786, 676517, 531801, 676451, 531820, 676386, 531847, 676330, 531878, 676277, 531913, 676228, 531958, 676175, 532004, 676128, 532200, 675929, 532562, 675572, 532685, 675448, 533217, 674916, 533242, 674869, 533258, 674829, 533270, 674787, 533272, 674752, 533269, 674717, 533259, 674673], spans: [0, 2, 2, 41, 3, 2, 44, 3, 0, 45, 2, 0] },
+  /**
    * The off-ramps that leave 101 South, in the order they are passed: `at` is the metres driven where the ramp
    * leaves, `street` the first city street it meets (null where the graph ends first), `points` its own x, z pairs.
    */

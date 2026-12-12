@@ -15,7 +15,7 @@ import { LOCAL } from '../local.ts'
 import { loading } from '../loading.ts'
 import type { Living } from '../living.ts'
 import { MIRRORS, type Marcher } from '../march.ts'
-import type { MapSystem } from '../minimap.ts'
+import type { MapSystem, MapSystemOptions } from '../minimap.ts'
 import type { Ask } from '../mover.ts'
 import type { PlacesPayload } from '../neighborhood.ts'
 import type { Me } from '../person.ts'
@@ -60,6 +60,7 @@ export interface MapNavDeps {
   readonly watchers: Set<(gap: number) => void>
   readonly features: MapNavFeatures
   readonly getRacing: () => Pick<RacingFeature, 'mapLayer'> | null
+  readonly playLayer: NonNullable<MapSystemOptions['layer']>
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'mapLayer'> | null
   readonly getGaragesFeat: () => Pick<GaragesFeature, 'markers'> | null
   readonly getStoresFeat: () => Pick<AutoStoresFeature, 'markers'> | null
@@ -140,7 +141,7 @@ export function createMapNav(deps: MapNavDeps): MapNavController {
       navDataMod = navMod
       mapSys = createMapSystem({
         device, format: gpu.format, input: controls, hud: over,
-        layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map) },
+        layer: (ctx, map) => { getRacing()?.mapLayer(ctx, map); getPoliceFeat()?.mapLayer(ctx, map); deps.playLayer(ctx, map) },
         markers: () => [...(getGaragesFeat()?.markers() ?? []), ...(getStoresFeat()?.markers() ?? [])],
         day: () => march.day,
         engaged: () => first?.engaged ?? true,

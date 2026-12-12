@@ -7,7 +7,7 @@ import { HERO_NIGHT_GLOW, HERO_NIGHT_LIFT, HERO_NIGHT_NO_GI, HERO_NIGHT_NO_PROBE
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import { TUBE_LIGHTS_STRUCT, TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_BYTES } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT, WORKBENCH_KNOBS_BYTES } from './workbench-knobs.ts'
-import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LAMP_TAIL_SHIFT, LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLamps, packLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
+import { LAMP_AUX_WHITE, LAMP_HEAD, LAMP_HEAD_SHIFT, LAMP_NO_BROW, LAMP_TAIL, LAMP_TAIL_SHIFT, LIVERY_BARE_MOUNTS, LIVERY_BLANK_PLATES, LIVERY_GRILLE, LIVERY_GRILLE_SHIFT, LIVERY_ON, LIVERY_SECONDARY, packLamps, packLivery, type HeroLamps, type HeroLivery } from './hero-livery.ts'
 import { SHADER_PROBE_STRUCTS_WGSL, SHADER_PROBE_FIND_WGSL, SHADER_PROBE_QUERY_BYTES, type ShaderProbeGpu } from './shader-probe.ts'
 
 import { SKY_IRRADIANCE_WGSL, SKY_LUT_DIMS, SKY_VIEW_SAMPLE_WGSL, type SkyLut } from './sky-lut.ts'
@@ -3120,7 +3120,7 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         let frit = max(aaEdge(edge-0.32,aa),aaEdge(edge-0.45,aa)*dots);
         m.albedo = mix(m.albedo,vec3f(.009,.011,.013),frit);
         m.rough = mix(preset.roughness,.29,frit);
-      } else if (sub == SUB_TRIM_MATTE_GRILLE_INTAKE && (obj.parts.y >> ${LIVERY_GRILLE_SHIFT}u) == ${LIVERY_GRILLE.honeycomb}u) {
+      } else if (sub == SUB_TRIM_MATTE_GRILLE_INTAKE && ((obj.parts.y >> ${LIVERY_GRILLE_SHIFT}u) & 15u) == ${LIVERY_GRILLE.honeycomb}u) {
         // #584 a wide honeycomb grille (style 1): a fine hex mesh on the forward faces, satin black around it.
         let facing = smoothstep(.35, .62, abs(in.restNormal.x));
         let hp = vec2f(in.rest.z * 0.62, in.rest.y * 0.95);
@@ -3471,10 +3471,16 @@ fn material(in: SurfaceVertex, front: bool) -> Material {
         // An exempt car's blank white plates (the livery's blankPlates) carry no characters. Both plates' charts run u
         // against the reading direction seen from outside (the front plate, first drawn on the pious, read mirrored).
         let blankPlate = (obj.parts.y & ${LIVERY_BLANK_PLATES}u) != 0u;
-        m.albedo = select(plateColour(vec2f(1.0-uv.x,uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
+        let bare = (obj.parts.y & ${LIVERY_BARE_MOUNTS}u) != 0u;
+        let plate = select(plateColour(vec2f(1.0-uv.x,uv.y),abs(du)+abs(dv),vec3f(.76,.78,.75)),vec3f(.80,.81,.80),blankPlate);
+        // Two pairs of recessed mounting holes in the exposed bumper trim.
+        let hole = length((abs(uv-.5)-vec2f(.32,.29))*vec2f(2.0,1.0));
+        let aa = max(.005,length(abs(du)+abs(dv)));
+        let trim = vec3f(.031,.034,.039)*mix(.24,1.0,smoothstep(.045-aa,.045+aa,hole));
+        m.albedo = select(plate,trim,bare);
         m.flopColor = m.albedo;
         m.metal = 0;
-        m.rough = .38;
+        m.rough = select(.38,.68,bare);
         m.coat = 0;
         m.coatTint = vec3f(1.0);
         m.iridescence = 0;

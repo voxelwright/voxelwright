@@ -899,8 +899,12 @@ export function emitEmergencyFlashers(
   sink: LocalLightSink,
   car: { x: number; y: number; z: number; heading: number; height: number; emergency: EmergencyKind; sirenActive: boolean; seed: number },
   simTime: number,
+  inPursuit = false,
 ): void {
   if (!car.sirenActive) return
+  // Two close light bars pulse together on the bridge. Let the lenses
+  // stay bright without turning the entire car red or blue.
+  const spill = inPursuit ? 0.16 : 1
   const freq = car.emergency === 'police' ? 2.5 : 2.2
   const phase = (simTime * freq + (car.seed & 15) * 0.13) % 1
   const fx = Math.cos(car.heading), fz = Math.sin(car.heading)
@@ -918,14 +922,14 @@ export function emitEmergencyFlashers(
   const isAmb = car.emergency === 'ambulance'
 
   if (redPulse > 0.15) {
-    const pEnv = 16.0 * redPulse
+    const pEnv = 16.0 * redPulse * spill
     sink.addPoint(
       car.x - rx * barOff, roofY, car.z - rz * barOff,
       pEnv, 0.05 * pEnv, 0.04 * pEnv,
       400, 44, 3.2, 255, 0,
     )
     // Tight near-body self-reflection light on left door / hood / roof & ground
-    const pSelf = 10.5 * redPulse
+    const pSelf = 10.5 * redPulse * spill
     sink.addPoint(
       car.x - rx * sillOff + fx * 3.0, doorY, car.z - rz * sillOff + fz * 3.0,
       pSelf, 0.04 * pSelf, 0.03 * pSelf,
@@ -933,7 +937,7 @@ export function emitEmergencyFlashers(
     )
   }
   if (bluePulse > 0.15) {
-    const pEnv = 15.0 * bluePulse
+    const pEnv = 15.0 * bluePulse * spill
     const br = isAmb ? 0.85 : 0.06
     const bg = isAmb ? 0.92 : 0.34
     sink.addPoint(
@@ -942,7 +946,7 @@ export function emitEmergencyFlashers(
       400, 44, 3.2, 255, 0,
     )
     // Tight near-body self-reflection light on right door / hood / roof & ground
-    const pSelf = 10.0 * bluePulse
+    const pSelf = 10.0 * bluePulse * spill
     sink.addPoint(
       car.x + rx * sillOff + fx * 3.0, doorY, car.z + rz * sillOff + fz * 3.0,
       br * pSelf, bg * pSelf, pSelf,

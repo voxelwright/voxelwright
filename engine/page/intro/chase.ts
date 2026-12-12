@@ -71,7 +71,7 @@ export class Route {
   readonly spans: { from: number; lanes: number; layer: number }[]
   /** x, z pairs in cells, for the pilot and a racer's line. */
   readonly line: Float32Array
-  constructor(route = CHASE_ROUTE) {
+  constructor(route: { points: readonly number[]; spans: readonly number[] } = CHASE_ROUTE) {
     const n = route.points.length / 2
     this.x = new Float64Array(n); this.z = new Float64Array(n); this.at = new Float64Array(n)
     for (let i = 0; i < n; i++) {
