@@ -28,7 +28,7 @@ import type { GlowPass } from '../glow.ts'
 import type { Hands, hands as handsFn } from '../hands.ts'
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../held.ts'
 import type { Hud } from '../hud.ts'
-import { isShooterWeaponName, loadExperimentalTools, weaponHasScope, type ZoomStage } from '../hud-shell.ts'
+import { loadExperimentalTools } from '../hud-shell.ts'
 import type { Input, Mode } from '../input.ts'
 import type { Kept } from '../kept.ts'
 import type { link as linkFn } from '../link.ts'
@@ -256,10 +256,6 @@ export interface ToolsApiDeps {
   readonly getCleave: () => Cleave | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getTelemetry: () => Recorder | null
-  readonly getManualZoomStage: () => ZoomStage
-  readonly setManualZoomStage: (s: ZoomStage) => void
-  readonly getAdsZoom: () => boolean
-  readonly setAdsZoom: (v: boolean) => void
   readonly setWeaponEquipTool: (t: ToolName | null) => void
   readonly setWeaponHeldFor: (t: number) => void
   readonly setTimeKey: (v: boolean) => void
@@ -333,7 +329,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     tempo, moving, fell, leaning, loose, getLyingCount, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
     getResetInProgress, blockIfShielded, mover, afterDissolve,
     getCombat, getCleave, getEars, getTelemetry,
-    getManualZoomStage, setManualZoomStage, getAdsZoom, setAdsZoom, setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
+    setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
@@ -396,28 +392,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     // 7. Experimental (opt-in)
     { name: 'Torch', use: () => ignite(4) },
   ]
-  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
+  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
     name: 'fighting',
     // Drawing or holstering mid-walk keeps W down (#1330). The trigger and zoom are let go by pickTool.
     keepHeld: true,
     pointerDown: () => { const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
     pointerUp: () => { const v = view(); getCombat()?.primary(v.eye, baseAimForward(), false); return true },
-    rightClick: () => {
-      const combat = getCombat()
-      const v = view()
-      const combatTel = combat?.telemetry()
-      const hasScope = combatTel?.hasScope ?? weaponHasScope(tools[tool]?.name)
-      combat?.secondary(v.eye, baseAimForward())
-      if (hasScope) {
-        if (combatTel?.zoomStage === undefined) {
-          setManualZoomStage(((getManualZoomStage() + 1) % 3) as ZoomStage)
-        }
-      } else if (isShooterWeaponName(tools[tool]?.name)) {
-        setAdsZoom(!getAdsZoom())
-      }
-      return true
-    },
+    rightDown: () => getCombat()?.setAim(true) ?? false,
+    rightUp: () => getCombat()?.setAim(false),
+    zoom: (direction) => getCombat()?.zoomBy(direction) ?? false,
+    rightClick: () => { getCombat()?.secondary(view().eye, baseAimForward()); return true },
     key: (code) => {
       const combat = getCombat()
       if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
@@ -433,8 +418,6 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
-    setManualZoomStage(0)
-    setAdsZoom(false)
     const name = tools[i]?.name ?? ''
     const cleave = getCleave()
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.

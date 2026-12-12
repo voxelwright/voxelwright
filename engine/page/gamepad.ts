@@ -107,6 +107,9 @@ export interface GamepadOptions {
   use?(): void
   /** Triggers secondary action / aim (`input.secondary()`). */
   secondary?(): void
+  secondaryUp?(): void
+  primary?(down: boolean): boolean
+  zoom?(direction: 1 | -1): boolean
   /** Whether the player currently has a firearm equipped (X reloads instead of primary use). */
   hasFirearm?(): boolean
   /** Whether the player is currently riding/driving a vehicle (`mounted` mode). */
@@ -304,7 +307,13 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
   let rumbleOn = false
   let gravelPhase = 0
 
+  let aiming = false, firing = false
+  const releaseTriggers = (aimUp: boolean, fireUp: boolean) => {
+    if (aiming && aimUp) { aiming = false; options.secondaryUp?.() }
+    if (firing && fireUp) { firing = false; options.primary?.(false) }
+  }
   const resetInputs = () => {
+    releaseTriggers(true, true)
     active = false
     stick[0] = 0; stick[1] = 0
     axes.go = 0; axes.turn = 0; axes.handbrake = 0; axes.boost = 0; axes.lookBack = false
@@ -352,7 +361,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
   const onDisconnect = (e: Event) => {
     const gp = (e as Event & { gamepad?: GamepadLike }).gamepad
-    if (gp && gp.index === preferredIndex) preferredIndex = -1
+    if (gp && gp.index === preferredIndex) { preferredIndex = -1; resetInputs() }
     stopRumble()
     const remaining = pickPad()
     if (!remaining) {
@@ -549,7 +558,7 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
 
       const fireKey = (code: string) => options.key?.(code)
       const fireUse = () => options.use?.()
-      const fireSecondary = () => options.secondary?.()
+      releaseTriggers(mounted || text || !pressedNow(6), mounted || text || (!pressedNow(7) && !pressedNow(5)))
 
       const eA = edge(0)
       const eB = edge(1)
@@ -572,8 +581,9 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       if (eY) fireKey(actions.codeOf(mounted || options.isNearVehicle?.() ? 'vehicle' : 'interact'))
       // Driver seat / camera view (R3 -> cameraView)
       if (eR3) fireKey(actions.codeOf('cameraView'))
-      // Phone (D-pad Up -> phone) in both foot & mounted
-      if (eUp) fireKey(actions.codeOf('phone'))
+      // Process L2 first so a simultaneous D-pad press adjusts zoom on the first frame.
+      if (!mounted && eLT) { aiming = true; options.secondary?.() }
+      if (eUp && (mounted || !options.zoom?.(1))) fireKey(actions.codeOf('phone'))
       // Map (View/Share -> map)
       if (eSelect) fireKey(actions.codeOf('map'))
       // Time / Quick Radio Tuner (D-pad left -> radio tuner when bound, else rewind)
@@ -591,17 +601,18 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
         if (eA) fireKey(actions.codeOf('jump'))
         // On-foot crouch / descend (B/Circle -> crouch)
         if (eB) fireKey(actions.codeOf('crouch'))
-        // Secondary / aim (LT/L2 -> secondary())
-        if (eLT) fireSecondary()
         // Reload equipped firearm (X/Square -> reload) or primary tool use
         if (eX) {
           if (options.hasFirearm?.()) fireKey(actions.codeOf('reload'))
           else if (!eRT && !eRB) fireUse()
         }
         // Tool use (RT/R2 or RB/R1)
-        if (eRT || eRB) fireUse()
+        if ((eRT || eRB) && !firing) {
+          firing = options.primary?.(true) ?? false
+          if (!firing) fireUse()
+        }
         // Walk/fly toggle (D-pad Down -> fly)
-        if (eDown) fireKey(actions.codeOf('fly'))
+        if (eDown && !options.zoom?.(-1)) fireKey(actions.codeOf('fly'))
         // Quick menu (D-pad Right -> quickMenu)
         if (eRight) fireKey(actions.codeOf('quickMenu'))
         // Tool wheel (LB/L1): opens it, and again picks what is marked (play-hud.ts `TOOL_WHEEL`; a pad sends no key up to hold Tab by)

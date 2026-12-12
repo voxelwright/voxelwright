@@ -280,7 +280,7 @@ try {
 
   const shooterChecks = await page.evaluate(() => {
     const h = window.__hud
-    h.setShooter({
+    const rifle = {
       weaponName: 'Rifle',
       active: true,
       spreadRad: 0.002,
@@ -297,7 +297,14 @@ try {
       zoomStage: 0,
       zoomFactor: 1,
       fovDeg: 70,
-    })
+    }
+    h.setShooter({ ...rifle, raised: false })
+    const dot = document.getElementById('aim')
+    const box = dot.getBoundingClientRect()
+    const carry = h.shooterState.reticle === 'dot' && getComputedStyle(dot).visibility === 'visible' &&
+      getComputedStyle(dot.querySelector('.pip')).display === 'none' && getComputedStyle(dot).backgroundColor.startsWith('rgba(255, 255, 255,') &&
+      box.width === 5 && box.x + box.width / 2 === innerWidth / 2 && box.y + box.height / 2 === innerHeight / 2
+    h.setShooter({ ...rifle, raised: true })
     const tightGap = h.shooterState.gapPx
     const pipShadow = getComputedStyle(document.querySelector('#aim .pip.t')).boxShadow
     const ammoText = document.querySelector('[data-panel="ammo-vitals"] .av-name').textContent
@@ -353,10 +360,10 @@ try {
     const deskWheel = matchMedia('(pointer: fine)').matches && document.documentElement.dataset.hud === 'wheel'
     const pod = document.querySelector('#realm .held')
     const podShown = !!pod && getComputedStyle(pod).display !== 'none'
-    return { deskWheel, podShown, hudMode: h.hudMode, tightGap, wideGap, snappedGap, pipShadow, pipDisplay, ammoVisible, ammoText, ammoMag, akText, akMag, akLow }
+    return { carry, deskWheel, podShown, hudMode: h.hudMode, tightGap, wideGap, snappedGap, pipShadow, pipDisplay, ammoVisible, ammoText, ammoMag, akText, akMag, akLow }
   })
   check(
-    shooterChecks.hudMode === 'shooter' &&
+    shooterChecks.carry && shooterChecks.hudMode === 'shooter' &&
       (shooterChecks.deskWheel ? !shooterChecks.ammoVisible && shooterChecks.podShown : shooterChecks.ammoVisible) &&
       shooterChecks.pipDisplay === 'block' &&
       shooterChecks.pipShadow !== 'none' &&
@@ -448,7 +455,9 @@ try {
       ads: true,
       fovDeg: 50,
     })
+    window.__tick()
     const optic = {
+      flyHidden: !document.querySelector('[data-cue="fly"].on'),
       adsOptic: document.documentElement.classList.contains('ads-optic'),
       scoped: document.documentElement.classList.contains('scoped'),
       opticVis: getComputedStyle(document.querySelector('[data-panel="optic-scope"]')).display,
@@ -471,7 +480,12 @@ try {
       hasScope: true,
     }
     h.setShooter({ ...awpBase, zoomStage: 1, zoomFactor: 2.2, fovDeg: 35.3 })
+    const lens = document.querySelector('[data-panel="awp-scope"]')
+    const center = lens.querySelector('circle').getBoundingClientRect()
+    const edge = getComputedStyle(lens, '::before')
     const s1 = {
+      centered: Math.abs(center.x + center.width / 2 - innerWidth / 2) < 0.5 && Math.abs(center.y + center.height / 2 - innerHeight / 2) < 0.5,
+      softEdge: edge.backdropFilter.includes('blur') && edge.maskImage.includes('radial-gradient'),
       scoped: document.documentElement.classList.contains('scoped'),
       adsOptic: document.documentElement.classList.contains('ads-optic'),
       scopeVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
@@ -488,12 +502,12 @@ try {
     return { optic, s1, s2ZoomText, s0Scoped, s0AimVis }
   })
   check(
-    scopeChecks.optic.adsOptic &&
+    scopeChecks.optic.flyHidden && scopeChecks.optic.adsOptic &&
       !scopeChecks.optic.scoped &&
       scopeChecks.optic.opticVis === 'block' &&
       scopeChecks.optic.awpVis === 'none' &&
       scopeChecks.optic.aimVis === 'hidden' &&
-      scopeChecks.s1.scoped &&
+      scopeChecks.s1.centered && scopeChecks.s1.softEdge && scopeChecks.s1.scoped &&
       !scopeChecks.s1.adsOptic &&
       scopeChecks.s1.scopeVis === 'block' &&
       scopeChecks.s1.opticVis === 'none' &&

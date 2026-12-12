@@ -469,6 +469,15 @@ function buildSyntheticCharacterGlb({ clipYawOffsetRad = Math.PI / 2, rawHeight 
   const combatAsset = { ...baseAsset, clips: clips28, clipAliases: aliases }
   const nameOf = (idx) => combatAsset.clips[idx]?.name ?? null
 
+  // Carry leaves the player's sidearm by the thigh and both hands on a longarm, even while walking.
+  for (const tool of ['sixSeven', 'deagle', 'mac10', 'ak47', 'awp']) {
+    const player = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    const stance = tool === 'ak47' || tool === 'awp' ? 'Rifle Hold' : 'Idle'
+    assert.equal(nameOf(chooseClipPlanForPerson(combatAsset, player).base.clip), stance)
+    const moving = chooseClipPlanForPerson(combatAsset, { ...player, walking: 1, pace: 14 })
+    assert.equal(nameOf(moving.base.clip), 'Walk')
+    assert.equal(nameOf(moving.upper.clip), stance)
+  }
   // Standing weapon stances, ADS, fire, and all 7 transitions
   assert.equal(nameOf(chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, weaponAnim: { tool: 'sixSeven', ads: false, fireAge: 5 } }).base.clip), 'Pistol Hold Two Hand')
   assert.equal(nameOf(chooseClipPlanForPerson(combatAsset, { at: [0, 0, 0], yaw: 0, seed: 1, weaponAnim: { tool: 'sixSeven', ads: true, fireAge: 5 } }).base.clip), 'Pistol Aim Two Hand')

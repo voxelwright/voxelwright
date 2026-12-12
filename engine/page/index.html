@@ -30,16 +30,38 @@
   #aim .pip.r { left: 50%; top: 50%; width: 8px; height: 2px; margin-top: -1px; transform: translateX(var(--aim-gap, 5px)); }
   html.shooter-aim:not(.aim-accurate) #aim .pip { opacity: 0.86; }
   #aim .reload-ring { display: none; position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px; pointer-events: none; color: var(--vx-hw-amber, #ffbe66); transform: rotate(-90deg); filter: drop-shadow(0 0 1.5px rgba(6, 10, 14, 0.95)); }
-  html.shooter-aim.aim-reloading:not(.riding):not(.workbench) body:not(.wand) #aim .reload-ring { display: block; }
+  html.shooter-hud.aim-reloading:not(.riding):not(.workbench) body:not(.wand) #aim .reload-ring { display: block; }
   html.unarmed #aim { visibility: hidden; }
   html.scoped #aim, html.ads-optic #aim { visibility: hidden !important; }
-  [data-panel="awp-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; background: radial-gradient(circle at 50% 50%, transparent 0%, transparent 32vmin, rgba(5, 8, 12, 0.64) 41vmin, rgba(2, 4, 7, 0.96) 50vmin, #020305 62vmin); }
+  /* Keep the image and etching sharp on axis. Only the edge and the world outside
+     the eyepiece go out of focus. All radii follow the short side, including in portrait. */
+  [data-panel="awp-scope"] {
+    position: fixed; inset: 0; overflow: hidden; pointer-events: none; z-index: 4; display: none;
+    background: radial-gradient(circle, transparent 28vmin, #341e0b0a 43vmin, #100f2038 54vmin,
+      #11131c85 59vmin, #09090aec 63vmin, #040506 66vmin 71vmin, #09090bec 75vmin, #141115a8 81vmin, #070708ca 104vmin);
+  }
+  [data-panel="awp-scope"]::before {
+    content: ""; position: absolute; inset: 0;
+    backdrop-filter: blur(4px) saturate(0.8);
+    mask-image: radial-gradient(circle, transparent 40vmin, #0005 53vmin, #000 63vmin);
+  }
+  [data-panel="awp-scope"]::after {
+    content: ""; position: absolute; inset: 0;
+    background: radial-gradient(circle, transparent 51vmin, #e5bb780d 56vmin, #739ac11c 59vmin, transparent 63vmin);
+  }
   html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="awp-scope"] { display: block; }
-  [data-panel="awp-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  [data-panel="awp-scope"] svg {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 132vmin; height: 132vmin;
+    color: #0c0b0a; filter: drop-shadow(0 0 0.7px #fffc); mask-image: radial-gradient(circle, #000 55vmin, transparent 65vmin);
+  }
   /* Through the scope there is only the scope (#1329): every banner, cue, title and toast that stands above its mask
      (z-index 4) stays out while it is up, and comes back with the same frame as the mask leaves. */
   html.scoped:not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) :is(#notices, #entry-title, #cues, #realm .cues, #where, #minimap .mm-head, #card, [data-panel="phone-toast"], [data-panel="radio-toast"], [data-panel="stunts"]) { visibility: hidden !important; }
-  [data-panel="awp-scope"] .scope-zoom { position: fixed; left: 50%; top: calc(50% + 23vmin); transform: translateX(-50%); padding: 2px 7px; border-radius: 3px; background: rgba(10, 14, 18, 0.78); border: 1px solid rgba(110, 247, 230, 0.34); color: var(--vx-hw-cyan, #6ef7e6); font: 700 10.5px/1.2 var(--vx-mono, ui-monospace, monospace); letter-spacing: 0.06em; }
+  [data-panel="awp-scope"] .scope-zoom {
+    position: absolute; left: calc(50% + 5vmin); bottom: 6%; color: white;
+    font: 600 clamp(11px, 1.6vmin, 18px)/1 var(--vx-mono, ui-monospace, monospace);
+    letter-spacing: 0.06em; text-shadow: 0 1px 2px black, 0 0 2px black, 0 0 4px black;
+  }
   [data-panel="optic-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; }
   html.ads-optic:not(.scoped):not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="optic-scope"] { display: block; }
   [data-panel="optic-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }

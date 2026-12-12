@@ -764,7 +764,12 @@ export interface CombatTools {
   select(tool: ToolName | null): void
   /** Primary input: a click (down) and its release (up). What it does depends on the tool. */
   primary(eye: Vec3, dir: Vec3, down: boolean): void
-  /** Secondary input: saber on/off, AWP 2-stage scope cycle, grapple cancel, tennis new match. */
+  /** Held shoulder aim and its zoom step. Only a scoped tool starts magnified. */
+  setAim(held: boolean): boolean
+  zoomBy(direction: 1 | -1): boolean
+  readonly raised: boolean
+  readonly closeAim: boolean
+  /** Tap input: saber on/off, AWP 2-stage scope cycle, grapple cancel, tennis new match. */
   secondary(eye: Vec3, dir: Vec3): void
   /** Starts reloading the active firearm (`KeyR`); returns true if a reload began. */
   reload(): boolean
@@ -994,6 +999,13 @@ export async function createCombatTools(
 
   const movement = { speed: 0, airborne: false, crouching: false }
   let triggerHeld = false
+  // The physical hold owns zoom input even when a reload temporarily lowers the view.
+  let aimHeld = false
+  let closeSight = false
+  const activeFirearm = () => {
+    const fid = firearmIdOf(tool)
+    return fid ? firearmStateOf(fid) : null
+  }
   let semiFired = false
   const spreadEnabled = options.spreadEnabled !== false
   let rngState = ((options.seed ?? 0x5eeda11) >>> 0) || 1
@@ -1250,7 +1262,7 @@ export async function createCombatTools(
     const spec = WEAPONS[fid]
     const st = firearmStateOf(fid)
     const hasScope = spec.zoomFactors.length > 1
-    const zoomStage: ZoomStage = hasScope ? st.zoomStage : 0
+    const zoomStage: ZoomStage = hasScope && !st.reloading ? st.zoomStage : 0
     const zoomFactor = spec.zoomFactors[zoomStage] ?? 1
     const inacc = computeWeaponInaccuracy(spec, {
       moveSpeed: movement.speed,
@@ -1300,24 +1312,48 @@ export async function createCombatTools(
     st.reloadTimer = spec.reloadSec
     st.boltTimer = 0
     st.pendingBoltZoom = 0
-    st.zoomStage = 0
+    if (!aimHeld) { st.zoomStage = 0; closeSight = false }
     const muzzle = muzzleOf(eye, aim, tool ?? fid)
     audio?.reload?.({ at: muzzle, weapon: fid })
     return true
   }
 
+  // A held scope stays up through recovery. Only the touch tap cycle puts it away temporarily.
+  const setScope = (st: FirearmRuntime, stage: ZoomStage) => {
+    st.pendingBoltZoom = 0
+    if (st.zoomStage !== stage) {
+      st.zoomStage = stage
+      audio?.awpZoom?.({ stage })
+    }
+  }
+  const setAim = (held: boolean): boolean => {
+    const fid = firearmIdOf(tool)
+    if (!fid && tool !== 'rocket' && tool !== 'laser') return false
+    aimHeld = held
+    closeSight = false
+    if (fid && WEAPONS[fid].zoomFactors.length > 1) setScope(firearmStateOf(fid), held ? 1 : 0)
+    return true
+  }
+  const zoomBy = (direction: 1 | -1): boolean => {
+    if (!aimHeld) return false
+    const fid = firearmIdOf(tool)
+    if (fid && WEAPONS[fid].zoomFactors.length > 1) {
+      setScope(firearmStateOf(fid), direction > 0 ? 2 : 1)
+    } else {
+      closeSight = direction > 0
+    }
+    return true
+  }
+  // Touch has a single Aim key, so retain its tap cycle.
   const cycleZoom = (): ZoomStage => {
     const fid = firearmIdOf(tool)
-    if (!fid) return 0
-    const spec = WEAPONS[fid]
-    if (spec.zoomFactors.length <= 1) return 0
+    if (!fid || WEAPONS[fid].zoomFactors.length <= 1) return 0
     const st = firearmStateOf(fid)
     if (st.reloading || st.boltTimer > 0) return st.zoomStage
-    const next = ((st.zoomStage + 1) % spec.zoomFactors.length) as ZoomStage
-    st.zoomStage = next
-    st.pendingBoltZoom = 0
-    audio?.awpZoom?.({ stage: next })
-    return next
+    const next = ((st.zoomStage + 1) % WEAPONS[fid].zoomFactors.length) as ZoomStage
+    aimHeld = false
+    setScope(st, next)
+    return st.zoomStage
   }
 
   const fireFirearm = (fid: FirearmId, from: Vec3, dir: Vec3, directCall = false, cadenceRem = 0): boolean => {
@@ -1417,7 +1453,7 @@ export async function createCombatTools(
 
     if (spec.boltSec > 0) {
       st.boltTimer = spec.boltSec
-      if (st.zoomStage > 0) {
+      if (st.zoomStage > 0 && !aimHeld) {
         st.pendingBoltZoom = st.zoomStage
         st.zoomStage = 0
       }
@@ -2496,7 +2532,7 @@ export async function createCombatTools(
       reloading: fst?.reloading ?? false,
       reloadProgress: fst && fspec && fst.reloading && fspec.reloadSec > 0 ? clamp(1 - fst.reloadTimer / fspec.reloadSec, 0, 1) : 0,
       boltProgress: fst && fspec && fst.boltTimer > 0 && fspec.boltSec > 0 ? clamp(1 - fst.boltTimer / fspec.boltSec, 0, 1) : 0,
-      zoomStage: fst?.zoomStage ?? 0,
+      zoomStage: fst && !fst.reloading ? fst.zoomStage : 0,
     }
   }
 
@@ -2527,6 +2563,8 @@ export async function createCombatTools(
     get tool() { return tool },
     select(next) {
       if (next === tool) return
+      aimHeld = closeSight = false
+      lastFireTool = null
       const prevFid = firearmIdOf(tool)
       if (prevFid) {
         const pst = firearmStateOf(prevFid)
@@ -2589,6 +2627,16 @@ export async function createCombatTools(
         case 'tennis': if (down) tennisClick(at, dir); return
       }
     },
+    setAim,
+    zoomBy,
+    get closeAim() { return closeSight && !activeFirearm()?.reloading },
+    get raised() {
+      // Span one recoil and recovery, including the gaps between automatic shots.
+      // A dry click or a held semi-auto trigger cannot prolong the pose.
+      const st = activeFirearm()
+      return !st?.reloading && (aimHeld || closeSight || !!st?.zoomStage || laserHeld ||
+        (tool !== null && lastFireTool === tool && now - lastFireAt < 0.45))
+    },
     secondary(at, dir) {
       void at; void dir
       const fid = firearmIdOf(tool)
@@ -2596,7 +2644,9 @@ export async function createCombatTools(
         cycleZoom()
         return
       }
-      if (tool === 'saber') ignite()
+      if (fid || tool === 'rocket' || tool === 'laser') {
+        if (!activeFirearm()?.reloading) closeSight = !closeSight
+      } else if (tool === 'saber') ignite()
       else if (tool === 'grapple') pending = null
       else if (tool === 'tennis' && court) court.resetMatch('near')
     },
@@ -2646,6 +2696,7 @@ export async function createCombatTools(
     },
     action,
     clear(removeJoints = false) {
+      aimHeld = closeSight = false
       stopLaser()
       if (removeJoints) {
         for (const c of cables) cb.jointsRemove?.(c.id)
