@@ -39,7 +39,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../style.ts'
 import { playClock } from '../play-clock.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
@@ -931,7 +931,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
         if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
         // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
-        if (airCloud > 0 && skyControls.clearCloudCover > 0) { dens = 10; erosion = 0.56 }
+        // By the share of the clear day sky that is left, so golden hour, cloud, fog and rain keep their own.
+        const crisp = airCloud > 0 ? Math.min(1, skyControls.clearCloudCover / STYLE_C_SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
+        dens += 2.6 * crisp
+        erosion += 0.2 * crisp
         if (march.cloud > 0) {
           cov = Math.max(cov, 0.58 + march.cloud * 0.32)
           dens = Math.max(dens, 7.2 + march.cloud * 2.0)

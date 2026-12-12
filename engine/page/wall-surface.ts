@@ -30,7 +30,8 @@ export function wallFieldUpdater() {
       memory = undefined
       return
     }
-    if (!active) return
+    // Indoors the street still shows through the windows, so a swapped core's planes cannot wait for the door.
+    if (!active && (!memory || memory === core.memory)) return
     const current = core.bay_road_epoch()
     if (epoch === current && memory === core.memory && Math.abs(eyeX - x) <= 120 && Math.abs(eyeZ - z) <= 120) return
     x = Math.floor(eyeX)
@@ -97,8 +98,11 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     let away = middle - vec2f(roadField[k], roadField[k + 1u]);
     let out = dot(away, n);
     let toward = -dot(rd.xz, n);
-    // Cut from the polygon by its middle: the outermost cell lies up to one cell inside. The voxel trim stands a cell proud of it.
-    if (out <= -1.02 || out > 1.75 || toward < 0.015 || dot(faceN, n) < 0.01) { continue; }
+    // Cut from the polygon by its middle, so the cell in front of an outermost one has its middle outside. Where it lies
+    // inside, a cell is missing there: a chip, a hole or an opening. The voxel trim stands a cell proud of the plane.
+    // A middle exactly on the plane (common at 45 degrees) is wall only where the polygon lies to its +X (bay.rs, probe).
+    let lean = dot(faceN, n);
+    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-0.005, 0.005, n.x < 0.0)) { continue; }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
     if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);
@@ -110,7 +114,8 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     let cost = abs(slide) + 100.0 * proud + 20.0 * past;
     if (cost < best) { best = cost; shift = slide; won = k; }
   }
-  if (won == 0u || abs(shift) > 40.0) { return none; }
+  // With the eye between the steps and the plane there is no surface ahead to draw: the step itself is.
+  if (won == 0u || abs(shift) > 40.0 || t + shift * ROAD_UNIT < 0.05) { return none; }
   // The corrected point must still have wall behind it: it may have slid past a jamb or into a hole.
   let n = vec3f(roadField[won + 3u], 0.0, roadField[won + 4u]);
   let q = p + rd * shift;
@@ -162,8 +167,9 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
   let tangent = vec2f(n.z, -n.x);
-  let datum = dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
-  let u = dot(p.xz, tangent) + (datum - 8192.0 * floor(datum / 8192.0));
+  // Whole, not wrapped: any wrap that is not a common multiple of every pitch moves the boards as the eye travels. Over
+  // the city an f32 still holds a hundredth of a cell.
+  let u = dot(p.xz, tangent) + dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
   let y = p.y;
   // Weather on a scale of metres, the same on every step of the wall.
   let worn = (soft(vec2f(u, y) / 31.0, 3u) - 0.5) * 0.075 + (soft(vec2f(u / 7.0, y / 43.0), 5u) - 0.5) * 0.045;

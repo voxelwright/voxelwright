@@ -46,9 +46,10 @@ fn unpackFace(idx: u32) -> vec3f {
   }
 }
 // Shared by shading, the normal prepass and wet reflections. Panes retain
-// exclusive use of the third floating-point channel when present.
+// exclusive use of the third floating-point channel when present. A smooth
+// wall (bit 29, wall-surface.ts) uses it too and is never a road.
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
-  return metaValue > 0.0 && ((packed & 0x010f000fu) == 6u || (packed & 0x010fff1fu) == 0x0607u);
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
 }
 // The primary surface is continuous but secondary rays traverse full cells.
 // Start above the containing block (including a partially filled cap). A
@@ -1126,7 +1127,8 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
   }` : ''}
   let side = select(face, 3u, hit.y > 0.0);
   var bits = 0u;
-  ${world.options.surveyedWalls ? `if (level == 0u && hit.y == 0.0) {
+  ${world.options.surveyedWalls ? `// A pick (flag 16) places damage and edits: it needs the cell that was met, not the plane drawn over it.
+  if (level == 0u && hit.y == 0.0 && (g.flags & 16u) == 0u) {
     let wall = wallHit(rd, t, cell, kind, face);
     if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
   }` : ''}

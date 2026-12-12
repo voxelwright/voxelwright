@@ -79,9 +79,12 @@ for (const [name, ours] of [['BIN', WALL_BIN], ['SIDE', WALL_SIDE], ['PLANE', WA
 
 // --- The shipped function, over small walls of cells. -------------------------------------------------------------
 const N = 96, TALL = 64, DEEP = 3, BASE = 0, EAVE = 60, STOREY = 30
-const HOLE = { u: 14, y: 20, half: 5 }, PANE = { u: -14, y: 20, half: 5 }, CHIP = { u: 0, y: 42, half: 4 }
+const HOLE = { u: 14, y: 20, half: 5 }, PANE = { u: -14, y: 20, half: 5 }, CHIP = { u: 0, y: 42, half: 4 }, NICK = { u: 17, y: 44, half: 4 }
 const PLASTER = 9, GLASS = 11
-/** One wall on a bearing with a room's back wall behind it, a hole through it, a chip 2 cells deep and a pane; `n` faces
+/** bay.rs `probe`: a middle exactly on an edge is inside only where the building lies to its +X. */
+const outside = (out, n) => (n[0] < 0 ? out > 1e-6 : out > -1e-6)
+/** One wall on a bearing with a room's back wall behind it, a hole through it, a chip
+ * 2 cells deep, a nick of the outermost cells alone and a pane; `n` faces
  * out of it, toward the eye. */
 function scene(degrees) {
   const a = degrees * Math.PI / 180, n = [Math.sin(a), Math.cos(a)], mid = [48.3, 48.7], half = 34
@@ -89,8 +92,10 @@ function scene(degrees) {
   for (let y = 0; y < EAVE; y++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const d = [x + 0.5 - mid[0], z + 0.5 - mid[1]], out = d[0] * n[0] + d[1] * n[1], u = d[0] * n[1] - d[1] * n[0]
     const back = out < -10 && out > -13
-    if (out > 0 || (out < -DEEP && !back) || Math.abs(u) > half) continue
+    if (outside(out, n) || (out < -DEEP && !back) || Math.abs(u) > half) continue
     if (back) { cells[x + N * (z + N * y)] = PLASTER; continue }
+    // The outermost: the cell before it, along the axis the wall faces most, is already outside.
+    if (outside(out + Math.max(Math.abs(n[0]), Math.abs(n[1])), n) && Math.abs(u - NICK.u) < NICK.half && Math.abs(y - NICK.y) < NICK.half) continue
     if (out > -2 && Math.abs(u - CHIP.u) < CHIP.half && Math.abs(y - CHIP.y) < CHIP.half) continue
     if (Math.abs(u - HOLE.u) < HOLE.half && Math.abs(y - HOLE.y) < HOLE.half) continue
     cells[x + N * (z + N * y)] = Math.abs(u - PANE.u) < PANE.half && Math.abs(y - PANE.y) < PANE.half ? GLASS : PLASTER
@@ -122,7 +127,9 @@ function corner(degrees, bend, aside = 4) {
   const n = face(degrees + bend / 2)
   return { degrees, bend, n, walls, mid: at, cells, field, planes: 2, aside, eye: [at[0] + n[0] * 45 + n[1] * aside, 14, at[1] + n[1] * 45 - n[0] * aside] }
 }
-const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map(scene), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
+/** A wall with the eye inside one of its steps, short of its plane. */
+const nose = (degrees, back) => { const s = scene(degrees); return { ...s, nose: true, aim: [s.mid[0] - s.n[0] * 30, s.mid[1] - s.n[1] * 30], eye: [s.mid[0] - s.n[0] * back + s.n[1] * 9, 14.5, s.mid[1] - s.n[1] * back - s.n[0] * 9] } }
+const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map(scene), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
   // As they are seen from down the street.
   [0, 45, 70], [17, 45, 70], [90, 45, -70], [0, 90, 35], [0, -45, 35], [33, -45, -35]].map((c) => corner(...c))]
 const RAYS = 160
@@ -195,7 +202,7 @@ try {
       const field = new Float32Array(s.words); for (const [i, v] of s.set) field[i] = v
       field.fill(s.bins[2], s.bins[0], s.bins[1])
       const buffers = [make(g, GPUBufferUsage.UNIFORM), make(field, GPUBufferUsage.STORAGE), make(new Uint32Array(s.cells), GPUBufferUsage.STORAGE), out,
-        make(new Float32Array([s.mid[0], 0, s.mid[1], 0, s.n[1], 0, -s.n[0], 0]), GPUBufferUsage.UNIFORM)]
+        make(new Float32Array([s.aim[0], 0, s.aim[1], 0, s.n[1], 0, -s.n[0], 0]), GPUBufferUsage.UNIFORM)]
       const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
@@ -208,7 +215,7 @@ try {
   }, {
     shader, size: RAYS * RAYS * 48, rays: RAYS,
     scenes: [one].map((s) => ({
-      eye: s.eye, mid: s.mid, n: s.n, cells: Array.from(s.cells), words: s.field.length,
+      eye: s.eye, aim: s.aim ?? s.mid, n: s.n, cells: Array.from(s.cells), words: s.field.length,
       // A sun 50 degrees up, over the eye's shoulder.
       sun: [s.n[0] * 0.64, 0.77, s.n[1] * 0.64, 0],
       bins: [WALL_AT + 4, WALL_AT + 4 + WALL_SIDE * WALL_SIDE, s.field[WALL_AT + 4]],
@@ -219,6 +226,7 @@ try {
 } finally { await browser.close(); server.close() }
 
 for (const [k, s] of scenes.entries()) {
+  if (s.nose) continue
   if (s.bend) {
     let seen = 0, stepped = 0, far = 0
     for (let i = 0; i < RAYS * RAYS; i++) {
@@ -236,21 +244,22 @@ for (const [k, s] of scenes.entries()) {
   const raw = [], smooth = [], under = [], middle = []
   let covered = 0, throughHole = 0, glass = 0, glassMoved = 0, inside = 0, insideMoved = 0
   for (let i = 0; i < RAYS * RAYS; i++) {
-    const [rx, ry, rz, t, t2, code, kind, face, cx, cy, cz] = results[k].slice(i * 12, i * 12 + 11)
+    const [rx, ry, rz, t, t2, code, kind, face, cx, , cz] = results[k].slice(i * 12, i * 12 + 11)
     if (!kind) continue
     const at = (d) => [s.eye[0] + rx * d, s.eye[1] + ry * d, s.eye[2] + rz * d]
-    const split = (p) => { const d = [p[0] - s.mid[0], p[2] - s.mid[1]]; return { out: d[0] * s.n[0] + d[1] * s.n[1], u: d[0] * s.n[1] - d[1] * s.n[0], y: p[1] } }
+    // y as the openings count it: by the middle of a row.
+    const split = (p) => { const d = [p[0] - s.mid[0], p[2] - s.mid[1]]; return { out: d[0] * s.n[0] + d[1] * s.n[1], u: d[0] * s.n[1] - d[1] * s.n[0], y: p[1] - 0.5 } }
     const before = split(at(t)), after = split(at(t2)), cell = split([cx + 0.5, 0, cz + 0.5])
     const inHole = (q) => Math.abs(q.u - HOLE.u) < HOLE.half - 1 && Math.abs(q.y - HOLE.y) < HOLE.half - 1
     if (kind === GLASS) { glass++; if (code) glassMoved++; continue }
     // Where the plane itself is open, nothing may be drawn on it.
     const plane = -((s.eye[0] - s.mid[0]) * s.n[0] + (s.eye[2] - s.mid[1]) * s.n[1]) / (rx * s.n[0] + rz * s.n[1])
-    const q = split(at(plane)), chipped = Math.abs(q.u - CHIP.u) < CHIP.half - 1 && Math.abs(q.y - CHIP.y) < CHIP.half - 1
+    const q = split(at(plane)), chipped = [CHIP, NICK].some((o) => Math.abs(q.u - o.u) < o.half - 1 && Math.abs(q.y - o.y) < o.half - 1)
     if (inHole(q) || chipped) { throughHole++; if (code) covered++; continue }
     if (cell.out < -1.5) { inside++; if (code) insideMoved++; continue }
     // Plain wall: clear of the openings, the ends and the top.
     const plain = Math.abs(before.u) < s.half - 3 && before.y < EAVE - 1 && face !== 3 && face !== 4
-      && [HOLE, PANE, CHIP].every((o) => Math.abs(before.u - o.u) > o.half + 3 || Math.abs(before.y - o.y) > o.half + 3)
+      && [HOLE, PANE, CHIP, NICK].every((o) => Math.abs(before.u - o.u) > o.half + 3 || Math.abs(before.y - o.y) > o.half + 3)
     if (!plain) continue
     raw.push({ smooth: true, off: before.out, facing: face })
     smooth.push({ smooth: code > 0, off: after.out, facing: (code - 1) & 4095 })
@@ -263,13 +272,20 @@ for (const [k, s] of scenes.entries()) {
   const name = `a wall at ${s.degrees} degrees`, old = judgeWall(raw), now = judgeWall(smooth)
   if (s.degrees % 90) check(old.fails.length > 0, `${name}, as voxels: fails, as it must (${old.fails.join('; ')})`)
   check(!now.fails.length, `${name}: ${now.fails.join('; ') || `${(now.share * 100).toFixed(1)}% smooth, within ${now.far.toFixed(3)} cells, one facing (${smooth.length} rays)`}`)
-  check(throughHole > 50 && covered === 0, `${name}: its hole and its chip stay open (${covered} of ${throughHole} rays covered)`)
+  check(throughHole > 50 && covered === 0, `${name}: its hole, chip and nick stay open (${covered} of ${throughHole} rays covered)`)
   check(glass > 50 && glassMoved === 0, `${name}: its glass keeps its own surface (${glassMoved} of ${glass} rays moved)`)
   check(insideMoved === 0, `${name}: what a hole shows of its depth stays voxels (${insideMoved} of ${inside} rays moved)`)
   const mean = (list, i) => list.reduce((a, v) => a + v[i], 0) / Math.max(list.length, 1)
   check(under.length > 20 && mean(under, 0) < BOUNDS.underBelt && mean(under, 1) < BOUNDS.underBelt, `${name}: shaded under its belt (ambient ${mean(under, 0).toFixed(2)}, sun ${mean(under, 1).toFixed(2)}; max ${BOUNDS.underBelt})`)
   check(middle.length > 20 && mean(middle, 0) > BOUNDS.openWall && mean(middle, 1) > BOUNDS.openWall, `${name}: open below it (ambient ${mean(middle, 0).toFixed(2)}, sun ${mean(middle, 1).toFixed(2)}; min ${BOUNDS.openWall})`)
 }
+
+// The eye in the gap between a step and the plane: the corrected surface would be behind it, which reads as open sky.
+check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5] && !(r[i + 4] > 0)) return false; return true }), 'no smooth wall is drawn behind the eye')
+// Rules of the pass around the function, read from its text.
+const trace = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
+check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
+check((0x20000607 & 0x210f000f) !== 6 && (0x20000607 & 0x210fff1f) !== 0x0607 && /0x210f000fu\) == 6u \|\| \(packed & 0x210fff1fu\) == 0x0607u/.test(trace), 'a smooth concrete wall is never a road')
 
 const dir = args.includes('--png') ? args[args.indexOf('--png') + 1] : null
 if (args.includes('--png') && !dir) { console.error('--png needs the folder with columbus.png'); process.exit(2) }
