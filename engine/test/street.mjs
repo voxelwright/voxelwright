@@ -19,6 +19,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
+import { segSegDist } from '../sf/road-surface.mjs'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
 import { installMarks } from '../page/wasm.ts'
@@ -136,6 +137,41 @@ if (parts.includes('marks')) {
   check(count((k) => k === 3) > 5000, `${count((k) => k === 3)} segments of centre line (the city's grid, two ways)`)
   check(count((k, c) => k === 4 && c === 1) >= 50, `${count((k, c) => k === 4 && c === 1)} segments of yellow crossing`)
   check(count((k) => k === 7) > 1000 && count((k) => k === 6) > 500, `${count((k) => k === 7)} segments of streetcar rails, ${count((k) => k === 6)} of cable car rails`)
+  // Measure the shipped stripes themselves, including long segments
+  // that cross a junction with both endpoints outside the turning area.
+  const stripes = segs.filter(s => [STYLES.whiteDash, STYLES.yellowDouble, STYLES.stopBar].includes(s[4] & 15))
+  for (const [name, x, z, radius] of [
+    ['Mission and 7th', 518732, 685182, 70],
+    ['Howard and 6th', 522051, 684578, 70],
+    ['19th and Taraval', 461904, 725636, 70],
+    ['Oak and Octavia', 507169, 690109, 65],
+    ['Guerrero and 26th', 508737, 719013, 30],
+    ['Castro and Divisadero', 495993, 695288, 65],
+    ['South Van Ness and 13th', 512794, 695884, 20],
+  ]) {
+    let nearest = Infinity
+    for (const [a, b, c, d] of stripes) {
+      if (Math.min(a, c) > x + 250 || Math.max(a, c) < x - 250 || Math.min(b, d) > z + 250 || Math.max(b, d) < z - 250) continue
+      nearest = Math.min(nearest, segSegDist(a, b, c, d, x, z, x, z))
+    }
+    check(nearest >= radius && nearest < 250, `${name} has a clear middle and marked approaches (nearest stripe ${(nearest / 10).toFixed(1)} m)`)
+  }
+  // Two independently mapped lanes share the eastbound stop at the
+  // streetcar tracks. A gap between their bars leaves a lane open.
+  const taraval = segs.filter(([x, z, , , style]) => (style & 15) === STYLES.stopBar &&
+    Math.abs(x - 461791) < 10 && z > 725636 && z < 725736)
+  check(taraval.length === 1 && taraval[0][3] - taraval[0][1] >= 85, 'one continuous eastbound stop at Taraval and 19th')
+  const stubs = stripes.filter(([x, z, a, b, style]) => {
+    const length = Math.hypot(x - a, z - b)
+    return (style & 15) === STYLES.whiteDash && length > 90 && length % 90 > 1.5 && length % 90 < 8.5
+  })
+  check(!stubs.length, `no lane divider ends in a sub-metre stub beyond rounding tolerance (${stubs.length})`)
+  const zebras = segs.filter(s => (s[4] & 15) === STYLES.crossBars && ((s[4] >> 4) & 3) !== 2)
+  const scraps = zebras.filter(([a, b, c, d]) => Math.hypot(c - a, d - b) < 20 || Math.abs(Math.hypot(c - a, d - b) % 12 - 10) > 1.5)
+  check(zebras.length > 0 && !scraps.length, `${zebras.length} zebra crossings with ${scraps.length} misaligned ends`)
+  const bikes = segs.filter(s => (s[4] & 15) === STYLES.bikeCrossing)
+  const slivers = bikes.filter(([a, b, c, d]) => Math.abs(Math.hypot(c - a, d - b) % 30 - 15) > 1.5)
+  check(bikes.length > 0 && !slivers.length, `${bikes.length} bicycle crossings with ${slivers.length} misaligned ends`)
   // The F line at the Ferry Building (37.7953, -122.3937) and at Castro and Market (37.7626, -122.4351), in cells.
   for (const [name, P] of [['the Ferry Building', [533794, 667234]], ['Castro and Market', [497564, 703743]]]) {
     const n = segs.filter((s) => (s[4] & 15) === 7 && Math.hypot((s[0] + s[2]) / 2 - P[0], (s[1] + s[3]) / 2 - P[1]) < 600).length

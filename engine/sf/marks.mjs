@@ -34,6 +34,8 @@ import {
   ROAD_STYLE,
   STENCIL,
   corridorMarksOf,
+  paintedCrossings,
+  COLOUR,
   centreLine,
   ownsCentre,
   loadRoadSurfaceData,
@@ -43,7 +45,7 @@ import {
 
 export const STYLE = ROAD_STYLE
 export { COVER, PAYLOAD_SHIFT, STENCIL, packStyle, payloadOf }
-export const COLOUR = { white: 0, yellow: 1, rainbow: 2 }
+export { COLOUR }
 const KIND_NAME = Object.fromEntries(Object.entries(STYLE).map(([k, v]) => [v, k]))
 const COLOUR_NAME = Object.fromEntries(Object.entries(COLOUR).map(([k, v]) => [v, k]))
 const STENCIL_NAME = Object.fromEntries(Object.entries(STENCIL).map(([k, v]) => [v, k]))
@@ -155,15 +157,16 @@ export function paintPlan(graphs, { tags = null } = {}) {
  * optional citywide pavement and lane records (sf/road-surface-data.json, #1420).
  */
 export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }, roadSurface = null } = {}) {
-  const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
+  const covers = graphs.map((g) => squareOf(g.square)), segs = []
   const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style | 0])
   const planResult = paintPlan(graphs, { tags })
   const { roads, paint, tracks, trackNear } = planResult
-  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult }) : { segs: [], handledRoadIds: new Set() }
+  const crossings = paintedCrossings(graphs, colours)
+  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, crossings }) : { segs: [], handledRoadIds: new Set() }
   const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
     if (corridor.handledRoadIds.has(r.id)) continue
-    const [a, b] = r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
+    const [a, b] = corridor.trimmed?.get(r.id) ?? r.line, dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz), plan = paint.get(r.id)
     if (l < 5 || plan.why === 'apart') continue
     const right = [-dz / l, dx / l], both = plan.both
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
@@ -180,49 +183,17 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     }
   }
   for (const s of corridor.segs) segs.push(s)
-  const crossings = []
-  for (const g of graphs) for (const c of g.crossings ?? []) {
-    if (seen.has(`c${c.id}`)) continue
-    seen.add(`c${c.id}`)
-    let style = ['zebra', 'ladder', 'marked', 'yes', 'zebra:bicolour', 'ladder:skewed', 'ladder:paired', 'zebra:paired'].includes(c.markings) ? STYLE.crossBars : c.markings === 'lines' ? STYLE.crossLines : 0
-    const colour = colours.ways[c.id.split('/')[0]] ?? colours.nodes[c.nodes[0]] ?? colours.nodes[c.nodes[1]]
-    // A rainbow crossing is six bands of colour, whatever its markings tag says of its lines.
-    if (colour === 'rainbow' && style) style = STYLE.crossBars
-    if (style && Math.hypot(c.line[1][0] - c.line[0][0], c.line[1][1] - c.line[0][1]) >= 20) {
-      crossings.push([c.line[0].map(Math.round), c.line[c.line.length - 1].map(Math.round), style | ((COLOUR[colour] ?? 0) << 4)])
-    }
+  // The last dash of a clipped lane can be a tiny stub at a zebra.
+  // End those runs in the preceding gap, keeping the dash phase.
+  for (const s of segs) {
+    if ((s[4] & 15) !== STYLE.whiteDash) continue
+    const dx = s[2] - s[0], dz = s[3] - s[1], length = Math.hypot(dx, dz)
+    const last = length % DECK_STEP
+    if (length <= DECK_STEP || last >= 10) continue
+    s[2] -= Math.round(dx * (last + 1) / length)
+    s[3] -= Math.round(dz * (last + 1) / length)
   }
-  // Merge collinear touching crossing halves (OSM splits crosswalks at street centrelines, which broke rainbow bar
-  // order and left mid-street gaps across regular crossings).
-  const ptKey = (p, style) => `${style}:${p[0]},${p[1]}`
-  const byEnd = new Map()
-  const dir = (a, b) => { const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1; return [dx / l, dz / l] }
-  for (let i = 0; i < crossings.length; i++) {
-    const [a, b, st] = crossings[i]
-    for (const p of [a, b]) { const k = ptKey(p, st); let list = byEnd.get(k); if (!list) byEnd.set(k, (list = [])); list.push(i) }
-  }
-  const usedCross = new Uint8Array(crossings.length)
-  for (let i = 0; i < crossings.length; i++) {
-    if (usedCross[i]) continue
-    usedCross[i] = 1
-    let [a, b, st] = crossings[i]
-    for (const end of [1, 0]) {
-      for (;;) {
-        const cur = end ? b : a, [ux, uz] = end ? dir(a, b) : dir(b, a)
-        const next = (byEnd.get(ptKey(cur, st)) ?? []).find((j) => {
-          if (usedCross[j]) return false
-          const [c, d] = crossings[j], other = c[0] === cur[0] && c[1] === cur[1] ? d : c
-          const [vx, vz] = dir(cur, other)
-          return ux * vx + uz * vz > 0.96
-        })
-        if (next === undefined) break
-        usedCross[next] = 1
-        const [c, d] = crossings[next], other = c[0] === cur[0] && c[1] === cur[1] ? d : c
-        if (end) b = other; else a = other
-      }
-    }
-    add(a, b, st)
-  }
+  for (const { a, b, style } of crossings) add(a, b, style)
   // The rails of the squares covered (street-tags.json holds the whole city's).
   const inside = (p) => covers.some((c) => p[0] >= c[0] - 50 && p[1] >= c[1] - 50 && p[0] < c[2] + 50 && p[1] < c[3] + 50)
   for (const t of tracks) {
