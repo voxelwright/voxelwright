@@ -192,12 +192,16 @@ await check('#543c: World.take reuses stale slot own pool range after flushing t
     assert.ok(rebuild && rebuild.id !== ask1.id, 'edited column re-sent')
 
     writes.length = 0
+    const before = world.uploadBytes
     const s1New = new Uint32Array(rebuild.y1 - rebuild.y0 + 1); s1New[0] = 256
     w.onmessage({ data: { id: rebuild.id, level: rebuild.level, sx: rebuild.sx, sz: rebuild.sz, y0: rebuild.y0, sizes: s1New, words: treeWords(256), ms: 1, refused: 0 } })
     world.flush()
 
     assert.equal(world.stats.full, 0, `rebuilding slot in full pool must reuse own range without pool_exhausted (full=${world.stats.full})`)
     assert.equal(world.levels[0].state[slot], 3, 'rebuilt slot is READY')
+    assert.equal(world.uploadBytes - before, writes.reduce((sum, w) => sum + w.size * 4, 0),
+      'upload telemetry must include the tree and both pointer flushes')
+    assert.equal(world.editBytes, world.done().reduce((sum, e) => sum + e.words.byteLength, 0))
     // Verify GPU safety: topBuffer ('boxes') was written BEFORE poolBuffer ('trees') overwrote oldOffset.
     const firstBoxesIdx = writes.findIndex((wr) => wr.buf === 'boxes')
     const overwriteTreesIdx = writes.findIndex((wr) => wr.buf === 'trees' && wr.offset === oldOffset * 4)
@@ -766,6 +770,227 @@ await check('#1443: older unordered shell exports cannot bypass the solver edit 
   core.world_edit_walk_in = (after, group) => calls.push(['shell', after, group])
   writeCoreEdits(core, words, 4, 7, true)
   assert.deepEqual(calls, [['ordered', 3], ['shell', 4, 7]])
+})
+
+await check('#1443: buffered rubble owns its row before the extension is recovered', async () => {
+  const { recoverShop } = await import('../page/main/play-features.ts')
+  const core = await loadCore()
+  await withMockWorld({ levels: 1, merge: makeCoreMerge(core) }, ({ world }) => {
+    const box = [2, 800, 2, 5, 801, 3]
+    const source = rows([2, 5, 800, 2, 9], box)
+    let buffered = true
+    const put = () => {
+      if (buffered) world.edit(rows([3, 4, 800, 2, 12], box))
+      buffered = false
+    }
+    const deps = { world, put, mover: { shopWindows: true } }
+    const edit = recoverShop(deps, source)
+    world.edit(edit)
+    for (const batch of replayEdits(world.done())) writeCoreEdits(core, batch.edit)
+    assert.deepEqual([2, 3, 4].map(x => core.world_kind(x, 800, 2)), [9, 12, 9])
+  })
+})
+
+await check('#1443: a surviving phone solver cut stays empty when a bay returns', async () => {
+  const core = await loadCore()
+  await withMockWorld({ levels: 1, merge: makeCoreMerge(core) }, ({ world }) => {
+    const box = [2, 800, 2, 5, 801, 3]
+    const shelf = rows([2, 5, 800, 2, 10], box)
+    const cut = rows([3, 4, 800, 2, 0], box)
+    cut.transient = { id: 5, age: 0, serials: [1], bytes: cut.words.byteLength, box }
+    world.edit(cut)
+    const covers = []
+    const recovered = world.recoverWalkIn(shelf, 0, covers, true)
+    writeCoreEdits(core, recovered.words, -1)
+    assert.deepEqual([2, 3, 4].map(x => core.world_kind(x, 800, 2)), [10, 0, 10])
+    assert.deepEqual(covers, [1], 'a retired cut releases the cell')
+  })
+})
+
+await check('#1443: the real world, both tiers and a new mover agree after a shop leaves and returns', async () => {
+  const { createWalkInManager } = await import('../page/walkin-interiors.ts')
+  const { synthesizeInteriorBlueprint } = await import('../page/interiors.ts')
+  const core = await loadCore()
+  await withMockWorld({ levels: 1, merge: makeCoreMerge(core) }, async ({ world }) => {
+    const place = { id: 'corner', name: 'Corner', x: 0, z: 0, nx: 0, nz: -1, category: 'grocery',
+      widthM: 7.6, lot: { floorYCells: 800, depthM: 9 } }
+    const commit = edit => {
+      world.edit(edit)
+      writeCoreEdits(core, edit.words, -1, edit.walkInGroup, edit.walkInShell)
+      return world.editCount
+    }
+    world.onRetireWalkIns = ids => retireCoreEdits(core, Int32Array.from(ids), ids.length)
+    const terrain = { ground_at: () => 800, world_kind: core.world_kind, memory: core.memory }
+    let lastMask
+    const manager = createWalkInManager({
+      shopWindows: true, changes: world, land: terrain,
+      pieces: { add: () => ({ destroy() {} }) }, hud: { panel: () => ({}), notice() {} },
+      blueprintFor: p => synthesizeInteriorBlueprint(p), shellRetained: seq => world.hasLiveEdit(seq),
+      retire: seqs => world.retireWalkIns(seqs),
+      lay(edit, first = 0, covers) {
+        const kept = world.recoverWalkIn(edit, first, covers, true)
+        lastMask = edit.words
+        // Own a separate copy so the test can discard only the cache.
+        return kept && commit({ ...kept, words: kept.words.slice(), walkInShell: true, walkInGroup: world.editCount + 1 })
+      },
+    })
+    const visit = (z, onFoot = false) => {
+      for (let i = 0; i < 75; i++) manager.frame(1 / 60, { x: place.x, y: 80.1, z, yaw: Math.PI, onFoot, driving: !onFoot }, [place])
+    }
+    visit(-25)
+    const stock = []
+    for (let x = 12; x <= 30; x++) if ((core.world_kind(x, 816, 4) & 15) === 11) stock.push(x)
+    assert.ok(stock.length >= 6, 'missing real stock')
+    const x = stock[1], neighbor = stock.at(-2)
+    const read = c => [c.world_kind(x, 816, 4), c.world_kind(neighbor, 816, 4), c.world_kind(x, 819, 4)]
+    const before = read(core)
+    assert.ok(before.every(Boolean), 'two bottles and the top of the target must exist')
+    // Lose the cached source of a live front. Check the real merger
+    // with and without a surviving gap before deciding on an upgrade.
+    for (const [hi, rooms] of [[x + 2, 0], [x + 1, 1]]) {
+      structuredClone(lastMask, { transfer: [lastMask.buffer] })
+      const bounds = [x, 816, 0, x + 2, 817, 1]
+      commit(rows([x, x + 2, 816, 0, 0], bounds))
+      commit(boxes(Int32Array.of(x, hi, 816, 817, 0, 1, 11), bounds))
+      visit(-25)
+      assert.equal(manager.shopStats().rooms, rooms, 'missing cache changed the repair decision')
+      assert.equal(world.done().filter(e => e.walkInShell).length, 1 + rooms, 'rebuilding a mask duplicated the bay')
+      visit(-85)
+      world.swap([])
+      core.world_forget()
+      manager.reset()
+      visit(-25)
+    }
+    // Repair between rasterization and publication, while off foot.
+    for (const [hi, rooms] of [[x + 2, 0], [x + 1, 1]]) {
+      const bounds = [x, 816, 0, x + 2, 817, 1]
+      commit(rows([x, x + 2, 816, 0, 0], bounds))
+      manager.frame(1 / 60, { x: place.x, y: 80.1, z: -25, yaw: Math.PI, onFoot: false, driving: true }, [place])
+      assert.ok(manager.work().cells > 0 && !manager.shopStats().rooms, 'expected a pending breach upgrade')
+      commit(boxes(Int32Array.of(x, hi, 816, 817, 0, 1, 11), bounds))
+      visit(-25)
+      assert.equal(manager.shopStats().rooms, rooms, 'a staged upgrade ignored the repair')
+      visit(-85)
+      world.swap([])
+      core.world_forget()
+      manager.reset()
+      visit(-25)
+    }
+    // The later repair owns only its own cells. A partially repaired
+    // strip is still a breach, a fully repaired strip is not.
+    for (const [hi, rooms] of [[x + 1, 1], [x + 2, 0]]) {
+      visit(-85)
+      const box = [x, 816, 0, x + 2, 817, 1]
+      commit(rows([x, x + 2, 816, 0, 0], box))
+      commit(boxes(Int32Array.of(x, hi, 816, 817, 0, 1, 11), box))
+      visit(-25)
+      assert.equal(manager.shopStats().rooms, rooms, 'a repaired row still opened the extension')
+    }
+    visit(-85)
+    world.swap([])
+    core.world_forget()
+    manager.reset()
+    visit(-25)
+    const hit = ball(x, 816, 4, 1, 0)
+    commit(hit)
+    commit(boxes(Int32Array.of(x, x + 1, 819, 821, 4, 6, 0), [x, 819, 4, x + 1, 821, 6]))
+    const damaged = [0, before[1], 0]
+    visit(-25)
+    assert.equal(manager.shopStats().rooms, 1, 'a breach must open the extension')
+    assert.deepEqual(read(core), damaged)
+    visit(-4, true)
+    assert.ok(manager.isWalkInReady(place.id))
+    const pending = world.pendingDisplayHits = new DisplayHits(4)
+    pending.set(hit, 2)
+    visit(-85)
+    assert.equal(world.done().filter(e => e.walkInShell).length, 2, 'evicted before the support decision')
+    pending.clear()
+    pending.set(ball(8000, 816, 8000, 1, 0), 3) // support work on a different block
+    visit(-85)
+    pending.clear()
+    assert.equal(world.done().filter(e => e.walkInShell).length, 0, 'the shop still owns world rows after eviction')
+    assert.equal(core.world_kind(neighbor, 816, 4), 0, 'the mover still collides with an evicted shelf')
+    assert.equal(world.editBytes, hit.words.byteLength + 9 * 4, 'only the crater and one box cut are retained')
+    visit(-25)
+    assert.equal(manager.shopStats().rooms, 1, 'the returning driver can still see through the breach')
+    assert.deepEqual(read(core), damaged)
+    visit(-4, true)
+    assert.deepEqual(read(core), damaged)
+    assert.ok(manager.isWalkInReady(place.id))
+    const replacement = await loadCore()
+    for (const b of replayEdits(world.done())) writeCoreEdits(replacement, b.edit, b.after, b.editGroup, b.walkInShell)
+    assert.deepEqual(read(replacement), damaged, 'replaying both tiers restored a cut or moved another item')
+    assert.equal(world.done().filter(e => e.walkInShell).length, 2)
+    const prior = new Set(world.done().filter(e => e.walkInShell).map(e => e.walkInGroup))
+    terrain.memory = replacement.memory
+    visit(-4, true)
+    const fresh = world.done().filter(e => e.walkInShell)
+    assert.equal(fresh.length, 2, 'a new survey orphaned the previous shell groups')
+    assert.ok(fresh.every(e => !prior.has(e.walkInGroup)), 'old survey groups survived a reload')
+    assert.deepEqual(read(core), damaged, 'a new survey restored damaged stock')
+    // Snapshot imports go through change(), so they get group IDs.
+    // Without the owner in the manager, even a grouped shell is orphaned.
+    const { encodeWorldSnapshot, decodeWorldSnapshot } = await import('../page/realms.ts')
+    const snapshot = await encodeWorldSnapshot({
+      look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits: world.done(),
+    })
+    const restored = (await decodeWorldSnapshot(snapshot)).edits
+    visit(-85)
+    manager.reset()
+    world.swap([])
+    core.world_forget()
+    for (const e of world.editsFromSnapshot(restored)) commit(e)
+    visit(-25)
+    assert.deepEqual(read(core), damaged, 'restored shop lost its local damage')
+    visit(-85)
+    assert.equal(world.done().filter(e => e.walkInShell).length, 0, 'orphaned shell after snapshot eviction')
+    assert.equal(core.world_kind(neighbor, 816, 4), 0, 'the restored shelf still collides')
+    manager.reset()
+    // The first surviving edit after a restore may be the original damage.
+    for (let round = 0; round < 2; round++) {
+      visit(-25)
+      assert.deepEqual(read(core), damaged, 'damage older than the first surviving shell was overwritten')
+      assert.equal(manager.shopStats().rooms, 1)
+      visit(-85)
+    }
+    manager.reset()
+    // Inspect real stock, independent of which tenant kit supplied it.
+    // Prefer foliage when available. Check every surviving sample after
+    // a cut, an approach, eviction, a manager reset and mover replacement.
+    for (const category of ['florist', 'coffee']) {
+      place.id = category
+      place.category = category
+      place.x += 160
+      visit(-25)
+      const cells = []
+      for (let x = place.x * 10 - 31; x <= place.x * 10 + 31; x++) {
+        for (let y = 806; y <= 821; y++) for (let z = 3; z <= 8; z++) {
+          const kind = core.world_kind(x, y, z)
+          if (kind) cells.push([x, y, z, kind])
+        }
+      }
+      assert.ok(cells.length > 8, 'expected stock inside the ' + category)
+      const target = cells.find(c => (c[3] & 15) === 13) ?? cells[Math.floor(cells.length / 2)]
+      const [a, b, c] = target
+      commit(boxes(Int32Array.of(a, a + 1, b, b + 1, c, c + 1, 0), [a, b, c, a + 1, b + 1, c + 1]))
+      target[3] = 0
+      const verify = reader => {
+        for (const [x, y, z, kind] of cells) assert.equal(reader.world_kind(x, y, z), kind, category + ' stock moved')
+      }
+      visit(-4, true)
+      assert.equal(manager.isWalkInReady(place.id), category === 'coffee')
+      verify(core)
+      visit(-85)
+      manager.reset()
+      visit(-25)
+      verify(core)
+      const next = await loadCore()
+      for (const batch of replayEdits(world.done())) writeCoreEdits(next, batch.edit, batch.after, batch.editGroup, batch.walkInShell)
+      verify(next)
+      visit(-85)
+      manager.reset()
+    }
+  })
 })
 
 await check('#1443: the page and phone mover retire stocked shell groups together under index pressure', async () => {

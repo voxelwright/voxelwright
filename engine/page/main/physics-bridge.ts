@@ -478,10 +478,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
     get onerror() { return heed.error }, set onerror(f) { heed.error = f },
   }
-  if (manageTransient && shopWindows) world.onRetireWalkIns = groups => {
+  if (shopWindows) world.onRetireWalkIns = (groups, edits) => {
     const ids = Int32Array.from(groups.sort((a, b) => a - b))
     retireCoreEdits(getInner(), ids, ids.length)
     mover.postMessage({ retireEdits: ids, retireGroupCount: ids.length })
+    for (const { box } of edits) {
+      spoiled.push({ box })
+      getRubble()?.refresh(box)
+    }
+    markGiEditPending()
   }
   if (manageTransient) world.onRetireTransient = (groups, edits) => {
     const ids = groups.map(({ id }) => id).sort((a, b) => a - b)
@@ -582,7 +587,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
-    if (manageTransient && shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
+    if (shopWindows && edit.walkInShell) edit.walkInGroup ??= nextRetirementId++
     if (!adopted) world.edit(edit)
     trackLampEdit(edit)
     furniture.changed()

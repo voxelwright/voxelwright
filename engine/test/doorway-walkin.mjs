@@ -62,3 +62,61 @@ for (const [nx, nz] of [[1, 0], [0, 1], [-1, 0], [0, -1], [Math.SQRT1_2, Math.SQ
 }
 
 console.log('doorway walk-in: 26 checks ok')
+
+// A mixed wall can have room for a display, but not a seamless shop.
+// The actual interaction, automatic entry and exit must use the fitted
+// destination, even when the old directory point is outside cue range.
+{
+  const { createDeliveryEngine } = await import('../page/delivery.ts')
+  const pin = { n: 'Corner', c: 'cafe', t: '', s: 0, ...shop, w: 6 }
+  const payload = { shops: [pin], styles: [] }
+  const fit = { ...shop, doorX: 0, doorZ: 4.5, widthM: 2.9, sharedFront: true }
+  const walk = (z, route = false) => {
+    let cue, entered, gps, tab, rejected = route
+    const map = { setWaypoints(stops) { gps = stops.map(s => s.id) } }
+    const player = { x: 1.6, z, y: 0, yaw: 0, onFoot: true, driving: false }
+    const engine = createDeliveryEngine({
+      land: { ground_at: () => 0, feet_at: () => 0, world_kind: () => 4, top_at: () => 4 },
+      alive: { things: [], riding: null, struck: [], telemetry: { kmh: 0 }, where: () => null },
+      hud: { cue(_, at) { cue = at(); return { remove() {} } }, notice() {} },
+      pieces: { add: () => ({ destroy() {} }) },
+      phone: { setStatusChip() {} }, sound: () => null,
+      interiors: { active: false, enter(args) { this.active = true; entered = args } },
+      walkIn: { shopWindows: true, frame() {}, needsSeparateRoom: () => !route,
+        isDoorRejected: id => rejected && id === 'blocked', placementFor: id => rejected || id === 'unknown' ? undefined : fit },
+      places: () => payload, player: () => player, engaged: () => true, map: () => route ? map : null, street: () => null, hour: () => 12,
+    })
+    if (route) {
+      for (const [id, kind] of [['food', 'pickup'], ['goods', 'shop'], ['unknown', 'pickup']]) {
+        const store = { ...pin, id: id === 'unknown' ? id : 'blocked' }
+        engine.activeOrders.push({ id, store, status: 'accepted', dropoff: { x: 300, z: 0, curbVerified: true } })
+        engine.routeStops.push({ id, orderId: id, kind, x: 0, z: 0 }, { id: id + '-drop', orderId: id, kind: 'dropoff', x: 300, z: 0 })
+      }
+      engine.subscribe(() => { tab = engine.routeStops.map(s => s.id) })
+      engine.frame(0.05, 0)
+      assert.deepEqual(engine.routeStops.map(s => s.id), ['food-drop', 'goods-drop', 'unknown', 'unknown-drop'],
+        'a rejected entrance must leave the route without dropping unmeasured stops')
+      assert.deepEqual(gps, engine.routeStops.map(s => s.id), 'the map must lose the same rejected stops')
+      assert.deepEqual(tab, gps, 'the Route tab must refresh its indices after withdrawing a pickup')
+      rejected = false
+      engine.frame(0.05, 0.05)
+      assert.deepEqual(tab, ['food', 'food-drop', 'goods', 'goods-drop', 'unknown', 'unknown-drop'],
+        'the replacement survey restores a valid pickup before its dropoff')
+      assert.deepEqual(gps, tab, 'GPS and Route agree after restoring pickups')
+      assert.equal(engine.routeStops[0].z, fit.doorZ)
+      return
+    }
+    for (let i = 0; i < 12; i++) {
+      player.x = 1.6 - i * 0.1
+      engine.frame(0.05, 0.05 * i)
+    }
+    return { cue, entered }
+  }
+  const actual = walk(fit.doorZ)
+  assert.equal(actual.cue?.[2], fit.doorZ * 10, 'the entrance prompt stayed at the home')
+  assert.equal(actual.entered?.place.z, fit.doorZ, 'the shifted door did not open')
+  assert.equal(actual.entered?.returnPose.z, fit.doorZ, 'leaving returns to a different door')
+  assert.deepEqual(walk(0), { cue: undefined, entered: undefined }, 'walking to the home enters the shop')
+  walk(20, true)
+  console.log('mixed frontage: 4 entry and 6 routing checks ok')
+}

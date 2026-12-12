@@ -60,7 +60,7 @@ import type { Things } from '../things.ts'
 import type { Under } from '../under.ts'
 import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { Target as Aim, Wand } from '../wand.ts'
-import { wasmView, writeWorldEdit } from '../wasm.ts'
+import { supportsDisplayCuts, wasmView, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
@@ -352,6 +352,9 @@ export function createRecore(deps: Pick<ToolsApiDeps,
     const next = await open<Core>(url, { module: mod, signal })
     try {
       checkCurrent()
+      // The solo mover stays on its boot module. Never leave grouped
+      // shells resident on just the page when Studio rolls back the core.
+      if (world.onRetireWalkIns && !supportsDisplayCuts(next)) throw new Error('This core cannot retire streamed shop edits')
       applyMainBudget(next)
       if (stream) {
         // Only realm notifications retry. Reuse the unpublished core and follow

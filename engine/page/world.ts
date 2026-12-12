@@ -388,6 +388,18 @@ function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
 interface Maker { worker: Worker; busy: number; asked: Set<number>; askedAt: Map<number, number>; askedInfo: Map<number, { level: number; sx: number; sz: number }>; pillarIds: Set<number>; wasmBytes: number; retiring: boolean; lose: (failure?: MakerFailure, wait?: number) => void }
 
+// Even a small hit can be structural. Keep the whole support volume
+// until the mover classifies it. The wide pass snaps to 64-cell sectors
+// and can continue into higher storeys.
+function needsSupportCheck([x0, y0, z0, x1, y1, z1]: Edit['box'], hit: Edit) {
+  const [, x, y, z, radius] = hit.words
+  const wide = radius >= 12
+  const side = wide ? 192 : 80
+  const below = wide ? 128 : 48
+  return x - side < x1 && x + side > x0 && y - below < y1 && (wide || y + 176 > y0) &&
+    z - side < z1 && z + side > z0
+}
+
 /** Shared zero-run words buffer replacing pruned distant `Runs`/`Rows` edits on phone while preserving each tombstone's `box` so `world.swap([])` and `sun.spoil()` still invalidate every resident GPU sector and shadow tile (#544). */
 const PRUNED_WORDS = Int32Array.of(2, 0)
 const RETIRED_EDIT: Edit = { words: PRUNED_WORDS, box: [0, 0, 0, 0, 0, 0] }
@@ -442,13 +454,17 @@ export class World {
   private lastFineSeq = 0
   private retiredEdits = 0
   private editsBytes = 0
+  /** Live edit words, excluding the spatial index and GPU buffers. */
+  get editBytes(): number { return this.editsBytes }
+  /** Cumulative bytes written to the tree pool and top pointers, including ordinary terrain. */
+  uploadBytes = 0
   /** One retirement decision covers all drawing records for the group. */
   private transientEdits = new Map<TransientEditGroup, number[]>()
   private transientBytes = 0
   /** Borrow the bridge's unfinished crater edits until its solver cuts land.
    * A replacement mover needs the intersecting shell in the edit replay. */
   pendingDisplayHits: DisplayHits | null = null
-  onRetireWalkIns: ((groups: number[]) => void) | null = null
+  onRetireWalkIns: ((groups: number[], edits: readonly Edit[]) => void) | null = null
   onRetireTransient: ((groups: readonly TransientEditGroup[], edits: readonly Edit[]) => void) | null = null
   private editFocus: [number, number] | null = null
   private prunedEditFocus: [number, number] | null = null
@@ -1193,16 +1209,8 @@ export class World {
       if (tag !== 1 && tag !== 2) return false
       if (e.walkInShell && this.pendingDisplayHits?.size) {
         if (reserved.has(e)) return false
-        const [x0, y0, z0, x1, y1, z1] = e.box
         for (const hit of this.pendingDisplayHits.keys()) {
-          // Even a small hit may be structural. Retain the full support
-          // volume until the mover classifies it. The wide pass snaps
-          // to 64-cell sectors and can continue into higher storeys.
-          const [, x, y, z, radius] = hit.words
-          const wide = radius >= 12
-          const side = wide ? 192 : 80
-          const below = wide ? 128 : 48
-          if (x - side >= x1 || x + side <= x0 || y - below >= y1 || (!wide && y + 176 <= y0) || z - side >= z1 || z + side <= z0) continue
+          if (!needsSupportCheck(e.box, hit)) continue
           if (e.words.byteLength <= remaining) {
             reserved.add(e)
             remaining -= e.words.byteLength
@@ -1258,7 +1266,7 @@ export class World {
     // already-merged `ownedReachBytes` summaries do not reference retired raw `Int32Array`s and stay intact (#544).
     if (this.onRetireWalkIns) {
       const groups = pruned.flatMap(edit => edit.walkInGroup ? [edit.walkInGroup] : [])
-      if (groups.length) this.onRetireWalkIns(groups)
+      if (groups.length) this.onRetireWalkIns(groups, pruned.filter(e => e.walkInGroup))
     }
     const prunedSet = new Set(pruned)
     for (const level of this.levels) {
@@ -1547,6 +1555,13 @@ export class World {
     return reply.results[0]?.cover ?? []
   }
 
+  /** A snapshot has no active shop owners. The streamer rebuilds its
+   * generated rows on demand, around all restored cuts and player work.
+   * Live mover replacement still replays the complete grouped log. */
+  editsFromSnapshot(edits: readonly Edit[]): readonly Edit[] {
+    return this.onRetireWalkIns ? edits.filter(e => !e.walkInShell) : edits
+  }
+
   /** Everything done to the world so far, in order. */
   done(): readonly Edit[] { return this.edits }
   /** Monotonic edit sequence counter (never shrinks when retired transient edits compact, #544). */
@@ -1565,26 +1580,47 @@ export class World {
   }
   /** Rebuild a shell around surviving edits. Exclude later construction
    * and apply permanent damage by material without repeating a blast. */
-  recoverWalkIn(shell: Edit, firstSequence: number, covers?: number[]): Edit | null {
+  recoverWalkIn(shell: Edit, firstSequence: number, covers?: number[], keepLiveCuts = false): Edit | null {
     const [x0, y0, z0, x1, y1, z1] = shell.box
     const later: Edit[] = []
     const since = this.editsSince(firstSequence)
     for (let i = 0; i < since.length; i++) {
       const e = since[i]
-      if (e.transient) continue
+      if (e.transient && !keepLiveCuts) continue
       const b = e.box
       if (b[0] < x1 && b[3] > x0 && b[1] < y1 && b[4] > y0 && b[2] < z1 && b[5] > z0) {
         // A covering row can itself retire. Remember its stable sequence
         // even when no part of this shell survives the merge.
-        if (covers && (e.words[0] === 1 || e.words[0] === 2) && e.words[1] > 0)
+        // A phone solver cut can outlive a streamed bay. Mask just the
+        // removed cells until the group retires, never the settled rubble.
+        const before = later.length
+        for (const mask of ownershipMasks(e, !!e.transient)) later.push(mask)
+        if (covers && later.length > before && (e.transient || e.words[0] === 1 || e.words[0] === 2))
           covers.push(this.editSeqs[this.edits.length - since.length + i])
-        for (const mask of ownershipMasks(e)) later.push(mask)
       }
     }
     if (!later.length) return shell
     const recovered = this.options.merge([shell, ...later], 0, x0, x1, z0, z1)
     return recovered.words[1] === 0 ? null : recovered
   }
+  /** An old cut opens a bay only where later work has not replaced it.
+   * Usually there is no overlap. Otherwise compare the remaining shell
+   * with and without the cut using the same material-aware row merger. */
+  walkInCutSurvives(bay: Edit, edits: readonly Edit[], index: number): boolean {
+    const cut = edits[index], [x0, y0, z0, x1, y1, z1] = cut.box
+    const later: Edit[] = []
+    for (let n = index + 1; n < edits.length; n++) {
+      const e = edits[n], b = e.box
+      if (e.walkInShell || b[0] >= x1 || b[3] <= x0 || b[1] >= y1 || b[4] <= y0 || b[2] >= z1 || b[5] <= z0) continue
+      for (const mask of ownershipMasks(e, !!e.transient)) later.push(mask)
+    }
+    if (!later.length) return true
+    const keep = (masks: Edit[]) => this.options.merge([bay, ...masks], 0, x0, x1, z0, z1).words
+    const repaired = keep(later)
+    const damaged = keep([...ownershipMasks(cut, true), ...later])
+    return damaged.length !== repaired.length || damaged.some((word, i) => word !== repaired[i])
+  }
+
   /** A disjoint hit can finish first. Only protect repairs newer than
    * the edit position that produced this answer. DISPLAY_CUT boxes are
    * single rows, so the same ownership masks work in both directions. */
@@ -1601,16 +1637,52 @@ export class World {
 
   /** Whether the non-transient edit pushed at monotonic sequence `seq` still holds live cells (`words.length > 2`). */
   hasLiveEdit(seq: number): boolean {
-    if (seq <= 0 || seq > this.editSeq) return false
+    return (this.edits[this.editIndex(seq)]?.words.length ?? 0) > 2
+  }
+
+  private editIndex(seq: number): number {
+    if (seq <= 0 || seq > this.editSeq) return -1
     let lo = 0, hi = this.editSeqs.length - 1
     while (lo <= hi) {
       const mid = (lo + hi) >>> 1
       const v = this.editSeqs[mid]
-      if (v === seq) return (this.edits[mid]?.words.length ?? 0) > 2
+      if (v === seq) return mid
       if (v < seq) lo = mid + 1
       else hi = mid - 1
     }
-    return false
+    return -1
+  }
+
+  /** Release both parts together, after the mover has committed any
+   * outstanding support checks. Sequence numbers survive log compaction. */
+  retireWalkIns(seqs: readonly number[]): boolean {
+    if (!this.onRetireWalkIns) return false
+    const groups: number[] = [], edits: Edit[] = []
+    const indices = seqs.map(seq => this.editIndex(seq))
+    // Check both tiers before touching either. Work on other blocks
+    // must not pin every storefront along a drive.
+    if (this.pendingDisplayHits?.size) for (const at of indices) {
+      const edit = this.edits[at]
+      if (!edit?.walkInShell) continue
+      for (const hit of this.pendingDisplayHits.keys()) if (needsSupportCheck(edit.box, hit)) return false
+    }
+    for (const at of indices) {
+      const edit = this.edits[at]
+      if (!edit?.walkInShell || !edit.walkInGroup) continue
+      groups.push(edit.walkInGroup)
+      edits.push(edit)
+      this.editsBytes -= edit.words.byteLength
+      this.edits[at] = RETIRED_EDIT
+      this.retiredEdits++
+      // Drop even merged column summaries. The bounded shell cache may
+      // still own the original words, so don't transfer their buffer.
+      this.touch(edit, false, at)
+    }
+    if (edits.length) {
+      this.onRetireWalkIns(groups, edits)
+      this.compactRetiredEdits()
+    }
+    return true
   }
 
   private release(level: Level, slot: number) {
@@ -2482,6 +2554,7 @@ export class World {
       level.size[slot] = n
       level.state[slot] = READY
       this.device.queue.writeBuffer(this.poolBuffer, room * 4, answer.words, from, n)
+      this.uploadBytes += n * 4
       this.tookWords += n
       // The root says which is the highest leaf that holds anything (tree.rs).
       level.show(slot, room, (((answer.words[from + 2] >>> 24) & 15) + 1) * 4)
@@ -2519,6 +2592,7 @@ export class World {
         level.statsDirty = true
         this.roofs(level)
         this.device.queue.writeBuffer(this.topBuffer, level.index * this.stride * 4, level.top)
+        this.uploadBytes += level.top.byteLength
         this.grow(level)
         const w = level.whole, g = level.grid
         level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]

@@ -335,6 +335,17 @@ const device = (() => {
   assert.ok(neighborhood.built, 'built again once the shop is back')
   assert.equal(neighborhood.pushOutFoot((fitted.doorX + nx) * 10, cy + 1, (fitted.doorZ + nz) * 10, 3.5, scratch), null, 'an already-streamed produce stand moves clear of a newly fitted, shifted doorway')
   assert.ok(crate, 'room exists on the opposite side of the doorway')
+  fitted = { ...fitted, sharedFront: true, doorX: shop.x + 5, doorZ: shop.z - 2, nx: 0, nz: 1 }
+  neighborhood.entranceFitted(fitted)
+  frameAt(shop.x, shop.z)
+  const arrival = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
+  assert.ok(arrival && arrival.x === fitted.doorX * 10 && arrival.z > fitted.doorZ * 10 && arrival.yaw === 0,
+    'the arrival point faces the fitted shop instead of the residential entrance')
+  fitted = { ...fitted, sharedFront: false, streetFront: true, widthM: 4, doorLocalX: 2.9 }
+  neighborhood.entranceFitted(fitted)
+  frameAt(shop.x, shop.z)
+  const doorstep = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
+  assert.equal(doorstep?.x, fitted.doorX * 10, 'arrival must face the offset doorway, clear of the pane')
   fitted = undefined
   shop.w = 4.1
   neighborhood.reset()

@@ -613,6 +613,7 @@ await check('#1443: a stocked solo mover keeps its live shell across an incompat
     assert.equal(supportsDisplayCuts(old), false, 'old boot cores cannot enable stocked windows')
     const current = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
     assert.equal(supportsDisplayCuts({ ...current, bodies_display_progress: undefined }), false)
+    assert.equal(supportsDisplayCuts({ ...current, world_retire_edits: undefined }), false, 'boot requires grouped retirement')
     assert.equal(supportsDisplayCuts(current), true)
   } finally { w.restoreFetch() }
 })
@@ -1364,8 +1365,10 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     import { readFileSync } from 'node:fs'
     globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
     const bytes = readFileSync('./page/core.wasm')
+    const legacy = Buffer.from(bytes)
+    legacy.write('world_retire_other', legacy.indexOf('world_retire_edits'))
     globalThis.fetch = async url => String(url).includes('core.wasm')
-      ? new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      ? new Response(String(url).endsWith('v=4') ? legacy : bytes, { headers: { 'content-type': 'application/wasm' } })
       : new Response('', { status: 404 })
     const { createRecore } = await import('./page/main/tools-api.ts')
     const { compileCore, open, memory } = await import('./page/bay.ts')
@@ -1389,7 +1392,7 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
         edits.push({ ...box, transient: { id: 17 } })
         return true
       },
-      world: { options: { bricks: true }, done: () => edits, recore: (_, mod) => worlds.push(mod) },
+      world: { options: { bricks: true }, onRetireWalkIns() {}, done: () => edits, recore: (_, mod) => worlds.push(mod) },
       setRecoreState: (_, mod) => states.push(mod),
       getShadow: () => ({ postMessage(msg) {
         if (msg.module) shadows.push(msg.module)
@@ -1404,6 +1407,8 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     resume.resolve(true)
     const superseded = await first
     const rejected = await recore(url+3).then(() => false, e => /tiles/.test(e.message))
+    const incompatible = await recore(url+4).then(() => false, e => /retire/.test(e.message))
+    if (!incompatible) throw new Error('accepted a page core without group retirement')
     const winner = await compileCore(url+2)
     const agreed = [worlds, states, shadows].every(list => list.length === 1 && list[0] === winner)
     const placed = main.world_kind(10,2000,20)
