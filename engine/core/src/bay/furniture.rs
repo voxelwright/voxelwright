@@ -178,32 +178,34 @@ impl Pack {
     }
 }
 
-/// The things whose foot is in a box of columns (its high corner left out), each once. Tiles overlap at their edges:
-/// a foot is the finest pack's that holds it, as its cells are.
-pub fn standing(lo: [i32; 2], hi: [i32; 2]) -> Vec<Whole> {
-    PACKS.with_borrow(|packs| {
-        let mut found: Vec<Whole> = Vec::new();
-        for p in packs.iter().filter(|p| p.gstep <= 10) {
-            let mut feet: Vec<(u32, [i32; 8])> = Vec::new();
-            p.rods_in(lo, hi, |_, r| {
-                if r[0] >= lo[0] && r[0] < hi[0] && r[2] >= lo[1] && r[2] < hi[1] {
-                    if let Some(what) = post(r) {
-                        if !feet.iter().any(|(_, f)| f == r) {
-                            feet.push((what, *r));
-                        }
-                    }
-                }
-            });
-            for (what, r) in feet {
-                if !found.iter().any(|f| (f.at[0] - r[0]).abs() <= 2 && (f.at[2] - r[2]).abs() <= 2 && f.what == what)
-                    && super::pick(packs, r[0], r[2], 1).is_some_and(|q| std::ptr::eq(q, p))
-                {
-                    found.push(p.whole(what, r));
-                }
+/// The feet in a box of columns (its high corner left out), each once. Tiles overlap at their edges: a foot is the
+/// finest pack's that holds it, as its cells are.
+fn feet(packs: &[Pack], lo: [i32; 2], hi: [i32; 2]) -> Vec<(&Pack, u32, [i32; 8])> {
+    let mut found: Vec<(&Pack, u32, [i32; 8])> = Vec::new();
+    for p in packs.iter().filter(|p| p.gstep <= 10) {
+        p.rods_in(lo, hi, |_, r| {
+            if r[0] < lo[0] || r[0] >= hi[0] || r[2] < lo[1] || r[2] >= hi[1] {
+                return;
             }
-        }
-        found
-    })
+            let Some(what) = post(r) else { return };
+            if !found.iter().any(|(_, w, f)| (f[0] - r[0]).abs() <= 2 && (f[2] - r[2]).abs() <= 2 && *w == what)
+                && super::pick(packs, r[0], r[2], 1).is_some_and(|q| std::ptr::eq(q, p))
+            {
+                found.push((p, what, *r));
+            }
+        });
+    }
+    found
+}
+
+/// The things whose foot is in a box of columns (its high corner left out).
+pub fn standing(lo: [i32; 2], hi: [i32; 2]) -> Vec<Whole> {
+    PACKS.with_borrow(|packs| feet(packs, lo, hi).into_iter().map(|(p, what, r)| p.whole(what, r)).collect())
+}
+
+/// Their posts alone, with nothing gathered: the foot, how high it is and its radius in cells.
+pub fn posts(lo: [i32; 2], hi: [i32; 2]) -> Vec<([i32; 3], i32, f32)> {
+    PACKS.with_borrow(|packs| feet(packs, lo, hi).into_iter().map(|(_, _, r)| ([r[0], r[1], r[2]], r[4] - r[1], r[6] as f32 / 10.0)).collect())
 }
 
 /// Whether any thing has its foot in a box of columns: `standing` without building them.

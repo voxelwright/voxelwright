@@ -1034,6 +1034,7 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
+            self.held_off(i, &mut found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());
             }

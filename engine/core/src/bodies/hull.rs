@@ -485,6 +485,60 @@ pub(super) fn meet_post(veh: &Body, hull: &Hull, post: &Body, veh_is_first: bool
     }
 }
 
+/// Collides a vehicle's solid `Hull` against a post that stands (a lamp, a sign or a pole of the street), `foot` its foot
+/// counted as the vehicle's middle is. A vehicle's points are some cells apart and a post is three across: it went
+/// between them, through the bumper, and stood in the bonnet of the car it had stopped. Met low and high on the
+/// vehicle, so that it does not pitch, and by one way for both: the face the post is least far in by. Contacts as the
+/// world's, the second place unused.
+pub(super) fn meet_standing(veh: &Body, hull: &Hull, foot: V, high: f32, thick: f32, found: &mut Vec<(V, V, V, f32)>) {
+    let up = back(veh.rot, [0.0, 1.0, 0.0]);
+    let on_end = (0..3).max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs())).unwrap();
+    // The post where it passes the middle of the vehicle's box, and how far it runs through it each way.
+    let mid = turn(veh.rot, hull.mid);
+    let at = [foot[0] - veh.pos[0], mid[1], foot[2] - veh.pos[2]];
+    let run = hull.half[on_end] / up[on_end].abs();
+    let mut within: Vec<(V, [f32; 6])> = Vec::with_capacity(2);
+    for share in [-0.6f32, 0.6] {
+        let y = veh.pos[1] + at[1] + share * run - foot[1];
+        if y < 0.0 || y > high {
+            continue;
+        }
+        let from = [at[0], at[1] + share * run, at[2]];
+        let p = back(veh.rot, from);
+        // How far each face is from the side of the post that is deepest behind it; none where that is clear of it.
+        let mut out = [f32::MAX; 6];
+        for (k, far) in out.iter_mut().enumerate().filter(|(k, _)| k / 2 != on_end) {
+            let mut way = [0.0f32; 3];
+            way[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
+            let deep = add(p, scale(way, -thick));
+            if !hull.holds(veh, deep) {
+                continue;
+            }
+            let most = 2.0 * hull.half[k / 2] + 1.0;
+            let (mut inner, mut outer) = (0.0f32, 1.0f32);
+            while outer < most && hull.holds(veh, add(deep, scale(way, outer))) {
+                (inner, outer) = (outer, outer + 1.0);
+            }
+            for _ in 0..5 {
+                let half = (inner + outer) * 0.5;
+                if hull.holds(veh, add(deep, scale(way, half))) { inner = half } else { outer = half }
+            }
+            *far = outer;
+        }
+        within.push((from, out));
+    }
+    // The way both leave by: the least of the deeper of the two, where both are in by it.
+    let of = |k: usize| within.iter().map(|(_, out)| out[k]).filter(|&d| d < f32::MAX).fold(0.0f32, f32::max);
+    let Some((k, _)) = (0..6).map(|k| (k, of(k))).filter(|&(_, d)| d > 0.0).min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
+    let mut way = [0.0f32; 3];
+    way[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
+    let n = turn(veh.rot, way);
+    let n = unit([-n[0], 0.0, -n[2]]);
+    for (from, out) in within.into_iter().filter(|(_, out)| out[k] < f32::MAX) {
+        found.push((from, [0.0; 3], n, out[k]));
+    }
+}
+
 /// How far a pair so far into each other is eased apart this step.
 pub(super) fn ease(deep: f32) -> f32 {
     ((deep - 0.05) * EASED).clamp(0.0, EASE)

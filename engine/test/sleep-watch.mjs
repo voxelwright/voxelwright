@@ -123,6 +123,15 @@ const moverLooks = async (seconds, bodies) => {
   return { whole: (asked.get('bodies_asleep_unsupported') ?? 0) - whole, some: (asked.get('bodies_asleep_unsupported_some') ?? 0) - some }
 }
 const atRest = await moverLooks(10, 0), moving = await moverLooks(2, 3), cameToRest = await moverLooks(3, 0)
+// An edit told on its own, to a world it leaves at rest and to one it leaves something to do in.
+const toldOf = async (bodies) => {
+  awake = bodies
+  const n = posted.length
+  step({ data: { edit: new Int32Array([1, 1, 0, 1, 0, 0, 0]), after: 0, age: 1 } })
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0))
+  return posted.slice(n)
+}
+const quietEdit = await toldOf(0), busyEdit = await toldOf(1)
 performance.now = realNow
 globalThis.fetch = realFetch
 WebAssembly.instantiateStreaming = realInstantiate
@@ -137,6 +146,11 @@ check('the mover asks the whole once as things come to rest, and bounded looks w
   assert.equal(moving.whole, 0, `the whole asked ${moving.whole} times while things moved`)
   assert.ok(moving.some >= 2 * 1000 / LOOK_EVERY_MS - 1 && moving.some <= 2 * 1000 / LOOK_EVERY_MS + 1, `${moving.some} bounded looks in two seconds of moving`)
   assert.equal(cameToRest.whole, 1, `the whole asked ${cameToRest.whole} times as they came to rest`)
+})
+
+check('an edit that leaves the solver something to do is answered, so that a page at rest steps it; another is not', () => {
+  assert.equal(quietEdit.length, 0)
+  assert.deepEqual(busyEdit.map((a) => [a.bodies, a.released, a.step, a.failed]), [[1, false, undefined, undefined]])
 })
 
 console.log('sleep-watch: all ok')
