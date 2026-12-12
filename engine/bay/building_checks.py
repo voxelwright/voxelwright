@@ -58,7 +58,7 @@ def geometry(lots, shops):
     # height from the exposed base to isolate the remaining plain wall.
     bases = [max(0, r["base"] - min(r["a"], r["b"]) - r["stone"])/10 for r in steep]
     large = [r for r in lots if r["length"] >= 80 and r["top"]-r["base"] >= 60]
-    blank = sum(not r["openings"] for r in large)
+    blank = sum(not r["hasOpening"] for r in large)
     roof_m = sum(r["length"] for r in lots)/10
     caps = sum(r["cornice"] > 0 for r in lots)
     pairs = [(shops[i], shops[j]) for i, j in neighbours([

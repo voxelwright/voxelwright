@@ -19,7 +19,7 @@ class BuildingJudge(unittest.TestCase):
     def setUp(self):
         self.lots = [dict(x=100*i, u=100*i+100, z=0, w=0, length=100, nx=0, nz=-1,
                           storey=30, module=24, cornice=7, colours=1, residential=True,
-                          a=10, b=20, base=25, stone=0, top=130, raised=False, openings=0)
+                          a=10, b=20, base=25, stone=0, top=130, raised=False, hasOpening=False)
                      for i in range(4)]
         self.shops = [dict(x=10*i, z=0, nx=0, nz=-1, width=10, category=i, room=None)
                       for i in range(4)]
@@ -32,7 +32,7 @@ class BuildingJudge(unittest.TestCase):
         self.assertEqual(before["Rooflines"]["blankShare"], 1)
         self.assertEqual(before["Entrances"]["share"], 0)
         for i, r in enumerate(self.lots):
-            r.update(top=130+10*i, stone=15, openings=3, raised=True)
+            r.update(top=130+10*i, stone=15, hasOpening=True, raised=True)
         self.lots[1]["colours"] = 2
         self.lots[2]["cornice"] = 0
         self.lots[0]["b"] = 15  # Exactly five percent is excluded.
@@ -133,7 +133,8 @@ class BuildingJudge(unittest.TestCase):
             self.assertEqual(poses[name]["street"][3:], [row["yaw"], 0])
         with TemporaryDirectory() as tmp:
             p = Path(tmp)
-            self.assertEqual(photographs(rows, p, p, p/"out"), [r["place"] for r in rows])
+            self.assertEqual(photographs(rows, p, p, p/"out"),
+                             {r["place"]: "Survey archive missing" for r in rows})
 
     def test_serial_capture(self):
         rows = json.loads((HERE / "neighbourhoods.json").read_text())
@@ -143,13 +144,16 @@ class BuildingJudge(unittest.TestCase):
 
             code = out / "code"
             code.mkdir()
-            (out / "sf").mkdir()
-            (out / "sf/index.html").write_text("page")
-            (out / "bay").mkdir()
-            (out / "bay/places.json").write_text("{}")
+            dist = out / "dist"
+            (dist / "sf").mkdir(parents=True)
+            (dist / "sf/index.html").write_text("page")
+            (dist / "bay").mkdir()
+            (dist / "bay/places.json").write_text("{}")
+            marks = dist / "bay/marks.bin"
+            marks.write_bytes(b"before")
             core = code / "core.wasm"
             core.write_bytes(b"before")
-            source = dict(commit="a", snapshot=source_digest(code, out), release="pinned")
+            source = dict(commit="a", snapshot=source_digest(code, dist), release="pinned")
 
             def run(args, check):
                 self.assertTrue(check)
@@ -159,16 +163,18 @@ class BuildingJudge(unittest.TestCase):
                 (out / "summary.json").write_text(json.dumps(dict(**source, query="")))
 
             with patch("building_judge.subprocess.run", side_effect=run):
-                capture(out, out, out/"poses.json", rows, code, source)
+                capture(out, dist, out/"poses.json", rows, code, source)
             self.assertEqual(seen, list(ANCHORS) + [r["place"] for r in rows])
 
             def changed(args, check):
                 run(args, check)
-                core.write_bytes(b"after")
+                asset.write_bytes(b"after")
 
-            with patch("building_judge.subprocess.run", side_effect=changed):
-                with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
-                    capture(out, out, out/"poses.json", rows, code, source)
+            for asset in (core, marks):
+                with patch("building_judge.subprocess.run", side_effect=changed):
+                    with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
+                        capture(out, dist, out/"poses.json", rows, code, source)
+                asset.write_bytes(b"before")
 
     def test_project_again_from_private_copy(self):
         row = json.loads((HERE / "neighbourhoods.json").read_text())[0]
@@ -193,7 +199,7 @@ class BuildingJudge(unittest.TestCase):
             with patch("building_judge.external_photo", side_effect=fetch), patch(
                     "building_judge.reference", return_value=(x, z)) as project:
                 moved = dict(row, yaw=row["yaw"] + 10)
-                self.assertEqual(photographs([moved], p, p, p/"out"), [])
+                self.assertEqual(photographs([moved], p, p, p/"out"), {})
                 project.assert_called_once_with(p, p/"out", name, row["square"], image, moved["yaw"], None)
             self.assertEqual(jpg.read_bytes(), b"original")
 
@@ -204,13 +210,17 @@ class BuildingJudge(unittest.TestCase):
             p = Path(tmp)
             with zipfile.ZipFile(p / (row["square"] + ".zip"), "w"):
                 pass
+            with patch("neighbourhood_panel.BAY", p), patch("building_judge.BAY", p):
+                self.assertEqual(photographs([row], p, p, p/"no-token"),
+                                 {row["place"]: "Mapillary token missing"})
             (p / "keys").mkdir()
             (p / "keys/mapillary.token").write_text("synthetic")
             for code in (404, 401, 500):
                 error = HTTPError("https://example.invalid", code, "test", {}, None)
                 with patch("neighbourhood_panel.BAY", p), patch("urllib.request.urlopen", side_effect=error):
                     if code == 404:
-                        self.assertEqual(photographs([row], p, p, p/"out"), [row["place"]])
+                        self.assertEqual(photographs([row], p, p, p/"out"),
+                                         {row["place"]: "Panorama unavailable (HTTP 404)"})
                     else:
                         with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
                             photographs([row], p, p, p/str(code))

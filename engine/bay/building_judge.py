@@ -3,13 +3,14 @@ r"""Private SF checkpoint. Run from the repo with the bay Python environment.
 python engine/bay/building_judge.py --refs one.webp two.webp three.png \
     --dist engine/dist-sf --out ~/.cache/sf-judge/checkpoint-1
 
-Use a fresh output directory and the current SF publication. Uses the recognition
+Use a fresh output directory with enough space for a temporary copy of --dist.
+Use the current SF publication. The judge reads the recognition
 panel's private input archives and raw photos under --panel/photos. Place-only
 JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sheet
 and measurements if any panel photos are missing. Keep the whole directory local.
 """
 import argparse
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 import shutil
@@ -20,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from building_checks import geometry, pixels
 from building_evidence import coverage
-from neighbourhood_panel import CITY, PANEL, external_photo
+from neighbourhood_panel import BAY, CITY, PANEL, external_photo
 from recognition import reference
 
 HERE = Path(__file__).resolve().parent
@@ -66,7 +67,7 @@ def cameras(rows):
 def photographs(rows, inputs, panel, out):
     """Project the selected panorama every time. A place-only JPEG has no yaw provenance."""
     out.mkdir()
-    missing = []
+    missing = {}
     for row in rows:
         name, image = row["place"], row["image"]
         # Seed a run-local cache from the panel's raw, ID-keyed source. The
@@ -79,15 +80,20 @@ def photographs(rows, inputs, panel, out):
                 shutil.copyfile(src, cache / name / file)
         try:
             source = external_photo(inputs, cache, row)
-        except FileNotFoundError:
-            missing.append(name)
+        except FileNotFoundError as exc:
+            if exc.filename == str(BAY / "keys/mapillary.token"):
+                missing[name] = "Mapillary token missing"
+            elif exc.filename == str(inputs / (row["square"] + ".zip")):
+                missing[name] = "Survey archive missing"
+            else:
+                raise
             continue
         except RuntimeError as exc:
             # frontage.fetch deliberately strips the URL and exposes only
             # the HTTP status. Never swallow auth or transport errors.
             if str(exc) != "HTTP 404":
                 raise
-            missing.append(name)
+            missing[name] = "Panorama unavailable (HTTP 404)"
             continue
         x, z = reference(inputs, out, name, row["square"], image, row["yaw"], source)
         u, _, v = EYES[image]
@@ -127,11 +133,11 @@ def sheet(out, refs, rows, report):
         label(14+(i//5)*850, 54+(i%5)*26, f"{i+1:02}    {line}")
     label(12, 192, "Private comparisons    /    Street photos by Mapillary contributors, CC BY-SA 4.0    /    Image IDs below", "#8ac8df")
 
-    def tile(r, col, title, path):
+    def tile(r, col, title, path, error=None):
         x, y = gap+col*(w+gap), header+r*(h+40)
         label(x, y, title, "#8ac8df" if col % 2 == 0 else "#ebf0f5")
-        if path is None:
-            label(x+18, y+h//2, "Missing street photograph", "#f5be71")
+        if error:
+            label(x+18, y+h//2, error, "#f5be71")
             return
         with Image.open(path) as img:
             im = ImageOps.contain(img.convert("RGB"), (w, h), Image.Resampling.LANCZOS)
@@ -145,7 +151,7 @@ def sheet(out, refs, rows, report):
         name = row["place"]
         r, col = len(ANCHORS)+i//2, 2*(i%2)
         tile(r, col, f'{name}    /    {row["yaw"]} degrees', out / (name+".png"))
-        tile(r, col+1, row["image"], None if name in missing else out / "photos" / (name+".jpg"))
+        tile(r, col+1, row["image"], out / "photos" / (name+".jpg"), report["photoErrors"].get(name))
     canvas.save(out / "sheet.jpg", quality=94, subsampling=0)
 
 
@@ -157,14 +163,14 @@ def private_paths(dist, out, panel, inputs, refs):
 
 
 def source_digest(code, dist):
-    """Identify the copied overlay, including uncommitted TS and the compiled core."""
+    """Bind the overlay and the complete private build, including generated road paint."""
     digest = sha256()
-    for root, paths in ((code, sorted(code.rglob("*"))),
-                        (dist, [dist / "sf/index.html", dist / "bay/places.json"])):
-        for file in paths:
-            if file.is_file() and "node_modules" not in file.relative_to(root).parts:
-                digest.update(file.relative_to(root).as_posix().encode() + b"\0")
-                digest.update(sha256(file.read_bytes()).digest())
+    for label, root in (("engine", code), ("dist", dist)):
+        for file in sorted(root.rglob("*")):
+            if file.is_file():
+                digest.update((label + "/" + file.relative_to(root).as_posix()).encode() + b"\0")
+                with file.open("rb") as stream:
+                    digest.update(file_digest(stream, "sha256").digest())
     return digest.hexdigest()
 
 
@@ -211,7 +217,8 @@ def report_run(out, dist, pointer, refs, rows, data, missing):
     state = json.loads((out / "columbus.json").read_text())
     report = dict(commit=state["commit"], query=state["query"], release=pointer["release"],
                   snapshot=state["snapshot"], roadEyes=ROAD_EYES,
-                  checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]), missingPhotos=missing)
+                  checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]),
+                  missingPhotos=list(missing), photoErrors=missing)
     if (pointer != json.loads((dist / "sf/current.json").read_text()) or
             sha256((dist / "sf" / pointer["manifest"]).read_bytes()).hexdigest() != pointer["release"]):
         raise ValueError("SF publication changed during capture")
@@ -242,16 +249,21 @@ def main():
     poses.write_text(json.dumps(cameras(rows), indent=2))
     missing = photographs(rows, args.inputs, args.panel, out / "photos")
     with TemporaryDirectory(dir=out) as tmp:
-        code = Path(tmp)
+        code = Path(tmp) / "engine"
+        # Dereference links as well. The page, analysis and evidence reader
+        # must all use identical bytes even if the original build changes.
+        dist = shutil.copytree(dist, Path(tmp) / "dist")
         source = snapshot(code, dist, pointer)
         manifest = dist / "sf" / pointer["manifest"]
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
             raise ValueError("SF manifest differs from the pinned release")
         data = json.loads(subprocess.check_output(["node", code / "bay/building_faces.mjs", dist, poses, manifest]))
         capture(out, dist, poses, rows, code, source)
-    report_run(out, dist, pointer, args.refs, rows, data, missing)
+        report_run(out, dist, pointer, args.refs, rows, data, missing)
     if missing:
-        parser.error("Incomplete comparisons. Missing photos for " + ", ".join(missing))
+        reasons = [reason + " for " + ", ".join(k for k, v in missing.items() if v == reason)
+                   for reason in sorted(set(missing.values()))]
+        parser.error("Incomplete comparisons. " + ". ".join(reasons))
 
 
 if __name__ == "__main__":

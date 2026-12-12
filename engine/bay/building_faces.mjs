@@ -9,24 +9,78 @@ import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { palette } from '../page/palette.ts'
 import { buildingCameras } from '../test/style-c-anchors.mjs'
 
+const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+
 // Painted party walls (20) are blank even when decorated.
 const opening = form => [0, 10, 11, 17, 25].includes(form)
 if (process.argv[2] === '--self-check') {
   assert.deepEqual([0, 10, 11, 13, 17, 19, 20, 24, 25].filter(opening), [0, 10, 11, 17, 25])
-  console.log('building_faces --self-check: ok (9 forms)')
+  checkGround()
+  const wall = { x: 0, z: 0, length: 100, base: 0, top: 300 }
+  assert.equal(hasGlass({ world_kind: (x, y, z) => z > 0 ? 11 : 9 }, wall, 1, 0, 1), false)
+  assert.equal(hasGlass({ world_kind: (x, y, z) => z < 2 ? 0 : y > 270 && x > 80 ? 27 : 9 }, wall, 1, 0, 1), true)
+  console.log('building_faces --self-check: ok (9 forms, surveyed ground, tall and solid walls)')
   process.exit(0)
 }
 
 const [dist, poses, manifest] = process.argv.slice(2)
 const json = file => JSON.parse(readFileSync(file))
 const level = json(manifest).levels.find(l => l.level === 0)
-const wasm = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
+const surveys = [
+  ['bay_marks', 'marks-squares.bin'], ['bay_kerbs', 'kerbs.bin'], ['bay_bridges', 'bridges.bin'],
+].map(([method, file]) => [method, readFileSync(join(dist, 'bay', file))])
 const lots = new Map()
 
-function load(core, bytes) {
+function load(core, bytes, method = 'bay_load') {
   const ptr = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
-  if (core.bay_load() < 0) throw Error('Cannot load street tile')
+  if (core[method]() < 0) throw Error('Cannot load ' + method)
+}
+
+function analysisCore(overlays) {
+  const core = new WebAssembly.Instance(wasm, {}).exports
+  core.bay_begin()
+  core.bay_style(1)
+  for (const [method, bytes] of overlays) load(core, bytes, method)
+  return core
+}
+
+function checkGround() {
+  // Same 1.4 m road mound as level_street_mounds_cook_and_raw_respect_bridge_guard.
+  const gw = 65, tw = 128, raw = Buffer.alloc(64 + 2*gw*gw + 4*tw*tw)
+  new Int32Array(raw.buffer, 0, 16).set([0x31594142, 0, 0, 640, 10, gw, 0, 0, 5, tw])
+  const ground = new Int16Array(raw.buffer, 64, gw*gw).fill(200)
+  for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) {
+    ground[(50+j)*gw+50+i] += Math.round(14*Math.exp(-(i*i+j*j)/4))
+  }
+  new Int16Array(raw.buffer, 64 + 2*gw*gw, tw*tw).fill(-32768)
+  raw.fill(8, raw.length - tw*tw)
+  const grade = overlays => {
+    const core = analysisCore(overlays)
+    load(core, raw)
+    const ptr = core.bay_street_probe(500, 500)
+    return new Int32Array(core.memory.buffer, ptr, 8)[2]
+  }
+  const emptySurvey = new Uint8Array(new Int32Array([0x47445242, 1, 0, 0, 0]).buffer)
+  assert.ok(grade([]) >= 211)
+  assert.ok(grade([['bay_bridges', emptySurvey]]) <= 202)
+}
+
+// Tall buildings can have voxel windows without fitted joinery. Sample
+// across the wall thickness using the game's material query (glass = 11).
+function hasGlass(core, row, dx, dz, sign) {
+  for (let along = 9; along < row.length-8; along += 3) {
+    for (let y = row.base+5; y < row.top-2; y += 3) {
+      for (let depth = 8; depth >= -8; depth--) {
+        const x = Math.floor(row.x + along*dx + depth*dz*sign)
+        const z = Math.floor(row.z + along*dz - depth*dx*sign)
+        const material = core.world_kind(x, y, z) & 15
+        if (material === 11) return true
+        if (material) break // Ignore glass hidden by an opaque wall.
+      }
+    }
+  }
+  return false
 }
 
 function buildings(core, raw, ox, oz) {
@@ -62,9 +116,7 @@ function buildings(core, raw, ox, oz) {
 
 function sample({ at: [x, , z], name }, road) {
   const ox = Math.round(x*10), oz = Math.round(z*10)
-  const core = new WebAssembly.Instance(wasm, {}).exports
-  core.bay_begin()
-  core.bay_style(1)
+  const core = analysisCore(surveys)
   const rows = []
   for (let i = Math.floor((ox-720)/level.size); i <= Math.floor((ox+720)/level.size); i++) {
     for (let j = Math.floor((oz-720)/level.size); j <= Math.floor((oz+720)/level.size); j++) {
@@ -99,20 +151,21 @@ function sample({ at: [x, , z], name }, road) {
     const sign = probe(Math.floor(mx+3*dz), Math.floor(mz-3*dx))[3] === 1 ? -1 : 1
     const ptr = core.bay_street_faces_local(mx, mz)
     const runs = new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS)
-    let cornice = 0, raised = false, openings = 0, stone = 0
+    let cornice = 0, raised = false, hasOpening = false, stone = 0
     for (let i = 0; i < runs.length; i += RUN_FLOATS) {
       const rx = runs[i] + mx - x, rz = runs[i+RUN.z] + mz - z
       const along = rx*dx + rz*dz
       if (Math.abs(runs[i+RUN.nx]*dz - runs[i+RUN.nz]*dx) < 0.95) continue
       if (along < 0 || along > length || Math.abs(rx*dz - rz*dx) > 13) continue
       const form = runs[i+RUN.form]
-      if (opening(form)) openings++
+      if (opening(form)) hasOpening = true
       if (runs[i+RUN.seed] !== row.seed) continue
       if (form === 13) cornice = runs[i+RUN.height]
       if (form === 17 && runs[i+RUN.canopy] > 0) raised = true
       if (form === 24) stone = Math.max(stone, runs[i+RUN.ground] + runs[i+RUN.height] - Math.min(a,b))
     }
-    lots.set(id, { ...row, nx: sign*dz, nz: -sign*dx, a, b, cornice, raised, openings, stone })
+    hasOpening ||= hasGlass(core, row, dx, dz, sign)
+    lots.set(id, { ...row, nx: sign*dz, nz: -sign*dx, a, b, cornice, raised, hasOpening, stone })
   }
 }
 
