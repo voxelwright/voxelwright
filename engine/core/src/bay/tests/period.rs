@@ -529,3 +529,26 @@ fn a_mismatched_grade_cannot_remove_a_known_garage_face() {
         assert_eq!(material(kind_single(332, 154, 201)), WOOD);
     }
 }
+
+#[test]
+fn coping_stops_at_unpaired_ends_even_when_the_roof_steps_behind_them() {
+    let mut raw = block(true, 2);
+    // A taller roof behind one end blocks some, but not all, radial
+    // samples beyond the vertex. Those samples used to leave loose caps.
+    let top = 64 + 65 * 65 * 2;
+    for x in [43, 47] {
+        let at = top + 2 * (128 * 41 + x);
+        raw[at..at + 2].copy_from_slice(&280i16.to_le_bytes());
+    }
+    for cooked in [false, true] {
+        install(sff1(raw.clone(), &[row(1912, 1)]), cooked);
+        for x in [195, 196, 403, 404] {
+            for y in 260..=261 {
+                assert_eq!(kind_single(x, y, 199), 0, "loose return at {x},{y}");
+            }
+        }
+        for x in [200, 201, 398, 399] {
+            assert_ne!(kind_single(x, 260, 195), 0, "missing wall cap at {x}");
+        }
+    }
+}
