@@ -593,9 +593,9 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   /** The street's lamps, signs and poles in their true shapes (#1450): the makers leave their cells out, so this opens with the world. */
   const ensureFurniture = (): Promise<void> => {
     if (!BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
-    return (furnitureOpening ??= import('../street-furniture-view.ts')
-      .then(({ createFurnitureView }) => createFurnitureView(device, gpu.sceneFormat, furniture, { phone }))
-      .then(setFurnitureView, (e: unknown) => { console.error('street furniture failed to open:', e) })
+    return (furnitureOpening ??= Promise.all([import('../street-furniture-view.ts'), import('../street-sparks.ts')])
+      .then(([{ createFurnitureView }, { createSparksView }]) => Promise.all([createFurnitureView(device, gpu.sceneFormat, furniture, { phone }), createSparksView(device, gpu.sceneFormat, furniture).catch((e: unknown) => { console.error('street sparks failed to open:', e); return null })]))
+      .then(([view, sparks]) => setFurnitureView(view, sparks), (e: unknown) => { console.error('street furniture failed to open:', e) })
       .finally(() => { furnitureOpening = null }))
   }
 

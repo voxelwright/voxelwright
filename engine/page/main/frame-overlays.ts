@@ -1,7 +1,7 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
 import { huskStreet } from '../husk-car.ts'
-import { furnitureView } from '../street-furniture.ts'
+import { furnitureView, sparksView } from '../street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
 import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
 import type { CarPlay } from '../carplay.ts'
@@ -1304,6 +1304,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // The street's lamps, stop signs and poles (#1450), lit as the pieces are.
       const furnishing = furnitureView()
       const drawFurniture = Boolean(furnishing && !indoors && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
+      const sparkling = sparksView(), drawSparks = Boolean(sparkling && drawFurniture && !off.has('sparks') && sparkling.prepare(to, v, march.day, overlayTemporal))
       // Analytic overhead catenary wires (#836): thin screen-space AA ribbons in linear HDR before froxel fog & TAA.
       let drawWires = false
       if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
@@ -1374,6 +1375,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
         const tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)
+        if (drawSparks) sparkling?.record(tail)
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.

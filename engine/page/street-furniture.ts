@@ -9,8 +9,8 @@
 import { LAMP_FOOT, LAMP_LIGHT } from './street-furniture-mesh.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
 import type { Piece } from './pieces.ts'
-import type { SparkOptions } from './crumbs.ts'
 import type { FurnitureView } from './street-furniture-view.ts'
+import type { SparksView } from './street-sparks.ts'
 
 type V3 = [number, number, number]
 type Quat = [number, number, number, number]
@@ -57,19 +57,32 @@ export interface Fallen {
 /** What the solver says as a thing falls (told.ts `felled`). */
 export interface Felled { id: number; what: number; at: V3; toward: [number, number]; how: number }
 
-/** A place that arcs: the pops of it, worked out when it starts. */
+/** A place that arcs: the pops of it, worked out when it starts, and how bright it is now. */
 interface Arc {
+  readonly thing: Thing
   readonly on: () => V3
+  /** Where the bolt jumps to while the `n`th pop burns. */
+  readonly to: (n: number) => V3
   readonly away: V3
   readonly from: number
   readonly pops: readonly { at: number; size: number; sparks: number }[]
   readonly colour: V3
   next: number
   glow: number
-  readonly falls: boolean
+  /** The light of the sparks that are still in the air. */
+  ember: number
 }
-
-export interface Sparkler { spark(at: V3, count?: number, options?: SparkOptions): void }
+/** One pop of an arc, for street-sparks.ts: where and when (this clock), which way it throws, how strong, and the ground it bounces on (height, and its slope along x and z). */
+export interface Pop {
+  readonly on: V3
+  readonly away: V3
+  readonly born: number
+  readonly size: number
+  readonly sparks: number
+  readonly seed: number
+  readonly ground: V3
+  readonly colour: V3
+}
 /** What each moment of it sounds like, for whoever makes sounds. */
 export type Crackle = (at: V3, size: number, kind: 'arc' | 'glass') => void
 
@@ -93,6 +106,10 @@ const keyOf = (x: number, z: number) => `${x},${z}`
 const ARC_BLUE: V3 = [0.5, 0.78, 1.0], ARC_GREEN: V3 = [0.42, 1.0, 0.82]
 /** How far off a fallen thing still arcs and is lit for (cells). */
 const SEEN = 1800
+/** Seconds a pop's own flash takes to go, and the light of what it threw. */
+const FLASH = 0.075, EMBER = 0.5
+/** Seconds after which a pop's last spark is out (street-sparks.ts). */
+const OUT = 2.1
 /** How many tiles' things are kept, the last told longest. */
 const TILES = 400
 
@@ -100,7 +117,7 @@ export function createFurniture() {
   const tiles = new Map<string, Thing[]>()
   const placed = new Map<string, Thing>()
   const fallen = new Map<number, Fallen>()
-  let arcs: Arc[] = []
+  let arcs: Arc[] = [], pops: Pop[] = []
   let clock = 0, revision = 0, checkAt = Infinity
   const lampScratch: number[] = []
 
@@ -124,20 +141,20 @@ export function createFurniture() {
   /** Where a point of its own frame is now. */
   const at = (f: Fallen, p: V3): V3 => { const foot = footOf(f), o = rotate(turnOf(f), p); return [foot[0] + o[0], foot[1] + o[1], foot[2] + o[2]] }
 
-  const arc = (from: number, on: () => V3, away: V3, seed: Thing, k: number, o: { lasts: number; colour: V3; big: number; falls?: boolean }) => {
-    const pops: { at: number; size: number; sparks: number }[] = [{ at: 0, size: 1, sparks: Math.round(54 * o.big) }]
+  const arc = (from: number, thing: Thing, k: number, on: () => V3, to: (n: number) => V3, away: V3, o: { lasts: number; colour: V3; big: number }) => {
+    const list: { at: number; size: number; sparks: number }[] = [{ at: 0, size: 1, sparks: Math.round(120 * o.big) }]
     // A spit of small ones, and a bright one no oftener than two or three a second: more is a strobe.
     let t = 0.09, loud = 0
     for (let i = 0; t < o.lasts && i < 64; i++) {
-      const r = hash(seed.x, seed.z, k * 100 + i * 2), q = hash(seed.x, seed.z, k * 100 + i * 2 + 1), left = 1 - t / o.lasts
-      const bright = t - loud > 0.42 && r < 0.2 + 0.45 * left
+      const r = hash(thing.x, thing.z, k * 100 + i * 2), q = hash(thing.x, thing.z, k * 100 + i * 2 + 1), left = 1 - t / o.lasts
+      const bright = t - loud > 0.42 && r < 0.3 + 0.45 * left
       if (bright) loud = t
-      const size = (bright ? 0.55 + 0.4 * q : 0.1 + 0.14 * q) * (0.45 + 0.55 * left)
-      pops.push({ at: t, size, sparks: Math.round((bright ? 24 + 18 * q : 3 + 5 * q) * o.big * (0.5 + 0.5 * left)) })
+      const size = (bright ? 0.6 + 0.4 * q : 0.14 + 0.16 * q) * (0.5 + 0.5 * left)
+      list.push({ at: t, size, sparks: Math.round((bright ? 60 + 50 * q : 6 + 10 * q) * o.big * (0.5 + 0.5 * left)) })
       t += (0.05 + 0.17 * r) * (1 + 1.6 * (1 - left)) + (q > 0.86 ? 0.3 : 0)
     }
-    arcs.push({ on, away, from, pops, colour: o.colour, next: 0, glow: 0, falls: !!o.falls })
-    if (arcs.length > 12) arcs.shift()
+    arcs.push({ thing, on, to, away, from, pops: list, colour: o.colour, next: 0, glow: 0, ember: 0 })
+    if (arcs.length > 8) arcs.shift()
   }
 
   return {
@@ -182,12 +199,19 @@ export function createFurniture() {
       fallen.set(f.id, body)
       if (!live) return
       const stand: V3 = [thing.x + LAMP_FOOT[0], thing.top + LAMP_FOOT[1], thing.z + LAMP_FOOT[2]]
-      const to = rotate([0, thing.turnY, 0, thing.turnW], [1, 0, 0])
-      if (thing.what === LAMP) arc(clock, () => stand, [-to[0] * 0.3, 0.8, -to[2] * 0.3], thing, 1, { lasts: 3.4, colour: ARC_BLUE, big: 1 })
-      else if (thing.what === POLE || thing.what === STEEL_POLE) {
+      const way = rotate([0, thing.turnY, 0, thing.turnW], [1, 0, 0])
+      if (thing.what === LAMP) {
+        // From the wires left in its foot to the mast while that is near, and to the pavement round it after.
+        arc(clock, thing, 1, () => stand, (n) => {
+          const mast = fallen.get(body.id) ? at(body, [0, 0.4, 0]) : stand, far = Math.hypot(mast[0] - stand[0], mast[1] - stand[1], mast[2] - stand[2])
+          if (far > 1.5 && far < 15) return mast
+          const a = hash(thing.x, thing.z, 500 + n) * Math.PI * 2, wide = 3 + 5 * hash(thing.x, thing.z, 600 + n)
+          return [stand[0] + Math.cos(a) * wide, thing.top + 0.2, stand[2] + Math.sin(a) * wide]
+        }, [-way[0] * 0.3, 0.9, -way[2] * 0.3], { lasts: 3.4, colour: ARC_BLUE, big: 1 })
+      } else if (thing.what === POLE || thing.what === STEEL_POLE) {
         // Its lines tear and touch, up where they hang: the sparks rain from there while it goes down.
-        const line: V3 = [0, thing.high - 7, 0]
-        arc(clock + 0.12, () => at(body, line), [0, -0.2, 0], thing, 2, { lasts: 4.2, colour: ARC_GREEN, big: 1.5, falls: true })
+        const high = thing.high - 7
+        arc(clock + 0.12, thing, 2, () => at(body, [0, high, 4]), (n) => at(body, [1 - 2 * hash(thing.x, thing.z, 500 + n), high - 1 + 2 * hash(thing.x, thing.z, 600 + n), n & 1 ? 10 : -3]), [0, 0.05, 0], { lasts: 4.2, colour: ARC_GREEN, big: 1.3 })
       }
     },
     /** A body of that number was born again, broke or went: it is cells to look at from here on. */
@@ -201,9 +225,9 @@ export function createFurniture() {
     changed(): void { checkAt = Math.min(checkAt, clock + 0.1) },
     /**
      * Moves what arcs on by `dt` seconds of the world, and asks of the things near the eye whether they still stand.
-     * `kind` is what the world's cell is made of, `held` whether this core knows the ground there.
+     * `kind` is what the world's cell is made of, `held` whether this core knows the ground there, `ground` how high it is.
      */
-    step(dt: number, eye: readonly number[], kind: (x: number, y: number, z: number) => number, held: (x: number, z: number) => boolean, sparks: Sparkler | null, crackle: Crackle | null): void {
+    step(dt: number, eye: readonly number[], kind: (x: number, y: number, z: number) => number, held: (x: number, z: number) => boolean, ground: (x: number, z: number) => number, crackle: Crackle | null): void {
       clock += dt
       if (clock >= checkAt) {
         checkAt = Infinity
@@ -215,30 +239,35 @@ export function createFurniture() {
           if (stands === t.down) { t.down = !stands; revision++ }
         }
       }
+      // What a pop throws bounces on the ground under it, and SF's ground has a slope.
+      const pop = (on: V3, away: V3, size: number, sparks: number, colour: V3, low: number, seed: number): void => {
+        const x = Math.round(on[0]), z = Math.round(on[2]), lean = (a: number, b: number) => Math.max(-0.35, Math.min(0.35, (a - b) / 24))
+        const rise = held(x, z) ? [lean(ground(x + 12, z), ground(x - 12, z)), lean(ground(x, z + 12), ground(x, z - 12))] : [0, 0]
+        pops.push({ on: [on[0], on[1], on[2]], away, born: clock, size, sparks, seed, ground: [low, rise[0], rise[1]], colour })
+      }
+      pops = pops.filter((p) => clock - p.born < OUT)
       for (const a of arcs) {
-        a.glow *= Math.exp(-dt / 0.055)
+        a.glow *= Math.exp(-dt / FLASH)
+        a.ember *= Math.exp(-dt / EMBER)
         const since = clock - a.from
         while (a.next < a.pops.length && since >= a.pops[a.next].at) {
-          const pop = a.pops[a.next++], on = a.on()
-          a.glow = Math.max(a.glow, pop.size)
+          const p = a.pops[a.next], on = a.on()
+          a.glow = Math.max(a.glow, p.size)
+          a.ember = Math.min(1, a.ember + p.sparks / 130)
+          a.next++
           if (Math.hypot(on[0] - eye[0], on[2] - eye[2]) > SEEN) continue
-          if (sparks && pop.sparks) {
-            // The flash's own white needles, and drops of burning metal that fall, bounce and go out on the road.
-            const needles = Math.ceil(pop.sparks * 0.45)
-            sparks.spark(on, needles, { dir: a.away, spread: 1.25, speed: 95 + 95 * pop.size, colour: [0.82, 0.94, 1.0], lasts: 0.34, size: 0.12 })
-            sparks.spark(on, pop.sparks - needles, { dir: a.falls ? [a.away[0], 0.1, a.away[2]] : a.away, spread: 1.1, speed: 48 + 60 * pop.size, colour: [1.0, 0.62, 0.2], lasts: a.falls ? 1.5 : 0.95, size: 0.16, plasma: true })
-          }
-          if (crackle && (pop.size > 0.2 || a.next % 4 === 0)) crackle(on, pop.size, 'arc')
+          pop(on, a.away, p.size, p.sparks, a.colour, a.thing.top, hash(a.thing.x, a.thing.z, 300 + a.next))
+          if (crackle && (p.size > 0.2 || a.next % 4 === 0)) crackle(on, p.size, 'arc')
         }
       }
-      arcs = arcs.filter((a) => a.next < a.pops.length || a.glow > 0.01)
+      arcs = arcs.filter((a) => a.next < a.pops.length || a.glow > 0.01 || a.ember > 0.02)
       for (const f of fallen.values()) {
         if (f.headHit || f.thing.what !== LAMP) continue
         // Its glass breaks when the head stops falling: lower than it was, and no longer going down.
         const head = at(f, LAMP_LIGHT)
         if (head[1] >= f.headY - 0.02 && head[1] < f.thing.top + 45) {
           f.headHit = true
-          sparks?.spark(head, 26, { spread: 1.2, speed: 70, colour: [1.0, 0.72, 0.34], lasts: 0.7, size: 0.14 })
+          pop(head, [0, 0.6, 0], 0.45, 46, [1, 0.8, 0.5], Math.min(f.thing.top, head[1] - 0.4), hash(f.thing.x, f.thing.z, 400))
           crackle?.(head, 0.8, 'glass')
         }
         f.headY = head[1]
@@ -253,9 +282,10 @@ export function createFurniture() {
     /** What lights the street: the arcs as they flash, and a lamp that is going out. Lamps that stand are `lamps`. */
     lights(sink: LocalLightSink, night: number): void {
       for (const a of arcs) {
-        if (a.glow < 0.02) continue
-        const p = a.on(), g = a.glow * a.glow * (0.35 + 0.65 * night) * 15
-        sink.addPoint(p[0], p[1] + (a.falls ? -1 : 2.2), p[2], a.colour[0] * g, a.colour[1] * g, a.colour[2] * g, a.falls ? 260 : 170, 24, 1.0, 120, LIGHT_EXTRA)
+        if (a.glow < 0.02 && a.ember < 0.02) continue
+        // Over the pavement by a lamp's width, or its light would only graze it. What is in the air lights it warm.
+        const p = a.on(), dark = 0.3 + 0.7 * night, flash = a.glow * a.glow * 52 * dark, warm = a.ember * 7 * dark, up = p[1] > a.thing.top + 20 ? -2 : 8
+        sink.addPoint(p[0], p[1] + up, p[2], a.colour[0] * flash + warm, a.colour[1] * flash + warm * 0.5, a.colour[2] * flash + warm * 0.14, 340, 42, 1.0, 120, LIGHT_EXTRA)
       }
       for (const f of fallen.values()) {
         const g = f.thing.what === LAMP ? this.dying(f) * night : 0
@@ -274,7 +304,12 @@ export function createFurniture() {
       }
       return lampScratch
     },
-    /** The lines that hang from a pole that fell go with its top, and those that hung tight hang loose. */
+    /** The bolts that jump now: from where to where, how bright, their own number (new every few hundredths of a second), colour and the ground under them. */
+    bolts(put: (a: V3, b: V3, glow: number, seed: number, colour: V3, floor: number) => void): void {
+      for (const a of arcs) if (a.glow > 0.06) put(a.on(), a.to(a.next), a.glow, hash(a.thing.x, a.thing.z, 2000 + Math.floor(clock * 38)), a.colour, Math.min(a.thing.top, a.on()[1] - 0.5))
+    },
+    /** The pops whose sparks are still in the air. */
+    get pops(): readonly Pop[] { return pops },
     foot: footOf,
     turn: turnOf,
     at,
@@ -293,5 +328,7 @@ export type Furniture = ReturnType<typeof createFurniture>
 export const furniture: Furniture = createFurniture()
 /** What draws it, once its shaders are made (street-furniture-view.ts, opened by main/pipelines.ts). */
 let drawn: FurnitureView | null = null
+let thrown: SparksView | null = null
 export const furnitureView = (): FurnitureView | null => drawn
-export const setFurnitureView = (view: FurnitureView | null): void => { drawn = view }
+export const sparksView = (): SparksView | null => thrown
+export const setFurnitureView = (view: FurnitureView | null, sparks: SparksView | null = null): void => { drawn = view; thrown = sparks }

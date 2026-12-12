@@ -1,0 +1,150 @@
+// A car against San Francisco's street lamps, stop signs and wooden poles, in the realm itself (#1450): what a player
+// must get. At 50 km/h a lamp and a sign go down whole and the car drives on; a wooden pole stops the car at 35 km/h
+// and goes down at 75; what fell is one body, drawn in its true shape and not as cells; the wires it tore arc, and the
+// arcs light the street round them.
+//
+//   node test/sf-knock.mjs [--dist dist-sf] [--only lamp,sign,pole-slow,pole] [--film <folder>] [--hour 21.5]
+//
+// The release folder's tiles are served with this checkout's page and core over them (test/sf-overlay.mjs). `--film`
+// keeps the frames it read, named by case and by seconds after the car was let go. On the page before #1450 every case
+// but the slow pole fails: the car stopped dead at a lamp, drove through a sign, and neither moved.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { arg, CHROME, has, here, launchChrome, parseOnly, turn } from './kit.mjs'
+import { overlay } from './sf-overlay.mjs'
+import { decodePng } from '../sf/corridor-shots.mjs'
+
+const LAMP = 1, STOP = 2, POLE = 3
+/**
+ * Metres. `go` is the way the car is sent (x, z), `kmh` how fast, `eye` where it is watched from and `to` what is
+ * looked at, both from the thing's foot. `keeps` is the least share of its speed the car has left past the thing.
+ */
+const CASES = [
+  { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
+  { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-4.6, 1.5, 4.2], to: [0.5, 1.1, 0] },
+  { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.9, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
+  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 35, falls: false, keeps: 0, arcs: false, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
+  { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
+]
+const only = parseOnly(CASES.map((c) => c.id), has('only'), arg('only', null))
+const cases = only ? CASES.filter((c) => only.includes(c.id)) : CASES
+const film = arg('film', null), hour = Number(arg('hour', '21.5'))
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+const site = await overlay(resolve(here, arg('dist', 'dist-sf')), resolve(arg('code', here)))
+const giveBack = await turn()
+let browser = null
+try {
+  browser = await launchChrome({ ...CHROME, headless: !has('headed') })
+  const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1, bypassCSP: true })
+  const page = await context.newPage()
+  page.on('pageerror', (e) => failures.push(`page error: ${e.message}`))
+  page.on('console', (m) => { if (m.type() === 'error' && !/404/.test(m.text())) console.log(`  page: ${m.text().slice(0, 400)}`) })
+  await page.goto(`${site.url}/sf/index.html?fly=0&headless=1&tier=desktop&scale=1&hour=${hour}&weather=clear${arg('query', '') ? `&${arg('query', '')}` : ''}`)
+  await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || (globalThis.engine?.seen?.whole > 0 && globalThis.engine?.realmControls), null, { timeout: 300_000 })
+  await page.evaluate(async () => {
+    const e = globalThis.engine, wait = (ms) => new Promise((r) => setTimeout(r, ms))
+    for (let i = 0; i < 400 && !e.explore; i++) await wait(50)
+    if (e.explore?.state !== 'in') await Promise.race([e.explore?.go(), wait(120_000)])
+    if (e.me?.on) e.me.walk(false)
+    globalThis.K = {
+      wait,
+      async settle(ms = 45_000) { const t = performance.now(); await wait(1500); while (performance.now() - t < ms && !(e.world.stats.wanted === 0 && e.world.stats.stale === 0)) await wait(250) },
+      look([x, y, z], eye, to) {
+        Object.assign(e.pose, { x: x + eye[0], y: y + eye[1], z: z + eye[2] })
+        const d = [0, 1, 2].map((a) => to[a] - eye[a])
+        e.pose.yaw = Math.atan2(d[0], -d[2]); e.pose.pitch = Math.atan2(d[1], Math.hypot(d[0], d[2]))
+      },
+    }
+  })
+  let car = false
+  for (const c of cases) {
+    console.log(`${c.id}: ${c.kmh} km/h`)
+    const got = await page.evaluate(async ({ c, car, keep }) => {
+      const e = globalThis.engine, K = globalThis.K, M = 10
+      const rough = [c.at[0], e.ground(c.at[0], c.at[1]), c.at[1]]
+      K.look(rough, c.eye, c.to)
+      await K.settle()
+      // The thing itself, by the list the makers gave; on a page without one, where the tiles have it.
+      const near = e.furniture?.near(c.at[0] * M, c.at[1] * M, 60)?.filter((t) => t.what === c.what && !t.down) ?? []
+      near.sort((a, b) => Math.hypot(a.x - c.at[0] * M, a.z - c.at[1] * M) - Math.hypot(b.x - c.at[0] * M, b.z - c.at[1] * M))
+      const thing = near[0], at = thing ? [(thing.x + 0.5) / M, thing.top / M, (thing.z + 0.5) / M] : [c.at[0], rough[1] || e.ground(c.at[0], c.at[1]), c.at[1]]
+      const foot = [Math.floor(at[0] * M), Math.round(at[1] * M), Math.floor(at[2] * M)]
+      K.look(at, c.eye, c.to)
+      await K.settle(20_000)
+      const stood = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
+      const D = 9, go = c.go, x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = -Math.atan2(go[1], go[0])
+      const set = () => { const g = e.ground(x, z) * M; return [x * M, g + 9, z * M] }
+      if (!car) globalThis.T = await e.alive.spawn(e.car(set()))
+      const t = globalThis.T
+      e.alive.place(t, set(), [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)])
+      await K.wait(1500)
+      const far = () => { const w = e.alive.where(t).at; return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
+      const was = { bodies: e.furniture?.fallen.length ?? 0 }
+      const frames = [], log = []
+      let clock = 0, last = performance.now()
+      const canvas = document.querySelector('body > canvas')
+      const speed = (c.kmh / 3.6) * M
+      const before = e.furniture ? null : 0
+      e.alive.kick(t, [go[0] * speed, 0, go[1] * speed])
+      const from = e.furniture?.clock ?? 0
+      await new Promise((done) => {
+        const until = performance.now() + 90_000
+        const off = e.watch(() => {
+          const now = performance.now()
+          clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
+          last = now
+          const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null })
+          if (keep && canvas.width) {
+            const pic = new OffscreenCanvas(canvas.width, canvas.height)
+            frames.push(pic)
+            // The frame is in the canvas once its work is handed over, at the end of this turn.
+            queueMicrotask(() => pic.getContext('2d').drawImage(canvas, 0, 0))
+          }
+          if (clock > 6.5 || now > until) { off(); done() }
+        })
+      })
+      globalThis.F = frames
+      const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
+      return { thing, at, foot, stood, stands, log, was, before }
+    }, { c, car, keep: Boolean(film) })
+    car = true
+    const { log } = got, met = log.findIndex((l) => l.car > -24), fell = log.findIndex((l) => l.lies)
+    // Its speed a little before the thing and well past it. Only their share is read: on a slow GPU the solver falls
+    // behind the page's clock, both before and after.
+    const pace = (a, b) => { const i = log.findIndex((l) => l.car > a), j = log.findIndex((l) => l.car > b); return i < 0 || j < 0 || j <= i ? 0 : (log[j].car - log[i].car) / (log[j].t - log[i].t) / 10 * 3.6 }
+    const before = pace(-80, -30), after = pace(15, 60)
+    console.log(`     ${log.length} frames over ${log.at(-1)?.t} s; met it at ${log[met]?.t ?? '-'} s`)
+    check(got.stood, `${c.id}: it stands where the car is sent`)
+    check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}`)
+    if (c.falls) {
+      check(fell >= 0, `${c.id}: it goes as one body`)
+      if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (at least ${c.keeps * 100}%)`)
+      if (fell >= 0) {
+        const drop = log[fell].lies[1] - Math.min(...log.slice(fell).map((l) => l.lies?.[1] ?? Infinity))
+        check(drop > got.thing.high * 0.3, `${c.id}: its middle drops ${(drop / 10).toFixed(1)} m as it falls over`)
+      }
+    } else check(log.at(-1).car < 0, `${c.id}: the car is stopped by it`)
+    check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
+    const bright = log.reduce((b, l, i) => (l.glow > (log[b]?.glow ?? 0) ? i : b), 0)
+    check(c.arcs ? log[bright].glow > 0.5 && log.some((l) => l.glow > 0.3 && l.extra > 0) && Math.max(...log.map((l) => l.sparks)) > 60 : log.every((l) => l.glow === 0), `${c.id}: ${c.arcs ? `its wires arc (${log[bright].glow}), throw sparks (${Math.max(...log.map((l) => l.sparks))} at once), and light the street` : 'nothing arcs'}`)
+    if (film) {
+      mkdirSync(resolve(film), { recursive: true })
+      const n = await page.evaluate(() => globalThis.F.length)
+      for (let i = Math.max(0, met - 2); i < n; i++) {
+        const b64 = await page.evaluate(async (i) => { const b = await globalThis.F[i].convertToBlob({ type: 'image/png' }), u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768)); return btoa(s) }, i)
+        writeFileSync(join(resolve(film), `${c.id}-${String(i).padStart(3, '0')}-${log[i].t.toFixed(2)}s-g${log[i].glow}.png`), Buffer.from(b64, 'base64'))
+      }
+    }
+    await page.evaluate(() => { globalThis.F = [] })
+  }
+} finally {
+  await browser?.close().catch(() => {})
+  giveBack?.()
+  site.stop?.()
+}
+if (failures.length) { console.error(`\nsf-knock: ${failures.length} failed\n  ${failures.join('\n  ')}`); process.exit(1) }
+console.log('\nsf-knock: ok')
+process.exit(0)

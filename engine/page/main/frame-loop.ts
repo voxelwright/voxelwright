@@ -1001,7 +1001,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const carWheelsRef = getCarWheels()
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
-        if (bayOn && FURNITURE_ON) furniture.step(dt * worldRate, v.eye, kindAt, heldAt, getDebris(), crackle)
+        if (bayOn && FURNITURE_ON) furniture.step(dt * worldRate, v.eye, kindAt, heldAt, groundAtFloor, crackle)
         ph?.gathering.step(dt * worldRate)
         smokeRef?.step(dt * worldRate)
         if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
