@@ -150,7 +150,7 @@ check(() => {
         const palm = norm(sub(skinnedMiddle(asset, palette, knuckles), wrist))
         return deg(Math.acos(Math.min(1, Math.max(-1, dot(forearm, palm)))))
       }
-      return { angle, neutral: angle(joints) }
+      return { angle, neutral: angle(joints), elbow, hand }
     })
     const digits = asset.nodes.flatMap((node, i) => /hand(index|thumb)/i.test(node.name) ? [i] : [])
     for (const slot of ['idle', 'walk', 'briskWalk', 'run']) {
@@ -166,7 +166,11 @@ check(() => {
           min = Math.min(min, ratio)
           assert.ok(ratio > 0.90 && ratio < 1.10, `${at} shoulders ${(100 * ratio).toFixed(1)}% of rest`)
         }
-        for (const { angle, neutral } of hands) {
+        for (const { angle, neutral, elbow, hand } of hands) {
+          if (slot === 'idle') {
+            const drop = local(inst, elbow)[1] - local(inst, hand)[1]
+            assert.ok(drop > 0.5, at + ' empty wrist should hang below the elbow')
+          }
           const bend = Math.abs(angle(inst.currJoints) - neutral)
           assert.ok(bend < 20, `${at} wrist changed by ${bend.toFixed(1)} degrees at the cuff`)
           worst = Math.max(worst, bend)

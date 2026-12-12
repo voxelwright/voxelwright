@@ -890,7 +890,7 @@ function applyHipsYawOffset(outR: Float32Array, hipsNode: number, yawRad: number
 // A fixed offset keeps shoulder motion through the cycle. Its inverse on the
 // upper arm preserves the swing and wrist orientation without stretching bones.
 interface ShoulderFit { shoulder: number; arm: number; delta: Float64Array }
-interface FreeArmFit { shoulders: ShoulderFit[]; hands: number[] }
+interface FreeArmFit { shoulders: ShoulderFit[]; hands: number[]; elbows: number[] }
 const freeArmFits = new WeakMap<CharacterClip, FreeArmFit>()
 
 function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void {
@@ -902,7 +902,7 @@ function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void
   if (!ref) return
   let fit = freeArmFits.get(ref)
   if (!fit) {
-    fit = { shoulders: [], hands: [] }
+    fit = { shoulders: [], hands: [], elbows: [] }
     freeArmFits.set(ref, fit)
     if (!asset.materials[0]?.name?.startsWith('tripo_material_')) return
     for (let i = 0; i < asset.nodes.length; i++) {
@@ -910,7 +910,9 @@ function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void
     }
     const rig = limbRigFor(asset)
     for (const chain of [rig.armL, rig.armR]) {
-      if (!chain || (ref.name !== 'Idle' && clip !== a.briskWalk)) continue
+      if (!chain) continue
+      if (ref.name === 'Old Man Idle') fit.elbows.push(chain[1])
+      if (ref.name !== 'Idle' && clip !== a.briskWalk) continue
       const arm = chain[0], shoulder = asset.nodes[arm].parent
       if (shoulder < 0 || !/shoulder$/i.test(asset.nodes[shoulder].name)) continue
       const channel = ref.channels.find(c => c.node === shoulder && c.path === 'rotation')
@@ -932,16 +934,20 @@ function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void
   // One index chain deforms all four fingers. A transferred curl can fold
   // the tips right through the palm. Keep the sculpted, already curled rest
   // shape plus a little motion, fading out extreme rotations continuously.
-  for (const i of fit.hands) {
-    const q = asset.nodes[i].rotation, o = i * 4
-    const dot = q[0] * r[o] + q[1] * r[o+1] + q[2] * r[o+2] + q[3] * r[o+3]
-    // Near rest, retain one part animation to four parts rest. The dot
-    // product keeps q and -q equivalent, including at a half turn.
-    const weight = 0.25 * dot
-    for (let j = 0; j < 4; j++) r[o+j] = q[j] + r[o+j] * weight
-    const inv = 1 / Math.hypot(r[o], r[o+1], r[o+2], r[o+3])
-    for (let j = 0; j < 4; j++) r[o+j] *= inv
-  }
+  for (const i of fit.hands) relaxJoint(asset, r, i, 0.25)
+  // Keep the elder's stoop and let the empty hands settle below the waist.
+  if (clip === a.idle) for (const i of fit.elbows) relaxJoint(asset, r, i, 1.5)
+}
+
+// Bias toward the sculpted pose. Near rest, a gain of 0.25 retains one
+// part motion to four parts rest. The dot product keeps q and -q equivalent.
+function relaxJoint(asset: CharacterAsset, r: Float32Array, i: number, gain: number): void {
+  const q = asset.nodes[i].rotation, o = i * 4
+  const dot = q[0] * r[o] + q[1] * r[o + 1] + q[2] * r[o + 2] + q[3] * r[o + 3]
+  const weight = gain * dot
+  for (let j = 0; j < 4; j++) r[o + j] = q[j] + r[o + j] * weight
+  const inv = 1 / Math.hypot(r[o], r[o + 1], r[o + 2], r[o + 3])
+  for (let j = 0; j < 4; j++) r[o + j] *= inv
 }
 
 /** Samples a clip's local pose at `time` into TRS buffers (bind pose for nodes the clip leaves alone). */
@@ -2073,12 +2079,14 @@ export function stepCharacterAnim(
     if (upperClipObj) {
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
+      fitFreeArms(asset, inst.upperClip, inst.upperR)
       compensateSpineForHips(inst.localR, inst.upperR, hipsNode, spineNode)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
+          fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
           compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
@@ -2100,6 +2108,7 @@ export function stepCharacterAnim(
       if (upPrev) {
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
+        fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
         compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
