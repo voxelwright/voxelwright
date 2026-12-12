@@ -830,7 +830,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         dt: dt * rate,
         hasSkinnedPlayer: Boolean(deps.hasSkinnedPlayer?.()),
       })
-      me.weapon = act?.tool ? { strafe: true } : null
+      me.weapon = act?.tool ? { strafe: true, shoulder: lastShooterTelemetry.active } : null
       return
     }
     const curTool: ToolName | null = act?.tool ?? null
@@ -879,7 +879,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */

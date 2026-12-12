@@ -15,6 +15,7 @@ import { parseCharacterAuto } from '../page/character-format.ts'
 import { input as createInput, zoomSensitivityScale } from '../page/input.ts'
 import { PlayerHealth } from '../page/player-health.ts'
 import { hasAimReticle } from '../page/play-hud.ts'
+import { scopeZoomFovDeg } from '../page/hud-shell.ts'
 import { person } from '../page/person.ts'
 import { PoliceSystem } from '../page/police.ts'
 import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
@@ -29,6 +30,8 @@ const check = (ok, what) => {
 const wrapAngle = (a) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
 
 // ── Minimal EventTarget/DOM shim for input + person in pure Node ──────────────
+// person() caches the live pointer query between frames, as the browser does.
+const pointer = { matches: false, addEventListener: () => {} }
 function withNodeGlobals(fn) {
   const listeners = new Map()
   const add = (ev, cb) => {
@@ -69,7 +72,7 @@ function withNodeGlobals(fn) {
   Object.defineProperty(globalThis, 'addEventListener', { value: add, configurable: true })
   Object.defineProperty(globalThis, 'removeEventListener', { value: rem, configurable: true })
   Object.defineProperty(globalThis, 'dispatchEvent', { value: dispatch, configurable: true })
-  Object.defineProperty(globalThis, 'matchMedia', { value: () => ({ matches: false, addEventListener: () => {} }), configurable: true })
+  Object.defineProperty(globalThis, 'matchMedia', { value: () => pointer, configurable: true })
   Object.defineProperty(globalThis, 'document', {
     value: {
       documentElement: docEl,
@@ -90,6 +93,7 @@ function withNodeGlobals(fn) {
   try {
     return fn({ canvas: canvasStub, dispatch, setPad: (p) => { fakePad = p } })
   } finally {
+    pointer.matches = false
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globalThis[k]
       else Object.defineProperty(globalThis, k, { value: v, configurable: true })
@@ -250,6 +254,32 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
     me.back > 15 && me.visible && restoredFigs.length === 1,
     `#1270: exiting scope restores third-person camera (back=${me.back.toFixed(1)}) and player visibility (visible=${me.visible})`,
   )
+})
+
+// #1427: a sideways phone needs room beside the head even at level pitch.
+withNodeGlobals(({ canvas }) => {
+  pointer.matches = true
+  Object.defineProperty(globalThis, 'innerWidth', { value: 844 })
+  Object.defineProperty(globalThis, 'innerHeight', { value: 390 })
+  const { me, pose, ackAsleep } = makeFakePersonRig(createInput(canvas, undefined, undefined, null))
+  const settle = () => {
+    for (let i = 0; i < 30; i++) { me.frame(1 / 60); ackAsleep() }
+    return pose.x * 10 - me.feet.at[0]
+  }
+  const unarmed = settle()
+  me.weapon = { shoulder: true, strafe: false }
+  const carry = settle()
+  me.weapon.strafe = true
+  const raised = settle()
+  check(Math.abs(carry - raised) < 0.01, 'raising keeps the same shoulder as the carry dot')
+  for (const zoom of [1.2, 1.5]) {
+    const focal = innerHeight / 2 / Math.tan(scopeZoomFovDeg(70, zoom) * Math.PI / 360)
+    // Rightmost corner of playHud.body() at yaw zero, in pixels left of centre.
+    const gap = focal * (raised - 3) / (pose.z * 10 - me.feet.at[2] + 2)
+    check(gap > 14, `landscape ${zoom}× clears the outlined idle crosshair (${gap.toFixed(1)}px to centre)`)
+  }
+  me.weapon = null
+  check(Math.abs(settle() - unarmed) < 0.01, 'holstering restores the unarmed landscape camera')
 })
 
 // #1421: held aim and trigger release are separate, even when the wheel, blur or a disconnect intervenes.

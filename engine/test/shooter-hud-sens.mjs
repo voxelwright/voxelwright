@@ -808,8 +808,8 @@ try {
     )
 
     if (label === 'landscape') {
-      // On this viewport the projected head can be 7 px below center. Move it
-      // through the dot too, to exercise the 300 ms carry suppression timer.
+      // Force a close obstruction through the carry dot to exercise the 300 ms
+      // suppression timer. The free camera's actual clearance is checked in sf-hud.
       const overlap = await mPage.evaluate(() => {
         const visible = (headY, zoomFactor) => {
           window.__headY = innerHeight / 2 + headY
