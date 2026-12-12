@@ -1230,7 +1230,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       orderId: order.id,
       accent: '#10b981',
     }
-    if (opts.walkIn?.isDoorRejected(order.store.id)) withdrawnPickups.set(order.id, pickStop)
+    if (opts.walkIn?.isDoorRejected(order.store.id) || opts.walkIn?.isResurveying(order.store.id)) withdrawnPickups.set(order.id, pickStop)
     else routeStops.push(pickStop)
     routeStops.push(dropStop)
     syncGpsFromStops()
@@ -2119,6 +2119,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     return fit && fit.sharedFront ? { ...store, x: fit.doorX, z: fit.doorZ, nx: fit.nx, nz: fit.nz, widthM: fit.widthM } : store
   }
 
+  const entranceCueKey = (store: StorePlaceMeta, glyph: string, ground: number) =>
+    `enter:${store.id}:${glyph}:${store.x}:${ground}:${store.z}:${store.nx}:${store.nz}:${store.widthM}`
+
   const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
     const out: StorePlaceMeta[] = []
     const seen = new Set<string>()
@@ -2558,7 +2561,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             nearbyStore = store
             if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
               const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-              bestKey = `enter:${store.id}:${interactGlyph}`
+              bestKey = entranceCueKey(store, interactGlyph, gy)
               bestText = `${interactGlyph}  Enter ${store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
               bestAt = [store.x * M, gy + 22, store.z * M]
               bestAct = () => { enterStore(store) }
@@ -2582,7 +2585,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           nearbyStore = store
           if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
             const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-            bestKey = `enter:${store.id}:${interactGlyph}`
+            bestKey = entranceCueKey(store, interactGlyph, gy)
             bestText = `${interactGlyph}  Enter ${store.name}`
             bestAt = [store.x * M, gy + 22, store.z * M]
             bestAct = () => { enterStore(store) }

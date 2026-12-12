@@ -71,18 +71,19 @@ console.log('doorway walk-in: 26 checks ok')
   const pin = { n: 'Corner', c: 'cafe', t: '', s: 0, ...shop, w: 6 }
   const payload = { shops: [pin], styles: [] }
   const fit = { ...shop, doorX: 0, doorZ: 4.5, widthM: 2.9, sharedFront: true }
-  const walk = (z, route = false) => {
-    let cue, entered, gps, gpsZ, tab, rejected = route, placement = fit, separate = !route
+  const walk = (z, route = false, shift = false) => {
+    let cue, act, entered, gps, gpsZ, tab, rejected = route, placement = fit, separate = !route
     const map = { setWaypoints(stops) { gps = stops.map(s => s.id); gpsZ = stops.map(s => s.z) } }
     const player = { x: 1.6, z, y: 0, yaw: 0, onFoot: true, driving: false }
     const engine = createDeliveryEngine({
       land: { ground_at: () => 0, feet_at: () => 0, world_kind: () => 4, top_at: () => 4 },
       alive: { things: [], riding: null, struck: [], telemetry: { kmh: 0 }, where: () => null },
-      hud: { cue(_, at) { cue = at(); return { remove() {} } }, notice() {} },
+      hud: { cue(_, at, cb) { cue = at(); act = cb; return { remove() {} } }, notice() {} },
       pieces: { add: () => ({ destroy() {} }) },
       phone: { setStatusChip() {} }, sound: () => null,
       interiors: { active: false, enter(args) { this.active = true; entered = args } },
       walkIn: { shopWindows: true, frame() {}, needsSeparateRoom: () => separate,
+        isResurveying: id => id === 'blocked' && !placement && !separate,
         isDoorRejected: id => rejected && id === 'blocked', placementFor: id => rejected || id === 'unknown' ? undefined : placement },
       places: () => payload, player: () => player, engaged: () => true, map: () => route ? map : null, street: () => null, hour: () => 12,
     })
@@ -117,13 +118,27 @@ console.log('doorway walk-in: 26 checks ok')
         pending.push(pickupPositions())
       }
       assert.deepEqual(pending, Array(6).fill(Array(4).fill(fit.doorZ)), 'a pending survey routed pickups back to the home')
+      engine.cancelOrder('next')
+      engine.offers.push({ ...engine.activeOrders[0], id: 'during', chat: [], etaSeconds: 300 })
+      assert.ok(engine.acceptOffer('during'))
+      assert.ok(!gps.includes('stop:pick:during') && gps.includes('stop:drop:during'), 'new orders must wait for the replacement survey')
       placement = { ...fit, doorZ: 6.25 }
       engine.frame(0.05, 0.4)
+      assert.equal(gpsZ.at(-2), placement.doorZ, 'an order accepted during the survey must rejoin at the new door')
       assert.deepEqual(pickupPositions(), Array(4).fill(placement.doorZ), 'a replacement fit must move both pickups')
       placement = undefined
       separate = true
       engine.frame(0.05, 0.45)
       assert.deepEqual(pickupPositions(), Array(4).fill(pin.z), 'an approved separate room must restore the original pin')
+      return
+    }
+    if (shift) {
+      engine.frame(0.05, 0)
+      placement = { ...fit, doorZ: z + 0.25 }
+      engine.frame(0.05, 0.05)
+      assert.equal(cue?.[2], placement.doorZ * 10, 'the entrance prompt stayed at the previous fit')
+      act()
+      assert.equal(entered?.place.z, placement.doorZ, 'the prompt opened the previous entrance')
       return
     }
     for (let i = 0; i < 12; i++) {
@@ -138,5 +153,6 @@ console.log('doorway walk-in: 26 checks ok')
   assert.equal(actual.entered?.returnPose.z, fit.doorZ, 'leaving returns to a different door')
   assert.deepEqual(walk(0), { cue: undefined, entered: undefined }, 'walking to the home enters the shop')
   walk(20, true)
-  console.log('mixed frontage: 4 entry and 11 routing checks ok')
+  walk(fit.doorZ, false, true)
+  console.log('mixed frontage: 6 entry and 14 routing checks ok')
 }

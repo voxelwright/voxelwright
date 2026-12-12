@@ -871,7 +871,9 @@ await check('#1443: the real world, both tiers and a new mover agree after a sho
   const { createWalkInManager } = await import('../page/walkin-interiors.ts')
   const { synthesizeInteriorBlueprint } = await import('../page/interiors.ts')
   const core = await loadCore()
-  await withMockWorld({ levels: 1, merge: makeCoreMerge(core) }, async ({ world }) => {
+  const merge = makeCoreMerge(core)
+  let merges = 0
+  await withMockWorld({ levels: 1, merge: (...args) => { merges++; return merge(...args) } }, async ({ world }) => {
     const place = { id: 'corner', name: 'Corner', x: 0, z: 0, nx: 0, nz: -1, category: 'grocery',
       widthM: 7.6, lot: { floorYCells: 800, depthM: 9 } }
     const commit = edit => {
@@ -905,6 +907,30 @@ await check('#1443: the real world, both tiers and a new mover agree after a sho
     const read = c => [c.world_kind(x, 816, 4), c.world_kind(neighbor, 816, 4), c.world_kind(x, 819, 4)]
     const before = read(core)
     assert.ok(before.every(Boolean), 'two bottles and the top of the target must exist')
+    assert.equal(core.world_kind(0, 816, 0), 0, 'the doorway is already open')
+    commit(rows([0, 1, 816, 0, 0], [0, 816, 0, 1, 817, 1]))
+    visit(-25)
+    assert.equal(manager.shopStats().rooms, 0, 'clearing empty doorway air opened a room for a driver')
+    visit(-4, true)
+    assert.equal(manager.shopStats().rooms, 1, 'a real approach still opens the room')
+    visit(-85)
+    world.swap([])
+    core.world_forget()
+    manager.reset()
+    const pane = [x, 816, 0, x + 1, 817, 1]
+    for (let i = 0; i < 64; i++) {
+      commit(rows([x, x + 1, 816, 0, 0], pane))
+      commit(boxes(Int32Array.of(x, x + 1, 816, 817, 0, 1, 11), pane))
+    }
+    merges = 0
+    visit(-25)
+    assert.equal(manager.shopStats().rooms, 0, 'repeated repairs on one pane opened a room')
+    assert.ok(merges <= 3, 'repeated repairs rescanned the same pane for each cut: ' + merges)
+    visit(-85)
+    world.swap([])
+    core.world_forget()
+    manager.reset()
+    visit(-25)
     // Lose the cached source of a live front. Check the real merger
     // with and without a surviving gap before deciding on an upgrade.
     for (const [hi, rooms] of [[x + 2, 0], [x + 1, 1]]) {

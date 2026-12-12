@@ -467,10 +467,28 @@ for (const gap of [false, true]) {
   drive()
   check(!manager.placementFor(store.id) && !retired.length && !manager.shopStats().bays,
     'a new survey withdraws stale decisions while waiting for a support check')
+  check(manager.isResurveying?.(store.id) && !manager.isResurveying('unseen'),
+    'only previously measured shops wait for a replacement decision on acceptance')
   pending = false
   drive()
   check(retired.join() === '1' && manager.isDoorRejected(store.id) && edits.length === 1,
     'after support work the old shell retires and the replacement protects the door')
+  check(!manager.isResurveying?.(store.id), 'the rejection ends the pending survey')
+  manager.reset()
+}
+
+// A bay can lose a covering row on the very commit that would publish it.
+{
+  const store = shops[1], retired = []
+  const terrain = { ...land, memory: new WebAssembly.Memory({ initial: 1 }) }
+  const manager = createWalkInManager({ ...options, land: terrain, shopWindows: true,
+    lay(_, __, covers) { covers.push(6); return 7 }, shellRetained: seq => seq === 7,
+    retire: seqs => { retired.push(...seqs); return true } })
+  manager.ensureShop(store)
+  check(!manager.shopStats().bays && manager.shopStats().edits === 1, 'the committed bay lost its cover before publication')
+  terrain.memory = new WebAssembly.Memory({ initial: 1 })
+  manager.frame(1 / 60, { ...out(store, 85), y: 40.2, yaw: 0, onFoot: false, driving: true }, [])
+  check(retired.join() === '7', 'the replacement core retires an unpublished bay')
   manager.reset()
 }
 

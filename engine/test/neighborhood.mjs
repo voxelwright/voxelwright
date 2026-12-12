@@ -341,12 +341,18 @@ const device = (() => {
   const arrival = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
   assert.ok(arrival && arrival.x === fitted.doorX * 10 && arrival.z > fitted.doorZ * 10 && arrival.yaw === 0,
     'the arrival point faces the fitted shop instead of the residential entrance')
+  shop.p = 'none'
   fitted = { ...fitted, sharedFront: false, streetFront: true, widthM: 4, doorLocalX: 2.9 }
   neighborhood.entranceFitted(fitted)
   frameAt(shop.x, shop.z)
   const doorstep = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
   assert.equal(doorstep?.x, fitted.doorX * 10, 'arrival must face the offset doorway, clear of the pane')
   fitted = undefined
+  frameAt(shop.x + 9, shop.z)
+  const restored = neighborhood.spots(shop.x, shop.z, 15).find(s => s.kind === 'shop')
+  assert.ok(restored && restored.x !== doorstep.x && restored.yaw === Math.atan2(-nx, nz),
+    'a shop without props kept the old fitted arrival after the survey cleared')
+  shop.p = 'grocery'
   shop.w = 4.1
   neighborhood.reset()
   frameAt(shop.x, shop.z)

@@ -267,6 +267,7 @@ interface BuiltPlaza {
 }
 
 interface BuiltShop {
+  ownFit?: WalkInPlacement
   fittedDoors: readonly WalkInPlacement[]
   propFootprints: readonly Footprint[]
   shop: RawShop
@@ -723,7 +724,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // Arrive opposite the door. Window-only tenants keep the centre of the display.
     const frontage = ownFit?.streetFront && !ownFit.sharedFront && hasStoreInterior(s.c)
       ? { ...s, x: ownFit.doorX, z: ownFit.doorZ } : s
-    return { shop, frontage, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
+    return { shop, frontage, ownFit, pieces, signs, crowd, sig, groundM, signYM: signCenterY, outOffsetM, clearedAwning, fittedDoors: fitted, propFootprints: occupied }
   }
 
   /** Build civic architecture, real OSM benches/bookcases/fountains, market stalls & gathering crowd for one plaza/square. */
@@ -1296,7 +1297,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       const curSig = shopSig(s)
       if (curSig === null) continue
       const doors = propDoors(s), fitted = fittedDoors(doors)
-      if (existing.sig === curSig && fitted.length === existing.fittedDoors.length && fitted.every((fit, i) => fit === existing.fittedDoors[i])) continue
+      if (existing.sig === curSig && existing.ownFit === o.placementFor?.(storefrontId(s)) &&
+        fitted.length === existing.fittedDoors.length && fitted.every((fit, i) => fit === existing.fittedDoors[i])) continue
       if (buildBudget <= 0) { morePending = true; continue }
       destroyShop(existing)
       const built = buildShop(s, doors, fitted)

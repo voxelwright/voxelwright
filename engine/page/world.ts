@@ -1603,22 +1603,38 @@ export class World {
     const recovered = this.options.merge([shell, ...later], 0, x0, x1, z0, z1)
     return recovered.words[1] === 0 ? null : recovered
   }
-  /** An old cut opens a bay only where later work has not replaced it.
-   * Usually there is no overlap. Otherwise compare the remaining shell
-   * with and without the cut using the same material-aware row merger. */
-  walkInCutSurvives(bay: Edit, edits: readonly Edit[], index: number): boolean {
-    const cut = edits[index], [x0, y0, z0, x1, y1, z1] = cut.box
-    const later: Edit[] = []
-    for (let n = index + 1; n < edits.length; n++) {
-      const e = edits[n], b = e.box
-      if (e.walkInShell || b[0] >= x1 || b[3] <= x0 || b[1] >= y1 || b[4] <= y0 || b[2] >= z1 || b[5] <= z0) continue
-      for (const mask of ownershipMasks(e, !!e.transient)) later.push(mask)
+  /** Work backwards, subtracting each newer ownership mask just once.
+   * The original bay includes explicit air in its doorway. Only loss of
+   * solid cells there or elsewhere in the bay can expose a room. */
+  walkInCutSurvives(bay: Edit, edits: readonly Edit[], isCut: (edit: Edit) => boolean): boolean {
+    const [x0, y0, z0, x1, y1, z1] = bay.box
+    const solidCells = ({ words: w }: Edit) => {
+      let count = 0
+      for (let i = 2; i < w.length; i += 5) if (w[i + 4]) count += w[i + 1] - w[i]
+      return count
     }
-    if (!later.length) return true
-    const keep = (masks: Edit[]) => this.options.merge([bay, ...masks], 0, x0, x1, z0, z1).words
-    const repaired = keep(later)
-    const damaged = keep([...ownershipMasks(cut, true), ...later])
-    return damaged.length !== repaired.length || damaged.some((word, i) => word !== repaired[i])
+    let remaining = bay
+    let lastCut: Int32Array | undefined
+    const newer: Edit[] = []
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const e = edits[i], b = e.box
+      if (e.walkInShell || b[0] >= x1 || b[3] <= x0 || b[1] >= y1 || b[4] <= y0 || b[2] >= z1 || b[5] <= z0) continue
+      if (isCut(e)) {
+        // A repeated cut cannot claim more cells further back in time.
+        const previous = lastCut
+        if (!previous || previous.length !== e.words.length || e.words.some((word, j) => word !== previous[j])) {
+          if (newer.length) {
+            remaining = this.options.merge([remaining, ...newer], 0, x0, x1, z0, z1)
+            newer.length = 0
+          }
+          const damaged = this.options.merge([remaining, ...ownershipMasks(e, true)], 0, x0, x1, z0, z1)
+          if (solidCells(damaged) < solidCells(remaining)) return true
+          lastCut = e.words
+        }
+      }
+      for (const mask of ownershipMasks(e, !!e.transient)) newer.push(mask)
+    }
+    return false
   }
 
   /** A disjoint hit can finish first. Only protect repairs newer than

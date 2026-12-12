@@ -113,7 +113,7 @@ export interface WalkInManagerOptions {
   changes?: {
     readonly editCount: number
     editsSince(seq: number): readonly Edit[]
-    walkInCutSurvives?(bay: Edit, edits: readonly Edit[], index: number): boolean
+    walkInCutSurvives?(bay: Edit, edits: readonly Edit[], isCut: (edit: Edit) => boolean): boolean
   }
   themeFor?: (place: StorePlaceMeta) => InteriorBlueprint['theme']
   shopWindows?: boolean
@@ -150,6 +150,7 @@ export interface WalkInManager {
   /** True once a loaded frontage is known to need a separate room. */
   needsSeparateRoom(place: StorePlaceMeta): boolean
   isDoorRejected(placeId: string): boolean
+  isResurveying(placeId: string): boolean
   placementFor(placeId: string): WalkInPlacement | undefined
   /** True when world cell `(cx, cz)` lies inside any carved walk-in shop footprint (suppresses outdoor grass blades indoors). */
   containsCellXZ(cx: number, cz: number): boolean
@@ -1207,6 +1208,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
   const reservedDoors = new Set<string>()
+  const resurveying = new Set<string>()
   let nearbyPlaces: readonly StorePlaceMeta[] = []
 
   let signsPass: StorefrontSigns | null = null
@@ -1399,10 +1401,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     if (fit && opts.shopWindows) fit = fitDisplayOpening(fit, place, opts.land)
     if (fit) {
+      resurveying.delete(place.id)
       measured.set(place.id, fit)
       opts.onPlacement?.(fit)
+    } else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) {
+      resurveying.delete(place.id)
+      unfitIds.add(place.id)
     }
-    else if (sampleLoadedGroundCells(opts.land, place.x, place.z) !== null) unfitIds.add(place.id)
     return fit
   }
   // One room at a time: build the shell and stage hidden furniture in separate slices, then open the room (#958).
@@ -1440,18 +1445,16 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     return entry?.edit.words.length ? entry.edit : null
   }
   const hasBreach = (id: string, fit: WalkInPlacement, edits: readonly Edit[], bay: Edit | null) => {
-    for (let i = edits.length - 1; i >= 0; i--) {
-      if (!breachesBay(fit, edits[i])) continue
-      // A covering row may outlive the bounded shell cache. Schedule
-      // the same sliced bay builder before treating this as a breach.
-      if (!bay?.words.length) {
-        maskNeeded.add(id)
-        scanAcc = SCAN_INTERVAL_S
-        return false
-      }
-      if (opts.changes?.walkInCutSurvives?.(bay, edits, i) !== false) return true
+    const isCut = (edit: Edit) => breachesBay(fit, edit)
+    if (!edits.some(isCut)) return false
+    // A covering row may outlive the bounded shell cache. Schedule
+    // the same sliced bay builder before treating this as a breach.
+    if (!bay?.words.length) {
+      maskNeeded.add(id)
+      scanAcc = SCAN_INTERVAL_S
+      return false
     }
-    return false
+    return opts.changes?.walkInCutSurvives?.(bay, edits, isCut) ?? true
   }
   let shellBytes = 0
   const keepShell = (id: string, edit: Edit) => {
@@ -1769,13 +1772,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const syncSurvey = () => {
     if (!opts.shopWindows || surveyMemory === opts.land.memory) return
     surveyMemory = opts.land.memory
-    for (const id of stream.active.keys()) {
-      for (const key of ['bay:' + id, id]) {
-        const part = carvedMeta.get(key)
-        if (part) retiring.push(...part.sequences)
-      }
-      stream.unload(id)
-    }
+    // A commit can lose a covering edit before publication. It still
+    // owns rows in the world even if the shop never became active.
+    for (const part of carvedMeta.values()) retiring.push(...part.sequences)
+    for (const id of stream.active.keys()) stream.unload(id)
+    for (const id of measured.keys()) resurveying.add(id)
+    for (const id of unfitIds) resurveying.add(id)
+    for (const id of reservedDoors) resurveying.add(id)
     stream.scan()
     clearShops()
     scanAcc = SCAN_INTERVAL_S
@@ -2381,6 +2384,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     get inside() { return insideShop() !== null },
     isWalkInReady(placeId) { return hydrated.has(placeId) && retainedRoom(placeId) },
     isDoorRejected(placeId) { syncSurvey(); return reservedDoors.has(placeId) },
+    isResurveying(placeId) { syncSurvey(); return resurveying.has(placeId) },
     placementFor(placeId) { syncSurvey(); return measured.get(placeId) },
     needsSeparateRoom(place) {
       syncSurvey()
@@ -2439,6 +2443,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     shopStats: () => stream.snapshot(!!opts.shopWindows, distanceTo, liveTier),
     reset() {
       clearShops()
+      resurveying.clear()
       surveyMemory = opts.land.memory
       retiring = []
       stream = new ShopStream()
