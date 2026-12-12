@@ -53,7 +53,8 @@ bay="$HOME/.village/engine/bay"
 PY="$bay/venv/bin/python"
 out=$(mktemp -d "$bay/frontages.XXXXXX")
 reader=engine  # or the engine directory in a separate checkout with the reader
-npm --prefix "$reader" run core -- --release
+npm --prefix engine run core -- --release
+if [ "$reader" != engine ]; then npm --prefix "$reader" run core -- --release; fi
 node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
 for trial in whole segments; do
   "$PY" engine/bay/north_beach.py "$out/$trial" --experiment "$trial" \
