@@ -477,6 +477,26 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   assert.ok(wide.fitsKerb && wide.transitCenter === 49 && wide.dashOff === 33)
 })
 
+test('a junction split by intermediate nodes keeps its centre clear and connects the bike lanes', () => {
+  const g = syntheticIntersectionGraph()
+  // A change in road classification inside the box, as at 21st and Valencia.
+  g.roads = g.roads.flatMap(r => {
+    if (!r.nodes.includes(7) || !r.nodes.includes(10)) return [r]
+    const [u, v] = r.nodes, [a, b] = r.line
+    return [
+      { ...r, id: '5/' + u + '/11', nodes: [u, 11], line: [a, [46, 0]], highway: 'residential' },
+      { ...r, id: '6/11/' + v, nodes: [11, v], line: [[46, 0], b] },
+    ]
+  })
+  const rows = [['17th street', 'E', true], ['17th street', 'W', true]]
+  const roadSurface = { pavement: { 9001: ['mission street', 62], 9002: ['mission street', 62], 8001: ['17th street', 55], 8002: ['17th street', 55] },
+    bikes: { 8001: rows, 8002: rows }, transit: [] }
+  const { segs } = marksOf([g], { roadSurface })
+  const inside = segs.filter(([x, z, ex, ez]) => Math.abs(x) < 80 && Math.abs(ex) < 80 && Math.abs(z) < 80 && Math.abs(ez) < 80)
+  assert.equal(inside.filter(s => (s[4] & 15) === STYLE.bikeCrossing).length, 2)
+  assert.ok(inside.every(s => [STYLE.bikeCrossing, STYLE.iron].includes(s[4] & 15)), 'only bike crossings and a cover inside')
+})
+
 test('a skew crossing trims the edge of the lane instead of removing the entire run', () => {
   const g = syntheticIntersectionGraph()
   for (const crossing of g.crossings.slice(0, 2))

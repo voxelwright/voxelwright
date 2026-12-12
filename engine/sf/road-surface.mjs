@@ -77,6 +77,7 @@ const CROSSWALK_GAP = 3 // clean asphalt buffer between crosswalk edge and longi
 const CROSSWALK_CLEAR = CROSSWALK_HALF + CROSSWALK_GAP // 18 cells from crossing centreline
 const STOP_BAR_SETBACK = 30 // 3.0 m back from crossing centreline (1.25 m clear of crosswalk edge)
 const KERB_GUTTER = 2 // 20 cm minimum clearance from surveyed kerb face
+const MAX_APPROACH = 250 // longest path inside a junction between crosswalk and centre
 const KERB_BUCKET = 200 // 20 m spatial bucket for kerb ray queries
 const KERB_MAX_REACH = 160 // 16 m max ray reach from centreline to kerb
 
@@ -583,7 +584,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   const blocks = data.blocks ? new Map(Object.entries(data.blocks)) : cityBlocks(roads, data, paint)
   const matchedByBlockDir = new Map()
   const handledRoadIds = new Set()
-  const boxes = new Map()
+  const boxes = new Map(), shortRuns = new Map()
 
   for (const r of roads.values()) {
     const cnn = String(r.cnn), block = blocks.get(cnn), plan = paint?.get(r.id)
@@ -604,17 +605,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     if (spec.pci === null && !spec.bike && !spec.transit) continue
     const both = plan?.both ?? true
     const lanes = block.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
-    const [n0, n1] = r.nodes
-    const inside = junctionNodes.has(n0) && crossingNodes.has(n1) ? n0
-      : junctionNodes.has(n1) && crossingNodes.has(n0) ? n1 : null
-    if (inside !== null && len < 250) {
-      if (spec.bike) {
-        const key = inside + '/' + normalizeStreetName(block.streetName)
-        if (!boxes.has(key)) boxes.set(key, { node: inside, street: block.streetName, edges: [] })
-        boxes.get(key).edges.push({ road: r, dir })
-      }
-      handledRoadIds.add(r.id)
-      continue
+    if (len < MAX_APPROACH) {
+      const key = normalizeStreetName(block.streetName) + ':' + dir
+      if (!shortRuns.has(key)) shortRuns.set(key, { street: block.streetName, dir, edges: [] })
+      shortRuns.get(key).edges.push(r)
     }
     const key = [cnn, dir, both, lanes, plan?.centre, spec.transit?.red, spec.transit?.taxi, !!spec.bike, spec.bike?.green].join(':')
     if (!matchedByBlockDir.has(key)) matchedByBlockDir.set(key, {
@@ -639,13 +633,30 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     return true
   }
 
-  // Fitted bike lane ends, keyed by the actual crossing node and direction.
+  // A crossing node can be shared with another route through the junction.
+  const endKey = (street, node, dir, side) => [normalizeStreetName(street), node, dir, side].join(':')
   const bikeEnds = new Map(), coveredJunctions = new Set()
   const stopNodes = new Set([...crossingNodes, ...junctionNodes])
+  // A crossing and the junction centre may have signal or turn nodes
+  // between them. Follow the whole approach before splitting by lane
+  // count or paint rules, so no fragment paints through the middle.
+  for (const { street, dir, edges } of shortRuns.values()) {
+    for (const chain of chainMidblockEdges(edges, stopNodes)) {
+      if (chain.length >= MAX_APPROACH) continue
+      const { startNode: a, endNode: b } = chain
+      const node = junctionNodes.has(a) && crossingNodes.has(b) ? a
+        : junctionNodes.has(b) && crossingNodes.has(a) ? b : null
+      if (node === null) continue
+      for (const edge of chain.edges) handledRoadIds.add(edge.id)
+      const key = node + '/' + normalizeStreetName(street)
+      if (!boxes.has(key)) boxes.set(key, { node, street, edges: [] })
+      boxes.get(key).edges.push({ startNode: a, endNode: b, pts: chain.pts, dir })
+    }
+  }
   for (const key of [...matchedByBlockDir.keys()].sort()) {
     const { block, dir, both, centre, edges } = matchedByBlockDir.get(key)
     const { cnn } = block
-    const chains = chainMidblockEdges(edges, stopNodes)
+    const chains = chainMidblockEdges(edges.filter(r => !handledRoadIds.has(r.id)), stopNodes)
     const canonical = !both || dir === (block.axis === 'NS' ? 'S' : 'E')
 
     for (let ci = 0; ci < chains.length; ci++) {
@@ -767,9 +778,9 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
             Math.hypot(x - point[0], z - point[1]) <= Math.hypot(layout.bikeCenter, setback + 25)
           const first = segs[count], last = segs.at(-1)
           if (from === sStart && startsAtCross && near(first[0], first[1], chain.pts[0], sStart))
-            bikeEnds.set(chain.startNode + ':' + dir + ':out', layout.bikeCenter)
+            bikeEnds.set(endKey(block.streetName, chain.startNode, dir, 'out'), layout.bikeCenter)
           if (to === sEndLane && endsAtCross && near(last[2], last[3], chain.pts.at(-1), laneEndClip))
-            bikeEnds.set(chain.endNode + ':' + dir + ':in', layout.bikeCenter)
+            bikeEnds.set(endKey(block.streetName, chain.endNode, dir, 'in'), layout.bikeCenter)
         }
       }
 
@@ -962,16 +973,16 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     const name = streetNames.get(cross) + ' & ' + street
     const crossingOutputs = []
     for (const incoming of edges) {
-      if (incoming.road.nodes[1] !== node) continue
+      if (incoming.endNode !== node) continue
       const dir = incoming.dir
-      const outgoing = edges.find(e => e.dir === dir && e.road.nodes[0] === node)
+      const outgoing = edges.find(e => e.dir === dir && e.startNode === node)
       if (!outgoing) continue
-      const inOff = bikeEnds.get(incoming.road.nodes[0] + ':' + dir + ':in')
-      const outOff = bikeEnds.get(outgoing.road.nodes[1] + ':' + dir + ':out')
+      const inOff = bikeEnds.get(endKey(street, incoming.startNode, dir, 'in'))
+      const outOff = bikeEnds.get(endKey(street, outgoing.endNode, dir, 'out'))
       if (inOff == null || outOff == null) continue
 
-      // Straight polyline from upstream crosswalk node through junction node to downstream crosswalk node.
-      const pts = [incoming.road.line[0], incoming.road.line[1], outgoing.road.line[1]]
+      // Follow both approaches to find the offset and tangent at each end.
+      const pts = [...incoming.pts, ...outgoing.pts.slice(1)]
       const total = polylineLength(pts)
       const s0 = CROSSWALK_CLEAR, s1 = total - CROSSWALK_CLEAR
       if (s1 <= s0 + 15) continue

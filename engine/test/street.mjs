@@ -118,9 +118,14 @@ if (parts.includes('marks')) {
     if (page.bay_road_finish() <= 0) { missing.push(place); continue }
     const field = page.bay_road_field(patch[0], patch[1])
     const knots = new Float32Array(page.memory.buffer, field >>> 0, page.bay_road_field_words())
-    if (knots[ROAD_WORDS] !== FINISH_SIDE || !knots.subarray(ROAD_WORDS + 1).some(v => v !== 0)) missing.push(place)
+    // The mover has all styles and the page only the nearby profiles.
+    // Compare every relief and water sample, including the field edges.
+    const reference = mover.bay_road_field(patch[0], patch[1])
+    const full = new Float32Array(mover.memory.buffer, reference >>> 0, mover.bay_road_field_words())
+    if (knots[ROAD_WORDS] !== FINISH_SIDE || !knots.subarray(ROAD_WORDS + 1).some(v => v !== 0)
+      || knots.length !== full.length || !knots.subarray(ROAD_WORDS).every((v, k) => v === full[ROAD_WORDS + k])) missing.push(place)
   }
-  check(!missing.length, `lane wear, iron, repairs and local relief across ${squares.length} panel locations${missing.length ? ', missing ' + missing.join(', ') : ''}`)
+  check(!missing.length, `lane wear, iron, repairs and matching relief and water across ${squares.length} panel locations${missing.length ? ', missing ' + missing.join(', ') : ''}`)
   const count = (f) => segs.filter((s) => f(s[4] & 15, (s[4] >> 4) & 3)).length
   check(count((k) => k === 3) > 5000, `${count((k) => k === 3)} segments of centre line (the city's grid, two ways)`)
   check(count((k, c) => k === 4 && c === 1) >= 50, `${count((k, c) => k === 4 && c === 1)} segments of yellow crossing`)
