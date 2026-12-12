@@ -37,6 +37,7 @@ from north_beach_stage import (
     protected,
     replace,
     snapshot,
+    stage,
     tile_keys,
     unpack,
 )
@@ -231,10 +232,11 @@ class SourceBuild(unittest.TestCase):
         self.enterContext(patch("north_beach_stage.HERE", self.engine / "bay"))
         for folder in ("assets", "bay", "kit", "page"):
             (self.dist / folder).mkdir(parents=True)
-        self.pin = hashlib.sha256(b"{}").hexdigest()
+        manifest = b'{"levels":[{"tiles":{}}]}'
+        self.pin = hashlib.sha256(manifest).hexdigest()
         release = self.dist / "sf/releases" / self.pin
         release.mkdir(parents=True)
-        (release / "manifest.json").write_bytes(b"{}")
+        (release / "manifest.json").write_bytes(manifest)
         (release / "panel-approved.json").write_bytes(b"{}")
         (self.dist / "sf/CREDITS.txt").write_text("complete")
         self.page = self.dist / "sf/index.html"
@@ -281,6 +283,30 @@ class SourceBuild(unittest.TestCase):
         (self.dist / "sf/CREDITS.txt").unlink()
         with self.assertRaisesRegex(ValueError, "incomplete"):
             snapshot(self.dist, self.output)
+
+    def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
+        def stop(_):
+            raise InterruptedError("replay stopped")
+
+        with self.assertRaises(InterruptedError):
+            stage(NAME, self.dist, self.output, stop)
+        self.assertFalse(self.output.exists())
+        self.assertFalse((self.output.parent / "comparison.json").exists())
+
+    def test_reject_overwrite_in_linked_release_directory(self):
+        life = self.dist.parent / "life"
+        life.mkdir()
+        (self.dist / "sf/releases" / self.pin / "life").symlink_to(life, target_is_directory=True)
+        payload = life / "index.json"
+        payload.write_bytes(b"initial")
+        self.reject_change_during_copy(payload)
+
+    def test_linked_release_cycle_stops_before_copy(self):
+        release = self.dist / "sf/releases" / self.pin
+        (release / "loop").symlink_to(release, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "directory cycle"):
+            snapshot(self.dist, self.output)
+        self.assertFalse((self.output.parent / "baseline").exists())
 
     def test_reject_same_pin_graph_rebuild_during_copy(self):
         marks = self.dist / "bay/marks.bin"

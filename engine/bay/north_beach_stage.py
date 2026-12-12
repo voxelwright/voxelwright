@@ -3,8 +3,8 @@
 import json
 import re
 import shutil
+import stat
 import struct
-from itertools import chain
 from pathlib import Path
 
 from compact_store import split_tile
@@ -93,14 +93,24 @@ def replace(blob, changes, sq, seen):
 
 
 def source_state(roots):
-    """Detect file rewrites, additions and directory replacements even under the same terrain pin."""
+    """Follow the same links as copytree, including --fast builds with linked release folders."""
     state = {}
+
+    def visit(path, ancestors):
+        s = path.stat()
+        identity = (s.st_dev, s.st_ino)
+        state[path] = (*identity, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        if stat.S_ISDIR(s.st_mode):
+            if identity in ancestors:
+                raise ValueError(f"directory cycle in source build: {path}")
+            parents = ancestors | {identity}
+            for child in path.iterdir():
+                if child.suffix != ".br":
+                    visit(child, parents)
+
     for root in roots:
         if root.is_dir():
-            for path in chain((root,), root.rglob("*")):
-                if path.suffix != ".br":
-                    s = path.stat()
-                    state[path] = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            visit(root, set())
     return state
 
 
@@ -161,8 +171,11 @@ def snapshot(dist, output):
 
 
 def stage(name, dist, output, rebuild):
-    """Repin an isolated copy. The parent panel receipt cannot approve a new pin."""
-    old, candidate = snapshot(dist, output)
+    """Publish the side build only after its new pin and comparison are complete."""
+    if output.exists() or (output.parent / "comparison.json").exists():
+        raise ValueError("use a fresh study directory")
+    pending = output.with_name("." + output.name + ".building")
+    old, candidate = snapshot(dist, pending)
     manifest = json.loads((candidate / "manifest.json").read_text())
     tiles = manifest["levels"][0]["tiles"]
     files = {}
@@ -188,12 +201,15 @@ def stage(name, dist, output, rebuild):
         raise ValueError(f"absent from release: {len(changes.keys() - seen)} changed outlines")
     save(candidate / "manifest.json", manifest)
     pin = digest(candidate / "manifest.json")
+    if pin == old:
+        raise ValueError("refit did not change the release")
     candidate.rename(candidate.with_name(pin))
     save(
-        output / "sf/current.json",
+        pending / "sf/current.json",
         {"version": 1, "release": pin, "manifest": f"releases/{pin}/manifest.json"},
     )
-    page = output / "sf/index.html"
+    page = pending / "sf/index.html"
     page.write_text(page.read_text().replace(old, pin))
+    pending.rename(output)
     save(output.parent / "comparison.json", {"before": old, "after": pin})
     print(f"{len(seen)} outlines in {len(files)} verified tiles, release {pin}")

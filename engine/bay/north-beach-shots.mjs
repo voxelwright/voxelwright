@@ -1,19 +1,35 @@
 // Private comparison for #1437. Both builds and the renderer are frozen at staging.
 // The first two cameras use the positions and yaw of the reserved Mapillary views.
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { arg, has, launchChrome, still, turn } from '../test/kit.mjs'
+import { join, resolve } from 'node:path'
+import { arg, has, here, launchChrome, still, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
 import { ANCHORS } from '../test/style-c-anchors.mjs'
 
-const study = arg('study'), phase = arg('phase')
-if (!study || !['before', 'after'].includes(phase)) throw new Error('Supply --study DIR --phase before|after')
+const study = arg('study'), storefronts = has('storefronts')
+const phase = storefronts ? 'after' : arg('phase')
+if (!study || !['before', 'after'].includes(phase) || (storefronts && has('phase'))) {
+  throw new Error('Supply --study DIR with either --phase before|after or --storefronts')
+}
 const pins = JSON.parse(readFileSync(join(study, 'comparison.json')))
-if (has('dist')) throw new Error('Both captures use the staged builds. Supply --dist to the bake instead.')
-const dist = join(study, phase === 'before' ? 'baseline' : 'dist')
+if (![pins.before, pins.after].every(pin => /^[a-f0-9]{64}$/.test(pin)) || pins.before === pins.after) {
+  throw new Error('Expected two distinct release pins')
+}
+if (has('dist') || has('wasm')) throw new Error('Use the staged builds and core. Supply --dist to the bake instead.')
+const dist = resolve(study, phase === 'before' ? 'baseline' : 'dist')
 const out = join(study, phase)
-const release = JSON.parse(readFileSync(join(dist, 'sf/current.json'))).release
-if (!release || release !== pins[phase]) throw new Error('Release differs from the staged ' + phase + ' pin')
+const { release, manifest } = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+if (release !== pins[phase] || manifest !== `releases/${release}/manifest.json` ||
+    createHash('sha256').update(readFileSync(join(dist, 'sf', manifest))).digest('hex') !== release) {
+  throw new Error('Release differs from the staged ' + phase + ' pin')
+}
+if (storefronts) {
+  execFileSync(process.execPath, [join(here, 'test/sf-storefronts.mjs'), '--style-c', '--dist', dist,
+    '--wasm', resolve(study, 'renderer/page/core.wasm')], { stdio: 'inherit' })
+  process.exit(0)
+}
 const only = arg('only')
 const views = [
   { name: 'columbus', at: [51947.8, 27.4, 66207.3], yaw: 80, pitch: 0, fov: 70 }, // 1194860254413003

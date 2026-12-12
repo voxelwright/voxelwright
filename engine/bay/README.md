@@ -31,10 +31,10 @@ npm --prefix engine run core -- --release
 (cd engine/bay && NORTH_BEACH_DIST="$out/dist" "$PY" -m unittest test_north_beach)
 node engine/bay/north-beach-shots.mjs --study "$out" --phase before
 node engine/bay/north-beach-shots.mjs --study "$out" --phase after
-node engine/test/sf-storefronts.mjs --style-c --dist "$out/dist" --wasm "$out/renderer/page/core.wasm"
+node engine/bay/north-beach-shots.mjs --study "$out" --storefronts
 ```
 
-Start from a completed SF build. The bake checks for the credits written after the street files and rejects inputs that change during the copy. It saves the original in `$out/baseline` and derives `$out/dist` from that copy. This keeps road markings and any resident packs the same on both sides. Both captures use the renderer copied to `$out/renderer` and check their release against `$out/comparison.json`. The storefront command selects that same WebAssembly core. To use a different source build, pass `--dist` to the Python bake. Stage a fresh comparison to pick up renderer edits.
+Start from a completed SF build. The bake checks for the credits written after the street files and rejects inputs that change during the copy, including files in linked release folders. It saves the original in `$out/baseline` and publishes `$out/dist` only after the refit finishes. Both builds share the same road markings and resident packs. The captures and storefront check use the saved renderer core and verify the selected manifest against `$out/comparison.json`. To use a different source build, pass `--dist` to the Python bake. Stage a fresh comparison to pick up renderer edits.
 
 On a timing host, append `--time-bake` to the Python bake command. It measures the pilot replay through verification of the rebuilt square and excludes copying the release. `$out/counts.json` records split decisions and fallbacks. Read the staged tiles with the tests above to check the actual eaves, sashes, wall and trim codes.
 
