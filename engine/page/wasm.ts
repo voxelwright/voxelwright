@@ -73,6 +73,7 @@ import type { Edit } from './edits.ts'
 // survive phone eviction. Negotiate the actual record understood by told.ts.
 export const DISPLAY_CUT = 17
 export interface DisplayCore {
+  world_retire_edits?(groupCount: number): void
   world_display_cut_tag?(): number
   world_edit_walk_in?(after: number, group: number): void
   bodies_replay_display_blast?(x: number, y: number, z: number, radius: number, progress: number): number
@@ -81,7 +82,7 @@ export interface DisplayCore {
   bodies_display_progress?(x: number, y: number, z: number, radius: number, previous: number): number
 }
 export function supportsDisplayCuts(core: DisplayCore): boolean {
-  return (core.world_edit_walk_in?.length ?? 0) >= 2 && !!core.bodies_replay_display_blast && !!core.bodies_display_status && !!core.bodies_display_progress &&
+  return !!core.world_retire_edits && (core.world_edit_walk_in?.length ?? 0) >= 2 && !!core.bodies_replay_display_blast && !!core.bodies_display_status && !!core.bodies_display_progress &&
     (core.world_display_hit_limit?.() ?? 0) > 0 &&
     core.world_display_cut_tag?.() === DISPLAY_CUT
 }

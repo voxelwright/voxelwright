@@ -1,5 +1,6 @@
 // #1443. Columbus at the delivery deli, over the same released SF tiles.
 // node engine/test/shop-windows.mjs [--code PATH/engine] [--out DIR] [--walk | --interrupt] [--night]
+// node engine/test/shop-windows.mjs --columbus-frame PATH/columbus.png
 // node engine/test/shop-windows.mjs --measure [--phone]  (performance host only)
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -8,6 +9,30 @@ import { arg, CHROME, film, has, here, launchChrome, turn } from './kit.mjs'
 import { overlay } from './sf-overlay.mjs'
 import { decodePng } from './sf-towers.mjs'
 import { rawShopToMeta } from '../page/delivery.ts'
+
+// The daytime 80-degree Columbus panel, separate from the close deli
+// camera. Look below the striped awning only. Several distinct readable
+// warm details must survive the glass, with both light and dark tones.
+if (has('columbus-frame')) {
+  const { data, w, h } = decodePng(readFileSync(arg('columbus-frame')))
+  assert.deepEqual([w, h], [1280, 720])
+  let warm = 0, lit = 0, shadow = 0
+  const columns = new Set()
+  for (let y = 365; y < 410; y++) for (let x = 392; x < 459; x++) {
+    const i = (y * w + x) * 4
+    const r = data[i], g = data[i+1], b = data[i+2]
+    if (r > 90 && r > g + 10 && r > b + 16) { warm++; columns.add(x) }
+    const light = (2 * r + 5 * g + b) / 8
+    if (light >= 100) lit++
+    if (light <= 65) shadow++
+  }
+  console.log('Columbus display', { warm, columns: columns.size, lit, shadow })
+  // At this distance a 10 cm cell projects to about 2 pixels. A single
+  // bulb or sign reflection cannot stand in for the lit merchandise.
+  assert.ok(warm >= 8 * 8 && columns.size >= 10 && lit >= 8 * 8 && shadow >= 8 * 8,
+    'the daytime window lacks warm stock or contrast below the awning')
+  process.exit(0)
+}
 
 const interrupt = has('interrupt')
 const measure = has('measure'), phone = measure && has('phone'), walk = has('walk'), night = has('night')
@@ -18,7 +43,7 @@ const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST || join(here, 'dist-
 const places = JSON.parse(readFileSync(join(dist, 'bay/places.json')))
 const shop = rawShopToMeta(places.shops.find(s => s.n === 'Molinari Delicatessen'), places)
 
-// A stationary camera, 120 frame intervals before, through and after one room.
+// A stationary camera, 120 frame intervals before, through and after one bay.
 // The tree pool is preallocated. Report occupancy separately from allocation.
 // Enqueue CPU time excludes the fence, which also waits for outstanding renders.
 async function measureShop(page) {
@@ -67,7 +92,8 @@ async function measureShop(page) {
       }
       during = await sample()
       const edits = world.editsSince(start).filter(edit => edit.walkInShell)
-      if (!room.placementFor(id) || room.isWalkInReady(id) || edits.length !== 1) throw Error('Expected one unfurnished shell')
+      if (!room.placementFor(id) || room.isWalkInReady(id) || edits.length !== 1 ||
+        room.shopStats().rooms || room.shopStats().bays !== 1) throw Error('Expected one shallow bay')
       if (world.stats.stale || world.stats.flying || world.stats.wanted) throw Error('World still streaming at end of sample')
     } finally {
       queue.writeBuffer = write
@@ -236,6 +262,30 @@ async function capture(page, frames, settle) {
     return [1.35, 1.85, 2.35].map(x => e.kind(
       (r.doorX - x * r.nz - 0.45 * r.nx) * 10, r.floorYCells + 16, (r.doorZ + x * r.nx - 0.45 * r.nz) * 10))
   }, shop.id)
+  // Read the actual writer at the original street camera. "Unfurnished"
+  // used to pass even when all of the room had already been allocated.
+  const street = await page.evaluate(id => {
+    const e = globalThis.engine, r = e.walkIn.placementFor(id)
+    const x = Math.floor((r.doorX - 1.85 * r.nz - 0.45 * r.nx) * 10)
+    const z = Math.floor((r.doorZ + 1.85 * r.nx - 0.45 * r.nz) * 10)
+    const owners = []
+    for (const { words: w, walkInShell } of e.world.done()) {
+      if (!walkInShell || w[0] !== 1) continue
+      let owns = false, depth = -Infinity
+      for (let i = 2; i < w.length; i += 5) {
+        if (w[i] <= x && x < w[i + 1] && w[i + 2] === r.floorYCells + 16 && w[i + 3] === z) owns = true
+        const dx = (r.nx >= 0 ? w[i] : w[i + 1] - 1) + 0.5 - r.doorX * 10
+        depth = Math.max(depth, -dx * r.nx - (w[i + 3] + 0.5 - r.doorZ * 10) * r.nz)
+      }
+      if (owns) owners.push(Math.floor(depth))
+    }
+    const stats = e.walkIn.shopStats?.()
+    return { owners, bays: stats?.bays, rooms: stats?.rooms, tier: stats?.active.find(s => s.id === id)?.tier }
+  }, shop.id)
+  console.log('Street display', street)
+  assert.deepEqual(street.owners, [11], 'the original panel must have one owner only 1.2 m deep')
+  assert.ok(street.bays >= 2 && street.rooms === 0 && street.tier === 'bay', 'missing simultaneous shallow shops')
+  const fromStreet = await stock()
   await approach(1.85, 5.2, 1)
   if (walk) {
     // Stage the close furniture before the fixed camera comparison.
@@ -255,6 +305,9 @@ async function capture(page, frames, settle) {
     await approach(1.85, 3.8, walk ? 24 : 1)
     await settle()
     const full = await stock()
+    assert.deepEqual(full, fromStreet, 'approach moved or changed a label')
+    assert.equal(await page.evaluate(id => engine.walkIn.shopStats().active.find(s => s.id === id)?.tier, shop.id),
+      'room', 'the close inspection must expose the room before a hit')
     const window = await shot('window')
     const pane = await hit()
     const chipped = await shot('pane')

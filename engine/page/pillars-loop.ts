@@ -891,7 +891,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
 
   const applySnapshot = (snapshot: WorldSnapshot) => {
     if (snapshot.edits.length > 0) {
-      deps.applySnapshotEdits(snapshot.edits)
+      deps.applySnapshotEdits(world.editsFromSnapshot(snapshot.edits))
     }
     if (isLookThemeId(snapshot.look)) {
       setLookTheme(snapshot.look, false)

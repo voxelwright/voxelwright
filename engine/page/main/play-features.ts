@@ -71,9 +71,9 @@ export interface PlayFeaturesDeps {
   readonly query: URLSearchParams
   readonly device: GPUDevice
   readonly sceneFormat: GPUTextureFormat
-  readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y'>
+  readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
   readonly getInner: () => object
-  readonly world: Pick<World, 'done' | 'editCount' | 'hasLiveEdit' | 'recoverWalkIn'>
+  readonly world: Pick<World, 'done' | 'editCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
   readonly mover: { readonly shopWindows: boolean; postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly getHeard: () => number
@@ -172,6 +172,20 @@ export interface PlayFeaturesController {
   isBeforeGarageDoor(xM: number, zM: number, reach?: number, width?: number): boolean
 }
 
+/** Settled rubble may still be buffered on desktop. Publish it before
+ * reading the log, so recovery leaves every newly owned cell alone. */
+export function recoverShop({ put, world, mover }: Pick<PlayFeaturesDeps, 'put' | 'world' | 'mover'>,
+  edit: Edit, first?: number, covers?: number[]) {
+  put()
+  return first === undefined && !mover.shopWindows ? edit : world.recoverWalkIn(edit, first ?? 0, covers, mover.shopWindows)
+}
+
+// Keep the live handle. The street query borrows a pointer into the
+// current core and a Studio rollback can remove the query altogether.
+export function walkInLand(core: PlayFeaturesDeps['core'], bay: boolean) {
+  return bay ? core : { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind }
+}
+
 /**
  * Wires client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
  * garages, Auto Stores, DoorSmash delivery, police wanted system, `?delivery=1`, and `?intro=1`.
@@ -210,13 +224,16 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     Boolean(garagesOpen.length && beforeDoorFn && beforeDoorFn(garagesOpen, xM, zM, reach, width))
 
   /** Cells put in the world for a room (the walk-ins, the garages' bays): kept in this page's edits, told to the solver; which edit it is, and whether it still is. */
-  const layCells = (edit: Edit) => {
+  const commitCells = (edit: Edit) => {
     deps.getTelemetry()?.noteUnreplayableEdit('lay')
-    put()
     change(edit, false)
     mover.postMessage(moverEdit(edit, deps.getHeard()) satisfies Ask)
     deps.setGrassNeedsRefresh(true)
     return world.editCount
+  }
+  const layCells = (edit: Edit) => {
+    put()
+    return commitCells(edit)
   }
   const laidStill = (seq: number) => world.hasLiveEdit(seq)
 
@@ -306,16 +323,20 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     })
     walkInSys = !far ? createWalkInManager({
       shopWindows: mover.shopWindows,
+      changes: world,
+      flushChanges: put,
+      retire: seqs => world.retireWalkIns(seqs),
+      themeFor: place => interiorSys!.themeFor(place),
       device,
       format: sceneFormat,
       pieces: falling,
       hud: over,
       input: controls,
-      land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
+      land: walkInLand(core, BAY_ON),
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
       lay: (edit, first, covers) => {
-        const room = first === undefined ? edit : world.recoverWalkIn(edit, first, covers)
-        return room && layCells({ ...room, walkInShell: true })
+        const room = recoverShop(deps, edit, first, covers)
+        return room && commitCells({ ...room, walkInShell: true })
       },
       shellRetained: laidStill,
       onPlacement: deps.onStorefrontPlacement,
