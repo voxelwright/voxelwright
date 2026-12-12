@@ -1018,6 +1018,17 @@ fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
 `
 }
 
+export const SASH_GAP_WGSL = /* wgsl */ `
+fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
+  // Diagonal steps share an edge or corner. Separate parallel sheets
+  // with a cell of air between them are at least two cells apart.
+  let step = abs(delta);
+  let sameSash = ((first >> 8u) & 255u) >= 248u && second == first
+    && step.x == 1 && step.z == 1 && step.y <= 1;
+  return select(0.01, 1.5, sameSash);
+}
+`
+
 /**
  * Generates Pass 1 — Pure Primary Geometry & Glass Visibility Compute Shader WGSL.
  * Reads min of 2x2 beamDepth neighborhood as t0, runs ONLY trace() + optional glass pane discovery,
@@ -1063,7 +1074,7 @@ ${VIS_PACK_WGSL}
 ${deps.GLASS}
 ${marchTraceCoreWgsl(world, deps, true, false)}
 
-fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
+${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
   let lv = g.level[hit.level];
   let fine = (hit.kind & 64u) != 0u && !whole;
   if (fine && hit.out > hit.t) { return hit.out + 0.0003 / lv.scale; }
@@ -1192,7 +1203,15 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         hit2 = trace(g.eye, rd, tNext, lvlNext, most2, tNext * spread2, spread2, false, false, true);
         if (hit2.t < 0.0) { break; }
         let sc2 = g.level[hit2.level].scale;
-        if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + 0.01 / sc2 && k < 3u) {
+        ${STYLE_C ? `var gap = 0.01;
+        if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
+          // Sample just inside the exit, undoing paneEnd's epsilon. The
+          // first hit may be several cells back along a thick pane.
+          let lv = g.level[pane1Level];
+          let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
+          gap = sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior);
+        }
+        ` : ''}if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
           let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
           var lv2 = leaving(g.eye, rd, hit2, whole2);
           if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }

@@ -184,9 +184,13 @@ await step('bay: street names keep the nearest squares, never one the eye is nea
 
 await step('snapshot: a link\'s edits reach only as much of the world as a page can walk', async () => {
   // Written by hand: a hostile link is not made with this page's encoder, which refuses these too.
-  const link = (edits) => 'v1.' + gzipSync(JSON.stringify({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits })).toString('base64url')
+  const link = (edits, walkInShells) => 'v1.' + gzipSync(JSON.stringify({ look: 'day', physics: { gravityScale: 1, restitution: 0.5, timeScale: 1 }, rules: [], edits, walkInShells })).toString('base64url')
   const ball = (r) => [-r, -r, -r, r + 1, r + 1, r + 1, 0, 0, 0, 0, r, 0]
   assert.equal((await decodeWorldSnapshot(link([ball(111), [300_000, 0, 300_000, 300_256, 40, 300_256, 1, 0]]))).edits.length, 2)
+  assert.equal((await decodeWorldSnapshot(link([ball(1)]))).edits[0].walkInShell, undefined)
+  for (const invalid of [true, [-1], [2], [1, 1], [1, 0], [0.5], ['0']]) {
+    await assert.rejects(decodeWorldSnapshot(link([ball(1), ball(1)], invalid)), /Invalid snapshot shell/)
+  }
   // Before: 158 characters of link, and World.touch walked 125 million columns along each side.
   await assert.rejects(decodeWorldSnapshot(link([[-2e9, 0, -2e9, 2e9, 1, 2e9, 1, 0]])), /too large/)
   await assert.rejects(decodeWorldSnapshot(link([[0, 0, 0, 5000, 1, 1, 1, 0]])), /too large/)

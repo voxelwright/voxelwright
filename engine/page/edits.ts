@@ -8,6 +8,8 @@ export interface Edit {
   words: Int32Array
   /** Settled rubble or cuts produced by the local solver. */
   transient?: TransientEditGroup
+  /** Fitted architecture keeps its overhead fascia on the page. */
+  walkInShell?: boolean
   box: readonly [number, number, number, number, number, number]
 }
 

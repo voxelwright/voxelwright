@@ -194,7 +194,9 @@ const FULL = 'the world holds as much of the city as it may now: ask nearer to s
 /** How long anything waits for its ground before it is refused, ms (serve.mjs --ground-wait). */
 const GROUND_WAIT = GROUND?.wait ?? 3000
 
-const { instance } = await WebAssembly.instantiate(await readFile(workerData.core), {})
+// A server pins the same bytes it advertises to pages. Standalone hosts can still pass a path.
+const startupBytes = typeof workerData.core === 'string' ? await readFile(workerData.core) : workerData.core
+const { instance } = await WebAssembly.instantiate(startupBytes, {})
 // The core may be swapped for a newer build while this process runs (`swap`, below): everything here asks `core` for
 // what it needs at the moment it needs it, and keeps nothing of the core's memory from one call to the next.
 let core = instance.exports
@@ -216,12 +218,11 @@ const ZONES = workerData.anchorZones ?? null
 const zones = !ZONES ? null : ZONES.kept ? AnchorZoneManager.deserialize(ZONES.kept, ZONES.policy) : new AnchorZoneManager(ZONES.policy)
 /** The mark of a cell that holds finer cells (core kinds.rs `FINE`): never written. */
 const FINE_MARK = 64
-async function witnesses(path) {
-  const bytes = await readFile(path)
+async function witnesses(bytes) {
   const one = async () => { const c = (await WebAssembly.instantiate(bytes, {})).instance.exports; c.fine_cells(1); return c }
   return { mirror: await one(), bare: await one() }
 }
-let seen = zones ? await witnesses(workerData.core) : null
+let seen = zones ? await witnesses(startupBytes) : null
 /** Whether what the zones remember has changed since the server was last given it, and when that was. */
 let zonesDirty = false, zonesKept = Date.now()
 /** Does an edit in a core's own form (page/edits.ts), put last. */
@@ -1989,7 +1990,10 @@ function handle(said) {
     void (async () => {
       let next
       try {
-        const { instance } = await WebAssembly.instantiate(await readFile(swap), {})
+        // The server sends the exact bytes it hashed. Standalone workers can
+        // also accept a file path. All three instances use the same read.
+        const bytes = typeof swap === 'string' ? await readFile(swap) : swap
+        const { instance } = await WebAssembly.instantiate(bytes, {})
         next = instance.exports
         next.fine_cells(1)
         syncEnv(next)
@@ -1997,7 +2001,7 @@ function handle(said) {
           await prepare(next, { roadMarks: GROUND.marks })
           await preloadGround(next, owners(Date.now(), next))
         }
-        if (zones) seen = await witnesses(swap)
+        if (zones) seen = await witnesses(bytes)
       } catch (e) {
         if (GROUND && next) dropped(next)
         const held = swapping.held
