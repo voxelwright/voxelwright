@@ -40,21 +40,6 @@ On a timing host, append `--time-bake` to the Python bake command. It measures t
 
 The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
 
-### Check neighbouring entrances (#1436)
-
-Use the private paired studies from `north_beach.py`. Pass the directory baked with `--experiment segments` as `segments`. For the negative control, bake the same square and places catalogue with `--experiment whole` in a separate directory. Both studies must have manual photo notes disabled. Use a release core that reads the trial segments and fits the shops. The check defaults to the study's saved core. To test a later layout, supply the same `--wasm` file to both commands.
-
-```sh
-node engine/bay/entrance_check.mjs --study "$segments" --wasm "$wasm"
-node engine/bay/entrance_check.mjs --study "$whole" --frontages "$segments" --wasm "$wasm"
-```
-
-The check verifies the release pins, near tiles, frontage files and street overlays. Each proposed shop beside an explicit entrance needs a newly glazed shopfront at the assigned grade and width. The same shop shifted slightly cannot count as an addition. A study without mixed walls cannot establish preservation.
-
-Each fitted stoop and garage must keep its position, clear width, orientation and threshold. The check reads cells across a player's width from the pavement through the door, including timber doors without separate trim and reserved sites for possible garages. A new obstruction, missing stair or lost door fails. The `face`, `entryFlag` and `possibleLastBay` observations can cover the same entrance, so count distinct locations when reporting losses. The North Beach whole-building control should exit 1 with entrance losses in the report.
-
-Run `npm --prefix engine run check -- --only entrance-check` for the small synthetic controls. Run the storefront walk-through separately to check playable doors.
-
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:
@@ -184,3 +169,18 @@ A change to `bake.py`, `street_detail.py` or `tiles.py` changes tile bytes, so i
 `check-street-mounds.mjs` (#1115) reads the same way (every 24th level-0 tile, `--every 1` for the whole city, or `--box`), every 50 cm, through the core's `bay_street_probe`. Instead of a blind 2D opening that bleeds across split-level hillside roads and shaves convex crests, it chains ground OSM road edges (`manifest.graph`, skipping bridges and tunnels), fits a 1D asymmetric IRLS smoothing spline along each corridor with junction curvature relaxation and smoothed cross-slope clamped to 18% behind rasterised `kerbs.bin` barriers, and fits a 3 m sidewalk strip along surveyed kerbs plus unkerbed OSM sidewalk lines (covering both concrete `PAVEMENT` and leafy NAIP-NIR `GRASS` tree mounds). It reports corridor mounds (>= 30 cm high over >= 1 m² with a >= 35% side, bound 0; fails with `--strict`), corridor potholes (>= 30 cm deep), off-corridor hillside bank overlaps separately, and mounds over surveyed `STEPS` or within 12 m of a surveyed bridge deck as kept. Pass `--baseline <file.json> --no-regressions` to fail if a repair creates any fresh mound or fresh pothole (matched one-to-one within 5 m against the same `sampleTiles`). Authoritative citywide flattening lives in `street_detail.py` (`street_mounds()` using bounded discrete harmonic interpolation with a pre-commit 35% step guard after `paths()`, plus `trees(..., replace_missing=True)` gated on flattened mounds or NAIP-NIR canopy), pinned by `test_street_mounds.py`, and shipped in the full 155-square SF rebake release `97b6418b9d4b` (default 120-tile sample: `126 -> 111` mounds vs `4ed220c9`, `check-carriageway` pass with Embarcadero `14/14 m` and Broadway `12/12 m`, `check-streets` pass with kerbs off-line `1.9%` and `47` graded lane risers). Each tile is read with 15 m of its neighbours so a mound across a seam is read whole and counted once: in the sampled tile holding its peak, else in the first sampled tile it reaches into.
 
 Both terrain bakes read inland water from the street-detail survey. An OSM multipolygon retains its outer shore and any islands. Eight mapped water features in Golden Gate Park and at the Palace of Fine Arts are retained in `sf-garden-water.json` for older archives of the three survey squares. Each polygon uses the same projected cells as the building footprints. Six still ponds also have measured levels in metres NAVD88. Run `~/.village/engine/bay/venv/bin/python engine/bay/mapped_water.py <inputs-dir>` to reproduce them from retained lidar. Near and distant ground both read these levels.
+
+### Check neighbouring entrances (#1436)
+
+Use the private paired studies from `north_beach.py`. Pass the directory baked with `--experiment segments` as `segments`. For the negative control, bake the same square and places catalogue with `--experiment whole` in a separate directory. Both studies must have manual photo notes disabled. Use a release core that reads the trial segments and fits the shops. The check defaults to the study's saved core. To test a later layout, supply the same `--wasm` file to both commands.
+
+```sh
+node engine/bay/entrance_check.mjs --study "$segments" --wasm "$wasm"
+node engine/bay/entrance_check.mjs --study "$whole" --frontages "$segments" --wasm "$wasm"
+```
+
+The check verifies the release pins, near tiles, frontage files and street overlays. Each proposed shop beside an explicit entrance needs a newly glazed shopfront at the assigned grade and width. The same shop shifted slightly cannot count as an addition. A study without mixed walls cannot establish preservation.
+
+Each fitted stoop and garage must keep its position, clear width, orientation and threshold. The check reads cells across a player's width from the pavement through the door, including timber doors without separate trim and reserved sites for possible garages. A new obstruction, missing stair or lost door fails. The `face`, `entryFlag` and `possibleLastBay` observations can cover the same entrance, so count distinct locations when reporting losses. The North Beach whole-building control should exit 1 with entrance losses in the report.
+
+Run `npm --prefix engine run check -- --only entrance-check` for the small synthetic controls. Run the storefront walk-through separately to check playable doors.
