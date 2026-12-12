@@ -24,6 +24,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod ballast;
 pub mod carve;
 mod hull;
+mod knock;
 mod living;
 pub use living::{
     LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
@@ -631,6 +632,8 @@ pub struct Body {
     /// A car's weight over its cells, fitted to the mass, middle and moments its maker told it (ballast.rs, #1149):
     /// its cells are weighed with it whenever they are weighed again, and a piece cut from it keeps it.
     pub(crate) ballast: Option<Box<ballast::Ballast>>,
+    /// The street lamp, sign or pole it was until it was knocked down (knock.rs): it stays whole.
+    pub(crate) felled: bool,
 }
 
 impl Body {
@@ -693,7 +696,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: false,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1183,6 +1186,7 @@ pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, 
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
+pub const FELLED: u32 = 17; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -1730,6 +1734,8 @@ pub struct Bodies {
     pancake_events: Vec<PancakeEvent>,
     /// Drainable tension-breakable cable snap/spark events (#601).
     cable_snaps: Vec<crate::joints::CableSnapEvent>,
+    /// Where cells were taken out since the last step, for what of the street's furniture they were part of (knock.rs).
+    pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
     /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
     cable_live_wires: Vec<(u32, usize, u32)>,
     /// Active 13-bone articulated ragdolls (`ragdoll.rs`, #166).
@@ -1918,6 +1924,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
+            cut_boxes: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,

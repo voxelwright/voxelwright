@@ -356,6 +356,7 @@ impl Bodies {
     /// `after` is how many of the solver's own edits the blast's maker had heard of; `spark` is whether it sets things
     /// alight. Returns how many bodies were made.
     pub fn blast(&mut self, at: [i32; 3], radius: i32, after: Option<usize>, spark: bool) -> usize {
+        self.fell_round(at, radius);
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);

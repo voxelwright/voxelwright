@@ -33,6 +33,9 @@ impl Bodies {
         self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Runs(runs), true, None);
+        if emptied {
+            self.was_cut(lo, hi);
+        }
         if emptied && self.joints.active_count() > 0 {
             self.invalidate_joint_world_anchors();
         }
@@ -58,6 +61,9 @@ impl Bodies {
         self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Boxes(boxes), true, None);
+        if emptied {
+            self.was_cut(lo, hi);
+        }
         if emptied && self.joints.active_count() > 0 {
             self.invalidate_joint_world_anchors();
         }

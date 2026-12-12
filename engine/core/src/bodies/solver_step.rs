@@ -816,6 +816,7 @@ impl Bodies {
         });
         // What lives is moved by its motor; then what pulls and what touches.
         self.motors(h);
+        self.knock_down(h);
         self.touches.clear();
         self.parted.clear();
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
@@ -1603,7 +1604,12 @@ impl Bodies {
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
+                // A fallen lamp's mast breaks a window, never the pavement it lands on.
+                let glances = glances || self.list.iter().any(|b| b.id == id && b.felled);
+                // A car that had not the energy to take a lamp or a pole down (`knock_down`) leaves it standing.
+                let stands = self.list.iter().any(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))
+                    && crate::bay::on() && crate::bay::furniture::at(at).is_some();
+                if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -1637,6 +1643,8 @@ impl Bodies {
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
+                // A lamp or a pole that was knocked down bends at the worst, and stays whole.
+                None if b.felled => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {

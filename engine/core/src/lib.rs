@@ -1400,6 +1400,26 @@ pub extern "C" fn bay_style(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// Whether this core's sectors hold the cells of street lamps, stop signs and poles (bay/furniture.rs, #1450): 0 in a
+/// core that makes the drawn world, where the page draws their true shapes. What is solid always holds them.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_drawn(on: i32) {
+    bay::furniture::set_drawn(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// The street lamps, stop signs and poles whose foot is in a square of columns `size` wide (#1450): how many, eight
+/// numbers each at `bay_furniture_told` (bay/furniture.rs `tell`).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture(x: i32, z: i32, size: i32) -> usize {
+    bay::furniture::tell(x, z, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_told() -> *const i32 {
+    bay::furniture::told()
+}
+
 /// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
 /// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
 #[unsafe(no_mangle)]
@@ -1740,6 +1760,7 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
+                b.was_cut(lo, hi);
                 if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
                 } else if walk_in {

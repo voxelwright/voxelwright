@@ -9,6 +9,7 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
+pub mod furniture;
 mod park_walks;
 mod sidewalks;
 mod vegetation;
@@ -6710,30 +6711,8 @@ impl Pack {
         let pz = ((z-self.gz0)>>PATCH).clamp(0,self.pw-1);
         for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
             let r = self.fixtures[i as usize];
-            let cable = r[6] <= 3;
-            // Thin aerial cables stop at L2 (size <= 4); lamp masts/poles (r[6] > 3) stay visible through L3 (size = 8).
-            if size > 4 && cable { continue; }
-            let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
-            let middle = if size == 1 { 0.5 } else { 0.0 };
-            let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
-            let length = dx*dx+dz*dz;
-            let t = if length > 0.0 { ((ux*dx+uz*dz)/length).clamp(0.0,1.0) } else { 0.0 };
-            // Thin aerial cables (<= 3 cm radius) are rasterized into fine subcell blocks at L0..L2 (size <= 4):
-            // 2.5 cm subcells at L0 (shift 2) and L1 (shift 3), and 5 cm subcells at L2 (shift 3), so overhead
-            // trolley/utility wires continue down the street instead of vanishing at the L0 boundary (#154).
-            let cable_step = if size == 1 { 0.25 } else { size as f32 / 8.0 };
-            let cable_rad = (r[6] as f32 / 10.0).min(0.18).max(cable_step * 0.72);
-            // A cell is in a rod when its middle is within the rod's radius, and never less than the 0.71 of a cell
-            // that keeps a thin one whole at any slant. Added to the radius, it made a stop sign's plate a red box
-            // 1 m across and 24 cm deep and every lamp's mast 38 cm thick (#450).
-            let rad = if cable { cable_rad + size as f32 * 0.71 } else { (r[6] as f32 / 10.0).max(size as f32 * 0.71) };
-            let far = (ux-dx*t).powi(2)+(uz-dz*t).powi(2);
-            if far > rad*rad { continue; }
-            let height = |v:f32| r[1] as f32 + v*(r[4]-r[1]) as f32;
-            let reach = if length>0.0 { ((rad*rad-far)/length).sqrt() } else { 1.0 };
-            let a = height((t-reach).max(0.0));
-            let b = height((t+reach).min(1.0));
-            spans.push(FixtureSpan { low: (a.min(b)-rad).floor() as i32, high: (a.max(b)+rad).floor() as i32, rod: r });
+            if furniture::left_out(&r) { continue; }
+            spans.extend(rod_span(r, x, z, size));
         }
         spans
     }
@@ -8012,6 +7991,34 @@ struct FixtureSpan {
 /// between poles whose measured tops were short, or a straight stretch cut by the hill it crosses. (#255: a trolley
 /// wire on Columbus Ave came down to 1.8 m and read as running into the street.)
 const CABLE_CLEAR: i32 = 45;
+
+/// The cells a rod fills in one column of a world made of cells `size` wide, if it passes through it.
+fn rod_span(r: [i32; 8], x: i32, z: i32, size: i32) -> Option<FixtureSpan> {
+    let cable = r[6] <= 3;
+    // Thin aerial cables stop at L2 (size <= 4); lamp masts/poles (r[6] > 3) stay visible through L3 (size = 8).
+    if size > 4 && cable { return None; }
+    let (dx,dz) = ((r[3]-r[0]) as f32,(r[5]-r[2]) as f32);
+    let middle = if size == 1 { 0.5 } else { 0.0 };
+    let (ux,uz) = ((x-r[0]) as f32 + middle,(z-r[2]) as f32 + middle);
+    let length = dx*dx+dz*dz;
+    let t = if length > 0.0 { ((ux*dx+uz*dz)/length).clamp(0.0,1.0) } else { 0.0 };
+    // Thin aerial cables (<= 3 cm radius) are rasterized into fine subcell blocks at L0..L2 (size <= 4):
+    // 2.5 cm subcells at L0 (shift 2) and L1 (shift 3), and 5 cm subcells at L2 (shift 3), so overhead
+    // trolley/utility wires continue down the street instead of vanishing at the L0 boundary (#154).
+    let cable_step = if size == 1 { 0.25 } else { size as f32 / 8.0 };
+    let cable_rad = (r[6] as f32 / 10.0).min(0.18).max(cable_step * 0.72);
+    // A cell is in a rod when its middle is within the rod's radius, and never less than the 0.71 of a cell
+    // that keeps a thin one whole at any slant. Added to the radius, it made a stop sign's plate a red box
+    // 1 m across and 24 cm deep and every lamp's mast 38 cm thick (#450).
+    let rad = if cable { cable_rad + size as f32 * 0.71 } else { (r[6] as f32 / 10.0).max(size as f32 * 0.71) };
+    let far = (ux-dx*t).powi(2)+(uz-dz*t).powi(2);
+    if far > rad*rad { return None; }
+    let height = |v:f32| r[1] as f32 + v*(r[4]-r[1]) as f32;
+    let reach = if length>0.0 { ((rad*rad-far)/length).sqrt() } else { 1.0 };
+    let a = height((t-reach).max(0.0));
+    let b = height((t+reach).min(1.0));
+    Some(FixtureSpan { low: (a.min(b)-rad).floor() as i32, high: (a.max(b)+rad).floor() as i32, rod: r })
+}
 
 /// Leaves out of a column's thin cables whatever of them is under `CABLE_CLEAR` over its ground `g`.
 fn clear_cables(fixtures: &mut Vec<FixtureSpan>, g: i32) {

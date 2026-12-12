@@ -108,6 +108,8 @@ impl Bodies {
         let radius = ((push / 500.0).cbrt() as i32).clamp(2, 6);
         let far = radius * 3 + 4;
         self.wake_in_cells(at, at.map(|c| c + 1), far);
+        // A thing of the street that something heavy falls on goes down whole.
+        self.fell_round(at, radius);
         let hit_mat = material(self.ground.kind(at[0], at[1], at[2]));
         // Detect street/park trees (leaves at impact, or wood trunk at/adjacent to impact with a canopy up to 32 m
         // above — real SF palms at 488 Folsom reach 29 m with canopies starting >22 m up, #930) so a severed trunk
