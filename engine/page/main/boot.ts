@@ -147,6 +147,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     hero_reach: 2,
     world_kind: 3,
     world_solid: 3,
+    world_stops: 3,
     town_shop_front: 3,
     bay_bridge_y: 3,
     world_under: 4,

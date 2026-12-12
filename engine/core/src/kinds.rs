@@ -183,6 +183,18 @@ pub fn set_weighs(material: u8, value: f32) -> f32 {
     })
 }
 
+/// How a material gives way to a body that goes into it: the share of the body's speed it takes away each second
+/// with the whole body inside it, less as less of it is in. 0 for what stops a body (a wall, the road, a trunk). Leaves are
+/// there, to burn, to hide behind and to hold up as a crown, but a person walks through a hedge, a car pushes
+/// through a bush and a brick falls through a canopy, slowed and rustling (#1447). Only stuffs that burn can give
+/// way: the ground tells them apart by its fuel bits (bodies/mod.rs `FUELS`), as quickly as it tells solid from air.
+pub const fn gives_way(material: u8) -> f32 {
+    match material {
+        LEAVES => 2.0,
+        _ => 0.0,
+    }
+}
+
 /// How hard a knock a body of this material takes before it breaks: a change of speed, cells a second. A brick
 /// wall dropped a metre holds; dropped three, it does not.
 pub const fn breaks_at(material: u8) -> f32 {

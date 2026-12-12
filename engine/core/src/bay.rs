@@ -8722,6 +8722,27 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     kind_single(x, y, z) != 0
 }
 
+/// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for
+/// what stops a body. The ground and the kerb, which every wheel touches every step, and the open air over them are
+/// answered from the column cache without building the column; only a cell in what stands on it asks what it is.
+#[inline]
+pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
+    if !near_broadway_tunnel(x, z) {
+        let epoch = PACK_GEN.get();
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
+        let cached = SOLID_CACHE.with_borrow(|cache| {
+            let e = cache[idx];
+            (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
+        });
+        if let Some(e) = cached {
+            if y > e.air_above || y <= e.g || y < e.ceil {
+                return 0.0;
+            }
+        }
+    }
+    crate::kinds::gives_way(crate::kinds::material(kind_single(x, y, z)))
+}
+
 /// Fast single-column top solid cell + 1 at or below `y` within `depth` cells (#73), or `i32::MIN` if none.
 pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
     let epoch = PACK_GEN.get();

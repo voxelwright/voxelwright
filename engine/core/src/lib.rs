@@ -1969,6 +1969,18 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
     })
 }
 
+/// Whether a cell of the world stops a body (`1`): solid, and not of what gives way (kinds.rs `gives_way`, leaves),
+/// as the solver has it (`Ground::stops`). What the page asks to tell a player shut inside a wall from one in a bush.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_stops(x: i32, y: i32, z: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.stops(x, y, z) as u32
+    })
+}
+
 /// Fast single-call 3D DDA line-of-sight check between `(ax, ay, az)` and `(bx, by, bz)`.
 /// Returns `1` if clear (air, water, glass, foliage) and `0` if blocked by an opaque solid voxel.
 #[unsafe(no_mangle)]

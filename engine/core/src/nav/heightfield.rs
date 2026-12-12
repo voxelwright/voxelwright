@@ -7,7 +7,7 @@
 
 use crate::bodies::Ground;
 use crate::city;
-use crate::kinds::{WATER, material, rubble};
+use crate::kinds::{WATER, gives_way, material, rubble};
 use crate::support::Region;
 use crate::tree::Kind;
 
@@ -808,7 +808,7 @@ impl TileExtract {
                     let kp = src.kind(wx, py, wz);
                     if kp != 0 {
                         let mat = material(kp);
-                        if mat != WATER && py + 1 >= min_foot {
+                        if mat != WATER && gives_way(mat) == 0.0 && py + 1 >= min_foot {
                             let st = &mut self.col_state[cidx];
                             st.has_floor = true;
                             st.floor_y = py + 1;
@@ -892,7 +892,8 @@ impl TileExtract {
                     st.air_run = 0;
                     st.emitted = false;
                     let mat = material(k);
-                    if mat != WATER && y + 1 >= min_foot {
+                    // No one stands on water, nor on leaves, which give way under them (#1447): a crown is no floor.
+                    if mat != WATER && gives_way(mat) == 0.0 && y + 1 >= min_foot {
                         st.has_floor = true;
                         st.floor_y = y + 1;
                         st.floor_mat = mat;

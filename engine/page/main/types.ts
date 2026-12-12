@@ -72,6 +72,7 @@ export interface Core {
   paving_at(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
   world_solid?(x: number, y: number, z: number): number
+  world_stops?(x: number, y: number, z: number): number
   world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
   rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number
