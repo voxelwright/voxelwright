@@ -3,9 +3,9 @@
 // For smoothness run the unmodified play-gate separately. This route checks shop coverage and stalls.
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { plain } from '../player/serve.mjs'
 import { storefrontId } from '../page/storefront-layout.ts'
 import { arg, assertTurn, CHROME, here, holders, launchChrome, quiet } from './kit.mjs'
@@ -168,9 +168,20 @@ export function publish(path, report) {
   rmSync(dir, { recursive: true, force: true })
 }
 
+// A later SF build may remove the entire output directory. Check the nearest
+// existing ancestor as well as the requested path, before creating any folders.
+export function checkDestination(dist, path) {
+  const outside = (root, dest) => assert.ok(dest !== root && !dest.startsWith(root + sep), 'Save the report outside the SF build')
+  outside(dist, path)
+  let parent = dirname(path)
+  while (!existsSync(parent)) parent = dirname(parent)
+  outside(realpathSync(dist), realpathSync(parent))
+}
+
 async function main() {
   const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
   const json = resolve(arg('json') ?? join(mkdtempSync(join(tmpdir(), 'shop-drive-')), 'report.json'))
+  checkDestination(dist, json)
   const site = await plain(dist)
   const report = { route, runs: [], failures: [] }
   let release
@@ -283,7 +294,9 @@ function checkRun(run, enabled, catalog) {
   assert.ok(speed >= 30 && speed <= 50, 'Average pace outside 40 ± 10 km/h')
   let prev
   const groups = new Map()
-  const backed = new Set(), paired = new Set(), passed = new Set(), candidates = new Set()
+  // Each record belongs to one uninterrupted load. An eviction before passing
+  // leaves that record incomplete, even if the same tenant is later reloaded.
+  const backed = new Map(), together = [], candidates = new Set()
   for (const f of frames) {
     const { stats: s } = f
     assert.ok(s && s.enabled === enabled && count(s.frame) && ms(s.timeMs) && s.timeMs <= f.at && ms(s.gapMs), 'Missing or invalid shopStats clock or switch')
@@ -324,7 +337,6 @@ function checkRun(run, enabled, catalog) {
           assert.ok(stores.delete(id) && editBytes === 0, 'Invalid eviction')
           totals.unloads++
           backed.delete(id)
-          paired.delete(id)
           groups.delete(id)
         } else {
           assert.ok(action === 'load' ? !stores.has(id) : action === 'recover' && stores.has(id), 'Invalid load or recovery')
@@ -338,7 +350,7 @@ function checkRun(run, enabled, catalog) {
             shells.splice(index, 1)
             totals.edits++
             totals.editBytes += editBytes
-            if (action === 'load' && f.kmh > 5) backed.add(id)
+            if (action === 'load' && f.kmh > 5) backed.set(id, { id, passed: false })
           }
         }
       }
@@ -358,17 +370,17 @@ function checkRun(run, enabled, catalog) {
       }
     }
     const seen = new Set(s.visible.filter(id => backed.has(id) && candidates.has(id) && active.has(id) && along(catalog.get(id)) >= along(f)))
-    if (seen.size >= 2) for (const id of seen) paired.add(id)
-    for (const id of paired) if (along(f) >= along(catalog.get(id))) passed.add(id)
+    if (seen.size >= 2) together.push(Array.from(seen, id => backed.get(id)))
+    for (const bay of backed.values()) if (along(f) >= along(catalog.get(bay.id))) bay.passed = true
     prev = f
   }
   assert.ok(last.stats.frame > first.stats.frame && last.uploadBytes > first.uploadBytes, 'No manager ticks or terrain uploads')
   assert.ok(candidates.size >= 2, 'No multi-shop coverage')
-  if (enabled) {
-    assert.ok(passed.size >= 2, 'Never drove past two visible, loaded bays together')
-    assert.ok(last.stats.unloads > first.stats.unloads, 'No evictions')
-  }
-  return enabled ? passed : candidates
+  if (!enabled) return candidates
+  const completed = together.map(frame => frame.filter(bay => bay.passed).map(bay => bay.id)).filter(ids => ids.length >= 2)
+  assert.ok(completed.length, 'Never drove past two visible, loaded bays together')
+  assert.ok(last.stats.unloads > first.stats.unloads, 'No evictions')
+  return completed
 }
 
 export function judge(runs, catalog, sfRelease) {
@@ -385,7 +397,9 @@ export function judge(runs, catalog, sfRelease) {
       return checkRun(run, !!i, catalog)
     } catch (err) { failures.push(label + ': ' + err.message) }
   })
-  if (coverage.every(Boolean) && coverage[0].intersection(coverage[1]).size < 2) failures.push('No matching pair of shops in control')
+  const [control, completed] = coverage
+  if (control && completed && !completed.some(ids => ids.filter(id => control.has(id)).length >= 2))
+    failures.push('No matching pair of shops in control')
   return failures
 }
 

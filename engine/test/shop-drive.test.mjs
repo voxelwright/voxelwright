@@ -1,23 +1,23 @@
 // Synthetic watcher snapshots exercise the judge. Only shop-drive.mjs runs the actual comparison.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { judge, publish, route, summarize, watchBuild } from './shop-drive.mjs'
+import { checkDestination, judge, publish, route, summarize, watchBuild } from './shop-drive.mjs'
 
 const release = 'a'.repeat(64)
 const point = m => ({ x: route.x + route.ux * m, z: route.z + route.uz * m })
-const catalog = new Map([['a', { ...point(60), c: 'coffee' }], ['b', { ...point(75), c: 'florist' }]])
-function capture(enabled, eviction = -56) {
+const catalog = new Map([['a', { ...point(60), m: 60, c: 'coffee' }], ['b', { ...point(75), m: 75, c: 'florist' }]])
+function capture(enabled, evict = () => -56, shops = catalog) {
   const frames = []
   const live = new Map()
   let loads = 0, unloads = 0
   for (let i = 0; i <= route.length * 2; i++) {
     const p = point(i / 2), at = 100 + i * 50
     const visible = [], active = [], queued = [], events = [], shells = []
-    for (const [id, shop] of catalog) {
-      const ahead = (id === 'a' ? 60 : 75) - i / 2
+    for (const [id, shop] of shops) {
+      const ahead = shop.m - i / 2, eviction = evict(id)
       if (ahead >= 0 && ahead <= 46) visible.push(id)
       if (!enabled) continue
       const store = { id, tier: 'bay', category: shop.c, distanceM: Math.abs(ahead) }
@@ -37,7 +37,7 @@ function capture(enabled, eviction = -56) {
       }
     }
     frames.push({ ...p, at, drawn: i + 1, kmh: 36, eyeX: p.x, eyeZ: p.z, shells,
-      live: [...live.values()], doors: active.map(({ id }) => ({ id, ...catalog.get(id) })),
+      live: [...live.values()], doors: active.map(({ id }) => ({ id, ...shops.get(id) })),
       preset: 'med', scale: 0.7, pinned: false,
       poolBytes: 100000 + i, editBytes: live.size * 200, uploadBytes: 1000 + i * 100,
       crashed: 0, refused: 0, full: 0, failed: 0,
@@ -74,7 +74,25 @@ test('a manager tick can repeat without double-counting a load or hiding a watch
 })
 
 test('two bays together for one tick do not count if they vanish before passing', () => {
-  assert.match(judge([capture(false), capture(true, 24.5)], catalog, release).join(' '), /two visible/)
+  assert.match(judge([capture(false), capture(true, () => 24.5)], catalog, release).join(' '), /two visible/)
+})
+
+const four = new Map([...catalog, ['c', { ...point(110), m: 110, c: 'coffee' }], ['d', { ...point(125), m: 125, c: 'florist' }]])
+
+test('survivors of unrelated pairs cannot count as one pair', () => {
+  const off = capture(false, undefined, four)
+  const on = capture(true, id => id === 'b' || id === 'd' ? 15.5 : -56, four)
+  assert.match(judge([off, on], four, release).join(' '), /two visible/)
+})
+
+test('the control must cover both members of a single completed pair', () => {
+  const off = capture(false, undefined, four), on = capture(true, undefined, four)
+  for (const f of off.frames) f.stats.visible = f.stats.visible.filter(id => id === 'a' || id === 'd')
+  assert.match(judge([off, on], four, release).join(' '), /matching pair/)
+})
+
+test('the first bay can retire after passing while its partner remains ahead', () => {
+  assert.deepEqual(judge([capture(false), capture(true, () => -2)], catalog, release), [])
 })
 
 test('a recessed fitted door and a changing automatic render scale are valid', () => {
@@ -164,4 +182,16 @@ test('publishes complete evidence once and preserves it on collision or serializ
   assert.throws(() => publish(join(dir, 'broken.json'), { bad: 1n }), TypeError)
   assert.equal(readdirSync(dir).length, 2)
   assert.deepEqual(JSON.parse(readFileSync(file)), { seed: 1 })
+})
+
+test('reports stay outside the rebuildable tree, including through aliases', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shop-drive-path-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const build = mkdtempSync(join(dir, 'sf-')), alias = join(dir, 'alias')
+  symlinkSync(build, alias, 'dir')
+  for (const root of [build, alias]) {
+    assert.throws(() => checkDestination(build, join(root, 'new', 'drive.json')), /outside/)
+  }
+  assert.deepEqual(readdirSync(build), [])
+  checkDestination(build, join(build + '-proof', 'drive.json'))
 })
