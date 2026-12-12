@@ -1,4 +1,5 @@
 // Hardware surfaces opt in individually. Only the nine build choices are stored.
+export const HARDWARE_BUILD_EVENT = 'vw:hw-build';
 export const HARDWARE_BUILD_KEY = 'vw.hwBuild';
 
 export const HARDWARE_OPTIONS = Object.freeze({
@@ -90,7 +91,11 @@ export function saveHardwareBuild(choices, storage) {
   const build = resolveHardwareBuild(choices);
   try {
     if (storage === undefined) storage = globalThis.localStorage;
-    storage?.setItem(HARDWARE_BUILD_KEY, JSON.stringify(build));
+    if (storage) {
+      storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(build));
+      // Storage events reach other documents only. The game can stay mounted under Studio.
+      globalThis.dispatchEvent?.(new Event(HARDWARE_BUILD_EVENT));
+    }
   } catch { /* Storage may be blocked or full. */ }
   return build;
 }

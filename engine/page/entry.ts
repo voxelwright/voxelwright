@@ -360,7 +360,7 @@ export function createEntry(o: EntryNeeds): EntryController {
     let backBtn = foot?.querySelector<HTMLButtonElement>('button.home') ?? null
     if (foot && !backBtn) {
       backBtn = Object.assign(document.createElement('button'), {
-        className: 'vx-button home',
+        className: 'vx-button home vx-hw-key',
         type: 'button',
         textContent: 'Back to the view',
         title: 'Back to the first view (`)',

@@ -157,8 +157,8 @@ export function tachFace(): string {
   return '<svg class="dh-face" viewBox="0 0 200 200" aria-hidden="true">'
     + '<defs><linearGradient id="dh-spec" x1="0" y1="0" x2="1" y2="0">'
     + '<stop offset="0" stop-color="#fff" stop-opacity="0"></stop><stop offset="0.5" stop-color="#fff" stop-opacity="0.75"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop>'
-    + '</linearGradient><radialGradient id="dh-plate" cx="0.5" cy="0.38" r="0.62">'
-    + '<stop offset="0" stop-color="#1c1c20"></stop><stop offset="1" stop-color="#0b0b0d"></stop>'
+    + '</linearGradient><radialGradient id="dh-plate" cx="0.39" cy="0.34" r="0.69">'
+    + '<stop offset="0" stop-color="#414347"></stop><stop offset=".63" stop-color="#242629"></stop><stop offset="1" stop-color="#101113"></stop>'
     + '</radialGradient></defs>'
     // The crown's moulding: one piece from 8:30 over the top to the tab, sitting on the bezel's outer edge.
     + path('tc-crown', sector(N2O_FROM_DEG - 5, N2O_TO_DEG + 27, R_BEZEL - 1.5, R_OUTER))

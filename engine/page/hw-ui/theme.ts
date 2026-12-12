@@ -58,7 +58,7 @@ export interface EnclosureSpec {
 
 /** Enclosures, keyed as `HARDWARE_OPTIONS.enclosure`. Hex values are hardware-craft.css tokens. */
 export const ENCLOSURES: Readonly<Record<string, EnclosureSpec>> = Object.freeze({
-  'graphite-walnut': { plate: '#17171a', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.42 },
+  'graphite-walnut': { plate: '#313338', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.42 },
   'smoke-poly': { plate: '#495865', deep: '#141d29', trace: '#aeccdf', cheek: '#141d29', translucency: 1, ior: 1.52, roughness: 0.06 },
   'walnut-bronze': { plate: '#30271f', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.4 },
   'forged-carbon': { plate: '#1e2023', cheek: '#bac1c5', translucency: 0, ior: 1.5, roughness: 0.3 },
@@ -124,6 +124,8 @@ export interface HwTheme {
   build: HwBuild
   /** Whether any of its materials passes light (picks the TRANSLUCENT pipeline). */
   translucent: boolean
+  /** A powered guide can light other keys through a transparent enclosure. */
+  transmitsLight: boolean
   /** Beer-Lambert coefficient per reference thickness, per channel. */
   sigma: Rgb
   /** Packed uniform, `THEME_VEC4S` vec4s. */
@@ -169,7 +171,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([...led, mode], 36)
   data.set([...second, bounce], 40)
   data.set([...capSigma, build.keycapMaterial === 'glazed-ceramic' || build.enclosure === 'glazed-ceramic' ? 1 : 0], 44)
-  return { build, translucent: enc.translucency > 0 || cap.translucency > 0, sigma, data }
+  const transmitsLight = power > 0 && enc.translucency > 0 && cap.translucency > 0
+  return { build, translucent: enc.translucency > 0 || cap.translucency > 0, transmitsLight, sigma, data }
 }
 
 /** Every option the kit offers has a material here (the test walks `HARDWARE_OPTIONS` with this). */

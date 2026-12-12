@@ -20,6 +20,8 @@ export interface MapCamera {
   span: number
   /** Style blend: 0 = sleek dark GTA VI 3D minimap, 1 = vibrant GTA VI cartographic fullscreen map. */
   style: number
+  /** Flat luminous linework for the Studio instrument. */
+  studio?: boolean
   /** Vertical building extrusion factor (0.05..1.0). */
   extrude: number
   /** Screen vertical offset of target (-0.45..0.45, e.g., -0.22 places player in lower third of minimap). */
@@ -279,6 +281,17 @@ struct Out { @builtin(position) pos: vec4f, @location(0) wxz: vec2f }
   let eU = textureSample(rasterTex, rasterSamp, clamp(uvClamped - dz, vec2f(0.0), vec2f(1.0))).a;
   let eD = textureSample(rasterTex, rasterSamp, clamp(uvClamped + dz, vec2f(0.0), vec2f(1.0))).a;
 
+  if (style < 0.0) {
+    let sea = vec3f(0.034, 0.079, 0.105);
+    let shore = 1.0 - smoothstep(0.12, 0.54, abs(s.r - 0.5));
+    let altitude = s.a * 17.0;
+    let contour = 1.0 - smoothstep(0.0, 0.6 * fwidth(altitude) + 0.01, abs(fract(altitude) - 0.5));
+    let relief = 0.75 + clamp((eL - eR + eU - eD) * 2.0, -0.28, 0.32);
+    let land = mix(sea, vec3f(0.135, 0.225, 0.285) * relief, s.r);
+    let dist = min(uv, 1.0 - uv) * u.bounds.zw;
+    let fade = smoothstep(0.0, 410.0, min(dist.x, dist.y));
+    return vec4f(mix(sea, land + vec3f(0.45, 0.76, 0.91) * shore + vec3f(0.17, 0.23, 0.27) * contour * s.r, fade), 1.0);
+  }
   if (!inBounds) {
     return vec4f(deepWater, 1.0);
   }
@@ -360,7 +373,7 @@ struct Out {
   // World half-width in metres: sleek GTA VI road proportions on both 3D minimap and cartographic fullscreen map.
   let baseMini = select(select(select(2.8, 4.4, tier > 0.5), 6.0, tier > 1.5), 7.6 + lanes * 0.65, tier > 2.5);
   let baseFull = select(select(select(1.4, 2.5, tier > 0.5), 4.1, tier > 1.5), 6.4 + lanes * 0.65, tier > 2.5);
-  let hw = mix(baseMini, baseFull, style) * zoomScale;
+  let hw = mix(baseMini, baseFull, max(style, 0.0)) * zoomScale * select(1.0, mix(1.48, 1.05, tier / 3.0), style < 0.0);
 
   let perp = vec2f(-dir.y, dir.x);
   // Extend slightly past endpoints for rounded caps that join intersections cleanly with zero gaps!
@@ -385,6 +398,11 @@ struct Out {
   let alleyFade = select(1.0, 1.0 - smoothstep(750.0, 1600.0, span), in.tier < 0.5);
   let localFade = select(1.0, 1.0 - smoothstep(2600.0, 4200.0, span) * 0.55, in.tier < 1.5);
   let aa = max(fwidth(across), 0.04);
+  if (style < 0.0) {
+    let street = mix(vec3f(0.36, 0.55, 0.65), vec3f(0.56, 0.90, 1.0), clamp(in.tier / 3.0, 0.0, 1.0));
+    let ink = select(street, vec3f(0.74, 0.69, 0.55), in.tier > 2.5 && across < 0.58);
+    return vec4f(ink, (1.0 - smoothstep(1.0 - aa, 1.0, across)) * mix(0.6, 1.0, localFade));
+  }
   let edgeAlpha = (1.0 - smoothstep(1.0 - aa, 1.0, across)) * alleyFade * localFade;
   if (edgeAlpha < 0.02) { discard; }
 
@@ -1263,7 +1281,7 @@ export class MapGpu {
     const u = this.uniformData
     u.set(vp, 0)
     u[16] = this.map.x0; u[17] = this.map.z0; u[18] = this.map.spanX; u[19] = this.map.spanZ
-    u[20] = eye[0]; u[21] = eye[1]; u[22] = eye[2]; u[23] = cam.style
+    u[20] = eye[0]; u[21] = eye[1]; u[22] = eye[2]; u[23] = cam.studio ? -1 : cam.style
     u[24] = cam.playerX; u[25] = cam.playerZ; u[26] = cam.extrude; u[27] = cam.time
     u[28] = cam.routeAlong; u[29] = cam.routeFadeLen; u[30] = cam.span; u[31] = cam.night
     u[32] = cam.destX; u[33] = cam.destZ; u[34] = cam.destActive ? 1 : 0; u[35] = zoomRoadScale

@@ -76,7 +76,7 @@ test('VWS-01 has a playable hero, three recessed tool bays and five canonical de
   assert.match(html, /data-gpu aria-pressed="false" disabled>[\s\S]*?WebGPU<\/button>/)
   assert.match(html, /data-audio aria-pressed="false" disabled>[\s\S]*?Audio<\/button>/)
   assert.match(html, /type="range"[^>]*data-light[^>]*aria-label="Light brightness"/)
-  assert.match(html, /alt="Red Richter K3 under studio lights"/)
+  assert.match(html, /alt="Red Adler V8 GT under studio lights"/)
   assert.match(html, /class="audio-wave"/)
   assert.match(html, /Signal Desk/)
   assert.equal([...html.matchAll(/data-sample=/g)].length, 4)
@@ -303,7 +303,7 @@ test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', 
   assert.deepEqual(presets.map(m => m[1]).sort(), Object.keys(HARDWARE_PRESETS).sort())
   const choices = field => [...html.matchAll(new RegExp(`data-field="${field}" value="([^"]+)"`, 'g'))].map(m => m[1])
   assert.deepEqual(choices('enclosure').sort(), [...HARDWARE_OPTIONS.enclosure].sort())
-  assert.doesNotMatch(html, /Reserved enclosure socket|class="empty socket"/)
+  assert.equal(html.match(/class="empty socket" aria-hidden="true"/g)?.length, 1)
   assert.equal(choices('keycapMaterial').length, 4)
   assert.deepEqual(choices('lightingMode'), HARDWARE_OPTIONS.lightingMode)
   assert.equal(new Set(choices('lightingColor')).size, 7)
@@ -370,14 +370,14 @@ test('Finish & Fittings keeps safe areas, keyboard hints and touch-sized selects
   for (const inset of ['top', 'right', 'bottom', 'left']) assert.ok(studioStyle.includes(`env(safe-area-inset-${inset}`))
   assert.match(studioStyle, /\.builder \{[^}]*minmax\(0, 62fr\) minmax\(0, 38fr\)/)
   assert.match(studioStyle, /\.sockets \{[^}]*repeat\(4, minmax\(0, 1fr\)\)/)
-  assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: wrap/)
+  assert.match(studioStyle, /\.presets \{[^}]*flex-wrap: nowrap; overflow-x: auto; scroll-snap-type: x proximity/)
   assert.match(studioStyle, /\.hints, \.open kbd.vx-craft-kbd \{ display: none;/)
   assert.match(studioStyle, /@media \(hover: hover\) and \(pointer: fine\) \{\s*\.hints \{ display: block;/)
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
   assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)
   assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
   assert.match(studioStyle, /\.apply-bar select \{[^}]*min-block-size: 44px/)
-  assert.match(studioStyle, /\.lenses, \.mats \{[^}]*repeat\(auto-fit, minmax\(/)
+  assert.match(studioStyle, /\.lenses, \.mats \{[^}]*repeat\(7, minmax\(/)
 })
 
 test('preview and apply round-trip nine choices and preserve edits from another same-origin surface', () => {
@@ -469,10 +469,13 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.equal(JSON.parse(readFileSync(join(studio, 'podium', 'build.json'))).commit, sha('b2'))
     assert.throws(() => readFileSync(join(studio, 'b', 'a1a1a1a1a1a1', 'car', 'suv.json')), /ENOENT/)
     const html = readFileSync(join(studio, 'index.html'), 'utf8')
-    assert.match(html, /href="\.\/kit\/voxelmorphism-12345678\.css"/)
+    const kit = /href="\.\/kit\/(voxelmorphism-[0-9a-f]{8}\.css)"/.exec(html)
+    assert.ok(kit)
+    assert.deepEqual(readFileSync(join(out, 'studio/kit', kit[1])), readFileSync(new URL('../engine/kit/voxelmorphism.css', import.meta.url)))
     assert.match(html, /VWS-01/)
-    assert.match(html, /src="\.\/richter-k3\.webp"/)
-    const preview = readFileSync(join(studio, 'richter-k3.webp'))
+    assert.match(html, /src="\.\/adler-v8-gt\.webp"/)
+    const preview = readFileSync(join(studio, 'adler-v8-gt.webp'))
+    assert.deepEqual(preview, readFileSync(new URL('../engine/page/valet/adler-Red.webp', import.meta.url)))
     assert.equal(preview.toString('ascii', 8, 12), 'WEBP')
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/studio\/b\/:commit\/ \/studio\/podium\/ 302$/m)
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
@@ -584,7 +587,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     const audioPage = await get('/studio/audio/')
     assert.equal(audioPage.status, 200)
     const csp = audioPage.headers.get('Content-Security-Policy')
-    assert.match(csp, /frame-ancestors 'none'/)
+    assert.match(csp, /frame-ancestors 'self'/)
     assert.doesNotMatch(csp, /wasm-unsafe-eval|, default-src/)
     const audioHtml = await audioPage.text()
     assert.match(audioHtml, /Audio-03/)
@@ -726,9 +729,9 @@ test('mobile workbench headings clear the top-left screw even when they wrap', (
 
 function workbenchFixture() {
   const singles = [
-    'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
+    'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'workbench-view', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
     'time', 'offset', 'roller', 'time-readout', 'radio', 'monitor', 'start', 'drive-out', 'open-menu', 'demo-menu', 'sweep',
-  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-health', '[data-card="paint"]'])
+  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-header', '.ui-toolbar', '.ui-health', '[data-card="paint"]'])
   const { doc, win, stored, find } = hubFixture(singles)
   const batch = new Map()
   const nodes = (selector, values, data) => {
@@ -814,6 +817,12 @@ test('theme, filters, preview mode, keyboard search and animation operate on the
   f.views[1].dispatch('click')
   assert.equal(f.panels[1].hidden, false)
   assert.equal(f.panels[0].hidden, true)
+  const menu = find('[data-workbench-view]')
+  assert.equal(menu.value, 'tokens')
+  menu.value = 'themes'
+  menu.dispatch('change')
+  assert.equal(f.panels[2].hidden, false)
+  assert.equal(f.views[2].getAttribute('aria-pressed'), 'true')
   win.dispatch('keydown', { key: 'k', metaKey: true })
   const search = find('[data-search]')
   assert.equal(f.doc.activeElement, search)

@@ -1,3 +1,4 @@
+import { clockFace } from '../engine/page/hw-ui/clock.ts'
 import * as hardware from '../engine/kit/src/core/hardware-theme.js'
 import { bindHardwareRange } from '../engine/kit/src/core/hardware-controls.js'
 import { auditionSwitchSound } from '../engine/kit/src/core/sound.js'
@@ -44,6 +45,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   const cards = all('[data-card]')
   const categories = all('[data-category-filter]')
   const views = all('[data-view]')
+  const viewMenu = find('[data-workbench-view]')
   const panels = all('[data-panel]')
   const city = find('.ui-city')
   const throttle = find('[data-throttle]')
@@ -55,6 +57,14 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   const time = find('[data-time]'), offset = find('[data-offset]'), roller = find('[data-roller]')
   const health = find('.ui-health'), segments = [...health.children], stars = all('[data-star]')
   const lights = find('[data-headlamps]')
+  function instrumentDigits(el, value) {
+    if (el.textContent === value && el.hasAttribute('data-segmented')) return
+    el.textContent = value
+    // Neutral has no seven-segment glyph. Leave it to the text layer.
+    if (value === 'N') { el.removeAttribute('data-segmented'); return }
+    el.style.setProperty('--clock-digits', clockFace(value, '#ffe6b5'))
+    el.setAttribute('data-segmented', '')
+  }
   const actions = new Map()
   let view = 'components', category = 'all', mobileChoice = null, demoStart = null, drive = false, target = .36
   let position = needleAt(target), boost = .8, held = null, sweepUntil = 0, wanted = 3
@@ -71,6 +81,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   function showBuild() {
     for (const root of buildRoots) hardware.applyHardwareBuild(root, build)
     for (const select of selectors) select.value = preset
+    for (const button of all('[data-quick-build]')) setBoolean(button, 'aria-pressed', button.dataset.quickBuild === preset)
     for (const token of all('[data-token]')) token.textContent = String(build[token.dataset.token])
     light.value = String(Math.round(build.lightingBrightness * 100))
     light.setAttribute('aria-valuetext', light.value + '%')
@@ -78,15 +89,17 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     activeGpu?.setTheme(build)
     schedule()
   }
-  for (const select of selectors) listen(select, 'change', () => {
-    const choice = hardware.HARDWARE_PRESETS[select.value]
+  for (const select of selectors) listen(select, 'change', () => previewBuild(select.value))
+  for (const button of all('[data-quick-build]')) listen(button, 'click', () => previewBuild(button.dataset.quickBuild))
+  function previewBuild(id) {
+    const choice = hardware.HARDWARE_PRESETS[id]
     if (!choice) return
-    preset = select.value
+    preset = id
     previewing = true
     build = hardware.resolveHardwareBuild(choice.build)
     showBuild()
     cue()
-  })
+  }
   listen(light, 'input', () => {
     previewing = true
     build = hardware.resolveHardwareBuild({ ...build, lightingBrightness: light.valueAsNumber / 100 })
@@ -101,12 +114,19 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
 
   function showView(next) {
     view = next
+    viewMenu.value = next
     for (const button of views) setBoolean(button, 'aria-pressed', button.dataset.view === next)
     for (const panel of panels) panel.hidden = panel.dataset.panel !== next
     filter()
   }
+  // Keep the live instruments and their bindings when the compact view
+  // combines the dial and strips. Search can still show either separately.
+  const dial = find('[data-card="tachometer"] .ui-specimen')
+  const strips = find('[data-card="telemetry"] .ui-specimen')
+  const telemetry = find('.ui-telemetry')
   function filter() {
     const query = search.value
+    if (telemetry && telemetry.parentElement !== strips) strips.append(telemetry)
     let visible = 0
     for (const card of cards) {
       const section = card.dataset.category
@@ -114,12 +134,23 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
       card.hidden = !inCategory || !matchesComponent(card.textContent + ' ' + card.dataset.keywords, query)
       if (!card.hidden) visible++
     }
+    if (body.dataset.preview === 'mobile' && dial && strips && telemetry &&
+        !dial.closest('article').hidden && !strips.closest('article').hidden) {
+      dial.append(telemetry)
+      strips.closest('article').hidden = true
+    }
     find('[data-empty]').hidden = view !== 'components' || visible !== 0
     schedule()
   }
   function showMode() {
     const mobile = mobileChoice ?? preview.matches
     body.dataset.preview = mobile ? 'mobile' : 'desktop'
+    // The desktop tool groups sit directly on the mat. On the phone
+    // they share a second faceplate immediately under the header.
+    const toolbar = find('.ui-toolbar')
+    if (preview.matches) toolbar.removeAttribute('data-vx-hw')
+    else toolbar.setAttribute('data-vx-hw', 'none')
+    for (const plate of [find('.ui-header'), ...cards]) plate.toggleAttribute('data-vx-mounted', !preview.matches)
     for (const button of all('[data-mode]')) setBoolean(button, 'aria-pressed', button.dataset.mode === body.dataset.preview)
     for (const lamp of all('[data-mode-lamp]')) {
       const on = lamp.dataset.modeLamp === body.dataset.preview
@@ -127,12 +158,16 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
       lamp.setAttribute('data-vx-led', on ? 'on' : 'off')
     }
     setBoolean(find('[data-mobile-mode]'), 'aria-checked', mobile)
-    schedule()
+    filter()
   }
   for (const button of categories) listen(button, 'click', () => {
     category = button.dataset.categoryFilter
     for (const peer of categories) setBoolean(peer, 'aria-pressed', peer === button)
     showView('components')
+  })
+  listen(viewMenu, 'change', () => {
+    showView(viewMenu.value)
+    win.scrollTo(0, 0)
   })
   for (const button of views) listen(button, 'click', () => {
     showView(button.dataset.view)
@@ -169,7 +204,9 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   }
   function showTime() {
     const minutes = (time.valueAsNumber + offset.valueAsNumber + 1440) % 1440
-    find('[data-time-readout]').textContent = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
+    const readout = find('[data-time-readout]')
+    const value = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
+    instrumentDigits(readout, value)
     city.style.setProperty('--scene-light', String(.65 + .35 * Math.max(0, Math.sin(Math.PI * (minutes - 360) / 840))))
   }
   for (const input of [time, offset]) listen(input, 'input', showTime)
@@ -362,10 +399,10 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     needle.style.transform = `rotate(${position.deg.toFixed(2)}deg)`
     crown.setAttribute('stroke-dashoffset', String(n2oOffset(charge)))
     const kmh = Math.round(rpm * 205), gearAt = kmh ? Math.min(6, 1 + Math.floor(kmh / 32)) : 'N'
-    if (speed.textContent !== String(kmh)) speed.textContent = String(kmh)
-    if (gear.textContent !== String(gearAt)) gear.textContent = String(gearAt)
+    instrumentDigits(speed, String(kmh))
+    instrumentDigits(gear, String(gearAt))
     activeGpu?.draw()
-    if (now < refreshUntil || demoStart !== null || held) frame = win.requestAnimationFrame(draw)
+    if (now < refreshUntil || demoStart !== null || held || (activeGpu && build.lightingMode === 'spectrum' && !motion.matches)) frame = win.requestAnimationFrame(draw)
     else last = 0
   }
 

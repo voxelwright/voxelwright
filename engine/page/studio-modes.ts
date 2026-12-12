@@ -13,7 +13,7 @@
 // Touches no DOM/window globals at import time; strictly erasable TypeScript so Node tests import it.
 import {
   applyHardwareBuild,
-  HARDWARE_BUILD_KEY,
+  HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY,
   HARDWARE_OPTIONS,
   HARDWARE_PRESETS,
   loadHardwareBuild,
@@ -33,7 +33,7 @@ import {
 } from './app-shell.ts'
 import type { KeyGate } from './key-gate.ts'
 
-export const HARDWARE_BUILD_EVENT = 'vw:hw-build'
+export { HARDWARE_BUILD_EVENT }
 export const SF_MAP_URL = '/bay/map.bin?featured=1&police=1'
 
 const esc = (t: string): string =>
@@ -706,7 +706,7 @@ async function tryMountDeployedStudio(o: {
   if (typeof fetcher !== 'function' || typeof Parser !== 'function') return null
   let res: Response
   try {
-    res = await fetcher(o.path, { signal: o.scope.signal })
+    res = await fetcher(o.path, { signal: o.scope.signal, headers: { 'X-VW-Studio-Page': '1' } })
   } catch {
     return null
   }
@@ -745,9 +745,13 @@ async function tryMountDeployedStudio(o: {
   if (parsed.body.hasAttribute('data-vx-look')) {
     host.setAttribute('data-vx-look', parsed.body.getAttribute('data-vx-look') || 'lit')
   }
-  while (parsed.body.firstChild) {
-    host.append(o.doc.importNode(parsed.body.firstChild, true))
+  // importNode copies without consuming its source. Resolve images against the fetched
+  // document before insertion, since pushState happens after the route mounts.
+  for (const image of parsed.body.querySelectorAll('img[src]')) {
+    image.setAttribute('src', new URL(image.getAttribute('src')!, pageUrl).href)
   }
+  for (const child of parsed.body.childNodes) host.append(o.doc.importNode(child, true))
+  ensureStudioCss(o.doc)
 
   const cleanupLinks = () => {
     for (const l of addedLinks) l.remove()
@@ -805,15 +809,21 @@ async function tryMountDeployedStudio(o: {
 
   // Create a document view scoped to `host` so the deployed module queries & mounts inside `host`.
   const scopedDoc = new Proxy(o.doc, {
-    get(target, prop, receiver) {
+    get(target, prop) {
       if (prop === 'body') return host
       if (prop === 'querySelector') return (s: string) => host.querySelector(s)
       if (prop === 'querySelectorAll') return (s: string) => host.querySelectorAll(s)
-      const val = Reflect.get(target, prop, receiver)
+      const val = Reflect.get(target, prop, target)
       return typeof val === 'function' ? val.bind(target) : val
     },
   })
-  mod.mount(scopedDoc, o.win, { signal: o.scope.signal, navigate: routeNav })
+  try {
+    mod.mount(scopedDoc, o.win, { signal: o.scope.signal, navigate: routeNav })
+  } catch (error) {
+    host.remove()
+    cleanupLinks()
+    throw error
+  }
 
   return {
     unmount() {
@@ -821,6 +831,21 @@ async function tryMountDeployedStudio(o: {
       cleanupLinks()
     },
   }
+}
+
+function bindFrameNavigation(frame: HTMLIFrameElement, scope: ModeScope, navigate: (path: string) => void) {
+  scope.listen(frame as unknown as ListenTarget, 'load', () => {
+    frame.contentDocument?.addEventListener('click', event => {
+      if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const link = (event.target as Element)?.closest?.<HTMLAnchorElement>('a[href]')
+      if (!link || link.target || link.hasAttribute('download')) return
+      const url = new URL(link.href)
+      if (url.origin !== frame.ownerDocument.location.origin || url.search || url.hash ||
+          !/^\/studio(?:\/(?:audio|finish|ui-kit|podium))?\/?$/.test(url.pathname)) return
+      event.preventDefault()
+      navigate(url.pathname)
+    }, { signal: scope.signal })
+  })
 }
 
 // ── Mode factories ──
@@ -939,7 +964,6 @@ export function createStudioModes(
           scope.listen(lightInput as unknown as ListenTarget, 'input', () => {
             const next = saveHardwareBuild({ ...loadHardwareBuild(storage ?? undefined), lightingBrightness: lightInput.valueAsNumber / 100 }, storage ?? undefined)
             applyHardwareBuild(root, next)
-            o.win.dispatchEvent?.(new CustomEvent(HARDWARE_BUILD_EVENT))
           })
         }
 
@@ -1383,7 +1407,6 @@ export function createStudioModes(
           }
           if (target?.closest?.('[data-apply]')) {
             saveHardwareBuild(build, storage ?? undefined)
-            o.win.dispatchEvent?.(new CustomEvent(HARDWARE_BUILD_EVENT))
             if (resultEl) resultEl.textContent = 'Applied to workspace.'
             syncUi()
           }
@@ -1542,16 +1565,16 @@ export function createStudioModes(
         }
         if (scope.signal.aborted) return
 
-        const cars: readonly { car: string; carName: string }[] = buildInfo?.cars?.length
-          ? buildInfo.cars
-          : [
+        const cars: readonly { car: string; carName: string }[] = [
               { car: 'richter-k3', carName: 'Richter K3' },
               { car: 'hoshi-wrt', carName: 'Hoshi WRT' },
               { car: 'valor-duelist', carName: 'Valor Duelist' },
               { car: 'marconi-3', carName: 'Marconi 3' },
             ]
 
-        root.innerHTML = `<div class="vx-studio-mat"><div class="vx-studio-deck"><div class="vx-studio-plate">
+        root.innerHTML = buildInfo
+          ? '<iframe data-podium-frame src="/studio/podium/" title="Car Podium" style="display:block;width:100%;height:100%;border:0"></iframe>'
+          : `<div class="vx-studio-mat"><div class="vx-studio-deck"><div class="vx-studio-plate">
           <header class="vx-studio-head">
             <div class="vx-studio-brand">
               <button class="vx-studio-key" type="button" data-shell-go="/studio">‹ Studio</button>
@@ -1565,7 +1588,6 @@ export function createStudioModes(
             </div>
           </header>
           <div class="vx-studio-body">
-            ${buildInfo ? `<iframe data-podium-frame src="/studio/podium/" title="Car Podium" style="width:100%;height:min(68vh,620px);border:1px solid #090c0e;border-radius:8px;background:#0e1217"></iframe>` : `
             <div class="vx-studio-card">
               <div style="display:flex;justify-content:space-between;align-items:center">
                 <strong>SHOWROOM STAGE</strong>
@@ -1574,13 +1596,14 @@ export function createStudioModes(
               <div class="vx-studio-swatches" role="group" aria-label="Showroom models">
                 ${cars.map((c, i) => `<button type="button" class="vx-studio-chip" data-car="${esc(c.carName)}" aria-pressed="${i === 0}">${esc(c.carName)}</button>`).join('')}
               </div>
-            </div>`}
+            </div>
           </div>
           <footer class="vx-studio-bezel"><span>HEAVY PACK ISOLATED · SF WORLD RELEASED</span><span>PODIUM-01</span></footer>
         </div></div></div>`
         o.doc.body?.append(root)
         host = root
         frameEl = root.querySelector<HTMLIFrameElement>('[data-podium-frame]')
+        if (frameEl) bindFrameNavigation(frameEl, scope, path => go(shell, path))
         bindBuildSync(root, o.win, scope)
 
         // Track an explicit lifecycle handle in the shell's GPU ledger so teardown verifies 0 leaked resources.
@@ -1640,6 +1663,24 @@ export function createStudioModes(
         root.setAttribute('data-shell-mode', 'audio')
         root.setAttribute('data-studio-page', 'audio')
         root.setAttribute('data-vx-surface', 'hardware')
+        // Only the published Audio-03 page has this snapshot. Keep the small
+        // offline viewer for a game bundle with no Audio Studio mounted.
+        if (o.doc.defaultView) {
+          const fetchPage = o.fetchImpl ?? globalThis.fetch
+          const page = await fetchPage('/studio/audio/_static/catalog.json', { method: 'HEAD', signal: scope.signal }).catch(() => null)
+          if (scope.signal.aborted) return
+          if (page?.ok && page.headers.get('content-type')?.includes('application/json')) {
+            const frame = o.doc.createElement('iframe')
+            frame.src = '/studio/audio/'
+            frame.title = 'Audio Studio'
+            frame.style.cssText = 'display:block;width:100%;height:100%;border:0'
+            bindFrameNavigation(frame, scope, path => go(shell, path))
+            root.append(frame)
+            o.doc.body.append(root)
+            host = root
+            return
+          }
+        }
         root.innerHTML = `<div class="vx-studio-mat"><div class="vx-studio-deck"><div class="vx-studio-plate">
           <header class="vx-studio-head">
             <div class="vx-studio-brand">

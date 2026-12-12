@@ -25,6 +25,7 @@
 // body (the thumb is the mark then). What the help card said comes as a cue beside the body when it is of use: the
 // parachute while falling, flying while stood still and never flown. The place's name shows on arrival. Nothing is
 // ever laid over the body's parts (`parts()`, which test/sf-hud.mjs reads against every element of the page).
+import { PEDAL_ICONS } from './pedal-icons.ts'
 import { actions, formatKeyCode } from './actions.ts'
 import type { Hands } from './hands.ts'
 import { activeHudMode, hudZoom, loadExperimentalTools, watchHudScale, loadShooterPrefs, scopeZoomFactor, spreadToCrosshairGapPx, type HudModeId, type ShooterTelemetry, type ZoomStage } from './hud-shell.ts'
@@ -211,10 +212,7 @@ const RELOAD_SVG = '<svg class="hud-ic ic-reload" viewBox="0 0 20 20" width="17"
 const AIM_SVG = '<svg class="hud-ic ic-aim" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="5.5"/><path d="M10 2v3M10 15v3M2 10h3M15 10h3"/><circle cx="10" cy="10" r="1.2" fill="currentColor" stroke="none"/></svg>'
 const GEAR_SVG = '<svg class="hud-ic ic-gear" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8l1.6 2.4 2.8-.8.6 2.9 2.8.9-.9 2.8 2.3 1.9-2.3 1.9.9 2.8-2.8.9-.6 2.9-2.8-.8L12 21.2l-1.6-2.4-2.8.8-.6-2.9-2.8-.9.9-2.8L2.8 12l2.3-1.9-.9-2.8 2.8-.9.6-2.9 2.8.8z"/></svg>'
 const DRIVE_ICONS: Record<string, string> = {
-  // Pedals as pedals (#140): Gas ribbed vertical pedal; Brake disc rotor with caliper arcs; Drift twin skid tracks.
-  gas: '<svg class="hud-ic ic-gas" viewBox="0 0 24 30" width="22" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3h10l-1.5 21h-7z"/><path d="M9.5 8h5M9.7 12h4.6M9.9 16h4.2M10.1 20h3.8" stroke-width="1.8"/><path d="M5.5 27h13"/></svg>',
-  brake: '<svg class="hud-ic ic-brake" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="13" r="7.5"/><circle cx="11" cy="13" r="2.3"/><path d="M11 7.2v1M16.8 13h-1M11 18.8v-1M5.2 13h1" stroke-width="1.5"/><path class="cal" d="M13.5 3.6a9.6 9.6 0 0 1 6.9 6.9" stroke-width="3.4"/></svg>',
-  drift: '<svg class="hud-ic ic-drift" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9.5l1.4-3.6c.3-.8 1-1.4 1.9-1.4h3.4c.9 0 1.6.6 1.9 1.4L17 9.5"/><path d="M5.8 9.5h12.4v3.6H5.8z"/><path d="M7.5 13.1v1.6M16.5 13.1v1.6"/><path d="M6 21c1.6-1.4 3-1.4 4.6 0M13.4 21c1.6-1.4 3-1.4 4.6 0" stroke-width="1.6"/><path d="M5 17.6c1.2-.9 2.2-.9 3.4 0M15.6 17.6c1.2-.9 2.2-.9 3.4 0" stroke-width="1.4" opacity="0.6"/></svg>',
+  ...PEDAL_ICONS,
   horn: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.2L12 5v10l-5.3-3.5H3.5z"/><path d="M15 7.5a3.5 3.5 0 0 1 0 5"/><path d="M17 5.5a6.5 6.5 0 0 1 0 9" opacity="0.6"/></svg>',
   cam: '<svg class="hud-ic" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5h3.6L8.8 6h6.4l1.7 2.5h3.6v10H3.5z"/><circle cx="12" cy="13.3" r="3.4"/></svg>',
   seat: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><circle cx="10" cy="10" r="1.6"/><path d="M4 9.5h4.4M11.6 9.5H16M10 11.6V16"/></svg>',
@@ -225,9 +223,6 @@ const DRIVE_ICONS: Record<string, string> = {
   repair: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 3.8a3.8 3.8 0 0 0-4.9 4.9L4 13.3a1.6 1.6 0 1 0 2.3 2.3l4.6-4.6a3.8 3.8 0 0 0 4.9-4.9l-2.1 2.1-2.3-2.3 2.1-2.1z"/></svg>',
   lights: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6a4 4 0 0 0 0 8H11V6H9.5z"/><path d="M13.5 7l3.5-1M13.5 10H17.5M13.5 13l3.5 1"/></svg>',
   rear: '<svg class="hud-ic" viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 8.5L3 11l2.5 2.5"/><path d="M3.5 11h9a3.5 3.5 0 0 0 0-7H9"/></svg>',
-  left: '<svg class="hud-ic" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg>',
-  right: '<svg class="hud-ic" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 5.5L16 12l-6.5 6.5"/></svg>',
-  boost: '<svg class="hud-ic" viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 2.5L4.5 11h5l-1 6.5L15.5 9h-5l.5-6.5z"/></svg>',
 }
 const toolSvg = (toolName: string) => {
   const path = TOOL_ICONS[toolName]
@@ -365,7 +360,7 @@ html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
 html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
-html[data-hud]:has(#realm .egg-line:not([hidden])) #where { visibility: hidden; }
+html[data-hud]:has(#realm .egg-line:not([hidden])) :is(#where, #realm .held) { visibility: hidden; }
 
 /* ── Shared crisp typography & surface polish for slim voxel buttons ── */
 html[data-hud] #realm .fold,
@@ -852,6 +847,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
   #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
   #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  html.freefall #aim { visibility: hidden; }
+  /* Leave the skydiver's outstretched arms clear in portrait. */
+  @media (orientation: portrait) {
+    html.freefall #realm[data-hud] .act :is(.shoot, .use, .reload, .aim) { visibility: hidden; pointer-events: none; }
+  }
   #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
   /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. */
   #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 152px; --y: 108px; flex-direction: column; gap: 2px; }
@@ -904,7 +904,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
-  html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away:not(.riding) [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud].riding [data-panel="summon"] .vx-button { pointer-events: none !important; }
 
   /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
   html[data-hud] #realm .fold {
@@ -1149,7 +1150,7 @@ html .hud-lens { display: none; }
   :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > .vx-canvas { display: none !important; }
   :is(#realm[data-hud] .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive), html[data-hud] #realm .fold, html[data-hud] :is([data-panel="phone-trigger"], [data-panel="radio-trigger"]) .vx-button, html[data-hud].driving [data-panel="living"] .vx-button) > :not(.hud-lens, .ph-trig-badge, .rt-trig-dot) { position: relative; z-index: 1; }
   html[data-hud] #realm .fold[data-vx-icon="gear"]::after { content: none; }
-  html[data-hud] .ph-trig-badge { z-index: 2; }
+  html[data-hud] .ph-trig-badge { z-index: 2; pointer-events: none; background: #e63116; color: white; }
   html[data-hud] .hud-lens {
     --c: var(--lens-c);
     --r: var(--lens-rim);
@@ -1253,16 +1254,39 @@ html .hud-lens { display: none; }
   html:not(.first)[data-hud].driving #where > div { box-sizing: border-box; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* ── Driving (refs 54, 55): the rail in the top right ──
-     Upright, two rows right of the tachometer: Exit, Phone, Settings over Horn, Radio, Camera (four in a row do not
-     fit beside the minimap and the dial at 44 px each on a 390 px screen); Repair under them while damaged. On its
-     side one row of six: Horn, Radio, Camera, Exit, Phone, Settings, and Repair under its end. */
+     A narrow screen uses two rows of three. At 375px and up the lower row fits four
+     full 44px targets next to the dial. Landscape keeps the six keys on one row. */
   html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 52px); right: var(--m-right); gap: 8px; }
   html[data-hud].driving [data-panel="living"] .drive-util .vx-button { position: relative; inline-size: 44px; block-size: 44px; }
   /* (After the line above, which weighs the same: placed first, Exit stayed in the row and stood on Horn.) */
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: fixed; top: var(--m-top); right: calc(var(--m-right) + 104px); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
+  @media (orientation: portrait) {
+    /* The station notice is itself a link to the library. Keep it below
+       both rows so tapping then holding Radio reaches the same control. */
+    html[data-hud].driving:not(.first) [data-panel="radio-toast"] { top: calc(var(--m-top) + 104px); }
+    html[data-hud].driving:has(.drive-util [data-act="repair"]:not([hidden])) [data-panel="radio-toast"] { top: calc(var(--m-top) + 156px); }
+  }
+  @media (orientation: portrait) and (min-width: 375px) {
+    html[data-hud].driving {
+      --m-left: calc(env(safe-area-inset-left, 0px) + 8px);
+      --m-map-w: clamp(90px, calc(100vw - 292px), 124px);
+      --m-map-h: calc(var(--m-map-w) / 2);
+    }
+    html[data-hud].driving [data-panel="drive-hud"] {
+      left: calc(var(--m-left) + var(--m-map-w) + 5px);
+      --dh-size: clamp(76px, calc(100vw - 314px), 86px);
+    }
+    html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 46px); gap: 0; }
+    html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: relative; top: auto; right: auto; }
+    html[data-hud].driving .ph-trig-badge { top: 0; right: 0; }
+    html[data-hud].driving :is(.drive-util .vx-button, .ph-trig, #realm .fold) > .hud-lens {
+      inset: 4px; --lens-c: 10px;
+    }
+  }
   @media (orientation: landscape) {
+    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw, 284px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
     html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
@@ -1285,13 +1309,23 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .hud-ic { color: #e6fff0; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] { --lens-accent-on: rgb(255 71 38 / 0.6); }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .hud-ic { color: #f4f1ea; }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .ic-brake .cal { stroke: var(--vx-vermilion, #ff4f24); }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] { --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.62); color: #4be8ff; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] > .hud-lens { --r: rgb(75 232 255 / 0.78); --rl: rgb(75 232 255 / 0.34); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .vx-label { flex-direction: row; gap: 8px; }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] .hud-lbl { font: 700 15px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster :is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font: 700 11px/1 var(--hud-font); }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .vx-label { justify-content: flex-end; block-size: 100%; padding-block-end: 14px; gap: 10px; box-sizing: border-box; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .hud-lbl { font: 700 14px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
+  /* The kit can wrap a key's legend after first paint. Keep the icon and
+     text on the same axis before and after that handover. */
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="brake"], [data-act="drift"], [data-act="gas"]) {
+    flex-direction: column; gap: 4px;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] :is(.vx-label, .hud-ic) { flex-shrink: 0; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="gas"] .hud-ic { inline-size: 37px; block-size: 43px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"],
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .vx-label {
+    flex-direction: row; gap: 8px; color: #6ceaff;
+  }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] :is(.hud-ic, .hud-lbl) { color: #6ceaff; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font-size: 11px; }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="left"], [data-act="right"]) .hud-ic { inline-size: 36px; block-size: 36px; }
 }
 /* ── Quick World & Sandbox Menu (KeyK / D-pad ->): zero HUD clutter at rest, slim top-left hardware plate when open ── */
 html.quick-menu-open #over > #cues,
@@ -1713,6 +1747,9 @@ export function playHud(o: {
   held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
+  held.setAttribute('data-vx-surface', 'hardware')
+  held.setAttribute('data-vx-gpu-ready', '')
+  held.setAttribute('data-vx-depth', '1')
   for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
   const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
   // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)
@@ -2031,9 +2068,20 @@ export function playHud(o: {
         lens.className = 'hud-lens'
         lens.setAttribute('aria-hidden', 'true')
       }
+      if (!lens.hasAttribute('data-vx-gpu-ready')) {
+        lens.setAttribute('data-vx-surface', 'hardware')
+        lens.setAttribute('data-vx-hw', 'touch-glass')
+        lens.setAttribute('data-vx-gpu-ready', '')
+        if (el.classList.contains('shoot')) {
+          lens.setAttribute('data-vx-kind', 'main')
+          lens.setAttribute('data-vx-color', '#ff4726')
+        }
+      }
       if (el.firstElementChild !== lens) el.prepend(lens)
     }
   }
+  // Landing has a settings key before the first on-foot frame.
+  if (coarse.matches) lensUp()
   let lensAt = -1e9
   // A key under a thumb is marked `.hud-down` while the thumb stays, so its lens sinks and blooms: the keys' own handlers
   // take the pointer (preventDefault on pointerdown), so :active never comes by touch, and the kit, which drew the press
@@ -3171,6 +3219,7 @@ export function playHud(o: {
     html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
+    html.classList.toggle('freefall', off)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
     const stopText = pad ? `TIME STOPPED · ${actions.glyph('rewind', 'pad')} to resume` : touch ? 'TIME STOPPED · Tap to resume' : `TIME STOPPED · ${actions.glyph('rewind', 'keyboard')} to resume`

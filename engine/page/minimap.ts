@@ -298,7 +298,7 @@ const STYLE = /* css */ `
 /* The desktop footprint (#1329): a 2:1 map, 216x108 in the HUD's 730 px layout, under a header bar of --mm-head-h
    in the same machined chassis. Times --hud-scale the map is 14.8% of the window's height at 1080p, 1440p and 4K,
    inside the 1/7 to 1/5 a map must be to read from a sofa (#1184, test/hud-scale.mjs), and the whole chassis 17.8%.
-   Touch layouts set their own below and show no header. Whatever stands on the map adds --mm-head-h to --mm-h. */
+   Touch layouts seat the header inside the existing footprint. Whatever stands on the map adds --mm-head-h to --mm-h. */
 :root { --mm-w: min(216px, calc(100vw - 250px)); --mm-h: calc(var(--mm-w) / 2); --mm-head-h: 0px; }
 @media (pointer: fine) { :root { --mm-head-h: 22px; } }
 #minimap {
@@ -339,9 +339,25 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
   html:not([data-hud]):not(.riding):has(body:not(.wand) #tools:not([hidden]) > button) #minimap { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 52px); }
 }
 
+/* One continuous housing under the map and its street header. On a
+   desktop the header extends above the map. On touch it sits inside.
+   Only this backing participates in the hardware pass. The cartography,
+   directions and hit target keep their own resolution and behaviour. */
+#minimap .mm-housing { position: absolute; inset: 0; border-radius: 7px; pointer-events: none; }
+@media (pointer: fine) {
+  html.mm-headed:not(.first):not(.scoped) #minimap .mm-housing { top: calc(-1 * var(--mm-head-h)); }
+}
+#minimap:has(> .mm-housing[data-vx-gpu]),
+#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head {
+  background: transparent !important; box-shadow: none !important;
+  backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+#minimap:has(> .mm-housing[data-vx-gpu])::before { content: none !important; }
+html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { color: #2a2824; }
+
 /* ── The header bar (#1329): the same smoked, bolted chassis carried up over the map. It says the street in general
    and its neighbourhood, or, driving a route with the next turn under 500 ft, the turn, its distance and a mint-teal
-   arrow. Desk only: touch has the street label and the phone's own nav. ── */
+   arrow. On touch the header shares the existing map footprint. ── */
 #minimap .mm-head {
   position: absolute;
   left: 0;
@@ -541,6 +557,16 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
 /* Touch layouts: keep bottom-left free for the hollow thumb gimbal and place slim minimap at top-left. */
 @media (pointer: coarse) {
   #minimap .mm-key { display: none; }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap {
+    --mm-head-h: 15px;
+  }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-head {
+    display: flex; top: 0; bottom: auto; padding: 0 7px; gap: 3px;
+    font-size: 9px; letter-spacing: 0; text-transform: none; border-radius: 6px 6px 0 0;
+  }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-clip { top: var(--mm-head-h); }
+  #minimap .mm-turn { width: 11px; height: 11px; }
+  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):has(#minimap:not([hidden])) #where > :first-child { visibility: hidden; }
   html.drawer #minimap,
   html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) #minimap {
     opacity: 0 !important;
@@ -2274,6 +2300,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   mmRoot.setAttribute('aria-label', 'Open interactive map (M)')
   mmRoot.hidden = true
   mmRoot.innerHTML = /* html */ `
+    <i class="mm-housing" data-vx-surface="hardware" data-vx-gpu-ready data-vx-hw="panel" data-vx-depth="3" data-vx-flush aria-hidden="true"></i>
     <i class="mm-screw tl" aria-hidden="true"></i>
     <i class="mm-screw tr" aria-hidden="true"></i>
     <i class="mm-screw bl" aria-hidden="true"></i>
@@ -2312,8 +2339,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (toastTimer !== null) clearTimeout(toastTimer)
     toastTimer = setTimeout(() => { toastTimer = null; toast.classList.remove('on') }, TOAST_MS)
   }
-  html.classList.toggle('mm-headed', !coarse.matches)
-  coarse.addEventListener?.('change', () => html.classList.toggle('mm-headed', !coarse.matches))
+  html.classList.add('mm-headed')
   const nearestHood = (x: number, z: number): string | null => {
     let best: string | null = null, d2 = 1600 * 1600
     for (const p of map?.places ?? []) {
@@ -2324,7 +2350,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     return best
   }
   const updateHead = (nowMs: number, px: number, pz: number, driving: boolean) => {
-    if (coarse.matches || nowMs - headAt < 250) return
+    if (nowMs - headAt < 250) return
     headAt = nowMs
     if (nowMs - hoodAt > 2000) {
       hoodAt = nowMs

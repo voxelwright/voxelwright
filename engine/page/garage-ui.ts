@@ -9,18 +9,18 @@ import { actions } from './actions.ts'
 import { brandForVehicle, setBrandMark } from './brands.ts'
 import type { Making } from './living.ts'
 import { paintBayCss, paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
-import { BAY_ANGLES, type Phase } from './garages.ts'
-import { HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { BAY_ANGLES, GARAGES, type Phase } from './garages.ts'
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
 
 export const GARAGE_STYLE = /* css */ `
 #garage-card {
   --g-head: 46px;
-  --g-tab: 40px;
-  --g-readout: 36px;
+  --g-tab: clamp(40px, 6dvh, 64px);
+  --g-readout: clamp(34px, 4.8dvh, 48px);
   --g-chip: clamp(34px, 5.2dvh, 52px);
-  --g-finish: clamp(48px, 8.4dvh, 88px);
-  --g-key: clamp(52px, 7.4dvh, 76px);
-  --g-gap: clamp(8px, 1.4dvh, 16px);
+  --g-finish: clamp(48px, 12dvh, 128px);
+  --g-key: clamp(52px, 9.8dvh, 100px);
+  --g-gap: clamp(8px, 2.1dvh, 25px);
   position: fixed;
   z-index: 8;
   top: env(safe-area-inset-top, 0px);
@@ -66,7 +66,7 @@ export const GARAGE_STYLE = /* css */ `
 #garage-card h2 {
   grid-column: 1;
   margin: 0;
-  font: 800 21px/1.1 var(--vx-font, system-ui, sans-serif);
+  font: 650 21px/1.1 var(--vx-font, system-ui, sans-serif);
   letter-spacing: 0.01em;
   text-transform: uppercase;
   color: var(--vx-craft-ink, #f4f1ea);
@@ -88,6 +88,7 @@ export const GARAGE_STYLE = /* css */ `
   grid-row: 1 / span 2;
   inline-size: 9px;
   block-size: 9px;
+  justify-self: end;
   margin-inline-end: 6px;
   border-radius: 50%;
   background: radial-gradient(circle at 38% 34%, #d9ffe8 0 15%, #36d977 55%, #14803f 100%);
@@ -128,7 +129,10 @@ export const GARAGE_STYLE = /* css */ `
   background: var(--vx-craft-light, var(--vx-vermilion, #ff4726));
   box-shadow: 0 0 8px var(--vx-craft-light, var(--vx-vermilion, #ff4726));
 }
-#garage-card .paint-box { display: grid; }
+#garage-card .paint-box { display: grid; flex: 1 0 auto; }
+#garage-card .paint-bay { align-content: space-between; }
+#garage-card :is(.paint-bay, .keys) { --_c: 0px; }
+#garage-card .paint-bay .paint-swatch { border-radius: 6px; }
 #garage-card .paint-box[hidden],
 #garage-card .work[hidden],
 #garage-card .keys[hidden] { display: none !important; }
@@ -163,7 +167,7 @@ ${paintBayCss('#garage-card')}
   clip-path: none;
   background: var(--vx-craft-cap, linear-gradient(#37373c, #28282c 40%, #1e1e22));
   color: var(--vx-craft-cap-ink, #f4f1ea);
-  font: 700 17px/1.1 var(--vx-font, system-ui, sans-serif);
+  font: 500 17px/1.1 var(--vx-font, system-ui, sans-serif);
   letter-spacing: 0.01em;
   text-transform: none;
   cursor: pointer;
@@ -213,14 +217,17 @@ ${paintBayCss('#garage-card')}
 #garage-badge .gb-plate {
   display: grid;
   gap: 3px;
-  padding: 10px 18px;
+  padding: 9px 15px;
+  grid-template-columns: 26px 1fr;
+  column-gap: 10px;
   margin-block-end: 3px;
   border-radius: 8px;
   background: var(--vx-craft-plate, #222226), #1c1c20;
   color: var(--vx-craft-ink, #f4f1ea);
   box-shadow: inset 0 1px 0 var(--vx-craft-bevel, rgb(255 255 255 / 0.16)), 0 0 0 1px rgb(0 0 0 / 0.55), 0 8px 20px rgb(0 0 0 / 0.4);
 }
-#garage-badge .gb-title { font: 800 15px/1.2 var(--vx-font, system-ui, sans-serif); text-transform: uppercase; }
+#garage-badge .gb-plate svg { grid-row: 1 / span 2; align-self: center; }
+#garage-badge .gb-title { font: 600 14px/1.2 var(--vx-font, system-ui, sans-serif); text-transform: uppercase; }
 #garage-badge .gb-angle { letter-spacing: 0.09em; text-transform: uppercase; opacity: 0.75; }
 #garage-badge .gb-hint {
   display: inline-flex;
@@ -280,6 +287,9 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
   pointer-events: none !important;
 }
 @media (min-width: 641px) {
+  #garage-card .paint-bay .paint-lbl { font-weight: 550; }
+  #garage-card .paint-bay .paint-family { font-size: 10px; font-weight: 550; }
+  #garage-card .paint-bay .finishes > label { font-size: 15px; font-weight: 500; border-radius: 10px; }
   #garage-card.collapsed { display: none !important; }
 }
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
@@ -303,13 +313,15 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
     padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
   }
   #garage-card header { block-size: var(--g-head); padding-inline: 6px; }
-  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
-  #garage-card .garage-car span, #garage-card .garage-car:not([hidden]) ~ .garage-pinhole { display: none; }
+  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0 30px 0 0; }
+  #garage-card .garage-car span { display: none; }
   #garage-card h2 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #garage-card .where { margin: 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #garage-card .paint-box .paint-head, #garage-card .paint-box .paint-finish-lbl { display: none; }
   #garage-bay { bottom: calc(50dvh + 8px); }
-  #garage-bay:not([hidden]) { display: block; }
+  /* The outer matte belongs to the upper viewport only. The GPU draws
+     the lower deck directly on the scene underneath this DOM layer. */
+  #garage-bay:not([hidden]) { display: block; clip-path: inset(-100vmax -100vmax -8px); }
 }
 @media (max-height: 480px) and (orientation: landscape) {
   #garage-card {
@@ -330,8 +342,8 @@ html.garage-work :is([data-panel="drive-hud"], [data-panel="stunts"], #card, [da
   }
   #garage-bay:not([hidden]) { display: none; }
   #garage-card h2 { font-size: 14px; }
-  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
-  #garage-card .garage-car span, #garage-card .garage-car:not([hidden]) ~ .garage-pinhole { display: none; }
+  #garage-card .garage-car { grid-column: 2; grid-row: 1 / span 2; margin: 0 30px 0 0; }
+  #garage-card .garage-car span { display: none; }
   #garage-card .where { margin: 0; font-size: 11px; }
   #garage-card .paint-box .paint-head, #garage-card .paint-box .paint-finish-lbl { display: none; }
 }
@@ -424,15 +436,18 @@ export const GARAGE_CARD_HTML = /* html */ `
       <div class="work"><div class="bar"><i></i></div></div>
       <p class="note"></p>
     </div>
-    <div class="paint-box" hidden>${paintPickerHtml({ name: 'garage', swatches: true, bay: true })}</div>
+    <div class="paint-box" hidden>${paintPickerHtml({ name: 'garage', swatches: true, bay: true, gpu: true })}</div>
     <div class="keys" hidden>
-      <div class="key-well"><button class="vx-hw-key spray" type="button" data-vx-kind="main"><kbd class="legend">Enter</kbd><span>Spray</span></button></div>
-      <div class="key-well"><button class="vx-hw-key out" type="button"><kbd class="legend">Esc</kbd><span>Drive out</span></button></div>
+      <div class="key-well" data-vx-hw="cavity"><button class="vx-hw-key spray" type="button" data-vx-kind="main"><kbd class="legend">Enter</kbd><span>Spray</span></button></div>
+      <div class="key-well" data-vx-hw="cavity"><button class="vx-hw-key out" type="button"><kbd class="legend">Esc</kbd><span>Drive out</span></button></div>
     </div>`
 
 /** Top-left of a wide picture: the bay and its camera angle, and the two keys that are not on the card. */
 export const GARAGE_BADGE_HTML = /* html */ `
-    <div class="gb-plate"><b class="gb-title"></b><span class="gb-angle" aria-live="polite">Camera angle</span></div>
+    <div class="gb-plate">
+      <svg width="26" height="28" viewBox="0 0 26 28" fill="currentColor" aria-hidden="true">
+        <path d="m13 1 11 6-4 2-11-6zm-6 3 11 6-5 3L2 7zM1 9l11 6v12L1 21zm13 6 5-3v4l2-1v-4l4-2v12l-11 6z"/>
+      </svg><b class="gb-title"></b><span class="gb-angle" aria-live="polite">Camera angle</span></div>
     <button class="gb-hint" type="button" data-act="console" aria-pressed="true"><kbd class="vx-craft-kbd">Tab</kbd><span>Toggle console</span></button>
     <button class="gb-hint" type="button" data-act="camera"><kbd class="vx-craft-kbd gb-cam-key">V</kbd><span>Camera</span></button>`
 
@@ -492,6 +507,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   const card = doc.createElement('aside')
   card.id = 'garage-card'
   card.className = 'vx-machined'
+  card.setAttribute('data-vx-gpu-ready', '')
   card.hidden = true
   card.setAttribute('aria-live', 'polite')
   card.innerHTML = GARAGE_CARD_HTML
@@ -529,8 +545,13 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   }
   const onStorage = (event: StorageEvent) => { if (event.key === HARDWARE_BUILD_KEY) wearBuild() }
   doc.defaultView?.addEventListener('storage', onStorage)
+  doc.defaultView?.addEventListener(HARDWARE_BUILD_EVENT, wearBuild)
   const $ = <T extends Element>(sel: string) => card.querySelector(sel) as T
   const h2 = $<HTMLHeadingElement>('h2'), where = $<HTMLParagraphElement>('.where')
+  const lamp = $<HTMLElement>('.garage-pinhole')
+  lamp.dataset.vxHw = 'pinhole-led'
+  lamp.dataset.vxColor = '#36d977'
+  lamp.dataset.vxLed = 'on'
   const car = $<HTMLParagraphElement>('.garage-car'), carIcon = $<HTMLImageElement>('.garage-car img')
   const carName = $<HTMLSpanElement>('.garage-car span')
   const statusBox = $<HTMLDivElement>('.garage-status'), line = $<HTMLParagraphElement>('.line'), note = $<HTMLParagraphElement>('.note')
@@ -713,7 +734,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       if (opening) {
         h2.textContent = at.name
         where.textContent = garageSubtitle(at.street)
-        badgeTitle.textContent = `Bay · ${at.name}`
+        const bay = GARAGES.findIndex(site => site.name === at.name && site.street === at.street)
+        badgeTitle.textContent = bay < 0 ? `Bay · ${at.name}` : `Bay ${bay + 1} · ${at.name}`
         const [title, words] = LINES[phase] ?? ['', '']
         line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
         note.textContent = words
@@ -745,6 +767,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
     destroy() {
       doc.removeEventListener('keydown', onKey, true)
       doc.defaultView?.removeEventListener('storage', onStorage)
+      doc.defaultView?.removeEventListener(HARDWARE_BUILD_EVENT, wearBuild)
       doc.documentElement.classList.remove('garage-work')
       card.remove(); badge.remove(); bayEl.remove(); goalEl.remove(); tipEl.remove(); style.remove()
     },

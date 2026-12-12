@@ -29,7 +29,7 @@ import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, statSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { Worker } from 'node:worker_threads'
 import { stripTypeScriptTypes } from 'node:module'
@@ -75,6 +75,96 @@ const BODY_MOST = 2 << 20
 
 const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writeHead(code, { ...HEADERS, 'Content-Type': type }); res.end(body) }
 
+// Navigation still opens the game shell. Its fetch of a Studio document and the
+// assets it imports come from the same build as the deployed instruments.
+let studioUi, studioAudio, studioPodium
+function pilotDirectory(component) {
+  const pin = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
+  const release = dirname(pin.manifest)
+  const staged = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf', release)
+  return existsSync(join(staged, component)) ? staged : join(root, 'dist-sf', 'sf', release)
+}
+
+// Keep the dev inspector on the current checkout, even when a previous
+// packaged showroom is still on disk. Prefer the pilot's full-detail bakes.
+function buildShowroom(dir) {
+  const cars = join(pilotDirectory('cars'), 'cars')
+  const args = ['suv', 'furia', 'adler'].flatMap(id => {
+    const file = id + '.json'
+    const source = existsSync(join(cars, file)) ? cars : join(root, 'page/valet')
+    return ['--car', join(source, file)]
+  })
+  return buildInstrument(join(root, 'podium/build.mjs'), join(dir, 'podium'), args)
+}
+
+// Snapshotting all the waveforms uses synchronous decoders. Keep them off the
+// dev server's event loop so leaving Audio never stalls another route.
+function buildInstrument(script, out, args = []) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...args, '--out', out], { stdio: 'inherit' })
+    const stop = () => child.kill()
+    process.once('exit', stop)
+    child.once('error', reject)
+    child.once('close', code => {
+      process.off('exit', stop)
+      if (code === 0) resolve()
+      else reject(new Error('Studio build failed'))
+    })
+  })
+}
+
+async function studioAsset(res, url) {
+  const path = url.pathname.slice('/studio/'.length)
+  if (!studioUi) {
+    studioUi = (async () => {
+      const { writeStudioUi } = await import('../deploy/studio.mjs')
+      const dir = mkdtempSync(join(tmpdir(), 'vw-studio-'))
+      process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+      await writeStudioUi(dir)
+      return dir
+    })()
+  }
+  const file = path === 'ui-kit' ? 'ui-kit.html' : !path || path.endsWith('/') ? path + 'index.html' : path
+  const api = path.startsWith('audio/api/')
+  const type = TYPES[extname(file)] ?? ({ '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' })[extname(file)]
+  if ((!type && !api) || file.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(file)) return send(res, 404, 'not here')
+  let dir
+  try { dir = await studioUi } catch (error) {
+    studioUi = undefined
+    console.warn('Studio asset build failed. Check the deploy dependencies.', error.message)
+    return send(res, 503, 'Studio assets unavailable')
+  }
+  if (path.startsWith('podium/')) {
+    try { await (studioPodium ??= buildShowroom(dir)) }
+    catch (error) {
+      studioPodium = undefined
+      console.warn(error.message)
+      return send(res, 503, 'Showroom unavailable')
+    }
+  }
+  if (path.startsWith('audio/')) {
+    // Only the public snapshot, with no credentials, draft storage or upstream origin.
+    try {
+      studioAudio ??= buildInstrument(join(root, '../deploy/assemble-audio.mjs'), join(dir, 'audio'))
+      await studioAudio
+    } catch (error) {
+      studioAudio = undefined
+      console.warn('Studio audio build failed.', error.message)
+      return send(res, 503, 'Audio unavailable')
+    }
+    if (api) {
+      const { default: worker } = await import('../deploy/audio-worker.mjs')
+      const request = new Request('https://voxels.world' + url.pathname + url.search)
+      const assets = { fetch: async req => new URL(req.url).pathname === '/studio/audio/_static/catalog.json'
+        ? new Response(await readFile(join(dir, 'audio/_static/catalog.json'))) : new Response(null, { status: 404 }) }
+      const reply = await worker.fetch(request, { ASSETS: assets })
+      return send(res, reply.status, await reply.text(), reply.headers.get('content-type') ?? 'application/json')
+    }
+  }
+  try { send(res, 200, await readFile(join(dir, file)), type) }
+  catch { send(res, 404, 'not here') }
+}
+
 async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   // Of a plugin (plugins.mjs) a page may have its page side, and no more.
@@ -101,7 +191,7 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     const policy = [
       "default-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
       `script-src 'self' 'wasm-unsafe-eval'${hash} https://www.youtube.com https://s.ytimg.com https://sdk.scdn.co https://js-cdn.music.apple.com`,
-      "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https://i.ytimg.com http://127.0.0.1:* http://localhost:*", "media-src 'self' blob:", "worker-src 'self' blob:",
+      "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "img-src 'self' data: blob: https://i.ytimg.com http://127.0.0.1:* http://localhost:*", "media-src 'self' blob:", "worker-src 'self' blob:",
       "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://sdk.scdn.co",
       `connect-src 'self' data: blob: https://vps-4ac3c2b9.vps.ovh.us http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*${local}`,
     ]
@@ -2143,6 +2233,9 @@ const server = createServer((req, res) => {
       return send(res, 404, 'not here')
     })())
   }
+  if (req.method === 'HEAD' && url.pathname === '/studio/audio/_static/catalog.json') {
+    return void done(studioAsset(res, url))
+  }
   if (req.method !== 'GET') return send(res, 405, 'GET or POST /report')
   // A tile of anywhere on Earth (#373, bay/earth.py): made the first time it is asked for, from open map data, by a
   // process of the bake's Python that this server keeps; kept on disk after. An empty tile (all sea) answers 204.
@@ -2173,10 +2266,12 @@ const server = createServer((req, res) => {
   // The 3D minimap & GPS navigation binary (/bay/map.bin), lazily compiled once from the staged SF release + street graphs.
   if (url.pathname === '/bay/map.bin') {
     const graphs = process.env.VILLAGE_BAY_GRAPHS ?? join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
-    const staged = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf')
-    const pin = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
-    const stagedRel = join(staged, dirname(pin.manifest)), builtRel = join(root, 'dist-sf', 'sf', dirname(pin.manifest))
-    const relDir = existsSync(join(stagedRel, 'tiles')) ? stagedRel : builtRel
+    const relDir = pilotDirectory('tiles')
+    // A worktree may have the packaged map without the source release tiles.
+    const packed = join(root, 'dist-sf', 'bay', 'map.bin')
+    if (!existsSync(join(relDir, 'tiles')) && existsSync(packed)) {
+      return void done(readFile(packed).then(bytes => send(res, 200, bytes, TYPES['.bin'])))
+    }
     navMap ??= Promise.all([import('./sf/map.mjs'), import('./sf/places.mjs').then((p) => p.buildPlaces().mapPlaces).catch(() => [])]).then(([m, extraPlaces]) => m.buildMap({ releaseDir: relDir, graphDir: graphs, extraPlaces }).bytes)
     return void navMap.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { navMap = null; console.error(`no 3D map binary: ${e.message}`); send(res, 404, 'no 3D map') })
   }
@@ -2213,10 +2308,22 @@ const server = createServer((req, res) => {
     }
   }
   if (url.pathname === '/favicon.ico') return send(res, 204, '')
+  // Radio artwork is origin-relative even when the player lives inside Studio.
+  if (url.pathname === '/icons/icon-192.png' || url.pathname === '/icons/icon-512.png') {
+    return void done(readFile(join(root, '..', 'deploy', url.pathname)).then(
+      bytes => send(res, 200, bytes, 'image/png'),
+      () => send(res, 404, 'missing radio artwork'),
+    ))
+  }
   // The address a phone is sent is the city, which measures itself; the probe keeps its own.
   // The five Studio SPA routes (/studio, /studio/podium, /studio/audio, /studio/finish, /studio/ui-kit)
   // serve the unified app shell page (cold-booting Studio without SF world packs; /studio/bootstrap is handled above).
   const isStudioSpaRoute = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/.test(url.pathname)
+  const studioFrame = ['/studio/audio/', '/studio/podium/'].includes(url.pathname) && req.headers['sec-fetch-dest'] === 'iframe'
+  if (url.pathname.startsWith('/studio/') &&
+      (!isStudioSpaRoute || studioFrame || req.headers['x-vw-studio-page'] === '1')) {
+    return void done(studioAsset(res, url))
+  }
   const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })

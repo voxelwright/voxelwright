@@ -36,7 +36,7 @@ const HARNESS = `<!doctype html>
   const shot = document.createElement('canvas'); shot.width = 960; shot.height = 540
   const g = shot.getContext('2d'); g.fillStyle = '#357'; g.fillRect(0, 0, 960, 540)
   const trace = { sessionId: 's', keyframes: [{ pose: [52095, 30, 66340], mode: 'foot' }], anomalies: [] }
-  const recorder = { snapshotSync: () => trace, captureCanvas: async () => shot.toDataURL(), pickAt: async () => ({ geo: { tile: '0/208_265', latLon: [37.799172, -122.408384], street: 'Columbus Ave' } }), submitFeedback: async () => ({ sent: true }), report: async () => ({ sent: true, payload: trace }), feedbackEndpoint: '/x' }
+  const recorder = { snapshotSync: () => trace, captureCanvas: async () => shot.toDataURL(), pickAt: async () => ({ geo: { tile: '0/208_265', latLon: [37.799172, -122.408384], street: 'Columbus Ave · 626 Vallejo Street · Washington Square' }, nearVehicle: { name: 'City service truck' } }), submitFeedback: async () => ({ sent: true }), report: async () => ({ sent: true, payload: trace }), feedbackEndpoint: '/x' }
   window.__ui = feedbackUi({ hud, input, recorder })
   window.__ready = true
 </script></body></html>`
@@ -67,12 +67,14 @@ try {
     const desk = await page.evaluate(() => {
       const panel = document.querySelector('[data-panel="feedback"]')
       const card = panel.querySelector('.fb-card')
-      const input = panel.querySelector('input.fb-text')
+      const input = panel.querySelector('textarea.fb-text')
       const shot = panel.querySelector('.fb-shot-wrap')
       const sb = shot.getBoundingClientRect()
       const cb = card.getBoundingClientRect()
       const h2 = panel.querySelector('h2')
-      const catHeights = [...panel.querySelectorAll('.fb-cats button')].map((b) => b.getBoundingClientRect().height)
+      const labels = [...panel.querySelectorAll('.fb-cats .fb-cat-txt')]
+      const frame = panel.querySelector('.fb-shot-frame').getBoundingClientRect()
+      const port = panel.querySelector('.fb-shot-port')
       return {
         modalAttr: document.documentElement.dataset.vxModalOpen ?? null,
         kbdAttr: document.documentElement.dataset.vxKbd ?? null,
@@ -82,21 +84,56 @@ try {
         cardW: cb.width,
         shotH: sb.height,
         titleUntruncated: Boolean(h2 && h2.scrollWidth <= h2.clientWidth + 1),
-        catsSingleLine: catHeights.every((h) => h <= 38),
+        catsSingleLine: labels.length === 3 && labels.every(el => {
+          const range = document.createRange()
+          range.selectNodeContents(el)
+          const key = el.closest('button').getBoundingClientRect()
+          const lines = range.getClientRects()
+          return lines.length === 1 && lines[0].left >= key.left && lines[0].right <= key.right
+            && lines[0].top >= key.top && lines[0].bottom <= key.bottom
+        }),
+        uncropped: Math.abs(frame.width / frame.height - 16 / 9) < .01 &&
+          port.scrollHeight >= Math.floor(frame.height) && getComputedStyle(port).overflowY === 'auto',
         focused: document.activeElement?.tagName,
       }
     })
     check(desk.modalAttr === '1' && desk.kbdAttr === null, `desktop sets data-vx-modal-open="1" without data-vx-kbd (modal=${desk.modalAttr}, kbd=${desk.kbdAttr})`)
     check(desk.minimapOpacity === 0 && desk.minimapVisibility === 'hidden', `desktop hides #minimap cleanly (opacity=${desk.minimapOpacity}, visibility=${desk.minimapVisibility})`)
     check(desk.fontPx >= 16, `desktop input font-size is ${desk.fontPx}px (>= 16px)`)
-    check(desk.cardW >= 500 && desk.shotH >= 200 && desk.titleUntruncated && desk.catsSingleLine, `desktop bolted modal & 16:9 viewfinder rendered without truncation (${Math.round(desk.cardW)}px card, ${Math.round(desk.shotH)}px viewfinder, titleOk=${desk.titleUntruncated}, catsOk=${desk.catsSingleLine})`)
-    check(desk.focused === 'INPUT', `desktop focuses note input on open (${desk.focused})`)
+    check(desk.cardW >= 500 && desk.shotH >= 200 && desk.titleUntruncated && desk.catsSingleLine, `desktop modal and category labels fit without wrapping (${Math.round(desk.cardW)}px card, ${Math.round(desk.shotH)}px viewfinder, titleOk=${desk.titleUntruncated}, catsOk=${desk.catsSingleLine})`)
+    check(desk.uncropped && desk.shotH === 282, 'recessed monitor preserves access to the entire 16:9 capture')
+    check(desk.focused === 'TEXTAREA', `desktop focuses note input on open (${desk.focused})`)
+
+    const note = page.locator('textarea.fb-text')
+    await note.fill('First line')
+    await note.press('Shift+Enter')
+    await page.keyboard.insertText('Second line')
+    check(await note.isVisible() && await note.inputValue() === 'First line\nSecond line',
+      'Shift+Enter inserts a line break and keeps the draft open')
+    await note.fill('')
 
     // Click viewfinder -> places Vermilion reticle
     const wrapBox = await page.locator('[data-panel="feedback"] .fb-shot-wrap').boundingBox()
     await page.locator('[data-panel="feedback"] .fb-shot-wrap').click({ position: { x: Math.round(wrapBox.width * 0.6), y: Math.round(wrapBox.height * 0.45) } })
     const pinned = await page.evaluate(() => !document.querySelector('[data-panel="feedback"] .fb-pin')?.hidden)
     check(pinned, 'desktop click places Vermilion reticle on viewfinder')
+    check(await page.locator('.fb-cats button').first().getAttribute('aria-pressed') === 'true',
+      'pinning lights the category that will be sent')
+    await page.waitForFunction(() => document.querySelector('.fb-meta-full').textContent.includes('Vallejo'))
+    const diagnostic = await page.locator('.fb-meta').evaluate(el => {
+      const location = el.querySelector('.fb-meta-place')
+      return el.scrollWidth <= el.clientWidth + 1 && el.textContent.includes('anomalies') &&
+        location?.title.includes('City service truck') && location.scrollWidth > location.clientWidth
+    })
+    check(diagnostic, 'long place descriptions preserve the visible frame and anomaly counts')
+    const port = page.locator('.fb-shot-port')
+    for (const end of ['top', 'bottom']) {
+      await port.evaluate((el, end) => { el.scrollTop = end === 'top' ? 0 : el.scrollHeight }, end)
+      const rect = await port.boundingBox()
+      await page.mouse.click(rect.x + rect.width / 2, rect.y + (end === 'top' ? 4 : rect.height - 4))
+      const y = await page.locator('.fb-pin').evaluate(el => parseFloat(el.style.top))
+      check(end === 'top' ? y < 2 : y > 98, 'reticle maps to the ' + end + ' edge of the original screenshot')
+    }
     if (shots) await page.screenshot({ path: `${shots}/1280x720-desktop.png` })
 
     // Focus trap: Tab from last focusable button stays inside dialog
@@ -145,7 +182,7 @@ try {
       }
       const opacity = (sel) => Number(getComputedStyle(document.querySelector(sel)).opacity)
       const visibility = (sel) => getComputedStyle(document.querySelector(sel)).visibility
-      const inputEl = panel.querySelector('input.fb-text')
+      const inputEl = panel.querySelector('textarea.fb-text')
       return {
         modalAttr: document.documentElement.dataset.vxModalOpen ?? null,
         kbdAttr: document.documentElement.dataset.vxKbd ?? null,
@@ -156,7 +193,7 @@ try {
         cardBox: box(card),
         meta: seen('.fb-meta'), inert: ['#minimap', '[data-panel="drive-hud"]'].every((sel) => document.querySelector(sel).closest('[inert]') !== null), inertSelf: panel.closest('[inert]') !== null,
         panel: box(panel), minimap: opacity('#minimap'), minimapVis: visibility('#minimap'), drive: opacity('[data-panel="drive-hud"]'),
-        title: seen('h2'), shot: seen('.fb-shot-wrap'), cats: seen('.fb-cats'), input: seen('input.fb-text'), send: seen('.fb-row .go'),
+        title: seen('h2'), shot: seen('.fb-shot-wrap'), cats: seen('.fb-cats'), input: seen('textarea.fb-text'), send: seen('.fb-row .go'),
         cancel: seen('.fb-row button.fb-cancel:not([hidden]), .fb-close:not([hidden])'),
         closeBtn: seen('.fb-close'),
         focused: document.activeElement?.tagName,
@@ -172,7 +209,7 @@ try {
     check(open.meta.ok && open.meta.box.height >= 12, `with no keyboard up, what will be sent can be read (${open.meta.ok ? `${Math.round(open.meta.box.height)} px of it` : open.meta.why})`)
     check(open.inert && !open.inertSelf, 'the minimap and the HUD are out of reach of the Tab key, the report is not')
     check(open.shot.box?.height >= 90 && open.shot.box?.width >= 150, `the picture is big enough to point at (${Math.round(open.shot.box?.width)} x ${Math.round(open.shot.box?.height)})`)
-    check(open.focused !== 'INPUT', `the keyboard is not raised before the line is tapped (focus on ${open.focused})`)
+    check(open.focused !== 'TEXTAREA', `the keyboard is not raised before the line is tapped (focus on ${open.focused})`)
     if (screen.width > screen.height) {
       const ratio = open.shot.box.width / open.cardBox.width
       check(open.shot.box.right <= open.input.box.left + 1 && ratio > 0.36 && ratio < 0.50 && open.cardScrollOk, `landscape closed uses 44/56 2-col split with zero vertical scroll (shotRatio=${ratio.toFixed(2)}, scrollOk=${open.cardScrollOk})`)
@@ -193,7 +230,7 @@ try {
     check(pinnedBeforeKbd, 'tapping viewfinder places Vermilion reticle')
 
     // The line tapped and the keyboard up; once with the page as it was, once scrolled up by the browser to show it.
-    await page.locator('[data-panel="feedback"] input.fb-text').tap()
+    await page.locator('[data-panel="feedback"] textarea.fb-text').tap()
     for (const offsetTop of [0, 40]) {
       await page.evaluate(([h, t]) => window.__keyboard(h, t), [screen.keyboard, offsetTop])
       const up = await look(offsetTop, screen.keyboard)
@@ -214,7 +251,7 @@ try {
     }
 
     // Android (`interactive-widget=resizes-content`): `innerHeight` shrinks together with the visual viewport.
-    await page.locator('[data-panel="feedback"] input.fb-text').focus()
+    await page.locator('[data-panel="feedback"] textarea.fb-text').focus()
     await page.setViewportSize({ width: screen.width, height: screen.keyboard })
     await page.evaluate((h) => window.__keyboard(h, 0), screen.keyboard)
     const resized = await look(0, screen.keyboard)
@@ -226,7 +263,7 @@ try {
     if (screen.height > screen.width) {
       await page.evaluate(([h]) => window.__keyboard(h, 0), [screen.keyboard])
       await page.locator('[data-panel="feedback"] .fb-shot-wrap').tap()
-      const blurred = await page.evaluate(() => document.activeElement?.tagName !== 'INPUT')
+      const blurred = await page.evaluate(() => document.activeElement?.tagName !== 'TEXTAREA')
       await page.evaluate((h) => window.__keyboard(h, 0), screen.height)
       const expanded = await look(0, screen.height)
       check(blurred && expanded.kbdAttr === null && expanded.shot.box.height >= 90, `portrait tapping collapsed thumbnail blurs input and re-expands viewfinder (blurred=${blurred}, shotH=${Math.round(expanded.shot.box.height)})`)
@@ -249,7 +286,7 @@ try {
     // A tablet with a keyboard: F8 was the last thing used, so what is typed next goes into the line.
     await page.evaluate(() => { window.__input.device = 'keys'; return window.__ui.open() })
     const typed = await page.evaluate(() => document.activeElement?.tagName)
-    check(typed === 'INPUT', `opened from a keyboard, the line has the focus (focus on ${typed})`)
+    check(typed === 'TEXTAREA', `opened from a keyboard, the line has the focus (focus on ${typed})`)
     await ctx.close()
   }
 } finally {

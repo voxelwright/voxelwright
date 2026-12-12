@@ -11,6 +11,7 @@ import type { Input } from '../input.ts'
 import { loading } from '../loading.ts'
 import { LOCAL, PUBLIC_RELEASE, type Local } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
+import { podiumInsets, podiumFrame } from '../podium-frame.ts'
 import type { Pose } from '../realms.ts'
 import type { World } from '../world.ts'
 import { FINE, M, type Core } from './types.ts'
@@ -367,14 +368,19 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
     FINE === 1 ? at : [at[0] * FINE, at[1] * FINE, at[2] * FINE]
 
   const view = (): View => {
-    const pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
+    let pitch = pose.pitch + spellJolt[0] + recoilKickRad[0], yaw = pose.yaw + spellJolt[1] + recoilKickRad[1]
+    const curFov = scopeZoomFovDeg(baseFov(), shooterZoomBlend)
+    let tanHalf = Math.tan((curFov * Math.PI) / 360)
+    if (podiumHost) {
+      const framing = podiumFrame(laid.w, laid.h, tanHalf, document.documentElement.hasAttribute('data-vx-hwui') ? podiumInsets : undefined)
+      tanHalf = framing.tanHalf
+      yaw += framing.pan / Math.max(0.5, Math.cos(pitch))
+      pitch -= framing.tilt
+    }
     const cp = Math.cos(pitch), forward = [Math.sin(yaw) * cp, Math.sin(pitch), -Math.cos(yaw) * cp] as const
     const level = [Math.cos(yaw), 0, Math.sin(yaw)] as const
     const plumb = [level[1] * forward[2] - level[2] * forward[1], level[2] * forward[0] - level[0] * forward[2], level[0] * forward[1] - level[1] * forward[0]] as const
     const curRoll = roll + driveRoll + spellJolt[2]
-    const curFov = scopeZoomFovDeg(baseFov(), shooterZoomBlend)
-    // On a narrow podium keep the shot's horizontal coverage as the controls or orientation change.
-    const tanHalf = Math.tan((curFov * Math.PI) / 360) * (podiumHost ? Math.max(1, 1.3 * laid.h / Math.max(1, laid.w)) : 1)
     const cr = Math.cos(curRoll), sr = Math.sin(curRoll)
     const right = curRoll ? ([level[0] * cr + plumb[0] * sr, level[1] * cr + plumb[1] * sr, level[2] * cr + plumb[2] * sr] as const) : level
     const up = curRoll ? ([plumb[0] * cr - level[0] * sr, plumb[1] * cr - level[1] * sr, plumb[2] * cr - level[2] * sr] as const) : plumb

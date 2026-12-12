@@ -1,6 +1,6 @@
 // Joins the two layers of the hardware UI (#1360) for a page: the DOM adapter (dom.ts) measures the hardware
-// surfaces, the DOM-free renderer (gpu.ts) draws them into the frame. The frame loop calls `encode` once a frame,
-// after the picture is tone mapped and before the frame is submitted, so a scrolled sheet and its hardware move
+// surfaces, the DOM-free renderer (gpu.ts) draws them into the frame. The frame loop calls `submit` once a frame,
+// after the picture is tone mapped and submitted independently, so a scrolled sheet and its hardware move
 // together. Whenever the pass cannot draw (switched off, reduced transparency, a failed pipeline, a lost device) it
 // takes `data-vx-gpu` off every root and the CSS fallback shows, as it does before WebGPU starts.
 
@@ -17,7 +17,7 @@ import { createHwUiRenderer, type HwSceneSource, type HwUiRenderer, type HwUiSta
 
 export interface HwUiMount {
   /** Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. */
-  encode(encoder: GPUCommandEncoder, scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
+  submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
   stats(): HwUiStats & { reason: string }
   destroy(): void
 }
@@ -71,20 +71,77 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     if (on) page.setAttribute(HWUI_PAGE_ATTR, '1')
     else page.removeAttribute(HWUI_PAGE_ATTR)
   }
-  void device.lost.then(() => markPage(false))
+  void device.lost.then(() => { overlay?.remove(); markPage(false) })
   let themeKey = ''
   let themeAt = -Infinity
   const started = performance.now()
 
+  const fail = (error: unknown) => {
+    if (failed || lost) return
+    overlay?.remove()
+    failed = true
+    reason = 'failed'
+    adapter.setActive(false)
+    markPage(false)
+    console.warn('hardware UI pass failed; the CSS hardware stays', error)
+  }
+  // A modal lives above the game's other DOM layers. Use the same HDR texture
+  // and pipeline, but keep its chrome out of the gameplay canvas (F8 records it).
+  let overlay: HTMLCanvasElement | undefined
+  let context: GPUCanvasContext | null = null
+  function activeModal() {
+    const doc = canvas.ownerDocument
+    const report = doc.querySelector?.('[data-panel="feedback"]:not([hidden])')
+    const sky = doc.getElementById?.('realm-sky')
+    const settings = !report && sky && !sky.hidden && sky.parentElement?.classList.contains('open') ? sky : null
+    const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
+    return report ?? settings ?? wheel
+  }
+  const acquireOverlay = () => context!.getCurrentTexture().createView()
+  let storageOverlay: boolean | undefined
+  function overlayTarget(modal: Element | null | undefined, width: number, height: number, storage: boolean) {
+    const doc = canvas.ownerDocument
+    const report = modal?.matches('[data-panel="feedback"]')
+    const parent = modal ? (report ? modal : modal.parentElement) : storage ? canvas.parentElement : null
+    if (!parent) { overlay?.remove(); return null }
+    if (!overlay) {
+      overlay = doc.createElement('canvas')
+      overlay.setAttribute('aria-hidden', 'true')
+      overlay.setAttribute('data-hw-overlay', '')
+      overlay.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none'
+      context = overlay.getContext('webgpu')
+      if (!context) throw new Error('No modal WebGPU canvas')
+    }
+    if (storageOverlay !== storage) {
+      storageOverlay = storage
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | (storage ? GPUTextureUsage.STORAGE_BINDING : 0)
+      context!.configure({ device, format: storage ? renderer.storageFormat : format, usage, alphaMode: 'premultiplied' })
+    }
+    if (overlay.parentElement !== parent) {
+      overlay.style.zIndex = modal?.id === 'realm-sky' ? '2' : '0'
+      parent.insertBefore(overlay, report ? parent.firstChild : modal ?? canvas.nextSibling)
+    }
+    if (overlay.width !== width) overlay.width = width
+    if (overlay.height !== height) overlay.height = height
+    return acquireOverlay
+  }
+  const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
+  const onResult = (error: GPUError | null) => { if (error) fail(error) }
   return {
-    encode(encoder, scene, target, targetSize, exposure) {
-      const decision = hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced, forcedColors: forced, lowGpu: options.lowGpu?.() })
+    submit(scene, target, targetSize, exposure) {
+      if (failed || lost) return
+      const decision = hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced || page?.getAttribute?.('data-vx-solid') === '1', forcedColors: forced, lowGpu: options.lowGpu?.() })
       reason = decision.reason
       // Gated on whether the pass can draw, not on what it drew: the rail is only wholly on the canvas once this is set.
       markPage(decision.gpu)
-      if (!decision.gpu) { adapter.setActive(false); return }
+      if (!decision.gpu) { overlay?.remove(); adapter.setActive(false); return }
+      let scopes = 0
       try {
-        const list = adapter.sync()
+        const modal = activeModal()
+        const list = adapter.sync(modal)
+        if (!list.length) { overlay?.remove(); adapter.setActive(false); return }
+        for (const filter of filters) { device.pushErrorScope(filter); scopes++ }
+        const encoder = device.createCommandEncoder({ label: 'hardware-ui' })
         const now = performance.now()
         // A build changes when someone picks one (another tab, the podium's keys): looked at a few times a second.
         if (now - themeAt > 250) {
@@ -94,20 +151,32 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
           if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
         }
         renderer.setPrimitives(list)
-        const drew = renderer.encode(encoder, scene, target, targetSize, {
-          time: (now - started) / 1000, exposure, scale: adapter.scale(),
+        // A full-screen HUD can share the transparent overlay. Embedded
+        // canvases keep their original position and render target.
+        const win = canvas.ownerDocument.defaultView
+        const rect = !modal && win && canvas.parentElement === canvas.ownerDocument.body && canvas.getBoundingClientRect()
+        const hud = rect && rect.x === 0 && rect.y === 0 && rect.width === win.innerWidth && rect.height === win.innerHeight &&
+          list.every(p => p.kind === 'panel')
+        const storage = (!!modal || !!hud) && renderer.canRetain()
+        const layer = overlayTarget(modal, targetSize[0], targetSize[1], storage)
+        const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
+          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer, storage: !!layer && storage,
         })
+        if (drew) device.queue.submit([encoder.finish()])
+        else overlay?.remove()
         adapter.setActive(drew)
       } catch (e) {
-        failed = true
-        reason = 'failed'
-        adapter.setActive(false)
-        markPage(false)
-        console.warn('hardware UI pass failed; the CSS hardware stays', e)
+        fail(e)
+      } finally {
+        // Pop synchronously, before any other subsystem can record on this device.
+        while (scopes-- > 0) void device.popErrorScope().then(onResult, fail)
       }
     },
     stats: () => ({ ...renderer.stats(), reason }),
     destroy() {
+      lost = true
+      overlay?.remove()
+      context?.unconfigure()
       query?.removeEventListener('change', onReduced)
       forcedQuery?.removeEventListener('change', onForced)
       markPage(false)

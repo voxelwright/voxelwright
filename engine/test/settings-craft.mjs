@@ -12,10 +12,11 @@
 //   - on a phone: a 3×2 tab bank, a 3×2 footer bank, a recessed aperture between them whose milled scrollbar follows the
 //     scroll both ways, and side cheeks inside the safe area;
 //   - #1331's rail still lights exactly one tab, the focused one, however the focus moves;
-//   - by arithmetic on the sheets' own sizes: in the first view's 228px and 312px docks the header's rows fit, the faders
+//   - by arithmetic on the sheets' own sizes: in the first view's phone and desktop docks the header's rows fit, the faders
 //     keep 100px, no hour labels touch and "SF now" fits; on a phone "Hold to reset world" fits its footer key.
 //
 //   node test/settings-craft.mjs
+import { clockFace } from '../page/hw-ui/clock.ts'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -57,7 +58,7 @@ const textEl = () => {
 /** A stand-in for #realm-sky: attributes, inline custom properties and the badge's three parts. */
 function craftRoot({ software = false } = {}) {
   const attrs = new Map(), props = new Map()
-  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()] }
+  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()], '.esc-pane > .esc-field': [textEl()] }
   return {
     attrs, props, parts,
     getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -127,13 +128,17 @@ check('the build follows storage (its own key only), focus, visibilitychange and
   const b = bindHardwareBuild({ root, storage, win, doc })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'nothing saved is Obsidian & Walnut')
   const swap = (id) => storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(HARDWARE_PRESETS[id].build))
+  const bay = root.parts['.esc-pane > .esc-field'][0]
   swap('atomic-jade')
   win.fire('storage', { key: 'vw.other' })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'another key is not ours')
   win.fire('storage', { key: HARDWARE_BUILD_KEY })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'jade-poly')
   assert.equal(root.props.get('--vx-craft-led'), '#FF7A2F', 'Atomic Jade lights tangerine-amber')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'cavity', 'the clear build draws frost below the switches')
+  assert.ok(bay.attrs.has('data-vx-flush'))
   swap('glossy-white-ceramic'); win.fire('focus')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'none', 'the opaque finish recovers its own well')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'glazed-ceramic')
   swap('carbon-low-pro'); doc.fire('visibilitychange')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'forged-carbon')
@@ -192,7 +197,7 @@ check('see-through builds show traces, copper bus lines, brass standoffs and key
 
 check('every tab key has a groove; it is dark at rest and lit only by aria-selected', () => {
   const m = SETTINGS_TABS.map((t, i) => tabKeyMarkup(t, i === 0)).join('')
-  assert.equal((m.match(/<i class="esc-groove" aria-hidden="true"><\/i>/g) ?? []).length, 6)
+  assert.equal((m.match(/<i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"><\/i>/g) ?? []).length, 6)
   assert.match(one(/^#realm-sky \.esc-groove$/), /background:\s*var\(--esc-groove-dark\)/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \{?$|^#realm-sky\[data-vx-surface="hardware"\]$/), /--esc-groove-dark:\s*linear-gradient\(#0[0-9a-f]{5}, #1[0-9a-f]{5}\)/)
   const lit = one(/^#realm-sky \.esc-tab\[aria-selected="true"\] \.esc-groove$/)
@@ -219,15 +224,29 @@ check('only a chosen key lights: no hover, focus or press rule uses the lit colo
   for (const r of states) assert.doesNotMatch(r.body, /--esc-lit|--vx-craft-light|vermilion/i, `${r.sel} lights a key`)
 })
 
-check('a chosen tab or option also presses down and inks up, so builds with their lights off still show it', () => {
+check('a chosen tab or option rebounds and inks up, so builds with their lights off still show it', () => {
   for (const sel of [/^#realm-sky\[data-vx-surface="hardware"\] \.esc-tab\[aria-selected="true"\]$/, /^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label:has\(input:checked\)$/]) {
     const body = one(sel)
-    assert.match(body, /transform:\s*translateY\(2px\)/)
+    assert.doesNotMatch(body, /transform:\s*translateY/)
     assert.match(body, /color:\s*var\(--esc-cap-ink\)/)
   }
 })
 
 // ── 3. TIME OF DAY and Hold to reset world ──
+
+check('wide TIME OF DAY uses the same rounded diffusers under the fill and a faceted metal centre', () => {
+  const lights = one(/\.world \.esc-tod \.esc-fader-track::before,\s*#realm-sky \.world \.esc-tod \.esc-fader-fill$/)
+  assert.equal(lights.match(/radial-gradient\(circle/g)?.length, 2)
+  // The first diffuser sits partly behind the stop. In the full-size
+  // drawing the second starts at 1131 and the sixth at 1306.
+  const pitch = Number(/background-size:\s*([\d.]+)px 100%/.exec(lights)?.[1]) * 2000 / 1300
+  const offset = Number(/background-position:\s*(-?[\d.]+)px 0/.exec(lights)?.[1]) * 2000 / 1300
+  for (const [i, x] of [1131, 1175, 1218, 1262, 1306].entries()) {
+    assert.ok(Math.abs(1098 + offset + (i + 1) * pitch - x) < 1.5, 'diffuser at ' + x)
+  }
+  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
+  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb::after$/), /content: none/)
+})
 
 check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, hour ticks 00:00–24:00, a metal cap', () => {
   const track = one(/^#realm-sky \.esc-tod \.esc-fader-track$/)
@@ -241,6 +260,15 @@ check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, h
   assert.match(one(/^#realm-sky \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
   const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
   assert.match(rui, /<div class="esc-field esc-tod">[\s\S]*?faderMarks\(0, 24, \[0, 6, 12, 18, 24\], clock\)/)
+})
+
+check('the OLED lights seven distinct segments and the scale ends at 24:00', () => {
+  const digits = Array.from({ length: 10 }, (_, i) => clockFace('00:0' + i))
+  assert.equal(new Set(digits).size, 10)
+  const eight = decodeURIComponent(digits[8])
+  assert.ok(eight.includes('M2 1h9M12 3v7M12 14v7M2 23h9M1 14v7M1 3v7M2 12h9'))
+  const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
+  assert.doesNotMatch(rui.match(/const clock = .*/)[0], /% 1440/)
 })
 
 check('TIME OF DAY reads on a recessed amber OLED (and the world pane\'s first output is still that clock)', () => {
@@ -391,19 +419,20 @@ check('phone aperture: recessed window with machined lips over the scroll, nativ
   assert.match(phone, /\[data-scrollable="false"\] \.esc-scroll-thumb\s*\{\s*display:\s*none/)
   assert.match(one(/^#realm-sky \.esc-scrollbar$/), /display:\s*none/, 'desktop keeps its own scrollbar')
   const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
-  assert.match(rui, /<div class="vx-craft-aperture esc-aperture">\s*<div class="esc-panes vx-fade-y">/)
+  assert.match(rui, /<div class="vx-craft-aperture esc-aperture" data-vx-hw="none">\s*<div class="esc-panes vx-fade-y">/)
   assert.match(rui, /<div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"><\/span><\/div>\s*<\/div>\s*<\/div>/)
 })
 
-check('scrollbar maths: thumb in proportion, never under its minimum, at the ends at the ends, and invertible', () => {
+check('scrollbar maths: machined carriage length, never under its minimum, at the ends at the ends, and invertible', () => {
   assert.deepEqual(apertureThumb(0, 400, 400, 300), { size: 300, offset: 0, scrollable: false })
   const top = apertureThumb(0, 1200, 400, 300)
-  assert.equal(top.size, 100)
+  assert.equal(top.size, 44)
+  assert.equal(apertureThumb(0, 3000, 400, 300).size, 40)
   assert.equal(top.offset, 0)
-  assert.equal(apertureThumb(800, 1200, 400, 300).offset, 200)
-  assert.equal(apertureThumb(400, 1200, 400, 300).offset, 100)
+  assert.equal(apertureThumb(800, 1200, 400, 300).offset, 256)
+  assert.equal(apertureThumb(400, 1200, 400, 300).offset, 128)
   assert.equal(apertureThumb(0, 100000, 400, 300).size, 28, 'a long pane keeps a grabbable thumb')
-  assert.equal(apertureThumb(9999, 1200, 400, 300).offset, 200, 'clamped')
+  assert.equal(apertureThumb(9999, 1200, 400, 300).offset, 256, 'clamped')
   for (const top of [0, 123, 400, 800]) assert.ok(Math.abs(apertureScrollFor(apertureThumb(top, 1200, 400, 300).offset, 1200, 400, 300) - top) < 1e-9)
   assert.equal(apertureScrollFor(-50, 1200, 400, 300), 0)
   assert.equal(apertureScrollFor(999, 1200, 400, 300), 800)
@@ -417,35 +446,40 @@ check('scrollbar follows the scroll and drives it: scroll, thumb drag, track pre
   }
   const sev = events()
   const scroller = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400, addEventListener: sev.addEventListener }
-  const track = part(300), thumb = part(100)
+  const track = part(300), thumb = part(44)
   const bar = bindApertureScrollbar({ scroller, track, thumb })
-  assert.equal(track.props.get('--esc-thumb-size'), '100.0px')
+  assert.equal(track.props.get('--esc-thumb-size'), '44.0px')
+  const fades = () => ['top', 'bottom'].map(side => track.attrs.get('data-fade-' + side))
   assert.equal(track.attrs.get('data-scrollable'), 'true')
+  assert.deepEqual(fades(), ['false', 'true'], 'the pane heading remains bright at the top')
   scroller.scrollTop = 400; sev.fire('scroll')
-  assert.equal(track.props.get('--esc-thumb-at'), '100.0px', 'scrolling moves the thumb')
+  assert.deepEqual(fades(), ['true', 'true'])
+  assert.equal(track.props.get('--esc-thumb-at'), '128.0px', 'scrolling moves the thumb')
   const pe = (clientY, target = thumb) => ({ clientY, pointerId: 1, target, preventDefault() {} })
-  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(250))
-  assert.equal(scroller.scrollTop, 600, 'dragging the thumb 50px of 200 travel scrolls a quarter of 800')
-  thumb.fire('pointerup', pe(250)); thumb.fire('pointermove', pe(400))
+  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(264))
+  assert.equal(scroller.scrollTop, 600, 'dragging the thumb 64px of 256 travel scrolls a quarter of 800')
+  thumb.fire('pointerup', pe(264)); thumb.fire('pointermove', pe(400))
   assert.equal(scroller.scrollTop, 600, 'a released thumb does not drag')
   track.fire('pointerdown', pe(100 + 300, track))
+  assert.deepEqual(fades(), ['true', 'false'], 'the last row remains bright at the foot')
   assert.equal(scroller.scrollTop, 800, 'pressing the foot of the track goes to the end')
   track.fire('wheel', { deltaY: -120, deltaMode: 0, preventDefault() {} })
   assert.equal(scroller.scrollTop, 680, 'the wheel over the bar scrolls the panes')
-  assert.equal(track.props.get('--esc-thumb-at'), '170.0px')
+  assert.equal(track.props.get('--esc-thumb-at'), '217.6px')
   scroller.scrollHeight = 400; bar.sync()
   assert.equal(track.attrs.get('data-scrollable'), 'false')
+  assert.deepEqual(fades(), ['false', 'false'])
 })
 
 check('scrollbar at a HUD zoom of 1.25: drag, track press and pixel wheel are measured in the element\'s own pixels', () => {
   const part = (h) => Object.assign(events(), { clientHeight: h, style: { setProperty() {} }, setAttribute() {}, setPointerCapture() {}, getBoundingClientRect: () => ({ top: 100 }) })
   const scroller = { scrollTop: 0, scrollHeight: 1200, clientHeight: 400, addEventListener() {} }
-  const track = part(300), thumb = part(100)
+  const track = part(300), thumb = part(44)
   bindApertureScrollbar({ scroller, track, thumb, zoom: () => 1.25 })
   const pe = (clientY, target = thumb) => ({ clientY, pointerId: 1, target, preventDefault() {} })
-  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(262.5))
-  assert.equal(scroller.scrollTop, 200, '62.5 screen px is 50 of the 200 px travel')
-  thumb.fire('pointerup', pe(262.5))
+  thumb.fire('pointerdown', pe(200)); thumb.fire('pointermove', pe(280))
+  assert.equal(scroller.scrollTop, 200, '80 screen px is 64 of the 256 px travel')
+  thumb.fire('pointerup', pe(280))
   track.fire('pointerdown', pe(100 + 187.5, track))
   assert.equal(scroller.scrollTop, 400, 'a press at the middle of the zoomed track goes to the middle')
   track.fire('wheel', { deltaY: -125, deltaMode: 0, preventDefault() {} })
@@ -516,8 +550,11 @@ check('#1331 still holds under the craft: walking the rail by d-pad, arrows and 
 const sheet = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
 const kitCraft = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
 const num = (text, re, what) => { const m = text.match(re); assert.ok(m, `cannot read ${what}`); return Number(m[1]) }
-/** The first view's two docks: 228px on an upright phone (first.ts, 76 cells of 3px), 312px on a desktop (realm-ui.ts). */
-const PHONE_DOCK = num(readFileSync(join(here, 'page/first.ts'), 'utf8'), /inline-size: min\([^;]*calc\(var\(--vx\) \* (\d+)\)\)/, 'the phone dock\'s width') * 3
+/** A 320px portrait screen with no notch still needs both clearance margins. */
+const firstSheet = readFileSync(join(here, 'page/first.ts'), 'utf8')
+const margins = firstSheet.match(/orientation: portrait\) \{\s*html\.first #realm\.folds \.sky \{[^}]*left: max\((\d+)px,[^;]*; right: max\((\d+)px,[^;]*;\s*inline-size: auto;/)
+assert.ok(margins, 'the landing dock fills the space between its safe-area margins')
+const PHONE_DOCK = 320 - Number(margins[1]) - Number(margins[2])
 const DESK_DOCK = num(sheet, /html\.first #realm-sky\.sky \{[^}]*inline-size: min\((\d+)px/, 'the desktop dock\'s width')
 /** What is left for the header and the panes inside the case's cheeks (the widest build's) and the plate's padding. */
 const inside = (dock) => dock - 2 * Math.max(...[...kitCraft.matchAll(/--vx-craft-rail:\s*(\d+)px/g)].map((m) => Number(m[1])))
@@ -537,7 +574,7 @@ const narrowRules = (pane) => {
   return css.slice(start, i - 1)
 }
 
-check('first view, TIME OF DAY: the fader keeps its width and no two hour labels touch, at 228px and 312px', () => {
+check('first view, TIME OF DAY: the fader keeps its width and no two hour labels touch, on phone and desktop', () => {
   const stacked = /html\.first #realm-sky \.esc-tod \.esc-fader-row\s*\{[^}]*flex-direction:\s*column/.test(css)
   const oled = num(css, /output\.esc-tod-oled\s*\{[^}]*min-inline-size:\s*(\d+)px/, 'the clock\'s width')
   for (const [name, pane] of DOCKS) {
@@ -645,8 +682,11 @@ check('phone footer: "Hold to reset world" fits its third of the bank in a wide 
   const em = { H: 0.837, o: 0.687, l: 0.343, d: 0.716, ' ': 0.348, t: 0.478, r: 0.493, e: 0.678, s: 0.595, w: 0.924 }
   const width = (s) => [...s].reduce((n, c) => n + (em[c] + 0.01) * font, 0)
   for (const screen of [390, 320]) {
-    // The console is the screen less 16px, then 8px cheeks, 10px plate sides, three seats with 8px gaps, 6px key sides.
-    const room = (screen - 16 - 16 - 20 - 16) / 3 - 12
+    // Leave room for the walnut cheeks, plate and two gaps before
+    // splitting the bank into three equal keys with their own insets.
+    const chassis = Math.min(screen - 16, Math.max(320, .89 * screen))
+    const inset = Math.max(5, Math.min(14, screen * .10 - 26))
+    const room = (chassis - screen * .10 - 2 * inset - 8) / 3 - 8
     const lines = []
     for (const word of wraps ? label.split(' ') : [label]) {
       const joined = lines.length ? `${lines.at(-1)} ${word}` : word

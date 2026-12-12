@@ -326,7 +326,14 @@ try {
       ytLedBg,
       kbdTexts,
       toastDisplayWhileOpen: getComputedStyle(document.querySelector('[data-panel="radio-toast"]')).display,
-      hitOverGoal: deck.contains(document.elementFromPoint(640, 26)),
+      hitOverGoal: !document.querySelector('#garage-goal').checkVisibility()
+        && deck.contains(document.elementFromPoint(640, 100)),
+      rect: deck.getBoundingClientRect().toJSON(),
+      covers: [...deck.querySelectorAll('.rt-tile')].every(el => {
+        const art = el.querySelector('svg').getBoundingClientRect()
+        const name = el.querySelector('.rt-tile-name')
+        return Math.abs(art.width - art.height) < 1 && name.scrollHeight <= name.clientHeight + 1 && name.scrollWidth <= name.clientWidth
+      }),
       oledTitle: deck.querySelector('[data-rt-oled-title]')?.textContent?.trim(),
       oledSub: deck.querySelector('[data-rt-oled-sub]')?.textContent?.trim(),
     }
@@ -334,7 +341,10 @@ try {
 
   check(holdOpenSnap.isOpen && holdOpenSnap.keyWHeld, 'Hold Q opens deck without dropping KeyW movement')
   check(holdOpenSnap.toastDisplayWhileOpen === 'none', 'Opening deck suppresses [data-panel="radio-toast"]')
-  check(holdOpenSnap.hitOverGoal, 'Tuner deck stacks above #garage-goal (DELIVER THE K3)')
+  check(holdOpenSnap.hitOverGoal, 'Tuner takes the centre and hides the competing delivery prompt')
+  const { width, height, top } = holdOpenSnap.rect
+  check(Math.abs(width - 598) < 2 && Math.abs(top - 48) < 2 && Math.abs(height - 239) < 4 && holdOpenSnap.covers,
+    'The 1280×720 tuner matches the desktop silhouette with three complete square sleeves')
   check(holdOpenSnap.locks.lockExits === 1 && !holdOpenSnap.locks.locked, 'Hold Q unlocks pointer without closing deck via cancel()')
   check(holdOpenSnap.hasSurface && holdOpenSnap.alpha > 0.65 && holdOpenSnap.alpha < 0.96, `Smoked polycarbonate translucency preserved (alpha=${holdOpenSnap.alpha.toFixed(2)})`)
   check(holdOpenSnap.screwCount === 0, 'Zero corner screws rendered on deck')
@@ -369,6 +379,8 @@ try {
     }
   })
   check(footSnap.isOpen && footSnap.powerLegend === 'N', 'On-foot hold N switches ⏻ RADIO dual-legend to N')
+  check(await page.locator('[data-rt-oled-sub]').textContent() === 'MIDNIGHT CRUISE · TWIN PEAKS TRIO',
+    'an individual FM song keeps its title and artist')
 
   await page.locator('[data-rt-source="youtube"]').click()
   await page.waitForTimeout(50)
@@ -423,7 +435,7 @@ try {
     return presets.map(([id, rawPreset]) => {
       const choices = rawPreset?.build ?? rawPreset?.choices ?? rawPreset
       window.__T.saveHardwareBuild(choices)
-      window.dispatchEvent(new Event('vx:hw-build'))
+      window.dispatchEvent(new Event('vw:hw-build'))
       const cs = getComputedStyle(deck)
       const tileName = deck.querySelector('.rt-tile-name')
       const tileFreq = deck.querySelector('.rt-tile-freq')
@@ -573,7 +585,7 @@ try {
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>
   html,body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#121a26; }
-  [data-panel="minimap"] { position:fixed; left:14px; top:14px; width:${vp.width > vp.height ? 110 : 104}px; height:${vp.width > vp.height ? 66 : 64}px; background:#222; }
+  #minimap { position:fixed; left:14px; top:14px; width:${vp.width > vp.height ? 110 : 104}px; height:${vp.width > vp.height ? 66 : 64}px; background:#222; }
   ${vp.width > vp.height
     ? '[data-panel="drive-hud"] { position:fixed; left:132px; top:14px; width:112px; height:62px; background:#222; }'
     : '[data-panel="drive-hud"] { position:fixed; right:14px; top:14px; width:102px; height:64px; background:#222; } #where { position:fixed; left:14px; top:84px; width:96px; height:18px; }'}
@@ -587,7 +599,7 @@ try {
 </style></head>
 <body>
   <div id="over">
-    <div data-panel="minimap"></div>
+    <div id="minimap"></div>
     ${vp.width <= vp.height ? '<div id="where">Lower Nob Hill</div>' : ''}
     <div data-panel="drive-hud"></div>
     <div id="realm"><div class="fold" aria-label="Gear"></div></div>
@@ -609,7 +621,10 @@ try {
     let station = STATIONS[0]
     const listeners = new Set()
     const radio = {
-      get state() { return { station, lastStation: STATIONS[1], stations: STATIONS, playing, active: station.id !== 'off', provider: 'fm', playlist: null, track: null, providers: { youtube: { playlists: [] } } } },
+      get state() {
+        const track = { title: station.name + ' Theme', artist: station.name + ' · ' + station.freq + ' FM' }
+        return { station, lastStation: STATIONS[1], stations: STATIONS, playing, active: station.id !== 'off', provider: 'fm', playlist: null, track, providers: { youtube: { playlists: [] } } }
+      },
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
       tune(id) { station = STATIONS.find((s) => s.id === id) || STATIONS[1]; playing = station.id !== 'off'; listeners.forEach((f) => f(this.state)); return station },
       async selectPlaylist(p) { this.tune(p.id); return true },
@@ -660,7 +675,7 @@ try {
       const deck = document.querySelector('[data-panel="radio-tuner"]')
       const rect = deck.getBoundingClientRect()
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-      const obstacles = Array.from(document.querySelectorAll('[data-panel="minimap"], [data-panel="drive-hud"], #where, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
+      const obstacles = Array.from(document.querySelectorAll('#minimap, [data-panel="drive-hud"], #where, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
         .map((el) => ({ cls: el.getAttribute('data-act') || el.className || el.id || el.getAttribute('data-panel'), r: el.getBoundingClientRect() }))
       const hits = obstacles.filter((o) => overlaps(rect, o.r)).map((o) => o.cls)
       const ytText = deck.querySelector('[data-rt-yt-lbl]')?.textContent?.trim()
@@ -674,6 +689,10 @@ try {
         heldGlow: window.__M.btn.classList.contains('is-radio-held'),
         inBounds: rect.left >= 0 && rect.right <= window.innerWidth + 1 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1,
         hits,
+        subtitle: deck.querySelector('[data-rt-oled-sub]').textContent,
+        ticks: deck.querySelector('.rt-ticks').getBoundingClientRect().height,
+        compact: rect.width <= 225 && rect.height <= 115 && [...deck.querySelectorAll('.rt-step-btn')].every(key => !key.offsetWidth)
+          && [...deck.querySelectorAll('.rt-tile-name')].every(name => name.scrollWidth <= name.clientWidth && name.scrollHeight <= name.clientHeight + 1),
         ytText,
         kbdVisible,
         leds,
@@ -681,6 +700,9 @@ try {
       }
     })
     check(mLayout.open && mLayout.heldGlow, `${vp.name}: hold lights Radio octagon Vermilion & opens upper sky deck`)
+    check(mLayout.compact, vp.name + ': touch deck fits all three sleeves with no desktop stepper bank')
+    check(mLayout.ticks >= 2, vp.name + ': minor frequency ticks are visible between major divisions')
+    check(mLayout.subtitle === 'SF NIGHT SYNTH · OUTRUN', vp.name + ': station themes show the format without repeating the name and frequency (' + mLayout.subtitle + ')')
     check(mLayout.inBounds && mLayout.hits.length === 0 && mLayout.rect.h >= 80, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads & readable height (hits=${JSON.stringify(mLayout.hits)})`)
     check(mLayout.ytText === 'YT' && !mLayout.kbdVisible && mLayout.leds.fm !== mLayout.leds.yt, `${vp.name}: compact YT label, PC legends omitted, recessed LED dots kept distinct`)
 

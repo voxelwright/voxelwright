@@ -57,6 +57,7 @@ export interface GaragesInit {
   eye(): { at: readonly number[]; yaw: number; pitch: number }
   /** Whether the picture is taller than wide (a phone held upright: the card is a sheet at its foot). */
   tall(): boolean
+  aspect?(): number
   setEye(at: readonly number[], yaw: number, pitch: number): void
   /** The camera's lens (degrees up and down), and setting it. */
   fov(): number
@@ -106,8 +107,8 @@ const EYE_IN = 0.9, EYE_OUT = 0.7
 
 /** How fast the eye goes to a new place in the bay, once in (per second): the car made again facing the other way. */
 const EYE_FOLLOW = 3
-/** How far the eye is turned off the car (radians) so the card does not cover it: to the right of a wide picture, up from a tall one. */
-const CARD_YAW = 0.26, CARD_PITCH = -0.34
+/** The centre of the desktop bay sits left of screen centre by about a quarter of the half-field. */
+const BAY_OFFSET = 0.25
 /** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
 const TALL_FOV = 74
 
@@ -217,10 +218,28 @@ function takeEye(o: GaragesInit, on: boolean) {
         return
       }
       if (!bay || !w) { if (eyeLast) o.setEye(eyeLast.at, eyeLast.yaw, eyeLast.pitch); return }
-      const tall = o.tall(), to = orbitEye(bay, w.at, bayEye(bay, w.at, w.front, tall), orbit)
-      to.yaw += tall ? 0 : CARD_YAW
-      to.pitch += tall ? CARD_PITCH : 0
-      const lens = fovWas === null ? null : tall ? Math.max(fovWas, TALL_FOV) : fovWas
+      const tall = o.tall()
+      const aspect = o.aspect?.() ?? (tall ? 0 : 16 / 9)
+      const corner = bayEye(bay, w.at, w.front)
+      // The upper half of a phone is nearly square. Frame the same front
+      // quarter as a desktop unless even the widest lens would crop the car.
+      const distance = Math.hypot(w.at[0] - corner.at[0], w.at[2] - corner.at[2])
+      const tanHalf = 34 / (Math.max(aspect, 0.01) * Math.max(distance, 1))
+      const narrow = tall && tanHalf > Math.tan(Math.PI / 3)
+      const to = orbitEye(bay, w.at, narrow ? bayEye(bay, w.at, w.front, true) : corner, orbit)
+      const phoneFov = Math.max(TALL_FOV, narrow ? 0 : 360 / Math.PI * Math.atan(tanHalf), fovWas ?? 0)
+      // A driving or arrival lens can be as narrow as 40 degrees. Fit a
+      // 10.8 m span across the picture at the car, so a 4.4 m body takes up
+      // about half the uncovered bay. Recompute as a drag moves the eye.
+      const range = Math.max(1, Math.hypot(to.at[0] - w.at[0], to.at[1] - w.at[1], to.at[2] - w.at[2]))
+      const half = Math.max(0.44, Math.min(1.5, 54 / (range * Math.max(1, aspect))))
+      const lens = fovWas === null ? null : tall ? phoneFov : 360 / Math.PI * Math.atan(half)
+      if (tall) {
+        to.pitch -= Math.atan(.48 * Math.tan(phoneFov * Math.PI / 360))
+      } else {
+        to.yaw += Math.atan(BAY_OFFSET * Math.min(2, aspect) * half / Math.cos(to.pitch))
+        to.pitch += Math.atan(0.1 * half)
+      }
       if (eyeT < EYE_IN || !eyeLast) {
         // Into the bay from the chase eye, eased.
         const from = eyeFrom ?? to, u = ease(Math.min(1, eyeT / EYE_IN))

@@ -111,7 +111,7 @@ const panelLaid = (page) => page.evaluate(() => {
   return { parts, controls: ctl.length, meet, out, bottom: Math.round(p.bottom), height: innerHeight }
 })
 /** Whether a kit control is built in the slim look: its look, its voxels drawn, and its low cap (3 courses, SPEC). */
-const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
+const slimKey = (page, sel) => page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { lens: !!el.querySelector('.hud-lens[data-vx-hw="touch-glass"]')?.checkVisibility({ visibilityProperty: true }), look: cs.getPropertyValue('--vx-look').trim(), live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } }, sel)
 /** The Settings panel's banks of keys (toggle groups): which caps have voxels standing above their face (raised ends),
  *  which banks' words are out of line (each legend's offset from its own seat, the chosen against the rest, > 1 px),
  *  how many rows the graphics take, and which words spill out of their seat. */
@@ -143,7 +143,7 @@ const panelBanks = (page) => page.evaluate(async () => {
 })
 /** The first view, before going in (default only): its keys in the slim look, and its Settings panel in sections with no control on another. */
 const firstView = async (page, phone, safe) => {
-  await page.waitForFunction(() => document.querySelector('#realm .fold')?.hasAttribute('data-vx-live'), null, { timeout: 30_000 }).catch(() => {})
+  await page.waitForFunction(() => document.querySelector('#realm .fold:is([data-vx-live], :has(.hud-lens))'), null, { timeout: 30_000 }).catch(() => {})
   await page.waitForTimeout(800)
   // Early-alpha notice (#16): inject deploy/alpha.js on mobile and verify it shows cleanly on the first view,
   // stays within safe-area insets, clears the Settings gear and mobile thumb-key zones, and hides in active play.
@@ -175,11 +175,35 @@ const firstView = async (page, phone, safe) => {
   check(!hudNoise.credits && !hudNoise.mlyCorner && !hudNoise.mlyMap, `first view: no Credits button or Mapillary icon in HUD (${JSON.stringify(hudNoise)})`)
   for (const [what, sel] of [['the settings key', '#realm .fold']]) {
     const k = await slimKey(page, sel)
-    check(!!k && k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3, `first view: ${what} is a slim voxel key (${JSON.stringify(k)})`)
+    check(!!k && (phone ? k.lens : k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3), `first view: ${what} has its ${phone ? 'glass lens' : 'slim voxel cap'} (${JSON.stringify(k)})`)
   }
-  const r = await page.evaluate(() => { const b = document.querySelector('#realm .fold').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2] })
-  if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1])
+  const fold = page.locator('#realm .fold')
+  if (phone) await fold.tap(); else await fold.click()
+  await page.locator('#realm.open > #realm-sky').waitFor({ state: 'visible' })
   await page.waitForTimeout(700)
+  const backed = await page.evaluate(() => {
+    const sky = document.getElementById('realm-sky')
+    const layer = document.querySelector('#realm [data-hw-overlay]')
+    return sky.hasAttribute('data-vx-gpu') ? !!layer?.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      : getComputedStyle(sky.querySelector('.esc-plate')).backgroundImage !== 'none'
+  })
+  check(backed, 'Settings has visible backing behind its legends')
+  if (!phone && await page.locator('#realm-sky[data-vx-gpu]').count()) {
+    const aligned = await page.evaluate(() => {
+      const layer = document.querySelector('#realm [data-hw-overlay]')
+      if (!layer) return false
+      const hud = layer.closest('#realm')
+      const before = hud.style.zoom
+      try {
+        return [1, 1.5].every(zoom => {
+          hud.style.zoom = String(zoom)
+          const r = layer.getBoundingClientRect()
+          return Math.abs(r.x) < 1 && Math.abs(r.y) < 1 && Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1
+        })
+      } finally { hud.style.zoom = before }
+    })
+    check(aligned, 'modal texture stays registered with the scene at native and 150% HUD scale')
+  }
   const laid = await panelLaid(page)
   check(laid.parts.includes('world') && laid.parts.includes('acts') && laid.meet.length === 0 && laid.out.length === 0, `first view: the Settings panel is in its sections (${laid.parts.join(', ')}), ${laid.controls} controls, none on another${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
   const panel = await page.evaluate(() => { const el = document.querySelector('#realm .sky'); if (!el) return null; const cs = getComputedStyle(el), cv = el.querySelector(':scope > .vx-canvas'); return { look: cs.getPropertyValue('--vx-look').trim(), deck: el.classList.contains('vx-deck') && !el.hidden, live: el.hasAttribute('data-vx-live') && !!cv?.checkVisibility(), faceZ: Number(el.style.getPropertyValue('--vx-face-z')) } })
@@ -244,7 +268,9 @@ const firstView = async (page, phone, safe) => {
     await page.keyboard.press('Escape')
     await page.waitForTimeout(300)
   }
-  if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1])
+  if (await page.locator('#realm.open > #realm-sky').isVisible()) {
+    await page.locator('#realm-sky .esc-close').click()
+  }
   await page.waitForTimeout(400)
 }
 /** The body's box and every box over the picture that meets it or the safe area (CSS px). */
@@ -256,7 +282,10 @@ const measure = (page, safe) => page.evaluate((safe) => {
     // (A kit part's own canvas is its box and a pad of 6 voxels all round, mostly empty: the part is measured by its solid below.)
     if (el === canvas || el.classList.contains('vx-canvas') || el.closest('[hidden]') || ['STYLE', 'SCRIPT', 'LINK', 'TEMPLATE'].includes(el.tagName)) continue
     if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
-    const b = el.getBoundingClientRect()
+    // Measure the needle by its painted path. Its rotating square SVG
+    // contains transparent corners outside the dial. Inert phone pages are clipped.
+    if (el.closest('.ph-app-stage[inert]')) continue
+    const b = (el.matches('svg.dh-needle') ? el.querySelector('path') ?? el : el).getBoundingClientRect()
     // A kit part drawn in voxels stands up and to the left of its face by half its height (SPEC: --vx-face-z, SHEAR 0.5), and a voxel past it all round — only when its voxel canvas is actually visible.
     const cv = el.hasAttribute('data-vx-live') ? el.querySelector(':scope > .vx-canvas') : null
     const liveKit = !!cv && cv.checkVisibility({ visibilityProperty: true, opacityProperty: true })
@@ -392,13 +421,26 @@ try {
           const allSlots = [...document.querySelectorAll('#realm .wheel.had .slot')]
           const slots = allSlots.filter(seen).map((el) => { const b = el.getBoundingClientRect(); return Math.max(...[[b.left, b.top], [b.right, b.top], [b.left, b.bottom], [b.right, b.bottom]].map(([x, y]) => Math.hypot(x - cx, y - cy))) / r })
           const midX = (safe.left + innerWidth - safe.right) / 2, midY = (safe.top + innerHeight - safe.bottom) / 2
-          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, expected: allSlots.length, twice: [...document.querySelectorAll('#realm .act .toolkey, #realm .held')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
+          return { r, off: Math.hypot(cx - midX, cy - midY), within: disc.left >= safe.left - 0.5 && disc.top >= safe.top - 0.5 && disc.right <= innerWidth - safe.right + 0.5 && disc.bottom <= innerHeight - safe.bottom + 0.5, slots, expected: allSlots.length, twice: [...document.querySelectorAll('#realm .act .toolkey')].filter((el) => seen(el) && el.textContent.includes(tool)).length }
         }, safe)
         check(p.within && p.off < 2, `the pie (radius ${Math.round(p.r)} px) is whole in the safe area and in its middle (${p.off.toFixed(1)} px off)`)
+        if (!phone && mode === 'default') {
+          const registered = await page.evaluate(() => {
+            const pie = document.querySelector('#realm .wheel.had .pie')
+            const hud = pie.closest('#realm')
+            const old = hud.style.zoom
+            try {
+              hud.style.zoom = '1.5'
+              const rect = pie.getBoundingClientRect()
+              return Math.abs(rect.height / innerHeight - .706) < .003 && Math.abs(rect.y * 2 + rect.height - innerHeight) < 2
+            } finally { hud.style.zoom = old }
+          })
+          check(registered, 'wheel stays centred and 70.6% of the view at 150% HUD scale')
+        }
         check(p.r >= 140, `the pie is large enough to read (radius ${Math.round(p.r)} px)`)
         check(p.expected >= 8 && p.slots.length === p.expected && p.slots.every((d) => d <= 1.0), `every tool's picture and name is inside the disc (${p.slots.length}/${p.expected} slots, farthest corner ${Math.max(...p.slots).toFixed(2)} of the radius)`)
         // (By touch: on a desk the held key in the corner, the one E opens it from, still says the tool.)
-        if (phone) check(p.twice === 0, `the held tool is said once while the wheel is open (${p.twice} keys besides it say it)`)
+        if (phone) check(p.twice === 0, `the touch trigger withdraws while the wheel is open (${p.twice} keys besides it say it)`)
         // No stray dot on the pie (#255): a round mark standing apart from a tool's picture reads as a pip left behind (the
         // Tennis ball beside slot 13 did). The tool in hand is marked once, and not by a round dot (the one by slot 2).
         const dots = await page.evaluate(() => {
@@ -418,8 +460,8 @@ try {
         })
         check(dots.lone.length === 0 && dots.marks.length === 1 && !dots.marks[0].round, `no stray dot on the pie: every round part of a tool's picture touches the rest of it${dots.lone.length ? ` (apart: ${dots.lone.join(', ')})` : ''}, and the tool in hand is marked once, not by a round dot (${JSON.stringify(dots.marks)})`)
         const poly = await page.evaluate(() => {
-          const bezel = document.querySelector('#realm .wheel.had svg.disc .outer-bezel')
-          const well = document.querySelector('#realm .wheel.had svg.disc .outer-well')
+          const bezel = document.querySelector('#realm .wheel.had svg.disc .chassis')
+          const well = document.querySelector('#realm .wheel.had svg.disc .chassis-rim')
           const hole = document.querySelector('#realm .wheel.had svg.disc .hole')
           const wedges = [...document.querySelectorAll('#realm .wheel.had svg.disc .wedge')]
           const pts = (el) => (el?.getAttribute('points') ?? '').trim().split(/\s+/).filter(Boolean).map((p) => { const [x, y] = p.split(/\s+/).map(Number); return [x, y] })
@@ -467,6 +509,24 @@ try {
         }, safe)
         if (polish.away) check(!polish.mmSeen && polish.whereSafe, `stand: quiet has put the minimap away (${polish.mmSeen ? 'still seen' : 'hidden'}), #where ${polish.whereSeen ? 'seen' : 'away'}${polish.whereSafe ? '' : ' and outside the safe area'}`)
         else check(polish.mmWhereClear && polish.gap !== null && polish.gap >= 2, `stand: #minimap (including compass pip overlay) clears #where (gap ${polish.gap} px)`)
+        if (mode === 'default' && polish.mmSeen) {
+          const frame = await page.evaluate(() => {
+            const map = document.querySelector('#minimap'), head = map.querySelector('.mm-head')
+            const backing = map.querySelector('.mm-housing')
+            if (!backing) return { fits: false }
+            const w = backing.getBoundingClientRect(), m = map.getBoundingClientRect(), h = head.getBoundingClientRect()
+            const gpu = !!document.documentElement.dataset.vxHwui
+            const lit = backing.hasAttribute('data-vx-gpu')
+            const clear = [map, head].every(el => {
+              const s = getComputedStyle(el)
+              return s.backgroundImage === 'none' && s.backgroundColor === 'rgba(0, 0, 0, 0)'
+            })
+            return { fits: Math.abs(w.top - Math.min(m.top, h.top)) < 1 && Math.abs(w.bottom - m.bottom) < 1 &&
+              Math.abs(w.width - m.width) < 1, gpu, lit, clear }
+          })
+          check(frame.fits && frame.gpu === frame.lit && frame.lit === frame.clear,
+            'one hardware housing covers the map and street header, with CSS stepping aside only while lit (' + JSON.stringify(frame) + ')')
+        }
         if (phone) check(!polish.phoneKbdVisible, 'stand: desktop keyboard ↑ badge is hidden inside Phone trigger on touch')
         if (!phone && mode === 'default') {
           // The HUD scales with the screen (#1184): the owner found the minimap "comically small" at 3384 x 1289, where it
@@ -543,10 +603,10 @@ try {
       // hidden at rest (ArrowUp / P opens Phone directly).
       if (phone) {
         await page.evaluate(() => { for (const t of ['pointerdown', 'pointerup']) dispatchEvent(new PointerEvent(t, { pointerId: 9303, pointerType: 'touch' })) })
-        await until(page, () => !!document.querySelector('[data-panel="phone-trigger"] .ph-trig')?.hasAttribute('data-vx-live'), 2000)
+        await until(page, () => !!document.querySelector('[data-panel="phone-trigger"] .ph-trig')?.querySelector('.hud-lens'), 2000)
         await page.waitForTimeout(150)
         const k = await slimKey(page, '[data-panel="phone-trigger"] .ph-trig')
-        check(!!k && k.look === 'slim' && k.live && k.faceZ > 0 && k.faceZ <= 3, `stand: the phone key is a slim voxel key, as Settings is (${JSON.stringify(k)})`)
+        check(k?.lens, `stand: the phone key has a hardware lens (${JSON.stringify(k)})`)
       }
       // By touch the car key rests and wakes as ✦ beside it does (#255): with no touch for five seconds (play-hud.ts `idle`)
       // it is as faint as ✦, a key faded out takes no tap, and a touch brings both back alike. (It stayed whole at rest.)
@@ -596,13 +656,28 @@ try {
         // adds nothing to the figures drawn, and one 6 m off is drawn. (Standing figures; a ragdoll's limbs are measured
         // the same way in people.ts but no ragdoll is made here.)
         const near = await page.evaluate(async () => {
-          const e = globalThis.engine, v = e.view(), fl = Math.hypot(v.forward[0], v.forward[2]) || 1, fx = v.forward[0] / fl, fz = v.forward[2] / fl
-          const at = (d) => [v.eye[0] + fx * d, v.eye[1] - 12, v.eye[2] + fz * d]
-          const person = (d, seed) => ({ at: at(d), yaw: Math.atan2(-fx, fz), seed })
-          const frames = (n) => new Promise((r) => { const step = () => (n-- <= 0 ? r() : requestAnimationFrame(step)); requestAnimationFrame(step) })
-          const count = async (list) => { const src = () => list; e.folk.from.push(src); await frames(4); const c = e.folk.drawn.people; e.folk.from.splice(e.folk.from.indexOf(src), 1); return c }
-          const far = await count([person(60, 9001)]), both = await count([person(60, 9001), person(8, 9002)]), none = await count([])
-          return { none, far, both }
+          // Isolate the two probes. The street population changes between frames,
+          // and the camera can move while the GPU is preparing the next picture.
+          const { folk } = globalThis.engine
+          const sources = folk.from.splice(0)
+          // Test eye culling independently of skinned avatar availability.
+          const characters = folk.characters
+          folk.characters = null
+          const count = async (distances) => {
+            const src = (v) => distances.map((d, i) => ({
+              at: v.eye.map((x, j) => x + v.forward[j] * d - (j === 1 ? 12 : 0)),
+              yaw: Math.atan2(-v.forward[0], v.forward[2]), seed: 9001 + i,
+            }))
+            folk.from.push(src)
+            try {
+              for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+              return folk.drawn.people
+            } finally { folk.from.splice(folk.from.indexOf(src), 1) }
+          }
+          try {
+            const none = await count([]), far = await count([60]), both = await count([60, 8])
+            return { none, far, both }
+          } finally { folk.characters = characters; folk.from.unshift(...sources) }
         })
         check(near.far === near.none + 1 && near.both === near.far, `someone 0.8 m in front of the eye is not drawn, someone 6 m off is (${JSON.stringify(near)})`)
       }
@@ -718,7 +793,13 @@ try {
         // that is no longer offered: from behind it covered the car, upright and on its side.) The phone keeps clear of
         // the car and of the road just ahead of it (phone.ts ROAD_AHEAD, 48 px over the car's box), and of every control.
         if (scheme === 'drive') {
-          await page.evaluate(() => globalThis.engine.phone.openPhone())
+          const entering = await page.evaluate(() => {
+            const e = globalThis.engine
+            e.phone.openPhone()
+            const phone = document.querySelector('[data-panel="phone"].open .ph-chassis')
+            return (e.playHud.body()?.top ?? 0) - (phone?.getBoundingClientRect().bottom ?? innerHeight)
+          })
+          if (upright) check(entering >= 47.5, `drive: the phone clears the road from its first frame (${entering.toFixed(1)} px)`)
           await until(page, () => { const p = document.querySelector('[data-panel="phone"].open'); return !!p && parseFloat(getComputedStyle(p).opacity) > 0.9 && !!p.querySelector('.ph-chassis')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }, 3000)
           await page.waitForTimeout(200)
           const ph = await page.evaluate(() => {
@@ -762,7 +843,7 @@ try {
         }
         const shown = await page.evaluate(() => {
           const seen = (el) => !!el && el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
-          const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') } })
+          const keys = [...document.querySelectorAll('[data-panel="living"] [data-act]')].filter(seen).map((el) => { const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y); return { act: el.dataset.act, w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') || !!el.querySelector('.hud-lens[data-vx-hw="touch-glass"]')?.checkVisibility() } })
           return { servers: seen(document.querySelector('#realm .lobbies')), keys, afoot: [...document.querySelectorAll('#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey), #realm .held')].filter(seen).map((el) => el.className), card: seen(document.querySelector('#card')), gear: seen(document.querySelector('#realm .fold')), phoneKey: seen(document.querySelector('[data-panel="phone-trigger"]')), dial: seen(document.querySelector('[data-panel="drive-hud"] .dh-dial .dh-face')) }
         })
         check(shown.afoot.length === 0, `${scheme}: the keys of one on foot are not shown while riding${shown.afoot.length ? ` (${shown.afoot.join(', ')})` : ''}`)
@@ -830,7 +911,7 @@ try {
               const el = document.querySelector('[data-panel="living"] [data-act="repair"]')
               if (!el || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
               const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, hit = document.elementFromPoint(x, y)
-              return { w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') }
+              return { w: Math.round(r.width), h: Math.round(r.height), x, y, reached: !!hit && el.contains(hit), kit: el.hasAttribute('data-vx-live') || !!el.querySelector('.hud-lens[data-vx-hw="touch-glass"]')?.checkVisibility() }
             })
             check(!!rep && rep.reached && rep.w >= 44 && rep.h >= 44 && rep.kit, `drive: Repair appears cleanly after damage (${JSON.stringify(rep)})`)
             if (rep) {
@@ -864,10 +945,29 @@ try {
             const dragged = await page.evaluate(() => globalThis.engine.alive.wheelDrive?.throttle ?? null)
             await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
             check(dragged === 0, `drive: a drag up the left half of the picture does not drive the car (throttle ${dragged})`)
+            const radio = shown.keys.find(k => k.act === 'radio')
             await tap('radio')
-            const opened = await until(page, () => document.querySelector('#radio-picker')?.open, 5000)
-            check(opened, 'tapping Radio opens the media picker')
-            if (opened) await page.locator('#radio-picker .rp-close').tap()
+            const tuner = page.locator('[data-panel="radio-tuner"]')
+            check(!await tuner.isVisible(), 'a tap leaves the quick tuner closed')
+            if (radio) {
+              await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: radio.x, y: radio.y, id: 22 }] })
+              const opened = await until(page, () => !!document.querySelector('[data-panel="radio-tuner"]:not([hidden])'), 2500)
+              if (opened) {
+                if (saveShots) await realmShot(page, join(shots, `default-tuner-${NAMED[size]}.png`))
+                const clear = await tuner.evaluate(deck => {
+                  const r = deck.getBoundingClientRect()
+                  return [...document.querySelectorAll('#minimap, #where, [data-panel="drive-hud"], .drive-util .vx-button')].every(el => {
+                    if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return true
+                    const o = el.getBoundingClientRect()
+                    return r.right <= o.left || r.left >= o.right || r.top >= o.bottom || r.bottom <= o.top
+                  })
+                })
+                check(clear, 'the held radio clears the live map, gauge and driving keys')
+              }
+              await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+              check(opened, 'holding Radio opens the quick tuner')
+              if (await tuner.isVisible()) await page.keyboard.press('Escape')
+            }
             // Cam goes round the views and never reaches the seat (five taps: the outside views and back to Close).
             let seated = false
             for (let i = 0; i < 5; i++) { await tap('cam', 150); seated ||= await page.evaluate(() => globalThis.engine.alive.inside) }
@@ -895,7 +995,7 @@ try {
         await until(page, () => [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })), 1500)
         await page.waitForTimeout(120)
         const after = await page.evaluate(() => ({ choosing: globalThis.engine.playHud.choosing, ask: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true }), afoot: [...document.querySelectorAll(matchMedia('(pointer: coarse)').matches ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true })) }))
-        check(off && !after.choosing && after.afoot && after.ask, `${scheme}: ${phone ? 'Get off' : 'F'} sets the body down, the wheel not opened, and the keys of one on foot and the ask bar are back (${JSON.stringify({ off, ...after })})`)
+        check(off && !after.choosing && after.afoot && after.ask === !phone, `${scheme}: ${phone ? 'Get off' : 'F'} sets the body down, the wheel not opened, and the on-foot controls return (${JSON.stringify({ off, ...after })})`)
         await page.evaluate(() => { const e = globalThis.engine; for (const t of e.alive.things) if (t.alive) e.alive.vanish(t); document.querySelector('#realm .lobbies.stand-in')?.remove() })
       }
       if (mode === 'default') { await ride('drive'); await ride('hover'); await page.waitForTimeout(300) }
@@ -931,7 +1031,7 @@ try {
             const box = (sel) => { const el = document.querySelector(sel); if (!el || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null; const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, wide: r.width, tall: r.height, live: el.hasAttribute('data-vx-live') } }
             return { use: box('#realm .act .use'), shoot: box('#realm .act .shoot'), reload: box('#realm .act .reload'), aim: box('#realm .act .aim') }
           })
-          check(!shooterUi.use && !!shooterUi.shoot?.live && !!shooterUi.reload?.live && !!shooterUi.aim?.live && shooterUi.shoot.wide > shooterUi.reload.wide && shooterUi.shoot.right < shooterUi.reload.right && shooterUi.shoot.top < shooterUi.reload.top && shooterUi.aim.bottom <= shooterUi.shoot.top, `weapon equipped: bigger Shoot left/higher of smaller Reload, Aim above Shoot, Use hidden (${JSON.stringify(shooterUi)})`)
+          check(!shooterUi.use && !!shooterUi.shoot?.live && !!shooterUi.reload?.live && !!shooterUi.aim?.live && shooterUi.shoot.wide > shooterUi.reload.wide && shooterUi.shoot.left >= shooterUi.reload.right && shooterUi.shoot.top < shooterUi.reload.top && shooterUi.aim.bottom <= shooterUi.shoot.top, `weapon equipped: bigger Shoot right/higher of smaller Reload, Aim above Shoot, Use hidden (${JSON.stringify(shooterUi)})`)
           if (mode === 'default') {
             // Verify Aim zooms closer without sniper scope on 6.7 Pistol, and opens 2-stage scope on AWP.
             const fovBefore = await page.evaluate(() => globalThis.engine.shooter.telemetry.fovDeg ?? globalThis.engine.fov)
@@ -956,7 +1056,7 @@ try {
             await page.evaluate(() => globalThis.engine.pickTool(8))
             await page.waitForFunction(() => globalThis.engine.tool === 'Charge' && !document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
             const nonWeaponUse = await seen('#realm .act .use')
-            check(!!nonWeaponUse?.on && nonWeaponUse.right > vw - safe.right - 40, `non-weapon tool restores Use in the right corner (${JSON.stringify(nonWeaponUse)})`)
+            check(!!nonWeaponUse?.on && Math.abs(nonWeaponUse.left - shooterUi.shoot.left) < 1 && Math.abs(nonWeaponUse.top - shooterUi.shoot.top) < 1, `non-weapon tool restores Use in the same thumb position (${JSON.stringify(nonWeaponUse)})`)
             await page.evaluate(() => globalThis.engine.pickTool(0))
             await page.waitForFunction(() => globalThis.engine.tool === '6.7 Pistol' && document.documentElement.classList.contains('shooter-hud'), null, { timeout: 2500 }).catch(() => {})
           }
@@ -967,7 +1067,7 @@ try {
           const sized = await page.evaluate(() => Object.fromEntries(Object.entries({ use: '#realm .act .use', shoot: '#realm .act .shoot', reload: '#realm .act .reload', aim: '#realm .act .aim', up: '#realm .act .up', walks: '#realm .act .walks', tool: '#realm .toolkey', sky: '#realm .fold', credits: '#first .credits', wand: '[data-panel="wand-take"] button' }).map(([k, sel]) => { const el = document.querySelector(sel), r = el?.getBoundingClientRect(); return [k, r && el.checkVisibility() ? [Math.round(r.width), Math.round(r.height)] : null] })))
           const most = { use: [64, 64], shoot: [64, 64], reload: [48, 48], aim: [52, 52], up: [72, 48], walks: [72, 48], tool: [120, 48], sky: [80, 48], credits: [120, 48], wand: [120, 48] }
           const wrong = Object.entries(sized).filter(([k, b]) => b && (b[0] < 44 || b[1] < 44 || b[0] > most[k][0] || b[1] > most[k][1])).map(([k]) => k)
-          check(wrong.length === 0 && (!!sized.use || !!sized.shoot) && !!sized.up && !!sized.walks, `the keys are 44 px a side or more and no larger than they need${wrong.length ? `: not ${wrong.join(', ')}` : ''} (${Object.entries(sized).filter(([, b]) => b).map(([k, b]) => `${k} ${b.join('x')}`).join(', ')})`)
+          check(wrong.length === 0 && (!!sized.use || !!sized.shoot) && !!sized.up && !sized.walks, `no Fly key, remaining keys are 44 px a side or more and no larger than they need${wrong.length ? `: not ${wrong.join(', ')}` : ''} (${Object.entries(sized).filter(([, b]) => b).map(([k, b]) => `${k} ${b.join('x')}`).join(', ')})`)
         }
         // The wand: with the wheel it is chosen among the tools and has no key of its own; else its key is a key of the kit
         // as the others are (main's was a dark pill of its own).
@@ -986,7 +1086,9 @@ try {
       }
       // The Make bar (#75): opened by its key, it goes away again by its × key, a press on the picture and Escape, each time
       // giving the keys back to the world (no line being typed on) and the keys of play shown again.
-      if (wheel) {
+      if (wheel && phone) {
+        check(!await page.locator('#ask-row').isVisible(), 'the Make bar stays off the mobile HUD')
+      } else if (wheel) {
         const playing = () => page.evaluate((phone) => ({ open: !!document.querySelector('#ask')?.classList.contains('open'), typing: !globalThis.engine.input.live('moving'), keys: [...document.querySelectorAll(phone ? '#realm .act :is(.use, .shoot)' : '#realm .held')].some((el) => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })), trigger: !!document.querySelector('#ask-row')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }), phone)
         const press = async (x, y) => { if (phone) await page.touchscreen.tap(x, y); else await page.mouse.click(x, y); await page.waitForTimeout(200) }
         const at = (sel) => page.evaluate((sel) => { const b = document.querySelector(sel)?.getBoundingClientRect(); return b && b.width ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel)
@@ -1289,9 +1391,70 @@ try {
       // The Sky panel (the page with no switch), after the fall and the canopy (what the line hears is said over the picture a while): the line to say something to the city on, opened by its Say key (a phone
       // has no Enter or slash), and the graphics presets, kept in this browser.
       if (mode === 'default') {
-        const press = async (sel) => { const r = await page.evaluate((sel) => { const el = document.querySelector(sel); if (!el) return null; el.scrollIntoView({ block: 'center' }); const b = el.getBoundingClientRect(); return b.width > 0 ? [b.left + b.width / 2, b.top + b.height / 2] : null }, sel); if (!r) return false; if (phone) await page.touchscreen.tap(r[0], r[1]); else await page.mouse.click(r[0], r[1]); await page.waitForTimeout(220); return true }
+        const press = async sel => {
+          // A clipped settings control may move while the aperture scrolls.
+          // Let the browser wait for hit-testing and stable layout before input.
+          // Changing graphics presets warms pipelines for up to 15 seconds.
+          // Wait for the actual busy state to clear before measuring the next key.
+          await page.locator('#realm-sky[aria-busy="true"]').waitFor({ state: 'hidden', timeout: 17000 })
+          const target = page.locator(sel)
+          await target.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }))
+          try {
+            if (phone) await target.tap({ timeout: 8000 })
+            else await target.click({ timeout: 8000 })
+          } catch (error) {
+            throw new Error(sel + ' ' + error.message.split('\n').slice(0, 13).join(' '))
+          }
+          await page.waitForTimeout(220)
+          return true
+        }
         const opened = await press('#realm .fold')
         await look('sky', 'the Sky panel open', true)
+        if (phone && mode === 'default' && vw === 390 && vh === 844) {
+          const geometry = await page.evaluate(() => {
+            const rect = sel => document.querySelector(sel).getBoundingClientRect()
+            const box = rect('#realm-sky'), aperture = rect('.esc-aperture')
+            return [box.width / innerWidth, aperture.width / innerWidth,
+              (box.left - (innerWidth - box.right)) / 2]
+          })
+          check(Math.abs(geometry[0] - .887) <= .01 && Math.abs(geometry[1] - .72) <= .01 && Math.abs(geometry[2]) <= 1,
+            'portrait Settings case and aperture match the phone drawing, centred between the cheeks (' + geometry + ')')
+        }
+        if (!phone && mode === 'default' && vw === 1280 && vh === 720) {
+          // Reference 44 and 45 have the same panel bounds in a 2000×1125
+          // viewport. Reproject the live DOM boxes, allowing a CSS pixel for
+          // browser snapping. Full native RGBA comparison is a separate gate.
+          const layout = await page.evaluate(() => {
+            const read = selector => {
+              const r = document.querySelector(selector).getBoundingClientRect()
+              return [r.left, r.top, r.width, r.height].map(v => v * 2000 / innerWidth)
+            }
+            const fields = [...document.querySelectorAll('#esc-pane-world > .esc-field')]
+            return {
+              mask: getComputedStyle(document.querySelector('.esc-panes')).maskImage,
+              case: read('#realm-sky'), tab: read('#esc-tab-world'),
+              selectedTravel: document.querySelector('#realm-sky').hasAttribute('data-vx-gpu')
+                ? getComputedStyle(document.querySelector('#esc-tab-world')).transform : null,
+              mode: read('#esc-pane-world .esc-field'), time: read('.esc-field.esc-tod'),
+              weather: read('#esc-pane-world .esc-field:has(.weather)'), look: read('.esc-field.esc-look'),
+              capture: read('#esc-pane-world .esc-field:has(.capture-row)'),
+              end: document.querySelector('.esc-tod .esc-fader-scale span:last-child').textContent,
+              fit: fields.every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1),
+            }
+          })
+          const reference = {
+            case: [104, 167, 1792, 902], tab: [198, 336, 392, 86],
+            mode: [667, 367, 382, 126], time: [1066, 367, 760, 126],
+            weather: [667, 511, 553, 127], look: [667, 656, 1160, 126], capture: [1075, 800, 751, 126],
+          }
+          for (const [part, box] of Object.entries(reference)) {
+            const diff = layout[part].map((v, i) => Math.round(v) - box[i])
+            check(diff.every(d => Math.abs(d) <= 3), 'Settings ' + part + ' follows the desktop drawing (x,y,w,h offsets ' + diff + ')')
+          }
+          if (layout.selectedTravel !== null) check(layout.selectedTravel === 'none', 'latching a rendered tab leaves its socket in place')
+          check(layout.mask === 'none', 'the complete World pane leaves the heading and final row at full contrast')
+          check(layout.fit && layout.end === '24:00', 'world controls fit their wells and the 24-hour scale ends at 24:00')
+        }
         const laid = await panelLaid(page)
         check(laid.parts.includes('acts') && (laid.parts.includes('world') || laid.parts.includes('gfx')) && laid.meet.length === 0 && laid.out.length === 0 && laid.bottom <= vh - safe.bottom + 0.5, `in play the Settings console opens cleanly (${laid.parts.join(', ')}), ${laid.controls} controls, none on another, bottom ${laid.bottom}/${vh - safe.bottom}${laid.meet.length ? `: ${laid.meet.join('; ')}` : ''}${laid.out.length ? `, outside: ${laid.out.join(', ')}` : ''}`)
         await press('#realm .sky #esc-tab-system')
@@ -1335,7 +1498,8 @@ try {
           blurShown: !!document.querySelector('#realm .sky .blur-amount')?.checkVisibility(),
         }))
         check(screenShown.fpsShown && screenShown.autoShown && screenShown.upscaleShown && screenShown.sharpShown && screenShown.blurShown, `Screen tab shows Dynamic resolution, Upscaling, Sharpness, Motion blur and FPS limit (${JSON.stringify(screenShown)})`)
-        await press('#realm .sky label.res-auto')
+        // Choosing a fixed scale above can already have turned dynamic resolution off.
+        if (await page.evaluate(() => globalThis.engine.graphics.resolution.auto)) await press('#realm .sky label.res-auto')
         const dynOff = await page.evaluate(() => ({
           res: globalThis.engine.graphics.resolution,
           fpsShown: !!document.querySelector('#realm .sky .fps-limit')?.checkVisibility(),
@@ -1354,16 +1518,18 @@ try {
         check(laidDyn.meet.length === 0 && laidDyn.out.length === 0 && laidDyn.bottom <= vh - safe.bottom + 0.5, `Dynamic resolution On: Settings panel fits cleanly on Screen tab (${laidDyn.controls} controls, bottom ${laidDyn.bottom}/${vh - safe.bottom}${laidDyn.meet.length ? `, meet: ${laidDyn.meet.join('; ')}` : ''}${laidDyn.out.length ? `, outside: ${laidDyn.out.join(', ')}` : ''})`)
         await page.evaluate(() => { const el = document.querySelector('#realm .sky input.blur'); el.value = '40'; el.dispatchEvent(new Event('input', { bubbles: true })) })
         const blurSet = await page.evaluate(() => ({ strength: globalThis.engine.perf.motionBlur, setup: globalThis.engine.graphics.resolution.setup, rate: globalThis.engine.perf.rate, shown: document.querySelector('#realm .sky output.blur')?.value, kept: (() => { try { return globalThis.engine.save.prefs.getItem('vw.motionblur') } catch { return null } })(), checkboxes: [...document.querySelectorAll('#realm label')].filter((l) => /motion blur/i.test(l.textContent)).length }))
-        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.setup === autoBack.detected && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, without altering Graphics preset (${JSON.stringify(blurSet)})`)
+        check(blurSet.strength === 0.4 && blurSet.kept === '0.4' && blurSet.shown === '40%' && blurSet.setup === dynOn.res.setup && blurSet.checkboxes === 0, `Motion blur is one strength fader, kept, without altering Graphics preset (${JSON.stringify(blurSet)})`)
         await page.evaluate(() => { globalThis.engine.perf.motionBlur = 1 })
         await press('#realm .sky #esc-tab-graphics')
         await press('#realm .sky label:has(input[name=realm-setup][value=med])')
         const med = await page.evaluate(() => ({ res: globalThis.engine.graphics.resolution, preset: globalThis.engine.graphics.preset, togglesShown: !!document.querySelector('#realm .sky .gfx-toggles')?.checkVisibility() }))
         check(med.preset === 'med' && med.res.setup === 'med' && !med.res.autoDetected && !med.togglesShown, `Med applies live, clears Auto and hides Custom (${JSON.stringify(med)})`)
         await press('#realm .sky label:has(input[name=realm-setup][value=ultra])')
+        await until(page, () => globalThis.engine.graphics.preset === 'ultra', 3000)
         const ultra = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, gi: globalThis.engine.gi.enabled }))
         check(ultra.preset === 'ultra' && ultra.gi, `Ultra switches live with GI enabled (${JSON.stringify(ultra)})`)
         await press('#realm .sky label:has(input[name=realm-setup][value=min])')
+        await until(page, () => globalThis.engine.graphics.preset === 'min', 3000)
         const min = await page.evaluate(() => ({ preset: globalThis.engine.graphics.preset, fastShade: globalThis.engine.graphics.features.fastShade, gi: globalThis.engine.gi.enabled }))
         check(min.preset === 'min' && min.fastShade && !min.gi, `Min switches live with fastShade on and GI off (${JSON.stringify(min)})`)
         await press('#realm .sky button.auto-detect')

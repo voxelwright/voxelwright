@@ -39,6 +39,20 @@ export interface EnterOffer { verb: string; name: string; enter(): void }
 
 const KEPT = 'vw.enteredVehicle.v1'
 const offers = new Map<'beside' | 'take', EnterOffer>()
+let interaction: EnterOffer | null = null
+const HAND = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7c-3 0-5-1-7-4l-3-5c-1-2 1-3 2-2l3 3"/></svg>'
+
+/** A nearby action shares the thumb slot with the wheel. A vehicle takes priority. */
+export function offerInteraction(label: string, act: () => void) {
+  const offer = { verb: label.split(' ')[0], name: label, enter: act }
+  interaction = offer
+  show()
+  return () => {
+    if (interaction !== offer) return
+    interaction = null
+    show()
+  }
+}
 let key: HTMLButtonElement | null = null, hint: HTMLElement | null = null, watching = false, done = false
 
 const WHEEL = '<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><circle cx="12" cy="12" r="2.4"/><path d="M2.9 11.2h6.7M14.4 11.2h6.7M12 14.4v6.7"/></svg>'
@@ -79,7 +93,7 @@ export function enteredVehicle() {
   show()
 }
 
-const current = () => offers.get('beside') ?? offers.get('take') ?? null
+const current = () => offers.get('beside') ?? offers.get('take') ?? interaction
 
 function press() {
   current()?.enter()
@@ -101,7 +115,8 @@ function show() {
   const touch = matchMedia('(pointer: coarse)').matches
   const pad = document.documentElement.dataset.input === 'pad'
   const verb = offer ? offer.verb[0].toUpperCase() + offer.verb.slice(1) : ''
-  const words = offer ? `${verb} the ${offer.name}` : ''
+  const hand = offer === interaction
+  const words = offer && hand ? offer.name : offer ? `${verb} the ${offer.name}` : ''
   if (offer && touch) {
     if (!key) {
       key = document.createElement('button')
@@ -114,6 +129,11 @@ function show() {
       key.addEventListener('pointerdown', (e) => { e.preventDefault(); press() })
       key.addEventListener('click', (e) => { if (e.detail === 0) press() })
     }
+    const icon = hand ? 'hand' : 'wheel'
+    if (key.dataset.icon !== icon) {
+      key.dataset.icon = icon
+      key.querySelector('svg')!.outerHTML = hand ? HAND : WHEEL
+    }
     const home = document.querySelector('#realm .act') ?? document.body
     if (key.parentElement !== home) home.append(key)
     const label = key.querySelector('.hud-lbl')!
@@ -121,7 +141,7 @@ function show() {
     key.setAttribute('aria-label', words)
     key.hidden = false
   } else if (key) key.hidden = true
-  if (offer && (!touch || pad) && !hasEntered()) {
+  if (offer && !hand && (!touch || pad) && !hasEntered()) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'

@@ -557,6 +557,8 @@ export async function openGpu(): Promise<Gpu> {
   if (canTime) requiredFeatures.push('timestamp-query')
   if (canRg11b10) requiredFeatures.push('rg11b10ufloat-renderable')
   if (canF16) requiredFeatures.push('shader-f16')
+  // The hardware overlay can write directly into the native canvas format.
+  if (adapter.features.has('bgra8unorm-storage')) requiredFeatures.push('bgra8unorm-storage')
   const device = await adapter.requestDevice({ requiredLimits, requiredFeatures }).catch((cause) => {
     throw new WebGpuUnavailable('WebGPU could not open a device', { cause })
   })

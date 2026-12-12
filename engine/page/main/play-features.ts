@@ -409,6 +409,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         shot: (by) => { deps.setShot(by) },
         eye: () => ({ at: [pose.x * M, pose.y * M, pose.z * M], yaw: pose.yaw, pitch: pose.pitch }),
         tall: () => laid.h > laid.w,
+        aspect: () => laid.w / laid.h,
         setEye: (at, yaw, pitch) => jumpEye({ x: at[0] / M, y: at[1] / M, z: at[2] / M, yaw, pitch }),
         fov: () => deps.getFov(),
         setFov: (v) => { deps.setFov(v) },

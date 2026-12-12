@@ -22,6 +22,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { chromium } from 'playwright'
 import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { decodePng } from '../sf/corridor-shots.mjs'
 import { plain } from '../player/serve.mjs'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
 import { defaultCar } from '../page/summon.ts'
@@ -158,10 +159,16 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   // On an upright phone the deck covers the lower half (#1379): the car has to be in the bay's window above it.
   if (mobile) {
     const framed = await page.evaluate(() => {
-      const e = globalThis.engine, q = e.project(e.alive.where(e.alive.riding).at), r = document.getElementById('garage-bay').getBoundingClientRect()
-      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
+      const e = globalThis.engine, w = e.alive.where(e.alive.riding)
+      const q = e.project(w.at), r = document.getElementById('garage-bay').getBoundingClientRect()
+      const ends = [-22, 22].map(d => e.project(w.at.map((v, i) => v + d * w.front[i]))?.map(Math.round))
+      return { car: q ? [Math.round(q[0]), Math.round(q[1])] : null, ends, window: [r.left, r.top, r.right, r.bottom].map(Math.round) }
     })
     const [left, top, right, bottom] = framed.window, c = framed.car
+    const [tail, nose] = framed.ends
+    check(tail && nose && nose[1] > tail[1] && Math.abs(nose[0] - tail[0]) >= (right - left) * .2 &&
+      framed.ends.every(([x, y]) => x > left && x < right && y > top && y < bottom),
+    `the delivery bay shows the front quarter and both ends of the car (${JSON.stringify(framed.ends)})`)
     check(!!c && bottom > top && c[0] > left && c[0] < right && c[1] > top && c[1] < bottom, `the car is in the bay's window above the deck (${JSON.stringify(framed)})`)
   }
   await page.waitForTimeout(600)
@@ -171,7 +178,53 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
   check(mended.phase === 'paint' && mended.dents === 0 && mended.card, `the car is mended (${mended.dents} dents) and the respray card is up (${mended.phase})`)
   check(mended.resetKey && !mended.factoryFinish, 'the v1 respray card offers the curated selector with its FACTORY reset key, no freeform picker and no Factory finish (#1334, #1359, #1379)')
   await page.waitForTimeout(500)
-  await shot('paint')
+  // Test the composite, including any DOM matte above the WebGPU canvas.
+  // An opaque full-screen bay shadow used to hide every chip on a phone.
+  const panel = await page.evaluate(() => {
+    const root = document.getElementById('garage-card')
+    const swatches = [...root.querySelectorAll('[data-paint-grid]:not([hidden]) .paint-swatch')]
+    return {
+      hud: !!globalThis.engine.playHud,
+      blocked: ['[data-panel="radio-trigger"]', '#realm .act .use', '[data-panel="living"]'].filter(sel =>
+        document.querySelector(sel)?.checkVisibility({ opacityProperty: true, visibilityProperty: true })),
+      fits: root.scrollHeight <= root.clientHeight + 1 && root.scrollWidth <= root.clientWidth + 1,
+      chips: swatches.filter(el => {
+        const r = el.getBoundingClientRect(), tray = el.closest('[data-paint-grid]').getBoundingClientRect()
+        return r.left >= tray.left - 1 && r.right <= tray.right + 1
+      }).map(el => {
+        const r = el.getBoundingClientRect()
+        return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]
+      }),
+    }
+  })
+  check(panel.hud && !panel.blocked.length, `the full HUD loaded and yielded to the respray controls (${panel.blocked.join(', ') || 'clear'})`)
+  const frame = decodePng(await shot('paint'))
+  if (!mobile) {
+    const extent = await page.evaluate(() => {
+      const e = globalThis.engine, w = e.alive.where(e.alive.riding)
+      const rail = document.getElementById('garage-card').getBoundingClientRect()
+      const [x, y, z] = w.at, [fx, , fz] = w.front
+      const points = []
+      // Project the delivery car's 4.4 m by 1.8 m footprint at sill and roof
+      // height. A centre point stays on screen even if both bumpers are lost.
+      for (const end of [-22, 22]) for (const side of [-9, 9]) for (const rise of [-7, 8]) {
+        points.push(e.project([x + end * fx + side * fz, y + rise, z + end * fz - side * fx]))
+      }
+      const xs = points.map(p => p?.[0]), ys = points.map(p => p?.[1])
+      return { left: Math.round(Math.min(...xs)), right: Math.round(Math.max(...xs)), rail: Math.round(rail.left),
+        top: Math.round(Math.min(...ys)), bottom: Math.round(Math.max(...ys)), height: innerHeight }
+    })
+    check(extent.left > extent.rail * 0.08 && extent.right < extent.rail * 0.92
+      && extent.top > 0 && extent.bottom < extent.height && extent.right - extent.left > extent.rail * 0.3,
+      `both bumpers and the wheels have room beside the desktop console (${JSON.stringify(extent)})`)
+  }
+  const colours = panel.chips.map(([x, y]) => {
+    const i = 3 * (y * frame.width + x)
+    return Array.from(frame.rgb.slice(i, i + 3))
+  })
+  const chromatic = colours.filter(rgb => Math.max(...rgb) - Math.min(...rgb) > 36).length
+  check(panel.fits && colours.length === 14 && chromatic >= 3,
+    `the seven-by-two tray is visible in the composited frame (${colours.length} chips, ${chromatic} coloured, fits=${panel.fits})`)
 
   // Pick a colour and a finish on the card, and spray.
   const pick = mobile ? 'tap' : 'click'
