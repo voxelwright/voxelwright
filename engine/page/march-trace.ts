@@ -1147,7 +1147,12 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         hit2 = trace(g.eye, rd, tNext, lvlNext, most2, tNext * spread2, spread2, false, false, true);
         if (hit2.t < 0.0) { break; }
         let sc2 = g.level[hit2.level].scale;
-        if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + 0.01 / sc2 && k < 3u) {
+        ${STYLE_C ? `// A diagonal sash can exit into air for a fraction of a cell and
+        // re-enter the same pane. A second glass layer here transmits sky
+        // instead of the room behind it, making a bright vertical slit.
+        let sameSash = ((pane1Kind >> 8u) & 255u) >= 248u && hit2.kind == pane1Kind && hit2.level == pane1Level;
+        let gap = select(0.01, 1.5, sameSash);` : 'let gap = 0.01;'}
+        if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + gap / sc2 && k < 3u) {
           let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
           var lv2 = leaving(g.eye, rd, hit2, whole2);
           if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }

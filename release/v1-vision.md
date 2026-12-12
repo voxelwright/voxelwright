@@ -55,6 +55,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
      - Tier 2 (Characters): clean planar matte-satin 3D (zero 2D outlines) lit by the same sun, shadows, AO, GI, and neon as the world.
      - Tier 3 (Hero Vehicles): sole mirror-gloss clearcoat surfaces in the world.
   2. **Cold review bar:** Across all 7 Style C anchor cameras (hill street day, skyline day, pier day, golden hour, coastal fog dawn, Chinatown night, rain night), an unanchored reviewer sees one intentional art style with zero glaring "broken/legacy" eyesores.
+  3. **Everyday SF buildings** (owner, December 11, #1407) must match the three supplied street references from the car and on foot. The downhill daylight view sets the standard for painted houses, projecting angled bays, tall inset sash windows, bracketed cornices and stepped entrances. The intersection view sets the scale of corner shops, striped awnings, glazed doors and fire escapes. In the wet night view, warm rooms and shop displays stand out against dark panes and cool walls. Keep each place's surveyed shape and colour. Judge the same ordinary blocks in daylight and wet night, including the view along the sidewalk.
 - **Deferred to Post-Launch (`#1039` Phases 3–4):** Bespoke set pieces (rooftop turntable garage `W-05`, harbor container yard `NR-05`), Chinatown lantern strings, full pixel-art signage pass, racing curbs everywhere.
 
 ---

@@ -6,6 +6,7 @@
 //   - Living gathering crowds sitting on benches/patios, chatting in squares, and browsing shops (`folk.from`)
 import type { Target } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
+import { STYLE_C } from './style.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from './neighborhood-props.ts'
@@ -511,7 +512,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
 
     let signCenterY = Math.min(groundM + bldgH - signH * 0.65 - 0.3, groundM + (isAnchor ? 3.95 : 3.35))
-    let outOffsetM = 0.24
+    // Stand clear of the full stepped belt, including the diagonal return
+    // between the three wall samples. Its 25 cm lip can cross a 24 cm sign.
+    let outOffsetM = STYLE_C ? 0.42 : 0.24
     let clearedAwning = false
     if (awningTopM > 0) {
       clearedAwning = true

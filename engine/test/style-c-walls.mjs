@@ -8,6 +8,7 @@
 //                                                       more than once (the first that holds a camera is read)
 //   node engine/test/style-c-walls.mjs --tiles DIR     also the city's mix of wall hues on real tiles (a release's
 //                                                       tiles/0, BAY1): the 40 densest and hill-day-car's 204_263
+//   node engine/test/style-c-walls.mjs --front skyline-street.png   Style C desktop anchor, High (16:9)
 //   node engine/test/style-c-walls.mjs --plates DIR    re-measure the artbook plates (private, not in the repo)
 //   node engine/test/style-c-walls.mjs --self-check    the classifier and the frame judge on made-up boxes
 //
@@ -142,6 +143,42 @@ function readPng(file) {
   const { w, h, data } = decodePng(readFileSync(file))
   return { w, h, data, ch: data.length / (w * h) }
 }
+// Skyline-street, lower right display. The tall cyan slits in angled glass
+// were sky visible through two separate hits on a single stepped pane. A
+// normal display can have dark mullions, but no repeated bright sky stripes.
+function checkDisplay(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop skyline-street anchor at 16:9')
+  let stripes = 0, glass = 0, columns = 0, prevBright = false
+  for (let x = Math.round(0.81 * w); x < 0.92 * w; x++) {
+    let bright = 0, dark = 0, count = 0
+    for (let y = Math.round(0.7 * h); y < 0.83 * h; y++) {
+      const i = (y * w + x) * ch
+      const [r, g, b] = [data[i], data[i + 1], data[i + 2]]
+      if (b > 165 && b > r + 35 && g > r + 20) bright++
+      if (b < 135 && r < 100 && g < 95 && b > r + 5) dark++
+      count++
+    }
+    const sky = bright > count / 2
+    if (sky && !prevBright) stripes++
+    prevBright = sky
+    if (dark > count / 2) glass++
+    columns++
+  }
+  console.log(`Columbus display: ${stripes} vertical sky stripes, ${glass}/${columns} dark glazed columns`)
+  if (stripes > 0 || glass * 2 < columns) throw Error('Expected a glazed shopfront without sky slits')
+  // Across the fascia subtitle there should be only gold lettering on green.
+  // A white cornice poking through the sign covers most of a column.
+  for (let x = Math.round(0.747 * w); x < 0.78 * w; x++) {
+    let trim = 0
+    for (let y = Math.round(0.517 * h); y < 0.535 * h; y++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 90 && data[i + 1] > 90 && data[i + 2] > 90) trim++
+    }
+    if (trim > 0.012 * h) throw Error('Trim crosses the shop sign at column ' + x)
+  }
+}
+
 function findFrame(dirs, cam) {
   for (const d of dirs) { const f = d.endsWith('.png') ? d : join(d, `${cam}.png`); if (existsSync(f) && (d.endsWith('.png') ? d.includes(cam) : true)) return f }
   return null
@@ -480,6 +517,7 @@ async function check() {
 }
 
 if (args.includes('--self-check')) selfCheck()
+else if (many('--front').length) checkDisplay(arg('--front'))
 else if (many('--plates').length) plates(arg('--plates'))
 else if (many('--png').length) frames()
 else {

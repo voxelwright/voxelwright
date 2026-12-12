@@ -8,6 +8,8 @@
 //! The frame: a cell is 10 cm; x is east and z is south from 500,000 m east, 4,250,000 m north of UTM zone 10N;
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
+mod frontage;
+
 use crate::arch;
 use crate::bridges::{self, BridgePier, BridgeSegEval, Bridges, ColumnBridges};
 use crate::hash::{hash, hash3};
@@ -1635,7 +1637,25 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     if n_lows == 0 {
         fill_block_bounds(&mut pack);
     }
+    include_frontage_bounds(&mut pack);
     Some(pack)
+}
+
+// A projecting bay or canopy can cross a block boundary where the raster only
+// sees pavement. Keep the same bounds for freshly decoded and cached packs.
+fn include_frontage_bounds(p: &mut Pack) {
+    if !is_style_c() || p.bw == 0 { return; }
+    let block = |v: i32| (v >> BLOCK).clamp(0, p.bw - 1);
+    for (i, b) in p.buildings.iter().enumerate() {
+        let eave = b.eave_med.clamp(-32767, 32767) as i16;
+        let cap = p.roofs.get(i).map_or(eave, |roof| roof.max_h.max(eave));
+        for bz in block(b.low[1] - p.gz0 - OUT)..=block(b.high[1] - p.gz0 + OUT) {
+            for bx in block(b.low[0] - p.gx0 - OUT)..=block(b.high[0] - p.gx0 + OUT) {
+                let k = (bz * p.bw + bx) as usize;
+                p.highs[k] = p.highs[k].max(cap);
+            }
+        }
+    }
 }
 
 /// Computes per-6.4 m-block `[lows, highs]` from `ground` and `top` (shared by `read_bay1` and coarse `read_bayc`).
@@ -2005,6 +2025,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
     fill_block_bounds(&mut p);
+    include_frontage_bounds(&mut p);
     for &i in &valid_trunks {
         let t = p.trunks[i as usize];
         if t[3] & TRUNK_PALM == 0 {
@@ -6406,6 +6427,16 @@ impl Pack {
         self.building_idx(x, z).map(|(i, p)| (&self.buildings[i], p))
     }
 
+    // Only cell construction needs the storefront. Keep collision broad-phase
+    // queries and distant massing free of the extra ground sample.
+    fn facade_idx(&self, x: i32, z: i32, size: i32) -> Option<(usize, Probe)> {
+        let (i, mut p) = self.building_idx(x, z)?;
+        if size <= 2 && is_style_c() && (!p.inside || p.far < 3.0 * size as f32) {
+            p.shop = frontage::Shop::layout(self, &self.buildings[i], &p);
+        }
+        Some((i, p))
+    }
+
     fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
@@ -6419,7 +6450,7 @@ impl Pack {
             if p.inside {
                 return Some((bi, p));
             }
-            if p.far < (if p.looks >> 24 != 0 { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
+            if p.far < (if p.looks >> 24 != 0 || (is_style_c() && b.home && p.looks & 2 != 0) { OUT } else { 8 }) as f32 && best.as_ref().is_none_or(|(_, q)| p.far < q.far) {
                 best = Some((bi, p));
             }
         }
@@ -6470,7 +6501,7 @@ impl Pack {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
         let own = &self.verts[b.first..b.first + b.count];
         let lens = &self.edge_len[b.first..b.first + b.count];
-        let mut p = Probe { inside: false, far: f32::MAX, along: 0.0, round: 0.0, long: 0.0, looks: 0, side: 0, on: [0.0; 2] };
+        let mut p = Probe { shop: None, inside: false, far: f32::MAX, along: 0.0, round: 0.0, long: 0.0, looks: 0, side: 0, on: [0.0; 2] };
         let mut best_far2 = f32::MAX;
         let (mut start, mut run) = (0, 0.0f32);
         for i in 0..own.len() {
@@ -6496,7 +6527,7 @@ impl Pack {
             let far2 = (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
             if far2 < best_far2 {
                 best_far2 = far2;
-                p = Probe { inside: p.inside, far: far2, along: t * long, round: before + t * long, long, looks: a[2], side: (b.first + i) as u32, on: [qx, qz] };
+                p = Probe { shop: None, inside: p.inside, far: far2, along: t * long, round: before + t * long, long, looks: a[2], side: (b.first + i) as u32, on: [qx, qz] };
             }
         }
         if best_far2 < f32::MAX {
@@ -7021,6 +7052,7 @@ impl Pack {
 
 #[derive(Clone, Copy)]
 struct Probe {
+    shop: Option<frontage::Shop>,
     inside: bool,
     far: f32,
     along: f32,
@@ -7102,7 +7134,7 @@ fn stoop_spec(b: &Building, p: &Probe, wall_h_over_ground: i32) -> Option<StoopS
     // Cap alcove depth at 5.0 cells (50 cm) for a classic ~2:1 SF vestibule aspect ratio so oblique street views
     // (35–55°) keep the dark recessed door clearly visible instead of looking into a narrow 1:1 wall tunnel.
     let safe_depth = (left_margin.min(right_margin) - 0.5).clamp(0.0, 5.0);
-    let depth = if safe_depth >= 3.5 { safe_depth } else { safe_depth.max(2.5) };
+    let depth = safe_depth.clamp(2.5, if is_style_c() { 4.0 } else { 5.0 });
     let portal_h = (b.storey - 4).clamp(26, 29);
     let landing_y = if depth >= 4.0 { 4 } else { 2 };
     Some(StoopSpec { center, half_w, depth, portal_h, landing_y })
@@ -7192,7 +7224,7 @@ fn stoop_alcove(b: &Building, p: &Probe, wall_h_over_ground: i32, over_ground: i
         }
         return Some(kind(PLASTER, grey(13)));
     }
-    let door_k = victorian_door_kind(b.seed);
+    let door_k = if is_style_c() { kind(WOOD, colour([1, 9, 14, 0][b.seed as usize % 4], 3)) } else { victorian_door_kind(b.seed) };
     if size == 1 && deep < spec.depth + 0.8 {
         // Subtle panelled door stile/rail relief.
         let panel_x = (dx - 1.5).abs() < 0.8;
@@ -7274,6 +7306,17 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
     } else {
         (measured_half(b, 8, storey - 6).unwrap_or((module / 2.0 - 5.0).min(8.0)), 8, storey - 6, 0)
     };
+    if is_style_c() && floor > 0 && b.special == 0 && p.looks & 2 != 0 && b.glass.is_none() && storey <= 60 {
+        // One tall sash on a narrow facet, a pair on a wider front. Leave painted
+        // piers between openings and preserve measured glass shares.
+        half = if facet {
+            (bay_half_cap - 0.5).clamp(2.0, 6.0)
+        } else if b.home && module >= 32.0 && (b.seed + bay as u32) % 3 == 0 {
+            10.0
+        } else {
+            6.0
+        };
+    }
     if facet {
         half = half.min(bay_half_cap);
     }
@@ -7292,6 +7335,7 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
     } else {
         foot
     };
+    let eff_foot = p.shop.map_or(eff_foot, |shop| eff_foot.max(shop.belt + 4 - floor * storey));
     let has_opening = eff_head - eff_foot >= if door == 0 {
         if p.looks & 128 == 0 && floor > 0 { 10 } else { 8 }
     } else {
@@ -7306,15 +7350,20 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
 /// and contrasting heritage frieze bands across San Francisco.
 #[inline]
 fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, size: i32) -> Option<Kind> {
-    if stepped || up < top - 3 || up > top + 1 {
+    if stepped || up < top - 4 || up > top + 1 {
         return None;
     }
     let detail = p.looks >> 24;
     let flat_eave = p.looks & 128 != 0;
     let eave_level = flat_eave && ((p.looks >> 8) as i16 as i32 - b.eave_med).abs() <= 2;
     let min_len = if b.has_surveyed_bays && eave_level { 7.0 } else { 18.0 };
+    if is_style_c() && flat_eave && p.long >= min_len && top >= 50 && b.special == 0
+        && (b.home || p.shop.is_some()) && b.storey <= 60
+    {
+        return frontage::cornice(b, p, top - up);
+    }
     if detail & 2 != 0 && flat_eave && p.long >= min_len && top >= 44 {
-        if b.home && b.special == 0 {
+        if (b.home || p.shop.is_some()) && b.special == 0 {
             let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
             return arch::ornate_cornice(up - top, p.along, p.far, pal, b.seed, size);
         }
@@ -7347,12 +7396,16 @@ fn cornice_at(b: &Building, p: &Probe, up: i32, top: i32, stepped: bool, size: i
 }
 
 /// Synthetic 3D Victorian bay-window projection in `What::By` for flat-fronted residential street walls
-/// (`!b.has_surveyed_bays`, #834): 3.6-4.0 cell (36-40 cm) canted or square bay with stepped corbel base,
+/// (#834, #1407). Style C uses deep canted bays on long flat walls. The original 36–40 cm bays have a stepped base,
 /// projecting sill/header trim, dentil crown cap, framed spandrel aprons, stained transoms, slim sash mullions,
 /// and 3D interior curtains/shutters behind glass.
 fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, size: i32) -> Option<Kind> {
     let detail = p.looks >> 24;
-    if b.has_surveyed_bays
+    // An outline can have bay facets on one side and a long, flat wall on
+    // another. Only use that wall if there is room for three complete modules.
+    let canted = is_style_c() && b.glass.is_none() && b.module >= 25 && b.storey <= 60;
+    let long_wall = canted && p.long >= 3.0 * b.module as f32;
+    if (b.has_surveyed_bays && !long_wall)
         || b.special != 0
         || !b.home
         || p.looks & 2 == 0
@@ -7363,7 +7416,7 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
         return None;
     }
     // Avoid colliding with centered exterior fire-escape balconies.
-    if detail & 32 != 0 && (p.along - p.long * 0.5).abs() <= 13.0 {
+    if !canted && detail & 32 != 0 && (p.along - p.long * 0.5).abs() <= 13.0 {
         return None;
     }
     let module = b.module as f32;
@@ -7373,7 +7426,7 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     } else {
         b.seed % 5 != 0 && p.long >= 26.0
     };
-    if !eligible {
+    if !eligible && !(long_wall && detail & 2 != 0) {
         return None;
     }
     let (bay, mu, bay_half_w) = if wide_front {
@@ -7390,6 +7443,13 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
     } else {
         (0, p.along - p.long * 0.5, (p.long * 0.5 - 3.5).clamp(7.0, 11.0))
     };
+    if canted {
+        let half = if wide_front { module } else { p.long } * 0.5;
+        if detail & 32 != 0 && (p.along - mu - p.long * 0.5).abs() < 13.0 + half.min(18.0) {
+            return None;
+        }
+        return frontage::bay(b, p, up, top, size, bay, mu, half);
+    }
     let (proj, front_half) = (4.0f32, (bay_half_w - 3.8).clamp(4.5, 6.5));
     let base_out = (proj - (mu.abs() - front_half).max(0.0)).max(0.0);
     if base_out <= 0.1 {
@@ -7474,7 +7534,7 @@ fn synthetic_bay_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, s
 /// in `What::By` for surveyed-bay and non-bay residential street windows (#834).
 fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32, _size: i32) -> Option<Kind> {
     let detail = p.looks >> 24;
-    if !b.home || b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < 24 || p.far >= 3.0 {
+    if (!b.home && p.shop.is_none()) || b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < 24 || p.far >= 3.0 {
         return None;
     }
     if detail & 16 != 0 && street_y < 36 {
@@ -7483,7 +7543,21 @@ fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32,
     if up < b.storey && detail & 12 != 0 {
         return None;
     }
+    if is_style_c() && b.storey <= 60 && up >= b.storey && up < top - 6 && p.shop.is_none_or(|shop| up > shop.belt + 5) {
+        // Run the stringcourse even through the margins left at each end of a wall.
+        let fy = up.rem_euclid(b.storey);
+        if (fy == 0 && p.far <= 2.4) || (fy == 1 && p.far <= 1.4) {
+            return Some(b.trim);
+        }
+    }
     let wb = bay_window_layout(b, p, up, top, street_y)?;
+    if is_style_c() && street_y < b.storey && detail & 8 != 0 {
+        if let Some(spec) = stoop_spec(b, p, top - up + street_y) {
+            if (p.along - wb.mu - spec.center).abs() < spec.half_w + wb.half + 3.5 {
+                return None;
+            }
+        }
+    }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
     // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
     if wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
@@ -7495,12 +7569,17 @@ fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32,
     if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < 3) {
         return None;
     }
+    if is_style_c() && wb.floor > 0 && p.far < 1.35 && wb.fy >= wb.eff_foot && wb.fy < wb.eff_head
+        && (wb.half..wb.half + 1.35).contains(&wb.mu.abs())
+    {
+        return Some(pal.trim);
+    }
     // Projecting window header / cornice hood with corner capital ears.
     if wb.fy == wb.eff_head + 1 && b.storey >= 34 && wb.mu.abs() <= wb.half + 1.5 && p.far < 2.8 {
         return Some(pal.trim);
     }
     if wb.fy == wb.eff_head && wb.mu.abs() <= wb.half + 1.3 && p.far < 2.4 {
-        let ear = b.seed % 2 == 0 && wb.mu.abs() >= wb.half + 0.3 && p.far >= 1.3;
+        let ear = !is_style_c() && b.seed % 2 == 0 && wb.mu.abs() >= wb.half + 0.3 && p.far >= 1.3;
         return Some(if ear { pal.highlight } else { pal.trim });
     }
     // Projecting window sill ledge casting shadow beneath each bay/window opening.
@@ -7525,6 +7604,11 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
         } else {
             b.wall
         };
+    }
+    if let Some(shop) = p.shop {
+        if up <= shop.belt && up < top - 3 {
+            return shop.front(b, p, up, over_ground, deep, size);
+        }
     }
     let detail = p.looks >> 24;
     let wall_h_over_ground = top - up + over_ground;
@@ -7583,6 +7667,14 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
         return b.wall;
     };
     let chance = hash(wb.bay, wb.window_side as i32, b.seed);
+    let crafted = is_style_c() && b.special == 0 && p.looks & 2 != 0 && p.long >= 8.0 && storey <= 60;
+    if crafted && detail & 8 != 0 && over_ground < storey && wb.door == 0 {
+        if let Some(spec) = stoop_spec(b, p, wall_h_over_ground) {
+            if (p.along - wb.mu - spec.center).abs() < spec.half_w + wb.half + 3.5 {
+                return b.wall;
+            }
+        }
+    }
     let pal = if b.home && b.special == 0 {
         Some(arch::VictorianPalette::from_building(b.wall, b.trim, b.seed))
     } else {
@@ -7591,7 +7683,9 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
     // Floor belt, sill, header lintel, framed spandrel apron, and flush jamb casing on the outer wall skin.
     // Preserved at size <= 2 (20 cm) so residential houses retain crisp architectural trim from 50-100 m away.
     if size <= 2 && deep < size as f32 {
-        if wb.fy == 0 && wb.floor > 0 && (!b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0)) {
+        if wb.fy == 0 && wb.floor > 0 && (crafted || !b.home || (wb.floor == 1 && p.looks & 2 != 0 && p.long >= 8.0))
+            && p.shop.is_none_or(|shop| up > shop.belt + 5)
+        {
             return b.trim;
         }
         if wb.has_opening && wb.door == 0 && over_ground - (wb.fy - wb.eff_foot) >= 3 {
@@ -7599,13 +7693,13 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
                 return b.trim;
             }
             if let Some(pal) = pal {
-                if size == 1 && p.looks & 2 != 0 && p.long >= 8.0 && wb.fy >= 2 && wb.fy < wb.eff_foot - 1 {
+                if !crafted && size == 1 && p.looks & 2 != 0 && p.long >= 8.0 && wb.fy >= 2 && wb.fy < wb.eff_foot - 1 {
                     if let Some(sp) = arch::spandrel_panel(wb.mu, wb.half, wb.eff_foot - 1 - wb.fy, wb.eff_foot - 3, pal) {
                         return sp;
                     }
                 }
             }
-            if b.home && p.looks & 2 != 0 && p.long >= 8.0 {
+            if (b.home || crafted) && p.looks & 2 != 0 && p.long >= 8.0 {
                 if wb.fy == wb.eff_head && wb.mu.abs() < wb.half + 1.2 {
                     return b.trim;
                 }
@@ -7645,11 +7739,15 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
         _ if size > 1 => if deep < size as f32 { glass } else { room_backing },
         _ => if deep < 1.0 { 0 } else if deep < 2.0 {
             // Sashes of about 0.9 m: a narrow window is two, divided in the middle.
-            let sashes = (2.0 * wb.half / 9.0).round().max(2.0);
+            let sashes = if crafted {
+                (2.0 * wb.half / 11.0).round().max(1.0)
+            } else {
+                (2.0 * wb.half / 9.0).round().max(2.0)
+            };
             let across = (wb.mu + wb.half) / (2.0 * wb.half) * sashes;
             let mullion = (across - across.round()).abs() * 2.0 * wb.half / sashes < 0.6 && across.round() > 0.0 && across.round() < sashes;
             let transom_y = ((wb.eff_head - wb.eff_foot) * 4) / 5;
-            let has_transom = b.home && !storefront && b.seed % 3 == 0 && wb.eff_head - wb.eff_foot >= 16;
+            let has_transom = !crafted && b.home && !storefront && b.seed % 3 == 0 && wb.eff_head - wb.eff_foot >= 16;
             if mullion || (wb.fy - wb.eff_foot) == (wb.eff_head - wb.eff_foot) / 2 || (has_transom && (wb.fy - wb.eff_foot) == transom_y) {
                 sash_kind
             } else if has_transom && v_rel > 0.82 {
@@ -8007,7 +8105,7 @@ fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], m
     if tread.is_none() && hero_n == 0 {
         apply_steep_slope(p, x, z, class, kerb_sdf, near_motorway, &mut ground, &mut kerb);
     }
-    let what = match p.building_idx(x, z) {
+    let what = match p.facade_idx(x, z, size) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
             let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
@@ -8553,7 +8651,7 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     if tread.is_none() && hero_n == 0 {
         apply_steep_slope(p, x, z, class, kerb_sdf, near_motorway, &mut ground, &mut kerb);
     }
-    let what = match p.building_idx(x, z) {
+    let what = match p.facade_idx(x, z, size) {
         Some((bi, probe)) if probe.inside => {
             let b = &p.buildings[bi];
             let (roof, wall_top, pitched, roof_tint_byte, is_fitted) =
@@ -10258,7 +10356,11 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                     }
                 }
             }
-            if detail & 16 != 0 && !on_road && p.along > 2.0 && p.along < p.long - 2.0 && p.far < 14.0 {
+            if let Some(shop) = p.shop {
+                if up <= shop.belt {
+                    return if on_road || shop.belt >= top - 3 { 0 } else { shop.outside(b, p, up, street_y).unwrap_or(0) };
+                }
+            } else if detail & 16 != 0 && !on_road && p.along > 2.0 && p.along < p.long - 2.0 && p.far < 14.0 {
                 // Anchor awnings horizontally to the building's solid floor belt between storeys so a sloped hill
                 // never drags a diagonal tent across upper-floor windows, and ensure 2.3 m+ sidewalk headroom.
                 let storey = b.storey.max(20);
@@ -10292,6 +10394,10 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
             if let Some(k) = cornice_at(b, p, up, top, *stepped, size) {
                 return style_c_cap(k, b, up - top, size);
+            }
+            // Keep the road clear of low projecting bays, even on a steep cross slope.
+            if is_style_c() && on_road && street_y < SKYBRIDGE_CLEAR {
+                return 0;
             }
             // Rich 3D bay-window projections on flat-fronted residential street fronts.
             if let Some(k) = synthetic_bay_at(b, p, up, top, street_y, size) {
@@ -12113,12 +12219,12 @@ mod tests {
             storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
             has_surveyed_bays: true, eave_med: 180, low: [0, 0], high: [100, 100],
         };
-        let p_pane = Probe { inside: true, far: 1.5, along: 5.0, round: 23.0, long: 14.0, looks: 3, side: 1, on: [5.0, 0.0] };
+        let p_pane = Probe { shop: None, inside: true, far: 1.5, along: 5.0, round: 23.0, long: 14.0, looks: 3, side: 1, on: [5.0, 0.0] };
         assert_eq!(material(front(&b, &p_pane, 48, 96, 48, 1.5, 1, false)), GLASS);
-        let p = Probe { inside: true, far: 1.5, along: 7.0, round: 25.0, long: 14.0, looks: 3, side: 1, on: [7.0, 0.0] };
+        let p = Probe { shop: None, inside: true, far: 1.5, along: 7.0, round: 25.0, long: 14.0, looks: 3, side: 1, on: [7.0, 0.0] };
         assert_eq!(front(&b, &p, 48, 96, 48, 1.5, 1, false), b.trim);
         // Stepped/pitched What::By suppresses protruding 40 cm white cornice slabs that would float mid-wall.
-        let p_by = Probe { inside: false, far: 3.0, along: 10.0, round: 10.0, long: 20.0, looks: 3 | (2 << 24), side: 1, on: [10.0, 0.0] };
+        let p_by = Probe { shop: None, inside: false, far: 3.0, along: 10.0, round: 10.0, long: 20.0, looks: 3 | (2 << 24), side: 1, on: [10.0, 0.0] };
         let c_stepped = Column {
             g: 100, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
             what: What::By(&b, p_by, 140, true), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
@@ -12137,11 +12243,11 @@ mod tests {
             storey: 34, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 585,
             has_surveyed_bays: false, eave_med: 643, low: [0, 0], high: [100, 100],
         };
-        let p_sun = Probe { inside: true, far: 1.5, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
+        let p_sun = Probe { shop: None, inside: true, far: 1.5, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
         let glass_cells = (34..58).filter(|&up| material(front(&sunset, &p_sun, up, 58, up, 1.5, 1, false)) == GLASS).count();
         assert!(glass_cells >= 8, "2-story 5.8 m house floor 1 should have real windows, got {glass_cells}");
         // Stepped-back 2nd-floor wall behind a lower wing (probe.far = 18.0 >= 3.0) still gets windows on floor >= 1!
-        let p_setback = Probe { inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
+        let p_setback = Probe { shop: None, inside: true, far: 18.0, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
         let c_setback = Column {
             g: 585, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
             what: What::In(&sunset, p_setback, 643, 0, false, 643, 611, 1.6, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
@@ -12206,7 +12312,7 @@ mod tests {
         let c_slope = column(&packs, 92, 100, 1);
         assert_eq!(material(kind_at(&c_slope, 92, 158, 100, 1)), ROOFING, "sloped roof step flashed wall stucco");
         // 4. Garage header (over_ground = 23..30) directly above the garage door must NEVER cut a Floor-0 glass window!
-        let p_gar = Probe { inside: true, far: 1.5, along: 52.0, round: 52.0, long: 80.0, looks: front_looks, side: 0, on: [60.0, 88.0] };
+        let p_gar = Probe { shop: None, inside: true, far: 1.5, along: 52.0, round: 52.0, long: 80.0, looks: front_looks, side: 0, on: [60.0, 88.0] };
         let b0 = &packs[0].buildings[0];
         let clipped_glass = (23..31).filter(|&y| material(front(b0, &p_gar, y, 56, y, 1.5, 1, false)) == GLASS).count();
         assert_eq!(clipped_glass, 0, "window clipped straight into top of garage door ({clipped_glass} cells)");
@@ -14058,7 +14164,7 @@ mod tests {
                 let bay_start = (long - 5.0 * 42.0) * 0.5 + bay as f32 * 42.0;
                 for dx in 1..41 {
                     let along = bay_start + dx as f32;
-                    let p = Probe { inside: true, far: 1.5, side: 7, along, long, round: along, looks: 3, on: [0.0, 0.0] };
+                    let p = Probe { shop: None, inside: true, far: 1.5, side: 7, along, long, round: along, looks: 3, on: [0.0, 0.0] };
                     for dy in 0..35 {
                         let up = floor * 35 + dy;
                         let k = front(&b, &p, up, top, up, 1.5, 1, false);
@@ -14635,6 +14741,113 @@ mod tests {
     }
 
     #[test]
+    fn style_c_shops_step_with_the_street_without_losing_the_display_or_cutting_the_awning() {
+        // The test street climbs 4 m along 20 m of frontage. Counting from the lowest corner
+        // buried the first floor's windows and left the wall under the shop signs blank.
+        let mut bytes = pack();
+        let row = bytes.len() - (4 * 4 + 4 * 12 + 24);
+        let flags = 32u32 | 30 << 8 | 1 << 16 | 1 << 20 | 7 << 24;
+        bytes[row + 16..row + 20].copy_from_slice(&flags.to_le_bytes());
+        bytes[row + 32..row + 36].copy_from_slice(&(3i32 | 16 << 24).to_le_bytes());
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = bytes);
+        assert_eq!(load(), 1);
+        for lo in [200, 250, 300, 350] {
+            let mut glass = 0;
+            let mut doors = 0;
+            let mut canvas = Vec::new();
+            for x in lo..lo + 50 {
+                let g = ground(x, 200);
+                let pane = |dy| (200..203).any(|z| material(kind_single(x, g + dy, z)) == GLASS);
+                if pane(13) {
+                    glass += 1;
+                    if (200..203).any(|z| material(kind_single(x, g + 4, z)) == WOOD) {
+                        doors += 1;
+                    }
+                }
+                for y in g + 1..=g + 45 {
+                    if kind_single(x, y, 190) != 0 {
+                        assert!(y >= ground(x, 190) + 23, "canopy obstructs the sidewalk at {x}");
+                        canvas.push(y);
+                    }
+                }
+            }
+            assert!(glass >= 28, "a majority of the shop at {lo} should be display glass, got {glass}/50");
+            assert!(doors >= 5, "missing glazed door at {lo}");
+            assert!(canvas.len() >= 80, "awning gone at {lo}");
+            let shop = PACKS.with_borrow(|packs| packs[0].facade_idx(lo + 25, 190, 1).unwrap().1.shop.unwrap());
+            let belt = 140 + shop.belt;
+            for dx in 3..47 {
+                let x = lo + dx;
+                for z in 188..200 {
+                    let sample = (belt - 10..belt).any(|y| material(kind_single(x, y, z)) == PLASTER);
+                    assert!(sample, "gap in awning at {x},{z}");
+                }
+            }
+            assert!(canvas.iter().max().unwrap() - canvas.iter().min().unwrap() <= 2, "tilted awning at {lo}");
+        }
+        style(false);
+        clear();
+    }
+
+    #[test]
+    fn style_c_bay_has_three_glazed_faces_and_a_continuous_sill() {
+        let b = Building {
+            first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
+            has_surveyed_bays: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        };
+        let at = |u: f32, d: f32, y| {
+            let p = Probe { shop: None, inside: false, far: d, along: 18.0 + u, round: 18.0 + u, long: 108.0, looks: 3 | (1 << 24), side: 1, on: [0.0, 0.0] };
+            synthetic_bay_at(&b, &p, y, 96, y, 1).unwrap_or(0)
+        };
+        style(true);
+        let face = |u: f32, y| (0..14).rev().find_map(|i| {
+            let k = at(u, i as f32 + 0.5, y);
+            (k != 0).then_some((i, material(k)))
+        });
+        let (centre, mat) = face(0.5, 45).expect("central sash");
+        assert_eq!(mat, GLASS, "one tall, undivided sash");
+        assert!(centre >= 6, "bay needs room to turn the corners");
+        for sign in [-1., 1.] {
+            let (cheek, mat) = face(sign * 10.5, 45).expect("side light");
+            assert!(cheek < centre && mat == GLASS, "angled cheek must have a glazed return");
+            for j in 0..13 {
+                assert_eq!(face(sign * (j as f32 + 0.5), 39).map(|(_, m)| m), Some(PLASTER), "sill gap");
+            }
+        }
+        assert!(face(0.5, 39).unwrap().0 > centre, "sill casts a shadow");
+        assert_eq!(face(0.5, 49).unwrap().1, PLASTER, "meeting rail");
+        assert_eq!(face(0.5, 21), None, "clear ground floor");
+        style(false);
+    }
+
+    #[test]
+    fn style_c_cornice_has_a_continuous_cap_and_room_for_the_fire_escape() {
+        let b = Building {
+            first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
+            has_surveyed_bays: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        };
+        let probe = |along: f32, far| Probe {
+            shop: None, inside: false, far, along, round: along, long: 108.0,
+            looks: 3 | 128 | (196 << 8) | (35 << 24), side: 1, on: [0.0, 0.0],
+        };
+        style(true);
+        let mut supports = 0;
+        for i in 0..108 {
+            let p = probe(i as f32 + 0.5, 3.0);
+            assert_eq!(cornice_at(&b, &p, 96, 96, false, 1), Some(b.trim));
+            assert_eq!(cornice_at(&b, &p, 96, 96, true, 1), None, "keep stepped eaves clear");
+            supports += usize::from(cornice_at(&b, &p, 94, 96, false, 1).is_some());
+            assert_eq!(synthetic_bay_at(&b, &p, 45, 96, 45, 1), None, "no sliced bay around a central fire escape");
+        }
+        assert!((18..=40).contains(&supports), "regular spaced brackets, got {supports}/108");
+        style(false);
+    }
+
+    #[test]
     fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing() {
         let b = Building {
             first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
@@ -14644,6 +14857,7 @@ mod tests {
         let top = 96; // 3 storeys
         // Center of bay 0 (bay 0 active for even seed 2; bay 1 alternates flat) on a 60-cell (6 m) street front.
         let probe_at = |along: f32, far: f32, looks: i32| Probe {
+            shop: None,
             inside: false, far, along, round: along, long: 60.0, looks, side: 1, on: [along, 0.0],
         };
         let looks_bay = 3 | (1 << 24);
@@ -14688,6 +14902,7 @@ mod tests {
         let top = 96;
         // 1.6 m surveyed bay facet (`p.long = 16.0`), Floor 1 (`up = 32..64`).
         let mk_p = |along: f32, far: f32| Probe {
+            shop: None,
             inside: false, far, along, round: along, long: 16.0, looks: 3 | (1 << 24), side: 2, on: [along, 0.0],
         };
         // Never extrudes a synthetic bay box on top of surveyed bays.
@@ -14699,15 +14914,15 @@ mod tests {
         // No protrusion past 3.0 cells on surveyed bays (prevents bloated double bays).
         assert_eq!(window_surround_at(&b, &mk_p(8.0, 3.1), 32 + 27, top, 59, 1), None);
         // Tiny curved-corner micro-chords (< 0.8 m) must never emit orphan trim jambs or flip ground-floor openings across chord seams.
-        let p_chord_a = Probe { inside: true, far: 0.5, along: 2.0, round: 24.0, long: 5.0, looks: 3, side: 47, on: [2.0, 0.0] };
-        let p_chord_b = Probe { inside: true, far: 0.5, along: 2.0, round: 24.0, long: 5.0, looks: 3, side: 48, on: [2.0, 0.0] };
+        let p_chord_a = Probe { shop: None, inside: true, far: 0.5, along: 2.0, round: 24.0, long: 5.0, looks: 3, side: 47, on: [2.0, 0.0] };
+        let p_chord_b = Probe { shop: None, inside: true, far: 0.5, along: 2.0, round: 24.0, long: 5.0, looks: 3, side: 48, on: [2.0, 0.0] };
         let wb_a = bay_window_layout(&b, &p_chord_a, 18, top, 18).expect("chord a layout");
         let wb_b = bay_window_layout(&b, &p_chord_b, 18, top, 18).expect("chord b layout");
         assert_eq!(wb_a.door, wb_b.door, "adjacent curved micro-chords must share consistent ground-floor door choice");
         assert_eq!(window_surround_at(&b, &Probe { inside: false, far: 1.0, ..p_chord_a }, 32 + 27, top, 59, 1), None, "curved micro-chord emits no projecting hood");
         // Window opening center stays open air outside (`What::By`), while `front()` holds recessed glass + jamb/header trim.
         assert_eq!(window_surround_at(&b, &mk_p(8.0, 1.0), 48, top, 48, 1), None);
-        let p_in_hdr = Probe { inside: true, far: 0.5, along: 8.0, round: 8.0, long: 16.0, looks: 3, side: 2, on: [8.0, 0.0] };
+        let p_in_hdr = Probe { shop: None, inside: true, far: 0.5, along: 8.0, round: 8.0, long: 16.0, looks: 3, side: 2, on: [8.0, 0.0] };
         assert_eq!(front(&b, &p_in_hdr, 32 + 27, top, 59, 0.5, 1, false), b.trim, "interior flush header lintel");
     }
 
@@ -14779,7 +14994,7 @@ mod tests {
             storey: 32, module: 28, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
             has_surveyed_bays: false, eave_med: 196, low: [80, 60], high: [200, 140],
         };
-        let p_road = Probe { inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
+        let p_road = Probe { shop: None, inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
         let c_road = Column {
             g: 100, road_top4: None, ground: kind(ASPHALT, OWN), kerb: 0,
             what: What::By(&b, p_road, 196, false), fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
@@ -14800,6 +15015,7 @@ mod tests {
         let top = 96;
         let looks_flat_cornice = 3 | 128 | ((196 & 0xffff) << 8) | (2 << 24);
         let mk_p = |along: f32, far: f32, long: f32| Probe {
+            shop: None,
             inside: false, far, along, round: along, long, looks: looks_flat_cornice, side: 1, on: [along, 0.0],
         };
         // Multi-step moulding widens monotonically from architrave (dy=-2, 1.4) -> bed (dy=-1, 2.2)
@@ -14821,7 +15037,7 @@ mod tests {
         assert!(cornice_at(&b, &mk_p(6.0, 3.0, 12.0), top + 1, top, false, 1).is_some(), "level surveyed bay facet wraps cornice");
         // Uneven stepped parapet jog (`|eave - b.eave_med| > 2`) on a short edge (< 1.8 m) must NOT emit a ragged protruding cornice.
         let looks_stepped_parapet = 3 | 128 | ((208 & 0xffff) << 8) | (2 << 24);
-        let p_uneven = Probe { inside: false, far: 3.0, along: 6.0, round: 6.0, long: 12.0, looks: looks_stepped_parapet, side: 1, on: [6.0, 0.0] };
+        let p_uneven = Probe { shop: None, inside: false, far: 3.0, along: 6.0, round: 6.0, long: 12.0, looks: looks_stepped_parapet, side: 1, on: [6.0, 0.0] };
         assert_eq!(cornice_at(&b, &p_uneven, top + 1, top, false, 1), None, "uneven parapet step must not emit ragged cornice");
     }
 
@@ -14844,7 +15060,7 @@ mod tests {
             storey: 31, module: 35, home: true, special: 0, ground_floor: 0, seed: 178, base: 528,
             has_surveyed_bays: true, eave_med: 684, low: [0, 0], high: [100, 100],
         };
-        let p_narrow = Probe { inside: true, far: 3.0, along: 13.85, round: 13.85, long: 27.7, looks: 3 | (10 << 24), side: 11, on: [13.85, 0.0] };
+        let p_narrow = Probe { shop: None, inside: true, far: 3.0, along: 13.85, round: 13.85, long: 27.7, looks: 3 | (10 << 24), side: 11, on: [13.85, 0.0] };
         let spec = stoop_spec(&b26, &p_narrow, 156).expect("narrow residential front gets stoop");
         assert!((4.0..=5.0).contains(&spec.depth), "narrow front stoop depth {} outside 4..=5 cell range", spec.depth);
         assert_eq!(stoop_alcove(&b26, &p_narrow, 156, 14, 3.0, 1), Some(0), "L0 alcove open air");
@@ -14888,13 +15104,13 @@ mod tests {
             storey: 31, module: 33, home: true, special: 0, ground_floor: 0, seed: 213, base: 540,
             has_surveyed_bays: false, eave_med: 665, low: [0, 0], high: [100, 100],
         };
-        let p_hill = Probe { inside: true, far: 1.5, along: 16.5, round: 16.5, long: 69.9, looks: 3, side: 18, on: [16.5, 0.0] };
+        let p_hill = Probe { shop: None, inside: true, far: 1.5, along: 16.5, round: 16.5, long: 69.9, looks: 3, side: 18, on: [16.5, 0.0] };
         // Floor 1 window spans fy = 8..26; when ground climbed to base + 42, at up = 50 (fy = 19, over_ground = 8),
         // the sill sits at over_ground = 8 - (19 - 8) = -3 (< 3) -> must stay solid `b.wall`, never a clipped black slit!
         assert_eq!(front(&b_hill, &p_hill, 50, 125, 8, 1.5, 1, false), b_hill.wall, "half-buried hillside window must not carve slit");
         // 4. Synthetic bay windows at L1 (`size == 2`) render clean dark glass without chunky 20 cm white meeting rails.
         // (`seed = 213` is odd, so bay 1 centered at `(69.9 - 66.0)/2 + 33.0 + 16.5 = 51.45` carries the synthetic bay.)
-        let p_bay = Probe { inside: false, far: 2.5, along: 51.45, round: 51.45, long: 69.9, looks: 3 | (1 << 24), side: 18, on: [51.45, 0.0] };
+        let p_bay = Probe { shop: None, inside: false, far: 2.5, along: 51.45, round: 51.45, long: 69.9, looks: 3 | (1 << 24), side: 18, on: [51.45, 0.0] };
         let rail_up = 31 + 8 + (26 - 8) / 2;
         let l1_k = synthetic_bay_at(&b_hill, &p_bay, rail_up, 125, rail_up, 2).expect("L1 bay pane");
         assert_eq!(material(l1_k), GLASS, "L1 bay must stay clean dark glass rather than a chunky white rail");
@@ -15088,7 +15304,7 @@ mod tests {
         };
         // Unsurveyed dipping roof (`looks & 128 == 0`) dipping to `top = 82` (only 18 cells into Floor 2 = 64..96 -> max_fy = 14 < foot+8=16):
         // must NOT force-shift the sill down to carve a half-sliced partial window right under the dipping roof.
-        let p_unsurveyed = Probe { inside: true, far: 1.5, along: 15.0, round: 15.0, long: 60.0, looks: 3, side: 0, on: [15.0, 0.0] };
+        let p_unsurveyed = Probe { shop: None, inside: true, far: 1.5, along: 15.0, round: 15.0, long: 60.0, looks: 3, side: 0, on: [15.0, 0.0] };
         let wb_dip = bay_window_layout(&b, &p_unsurveyed, 72, 82, 72).expect("bay layout");
         assert!(!wb_dip.has_opening, "unsurveyed dipping roof must not carve a squashed half-storey window");
         for up in 64..82 {
@@ -15301,7 +15517,7 @@ mod tests {
         };
         // Corniced street front produces alternating dentil teeth & contrasting frieze accent instead of a flat slab.
         let flat_eave = 128 | ((600i16 as u16 as i32) << 8);
-        let p_tooth = Probe { inside: false, far: 1.8, along: 10.0, round: 10.0, long: 60.0, looks: 3 | flat_eave | (2 << 24), side: 1, on: [10.0, 0.0] };
+        let p_tooth = Probe { shop: None, inside: false, far: 1.8, along: 10.0, round: 10.0, long: 60.0, looks: 3 | flat_eave | (2 << 24), side: 1, on: [10.0, 0.0] };
         let p_gap = Probe { along: 11.0, round: 11.0, ..p_tooth };
         let p_frieze = Probe { far: 0.6, along: 10.0, round: 10.0, ..p_tooth };
         assert_eq!(cornice_at(&b, &p_tooth, 99, 100, false, 1), Some(b.trim), "cornice dentil tooth at dy=-1");
@@ -15315,7 +15531,7 @@ mod tests {
         let mut non_dark = 0usize;
         for seed in 0..12u32 {
             let bs = Building { seed, ..b };
-            let p_in = Probe { inside: true, far: 2.5, along: 22.0, round: 22.0, long: 60.0, looks: 3, side: 1, on: [22.0, 0.0] };
+            let p_in = Probe { shop: None, inside: true, far: 2.5, along: 22.0, round: 22.0, long: 60.0, looks: 3, side: 1, on: [22.0, 0.0] };
             let k = front(&bs, &p_in, 50, 100, 50, 2.5, 1, false);
             if k != dark && k != bs.wall {
                 non_dark += 1;
@@ -15780,8 +15996,8 @@ mod tests {
             storey: 30, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 287,
             has_surveyed_bays: false, eave_med: 373, low: [0, 0], high: [200, 100],
         };
-        let p_by = Probe { inside: false, far: 4.0, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
-        let p_in = Probe { inside: true, far: 1.5, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
+        let p_by = Probe { shop: None, inside: false, far: 4.0, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
+        let p_in = Probe { shop: None, inside: true, far: 1.5, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
         for g in [294i32, 304, 314, 322] {
             let c = Column {
                 g, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 0,
