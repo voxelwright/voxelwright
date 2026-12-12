@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, has, here, launchChrome, still, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
-import { ANCHORS } from '../test/style-c-anchors.mjs'
+import { ANCHORS, COLUMBUS_ROAD } from '../test/style-c-anchors.mjs'
 
 const study = arg('study'), storefronts = has('storefronts')
 const phase = storefronts ? 'after' : arg('phase')
@@ -37,7 +37,7 @@ if (storefronts) {
 }
 const only = arg('only')
 const views = [
-  { name: 'columbus', at: [51947.8, 27.4, 66207.3], yaw: 80, pitch: 0, fov: 70 }, // 1194860254413003
+  { name: 'columbus', ...COLUMBUS_ROAD },
   { name: 'union', at: [52164.5, 36.6, 66135.9], yaw: 34, pitch: 0, fov: 70 }, // 1139208080050415
   ANCHORS.find(a => a.name === 'skyline-street'),
   { name: 'wedge', at: [52182.2, 26.6, 66398.9], yaw: 358, pitch: 0, fov: 70 }, // 1095193428863314
