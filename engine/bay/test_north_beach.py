@@ -30,6 +30,7 @@ from north_beach import (
     paint,
     prepare,
     roof_step,
+    run,
     sash_edges,
     section,
 )
@@ -311,6 +312,16 @@ class SourceBuild(unittest.TestCase):
         snapshot(self.dist, self.output, renderer_engine=reader)
         core.write_bytes(b"next build")
         self.assertEqual((self.output.parent / "renderer/page/core.wasm").read_bytes(), b"reader")
+
+    def test_incompatible_segment_core_fails_before_copy_or_refit(self):
+        # An existing core path alone cannot establish SFF1 support.
+        (self.engine / "page/core.wasm").write_bytes(b"\0asm\x01\0\0\0")
+        with patch("north_beach.stage") as stage_pair:
+            with self.assertRaisesRegex(ValueError, "SFF1"):
+                run(self.output, self.dist, self.dist, experiment="segments", renderer_engine=self.engine)
+            stage_pair.assert_not_called()
+            run(self.output, self.dist, self.dist, experiment="whole", renderer_engine=self.engine)
+            stage_pair.assert_called_once()
 
     def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
         def stop(_):

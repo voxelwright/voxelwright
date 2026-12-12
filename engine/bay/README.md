@@ -46,13 +46,13 @@ Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destinati
 
 The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
 
-For a real comparison, set `reader` to the engine directory with the #1439 reader. Both sides freeze that renderer and the same freshly built street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
+For a real comparison, use an engine with the #1439 reader. Before copying either build, `segments` checks that the selected core loads the small fixture, cooks it with its records intact and loads the cooked result. It pins that core in `study.coreSha256`. Both sides freeze the same renderer and street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
 
 ```sh
 bay="$HOME/.village/engine/bay"
 PY="$bay/venv/bin/python"
 out=$(mktemp -d "$bay/frontages.XXXXXX")
-reader=engine  # or the engine directory in a separate checkout with the reader
+reader=engine  # requires #1439 in the selected engine
 npm --prefix engine run core -- --release
 if [ "$reader" != engine ]; then npm --prefix "$reader" run core -- --release; fi
 node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
@@ -66,6 +66,8 @@ ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --p
 ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase after
 node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
 ```
+
+The captures use the saved renderer. The `--storefronts` command checks the after build with the saved core and the invoking checkout's JavaScript. For a separately selected engine, run the storefront test from that same revision to check its fitting and movement code. Use the paired entrance check to compare access across the two builds.
 
 To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
 

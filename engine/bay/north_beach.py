@@ -32,6 +32,7 @@ from bake import PLASTER
 from coverage import bounds
 from evidence_tile import WALL_BIT
 from frontage_segments import Building, edges, exterior, infer, inventory, land_use, project
+from frontage_trial import fixture
 from full_run import BAY, HERE, digest, save, verify
 from north_beach_stage import Refit, outline_key, stage
 
@@ -559,6 +560,17 @@ def bake(inputs, seed, dest, name=NAME):
     save(dest / "photos.json", sorted(photos))
 
 
+def check_reader(engine):
+    tiles = fixture()
+    probe = subprocess.run(
+        ["node", HERE / "frontage-reader.mjs", engine / "page/core.wasm", str(len(tiles["legacy"]))],
+        input=tiles["after"], capture_output=True,
+    )
+    if probe.returncode:
+        raise ValueError(f"build a reader with SFF1 load and cook support in {engine} (#1439)")
+    return probe.stdout.decode().strip()
+
+
 def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed", renderer_engine=None):
     if name not in json.loads((HERE / "sf-squares.json").read_text())["lidar"]:
         raise ValueError("expected the name of a retained lidar square")
@@ -567,8 +579,11 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
         raise ValueError("the historical observation study is limited to North Beach")
     if not manual and dist.resolve() == (HERE.parent / "dist-sf").resolve():
         raise ValueError("use a separate, freshly built --dist for this experiment")
+    reader = check_reader(renderer_engine or HERE.parent) if experiment == "segments" else None
 
     def rebuild(protected):
+        if reader and digest(dest / "renderer/page/core.wasm") != reader:
+            raise ValueError("renderer changed since SFF1 preflight")
         base = dest / "base"
         base.mkdir(parents=True)
         start = time.monotonic()
@@ -603,6 +618,7 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
                 report["beforeFlags"] = stats
                 model, stats = fit({}, targets)
             else:
+                report["coreSha256"] = reader
                 control = infer(model.square, catalog, {}, Counter())
                 trial = infer(model.square, catalog, matches, counts)
                 before = model._replace(segments=control)
