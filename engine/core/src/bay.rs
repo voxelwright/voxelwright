@@ -9,6 +9,7 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
+mod sidewalks;
 pub(crate) mod street_faces;
 #[path = "road.rs"]
 pub mod road;
@@ -372,7 +373,7 @@ impl Kerbs {
         Some(KerbEval { ax, az, dx, dz, len2, nx, nz, anx, anz, bnx, bnz, open_a, open_b })
     }
 
-    fn for_box(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<KerbEval> {
+    fn nearby_ids(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<u32> {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return Vec::new();
         }
@@ -399,6 +400,12 @@ impl Kerbs {
         }
         ids.sort_unstable();
         ids.dedup();
+        ids
+    }
+
+    fn for_box(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<KerbEval> {
+        let ids = self.nearby_ids(x0, z0, x1, z1);
+        let m = KERB_BLEED_REACH as i32 + 2;
         let (fx0, fz0, fx1, fz1) = ((x0 - m) as f32, (z0 - m) as f32, (x1 + m) as f32, (z1 + m) as f32);
         let mut out = Vec::with_capacity(ids.len());
         for packed in ids {
@@ -1224,7 +1231,7 @@ pub fn extra_mem_bytes() -> usize {
     let room = ROOM.with_borrow(|r| r.capacity());
     let cooked = COOKED.with_borrow(|c| c.capacity());
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
-    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes();
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes() + sidewalks::bytes();
     let kerbs = KERBS.with_borrow(|k| {
         k.verts.capacity() * 8
             + k.polys.capacity() * 8
@@ -6300,10 +6307,29 @@ impl Pack {
         Some(r0 + (r1 - r0) * v)
     }
 
+    // At Hyde and Lombard a surveyed arc runs into the building. Its 1.8 m
+    // band cut the walk in two. Keep the raster edge for projections inside
+    // a lot or within 1.2 m of a wall on pavement separated from the road
+    // by a full raster sample. A surveyed edge beside road still wins.
+    #[inline]
+    fn street_edge(&self, hit: KerbHit) -> Option<f32> {
+        if hit.signed < 0.0 {
+            let (x, z) = (hit.cx.floor() as i32, hit.cz.floor() as i32);
+            if let Some(k) = self.cell(x, z) {
+                let class = self.class[k] & 7;
+                if class == YARD || (class == PAVEMENT && !self.road_within(k, 1)
+                    && self.building_idx(x, z).is_some_and(|(_, p)| p.inside || p.far < 12.0)) {
+                    return None;
+                }
+            }
+        }
+        Some(hit.signed)
+    }
+
     fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-        if let Some(sdf) = signed_distance_in_slice(kerbs, px, pz) {
-            return Some(sdf);
+        if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
+            return self.street_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
@@ -6317,8 +6343,8 @@ impl Pack {
 
     fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-        if let Some(sdf) = kb.signed_distance(px, pz) {
-            return Some(sdf);
+        if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
+            return self.street_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
@@ -12181,6 +12207,25 @@ mod tests {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), room(bytes.len()), bytes.len()); }
         marks()
+    }
+
+    #[test]
+    fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
+        let mut b = pack();
+        let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        b[class + 22 * 128..class + 30 * 128].fill(YARD);
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[0, 113], [600, 113]])]), 1);
+        let mut s = Scratch::new();
+        s.start(0, 1, 1, 0);
+        make(&mut s);
+        for z in 100..110 {
+            assert_eq!(material(top(30, z)), CONCRETE);
+            assert_eq!(material(s.cells[at(30, 107 - 64, (z - 64) as usize)]), CONCRETE);
+        }
+        assert_eq!(material(top(30, 96)), ASPHALT);
+        clear();
     }
 
     #[test]

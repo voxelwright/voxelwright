@@ -1596,6 +1596,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
+  if ((paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
+      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
+    let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta);
+    albedo = walk.colour;
+    n = walk.face;
+    face = n;
+  }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
@@ -1616,7 +1623,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
   // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var asphRough = -1.0;
@@ -2419,7 +2426,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            wetNight = asphWetNight(stuff, wp.localWet, g.day);
+            wetNight = asphWetNight(select(stuff, 6u, refinedRoad(packed, v1.z)), wp.localWet, g.day);
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);

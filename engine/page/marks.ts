@@ -8,6 +8,7 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { SIDEWALKS } from './sidewalks.ts'
 import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
 
@@ -36,12 +37,15 @@ const REACH = 24
 export type RoadProfiles = (x: number, z: number) => Uint8Array
 
 // Reuse the GPU grid's exact segment/bin intersections before its upload
-// buffer is released. Retain only profile records and their bin references.
+// buffer is released. Retain only profiles, crossing ends and their bin references.
 function profileWindow(grid: Uint32Array): RoadProfiles {
   const [gx, gz, nx, nz, head, list, at, ns] = grid
   const index = new Uint32Array(ns)
   let n = 0
-  for (let i = 0; i < ns; i++) if ((grid[at + 5 * i + 4] & 15) >= STYLES.laneWear) index[i] = ++n
+  for (let i = 0; i < ns; i++) {
+    const style = grid[at + 5 * i + 4] & 15
+    if (style >= STYLES.laneWear || style === STYLES.crossBars || style === STYLES.crossLines) index[i] = ++n
+  }
   const records = new Uint32Array(n * 5)
   for (let i = 0; i < ns; i++) if (index[i]) {
     const start = at + i * 5
@@ -172,6 +176,7 @@ export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => 
  */
 export const MARKS = /* wgsl */ `
 @group(0) @binding(6) var<storage, read> marks: array<u32>;
+${SIDEWALKS}
 ${ROAD_MARKINGS}
 var<private> markFinish: MarkFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
 // The share of [lo, hi] a box of half-width w round x covers.
@@ -370,15 +375,20 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       case 3u: { cover = markBoth(side, 0.5, 1.5, wq) * markBand(tt, 0.0, l, wu); }
       // Continental bars: 60 cm wide and 60 cm apart along the crossing, 3 m long across it.
       case 4u: {
-        cover = markBoth(side, 0.0, 15.0, wq) * markBand(tt, 2.0, l - 2.0, wu) * markPeriodic(tt - 2.0, 12.0, 6.0, wu);
+        let start = 2.0 + 2.0 * f32((style >> 24u) & 15u);
+        let end = l - 2.0 - 2.0 * f32(style >> 28u);
+        cover = markBoth(side, 0.0, 15.0, wq) * markBand(tt, start, end, wu) * markPeriodic(tt - start, 12.0, 6.0, wu);
         if (colour == 2u) {
-          let bar = min(u32(max(floor(((tt - 2.0) / max(l - 4.0, 12.0)) * 6.0), 0.0)), 5u);
+          let bar = min(u32(max(floor(((tt - start) / max(end - start, 12.0)) * 6.0), 0.0)), 5u);
           let bow = array<vec3f, 6>(vec3f(0.62, 0.03, 0.03), vec3f(0.8, 0.25, 0.02), vec3f(0.85, 0.66, 0.05), vec3f(0.05, 0.4, 0.08), vec3f(0.03, 0.12, 0.55), vec3f(0.3, 0.04, 0.4));
           bowPaint = select(bowPaint, bow[bar], cover > inkBow);
         }
       }
       // Two lines either side of the crossing.
-      case 5u: { cover = markBoth(side, 13.0, 15.0, wq) * markBand(tt, 0.0, l, wu); }
+      case 5u: {
+        let start = 2.0 * f32((style >> 24u) & 15u);
+        cover = markBoth(side, 13.0, 15.0, wq) * markBand(tt, start, l - 2.0 * f32(style >> 28u), wu);
+      }
       case ${ROAD_STYLES.transitRed}u: {
         let on = markBand(side, ${-ROAD_WIDTHS.transitRed / 2}.0, ${ROAD_WIDTHS.transitRed / 2}.0, wq) * markBand(tt, 0.0, l, wu);
         red += on;

@@ -201,6 +201,25 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     const [a, b, st] = crossings[i]
     for (const p of [a, b]) { const k = ptKey(p, st); let list = byEnd.get(k); if (!list) byEnd.set(k, (list = [])); list.push(i) }
   }
+  // Two 3 m stripes sharing a corner overlap until the angle bisector
+  // clears both half-widths. Store the setback at each end (20 cm per
+  // step) in the payload. Keep the original ends for locating curb pads.
+  const meeting = new Map()
+  for (const [a, b] of crossings) for (const [p, q] of [[a, b], [b, a]]) {
+    const key = p.join(',')
+    if (!meeting.has(key)) meeting.set(key, [])
+    meeting.get(key).push(dir(p, q))
+  }
+  const setback = (a, b) => {
+    const [x, z] = dir(a, b)
+    let cells = 0
+    for (const [u, v] of meeting.get(a.join(','))) {
+      const dot = x * u + z * v
+      if (Math.abs(dot) < 0.96) cells = Math.max(cells, 15 * Math.sqrt((1 + dot) / (1 - dot)) + 1)
+    }
+    // Keep at least a full bar even on a short crossing between islands.
+    return Math.min(15, Math.ceil(cells / 2), Math.max(0, Math.floor((Math.hypot(a[0] - b[0], a[1] - b[1]) - 10) / 4)))
+  }
   const usedCross = new Uint8Array(crossings.length)
   for (let i = 0; i < crossings.length; i++) {
     if (usedCross[i]) continue
@@ -221,7 +240,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
         if (end) b = other; else a = other
       }
     }
-    add(a, b, st)
+    add(a, b, st | (setback(a, b) << 24) | (setback(b, a) << 28))
   }
   // The rails of the squares covered (street-tags.json holds the whole city's).
   const inside = (p) => covers.some((c) => p[0] >= c[0] - 50 && p[1] >= c[1] - 50 && p[0] < c[2] + 50 && p[1] < c[3] + 50)

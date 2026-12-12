@@ -186,7 +186,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_marks_room' | 'bay_road_finish'>
+  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far

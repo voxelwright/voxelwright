@@ -199,6 +199,8 @@ const assets = [
   ['bollard', kit.bollard],
   ['deckPad', kit.deckPad],
   ['aframe', kit.aframe],
+  ['postBox', kit.postBox],
+  ['basket', kit.basket],
   ['floristStand', kit.floristStand],
   ['bookCart', kit.bookCart],
   ['groceryCrates', kit.groceryCrates],
@@ -210,6 +212,17 @@ for (const [name, asset] of assets) {
   assert.ok(asset.born.cells > 0, `${name} has 0 voxels`)
   assert.ok(asset.born.faces.length > 0, `${name} has 0 merged faces`)
   assert.ok(asset.cell > 0 && asset.cell <= 1, `${name} has invalid cell scale ${asset.cell}`)
+}
+// Each end of the post box and each outer face of the board must
+// carry real enamel/chalk geometry visible to a walker on either side.
+for (const [asset, axis] of [[kit.postBox, 0], [kit.aframe, 2]]) {
+  const light = [0, 0]
+  const faces = asset.born.faces
+  for (let i = 1; i < faces.length; i += 2) {
+    const f = faces[i]
+    if (((f >> 8) & 3) === axis && (f >>> 24) === (axis === 0 ? 47 : 2)) light[(f >> 10) & 1] += f & 255
+  }
+  assert.ok(light.every(n => n >= 10), 'plain blank face toward the sidewalk')
 }
 // Festoon string lights must use 5 cm voxels (cell = 0.5 world cells, per = 2) so the sagging catenary wire never drops voxels between hanging bulbs.
 assert.equal(kit.festoon.cell, 0.5, `festoon must use 5 cm (cell=0.5 world cells) grid, got ${kit.festoon.cell}`)
@@ -389,6 +402,37 @@ const device = (() => {
   neighborhood.reset()
   assert.equal(push(tx, ty + 1, tz + 4), null, 'reset removes patio collision')
   console.log('PASS patios: neighboring entrance clearance, furniture proportions and collision, exclusive chair through stand-up')
+}
+
+// Reuse the angled frontage where the catalogue is wider than the walk.
+// A real road must border the fixture, and the whole box is walkable around.
+for (const [width, blocked, expected] of [[3.8, false, true], [2.1, false, false], [3.8, true, false], [12, false, false]]) {
+  const shop = { n: "Duster's", c: 'bar', x: 52160.2, z: 66358.5, nx: -0.164, nz: -0.987, w: 14, sw: 5.5, h: 12, p: 'aframe', s: 0, bl: 0 }
+  const out = (x, z) => (x - shop.x) * shop.nx + (z - shop.z) * shop.nz
+  let box
+  const scene = await createNeighborhood({
+    device, format: 'rgba16float', hour: () => 12, shocks: [],
+    pieces: { add(born) {
+      const piece = { pos: [0, 0, 0], destroy() { if (box === piece) box = null } }
+      if (born === kit.postBox.born) box = piece
+      return piece
+    } },
+    land: { ground_at: () => 180, top_at: (x, z) => out(x / 10, z / 10) < width ? 0x0607 : 6, world_kind: () => 0 },
+    keepClear: (x, z) => blocked && out(x, z) > 1.5,
+    loadPayload: async () => ({ shops: [shop], plazas: [] }),
+  })
+  const frame = () => scene.frame({ eye: [shop.x * 10, 197, shop.z * 10] })
+  frame()
+  await Promise.resolve()
+  frame()
+  assert.equal(!!box, expected, 'only on an open sidewalk with an actual curb and room to walk')
+  if (box) {
+    const [x, y, z] = box.pos
+    assert.ok(out(x / 10, z / 10) < width - 0.32)
+    assert.ok(scene.pushOutFoot(x, y + 1, z, 3.5, [0, 0, 0]), 'visible collection box has contact')
+    assert.equal(scene.pushOutFoot(x - 12 * shop.nx, y + 1, z - 12 * shop.nz, 3.5, [0, 0, 0]), null, 'pass behind the box')
+  }
+  scene.reset()
 }
 
 console.log(`PASS neighborhood: ${built.summary} (${assets.length} voxel prop kits verified)`)

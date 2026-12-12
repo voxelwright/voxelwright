@@ -16,7 +16,7 @@
 //        graphs (~/.village/engine/bay): local only.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve, relative } from 'node:path'
+import { dirname, join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
 import { grid, STYLES } from '../page/marks.ts'
@@ -108,6 +108,52 @@ if (parts.includes('marks')) {
   check(installMarks(mover, new Uint8Array(w.buffer)), 'the mover accepts the complete city graph')
   let local
   grid(w.buffer, profiles => { local = profiles })
+  // Use release geometry, including the actual lot that intersects
+  // the surveyed arc at Hyde. The old corner lost the walk at z=660041.
+  const walk = new WebAssembly.Instance(coreModule, {}).exports
+  walk.bay_begin()
+  walk.bay_style(1)
+  const load = (method, file) => {
+    const bytes = readFileSync(file)
+    const ptr = walk.bay_room(bytes.length)
+    new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
+    if (walk[method]() < 0) throw new Error('Rejected ' + file)
+  }
+  load('bay_kerbs', join(dist, 'bay/kerbs.bin'))
+  const manifest = join(dist, 'sf', JSON.parse(readFileSync(join(dist, 'sf/current.json'))).manifest)
+  const level = JSON.parse(readFileSync(manifest)).levels.find(l => l.level === 0)
+  for (const key of ['204_263', '204_264']) load('bay_load', join(dirname(manifest), level.tiles[key].path))
+  let narrowest = Infinity
+  for (let z = 660030; z < 660060; z++) {
+    let width = 0, best = 0
+    for (let x = 511000; x < 511040; x++) {
+      const air = !walk.world_kind(x, walk.ground_at(x, z) + 6, z)
+      width = air && (walk.top_at(x, z) & 15) === 7 ? width + 1 : 0
+      best = Math.max(best, width)
+    }
+    narrowest = Math.min(narrowest, best)
+  }
+  check(narrowest >= 12, 'walk at Hyde and Lombard leaves room for a pedestrian (' + narrowest / 10 + ' m at its narrowest)')
+  const packet = (x, z) => {
+    const bytes = local(x, z)
+    const ptr = walk.bay_marks_room(bytes.length)
+    new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
+    if (walk.bay_road_finish() < 0) throw new Error('Rejected crossing window')
+    const start = walk.bay_sidewalks(x, z)
+    return new Float32Array(walk.memory.buffer, start, walk.bay_sidewalk_words()).slice()
+  }
+  const atCorner = (a) => {
+    const found = []
+    for (let i = 261; i < a[4]; i += 6) {
+      const x = a[0] + a[i], z = a[1] + a[i + 1]
+      if (a[i + 4] === 0 && Math.hypot(x - 521525, z - 663601) < 15) found.push([x, z, a[i + 2], a[i + 3]])
+    }
+    return found
+  }
+  const hereWalk = atCorner(packet(521515, 663592)), moved = atCorner(packet(521715, 663492))
+  check(hereWalk.length === 1 && moved.length === 1 && hereWalk[0].every((v, i) => Math.abs(v - moved[0][i]) < 0.01),
+    'one stable landing where two crossings meet at Columbus and Vallejo')
+  check(packet(0, 0).length === 0, 'leaving the survey clears the local paving')
   const missing = []
   for (const { place, square } of squares) {
     const [e, n] = square.split('_').map(Number)

@@ -146,6 +146,8 @@ export interface PropKit {
   marketStalls: PropAsset[]
   cafePatios: PatioAsset[]
   aframe: PropAsset
+  postBox: PropAsset
+  basket: PropAsset
   floristStand: PropAsset
   bookCart: PropAsset
   groceryCrates: CrateAsset
@@ -458,21 +460,82 @@ export function neighborhoodPropKit(): PropKit {
     makeCafePatio(TERRACOTTA, CREAM),
   ]
 
-  // 14. Wooden A-Frame Sidewalk Chalkboard Menu (0.6 m x 1.0 m x 0.55 m, per=2)
+  // Chalk on both outer faces, with a little cup above the day's specials.
   const aframe = (() => {
-    const g = makeGrid(0.6, 1.0, 0.55, 2)
-    for (let yi = 0; yi < g.H - 1; yi++) {
-      const t = yi / (g.H - 1)
-      const spread = (1 - t) * 0.22
-      const zA = 0.275 - spread, zB = 0.275 + spread
-      const y0 = yi / g.s, y1 = (yi + 1) / g.s
-      g.box(0.06, 0.54, y0, y1, zA - 0.03, zA + 0.03, CEDAR)
-      g.box(0.06, 0.54, y0, y1, zB - 0.03, zB + 0.03, CEDAR)
-      if (t > 0.16 && t < 0.88) {
-        g.box(0.11, 0.49, y0, y1, zA - 0.035, zA + 0.035, CHALKBOARD)
-        g.box(0.11, 0.49, y0, y1, zB - 0.035, zB + 0.035, CHALKBOARD)
+    const g = makeGrid(0.60, 1.0, 0.55, 4)
+    for (let y = 0; y < g.H; y++) {
+      const z = 1 + Math.round(y * 9 / (g.H - 1))
+      for (const sign of [-1, 1]) {
+        const face = sign < 0 ? z : g.D - 1 - z
+        for (let x = 0; x < g.W; x++) {
+          if (y < 6 && x >= 2 && x < 22) continue
+          const board = x >= 2 && x < 22 && y >= 8 && y < 37
+          g.set(x, y, face - sign, REDWOOD)
+          g.set(x, y, face, board ? CHALKBOARD : CEDAR)
+        }
+        const chalk = (x: number, ink: number) => g.set(sign > 0 ? x : 23 - x, y, face, ink)
+        if (y === 11 || y === 15 || y === 19) {
+          for (let x = 5; x < (y === 15 ? 12 : 15); x++) chalk(x, CREAM)
+          chalk(18, FLOWER_SUN)
+        }
+        if (y === 22) for (let x = 4; x < 20; x++) chalk(x, FLOWER_SUN)
+        if (y === 24) for (let x = 6; x <= 17; x++) chalk(x, WHITE)
+        if (y >= 26 && y <= 30) {
+          for (let x = y === 26 ? 8 : 7; x <= 14; x++) chalk(x, WHITE)
+          if (y > 26) chalk(y === 28 || y === 29 ? 17 : 16, WHITE)
+        }
+        if (y >= 32 && y <= 35) for (const x of [9, 12]) chalk(x + (y % 3 === 0 ? 1 : 0), CREAM)
       }
     }
+    return finish(g)
+  })()
+
+  // A blue collection box with a roll top, drop slot, pull and enamel notice.
+  const postBox = (() => {
+    const g = makeGrid(0.65, 1.25, 0.60, 4)
+    const blue = k(STEEL, hue(15, 5)), trim = k(STEEL, hue(15, 6))
+    for (const x of [0.09, 0.56]) for (const z of [0.10, 0.45]) {
+      g.box(x - 0.045, x + 0.045, 0, 0.34, z - 0.045, z + 0.045, trim)
+      g.box(x - 0.06, x + 0.06, 0, 0.045, z - 0.06, z + 0.06, IRON)
+    }
+    g.box(0, 0.65, 0.26, 0.99, 0, 0.55, blue)
+    g.box(0, 0.65, 0.26, 0.30, 0, 0.55, trim)
+    for (let z = 0; z < 22; z++) {
+      const top = 39 + Math.round(Math.sqrt(121 - (z - 10.5) ** 2))
+      for (let y = 39; y < top; y++) for (let x = 0; x < g.W; x++) g.set(x, y, z, x === 0 || x === 25 ? trim : blue)
+    }
+    // The ends face people walking along the block. A stamped bead,
+    // stainless rivets and a little envelope catch the light on each.
+    for (const x of [0, 25]) {
+      for (let y = 14; y < 39; y++) for (const z of [2, 19]) g.set(x, y, z, trim)
+      for (let z = 2; z <= 19; z++) for (const y of [14, 38]) g.set(x, y, z, trim)
+      for (const y of [16, 36]) for (const z of [4, 17]) g.set(x, y, z, STEEL_MED)
+      for (let z = 5; z < 17; z++) {
+        for (let y = 23; y <= 30; y++) g.set(x, y, z, CREAM)
+        g.set(x, 30 - Math.min(z - 5, 16 - z), z, blue)
+      }
+    }
+    g.box(0.06, 0.59, 0.83, 0.95, 0.54, 0.575, IRON)
+    g.box(0.05, 0.60, 0.94, 0.99, 0.54, 0.60, trim)
+    g.box(0.19, 0.46, 0.84, 0.875, 0.55, 0.60, STEEL_MED)
+    g.box(0.15, 0.50, 0.48, 0.73, 0.54, 0.575, WHITE)
+    for (let i = 0; i < 12; i++) g.set(7 + i, 26 - Math.min(i, 11 - i), 22, blue)
+    return finish(g)
+  })()
+
+  // Fluted green street basket. Open mouth and a rolled rim above the ribs.
+  const basket = (() => {
+    const g = makeGrid(0.60, 1.0, 0.60, 4)
+    const enamel = k(STEEL, hue(10, 6))
+    g.cylY(0.30, 0.30, 0, 0.93, 0.255, IRON)
+    for (let i = 0; i < 20; i++) {
+      const a = Math.PI * i / 10
+      const x = 0.30 + Math.cos(a) * 0.26, z = 0.30 + Math.sin(a) * 0.26
+      g.box(x - 0.025, x + 0.025, 0.08, 0.90, z - 0.025, z + 0.025, enamel)
+    }
+    for (const y of [0.04, 0.73, 0.89]) g.cylY(0.30, 0.30, y, y + 0.07, 0.30, enamel)
+    g.cylY(0.30, 0.30, 0.90, 0.95, 0.19, IRON)
+    g.cylY(0.30, 0.30, 0.95, 1, 0.19, 0)
     return finish(g)
   })()
 
@@ -567,6 +630,8 @@ export function neighborhoodPropKit(): PropKit {
     marketStalls,
     cafePatios,
     aframe,
+    postBox,
+    basket,
     floristStand,
     bookCart,
     groceryCrates,

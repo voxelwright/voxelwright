@@ -198,9 +198,25 @@ test('underDecks preserves upper payload byte and never splits glyphs, covers, c
   assert.equal(ceilingOf(stencils[1][4]), 250)
 })
 
+test('two crossing approaches share a landing without weaving paint at the corner', () => {
+  const a = [521258, 663633], joint = [521515, 663592], b = [521352, 663442]
+  const crossings = [[a, joint], [joint, b]].map((line, i) => ({ id: String(i), line, nodes: [i, i + 1], markings: 'zebra' }))
+  const { segs } = marksOf([{ square: '550.7_4179.5', roads: [], crossings }])
+  const [[ax, az, x, z, first], [bx, bz, tx, tz, second]] = segs
+  assert.deepEqual([ax, az, x, z, bx, bz, tx, tz], [...a, ...joint, ...joint, ...b])
+  assert.equal((first >>> 24) & 15, 0)
+  assert.equal(second >>> 28, 0)
+  const start = (q, trim) => {
+    const length = Math.hypot(q[0] - x, q[1] - z)
+    return q.map((v, i) => joint[i] + (v - joint[i]) * (trim * 2 + 2) / length)
+  }
+  assert.equal(obbIntersects(...a, ...start(a, first >>> 28), 15, ...start(b, (second >>> 24) & 15), ...b, 15), false)
+})
+
 test('only bounded profile records reach the frame loop while the GPU gets every mark', () => {
   const paint = [0, 5, 20, 5, STYLE.whiteLine]
   const details = [
+    [0, 0, 100, 10, STYLE.crossBars], [1, 7, 60, 20, STYLE.crossLines],
     [2, 1, 150, 1, packStyle(STYLE.laneWear, { payload: 31, ceiling: 245 })],
     [20, 10, 30, 10, packStyle(STYLE.repair, { payload: 14 })],
     [18, 10, 18, 17, packStyle(STYLE.iron, { payload: 1 })],
