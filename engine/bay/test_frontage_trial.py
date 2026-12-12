@@ -34,3 +34,14 @@ class Trailer(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 decode(bad)
+
+    def test_metadata_matches_reader_limits(self):
+        tiles = fixture()
+        door = decode(tiles["before"][len(tiles["legacy"]):])[0]
+        for field, low, high in (("year", 0, 9999), ("grade", -32768, 32767), ("height", 0, 32767)):
+            for value in (low, high):
+                row = door._replace(**{field: value})
+                self.assertEqual(decode(encode([row])), [row])
+            for value in (low - 1, high + 1):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    decode(encode([door._replace(**{field: value})]))

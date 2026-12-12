@@ -532,8 +532,8 @@ def bake(inputs, seed, dest, name=NAME):
     streets = inputs / (name + ".json.gz")
     graph = dest / "graph.json"
     pilot = json.loads((HERE / "pilot-hashes.json").read_text()).get(name)
-    if pilot and seed.is_file():
-        if digest(seed) != pilot[".bay"]:
+    if pilot:
+        if not seed.is_file() or digest(seed) != pilot[".bay"]:
             raise ValueError("incorrect pilot seed")
         shutil.copyfile(seed, path)
     else:
@@ -559,7 +559,7 @@ def bake(inputs, seed, dest, name=NAME):
     save(dest / "photos.json", sorted(photos))
 
 
-def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"):
+def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed", renderer_engine=None):
     if name not in json.loads((HERE / "sf-squares.json").read_text())["lidar"]:
         raise ValueError("expected the name of a retained lidar square")
     manual = experiment == "observed"
@@ -608,9 +608,10 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
                 before = model._replace(segments=control)
                 model = model._replace(segments=trial)
                 for tag, rows in (("before", control), ("after", trial)):
-                    records, summary = inventory(model.square, catalog, rows)
-                    report[tag] = summary
-                    save(dest / (tag + "-frontages.json"), records)
+                    records, summary = inventory(model.square, catalog, rows, matches)
+                    path = dest / (tag + "-frontages.json")
+                    save(path, records)
+                    report[tag] = dict(summary, sha256=digest(path))
         model.square.write(dest / filename)
         check_square(dest / filename, name)
         report["bakeSeconds"] = round(time.monotonic() - start, 2)
@@ -620,7 +621,7 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
         print(stats, flush=True)
         return before, model, report
 
-    stage(name, dist, dest / "dist", rebuild)
+    stage(name, dist, dest / "dist", rebuild, renderer_engine=renderer_engine)
 
 
 if __name__ == "__main__":
@@ -629,6 +630,7 @@ if __name__ == "__main__":
     parser.add_argument("--inputs", type=Path, default=BAY / "sf-450-city/inputs")
     parser.add_argument("--dist", type=Path, default=HERE.parent / "dist-sf")
     parser.add_argument("--square", default=NAME)
+    parser.add_argument("--renderer-engine", type=Path, help="engine directory with the matching built reader")
     parser.add_argument(
         "--experiment", choices=("observed", "whole", "segments"), default="observed",
         help="Historical comparison, destructive whole-building control, or wall segments",
@@ -638,4 +640,4 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     run(args.dest, args.inputs, args.dist, time_bake=args.time_bake, name=args.square,
-        experiment=args.experiment)
+        experiment=args.experiment, renderer_engine=args.renderer_engine)

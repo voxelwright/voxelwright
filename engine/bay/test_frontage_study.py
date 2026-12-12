@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import struct
 import unittest
@@ -11,6 +12,7 @@ from pathlib import Path
 from coverage import tile_keys
 from frontage_trial import CATEGORIES, SHOP, decode
 from full_run import body_length
+from north_beach import NAME
 from north_beach_stage import outline_key, unpack
 
 
@@ -32,6 +34,9 @@ def read_study(test, path):
     comparison = json.loads((study / "comparison.json").read_text())
     test.assertFalse(comparison["study"]["manualPhotoNotes"])
     for folder, phase in (("baseline", "before"), ("dist", "after")):
+        if comparison["study"]["experiment"] == "segments":
+            records = (study / (phase + "-frontages.json")).read_bytes()
+            test.assertEqual(hashlib.sha256(records).hexdigest(), comparison["study"][phase]["sha256"])
         sf = study / folder / "sf"
         manifest = sf / json.loads((sf / "current.json").read_text())["manifest"]
         test.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(), comparison[phase])
@@ -74,6 +79,7 @@ class Staged(unittest.TestCase):
         self.assertEqual(before.keys(), after.keys())
         copies = Counter()
         by_parent = {}
+        by_outline = {}
         for key, (base, rows) in after.items():
             control, old = before[key]
             self.assertEqual(base, control, key)
@@ -83,12 +89,23 @@ class Staged(unittest.TestCase):
                 lookup[row.edge].append(row)
             for first, _, vertices in unpack(base)[2]:
                 signature = []
+                parent = None
                 for i, (x, z, flags) in enumerate(vertices):
-                    for row in lookup.pop(first + i, []):
-                        self.assertEqual(flags & 3, 3)
-                        end = vertices[0 if flags & 4 else i + 1][:2]
+                    spans = lookup.pop(first + i, [])
+                    if not spans:
+                        continue
+                    self.assertEqual(flags & 3, 3)
+                    end = vertices[0 if flags & 4 else i + 1][:2]
+                    cursor = 0
+                    for row in spans:
+                        if parent is None:
+                            parent = row.parent
+                        self.assertEqual(row.parent, parent)
+                        self.assertEqual(row.lo, cursor)
+                        cursor = row.hi
                         signature.append((i, (x, z), end, *row[2:]))
-                        parent = row.parent
+                    self.assertEqual(cursor, math.floor(math.dist((x, z), end)))
+                self.assertEqual(by_outline.setdefault(outline_key(vertices), parent), parent)
                 if signature:
                     copies[parent] += 1
                     self.assertEqual(by_parent.setdefault(parent, signature), signature)
@@ -104,3 +121,17 @@ class Staged(unittest.TestCase):
                 for s in b["segments"]
             ])
         self.assertTrue(any(s["use"] == SHOP for b in data for s in b["segments"]))
+
+    @unittest.skipUnless(os.getenv("SEGMENT_STUDY"), "requires the North Beach segment pair")
+    def test_shops_beside_existing_entrances_on_previously_unspecified_walls(self):
+        study = Path(os.environ["SEGMENT_STUDY"])
+        if json.loads((study / "comparison.json").read_text())["study"]["square"] != NAME:
+            self.skipTest("North Beach control")
+        data = json.loads((study / "after-frontages.json").read_text())
+        adjacent = []
+        for b in data:
+            if b["groundFloor"] == 0:
+                doors = {s["edge"] for s in b["segments"] if s["source"] == "entryFlag"}
+                adjacent.extend(s for s in b["segments"] if s["edge"] in doors and s["use"] == SHOP)
+        self.assertEqual(len(adjacent), 7)
+        self.assertEqual(sum(s["pointOffset"] != s["entrance"] for s in adjacent), 2)

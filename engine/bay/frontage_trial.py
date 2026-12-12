@@ -55,6 +55,8 @@ def decode(tail):
         if (
             row.edge < 0 or row.parent <= 0 or not 0 <= row.lo < row.hi
             or (row.entrance != -1 and not row.lo <= row.entrance < row.hi)
+            or not -32768 <= row.grade <= 32767 or not 0 <= row.height <= 32767
+            or not 0 <= row.year <= 9999
             or not FALLBACK <= row.use <= HOME or not UNKNOWN <= row.confidence <= EXISTING
             or not 0 <= row.category < len(CATEGORIES) or not 0 <= row.land < len(LAND)
             or (rows and (row.edge, row.lo) < (rows[-1].edge, rows[-1].hi))

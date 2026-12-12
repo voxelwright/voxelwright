@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from frontage_segments import Building, infer, land_use, project
-from frontage_trial import CATEGORIES, FALLBACK, GARAGE, HOME, LOBBY, SHOP
+from frontage_segments import Building, infer, land_use, project, stalls
+from frontage_trial import CATEGORIES, EXISTING, FALLBACK, GARAGE, HOME, INFERRED, LOBBY, SHOP
 from north_beach_stage import outline_key
 from street_detail import facade_features
 
@@ -78,6 +78,33 @@ class Fronts(unittest.TestCase):
         self.assertEqual([r.entrance for r in segments if r.use == SHOP], [70])
         self.assertEqual([r.entrance for r in segments if r.use == GARAGE], [180])
 
+    def test_single_claim_at_a_stoop_uses_the_only_shop_sized_gap_and_its_grade(self):
+        self.sq.verts = [[60, 60, 3 | 8 << 24], [126, 60, 1], [126, 160, 1], [60, 160, 5]]
+        self.key = outline_key(self.sq.verts)
+        self.catalog = {self.key: Building(self.row, 1930, 2, 96, True)}
+        door, gap = self.plan()
+        self.assertEqual((door.use, door.hi, gap.hi), (HOME, 34, 66))
+        preserved, shop = self.plan(place(72))
+        self.assertEqual(door, preserved)
+        self.assertEqual((shop.use, shop.lo, shop.hi, shop.entrance, shop.grade, shop.confidence),
+                         (SHOP, gap.lo, gap.hi, 50, 111, INFERRED))
+
+    def test_never_shift_a_claim_out_of_a_garage_or_choose_between_alternatives(self):
+        home = (0, 35, 19, HOME, EXISTING)
+        garage = (68, 100, 84, GARAGE, EXISTING)
+        point = (12, 8)
+        for claims, barriers, end in (
+            ([point], [home], 58),  # too narrow
+            ([point], [home], 150),  # room for multiple displays
+            ([point], [home, garage], 131),  # two possible gaps
+            ([point], [home, (*garage[:-1], INFERRED)], 100),
+            ([(84, 8)], [home, garage], 100),
+            ([point, (30, 8)], [home], 66),
+        ):
+            self.assertEqual(list(stalls(claims, barriers, end, Counter())), [])
+        self.assertEqual(list(stalls([point], [home, garage], 100, Counter())),
+                         [(35, 68, 51, SHOP, INFERRED, 8)])
+
     def test_interiors_and_ambiguous_adjacent_outlines_never_get_tenants(self):
         # A courtyard happens to face the same way as the exterior.
         self.sq.verts += [[90, 75, 3], [230, 75, 3], [230, 140, 3], [90, 140, 7]]
@@ -93,3 +120,19 @@ class Fronts(unittest.TestCase):
         self.assertEqual(land_use({"retail": "100.0"}, 2), 2)
         self.assertEqual(land_use({"pdr": "100"}, 0), 4)
         self.assertTrue(any(r.use == FALLBACK for r in self.plan()))
+
+    def test_corner_claim_keeps_existing_commercial_wall_on_fallback(self):
+        # A 2.9 m return can fit a display but a point right at its corner is ambiguous.
+        self.sq.verts = [[60, 60, 1], [60, 160, 1], [89, 160, 1], [89, 60, 7]]
+        self.row[4] |= 1 << 20
+        self.key = outline_key(self.sq.verts)
+        self.catalog = {self.key: Building(self.row, 1930, 2, 96, True)}
+        wall, = self.plan(place(60))
+        self.assertEqual((wall.edge, wall.use, wall.lo, wall.hi, wall.entrance), (3, FALLBACK, 0, 29, -1))
+        self.assertEqual(self.row[4] >> 20 & 7, SHOP)
+        shop, = self.plan(place(70))
+        self.assertEqual((shop.edge, shop.use, shop.entrance), (3, SHOP, 19))
+
+    def test_unknown_ground_floor_code_never_grants_a_shop(self):
+        self.row[4] |= 7 << 20
+        self.assertEqual(self.plan(place(130)), self.plan())

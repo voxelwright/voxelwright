@@ -20,6 +20,7 @@ from evidence_tile import WALL_BIT
 from north_beach import (
     NAME,
     PLASTER,
+    bake,
     cut_vertices,
     divide,
     edges,
@@ -283,6 +284,33 @@ class SourceBuild(unittest.TestCase):
         (self.dist / "sf/CREDITS.txt").unlink()
         with self.assertRaisesRegex(ValueError, "incomplete"):
             snapshot(self.dist, self.output)
+
+    def test_missing_pilot_seed_cannot_silently_reconstruct_a_different_control(self):
+        seed = self.engine / "missing.bay"
+        with self.assertRaisesRegex(ValueError, "incorrect pilot seed"):
+            bake(self.dist, seed, self.output)
+
+    def test_unbundled_build_needs_no_assets_but_bundled_build_does(self):
+        (self.dist / "assets").rmdir()
+        page = self.page.read_text()
+        self.page.write_text(page + " ../assets/main.js")
+        with self.assertRaisesRegex(ValueError, "missing bundled assets"):
+            snapshot(self.dist, self.output)
+        self.page.write_text(page + " ../page/main.js")
+        snapshot(self.dist, self.output)
+        self.assertTrue((self.output / "page").is_dir())
+
+    def test_comparison_can_freeze_a_separately_built_reader(self):
+        reader = self.engine.parent / "reader"
+        shutil.copytree(self.engine, reader)
+        core = reader / "page/core.wasm"
+        core.unlink()
+        with self.assertRaisesRegex(ValueError, "selected renderer core"):
+            snapshot(self.dist, self.output, renderer_engine=reader)
+        core.write_bytes(b"reader")
+        snapshot(self.dist, self.output, renderer_engine=reader)
+        core.write_bytes(b"next build")
+        self.assertEqual((self.output.parent / "renderer/page/core.wasm").read_bytes(), b"reader")
 
     def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
         def stop(_):

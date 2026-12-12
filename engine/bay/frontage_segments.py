@@ -15,6 +15,7 @@ from frontage_trial import (
 from street_detail import along
 
 MIN_WIDTH = 24  # One small storefront, in 10 cm cells.
+MAX_WIDTH = 50
 CLEARANCE = 5
 ALIGNMENT = math.cos(math.radians(10))
 
@@ -103,7 +104,8 @@ def project(sq, catalog, shops):
             continue
         stats["street"] += 1
         kind = catalog[key].row[4] >> 20 & 7
-        stats[("unspecified", "retail", "garage", "loading", "lobby", "arcade")[kind]] += 1
+        uses = ("unspecified", "retail", "garage", "loading", "lobby", "arcade")
+        stats[uses[kind] if kind < len(uses) else "unknownUse"] += 1
         category = shop.get("c")
         matches[key, edge].append((u, CATEGORIES.index(category) if category in CATEGORIES else 0))
     stats["matchedBuildings"] = len({key for key, _ in matches})
@@ -137,9 +139,39 @@ def protected_spans(style, flags, length):
             yield centre - 17, end, centre, GARAGE, INFERRED
 
 
+def beside_entry(u, barriers, end):
+    """A snapped point may be at the shared address door. Only infer an unambiguous neighbour."""
+    at_home = False
+    gaps = []
+    cursor = 0
+    for lo, hi, _, kind, confidence in sorted(barriers):
+        if kind == GARAGE and confidence == INFERRED:
+            return None
+        if lo <= u < hi and kind == HOME and confidence == EXISTING:
+            at_home = True
+        if lo - cursor >= MIN_WIDTH:
+            gaps.append((cursor, lo))
+        cursor = hi
+    if end - cursor >= MIN_WIDTH:
+        gaps.append((cursor, end))
+    if at_home and len(gaps) == 1:
+        lo, hi = gaps[0]
+        if hi - lo <= MAX_WIDTH:
+            return lo, hi
+    return None
+
+
 def stalls(claims, barriers, end, stats):
     """Use at most one 5 m display per place. Do not choose a winner between crowded points."""
     ordered = sorted(claims)
+    if len(ordered) == 1 and barriers:
+        u, category = ordered[0]
+        gap = beside_entry(u, barriers, end)
+        if gap:
+            lo, hi = gap
+            stats["besideEntry"] += 1
+            yield lo, hi, (lo + hi) // 2, SHOP, INFERRED, category
+            return
     for i, (u, category) in enumerate(ordered):
         left = ordered[i - 1][0] if i else None
         right = ordered[i + 1][0] if i + 1 < len(ordered) else None
@@ -158,7 +190,7 @@ def stalls(claims, barriers, end, stats):
         if hi - lo < MIN_WIDTH or min(u - lo, hi - u) < CLEARANCE:
             stats["noRoom"] += 1
             continue
-        width = min(50, hi - lo)
+        width = min(MAX_WIDTH, hi - lo)
         start = max(lo, min(u - width // 2, hi - width))
         yield start, start + width, u, SHOP, INFERRED, category
 
@@ -196,7 +228,7 @@ def infer(sq, catalog, matches, stats):
                     confidence = EXISTING if kind else UNKNOWN
                 u = entrance if entrance >= 0 else (lo + hi) / 2
                 point = [a[i] + (b[i] - a[i]) * u / length for i in (0, 1)]
-                grade = round(float(along([point, b[:2]], sq.ground, sq.h)[3][0]))
+                grade = round(float(along([point], sq.ground, sq.h)[3][0]))
                 rows.append(Segment(edge, parent, lo, hi, entrance, grade, kind, category,
                                     building.year, building.land, building.height, confidence))
 
@@ -211,7 +243,7 @@ def infer(sq, catalog, matches, stats):
     return result
 
 
-def inventory(sq, catalog, assignments):
+def inventory(sq, catalog, assignments, matches):
     """Human-readable inputs for the tenant lane. No names, addresses or photos."""
     buildings, sources, widths = [], Counter(), Counter()
     for key, rows in assignments.items():
@@ -237,6 +269,10 @@ def inventory(sq, catalog, assignments):
                 grade=r.grade, use=r.use, category=CATEGORIES[r.category], confidence=r.confidence,
                 source=source,
             ))
+            if r.use == SHOP:
+                claims = matches[key, r.edge]
+                # Only a sole claim can be displaced by an existing entrance.
+                segments[-1]["pointOffset"] = claims[0][0] if len(claims) == 1 else r.entrance
         buildings.append(dict(
             parent=rows[0].parent, year=b.year, land=b.land, height=b.height, base=b.row[5],
             storey=b.row[4] & 255, module=b.row[4] >> 8 & 255, groundFloor=b.row[4] >> 20 & 7,

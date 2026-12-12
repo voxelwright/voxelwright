@@ -46,6 +46,30 @@ Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destinati
 
 The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
 
+For a real comparison, set `reader` to the engine directory with the #1439 reader. Both sides freeze that renderer and the same freshly built street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
+
+```sh
+bay="$HOME/.village/engine/bay"
+PY="$bay/venv/bin/python"
+out=$(mktemp -d "$bay/frontages.XXXXXX")
+reader=engine  # or the engine directory in a separate checkout with the reader
+npm --prefix "$reader" run core -- --release
+node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
+for trial in whole segments; do
+  "$PY" engine/bay/north_beach.py "$out/$trial" --experiment "$trial" \
+    --square 551.7_4183.5 --dist "$out/source" --renderer-engine "$reader" --time-bake
+done
+(cd engine/bay && WHOLE_STUDY="$out/whole" SEGMENT_STUDY="$out/segments" \
+  "$PY" -m unittest test_frontage_trial test_frontage_segments test_frontage_study)
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase before
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase after
+node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
+```
+
+To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
+
+Read `comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `before-frontages.json` and `after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building. Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:

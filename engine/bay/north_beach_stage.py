@@ -1,4 +1,4 @@
-"""Re-pin a private copy of a built SF release with only #1437's near building rows replaced."""
+"""Re-pin private copies of an SF build for a single survey-square comparison."""
 
 import json
 import re
@@ -123,7 +123,7 @@ def source_state(roots):
     return state
 
 
-def snapshot(dist, output):
+def snapshot(dist, output, *, renderer_engine=None):
     """Keep both builds and their overlay independent of later rebuilds in the checkout."""
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
@@ -135,8 +135,11 @@ def snapshot(dist, output):
     # An unbundled --fast build loads page/main.js directly.
     optional = ("assets", "characters", "blocks", "make", "probe")
     roots = ("page", "make", "kit/src", "blocks", "probe")
+    engine = (renderer_engine or HERE.parent).resolve()
+    if renderer_engine and not (engine / "page/core.wasm").is_file():
+        raise ValueError("build the selected renderer core before staging")
     sources = [dist / folder for folder in folders + optional]
-    sources.extend(HERE.parent / folder for folder in roots)
+    sources.extend(engine / folder for folder in roots)
     before = source_state(sources)
     pointer = json.loads((sf / "current.json").read_text())
     old = pointer["release"]
@@ -149,7 +152,7 @@ def snapshot(dist, output):
         raise ValueError("expected a single release pin for the page and street libraries")
     baseline = output.parent / "baseline"
     renderer = output.parent / "renderer"
-    if any(renderer.resolve().is_relative_to(HERE.parent / folder) for folder in roots):
+    if any(renderer.resolve().is_relative_to(engine / folder) for folder in roots):
         raise ValueError("stage outside the renderer source folders")
     baseline.mkdir(parents=True)
     renderer.mkdir()
@@ -162,7 +165,7 @@ def snapshot(dist, output):
     release = Path("sf/releases") / old
     shutil.copytree(dist / release, baseline / release, ignore=shutil.ignore_patterns("*.br"))
     for folder in roots:
-        shutil.copytree(HERE.parent / folder, renderer / folder)
+        shutil.copytree(engine / folder, renderer / folder)
     if not (baseline / "sf/CREDITS.txt").is_file() or source_state(sources) != before:
         raise ValueError("source build or renderer changed during copy")
     for path in (sf, baseline / "sf"):
@@ -245,12 +248,12 @@ def repin(root, old, files, model):
     return pin, dict(tiles=len(files), records=records, trailerBytes=additions)
 
 
-def stage(name, dist, output, rebuild):
+def stage(name, dist, output, rebuild, *, renderer_engine=None):
     """Publish the side build only after its new pin and comparison are complete."""
     if output.exists() or (output.parent / "comparison.json").exists():
         raise ValueError("use a fresh study directory")
     pending = output.with_name("." + output.name + ".building")
-    old, candidate = snapshot(dist, pending)
+    old, candidate = snapshot(dist, pending, renderer_engine=renderer_engine)
     manifest = json.loads((candidate / "manifest.json").read_text())
     tiles = manifest["levels"][0]["tiles"]
     files = {}
