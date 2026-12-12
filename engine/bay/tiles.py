@@ -39,7 +39,7 @@ def read(path):
         a = np.frombuffer(b, kind, n, at)
         at += a.nbytes
         return a
-    p = {'gx0': h[6], 'gz0': h[7], 'gw': gw, 'tx0': h[10], 'tz0': h[11], 'tw': tw}
+    p = {'interior': h[1:4], 'gx0': h[6], 'gz0': h[7], 'gw': gw, 'tx0': h[10], 'tz0': h[11], 'tw': tw}
     p['ground'] = take(gw * gw, '<i2').reshape(gw, gw)
     p['top'] = take(tw * tw, '<i2').reshape(tw, tw)
     p['class'] = take(tw * tw, 'u1').reshape(tw, tw)
@@ -185,6 +185,25 @@ def cut(paths, wanted=None):
                 buildings[key] = (verts,row)
         trunks.update(p['trunks'])
         fixtures.update(p['fixtures'])
+    # A later square's survey margin must not erase a planting from its
+    # owner's interior. Keep height, class and colour together with the stems.
+    for p in squares:
+        x, z, size = p['interior']
+        i, j, n = (x - p['tx0']) // 5, (z - p['tz0']) // 5, size // 5
+        src = np.s_[j:j+n, i:i+n]
+        i, j = (x - X0) // 5, (z - Z0) // 5
+        dst = np.s_[j:j+n, i:i+n]
+        canopy = (p['class'][src] & 8) != 0
+        for whole, part in ((top, p['top']), (cls, p['class']), (tint, p['tint'])):
+            np.copyto(whole[dst], part[src], where=canopy)
+        # Keep the four ground samples used to interpolate each planted
+        # metre. A neighbour's higher grade could otherwise bury a shrub.
+        m = size // 10
+        bed = canopy.reshape(m, 2, m, 2).any(axis=(1, 3))
+        gi, gj = (x - p['gx0']) // 10, (z - p['gz0']) // 10
+        for dx, dz in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            u, v = i // 2 + dx, j // 2 + dz
+            np.copyto(ground[v:v+m, u:u+m], p['ground'][gj+dz:gj+dz+m, gi+dx:gi+dx+m], where=bed)
     buildings, trunks = sorted(buildings.values()), sorted(trunks)
     # Where a building stands and its wall's colour, at half a metre: for the tiles that hold no outlines.
     mass = Image.new('I', (W, H), 0)

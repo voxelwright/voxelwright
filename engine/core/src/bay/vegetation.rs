@@ -1,5 +1,5 @@
 //! SF tree forms. One horizontal sample intersects the limbs and leaf clusters once,
-//! then all vertical cells (and physics queries) read the same small pair of spans.
+//! then all vertical cells and physics queries share the same wood and leaf spans.
 use super::{REACH, TreeWhat, cos_sin_turns, hash};
 use crate::hash::noise;
 use crate::kinds::colour;
@@ -140,6 +140,7 @@ pub(super) fn crown(
     Some(TreeWhat::Crown {
         foot,
         top,
+        lower: None,
         trunk: wood,
         tint,
         edge,

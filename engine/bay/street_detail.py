@@ -1628,8 +1628,38 @@ def planting_obstacles(sq):
     return buildings
 
 
+def _plant_ground(sq, x, z):
+    """Ground at a world cell, including the shoreline convention in Pack::ground_height."""
+    h = sq.h
+    i, u = divmod(x - h[6], h[4])
+    j, v = divmod(z - h[7], h[4])
+    if not (0 <= i < h[5] - 1 and 0 <= j < h[5] - 1):
+        return None
+    a, b, c, d = map(int, sq.ground[j:j+2, i:i+2].flat)
+    step = h[4]
+    if min(a, b, c, d) <= -30:
+        return int(sq.ground[j + int(2*v > step), i + int(2*u > step)])
+    north = a * (step - u) + b * u
+    south = c * (step - u) + d * u
+    return (north * (step - v) + south * v + step**2 // 2) // step**2
+
+
+def _plant_patch(samples, root):
+    """Only write the four-connected patch containing the root."""
+    if root not in samples:
+        return []
+    patch = [root]
+    seen = {root}
+    for i, j in patch:
+        for point in ((i-1, j), (i+1, j), (i, j-1), (i, j+1)):
+            if point in samples and point not in seen:
+                seen.add(point)
+                patch.append(point)
+    return patch
+
+
 def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings=None):
-    """Plant at world cell (x,z) on a full-resolution Square. Return False for a blocked root.
+    """Plant at world cell (x,z) on a full-resolution Square. Return False without changing the square if the plant cannot take root.
     Call after trees(), before Square.write(). Pass a precomputed building mask for batches.
     The half-metre samples bound the foliage. Rust grows the actual tree at every detail level.
     """
@@ -1639,6 +1669,9 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     if not (10 <= reach <= 64 and (5 <= tall < 28 if not stem else 40 <= tall <= 300)):
         raise ValueError("radius must be 1–6.4 m, height 0.5–2.7 m for shrubs or 4–30 m for trees")
     h = sq.h
+    # Neighbouring squares carry duplicate samples in their margins.
+    if not (h[1] <= x < h[1] + h[3] and h[2] <= z < h[2] + h[3]):
+        return False
     i, j = (x - h[10]) // 5, (z - h[11]) // 5
     if not (0 <= i < h[9] and 0 <= j < h[9]):
         return False
@@ -1647,30 +1680,52 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     surface = int(sq.cls[j, i])
     if buildings[j, i] or (surface & 7) in (0, 5) or surface & 16 or (surface & 7 == 1 and surface & STEPS):
         return False
-    gi, gj = round((x - h[6]) / h[4]), round((z - h[7]) / h[4])
-    if not (0 <= gj < sq.ground.shape[0] and 0 <= gi < sq.ground.shape[1]):
-        return False
-    base = int(sq.ground[gj, gi])
-    if base <= -20:
+    base = _plant_ground(sq, x, z)
+    if base is None or base <= -20:
         return False
     r = reach // 5
+    samples = {}
     for v in range(max(0, j-r), min(h[9], j+r+1)):
         for u in range(max(0, i-r), min(h[9], i+r+1)):
             d2 = ((u-i)**2 + (v-j)**2) * 25
             if d2 > reach**2 or buildings[v, u]:
                 continue
-            if not stem and (sq.cls[v, u] & 7 in (0, 5) or sq.cls[v, u] & (16 | STEPS)):
+            cx, cz = h[10] + 5*u + 2, h[11] + 5*v + 2
+            if not (h[1] <= cx < h[1] + h[3] and h[2] <= cz < h[2] + h[3]):
                 continue
-            # Keep a rounded survey envelope for distant tiles. A shrub follows the grade.
             if stem:
+                # A shorter tree can share the taller tree's survey envelope.
                 top = base + round(tall * (1 - 0.24 * d2 / reach**2))
             else:
-                top = int(sq.g2[v, u]) + tall
-            if top > sq.top[v, u]:
-                sq.cls[v, u] |= 8
-                sq.top[v, u] = top
-                if not stem:
-                    sq.tint[v, u] = SHRUB_TINT
+                cls = int(sq.cls[v, u])
+                if cls & 7 in (0, 5) or cls & (16 | STEPS):
+                    continue
+                grade = _plant_ground(sq, cx, cz)
+                if grade is None or grade <= -20:
+                    continue
+                top = grade + tall
+                if top <= sq.top[v, u]:
+                    continue
+            samples[u, v] = top
+    patch = _plant_patch(samples, (i, j))
+    # clean_canopy discards isolated street or tall returns of six samples
+    # or fewer. Yard returns do not join the street component.
+    if not patch:
+        return False
+    if not bits & TRUNK_PALM:
+        if surface & 7 in (1, 2):
+            street = {(u, v) for u, v in patch if sq.cls[v, u] & 7 in (0, 1, 2)}
+            connected = _plant_patch(street, (i, j))
+            if len(connected) <= 6 and (tall >= 18 or any(sq.cls[v, u] & 7 == 1 for u, v in connected)):
+                return False
+        elif stem and sum(sq.cls[v, u] & 7 == 6 for u, v in patch if abs(u-i) <= 3 and abs(v-j) <= 3) < 4:
+            return False
+    for u, v in patch:
+        if samples[u, v] > sq.top[v, u]:
+            sq.cls[v, u] |= 8
+            sq.top[v, u] = samples[u, v]
+            if not stem:
+                sq.tint[v, u] = SHRUB_TINT
     if stem:
         flags = stem | (reach << 8) | TRUNK_SPECIES_KNOWN | bits
         sq.trunks.append([int(x), int(z), base + tall, flags])

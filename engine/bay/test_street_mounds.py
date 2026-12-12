@@ -101,6 +101,70 @@ class PlantTests(unittest.TestCase):
         self.assertFalse(street_detail.plant(sq, 520001, 670502))
         self.assertFalse(sq.trunks)
 
+    def test_shrub_must_have_a_connected_bed_before_any_write(self):
+        sq = SyntheticSquare()
+        sq.cls.fill(1)
+        blocked = np.ones_like(sq.cls, dtype=bool)
+        blocked[100, 98:103] = False
+        # Two extra diagonal samples make seven in total but only five connected.
+        blocked[98, 100] = blocked[102, 100] = False
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+        self.assertTrue((sq.top == -32768).all() and (sq.cls == 1).all() and not sq.tint.any())
+        blocked[99, 100] = False
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+        self.assertEqual(np.count_nonzero(sq.cls & 8), 7)
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+
+    def test_minimum_shrub_follows_the_interpolated_grade(self):
+        sq = SyntheticSquare()
+        sq.ground[:] = 150 + np.arange(101)
+        sq.sync_g2()
+        self.assertTrue(street_detail.plant(sq, 520507, 670502, "shrub", height_m=0.5))
+        self.assertEqual(list(sq.top[100, 100:103]), [205, 206, 206])
+
+    def test_padding_cannot_own_a_plant(self):
+        sq = SyntheticSquare()
+        sq.h[1:4] = [520100, 670100, 800]
+        for form in ("shrub", "plane"):
+            self.assertFalse(street_detail.plant(sq, 520099, 670502, form))
+            self.assertFalse(street_detail.plant(sq, 520900, 670502, form))
+        self.assertFalse(sq.trunks or (sq.cls & 8).any())
+
+    def test_neighbour_padding_does_not_erase_the_owned_crown_or_shrub(self):
+        import struct
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import earth
+        import tiles
+
+        def square(path, x, grade=200):
+            data = bytearray(earth.pack(x, 0, 1000, 10, np.full((101, 101), grade), 5, x, 0,
+                                        np.full((200, 200), -32768), np.full((200, 200), 2),
+                                        np.zeros((200, 200))))
+            struct.pack_into("<3i", data, 4, x + 100, 100, 800)
+            path.write_bytes(data)
+            return street_detail.Square(path)
+
+        with TemporaryDirectory() as folder, patch.object(tiles, "PACKS", folder):
+            owner, neighbour = Path(folder) / "a.bay", Path(folder) / "b.bay"
+            sq = square(owner, 0)
+            square(neighbour, 800, grade=212)
+            self.assertTrue(street_detail.plant(sq, 852, 402, "plane"))
+            self.assertTrue(street_detail.plant(sq, 852, 602, "shrub"))
+            sq.write(owner)
+            # Supply empty fallback terrain outside the two surveyed squares.
+            fill = (200, -32768, 2, 0, None, [], [], [], None)
+            with patch.object(earth, "parts", return_value=fill):
+                tiles.cut([owner, neighbour], wanted={(0, 0, 0)})
+            out = tiles.read(Path(folder) / "tiles/0/0_0.bay")
+            self.assertEqual(out["trunks"], [tuple(sq.trunks[0])])
+            for z, height in [(402, 290), (602, 213)]:
+                k = (z - out["tz0"]) // 5, (852 - out["tx0"]) // 5
+                self.assertEqual(out["top"][k], height)
+                self.assertTrue(out["class"][k] & 8)
+                self.assertTrue((out["ground"][z//10:z//10+2, 85:87] == 200).all())
+
     def test_species_names_use_the_same_presets(self):
         for name, form in [("Ficus microcarpa", "ficus"), ("Eucalyptus globulus", "gum"),
                            ("Hesperocyparis macrocarpa", "cypress"), ("Acer palmatum", "broadleaf")]:
