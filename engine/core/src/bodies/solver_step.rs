@@ -1582,7 +1582,7 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool, f32)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
@@ -1595,20 +1595,21 @@ impl Bodies {
                 });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments, glances)) = worst {
+            if let Some((at, push, id, live, fragments, glances, energy)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
                 // A fallen lamp's mast breaks a window, never the pavement it lands on.
                 let glances = glances || self.list.iter().any(|b| b.id == id && b.felled);
-                // A car that had not the energy to take a lamp or a pole down (`knock_down`) leaves it standing.
-                let stands = self.list.iter().any(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))
-                    && crate::bay::on() && crate::bay::furniture::at(at).is_some();
+                // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
+                // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
+                // broken bonnet. A car itself has had its turn (`knock_down`).
+                let stands = self.by_a_thing(at, energy);
                 if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;

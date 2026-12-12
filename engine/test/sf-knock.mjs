@@ -107,11 +107,13 @@ try {
       const stood = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
       const x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = -Math.atan2(go[1], go[0])
       const set = () => { const g = e.ground(x, z) * M; return [x * M, g + 9, z * M] }
-      if (!car) globalThis.T = await e.alive.spawn(e.car(set()))
+      // (One wrecked, or left so far behind that it was let go, is not driven again.)
+      if (!car || !e.alive.where(globalThis.T)) globalThis.T = await e.alive.spawn(e.car(set()))
       const t = globalThis.T
       e.alive.place(t, set(), [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)])
       await K.wait(1500)
-      const far = () => { const w = e.alive.where(t).at; return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
+      let place = [at[0] * M - go[0] * D * M, 0, at[2] * M - go[1] * D * M]
+      const far = () => { const w = (place = e.alive.where(t)?.at ?? place); return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
       const was = { bodies: e.furniture?.fallen.length ?? 0 }
       const frames = [], log = []
       let clock = 0, last = performance.now()

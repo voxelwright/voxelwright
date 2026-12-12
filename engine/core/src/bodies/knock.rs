@@ -106,7 +106,9 @@ impl Bodies {
                 car.vel = sub(car.vel, scale(k.out, push * car.inv_mass));
                 car.spin = sub(car.spin, car.turn_resist(scale(lever, push)));
                 let (a, kind) = (car.id, f.rods[0][7] as Kind);
-                self.struck.push(living::Struck { a, b: 0, at: k.on, speed: k.closing, push, kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind], flags: 1 | 4 });
+                // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
+                let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
+                self.struck.push(living::Struck { a, b: 0, at: k.on, speed: felt, push, kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind], flags: 1 | 4 });
             }
         }
     }
@@ -204,6 +206,25 @@ impl Bodies {
         self.list.push(body);
         self.broadphase_stale = true;
         Some(id)
+    }
+
+    /// Whether a thing that a blow of so much energy (the solver's units) does not take down stands within a crash's reach
+    /// of this cell (`crush` empties 6 cells round it).
+    pub(super) fn by_a_thing(&mut self, at: [i32; 3], energy: f32) -> bool {
+        const REACH: i32 = 6;
+        /// What a falling building needs for a steel pole, which no car takes down (joules).
+        const BURIED: f32 = 2_000_000.0;
+        if !crate::bay::on() {
+            return false;
+        }
+        let far = REACH.max(furniture::ARM) + 2;
+        let (lo, hi) = ([at[0] - far, at[2] - far], [at[0] + far + 1, at[2] + far + 1]);
+        furniture::any(lo, hi) && furniture::standing(lo, hi).iter().any(|f| {
+            let away = ((f.at[0] - at[0]) as f32).hypot((f.at[2] - at[2]) as f32);
+            takes(f.what).is_some_and(|(needs, _)| energy < needs.min(BURIED) * JOULE)
+                && (away <= REACH as f32 + f.thick && at[1] < f.at[1] + f.high || f.has(at))
+                && self.ground.kind(f.at[0], f.at[1] + 10, f.at[2]) != 0
+        })
     }
 
     /// A blast takes down whole what stands in its reach, and throws it.
@@ -324,16 +345,21 @@ mod tests {
     /// A car going along +x at the thing at `speed` cells a second, its middle `aside` cells off the post.
     fn drive_at(speed: f32, aside: f32, seconds: f32) -> (Bodies, u32, Vec<u32>) {
         let mut bodies = Bodies::new();
-        let id = car(&mut bodies, [AT[0] - 70, AT[1] + 6, AT[2] - 9]);
+        let (id, out) = drive(&mut bodies, speed, aside, seconds);
+        (bodies, id, out)
+    }
+
+    fn drive(bodies: &mut Bodies, speed: f32, aside: f32, seconds: f32) -> (u32, Vec<u32>) {
+        let id = car(bodies, [AT[0] - 70, AT[1] + 6, AT[2] - 9]);
         assert!(bodies.set_mass_spec(id, ballast::MassSpec { mass: Some(1400.0), ..Default::default() }));
-        run(&mut bodies, 0.6, id, [0.0; 3]);
+        run(bodies, 0.6, id, [0.0; 3]);
         let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
         b.pos[2] += aside;
         b.rouse();
         b.vel[0] = speed;
         bodies.out.clear();
-        let out = run(&mut bodies, seconds, id, [0.0; 3]);
-        (bodies, id, out)
+        let out = run(bodies, seconds, id, [0.0; 3]);
+        (id, out)
     }
 
     fn standing_cells(bodies: &mut Bodies) -> usize {
@@ -381,7 +407,7 @@ mod tests {
         assert!(the(&bodies, id).pos[0] > bodies.origin.corner(AT)[0] + 30.0, "the car went through");
         assert!(the(&bodies, id).live.is_some());
         let hit = records(&out, STRUCK).into_iter().find(|s| s[9] & 4 != 0).expect("the blow is told");
-        assert!((f32::from_bits(hit[5]) - 50.0 * KMH).abs() < 20.0);
+        assert!((15.0 * KMH..35.0 * KMH).contains(&f32::from_bits(hit[5])), "felt as a wall at {} km/h", f32::from_bits(hit[5]) / KMH);
     }
 
     #[test]
@@ -408,7 +434,9 @@ mod tests {
     fn a_stop_sign_takes_next_to_nothing_of_a_cars_speed() {
         let left = |rods: &[[i32; 8]]| {
             let _s = street(rods);
-            let (bodies, id, _) = drive_at(50.0 * KMH, 2.0, 1.2);
+            let (bodies, id, out) = drive_at(50.0 * KMH, 2.0, 1.2);
+            let felt = records(&out, STRUCK).into_iter().filter(|s| s[9] & 4 != 0).map(|s| f32::from_bits(s[5])).fold(0.0, f32::max);
+            assert!(felt < 10.0 * KMH, "whoever drives feels a wall at {} km/h", felt / KMH);
             the(&bodies, id).vel[0]
         };
         // Beside the same car on the same street with no sign there, or its own rolling to a stop would be blamed on it.
@@ -430,6 +458,31 @@ mod tests {
                 assert_eq!(standing_cells(&mut bodies), whole, "not a cell of {stuff} is gone at {kmh}");
             }
         }
+    }
+
+    /// Wherever its bumper meets it, and whatever stands at its side: a car that has not the energy breaks what is round
+    /// a pole, and once took the pole with it.
+    #[test]
+    fn a_pole_stands_against_a_slow_car_beside_a_wall() {
+        let mut fell = Vec::new();
+        for wall in [false, true] {
+            for kmh in [20.0, 30.0, 35.0, 45.0] {
+                for aside in [-9.0, -6.0, -3.0, 0.0, 3.0, 6.0, 9.0] {
+                    let _s = street(&pole(WOOD));
+                    let mut bodies = Bodies::new();
+                    if wall {
+                        // A garden's, of brick, a hand from the pole on the side away from the car's middle.
+                        let brick = crate::kinds::kind(crate::kinds::BRICK, crate::kinds::OWN);
+                        bodies.change((0..12).flat_map(|y| (3..5).map(move |z| Run { x0: AT[0] - 1, x1: AT[0] + 30, y: AT[1] + y, z: AT[2] + z, kind: brick })).collect());
+                    }
+                    let out = drive(&mut bodies, kmh * KMH, aside, 3.0).1;
+                    if !records(&out, FELLED).is_empty() {
+                        fell.push((wall, kmh, aside, records(&out, FELLED)[0][7]));
+                    }
+                }
+            }
+        }
+        assert!(fell.is_empty(), "(wall, km/h, aside, how) {fell:?}");
     }
 
     #[test]

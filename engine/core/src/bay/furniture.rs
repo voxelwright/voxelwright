@@ -13,7 +13,7 @@ pub const POLE: u32 = 3;
 pub const STEEL_POLE: u32 = 4;
 
 /// How far a thing's parts reach from its foot (a lamp's head), and a cell for its radius.
-const ARM: i32 = 20;
+pub const ARM: i32 = 20;
 
 thread_local! {
     /// Whether this core's sectors hold the cells of what the page draws as a mesh. Off in the cores that make the
@@ -67,6 +67,11 @@ pub struct Whole {
 }
 
 impl Whole {
+    /// Whether a cell is one of its.
+    pub fn has(&self, c: [i32; 3]) -> bool {
+        self.cells().binary_search_by_key(&(c[1], c[2], c[0]), |c| (c[1], c[2], c[0])).is_ok()
+    }
+
     /// Every cell its rods fill, each once, lowest first: the cells a finest sector has of them.
     pub fn cells(&self) -> Vec<[i32; 3]> {
         let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
@@ -211,12 +216,13 @@ pub fn any(lo: [i32; 2], hi: [i32; 2]) -> bool {
 }
 
 /// The thing a cell is part of, as baked.
+#[cfg(test)]
 pub fn at(c: [i32; 3]) -> Option<Whole> {
     let (lo, hi) = ([c[0] - ARM, c[2] - ARM], [c[0] + ARM + 1, c[2] + ARM + 1]);
     if !any(lo, hi) {
         return None;
     }
-    standing(lo, hi).into_iter().find(|f| f.cells().binary_search_by_key(&(c[1], c[2], c[0]), |c| (c[1], c[2], c[0])).is_ok())
+    standing(lo, hi).into_iter().find(|f| f.has(c))
 }
 
 /// Words a thing takes in what `tell` writes: what, foot (3), post height, its heading (a thousandth a unit, 2), and
