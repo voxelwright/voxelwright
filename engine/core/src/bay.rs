@@ -9,7 +9,10 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
+mod park_walks;
+mod sidewalks;
 mod vegetation;
+mod walk_widths;
 pub(crate) mod street_faces;
 #[path = "road.rs"]
 pub mod road;
@@ -212,6 +215,8 @@ const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 /// Every segment is oriented so LEFT of `a -> b` in `(x east, z south)` is PAVEMENT (`sdf >= 0`) and RIGHT is ROAD (`sdf < 0`).
 #[derive(Default)]
 struct Kerbs {
+    /// Optional DataSF sidewalk width in 10 cm cells for each outgoing edge.
+    widths: Vec<u8>,
     /// Quarter-cell coordinates (`x * 4, z * 4`, 2.5 cm precision).
     verts: Vec<[i32; 2]>,
     /// Per polyline: `(first_vert, len | (closed << 31))`.
@@ -373,7 +378,7 @@ impl Kerbs {
         Some(KerbEval { ax, az, dx, dz, len2, nx, nz, anx, anz, bnx, bnz, open_a, open_b })
     }
 
-    fn for_box(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<KerbEval> {
+    fn nearby_ids(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<u32> {
         if self.verts.is_empty() || self.bw <= 0 || self.bh <= 0 {
             return Vec::new();
         }
@@ -400,6 +405,12 @@ impl Kerbs {
         }
         ids.sort_unstable();
         ids.dedup();
+        ids
+    }
+
+    fn for_box(&self, x0: i32, z0: i32, x1: i32, z1: i32) -> Vec<KerbEval> {
+        let ids = self.nearby_ids(x0, z0, x1, z1);
+        let m = KERB_BLEED_REACH as i32 + 2;
         let (fx0, fz0, fx1, fz1) = ((x0 - m) as f32, (z0 - m) as f32, (x1 + m) as f32, (z1 + m) as f32);
         let mut out = Vec::with_capacity(ids.len());
         for packed in ids {
@@ -613,11 +624,14 @@ pub fn kerbs() -> i32 {
         }
         polys.push((first, header));
     }
-    if off != bytes.len() || verts.len() != n_verts {
-        return -1;
-    }
+    if verts.len() != n_verts { return -1; }
+    let widths = match &bytes[off..] {
+        [] => Vec::new(),
+        [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
+        _ => return -1,
+    };
     if n_polys == 0 {
-        KERBS.with_borrow_mut(|held| *held = Kerbs::default());
+        install_kerbs(Kerbs::default());
         bump_gen();
         return 0;
     }
@@ -683,11 +697,17 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    KERBS.with_borrow_mut(|held| {
-        *held = Kerbs { verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs };
-    });
+    install_kerbs(Kerbs { widths, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
+}
+
+// The deferred page survey can settle after the first terrain tiles.
+fn install_kerbs(k: Kerbs) {
+    PACKS.with_borrow_mut(|packs| {
+        for p in packs { walk_widths::apply(p, &k); }
+    });
+    KERBS.with_borrow_mut(|held| *held = k);
 }
 
 /// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.mjs, #228).
@@ -1017,6 +1037,8 @@ struct Pack {
     /// Bitset over `tw * tw` marking `ROAD` samples restored to `PAVEMENT` along unkerbed wide-street building fronts
     /// so `surface_inner` still yields to surveyed `kerbs.bin` boundaries wherever one exists.
     restored_sidewalk: Vec<u64>,
+    /// Reversible land cover changes from the live width survey.
+    walk_edits: Vec<(u32, u8)>,
     pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
     lows: Vec<i16>,
@@ -1123,7 +1145,8 @@ pub fn load() -> i32 {
             }
         });
     }
-    let Some(pack) = pack else { return -1 };
+    let Some(mut pack) = pack else { return -1 };
+    KERBS.with_borrow(|k| walk_widths::apply(&mut pack, k));
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1170,6 +1193,7 @@ impl Pack {
             + self.fixtures_near.heap_bytes()
             + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
             + self.restored_sidewalk.capacity() * 8
+            + self.walk_edits.capacity() * 8
             + self.lows.capacity() * 2
             + self.highs.capacity() * 2
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
@@ -1225,9 +1249,9 @@ pub fn extra_mem_bytes() -> usize {
     let room = ROOM.with_borrow(|r| r.capacity());
     let cooked = COOKED.with_borrow(|c| c.capacity());
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
-    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes();
+    let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes() + sidewalks::bytes();
     let kerbs = KERBS.with_borrow(|k| {
-        k.verts.capacity() * 8
+        k.verts.capacity() * 8 + k.widths.capacity()
             + k.polys.capacity() * 8
             + k.bucket_offsets.capacity() * 4
             + k.bucket_segs.capacity() * 4
@@ -1686,6 +1710,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         read_i16s(&mut pack.lows, take(n_lows.checked_mul(2)?)?);
         read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
+    pack.walk_edits.clear();
     refill(&mut pack.class, take(n_samples)?.iter().copied());
     refill(&mut pack.tint, take(n_samples)?.iter().copied());
     refill(&mut pack.under_leaf_road, take(n_under_leaf)?.iter().copied());
@@ -2015,7 +2040,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
     // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
@@ -2060,6 +2085,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
+    park_walks::fit(&mut p);
     repair_building_roofs(&mut p);
     // Which buildings and trunks reach into each patch (flat CSR to prevent small-Vec heap fragmentation on wasm32, #544).
     p.pw = (wide >> PATCH) + 1;
@@ -6307,10 +6333,28 @@ impl Pack {
         Some(r0 + (r1 - r0) * v)
     }
 
+    // At Hyde and Lombard a surveyed arc runs into the building. Its 1.8 m
+    // band cut the walk in two. Keep the raster edge for projections inside
+    // a lot or within 1.2 m of a wall on pavement separated from the road
+    // by a full raster sample. A surveyed edge beside road still wins.
+    #[inline]
+    fn accepts_kerb(&self, x: i32, z: i32) -> bool {
+        let Some(k) = self.cell(x, z) else { return true };
+        let class = self.class[k] & 7;
+        class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
+            && self.building_idx(x, z).is_some_and(|(_, p)| p.inside || p.far < 12.0))
+    }
+
+    #[inline]
+    fn street_edge(&self, hit: KerbHit) -> Option<f32> {
+        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
+            .then_some(hit.signed)
+    }
+
     fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-        if let Some(sdf) = signed_distance_in_slice(kerbs, px, pz) {
-            return Some(sdf);
+        if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_REACH) {
+            return self.street_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = signed_distance_in_slice_reach(kerbs, px, pz, KERB_BLEED_REACH) {
@@ -6324,8 +6368,8 @@ impl Pack {
 
     fn resolve_kerb_global(&self, kb: &Kerbs, x: i32, z: i32) -> Option<f32> {
         let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
-        if let Some(sdf) = kb.signed_distance(px, pz) {
-            return Some(sdf);
+        if let Some(hit) = kb.signed_distance_within(px, pz, KERB_REACH) {
+            return self.street_edge(hit);
         }
         if self.cell(x, z).is_some_and(|k| self.class[k] & 7 == ROAD) {
             if let Some(hit) = kb.signed_distance_within(px, pz, KERB_BLEED_REACH) {
@@ -12160,6 +12204,25 @@ mod tests {
     }
 
     #[test]
+    fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
+        let mut b = pack();
+        let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+        b[class + 22 * 128..class + 30 * 128].fill(YARD);
+        unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), room(b.len()), b.len()); }
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[0, 113], [600, 113]])]), 1);
+        let mut s = Scratch::new();
+        s.start(0, 1, 1, 0);
+        make(&mut s);
+        for z in 100..110 {
+            assert_eq!(material(top(30, z)), CONCRETE);
+            assert_eq!(material(s.cells[at(30, 107 - 64, (z - 64) as usize)]), CONCRETE);
+        }
+        assert_eq!(material(top(30, 96)), ASPHALT);
+        clear();
+    }
+
+    #[test]
     fn a_kerb_lays_road_only_beside_road() {
         // The pack's road ends at z 100 and its pavement runs to z 150. A kerb along z 102 settles the road's edge; one
         // along z 145, as along a paper street, has the bake's road 4.5 m away and lays none (#364).
@@ -17365,7 +17428,7 @@ mod tests {
             fixtures: Vec::new(),
             fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(),
-            restored_sidewalk: Vec::new(),
+            restored_sidewalk: Vec::new(), walk_edits: Vec::new(),
             pw: 1, lows: vec![100], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
@@ -17422,7 +17485,7 @@ mod tests {
             verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
@@ -17471,7 +17534,7 @@ mod tests {
                 verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
                 near: PatchIndex::default(), stems: PatchIndex::default(),
                 fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-                skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+                skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
                 roofs: Vec::new(), roof_boxes: Vec::new(),
             }
         };
@@ -17879,7 +17942,7 @@ mod tests {
             under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         clean_sidewalks(&mut p);

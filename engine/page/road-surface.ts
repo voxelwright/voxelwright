@@ -11,7 +11,7 @@ export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
 export const FINISH_SIDE = 320
 export const ROAD_BUFFER_WORDS = ROAD_WORDS + 1 + FINISH_SIDE * FINISH_SIDE
 
-type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words'>
+type SurveyCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words'>
 
 /** Publish usable heights even when relief could not fit. Only that negative
  * flag needs another try at rest. A zero flag means the street is complete. */
@@ -36,8 +36,11 @@ export function roadFieldUpdater() {
     memory = core.memory
     const ptr = core.bay_road_field(x, z)
     const words = core.bay_road_field_words?.() ?? ROAD_WORDS
+    // Either export may grow memory. Borrow both views after the last call.
+    const walk = core.bay_sidewalks?.(x, z)
+    const count = core.bay_sidewalk_words?.() ?? 0
     const knots = wasmView(Float32Array, memory, ptr, words)
-    march.roadField(knots)
+    march.roadField(knots, walk && count ? wasmView(Float32Array, memory, walk, count) : undefined)
     due = Infinity
     if (knots[ROAD_WORDS] < 0) {
       due = now + delay
@@ -121,7 +124,9 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       // bilinear interpolation. Even a one-cell cut on the high side of a
       // rounding boundary must stay cut, regardless of the smoothed height.
       let grid = vec2i(i32(roadField[0]), i32(roadField[1])) + 10 * ij;
-      let original = roadOriginal(cell.xz, grid, a, b, c);
+      let walk = (kind & 15u) == 7u;
+      let rise = select(0, 1, walk);
+      let original = roadOriginal(cell.xz, grid, a, b, c) + rise;
       if (cell.y < original) {
         return vec3f(t, select(0.0, -1.0, cell.y >= original - 7), 0.0);
       }
@@ -135,10 +140,11 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
       let wx = roadWeight(f.x);
       let wz = roadWeight(f.y);
       let rows = vec3f(dot(lo, wx), dot(mid, wx), dot(hi, wx));
-      let h = dot(rows, wz);
+      let h = dot(rows, wz) + f32(rise);
       let dx = roadD(f.x);
       let grade = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
-      let detail = roadFinish(vec2f(delta) + p.xz, t / ROAD_UNIT);
+      var detail = vec4f(0.0);
+      if (!walk) { detail = roadFinish(vec2f(delta) + p.xz, t / ROAD_UNIT); }
       let slope = grade + detail.zw;
       let error = h + detail.x - (p.y - g.sea / ROAD_UNIT);
       // Only the narrow height interval occupied by the original wearing
@@ -155,14 +161,24 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
         // the corrected column in the live tree before writing depth or paint.
         let columnXZ = anchor + vec2i(floor((g.eye.xz + rd.xz * corrected) / ROAD_UNIT));
         if (any(columnXZ != cell.xz)) {
-          let y = roadOriginal(columnXZ, grid, a, b, c);
+          let y = roadOriginal(columnXZ, grid, a, b, c) + rise;
           let live = roadKind(vec3i(columnXZ.x, y, columnXZ.y) * i32(ROAD_UNIT));
-          if ((live & 15u) != 6u) { return vec3f(t, -1.0, 0.0); }
+          if (walk && (live & 0xff1fu) != 0x0607u) {
+            // A hit on the curb face projects over the carriageway. Its
+            // grade still locates the lip, but the rise must stay vertical.
+            let below = roadKind(vec3i(columnXZ.x, y - 1, columnXZ.y) * i32(ROAD_UNIT));
+            // A negative tag, in bands of eight. Keep the signed
+            // projection (at most three cells) and the depth below the
+            // lip in 1/64ths of the rise for the shaded gutter line.
+            let band = 1.0 + round(64.0 * clamp(error, 0.0, 1.0));
+            return vec3f(t, select(-1.0, -8.0 * band + (corrected - t) / ROAD_UNIT, (below & 15u) == 6u), 0.0);
+          }
+          if (!walk && (live & 15u) != 6u) { return vec3f(t, -1.0, 0.0); }
         }
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
         let grade2 = dot(grade,grade);
         let retention = detail.y - 0.24 * grade2 / (0.0036 + grade2);
-        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), retention * fade);
+        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), select(retention * fade, 0.0, walk));
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }

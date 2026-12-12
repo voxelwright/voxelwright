@@ -16,13 +16,16 @@
 //        graphs (~/.village/engine/bay): local only.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve, relative } from 'node:path'
+import { dirname, join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
 import { segSegDist, validateCorridorMarks } from '../sf/road-surface.mjs'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
 import { installMarks } from '../page/wasm.ts'
+import { numbers } from '../page/living.ts'
+import { BODY, ON_FOOT } from '../page/person.ts'
+import { read } from '../page/told.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!has('no-build') && arg('parts', 'cars,marks,shots').split(',').some((p) => p === 'marks' || p === 'shots')) {
@@ -109,6 +112,172 @@ if (parts.includes('marks')) {
   check(installMarks(mover, new Uint8Array(w.buffer)), 'the mover accepts the complete city graph')
   let local
   grid(w.buffer, profiles => { local = profiles })
+  // Use release geometry, including the actual lot that intersects
+  // the surveyed arc at Hyde. The old corner lost the walk at z=660041.
+  const walk = new WebAssembly.Instance(coreModule, {}).exports
+  walk.bay_begin()
+  walk.bay_style(1)
+  const load = (method, file, bytes = readFileSync(file)) => {
+    const ptr = walk.bay_room(bytes.length)
+    new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
+    // As in the streaming worker, measure the cooked tile that both
+    // the sector renderer and the mover will actually load.
+    if (method === 'bay_load') {
+      const length = walk.bay_cook(0)
+      if (length < 0) throw new Error('Could not cook ' + file)
+      const dest = walk.bay_room(length)
+      new Uint8Array(walk.memory.buffer, dest, length).set(new Uint8Array(walk.memory.buffer, walk.bay_cooked(), length))
+    }
+    if (walk[method]() < 0) throw new Error('Rejected ' + file)
+  }
+  load('bay_kerbs', join(dist, 'bay/kerbs.bin'))
+  const manifest = join(dist, 'sf', JSON.parse(readFileSync(join(dist, 'sf/current.json'))).manifest)
+  const level = JSON.parse(readFileSync(manifest)).levels.find(l => l.level === 0)
+  for (const key of ['204_263', '204_264', '203_264']) load('bay_load', join(dirname(manifest), level.tiles[key].path))
+  let narrowest = Infinity
+  for (let z = 660030; z < 660060; z++) {
+    let width = 0, best = 0
+    for (let x = 511000; x < 511040; x++) {
+      const air = !walk.world_kind(x, walk.ground_at(x, z) + 6, z)
+      width = air && (walk.top_at(x, z) & 15) === 7 ? width + 1 : 0
+      best = Math.max(best, width)
+    }
+    narrowest = Math.min(narrowest, best)
+  }
+  check(narrowest >= 12, 'walk at Hyde and Lombard leaves room for a pedestrian (' + narrowest / 10 + ' m at its narrowest)')
+  // George Sterling Park. Walk the inside of the bend, not just the
+  // flattest row at each station. A 2.8 m ribbon must stay connected,
+  // clear to head height and within one step of the curb-side grade.
+  const park = (u, v) => [Math.round(510880 - 0.987 * u + 0.163 * v), Math.round(660018 + 0.161 * u + 0.987 * v)]
+  let blocked = 0, bank = 0, walls = 0
+  for (const hyde of [true, false]) {
+    const at = (s, d) => hyde ? park(d, s) : park(s, d)
+    for (let s = 17; s <= (hyde ? 790 : 1240); s++) {
+      const street = walk.ground_at(...at(s, -16))
+      let min = Infinity, max = -Infinity
+      for (let d = 11; d <= 39; d++) {
+        const [x, z] = at(s, d), g = walk.ground_at(x, z)
+        min = Math.min(min, g)
+        max = Math.max(max, g)
+        if ((walk.top_at(x, z) & 15) !== 7 || [3, 7, 12, 17, 21].some(h => walk.world_kind(x, g + h, z))) blocked++
+      }
+      if (max - min > 2 || max - street > 3 || min - street < -2) bank++
+      if (s >= 50 && s < 400) {
+        const [x, z] = at(s, 46)
+        if ((walk.world_kind(x, street + 8, z) & 15) === 7) walls++
+      }
+    }
+  }
+  check(!blocked && !bank, 'walk around the park stays clear at walking height and follows the street (' + blocked + ' blocked samples, ' + bank + ' steep sections)')
+  check(walls >= 650, 'a retaining wall holds the bank behind the walking route (' + walls + ' of 700 samples)')
+  // In the corner photograph there is a planted bed behind the
+  // coping on both streets. Look just above the wall, below the crowns.
+  const green = [true, false].map(hyde => {
+    let covered = 0
+    for (let s = 55; s < 105; s++) {
+      const at = d => hyde ? park(d, s) : park(s, d)
+      const street = walk.ground_at(...at(-8))
+      if ([53, 58, 63, 68, 73, 78, 83, 88, 93].some(d => {
+        const [x, z] = at(d)
+        for (let h = 15; h <= 39; h += 3) if ((walk.world_kind(x, street + h, z) & 15) === 13) return true
+        return false
+      })) covered++
+    }
+    return covered
+  })
+  check(green.every(n => n > 25), 'planting shows above most of both wall returns (' + green.join(', ') + ' of 50)')
+  // Drive the same figure as the game. No jumps, teleport or terrain
+  // snaps. In the original tile it stopped just after turning onto Lombard.
+  const start = park(17, 775), bend = park(17, 17), end = park(1235, 17)
+  walk.living_figure(start[0] - 2, walk.ground_at(...start) + 5, start[1] - 1, ...BODY)
+  const id = walk.living_last(), motor = numbers(ON_FOOT)
+  const address = walk.edits_room(motor.length)
+  new Float32Array(walk.memory.buffer, address, motor.length).set(motor)
+  walk.living_motor(id, motor.length)
+  let [px, pz] = start
+  const reach = ([x, z]) => {
+    for (let tick = 0; tick < 3000; tick++) {
+      if (Math.hypot(x - px, z - pz) <= 3) return true
+      walk.living_walk(id, Math.atan2(z - pz, x - px), 0.84, 0, 0, 0)
+      const words = walk.bodies_advance(1 / 60)
+      const move = read(new Uint32Array(walk.memory.buffer, walk.bodies_words(), words)).moves.find(m => m.id === id)
+      if (move) [px, , pz] = move.pos
+    }
+    return false
+  }
+  check([bend, end, bend, start].every(reach), 'on-foot round trip along Hyde and Lombard around the park without jumping')
+  const packet = (x, z) => {
+    const bytes = local(x, z)
+    const ptr = walk.bay_marks_room(bytes.length)
+    new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
+    if (walk.bay_road_finish() < 0) throw new Error('Rejected crossing window')
+    const start = walk.bay_sidewalks(x, z)
+    return new Float32Array(walk.memory.buffer, start, walk.bay_sidewalk_words()).slice()
+  }
+  const hyde = packet(511015, 660040)
+  let edges = 0, falseEdges = 0
+  for (let i = 261; i < hyde[4]; i += 7) {
+    const [ax, az, u, v, length] = hyde.subarray(i, i + 5)
+    const x = hyde[0] + ax + u * length / 2, z = hyde[1] + az + v * length / 2
+    if (length === 0 || Math.hypot(x - 511015, z - 660040) > 140) continue
+    edges++
+    if ((walk.top_at(Math.floor(x + 3 * v), Math.floor(z - 3 * u)) & 15) !== 6) falseEdges++
+  }
+  check(edges > 0 && !falseEdges, 'Hyde paving follows the settled road (' + falseEdges + ' false curbs of ' + edges + ')')
+  load('bay_load', join(dirname(manifest), level.tiles['208_265'].path))
+  const atCorner = (a) => {
+    const found = []
+    for (let i = 261; i < a[4]; i += 7) {
+      const x = a[0] + a[i], z = a[1] + a[i + 1]
+      if (a[i + 4] === 0 && Math.hypot(x - 521525, z - 663601) < 30) found.push([x, z, a[i + 2], a[i + 3]])
+    }
+    return found
+  }
+  const hereWalk = atCorner(packet(521515, 663592)), moved = atCorner(packet(521715, 663492))
+  const nearPaint = ([x, z]) => segs.some(([ax, az, bx, bz, style]) => [4, 5].includes(style & 15)
+    && Math.min(Math.hypot(x - ax, z - az), Math.hypot(x - bx, z - bz)) < 5)
+  check(hereWalk.length === 2 && moved.length === 2 && hereWalk.every((pad, k) =>
+    nearPaint(pad) && pad.every((v, i) => Math.abs(v - moved[k][i]) < 0.01)),
+    'two stable landings within 50 cm of the paint at Columbus and Vallejo')
+  // Patches of grass used to leave less than 70 cm here. These
+  // checks cross unrelated blocks with different reported widths.
+  const sampleWalk = (x, z, expected) => {
+    const a = packet(x, z)
+    for (let i = 261; i < a[4]; i += 7) {
+      const [ax, az, u, v, length, , width] = a.subarray(i, i + 7)
+      const dx = x - a[0] - ax, dz = z - a[1] - az
+      const t = dx * u + dz * v
+      if (!length || t < 0 || t > length || Math.abs(dx * v - dz * u) > 1) continue
+      if (width !== expected) return false
+      const at = d => [Math.floor(a[0] + ax + t * u - d * v), Math.floor(a[1] + az + t * v + d * u)]
+      const street = walk.ground_at(...at(-6))
+      let span = 0
+      for (let d = 1; d <= width; d++) {
+        const [px, pz] = at(d), g = walk.ground_at(px, pz)
+        const clear = (walk.top_at(px, pz) & 15) === 7 && Math.abs(g - street) <= 3 &&
+          [4, 10, 17].every(h => !walk.world_kind(px, g + h, pz))
+        span = clear ? span + 1 : 0
+        if (span >= 12) return true
+      }
+    }
+    return false
+  }
+  const pinches = [[483489, 718813, 24], [452130, 680544, 30]]
+  for (const [x, z] of pinches) {
+    const tile = level.tiles[Math.floor(x / level.size) + '_' + Math.floor(z / level.size)]
+    load('bay_load', join(dirname(manifest), tile.path))
+  }
+  const passes = () => pinches.every(row => sampleWalk(...row))
+  check(passes(), 'city widths reach the paving and restore a clear lane on both 8 and 10 foot walks')
+  const survey = readFileSync(join(dist, 'bay/kerbs.bin'))
+  const after = survey.length - survey.readInt32LE(12) - 4
+  if (survey.toString('ascii', after, after + 4) === 'SW01') {
+    load('bay_kerbs', 'legacy curbs', survey.subarray(0, after))
+    check(!sampleWalk(...pinches[0].slice(0, 2), 0), 'retiring widths restores the original gap')
+    load('bay_kerbs', 'deferred survey', survey)
+    check(passes(), 'a late width survey also repairs already loaded tiles')
+  }
+  check(packet(0, 0).length === 0, 'leaving the survey clears the local paving')
   const missing = []
   for (const { place, square } of squares) {
     const [e, n] = square.split('_').map(Number)

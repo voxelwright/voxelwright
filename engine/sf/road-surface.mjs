@@ -112,7 +112,7 @@ function snapPattern(a, b, target, half, crossings, buffer) {
 }
 
 // Use exactly the same crossing rectangles for the painter and its clearance tests.
-export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }) {
+export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }, kerbIndex = buildKerbIndex(graphs)) {
   const seen = new Set(), crossings = [], result = []
   for (const g of graphs) for (const c of g.crossings ?? []) {
     if (seen.has(c.id) || !MARKED_CROSSINGS.has(c.markings)) continue
@@ -154,6 +154,37 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }) {
     // Apply the minimum to the complete crossing. Rail and median
     // nodes can split the middle of a long zebra into sub-2 m pieces.
     if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 20) result.push({ a, b, style: st, nodes })
+  }
+  // At a shared graph node two 3 m crossings can weave through each
+  // other. Spread their mouths either side of the angle bisector, then
+  // cast back from the street to the curb. Both must fit or neither moves.
+  const mouths = new Map()
+  for (const { a, b } of result) for (const [p, q] of [[a, b], [b, a]]) {
+    const key = p.join(',')
+    if (!mouths.has(key)) mouths.set(key, [])
+    mouths.get(key).push([p, q])
+  }
+  for (const pair of mouths.values()) {
+    if (pair.length !== 2 || !kerbIndex.segs.length) continue
+    const [[a, b], [c, d]] = pair
+    const [x, z] = dir(a, b), [u, v] = dir(c, d)
+    if (Math.abs(x * u + z * v) > 0.85 || Math.min(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(c[0] - d[0], c[1] - d[1])) < 80) continue
+    const [dx, dz] = dir([u, v], [x, z])
+    const fit = (end, shift) => {
+      const p = [a[0] + dx * shift, a[1] + dz * shift]
+      const [ix, iz] = dir(p, end)
+      const { left } = kerbDistancesAt(kerbIndex, p[0] + 40 * ix, p[1] + 40 * iz, ix, iz, 66)
+      if (left === null) return null
+      const tx = Math.round(p[0] + (40 - left) * ix), tz = Math.round(p[1] + (40 - left) * iz)
+      return Math.hypot(tx - a[0], tz - a[1]) <= 28 ? [tx, tz] : null
+    }
+    for (const shift of [16, 19, 22, 25, 28]) {
+      const p = fit(b, shift), q = fit(d, -shift)
+      if (!p || !q || obbIntersects(...p, ...b, 15.5, ...q, ...d, 15.5)) continue
+      a.splice(0, 2, ...p)
+      c.splice(0, 2, ...q)
+      break
+    }
   }
   // At a shared corner let the shorter zebra reach the kerb and
   // trim the longer one to meet it. Use the actual rectangles even
@@ -822,7 +853,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled, transverseL
  *   - `handledRoadIds`: Set of graph road IDs whose double-yellow & lane dashes are emitted here (clipped at crosswalks)
  *   - `report`: structured verification telemetry (blocks, intersections, kerb spans, endpoints, counts, warnings)
  */
-export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null, crossings = paintedCrossings(graphs) } = {}) {
+export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null, kerbIndex = buildKerbIndex(graphs), crossings = paintedCrossings(graphs, undefined, kerbIndex) } = {}) {
   const data = loadRoadSurfaceData(surfaceData)
   if (!data) {
     return { segs: [], handledRoadIds: new Set(), report: { blocks: {}, intersections: [], warnings: [] } }
@@ -905,7 +936,6 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     matchedByBlockDir.get(key).edges.push(r)
   }
 
-  const kerbIndex = buildKerbIndex(graphs)
   const segs = []
   const warnings = []
   const blockReports = {}

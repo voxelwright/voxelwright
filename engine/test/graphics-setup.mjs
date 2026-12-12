@@ -44,14 +44,14 @@ ok('street queries and walk-in edits follow live upgrades and rollbacks', () => 
 ok('live core rollback disables road queries and the next upgrade restores them', () => {
   const old = { ground_at: () => 10 }
   const current = { ...old, bay_road_epoch: () => 7, bay_road_field: () => 32, world_road_top: () => 9.8,
-    bay_road_field_words: () => 12, bay_road_finish: () => 3, bay_marks_room: bytes => bytes + 8,
+    bay_road_field_words: () => 12, bay_sidewalks: () => 64, bay_sidewalk_words: () => 80, bay_road_finish: () => 3, bay_marks_room: bytes => bytes + 8,
     world_road_step: (x, z, y, rain) => [x, z, y, rain] }
   for (const first of [current, old]) {
     const { core, swapInner } = createCoreHandle(first)
     swapInner(old)
     assert.equal(core.bay_road_epoch?.(), undefined)
     assert.equal(core.bay_road_field?.(1, 2), undefined)
-    for (const key of ['bay_road_field_words', 'bay_road_finish', 'bay_marks_room', 'world_road_step']) {
+    for (const key of ['bay_road_field_words', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_step']) {
       assert.equal(core[key], undefined, key)
     }
     assert.equal(core.world_road_top?.(1, 2, 10) ?? 10, 10)
@@ -59,6 +59,8 @@ ok('live core rollback disables road queries and the next upgrade restores them'
     assert.equal(core.bay_road_epoch(), 7)
     assert.equal(core.bay_road_field(1, 2), 32)
     assert.equal(core.bay_road_field_words(), 12)
+    assert.equal(core.bay_sidewalks(1, 2), 64)
+    assert.equal(core.bay_sidewalk_words(), 80)
     assert.equal(core.bay_road_finish(), 3)
     assert.equal(core.bay_marks_room(40), 48)
     assert.deepEqual(core.world_road_step(2, 4, 6, 8), [2, 4, 6, 8])

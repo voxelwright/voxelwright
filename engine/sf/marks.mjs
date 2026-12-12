@@ -33,6 +33,7 @@ import {
   PAYLOAD_SHIFT,
   ROAD_STYLE,
   STENCIL,
+  buildKerbIndex,
   corridorMarksOf,
   paintedCrossings,
   COLOUR,
@@ -161,8 +162,9 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
   const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style | 0])
   const planResult = paintPlan(graphs, { tags })
   const { roads, paint, tracks, trackNear } = planResult
-  const crossings = paintedCrossings(graphs, colours)
-  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, crossings }) : { segs: [], handledRoadIds: new Set() }
+  const kerbIndex = buildKerbIndex(graphs)
+  const crossings = paintedCrossings(graphs, colours, kerbIndex)
+  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, crossings, kerbIndex }) : { segs: [], handledRoadIds: new Set() }
   const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
     if (corridor.handledRoadIds.has(r.id)) continue
