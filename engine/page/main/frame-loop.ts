@@ -1210,7 +1210,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           encoder,
           blitSrc,
           backbufferView,
-          indoors || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          // Walk-ins stay in the street world. Shelter the player from the
+          // screen-space streaks without switching off rain on the street.
+          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
           march.under || pose.y > spaceY ? 0 : 1 - march.day,

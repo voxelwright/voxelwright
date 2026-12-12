@@ -8,6 +8,7 @@
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
@@ -58,6 +59,17 @@ export const NEAR_PROBES = new URLSearchParams(globalThis.location?.search ?? ''
  * picture. `?lazysky=0` works it out for every mirror, as before.
  */
 export const LAZY_MIRROR_SKY = new URLSearchParams(globalThis.location?.search ?? '').get('lazysky') !== '0'
+
+// A stepped sash can cross the active image edge inside a larger allocation.
+export const DISPLAY_CUT_WGSL = /* wgsl */ `
+fn onScreenPane(p: vec2i, res: vec2i) -> bool {
+  return all(p >= vec2i(0)) && all(p < res);
+}
+fn cutGlint(light: vec3f, facet: f32) -> vec3f {
+  // Fresh facets reflect the pane's sun, sky and local light before tinting.
+  return vec3f(1.3, 1.7, 2.1) * light * smoothstep(0.34, 0.76, facet);
+}
+`
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -509,6 +521,7 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 
 ${deps.LIGHT}
 ${deps.GLASS}
+${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
 ${deps.AIR}
 ${deps.NOISE}
@@ -1821,7 +1834,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
@@ -2080,7 +2093,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
@@ -2338,7 +2351,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let display = select(tint, vec3f(backlight), surface == 9u && pigment >= 11u && pigment <= 14u);
       own1 *= mix(vec3f(1.0), display, lamp1);
     }` : ''}
-    var mir1 = glassMirror(rd, n1) * (1.0 - lamp1);
+    var mir1 = sashMirror(pane1Kind, rd, n1) * (1.0 - lamp1);
+    let paneLight = own1;
     own1 *= mix(0.1, 1.0, lamp1);
     var add1 = own1;
     if (mir1 > 0.0) {
@@ -2352,6 +2366,29 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
     let fade1 = smoothstep(${deps.THROUGH}, ${deps.THROUGH} * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
+    ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
+    // Highlight exposed cut edges where the adjacent ray goes through a hole.
+    if (displayPane(pane1Kind) && pane1Level == 0u) {
+      add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
+      through1 = vec3f(0.93 * (1.0 - mir1));
+      if (across1 > 4.0) {
+        let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
+        for (var i = 0; i < 4; i++) {
+          let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
+          let neighbour = px + d * stepPx;
+          if (!onScreenPane(neighbour, vec2i(g.res))) { continue; }
+          let other = textureLoad(vis1Tex, neighbour, 0);
+          if (other.y < 0.0 && (other.x < 0.0 || other.x > pane1T + 1.0)) {
+            // Catch the light on short facets of the cut. Anchor them to
+            // the pane so the highlights stay put as the camera moves.
+            let at = q1 + vec3f(lv1.cells & vec3i(2047));
+            let facet = noise2(vec2f(at.x + at.z, at.y) * 4.0);
+            add1 += cutGlint(paneLight, facet) * select(0.65, 1.0, d.y < 0);
+            break;
+          }
+        }
+      }
+    }` : ''}
     if (fade1 < 1.0) {
       let room1 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
       add1 += through1 * (1.0 - fade1) * room1;
@@ -2365,6 +2402,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       lights = shadows * 2u;
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
+      ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -2381,7 +2419,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let rawStuff = hit.kind & 15u;
       let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
       let stuff = select(rawStuff, 7u, seawallWater);
-      let glass = stuff == 11u && MIRRORS;
+      // Polished coloured glass is dense stock. Trace already stops on it,
+      // so shade its pigment and specular instead of transmitting a second sky.
+      let glass = windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -2393,7 +2433,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u;
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
+      if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
       // Style C night on wet streets. Zero by day or with the style off.

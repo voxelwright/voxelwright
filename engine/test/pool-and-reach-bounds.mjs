@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
 import { ball, boxes, clusterBoxes, fineRows, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { read as readSolver } from '../page/told.ts'
 import { planTidy } from '../page/tidy.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, retireCoreEdits, wasmView, writeCoreEdits } from '../page/wasm.ts'
@@ -736,6 +737,207 @@ await check('#544e: World enforces maxEditsBytes, swap([]) tombstone boxes, and 
     } finally {
       for (const w of bounded.workers) w.worker.terminate()
     }
+  })
+})
+
+await check('#1443: phone pruning waits for the replacement mover to finish a chip', async () => {
+  const glass = 11 | 128 | (109 << 8)
+  const bottle = x => ({ ...rows([
+    ...[0, 1, 2, 3, 4].flatMap(y => [x, x + 1, 800 + y, 0, glass]),
+    x + 12, x + 13, 804, 0, glass,
+  ], [x, 800, 0, x + 13, 805, 1]), walkInShell: true })
+  // Exercise both distant retirement and the near-block hard cap.
+  for (const focus of [5000, 0]) {
+    await withMockWorld({ levels: 1, maxEditsBytes: 2048, merge: makeCoreMerge(await loadCore()) }, async ({ world }) => {
+      world.update([0, 800, 0])
+      world.edit(bottle(0))
+      const first = world.editCount
+      world.edit(bottle(120))
+      const other = world.editCount
+      const at = [0, 800, 0]
+      const crater = ball(...at, 1, 0)
+      const hit = world.editCount + 1
+      const pending = new Map([[crater, hit]])
+      world.pendingDisplayHits = pending
+      world.edit(crater)
+      // The worker has lost its answer. A later repair reaches right up
+      // to the loose neck, so checking support at the end would save it.
+      world.edit(boxes(Int32Array.of(0, 1, 775, 803, 0, 1, 8), [0, 775, 0, 1, 803, 1]))
+      // Replace the very top cell too. The late cut may remove the neck
+      // but has no claim on a new cell where the cap used to be.
+      world.edit(ball(0, 804, 0, 0, 8))
+      world.update([focus, 800, 0])
+      for (let i = 0; i < 16; i++) world.edit(makeRunsEdit(focus, 8 + i, 0, 12))
+      assert.ok(!world.hasLiveEdit(other), 'an unrelated room should still retire')
+      // A fresh solver only gets what survived pruning. No blast is repeated.
+      const mover = await loadCore()
+      const cuts = []
+      for (const b of replayEdits(world.done(), pending)) {
+        writeCoreEdits(mover, b.edit, b.after, b.editGroup, b.walkInShell)
+        if (!b.release) continue
+        assert.equal(b.displayHit, hit)
+        assert.equal(mover.world_kind(...at), glass, 'classify the original cells before applying the crater')
+        const n = mover.bodies_replay_display_blast(...b.release, b.radius)
+        cuts.push(...readSolver(wasmView(Uint32Array, mover.memory, mover.bodies_words(), n).slice()).edits)
+      }
+      assert.equal(mover.world_kind(0, 802, 0), 8, 'the repair must remain')
+      assert.equal(mover.world_kind(0, 804, 0), 8, 'the replacement cap must remain')
+      assert.equal(mover.world_kind(0, 803, 0), 0, 'a later repair retroactively supported the neck')
+      for (const cut of cuts) {
+        assert.ok(cut.displayCut && cut.boxes)
+        const permanent = world.uncoveredDisplayCut(boxes(cut.runs, cut.box), hit)
+        assert.deepEqual(Array.from(permanent.words), [5, 1, 0, 1, 803, 804, 0, 1, 0], 'late cut erased the replacement cap')
+        world.edit(permanent)
+      }
+      pending.clear()
+      world.update([focus, 800, 0])
+      assert.ok(!world.hasLiveEdit(first), 'the acknowledged shell must become prunable')
+      world.update([0, 800, 0])
+      const rebuilt = world.recoverWalkIn(bottle(0), first)
+      const replay = await loadCore()
+      assert.ok(rebuilt)
+      writeCoreEdits(replay, rebuilt.words, -1, undefined, true)
+      assert.equal(replay.world_kind(12, 804, 0), glass, 'the rest of the display must return')
+      assert.equal(replay.world_kind(0, 803, 0), 0, 'pruning during rehire restored a floating neck')
+      assert.equal(cuts.length, 1, 'the replacement must report the missing cut')
+    })
+  }
+})
+
+await check('#1443: a second shop can lose stock while the first hit still waits', async () => {
+  await withMockWorld({ levels: 1, merge: makeCoreMerge(await loadCore()) }, async ({ world }) => {
+    world.update([0, 800, 0])
+    const a = ball(90, 800, 0, 1, 0), b = ball(0, 800, 0, 1, 0)
+    world.edit(a)
+    const pending = new Map([[a, world.editCount]])
+    world.pendingDisplayHits = pending
+    world.edit(ball(0, 803, 0, 0, 8))
+    const box = [0, 803, 0, 1, 804, 1]
+    world.edit({ ...rows([0, 1, 803, 0, 11 | 128 | (109 << 8)], box), walkInShell: true })
+    world.edit(b)
+    pending.set(b, world.editCount)
+    const cut = boxes(Int32Array.of(0, 1, 803, 804, 0, 1, 0), box)
+    assert.deepEqual(world.uncoveredDisplayCut(cut, pending.get(b)), cut, 'a superseded fill masked the second cut')
+    world.edit(ball(0, 803, 0, 0, 8))
+    assert.equal(world.uncoveredDisplayCut(cut, pending.get(b)), null, 'a repair after the second hit must win')
+  })
+})
+
+await check('#1443: later rows and fine strokes own their cells on both a late cut and a room rebuild', async () => {
+  await withMockWorld({ levels: 1, merge: makeCoreMerge(await loadCore()) }, async ({ world }) => {
+    world.update([0, 800, 0])
+    const glass = 11 | 128 | (109 << 8)
+    const box = [-3, 803, -1, 4, 804, 0]
+    const shell = { ...rows([-3, 4, 803, -1, glass], box), walkInShell: true }
+    world.edit(shell)
+    const first = world.editCount
+    const crater = ball(0, 800, -1, 1, 0)
+    world.edit(crater)
+    const hit = world.editCount
+    world.pendingDisplayHits = new Map([[crater, hit]])
+    const replacement = rows([-2, -1, 803, -1, 8], box)
+    const merged = rows([2, 3, 803, -1, 8], box)
+    merged.words[0] = 2
+    world.edit(replacement)
+    world.edit(merged)
+    world.edit(fineRows(Int32Array.of(-3, -1, 803 * 4 + 1, -1, 8), box, 4))
+    world.edit(fineRows(Int32Array.of(10, 11, 803 * 8 + 7, -7, 8), box, 8))
+    // Neither an empty nor a reversed fine interval may reserve x=0.
+    world.edit(fineRows(Int32Array.of(1, 1, 803 * 4, -1, 8, 3, 2, 803 * 4, -1, 8), box, 4))
+    const cut = boxes(Int32Array.of(-3, 4, 803, 804, -1, 0, 0), box)
+    const exposed = [-3, 0, 3]
+    assert.deepEqual(Array.from(world.uncoveredDisplayCut(cut, hit).words),
+      [5, 3, ...exposed.flatMap(x => [x, x + 1, 803, 804, -1, 0, 0])], 'late cut erased newer construction')
+    assert.deepEqual(Array.from(world.recoverWalkIn(shell, first).words).slice(1),
+      [3, ...exposed.flatMap(x => [x, x + 1, 803, -1, glass])], 'returning overwrote newer construction')
+  })
+})
+
+await check('#1443: a wide pending release retains a display beyond the crater', async () => {
+  for (const radius of [1, 2, 12]) await withMockWorld({ levels: 1, maxEditsBytes: 2048 }, async ({ world }) => {
+    world.update([0, 800, 0])
+    const stock = x => ({ ...rows([x, x + 1, 800, 0, 11], [x, 800, 0, x + 1, 801, 1]), walkInShell: true })
+    world.edit(stock(radius === 12 ? 160 : 18))
+    const near = world.editCount
+    world.edit(stock(250))
+    const far = world.editCount
+    const hit = ball(0, 800, 0, radius, 0)
+    world.edit(hit)
+    world.pendingDisplayHits = new Map([[hit, world.editCount]])
+    world.update([5000, 800, 0])
+    world.edit(makeRunsEdit(5000, 8, 0, 150))
+    assert.ok(world.hasLiveEdit(near) && !world.hasLiveEdit(far), 'keep only shells within support reach')
+  })
+})
+
+await check('#1443: a removable cover can retire after it masks an entire room', async () => {
+  await withMockWorld({ levels: 1, maxEditsBytes: 2048, merge: makeCoreMerge(await loadCore()) }, async ({ world }) => {
+    world.update([0, 800, 0])
+    const shell = rows([0, 3, 800, 0, 11], [0, 800, 0, 3, 801, 1])
+    const cover = rows([0, 3, 800, 0, 8], shell.box)
+    world.edit(cover)
+    const seq = world.editCount, owners = []
+    assert.equal(world.recoverWalkIn(shell, 0, owners), null)
+    assert.deepEqual(owners, [seq], 'the covering edit must stay associated with the room')
+    world.update([5000, 800, 0])
+    world.edit(makeRunsEdit(5000, 8, 0, 150))
+    assert.ok(!world.hasLiveEdit(seq))
+    assert.deepEqual(world.recoverWalkIn(shell, 0), shell)
+    world.edit(ball(0, 800, 0, 5, 8))
+    const permanent = []
+    assert.equal(world.recoverWalkIn(shell, 0, permanent), null)
+    assert.deepEqual(permanent, [])
+  })
+})
+
+await check('#1443: two returns to a pruned walk-in keep the broken glass and both neighbours', async () => {
+  const core = await loadCore()
+  const glass = 11 | 128 | (109 << 8)
+  const build = () => ({ ...rows([-5, 6, 800, 0, glass, 0, 1, 803, 0, glass], [-5, 800, 0, 6, 804, 1]), walkInShell: true })
+  await withMockWorld({ levels: 1, maxEditsBytes: 2048, merge: makeCoreMerge(core) }, async ({ world }) => {
+    world.update([0, 800, 0])
+    const source = build(), impact = ball(0, 800, 0, 1, 0)
+    world.edit(source)
+    const first = world.editCount
+    world.edit(impact)
+    const batches = [...replayEdits(world.done())]
+    assert.deepEqual(batches.map(b => !!b.walkInShell), [true, false], 'mover replay must keep the shell role separate')
+    for (const b of batches) writeCoreEdits(core, b.edit, b.after, b.editGroup, b.walkInShell)
+    // A neck three cells above the centre survives the blast but loses support.
+    assert.equal(core.world_kind(0, 803, 0), glass)
+    const neck = rows([0, 1, 803, 0, 0], [0, 803, 0, 1, 804, 1])
+    const { edits: [debris, cut] } = readSolver(Uint32Array.from([
+      1, 11, ...neck.box, ...neck.words.subarray(2),
+      17, 13, ...neck.box, 0, 1, 803, 804, 0, 1, 0,
+    ]))
+    assert.ok(!debris.displayCut && cut.boxes && cut.displayCut, 'only the solver-marked boxes are durable')
+    world.edit(boxes(cut.runs, cut.box))
+    world.setEditFocus(5000, 0)
+    let previous = first
+    for (let visit = 0; visit < 2; visit++) {
+      world.update([5000, 800, 0])
+      world.edit(makeRunsEdit(5000, 8, 0, 150))
+      assert.ok(!world.hasLiveEdit(previous), 'construction must actually retire')
+      world.update([0, 800, 0])
+      world.edit({ ...world.recoverWalkIn(build(), first), walkInShell: true })
+      previous = world.editCount
+      const replay = await loadCore()
+      for (const b of replayEdits(world.done())) writeCoreEdits(replay, b.edit, b.after, b.editGroup, b.walkInShell)
+      assert.equal(replay.world_kind(0, 803, 0), 0, 'a loose neck returned above the gap')
+      assert.equal(replay.world_kind(0, 800, 0), 0, 'returning replaced the broken stock')
+      for (const x of [-5, 5]) assert.equal(replay.world_kind(x, 800, 0), glass)
+    }
+    // Retire the second rebuild too. A live rebuild already owns its rows.
+    world.update([5000, 800, 0])
+    world.edit(makeRunsEdit(5000, 8, 0, 150))
+    assert.ok(!world.hasLiveEdit(previous))
+    world.update([0, 800, 0])
+    const rubble = boxes(Int32Array.of(-5, 6, 800, 804, 0, 1, 0), build().box)
+    rubble.transient = { id: 1, age: 0, serials: [1], bytes: rubble.words.byteLength, box: rubble.box }
+    world.edit(rubble)
+    assert.ok(world.recoverWalkIn(build(), first), 'a temporary box must not permanently supersede the shell')
+    world.edit(ball(0, 800, 0, 10, 8))
+    assert.equal(world.recoverWalkIn(build(), first), null, 'a solid fill covers every row of the recovered room')
   })
 })
 

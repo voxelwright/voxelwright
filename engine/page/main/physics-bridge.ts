@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, ON as BAY_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -39,11 +39,13 @@ import { sampleStruckKind, type AvbdRubble } from '../avbd-rubble.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
+import { SHOP_WINDOWS } from '../storefront-layout.ts'
+import { STYLE_C } from '../style.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, supportsDisplayCuts, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -82,6 +84,7 @@ export interface FellStats {
 }
 
 export interface MoverProxy {
+  readonly shopWindows: boolean
   postMessage(ask: Ask): void
   onmessage: ((e: MessageEvent<Answer>) => void) | null
   onerror: ((e: ErrorEvent) => void) | null
@@ -133,7 +136,7 @@ export interface MoverBridgeDeps {
   readonly core: Pick<Core, 'memory' | 'edits_room' | 'world_edit' | 'world_kind'>
   readonly getInner: () => Core
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number], follow?: boolean) => Promise<boolean>
-  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient'>
+  readonly world: Pick<World, 'edit' | 'stats' | 'setEditFocus' | 'pruneTransientEdits' | 'onRetireTransient' | 'pendingDisplayHits' | 'uncoveredDisplayCut' | 'editCount'>
   readonly merge: (edits: readonly Edit[], lod: number, x0: number, x1: number, z0: number, z1: number) => Edit
   readonly farModel: Pick<Far, 'edited'>
   readonly march: Pick<Marcher, 'rain' | 'pick'>
@@ -375,6 +378,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   /** How many times the world was put back (`reset`): an answer about the world before the last is not this world's. */
   let moverAge = 0
   const manageTransient = !far && moverBudget.tier === 2
+  // Solo movers and their replacements use the boot module. Capture its
+  // protocol before Studio can replace the page's core independently.
+  const shopWindows = !far && BAY_ON && STYLE_C && SHOP_WINDOWS && supportsDisplayCuts(getInner())
+  // A blast commits its crater here, then its detached glass on a solver
+  // reply. Key by the actual crater so a replacement checks support at
+  // that point in the edit log, even for repeated hits at the same spot.
+  const pendingDisplayHits = new Map<Edit, number>()
+  if (shopWindows) world.pendingDisplayHits = pendingDisplayHits
   let nextTransientId = 1
   let lastMoverFailure: MoverFailure | null = null
   const moverTierQuery = () => {
@@ -387,13 +398,14 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
-    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
+    w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
+      if (w !== moverWorker) return
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
       heed.message?.(e as MessageEvent<Answer>)
     }
-    w.onerror = (e) => { e.preventDefault(); heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
+    w.onerror = (e) => { e.preventDefault(); if (w !== moverWorker) return; heed.error?.(e); loseMover(w, { cause: 'error', message: (e.message || 'mover error').slice(0, 400) }) }
     return w
   }
   /** Movers lost one after another with no clean step between (#398, #392): the next is hired at once, then 1, 2, 4 s ... 30 s later (worker-recovery.ts), as a shadow is. */
@@ -405,7 +417,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     w.terminate()
     moverWorker = null
     // The new one knows nothing: once it is there it is told the world again (`moverLost`), never before.
-    const rehire = () => { if (moverWorker || isLost()) return; moverWorker = hireMover(); moverLost() }
+    const rehire = () => {
+      if (moverWorker || isLost()) return
+      moverWorker = hireMover()
+      moverLost()
+    }
     const wait = rehireDelay(++moverLosses)
     if (wait > 0) setTimeout(rehire, wait)
     else rehire()
@@ -414,13 +430,15 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   if (!far && !globalThis.VW_LANDING) moverWorker = hireMover()
   const repositioned = new Set<number>()
   const mover: MoverProxy = far ? (far as never) : {
+    shopWindows,
     // While a lost mover waits for the next (#398) there is nobody to ask: what is asked meanwhile is let go, as the next
     // is told the world afresh (`moverLost`); a step let go is not waited for, so the stall watchdog does not fire on it.
     postMessage: (ask: Ask) => {
+      if (ask.forget) pendingDisplayHits.clear()
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
         if (placement) repositioned.add(placement.id)
-        moverWorker.postMessage({ ...ask, age: moverAge })
+        moverWorker.postMessage({ ...ask, age: moverAge, ...(shopWindows ? { displayThrough: world.editCount } : {}) })
       } else if (ask.tick !== undefined) { setTicking(false); setTickSentAt(0) }
     },
     get onmessage() { return heed.message }, set onmessage(f) { heed.message = f },
@@ -616,25 +634,34 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         if (at) deps.onCollision(speed, at, Boolean(rideBefore))
       }
       const lapEdits = told.edits.length && streamOn() ? performance.now() : 0
-      for (const { runs, box, boxes: isBoxes } of told.edits) {
+      for (const { runs, box, boxes: isBoxes, displayCut } of told.edits) {
         heard++
         if (isBoxes) {
           if (runs.length < 7) { releaseBuffer(runs.buffer); continue }
           const be = boxEdit(runs, box)
           releaseBuffer(runs.buffer)
           putIfOverlapping(box)
-          changeTransient([be], box, [heard], be.words.byteLength)
+          if (displayCut) {
+            const cut = world.uncoveredDisplayCut(be, answer.displayThrough)
+            if (cut) change(cut)
+          } else changeTransient([be], box, [heard], be.words.byteLength)
           continue
         }
         if (runs.length < 5) { releaseBuffer(runs.buffer); continue }
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
         // is made again once for many of them. Cells taken out go at once, after any overlapping waiting rubble.
         if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
+        putIfOverlapping(box)
         const split = splitWideRemovals(runs, box)
         const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
-        putIfOverlapping(box)
         changeTransient(split, box, [heard], rawBytes)
+      }
+      if (answer.displayDone !== undefined) {
+        for (const [crater, id] of pendingDisplayHits) {
+          if (id > answer.displayDone) break
+          pendingDisplayHits.delete(crater)
+        }
       }
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)
       const lapBorn = told.born.length && streamOn() ? performance.now() : 0
@@ -939,13 +966,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   }
 
   /** A blast as it is made in the world this page draws: the cells it empties, its fire and smoke. */
-  const struck = (at: readonly [number, number, number], radius: number, seen = true): void => {
+  const struck = (at: readonly [number, number, number], radius: number, seen = true, displayHit?: number): void => {
     put()
     const struckKind = seen ? sampleStruckKind((x, y, z) => core.world_kind(x, y, z), at, radius) : 0
-    change(ball(at[0], at[1], at[2], radius, 0))
+    const crater = ball(at[0], at[1], at[2], radius, 0)
+    if (displayHit !== undefined) pendingDisplayHits.set(crater, displayHit)
+    change(crater)
     if (seen) {
       const blastCol = struckKind ? hue(struckKind) : null
-      smoke.blast(at, radius)
+      // A glass chip scatters shards. A fireball would obscure the hole.
+      if (radius !== 1 || (struckKind & 15) !== 11) smoke.blast(at, radius)
       shocks.push({ at, radius, t: folkClock.now() })
       getEars()?.blast(at, radius)
       blasted(at, radius, blastCol ? [blastCol[0], blastCol[1], blastCol[2]] : undefined)
@@ -960,9 +990,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     waiting++
     // In local single-player (`!far`), apply blasts in FIFO arrival order (`after: -1`) so rapid clicking never
     // rewinds before earlier solver edits and triggers `blast_stream_overlap` cache invalidation.
-    mover.postMessage({ blast: [at[0], at[1], at[2]], radius, after: far ? heard : -1, spark } satisfies Ask)
+    const blast: V3 = [...at]
+    const ask: Ask = { blast, radius, after: far ? heard : -1, spark }
+    if (shopWindows) {
+      // Flush older rubble first. The crater in struck() is the next
+      // edit and its sequence survives both compaction and worker loss.
+      put()
+      ask.displayHit = world.editCount + 1
+    }
+    mover.postMessage(ask)
     // In a shared world the blast is made when the world says so (its echo), for everyone at once.
-    if (!far) { struck(at, radius); deps.onBlast(at, radius) }
+    if (!far) { struck(at, radius, true, ask.displayHit); deps.onBlast(at, radius) }
   }
 
   /** Breaks what is straight ahead. What it is made of decides how far the break goes (the core's kinds), and what that leaves unheld falls. Returns where, or null for sky. */

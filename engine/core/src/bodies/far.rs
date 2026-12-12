@@ -9,6 +9,10 @@ impl Bodies {
     /// Has a wide box round a place asked about in a moment (`far`). Boxes are whole sectors, so charges set near
     /// one another ask about the same box, and one that is waiting waits again from now.
     pub(super) fn ask_far(&mut self, at: [i32; 3], radius: i32) {
+        self.queue_far(at, radius, false);
+    }
+
+    pub(super) fn queue_far(&mut self, at: [i32; 3], radius: i32, display_only: bool) {
         let s = SIDE as i32;
         let low = [(at[0] - WIDE[0] as i32 / 2 + s / 2).div_euclid(s) * s, (at[1] - s).div_euclid(s) * s, (at[2] - WIDE[2] as i32 / 2 + s / 2).div_euclid(s) * s];
         if self.scars.len() >= 48 {
@@ -18,7 +22,7 @@ impl Bodies {
         match self.far.iter_mut().find(|f| f.low == low) {
             Some(waiting) => {
                 self.ground.unpin_box_if(waiting.low, WIDE);
-                *waiting = Far::new(low, FAR_AFTER);
+                *waiting = Far::new(low, FAR_AFTER, display_only && waiting.display_only);
             }
             None => {
                 let far_cap = if self.tier == Tier::Phone { 2 } else { 16 };
@@ -26,7 +30,7 @@ impl Bodies {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
                 }
-                self.far.push(Far::new(low, FAR_AFTER));
+                self.far.push(Far::new(low, FAR_AFTER, display_only));
             }
         }
         self.prune_ground_mutations();
@@ -243,7 +247,7 @@ impl Bodies {
                 }
             }
         }
-        let Far { found: Some(mut found), .. } = self.far.remove(k) else { unreachable!() };
+        let Far { found: Some(mut found), display_only, .. } = self.far.remove(k) else { unreachable!() };
         // Reconcile any fills/regrows/edits applied while `Found` was gathering sectors over multiple steps so
         // air-to-leaf fills or WOOD-to-LEAVES bridge edits inside `found.part` are reflected before `release_far`.
         // Reconcile sector-by-sector (`region_sector` with `avoid_evict: true, regather: true`) rather than
@@ -322,7 +326,12 @@ impl Bodies {
         #[cfg(test)]
         let t2 = std::time::Instant::now();
         let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
-        let made = self.take(pieces, dust, None, usize::MAX);
+        let made = if display_only {
+            self.recover_display_cuts(&pieces, &dust);
+            0
+        } else {
+            self.take(pieces, dust, None, usize::MAX)
+        };
         // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
         // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
         let s = SIDE as i32;
@@ -342,13 +351,34 @@ impl Bodies {
                     let removed = self.far.remove(0);
                     self.ground.unpin_box_if(removed.low, WIDE);
                 }
-                self.far.push(Far::new(next_low, 0.22));
+                self.far.push(Far::new(next_low, 0.22, display_only));
             }
         }
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
         let _ = (whole, n, cells, biggest);
         made
+    }
+
+    pub(super) fn fitting_chip(in_shop: bool, hit_materials: u16) -> bool {
+        let fittings = (1 << GLASS) | (1 << WOOD);
+        in_shop && hit_materials != 0 && hit_materials & !fittings == 0
+    }
+
+    pub(super) fn blast_support_size(&self, radius: i32, tall_owned: bool) -> [usize; 3] {
+        let max_side = match self.tier {
+            Tier::Phone => 96,
+            Tier::Tablet => SETTLE[0].min(128),
+            Tier::Desktop => SETTLE[0],
+        };
+        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
+        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
+        if tall_owned {
+            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
+            [side, max_y.min(144), side]
+        } else {
+            [rel_side, max_y, rel_side]
+        }
     }
 
     /// A blast at a point. What it empties does not all vanish: away from its middle the stuff comes out in lumps,
@@ -359,13 +389,6 @@ impl Bodies {
         let far = radius * 3 + 2;
         let edit = Edit::Ball { centre: at, radius, kind: 0 };
         let (lo, hi) = reach(&edit);
-        let max_side = match self.tier {
-            Tier::Phone => 96,
-            Tier::Tablet => SETTLE[0].min(128),
-            Tier::Desktop => SETTLE[0],
-        };
-        let max_y = if self.tier == Tier::Phone { 144 } else { SETTLE[1] };
-        let rel_side = ((radius.max(4) * 8 + 32) as usize).min(max_side);
         let s = SIDE as i32;
 
         let insert_at = self.ground.edit_insert_at(after);
@@ -384,12 +407,7 @@ impl Bodies {
         // Tall skyscrapers (> 36 m) are owned exclusively by `TallFar` so `Far` never runs a competing 23 MB pass on them,
         // and local `release_box` stays tight (`<= 96x144x96` on phone, `<= 112x144x112` on desktop/tablet).
         let tall_owned = radius >= FAR_FROM && radius >= 20 && self.ask_tall_far(at, radius);
-        let rel_size = if tall_owned {
-            let side = rel_side.min(if self.tier == Tier::Phone { 96 } else { 112 });
-            [side, max_y.min(144), side]
-        } else {
-            [rel_side, max_y, rel_side]
-        };
+        let rel_size = self.blast_support_size(radius, tall_owned);
         let rel_low = [at[0] - rel_size[0] as i32 / 2, at[1] - 48.min(rel_size[1] as i32 / 2), at[2] - rel_size[2] as i32 / 2];
         let rel_sbox = (
             rel_low.map(|v| v.div_euclid(s)),
@@ -411,15 +429,20 @@ impl Bodies {
         let core_r2 = r2_f * 0.16;
         let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
 
+        // A one-cell chip needs the actual material set, including glass in
+        // cold sectors. Skipping those sectors would make support depend on cache state.
+        let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
+        let mut hit_materials = 0u16;
         if commutes {
             self.ground.blast_stream(
                 at,
                 radius,
                 Some(insert_at),
                 Some(rel_sbox),
-                true,
+                radius != 1,
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -446,6 +469,7 @@ impl Bodies {
                 Some(rel_sbox),
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -484,14 +508,16 @@ impl Bodies {
         if radius >= FAR_FROM && !tall_owned {
             self.ask_far(at, radius);
         }
-        made + self.release_box(at, radius, rel_size, usize::MAX)
+        // A bottle stands directly on its shelf. A chip through both must
+        // release loose stock without re-evaluating the storeys above (#1443).
+        // Keep the usual structural check outside the room and for masonry.
+        let local = Self::fitting_chip(in_shop, hit_materials);
+        let size = if local { Self::DISPLAY_SUPPORT } else { rel_size };
+        made + self.release_box(at, radius, size, usize::MAX)
     }
 
-    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
-    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
-    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
-    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
-    pub(super) fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+    /// Check the footprint without scheduling a second collapse on recovery.
+    pub(super) fn tall_far_center(at: [i32; 3]) -> Option<(i32, i32)> {
         let s = SIDE as i32;
         let probe_y = at[1] + 140;
         let (mut cx, mut cz) = (at[0], at[2]);
@@ -538,9 +564,16 @@ impl Bodies {
                 tall = true;
             }
         }
-        if !tall {
-            return false;
-        }
+        tall.then_some((cx, cz))
+    }
+
+    /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building
+    /// (`> 36 m` above the blast), auto-centering the 64 m box on the building's actual footprint so 50-60 m wide
+    /// skyscrapers like the Transamerica Pyramid sit completely clear of the box's side walls.
+    /// Returns `true` when `TallFar` owns this blast so `Bodies::far` skips duplicate wide-box work.
+    pub(super) fn ask_tall_far(&mut self, at: [i32; 3], radius: i32) -> bool {
+        let Some((cx, cz)) = Self::tall_far_center(at) else { return false };
+        let s = SIDE as i32;
         if self.scars.len() >= 48 {
             self.scars.remove(0);
         }

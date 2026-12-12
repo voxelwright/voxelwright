@@ -140,6 +140,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-arrival.mjs': { kind: 'sf-closer', reason: 'closer SF arrival check: the map over downtown, the drops, the seat and the last car (#711, needs dist-sf)' },
   'sf-garage.mjs': { kind: 'sf-closer', reason: 'closer SF garage check: the K3 delivered through the door, mended, resprayed, the paint saved and worn again after a reload, then a second garage driven into (#711, #733, needs dist-sf)' },
   'sf-garage-doors.mjs': { kind: 'sf-closer', reason: 'every SF garage\'s bay fitted in the release tiles: each door drivable once cut, a planted block found, the list the page opens (#733, needs dist-sf)' },
+  'shop-windows.mjs': { kind: 'sf-closer', reason: 'Columbus shop window continuity, walk-in capture and optional streaming profile (needs dist-sf)' },
   'sf-explore.mjs': { kind: 'sf-closer', reason: 'closer SF explore entry/return check (needs dist-sf)' },
   'sf-hud.mjs': { kind: 'sf-closer', reason: 'closer SF HUD layout and safe-area check across 3 viewports (needs dist-sf, exclusive GPU)' },
   'sf-race-hud.mjs': { kind: 'sf-closer', reason: 'closer SF race HUD check: the race plates against the free-roam HUD, and what Position and Lap say (needs dist-sf)' },

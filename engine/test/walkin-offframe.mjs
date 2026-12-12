@@ -6,6 +6,7 @@
 //   node test/walkin-offframe.mjs
 import { createWalkInManager, buildWalkInShellEdit, fitBlueprintToWalkIn, fitWalkInFootprint } from '../page/walkin-interiors.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
+import { dressWindow, getInteriorModuleKit } from '../page/interior-modules.ts'
 import * as walkIn from '../page/walkin-interiors.ts'
 
 const failures = []
@@ -65,7 +66,7 @@ const land = { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) =
 let laid = [], retained = true, piecesAdded = 0, packedBytes = 0
 const livePieces = new Set()
 const frame = { lays: 0, pieces: 0, paints: 0, bytes: 0 }
-const walkin = createWalkInManager({
+const options = {
   device, format: 'rgba16float',
   pieces: { add(born) {
     piecesAdded++
@@ -80,7 +81,8 @@ const walkin = createWalkInManager({
   lay: (edit) => { laid.push(edit); return laid.length - 1 },
   shellRetained: () => retained,
   blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
-})
+}
+const walkin = createWalkInManager(options)
 const tick = async (player, priority = null) => {
   const lays = laid.length, pieces = piecesAdded, painted = paints, bytes = packedBytes
   walkin.frame(1 / 60, player, shops, priority)
@@ -91,6 +93,124 @@ const tick = async (player, priority = null) => {
   frame.bytes = packedBytes - bytes
 }
 const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
+
+// Read emitted surfaces, since counting cells also counted stock buried in solid slate.
+{
+  const { faces } = getInteriorModuleKit().fridge_wall.born
+  const rows = new Set()
+  for (let i = 0; i < faces.length; i += 2) {
+    const face = faces[i + 1], y = (faces[i] >> 10) & 1023
+    if (((face >> 8) & 7) === 2 && ((face >> 16) & 15) === 9 && face >>> 24 >= 16) {
+      for (const shelf of [0.33, 0.77, 1.21, 1.65]) if (y >= Math.round(shelf * 20) && y < (shelf + 0.4) * 20) rows.add(shelf)
+    }
+  }
+  check(rows.size === 4, 'each cooler shelf has stock faces visible through the doors')
+  const rack = []
+  dressWindow(rack, shops[1].id, 34, 50)
+  const span = y => {
+    const xs = new Set()
+    for (const [a, b, floor, top, , , kind] of rack) {
+      if ((kind & 15) === 11 && y >= floor && y < top) for (let x = a; x < b; x++) xs.add(x)
+    }
+    return xs
+  }
+  const bodies = span(16), necks = span(18)
+  check(necks.size >= 2 && [...necks].every(x => bodies.has(x - 1) && bodies.has(x) && bodies.has(x + 1)),
+    'bottle necks rise between two shoulders')
+  check(span(10).size !== bodies.size, 'the lower tier has a different stock silhouette')
+}
+
+// #1443. Only the visible grocer gets stock. On foot, keep the exact same
+// shell, including any holes left by the player while the furniture was cold.
+{
+  const edits = []
+  const manager = createWalkInManager({ ...options, shopWindows: true, lay: e => edits.push(e) - 1 })
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz) }
+  const drive = yaw => manager.frame(1 / 60, { ...at, yaw, onFoot: false, driving: true }, shops)
+  for (let f = 0; f < 60; f++) drive(at.yaw + Math.PI)
+  check(!edits.length, 'a window behind the driver does no work')
+  for (let f = 0; f < 60; f++) drive(at.yaw)
+  const fit = manager.placementFor(store.id)
+  const bp = fit && fitBlueprintToWalkIn(synthesizeInteriorBlueprint(store, 2), fit)
+  const stock = bp && buildWalkInShellEdit(bp, fit, true)
+  check(edits.length === 1 && stock && stock.words.length === edits[0].words.length &&
+    stock.words.every((w, i) => w === edits[0].words[i]) && stock.words.length !== buildWalkInShellEdit(bp, fit).words.length,
+    'the driver sees one complete, stocked shell')
+  // Palette entry 248 alone belongs to every unlit residential window.
+  const sash = 11 | (248 << 8)
+  check(stock.words.includes(sash | 128) && !stock.words.includes(sash),
+    'clear display panes are distinguishable from ordinary unlit windows')
+  check(!piecesAdded && !manager.isWalkInReady(store.id), 'no furniture staged for the driver')
+  for (let f = 0; f < 90 && !manager.isWalkInReady(store.id); f++) {
+    manager.frame(1 / 60, { ...at, onFoot: true, driving: false }, [store])
+  }
+  check(manager.isWalkInReady(store.id) && edits.length === 1, 'walking in furnishes the existing shell without replacing it')
+  manager.reset()
+  piecesAdded = 0
+}
+
+// Retiring an angled shell can detach the same words the manager cached.
+// On each return the fitted doorway is visible while the map pin is behind us.
+{
+  const store = { ...shops[1] }, at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz), onFoot: false, driving: true }
+  const edits = []
+  let live = false
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: () => live,
+    lay(edit, original) { live = true; return edits.push({ edit, original }) } })
+  const drive = () => { for (let f = 0; f < 75; f++) manager.frame(1 / 60, at, [store]) }
+  drive()
+  const first = edits[0].edit.words
+  const size = first.length
+  structuredClone(first, { transfer: [first.buffer] })
+  live = false
+  store.x = at.x + nx
+  store.z = at.z + nz
+  drive()
+  check(edits.length === 2, 'a visible measured door wins over its off-camera pin')
+  check(edits[1]?.edit.words.length === size, 'a detached shell is rebuilt before publication')
+  live = false
+  drive()
+  check(edits[1]?.original === 1 && edits[2]?.original === 1, 'successive recoveries include damage since first construction')
+  manager.reset()
+}
+
+// A permanent fill can supersede every row before we return. The empty
+// recovery has no live sequence, but must finish once and allow furniture.
+{
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz) }
+  let live = true, attempts = 0
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: () => live,
+    lay(_edit, original) { attempts++; return original === undefined ? 1 : null } })
+  for (let f = 0; f < 75; f++) manager.frame(1 / 60, { ...at, onFoot: false, driving: true }, [store])
+  live = false
+  for (let f = 0; f < 90; f++) manager.frame(1 / 60, { ...at, onFoot: true, driving: false }, [store])
+  check(attempts === 2 && manager.isWalkInReady(store.id), 'a fully superseded room completes one empty recovery and stages furniture')
+  manager.reset()
+  piecesAdded = 0
+}
+
+// A covering row can have a shorter lifetime than a permanent ball.
+{
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz), onFoot: false, driving: true }
+  const live = new Set([1, 2, 3])
+  let attempts = 0
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: seq => live.has(seq),
+    lay(_edit, original, covers) {
+      attempts++
+      if (original === undefined) return 1
+      if (live.has(2)) { covers?.push(2); return null }
+      return 3
+    } })
+  const drive = () => { for (let f = 0; f < 75; f++) manager.frame(1 / 60, at, [store]) }
+  drive()
+  live.delete(1)
+  drive()
+  check(attempts === 2, 'a live cover prevents redundant recovery')
+  live.delete(2)
+  drive()
+  check(attempts === 3, 'retiring the last covering row must retry room recovery once')
+  manager.reset()
+}
 
 // 1. A car driving past both shops at 15 m/s, from a standing start beside the first: no room is made.
 {

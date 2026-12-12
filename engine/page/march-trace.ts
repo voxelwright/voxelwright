@@ -5,6 +5,7 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
@@ -1018,6 +1019,23 @@ fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
 `
 }
 
+// Used by visibility, primary and both reflection passes. Packed visibility
+// also carries face and level above the low 16 bits of the cell.
+export function glassClassWgsl(stock: boolean): string {
+  return /* wgsl */ `
+fn displayPane(kind: u32) -> bool {
+  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+}
+fn glassStock(kind: u32) -> bool {
+  ${stock ? `let ci = (kind >> 8u) & 255u;
+  return (kind & 15u) == 11u && (kind & 128u) != 0u && ci >= 16u && ci < 248u;` : 'return false;'}
+}
+fn windowGlass(kind: u32) -> bool {
+  return (kind & 15u) == 11u && !glassStock(kind);
+}
+`
+}
+
 export const SASH_GAP_WGSL = /* wgsl */ `
 fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
   // Diagonal steps share an edge or corner. Separate parallel sheets
@@ -1092,7 +1110,7 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   var out = leave;
   for (var j = 0; j < 3; j++) {
     let c = vec3i(floor(q0 + rd * (out * lv.scale)));
-    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || (kindAt(c, hit.level) & 15u) != 11u) { break; }
+    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || !windowGlass(kindAt(c, hit.level))) { break; }
     let side = ((vec3f(c) + ahead) - q0) * k;
     out = max(min(side.x, min(side.y, side.z)), out) + 0.002 / lv.scale;
   }
@@ -1174,13 +1192,13 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   }
   // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
   // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
-  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && (hit.kind & 15u) == 11u && hit.level <= 1u) {
+  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && hit.level <= 1u) {
     let scale = g.level[hit.level].scale;
     let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
     var n1 = hit.n;
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    let polished = (hit.kind & 128u) != 0u;
-    var mir1 = glassMirror(rd, n1);
+    let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
+    var mir1 = sashMirror(hit.kind, rd, n1);
     if (polished) { mir1 = max(mir1, 0.62); }
     let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
     if (goes) {
@@ -1209,9 +1227,13 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
           // first hit may be several cells back along a thick pane.
           let lv = g.level[pane1Level];
           let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
-          gap = sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior);
+          // A look back through the open glass door can also cross the
+          // display beside its hinge. Trace through both within the depth
+          // of the leaf instead of shading the second pane as a mirror.
+          gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
+                       10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
         }
-        ` : ''}if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
+        ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
           let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
           var lv2 = leaving(g.eye, rd, hit2, whole2);
           if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
@@ -2721,7 +2743,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let fine = hit.cell * i32(1u << hit.level);
     let blk = reflInBlock(fine);
     let lot = (blk.x >= 140.0 && blk.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = reflWindowGlow(ci, fine);
       let paneMod = reflNightPanePattern(p, n, fine, hit.t, ci);
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
@@ -2764,9 +2786,9 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let stuff = select(rawStuff, 7u, seawallWater);
     let scale = g.level[level].scale;
     let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
-    let polished = (packed & 128u) != 0u;
+    let polished = (packed & 128u) != 0u && !glassStock(packed);
     let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-    let isGlass = stuff == 11u;
+    let isGlass = windowGlass(packed);
     let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
     let isWetTop = !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
@@ -2895,9 +2917,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
   var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  let polished = (packed & 128u) != 0u;
+  let polished = (packed & 128u) != 0u && !glassStock(packed);
   let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-  let isGlass = stuff == 11u;
+  let isGlass = windowGlass(packed);
 
   var effRough = looks.material[stuff].rough;
   if (polished) { effRough = min(effRough, 0.22); }

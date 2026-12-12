@@ -1706,10 +1706,40 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
-/// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
+/// Whether an edit reaches the timber trim within these inclusive cell bounds.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_edit_walk_in() {
-    tell_world_edit(-1, None, true);
+pub extern "C" fn world_trim_edited(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.trim_edited([x, y, z], [u, v, w])) as u32)
+}
+
+/// The durable cut record a mover can emit. Earlier cores knew about
+/// walk-ins but reported all detached cells as ordinary debris.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_display_cut_tag() -> u32 {
+    bodies::DISPLAY_CUT
+}
+
+/// True while a blast can still produce cuts on a later step.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_support_pending() -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.display_support_pending()) as u32)
+}
+
+/// Close an interrupted blast after replay. Only the missing permanent
+/// display cuts are reported, with their usual solver serials.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.replay_display_blast([x, y, z], radius);
+        b.out.len()
+    })
+}
+
+/// Fitted walk-in geometry, in the same edit order on the page and the mover.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edit_walk_in(after: i32) {
+    tell_world_edit(after, None, true);
 }
 
 fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
@@ -1743,7 +1773,7 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
                 } else if walk_in {
-                    b.ground.push_walk_in(e);
+                    b.ground.push_walk_in(e, after);
                 } else {
                     b.ground.push(e, false, after);
                 }
