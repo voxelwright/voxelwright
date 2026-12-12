@@ -34,9 +34,9 @@ const check = async (name, fn) => {
 
 const wasmPath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const wasmBytes = readFileSync(wasmPath)
-// Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
+// Read as text for the parts of D2, D11, D12 and D14 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
-// read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
+// read between steps. The PR says which. Everything else is run, here or in the page.
 const mainPageDir = new URL('../page/main/', import.meta.url)
 const readMain = (rel) => readFileSync(new URL(rel, new URL('../page/', import.meta.url)), 'utf8')
 const mainModules = ['main.ts', ...readdirSync(mainPageDir).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)].map((rel) => ({ rel, src: readMain(rel) }))
@@ -44,7 +44,6 @@ const localUiSource = readMain('main/local-ui.ts')
 const tier2Source = readMain('main/tier2.ts')
 const physicsBridgeSource = readMain('main/physics-bridge.ts')
 const combatSpellsSource = readMain('main/combat-spells.ts')
-const toolsApiSource = readMain('main/tools-api.ts')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const makeBayPack = (x0 = 0, z0 = 0) => {
@@ -984,15 +983,62 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
-  // Verify tools-api.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
-  const recoreIdx = toolsApiSource.indexOf('const recore = async')
-  assert.ok(recoreIdx >= 0, 'tools-api.ts defines recore')
-  const recoreSnippet = toolsApiSource.slice(recoreIdx, recoreIdx + 900)
-  assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
-  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
-  assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
-  assert.ok(recoreSnippet.includes('tellCore(edit)'), 'recore must replay the full edit including walk-in and transient roles')
-  assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
+  // Hold the first candidate in tile loading while a second build finishes.
+  // Use real module instances so a stale fine-core handle or leak is observable.
+  const reload = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async url => String(url).includes('core.wasm')
+      ? new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      : new Response('', { status: 404 })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { compileCore, open, memory } = await import('./page/bay.ts')
+    const { boxes } = await import('./page/edits.ts')
+    const { getFineCore } = await import('./page/fine-core.ts')
+    const { retireCoreEdits } = await import('./page/wasm.ts')
+    const url = '/page/core.wasm?v='
+    const initial = await open(url+0, { module: await compileCore(url+0) })
+    let main = initial
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+    const candidates = [], worlds = [], shadows = [], states = [], edits = [], groups = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core) {
+        candidates.push(core)
+        if (candidates.length === 1) { entered.resolve(); return resume.promise }
+        if (candidates.length === 3) return false
+        // A transient edit arrives after the second load has started.
+        const box = boxes(new Int32Array([10,11,2000,2001,20,21,9]), [10,2000,20,11,2001,21])
+        edits.push({ ...box, transient: { id: 17 } })
+        return true
+      },
+      world: { options: { bricks: true }, done: () => edits, recore: (_, mod) => worlds.push(mod) },
+      setRecoreState: (_, mod) => states.push(mod),
+      getShadow: () => ({ postMessage(msg) {
+        if (msg.module) shadows.push(msg.module)
+        if (msg.edit) groups.push(msg.editGroup)
+      } }),
+      getShadowAge: () => 0, me: { on: false }, pose: { x: 10, z: 20 }, march: { rain: 0 },
+    }, true)
+    const first = recore(url+1)
+    await entered.promise
+    const held = main === initial
+    await recore(url+2)
+    resume.resolve(true)
+    const superseded = await first.then(() => false, e => /superseded/.test(e.message))
+    const rejected = await recore(url+3).then(() => false, e => /tiles/.test(e.message))
+    const winner = await compileCore(url+2)
+    const agreed = [worlds, states, shadows].every(list => list.length === 1 && list[0] === winner)
+    const placed = main.world_kind(10,2000,20)
+    retireCoreEdits(main, Int32Array.of(17), 1)
+    const retired = main.world_kind(10,2000,20)
+    console.log(JSON.stringify({ held, superseded, rejected, agreed, placed, retired, groups, current: main === candidates[1],
+      fine: getFineCore() === main, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(reload, { held: true, superseded: true, rejected: true, agreed: true,
+    placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
 })
 
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.

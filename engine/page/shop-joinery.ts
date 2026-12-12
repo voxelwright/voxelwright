@@ -57,7 +57,8 @@ export function shopJoinery(
     const wallX = (u: number, out: number) => x + rx * u + nx * out
     const wallZ = (u: number, out: number) => z + rz * u + nz * out
     const form = runs[i + RUN.form], height = runs[i + RUN.height]
-    if (runs[i + RUN.edited]) continue
+    const edited = runs[i + RUN.edited]
+    if (edited & 1) continue
     const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
     let walkIn = false, floor = -Infinity
     for (const opening of openings) {
@@ -250,7 +251,7 @@ export function shopJoinery(
     }
     // Short double-sided enamel blade mounted above the awning. Leave room
     // for existing directory blades, and vary from block to block.
-    if (canopy && (seed % 7 === 4 || seed % 13 === 6) && width >= 36 && !signs.some(s =>
+    if (!(edited & 2) && canopy && (seed % 7 === 4 || seed % 13 === 6) && width >= 36 && !signs.some(s =>
       s.kind === 'blade' && Math.hypot(s.at[0] - x, s.at[2] - z) < width)) {
       // The bracket needs masonry from the bottom fixing to the top
       // fixing. Try both outer piers, then the spaces between sashes.

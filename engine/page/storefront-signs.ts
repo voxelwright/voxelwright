@@ -97,7 +97,7 @@ fn streetColour(in: Out) -> vec3f {
   let ndc = in.curClip.xy / in.curClip.w;
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let rd = normalize(ray);
-  let dist = length(ray) * in.curClip.w;
+  let dist = length(ray) * in.curClip.w * u.fineScale;
   let uv = ndc * vec2f(0.5,-0.5) + 0.5;
   var col = surfaceAir(shopFinish(in), hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
@@ -114,7 +114,7 @@ struct U {
   forward: vec3f, dull: f32,
   sun: vec3f, hasPrevCam: f32,
   eyeDelta: vec3f, jitterX: f32,
-  jitterY: f32, timeSec: f32, direct: f32, pad: f32,
+  jitterY: f32, timeSec: f32, direct: f32, fineScale: f32,
   prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
@@ -244,7 +244,7 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'aerialView' | 'direct'> },
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'aerialView' | 'direct' | 'fineScale'> },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -563,7 +563,8 @@ export async function createStorefrontSigns(
         uData[20] = 0; uData[21] = 0; uData[22] = 0
         uData.fill(0, 28, 44)
       }
-      uData[23] = jx; uData[24] = jy; uData[25] = Math.max(0.01, (performance.now() - startPerf) * 0.001); uData[26] = march?.direct ?? day; uData[27] = 0
+      uData[23] = jx; uData[24] = jy; uData[25] = Math.max(0.01, (performance.now() - startPerf) * 0.001)
+      uData[26] = march?.direct ?? day; uData[27] = march?.fineScale ?? 1
       hasDrawnFrame = true
       device.queue.writeBuffer(uniforms, 0, uData)
       preparedBind = bindFor(faced ?? none)

@@ -240,7 +240,6 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  tellCore(edit: Edit): void
   change(edit: Edit, farToo?: boolean): void
   clearPutting(): void
   put(): void
@@ -1028,7 +1027,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     cleftWaiters,
     streaks,
     hue,
-    tellCore,
     change,
     clearPutting,
     put,

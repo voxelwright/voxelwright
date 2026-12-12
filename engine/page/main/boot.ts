@@ -381,7 +381,7 @@ export interface BootWorldResult {
   readonly bootSpec: QualitySpec
   readonly MAIN_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly MOVER_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly applyMainBudget: () => void
+  readonly applyMainBudget: (cur: Core) => void
   readonly nearMain: (c: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly upright: { yaw?: number; pitch?: number; fov?: number } | undefined
   readonly directLL: boolean
@@ -599,12 +599,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const MOVER_KEEPS = BUDGET.moverKeeps
   const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
-  const applyMainBudget = () => {
-    const cur = getInner()
+  const applyMainBudget = (cur: Core) => {
     if (typeof cur.world_budget === 'function') cur.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
     else cur.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
-  applyMainBudget()
+  applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).

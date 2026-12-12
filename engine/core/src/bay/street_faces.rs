@@ -14,7 +14,7 @@ pub struct StreetFace {
     pub nz: f32,
     pub seed: f32,
     pub canopy: f32,
-    pub edited: f32,
+    pub edited: f32, // 1 removes the face, 2 only the blade and its brackets
     pub form: f32,
     pub height: f32,
     pub glass: f32,
@@ -24,21 +24,21 @@ impl StreetFace {
     pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
         // Include the 13.8-cell valance and both canvas returns.
         let reach = if self.form == 0.0 && self.canopy > 0.0 { 14.0 } else { 12.0 };
+        let apron = if self.form == 11.0 { (self.canopy as i32).max(9) } else { 1 };
+        self.bounds(x, z, reach, self.ground as i32 - apron, (self.ground + self.height) as i32 + 1)
+    }
+
+    fn bounds(&self, x: i32, z: i32, reach: f32, bottom: i32, top: i32) -> ([i32; 3], [i32; 3]) {
         let dx = self.nz.abs() * self.width * 0.5 + self.nx.abs() * reach;
         let dz = self.nx.abs() * self.width * 0.5 + self.nz.abs() * reach;
         let low = [
             x + (self.x - dx).floor() as i32,
-            self.ground as i32
-                - if self.form == 11.0 {
-                    (self.canopy as i32).max(9)
-                } else {
-                    1
-                },
+            bottom,
             z + (self.z - dz).floor() as i32,
         ];
         let high = [
             x + (self.x + dx).floor() as i32,
-            (self.ground + self.height) as i32 + 1,
+            top,
             z + (self.z + dz).floor() as i32,
         ];
         (low, high)
@@ -284,6 +284,15 @@ pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
                 for row in out.iter_mut() {
                     let (low, high) = row.edit_bounds(x, z);
                     row.edited = bodies.ground.edited_box(low, high) as u8 as f32;
+                    if row.edited == 0.0 && row.form == 0.0 && row.canopy > 0.0 {
+                        // The page chooses a free pier across this run. The blade
+                        // projects 14.5 cells and its fixings reach 9 cells inside.
+                        let grade = row.ground as i32;
+                        let (low, high) = row.bounds(x, z, 14.5, grade + 39, grade + 58);
+                        if bodies.ground.edited_box(low, high) {
+                            row.edited = 2.0;
+                        }
+                    }
                 }
             }
         });

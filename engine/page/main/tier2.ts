@@ -442,7 +442,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
-  const { far, mover, moving, went, streaks, hue, tellCore, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
+  const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
@@ -614,7 +614,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const cs = combatSpells
   // 10. Tools bar, spells, `recore`, fine edits & base `globalThis.engine` API.
   toolsApi = await createToolsAndApi({
-    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, tellCore, world,
+    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, world,
     getPodiumActive, getAhead: () => camera.ahead,
     setRecoreState: (url, mod) => { personShadow.recoreUrl = url; personShadow.recoreModule = mod },
     getShadow: () => personShadow.shadow, getShadowAge: () => personShadow.shadowAge,

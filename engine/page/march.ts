@@ -1345,6 +1345,8 @@ export interface Marcher {
   /** Base atmosphere and sunlight shared by detail drawn over the voxel walls. */
   readonly direct: number
   readonly aerialView: GPUTextureView
+  /** March cells per 10 cm world cell, including in the shared atmosphere. */
+  readonly fineScale: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
@@ -3711,6 +3713,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     set detail(v: number) { detail = v },
     get day() { return day },
     get direct() { return direct },
+    fineScale,
     get aerialView() { return extSkyLut?.aerialView ?? skyAerialFallbackView },
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },

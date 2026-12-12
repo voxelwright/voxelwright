@@ -270,7 +270,7 @@ try {
       device.pushErrorScope('validation')
       const uniform = size => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const sky = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
-      const march = { globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), aerialView: sky.createView(), direct: 0 }
+      const march = { globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), aerialView: sky.createView(), direct: 0, fineScale: 1 }
       const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
       const size = [1, 1]
       const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
@@ -316,17 +316,37 @@ try {
       extra[28] = extra[37] = extra[39] = extra[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = 1
       device.queue.writeBuffer(march.shadeExtra, 0, extra)
       const aerial = await sample(15)
+      march.fineScale = 2
+      const aerial2 = await sample(15)
+      march.fineScale = 4
+      const aerial4 = await sample(15)
+      march.fineScale = 1
       device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
       march.direct = 1
       const lit = await sample(15)
       // Dense green ground fog entirely covers this plane 10 m away.
       globals.set([1, 2000, 2000, 0, 0, 1, 0, 0], GLOBALS_LIGHT_SUN_F32 + 40)
       const fog = await sample(15)
+      // Horizontal ray entirely below the fog ceiling. The same 10 m of
+      // air spans 100, 200 or 400 march cells at the three resolutions.
+      march.direct = 0
+      globals[GLOBALS_LIGHT_SUN_F32 + 40] = 0.002
+      const redInFog = []
+      for (const scale of [1, 2, 4]) {
+        march.fineScale = scale
+        redInFog.push((await sample(15)).rgb[0])
+      }
       let reads = 0
+      const world = { coreReverted: false }
       const land = { memory: new WebAssembly.Memory({ initial: 1 }), bay_street_revision: () => 1n,
-        bay_street_face_count: () => 0, bay_street_faces_local() { reads++; return 0 } }
-      const hood = await createNeighborhood({ device, format: 'rgba8unorm', land, shocks: [], hour: () => 12,
+        bay_street_face_count: () => 1, bay_street_faces_local() {
+          reads++
+          new Float32Array(this.memory.buffer).set([0,0,100,20,0,-1,5,0,0,10,18,0])
+          return 0
+        } }
+      const hood = await createNeighborhood({ device, format: 'rgba8unorm', land, world, shocks: [], hour: () => 12,
         loadPayload: async () => ({ shops: [], plazas: [] }) })
+      const visible = () => hood.prepareSigns({ size }, { eye, forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
       hood.frame({ eye })
       await Promise.resolve()
       hood.frame({ eye })
@@ -335,19 +355,30 @@ try {
       const before = reads
       land.memory = new WebAssembly.Memory({ initial: 1 })
       hood.frame({ eye })
-      return { trim, back, room, side, aerial, lit, fog, before, reads, error: (await device.popErrorScope())?.message }
+      const swapped = reads, fitted = visible()
+      world.coreReverted = true
+      hood.frame({ eye })
+      const reverted = visible()
+      world.coreReverted = false
+      hood.frame({ eye })
+      const restored = visible()
+      return { trim, back, room, side, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+        fitted, reverted, restored, error: (await device.popErrorScope())?.message }
     } finally {
       device.destroy()
     }
   })
   const { trim, back, room, side, lit, fog } = street
   check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
-  check(street.before === 1 && street.reads === 2, 'A core replacement at equal revision refreshes stationary trim once')
+  check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
+  check(street.fitted && !street.reverted && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until a matching reload')
   check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'Only parallax glass rejects history with half-float (2, 2)')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   check(room.rgb.every((v, i) => Math.abs(v - side.rgb[i]) <= 8), 'Display pattern continues around the back corner')
   check(street.aerial.rgb[0] > trim.rgb[0] + 20 && street.aerial.rgb[1] === trim.rgb[1], 'Trim picks up the replacement aerial volume')
   check(fog.rgb.join() === '0,255,0', 'Ground fog covers fitted trim')
+  check(street.aerial4.rgb[0] > street.aerial2.rgb[0] && street.aerial2.rgb[0] > street.aerial.rgb[0], 'Aerial perspective uses march distance in fine modes')
+  check(street.redInFog.every((r,i) => Math.abs(r - trim.rgb[0] * Math.exp(-0.2 * (1 << i))) < 2), 'Fog attenuation uses march distance in all three modes')
 } catch (error) {
   check(false, error.stack ?? String(error))
 }

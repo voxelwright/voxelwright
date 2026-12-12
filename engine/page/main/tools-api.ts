@@ -60,7 +60,7 @@ import type { Things } from '../things.ts'
 import type { Under } from '../under.ts'
 import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { Target as Aim, Wand } from '../wand.ts'
-import { wasmView } from '../wasm.ts'
+import { wasmView, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
@@ -99,9 +99,8 @@ export interface ToolsApiDeps {
   readonly core: Core
   readonly getInner: () => Core
   readonly swapInner: (next: Core) => void
-  readonly applyMainBudget: () => void
+  readonly applyMainBudget: (core: Core) => void
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly tellCore: (edit: Edit) => void
   readonly world: World
   readonly getPodiumActive: () => boolean
   readonly getAhead: () => readonly [number, number, number] | null
@@ -309,10 +308,72 @@ export interface ToolsApiController {
   taken(edit: Edit): boolean
 }
 
+/** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
+export function createRecore(deps: Pick<ToolsApiDeps,
+  'getInner' | 'swapInner' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
+  'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
+>, stream = STREAM) {
+  const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
+    setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
+  let latest = 0
+  return async (url: string) => {
+    const began = performance.now(), request = ++latest
+    const checkCurrent = () => {
+      if (request !== latest) throw new Error('Core reload superseded')
+    }
+    const mod = await compileCore(url)
+    checkCurrent()
+    const next = await open<Core>(url, { module: mod })
+    try {
+      checkCurrent()
+      applyMainBudget(next)
+      if (stream) {
+        const ahead = getAhead()
+        const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)
+        const ready = await nearMain(next, bx, bz)
+        checkCurrent()
+        if (!ready) throw new Error('Core reload could not load nearby tiles')
+      }
+      // The live core kept receiving edits while this one was loading.
+      if (getPodiumActive()) next.world_podium?.(1)
+      if (world.options.bricks) next.fine_cells(1)
+      for (const edit of world.done()) writeWorldEdit(next, edit)
+    } catch (err) {
+      dropped(next)
+      throw err
+    }
+    // No await between the last ownership check and notifying all consumers.
+    const prev = getInner()
+    swapInner(next)
+    dropped(prev)
+    useFineCore(next)
+    setRecoreState(url, mod)
+    world.recore(url, mod)
+    const shadow = getShadow()
+    if (shadow) {
+      const moveCodes = [
+        actions.codeOf('moveForward'),
+        actions.codeOf('moveLeft'),
+        actions.codeOf('moveBack'),
+        actions.codeOf('moveRight'),
+        actions.codeOf('sprint'),
+        'ShiftRight',
+      ]
+      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
+      if (on) me.walk(false)
+      shadow.postMessage({ core: url, module: mod } as never)
+      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
+      if (stream) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
+      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
+      if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
+    }
+    return performance.now() - began
+  }
+}
+
 export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiController> {
   const {
-    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, tellCore, world,
-    getPodiumActive, getAhead, setRecoreState, getShadow, getShadowAge, getShadowCoreReverted,
+    query, canvas, gpu, device, core, world, getShadowCoreReverted,
     budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff,
     debris, smoke, water, carWheels, streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
@@ -943,50 +1004,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
   if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
-  // The core built again and taken while the page runs (#264): this thread's own, then the workers', and every
-  // sector is made again behind the picture. A person on foot is taken up, the core their body walks in (`shadow`)
-  // takes the new build and is told the world's edits again, and they are set down where they stood, keys held
-  // still held. Answers how long this thread's part took. Not carried across, alone: whatever is loose (the mover's core).
-  const recore = async (url: string) => {
-    const began = performance.now()
-    const prev = getInner()
-    const mod = await compileCore(url)
-    const next = await open<Core>(url, { module: mod })
-    swapInner(next)
-    const inner = next
-    dropped(prev)
-    useFineCore(inner)
-    applyMainBudget()
-    if (getPodiumActive()) inner.world_podium?.(1)
-    if (world.options.bricks) inner.fine_cells(1)
-    for (const edit of world.done()) tellCore(edit)
-    if (STREAM) {
-      const ahead = getAhead()
-      const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)
-      await nearMain(inner, bx, bz)
-    }
-    setRecoreState(url, mod)
-    world.recore(url, mod)
-    const shadow = getShadow()
-    if (shadow) {
-      const moveCodes = [
-        actions.codeOf('moveForward'),
-        actions.codeOf('moveLeft'),
-        actions.codeOf('moveBack'),
-        actions.codeOf('moveRight'),
-        actions.codeOf('sprint'),
-        'ShiftRight',
-      ]
-      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
-      if (on) me.walk(false)
-      shadow.postMessage({ core: url, module: mod } as never)
-      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
-      if (STREAM) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
-      if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
-    }
-    return performance.now() - began
-  }
+  const recore = createRecore(deps)
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,
     get coreReverted() { return world.coreReverted || getShadowCoreReverted() },

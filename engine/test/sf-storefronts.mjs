@@ -343,10 +343,32 @@ if (styleC) {
   console.log('Hillside corner: portico, plinth, garage and four mitres aligned')
 
   const { core: grant } = loadNeighborhood('209_266', true)
-  const art = closePanels(shopJoinery(grant, 522505, 667326, [], []), 20, 522824, 667745, 5)
+  const grantPanels = () => shopJoinery(grant, 522505, 667326, [], [])
+  const intact = grantPanels()
+  const art = closePanels(intact, 20, 522824, 667745, 5)
   assert.equal(art.length, 1, 'Grant party wall must carry one mural across the surveyed seams')
   assert.ok(art[0][16] > 300 && art[0][1]+art[0][9] < 521, 'bridge painting must span the wall below the coping')
   console.log('Grant: continuous painted wall across three survey edges')
+  // Cut the outer tip of an actual enamel blade and the back of its upper
+  // fixing separately. The undamaged shop underneath must remain fitted.
+  const blade = closePanels(intact, 9, 522505, 667326, 840)[0]
+  assert.ok(blade, 'missing Grant blade')
+  const fittings = data => closePanels(data, 5, blade[0], blade[2], 13)
+    .filter(q => q[9] === Math.fround(0.45) && q[17] === blade[17])
+  const brackets = fittings(intact)
+  assert.equal(brackets.length, 2)
+  const fasciaBelow = data => closePanels(data, 2, blade[0], blade[2], blade[16])
+    .find(q => q[17] === blade[17])
+  assert.ok(fasciaBelow(intact))
+  for (const [q, end, rise] of [[blade, 0.99, 7.5], [brackets[1], -0.99, 0]]) {
+    const x = Math.floor(q[0]+end*q[4]), y = Math.floor(q[1]+rise), z = Math.floor(q[2]+end*q[6])
+    writeCoreEdits(grant, boxes(new Int32Array([x,x+1,y,y+1,z,z+1,0]), [x,y,z,x+1,y+1,z+1]).words)
+    const cut = grantPanels()
+    assert.equal(closePanels(cut, 9, blade[0], blade[2], 1).length, 0, 'a damaged blade remains visible')
+    assert.equal(fittings(cut).length, 0, 'unsupported brackets remain')
+    assert.deepEqual(fasciaBelow(cut), fasciaBelow(intact), 'an upper cut strips the shop fascia')
+    grant.world_forget()
+  }
 }
 
 if (process.argv.includes('--fixtures-only')) process.exit(0)

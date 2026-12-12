@@ -120,6 +120,7 @@ export interface NeighborhoodLand {
 
 export interface NeighborhoodOptions {
   march?: Marcher
+  world?: { readonly coreReverted: boolean }
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
@@ -1153,7 +1154,10 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const shocked = o.shocks.length !== lastShockCount
     // Revision counters restart in a fresh core, even when it replays the
     // exact same packs and edits. Memory identity survives memory.grow.
-    const replaced = STYLE_C && o.land.memory !== lastStreetMemory
+    // Sector workers can revert to their original build after repeated
+    // failures. Drop fitted geometry until they share the page's build again.
+    const streetMemory = STYLE_C && !o.world?.coreReverted ? o.land.memory : undefined
+    const replaced = streetMemory !== lastStreetMemory
     if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
     lastShockCount = o.shocks.length
     lastRefreshMs = now
@@ -1274,7 +1278,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
 
-    const revision = STYLE_C ? o.land.bay_street_revision?.() : undefined
+    const revision = streetMemory ? o.land.bay_street_revision?.() : undefined
     if (!dirty && revision === lastStreetRevision) return
 
     // 3. Collect prioritized signs (plaza title signs first, then nearest storefront fascia & blade signs up to 64!)
@@ -1292,11 +1296,11 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     signCandidates.sort((a, b) => a.prio - b.prio)
     activeSignSpecs = signCandidates.slice(0, SIGN_MAX).map((c) => c.spec)
-    const panels = STYLE_C ? shopJoinery(o.land, eyeXM * M, eyeZM * M, activeSignSpecs,
+    const panels = streetMemory ? shopJoinery(o.land, eyeXM * M, eyeZM * M, activeSignSpecs,
       fittedDoors(nearShops.map(({ s }) => s)), o.keepClear) : undefined
     signsPass.sync(activeSignSpecs, panels)
     lastStreetRevision = revision
-    if (STYLE_C) lastStreetMemory = o.land.memory
+    lastStreetMemory = streetMemory
   }
 
   /** Time-of-day & rain activity scalar [0..1] for neighborhood plaza & patio crowds. */
