@@ -1,10 +1,10 @@
 // Synthetic watcher snapshots exercise the judge. Only shop-drive.mjs runs the actual comparison.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { judge, publish, route, summarize } from './shop-drive.mjs'
+import { judge, publish, route, summarize, watchBuild } from './shop-drive.mjs'
 
 const release = 'a'.repeat(64)
 const point = m => ({ x: route.x + route.ux * m, z: route.z + route.uz * m })
@@ -138,13 +138,30 @@ for (const [name, change, why] of [
   })
 }
 
+test('a rebuild under the same commit and release invalidates the pair', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shop-drive-build-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const page = join(dir, 'index.html')
+  writeFileSync(page, 'same pin and commit')
+  const unchanged = watchBuild(page)
+  unchanged()
+  renameSync(page, page + '.old')
+  writeFileSync(page, 'same pin and commit')
+  assert.throws(unchanged, /build changed/)
+})
+
 test('publishes complete evidence once and preserves it on collision or serialization failure', t => {
   const dir = mkdtempSync(join(tmpdir(), 'shop-drive-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const file = join(dir, 'result.json')
   publish(file, { seed: 1 })
-  assert.throws(() => publish(file, { seed: 2 }), { code: 'EEXIST' })
+  assert.throws(() => publish(file, { seed: 2 }), err => {
+    assert.equal(err.code, 'EEXIST')
+    assert.deepEqual(JSON.parse(readFileSync(err.saved)), { seed: 2 })
+    assert.ok(err.message.includes(err.saved))
+    return true
+  })
   assert.throws(() => publish(join(dir, 'broken.json'), { bad: 1n }), TypeError)
-  assert.deepEqual(readdirSync(dir), ['result.json'])
+  assert.equal(readdirSync(dir).length, 2)
   assert.deepEqual(JSON.parse(readFileSync(file)), { seed: 1 })
 })

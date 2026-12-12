@@ -3,7 +3,7 @@
 // For smoothness run the unmodified play-gate separately. This route checks shop coverage and stalls.
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { plain } from '../player/serve.mjs'
@@ -135,15 +135,37 @@ async function capture(site, enabled) {
   } finally { await browser.close() }
 }
 
+// sf/build.mjs recreates the entry page on every build, even for another
+// mesh configuration at the same code and data pins. Ignore read access times.
+export function watchBuild(page) {
+  const identity = () => {
+    const { dev, ino, ctimeNs } = statSync(page, { bigint: true })
+    return [dev, ino, ctimeNs]
+  }
+  const initial = identity()
+  return () => assert.deepEqual(identity(), initial, 'SF build changed during capture')
+}
+
 // Publish a finished file without replacing another run, even if two callers named the same path.
 export function publish(path, report) {
   mkdirSync(dirname(path), { recursive: true })
   const dir = mkdtempSync(join(dirname(path), '.shop-drive-'))
+  const staged = join(dir, 'report.json')
   try {
-    const staged = join(dir, 'report.json')
     writeFileSync(staged, JSON.stringify(report), { mode: 0o600 })
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true })
+    throw err
+  }
+  try {
     linkSync(staged, path)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+  } catch (err) {
+    // Keep the complete, private copy on collision or a filesystem without hard links.
+    err.saved = staged
+    err.message += '\nDrive report retained at ' + staged
+    throw err
+  }
+  rmSync(dir, { recursive: true, force: true })
 }
 
 async function main() {
@@ -155,6 +177,7 @@ async function main() {
   try {
     release = await quiet()
     // Read after waiting for the GPU. Each browser uses the pin in its own realm record.
+    const unchanged = watchBuild(join(dist, 'sf/index.html'))
     report.sfRelease = JSON.parse(readFileSync(join(dist, 'sf/current.json'))).release
     const places = join(dist, 'bay/places.json')
     const bytes = readFileSync(places)
@@ -165,6 +188,7 @@ async function main() {
       if (peers().length) throw Error('GPU contended at start')
       const run = await capture(site, enabled)
       report.runs.push(run)
+      unchanged()
       assertTurn()
       run.peers = peers()
       const first = run.frames[0], last = run.frames.at(-1)
@@ -174,7 +198,6 @@ async function main() {
     report.failures = judge(report.runs, catalog, report.sfRelease)
     if (!bytes.equals(readFileSync(places))) report.failures.push('Shop catalog changed during capture')
     for (const run of report.runs) console.log('shopWindows=' + Number(run.enabled), run.summary)
-    if (!report.failures.length) console.log('shop-drive: matched coverage, no stalls')
   } catch (err) { report.failures.push(String(err)) }
   finally {
     release?.()
@@ -182,6 +205,7 @@ async function main() {
     publish(json, report)
   }
   console.log('Saved', json)
+  if (!report.failures.length) console.log('shop-drive: matched coverage, no stalls')
   if (report.failures.length) {
     console.error(report.failures.join('\n'))
     process.exitCode = 1
