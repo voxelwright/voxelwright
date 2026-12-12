@@ -442,6 +442,49 @@ pub(super) fn meet_body(veh: &Body, hull: &Hull, other: &Body, veh_is_first: boo
     }
 }
 
+/// Collides a vehicle's solid `Hull` against a post that fell (`Body::felled`), long and thin. Cell by cell it went
+/// through the shell of the car and lay in the cabin, where there is nothing to touch. Each of its points inside the
+/// hull leaves by the nearest way out: the top of the car there, a side or an end, or the underside it was driven over
+/// by. Never along the post itself, which is no way out of anything, and of two facing sides only the one the whole of
+/// it is nearer, or they would hold it between them. Contacts as `meet_body`'s.
+pub(super) fn meet_post(veh: &Body, hull: &Hull, post: &Body, veh_is_first: bool, found: &mut Vec<(V, V, V, f32)>) {
+    /// Under the car, and not in it, as far up as this (cells).
+    const UNDER: f32 = 2.0;
+    let apart = sub(post.pos, veh.pos);
+    let (lo, _) = hull.bounds();
+    let along = back(veh.rot, turn(post.rot, [0.0, 1.0, 0.0]));
+    let sides = [[1.0f32, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    let mut within: Vec<(V, V, f32, f32, [f32; 4])> = Vec::new();
+    let mut all = [0.0f32; 4];
+    for &r in &post.turned {
+        let from = add(apart, r);
+        if dot(from, from) > veh.radius * veh.radius {
+            continue;
+        }
+        let p = back(veh.rot, from);
+        if !hull.holds(veh, p) {
+            continue;
+        }
+        let out = sides.map(|way| {
+            let far = (2.0 * dot(hull.half, way.map(f32::abs))).ceil() as i32 + 1;
+            (1..far).map(|k| k as f32).find(|&k| !hull.holds(veh, add(p, scale(way, k)))).unwrap_or(far as f32)
+        });
+        (0..4).for_each(|k| all[k] += out[k]);
+        within.push((from, r, hull.local_top_y(veh, p[0], p[0], p[2], p[2]) - p[1], p[1] - lo[1], out));
+    }
+    let open = [0, 1, 2, 3].map(|k| dot(sides[k], along).abs() < 0.8 && all[k] <= all[k ^ 1]);
+    for (from, r, top, bottom, out) in within {
+        let mut least = if bottom < UNDER { ([0.0, -1.0, 0.0], bottom) } else { ([0.0, 1.0, 0.0], top) };
+        for k in (0..4).filter(|&k| open[k]) {
+            if out[k] < least.1 {
+                least = (sides[k], out[k]);
+            }
+        }
+        let n = turn(veh.rot, least.0);
+        found.push(if veh_is_first { (from, r, scale(n, -1.0), least.1) } else { (r, from, n, least.1) });
+    }
+}
+
 /// How far a pair so far into each other is eased apart this step.
 pub(super) fn ease(deep: f32) -> f32 {
     ((deep - 0.05) * EASED).clamp(0.0, EASE)

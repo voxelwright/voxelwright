@@ -1135,11 +1135,19 @@ impl Bodies {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(a, ha, b, true, &mut found);
                     skip_cells = true;
+                } else if b.felled.is_some() {
+                    self.paired += b.points.len() as u32;
+                    hull::meet_post(a, ha, b, true, &mut found);
+                    skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(b, hb, a, false, &mut found);
+                    skip_cells = true;
+                } else if a.felled.is_some() {
+                    self.paired += a.points.len() as u32;
+                    hull::meet_post(b, hb, a, false, &mut found);
                     skip_cells = true;
                 }
             }

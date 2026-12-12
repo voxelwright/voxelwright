@@ -549,6 +549,68 @@ mod tests {
         assert_eq!(standing_cells(&mut bodies), 0);
     }
 
+    /// How far into a car's hull a point is (cells, along the car's own axes to the nearest way out), 0 outside it.
+    fn inside(car: &Body, at: V) -> f32 {
+        let hull = car.live.as_ref().and_then(|l| l.hull.as_deref()).expect("it meets others as a hull");
+        let p = back(car.rot, sub(at, car.pos));
+        let ways = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+        if !hull.holds(car, p) {
+            return 0.0;
+        }
+        ways.iter().map(|w| (1..80).map(|k| k as f32 * 0.5).find(|&d| !hull.holds(car, add(p, scale(*w, d)))).unwrap_or(40.0)).fold(40.0, f32::min)
+    }
+
+    /// Follows a thing as it falls on and round the car that felled it: the longest it was well inside the car (seconds),
+    /// how deep it was there at the most, and how far under the pavement any of it went.
+    fn watch(rods: &[[i32; 8]], kmh: f32, aside: f32) -> (f32, f32, f32) {
+        let _s = street(rods);
+        let mut bodies = Bodies::new();
+        let (id, _) = drive(&mut bodies, kmh * KMH, aside, 0.0);
+        let (mut held, mut longest, mut deepest, mut under) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for _ in 0..60 * 6 {
+            run(&mut bodies, 1.0 / 60.0, id, [0.0; 3]);
+            let Some(post) = bodies.list.iter().find(|b| b.felled.is_some()) else { continue };
+            let car = the(&bodies, id);
+            let (mut deep, mut low) = (0.0f32, f32::MAX);
+            for y in 0..post.size[1] {
+                for z in 0..post.size[2] {
+                    for x in 0..post.size[0] {
+                        if post.cells[post.at(x, y, z)] != 0 {
+                            let p = add(post.pos, turn(post.rot, sub([x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5], post.com)));
+                            deep = deep.max(inside(car, p));
+                            low = low.min(bodies.origin.told(p)[1]);
+                        }
+                    }
+                }
+            }
+            held = if deep > 2.0 { held + 1.0 / 60.0 } else { 0.0 };
+            (longest, deepest) = (longest.max(held), deepest.max(deep));
+            // (the pavement's top is a kerb over the road's)
+            under = under.max(AT[1] as f32 + 1.0 - low);
+        }
+        (longest, deepest, under)
+    }
+
+    /// The lamp that lay through the car it had fallen on, and drove off with it.
+    #[test]
+    fn what_falls_on_a_car_lies_on_it_and_not_in_it() {
+        let mut bad = Vec::new();
+        for (name, rods) in [("lamp", lamp()), ("sign", stop()), ("pole", pole(WOOD))] {
+            for kmh in [35.0, 50.0, 75.0, 100.0] {
+                for aside in [-6.0, 0.0, 2.0, 6.0] {
+                    if name == "pole" && kmh < 70.0 {
+                        continue;
+                    }
+                    let (longest, deepest, under) = watch(&rods, kmh, aside);
+                    if longest > 0.1 || under > 1.5 {
+                        bad.push(format!("{name} at {kmh}, {aside} aside: {longest:.2} s in the car, {deepest:.1} cells deep; {under:.1} cells in the road"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "\n{}", bad.join("\n"));
+    }
+
     #[test]
     fn what_is_cut_falls_in_a_world_where_nothing_moves() {
         let _s = street(&pole(STEEL));
