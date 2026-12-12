@@ -304,6 +304,28 @@ try {
       const distProbe = darkestRowInBand(imgA, 160, 85, 175)
       const distCenterLuma = distProbe.bestY >= 0 ? imgA[(distProbe.bestY * W + 160) * 4] : 0
 
+      // ── Case A2: a line that moved keeps no history (taa.ts, velocity 2), one beside it does, and so does it once it is still (#1450) ──
+      const marks = []
+      for (const y of [254, null]) {
+        if (y !== null) wires.setSpans([
+          520000 - 160, y, 662000 - 200, 520000 + 160, y, 662000 - 200, 24, 0.15,
+          520000 - 900, 20, 662000 - 1400, 520000 + 900, 140, 662000 - 1400, 10, 0.15,
+        ], anchor)
+        const enc = device.createCommandEncoder()
+        enc.beginRenderPass({
+          colorAttachments: [
+            { view: colorTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [SKY_R, SKY_G, SKY_B, 1] },
+            { view: velTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] },
+          ],
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store' },
+        }).end()
+        wires.draw(enc, target, cam, lighting, null, velTex.createView(), { ndcJitter: [0, 0], prevView: prevCam, prevAspect: W / H, writeVelocity: true })
+        device.queue.submit([enc.finish()])
+        const vel = await readTex(velTex, 4), count = { near: 0, far: 0 }
+        for (let i = 0; i < W * H; i++) if (vel[i * 2] > 1.5) count[i < 95 * W ? 'near' : 'far']++
+        marks.push(count)
+      }
+
       // ── Case B: Depth occlusion against `to.depth` (`NEAR=1, FAR=100000`) ──
       // Put occluder wall at d = 150 cells (15 m) across NDC x in [-0.35, +0.35], and wire behind it at d = 300 cells (30 m).
       const occZ = (FAR / (FAR - NEAR)) * (1 - NEAR / 150)
@@ -483,7 +505,7 @@ try {
         compileErrors, shadowCompileErrors, validationErr: validationErr?.message ?? null,
         leftClose, midClose, rightClose,
         distColsHit, distColsTotal, distMaxWidth, distSoftTotal,
-        mvx, mvy, closeCenterLuma, distCenterLuma,
+        mvx, mvy, marks, closeCenterLuma, distCenterLuma,
         occLeft, occRight, occCenterMinR, hdrColsHit, hdrMaxCenterR, maxDistDefault: CATENARY_DEFAULTS.maxDist,
         shadowMinVis, shadowSoftSamples, shadowMaxJump, shadowOpenVis, shadowAboveVis, shadowDeepVis, shadowNightMin,
         shadowActiveNight, rendersAfter1, rendersAfter2,
@@ -515,6 +537,9 @@ try {
     `140 m sub-pixel diagonal wire stays 100% continuous with zero dashed gaps (${gpuRes.distColsHit}/${gpuRes.distColsTotal} cols, maxW=${gpuRes.distMaxWidth}px, softPx=${gpuRes.distSoftTotal})`)
   check(Number.isFinite(gpuRes.mvx) && Number.isFinite(gpuRes.mvy) && Math.abs(gpuRes.mvx) > 0.002 && Math.abs(gpuRes.mvx) < 1.5,
     `analytic camera motion vector written cleanly (mv=[${gpuRes.mvx.toFixed(4)}, ${gpuRes.mvy.toFixed(4)}])`)
+  const [moved, still] = gpuRes.marks
+  check(moved.near > 100 && moved.far === 0 && still.near === 0 && still.far === 0,
+    `a line that moved is drawn with no history (${moved.near} px), one that did not keeps its own (${moved.far}), and so do both once still (${still.near}, ${still.far})`)
   check(gpuRes.distCenterLuma > gpuRes.closeCenterLuma + 0.03 && gpuRes.distCenterLuma < 0.55,
     `distant 140 m wire softens gently into golden-hour haze without washing out to pale tan (close R=${gpuRes.closeCenterLuma.toFixed(3)}, distant R=${gpuRes.distCenterLuma.toFixed(3)})`)
   check(gpuRes.occLeft.bestDrop > 0.5 && gpuRes.occRight.bestDrop > 0.5 && gpuRes.occCenterMinR >= 0.245,

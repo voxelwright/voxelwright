@@ -45,6 +45,8 @@ pub struct Ballast {
     /// The whole's mass, and each of its own axes' moments, against what its weighted cells give.
     mass_scale: f32,
     turn_scale: V,
+    /// Whether its maker told its mass, and not only where that is.
+    pub(super) weighed: bool,
 }
 
 impl Ballast {
@@ -158,7 +160,7 @@ pub(super) fn fit(cells: &[Kind], size: [usize; 3], born: [i32; 3], spec: MassSp
     let target = spec.com.map(|c| [0, 1, 2].map(|a| c[a].clamp(1.0f32.min(size[a] as f32 * 0.5), (size[a] as f32 - 1.0).max(size[a] as f32 * 0.5)))).unwrap_or(plain.com);
     // A linear weight `1 + g·(p - c0)` moves the middle by `J g`, `J` the second moment of the cells whose weight is
     // not held at `LIGHTEST` about the middle, over the mass: solved by Newton's method, the held cells changing.
-    let mut b = Ballast { grad: [0.0; 3], corner: born, at: plain.com, mass_scale: 1.0, turn_scale: [1.0; 3] };
+    let mut b = Ballast { grad: [0.0; 3], corner: born, at: plain.com, mass_scale: 1.0, turn_scale: [1.0; 3], weighed: false };
     for _ in 0..FIT_ROUNDS {
         let (mut mass, mut sum) = (0.0f32, [0.0f32; 3]);
         let mut each = Vec::with_capacity(plain.count);
@@ -213,7 +215,9 @@ pub(super) fn fit(cells: &[Kind], size: [usize; 3], born: [i32; 3], spec: MassSp
     }
     let weighed = weigh(cells, size, born, Some(&b));
     // Told no mass, it keeps what its cells weigh by their materials: the weight moves its mass, it does not add to it.
-    b.mass_scale = spec.mass.filter(|m| m.is_finite() && *m > 0.0).map_or(plain.mass, |m| m.clamp(MASS.0, MASS.1)) / weighed.mass;
+    let told = spec.mass.filter(|m| m.is_finite() && *m > 0.0);
+    b.weighed = told.is_some();
+    b.mass_scale = told.map_or(plain.mass, |m| m.clamp(MASS.0, MASS.1)) / weighed.mass;
     if let Some(moments) = spec.moments {
         for a in 0..3 {
             let have = weighed.inertia[a][a] * b.mass_scale;

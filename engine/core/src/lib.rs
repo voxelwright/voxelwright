@@ -926,6 +926,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         return;
     }
     let mut pruned = false;
+    let mut back = Vec::new();
     for at in 0..len {
         if managed(&b.ground, at) {
             continue;
@@ -953,12 +954,14 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         if let Some((lo, hi)) = b.ground.clear_edit(at) {
             b.wake_in_cells(lo, hi, 2);
             i.nav.mark_dirty_box(lo, hi);
+            back.push((lo, hi));
         }
     }
     if pruned {
         b.ground.compact_edits();
         i.nav.seen_edits = b.ground.edits.len();
         b.invalidate_joint_world_anchors();
+        b.gave_back(back);
     }
     i.last_pruned_edit_gen = b.ground.edit_gen;
 }
@@ -1400,6 +1403,26 @@ pub extern "C" fn bay_style(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
+/// Whether this core's sectors hold the cells of street lamps, stop signs and poles (bay/furniture.rs, #1450): 0 in a
+/// core that makes the drawn world, where the page draws their true shapes. What is solid always holds them.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_drawn(on: i32) {
+    bay::furniture::set_drawn(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// The street lamps, stop signs and poles whose foot is in a square of columns `size` wide (#1450): how many, eight
+/// numbers each at `bay_furniture_told` (bay/furniture.rs `tell`).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture(x: i32, z: i32, size: i32) -> usize {
+    bay::furniture::tell(x, z, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_told() -> *const i32 {
+    bay::furniture::told()
+}
+
 /// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
 /// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
 #[unsafe(no_mangle)]
@@ -1680,6 +1703,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
         };
         i.nav.sync_edits(&b.ground);
         let mut pruned = false;
+        let mut back = Vec::new();
         for at in 0..b.ground.edits.len() {
             let matches = match b.ground.edit_group(at) {
                 Some(id) => groups.binary_search_by_key(&id, |&word| word as u32).is_ok(),
@@ -1692,6 +1716,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             if matches && let Some((lo, hi)) = b.ground.clear_edit(at) {
                 b.wake_in_cells(lo, hi, 2);
                 i.nav.mark_dirty_box(lo, hi);
+                back.push((lo, hi));
                 pruned = true;
             }
         }
@@ -1699,6 +1724,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             b.ground.compact_edits();
             i.nav.seen_edits = b.ground.edits.len();
             b.invalidate_joint_world_anchors();
+            b.gave_back(back);
         }
         reclaim_edits_scratch(&mut i.edits);
     });
@@ -1780,6 +1806,7 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
+                b.was_cut(lo, hi);
                 if walk_in {
                     b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
                 } else if let Some(group) = group {
@@ -7183,6 +7210,8 @@ mod tests {
         assert_eq!(world_kind(36, y, 32), 8);
         INSTANCE.with_borrow_mut(|i| {
             assert_eq!(i.bodies.as_ref().unwrap().ground.own(), 513);
+            // (The page's own core never moves: told of every one, it kept them all.)
+            assert!(i.bodies.as_ref().unwrap().given_back.is_empty(), "kept where nothing lies that could stand again");
             i.page_retires_edits = false;
         });
         world_forget();

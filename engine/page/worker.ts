@@ -2,7 +2,7 @@
 // of sectors at one coarseness and answers with each sector's tree. It keeps nothing between
 // asks: the edits that reach the column come with the ask.
 
-import { dropped, need, open } from './bay.ts'
+import { dropped, levels, need, open } from './bay.ts'
 import {
   drainPillarEvents,
   emptyPillarEvents,
@@ -64,6 +64,8 @@ export interface Answer {
   pillarResults?: PillarResult[]
   /** Drained systemic physics/chemistry events when `Ask.drainPillars` was requested (#601). */
   pillarEvents?: DrainedPillarEvents
+  /** The street lamps, stop signs and poles of the finest tiles this maker first made a column of (#1450, street-furniture.ts `hear`). */
+  furniture?: { tile: string; words: Int32Array<ArrayBuffer> }[]
 }
 
 /** Standalone Wave 2C-1 pillar RPC message handled by `worker.ts` without building a sector column (#601). */
@@ -128,6 +130,9 @@ interface Core extends PillarWasmCore, MergeCore {
   tree_words(): number
   sector_span(sx: number, sz: number, lod: number): number
   world_podium?(on: number): void
+  bay_furniture_drawn?(on: number): void
+  bay_furniture?(x: number, z: number, size: number): number
+  bay_furniture_told?(): number
   world_budget?(tier: number, keeps: number, maxBodies: number, maxFires: number): void
 }
 
@@ -144,13 +149,31 @@ const initialTier = (): number | null => {
   const t = new URLSearchParams(globalThis.location?.search ?? '').get('tier')
   return t === 'phone' || t === 'constrained' ? 2 : t === 'tablet' ? 1 : t === 'desktop' ? 0 : null
 }
+const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').get('furniture') === '1'
+let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
 const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (workerTier !== null) core.world_budget?.(workerTier, 4, 0, 0)
   if (podiumOn) core.world_podium?.(1)
+  // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
+  if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
   return core
 })
+/** The finest tiles whose lamps, signs and poles this maker has listed. */
+const furnitureTold = new Set<string>()
+function furnitureOf(core: Core, x0: number, z0: number, wide: number): Answer['furniture'] {
+  if (!core.bay_furniture || !core.bay_furniture_told) return undefined
+  const size = levels()[0].size, out: NonNullable<Answer['furniture']> = []
+  for (let tz = Math.floor(z0 / size); tz * size < z0 + wide; tz++) for (let tx = Math.floor(x0 / size); tx * size < x0 + wide; tx++) {
+    const tile = `${tx}_${tz}`
+    if (furnitureTold.has(tile)) continue
+    furnitureTold.add(tile)
+    const n = core.bay_furniture(tx * size, tz * size, size)
+    if (n) out.push({ tile, words: wasmView(Int32Array, core.memory, core.bay_furniture_told(), n * 8).slice() })
+  }
+  return out.length ? out : undefined
+}
 let ready: Promise<Core> = watched(applyInit(open<Core>(new URL('./core.wasm', import.meta.url).href)))
 
 /** Serializes incoming column asks in FIFO order so two concurrent `need()` calls never pin double the Bay packs in WASM linear memory (#544). */
@@ -255,6 +278,16 @@ async function handle(data: WorkerAsk): Promise<void> {
     core.world_podium?.(podiumOn ? 1 : 0)
     return
   }
+  // The page has no shapes of its own for the street's furniture after all: it is drawn as its cells from here on.
+  const asCells = (data as unknown as { furnitureAsCells?: boolean }).furnitureAsCells
+  if (typeof asCells === 'boolean') {
+    furnitureAsCells = asCells
+    const core = await ready
+    core.bay_furniture_drawn?.(furnitureAsCells || !furnitureAsked ? 1 : 0)
+    return
+  }
+  const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten
+  if (forgotten !== undefined) { furnitureTold.delete(forgotten); return }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
   if (recoreMsg.core || recoreMsg.module) {
@@ -279,8 +312,8 @@ async function handle(data: WorkerAsk): Promise<void> {
     const fineScale = 1 << fine
     // In the Bay that comes in tiles (#373): the ones that know this column, before anything is asked of it.
     // Bounded so one stalled tile marks the column lacking and retries rather than pinning the worker queue.
-    let lacking = false
-    if (!podiumOn) { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)) }
+    let lacking = false, furniture: Answer['furniture']
+    if (!podiumOn) { const wide = SIDE << lod, x0 = (ask.sx >> finer) * wide, z0 = (ask.sz >> finer) * wide; lacking = !(await need(core, x0, z0, x0 + wide, z0 + wide, 1 << lod, 8000)); if (furnitureAsked && !lacking && lod <= 3) furniture = furnitureOf(core, x0, z0, wide) }
     const spanAt = core.sector_span(ask.sx >> finer, ask.sz >> finer, lod)
     const span = wasmView(Int32Array, core.memory, spanAt, 2)
     const lo = span[0] << finer, hi = ((span[1] + 1) << finer) - 1
@@ -340,6 +373,7 @@ async function handle(data: WorkerAsk): Promise<void> {
       ...(lacking ? { lacking: true } : {}),
       ...(pillarResults ? { pillarResults } : {}),
       ...(pillarEvents ? { pillarEvents } : {}),
+      ...(furniture ? { furniture } : {}),
     }
     ;(self as unknown as Worker).postMessage(answer, [sizes.buffer, words.buffer])
   } catch (failed) {

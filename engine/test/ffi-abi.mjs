@@ -17,6 +17,9 @@ import { CLUSTER_LIGHT_BYTES, CLUSTER_LIGHTS_WGSL } from '../page/lights-cluster
 import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
 import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage.ts'
 import { HERO_SHADER } from '../page/hero-mesh.ts'
+import { POSE_TAG } from '../page/ragdoll-bridge.ts'
+import { SKIN_CLIP_TAG } from '../page/told.ts'
+import { DISPLAY_CUT } from '../page/wasm.ts'
 
 const here = new URL('..', import.meta.url).pathname
 let failures = 0, checked = 0
@@ -61,6 +64,20 @@ const wgslStruct = (source, name) => {
   return { size: Math.ceil(at / maxAlign) * maxAlign, offsets }
 }
 const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
+
+// ── What the solver tells (bodies/mod.rs): each kind of record has a number of its own, and the page's are the same. Two
+// branches each took 17 (#1449, #1454), and they merged without a conflict: a fallen lamp would have been a cut in a shop.
+{
+  const rust = await readFile(here + 'core/src/bodies/mod.rs', 'utf8'), told = await readFile(here + 'page/told.ts', 'utf8')
+  const from = rust.indexOf('/// What the solver tells whoever draws'), to = rust.indexOf('pub const SKIN_CUT_MASK_ONLY', from)
+  const tags = [...rust.slice(from, to).matchAll(/^pub const (\w+): u32 = (\d+);/gm)].map((m) => [m[1], +m[2]])
+  eq('kinds of record found in bodies/mod.rs (at least 16)', from > 0 && to > from && tags.length >= 16, true)
+  for (const [name, n] of tags) eq(`record ${n}`, tags.filter((t) => t[1] === n).map((t) => t[0]).join(' and '), name)
+  const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
+  for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])
+  eq("the page's kinds of record are all different", new Set(Object.values(page)).size, Object.keys(page).length)
+}
 
 // ── The Rust structs the core writes: the wire layout against ROOM_FLOATS / PATH_FLOATS ──
 const room = S('RoomSignature'), path = S('PathSignature')
