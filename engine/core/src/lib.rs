@@ -200,8 +200,12 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                 laid.take(runs, false);
             }
             Edit::Fine(runs, shift) => {
-                s.fine_runs(runs, *shift);
-                any_edit = true;
+                if defer_bay_fine {
+                    boundary.coarse_stroke(s, runs, *shift);
+                    any_edit = true;
+                } else {
+                    s.fine_runs(runs, *shift);
+                }
             }
         }
     }
@@ -292,7 +296,7 @@ fn fill_encoded(
                         boundary.mark_box(s.low, 0, &box_run);
                     }
                     if (b[3] as i64) <= lo[1] || (b[2] as i64) >= hi[1] {
-                        if defer_bay_fine && (b[3] as i64) > lo[1] - 1 && (b[2] as i64) <= hi[1] {
+                        if defer_bay_fine && (b[3] as i64) > lo[1] - 2 && (b[2] as i64) <= hi[1] {
                             any_edit = true;
                         }
                         continue;
@@ -348,7 +352,7 @@ fn fill_encoded(
                         let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
                         if defer_bay_fine {
                             let ry = r[2] as i64;
-                            if ry == lo[1] - 1 || (run.kind != 0 && ry == hi[1]) {
+                            if ry == lo[1] - 2 || ry == lo[1] - 1 || (run.kind != 0 && ry == hi[1]) {
                                 boundary.mark_run(s.low, 0, &run);
                                 any_edit = true;
                             }
@@ -470,7 +474,7 @@ fn fill_encoded(
                     boundary.mark_box(s.low, lod, &box_run);
                 }
                 if (b[3] as i64) <= lo[1] || (b[2] as i64) >= hi[1] {
-                    if defer_bay_fine && (b[3] as i64) > ((s.low[1] as i64 - 1) << sh) && (b[2] as i64) < ((s.low[1] as i64 + side + 1) << sh) {
+                    if defer_bay_fine && (b[3] as i64) > ((s.low[1] as i64 - 2) << sh) && (b[2] as i64) < ((s.low[1] as i64 + side + 1) << sh) {
                         any_edit = true;
                     }
                     continue;
@@ -504,8 +508,12 @@ fn fill_encoded(
                         }
                         run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
                     }
-                    s.fine_runs(run_buf, shift);
-                    any_edit |= !run_buf.is_empty();
+                    if defer_bay_fine {
+                        boundary.coarse_stroke(s, run_buf, shift);
+                        any_edit |= !run_buf.is_empty();
+                    } else {
+                        s.fine_runs(run_buf, shift);
+                    }
                     run_buf.clear();
                 }
             } else {
@@ -514,7 +522,7 @@ fn fill_encoded(
                 for r in w.chunks_exact(5) {
                     if defer_bay_fine && (r[3] as i64) >= lo[2] && (r[3] as i64) < hi[2] && (r[1] as i64) > lo[0] && (r[0] as i64) < hi[0] {
                         let cy = (r[2] as i64 >> sh) - s.low[1] as i64;
-                        if cy == -1 || (r[4] != 0 && cy == side) {
+                        if cy == -2 || cy == -1 || (r[4] != 0 && cy == side) {
                             let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
                             boundary.mark_run(s.low, lod, &run);
                             any_edit = true;

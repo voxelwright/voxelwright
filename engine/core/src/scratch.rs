@@ -556,6 +556,12 @@ impl Scratch {
     /// through the middle of one of its cells sets or empties that cell, a later row over an earlier. So what rows put there, the same rows of
     /// kind 0 take away. It has no blocks and no limit, and takes rows the finest copy refused for a limit.
     pub fn fine_runs(&mut self, runs: &[Run], shift: u32) -> bool {
+        self.fine_runs_with(runs, shift, |_, _| {})
+    }
+
+    /// Report exactly the spans replaced at coarse levels, including
+    /// writes of the value that was already there before surface grading.
+    pub fn fine_runs_with(&mut self, runs: &[Run], shift: u32, mut replaced: impl FnMut(usize, usize)) -> bool {
         if !self.finer || !(2..=3).contains(&shift) {
             self.refused += 1;
             return false;
@@ -578,7 +584,10 @@ impl Scratch {
                 let x0 = (((r.x0 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 let x1 = (((r.x1 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 if x0 < x1 {
-                    self.cells[at(x0, y as usize, z as usize)..at(x1, y as usize, z as usize)].fill(plain(r.kind));
+                    let i = at(x0, y as usize, z as usize);
+                    let end = i + (x1 - x0);
+                    self.cells[i..end].fill(plain(r.kind));
+                    replaced(i, end);
                 }
             }
             return true;

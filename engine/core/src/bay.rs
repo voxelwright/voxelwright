@@ -10998,14 +10998,16 @@ fn grade_rows(c: &Column, x: i32, z: i32, low_y: i32, rows: &mut Vec<Run>) {
 /// smoothly (0 stalls), while turning on L2 (40 cm) adds +2.3 s boot and a reproducible 167 ms chase stall at 5.5 s (#1114).
 const GRADED_MOST: i32 = 2;
 
-/// Tracks coarse edits reaching the planes immediately below (`low_y - 1`) and above (`low_y + SIDE`) a sector,
+/// Tracks cuts up to two layers below a raised kerb and fills one layer above a sector,
 /// so `apply_fine` never pads a fine grade/curb cap over a cut across the sector floor seam and never carves under
 /// rubble that landed across the sector ceiling seam (#1418).
 pub struct EditBoundary {
-    below_any: bool,
     below: [u64; SIDE],
-    above_any: bool,
+    deeper: [u64; SIDE],
     above: [u64; SIDE],
+    // L1 samples authored fine edits at cell centres. Record ownership
+    // separately from material so an explicit air write stays empty.
+    authored: Vec<u64>,
 }
 
 impl Default for EditBoundary {
@@ -11016,21 +11018,34 @@ impl Default for EditBoundary {
 
 impl EditBoundary {
     pub const fn new() -> Self {
-        Self { below_any: false, below: [0; SIDE], above_any: false, above: [0; SIDE] }
+        Self { below: [0; SIDE], deeper: [0; SIDE], above: [0; SIDE], authored: Vec::new() }
+    }
+
+    pub fn coarse_stroke(&mut self, s: &mut Scratch, runs: &[Run], shift: u32) {
+        debug_assert_eq!(s.lod, 1);
+        s.fine_runs_with(runs, shift, |i, end| {
+            if self.authored.is_empty() { self.authored.resize(SIDE * SIDE, 0); }
+            self.authored[i / SIDE] |= (u64::MAX >> (SIDE - (end - i))) << (i % SIDE);
+        });
     }
 
     #[inline]
     pub fn below_cut(&self, cx: usize, cz: usize) -> bool {
-        self.below_any && (self.below[cz] >> cx) & 1 != 0
+        (self.below[cz] >> cx) & 1 != 0
+    }
+
+    #[inline]
+    fn deeper_cut(&self, cx: usize, cz: usize) -> bool {
+        (self.deeper[cz] >> cx) & 1 != 0
     }
 
     #[inline]
     pub fn above_filled(&self, cx: usize, cz: usize) -> bool {
-        self.above_any && (self.above[cz] >> cx) & 1 != 0
+        (self.above[cz] >> cx) & 1 != 0
     }
 
     #[inline]
-    fn mark_span(rows: &mut [u64; SIDE], any: &mut bool, x0: usize, x1: usize, z0: usize, z1: usize) {
+    fn mark_span(rows: &mut [u64; SIDE], x0: usize, x1: usize, z0: usize, z1: usize) {
         if x0 >= x1 || z0 >= z1 {
             return;
         }
@@ -11039,7 +11054,6 @@ impl EditBoundary {
         for row in &mut rows[z0..z1] {
             *row |= mask;
         }
-        *any = true;
     }
 
     #[inline]
@@ -11051,8 +11065,9 @@ impl EditBoundary {
         let y_above_hi = (low[1] as i64 + SIDE as i64 + 1) << sh;
         let (by0, by1) = (b.y0 as i64, b.y1 as i64);
         let hits_below = b.kind == 0 && by0 < y_below_hi && by1 > y_below_lo;
+        let hits_deeper = b.kind == 0 && by0 < y_below_lo && by1 > y_below_lo - (1i64 << sh);
         let hits_above = b.kind != 0 && by0 < y_above_hi && by1 > y_above_lo;
-        if !hits_below && !hits_above {
+        if !hits_below && !hits_deeper && !hits_above {
             return;
         }
         if b.x0 >= b.x1 || b.y0 >= b.y1 || b.z0 >= b.z1 {
@@ -11064,10 +11079,13 @@ impl EditBoundary {
         let z0 = ((b.z0 as i64 >> sh) - low[2] as i64).clamp(0, side) as usize;
         let z1 = (((b.z1 as i64 - 1) >> sh) + 1 - low[2] as i64).clamp(0, side) as usize;
         if hits_below {
-            Self::mark_span(&mut self.below, &mut self.below_any, x0, x1, z0, z1);
+            Self::mark_span(&mut self.below, x0, x1, z0, z1);
+        }
+        if hits_deeper {
+            Self::mark_span(&mut self.deeper, x0, x1, z0, z1);
         }
         if hits_above {
-            Self::mark_span(&mut self.above, &mut self.above_any, x0, x1, z0, z1);
+            Self::mark_span(&mut self.above, x0, x1, z0, z1);
         }
     }
 
@@ -11075,7 +11093,7 @@ impl EditBoundary {
     pub fn mark_run(&mut self, low: [i32; 3], lod: u32, r: &Run) {
         let sh = lod.min(31);
         let cy = (r.y as i64 >> sh) - low[1] as i64;
-        let hits_below = r.kind == 0 && cy == -1;
+        let hits_below = r.kind == 0 && (cy == -1 || cy == -2);
         let hits_above = r.kind != 0 && cy == SIDE as i64;
         if (!hits_below && !hits_above) || r.x0 >= r.x1 {
             return;
@@ -11089,9 +11107,10 @@ impl EditBoundary {
         let x1 = (((r.x1 as i64 - 1) >> sh) + 1 - low[0] as i64).clamp(0, side) as usize;
         let cz = cz as usize;
         if hits_below {
-            Self::mark_span(&mut self.below, &mut self.below_any, x0, x1, cz, cz + 1);
+            let mask = if cy == -2 { &mut self.deeper } else { &mut self.below };
+            Self::mark_span(mask, x0, x1, cz, cz + 1);
         } else {
-            Self::mark_span(&mut self.above, &mut self.above_any, x0, x1, cz, cz + 1);
+            Self::mark_span(&mut self.above, x0, x1, cz, cz + 1);
         }
     }
 
@@ -11106,41 +11125,42 @@ impl EditBoundary {
         let r2_ground = bb.max_r2[EARTH as usize]
             .max(bb.max_r2[ASPHALT as usize])
             .max(bb.max_r2[CONCRETE as usize]);
-        let wy = (((low[1] as i64) - 1) << sh) + half;
-        let dy = wy - bb.centre[1];
-        let dy2 = dy.saturating_mul(dy);
-        if dy2 > r2_ground {
-            return;
-        }
-        let side = SIDE as i64;
-        let reach = bb.max_reach;
-        let x0 = (((bb.centre[0] - reach) >> sh) - low[0] as i64).clamp(0, side) as usize;
-        let x1 = ((((bb.centre[0] + reach) >> sh) + 1) - low[0] as i64).clamp(0, side) as usize;
-        let z0 = (((bb.centre[2] - reach) >> sh) - low[2] as i64).clamp(0, side) as usize;
-        let z1 = ((((bb.centre[2] + reach) >> sh) + 1) - low[2] as i64).clamp(0, side) as usize;
-        let step = 1i64 << sh;
-        let wx_start = (((low[0] as i64) + x0 as i64) << sh) + half;
-        for cz in z0..z1 {
-            let wz = (((low[2] as i64) + cz as i64) << sh) + half;
-            let dz = wz - bb.centre[2];
-            let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
-            if dyz2 > r2_ground {
-                continue;
+        let mark = |depth: i64, rows: &mut [u64; SIDE]| {
+            let wy = (((low[1] as i64) - depth) << sh) + half;
+            let dy = wy - bb.centre[1];
+            let dy2 = dy.saturating_mul(dy);
+            if dy2 > r2_ground {
+                return;
             }
-            let mut wx = wx_start;
-            let mut bits = 0u64;
-            for cx in x0..x1 {
-                let dx = wx - bb.centre[0];
-                if dyz2.saturating_add(dx.saturating_mul(dx)) <= r2_ground {
-                    bits |= 1u64 << cx;
+            let side = SIDE as i64;
+            let reach = bb.max_reach;
+            let x0 = (((bb.centre[0] - reach) >> sh) - low[0] as i64).clamp(0, side) as usize;
+            let x1 = ((((bb.centre[0] + reach) >> sh) + 1) - low[0] as i64).clamp(0, side) as usize;
+            let z0 = (((bb.centre[2] - reach) >> sh) - low[2] as i64).clamp(0, side) as usize;
+            let z1 = ((((bb.centre[2] + reach) >> sh) + 1) - low[2] as i64).clamp(0, side) as usize;
+            let step = 1i64 << sh;
+            let wx_start = (((low[0] as i64) + x0 as i64) << sh) + half;
+            for cz in z0..z1 {
+                let wz = (((low[2] as i64) + cz as i64) << sh) + half;
+                let dz = wz - bb.centre[2];
+                let dyz2 = dy2.saturating_add(dz.saturating_mul(dz));
+                if dyz2 > r2_ground {
+                    continue;
                 }
-                wx += step;
+                let mut wx = wx_start;
+                let mut bits = 0u64;
+                for cx in x0..x1 {
+                    let dx = wx - bb.centre[0];
+                    if dyz2.saturating_add(dx.saturating_mul(dx)) <= r2_ground {
+                        bits |= 1u64 << cx;
+                    }
+                    wx += step;
+                }
+                rows[cz] |= bits;
             }
-            if bits != 0 {
-                self.below[cz] |= bits;
-                self.below_any = true;
-            }
-        }
+        };
+        mark(1, &mut self.below);
+        mark(2, &mut self.deeper);
     }
 
     pub fn mark_ball(&mut self, low: [i32; 3], lod: u32, centre: [i32; 3], radius: i32) {
@@ -11185,10 +11205,7 @@ impl EditBoundary {
                 }
                 wx += step;
             }
-            if bits != 0 {
-                self.above[cz] |= bits;
-                self.above_any = true;
-            }
+            self.above[cz] |= bits;
         }
     }
 }
@@ -11251,18 +11268,21 @@ fn coarse_grade_rows(
         }
         if let Some((cells, lcx, lcz, b)) = live {
             let ly = (y - low_y) as usize;
-            if cells[at(lcx, ly, lcz)] != had {
-                continue;
+            let i = at(lcx, ly, lcz);
+            if cells[i] != had || b.authored.get(i / SIDE).is_some_and(|bits| (bits >> lcx) & 1 != 0) {
+                // Higher layers can be buffered over air. Once the lower
+                // layer is lost, no amount of matching air restores support.
+                return;
             }
             if had == 0 {
                 let supported = if ly > 0 {
                     // A second raised layer rests on the first, still buffered in rows.
                     cells[at(lcx, ly - 1, lcz)] == kinds[n]
                 } else {
-                    !b.below_cut(lcx, lcz)
+                    !b.below_cut(lcx, lcz) && (kinds[n] != 0 || !b.deeper_cut(lcx, lcz))
                 };
                 if !supported {
-                    continue;
+                    return;
                 }
             } else {
                 let clear_above = if ly + 1 < SIDE {
@@ -11362,7 +11382,7 @@ fn curb_rows(
             if cells[at(lcx, (y_lo - 1 - low_y) as usize, lcz)] == 0 {
                 return CurbOutcome::Edited;
             }
-        } else if b.below_cut(lcx, lcz) {
+        } else if b.below_cut(lcx, lcz) || (c.g + c.kerb < low_y - 1 && b.deeper_cut(lcx, lcz)) {
             return CurbOutcome::Edited;
         }
     }
@@ -11615,6 +11635,16 @@ pub struct EarlyGrades(Option<Vec<(u32, u32)>>);
 
 impl EarlyGrades {
     pub fn stroke(&mut self, s: &mut Scratch, edge: Option<&EditBoundary>, runs: &[Run], shift: u32) {
+        if !(2..=3).contains(&shift) {
+            s.fine_runs(runs, shift);
+            return;
+        }
+        let [x, y, z] = s.low.map(|v| (v as i64) << shift);
+        let span = (SIDE as i64) << shift;
+        if !runs.iter().any(|r| r.x0 < r.x1 && (r.x1 as i64) > x && (r.x0 as i64) < x + span
+            && (y..y + span).contains(&(r.y as i64)) && (z..z + span).contains(&(r.z as i64))) {
+            return;
+        }
         let caps = self.0.get_or_insert_with(|| {
             // One bit per cell, temporary, never allocated for a coarse-only cut.
             let mut solid = vec![0u64; s.cells.len() / 64];
@@ -11640,7 +11670,9 @@ impl EarlyGrades {
             let i = cell as usize;
             if s.cells[i] & FINE == 0 { continue; }
             let cut = if i < SIDE * SIDE {
-                edge.is_some_and(|b| b.below_cut(i % SIDE, i / SIDE))
+                let (cx, cz) = (i % SIDE, i / SIDE);
+                edge.is_some_and(|b| b.below_cut(cx, cz) || (b.deeper_cut(cx, cz)
+                    && ground(s.low[0] + cx as i32, s.low[2] + cz as i32) == s.low[1] - 2))
             } else {
                 s.cells[i - SIDE * SIDE] == 0
             };
@@ -11809,6 +11841,31 @@ pub fn make(s: &mut Scratch) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raised_pavement_needs_support_under_both_layers() {
+        let c = Column {
+            g: 21, road_top4: None, ground: kind(CONCRETE, grey(5)), kerb: 1, what: What::Open,
+            fixtures: Vec::new(), heroes: [None, None], hero_n: 0, bridges: ColumnBridges::EMPTY,
+        };
+        let mut cells = vec![0; SIDE * SIDE * SIDE];
+        let boundary = EditBoundary::new();
+        let mut rows = Vec::new();
+        cells[at(0, 9, 0)] = c.ground;
+        for support in [c.ground, 0] {
+            cells[at(0, 10, 0)] = support;
+            rows.clear();
+            coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 0,
+                Some((&cells, 0, 0, &boundary)), &mut rows);
+            assert_eq!(rows.iter().any(|r| r.y >= 48), support != 0, "upper kerb cap must follow the lower layer");
+        }
+        let mut edge = EditBoundary::new();
+        edge.mark_run([0, 12, 0], 1, &Run { x0: 0, x1: 2, y: 21, z: 1, kind: 0 });
+        rows.clear();
+        coarse_grade_rows(&c, &[], [49, 48, 48, 47], 1, 1, 2, 0, 0, 12,
+            Some((&cells, 0, 0, &edge)), &mut rows);
+        assert!(rows.is_empty(), "upper cap crossed the seam without support");
+    }
 
     /// A pack of the bake's own shape, made here: a slope, a road and a pavement, one house.
     fn pack() -> Vec<u8> {
@@ -13892,6 +13949,19 @@ mod tests {
             }
         }
         let (rx, rg, rz) = carved_col.expect("sloped road must have carved top columns");
+        let check_rubble = |encoded: bool| {
+            let words = [3, 1, 0, 1, 0, 0, kind(WOOD, OWN) as i32,
+                1, 1, rx, rx + 1, rg + 1, rz, (kind(BRICK, grey(4)) | RUBBLE) as i32];
+            let mut s = Scratch::new();
+            s.finer = true;
+            if encoded {
+                crate::fill_encoded(&mut s, 1, 1, 1, 0, &words, &mut vec![], &mut vec![]);
+            } else {
+                fill(&mut s, 1, 1, 1, 0, &crate::read_edits(&words));
+            }
+            s.cells[at((rx - 64) as usize, (rg - 64) as usize, (rz - 64) as usize)]
+        };
+        assert_eq!(check_rubble(false), check_rubble(true), "out-of-sector stroke prematurely graded the road");
         let rubble = Edit::Runs(vec![Run { x0: rx, x1: rx + 1, y: rg + 1, z: rz, kind: kind(BRICK, grey(4)) | RUBBLE }]);
         let mut with_rubble = Scratch::new();
         with_rubble.finer = true;
@@ -13974,6 +14044,25 @@ mod tests {
                 assert_eq!(after.cells[i], wood, "L1 stroke replaced by grading");
                 crate::fill_encoded(&mut after, sx, sy, sz, lod, &[3, 1, x, x + 1, y, z, wood as i32], &mut vec![], &mut vec![]);
                 assert_eq!(after.cells[i], wood, "encoded L1 stroke replaced by grading");
+                let mut base = Scratch::new();
+                base.finer = true;
+                base.start(sx, sy, sz, lod);
+                make_base(&mut base);
+                // The author's value can match the ungraded cell. A deliberate
+                // empty cell must stay empty even where grading would raise it.
+                for empty in [true, false] {
+                    let i = before.fine_of.keys().map(|&v| v as usize).filter(|&i| (base.cells[i] == 0) == empty).min().unwrap();
+                    let [x, y, z] = [(i % SIDE) as i32, (i / SIDE / SIDE) as i32, (i / SIDE % SIDE) as i32].map(|a| a * 8 + 4);
+                    let words = [3, 1, x, x + 1, y, z, base.cells[i] as i32];
+                    for encoded in [false, true] {
+                        if encoded {
+                            crate::fill_encoded(&mut after, sx, sy, sz, lod, &words, &mut vec![], &mut vec![]);
+                        } else {
+                            fill(&mut after, sx, sy, sz, lod, &crate::read_edits(&words));
+                        }
+                        assert_eq!(after.cells[i], base.cells[i], "same-kind L1 stroke replaced by grading, encoded={encoded}");
+                    }
+                }
             }
         }
 

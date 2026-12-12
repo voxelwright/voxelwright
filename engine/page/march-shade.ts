@@ -1415,6 +1415,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var face = n;
   let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
   var slope = false;
+  var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
   if ((SHADE_CUT & 2u) == 0u && ground && faced && shadows == 1u && abs(n.y) < 0.5) {
@@ -1435,6 +1436,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       tread = hit.level <= 2u;
     }
     ${world.options.surveyedWalls ? `if (!slope && stuff == 7u && hit.level <= 1u && (kerb || (hit.kind & 64u) != 0u)) {
+      kerbFace = kerb;
       // Smooth curved/diagonal kerb normal from the road/sidewalk ground band two cells below, immune to street slope (#1114).
       let kRing = array<vec2i, 8>(vec2i(2,0), vec2i(2,2), vec2i(0,2), vec2i(-2,2), vec2i(-2,0), vec2i(-2,-2), vec2i(0,-2), vec2i(2,-2));
       var kOut = vec2f(0.0);
@@ -1446,6 +1448,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
         else if (mk == 7u) { kOut -= normalize(vec2f(kRing[i])); kPave = true; }
       }
       if (kRoad && kPave && length(kOut) > 1.2 && dot(kOut, n.xz) > 0.0) {
+        kerbFace = true;
         let kn = normalize(kOut);
         n = vec3f(kn.x, 0.0, kn.y);
         face = n;
@@ -1715,7 +1718,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     if (USE_GTAO) {
       if (shadows == 1u && (g.flags & 32u) == 0u && stuff != 5u && stuff != 15u) {
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        var ao = select(sampleGtao(px, linZ, v0Center), bwAo, bwSmooth);
+        if (kerbFace && !bwSmooth) { ao = kerbVisibility(ao, abs(dot(rd, n))); }
         aoScalar = ao;
         ambientAo = max(gtaoMultiBounce(ao, albedo), vec3f(0.16));
         specAo = mix(ao, 1.0, 0.25);

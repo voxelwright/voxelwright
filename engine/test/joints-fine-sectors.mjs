@@ -132,12 +132,12 @@ try {
         road.update(eye)
         for (const lod of [0, 1]) {
           const ask = asks().find(a => a.level === lod && a.sx === (sx >> lod) && a.sz === (sz >> lod))
-          const y = ask.y0 * (SIDE << lod) - 1
+          const y = ask.y0 * (SIDE << lod) - (2 << lod)
           const cut = { words: Int32Array.of(1, 1, X, X + 1, y, Z, 0), box: [X, y, Z, X + 1, y + 1, Z + 1] }
           road.edit(cut)
           road.update(eye)
           const sent = asks().find(a => a.id > ask.id && a.sx === ask.sx && a.sz === ask.sz && a.level === lod && a.y0 === ask.y0 && a.edits.length)
-          check(sent && sent.heights[0] <= y - (1 << lod) && sent.heights[1] >= y + 1 + (1 << lod),
+          check(sent && sent.heights[0] <= y - (1 << lod) && sent.heights[1] >= y + 1 + (2 << lod),
             `L${lod} rebuild includes surface support outside its Y boundary`)
         }
         for (const w of hired) w.terminate()

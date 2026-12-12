@@ -29,6 +29,7 @@ try {
       { SDF_SCULPT_WGSL },
       { TIME_BUBBLE_WGSL },
       { HOVER_HIGHLIGHT_WGSL },
+      { GTAO_WGSL },
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid },
@@ -50,6 +51,7 @@ try {
       import('/page/sdf-sculpt.ts'),
       import('/page/rewind.ts'),
       import('/page/wand.ts'),
+      import('/page/march-shade-wgsl.ts'),
       import('/page/march-trace.ts'),
       import('/page/road-surface.ts'),
       import('/page/marks.ts'),
@@ -347,7 +349,7 @@ try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
-      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + ASPHALT_LOOK_WGSL + `
+      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + `
         const SHADE_CUT = 0u;
         var<private> tally: u32;
         struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
@@ -407,7 +409,9 @@ try {
           let scaled = cell * i32(unit) + vec3i(i32(unit) - 1);
           let sh = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut) * unit, scaled, 3u, 6u);
           let lens = marked(vec3f(0.1), vec3f(30.28, 10.0, 60.0) * unit, vec3f(0.0, -1.0, 0.0), 4.0 * unit, false);
-          result[280u + lane] = vec4f(sh.x / unit, sh.y, lens.a, 0.0);
+          let visibility = f32(lane % 2u);
+          let facing = select(0.1, 0.8, lane >= 4u);
+          result[280u + lane] = vec4f(sh.x / unit, sh.y, lens.a, kerbVisibility(visibility, facing));
           let dir = normalize(vec3f(1.0, -0.02, 0.0));
           g.eye = (vec3f(10.0, 5.01, 10.5) - dir * 4.0) * unit;
           let edge = vec3i(100010, 21, -199990) * i32(unit);
@@ -468,6 +472,8 @@ try {
       if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')
       for (let i = 0; i < 8; i++) {
         const a = (280 + i) * 4, b = (288 + i) * 4
+        if (Math.abs(hits[a + 3] - (i < 4 ? 0.5 : i % 2)) > 0.001)
+          errors.push('alternating visibility in the gutter blacks out an edge-on kerb or changes a front-facing one')
         if (Math.abs(hits[a] - hits[4 * i]) > 0.001 || hits[a + 1] !== hits[4 * i + 1] || !(hits[a + 2] > 0.99))
           errors.push(`fine=${i % 3} changes grade, cut or lens placement at sample ${i}`)
         if (!(hits[b] < 3 && hits[b + 1] > 0 && hits[b + 2] === 4 && hits[b + 3] === -1))

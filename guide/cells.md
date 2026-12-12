@@ -44,7 +44,7 @@ The tree has three levels of nodes: a root that splits the sector into 4 × 4 ×
 
 The content box lets a ray skip a whole node when it passes over a roof or a slab. With finer cells on (`FINE`), a leaf adds a pointer table for blocks of 4³ or 8³ smaller cells. Within one sector, `encode_fine` shares identical blocks, leaf tables and groups of leaves. Treat all three as immutable. Editing rebuilds the sector.
 
-In San Francisco, a 10 cm cell supports the road. Thin slabs on intact surfaces preserve grades and diagonal kerbs in the distance. Each 20 cm street cell samples the same four columns as its 10 cm neighbours and rounds each height to 5 cm. Coarse cuts remove support before the renderer builds those slabs. If an earlier fine edit already needed the slabs, a later cut discards any unsupported ones while keeping authored changes. Tyres and shoes check the live ground before using the continuous road profile.
+In San Francisco, a 10 cm cell supports the road. Thin slabs on intact surfaces preserve grades and diagonal kerbs in the distance. Each 20 cm street cell samples the same four columns as its 10 cm neighbours and rounds each height to 5 cm. Coarse cuts remove support before the renderer builds those slabs. If an earlier fine edit already needed the slabs, a later cut discards any unsupported ones while keeping authored changes. At 20 cm, an authored stroke through the centre of a cell also wins when it clears a raised surface back to air. Tyres and shoes check the live ground before using the continuous road profile.
 
 ## Edits and the world file
 
