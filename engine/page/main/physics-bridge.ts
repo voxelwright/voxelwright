@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, FURNITURE_ON, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -438,6 +438,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       getRubble()?.refresh(box)
       farModel.edited(box)
     }
+    furniture.changed()
     markGiEditPending()
   }
   /** In a shared world: whose ask each answer that is still to come answers, in order (true for this page's own). */
@@ -660,12 +661,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
           }
           dropMovingPiece(was)
-          furniture.gone(born.id)
+          if (furniture.gone(born.id)) piece.unlit = true
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
       // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
-      for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
+      if (FURNITURE_ON) for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.

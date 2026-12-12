@@ -277,6 +277,8 @@ async function handle(data: WorkerAsk): Promise<void> {
     core.world_podium?.(podiumOn ? 1 : 0)
     return
   }
+  const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten
+  if (forgotten !== undefined) { furnitureTold.delete(forgotten); return }
   // The core built again (#264, world.ts `recore`): what is asked for from here on is made by the new one.
   const recoreMsg = data as unknown as { core?: string; module?: WebAssembly.Module }
   if (recoreMsg.core || recoreMsg.module) {

@@ -193,6 +193,7 @@ impl Bodies {
             }
             self.let_out();
         }
+        self.tend_the_fallen();
         // Wake sleeping bodies attached to an active winch, motorized joint, thruster, or cable before stepping.
         if self.joints.active_count() > 0
             || !self.joints.thrusters().is_empty()
@@ -1605,7 +1606,7 @@ impl Bodies {
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
                 // A fallen lamp's mast breaks a window, never the pavement it lands on.
-                let glances = glances || self.list.iter().any(|b| b.id == id && b.felled);
+                let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());
                 // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
                 // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
                 // broken bonnet. A car itself has had its turn (`knock_down`).
@@ -1645,7 +1646,7 @@ impl Bodies {
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
                 // A lamp or a pole that was knocked down bends at the worst, and stays whole.
-                None if b.felled => (0.0, 1.0),
+                None if b.felled.is_some() => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {

@@ -25,6 +25,7 @@ import type { Shock } from '../residents.ts'
 import type { ShaderProbeBreakdown } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
 import type { Street } from '../street.ts'
+import { furniture } from '../street-furniture.ts'
 import type { StudioExtension } from '../studio/types.ts'
 import type { Born } from '../told.ts'
 import type { Tracks } from '../tracks.ts'
@@ -216,6 +217,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         for (const piece of moving.values()) piece.destroy()
         for (const l of deps.getLying()) l.piece.destroy()
         moving.clear()
+        furniture.clear()
         deps.clearLying()
         deps.clearPutting()
         asked.length = 0

@@ -995,7 +995,7 @@ fn finalize_carve(
                     touched: 0,
                     hold: Default::default(),
                     ballast: old_ballast.clone(),
-                    felled: false,
+                    felled: None,
                 };
                 rebuild_physics(&mut island, &mut s.sharp, &mut s.flat);
                 let com_in_parent = [

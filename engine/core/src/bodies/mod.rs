@@ -632,8 +632,8 @@ pub struct Body {
     /// A car's weight over its cells, fitted to the mass, middle and moments its maker told it (ballast.rs, #1149):
     /// its cells are weighed with it whenever they are weighed again, and a piece cut from it keeps it.
     pub(crate) ballast: Option<Box<ballast::Ballast>>,
-    /// The street lamp, sign or pole it was until it was knocked down (knock.rs): it stays whole.
-    pub(crate) felled: bool,
+    /// The foot of the street lamp, sign or pole it was until it was knocked down (knock.rs): it stays whole.
+    pub(crate) felled: Option<[i32; 3]>,
 }
 
 impl Body {
@@ -696,7 +696,7 @@ impl Body {
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
-            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: false,
+            vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None,
         };
         let (sx, sy, sz) = (size[0], size[1], size[2]);
         let layer = sx * sz;
@@ -1736,6 +1736,8 @@ pub struct Bodies {
     cable_snaps: Vec<crate::joints::CableSnapEvent>,
     /// Where cells were taken out since the last step, for what of the street's furniture they were part of (knock.rs).
     pub(crate) cut_boxes: Vec<([i32; 3], [i32; 3])>,
+    /// Where cells that were taken out are back, as a phone let go of the edit that had taken them (knock.rs).
+    pub(crate) given_back: Vec<([i32; 3], [i32; 3])>,
     /// Live electrical wire bindings mapping `(chain_id, node_idx, water_wire_id)` for snapped energized cables (#601).
     cable_live_wires: Vec<(u32, usize, u32)>,
     /// Active 13-bone articulated ragdolls (`ragdoll.rs`, #166).
@@ -1924,7 +1926,7 @@ impl Bodies {
             stress_creaks: Vec::new(),
             pancake_events: Vec::new(),
             cable_snaps: Vec::new(),
-            cut_boxes: Vec::new(),
+            cut_boxes: Vec::new(), given_back: Vec::new(),
             cable_live_wires: Vec::new(),
             ragdolls: Vec::new(),
             next_ragdoll: 1,

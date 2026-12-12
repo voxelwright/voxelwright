@@ -6,6 +6,7 @@ import { cadence, type Report } from '../../probe/tell.ts'
 import type { Ask as AskPayload, Asker, asker as askerFn, later as laterFn } from '../ask.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import { underfoot } from '../bay.ts'
+import { furniture } from '../street-furniture.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Connect } from '../connect.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -263,7 +264,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       getShadow()?.postMessage({ forget: true })
       for (const piece of moving.values()) piece.destroy()
       for (const l of getLying()) l.piece.destroy()
-      moving.clear(); clearLying(); clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
+      moving.clear(); furniture.clear(); clearLying(); clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
       roadTracks.clear(); carWheels.clear(); getCleave()?.clear(); getRewind()?.end(); getRewind()?.forget(); getRubble()?.clear(); smoke.clear(); debris.clear(); getGrass()?.clear(); setGrassNeedsRefresh(true); setLastBlast(null)
       setHeard(0); setWaiting(0); setBodies(0); setBurning(0); setRunning(false); setFlames(new Float32Array(0))
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)

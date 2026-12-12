@@ -21,7 +21,7 @@ const LAMP = 1, STOP = 2, POLE = 3
  */
 const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
-  { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-4.6, 1.5, 4.2], to: [0.5, 1.1, 0] },
+  { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-5.6, 2.7, 4.9], to: [0.5, 1.2, 0] },
   { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
   { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 25, falls: false, keeps: 0, arcs: false, lines: true, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
   { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, lines: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
@@ -118,7 +118,8 @@ try {
       let place = [at[0] * M - go[0] * D * M, 0, at[2] * M - go[1] * D * M]
       const far = () => { const w = (place = e.alive.where(t)?.at ?? place); return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
       const top = thing ? [thing.x, thing.y + thing.high - 7, thing.z] : null, lines = () => (top ? e.furniture.lines?.(top, 12).length ?? 0 : 0)
-      const was = { bodies: e.furniture?.fallen.length ?? 0, lines: lines() }
+      const lit = () => (thing?.what === 1 ? e.furniture.lit?.(at[0] * M, at[2] * M, 30) ?? 0 : 0)
+      const was = { lit: lit(), lines: lines() }
       const frames = [], log = []
       let clock = 0, last = performance.now()
       const canvas = document.querySelector('body > canvas')
@@ -145,7 +146,7 @@ try {
       })
       globalThis.F = frames
       const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      return { thing, at, foot, go, stood, stands, log, was, before, lines: lines() }
+      return { thing, at, foot, go, stood, stands, log, was, before, lit: lit(), unlit: e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)?.unlit ?? false, lines: lines() }
     }, { c, car, keep: Boolean(film) })
     if (got.lost) { check(false, `${c.id}: none of the ${got.lost} near there has a clear run at it`); continue }
     car = true
@@ -166,6 +167,7 @@ try {
       const lean = Math.max(...log.map((l) => l.lean))
       check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
     } else check(log.at(-1).car < 0, `${c.id}: the car is stopped by it`)
+    if (c.what === LAMP) check(got.was.lit === 1 && got.lit === 0 && got.unlit, `${c.id}: it lit the street (${got.was.lit}) and lies dark (${got.lit}${got.unlit ? '' : ', its own cells still lit'})`)
     if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
     check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
     const bright = log.reduce((b, l, i) => (l.glow > (log[b]?.glow ?? 0) ? i : b), 0)
@@ -179,6 +181,18 @@ try {
       }
     }
     await page.evaluate(() => { globalThis.F = [] })
+  }
+  // The world put back (`reset`): what fell stands again, and nothing of it is left lying or drawn.
+  if (car) {
+    const back = await page.evaluate(async () => {
+      const e = globalThis.engine
+      if (!e.furniture) return null
+      const fell = e.furniture.fallen.map((f) => f.at)
+      await e.reset()
+      await globalThis.K.settle(20_000)
+      return { fell: fell.length, lie: e.furniture.fallen.length, arcing: e.furniture.arcing, up: fell.filter(([x, y, z]) => e.kind(x, y + 10, z) !== 0 && e.furniture.near(x, z, 3).some((t) => !t.down)).length }
+    })
+    if (back?.fell) check(back.lie === 0 && back.arcing === 0 && back.up === back.fell, `the world put back: ${back.up} of the ${back.fell} that fell stand, ${back.lie} still lie`)
   }
 } finally {
   await browser?.close().catch(() => {})

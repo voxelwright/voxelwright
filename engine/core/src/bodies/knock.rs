@@ -34,6 +34,16 @@ const PAST: f32 = 1.0;
 /// Of its cells, how many must still stand for what is left to be the thing: less is loose steel.
 const WHOLE_FROM: f32 = 0.6;
 
+/// How many fallen things lie about at once: each is a body that stays, and is drawn. The page has room for the most of
+/// these (`FALLEN`, page/street-furniture-view.ts).
+fn lie_about(tier: Tier) -> usize {
+    match tier {
+        Tier::Phone => 10,
+        Tier::Tablet => 24,
+        Tier::Desktop => 48,
+    }
+}
+
 /// How a thing came down, in `FELLED`.
 const BY_CAR: u32 = 1;
 const BY_BLAST: u32 = 2;
@@ -49,22 +59,58 @@ struct Knock {
 }
 
 impl Bodies {
-    /// Cells left the world in this box: whether they were part of a thing is asked at the next step.
+    /// Cells left the world in this box: whether they were part of a thing is asked as the world next moves.
     pub(crate) fn was_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         if crate::bay::on() && self.cut_boxes.len() < 64 {
             self.cut_boxes.push((lo, hi));
         }
     }
 
+    /// Once a call, whether or not anything in the world moves: brings down what was cut, and takes away what lies where
+    /// it stands again and what there is no more room for, the farthest from the last one first.
+    pub(super) fn tend_the_fallen(&mut self) {
+        for (lo, hi) in std::mem::take(&mut self.cut_boxes) {
+            self.fell_cut(lo, hi);
+        }
+        let back = std::mem::take(&mut self.given_back);
+        let mut lie: Vec<(u32, [i32; 3])> = self.list.iter().filter_map(|b| b.felled.map(|f| (b.id, f))).collect();
+        let Some(&(_, at)) = lie.iter().max_by_key(|l| l.0) else { return };
+        if !back.is_empty() {
+            lie.retain(|&(id, [x, y, z])| {
+                let post = [x, y + 10, z];
+                let again = back.iter().any(|(lo, hi)| (0..3).all(|k| post[k] >= lo[k] && post[k] < hi[k]))
+                    && (self.ground.kind(x, y + 10, z) != 0 || !crate::bay::has_fine_pack(x, z));
+                if again {
+                    self.clear_away(id);
+                }
+                !again
+            });
+        }
+        let room = lie_about(self.tier);
+        if lie.len() > room {
+            lie.sort_by_key(|&(id, f)| (std::cmp::Reverse((f[0] - at[0]).unsigned_abs().max((f[2] - at[2]).unsigned_abs())), id));
+            let over = lie.len() - room;
+            for (id, _) in lie.into_iter().filter(|&(id, _)| !self.held(id) && !self.jointed(id)).take(over).collect::<Vec<_>>() {
+                self.clear_away(id);
+            }
+        }
+    }
+
+    /// A fallen thing leaves the world, told as gone.
+    fn clear_away(&mut self, id: u32) {
+        let Some(i) = self.list.iter().position(|b| b.id == id) else { return };
+        let old = if self.list[i].asleep { self.take_out_retired_sleeper(i, true) } else { self.take_out(i, true) };
+        self.detach_removed_body(id);
+        let words = self.origin.placed(&old);
+        self.record(GONE, &words);
+        self.broadphase_stale = true;
+    }
+
     /// Before the solver meets anything in a step: each car against the posts its box has come to. What has the
     /// energy takes the thing down and goes on with what is left of its speed; what has not is stopped by its cells.
     pub(super) fn knock_down(&mut self, h: f32) {
         if !crate::bay::on() {
-            self.cut_boxes.clear();
             return;
-        }
-        for (lo, hi) in std::mem::take(&mut self.cut_boxes) {
-            self.fell_cut(lo, hi);
         }
         for i in 0..self.list.len() {
             let b = &self.list[i];
@@ -189,7 +235,7 @@ impl Bodies {
             let spec = ballast::MassSpec { mass: Some(weight), ..Default::default() };
             body.ballast = ballast::fit(&body.cells, body.size, body.born, spec).map(Box::new);
             carve::reweigh(&mut body);
-            body.felled = true;
+            body.felled = Some(f.at);
         }
         self.next += 1;
         body.limit_points(64);
@@ -501,6 +547,72 @@ mod tests {
         let out = run(&mut bodies, 0.2, id, [0.0; 3]);
         assert_eq!(records(&out, FELLED).first().map(|f| f[7]), Some(CUT));
         assert_eq!(standing_cells(&mut bodies), 0);
+    }
+
+    #[test]
+    fn what_is_cut_falls_in_a_world_where_nothing_moves() {
+        let _s = street(&pole(STEEL));
+        let mut bodies = Bodies::new();
+        bodies.change((-3..4).flat_map(|z| (-3..4).map(move |x| Run { x0: AT[0] + x, x1: AT[0] + x + 1, y: AT[1] + 12, z: AT[2] + z, kind: 0 })).collect());
+        bodies.out.clear();
+        // (a call shorter than a step of the solver: a 240 Hz screen's)
+        bodies.advance(1.0 / 240.0);
+        assert_eq!(records(&bodies.out, FELLED).first().map(|f| f[7]), Some(CUT));
+        assert_eq!(standing_cells(&mut bodies), 0);
+    }
+
+    #[test]
+    fn a_lamp_that_stands_again_does_not_lie_there_too() {
+        let _s = street(&lamp());
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 64, 48, 1200);
+        bodies.blast([AT[0] + 10, AT[1] + 4, AT[2]], 14, None, false);
+        let id = records(&bodies.out, FELLED)[0][0];
+        bodies.out.clear();
+        // Something else a phone let go of, and then the edit that took the lamp.
+        bodies.given_back.push(([0; 3], [10; 3]));
+        bodies.advance(1.0 / 60.0);
+        assert!(bodies.list.iter().any(|b| b.id == id));
+        for at in 0..bodies.ground.edits.len() {
+            if let Some(back) = bodies.ground.clear_edit(at) {
+                bodies.given_back.push(back);
+            }
+        }
+        bodies.ground.compact_edits();
+        assert!(standing_cells(&mut bodies) > 300, "it stands again");
+        bodies.advance(1.0 / 60.0);
+        assert!(bodies.list.iter().all(|b| b.felled.is_none()), "and lies there too");
+        assert!(records(&bodies.out, GONE).iter().any(|g| g[0] == id), "the page is told");
+    }
+
+    #[test]
+    fn only_so_many_lie_about_and_the_farthest_goes_first() {
+        let most = lie_about(Tier::Phone);
+        let signs = most as i32 + 5;
+        let rods: Vec<[i32; 8]> = (0..signs).flat_map(|k| stop().into_iter().map(move |mut r| {
+            let [dx, dz] = [(k % 7) * 60 - 200, (k / 7) * 60 + 20];
+            for (i, d) in [(0, dx), (2, dz), (3, dx), (5, dz)] {
+                r[i] += d;
+            }
+            r
+        })).collect();
+        let _s = street(&rods);
+        let mut bodies = Bodies::new();
+        bodies.set_budget(Tier::Phone, 64, 48, 1200);
+        let mut fell = Vec::new();
+        for f in furniture::standing([0, 0], [1000, 1000]) {
+            fell.push((bodies.fell(&f, 16.0, BY_CAR).expect("it falls"), f.at));
+            bodies.advance(1.0 / 60.0);
+            assert!(bodies.list.iter().filter(|b| b.felled.is_some()).count() <= most);
+        }
+        assert_eq!(fell.len(), signs as usize);
+        let last = fell.last().unwrap().1;
+        let lies = |id: u32| bodies.list.iter().any(|b| b.id == id);
+        let off = |at: [i32; 3]| (at[0] - last[0]).abs().max((at[2] - last[2]).abs());
+        assert!(lies(fell.last().unwrap().0), "the one that just fell is kept");
+        assert_eq!(fell.iter().filter(|f| lies(f.0)).count(), most);
+        let nearest_gone = fell.iter().filter(|f| !lies(f.0)).map(|f| off(f.1)).min().unwrap();
+        assert!(nearest_gone >= 120, "one {nearest_gone} cells off went");
     }
 
     #[test]

@@ -1386,6 +1386,8 @@ export interface Piece {
    * the colour, glass and probe passes, still a shadow caster and still lit by its own lamps.
    */
   meshDrawn?: boolean
+  /** Its lamps have no current: its lamp cells light nothing (a street lamp that was knocked down, street-furniture.ts). */
+  unlit?: boolean
   /**
    * Dynamic vehicle lamp state (#26): `[brake, reverse, headlight, frontAxis]`.
    * `brake` 0..1.5 (1 braking, >1 handbrake), `reverse` 0..1, `headlight` 0..2 (1 low beam, >1 high beam),
@@ -2952,7 +2954,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       const maxReach2 = maxReach * maxReach
       for (let pIdx = 0; pIdx < n; pIdx++) {
         const piece = liveList[pIdx]
-        if (!piece.hasLamp || !piece.cell || !piece.count || piece.ghost) continue
+        if (!piece.hasLamp || piece.unlit || !piece.cell || !piece.count || piece.ghost) continue
         // Vehicles with dynamic `piece.lamps` are emitted explicitly with full dual-lobe optics by street.ts / living.ts.
         if (piece.lamps && piece.lamps[3] !== 0) continue
         const dx0 = piece.pos[0] - sink.eyeX, dy0 = piece.pos[1] - sink.eyeY, dz0 = piece.pos[2] - sink.eyeZ

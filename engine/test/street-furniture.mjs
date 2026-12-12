@@ -2,6 +2,7 @@
 // as one falls, the arc's timing (two players see one arc; no strobe), what hangs from a pole that went, and the meshes.
 // Run with node --test engine/test/street-furniture.mjs. In the game, drawn and driven into: test/sf-knock.mjs.
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createFurniture, LAMP, POLE, STOP } from '../page/street-furniture.ts'
 import { furnitureMesh, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
@@ -70,6 +71,7 @@ test('no arc flashes brightly more than three times in any second', () => {
     f.felled(felled(k & 1 ? POLE : LAMP, at), bodyAt(at), true)
     for (let t = 0; t < 6; t += 1 / 120) { step(1 / 120); for (const q of f.pops) if (q.size > 0.5) born.set(q.seed, q.born) }
     const bright = [...born.values()].sort((x, y) => x - y)
+    for (let i = 1; i < bright.length; i++) assert.ok(bright[i] - bright[i - 1] > 0.42, `two bright flashes ${(bright[i] - bright[i - 1]).toFixed(3)} s apart at ${at}`)
     for (let i = 3; i < bright.length; i++) assert.ok(bright[i] - bright[i - 3] > 1, `four bright flashes in ${(bright[i] - bright[i - 3]).toFixed(2)} s at ${at}`)
   }
 })
@@ -97,6 +99,83 @@ test('its body gone, the page draws its cells again if it is born anew', () => {
   assert.equal(f.fallen.size, 0)
 })
 
+test('a lamp that lies in the street has no light of its own cells', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT)
+  f.felled(felled(LAMP, LAMP_AT), p, true)
+  assert.equal(p.unlit, true)
+  assert.equal(f.gone(7), true, 'who draws it anew is not told that it was one')
+  assert.equal(f.gone(7), false)
+})
+
+test('with every lamp near by down, none is lit; only a page that was told of none asks the tiles', () => {
+  const f = createFurniture()
+  assert.equal(f.known, false)
+  f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+  f.felled(felled(LAMP, LAMP_AT), bodyAt(LAMP_AT), true)
+  assert.equal(f.known, true)
+  assert.equal(f.lamps(1000, 2000, 500).length, 0)
+})
+
+test('past its tiles it lets go of the farthest, and the makers are told to list that one again', () => {
+  const f = createFurniture(), forgotten = []
+  f.onForget = (tile) => forgotten.push(tile)
+  const tell = (x) => f.hear(`${x}_0`, words([STOP, [x * 2500 + 9, 100, 9], 27]))
+  for (let x = 0; x < 500; x++) tell(x)
+  assert.equal([...f.things].length, 400)
+  assert.deepEqual(forgotten, Array.from({ length: 100 }, (_, x) => `${x}_0`))
+  // Back where it began, its things come back as they are told again, and it is the far end that goes.
+  tell(0)
+  assert.ok([...f.things].some((t) => t.x === 9), 'a tile come back to has invisible posts')
+  assert.equal(forgotten.at(-1), '499_0')
+})
+
+test('the world put back, everything stands, nothing lies about and nothing arcs', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT), step = world(f)
+  f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+  f.felled(felled(LAMP, LAMP_AT), p, true)
+  step(1 / 60)
+  assert.ok(f.arcing && f.pops.length && f.fallen.size)
+  const was = [f.revision, f.stir]
+  f.clear()
+  assert.deepEqual([f.arcing, f.pops.length, f.fallen.size, f.lamps(1000, 2000, 500).length], [0, 0, 0, 3])
+  assert.ok(f.revision !== was[0] && f.stir !== was[1], 'nobody hears of it')
+  // The solver lost but the world kept: what fell is down, with nothing to show for it.
+  const g = createFurniture()
+  g.hear('0_0', words([LAMP, LAMP_AT, 83]))
+  g.felled(felled(LAMP, LAMP_AT), bodyAt(LAMP_AT), true)
+  g.bodiless()
+  world(g, { kind: () => 0 })(1 / 60)
+  assert.deepEqual([g.fallen.size, g.lamps(1000, 2000, 500).length], [0, 0])
+})
+
+test('one that fell before its tile came takes its true height when it comes', () => {
+  const f = createFurniture(), p = bodyAt(POLE_AT)
+  f.felled(felled(POLE, POLE_AT), p, false)
+  const body = f.fallen.get(7), told = f.told, foot = f.foot(body)[1]
+  const list = words([POLE, POLE_AT, 74])
+  list[7] += 5
+  f.hear('0_0', list)
+  assert.equal([...f.things].length, 1)
+  assert.deepEqual([body.thing.high, body.thing.top], [74, 101.5])
+  assert.ok(Math.abs(f.foot(body)[1] - foot - 0.5) < 1e-9, 'its foot stays at the guess')
+  assert.notEqual(f.told, told, 'its line is not tied again')
+})
+
+test('its sparks are thrown when they were due, however long a frame is', () => {
+  const pops = (dt) => {
+    const f = createFurniture(), seen = new Map()
+    f.felled(felled(LAMP, LAMP_AT), bodyAt(LAMP_AT), true)
+    for (let t = 0; t < 4.5; t += dt) { world(f, { kind: () => 0 })(dt); for (const q of f.pops) seen.set(q.seed, q.born) }
+    return [...seen.values()]
+  }
+  const fine = pops(1 / 240)
+  for (const dt of [1 / 60, 1 / 15, 1 / 4]) {
+    const rough = pops(dt)
+    assert.equal(rough.length, fine.length)
+    for (let i = 0; i < fine.length; i++) assert.ok(Math.abs(rough[i] - fine[i]) < 1e-9, `at ${1 / dt} frames a second one is thrown ${(rough[i] - fine[i]).toFixed(3)} s late`)
+  }
+})
+
 const SPAN = [1200, 190, 2000, 1500, 190, 2000, 8, 0.2]
 const length = (s) => { const gap = Math.hypot(s[0] - s[3], s[1] - s[4], s[2] - s[5]); return gap + (8 * s[6] ** 2) / (3 * gap) }
 
@@ -120,7 +199,8 @@ test('a line goes down with its pole, and is never longer than it was', () => {
     assert.deepEqual(out.slice(8), other, 'a line nowhere near moved')
     assert.ok(out.every(Number.isFinite))
     assert.ok(length(out) < length(SPAN) * 1.06, `${way > 0 ? 'towards' : 'away'} ${turn}°: ${length(out).toFixed(0)} cells of a line ${length(SPAN).toFixed(0)} long`)
-    assert.ok(out[1] >= 101 && (out[1] + out[4]) / 2 - out[6] > 100, `${turn}°: it hangs under the road`)
+    const lowest = Math.min(...Array.from({ length: 65 }, (_, k) => { const t = k / 64; return out[1] + (out[4] - out[1]) * t - 4 * out[6] * t * (1 - t) }))
+    assert.ok(lowest > 101, `${turn}°: it hangs ${(101 - lowest).toFixed(1)} cells under the road`)
     assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
     if (turn === 90) assert.ok(out[1] < 106, `its end is ${out[1] - 101} cells up with the pole flat`)
   }
@@ -258,4 +338,20 @@ test('the posts near the eye are named once, and one in a square that has not co
   assert.equal(loads, 1, `${loads} loads while it stood still`)
   names.step(1500, 1400); await settle()
   assert.deepEqual([...f.things].map((t) => t.blades?.length), [2, 0])
+})
+
+const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+
+test('what draws the fallen has room for as many as the solver keeps', () => {
+  const kept = [...source('core/src/bodies/knock.rs').matchAll(/Tier::\w+ => (\d+),/g)].map((m) => Number(m[1]))
+  const room = Number(/const FALLEN = (\d+)/.exec(source('page/street-furniture-view.ts'))[1])
+  assert.equal(kept.length, 3)
+  assert.ok(Math.max(...kept) <= room, `${Math.max(...kept)} kept, ${room} drawn`)
+})
+
+test('wherever the page lets go of every body, it lets go of what lies in the street', () => {
+  const dir = new URL('../page/main/', import.meta.url), places = readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => [f, source(`page/main/${f}`)])
+  const all = places.flatMap(([f, text]) => [...text.matchAll(/\bmoving\.clear\(\)/g)].map((m) => [f, text.slice(m.index, m.index + 60)]))
+  assert.ok(all.length >= 4)
+  for (const [f, after] of all) assert.match(after, /furniture\.(clear|bodiless)\(\)/, `${f} leaves the bodies' ghosts`)
 })

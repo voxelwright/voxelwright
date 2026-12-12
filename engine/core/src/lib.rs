@@ -926,6 +926,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         return;
     }
     let mut pruned = false;
+    let mut back = Vec::new();
     for at in 0..len {
         if managed(&b.ground, at) {
             continue;
@@ -953,12 +954,14 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         if let Some((lo, hi)) = b.ground.clear_edit(at) {
             b.wake_in_cells(lo, hi, 2);
             i.nav.mark_dirty_box(lo, hi);
+            back.push((lo, hi));
         }
     }
     if pruned {
         b.ground.compact_edits();
         i.nav.seen_edits = b.ground.edits.len();
         b.invalidate_joint_world_anchors();
+        b.given_back.extend(back);
     }
     i.last_pruned_edit_gen = b.ground.edit_gen;
 }
@@ -1700,6 +1703,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
         };
         i.nav.sync_edits(&b.ground);
         let mut pruned = false;
+        let mut back = Vec::new();
         for at in 0..b.ground.edits.len() {
             if !b.ground.edit_is_transient(at) {
                 continue;
@@ -1714,6 +1718,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             if matches && let Some((lo, hi)) = b.ground.clear_edit(at) {
                 b.wake_in_cells(lo, hi, 2);
                 i.nav.mark_dirty_box(lo, hi);
+                back.push((lo, hi));
                 pruned = true;
             }
         }
@@ -1721,6 +1726,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             b.ground.compact_edits();
             i.nav.seen_edits = b.ground.edits.len();
             b.invalidate_joint_world_anchors();
+            b.given_back.extend(back);
         }
         reclaim_edits_scratch(&mut i.edits);
     });
@@ -7164,6 +7170,7 @@ mod tests {
         assert_eq!(world_kind(36, y, 32), 8);
         INSTANCE.with_borrow_mut(|i| {
             assert_eq!(i.bodies.as_ref().unwrap().ground.own(), 513);
+            assert_eq!(i.bodies.as_ref().unwrap().given_back.len(), 2, "the solver hears where cells are back");
             i.page_retires_edits = false;
         });
         world_forget();

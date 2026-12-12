@@ -14,6 +14,8 @@ import type { Blade } from './street-names.ts'
 /** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number). */
 const INSTANCE_FLOATS = 20
 const MOST = 2048
+/** Room kept among them for what lies about (the solver keeps 48, core/src/bodies/knock.rs `lie_about`), each with two streets' names. */
+const FALLEN = 64
 const UNIFORM_FLOATS = 48
 /** Near shapes to here, then far ones; gone past the last (cells). */
 const NEAR_TO = 420, NEAR_PHONE = 220
@@ -407,7 +409,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     }
     const order = (s: { shape: Shape; far: boolean }) => SHAPES.indexOf(s.shape) * 2 + (s.far ? 1 : 0)
     standing.sort((a, b) => order(a) - order(b))
-    if (standing.length > MOST - 64) standing.length = MOST - 64
+    if (standing.length > MOST - FALLEN * 3) standing.length = MOST - FALLEN * 3
     // The names near enough to read, the nearest first, and those of signs that lie about.
     const read: Blade[] = []
     for (const f of from.fallen.values()) if (f.thing.blades) read.push(...f.thing.blades)
@@ -443,7 +445,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
       const relist = listed !== from.revision || moved
       if (relist) list(eye)
       const fallen: Fallen[] = []
-      for (const f of from.fallen.values()) if (f.piece.cell && Math.hypot(f.piece.pos[0] - eye[0], f.piece.pos[2] - eye[2]) < reach && fallen.length < 64) fallen.push(f)
+      for (const f of from.fallen.values()) if (f.piece.cell && Math.hypot(f.piece.pos[0] - eye[0], f.piece.pos[2] - eye[2]) < reach && fallen.length < FALLEN) fallen.push(f)
       const glow = light.lit
       if (relist || glow !== glowWas) {
         for (let i = 0; i < standing.length; i++) {
@@ -476,7 +478,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
         draws.push({ first, count, from: i, n: 1 })
         i++
         // The streets' names go with their post: `rot` is the body's own turn, from how it stood.
-        for (let k = 0; k < (f.thing.blades?.length ?? 0) && i < MOST; k++) {
+        for (let k = 0; k < Math.min(2, f.thing.blades?.length ?? 0); k++) {
           const un = [0, -f.thing.turnY, 0, f.thing.turnW], q = alongStreet(f.thing.blades![k]), up = [0, BLADES_AT[k], 0], lift = (p: readonly number[], r: readonly number[]) => { const o = rotate(r, up); return [p[0] + o[0], p[1] + o[1], p[2] + o[2]] }
           const rot = times(times(turn, un), q), rotWas = seen ? times(times(f.was.rot, un), q) : rot
           writeBlade(i, f.thing, k, lift(foot, turn), rot, seen ? lift(f.was.pos, f.was.rot) : lift(foot, turn), rotWas, true)

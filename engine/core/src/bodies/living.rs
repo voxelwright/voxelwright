@@ -3200,7 +3200,7 @@ impl Bodies {
                 | if fig_b { 16 } else { 0 };
             // A sign that was knocked down bounces on the bonnet: told as the wall that would have cost the car as much, as
             // the blow that felled it was (knock.rs), and not as a crash at that speed.
-            let told = if b != NONE && flags & 24 == 0 && (body.felled && flags & 2 != 0 || self.list[b].felled && flags & 1 != 0) {
+            let told = if b != NONE && flags & 24 == 0 && (body.felled.is_some() && flags & 2 != 0 || self.list[b].felled.is_some() && flags & 1 != 0) {
                 let (one, two) = (body.inv_mass, self.list[b].inv_mass);
                 closing_speed * (one.min(two) / (one + two)).sqrt()
             } else {

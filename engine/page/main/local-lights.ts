@@ -136,8 +136,7 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
   /** The lamps that stand and where their glass is (#1450); the tiles' own list until the makers have told any. */
   const lampsNear = (x: number, z: number, radius: number) => {
-    const told = FURNITURE_ON ? furniture.lamps(x, z, radius) : []
-    return told.length ? told : streetLamps(x, z, radius)
+    return FURNITURE_ON && furniture.known ? furniture.lamps(x, z, radius) : streetLamps(x, z, radius)
   }
 
   // How far one is in a room (#163), for the daylight a room is lit by (march.ts shade): something over one's head within

@@ -806,6 +806,8 @@ export class World {
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
   /** The street lamps, stop signs and poles of tiles the makers came to (#1450, street-furniture.ts). */
   onFurniture?: (tiles: NonNullable<Answer['furniture']>) => void
+  /** The page let go of a tile's things: whichever maker comes to it next lists them again. */
+  forgetFurniture(tile: string): void { for (const { worker } of this.workers) worker.postMessage({ furnitureForgotten: tile }) }
   /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
   private lackingCols = new Map<number, { level: number; sx: number; sz: number }>()
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
