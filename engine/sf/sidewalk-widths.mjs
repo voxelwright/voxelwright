@@ -53,7 +53,7 @@ export function widthAt(a, b, roads) {
   if (length < 120) return 0 // quarter-cells, skip short corner facets
   const nx = -dz / length, nz = dx / length
   const mx = (a[0] + b[0]) / 8, mz = (a[1] + b[1]) / 8
-  let nearest = 185, match
+  let nearest = 185, match, opposite = false
   for (const [x, z, ex, ez, block] of roads) {
     const u = ex - x, v = ez - z, l2 = u * u + v * v
     if (!l2 || (u * nx + v * nz) ** 2 > 0.06 * l2) continue
@@ -61,11 +61,14 @@ export function widthAt(a, b, roads) {
     const over = Math.max(0, -t, t - 1)
     if (over * over * l2 > 30 * 30) continue
     const across = (mx - x - t * u) * nx + (mz - z - t * v) * nz
+    // A second parallel carriageway behind the curb makes this
+    // ambiguous. In particular, "Both" must not pave the median.
+    if (across <= -20 && across >= -185) opposite = true
     if (across < 20 || across >= nearest) continue
     nearest = across
     match = block
   }
-  if (!match) return 0
+  if (opposite || !match) return 0
   const [, feet, side] = match
   if (side) {
     const angle = (side - 1) * Math.PI / 4

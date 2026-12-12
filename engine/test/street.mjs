@@ -169,6 +169,22 @@ if (parts.includes('marks')) {
   }
   check(!blocked && !bank, 'walk around the park stays clear at walking height and follows the street (' + blocked + ' blocked samples, ' + bank + ' steep sections)')
   check(walls >= 650, 'a retaining wall holds the bank behind the walking route (' + walls + ' of 700 samples)')
+  // In the corner photograph there is a planted bed behind the
+  // coping on both streets. Look just above the wall, below the crowns.
+  const green = [true, false].map(hyde => {
+    let covered = 0
+    for (let s = 55; s < 105; s++) {
+      const at = d => hyde ? park(d, s) : park(s, d)
+      const street = walk.ground_at(...at(-8))
+      if ([53, 58, 63, 68, 73, 78, 83, 88, 93].some(d => {
+        const [x, z] = at(d)
+        for (let h = 15; h <= 39; h += 3) if ((walk.world_kind(x, street + h, z) & 15) === 13) return true
+        return false
+      })) covered++
+    }
+    return covered
+  })
+  check(green.every(n => n > 25), 'planting shows above most of both wall returns (' + green.join(', ') + ' of 50)')
   // Drive the same figure as the game. No jumps, teleport or terrain
   // snaps. In the original tile it stopped just after turning onto Lombard.
   const start = park(17, 775), bend = park(17, 17), end = park(1235, 17)

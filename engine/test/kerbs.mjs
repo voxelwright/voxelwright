@@ -79,6 +79,9 @@ test('actual sidewalk width is sided and ignores planning targets, gaps and corr
   assert.equal(widthAt(...lower, [[50, 0, 50, 300, blocks[5]]]), 0)
   assert.equal(widthAt(...lower, [[0, 90, 100, 90, blocks[5]]]), 0)
   assert.equal(widthAt(...lower, [street, [0, 25, 100, 25, undefined]]), 0)
+  const divided = [[0, 0, 100, 0, blocks[5]], [100, 130, 0, 130, blocks[5]]]
+  assert.equal(widthAt(...lower, divided), 0, 'median between carriageways')
+  assert.equal(widthAt(...upper, divided), 46, 'outer sidewalk')
 })
 
 test('the city lists 15 feet for both park frontages and leaves legacy kerb vertices intact', () => {

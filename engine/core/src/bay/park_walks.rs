@@ -114,7 +114,7 @@ pub(super) fn fit(p: &mut Pack) {
             let x = (p.tx0 + i * p.tstep).saturating_add(p.tstep / 2);
             let (u, v) = axes(x, z);
             let d = u.min(v);
-            if d < 0.0 || d >= WALL + 65.0 || u >= 1270.0 || v >= 810.0 {
+            if d < 0.0 || d >= WALL + 102.0 || u >= 1270.0 || v >= 810.0 {
                 continue;
             }
             let k = (j * p.tw + i) as usize;
@@ -133,9 +133,17 @@ pub(super) fn fit(p: &mut Pack) {
                 // follow the corrected slope in broad, irregular drifts.
                 let ground = p.ground(x, z);
                 let patch = hash(x >> 5, z >> 5, 1430);
-                let edge = WALL + 31.0 + (patch % 34) as f32;
-                if d < edge && (c & CANOPY == 0 || i32::from(p.top[k]) < ground + 28) {
-                    let height = 12 + (patch % 10) as i32 + (hash(x >> 3, z >> 3, 1) % 4) as i32;
+                let edge = WALL + 45.0 + (patch % 57) as f32;
+                // The top raster stores only one layer. Keep the trunks
+                // and interior crowns, but use the low planting visible
+                // at the very front of the bed below overhanging leaves.
+                let front = d < WALL + 19.0
+                    && !p
+                        .trunks
+                        .iter()
+                        .any(|tr| tr[0].abs_diff(x) <= 6 && tr[1].abs_diff(z) <= 6);
+                if d < edge && (front || c & CANOPY == 0 || i32::from(p.top[k]) < ground + 28) {
+                    let height = 17 + (patch % 6) as i32 + (hash(x >> 3, z >> 3, 1) % 3) as i32;
                     p.class[k] = GRASS_HERE | CANOPY;
                     p.top[k] = (ground + height) as i16;
                     p.tint[k] = colour(6 + (patch % 3) as u8, 5 + (patch % 2) as u8);
@@ -170,7 +178,13 @@ pub(super) fn fit(p: &mut Pack) {
                 && z.min(ez) <= p.gz0 + wide + 4
                 && z.max(ez) >= p.gz0 - 4
             {
-                for (dy, radius, shade) in [(11, 23, 6), (8, 20, 7), (4, 20, 7), (0, 20, 8)] {
+                let face = colour(3, 8);
+                for (dy, radius, tint) in [
+                    (12, 23, grey(5)),
+                    (9, 20, face),
+                    (5, 20, face),
+                    (1, 20, face),
+                ] {
                     p.fixtures.push([
                         x,
                         y + dy,
@@ -179,7 +193,7 @@ pub(super) fn fit(p: &mut Pack) {
                         ey + dy,
                         ez,
                         radius,
-                        kind(CONCRETE, grey(shade)) as i32,
+                        kind(CONCRETE, tint) as i32,
                     ]);
                 }
             }
