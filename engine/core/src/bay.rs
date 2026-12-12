@@ -11056,9 +11056,6 @@ pub struct EditBoundary {
     // Explicit air can suppress an otherwise invisible, still-pending cap.
     // Authored fine strokes own their cells even if their kind did not change.
     authored: Vec<u64>,
-    // Only explicit L0 fine strokes spanning a seam need subcells on the
-    // other side. Coarse destruction and intact terrain never allocate any.
-    fine_edges: std::collections::BTreeMap<(i64, usize), Box<[Kind; 512]>>,
     // A raised surface occupies air in the coarse pass. Keep only the
     // parameters needed to test surviving slabs without allocating them.
     blasts: Vec<([i64; 3], i64, u32)>,
@@ -11066,7 +11063,7 @@ pub struct EditBoundary {
 
 impl EditBoundary {
     pub const fn new() -> Self {
-        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), fine_edges: std::collections::BTreeMap::new(), blasts: Vec::new() }
+        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), blasts: Vec::new() }
     }
 
     fn owns(&self, i: usize) -> bool {
@@ -11108,25 +11105,29 @@ impl EditBoundary {
         self.above.get(cz * SIDE + cx).is_some_and(|&v| v != 0 && v != FINE)
     }
 
-    // No edit may set the FINE flag, so FINE alone denotes an untouched
-    // neighbour whose kind still comes from the original column.
+    // The bare FINE flag denotes an untouched neighbour. Only the owner of
+    // a committed stroke can supply a mixed (material | FINE) cell.
+    pub fn committed_neighbour(&mut self, x: usize, y: i64, z: usize, kind: Kind) {
+        self.write_plane(x, x + 1, y, z, kind);
+    }
+
     fn write(&mut self, x0: usize, x1: usize, y: i64, z: usize, kind: Kind, stroke: bool) {
-        let kind = crate::scratch::plain(kind);
+        if (0..SIDE as i64).contains(&y) {
+            self.claim(at(x0, y as usize, z), x1 - x0, stroke || crate::scratch::plain(kind) == 0);
+        } else {
+            self.write_plane(x0, x1, y, z, crate::scratch::plain(kind));
+        }
+    }
+
+    fn write_plane(&mut self, x0: usize, x1: usize, y: i64, z: usize, kind: Kind) {
         let plane = match y {
             -2 => &mut self.deeper,
             -1 => &mut self.below,
             y if y == SIDE as i64 => &mut self.above,
-            y if (0..SIDE as i64).contains(&y) => {
-                self.claim(at(x0, y as usize, z), x1 - x0, stroke || kind == 0);
-                return;
-            }
             _ => return,
         };
         if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
         plane[z * SIDE + x0..z * SIDE + x1].fill(kind);
-        if !self.fine_edges.is_empty() {
-            for x in x0..x1 { self.fine_edges.remove(&(y, z * SIDE + x)); }
-        }
     }
 
     pub fn boxes(&mut self, s: &mut Scratch, boxes: &[crate::scratch::BoxRun]) {
@@ -11203,7 +11204,6 @@ impl EditBoundary {
                         }
                         if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
                         plane[i] = crate::scratch::plain(kind);
-                        self.fine_edges.remove(&(y, i));
                     }
                 }
             }
@@ -11648,67 +11648,13 @@ pub fn make_base(s: &mut Scratch) {
 }
 
 impl EditBoundary {
-    // Retain partially written neighbours until a later stroke completes
-    // or repairs them. Only the three planes touching the grade matter.
-    fn fine_neighbours(&mut self, low: [i32; 3], runs: &[Run], shift: u32) -> bool {
-        let [x, y, z] = low.map(i64::from);
-        let per = 1i64 << shift;
-        let wide = 8 >> shift;
-        let mut changed = [0u64; SIDE * 3];
-        let mut touched = false;
-        for r in runs {
-            let ly = (r.y as i64 >> shift) - y;
-            let (layer, plane) = match ly {
-                -2 => (0, &mut self.deeper),
-                -1 => (1, &mut self.below),
-                n if n == SIDE as i64 => (2, &mut self.above),
-                _ => continue,
-            };
-            let cz = (r.z as i64 >> shift) - z;
-            if !(0..SIDE as i64).contains(&cz) { continue; }
-            let x0 = (r.x0 as i64 - x * per).max(0);
-            let x1 = (r.x1 as i64 - x * per).min(SIDE as i64 * per);
-            if x0 >= x1 { continue; }
-            if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
-            for cx in (x0 >> shift)..=((x1 - 1) >> shift) {
-                let i = cz as usize * SIDE + cx as usize;
-                let b = self.fine_edges.entry((ly, i)).or_insert_with(|| {
-                    let was = if plane[i] != FINE { plane[i] } else {
-                        PACKS.with_borrow(|packs| SECTOR_COLS.with_borrow(|cache| {
-                            Self::original_neighbour(&cache.cols[i], packs, (x + cx) as i32, (y + ly) as i32, (z + cz) as i32, 1)
-                        }))
-                    };
-                    Box::new([was; 512])
-                });
-                let from = (x0 - cx * per).max(0) as usize * wide;
-                let to = (x1 - cx * per).min(per) as usize * wide;
-                let offset = |v: i32| (v as i64 & (per - 1)) as usize * wide;
-                crate::scratch::paint_fine_row(b, from, to, offset(r.y), offset(r.z), wide, crate::scratch::plain(r.kind));
-                changed[layer * SIDE + cz as usize] |= 1 << cx;
-                touched = true;
-            }
-        }
-        if !touched { return false; }
-        let mut counts = Vec::new();
-        for (layer, (ly, plane)) in [(-2, &mut self.deeper), (-1, &mut self.below), (SIDE as i64, &mut self.above)].into_iter().enumerate() {
-            for cz in 0..SIDE {
-                let mut bits = changed[layer * SIDE + cz];
-                while bits != 0 {
-                    let i = cz * SIDE + bits.trailing_zeros() as usize;
-                    bits &= bits - 1;
-                    let key = (ly, i);
-                    plane[i] = crate::scratch::fine_kind(&self.fine_edges[&key], &mut counts);
-                    if plane[i] & FINE == 0 { self.fine_edges.remove(&key); }
-                }
-            }
-        }
-        true
-    }
-
     /// A fine stroke cuts into the current surface. Grade only its columns,
     /// then undo every provisional layer the stroke did not take ownership
     /// of. The next edit and the final grade both see the new live support.
-    pub fn fine_stroke(&mut self, s: &mut Scratch, runs: &[Run], shift: u32) -> bool {
+    pub fn fine_stroke(
+        &mut self, s: &mut Scratch, runs: &[Run], shift: u32,
+        mut committed: impl FnMut(usize, i64, usize, Kind),
+    ) -> bool {
         debug_assert_eq!(s.lod, 0);
         if !(2..=3).contains(&shift) {
             s.fine_runs(runs, shift);
@@ -11726,8 +11672,7 @@ impl EditBoundary {
             let hi = (((r.x1 as i64 - 1) >> shift) + 1 - x).min(SIDE as i64);
             if lo < hi { columns[lz as usize] |= (u64::MAX >> (SIDE as i64 - (hi - lo))) << lo; }
         }
-        let changed_edge = self.fine_neighbours(s.low, runs, shift);
-        if columns.iter().all(|&row| row == 0) { return changed_edge; }
+        if columns.iter().all(|&row| row == 0) { return false; }
 
         // Save the original kind, never a recyclable fine-block slot.
         // An existing authored block is already excluded from grading.
@@ -11739,7 +11684,10 @@ impl EditBoundary {
         let mut base = Vec::with_capacity(count * SIDE);
         base.extend(cells().map(|i| s.cells[i]));
         grade_columns(s, Some(self), Some(&columns));
-        s.fine_runs_with(runs, shift, |cx, _, cy, cz, _| self.claim(at(cx, cy as usize, cz), 1, true));
+        s.fine_runs_with(runs, shift, |cx, _, cy, cz, kind| {
+            self.claim(at(cx, cy as usize, cz), 1, true);
+            if cy == 0 || cy >= SIDE as i64 - 2 { committed(cx, y + cy, cz, kind); }
+        });
         for (i, was) in cells().zip(base) {
             if !self.owns(i) && was & FINE == 0 { s.cells[i] = was; }
         }
@@ -13959,6 +13907,50 @@ mod tests {
             assert_ne!(intact & FINE, 0);
             assert_ne!(replay_road(0, [137, 127, z], &blast), 0);
             assert_eq!(replay_road(0, cap, &blast), if hit { 0 } else { intact });
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_only_committed_neighbour_strokes_change_a_seam() {
+        sloped_road();
+        let support = [137, 127, 20];
+        let cap = [137, 128, 20];
+        let asphalt = replay_road_block(0, support, &[]);
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        let wood = kind(crate::kinds::WOOD, OWN) as i32;
+        // The first stroke reaches 20,480 cells. The second reaches only
+        // 2,048 but each mixed 8³ block costs 273 words. Either limit must
+        // reject the whole stroke, including the last rows at the seam.
+        for (shift, layers, width) in [(2, 5, 64), (3, 1, 32)] {
+            let n = 1 << shift;
+            let mut words = vec![shift + 1, layers * 64 + n * n];
+            for y in 64..64 + layers {
+                for z in 0..64 { words.extend([128 * n, (128 + width) * n, y * n, z * n, wood]); }
+            }
+            let cut = words.len();
+            for y in 127 * n..128 * n {
+                for z in 20 * n..21 * n { words.extend([137 * n, 138 * n, y, z, 0]); }
+            }
+            assert_eq!(replay_road_block(0, support, &words), asphalt, "owner accepted shift {shift}");
+            assert_eq!(replay_road_block(0, cap, &words), intact, "refused stroke changed the cap at shift {shift}");
+            if shift == 3 {
+                // Each half fits alone. In order, the first half has already
+                // spent the words needed by the stroke reaching the seam.
+                let split = 2 + 32 * 5;
+                let first = [vec![4, 32], words[2..split].to_vec()].concat();
+                let last = [vec![4, 32 + n * n], words[split..].to_vec()].concat();
+                assert_eq!(replay_road_block(0, cap, &last), (0, None));
+                let both = [first, last].concat();
+                assert_ne!(replay_road(0, [128, 64, 0], &both) & FINE, 0);
+                assert_eq!(replay_road_block(0, support, &both), asphalt);
+                assert_eq!(replay_road_block(0, cap, &both), intact);
+            }
+            let accepted = [vec![shift + 1, n * n], words[cut..].to_vec()].concat();
+            words.extend(accepted);
+            assert_eq!(replay_road_block(0, support, &words), (0, None));
+            assert_eq!(replay_road_block(0, cap, &words), (0, None));
         }
         clear();
     }

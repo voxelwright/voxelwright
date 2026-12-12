@@ -1214,6 +1214,27 @@ export class World {
     return this.options.surveyedWalls && this.options.bricks && (lod === 0 || lod === 1) ? 1 << lod : 0
   }
 
+  private columnEdits(reach: readonly Edit[], x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, lod: number, pad: number) {
+    let low = y0 - 2 * pad, high = y1 + pad
+    // At L0 a stroke on a shared plane is subject to the entire owning
+    // sector's budget. Include its earlier edits and the same coarse margins.
+    if (pad === 1) for (const { words, box } of reach) {
+      if (words[0] !== 3 && words[0] !== 4) continue
+      if (box[0] >= x1 || box[3] <= x0 || box[2] >= z1 || box[5] <= z0) continue
+      if (box[1] < y0 && box[4] > y0 - 2) low = y0 - SIDE - 2
+      if (box[1] < y1 + 1 && box[4] > y1) high = y1 + SIDE + 1
+    }
+    const result = streamForColumn(reach, x0, x1, low, high, z0, z1, lod)
+    const { heights } = result
+    // Heights select which sectors the worker visits. Leave the
+    // actual edit words untouched so a 10 cm cut stays 10 cm deep.
+    if (pad) for (let j = 0; j < heights.length; j += 2) {
+      heights[j] = Math.max(-2147483648, heights[j] - pad)
+      heights[j + 1] = Math.min(2147483647, heights[j + 1] + 2 * pad)
+    }
+    return result
+  }
+
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean, retired = false) {
     // The edit's box is in the world's cells, a sector's in the finest (#397).
@@ -1881,13 +1902,7 @@ export class World {
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
         const c0 = timed ? performance.now() : 0
         const pad = this.surfaceReach(ask.level)
-        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0 - 2 * pad, colY1 + pad, colZ0, colZ1, lod)
-        // Heights select which sectors the worker visits. Leave the
-        // actual edit words untouched so a 10 cm cut stays 10 cm deep.
-        if (pad) for (let j = 0; j < heights.length; j += 2) {
-          heights[j] = Math.max(-2147483648, heights[j] - pad)
-          heights[j + 1] = Math.min(2147483647, heights[j + 1] + 2 * pad)
-        }
+        const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
         if (timed) this.sentReachMs += performance.now() - c0
         w.busy++
         const askId = this.nextId++

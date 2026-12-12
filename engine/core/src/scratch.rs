@@ -222,7 +222,7 @@ pub const fn plain(kind: Kind) -> Kind {
 
 /// Both the sector and the adjacent grade guard use the same 8³ block.
 #[inline]
-pub(crate) fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
+fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
     for dy in 0..wide {
         for dz in 0..wide {
             let line = 8 * (lz + dz) + 64 * (ly + dy);
@@ -231,7 +231,7 @@ pub(crate) fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: us
     }
 }
 
-pub(crate) fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
+fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
     use crate::kinds::FINE;
     counts.clear();
     for &k in b.iter().filter(|&&k| k != 0) {
@@ -897,6 +897,13 @@ impl Scratch {
         let (first, last) = (runs.partition_point(|r| (r.y as i64) < low[1]), runs.partition_point(|r| (r.y as i64) < low[1] + side));
         // Rows that are not in order may give a first past the last: then all are looked at.
         let rows = if first <= last { &runs[first..last] } else { runs };
+        self.run_slice(rows);
+    }
+
+    // A streamed chunk can include unsorted support and headroom rows.
+    pub(crate) fn run_slice(&mut self, rows: &[Run]) {
+        let side = SIDE as i64;
+        let low = self.low.map(i64::from);
         for r in rows {
             let (y, z) = (r.y as i64 - low[1], r.z as i64 - low[2]);
             if y < 0 || y >= side || z < 0 || z >= side {

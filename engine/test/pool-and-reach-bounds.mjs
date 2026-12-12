@@ -6,7 +6,7 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
-import { ball, boxes, clusterBoxes, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { ball, boxes, clusterBoxes, fineRows, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, retireCoreEdits, wasmView, writeCoreEdits } from '../page/wasm.ts'
 
@@ -1060,6 +1060,23 @@ await check('#544i: mover.ts phone { bay } bounds L0 request to <= 4 tiles (neve
     `superseded intermediate { bay } (5_1) must be coalesced away (all=${JSON.stringify(res.allL0)})`)
   assert.ok(res.allL0.some((k) => k.startsWith('9_')),
     `final { bay } (9_1) must survive { forget: true } and run once batch 1 completes (all=${JSON.stringify(res.allL0)})`)
+})
+
+await check('#1418: a seam stroke carries its owner’s budget history only on the affected side', async () => {
+  await withMockWorld({}, async ({ world }) => {
+    const stroke = (y, grain) => fineRows(Int32Array.of(0, grain, y * grain, 0, 0), [0, y, 0, 1, y + 1, 1], grain)
+    const prior = (y) => rows([0, 1, y, 0, 7], [0, y, 0, 1, y + 1, 1])
+    const below = [prior(70), stroke(90, 8)]
+    const above = [prior(202), stroke(220, 4)]
+    const send = (edit, pad = 1) => world.columnEdits([...below, ...above, edit], 0, 64, 128, 192, 0, 64, pad === 2 ? 1 : 0, pad).words
+    for (const y of [126, 127, 192]) {
+      const edit = stroke(y, y === 127 ? 4 : 8)
+      assert.deepEqual(send(edit), stream([...(y === 192 ? above : below), edit]))
+      assert.deepEqual(send(edit, 2), edit.words)
+      assert.equal(send(edit, 0).length, 0)
+    }
+    for (const edit of [prior(127), stroke(128, 4), stroke(191, 8)]) assert.deepEqual(send(edit), edit.words)
+  })
 })
 
 // ── 14. #544j: streamForColumn & splitWideRemovals bound worker edit transfers bit-exact with core.wasm ─
