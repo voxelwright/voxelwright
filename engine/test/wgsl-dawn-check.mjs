@@ -126,6 +126,12 @@ try {
         }
         x += 200
       }
+      // High-condition asphalt still shows both paths. On a green
+      // lane rubber should be concentrated under the tyre, not at the edges.
+      for (let j = 0; j < 30; j++) {
+        probe('bike centre ' + j, at.green + 2 + j * 1.8, 0, { across: 0.2 })
+        probe('bike edge ' + j, at.green + 2 + j * 1.8, -6, { across: 0.2 })
+      }
       // A continuous stripe painted over the edge of a green cycle lane.
       seg(at.green + 20, 8, at.green + 50, 8, style(S.whiteLine))
       probe('boundary', at.green + 30, 8)
@@ -334,6 +340,8 @@ try {
         must(mean(`worn ${part}`, (r) => r.water) > 0.5 && mean(`worn ${part}`, (r) => r.gloss) > 0.25, `a worn lane's ${part} neither polishes nor holds water`)
       }
       const depth = (n) => 1 - mean(`${n} rut`, (r) => r.lum) / mean(`${n} crown`, (r) => r.lum)
+      must(depth('sound') > 0.08, 'even new asphalt needs distinct wheel paths')
+      must(mean('bike centre', r => r.lum) < 0.94 * mean('bike edge', r => r.lum), 'green lane wear does not follow the tyre')
       must(depth('worn') > 1.5 * depth('sound') && mean('sound crown', (r) => r.lum) < mean('worn crown', (r) => r.lum), 'condition does not age a lane')
       let damaged = 0, consecutive = 0, longest = 0
       for (let metre = 0; metre < 80; metre++) {

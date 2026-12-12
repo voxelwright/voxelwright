@@ -16,11 +16,14 @@
 //        graphs (~/.village/engine/bay): local only.
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
+import { grid, STYLES } from '../page/marks.ts'
+import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
+import { installMarks } from '../page/wasm.ts'
 
-const dist = join(here, arg('dist', 'dist-sf'))
+const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!has('no-build') && arg('parts', 'cars,marks,shots').split(',').some((p) => p === 'marks' || p === 'shots')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
   if (built.status !== 0) { console.error(built.stdout + built.stderr); process.exit(1) }
@@ -29,7 +32,7 @@ if (!has('no-build') && arg('parts', 'cars,marks,shots').split(',').some((p) => 
 const parts = arg('parts', 'cars,marks,shots').split(',')
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
-const relativeDist = () => dist.startsWith(here) ? dist.slice(here.length).replace(/^\//, '') : dist
+const relativeDist = () => relative(here, dist)
 const run = (args, opts = {}) => spawnSync(process.execPath, args, { cwd: here, encoding: 'utf8', maxBuffer: 1 << 28, ...opts })
 
 /** A look's cells as runs (sf/cars.mjs `runsOf`): how many of each palette entry. */
@@ -91,6 +94,33 @@ if (parts.includes('marks')) {
   const covered = (sq) => { const [e, n] = sq.split('_').map(Number), x = Math.round((e * 1000 - 500000) * 10) + 5000, z = Math.round((4250000 - n * 1000) * 10) - 5000; return covers.some((c) => x >= c[0] && z >= c[1] && x < c[2] && z < c[3]) }
   const bare = squares.filter((r) => !covered(r.square)).map((r) => r.place)
   check(!bare.length && nc >= 150, `${nc} squares covered, the panel's ${squares.length} places among them${bare.length ? ` but for ${bare.join(', ')}` : ''}`)
+  // Read the actual release and exercise both consumers. A city can have
+  // plenty of paint while only one neighbourhood has any road relief.
+  const coreModule = new WebAssembly.Module(readFileSync(join(dist, 'page/core.wasm')))
+  const page = new WebAssembly.Instance(coreModule, {}).exports
+  const mover = new WebAssembly.Instance(coreModule, {}).exports
+  check(installMarks(mover, new Uint8Array(w.buffer)), 'the mover accepts the complete city graph')
+  let local
+  grid(w.buffer, profiles => { local = profiles })
+  const missing = []
+  for (const { place, square } of squares) {
+    const [e, n] = square.split('_').map(Number)
+    const x = Math.round((e * 1000 - 500000) * 10), z = Math.round((4250000 - n * 1000) * 10)
+    const inside = ([a, b]) => a >= x && a < x + 10000 && b < z && b >= z - 10000
+    const patch = segs.find(s => (s[4] & 15) === STYLES.repair && inside(s))
+    const lane = segs.find(s => (s[4] & 15) === STYLES.laneWear && inside(s))
+    const cover = segs.find(s => (s[4] & 15) === STYLES.iron && inside(s))
+    if (!patch || !lane || !cover) { missing.push(place); continue }
+    const bytes = local(patch[0], patch[1])
+    const ptr = page.bay_marks_room(bytes.length)
+    if (!ptr) { missing.push(place); continue }
+    new Uint8Array(page.memory.buffer, ptr >>> 0, bytes.length).set(bytes)
+    if (page.bay_road_finish() <= 0) { missing.push(place); continue }
+    const field = page.bay_road_field(patch[0], patch[1])
+    const knots = new Float32Array(page.memory.buffer, field >>> 0, page.bay_road_field_words())
+    if (knots[ROAD_WORDS] !== FINISH_SIDE || !knots.subarray(ROAD_WORDS + 1).some(v => v !== 0)) missing.push(place)
+  }
+  check(!missing.length, `lane wear, iron, repairs and local relief across ${squares.length} panel locations${missing.length ? ', missing ' + missing.join(', ') : ''}`)
   const count = (f) => segs.filter((s) => f(s[4] & 15, (s[4] >> 4) & 3)).length
   check(count((k) => k === 3) > 5000, `${count((k) => k === 3)} segments of centre line (the city's grid, two ways)`)
   check(count((k, c) => k === 4 && c === 1) >= 50, `${count((k, c) => k === 4 && c === 1)} segments of yellow crossing`)
@@ -100,10 +130,11 @@ if (parts.includes('marks')) {
     const n = segs.filter((s) => (s[4] & 15) === 7 && Math.hypot((s[0] + s[2]) / 2 - P[0], (s[1] + s[3]) / 2 - P[1]) < 600).length
     check(n > 0, `${n} segments of streetcar rails within 60 m of ${name}`)
   }
+  const isRail = (s) => (s[4] & 15) === STYLES.rails || (s[4] & 15) === STYLES.railsCable
   // No centre line over rails: each yellow segment, every metre, more than 1.2 m from every rail's line (a way's middle
   // clear of them was enough, and a 123 m way kept its yellow along 37 m of track).
   {
-    const rails = segs.filter((s) => (s[4] & 15) >= 6), near = new Map(), K = 200
+    const rails = segs.filter((s) => isRail(s)), near = new Map(), K = 200
     for (const r of rails) for (let gx = Math.floor(Math.min(r[0], r[2]) / K); gx <= Math.floor(Math.max(r[0], r[2]) / K); gx++) for (let gz = Math.floor(Math.min(r[1], r[3]) / K); gz <= Math.floor(Math.max(r[1], r[3]) / K); gz++) { const k = `${gx}_${gz}`; if (!near.has(k)) near.set(k, []); near.get(k).push(r) }
     const far = (p) => { let best = 1e9; for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const r of near.get(`${Math.floor(p[0] / K) + i}_${Math.floor(p[1] / K) + j}`) ?? []) { const dx = r[2] - r[0], dz = r[3] - r[1], l2 = dx * dx + dz * dz, u = l2 ? Math.max(0, Math.min(1, ((p[0] - r[0]) * dx + (p[1] - r[1]) * dz) / l2)) : 0; best = Math.min(best, Math.hypot(p[0] - r[0] - dx * u, p[1] - r[1] - dz * u)) } return best }
     let over = 0
@@ -121,7 +152,7 @@ if (parts.includes('marks')) {
   }
   // The Muni Metro under Twin Peaks: OSM's ways pass 29 m from Forest Hill's station (37.7481, -122.4590), deep under
   // the hill; drawn, they were rails on the streets over the tunnel. Read from the marks themselves.
-  const FH = [476605, 719955], overTunnel = segs.filter((s) => (s[4] & 15) >= 6 && Math.hypot((s[0] + s[2]) / 2 - FH[0], (s[1] + s[3]) / 2 - FH[1]) < 1500).length
+  const FH = [476605, 719955], overTunnel = segs.filter((s) => isRail(s) && Math.hypot((s[0] + s[2]) / 2 - FH[0], (s[1] + s[3]) / 2 - FH[1]) < 1500).length
   const apart = JSON.parse(readFileSync(join(here, 'sf/street-tags.json'), 'utf8')).apart.length
   check(overTunnel === 0 && apart > 500, `no rails within 150 m of Forest Hill's station, in the Twin Peaks tunnel (${overTunnel}; ${apart} ways in tunnels or on bridges known)`)
 }

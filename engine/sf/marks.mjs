@@ -34,6 +34,7 @@ import {
   ROAD_STYLE,
   STENCIL,
   corridorMarksOf,
+  centreLine,
   loadRoadSurfaceData,
   packStyle,
   payloadOf,
@@ -150,7 +151,7 @@ export function paintPlan(graphs, { tags = null } = {}) {
 /**
  * The marks of some squares' graphs: the squares they cover and the segments. `tags` is street-tags.json (tracks with
  * their gauge, the grid's ways and those apart from the street), `colours` crossing-colours.json, and `roadSurface`
- * optional derived road-surface data (sf/road-surface-data.json) for verified corridors (#1418).
+ * optional citywide pavement and lane records (sf/road-surface-data.json, #1420).
  */
 export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }, roadSurface = null } = {}) {
   const covers = graphs.map((g) => squareOf(g.square)), segs = [], seen = new Set()
@@ -166,15 +167,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     const shift = (p, by) => [p[0] + right[0] * by, p[1] + right[1] * by]
     // The middle once a street: from the direction whose first node is the lesser, every 5 m of it clear of rails (a
     // way 123 m long had rails along 37 m of it, and its middle was clear of them).
-    if (plan.centre && r.nodes[0] < r.nodes[1]) {
-      const n = Math.max(1, Math.ceil(l / 50)), at = (k) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
-      let from = null
-      for (let k = 0; k <= n; k++) {
-        const clear = trackNear(at(k)) > 25 && (k === n || trackNear(at(k + 0.5)) > 25)
-        if (clear && from === null) from = k
-        if ((!clear || k === n) && from !== null) { const to = clear ? k : k - 1; if (to > from) add(at(from), at(to), STYLE.yellowDouble); from = null }
-      }
-    }
+    if (plan.centre && r.nodes[0] < r.nodes[1]) centreLine(a, b, trackNear, add)
     for (let k = 1; k < plan.lanes; k++) { const off = both ? k * LANE : (k - plan.lanes / 2) * LANE; add(shift(a, off), shift(b, off), STYLE.whiteDash) }
   }
   for (const s of corridor.segs) segs.push(s)

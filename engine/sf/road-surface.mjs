@@ -1,4 +1,4 @@
-// Authentic road surface markings for verified San Francisco corridors (#1418): red transit-only lanes, Class II/IV
+// San Francisco road surface markings (#1418, #1420): red transit-only lanes, Class II/IV
 // green bike lanes and dashed bike crossings, white stop bars, pavement stencils (BUS / TAXI / ONLY / bicycle / arrows),
 // PCI-driven asphalt lane wear, condition-directed utility repair patches, and iron covers (manholes and kerb drains).
 //
@@ -268,10 +268,14 @@ export function segSegDist(ax, az, bx, bz, cx, cz, dx, dz) {
 }
 
 /** Normalize a street name so case/abbreviation aliases ("17TH ST" vs "17th Street") are treated as one street. */
-function normalizeStreetName(name) {
+export function normalizeStreetName(name) {
   return String(name ?? '')
     .trim()
     .toLowerCase()
+    .replace(/\b0(?=\d(st|nd|rd|th)\b)/g, '')
+    .replace(/\bhwy\b/g, 'highway')
+    .replace(/\brd\b/g, 'road')
+    .replace(/\bwy\b/g, 'way')
     .replace(/\bst\b\.?/g, 'street')
     .replace(/\bave?\b\.?/g, 'avenue')
     .replace(/\baly\b\.?/g, 'alley')
@@ -306,13 +310,63 @@ export function obbIntersects(ax, az, bx, bz, halfW1, cx, cz, dx, dz, halfW2) {
   return true
 }
 
-/** Check whether an oriented mark rectangle [a, b] ± halfW clears all marked crosswalk strips (±(15 + buffer)). */
-function isClearOfCrosswalks(a, b, halfW, crosswalkSegs, buffer = 1) {
-  const cwHalf = CROSSWALK_HALF + buffer
-  for (const [cx0, cz0, cx1, cz1] of crosswalkSegs) {
-    if (obbIntersects(a[0], a[1], b[0], b[1], halfW, cx0, cz0, cx1, cz1, cwHalf)) return false
+// Index crossing centre lines once. Testing every city crossing for every
+// stripe would take billions of rectangle tests. Expand by both widths.
+function crossingIndex() {
+  const bins = new Map(), size = 256
+  function visit(a, b, pad, f) {
+    const x1 = Math.floor((Math.max(a[0], b[0]) + pad) / size)
+    const z1 = Math.floor((Math.max(a[1], b[1]) + pad) / size)
+    for (let z = Math.floor((Math.min(a[1], b[1]) - pad) / size); z <= z1; z++) {
+      for (let x = Math.floor((Math.min(a[0], b[0]) - pad) / size); x <= x1; x++) {
+        if (f(x + z * 65536)) return true
+      }
+    }
+    return false
   }
-  return true
+  return {
+    add(a, b) {
+      const line = [a[0], a[1], b[0], b[1]]
+      visit(a, b, 0, key => {
+        if (!bins.has(key)) bins.set(key, [])
+        bins.get(key).push(line)
+      })
+    },
+    overlaps(a, b, halfW, buffer) {
+      const cw = CROSSWALK_HALF + buffer
+      return visit(a, b, cw + halfW, key => bins.get(key)?.some(([x, z, ex, ez]) =>
+        obbIntersects(a[0], a[1], b[0], b[1], halfW, x, z, ex, ez, cw)))
+    },
+  }
+}
+
+function isClearOfCrosswalks(a, b, halfW, index, buffer = 1) {
+  return !index.overlaps(a.map(Math.round), b.map(Math.round), halfW, buffer)
+}
+
+// On an oblique approach, setting the street axis back 1.8 m still
+// leaves the outside lane inside the crossing. Trim the affected end
+// against the actual painted rectangle instead of losing the whole block.
+// Atomic marks (words, covers, bars) always use the all-or-nothing test.
+function clearStrip(a, b, halfW, index) {
+  if (isClearOfCrosswalks(a, b, halfW, index, 0)) return [a, b]
+  const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz)
+  if (length < 10) return null
+  const at = t => [a[0] + t * dx, a[1] + t * dz]
+  const mid = at(0.5)
+  if (!isClearOfCrosswalks(at(0.45), at(0.55), halfW, index, 1)) return null
+  const end = t => {
+    if (isClearOfCrosswalks(mid, at(t), halfW, index, 0)) return at(t)
+    let good = 0.5, bad = t
+    while (Math.abs(bad - good) * length > 1) {
+      const candidate = (good + bad) * 0.5
+      if (isClearOfCrosswalks(mid, at(candidate), halfW, index, 2)) good = candidate
+      else bad = candidate
+    }
+    return at(good)
+  }
+  const start = end(0), stop = end(1)
+  return isClearOfCrosswalks(start, stop, halfW, index, 0) ? [start, stop] : null
 }
 
 /** Cardinal travel direction of a road edge aligned to `axis` ('NS' or 'EW'), or null if misaligned. */
@@ -364,102 +418,109 @@ function chainMidblockEdges(edges, stopNodes) {
   return chains
 }
 
-/**
- * Compute kerb-fitted lane geometry for one directed carriageway of a verified block.
- * Guarantees that every emitted lane, red transit strip (32 cells), and green bike lane (17 cells) fits inside the
- * measured kerb distance (with KERB_GUTTER = 2 cells) whenever kerbs are available.
- */
-export function computeLaneLayout(block, dir, rightKerb) {
+// Sample the whole centre line so a bend or partial parallel track
+// gets the same clearance on every street.
+export function centreLine(a, b, trackNear, add) {
+  const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz)
+  const n = Math.max(1, Math.ceil(l / 50)), at = (k) => [a[0] + (dx * k) / n, a[1] + (dz * k) / n]
+  let from = null
+  for (let k = 0; k <= n; k++) {
+    const clear = trackNear(at(k)) > 25 && (k === n || trackNear(at(k + 0.5)) > 25)
+    if (clear && from === null) from = k
+    if ((!clear || k === n) && from !== null) { const to = clear ? k : k - 1; if (to > from) add(at(from), at(to), ROAD_STYLE.yellowDouble); from = null }
+  }
+}
+
+// A CNN can also be attached to a perpendicular driveway or to the
+// cross street through a junction. Use the longest matching edge for
+// the block's axis, then reject transverse edges. Keep diagonal streets.
+function cityBlocks(roads, data, paint) {
+  const blocks = new Map()
+  const routes = new Map()
+  for (const route of data.transit) {
+    if (!routes.has(route.name)) routes.set(route.name, [])
+    routes.get(route.name).push(route)
+  }
+  for (const r of roads.values()) {
+    if (!r.cnn || !r.name || paint?.get(r.id)?.why === 'apart') continue
+    const cnn = String(r.cnn)
+    const [a, b] = r.line
+    const dx = b[0] - a[0], dz = b[1] - a[1], length = Math.hypot(dx, dz)
+    if (length < 1 || length <= (blocks.get(cnn)?.length ?? 0)) continue
+    const name = normalizeStreetName(r.name)
+    const record = data.pavement[cnn]
+    const pci = record?.[0] === name ? record[1] : null
+    const bikes = data.bikes[cnn]?.filter(row => row[0] === name) ?? []
+    const transit = routes.get(name) ?? routes.get(name.replace(/ street$/, '')) ?? []
+    if (pci === null && !bikes.length && !transit.length) continue
+    const axis = Math.abs(dx) >= Math.abs(dz) ? 'EW' : 'NS'
+    blocks.set(cnn, { cnn, streetName: r.name, name, axis, length, ux: dx / length, uz: dz / length, pci, bikes, routes: transit })
+  }
+  return blocks
+}
+
+// SF's numbered avenues and downtown grid are oblique. Route directions
+// are signed along the named compass axis, even on a diagonal.
+function follows(dir, x, z) {
+  return dir === '*' || ({ N: -z, E: x, S: z, W: -x })[dir] >= 0.45
+}
+
+function treatments(block, r, dir) {
+  if (!block.routes) return block
+  const mid = samplePolyline(r.line, polylineLength(r.line) / 2)
+  const bikeRows = block.bikes.filter(row => follows(row[1], mid.ux, mid.uz))
+  const bike = bikeRows.length ? { dirs: [dir], green: bikeRows.some(row => row[2]) } : null
+  let transit = null
+  // Project the edge midpoint onto a parallel section of a named route.
+  // Reject the nearest point if it lies beyond a route end.
+  let best = 100 // 10 m allows separate carriageways
+  for (const route of block.routes) {
+    if (!follows(route.dir, mid.ux, mid.uz)) continue
+    for (let i = 1; i < route.line.length; i++) {
+      const [x, z] = route.line[i - 1], dx = route.line[i][0] - x, dz = route.line[i][1] - z
+      const len = Math.hypot(dx, dz)
+      if (!len || Math.abs(dx * mid.ux + dz * mid.uz) < 0.85 * len) continue
+      const along = ((mid.x - x) * dx + (mid.z - z) * dz) / len
+      const across = Math.abs((mid.x - x) * dz - (mid.z - z) * dx) / len
+      if (along < 0 || along > len || across >= best) continue
+      best = across
+      transit = { active: true, dirs: [dir], red: route.red, taxi: route.taxi }
+    }
+  }
+  return { ...block, bike, transit }
+}
+
+/** Fit all surveyed travel lanes. A one-way centreline runs down the
+ * middle of the carriageway, a two-way one between the two directions. */
+export function computeLaneLayout(block, dir, rightKerb, leftKerb = null, both = true) {
   const lanes = block.lanes?.[dir] ?? 1
-  const transit = block.transit && block.transit.active && block.transit.dirs.includes(dir) ? block.transit : null
-  const hasRedTransit = Boolean(transit && transit.red)
-  const bike = block.bike && (block.bike.facility === 'CLASS II' || block.bike.facility === 'CLASS IV') && block.bike.dirs.includes(dir) ? block.bike : null
-  const availRight = rightKerb !== null ? rightKerb - KERB_GUTTER : null
-
-  if (transit && lanes >= 2) {
-    // 2-lane carriageway with outer transit lane (width 32, half-width 16) + inner general lane.
-    const nominalTransitCenter = LANE_WIDTH + RED_TRANSIT_WIDTH / 2 // 49
-    const transitCenter = availRight !== null ? Math.min(nominalTransitCenter, availRight - RED_TRANSIT_WIDTH / 2) : nominalTransitCenter
-    const dashOff = transitCenter - RED_TRANSIT_WIDTH / 2
-    const lane0Center = dashOff / 2
-    const outerTravelEdge = transitCenter + RED_TRANSIT_WIDTH / 2
-    return {
-      lanes,
-      transit,
-      hasRedTransit,
-      bike: null,
-      lane0Center,
-      dashOff,
-      transitCenter,
-      bikeLineOff: null,
-      bikeCenter: null,
-      outerTravelEdge,
-      rightKerb,
-      fitsKerb: dashOff >= 24 && (availRight === null || outerTravelEdge <= availRight + 0.5),
-    }
-  }
-
-  if (transit && lanes === 1) {
-    // Single-lane transit corridor: transit occupies the lane itself.
-    const nominalTransitCenter = RED_TRANSIT_WIDTH / 2 + 1 // 17
-    const transitCenter = availRight !== null ? Math.min(nominalTransitCenter, availRight - RED_TRANSIT_WIDTH / 2) : nominalTransitCenter
-    const outerTravelEdge = transitCenter + RED_TRANSIT_WIDTH / 2
-    return {
-      lanes: 1,
-      transit,
-      hasRedTransit,
-      bike: null,
-      lane0Center: null,
-      dashOff: null,
-      transitCenter,
-      bikeLineOff: null,
-      bikeCenter: null,
-      outerTravelEdge,
-      rightKerb,
-      fitsKerb: transitCenter >= RED_TRANSIT_WIDTH / 2 && (availRight === null || outerTravelEdge <= availRight + 0.5),
-    }
-  }
-
-  if (bike) {
-    // 1 motor lane + adjacent Class II/IV bike lane (width 17, half-width 8.5).
-    const nominalBikeCenter = LANE_WIDTH + BIKE_LANE_WIDTH / 2 // 41.5
-    const bikeCenter = availRight !== null ? Math.min(nominalBikeCenter, availRight - BIKE_LANE_WIDTH / 2) : nominalBikeCenter
-    const bikeLineOff = bikeCenter - BIKE_LANE_WIDTH / 2
-    const lane0Center = bikeLineOff / 2
-    const outerTravelEdge = bikeCenter + BIKE_LANE_WIDTH / 2
-    return {
-      lanes,
-      transit: null,
-      hasRedTransit: false,
-      bike,
-      lane0Center,
-      dashOff: null,
-      transitCenter: null,
-      bikeLineOff,
-      bikeCenter,
-      outerTravelEdge,
-      rightKerb,
-      fitsKerb: bikeLineOff >= 24 && (availRight === null || outerTravelEdge <= availRight + 0.5),
-    }
-  }
-
-  // Standard general-traffic direction (no transit lane, no bike lane).
-  const laneWidth = availRight !== null && lanes * LANE_WIDTH > availRight ? Math.max(24, availRight / lanes) : LANE_WIDTH
-  const lane0Center = laneWidth / 2
-  const outerTravelEdge = lanes * laneWidth
+  const transit = block.transit?.active && block.transit.dirs.includes(dir) ? block.transit : null
+  const bike = !transit && block.bike?.dirs.includes(dir) && (!block.bike.facility || ['CLASS II', 'CLASS IV'].includes(block.bike.facility)) ? block.bike : null
+  const general = lanes - Number(Boolean(transit))
+  const reserved = transit ? RED_TRANSIT_WIDTH : bike ? BIKE_LANE_WIDTH : 0
+  const nominal = general * LANE_WIDTH + reserved
+  const left = both ? 0 : leftKerb === null ? -nominal / 2 : KERB_GUTTER - leftKerb
+  const right = rightKerb === null ? (both ? nominal : nominal / 2) : rightKerb - KERB_GUTTER
+  const width = general ? Math.min(LANE_WIDTH, (right - left - reserved) / general) : 0
+  const span = width * general + reserved
+  // On one-way roads the mapped axis often sits to the side of the
+  // carriageway. Share leftover width between the two parking edges.
+  const start = both ? 0 : (left + right - span) / 2
+  const edge = start + general * width
+  // Street life places parked cars 1.1 m inside the kerb (sf/life.py).
+  // Leave that 2.2 m strip plus door clearance. Use extra space to
+  // separate bicycles from traffic instead of leaving a second grey lane.
+  const spare = rightKerb === null ? 0 : rightKerb - edge - reserved
+  const buffer = bike && spare >= 35 ? Math.min(36, spare - 26) : 0
+  const laneCenters = Array.from({ length: general }, (_, i) => start + (i + 0.5) * width)
+  const dividers = Array.from({ length: lanes - 1 }, (_, i) => start + (i + 1) * width)
   return {
-    lanes,
-    transit: null,
-    hasRedTransit: false,
-    bike: null,
-    lane0Center,
-    dashOff: lanes >= 2 ? laneWidth : null,
-    transitCenter: null,
-    bikeLineOff: null,
-    bikeCenter: null,
-    outerTravelEdge,
-    rightKerb,
-    fitsKerb: availRight === null || outerTravelEdge <= availRight + 0.5,
+    lanes, transit, hasRedTransit: Boolean(transit?.red), bike, laneCenters, dividers,
+    lane0Center: laneCenters[0] ?? null, dashOff: dividers[0] ?? null,
+    transitCenter: transit ? edge + RED_TRANSIT_WIDTH / 2 : null,
+    bikeLineOff: bike ? edge + buffer : null, bikeCenter: bike ? edge + buffer + BIKE_LANE_WIDTH / 2 : null,
+    start, buffer, outerTravelEdge: start + span + buffer, rightKerb,
+    fitsKerb: (!general || width >= 24) && start >= left - 0.5 && start + span + buffer <= right + 0.5,
   }
 }
 
@@ -472,7 +533,7 @@ export function computeLaneLayout(block, dir, rightKerb) {
  */
 export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null } = {}) {
   const data = loadRoadSurfaceData(surfaceData)
-  if (!data || !data.blocks || !Object.keys(data.blocks).length) {
+  if (!data) {
     return { segs: [], handledRoadIds: new Set(), report: { blocks: {}, intersections: [], warnings: [] } }
   }
 
@@ -485,7 +546,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   const trackNear = paintPlanResult?.trackNear ?? (() => 40)
 
   const crossingNodes = new Set()
-  const crosswalkSegs = []
+  const crosswalkSegs = crossingIndex()
   const seenCross = new Set()
   for (const g of graphs) {
     for (const c of g.crossings ?? []) {
@@ -496,18 +557,20 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 20) continue
       crossingNodes.add(c.nodes[0])
       crossingNodes.add(c.nodes[1])
-      crosswalkSegs.push([a[0], a[1], b[0], b[1]])
+      crosswalkSegs.add(a, b)
     }
   }
 
-  const nodeStreets = new Map(), nodeCoords = new Map()
+  const nodeStreets = new Map(), nodeCoords = new Map(), streetNames = new Map()
   for (const r of roads.values()) {
     for (let i = 0; i < 2; i++) {
       const n = r.nodes[i]
       if (r.name) {
         let s = nodeStreets.get(n)
         if (!s) nodeStreets.set(n, (s = new Set()))
-        s.add(normalizeStreetName(r.name))
+        const name = normalizeStreetName(r.name)
+        s.add(name)
+        if (!streetNames.has(name)) streetNames.set(name, r.name)
       }
       if (!nodeCoords.has(n)) nodeCoords.set(n, r.line[i])
     }
@@ -516,34 +579,51 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
   for (const [n, names] of nodeStreets) if (names.size >= 2) junctionNodes.add(n)
 
   // 2. Match road edges strictly to verified CNN blocks (CNN + streetName + axis alignment).
-  const matchedByBlockDir = new Map() // `${cnn}:${dir}` -> edges[]
+  const paint = paintPlanResult?.paint
+  const blocks = data.blocks ? new Map(Object.entries(data.blocks)) : cityBlocks(roads, data, paint)
+  const matchedByBlockDir = new Map()
   const handledRoadIds = new Set()
-  const boxEdges = []
+  const boxes = new Map()
 
   for (const r of roads.values()) {
-    if (r.cnn == null) continue
-    const cnn = String(r.cnn)
-    const block = data.blocks[cnn]
-    if (!block) continue
-    if (r.name !== block.streetName) continue
-    const dir = edgeDirection(r.line[0], r.line[1], block.axis)
-    if (!dir) continue
-    handledRoadIds.add(r.id)
-
-    // An edge connecting a multi-street junction node to a crosswalk node is inside the intersection box.
-    const n0 = r.nodes[0], n1 = r.nodes[1]
-    const isBox = (junctionNodes.has(n0) && crossingNodes.has(n1)) || (junctionNodes.has(n1) && crossingNodes.has(n0))
-    if (isBox) {
-      boxEdges.push({ road: r, block, dir })
+    const cnn = String(r.cnn), block = blocks.get(cnn), plan = paint?.get(r.id)
+    if (!block || plan?.why === 'apart') continue
+    const [a, b] = r.line
+    const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz)
+    if (len < 1) continue
+    let dir
+    if (block.name) {
+      if (normalizeStreetName(r.name) !== block.name || Math.abs(dx * block.ux + dz * block.uz) < 0.65 * len) continue
+      dir = block.axis === 'NS' ? (dz > 0 ? 'S' : 'N') : (dx > 0 ? 'E' : 'W')
+    } else {
+      if (r.name !== block.streetName) continue
+      dir = edgeDirection(a, b, block.axis)
+      if (!dir) continue
+    }
+    const spec = treatments(block, r, dir)
+    if (spec.pci === null && !spec.bike && !spec.transit) continue
+    const both = plan?.both ?? true
+    const lanes = block.lanes?.[dir] ?? plan?.lanes ?? (r.lanesInferred ? 1 : r.lanes)
+    const [n0, n1] = r.nodes
+    const inside = junctionNodes.has(n0) && crossingNodes.has(n1) ? n0
+      : junctionNodes.has(n1) && crossingNodes.has(n0) ? n1 : null
+    if (inside !== null && len < 250) {
+      if (spec.bike) {
+        const key = inside + '/' + normalizeStreetName(block.streetName)
+        if (!boxes.has(key)) boxes.set(key, { node: inside, street: block.streetName, edges: [] })
+        boxes.get(key).edges.push({ road: r, dir })
+      }
+      handledRoadIds.add(r.id)
       continue
     }
-    const key = `${cnn}:${dir}`
-    let list = matchedByBlockDir.get(key)
-    if (!list) matchedByBlockDir.set(key, (list = []))
-    list.push(r)
+    const key = [cnn, dir, both, lanes, plan?.centre, spec.transit?.red, spec.transit?.taxi, !!spec.bike, spec.bike?.green].join(':')
+    if (!matchedByBlockDir.has(key)) matchedByBlockDir.set(key, {
+      block: { ...spec, lanes: { [dir]: lanes } }, dir, both, centre: plan?.centre ?? both, edges: [],
+    })
+    matchedByBlockDir.get(key).edges.push(r)
   }
 
-  if (!handledRoadIds.size) {
+  if (!matchedByBlockDir.size) {
     return { segs: [], handledRoadIds, report: { blocks: {}, intersections: [], warnings: [] } }
   }
 
@@ -559,16 +639,14 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     return true
   }
 
-  // Track placed stencil/stop-bar/cover exclusion intervals per (cnn, dir, chainIdx) to prevent overlaps.
-  const blockLayouts = new Map() // `${cnn}:${dir}` -> layout
-
-  // 3. Process each verified (CNN, dir) midblock chain.
+  // Fitted bike lane ends, keyed by the actual crossing node and direction.
+  const bikeEnds = new Map(), coveredJunctions = new Set()
   const stopNodes = new Set([...crossingNodes, ...junctionNodes])
-  for (const [key, edges] of [...matchedByBlockDir.entries()].sort()) {
-    const [cnn, dir] = key.split(':')
-    const block = data.blocks[cnn]
+  for (const key of [...matchedByBlockDir.keys()].sort()) {
+    const { block, dir, both, centre, edges } = matchedByBlockDir.get(key)
+    const { cnn } = block
     const chains = chainMidblockEdges(edges, stopNodes)
-    const canonicalCentreDir = block.axis === 'NS' ? 'S' : 'E'
+    const canonical = !both || dir === (block.axis === 'NS' ? 'S' : 'E')
 
     for (let ci = 0; ci < chains.length; ci++) {
       const chain = chains[ci]
@@ -581,8 +659,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       const endsAtJunc = junctionNodes.has(chain.endNode)
 
       const kerbs = measureChainKerbs(kerbIndex, chain.pts)
-      const layout = computeLaneLayout(block, dir, kerbs.right)
-      blockLayouts.set(key, layout)
+      let layout = computeLaneLayout(block, dir, kerbs.right, kerbs.left, both)
+      // Reject a squeezed-in facility without erasing the base travel lanes.
+      if (!layout.fitsKerb && block.name && (layout.transit || layout.bike))
+        layout = computeLaneLayout({ ...block, bike: null, transit: null }, dir, kerbs.right, kerbs.left, both)
       if (!layout.fitsKerb) {
         warnings.push(`CNN ${cnn} dir ${dir}: lanes do not fit kerb distance ${kerbs.right?.toFixed(1)}`)
       }
@@ -616,12 +696,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       if (sEndLong <= sStart + 10) continue
 
       // (a) Double yellow centreline (once per two-way street, clear of crosswalks and rails).
-      if (dir === canonicalCentreDir) {
+      if (!layout.fitsKerb && paint) continue // retain the ordinary graph markings
+      for (const r of chain.edges) handledRoadIds.add(r.id)
+      if (canonical && centre) {
         for (const [p0, p1] of slicePolyline(chain.pts, sStart, sEndLong, 0)) {
-          const mid = [(p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2]
-          if (trackNear(mid) > 25 && isClearOfCrosswalks(p0, p1, 1.5, crosswalkSegs, 0)) {
-            addSeg(p0, p1, packStyle(ROAD_STYLE.yellowDouble))
-          }
+          const span = clearStrip(p0, p1, 1.5, crosswalkSegs)
+          if (span) centreLine(span[0], span[1], trackNear, addSeg)
         }
       }
 
@@ -635,27 +715,62 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       // Helper to emit a longitudinal strip along [s0, s1] at lateral offset `off`.
       const emitStrip = (s0, s1, off, style, halfW = 1) => {
         for (const [p0, p1] of slicePolyline(chain.pts, s0, s1, off)) {
-          if (isClearOfCrosswalks(p0, p1, halfW, crosswalkSegs, 0)) addSeg(p0, p1, style)
+          const span = clearStrip(p0, p1, halfW, crosswalkSegs)
+          if (span) addSeg(span[0], span[1], style)
         }
       }
 
       // (b) PCI-driven asphalt lane center wear (kind 13, width 33, payload PCI 0..100).
-      const pciPayload = Math.max(0, Math.min(100, Math.round(block.pci)))
-      const asphaltStyle = packStyle(ROAD_STYLE.laneWear, { payload: pciPayload })
-      if (layout.lane0Center !== null) emitStrip(sStart, sEndLong, layout.lane0Center, asphaltStyle, LANE_WIDTH / 2)
-      if (layout.transitCenter !== null) emitStrip(sStart, sEndLong, layout.transitCenter, asphaltStyle, LANE_WIDTH / 2)
+      if (Number.isFinite(block.pci)) {
+        const asphaltStyle = packStyle(ROAD_STYLE.laneWear, { payload: block.pci })
+        const before = segs.length
+        for (const off of layout.laneCenters) emitStrip(sStart, sEndLong, off, asphaltStyle, LANE_WIDTH / 2)
+        if (layout.transitCenter !== null) emitStrip(sStart, sEndLong, layout.transitCenter, asphaltStyle, LANE_WIDTH / 2)
+        if (segs.length > before) br.worn = true
+      }
 
       // (c) Lane dividers & red transit / green bike longitudinal strips.
-      if (layout.dashOff !== null && sEndLane > sStart + 10) {
-        emitStrip(sStart, sEndLane, layout.dashOff, packStyle(ROAD_STYLE.whiteDash), 0.5)
+      if (sEndLane > sStart + 10) {
+        for (const off of layout.dividers) emitStrip(sStart, sEndLane, off, packStyle(ROAD_STYLE.whiteDash), 0.5)
       }
       if (layout.hasRedTransit && layout.transitCenter !== null && sEndLane > sStart + 10) {
-        // Strictly gated on transit.red && transit.active (non-red routes never emit kind 8!).
+        if (kerbs.right !== null && kerbs.right - layout.outerTravelEdge >= 22)
+          emitStrip(sStart, sEndLane, layout.outerTravelEdge, packStyle(ROAD_STYLE.whiteLine), 0.5)
         emitStrip(sStart, sEndLane, layout.transitCenter, packStyle(ROAD_STYLE.transitRed), RED_TRANSIT_WIDTH / 2)
       }
       if (layout.bike && layout.bikeLineOff !== null && layout.bikeCenter !== null && sEndLane > sStart + 10) {
-        emitStrip(sStart, sEndLane, layout.bikeLineOff, packStyle(ROAD_STYLE.whiteLine), 0.5)
-        emitStrip(sStart, sEndLane, layout.bikeCenter, packStyle(ROAD_STYLE.bikeGreen), BIKE_LANE_WIDTH / 2)
+        const edge = layout.bikeLineOff
+        const white = packStyle(ROAD_STYLE.whiteLine)
+        emitStrip(sStart, sEndLane, edge, white, 0.5)
+        if (kerbs.right !== null && kerbs.right - layout.outerTravelEdge >= 22)
+          emitStrip(sStart, sEndLane, layout.outerTravelEdge, white, 0.5)
+        if (layout.buffer) {
+          emitStrip(sStart, sEndLane, edge - layout.buffer, white, 0.5)
+          for (let s = sStart + 30; s < sEndLane - 20; s += 60) {
+            const a = samplePolyline(chain.pts, s)
+            const b = samplePolyline(chain.pts, s + 16)
+            const pa = [a.x + a.rx * (edge - layout.buffer), a.z + a.rz * (edge - layout.buffer)]
+            const pb = [b.x + b.rx * edge, b.z + b.rz * edge]
+            if (isClearOfCrosswalks(pa, pb, 0.5, crosswalkSegs)) addSeg(pa, pb, white)
+          }
+        }
+        // Keep green at conflict zones. Full runs follow recorded green paint.
+        const strips = layout.bike.green === false && sEndLane - sStart > 300
+          ? [[sStart, sStart + 120], [sEndLane - 120, sEndLane]] : [[sStart, sEndLane]]
+        for (const [from, to] of strips) {
+          const count = segs.length
+          emitStrip(from, to, layout.bikeCenter, packStyle(ROAD_STYLE.bikeGreen), BIKE_LANE_WIDTH / 2)
+          if (segs.length === count) continue
+          // Require the strip to reach this crossing. A distant surviving
+          // fragment on a bend cannot authorize a dashed crossing.
+          const near = (x, z, point, setback) =>
+            Math.hypot(x - point[0], z - point[1]) <= Math.hypot(layout.bikeCenter, setback + 25)
+          const first = segs[count], last = segs.at(-1)
+          if (from === sStart && startsAtCross && near(first[0], first[1], chain.pts[0], sStart))
+            bikeEnds.set(chain.startNode + ':' + dir + ':out', layout.bikeCenter)
+          if (to === sEndLane && endsAtCross && near(last[2], last[3], chain.pts.at(-1), laneEndClip))
+            bikeEnds.set(chain.endNode + ':' + dir + ':in', layout.bikeCenter)
+        }
       }
 
       // (d) White stop bar (kind 11, width 5) 30 cells before every approaching crosswalk.
@@ -664,7 +779,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         const sbS = chain.length - STOP_BAR_SETBACK
         const sample = samplePolyline(chain.pts, sbS)
         if (sample) {
-          const leftOff = 2
+          const leftOff = layout.start + 2
           const maxOuter = kerbs.right !== null ? kerbs.right - KERB_GUTTER : layout.outerTravelEdge
           const rightOff = Math.min(layout.outerTravelEdge, maxOuter)
           if (rightOff > leftOff + 10) {
@@ -743,7 +858,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       }
 
       // Motor vehicle lane straight arrows (payload 5) before approaching crosswalks.
-      if (layout.lane0Center !== null && hasStopBar) {
+      if (layout.lane0Center !== null && hasStopBar && (layout.lanes > 1 || layout.bike || block.transit || block.routes?.length)) {
         placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.lane0Center, STENCIL_WIDTH / 2, STENCIL.straight)
       }
 
@@ -763,7 +878,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       // (f) Condition-directed utility repair rectangles (kind 14, payload HALF-width <= 20 cells).
       // Only emit once per block (from canonical direction) so patches distribute cleanly across the full carriageway.
-      if (dir === canonicalCentreDir) {
+      if (canonical && Number.isFinite(block.pci)) {
         const pci = block.pci
         const spacing = pci < 35 ? 190 : pci < 50 ? 310 : pci < 70 ? 460 : pci < 80 ? 720 : Infinity
         const span = sEndLong - sStart
@@ -799,7 +914,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       }
 
       // (g) Iron covers (kind 15): midblock round manholes (payload 0, diam 7) & kerbside storm drains (payload 1, 5 x 10).
-      if (dir === canonicalCentreDir && sEndLong - sStart >= 240) {
+      if (canonical && sEndLong - sStart >= 240) {
         const span = sEndLong - sStart
         const nManholes = Math.max(1, Math.floor(span / 520))
         for (let m = 0; m < nManholes; m++) {
@@ -823,10 +938,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       // Kerbside storm drains (payload 1, 5 cells wide x 10 cells long) in gutter upstream of approaching crosswalks.
       if (kerbs.right !== null && kerbs.right < 120 && hasStopBar && chain.length > 120) {
-        const drainS = chain.length - STOP_BAR_SETBACK - 16 // just upstream of stop bar near corner catch basin
+        const drainS = chain.length - STOP_BAR_SETBACK - 20 // just upstream of stop bar near corner catch basin
         const s0 = drainS - DRAIN_LENGTH / 2, s1 = drainS + DRAIN_LENGTH / 2
         const drainOff = kerbs.right - 4 // spans [rightKerb - 6.5, rightKerb - 1.5], flush in gutter
-        if (s0 > sStart + 10 && drainOff > 20) {
+        if (s0 > sStart + 10 && drainOff > 20 && !overlapsOccupied(s0, s1, drainOff - DRAIN_WIDTH / 2, drainOff + DRAIN_WIDTH / 2)) {
           const a = samplePolyline(chain.pts, s0), b = samplePolyline(chain.pts, s1)
           if (a && b) {
             const pa = [a.x + a.rx * drainOff, a.z + a.rz * drainOff]
@@ -840,23 +955,20 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     }
   }
 
-  // 4. Verified bike-crossing intersections: dashed green bike crossings (kind 10) + intersection utility manhole (kind 15/0).
-  for (const ix of data.intersections ?? []) {
-    const center = nodeCoords.get(ix.node)
-    if (!center) continue
-    const ixBox = boxEdges.filter((e) => (e.road.nodes[0] === ix.node || e.road.nodes[1] === ix.node) && e.road.name === ix.bikeStreet)
+  // Connect only fitted, matching lanes on either side of this junction.
+  for (const { node, street, edges } of boxes.values()) {
+    const center = nodeCoords.get(node)
+    const cross = [...nodeStreets.get(node)].find(n => n !== normalizeStreetName(street))
+    const name = streetNames.get(cross) + ' & ' + street
     const crossingOutputs = []
-
-    for (const dir of ix.bikeDirs ?? []) {
-      const incoming = ixBox.find((e) => e.dir === dir && e.road.nodes[1] === ix.node)
-      const outgoing = ixBox.find((e) => e.dir === dir && e.road.nodes[0] === ix.node)
-      if (!incoming || !outgoing) continue
-
-      const inLayout = blockLayouts.get(`${incoming.block.cnn}:${dir}`)
-      const outLayout = blockLayouts.get(`${outgoing.block.cnn}:${dir}`)
-      if (inLayout?.fitsKerb === false || outLayout?.fitsKerb === false) continue
-      const inOff = inLayout?.bikeCenter ?? outLayout?.bikeCenter ?? (LANE_WIDTH + BIKE_LANE_WIDTH / 2)
-      const outOff = outLayout?.bikeCenter ?? inOff
+    for (const incoming of edges) {
+      if (incoming.road.nodes[1] !== node) continue
+      const dir = incoming.dir
+      const outgoing = edges.find(e => e.dir === dir && e.road.nodes[0] === node)
+      if (!outgoing) continue
+      const inOff = bikeEnds.get(incoming.road.nodes[0] + ':' + dir + ':in')
+      const outOff = bikeEnds.get(outgoing.road.nodes[1] + ':' + dir + ':out')
+      if (inOff == null || outOff == null) continue
 
       // Straight polyline from upstream crosswalk node through junction node to downstream crosswalk node.
       const pts = [incoming.road.line[0], incoming.road.line[1], outgoing.road.line[1]]
@@ -872,21 +984,22 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         addSeg(pa, pb, packStyle(ROAD_STYLE.bikeCrossing))
         crossingOutputs.push({ dir, offsetCells: inOff, outOffsetCells: outOff, a: pa.map(Math.round), b: pb.map(Math.round), lengthCells: Math.round(Math.hypot(pb[0] - pa[0], pb[1] - pa[1])) })
       } else {
-        warnings.push(`intersection ${ix.name} dir ${dir}: bike crossing intersected crosswalk strip`)
+        warnings.push(`intersection ${name} dir ${dir}: bike crossing intersected crosswalk strip`)
       }
     }
 
-    // One round utility manhole (payload 0, diam 7 cells) near intersection centre (offset clear of bike crossings & crosswalks).
+    if (!crossingOutputs.length) continue
+    // At most one cover at a junction, even when two bikeways cross.
     const mhCenter = [center[0] + 6, center[1] - 4]
     const mhA = [mhCenter[0], mhCenter[1] - MANHOLE_DIAMETER / 2]
     const mhB = [mhCenter[0], mhCenter[1] + MANHOLE_DIAMETER / 2]
-    if (isClearOfCrosswalks(mhA, mhB, MANHOLE_DIAMETER / 2, crosswalkSegs, 4)) {
+    if (!coveredJunctions.has(node) && isClearOfCrosswalks(mhA, mhB, MANHOLE_DIAMETER / 2, crosswalkSegs, 4)) {
+      coveredJunctions.add(node)
       addSeg(mhA, mhB, packStyle(ROAD_STYLE.iron, { payload: COVER.manhole }))
     }
 
     intersectionReports.push({
-      name: ix.name,
-      node: ix.node,
+      name, node,
       center: center.map(Math.round),
       bikeCrossings: crossingOutputs,
     })
@@ -910,12 +1023,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
  */
 export function validateCorridorMarks(segs, graphs = []) {
   const errors = []
-  const crosswalkSegs = []
+  const crosswalkSegs = crossingIndex()
   for (const g of graphs) {
     for (const c of g.crossings ?? []) {
       if (!MARKED_CROSSINGS.has(c.markings)) continue
       const a = c.line[0], b = c.line[c.line.length - 1]
-      if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 20) crosswalkSegs.push([a[0], a[1], b[0], b[1]])
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 20) crosswalkSegs.add(a, b)
     }
   }
   for (let i = 0; i < segs.length; i++) {
@@ -941,16 +1054,12 @@ export function validateCorridorMarks(segs, graphs = []) {
         : kind === ROAD_STYLE.bikeGreen || kind === ROAD_STYLE.bikeCrossing ? BIKE_LANE_WIDTH / 2
         : kind === ROAD_STYLE.stopBar ? STOP_BAR_WIDTH / 2
         : kind === ROAD_STYLE.stencil ? (payload === STENCIL.bicycle ? BIKE_STENCIL_WIDTH / 2 : STENCIL_WIDTH / 2)
+        : kind === ROAD_STYLE.laneWear ? LANE_WIDTH / 2
         : kind === ROAD_STYLE.repair ? payload
         : kind === ROAD_STYLE.iron ? (payload === COVER.drain ? DRAIN_WIDTH / 2 : MANHOLE_DIAMETER / 2)
         : kind === ROAD_STYLE.yellowDouble ? 1.5
         : 0.5
-      for (const [cx0, cz0, cx1, cz1] of crosswalkSegs) {
-        if (obbIntersects(x0, z0, x1, z1, halfW, cx0, cz0, cx1, cz1, CROSSWALK_HALF)) {
-          errors.push(`seg[${i}] kind=${kind} (halfW=${halfW}) overlaps crosswalk`)
-          break
-        }
-      }
+      if (crosswalkSegs.overlaps([x0, z0], [x1, z1], halfW, 0)) errors.push(`seg[${i}] kind=${kind} (halfW=${halfW}) overlaps crosswalk`)
     }
   }
   return errors
