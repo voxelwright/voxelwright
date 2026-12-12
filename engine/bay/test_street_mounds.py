@@ -43,6 +43,7 @@ class SyntheticSquare:
         self.g2 = np.repeat(np.repeat(self.ground[:-1, :-1], 2, 0), 2, 1)
         self.top = np.full((tw, tw), -32768, dtype=np.int16)
         self.cls = np.full((tw, tw), 6, dtype=np.uint8)  # YARD default
+        self.tint = np.zeros_like(self.cls)
         self.rows = []
         self.verts = []
         self.trunks = []
@@ -69,6 +70,41 @@ def make_archive(tw=200, *, trees=(), leafy=False):
         z.writestr("trees.geojson", json.dumps({"type": "FeatureCollection", "features": list(trees)}))
     buf.seek(0)
     return zipfile.ZipFile(buf)
+
+
+class PlantTests(unittest.TestCase):
+    def test_presets_on_blank_ground(self):
+        for form, (bits, height, radius, stem) in street_detail.PLANTS.items():
+            with self.subTest(form=form):
+                sq = SyntheticSquare()
+                self.assertTrue(street_detail.plant(sq, 520502, 670502, form))
+                self.assertEqual(sq.top[100, 100], 200 + round(10 * height))
+                self.assertGreater(np.count_nonzero(sq.cls & 8), 6)
+                self.assertEqual(len(sq.trunks), int(bool(stem)))
+                if stem:
+                    self.assertEqual(sq.trunks[0][3], bits | street_detail.TRUNK_SPECIES_KNOWN
+                                     | (round(radius * 10) << 8) | stem)
+
+    def test_blocked_or_invalid_root_leaves_tile_untouched(self):
+        sq = SyntheticSquare()
+        for surface in (0, 5, 1 | street_detail.STEPS, 6 | 16):
+            sq.cls[100, 100] = surface
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, "plane"))
+        with self.assertRaises(ValueError):
+            street_detail.plant(sq, 520502, 670502, "shrub", height_m=4)
+        self.assertFalse(sq.trunks)
+        self.assertFalse((sq.cls & 8).any())
+
+    def test_grid_offsets_do_not_wrap_the_root_to_the_opposite_edge(self):
+        sq = SyntheticSquare()
+        sq.h[6] += 10
+        self.assertFalse(street_detail.plant(sq, 520001, 670502))
+        self.assertFalse(sq.trunks)
+
+    def test_species_names_use_the_same_presets(self):
+        for name, form in [("Ficus microcarpa", "ficus"), ("Eucalyptus globulus", "gum"),
+                           ("Hesperocyparis macrocarpa", "cypress"), ("Acer palmatum", "broadleaf")]:
+            self.assertEqual(street_detail.tree_form(name), form)
 
 
 class StreetMoundsRepairTests(unittest.TestCase):

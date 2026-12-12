@@ -1591,6 +1591,92 @@ TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy f
 TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
 
 
+# Species bits 19..21 share the existing BAY1 trunk word with the two palm flags.
+# Presets are (form bits, height in metres, crown radius in metres, stem radius in cells).
+SHRUB_TINT = 16 + 7 * 10 + 5  # engine palette, leaf green hue 7, tone 5
+PLANTS = {
+    "broadleaf": (0, 6.5, 2.5, 1),
+    "plane": (1 << 19, 9, 3.6, 2),
+    "ficus": (2 << 19, 8, 4, 2),
+    "gum": (3 << 19, 17, 4.5, 3),
+    "cypress": (4 << 19, 12, 5.8, 3),
+    "fan": (TRUNK_PALM | TRUNK_PALM_FAN, 14, 2.6, 1),
+    "feather": (TRUNK_PALM, 11, 3.8, 2),
+    "shrub": (0, 1.3, 1.4, 0),
+}
+
+
+def tree_form(species):
+    palm = palm_kind(species)
+    if palm:
+        return palm
+    name = (species or "").strip().lower()
+    if "monterey cypress" in name or name.startswith(("cupressus macrocarpa", "hesperocyparis macrocarpa")):
+        return "cypress"
+    genus = name.partition(" ")[0]
+    return {"platanus": "plane", "ficus": "ficus", "eucalyptus": "gum"}.get(genus, "broadleaf")
+
+
+def planting_obstacles(sq):
+    ground = sq.g2 if hasattr(sq, "g2") else np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
+    buildings = (sq.top > ground + 18) & ((sq.cls & 8) == 0)
+    for row in getattr(sq, "rows", ()):
+        part = sq.window(sq.polygon(row))
+        if part:
+            window, mask = part
+            buildings[window] |= mask
+    return buildings
+
+
+def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings=None):
+    """Plant at world cell (x,z) on a full-resolution Square. Return False for a blocked root.
+    Call after trees(), before Square.write(). Pass a precomputed building mask for batches.
+    The half-metre samples bound the foliage. Rust grows the actual tree at every detail level.
+    """
+    bits, height, radius, stem = PLANTS[form]
+    tall = round(10 * (height if height_m is None else height_m))
+    reach = round(10 * (radius if radius_m is None else radius_m))
+    if not (10 <= reach <= 64 and (5 <= tall < 28 if not stem else 40 <= tall <= 300)):
+        raise ValueError("radius must be 1–6.4 m, height 0.5–2.7 m for shrubs or 4–30 m for trees")
+    h = sq.h
+    i, j = (x - h[10]) // 5, (z - h[11]) // 5
+    if not (0 <= i < h[9] and 0 <= j < h[9]):
+        return False
+    if buildings is None:
+        buildings = planting_obstacles(sq)
+    surface = int(sq.cls[j, i])
+    if buildings[j, i] or (surface & 7) in (0, 5) or surface & 16 or (surface & 7 == 1 and surface & STEPS):
+        return False
+    gi, gj = round((x - h[6]) / h[4]), round((z - h[7]) / h[4])
+    if not (0 <= gj < sq.ground.shape[0] and 0 <= gi < sq.ground.shape[1]):
+        return False
+    base = int(sq.ground[gj, gi])
+    if base <= -20:
+        return False
+    r = reach // 5
+    for v in range(max(0, j-r), min(h[9], j+r+1)):
+        for u in range(max(0, i-r), min(h[9], i+r+1)):
+            d2 = ((u-i)**2 + (v-j)**2) * 25
+            if d2 > reach**2 or buildings[v, u]:
+                continue
+            if not stem and (sq.cls[v, u] & 7 in (0, 5) or sq.cls[v, u] & (16 | STEPS)):
+                continue
+            # Keep a rounded survey envelope for distant tiles. A shrub follows the grade.
+            if stem:
+                top = base + round(tall * (1 - 0.24 * d2 / reach**2))
+            else:
+                top = int(sq.g2[v, u]) + tall
+            if top > sq.top[v, u]:
+                sq.cls[v, u] |= 8
+                sq.top[v, u] = top
+                if not stem:
+                    sq.tint[v, u] = SHRUB_TINT
+    if stem:
+        flags = stem | (reach << 8) | TRUNK_SPECIES_KNOWN | bits
+        sq.trunks.append([int(x), int(z), base + tall, flags])
+    return True
+
+
 def trees(sq, src, detail, stats, *, replace_missing=False):
     """Tag baked trunks with DataSF street-tree and OSM `leaf_type=palm` species flags, and when
     `replace_missing=True` (or after `street_mounds` flattens a sidewalk/street lump), insert procedural
@@ -1603,18 +1689,18 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
                 continue
             x, z = cells(float(p["longitude"]), float(p["latitude"]))
-            pk = palm_kind(p.get("species"))
+            pk = tree_form(p.get("species"))
             bins[x // 40, z // 40].append((x, z, pk, 0))
             datasf_trees.append((x, z, pk))
     for entry in detail.get("osmTrees", ()):
         if len(entry) < 4:
             continue
         x, z, tag = int(entry[1]), int(entry[2]), entry[3]
-        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else None)
+        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else "broadleaf")
         bins[x // 40, z // 40].append((x, z, pk, 1))
     if not bins:
         return
-    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN
+    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN | (7 << 19)
     palm_count, broad_count = 0, 0
     for tr in sq.trunks:
         tx, tz = tr[0], tr[1]
@@ -1635,11 +1721,8 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
         flags = int(tr[3]) & ~mask
         if match is not None:
             pk = match[2]
-            flags |= TRUNK_SPECIES_KNOWN
-            if pk is not None:
-                flags |= TRUNK_PALM
-                if pk == "fan":
-                    flags |= TRUNK_PALM_FAN
+            flags |= TRUNK_SPECIES_KNOWN | PLANTS[pk][0]
+            if flags & TRUNK_PALM:
                 palm_count += 1
             else:
                 broad_count += 1
@@ -1649,17 +1732,10 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
         h = sq.h
         tw = h[9]
         gh, gw = sq.ground.shape
-        g2 = getattr(sq, "g2", np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1))
         trunk_bins = defaultdict(list)
         for tr in sq.trunks:
             trunk_bins[tr[0] // 40, tr[1] // 40].append((tr[0], tr[1]))
-        bldg_px = (sq.top > g2 + 18) & ((sq.cls & 8) == 0)
-        if getattr(sq, "rows", None):
-            for row in sq.rows:
-                part = sq.window(sq.polygon(row))
-                if part:
-                    w_sl, m_arr = part
-                    bldg_px[w_sl] |= m_arr
+        bldg_px = planting_obstacles(sq)
         flat_g = getattr(sq, "flattened_mounds", None)
         flat_delta = getattr(sq, "flattened_delta", None)
         inserted = 0
@@ -1721,34 +1797,14 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
                     mound_boost = float(flat_delta[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)].max())
             if not near_flat and not (has_canopy and s_here in (1, 2)):
                 continue
-            g_cell = int(sq.ground[gj, gi])
-            if pk is not None:
-                tall = 95  # 9.5 m street palm
-                trunk_r, crown_r = 2, 18
-                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PALM | (TRUNK_PALM_FAN if pk == "fan" else 0)
+            palm = pk in ("fan", "feather")
+            height = min(8.5, 5.6 + mound_boost * 0.05) if pk == "broadleaf" else None
+            if not plant(sq, tx, tz, pk, height_m=height, buildings=bldg_px):
+                continue
+            if palm:
                 palm_count += 1
             else:
-                tall = int(round(max(48.0, min(85.0, 56.0 + mound_boost * 0.5))))
-                trunk_r, crown_r = 1, 22
-                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN
                 broad_count += 1
-            # Stamp a clean rounded canopy dome on open half-metre pixels so core bay.rs retains both replacement
-            # broadleaf crowns and replacement palms through `clean_canopy`.
-            r_px = crown_r // 5
-            for dj in range(-r_px, r_px + 1):
-                for di in range(-r_px, r_px + 1):
-                    ni, nj = pi + di, pj + dj
-                    if not (0 <= ni < tw and 0 <= nj < tw) or bldg_px[nj, ni]:
-                        continue
-                    r_cells = math.hypot(di * 5.0, dj * 5.0)
-                    if r_cells > crown_r:
-                        continue
-                    dome = int(round(g_cell + tall * math.sqrt(max(0.0, 1.0 - (r_cells / (crown_r + 4.0)) ** 2))))
-                    if dome > g_cell + 28:
-                        sq.cls[nj, ni] |= 8
-                        if sq.top[nj, ni] < dome:
-                            sq.top[nj, ni] = dome
-            sq.trunks.append([int(tx), int(tz), int(g_cell + tall), int(flags)])
             trunk_bins[tx // 40, tz // 40].append((tx, tz))
             inserted += 1
         stats["replacedMoundTrees"] = inserted

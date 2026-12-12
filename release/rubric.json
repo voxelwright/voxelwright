@@ -132,6 +132,8 @@
         "engine/page/env-probe.ts",
         "engine/core/src/bay.rs",
         "engine/core/src/bay/frontage.rs",
+        "engine/core/src/bay/vegetation.rs",
+        "engine/bay/street_detail.py",
         "engine/core/src/bay/street_faces.rs",
         "engine/page/march-shade.ts",
         "engine/page/march-shade-wgsl.ts",
@@ -149,6 +151,7 @@
         { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
         { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
         { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
+        { "id": "art-vegetation", "text": "Existing SF trees, palms and shrubs read as local planting at street level and at distance. The same forms are easy to plant elsewhere (#1433).", "done": false },
         { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
         { "id": "art-default-on", "text": "Style C cohesion floor signed off on all 7 anchor cameras & enabled by default", "done": false }
       ],

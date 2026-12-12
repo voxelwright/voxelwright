@@ -56,6 +56,20 @@ flowchart TD
 
 `engine/bay/full_run.py` runs fetch, the inputs, bake, appearance, street graphs and tiles as checkpointed tasks. Each finished task records SHA-256 checksums in `state.json`, and a restart checks them again. A changed recipe needs a new output directory. `engine/bay/run-city.sh start` runs the whole city as a detached job on the bake machine and stages its release when the tiles are done. [engine/bay/README.md](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md) is the operator's guide.
 
+## Planting trees and shrubs
+
+In `engine/bay/street_detail.py`, call `plant` on the full-resolution square after the last `trees` pass and before `sq.write(path)`. Use world cells (10 cm) for the centre and metres for optional dimensions. For example, given a longitude and latitude in the square,
+
+```py
+x, z = cells(longitude, latitude)
+if not plant(sq, x, z, "cypress", height_m=12):
+    raise ValueError("Check the planting site")
+```
+
+Choose `plane`, `ficus`, `gum`, `cypress`, `fan`, `feather`, `broadleaf` or `shrub`. Omit dimensions for the preset. `radius_m` sets the survey radius, which palms blend with height. For a row, compute `mask = planting_obstacles(sq)` once and pass `buildings=mask` to each call. The helper rejects roots on roads, steps, buildings and water. It leaves pavement layout alone. A square stores a single canopy height at each sample, so place shrubs outside a taller tree's footprint.
+
+Existing packs get branching crowns and tiered palms immediately. A fresh street bake also carries species from the DataSF Street Tree Inventory into matching trunks. Trees without a match keep their measured dimensions and use the general crown or the existing slender-palm inference. The distant survey mesh is separate.
+
 ## Street life and street paint
 
 Atlas stamps and UI emblems use the same make lookup in `engine/page/brands.ts`. The baker reads the atlas stamp PNGs. The SF and Podium builds carry the flat icon and metallic badge WebPs for the page.
