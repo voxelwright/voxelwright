@@ -30,7 +30,7 @@ pub(super) struct Segment {
     pub height: i32,
     pub confidence: u8,
     pub display: Option<Display>,
-    pub located: bool,
+    pub threshold: Option<i32>,
     pub family: Family,
 }
 
@@ -120,7 +120,7 @@ impl Pack {
                 height: word(40),
                 confidence: word(44) as u8,
                 display: None,
-                located: false,
+                threshold: None,
                 family: Family::Legacy,
             });
         }
@@ -259,10 +259,10 @@ impl Segment {
 
     // A reservation can cover a parcel with no known entrance. A located
     // threshold must still meet the walk immediately outside the actual door.
-    fn meets_walk(&self, pack: &Pack, b: &Building) -> bool {
-        let Some(u) = self.entrance else { return false };
+    fn entry_grade(&self, pack: &Pack, b: &Building) -> Option<i32> {
+        let u = self.entrance?;
         if !matches!(self.usage, Use::Home | Use::Garage) {
-            return false;
+            return None;
         }
         let p = Probe {
             side: self.edge as u32,
@@ -271,7 +271,12 @@ impl Segment {
         let (a, c) = frontage::wall_edge(pack, b, &p);
         let t = u as f32 / pack.edge_len[self.edge];
         let axis = |i: usize| a[i] + ((c[i] - a[i]) as f32 * t).round() as i32;
-        (pack.ground(axis(0), axis(1)) - self.grade).abs() <= 6
+        let walk = pack.ground(axis(0), axis(1));
+        Some(if (walk - self.grade).abs() <= 6 {
+            self.grade
+        } else {
+            walk
+        })
     }
 
     pub fn overlaps(&self, left: f32, right: f32) -> bool {
@@ -395,7 +400,7 @@ impl Pack {
                     for s in edge {
                         s.family = family;
                         s.display = s.fit_shop(self, b, single);
-                        s.located = s.meets_walk(self, b);
+                        s.threshold = s.entry_grade(self, b);
                     }
                 }
             }

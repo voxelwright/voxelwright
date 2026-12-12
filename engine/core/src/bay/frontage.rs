@@ -70,15 +70,15 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             for s in edge {
                 let here = (s.lo as f32..s.hi as f32).contains(&p.along);
                 let grade = s.grade - b.base;
-                if here && s.located {
+                if here && let Some(y) = s.threshold {
                     let entry = match s.usage {
-                        Use::Home => super::stoop_spec(b, p, b.eave_med - s.grade)
+                        Use::Home => super::stoop_spec(b, p, b.eave_med - y)
                             .map(|spec| (spec.center, spec.half_w + 2.5)),
                         Use::Garage if p.looks >> 24 & 4 != 0 => Some(garage_span(p.long)),
                         _ => None,
                     };
                     if entry.is_some_and(|(u, half)| (p.along - u).abs() <= half) {
-                        p.house.threshold = Some(grade);
+                        p.house.threshold = Some(y - b.base);
                     }
                 }
                 let Some(display) = s.display else { continue };

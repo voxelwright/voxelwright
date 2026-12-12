@@ -514,3 +514,18 @@ fn a_cooked_trial_requires_valid_dimensions_before_fitting() {
     write_bayc(&p, &mut bytes);
     assert!(read(&bytes).is_none());
 }
+
+#[test]
+fn a_mismatched_grade_cannot_remove_a_known_garage_face() {
+    let mut bad = GARAGE;
+    bad[5] += 7;
+    for cooked in [false, true] {
+        let faces = install(sff1(block(true, 14), &[STOOP, bad]), cooked);
+        assert!(
+            faces
+                .iter()
+                .any(|f| f.form == 25. && f.ground == 140. && f.x == 32.)
+        );
+        assert_eq!(material(kind_single(332, 154, 201)), WOOD);
+    }
+}

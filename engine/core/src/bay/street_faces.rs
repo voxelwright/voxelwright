@@ -738,12 +738,15 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         }
         if a[2] >> 24 & 4 != 0 {
             let (u, half) = frontage::garage_span(long);
-            if let Some(s) = edge_rows.iter().find(|s| s.usage == Use::Garage
-                && s.overlaps(u, u) && s.located && eave - s.grade >= 26) {
+            if let Some(grade) = edge_rows.iter()
+                .find(|s| s.usage == Use::Garage && (s.lo as f32..s.hi as f32).contains(&u))
+                .and_then(|s| s.threshold)
+                .filter(|&g| eave - g >= 26)
+            {
                 let (x, z) = at(u);
                 out.push(StreetFace {
                     x, z, form: 25.0, width: half * 2.0,
-                    ground: s.grade as f32, height: 23.0, ..face
+                    ground: grade as f32, height: 23.0, ..face
                 });
             }
         }
