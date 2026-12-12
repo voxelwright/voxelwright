@@ -44,6 +44,8 @@ export interface Thing {
   /** Whether its cells are gone, and since when by this clock (seconds) as the solver said. */
   down: boolean
   downAt: number
+  /** What its post was made of when it was last seen to stand, 0 before that. */
+  post: number
 }
 
 /** Something that fell: the body it goes as, and where in that body its foot was. */
@@ -191,7 +193,7 @@ const ASIDE = [0, 12, -12, 24, -24, 38, -38, 54, -54, 72, -72]
 /** How far from a wall it comes down at the least, where there is room (cells). */
 const CLEAR = 4
 /** What a line hangs through, of the materials a cell can be (core/src/kinds.rs). */
-const LEAVES = 13
+const LEAVES = 13, WOOD = 10, STEEL = 12
 /** How high the plates with the streets' names reach over a sign's foot (cells). */
 const PLATES_TOP = 34.6
 /** What things fall by (cells a second a second). */
@@ -230,7 +232,7 @@ export function createFurniture() {
 
   const make = (w: ArrayLike<number>, o: number): Thing => {
     const x = w[o + 1], z = w[o + 3], turn = Math.atan2(-w[o + 6], w[o + 5])
-    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), guess: false, allWay: false, blades: null, down: false, downAt: -Infinity }
+    return { what: w[o], x, y: w[o + 2], z, high: w[o + 4], top: w[o + 7] / 10, turnY: Math.sin(turn / 2), turnW: Math.cos(turn / 2), own: hash(x, z, 0), guess: false, allWay: false, blades: null, down: false, downAt: -Infinity, post: 0 }
   }
   /** Three signs or more about one crossing: every way stops there. */
   const plaques = (near: readonly Thing[]) => {
@@ -572,7 +574,9 @@ export function createFurniture() {
         changed = false
         for (const t of unasked) {
           if (Math.abs(t.x - eye[0]) > 2200 || Math.abs(t.z - eye[2]) > 2200 || !held(t.x, t.z)) continue
-          const stands = kind(t.x, t.y + 10, t.z) !== 0
+          // (Something else built where it fell is not it, as the solver judges: bodies/knock.rs `tend_the_fallen`.)
+          const is = kind(t.x, t.y + 10, t.z), stands = is !== 0 && (!t.down || (t.post ? is === t.post : (is & 15) === (t.what === POLE ? WOOD : STEEL)))
+          if (stands && !t.down) t.post = is
           // The word that it fell may come before its cells have gone from this core.
           if (stands && t.down && clock - t.downAt < 2) continue
           unasked.delete(t)
@@ -829,19 +833,27 @@ export const setFurnitureView = (view: FurnitureView | null, sparks: SparksView 
  * apart; then `cells` has the makers put the things' cells back in the picture, for they are as solid unseen.
  * Answered after the first try: nothing waits for the others, nor for the sparks.
  */
-export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; wait?: (ms: number) => Promise<void> }, of: Furniture = furniture): Promise<void> {
+export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; wait?: (ms: number) => Promise<void>; patience?: number }, of: Furniture = furniture): Promise<void> {
   const wait = o.wait ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms) }))
-  const go = async (tried: number): Promise<void> => {
-    if (o.lost()) return
-    let view: FurnitureView
-    try { view = await o.view() } catch (e) {
-      console.error('street furniture failed to open:', e)
-      if (tried < 2) void wait(2000 * 4 ** tried).then(() => go(tried + 1))
-      else if (!o.lost()) { of.asCells(); o.cells() }
-      return
-    }
+  let over = false
+  const opened = (view: FurnitureView): void => {
+    if (over || o.lost()) return
+    over = true
     setFurnitureView(view)
     void o.sparks().then((sparks) => { if (drawn === view) setFurnitureView(view, sparks) }, (e: unknown) => { console.error('street sparks failed to open:', e) })
+  }
+  const go = async (tried: number): Promise<void> => {
+    if (over || o.lost()) return
+    let late: ReturnType<typeof setTimeout> | undefined
+    try {
+      const view = o.view()
+      // (One that is only slow is taken when it comes, unless the cells are back by then.)
+      opened(await Promise.race([view, new Promise<never>((_, no) => { late = setTimeout(() => { void view.then(opened, () => {}); no(new Error('no answer')) }, o.patience ?? 15_000) })]))
+    } catch (e) {
+      console.error('street furniture failed to open:', e)
+      if (tried < 2) void wait(2000 * 4 ** tried).then(() => go(tried + 1))
+      else if (!over && !o.lost()) { over = true; of.asCells(); o.cells() }
+    } finally { clearTimeout(late) }
   }
   return go(0)
 }

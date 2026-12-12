@@ -57,7 +57,7 @@ export interface Core extends DisplayCore {
   world_road_top?(x: number, z: number, top: number): number
   ground_at(x: number, z: number): number
   /** Where the ground's surface is, in quarter cells (core/src/lib.rs). */
-  surface4_at(x: number, z: number): number
+  surface4_at?(x: number, z: number): number
   top_at(x: number, z: number): number
   feet_at(x: number, z: number): number
   bay_bridge_y?(x: number, z: number, layer: number): number

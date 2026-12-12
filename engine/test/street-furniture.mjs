@@ -95,7 +95,7 @@ test('one that was already down when its tile came is down, and does not arc', (
 test('one listed before its ground came, or changed while the eye was away, is asked about once it can be', () => {
   const f = createFurniture()
   let has = false, gone = true, asked = 0, eye = [1000, 120, 2000]
-  const step = (s) => { for (let t = 0; t < s; t += 0.1) f.step(0.1, eye, () => { asked++; return gone ? 0 : 1 }, () => has, () => 101, null) }
+  const step = (s) => { for (let t = 0; t < s; t += 0.1) f.step(0.1, eye, () => { asked++; return gone ? 0 : 12 }, () => has, () => 101, null) }
   f.hear('0_0', words([LAMP, LAMP_AT, 83]))
   step(3)
   assert.deepEqual([asked, f.lamps(1000, 2000, 500).length], [0, 3])
@@ -189,6 +189,38 @@ test('sparks that never come hold nobody up', async () => {
     await new Promise((turn) => setTimeout(turn, 1))
     assert.match(told, /sparks/)
   } finally { console.error = said; setFurnitureView(null) }
+})
+
+test('a view that never answers is given up, and one that is only slow is taken', async () => {
+  const said = console.error
+  console.error = () => {}
+  try {
+    for (const slow of [false, true]) {
+      setFurnitureView(null)
+      let cells = 0, come
+      // (CodeRabbit on #1454: the things stayed solid and unseen, and held up every shader after them)
+      const first = openFurniture({ view: () => new Promise((go) => { come = go }), sparks: async () => ({}), cells: () => { cells++ }, lost: () => false, wait: () => new Promise((go) => setTimeout(go, slow ? 50 : 1)), patience: 5 }, createFurniture())
+      assert.equal(await Promise.race([first.then(() => 'on'), new Promise((late) => setTimeout(late, 1000, 'late'))]), 'on')
+      if (slow) come({ stats: {} })
+      await new Promise((go) => setTimeout(go, 150))
+      assert.deepEqual([Boolean(furnitureView()), cells], slow ? [true, 0] : [false, 1])
+    }
+  } finally { console.error = said; setFurnitureView(null) }
+})
+
+test('a wall built where a lamp fell is not the lamp', () => {
+  for (const seen of [true, false]) {
+    const f = createFurniture(), p = bodyAt(LAMP_AT), steel = 12 | 9 << 8
+    let is = steel
+    const step = world(f, { kind: () => is })
+    if (seen) f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+    step(1)
+    is = 0
+    f.felled(felled(LAMP, LAMP_AT), p, true)
+    if (!seen) f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+    const stands = (kind) => { is = kind; f.changed(); for (let k = 0; k < 5; k++) step(1); return f.lamps(1000, 2000, 500).length }
+    assert.deepEqual([stands(0), stands(7 | 1 << 8), stands(0), stands(steel)], [0, 0, 0, 3], `seen standing before: ${seen}`)
+  }
 })
 
 test('the world put back, everything stands, nothing lies about and nothing arcs', () => {

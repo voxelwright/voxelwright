@@ -570,7 +570,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
   /** Where the ground's surface is, which is what a thing lies on: its top cell is a cell lower, or more where a road is graded. */
-  const surfaceAt = (x: number, z: number) => core.surface4_at(Math.floor(x), Math.floor(z)) / 4
+  const surfaceAt = (x: number, z: number) => core.surface4_at ? core.surface4_at(Math.floor(x), Math.floor(z)) / 4 : core.ground_at(Math.floor(x), Math.floor(z)) + 1
   const clockWordsScratch = new BigUint64Array(18)
   const canvasSizeScratch: [number, number] = [1, 1]
   const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
