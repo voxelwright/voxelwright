@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
 import { palette } from '../page/palette.ts'
+import { readVisualStyle } from '../page/style.ts'
 
 // WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
 const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
@@ -388,11 +389,24 @@ test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, N
   // Brightness order is kept: a brighter reflection never comes out darker.
   let last = -1
   for (let r = 0; r <= 8; r += 0.01) { const out = r * asphaltWetGain(r); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}`); last = out }
-  // The mirror is sharper and stronger than the default wet road's (0.24 roughness and 0.24 mirror between puddles).
+  // The mirror is sharper and stronger than the previous wet road's (0.24 roughness and 0.24 mirror between puddles).
   assert.ok(ASPHALT.styleWetRough < 0.14, 'sharp enough to trace unblurred (rough < 0.14)')
   assert.ok(ASPHALT.styleWetMirror > 0.24 && ASPHALT.styleWetMirror <= 0.6, 'between puddles: stronger, still not a puddle')
   // Clear night is a dry road: weather 0 means localWet 0, so the draft's clear-night road floor cannot move.
   assert.ok(ASPHALT.styleWetNightTo <= 0.5, 'by day the default wet road is kept')
+})
+
+test('the guide gives the wet-night shader values for each launch option', () => {
+  const guide = readFileSync(new URL('../../guide/engine-page.md', import.meta.url), 'utf8')
+  for (const [label, search] of [['Normal launch', ''], ['`?style=default`', '?style=default']]) {
+    const on = readVisualStyle(search) === 'c'
+    const weight = wgslWet('asphWetNight', on)(6, 1, 0) // fully wet asphalt at night
+    const rough = wgslWet('asphWetRough', on)(0.24, weight)
+    const mirror = 0.24 + wgslWet('asphWetMirrorLift', on)(1, 0, weight)
+    const row = guide.split('\n').find(line => line.trimStart().startsWith(`| ${label} |`))
+    assert.ok(row, `missing wet-road values for ${label}`)
+    assert.deepEqual(row.split('|').slice(2, 4).map(Number), [rough, mirror], label)
+  }
 })
 
 test('every place the wet mirror roughness is worked out goes through asphWetRough (one GGX lobe, one denoiser)', () => {
