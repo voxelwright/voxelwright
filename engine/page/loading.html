@@ -572,6 +572,12 @@
     done() {
       if (finishing || over || failed) return
       finishing = performance.now(); reached = STAGES.length; say(); slow.hidden = true; root.classList.add('done'); free()
+      if (document.documentElement.hasAttribute('data-bay-run')) {
+        root.replaceChildren()
+        root.style.background = '#000'
+        requestAnimationFrame(() => requestAnimationFrame(remove))
+        return
+      }
       // A reel dissolves into the live picture under it, and goes.
       if (kind !== 'fog') { mark(); root.classList.add('out'); if (document.hidden) remove(); else setTimeout(remove, still ? 350 : 950); return }
       // The live picture is under its own; with none (or none come yet), the sky goes with the fog.

@@ -15,7 +15,7 @@ import type { Patch } from './sound/patch.ts'
 import { GARAGE_SITES } from './garage-sites.ts'
 
 const M = 10
-const CONCRETE = 7, PLASTER = 9, WOOD = 10, STEEL = 12, LAMP = 15
+const CONCRETE = 7, BRICK = 8, PLASTER = 9, WOOD = 10, STEEL = 12, LAMP = 15
 const k = (material: number, colour = 0) => material | (colour << 8)
 const grey = (step: number) => 1 + Math.max(0, Math.min(14, step))
 const hue = (h: number, tone: number) => 16 + (h % 24) * 10 + (tone % 10)
@@ -160,7 +160,7 @@ export function toRoom(fit: WalkInPlacement, x: number, z: number): [lx: number,
  * tool chests and a pegboard at the back, and the door cut through the front with a steel frame and the roller
  * door rolled up over it. What is in front of the door, up to its height, is cleared (a shop's trim, its awning).
  */
-export function bayEdit(bay: Bay): Edit {
+export function bayEdit(bay: Bay, mack = false): Edit {
   const { fit, door } = bay
   const W = Math.round(fit.widthM * M), H = Math.round(fit.heightM * M), D = Math.round(fit.depthM * M), y0 = fit.floorYCells
   /** The bay's parts in the room's own terms (cells: across, up, in; high ends exclusive), a later one over an earlier. */
@@ -195,6 +195,67 @@ export function bayEdit(bay: Bay): Edit {
   put(door.right, door.right + 1, 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   put(door.left - 1, door.right + 1, door.high + 1, door.high + 2, -1, 1, k(STEEL, grey(9)))
   if (door.high + 4 < H - 1) put(door.left, door.right, door.high + 1, door.high + 4, 1, 4, k(STEEL, grey(7)))
+  // Mack has left the roller just high enough for the delivery. Keep the
+  // same clear height as the door checks require, including tall driving cars.
+  if (mack) {
+    const iron = k(STEEL, grey(10)), alloy = k(STEEL, grey(3)), gold = k(STEEL, hue(4, 3))
+    const enamel = k(STEEL, hue(0, 5)), timber = k(WOOD, hue(2, 6))
+    const warm = k(LAMP, hue(3, 1)), cool = k(LAMP, hue(14, 1))
+    const top = door.high + 1, bottom = Math.max(23, top - 10)
+    for (let y = bottom; y < top; y++) put(door.left, door.right, y, y + 1, -1, 1, k(STEEL, grey(y % 3 === 0 ? 9 : 5)))
+    put(door.left, door.right, bottom, bottom + 1, -1, 1, k(STEEL, hue(4, 4)))
+    // A projecting bay number faces drivers coming up South Van Ness.
+    // It clears the hanging shop sign and the whole width of the driveway.
+    const a = door.left - 3
+    put(a, a + 2, 14, 28, -12, 1, iron)
+    put(a, a + 2, 14, 15, -12, 0, gold)
+    for (const y of [16, 20, 24]) put(a - 1, a + 3, y, y + 2, -10, -3, warm)
+    put(a - 1, a + 3, 22, 24, -10, -8, warm)
+    put(a - 1, a + 3, 18, 20, -5, -3, warm)
+    for (const x of [door.left - 2, door.right]) {
+      put(x, x + 2, 1, top, -2, 2, iron)
+      for (let j = 3; j < 14; j += 5) put(x, x + 2, j, j + 2, -3, 2, gold)
+    }
+    // Warm brick and high shop lights under cross-braced roof beams.
+    // Keep the trusses above the cameras and the equipment along the walls.
+    for (const x of [0, W - 1]) {
+      put(x, x + 1, 8, H - 1, 1, D - 1, k(BRICK, hue(1, 6)))
+      put(x, x + 1, 7, 8, 1, D - 1, gold)
+    }
+    for (let z = 9; z < D - 9; z += 26) {
+      for (const x of [1, W - 3]) put(x, x + 2, 1, H - 1, z, z + 2, iron)
+      put(1, W - 1, H - 4, H - 2, z, z + 2, iron)
+      put(mid - 8, mid + 8, H - 1, H, z + 3, Math.min(D - 3, z + 15), cool)
+      put(mid - 1, mid + 1, H - 1, H, z + 3, Math.min(D - 3, z + 15), iron)
+      for (let i = 0; i < 6; i++) {
+        put(i + 2, i + 4, H - 10 + i, H - 8 + i, z, z + 2, iron)
+        put(W - i - 4, W - i - 2, H - 10 + i, H - 8 + i, z, z + 2, iron)
+      }
+    }
+    if (W >= 58 && D >= 78) {
+      // A rolling tool chest, worktop and hanging hand tools in the
+      // driver's sightline from either end of the bay.
+      for (const right of [false, true]) {
+        const side = (x: number, w: number, y: number, h: number, z: number, d: number, material: number) => {
+          const left = right ? W - x - w : x
+          put(left, left + w, y, y + h, z, z + d, material)
+        }
+        const z = right ? 15 : D - 45
+        side(1, 6, 2, 9, z, 18, enamel)
+        side(1, 7, 11, 1, z - 1, 31, timber)
+        side(1, 1, 13, 11, z, 28, iron)
+        for (const u of [1, 15, 26]) side(4, 2, 1, 10, z + u, 2, iron)
+        for (const y of [4, 7, 9]) side(7, 1, y, 1, z + 2, 14, alloy)
+        for (let i = 0; i < 6; i++) {
+          side(2, 1, 15 + i % 3, 5, z + 3 + i * 4, 1, alloy)
+          side(2, 1, 14 + i % 3, 2, z + 3 + i * 4, 1, i % 2 ? gold : enamel)
+        }
+        side(1, 3, 24, 1, z, 28, warm)
+        side(3, 2, 12, 4, z + 24, 2, k(STEEL, hue(13, 5)))
+        side(3, 2, 12, 3, z + 21, 2, enamel)
+      }
+    }
+  }
   return square(fit) ? squareCells(bay, parts) : angledBoxes(bay, parts)
 }
 
@@ -390,6 +451,8 @@ export interface ServiceNeeds<T> {
   riding(): T | null
   /** Where a car is (cells), the way its nose points, and how fast it goes (metres a second); null once it is gone. */
   where(car: T): { at: readonly number[]; front: readonly number[]; speed: number } | null
+  /** Only this car, at the delivery bay, may begin work during a bound delivery. */
+  deliveryCar?(): T | null
   /** The bays there are now. */
   bays(): readonly Bay[]
   /** Holds the car still (or lets it go). */
@@ -477,7 +540,8 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         const w = n.where(r)
         if (!w || w.speed > 3) return
         const b = n.bays().find((b) => inBay(b, w.at))
-        if (!b) return
+        const target = n.deliveryCar?.()
+        if (!b || (target && (target !== r || b.site.id !== DELIVERY_GARAGE))) return
         bay = b; car = r; mended = false; fresh = false; busy = false; out = false
         wore = picked = n.paint(r)
         n.hold(true)

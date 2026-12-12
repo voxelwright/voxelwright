@@ -218,6 +218,10 @@ console.log('3. Stunts onCrash ignores non-ridden crashes and busts on ridden cr
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500], thingId: 99 } }))
   ok(s.state.phase === 'active', 'non-ridden street crashes do not bust an active stunt combo')
 
+  alive.struck.push({ a: 7, b: 0, at: [500, 5, 500], speed: 61, flags: 1 | 32 })
+  s.frame(1 / 60)
+  ok(s.state.phase === 'active', 'an upright landing above the impact threshold keeps a clean combo')
+
   // Player's own hard crash MUST bust the combo.
   dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed: 80, at: [500, 10, 500], ridden: true, thingId: 7 } }))
   ok(s.state.phase === 'busted', 'ridden vehicle hard crash busts the stunt combo')
@@ -343,6 +347,17 @@ console.log('8. Stunts reset() discards active combo without banking on alive.fo
   alive.riding = null
   s.frame(1 / 60)
   ok(s.state.phase === 'idle' && s.records.totalBanked === 0, 'stunts.reset() before alive.forget() discards live combo with 0 banked')
+  alive.riding = scooter
+  for (let i = 0; i < 30; i++) s.frame(1 / 60)
+  assert.equal(s.state.phase, 'active')
+  alive.riding = makeScooter(8)
+  alive.telemetry.drifting = false
+  s.frame(1 / 60)
+  ok(s.state.phase === 'idle' && !s.records.totalBanked, 'a direct vehicle swap drops the old chain')
+  assert.ok(s.nearMiss({ kmh: 90 }))
+  alive.telemetry = null
+  s.frame(1 / 60)
+  ok(s.state.phase === 'idle' && !s.nearMiss({ kmh: 90 }), 'lost telemetry drops the combo and blocks stale near misses')
   s.destroy()
 }
 

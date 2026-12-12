@@ -83,7 +83,7 @@ street.macro.stats()                           // state (off, idle, loading, rea
 street.macro.router                            // the router the street drives by, or null while routing is off
 ```
 
-A race ([racing](/racing)) uses the street's own router (`macro.router`), so the craters its pursuit breakers leave are the ones the street's cars go round. Its rivals are street cars from `spawnRacer`: `pace(carId, cellsPerSecond)` tells one the speed to hold, `where(carId, out)` reads its pose, and `remove(carId)` takes a racer or an emergency car off the road at once. `spawnRacer` also takes the racer's `model` (when it is not loaded the racer is not made, never swapped for another), `emergency` for a siren and flashers, and a `line` of x, z cells: at each junction such a racer takes the road whose first 30 m keeps nearest the line, so the intro's police (#712) stay on 101 South past its exits. `speed` starts a racer already going (cells a second) instead of standing, as a police car joining a chase at its pace does. A racer with a siren pulls away at 2.5 times the street's gather (about 4.5 m/s²), as a pursuit car does; other cars going to a call, 1.25 times.
+A race ([racing](/racing)) uses the street's own router (`macro.router`), so the craters its pursuit breakers leave are the ones the street's cars go round. Its rivals are street cars from `spawnRacer`: `pace(carId, cellsPerSecond)` tells one the speed to hold, `where(carId, out)` reads its pose, and `remove(carId)` takes a racer or an emergency car off the road at once. `spawnRacer` also takes the racer's `model` (when it is not loaded the racer is not made, never swapped for another), `emergency` for a siren and flashers, and a `line` of x, z cells: at each junction such a racer takes the road whose first 30 m keeps nearest the line, so the cruisers take the Fremont ramp in Act 0 and stay on 101 South during the highway test. `speed` starts a racer already going (cells a second) instead of standing, as a police car joining a chase at its pace does. A racer with a siren pulls away at 2.5 times the street's gather (about 4.5 m/s²), as a pursuit car does; other cars going to a call, 1.25 times.
 
 `route` sends a traffic car, such as a police car from `spawnEmergency`, to the junction nearest a place. The default driver is `emergency` for an emergency vehicle and `commuter` for anything else. Calling it again re-aims the car, which costs one route. `StreetMacro` then picks the car's road at each junction:
 
@@ -142,7 +142,9 @@ A blueprint is a grid in the layout of `Region` in support.rs: kinds as kinds.rs
 - When the mass lands, its rubble is a router crater (`addCrater`, in cells) until it is cleared.
 - A smash pulses `pursuitBreakerSmash` on the [racing mix](/sound) and hands a nitro refill to the car that did it.
 
-A barricade works the other way round. While it stands, `seal` closes its alley's edges on the router. Once it is smashed, the alley is open for every later lap. Only `resetRace` closes it again.
+Outside races, Act 0 and North Beach use `looseTimber` for the striped rails. The same timber blueprint is stamped into the street as loose cells. A car can punch a gap the width of its bumper. At Washington Square the game remembers which sections opened, so the rest of the fence still stands on a return trip. The GPS road around the square stays open.
+
+A race barricade works the other way round. While it stands, `seal` closes its alley's edges on the router. Once it is smashed, the alley is open for every later lap. Only `resetRace` closes it again.
 
 [breakers.json](https://github.com/voxelwright/voxelwright/blob/main/engine/sf/races/breakers.json) places eight breakers on the Embarcadero, Broadway, Chinatown, the Financial District, Market Street and Russian Hill. Each sits on a road line of the pinned release's street graph, in metres on the realm's frame, with a junction anchor. `validateBreakers` checks:
 

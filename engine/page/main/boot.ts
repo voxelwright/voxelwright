@@ -50,6 +50,7 @@ import {
 } from '../perf-mode.ts'
 import type { PodiumHost } from '../podium.ts'
 import { save } from '../save.ts'
+import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import { setSunSide } from '../sun.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
@@ -239,8 +240,19 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
   }
   // `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
   if (query.get('intro') === '1' && !query.has('at')) {
-    const { Route, START_M } = await import('../intro/chase.ts')
-    const p = new Route().spot(Number(query.get('from') ?? START_M) * 10)
+    const [{ Route, START_M }, { OPENING_M, downtownRoute }] = await Promise.all([import('../intro/chase.ts'), import('../intro/act-zero.ts')])
+    const roadTest = highwayTest(query)
+    const p = roadTest ? new Route().spot(Number(query.get('from') ?? START_M) * 10) : downtownRoute().spot(OPENING_M * 10)
+    if (!roadTest) {
+      if (!query.has('hour')) {
+        query.set('hour', String(BAY_DAWN_HOUR))
+        if (!query.has('haze')) query.set('haze', '0.28')
+        if (!query.has('clouds')) query.set('clouds', '0.25')
+      }
+      // SF's opening photograph has a telephoto lens. Use the chase
+      // camera's intended angle on the first playable frame.
+      if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? '80' : '58')
+    }
     query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
     query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
   }

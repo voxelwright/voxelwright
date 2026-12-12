@@ -7,6 +7,8 @@ import { save, type OwnedCarRecord } from './save.ts'
 import { carColors, carModels, type CarChoice } from './summon.ts'
 import { freeValetModels } from './valet-models.ts'
 
+export const SEA_GLASS = { colour: '#29c6af', finish: 1 } as const
+
 const finishes = {
   Red: { name: 'Garnet', chip: '#922d37' },
   Blue: { name: 'Midnight blue', chip: '#345991' },
@@ -15,7 +17,8 @@ const finishes = {
   Silver: { name: 'Sterling', chip: '#a6a9ac' },
 } satisfies Record<CarChoice['color'], { name: string; chip: string }>
 
-export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null, owned: () => readonly OwnedCarRecord[] = () => save.get('owned')?.cars ?? []): PhoneApp {
+export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown>, unavailable: () => string | null, owned: () => readonly OwnedCarRecord[] = () => save.get('owned')?.cars ?? [],
+  prizes?: Pick<import('./north-beach.ts').LocalHistory, 'clean' | 'bronze' | 'rep'>): PhoneApp {
   return {
     id: 'garage', name: 'Valet', accent: 'linear-gradient(140deg,#384239,#121713)', order: 20,
     iconSvg: '<svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="m4 7 8 1 6 13-2 5z" fill="#e1c599"/><path d="m22 8 6-1-10 17z" fill="#b99b69"/></svg>',
@@ -24,6 +27,11 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         <div class="garage">
           <header><i aria-hidden="true">V</i><h2>Valet</h2></header>
           <div class="garage-hero">
+            <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+              <filter id="valet-sea-glass" color-interpolation-filters="sRGB">
+                <feColorMatrix type="matrix" values="0.07 0.93 0 0 0  1.12 -0.12 0 0 0  0.93 -0.93 1 0 0  0 0 0 1 0"/>
+              </filter>
+            </svg>
             <img class="garage-portrait" alt="">
             <img class="car-brand-mark garage-badge" alt="" width="56" height="56" hidden>
           </div>
@@ -36,8 +44,10 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
               </span>
             </label>
             <fieldset><legend>Finish <strong></strong></legend><div class="garage-colors"></div></fieldset>
+            <label class="garage-rims" hidden><input type="checkbox"> Bronze twin spokes</label>
             <button type="button" class="garage-call"><span>Request vehicle</span><b aria-hidden="true">→</b></button>
             <output aria-live="polite"></output>
+            <details class="garage-shelf" hidden><summary></summary><div></div></details>
           </main>
         </div>
         <style>
@@ -81,6 +91,12 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           .garage-call b { font:400 22px/1 system-ui; }
           .garage-call:disabled { opacity:.62; }
           .garage output { display:block; color:#e3d6bb; font-size:12px; }
+          .garage-rims:not([hidden]) { display:flex; align-items:center; gap:8px; margin:-6px 0 6px; min-height:36px; color:var(--gold); cursor:pointer; }
+          .garage-rims input { accent-color:#bd8951; width:17px; height:17px; }
+          .garage-shelf { margin-block:12px; color:var(--gold); }
+          .garage-shelf summary { cursor:pointer; padding-block:8px; }
+          .garage-shelf button { display:flex; gap:10px; align-items:center; width:100%; min-height:44px; background:none; border:0; border-bottom:1px solid #ffffff1f; padding:5px 0; color:#eeeae2; text-align:left; cursor:pointer; }
+          .garage-shelf img { width:86px; border-radius:4px; }
           .garage output:not(:empty) { margin-top:8px; }
         </style>`
       const model = container.querySelector('select')!
@@ -91,6 +107,10 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       const portrait = container.querySelector<HTMLImageElement>('.garage-portrait')!
       const icon = container.querySelector<HTMLImageElement>('.garage-icon')!
       const badge = container.querySelector<HTMLImageElement>('.garage-badge')!
+      const rims = container.querySelector<HTMLLabelElement>('.garage-rims')!
+      const bronze = rims.querySelector('input')!
+      const shelf = container.querySelector('details')!
+      const collection = shelf.querySelector('div')!
       const button = container.querySelector('button')!
       const action = button.querySelector('span')!
       const status = container.querySelector('output')!
@@ -133,6 +153,13 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       own.innerHTML = '<input type="radio" name="valet-finish" aria-label="Your paint"><i></i>'
       const ownRadio = own.querySelector('input')!
       chips.append(own)
+      const glass = document.createElement('label')
+      glass.className = 'garage-swatch'
+      glass.title = 'Sea Glass pearl'
+      glass.style.setProperty('--paint', SEA_GLASS.colour)
+      glass.innerHTML = '<input type="radio" name="valet-finish" aria-label="Sea Glass pearl"><i></i>'
+      const glassRadio = glass.querySelector('input')!
+      chips.append(glass)
       model.value = choice.model
       const mine = () => owned().find((c) => c.model === choice.model) ?? null
       /** A bought car comes out in the paint it was bought in; any other in the colour picked here. */
@@ -141,33 +168,79 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         if (paint) choice.respray = paint
         else delete choice.respray
       }
+      // Only the reward swatch assigns this exact object. An independently
+      // bought finish of the same colour belongs to its owner after a reset.
+      const dropLockedPaint = () => {
+        if (!prizes?.clean && choice.respray === SEA_GLASS) wearOwn()
+      }
       const updateVehicle = () => {
+        dropLockedPaint()
         const paint = finishes[choice.color], bought = mine(), worn = choice.respray
         const brand = brandForCar(choice.model)
         setBrandMark(icon, brand?.iconUrl)
         setBrandMark(badge, brand?.badgeUrl)
         const name = worn ? `Your paint${paintName(worn) ? ` · ${paintName(worn)}` : ''}` : paint.name
-        finish.textContent = name
+        glass.hidden = !prizes?.clean
+        glassRadio.checked = !glass.hidden && worn?.colour === SEA_GLASS.colour && worn.finish === SEA_GLASS.finish
+        finish.textContent = glassRadio.checked ? glass.title : name
+        rims.hidden = !prizes?.bronze || choice.model === 'scooter'
+        if (rims.hidden) delete choice.rims
+        bronze.checked = choice.rims === 'bronze'
         own.hidden = !bought?.respray
         own.style.setProperty('--paint', bought?.respray?.colour || paint.chip)
         for (const r of colorRadios) r.checked = !worn && r.getAttribute('aria-label') === choice.color
-        ownRadio.checked = !!worn
+        ownRadio.checked = !!worn && !glassRadio.checked
         freeBadge.textContent = bought ? 'Owned' : 'Free'
         freeBadge.hidden = !bought && !freeValetModels.includes(choice.model)
-        portrait.src = new URL(`../page/valet/${choice.model}-${choice.color}.webp`, import.meta.url).href
-        // (The picture is of the stock colour, whatever paint the car will wear.)
-        portrait.alt = `${carModels[choice.model]} in ${paint.name}`
+        // Use the garnet studio shot as a paint mask. The neutral tones
+        // (glass, tyres and studio lights) pass unchanged through the matrix.
+        const preview = glassRadio.checked ? 'Red' : choice.color
+        portrait.src = new URL(`../page/valet/${choice.model}-${preview}.webp`, import.meta.url).href
+        portrait.style.filter = glassRadio.checked ? 'url(#valet-sea-glass)' : ''
+        portrait.alt = `${carModels[choice.model]} in ${glassRadio.checked ? glass.title : paint.name}`
         status.value = ''
+      }
+      glassRadio.onchange = () => { ctx.sfx('tap'); choice.respray = SEA_GLASS; updateVehicle() }
+      bronze.onchange = () => {
+        if (bronze.checked && prizes?.bronze) choice.rims = 'bronze'
+        else delete choice.rims
+        ctx.sfx('tap')
       }
       ownRadio.onchange = () => { ctx?.sfx('tap'); wearOwn(); updateVehicle() }
       model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; wearOwn(); updateVehicle() }
       /** What was bought since the app was last looked at: the list marks it, and the car picked puts its paint on. */
-      let known = ''
+      let busy = false
+      let known = '', knownRep = -1, knownGlass = false, knownBronze = false
       const showOwned = () => {
         const cars = owned(), now = JSON.stringify(cars)
-        if (now === known) return
+        if (now === known && knownRep === (prizes?.rep ?? 0) && knownGlass === !!prizes?.clean && knownBronze === !!prizes?.bronze) return
+        knownRep = prizes?.rep ?? 0
+        knownGlass = !!prizes?.clean
+        knownBronze = !!prizes?.bronze
         const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : []
         known = now
+        collection.replaceChildren()
+        shelf.hidden = !cars.length && !knownRep
+        shelf.querySelector('summary')!.textContent = 'Collection  ·  ' + cars.length + ' owned' + (knownRep ? '  ·  ' + knownRep + ' rep' : '')
+        for (const car of cars) {
+          if (!Object.hasOwn(carModels, car.model)) continue
+          const id = car.model as CarChoice['model']
+          const row = document.createElement('button')
+          row.type = 'button'
+          row.disabled = busy
+          const img = document.createElement('img')
+          img.loading = 'lazy'
+          img.alt = ''
+          img.src = new URL('../page/valet/' + id + '-Red.webp', import.meta.url).href
+          row.append(img, document.createTextNode(carModels[id]))
+          row.onclick = () => { model.value = id; choice.model = id; wearOwn(); updateVehicle(); model.focus() }
+          collection.append(row)
+        }
+        if (prizes?.clean || prizes?.bronze) {
+          const list = document.createElement('p')
+          list.textContent = [prizes.clean && 'Sea Glass pearl', prizes.bronze && 'Bronze twin spokes'].filter(Boolean).join('  ·  ')
+          collection.append(list)
+        }
         for (const [id, label] of Object.entries(carModels)) {
           optionNames.get(id)!.data = `${label}${cars.some((c) => c.model === id) ? ' · Owned' : ''}`
         }
@@ -177,7 +250,10 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       }
       updateVehicle()
       showOwned()
-      let busy = false
+      const setBusy = (value: boolean) => {
+        busy = model.disabled = colors.disabled = bronze.disabled = value
+        for (const row of collection.querySelectorAll('button')) row.disabled = value
+      }
       const refresh = () => {
         const reason = unavailable()
         const disabled = busy || !!reason
@@ -188,7 +264,9 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       button.onclick = async () => {
         if (busy || unavailable()) return
         ctx?.sfx('tap')
-        busy = model.disabled = colors.disabled = true
+        showOwned()
+        dropLockedPaint()
+        setBusy(true)
         status.value = ''
         refresh()
         try {
@@ -199,7 +277,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           ctx?.sfx('spill')
           status.value = 'Delivery failed. Try again.'
         } finally {
-          busy = model.disabled = colors.disabled = false
+          setBusy(false)
           refresh()
         }
       }

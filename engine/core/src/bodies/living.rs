@@ -2044,6 +2044,14 @@ const CRUSH_FROM: f32 = 35.0;
 /// Normal upright road landings and driveable ramp entries (world surface pushing upward onto the car's underside)
 /// only crush below this speed if it is a genuinely violent slam (e.g. a multi-storey drop).
 const BELLY_CRUSH_FROM: f32 = 120.0;
+/// STRUCK bit 5 tells the stunt scorer and loose cargo about wheel-side
+/// ground loads. A ramp entry or landing can jolt a box without being a crash.
+const STRUCK_ROAD_LOAD: u32 = 32;
+
+#[inline]
+fn road_load(rot: Q, inward: V, speed: f32) -> bool {
+    speed < BELLY_CRUSH_FROM && inward[1] > 0.7 && back(rot, inward)[1] > 0.7
+}
 pub const STRUCK_MOST: usize = 8;
 
 /// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151).
@@ -3194,7 +3202,13 @@ impl Bodies {
             let body = &self.list[a];
             let fig_a = body.live.as_ref().is_some_and(|l| l.figure);
             let fig_b = b != NONE && self.list[b].live.as_ref().is_some_and(|l| l.figure);
+            // The strongest contact might be a landing while a second one
+            // struck a wall. Never mask a simultaneous crushing contact.
+            let road = b == NONE && body.live.as_ref().is_some_and(|l| l.rides())
+                && road_load(body.rot, touch.n, closing_speed)
+                && self.touches[start..end].iter().all(|t| t.pushed <= 0.0 || -t.closing < CRUSH_FROM || road_load(body.rot, t.n, -t.closing));
             let flags = body.live.is_some() as u32
+                | if road { STRUCK_ROAD_LOAD } else { 0 }
                 | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
@@ -3244,11 +3258,8 @@ impl Bodies {
                         // the vehicle's underside) must not crush the bottom hull face or clip the nose on a ramp.
                         if other == NONE {
                             let inward = if idx == a { t.n } else { scale(t.n, -1.0) };
-                            if inward[1] > 0.7 {
-                                let local_out = back(rot, scale(inward, -1.0));
-                                if local_out[1] < -0.7 && -t.closing < BELLY_CRUSH_FROM {
-                                    return false;
-                                }
+                            if road_load(rot, inward, -t.closing) {
+                                return false;
                             }
                         }
                         true
@@ -5019,28 +5030,40 @@ pub mod tests {
 
     #[test]
     fn normal_jump_landing_and_ramp_entry_do_not_crush_hull() {
-        // Case A: dropping car() upright onto flat road from 25 cells (2.5 m).
+        let upright = [0., 0., 0., 1.];
+        assert!(!road_load(upright, [1., 0., 0.], 50.), "wall");
+        assert!(!road_load(upright, [0., 1., 0.], BELLY_CRUSH_FROM), "violent slam");
+        assert!(!road_load(about(0, std::f32::consts::PI), [0., 1., 0.], 50.), "roof");
+        // Case A: dropping car() upright onto flat road from 30 cells (3 m).
         {
             let mut bodies = Bodies::new();
             let low = level(&mut bodies);
-            let id = car(&mut bodies, [low[0], low[1] + 25, low[2]]);
+            let id = car(&mut bodies, [low[0], low[1] + 30, low[2]]);
             let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            let mut landed = false;
             for _ in 0..180 {
                 bodies.out.clear();
                 bodies.advance(STEP);
+                for s in records(&bodies.out, STRUCK) {
+                    if s[0] == id && s[1] == 0 && f32::from_bits(s[5]) > 45.0 {
+                        assert_ne!(s[9] & STRUCK_ROAD_LOAD, 0, "the scorer must see this as a landing");
+                        landed = true;
+                    }
+                }
             }
+            assert!(landed, "exercise the actual STRUCK event above the stunt bust speed");
             let body = the(&bodies, id);
             let live = body.live.as_ref().unwrap();
             let (lo, hi) = live.hull_bounds().unwrap();
             assert_eq!(live.on, 4, "car must land upright on all 4 feet");
             assert!(
                 !live.hull.as_ref().unwrap().is_crushed() && (lo[1] - before_lo[1]).abs() < 1e-6,
-                "2.5 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
+                "3 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
                 live.hull.as_ref().unwrap().is_crushed(),
                 lo[1] - before_lo[1],
             );
             let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
-            assert_eq!(live_flags & 8, 0, "2.5 m upright drop must not trip LIVE needsRepair bit");
+            assert_eq!(live_flags & 8, 0, "3 m upright drop must not trip LIVE needsRepair bit");
         }
 
         // Case B: driving car() onto a 1:2 (26.5 deg) ramp at 160 cells/s (58 km/h).

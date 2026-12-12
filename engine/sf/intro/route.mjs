@@ -107,29 +107,41 @@ const marks = MARKS.map(([key, name]) => {
 })
 const lick = marks.find(([key]) => key === 'lick')[1]
 
-// The exits: every way that leaves the chain once it is on 101, followed down its own ramp (same name first, never
+// The exits: the downtown fork for Act 0, plus the 101 road checks. Follow the ramp (same name first, never
 // back onto the chain) until a node a city street shares, or its last way.
 const on = new Set(chain.map((r) => r.id))
 const exits = []
+let downtown = null
 for (const r of chain) {
   const leaves = at[lastOf.get(r.id)]
-  if (leaves < lick) continue
+  if (leaves < lick && Math.round(leaves) !== marks[0][1]) continue
   for (const first of out.get(r.nodes.at(-1)) ?? []) {
     if (on.has(first.id)) continue
-    const line = [], seen = new Set([first.id])
+    const line = [], rampSpans = [], seen = new Set([first.id])
     let cur = first, street = null
     for (;;) {
+      const lanes = Number(cur.lanes) || 1, layer = Number(cur.layer) || 0
+      const prev = rampSpans.at(-1)
+      if (!prev || prev[1] !== lanes || prev[2] !== layer) rampSpans.push([Math.max(0, line.length - 1), lanes, layer])
       for (const p of cur.line) if (!line.length || !same(line.at(-1), p)) line.push([p[0], p[1]])
       street = cur.nodes.slice(1).map((n) => streets.get(n)).find(Boolean) ?? null
       if (street) break
-      const next = (ramps.get(cur.nodes.at(-1)) ?? []).filter((n) => !seen.has(n.id) && !on.has(n.id)).sort((a, b) => Number(a.name !== cur.name) - Number(b.name !== cur.name))[0]
+      // The downtown ramp forks again at its foot. Stay with the two
+      // lanes continuing to the Financial District, past the right slip.
+      const next = (ramps.get(cur.nodes.at(-1)) ?? []).filter((n) => !seen.has(n.id) && !on.has(n.id)).sort((a, b) =>
+        Number(a.name !== cur.name) - Number(b.name !== cur.name) || (leaves < lick ? (Number(b.lanes) || 1) - (Number(a.lanes) || 1) : 0))[0]
       if (!next) break
       seen.add(next.id); cur = next
+    }
+    if (leaves < lick) {
+      if (street === 'Fremont Street') downtown = { fork: lastOf.get(r.id), points: line.flat(), spans: rampSpans.flat() }
+      continue
     }
     exits.push({ at: Math.round(leaves), name: first.name || 'ramp', street, lanes: Number(first.lanes) || 1, metres: Math.round(metresOf(line)), points: line })
   }
 }
 
+if (!downtown) fail('the Bay Bridge no longer leads to Fremont Street')
 const q = JSON.stringify
 const text = `// Written by engine/sf/intro/route.mjs from release ${pin.slice(0, 12)}: do not edit by hand.
 /**
@@ -146,6 +158,10 @@ export const CHASE_ROUTE = {
   spans: [${spans.flat().join(', ')}],
   /** Metres driven where the bridge lands at the Rincon anchorage, where the ramp to 101 leaves I-80, and where it joins 101 South. */
   marks: { ${marks.map(([key, m]) => `${key}: ${m}`).join(', ')} },
+  /**
+   * Act 0 follows the bridge to this point, then takes the downtown ramp to Fremont Street.
+   */
+  downtown: { fork: ${downtown.fork}, points: [${downtown.points.join(', ')}], spans: [${downtown.spans.join(', ')}] },
   /**
    * The off-ramps that leave 101 South, in the order they are passed: \`at\` is the metres driven where the ramp
    * leaves, \`street\` the first city street it meets (null where the graph ends first), \`points\` its own x, z pairs.
