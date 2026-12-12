@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 
 import evidence_tile
+from evidence_tile import painted_majority
 import facade_evidence as fe
 from bake import palette
 
@@ -87,19 +88,6 @@ def render(sets=("before", "after")):
         for group in sorted({v["group"] for v in GROUPS.values()}):
             places = [r for r in fe.PANEL if GROUPS[r["place"]]["group"] == group]
             shot(root / group, places, dest)
-
-
-def painted_majority(tail, first, count):
-    """bay.rs `painted_colour` over a building's SFPT rows: the colour a building took from paint, or None."""
-    dark = lambda v: v >= 9 if v < 16 else (v - 16) % 10 in (5, 6, 9)
-    count_ = np.zeros(256, int)
-    for edge, cells in tail.items():
-        if first <= edge < first + count:
-            for c in cells:
-                if c and not dark(c):
-                    count_[c] += 1
-    total, best = count_.sum(), int(np.argmax(count_))
-    return best if total >= 24 and count_[best] * 10 >= total * 3 and best > 2 else None
 
 
 def tile_rows(group, root=BASE):
