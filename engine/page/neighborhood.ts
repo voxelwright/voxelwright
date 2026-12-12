@@ -672,6 +672,40 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         return null
       }
       const display = putDisplay()
+      // The catalogue width can include a setback or the far side of a
+      // bend. Find the actual asphalt edge and leave the inner 1.6 m free.
+      const fixture = hash01(seed, 33)
+      if (sw >= 3 && s.w >= 5 && fixture < 0.42) {
+        const garden = propType === 'cafe' || propType === 'patio' || propType === 'florist'
+        const item = garden ? kkit.planter : fixture < 0.12 ? kkit.postBox : kkit.basket
+        const [w, h, d] = item.born.size
+        const solid = { halfWidth: w * item.cell / 2, halfDepth: d * item.cell / 2, height: h * item.cell }
+        const firstSide = hash01(seed, 34) < 0.5 ? -1 : 1
+        for (const u of [firstSide, -firstSide]) {
+          const side = u * Math.min(4.25, s.w * 0.38)
+          const px = s.x + rx * side, pz = s.z + rz * side
+          const surface = (v: number, offset = 0) => o.land.top_at(
+            Math.round((px + s.nx * v + rx * offset) * M), Math.round((pz + s.nz * v + rz * offset) * M))
+          let edge = propBaseOut + 2.6
+          while (edge <= Math.min(sw + 0.5, 6) && (surface(edge) & 15) === 7) edge += 0.2
+          if (edge > Math.min(sw + 0.5, 6) || (surface(edge) & 15) !== 6) continue
+          const offset = edge - 0.70
+          if (offset - solid.halfDepth / M < propBaseOut + 1.6) continue
+          const y = groundCells(px + s.nx * offset, pz + s.nz * offset)
+          if (y === null) continue
+          // Keep off rounded corners and off changes of level. Reserve a
+          // walking lane behind the box even where a menu is already out.
+          const path = offset - solid.halfDepth / M - 0.8
+          const span = solid.halfWidth / M
+          const lane = { x: px + s.nx * path, z: pz + s.nz * path,
+            cos: s.nz, sin: s.nx, halfWidth: span + 0.25, halfDepth: 0.8 }
+          if (occupied.some(area => footprintsMeet(area, lane))) continue
+          if ([-0.65, 0, 0.65].some(v => isRoadOrBlocked(lane.x + s.nx * v, lane.z + s.nz * v, true, true))) continue
+          if ([-1.5, 0, 1.5].some(a => (surface(offset, a) & 0xff1f) !== 0x0607 || (surface(edge + 0.4, a) & 15) !== 6)) continue
+          if ([-span, span].some(a => Math.abs((groundCells(px + s.nx * offset + rx * a, pz + s.nz * offset + rz * a) ?? -100) - y) > 1)) continue
+          if (place(item, side, offset, Math.PI, [solid])) break
+        }
+      }
       if (browsing && display) {
         const bx = display.pos[0] / M + s.nx * 0.85, bz = display.pos[2] / M + s.nz * 0.85
         const g = groundCells(bx, bz)
