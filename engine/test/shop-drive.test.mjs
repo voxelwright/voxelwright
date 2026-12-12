@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkDestination, judge, publish, route, summarize, watchBuild } from './shop-drive.mjs'
+import { checkDestination, judge, publish, readDrive, route, summarize, watchBuild } from './shop-drive.mjs'
 
 const release = 'a'.repeat(64)
 const point = m => ({ x: route.x + route.ux * m, z: route.z + route.uz * m })
@@ -95,6 +95,35 @@ test('the first bay can retire after passing while its partner remains ahead', (
   assert.deepEqual(judge([capture(false), capture(true, () => -2)], catalog, release), [])
 })
 
+test('a hidden shell loss on the passing frame cannot be repaired retroactively', () => {
+  const runs = pair()
+  const f = runs[1].frames[120]
+  assert.deepEqual(f.stats.events, [])
+  f.live = f.live.slice(1)
+  assert.match(judge(runs, catalog, release).join(' '), /Live shells/)
+})
+
+test('eviction after the catalog point but before the fitted door breaks the pair', () => {
+  for (const eviction of [-2, -10]) {
+    const runs = [capture(false), capture(true, () => eviction)]
+    const frames = runs[1].frames
+    const fit = point(68)
+    for (const f of frames) for (const door of f.doors) if (door.id === 'a') Object.assign(door, fit)
+    const x = Math.round(fit.x * 10), z = Math.round(fit.z * 10)
+    frames[40].shells[0].box = [x - 10, 200, z - 10, x + 10, 230, z + 10]
+    const failures = judge(runs, catalog, release)
+    if (eviction === -2) assert.match(failures.join(' '), /two visible/)
+    else assert.deepEqual(failures, [])
+  }
+})
+
+test('the renderer deadline includes the final GPU error read', async () => {
+  let reads = 0
+  const page = { evaluate: async () => ++reads === 1 ? {} : new Promise(() => {}) }
+  await assert.rejects(readDrive(page, 10), /stopped responding/)
+  assert.equal(reads, 2)
+})
+
 test('a recessed fitted door and a changing automatic render scale are valid', () => {
   const runs = pair()
   const frames = runs[1].frames
@@ -120,6 +149,7 @@ for (const [name, change, why] of [
   ['manager marks without real data', (_, on) => { on.frames[40].shells = [] }, /world edit/],
   ['unrelated edit with the right size', (_, on) => { on.frames[40].shells[0].box = [0, 0, 0, 5, 5, 5] }, /world edit/],
   ['incorrect byte count', (_, on) => { on.frames[40].shells[0].bytes++ }, /world edit/],
+  ['missing live audit between events', (_, on) => { on.frames[121].live = null }, /audit/],
   ['missing upload counter', off => { delete off.frames[33].uploadBytes }, /world counters/],
   ['missed manager event', (_, on) => { on.frames[40].stats.events = [] }, /Unreported/],
   ['counter diverged', (_, on) => { on.frames[65].stats.loads++ }, /Inconsistent/],

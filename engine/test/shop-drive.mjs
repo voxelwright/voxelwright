@@ -68,11 +68,9 @@ async function drive({ x, z, ux, uz, length, seed }) {
           shells = world.editsSince(seq).filter(edit => edit.walkInShell).map(shell)
           seq = world.editCount
         }
-        // On transitions, check the live world as well. A fall in aggregate edit bytes
-        // could be an unrelated retirement, or masked by a load in the same frame.
-        const audit = !frames.length || stats?.events.length || along >= length
-        const live = audit ? world.done().filter(edit => edit.walkInShell && edit.words.length > 2).map(shell) : null
-        const doors = audit ? stats?.active.map(door) : null
+        // The world can prune a shell independently of the manager, even on the passing frame.
+        const live = world.done().filter(edit => edit.walkInShell && edit.words.length > 2).map(shell)
+        const doors = stats?.active.map(door)
         frames.push({ at, drawn: e.frames, scale: e.scale, preset: e.graphics.preset, pinned: e.graphics.pinned, x: cx, z: cz, kmh, eyeX: e.pose.x, eyeZ: e.pose.z,
           stats, shells, live, doors, crashed: world.stats.crashed, refused: world.stats.refused, full: world.stats.full, failed: e.tiles.tally.failed,
           uploadBytes: world.uploadBytes, editBytes: world.editBytes, poolBytes: world.stats.poolUsed * 4 })
@@ -93,6 +91,19 @@ async function drive({ x, z, ux, uz, length, seed }) {
   clearTimeout(timeout)
   for (const key of ['KeyA', 'KeyD', 'KeyW']) e.input.hold(key, false)
   return { frames, device, error, worstSamplerMs, commit: realm.commit, sfRelease: realm.pinned?.release, seed }
+}
+
+// A stalled renderer cannot run its own timeout. Bound both evaluations with one Node deadline.
+export async function readDrive(page, limitMs = 150_000) {
+  const read = async () => {
+    const run = await page.evaluate(drive, route)
+    const { origin, gpu } = await page.evaluate(() => ({ origin: performance.timeOrigin, gpu: globalThis.shopErrors }))
+    return { run, origin, gpu }
+  }
+  let timer
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Page stopped responding during drive')), limitMs) })
+  try { return await Promise.race([read(), timeout]) }
+  finally { clearTimeout(timer) }
 }
 
 async function capture(site, enabled) {
@@ -125,11 +136,7 @@ async function capture(site, enabled) {
     await page.goto(site.url + '/sf/index.html?' + query)
     await page.waitForFunction(() => globalThis.engine?.seen?.whole && engine.ensurePlayFeatures && engine.street && engine.world.stats.ready,
       null, { timeout: 180_000 })
-    // The page's own drive timeout cannot fire if its thread stops responding.
-    let timer
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Page stopped responding during drive')), 150_000) })
-    const run = await Promise.race([page.evaluate(drive, route), timeout]).finally(() => clearTimeout(timer))
-    const { origin, gpu } = await page.evaluate(() => ({ origin: performance.timeOrigin, gpu: globalThis.shopErrors }))
+    const { run, origin, gpu } = await readDrive(page)
     for (const err of errors) err.at -= origin
     return { ...run, enabled, optionalMisses, errors: [...errors, ...gpu] }
   } finally { await browser.close() }
@@ -174,8 +181,14 @@ export function checkDestination(dist, path) {
   const outside = (root, dest) => assert.ok(dest !== root && !dest.startsWith(root + sep), 'Save the report outside the SF build')
   outside(dist, path)
   let parent = dirname(path)
-  while (!existsSync(parent)) parent = dirname(parent)
-  outside(realpathSync(dist), realpathSync(parent))
+  while (!existsSync(parent) && parent !== dirname(parent)) parent = dirname(parent)
+  const build = statSync(dist, { bigint: true })
+  // On case-insensitive volumes two real paths can spell the same directory differently.
+  for (let dir = realpathSync(parent); ; dir = dirname(dir)) {
+    const { dev, ino } = statSync(dir, { bigint: true })
+    assert.ok(dev !== build.dev || ino !== build.ino, 'Save the report outside the SF build')
+    if (dir === dirname(dir)) break
+  }
 }
 
 async function main() {
@@ -213,6 +226,7 @@ async function main() {
   finally {
     release?.()
     site.stop()
+    if (existsSync(dist)) checkDestination(dist, json)
     publish(json, report)
   }
   console.log('Saved', json)
@@ -350,7 +364,7 @@ function checkRun(run, enabled, catalog) {
             shells.splice(index, 1)
             totals.edits++
             totals.editBytes += editBytes
-            if (action === 'load' && f.kmh > 5) backed.set(id, { id, passed: false })
+            if (action === 'load' && f.kmh > 5) backed.set(id, { id, threshold: along(door), passed: false })
           }
         }
       }
@@ -358,20 +372,19 @@ function checkRun(run, enabled, catalog) {
       assert.deepEqual(active, stores, 'Active set does not match events')
       for (const [key, delta] of Object.entries(totals)) assert.equal(s[key] - before[key], delta, 'Inconsistent ' + key)
     }
-    if (!prev || s.events.length || f === last) {
-      assert.equal(f.live.length, active.size, 'Live shells disagree with active bays after load or eviction')
-      const live = new Map(f.live.map(shell => [shell.group, shell]))
-      for (const id of active.keys()) {
-        const door = f.doors.find(d => d.id === id)
-        if (!prev) groups.set(id, f.live.find(shell => door && backs(shell, door))?.group)
-        const group = groups.get(id)
-        assert.ok(count(group) && live.has(group) && door && backs(live.get(group), door), 'Active bay missing its live shell')
-        live.delete(group)
-      }
+    assert.ok(Array.isArray(f.live) && Array.isArray(f.doors), 'Missing live shell or door audit')
+    assert.equal(f.live.length, active.size, 'Live shells disagree with active bays after load or eviction')
+    const live = new Map(f.live.map(shell => [shell.group, shell]))
+    for (const id of active.keys()) {
+      const door = f.doors.find(d => d.id === id)
+      if (!prev) groups.set(id, f.live.find(shell => door && backs(shell, door))?.group)
+      const group = groups.get(id)
+      assert.ok(count(group) && live.has(group) && door && backs(live.get(group), door), 'Active bay missing its live shell')
+      live.delete(group)
     }
-    const seen = new Set(s.visible.filter(id => backed.has(id) && candidates.has(id) && active.has(id) && along(catalog.get(id)) >= along(f)))
+    const seen = new Set(s.visible.filter(id => backed.has(id) && candidates.has(id) && active.has(id) && backed.get(id).threshold >= along(f)))
     if (seen.size >= 2) together.push(Array.from(seen, id => backed.get(id)))
-    for (const bay of backed.values()) if (along(f) >= along(catalog.get(bay.id))) bay.passed = true
+    for (const bay of backed.values()) if (along(f) >= bay.threshold) bay.passed = true
     prev = f
   }
   assert.ok(last.stats.frame > first.stats.frame && last.uploadBytes > first.uploadBytes, 'No manager ticks or terrain uploads')
