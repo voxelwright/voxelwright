@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "fetchedDate": "2026-12-12",
+  "verifiedCorridor": "Mission Street (16th St to 18th St) & 17th Street (Hoff St to Capp St), San Francisco",
+  "graphSquares": [
+    "550.7_4179.5"
+  ],
+  "releasePin": "97b6418b9d4b41b8636dc6133531e3d72bcf09af9ff44b0390b7f14254203d15",
+  "sources": {
+    "transit": {
+      "dataset": "DataSF u453-mbgq (SFMTA 24hr Transit Only Lanes)",
+      "license": "PDDL",
+      "url": "https://data.sf.gov/resource/u453-mbgq.json"
+    },
+    "pci": {
+      "dataset": "DataSF 78va-8dhi (SF Public Works Historical Pavement Condition Index Scores)",
+      "license": "PDDL",
+      "url": "https://data.sf.gov/resource/78va-8dhi.json"
+    },
+    "bikeways": {
+      "dataset": "SFMTA Bikeway Network (DataSF/master MapServer layer 37 MTA.bikewaynetwork)",
+      "url": "https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/37"
+    },
+    "trafficLanes": {
+      "dataset": "Authored lane layout fitted to surveyed kerbs"
+    }
+  },
+  "blocks": {
+    "796000": {
+      "cnn": "796000",
+      "streetName": "17th Street",
+      "from": "Capp St",
+      "to": "Mission St",
+      "axis": "EW",
+      "pci": 76,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "E": 1,
+        "W": 1
+      },
+      "transit": null,
+      "bike": {
+        "facility": "CLASS II",
+        "dirs": [
+          "E",
+          "W"
+        ],
+        "surfaceTreatment": null,
+        "sharrow": false
+      }
+    },
+    "797000": {
+      "cnn": "797000",
+      "streetName": "17th Street",
+      "from": "Mission St",
+      "to": "Hoff St",
+      "axis": "EW",
+      "pci": 84,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "E": 1,
+        "W": 1
+      },
+      "transit": null,
+      "bike": {
+        "facility": "CLASS II",
+        "dirs": [
+          "E",
+          "W"
+        ],
+        "surfaceTreatment": null,
+        "sharrow": false
+      }
+    },
+    "9116000": {
+      "cnn": "9116000",
+      "streetName": "Mission Street",
+      "from": "16th St",
+      "to": "17th St",
+      "axis": "NS",
+      "pci": 49,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "S": 2,
+        "N": 1
+      },
+      "transit": {
+        "dirs": [
+          "S"
+        ],
+        "red": true,
+        "taxi": true,
+        "active": true,
+        "status": "Existing permanent transit lanes",
+        "hours": "24 hours everyday",
+        "corridor": "Mission St (Duboce to Cesar Chavez Ave)"
+      },
+      "bike": null
+    },
+    "9117000": {
+      "cnn": "9117000",
+      "streetName": "Mission Street",
+      "from": "17th St",
+      "to": "Clarion Aly",
+      "axis": "NS",
+      "pci": 59,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "S": 2,
+        "N": 1
+      },
+      "transit": {
+        "dirs": [
+          "S"
+        ],
+        "red": true,
+        "taxi": true,
+        "active": true,
+        "status": "Existing permanent transit lanes",
+        "hours": "24 hours everyday",
+        "corridor": "Mission St (Duboce to Cesar Chavez Ave)"
+      },
+      "bike": null
+    },
+    "9118000": {
+      "cnn": "9118000",
+      "streetName": "Mission Street",
+      "from": "Clarion Aly",
+      "to": "Sycamore St",
+      "axis": "NS",
+      "pci": 31,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "S": 2,
+        "N": 1
+      },
+      "transit": {
+        "dirs": [
+          "S"
+        ],
+        "red": true,
+        "taxi": true,
+        "active": true,
+        "status": "Existing permanent transit lanes",
+        "hours": "24 hours everyday",
+        "corridor": "Mission St (Duboce to Cesar Chavez Ave)"
+      },
+      "bike": null
+    },
+    "9119000": {
+      "cnn": "9119000",
+      "streetName": "Mission Street",
+      "from": "Sycamore St",
+      "to": "18th St",
+      "axis": "NS",
+      "pci": 56,
+      "pciDate": "2025-09-15",
+      "pciKind": "Survey",
+      "lanes": {
+        "S": 2,
+        "N": 1
+      },
+      "transit": {
+        "dirs": [
+          "S"
+        ],
+        "red": true,
+        "taxi": true,
+        "active": true,
+        "status": "Existing permanent transit lanes",
+        "hours": "24 hours everyday",
+        "corridor": "Mission St (Duboce to Cesar Chavez Ave)"
+      },
+      "bike": null
+    }
+  },
+  "intersections": [
+    {
+      "name": "Mission Street & 17th Street",
+      "node": 65317386,
+      "bikeStreet": "17th Street",
+      "crossStreet": "Mission Street",
+      "bikeCnns": [
+        "797000",
+        "796000"
+      ],
+      "bikeDirs": [
+        "E",
+        "W"
+      ]
+    }
+  ]
+}

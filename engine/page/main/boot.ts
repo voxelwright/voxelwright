@@ -126,6 +126,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     fine_cells: 1,
     bay_road_epoch: 0,
     bay_road_field: 2,
+    bay_road_field_words: 0,
+    bay_road_finish: 0,
+    bay_marks_room: 1,
+    world_road_step: 4,
     world_road_top: 3,
     ground_at: 2,
     top_at: 2,
@@ -145,7 +149,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
-  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'world_road_top'])
+  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step'])
   const core = Object.defineProperties(
     {},
     Object.fromEntries(

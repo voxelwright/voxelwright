@@ -42,6 +42,10 @@ export interface Core {
   hero_reach(sort: number, which: number): number
   bay_road_epoch?(): number
   bay_road_field?(x: number, z: number): number
+  bay_road_field_words?(): number
+  bay_road_finish?(): number
+  bay_marks_room?(bytes: number): number
+  world_road_step?(x: number, z: number, y: number, rain: number): number
   world_road_top?(x: number, z: number, top: number): number
   ground_at(x: number, z: number): number
   top_at(x: number, z: number): number

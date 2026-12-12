@@ -38,6 +38,8 @@ export interface Scene {
   crowd?(eye: readonly [number, number, number]): number
   /** What sort of ground is under someone on foot there (the core's `paving_at`: block sort 0..5, plus 8 when paved). */
   paving(x: number, z: number): number
+  /** Live surveyed pavement under this shoe. 1 is iron and 2 is standing water. */
+  roadStep?(x: number, z: number, y: number): number
   rain(): number
   under(): boolean
   /** Some of the cells that burn: x, y, z each. */

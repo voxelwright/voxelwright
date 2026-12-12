@@ -64,6 +64,20 @@ fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
 `
 
 export const GTAO_WGSL = /* wgsl */ `
+// At grazing angles the 10 cm kerb projects to a strip narrower than
+// the AO filter. Its depth neighbours are mostly the pavement and gutter.
+// A vertical face above an open road sees half its hemisphere past the
+// ground plane. Return to measured visibility as the face turns into view.
+fn kerbVisibility(visibility: f32, facing: f32) -> f32 {
+  return mix(0.5, visibility, smoothstep(0.18, 0.52, facing));
+}
+
+// The 80 cm radiance field can put a 10 cm vertical kerb inside the
+// ground. Retain the sky and ground bounce there, plus local occlusion.
+fn indirectWeight(distance: f32, kerbFace: bool) -> f32 {
+  return select(1.0 - smoothstep(3200.0, 3900.0, distance), 0.0, kerbFace);
+}
+
 fn gtaoMultiBounce(visibility: f32, albedo: vec3f) -> vec3f {
   let a = 2.0404 * albedo - vec3f(0.3324);
   let b = -4.7951 * albedo + vec3f(0.6417);

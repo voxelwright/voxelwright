@@ -6,7 +6,8 @@ import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
-import { ball, boxes, clusterBoxes, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { ball, boxes, clusterBoxes, fineRows, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { planTidy } from '../page/tidy.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, retireCoreEdits, wasmView, writeCoreEdits } from '../page/wasm.ts'
 
@@ -63,6 +64,8 @@ async function withMockWorld(opts, fn) {
     poolWords: opts.poolWords ?? 65_536,
     workers: opts.workers ?? 1,
     maxEditsBytes: opts.maxEditsBytes,
+    surveyedWalls: opts.surveyedWalls,
+    bricks: opts.bricks,
     merge: opts.merge ?? (() => ({ words: Int32Array.of(2, 0), box: [0, 0, 0, 0, 0, 0] })),
   })
   try {
@@ -1060,6 +1063,73 @@ await check('#544i: mover.ts phone { bay } bounds L0 request to <= 4 tiles (neve
     `superseded intermediate { bay } (5_1) must be coalesced away (all=${JSON.stringify(res.allL0)})`)
   assert.ok(res.allL0.some((k) => k.startsWith('9_')),
     `final { bay } (9_1) must survive { forget: true } and run once batch 1 completes (all=${JSON.stringify(res.allL0)})`)
+})
+
+await check('#1418: a mixed edit carries earlier owner cuts through two seams and survives compaction', async () => {
+  await withMockWorld({}, async ({ world }) => {
+    const prior = (y) => rows([0, 1, y, 0, 7], [0, y, 0, 1, y + 1, 1])
+    const stroke = (y, n) => fineRows(Int32Array.of(0, n, y * n, 0, 0), [0, y, 0, 1, y + 1, 1], n)
+    const lower = stroke(63, 8)
+    const upper = stroke(127, 4)
+    const mixed = { words: stream([prior(90), upper]), box: [0, 90, 0, 1, 128, 1] }
+    const send = (edits) => world.columnEdits(edits, 0, 64, 128, 192, 0, 64, 0, 1).words
+    const interior = prior(80)
+    assert.deepEqual(send([interior, mixed]), stream([interior, mixed]), 'tag 3 behind tag 1')
+    const earlier = prior(20)
+    const chain = { words: stream([prior(90), lower, upper]), box: [0, 63, 0, 1, 128, 1] }
+    assert.deepEqual(send([earlier, chain]), stream([earlier, chain]), 'two dependent records in one edit')
+    assert.deepEqual(send([earlier, lower, upper]), stream([earlier, lower, upper]), 'include earlier owner history')
+    assert.deepEqual(send([earlier, upper, lower]), stream([upper, lower]), 'a later stroke cannot affect an earlier one')
+    const plan = planTidy([earlier, prior(40), mixed, prior(100)], (list) => {
+      assert.ok(!list.includes(mixed), 'a stroke was folded into a row-only merge')
+      return earlier
+    }, 160_000)
+    if (plan) assert.ok(plan.out.includes(mixed))
+  })
+})
+
+await check('#1418: retiring interior rubble invalidates only connected ready and in-flight road sectors', async () => {
+  const MISSING = 0, FLYING = 2, READY = 3, STALE = 4, STALE_FLYING = 5
+  for (const [before, after] of [[READY, STALE], [FLYING, MISSING], [STALE_FLYING, STALE]]) {
+    await withMockWorld({ levels: 1, surveyedWalls: true, bricks: true, maxEditsBytes: 3 << 20 }, ({ world }) => {
+      world.update([32, 128, 32])
+      world.setEditFocus(32, 32)
+      const level = world.levels[0]
+      const slot = (sy) => level.slot(0, sy, 0)
+      const stroke = (y) => fineRows(Int32Array.of(0, 4, y * 4, 0, 0), [0, y, 0, 1, y + 1, 1])
+      world.edit(stroke(64)) // Before the rubble. No dependency below it.
+      const rubble = rows([0, 1, 80, 0, 7], [0, 80, 0, 1, 81, 1])
+      rubble.transient = { id: 1, age: 0, serials: [1], bytes: rubble.words.byteLength, box: rubble.box }
+      world.edit(rubble)
+      world.edit(stroke(127))
+      world.edit(stroke(191))
+      for (const sy of [0, 1, 2, 3, 4]) {
+        assert.ok(level.holds(0, sy, 0))
+        level.state[slot(sy)] = before
+        level.asked[slot(sy)] = 787
+      }
+      world.setEditFocus(3200, 32)
+      world.take({ id: 787, level: 0, sx: 0, sz: 0, y0: 1, sizes: new Uint32Array(3), words: new Uint32Array(), ms: 0, refused: 0 })
+      assert.deepEqual([0, 1, 2, 3, 4].map((sy) => level.state[slot(sy)]), [before, after, after, after, before])
+    })
+  }
+})
+
+await check('#1418: a seam stroke carries its owner’s budget history only on the affected side', async () => {
+  await withMockWorld({}, async ({ world }) => {
+    const stroke = (y, grain) => fineRows(Int32Array.of(0, grain, y * grain, 0, 0), [0, y, 0, 1, y + 1, 1], grain)
+    const prior = (y) => rows([0, 1, y, 0, 7], [0, y, 0, 1, y + 1, 1])
+    const below = [prior(70), stroke(90, 8)]
+    const above = [prior(202), stroke(220, 4)]
+    const send = (edit, pad = 1) => world.columnEdits([...below, ...above, edit], 0, 64, 128, 192, 0, 64, pad === 2 ? 1 : 0, pad).words
+    for (const y of [126, 127, 192]) {
+      const edit = stroke(y, y === 127 ? 4 : 8)
+      assert.deepEqual(send(edit), stream([...(y === 192 ? above : below), edit]))
+      assert.deepEqual(send(edit, 2), edit.words)
+      assert.equal(send(edit, 0).length, 0)
+    }
+    for (const edit of [prior(127), stroke(128, 4), stroke(191, 8)]) assert.deepEqual(send(edit), edit.words)
+  })
 })
 
 // ── 14. #544j: streamForColumn & splitWideRemovals bound worker edit transfers bit-exact with core.wasm ─
