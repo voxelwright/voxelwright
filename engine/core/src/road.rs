@@ -5,6 +5,10 @@ use super::{MARKS, PACKS, Pack, pick};
 use std::collections::HashMap;
 
 const SIDE: usize = 128;
+// A quarter-metre sample of the local wearing course, 40 m either way.
+// A single additional word advertises an empty area outside detailed blocks.
+const DETAIL: usize = 320;
+const START: usize = 2 + 2 * SIDE * SIDE;
 const STEP: i32 = 10; // one metre, the spacing of the bare-earth survey
 const MISSING: f32 = -32768.0;
 
@@ -39,10 +43,10 @@ pub fn field(x: i32, z: i32) -> *const f32 {
         z.div_euclid(STEP) * STEP - 640,
     );
     FIELD.with_borrow_mut(|out| {
-        out.resize(2 + 2 * SIDE * SIDE, MISSING);
+        out.resize(START + 1, MISSING);
         out[0] = x0 as f32;
         out[1] = z0 as f32;
-        let (raw, grade) = out[2..].split_at_mut(SIDE * SIDE);
+        let (raw, grade) = out[2..START].split_at_mut(SIDE * SIDE);
         PACKS.with_borrow(|packs| {
             for (j, row) in raw.chunks_exact_mut(SIDE).enumerate() {
                 for (i, val) in row.iter_mut().enumerate() {
@@ -57,6 +61,8 @@ pub fn field(x: i32, z: i32) -> *const f32 {
                 grade[k] = filtered(raw, k, SIDE);
             }
         }
+        out[START] = 0.0;
+        MARKS.with_borrow(|m| m.lines.field_detail(x0 + 240, z0 + 240, out));
         out.as_ptr()
     })
 }
@@ -73,7 +79,13 @@ fn weights(t: f32) -> [f32; 3] {
 
 /// 'y' is the actual live hit cell. A cut exposing even the next layer
 /// of blacktop, a different deck or an unloaded tile gets no correction.
-pub fn height([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
+pub fn height(cell: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
+    profile(cell, fx, fz).map(|(h, _)| h)
+}
+
+/// Height and loss of standing water down a grade. Differentiate the
+/// same continuous spline used for contact, including between metre knots.
+pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
     PACKS.with_borrow(|packs| {
         let p = pick(packs, x, z, 1)?;
         if p.gstep != STEP || p.ground(x, z) != y {
@@ -112,6 +124,12 @@ pub fn height([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
             }
         }
         let mut h = 0.0;
+        let mut slope = [0.0; 2];
+        let derivative = |w: [f32; 3]| {
+            let t = w[2] - w[0];
+            [t - 0.5, -2.0 * t, t + 0.5]
+        };
+        let (dx, dz) = (derivative(wx), derivative(wz));
         for (j, b) in wz.into_iter().enumerate() {
             for (i, a) in wx.into_iter().enumerate() {
                 let y0 = filtered(&raw, 6 + j * 5 + i, 5);
@@ -119,9 +137,14 @@ pub fn height([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
                     return None;
                 }
                 h += a * b * y0;
+                let dy = y0 - y as f32;
+                slope[0] += dx[i] * b * dy;
+                slope[1] += a * dz[j] * dy;
             }
         }
-        ((h - (y + 1) as f32).abs() <= 1.0).then_some(h)
+        let grade2 = slope[0] * slope[0] + slope[1] * slope[1];
+        let runoff = -0.24 * grade2 / (0.36 + grade2);
+        ((h - (y + 1) as f32).abs() <= 1.0).then_some((h, runoff))
     })
 }
 
@@ -144,6 +167,10 @@ pub(super) fn field_bytes() -> usize {
     FIELD.with_borrow(|v| v.capacity() * 4)
 }
 
+pub fn field_words() -> usize {
+    FIELD.with_borrow(|v| v.len())
+}
+
 impl Lines {
     pub(super) fn bytes(&self) -> usize {
         self.segments.capacity() * std::mem::size_of::<Segment>()
@@ -153,10 +180,18 @@ impl Lines {
 
     /// File the original MARK segments in 25.6 m squares. Cap the expansion
     /// before allocating, including malformed files with enormous diagonals.
-    pub(super) fn read(words: &[i32]) -> Option<Self> {
+    #[cfg(test)]
+    fn read(words: &[i32]) -> Option<Self> {
+        Self::index(words, false)
+    }
+
+    pub(super) fn index(words: &[i32], surface_only: bool) -> Option<Self> {
         let mut lines = Self::default();
         let mut budget = 2_000_000usize;
         for s in words.chunks_exact(5) {
+            // The page only needs profiles, drainage and shoe sounds.
+            // Sector workers keep coverage alone. Movers take every style.
+            if surface_only && (s[4] & 15) < 13 { continue; }
             let (x, z, ex, ez) = (s[0], s[1], s[2], s[3]);
             let (dx, dz) = (ex.checked_sub(x)? as f32, ez.checked_sub(z)? as f32);
             let len = (dx * dx + dz * dz).sqrt();
@@ -194,6 +229,49 @@ impl Lines {
         }
         Some(lines)
     }
+
+    /// Sample only non-empty bins, and only when the survey moves or
+    /// changes. Shared with tyres, so a seam or rut has one physical profile.
+    fn field_detail(&self, x0: i32, z0: i32, out: &mut Vec<f32>) {
+        if self.bins.is_empty() { return; }
+        for bz in (z0 >> 8)..=((z0 + 799) >> 8) {
+            for bx in (x0 >> 8)..=((x0 + 799) >> 8) {
+                let Some(ids) = self.bins.get(&[bx, bz]) else { continue };
+                if !ids.iter().any(|&id| self.segments[id as usize].style & 15 >= 13) { continue; }
+                if out.len() == START + 1 {
+                    if out.try_reserve_exact(DETAIL * DETAIL).is_err() { return; }
+                    out.resize(START + 1 + DETAIL * DETAIL, 0.0);
+                    out[START] = DETAIL as f32;
+                }
+                let range = |b: i32, origin: i32| {
+                    let at = |bin: i32| (((bin * 256 - origin) * 2 + 4) / 5).clamp(0, DETAIL as i32) as usize;
+                    at(b)..at(b + 1)
+                };
+                for j in range(bz, z0) {
+                    for i in range(bx, x0) {
+                        let mut f = Finish::default();
+                        for &id in ids {
+                            let s = &self.segments[id as usize];
+                            let kind = s.style & 15;
+                            if kind < 13 { continue; }
+                            let ceiling = (s.style >> 8) & 0xffff;
+                            if ceiling != 0 {
+                                let top = out[2 + (24 + (j + 2) / 4) * SIDE + 24 + (i + 2) / 4];
+                                if top >= ceiling as f32 - 6.0 { continue; }
+                            }
+                            let dx = (x0 - s.x) as f32 + i as f32 * 2.5;
+                            let dz = (z0 - s.z) as f32 + j as f32 * 2.5;
+                            f.sample(kind, s.style >> 24, dx * s.ux + dz * s.uz,
+                                (dx * s.uz - dz * s.ux).abs(), s.len);
+                        }
+                        let lift = (f.lift() * 1000.0).round() as i32;
+                        let water = (f.retention() * 1000.0).round() as i32;
+                        out[START + 1 + j * DETAIL + i] = ((lift & 255) | ((water & 1023) << 8)) as f32;
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -201,18 +279,83 @@ pub struct Contact {
     pub paint: f32,
     pub steel: f32,
     pub stud: f32,
+    coating: f32,
+    finish: Finish,
+}
+
+/// Permanent changes to the wearing course, in 10 cm cells. Keep channels
+/// separate so overlapping records give the same result in either order.
+#[derive(Default, Clone, Copy)]
+struct Finish {
+    rut: f32,
+    patch: f32,
+    seam: f32,
+    iron: f32,
+    drain: f32,
+}
+
+impl Finish {
+    fn lift(self) -> f32 {
+        let asphalt = -0.064 * self.rut * (1.0 - self.patch) + 0.018 * self.patch + 0.060 * self.seam;
+        asphalt * (1.0 - self.iron) - 0.11 * self.iron
+    }
+
+    fn retention(self) -> f32 {
+        0.14 * self.rut * (1.0 - self.patch) - 0.045 * self.patch + 0.08 * self.iron - 0.48 * self.drain
+    }
+
+    fn sample(&mut self, kind: u32, data: u32, along: f32, across: f32, length: f32) {
+        let edge = along.min(length - along);
+        match kind {
+            13 => {
+                // Shallow wheel paths, deepest on the poorest blocks. Run
+                // out gradually at a stop line instead of a vertical step.
+                let wear = 1.0 - data.min(100) as f32 * 0.01;
+                let q = (across - 8.0) / 3.2;
+                let track = (1.0 - q * q).max(0.0);
+                self.rut = self.rut.max(wear * track * track * (edge / 10.0).clamp(0.0, 1.0));
+            }
+            14 => {
+                let inside = edge.min(data.min(20) as f32 - across);
+                self.patch = self.patch.max((0.5 + inside / 1.6).clamp(0.0, 1.0));
+                self.seam = self.seam.max((1.0 - inside.abs() * 0.62).max(0.0));
+            }
+            15 => {
+                let center = along - 0.5 * length;
+                let radius = (across * across + center * center).sqrt();
+                let inside = if data == 1 {
+                    self.drain = self.drain.max((1.0 - radius / 12.0).clamp(0.0, 1.0));
+                    edge.min(2.5 - across)
+                } else { 3.5 - radius };
+                self.iron = self.iron.max((0.5 + inside / 1.6).clamp(0.0, 1.0));
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Contact {
+    pub fn on_iron(self) -> bool { self.finish.iron > 0.45 }
+
     /// Compliant tyre deflection in cells, after averaging over the patch.
     pub fn lift(self) -> f32 {
         self.paint * 0.035 + self.steel * 0.055 + self.stud * 0.15
+            + self.coating * 0.012 + self.finish.lift()
     }
 
     pub fn grip(self, wet: f32) -> f32 {
+        let f = self.finish;
         1.0 - (self.paint * (0.12 + 0.36 * wet))
             .max(self.steel * (0.32 + 0.44 * wet))
             .max(self.stud * 0.24)
+            .max(self.coating * (0.025 + 0.105 * wet))
+            .max(f.iron * (0.24 + 0.49 * wet))
+            .max(f.seam * (0.06 + 0.21 * wet))
+            .max(f.rut * (1.0 - f.patch) * (0.025 + 0.15 * wet))
+    }
+
+    pub fn pooling(self, cell: [i32; 3], fx: f32, fz: f32, wet: f32, runoff: f32) -> f32 {
+        puddle(cell, fx, fz, wet, self.finish.retention() + runoff)
     }
 }
 
@@ -239,11 +382,17 @@ impl Segment {
         }
         let t = dx * self.ux + dz * self.uz;
         let d = (dx * self.uz - dz * self.ux).abs();
-        if d > 15.8 || t < -0.8 || t > self.len + 0.8 {
+        let kind = self.style & 15;
+        if kind >= 13 {
+            if d <= 22.0 && t >= -12.0 && t <= self.len + 12.0 {
+                line.finish.sample(kind, self.style >> 24, t, d, self.len);
+            }
+            return;
+        }
+        if d > 16.8 || t < -0.8 || t > self.len + 0.8 {
             return;
         }
         let ends = band(t - self.len * 0.5, self.len * 0.5);
-        let kind = self.style & 15;
         let paint = match kind {
             1 => ends * band(d, 0.5),
             2 => ends * band(d, 0.5) * band((t + 30.0).rem_euclid(90.0) - 45.0, 15.0),
@@ -263,6 +412,14 @@ impl Segment {
                 line.steel = line.steel.max(ends * rail);
                 0.0
             }
+            // Textured transit and cycle surfacing retains more wet grip
+            // than thermoplastic white stop bars. Gaps are bare asphalt.
+            8..=10 => {
+                let duty = if kind == 10 { band((t + 7.5).rem_euclid(30.0) - 15.0, 7.5) } else { 1.0 };
+                line.coating = line.coating.max(ends * duty * band(d, if kind == 8 { 16.0 } else { 8.5 }));
+                0.0
+            }
+            11 => ends * band(d, 2.5),
             _ => 0.0,
         };
         line.paint = line.paint.max(paint);
@@ -308,7 +465,7 @@ pub fn contact(
                 let s = &m.lines.segments[id as usize];
                 s.sample((x - s.x) as f32 + u, (z - s.z) as f32 + v, y, &mut sample);
             }
-            if sample.lift() == 0.0 {
+            if sample.lift() == 0.0 && sample.finish.drain == 0.0 && sample.finish.patch == 0.0 {
                 continue;
             }
             if (checked.0, checked.1) != (cx, cz) {
@@ -318,6 +475,12 @@ pub fn contact(
                 c.paint += sample.paint * scale;
                 c.steel += sample.steel * scale;
                 c.stud += sample.stud * scale;
+                c.coating += sample.coating * scale;
+                c.finish.rut += sample.finish.rut * scale;
+                c.finish.patch += sample.finish.patch * scale;
+                c.finish.seam += sample.finish.seam * scale;
+                c.finish.iron += sample.finish.iron * scale;
+                c.finish.drain += sample.finish.drain * scale;
             }
         }
     });
@@ -326,7 +489,7 @@ pub fn contact(
 
 // The same world-locked puddle field as march-trace.ts, sampled at each tyre.
 // Reduce coordinates before converting them to float, as the GPU does.
-pub fn puddle([x, _, z]: [i32; 3], fx: f32, fz: f32, wet: f32) -> f32 {
+fn puddle([x, _, z]: [i32; 3], fx: f32, fz: f32, wet: f32, bias: f32) -> f32 {
     if wet <= 0.04 {
         return 0.0;
     }
@@ -350,7 +513,7 @@ pub fn puddle([x, _, z]: [i32; 3], fx: f32, fz: f32, wet: f32) -> f32 {
         let row = |j| hash(i, j) * (1.0 - u) + hash(i + 1, j) * u;
         row(j) * (1.0 - v) + row(j + 1) * v
     };
-    let f = noise(23) * 0.68 + noise(71) * 0.32;
+    let f = noise(23) * 0.68 + noise(71) * 0.32 + bias;
     smooth((f - (0.52 - 0.16 * wet)) / (0.12 + 0.04 * wet)) * smooth((wet - 0.04) / 0.22)
 }
 

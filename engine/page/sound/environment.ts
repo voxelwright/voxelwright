@@ -53,9 +53,13 @@ function surface(scene: Scene, { at, kind }: FootSound) {
   if (MATERIALS[scene.kind(x, y, z) & 15] === 'water') return WATER
   // The landing ray can reach 2.4 cells below the drawn feet. Include a cell for rounding.
   const reach = kind === 'land' ? 4 : 2
-  let k = 0
-  for (let d = 1; d <= reach && !k; d++) k = scene.kind(x, y - d, z)
+  let k = 0, floor = y
+  while (!k && y - floor < reach) k = scene.kind(x, --floor, z)
   switch (MATERIALS[k & 15]) {
+    case 'asphalt': {
+      const road = scene.roadStep?.(at[0], at[2], floor)
+      return road === 1 ? [extra.stepMetal, extra.landMetal] as const : road === 2 ? WATER : HARD
+    }
     case 'grass': return [extra.stepGrass, extra.landGrass] as const
     case 'wood': return [extra.stepWood, extra.landWood] as const
     case 'steel': case 'lamp': return [extra.stepMetal, extra.landMetal] as const

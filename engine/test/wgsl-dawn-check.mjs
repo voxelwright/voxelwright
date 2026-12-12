@@ -132,7 +132,7 @@ try {
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
           let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea, ROAD_UNIT) + n * 0.6;
           result[272u + lane] = vec4f(sun.y - p.y, 0.0, 0.0, 0.0);
-          result[lane] = vec4f(h, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
+          result[lane] = vec4f(h.xy, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
           // Inspect 32 adjacent samples per strip. Aggregate confined to
           // axis-aligned 2.5 cm squares changes almost only at every 8th step.
           for (var j = 0u; j < 32u; j++) {

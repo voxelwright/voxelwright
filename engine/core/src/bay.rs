@@ -128,6 +128,10 @@ pub fn marks_room(bytes: usize) -> *mut u8 {
 /// Takes the marks in the room (`room`): little-endian words, `MARK`, how many covered squares and how many segments,
 /// then the squares (x0, z0, x1, z1) and the segments (x0, z0, x1, z1, style). Returns the segments, or -1.
 pub fn marks() -> i32 {
+    load_marks(false)
+}
+
+pub fn load_marks(surface_only: bool) -> i32 {
     let bytes = ROOM.with_borrow_mut(std::mem::take);
     if bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return -1; }
     let mut w = Vec::new();
@@ -141,7 +145,7 @@ pub fn marks() -> i32 {
     let mut covers = Vec::new();
     if covers.try_reserve_exact(nc).is_err() { return -1; }
     covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
-    let Some(lines) = road::Lines::read(&w[end..]) else { return -1; };
+    let Some(lines) = road::Lines::index(&w[end..], surface_only) else { return -1; };
     MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
     bump_gen();
     ns as i32

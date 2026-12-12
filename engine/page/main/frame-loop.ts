@@ -7,7 +7,7 @@ import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import { ROAD_WORDS } from '../road-surface.ts'
-import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { ON as BAY_ON, installRoadFinish, marks as roadMarks, trackEye } from '../bay.ts'
 import { releaseBuffer, wasmView } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
@@ -185,7 +185,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field'>
+  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -1000,11 +1000,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // A 128 m survey follows the camera in 10 m strides. Refill on
       // streaming changes too, even if the camera has stayed still.
       if (bayOn && !indoors && !podiumActive && core.bay_road_field && core.bay_road_epoch) {
+        if (core.memory !== roadMemory) installRoadFinish(core)
         const epoch = core.bay_road_epoch()
         if (epoch !== roadEpoch || core.memory !== roadMemory || Math.abs(v.eye[0] - roadX) > 100 || Math.abs(v.eye[2] - roadZ) > 100) {
           roadX = Math.floor(v.eye[0]); roadZ = Math.floor(v.eye[2]); roadEpoch = epoch; roadMemory = core.memory
           const ptr = core.bay_road_field(roadX, roadZ)
-          march.roadField(wasmView(Float32Array, core.memory, ptr, ROAD_WORDS))
+          const words = core.bay_road_field_words?.() ?? ROAD_WORDS
+          march.roadField(wasmView(Float32Array, core.memory, ptr, words))
         }
       } else if (roadMemory && (!core.bay_road_field || !core.bay_road_epoch)) {
         // A live rollback must not render the previous core's survey.
@@ -1451,6 +1453,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     marksAsked = true
     void roadMarks().then((bytes) => {
       if (bytes) {
+        if (roadMemory === core.memory) installRoadFinish(core)
         try { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') }
         finally { releaseBuffer(bytes) }
       } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)

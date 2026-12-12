@@ -2177,6 +2177,14 @@ const surveyedBridges = () => (bridging ??= (
  */
 const movers = new Set<Worker>()
 let contactMarks: Uint8Array | null = null
+// The main core needs only the wearing course. Use the same bytes as the
+// mover even when the graph arrives before a live core replacement.
+export function installRoadFinish(core: { memory: WebAssembly.Memory; bay_marks_room?(bytes: number): number; bay_road_finish?(): number }) {
+  if (!contactMarks || !core.bay_marks_room || !core.bay_road_finish) return
+  const ptr = core.bay_marks_room(contactMarks.byteLength)
+  if (ptr) wasmView(Uint8Array, core.memory, ptr, contactMarks.byteLength).set(contactMarks)
+  if (!ptr || core.bay_road_finish() < 0) console.warn('Could not load road relief')
+}
 export const marks = async () => {
   const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come')
   if (bytes && bytes.byteLength > MAX_MARK_BYTES) {

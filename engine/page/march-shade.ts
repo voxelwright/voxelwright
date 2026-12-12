@@ -2440,7 +2440,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across);
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;

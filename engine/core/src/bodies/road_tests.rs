@@ -95,6 +95,58 @@ fn a_cut_between_two_intact_contacts_removes_the_stud() {
 }
 
 #[test]
+fn lane_surfaces_have_distinct_wet_grip_and_wheel_paths() {
+    let _street = street(0, &[
+        [100, 100, 400, 100, 8], [100, 150, 400, 150, 10],
+        [100, 200, 400, 200, 11], [100, 250, 400, 250, 13 | 20 << 24],
+        [100, 300, 400, 300, 13 | 95 << 24],
+    ]);
+    let mut bodies = Bodies::new();
+    let mut at = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.0, 0.0, [0.0; 2]);
+    let bus = at(137, 100);
+    let stop = at(137, 200);
+    let bike = at(137, 150);
+    assert!(bus.grip(1.0) > stop.grip(1.0) && bus.grip(1.0) < 1.0);
+    assert!(bike.grip(1.0) < at(152, 150).grip(1.0));
+    assert!(bus.lift() < stop.lift() && stop.lift() > 0.02);
+    let old = at(137, 258);
+    let new = at(137, 308);
+    assert!(old.grip(1.0) < new.grip(1.0) && old.grip(0.0) > old.grip(1.0));
+    assert!(old.lift() < at(137, 250).lift() && old.lift() < new.lift());
+}
+
+#[test]
+fn one_wheel_crosses_a_repair_and_an_inset_iron_cover() {
+    let _street = street(0, &[[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]]);
+    let mut bodies = Bodies::new();
+    let mut sample = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.5, 0.0, [0.0; 2]);
+    assert!(sample(145, 101).lift() > sample(154, 101).lift());
+    assert!(sample(183, 101).lift() < -0.05);
+    assert_eq!(sample(183, 117).lift(), 0.0);
+    let id = car(&mut bodies, [100, 22, 100]);
+    bodies.set_env(Some(0.0), 0.8);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.kick(id, [140.0, 0.0, 0.0]));
+    let mut hit = [false; 4];
+    let mut pulse = 0;
+    for _ in 0..125 {
+        bodies.drive(id, 0.35, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        for (i, foot) in the(&bodies, id).live.as_ref().unwrap().feet.iter().enumerate() {
+            if foot.relief < -0.05 {
+                hit[i] = true;
+                assert!(foot.surf < 0.5);
+            }
+        }
+        for r in records(&bodies.out, LIVE) { pulse = pulse.max((r[7] >> 6) & 3); }
+    }
+    eprintln!("wet cover crossed by wheels {hit:?}, peak pulse {pulse}");
+    assert_eq!(hit, [true, false, true, false]);
+    assert!(pulse >= 2);
+}
+
+#[test]
 fn running_follows_the_grade() {
     // A 5% grade has alternating flat and rising samples. Keep its
     // extra bounce below 1 cm/s, including the survey's rounding.

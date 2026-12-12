@@ -1041,6 +1041,29 @@ pub extern "C" fn bay_road_field(x: i32, z: i32) -> *const f32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bay_road_field_words() -> usize { bay::road::field_words() }
+
+/// Install the compact subset used for render relief and foot placement.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_road_finish() -> i32 { bay::load_marks(true) }
+
+/// Sound calls this only after a footfall has found live asphalt. Reject
+/// other decks and cuts, and check overhead cover before adding a splash.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_road_step(x: f64, z: f64, y: i32, rain: f32) -> u32 {
+    let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+    let (fx, fz) = ((x - x.floor()) as f32, (z - z.floor()) as f32);
+    let cell = [ix, y, iz];
+    let Some((_, runoff)) = bay::road::profile(cell, fx, fz) else { return 0 };
+    let c = bay::road::contact(cell, fx, fz, [0.0; 2], |_, _| true);
+    if c.on_iron() { return 1; }
+    if rain > 0.15 && c.pooling(cell, fx, fz, rain, runoff) * rain > 0.5
+        && INSTANCE.with_borrow_mut(|i| moving(i).ground.under(ix, y + 320, iz, 317) == i32::MIN)
+    { return 2; }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bay_road_epoch() -> u32 { bay::pack_gen() }
 
 /// Refine an existing height query for a shoe or a drawn tyre. A live
@@ -1051,7 +1074,8 @@ pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     let (ix, iz) = (x.floor() as i32, z.floor() as i32);
     let Some(h) = bay::road::height([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
     let mat = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
-    if mat == kinds::ASPHALT { h } else { top as f32 }
+    if mat != kinds::ASPHALT { return top as f32; }
+    h + bay::road::contact([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32, [0.0; 2], |_, _| true).lift()
 }
 
 /// Takes surveyed kerb polylines from the street graph in the room (`bay_room`; bay.rs `kerbs`): every core of a world

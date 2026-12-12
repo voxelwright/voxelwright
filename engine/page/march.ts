@@ -16,7 +16,7 @@ import type { VoxelGIPass, VoxelGISky } from './gi.ts'
 import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
-import { ROAD_WORDS } from './road-surface.ts'
+import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -2903,7 +2903,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   // ── Shared Buffers & Bind Groups ──
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_BUFFER_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -4459,7 +4459,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       voxelizer?.rebind()
     },
     roadField(knots) {
-      if (world.options.surveyedWalls) device.queue.writeBuffer(roadBuffer, 0, knots)
+      if (world.options.surveyedWalls) {
+        device.queue.writeBuffer(roadBuffer, 0, knots)
+        // A rolled-back core with only the two survey planes has no detail flag.
+        if (knots.length === ROAD_WORDS) device.queue.writeBuffer(roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
+      }
     },
     marks(bytes) {
       const words = marksGrid(bytes)
