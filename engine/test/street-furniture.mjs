@@ -406,6 +406,80 @@ test('a thing that lands on a car is drawn on it, however far both are drawn on'
   assert.deepEqual([p.pos, p.rot], [[1003, pos[1] - 4, 2000], tilt(100)])
 })
 
+/** A pole that fell before anyone saw it, over the ground `floor`, and what of its lines is drawn. */
+const lain = (spans, { floor = () => 101, poles = [POLE_AT], high = 96 } = {}) => {
+  const f = createFurniture(), step = () => f.step(1 / 60, [1000, 120, 2000], () => 0, () => true, (x, z) => floor(x, z), null)
+  f.hear('0_0', words(...poles.map((at) => [POLE, at, high])))
+  step()
+  poles.forEach((at, k) => {
+    const p = bodyAt(at)
+    // (two fall away from each other)
+    p.rot = [0, 0, poles.length > 1 && !k ? Math.SQRT1_2 : -Math.SQRT1_2, Math.SQRT1_2]
+    f.felled(felled(POLE, at, 7 + k), p, false)
+  })
+  step()
+  return { f, step, out: f.slack(spans) }
+}
+
+// The four below: the review of December 12 (#1454).
+test('a torn line whose span is strung otherwise, or is out of reach, leaves no end behind', () => {
+  const { f, out } = lain([...SPAN])
+  assert.equal(out.length, 8 * (1 + 12 + 1), 'the line, its loose end, and the short one at the insulator')
+  // Its neighbour's tile comes, and the one line is three, from crossarm to crossarm.
+  const three = [-4, 0, 4].flatMap((aside) => [1200, 190, 2000 + aside, 1500, 190, 2000 + aside, 8, 0.2])
+  assert.equal(f.slack(three).length, 8 * 3 * (1 + 12 + 1))
+  assert.equal(f.slack([]).length, 0, 'ends of lines that nothing holds')
+  // And strung again it lies as it lay.
+  const again = f.slack(three)
+  assert.equal(again.length, 8 * 3 * (1 + 12 + 1))
+  assert.ok(lowestOf(again) > 100.9 && again[1] < 102)
+})
+
+test('a torn line too short to reach the road hangs from the pole that has it, as long as it was', () => {
+  for (const gap of [60, 90, 110]) {
+    const span = [1200, 190, 2000, 1200 + gap, 190, 2000, 2, 0.2], { out } = lain(span)
+    let long = length(out)
+    for (let o = 8; o < out.length - 8; o += 8) long += length(out.slice(o, o + 8))
+    assert.ok(long < length(span) * 1.04 + 1, `${long.toFixed(0)} cells of a line ${length(span).toFixed(0)} long`)
+    assert.ok(Math.min(...Array.from({ length: out.length / 8 }, (_, k) => lowestOf(out, k * 8))) > 100.9, 'under the road')
+    // What hangs, hangs: it does not stand out in the air.
+    const tip = out.slice(-13, -10)
+    assert.ok(gap > 60 || Math.hypot(tip[0] - span[3], tip[2] - span[5]) < 12, `its end is ${Math.hypot(tip[0] - span[3], tip[2] - span[5]).toFixed(0)} cells out from under its pole`)
+  }
+})
+
+test('a line down at both ends lies over the crest between them, not through it', () => {
+  const crest = (x) => 161 - Math.abs(x - 1350) * 0.2, far = [1500, 100, 2000]
+  const { out } = lain([...SPAN], { floor: crest, poles: [[1200, 130, 2000], [far[0], 130, far[2]]] })
+  let low = Infinity, runs = 0
+  for (let o = 0; o < out.length; o += 8) for (let k = 0; k <= 16; k++) {
+    const t = k / 16, x = out[o] + (out[o + 3] - out[o]) * t, y = out[o + 1] + (out[o + 4] - out[o + 1]) * t - 4 * out[o + 6] * t * (1 - t)
+    low = Math.min(low, y - crest(x))
+    if (Math.abs(x - 1350) < 10) runs++
+  }
+  assert.ok(runs > 0, 'it does not go over the crest at all')
+  assert.ok(low > -0.6, `it goes ${(-low).toFixed(1)} cells under the street`)
+  assert.ok(out.length < 8 * 80, `${out.length / 8} pieces`)
+})
+
+test('what a car pushes out of itself it does not push under the street', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT), flat = [0, 0, 0, 1], slope = (x) => 101 + Math.max(0, x - 1000) * 0.3
+  f.hear('0_0', words([STOP, LAMP_AT, 27]))
+  f.felled(felled(STOP, LAMP_AT), p, true)
+  f.step(1 / 60, [1000, 120, 2000], () => 0, () => true, (x) => slope(x), null)
+  const lying = [0, 0, -Math.SQRT1_2, Math.SQRT1_2], born = carBorn(), body = f.fallen.get(7)
+  for (const on of [4, 10, 16]) {
+    const pos = [1000, 101, 2000], car = { born, pos: [975, 106, 2000], rot: flat, onPos: [975 + on, 106, 2000], onRot: flat }
+    const tilted = (() => { const a = -Math.PI / 4 + Math.atan(0.3) / 2; return [0, 0, Math.sin(a), Math.cos(a)] })()
+    for (const rot of [lying, tilted]) {
+      p.pos = [...pos]; p.rot = [...rot]
+      const was = f.under(body)
+      f.meet(p, pos, rot, p.pos, p.rot, [car])
+      assert.ok(f.under(body) < Math.max(0.35, was + 0.05), `${on} on: ${f.under(body).toFixed(1)} cells under the street (${was.toFixed(1)} before)`)
+    }
+  }
+})
+
 // Four poles in a row, 30 m apart, and their line in pieces of 10 m that sag 3 cells between two poles, as the bake has it.
 const ROW = [0, 300, 600, 900].map((x) => [4000 + x, 100, 2000, 96])
 const row = () => {

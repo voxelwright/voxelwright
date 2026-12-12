@@ -961,7 +961,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         b.ground.compact_edits();
         i.nav.seen_edits = b.ground.edits.len();
         b.invalidate_joint_world_anchors();
-        b.given_back.extend(back);
+        b.gave_back(back);
     }
     i.last_pruned_edit_gen = b.ground.edit_gen;
 }
@@ -1726,7 +1726,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             b.ground.compact_edits();
             i.nav.seen_edits = b.ground.edits.len();
             b.invalidate_joint_world_anchors();
-            b.given_back.extend(back);
+            b.gave_back(back);
         }
         reclaim_edits_scratch(&mut i.edits);
     });
@@ -7170,7 +7170,8 @@ mod tests {
         assert_eq!(world_kind(36, y, 32), 8);
         INSTANCE.with_borrow_mut(|i| {
             assert_eq!(i.bodies.as_ref().unwrap().ground.own(), 513);
-            assert_eq!(i.bodies.as_ref().unwrap().given_back.len(), 2, "the solver hears where cells are back");
+            // (The page's own core never moves: told of every one, it kept them all.)
+            assert!(i.bodies.as_ref().unwrap().given_back.is_empty(), "kept where nothing lies that could stand again");
             i.page_retires_edits = false;
         });
         world_forget();

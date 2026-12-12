@@ -487,23 +487,34 @@ pub(super) fn meet_post(veh: &Body, hull: &Hull, post: &Body, veh_is_first: bool
 
 /// Collides a vehicle's solid `Hull` against a post that stands (a lamp, a sign or a pole of the street), `foot` its foot
 /// counted as the vehicle's middle is. A vehicle's points are some cells apart and a post is three across: it went
-/// between them, through the bumper, and stood in the bonnet of the car it had stopped. Met low and high on the
-/// vehicle, so that it does not pitch, and by one way for both: the face the post is least far in by. Contacts as the
+/// between them, through the bumper, and stood in the bonnet of the car it had stopped. Met at some heights of the
+/// vehicle, so that it does not pitch, and by one way for all: the face the post is least far in by. Contacts as the
 /// world's, the second place unused.
 pub(super) fn meet_standing(veh: &Body, hull: &Hull, foot: V, high: f32, thick: f32, found: &mut Vec<(V, V, V, f32)>) {
     let up = back(veh.rot, [0.0, 1.0, 0.0]);
     let on_end = (0..3).max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs())).unwrap();
-    // The post where it passes the middle of the vehicle's box, and how far it runs through it each way.
-    let mid = turn(veh.rot, hull.mid);
-    let at = [foot[0] - veh.pos[0], mid[1], foot[2] - veh.pos[2]];
-    let run = hull.half[on_end] / up[on_end].abs();
-    let mut within: Vec<(V, [f32; 6])> = Vec::with_capacity(2);
-    for share in [-0.6f32, 0.6] {
-        let y = veh.pos[1] + at[1] + share * run - foot[1];
-        if y < 0.0 || y > high {
+    // From where the post comes into the vehicle's box to where it leaves it, as heights over the vehicle's middle. (On a
+    // street as steep as SF's its nose is cells lower than its middle: looked for round the middle's height, the post
+    // went by over the bonnet.)
+    let level = back(veh.rot, [foot[0] - veh.pos[0], 0.0, foot[2] - veh.pos[2]]);
+    let (mut low, mut top) = (foot[1] - veh.pos[1], foot[1] + high - veh.pos[1]);
+    for a in 0..3 {
+        let (off, far) = (hull.mid[a] - level[a], hull.half[a] + if a == on_end { 0.0 } else { thick });
+        if up[a].abs() < 1e-4 {
+            if off.abs() > far {
+                return;
+            }
             continue;
         }
-        let from = [at[0], at[1] + share * run, at[2]];
+        let (one, other) = ((off - far) / up[a], (off + far) / up[a]);
+        (low, top) = (low.max(one.min(other)), top.min(one.max(other)));
+    }
+    if low >= top {
+        return;
+    }
+    let mut within: Vec<(V, [f32; 6])> = Vec::with_capacity(5);
+    for share in [0.1f32, 0.3, 0.5, 0.7, 0.9] {
+        let from = [foot[0] - veh.pos[0], low + share * (top - low), foot[2] - veh.pos[2]];
         let p = back(veh.rot, from);
         // How far each face is from the side of the post that is deepest behind it; none where that is clear of it.
         let mut out = [f32::MAX; 6];
@@ -527,7 +538,7 @@ pub(super) fn meet_standing(veh: &Body, hull: &Hull, foot: V, high: f32, thick: 
         }
         within.push((from, out));
     }
-    // The way both leave by: the least of the deeper of the two, where both are in by it.
+    // The way all leave by: the least of the faces' deepest.
     let of = |k: usize| within.iter().map(|(_, out)| out[k]).filter(|&d| d < f32::MAX).fold(0.0f32, f32::max);
     let Some((k, _)) = (0..6).map(|k| (k, of(k))).filter(|&(_, d)| d > 0.0).min_by(|a, b| a.1.total_cmp(&b.1)) else { return };
     let mut way = [0.0f32; 3];

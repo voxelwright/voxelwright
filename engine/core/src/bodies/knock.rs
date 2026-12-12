@@ -62,7 +62,7 @@ struct Knock {
 
 /// What a car weighs as a car: what its maker told, or no more than one of its size does.
 fn road_weight(b: &Body) -> f32 {
-    if b.ballast.is_some() {
+    if b.ballast.as_ref().is_some_and(|w| w.weighed) {
         return 1.0 / b.inv_mass;
     }
     (b.size.iter().product::<usize>() as f32 * ON_THE_ROAD).min(1.0 / b.inv_mass)
@@ -73,6 +73,14 @@ impl Bodies {
     pub(crate) fn was_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         if crate::bay::on() && self.cut_boxes.len() < 64 {
             self.cut_boxes.push((lo, hi));
+        }
+    }
+
+    /// Cells are back in the world in these boxes: whether a thing that lies about stands again there is asked as the world
+    /// next moves. Only where one lies: the page's own core is told of these too, and never moves.
+    pub(crate) fn gave_back(&mut self, boxes: Vec<([i32; 3], [i32; 3])>) {
+        if self.list.iter().any(|b| b.felled.is_some()) {
+            self.given_back.extend(boxes);
         }
     }
 
@@ -562,6 +570,15 @@ mod tests {
             let out = run(&mut bodies, 2.0, id, [0.0; 3]);
             assert_eq!(!records(&out, FELLED).is_empty(), falls, "a {name} at {kmh}");
         }
+        // One told only where its weight is has not been told how much.
+        let _s = street(&lamp());
+        let mut bodies = Bodies::new();
+        let id = super::living::tests::fast_car(&mut bodies, [AT[0] - 62, AT[1] + 4, AT[2] - 11], 2);
+        let com = the(&bodies, id).com;
+        assert!(bodies.set_mass_spec(id, ballast::MassSpec { com: Some(com), ..Default::default() }));
+        assert!((1500.0..2500.0).contains(&road_weight(the(&bodies, id))), "{} on the road", road_weight(the(&bodies, id)));
+        assert!(bodies.set_mass_spec(id, ballast::MassSpec { mass: Some(3000.0), ..Default::default() }));
+        assert!((2990.0..3010.0).contains(&road_weight(the(&bodies, id))), "{} on the road", road_weight(the(&bodies, id)));
     }
 
     /// Wherever its bumper meets it, and whatever stands at its side: a car that has not the energy breaks what is round
@@ -672,7 +689,7 @@ mod tests {
     fn stuck(rods: &[[i32; 8]], kmh: f32, aside: f32, yaw: f32, grade: f32) -> (f32, f32) {
         let _s = hill(rods, grade);
         let mut bodies = Bodies::new();
-        let id = car(&mut bodies, [AT[0] - 70, AT[1] + 6, AT[2] - 9]);
+        let id = car(&mut bodies, [AT[0] - 70, AT[1] + 6 - (70.0 * grade) as i32, AT[2] - 9]);
         assert!(bodies.set_mass_spec(id, ballast::MassSpec { mass: Some(1400.0), ..Default::default() }));
         run(&mut bodies, 0.6, id, [0.0; 3]);
         let post = bodies.origin.heard([AT[0] as f32 + 0.5, 0.0, AT[2] as f32 + 0.5]);
@@ -686,7 +703,8 @@ mod tests {
             run(&mut bodies, 1.0 / 60.0, id, [0.0; 3]);
             // (one that breaks up on it is no car any more)
             let Some(car) = bodies.list.iter().find(|b| b.id == id) else { break };
-            let deep = inside(car, [post[0], car.pos[1], post[2]]);
+            // (its nose is metres lower than its middle on a steep street)
+            let deep = (-12..13).map(|up| inside(car, [post[0], car.pos[1] + up as f32, post[2]])).fold(0.0, f32::max);
             held += if deep > 0.0 { 1.0 / 60.0 } else { 0.0 };
             deepest = deepest.max(deep);
         }
@@ -701,7 +719,7 @@ mod tests {
         for (name, rods, speeds) in [("lamp", lamp(), [5.0, 8.0, 12.0]), ("wooden pole", pole(WOOD), [10.0, 30.0, 45.0]), ("steel pole", pole(STEEL), [30.0, 60.0, 110.0])] {
             for kmh in speeds {
                 for aside in [-8.0, -5.0, -2.0, 0.0, 1.0, 3.0, 6.0, 9.0] {
-                    for (yaw, grade) in [(0.0, 0.0), (0.4, 0.0), (0.0, 0.12), (0.0, -0.12)] {
+                    for (yaw, grade) in [(0.0, 0.0), (0.4, 0.0), (0.0, 0.12), (0.0, -0.12), (0.0, 0.32), (0.0, -0.32)] {
                         let (held, deepest) = stuck(&rods, kmh, aside, yaw, grade);
                         if held > 0.1 {
                             bad.push(format!("{name} at {kmh}, {aside} aside, turned {yaw}, up {grade}: {held:.2} s in the car, {deepest:.1} cells deep"));
@@ -742,12 +760,13 @@ mod tests {
         let id = records(&bodies.out, FELLED)[0][0];
         bodies.out.clear();
         // Something else a phone let go of, and then the edit that took the lamp.
-        bodies.given_back.push(([0; 3], [10; 3]));
+        bodies.gave_back(vec![([0; 3], [10; 3])]);
+        assert_eq!(bodies.given_back.len(), 1, "it hears where cells are back");
         bodies.advance(1.0 / 60.0);
         assert!(bodies.list.iter().any(|b| b.id == id));
         for at in 0..bodies.ground.edits.len() {
             if let Some(back) = bodies.ground.clear_edit(at) {
-                bodies.given_back.push(back);
+                bodies.gave_back(vec![back]);
             }
         }
         bodies.ground.compact_edits();
