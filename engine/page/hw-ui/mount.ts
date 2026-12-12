@@ -97,11 +97,13 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
     return report ?? settings ?? wheel
   }
-  function modalTarget(modal: Element | null | undefined, width: number, height: number) {
+  const acquireOverlay = () => context!.getCurrentTexture().createView()
+  let storageOverlay: boolean | undefined
+  function overlayTarget(modal: Element | null | undefined, width: number, height: number, storage: boolean) {
     const doc = canvas.ownerDocument
     const report = modal?.matches('[data-panel="feedback"]')
-    const parent = report ? modal : modal?.parentElement
-    if (!modal || !parent) { overlay?.remove(); return null }
+    const parent = modal ? (report ? modal : modal.parentElement) : storage ? canvas.parentElement : null
+    if (!parent) { overlay?.remove(); return null }
     if (!overlay) {
       overlay = doc.createElement('canvas')
       overlay.setAttribute('aria-hidden', 'true')
@@ -109,15 +111,19 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       overlay.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none'
       context = overlay.getContext('webgpu')
       if (!context) throw new Error('No modal WebGPU canvas')
-      context.configure({ device, format, alphaMode: 'premultiplied' })
+    }
+    if (storageOverlay !== storage) {
+      storageOverlay = storage
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | (storage ? GPUTextureUsage.STORAGE_BINDING : 0)
+      context!.configure({ device, format: storage ? renderer.storageFormat : format, usage, alphaMode: 'premultiplied' })
     }
     if (overlay.parentElement !== parent) {
-      overlay.style.zIndex = modal.id === 'realm-sky' ? '2' : '0'
-      parent.insertBefore(overlay, report ? parent.firstChild : modal)
+      overlay.style.zIndex = modal?.id === 'realm-sky' ? '2' : '0'
+      parent.insertBefore(overlay, report ? parent.firstChild : modal ?? canvas.nextSibling)
     }
     if (overlay.width !== width) overlay.width = width
     if (overlay.height !== height) overlay.height = height
-    return context!.getCurrentTexture().createView()
+    return acquireOverlay
   }
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }
@@ -145,9 +151,16 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
           if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
         }
         renderer.setPrimitives(list)
-        const layer = modalTarget(modal, targetSize[0], targetSize[1])
+        // A full-screen HUD can share the transparent overlay. Embedded
+        // canvases keep their original position and render target.
+        const win = canvas.ownerDocument.defaultView
+        const rect = !modal && win && canvas.parentElement === canvas.ownerDocument.body && canvas.getBoundingClientRect()
+        const hud = rect && rect.x === 0 && rect.y === 0 && rect.width === win.innerWidth && rect.height === win.innerHeight &&
+          list.every(p => p.kind === 'panel')
+        const storage = (!!modal || !!hud) && renderer.canRetain()
+        const layer = overlayTarget(modal, targetSize[0], targetSize[1], storage)
         const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
-          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer,
+          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer, storage: !!layer && storage,
         })
         if (drew) device.queue.submit([encoder.finish()])
         else overlay?.remove()

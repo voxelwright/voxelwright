@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import { DEFAULT_DEPTH, HW_FINISH, HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives } from '../page/hw-ui/primitives.ts'
 import { CENTER_THICKNESS, ENCLOSURES, FINISHES, KEYCAPS, THEME_BYTES, THEME_VEC4S, WALL_THICKNESS, absorptionFrom, hexToLinear, missingMaterials, themeFromBuild } from '../page/hw-ui/theme.ts'
-import { DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, uiWgsl } from '../page/hw-ui/wgsl.ts'
+import { DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from '../page/hw-ui/wgsl.ts'
 import { PRIM_ATTRIBUTES, createHwUiRenderer, pyramidSize } from '../page/hw-ui/gpu.ts'
 import { CLIP_HOLDER, CRAFT_ROLES, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
 import { HWUI_PAGE_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
@@ -47,6 +47,7 @@ const check = async (what, fn) => {
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined }
 
 const UI = uiWgsl()
+const wgslFn = (name) => { const a = UI.indexOf(`fn ${name}(`); const rest = UI.slice(a + 3); const b = rest.search(/\n(?:\/\*\*|fn |@fragment)/); return UI.slice(a, a + 3 + b) }
 const UI_ENGINE = uiWgsl(DISPLAY_TRANSFORM_WGSL)
 
 /** Fields of a WGSL struct: [name, type, attributes]. */
@@ -87,11 +88,18 @@ await check('the WGSL PrimIn matches the vertex layout field for field', () => {
   })
 })
 
-await check('every kind has its own shading case in the WGSL switch', () => {
+await check('each kind reaches its own family for direct and retained rendering', () => {
   const kinds = Object.entries(HW_KIND)
   assert.equal(new Set(kinds.map(([, v]) => v)).size, kinds.length, 'kind ids are unique')
   assert.deepEqual(kinds.map(([, v]) => v), kinds.map((_, i) => i), 'kind ids run 0..n-1 (append only)')
-  for (const [name, id] of kinds) assert.match(UI, new RegExp(`case ${id}u: \\{ s = shade\\w+\\(`), `case for ${name}`)
+  for (const [name, id] of kinds) {
+    const family = MATERIALS[materialIndex(id)]
+    assert.ok(UI.includes('@fragment fn fs' + family + '('))
+    assert.ok(UI.includes('@fragment fn bake' + family + '('))
+    if (family === 'Control') assert.ok(UI.includes('case ' + id + 'u: { s = shade'), name)
+  }
+  assert.doesNotMatch(wgslFn('fsKey'), /shadePanel|control\(/)
+  assert.doesNotMatch(wgslFn('fsPanel'), /shadeKeycap|control\(/)
   assert.equal(Object.keys(HW_KIND).length, 13)
 })
 
@@ -229,7 +237,7 @@ await check('no discard, no reserved words, single display transform', () => {
 })
 
 await check('smoked apertures (OLED wells, readouts) stay dark over a sunlit scene', () => {
-  const body = UI.slice(UI.indexOf('fn shadeAperture('), UI.indexOf('@fragment fn fsUi('))
+  const body = UI.slice(UI.indexOf('fn shadeAperture('), UI.indexOf('fn primitive('))
   assert.match(body, /behind = min\(sceneAt\(p\.px\) \* 0\.05, vec3f\(APERTURE_CAP\)\);/)
   const cap = Number(/const APERTURE_CAP = ([\d.]+);/.exec(UI)[1])
   assert.ok(cap <= 0.05, `cap ${cap}`)
@@ -270,7 +278,7 @@ if (nagaPath) {
 console.log('hw-ui-gpu: Layer 1 is DOM-free')
 
 await check('the renderer core names no DOM', () => {
-  for (const file of ['primitives.ts', 'theme.ts', 'wgsl.ts', 'gpu.ts']) {
+  for (const file of ['primitives.ts', 'theme.ts', 'board.ts', 'wgsl.ts', 'gpu.ts']) {
     const src = read(`page/hw-ui/${file}`).replace(/^\s*\/\/.*$/gm, '').replace(/\/\*\*[\s\S]*?\*\//g, '')
     assert.doesNotMatch(src, /\b(document|window|HTMLElement|HTMLCanvasElement|getBoundingClientRect|querySelector|localStorage|matchMedia|MutationObserver|getComputedStyle)\b/, file)
     assert.doesNotMatch(src, /from '\.\/(dom|mount)\.ts'/, `${file} imports no Layer 2`)
@@ -300,7 +308,10 @@ function fakeDevice({ compileError = false } = {}) {
     createRenderPipelineAsync: async (d) => { log.pipelines.push(d); return { label: d.label } },
     createBuffer: (d) => { const b = { ...d, destroyed: false, destroy() { b.destroyed = true } }; log.buffers.push(b); return b },
     createTexture: (d) => { const t = { ...d, width: d.size[0], height: d.size[1], destroyed: false, destroy() { t.destroyed = true }, createView: (v) => ({ texture: t, ...v }) }; log.textures.push(t); return t },
-    createBindGroup: (d) => ({ ...d }),
+    createBindGroup: (d) => {
+      for (const e of d.entries) assert.ok(e.resource, 'missing resource at binding ' + e.binding)
+      return { ...d }
+    },
     queue: { submit: ([cmd]) => (log.submitted ??= []).push(cmd), writeBuffer: (buffer, offset, data, dataOffset = 0, size) => log.writes.push({ buffer, offset, data, dataOffset, size }) },
   }
   return device
@@ -320,7 +331,7 @@ function fakeEncoder() {
       const p = { label: d.label, view: d.colorAttachments[0].view, ops: [] }
       passes.push(p)
       const op = (name) => (...a) => p.ops.push([name, ...a])
-      return { setPipeline: op('pipeline'), setBindGroup: op('group'), setVertexBuffer: op('vertex'), setViewport: op('viewport'), draw: op('draw'), end: op('end') }
+      return { setPipeline: op('pipeline'), setBindGroup: op('group'), setVertexBuffer: op('vertex'), setViewport: op('viewport'), setScissorRect: op('scissor'), draw: op('draw'), end: op('end') }
     },
   }
 }
@@ -333,12 +344,19 @@ console.log('hw-ui-gpu: Layer 1 on a stand-in device')
 await check('explicit layouts, premultiplied blending, the shared vertex layout and one pipeline per material class', async () => {
   const device = fakeDevice()
   await createHwUiRenderer(device, { format: 'bgra8unorm' })
-  const ui = device.log.pipelines.filter(p => p.label.startsWith('hw-ui-') && p.label !== 'hw-ui-down')
-  assert.deepEqual(ui.map(p => p.label).sort(), ['hw-ui-glass', 'hw-ui-opaque'])
+  const ui = device.log.pipelines.filter(p => p.vertex?.entryPoint === 'vsUi')
+  assert.equal(ui.length, MATERIALS.length * 4)
+  assert.equal(new Set(ui.map(p => p.label)).size, ui.length)
+  const guides = device.log.pipelines.find(p => p.label === 'hw-ui-guides')
+  assert.equal(guides.fragment.targets[0].format, 'rgba16float')
+  assert.deepEqual(guides.fragment.targets[0].blend.color, { srcFactor: 'one', dstFactor: 'one', operation: 'add' })
+  assert.equal(guides.vertex.buffers[0].arrayStride, PRIM_BYTES)
   for (const p of device.log.pipelines) assert.notEqual(p.layout, 'auto', `${p.label} has an explicit layout`)
   for (const p of ui) {
-    assert.equal(p.fragment.constants.TRANSLUCENT, p.label === 'hw-ui-glass' ? 1 : 0)
-    assert.equal(p.fragment.targets[0].format, 'bgra8unorm')
+    assert.equal(p.fragment.constants.TRANSLUCENT, p.label.includes('-glass-') ? 1 : 0)
+    const bake = p.label.includes('-bake-')
+    assert.equal(p.fragment.targets.length, bake ? 2 : 1)
+    assert.equal(p.fragment.targets[0].format, bake ? 'rgba8unorm' : 'bgra8unorm')
     assert.deepEqual(p.fragment.targets[0].blend.color, { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' })
     assert.equal(p.vertex.buffers[0].arrayStride, PRIM_BYTES)
     assert.equal(p.vertex.buffers[0].stepMode, 'instance')
@@ -357,7 +375,6 @@ await check('explicit layouts, premultiplied blending, the shared vertex layout 
 })
 
 /** One WGSL function's source, from its `fn` line to the next top-level `fn` (or doc comment). */
-const wgslFn = (name) => { const a = UI.indexOf(`fn ${name}(`); const rest = UI.slice(a + 3); const b = rest.search(/\n(?:\/\*\*|fn |@fragment)/); return UI.slice(a, a + 3 + b) }
 const wgslConst = (name) => Number(new RegExp(`const ${name} = ([\\d.]+);`).exec(UI)?.[1])
 
 await check('a dark scene keeps the studio light: Vermilion stays vivid, resin keeps its colour (Wave 7D)', () => {
@@ -382,9 +399,11 @@ await check('a dark scene keeps the studio light: Vermilion stays vivid, resin k
   // Scattered light still reaches the eye with no transmission. In direct
   // sunlight the smoked backing holds the contrast behind the legends.
   assert.match(wgslFn('shadePanel'), /through \+= body \* mix\(1\.0, [^;]*sunlight\)/)
-  const gain = Number(/gl\.col \* [\d.]+ \+ body \* ([\d.]+)/.exec(wgslFn('shadeKeycap'))?.[1])
   const resin = hexToLinear(KEYCAPS['frosted-jade'].cap)
-  assert.ok(srgb(aces(lit(resin[1]) * scatter * gain)) > 0.3, 'the frosted Jade key keeps its colour in shadow')
+  assert.match(wgslFn('shadeKeycap'), /body \* select\(KEY_RETURN, TAB_RETURN, low\)/)
+  for (const gain of [wgslConst('KEY_RETURN'), wgslConst('TAB_RETURN')]) {
+    assert.ok(srgb(aces(lit(resin[1]) * scatter * gain)) > 0.3, 'the frosted Jade keys keep their colour in shadow')
+  }
   // Bevels separate: the cap's top edge and every dielectric catch the key's highlight, which needs no probe.
   assert.match(wgslFn('shadeKeycap'), /rim \* \(0\.25 \+ 0\.75 \* facing\)/)
   assert.match(wgslFn('litDielectric'), /keySpec\(n, rough/)
@@ -446,8 +465,10 @@ await check('with primitives: a single compute pass builds the pyramid, then one
   }
   const ui = enc.passes.at(-1)
   assert.equal(ui.view, target)
-  assert.deepEqual(ui.ops.find(o => o[0] === 'draw'), ['draw', 4, 3])
-  assert.equal(ui.ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-opaque')
+  assert.deepEqual(ui.ops.filter(o => o[0] === 'draw'), [
+    ['draw', 4, 1, 0, 0], ['draw', 4, 1, 0, 1], ['draw', 4, 1, 0, 2],
+  ])
+  assert.equal(ui.ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-opaque-Panel')
   assert.deepEqual(ui.ops.find(o => o[0] === 'vertex').slice(3), [0, 3 * PRIM_BYTES])
   const frameWrite = device.log.writes.filter(w => w.buffer.label === 'hw-ui-frame').at(-1).data
   close(frameWrite[4], 1600 / 1920, 1e-6); close(frameWrite[5], 900 / 1080, 1e-6)
@@ -456,6 +477,112 @@ await check('with primitives: a single compute pass builds the pyramid, then one
   assert.equal(frameWrite[12], levels)
   assert.equal(frameWrite[13], 2)
   assert.equal(r.stats().primitives, 3)
+})
+
+await check('powered resin shares a light field before shading, without duplicating controls or retaining light after switch-off', async () => {
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  const jade = HARDWARE_PRESETS['atomic-jade'].build
+  const keys = [{ kind: 'keycap', x: 10, y: 4, w: 140, h: 45, flags: HW_FLAG.emitter, led: 1 }]
+  r.setPrimitives(keys)
+  const render = (build, size = [1920, 1080]) => {
+    const enc = fakeEncoder()
+    r.setTheme(build)
+    assert.ok(r.encode(enc, scene, target, size, frame))
+    const ui = enc.passes.at(-1)
+    const light = ui.ops.find(op => op[0] === 'group')[2].entries.find(e => e.binding === 6).resource.texture
+    assert.deepEqual(ui.ops.find(op => op[0] === 'draw'), ['draw', 4, 1, 0, 0])
+    assert.equal(r.stats().primitives, 1)
+    return { light, passes: enc.passes }
+  }
+  const lit = render(jade)
+  assert.deepEqual(lit.passes.map(p => p.label), ['hw-ui-pyramid', 'hw-ui-guides', 'hw-ui'])
+  assert.equal(lit.passes[1].view.texture, lit.light)
+  assert.deepEqual(lit.light.size, [480, 270])
+  for (const dark of [{ ...jade, lightingMode: 'off' }, { ...jade, lightingBrightness: 0 }, HARDWARE_PRESETS['obsidian-walnut'].build]) {
+    const off = render(dark)
+    assert.equal(off.light.label, 'hw-ui-dark')
+    assert.equal(off.passes.length, 2)
+  }
+  keys[0].led = 0
+  assert.equal(render(jade).light.label, 'hw-ui-dark')
+  keys[0].flags = HW_FLAG.primary
+  assert.equal(render(jade).light, lit.light)
+  const small = render(jade, [1280, 720])
+  assert.equal(lit.light.destroyed, true)
+  assert.deepEqual(small.light.size, [320, 180])
+  r.destroy()
+  assert.equal(small.light.destroyed, true)
+})
+
+await check('retained materials survive live scene changes and update only damaged controls', async () => {
+  const device = fakeDevice(), renderer = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  const jade = HARDWARE_PRESETS['atomic-jade'].build
+  renderer.setTheme(jade)
+  const panel = { kind: 'panel', x: 32, y: 24, w: 1200, h: 800 }
+  const key = { kind: 'keycap', x: 500, y: 200, w: 128, h: 64, flags: HW_FLAG.emitter, led: 1 }
+  renderer.setPrimitives([panel, key])
+  const draw = (size = [1920, 1080], exposure = 1) => {
+    const enc = fakeEncoder()
+    renderer.encode(enc, { ...scene, color: {} }, target, size, { ...frame, exposure, storage: true })
+    return enc.passes
+  }
+  const initial = draw()
+  assert.deepEqual(initial.map(p => p.label), ['hw-ui-guides', 'hw-ui-bake', 'hw-ui'])
+  const tex = initial[1].view.texture
+  renderer.setTheme(jade)
+  const steady = draw(undefined, 1.4)
+  assert.deepEqual(steady.map(p => p.label), ['hw-ui'])
+  assert.deepEqual(steady[0].ops.find(o => o[0] === 'dispatch'), ['dispatch', 120, 68])
+  key.press = 0.7
+  const damage = draw().find(p => p.label === 'hw-ui-bake').ops.find(o => o[0] === 'scissor')
+  assert.ok(damage[1] < key.x && damage[1] + damage[3] > key.x + key.w && damage[3] < panel.w)
+  key.led = 0
+  assert.deepEqual(draw().map(p => p.label), ['hw-ui-bake', 'hw-ui'])
+  renderer.setTheme({ ...jade, lightingBrightness: 0 })
+  assert.equal(draw()[0].label, 'hw-ui-bake')
+  panel.x++
+  assert.ok(!draw()[0].ops.some(o => o[0] === 'scissor'))
+  draw([1600, 900])
+  assert.equal(tex.destroyed, true)
+  assert.ok(renderer.canRetain())
+  renderer.setTheme({ ...jade, lightingMode: 'spectrum' })
+  assert.ok(!renderer.canRetain())
+  renderer.setTheme(jade)
+  for (const kind of ['sceneWindow', 'knob', 'metalToggle', 'touchGlass', 'paintChip', 'roller']) {
+    renderer.setPrimitives([panel, { ...key, kind }])
+    assert.ok(!renderer.canRetain(), kind)
+  }
+  renderer.destroy()
+  assert.ok(device.log.textures.every(t => t.destroyed))
+})
+
+await check('hidden powered switches cannot create incomplete bindings or allocate unused lighting textures', async () => {
+  const device = fakeDevice(), renderer = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  renderer.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+  const panel = { kind: 'panel', x: 0, y: 0, w: 320, h: 180 }
+  const key = { kind: 'keycap', x: -600, y: 40, w: 75, h: 40, flags: HW_FLAG.emitter, led: 0 }
+  const empty = { ...key, x: 10, w: 0 }
+  let acquired = 0
+  const draw = list => {
+    renderer.setPrimitives(list)
+    const enc = fakeEncoder()
+    renderer.encode(enc, scene, () => { acquired++; return target }, [320, 180], { ...frame, storage: true })
+    return enc.passes.map(p => p.label)
+  }
+  assert.deepEqual(draw([empty]), [])
+  assert.equal(acquired, 0)
+  assert.deepEqual(draw([panel, key, empty]), ['hw-ui-bake', 'hw-ui'])
+  empty.led = 1
+  assert.deepEqual(draw([panel, key, empty]), ['hw-ui'])
+  key.led = 1
+  assert.deepEqual(draw([panel, key, empty]), ['hw-ui'])
+  assert.deepEqual(draw([panel, key, empty]), ['hw-ui'])
+  assert.ok(!device.log.textures.some(t => t.label === 'hw-ui-pyramid' || t.label === 'hw-ui-incident'))
+  key.x = 10
+  assert.deepEqual(draw([panel, key, empty]), ['hw-ui-guides', 'hw-ui-bake', 'hw-ui'])
+  assert.equal(acquired, 5)
+  renderer.destroy()
 })
 
 await check('over the primitive cap nothing is drawn, so every root keeps its CSS', async () => {
@@ -477,7 +604,7 @@ await check('a translucent build draws with the glass pipeline; a resize remakes
   r.setPrimitives([{ kind: 'panel', x: 0, y: 0, w: 300, h: 200 }])
   const a = fakeEncoder()
   r.encode(a, scene, target, [1920, 1080], frame)
-  assert.equal(a.passes.at(-1).ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-glass')
+  assert.equal(a.passes.at(-1).ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-glass-Panel')
   const first = device.log.textures.filter(t => t.label === 'hw-ui-pyramid')
   r.encode(fakeEncoder(), scene, target, [1280, 720], frame)
   assert.equal(first[0].destroyed, true)

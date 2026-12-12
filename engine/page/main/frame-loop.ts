@@ -24,6 +24,7 @@ import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cos
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
+import { weaponHasScope } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { loading } from '../loading.ts'
@@ -186,7 +187,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_marks_room' | 'bay_road_finish'>
+  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -1217,13 +1218,14 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           getDriveEnergy(),
           getDriveDrift(),
           fxNow,
-          fxNow ? to.depth : null,
+          fxNow || ph?.me.scoped ? to.depth : null,
           portalMask,
           glowLook,
           march.day,
           worldRate,
           shown.low,
           glowRcasSharp,
+          ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
         )
       }
       if (timed && clock) {

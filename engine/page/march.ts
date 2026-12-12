@@ -17,6 +17,7 @@ import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
+import { SIDEWALK_WORDS } from './sidewalks.ts'
 import { grid as marksGrid, type RoadProfiles } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -447,7 +448,7 @@ fn inFog(col: vec3f, rd: vec3f, dist: f32) -> vec3f {
 }
 `
 
-const sunlitText = (marks: boolean) => /* wgsl */ `
+export const sunlitText = (marks: boolean) => /* wgsl */ `
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
   for (var L = level; L < g.levels; L++) {
     let texel = 1.0 / g.level[L].scale;
@@ -598,9 +599,12 @@ const lightWgsl = (useF16: boolean) => /* wgsl */ `
 ${STYLE_C ? `var<private> nightAlbedo: f32 = 0.0;
 var<private> nightGlowW: vec2f = vec2f(0.0);
 var<private> nightRed: f32 = 0.0;
+// Limit the warm diffuse bounce on already saturated paint. The street glow
+// was tuned on dark brick, which can take much more amber than bright lacquer.
+var<private> nightPaint: f32 = 0.0;
 fn nightT2() -> f32 { let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0); return t * t; }
 fn nightLift(open: f32, ny: f32) -> vec3f { return vec3f(${NIGHT_LIFT.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * mix(${NIGHT_LIFT_WALL.toFixed(2)}, ${NIGHT_LIFT_UP.toFixed(2)}, clamp(ny, 0.0, 1.0)) * mix(${NIGHT_LIFT_SHELTERED.toFixed(2)}, 1.0, open) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
-fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * (nightGlowW.x * (1.0 + ${NIGHT_RAIN_GLOW.toFixed(2)} * rain * nightRed) + nightGlowW.y * rain * nightRed) * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
+fn nightGlow(ny: f32) -> vec3f { let rain = clamp(g.weather.x, 0.0, 1.0); return vec3f(${NIGHT_GLOW.map((v) => v.toFixed(3)).join(', ')}) * (nightT2() * (nightGlowW.x * (1.0 + ${NIGHT_RAIN_GLOW.toFixed(2)} * rain * nightRed) + nightGlowW.y * rain * nightRed) * (1.0 - nightPaint * smoothstep(0.0,0.8,rain)) * (1.0 - clamp(ny, 0.0, 1.0)) * (1.0 - smoothstep(${NIGHT_GLOW_PALE.map((v) => v.toFixed(2)).join(', ')}, nightAlbedo)) / (1.0 + ${NIGHT_LIFT_FALLOFF.toFixed(1)} * nightAlbedo * nightAlbedo)); }
 fn nightNoGiSky() -> f32 { return 1.0 - ${(1 - NIGHT_NO_GI_SKY).toFixed(2)} * nightT2(); }
 ` : ''}const ROOM_LIGHT = 1.6;
 // The light of the night sky and the town's glow on a face (#255), the one rule for both precisions. The bodies, the
@@ -647,7 +651,7 @@ fn ambientLight(n: vec3f, ndv: f32, sun: vec3f, direct: f32) -> AmbientLight {
   let ambIrrad = select(baseAmb, mix(baseAmb, max(giOverride.rgb, max(nightFill(ndv), vec3f(GI_FLOOR))), giOverride.a), giOverride.a > 0.001);
   return AmbientLight(outAmb, ambIrrad${STYLE_C ? ' + nightLift(giOpenness(outAmb, ndv), n.y) + nightGlow(n.y)' : ''});
 }
-fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4));' : ''}
+fn shadePbrAo(albedo: vec3f, n: vec3f, rd: vec3f, sun: vec3f, direct: f32, directOpen: f32, ambientAo: vec3f, specAo: f32, rough: f32, glow: f32, metallic: f32) -> vec3f {${STYLE_C ? '\n  nightAlbedo = dot(max(albedo, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722)); nightRed = smoothstep(0.35, 0.6, (albedo.r - max(albedo.g, albedo.b)) / max(albedo.r, 1e-4)); nightPaint = 0.88 * nightRed * smoothstep(0.18, 0.43, albedo.r); ' : ''}
   let r = clamp(rough, 0.045, 1.0);
   let a = r * r;
   let a2 = a * a;
@@ -1224,7 +1228,7 @@ export interface Marcher {
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
   marks(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): number
-  roadField(knots: Float32Array<ArrayBuffer>): void
+  roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -1339,6 +1343,12 @@ export interface Marcher {
   readonly overlayFogTint: readonly [number, number, number]
   light(sun: readonly [number, number, number], day: number, low: number, direct?: number): void
   readonly day: number
+  /** Base atmosphere and sunlight shared by detail drawn over the voxel walls. */
+  readonly direct: number
+  readonly aerialView: GPUTextureView
+  readonly skySh: GPUBuffer
+  /** March cells per 10 cm world cell, including in the shared atmosphere. */
+  readonly fineScale: number
   /** The air (#450): haze and cloud against the town's own (1), and a sky of its own by day. */
   air: Air
   /** The landmarks as the night knows them (heroes.rs `night`). Eight at most. */
@@ -1540,6 +1550,11 @@ interface TargetAux {
   velocityView: GPUTextureView
   visNormal: GPUTexture
   visNormalView: GPUTextureView
+}
+
+/** Shared by the march and the storefront pass before the sky tables are ready. */
+export function createSkyShFallback(device: GPUDevice) {
+  return device.createBuffer({ label: 'march-skysh-fallback', size: 9 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM })
 }
 
 /** `behind` allows a look to begin at a window plane. A released city's first view can draw while Metal compiles its mirrors. */
@@ -2904,6 +2919,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
   const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_BUFFER_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const noWalk = new Float32Array(4)
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -2962,7 +2978,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   const skyAerialFallbackTex = device.createTexture({ label: 'march-skyaerial-fallback', dimension: '3d', size: [1, 1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
   const skyAerialFallbackView = skyAerialFallbackTex.createView({ dimension: '3d' })
   const skyFallbackLinear = device.createSampler({ label: 'march-sky-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
-  const skyShFallbackBuf = device.createBuffer({ label: 'march-skysh-fallback', size: 9 * 16, usage: GPUBufferUsage.STORAGE })
+  const skyShFallbackBuf = createSkyShFallback(device)
   const waterCausticsFallbackBuf = device.createBuffer({ label: 'march-caustics-fallback', size: WATER_CAUSTICS_BYTES, usage: GPUBufferUsage.UNIFORM })
   const wireShadowFallbackUniform = device.createBuffer({ label: 'march-wireshadow-fallback-u', size: WIRE_SHADOW_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM })
   const wireShadowFallbackTex = device.createTexture({
@@ -3704,6 +3720,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
     get detail() { return detail },
     set detail(v: number) { detail = v },
     get day() { return day },
+    get direct() { return direct },
+    fineScale,
+    get skySh() { return extSkyLut?.shBuffer ?? skyShFallbackBuf },
+    get aerialView() { return extSkyLut?.aerialView ?? skyAerialFallbackView },
     get moon() { return moon },
     set moon(m: Moon) { if (m.disc !== moon.disc || m.light !== moon.light || (m.fade ?? 1) !== (moon.fade ?? 1) || m.sun.some((v, i) => v !== moon.sun[i])) { moon = m; colours() } },
     get overlaySun(): readonly [number, number, number, number] {
@@ -4458,9 +4478,11 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
       voxelizer?.rebind()
     },
-    roadField(knots) {
+    roadField(knots, walk) {
       if (world.options.surveyedWalls) {
         device.queue.writeBuffer(roadBuffer, 0, knots)
+        const tail = marksBuffer.size - SIDEWALK_WORDS * 4
+        if (tail >= 32) device.queue.writeBuffer(marksBuffer, tail, walk && walk.length <= SIDEWALK_WORDS ? walk : noWalk)
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) device.queue.writeBuffer(roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
@@ -4470,7 +4492,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
       marksBuffer.destroy()
-      marksBuffer = device.createBuffer({ label: 'marks', size: Math.max(32, words.byteLength), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      marksBuffer = device.createBuffer({ label: 'marks', size: words.byteLength + SIDEWALK_WORDS * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(marksBuffer, 0, words)
       releaseBuffer(words.buffer)
       shadeBind0 = makeShadeBind0()

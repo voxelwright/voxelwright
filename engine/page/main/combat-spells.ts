@@ -20,7 +20,6 @@ import type { Grass } from '../grass.ts'
 import type { Hud } from '../hud.ts'
 import {
   activeHudMode,
-  ADS_ZOOM_FACTOR,
   isShooterWeaponName,
   loadShooterPrefs,
   saveShooterPrefs,
@@ -38,7 +37,7 @@ import type { Living, Thing } from '../living.ts'
 import { LOCAL } from '../local.ts'
 import type { Marcher, View } from '../march.ts'
 import type { Ask, Combat } from '../mover.ts'
-import { createWeaponAnimTracker, weaponAnimFamilyOf, type Person } from '../people.ts'
+import { createWeaponAnimTracker, type Person } from '../people.ts'
 import type { Me } from '../person.ts'
 import type { Piece } from '../pieces.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
@@ -244,8 +243,6 @@ export interface CombatSpellsController {
   moverHanging: number
   timeKey: boolean
   lastBlast: BlastFlashState | null
-  manualZoomStage: ZoomStage
-  adsZoom: boolean
   combatHitmarkers: boolean
   weaponEquipTool: ToolName | null
   weaponHeldFor: number
@@ -833,13 +830,12 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         dt: dt * rate,
         hasSkinnedPlayer: Boolean(deps.hasSkinnedPlayer?.()),
       })
-      me.weapon = act?.tool ? { strafe: true } : null
+      me.weapon = act?.tool ? { strafe: true, shoulder: lastShooterTelemetry.active } : null
       return
     }
     const curTool: ToolName | null = act?.tool ?? null
     const fireAge = curTool && act && act.lastFireTool === curTool ? act.lastFireAge : Infinity
-    const ads = Boolean(lastShooterTelemetry.ads || (act?.zoomStage && act.zoomStage > 0))
-    const readyAim = Boolean(ads || (curTool && weaponAnimFamilyOf(curTool) !== 'other' && !act?.reloading))
+    const readyAim = Boolean(lastShooterTelemetry.raised)
     const hasSkinned = Boolean(deps.hasSkinnedPlayer?.())
     const tracked = weaponAnimTracker.step({
       tool: curTool,
@@ -866,7 +862,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     weaponHeldFor += dt
     const d = v.forward
     let aimTarget: V3 = [v.eye[0] + d[0] * 240, v.eye[1] + d[1] * 240, v.eye[2] + d[2] * 240]
-    if (curTool !== 'saber' && curTool !== 'tennis') {
+    if (readyAim || curTool === 'grapple') {
       const minAhead = Math.max(0, (f.at[0] - v.eye[0]) * d[0] + (f.at[1] + 13 - v.eye[1]) * d[1] + (f.at[2] - v.eye[2]) * d[2] + 8)
       let hit = rayHit(v.eye, d, 240)
       if (hit && hit.dist < minAhead && minAhead < 240) {
@@ -874,7 +870,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       }
       if (hit) aimTarget = [hit.pos[0], hit.pos[1], hit.pos[2]]
     }
-    const poseOut = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor)
+    const poseOut = weaponPoseFn(act, f.at, f.yaw, d, aimTarget, weaponHeldFor, readyAim)
     if (!poseOut) {
       me.weapon = null
       return
@@ -883,7 +879,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1046,8 +1042,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** Shooter HUD, dynamic crosshair spread, AWP 2-stage scope zoom, and smooth recoil viewkick (#863, #865). */
   let lastShooterTelemetry: ShooterTelemetry = EMPTY_SHOOTER
-  let manualZoomStage: ZoomStage = 0
-  let adsZoom = false
   let fallbackRifleShots = 0
   let fallbackBloomRad = 0
   let fallbackKickPitchDeg = 0
@@ -1067,6 +1061,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       crouching: me.on && me.crouching,
     })
 
+    const downed = (me.figure?.down ?? 0) > 0.1
+    if (!active || downed || deps.isPlayerDead?.() || isResetInProgress()) combat?.setAim(false)
     const ext = combat?.telemetry() ?? null
     const st = combat?.state() ?? null
     const rifleShots = st?.rifle.shots ?? 0
@@ -1093,8 +1089,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
     const playedHud = getPlayedHud()
     if (!active) {
-      manualZoomStage = 0
-      adsZoom = false
       me.scoped = false
       me.weaponSpeed = null
       const targetFactor = 1
@@ -1137,15 +1131,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     }
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
-    // Knocked down, nobody aims: the zoom and the optic end with the first-person view.
-    const downed = (me.figure?.down ?? 0) > 0.1
-    if (hasScope || ext?.reloading || downed) adsZoom = false
-    const zoomStage: ZoomStage = hasScope && !downed
-      ? (ext?.zoomStage === 2 ? 2 : ext?.zoomStage === 1 ? 1 : ext?.zoomStage === 0 ? 0 : manualZoomStage)
-      : 0
-    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (adsZoom ? ADS_ZOOM_FACTOR : 1)
-    const ads = hasScope ? zoomStage > 0 : adsZoom
-    me.scoped = Boolean(ads && me.on && !alive.riding && !me.feet?.frame)
+    const zoomStage = ext?.zoomStage ?? 0
+    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (combat?.shoulderZoom ?? 1)
+    const ads = zoomFactor > 1
+    const raised = !downed && !ext?.reloading && (me.view === 'head' || Boolean(combat?.raised))
+    me.scoped = Boolean(hasScope && zoomStage > 0 && me.on && !alive.riding && !me.feet?.frame)
     let zoomBlend = getShooterZoomBlend()
     zoomBlend = reduce ? zoomFactor : zoomBlend + (zoomFactor - zoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(zoomBlend - zoomFactor) < 1e-3) zoomBlend = zoomFactor
@@ -1172,6 +1162,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       hasScope,
       zoomStage,
       zoomFactor,
+      raised,
       ads,
       fovDeg: scopeZoomFovDeg(baseFov, zoomBlend),
     }
@@ -1288,9 +1279,15 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     },
     get telemetry() { return lastShooterTelemetry },
     get zoomStage() { return lastShooterTelemetry.zoomStage },
-    setZoomStage(stage: ZoomStage) { manualZoomStage = stage === 2 ? 2 : stage === 1 ? 1 : 0 },
+    setZoomStage(stage: ZoomStage) {
+      combat?.setAim(stage > 0)
+      if (stage === 2) combat?.zoomBy(1)
+    },
     get ads() { return Boolean(lastShooterTelemetry.ads || lastShooterTelemetry.zoomStage > 0) },
-    setAds(on: boolean) { adsZoom = Boolean(on) },
+    setAds(on: boolean) {
+      combat?.setAim(on)
+      if (on && !combat?.telemetry()?.hasScope) combat?.zoomBy(1)
+    },
     get viewkickRad() { return [recoilKickRad[0], recoilKickRad[1]] as const },
     get hitmarkers() { return combatHitmarkers },
     setHitmarkers(on: boolean) {
@@ -1325,10 +1322,6 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     set timeKey(v: boolean) { timeKey = v },
     get lastBlast() { return lastBlast },
     set lastBlast(v: BlastFlashState | null) { lastBlast = v },
-    get manualZoomStage() { return manualZoomStage },
-    set manualZoomStage(v: ZoomStage) { manualZoomStage = v },
-    get adsZoom() { return adsZoom },
-    set adsZoom(v: boolean) { adsZoom = v },
     get combatHitmarkers() { return combatHitmarkers },
     set combatHitmarkers(v: boolean) { combatHitmarkers = v },
     get weaponEquipTool() { return weaponEquipTool },

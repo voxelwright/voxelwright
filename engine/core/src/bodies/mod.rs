@@ -13,7 +13,7 @@
 
 use crate::broadphase::{Aabb, Broadphase, IslandSolver};
 use crate::hash::hash3;
-use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, material, rubble, weighs};
+use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, gives_way, material, rubble, weighs};
 use crate::scratch::{BoxRun, Run, Scratch};
 use crate::support::{self, Region};
 use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
@@ -136,6 +136,13 @@ const STEPS: f32 = 3.0;
 const FEW_STEPS: f32 = 5.0;
 const MANY: usize = 48;
 /// How still, for how long, before a body is cells again.
+/// How fast a car goes (cells a second) before it tears what gives way to it (#1447): over 14 km/h it breaks through a
+/// hedge, leaving the leaves its points went through gone; slower it pushes through and the hedge stays whole.
+const TEARS: f32 = 40.0;
+/// The most cells of leaves torn in one step, by all bodies: about what one car's front takes at 100 km/h.
+const TORN: usize = 512;
+/// How often a body moving through leaves rustles and throws a few (seconds of its own time).
+const RUSTLE: f32 = 0.12;
 const STILL_SPEED: f32 = 4.0;
 const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
@@ -459,6 +466,11 @@ impl RunIndex {
     }
 }
 
+// Walk-in shells change collision like any other edit, but they are expected
+// architecture. They do not invalidate the trim above the shop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditRole { Ordinary, Transient, WalkIn }
+
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
@@ -477,7 +489,7 @@ pub struct Ground {
     // Solver serials, or page retirement IDs tagged with PAGE_GROUP_BIT. Zero is neither.
     own_edits: Vec<usize>,
     own_count: usize,
-    transient_edits: Vec<bool>,
+    edit_roles: Vec<EditRole>,
     boxes: Vec<([i32; 3], [i32; 3])>,
     /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
     run_index: Vec<RunIndex>,

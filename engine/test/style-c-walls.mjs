@@ -8,6 +8,9 @@
 //                                                       more than once (the first that holds a camera is read)
 //   node engine/test/style-c-walls.mjs --tiles DIR     also the city's mix of wall hues on real tiles (a release's
 //                                                       tiles/0, BAY1): the 40 densest and hill-day-car's 204_263
+//   node engine/test/style-c-walls.mjs --front skyline-street.png   Style C desktop anchor, High (16:9)
+//   node engine/test/style-c-walls.mjs --grant grant.png   Grant Ave, midday (same pose as wet night)
+//   node engine/test/style-c-walls.mjs --night-shop grant.png   Grant Ave, wet night (pose below)
 //   node engine/test/style-c-walls.mjs --plates DIR    re-measure the artbook plates (private, not in the repo)
 //   node engine/test/style-c-walls.mjs --self-check    the classifier and the frame judge on made-up boxes
 //
@@ -17,6 +20,8 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { Worker, parentPort, workerData } from 'node:worker_threads'
 import { crc32 } from 'node:zlib'
 import { farShader } from './style-c-city.mjs'
 import { decodePng } from './sf-towers.mjs'
@@ -26,6 +31,10 @@ const repo = resolve(here, '..')
 const args = process.argv.slice(2)
 const many = (name) => args.flatMap((a, i) => (a === name && args[i + 1] ? [args[i + 1]] : []))
 const arg = (name, fallback) => many(name)[0] ?? fallback
+const captureFlags = ['--front', '--grant', '--night-shop']
+function missingCapture(argv) {
+  return argv.find((flag, i) => captureFlags.includes(flag) && (!argv[i + 1] || argv[i + 1].startsWith('--')))
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The plates and what they measure.
@@ -142,6 +151,177 @@ function readPng(file) {
   const { w, h, data } = decodePng(readFileSync(file))
   return { w, h, data, ch: data.length / (w * h) }
 }
+
+// Daytime Grant at 12:30. Trace the pitched row of canvas across the
+// near join. Both sections should share one striped fabric.
+function checkGrant(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
+  let gap = 0, run = 0, orange = 0, blue = 0, cream = 0
+  for (let x = Math.round(w * 0.07); x < w * 0.129; x++) {
+    const y = Math.round(h * 0.483 + (x - w * 0.07) * 0.11)
+    const i = (y * w + x) * ch
+    const r = data[i], g = data[i + 1], b = data[i + 2]
+    run = r + g + b < 180 ? run + 1 : 0
+    gap = Math.max(gap, run)
+    if (r > b + 70) orange++
+    if (r > 150 && g > 140 && b > 100) cream++
+    if (b > r + 70) blue++
+  }
+  let sky = 0, tower = 0
+  for (let y = Math.round(h * 0.22); y < h * 0.271; y++) {
+    for (let x = Math.round(w * 0.537); x < w * 0.618; x++) {
+      const i = (y * w + x) * ch
+      if (data[i+2] > data[i]+22 && data[i+1] > data[i]+13) sky++
+      if (data[i] > data[i+2]+50) tower++
+    }
+  }
+  console.log(`Grant canopy gap: ${gap}px, mismatched fabric: ${Math.min(orange,blue)}px, wall painting: ${sky} blue and ${tower} red pixels`)
+  if (Math.min(orange, blue) > w / 500) throw Error('Canopy colour changes in the middle of the shop')
+  if (gap > w / 500 || Math.min(cream, Math.max(orange, blue)) < w * 0.01) throw Error('The two awning hems do not meet')
+  if (Math.min(sky, tower) < w * h * 0.00005) throw Error('Missing bridge painting above the Grant roofline')
+}
+
+// Grant at [52250.5, 23.6, 66732.6], yaw 144, pitch 11, fov 60, 22:00, rain 0.8.
+// The left shop should show distinct fittings across several shelf heights. The previous
+// emission covered all of them with yellow glass and horizontal blinds.
+function checkNightShop(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
+  // Thin horizontal slices across both shelves. A single row through the gap
+  // between two bottle tops used to fail even with many distinct silhouettes.
+  let rows = 0, detailed = 0
+  for (let y = Math.round(h * 0.642); y < h * 0.737; y += Math.round(h / 288)) {
+    let edges = 0, previous = 0
+    for (let x = Math.round(w * 0.02); x < w * 0.094; x += Math.round(w / 384)) {
+      let red = 0, n = 0
+      for (let j = y; j < y + Math.round(h / 173); j++) {
+        red += data[(j * w + x) * ch]
+        n++
+      }
+      if (previous && Math.abs(previous - red / n) > 24) edges++
+      previous = red / n
+    }
+    if (edges >= 3) detailed++
+    rows++
+  }
+  // A capture taken before the night shader is ready still has visible shelves.
+  // Require warm backlighting in the gap to their right as well.
+  let warm = 0, samples = 0
+  for (let y = Math.round(h * 0.63); y < h * 0.69; y++) {
+    for (let x = Math.round(w * 0.11); x < w * 0.16; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 90 && data[i] > data[i + 2] + 32) warm++
+      samples++
+    }
+  }
+  if (warm * 2 < samples) throw Error('The display is not lit')
+  let glowing = 0
+  for (let x = Math.round(w * 0.06); x < w * 0.17; x++) {
+    const i = (Math.round(h * 0.477) * w + x) * ch
+    if (data[i] > 200 && data[i + 1] < 45 && data[i + 2] < 45) glowing++
+  }
+  // Both vertical sides of the neon blade should be visible across most of
+  // its height. A warm street lamp or one coincidental blue reflection fails.
+  let neon = 0
+  for (let y = Math.round(h * 0.32); y < h * 0.44; y++) {
+    let left = Infinity, right = -Infinity
+    for (let x = Math.round(w * 0.349); x < w * 0.425; x++) {
+      const i = (y * w + x) * ch
+      if (data[i + 2] > 180 && data[i + 1] > 180 && data[i + 2] > data[i] + 36) {
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+      }
+    }
+    if (right - left >= w * 0.022) neon++
+  }
+  console.log(`Grant display: ${detailed}/${rows} rows with distinct fittings, ${glowing} luminous red canopy pixels, ${neon} rows with neon edging`)
+  // Crimson paint should be darker than lit apartment panes, and pale
+  // casings on the opposite blue facade must still be readable at night.
+  let red = 0, casing = 0
+  for (let y = Math.round(h * 0.18); y < h * 0.48; y++) {
+    for (let x = Math.round(w * 0.863); x < w * 0.996; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 180 && data[i+1] < 80 && data[i+2] < 80) red++
+    }
+  }
+  for (let y = Math.round(h * 0.122); y < h * 0.353; y++) {
+    for (let x = Math.round(w * 0.24); x < w * 0.323; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 55 && data[i + 1] > 55 && data[i + 2] > 65) casing++
+    }
+  }
+  if (red > w * h * 0.001 || casing < w * h * 0.002) throw Error('Bright red paint or lost window casings at night')
+  if (neon < 0.08 * h) throw Error('The blade sign has no continuous illuminated outline')
+  if (detailed * 2 < rows || glowing > 0.01 * w) throw Error('Expected visible shelf fittings and non-luminous fabric')
+}
+
+// Skyline-street, lower right display. The tall cyan slits in angled glass
+// were sky visible through two separate hits on a single stepped pane. A
+// normal display can have dark mullions, but no repeated bright sky stripes.
+function checkDisplay(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop skyline-street anchor at 16:9')
+  let stripes = 0, glass = 0, columns = 0, prevBright = false
+  for (let x = Math.round(0.81 * w); x < 0.92 * w; x++) {
+    let bright = 0, dark = 0, count = 0
+    for (let y = Math.round(0.7 * h); y < 0.83 * h; y++) {
+      const i = (y * w + x) * ch
+      const [r, g, b] = [data[i], data[i + 1], data[i + 2]]
+      if (b > 165 && b > r + 35 && g > r + 20) bright++
+      if (b < 135 && r < 100 && g < 95 && b > r + 5) dark++
+      count++
+    }
+    const sky = bright > count / 2
+    if (sky && !prevBright) stripes++
+    prevBright = sky
+    if (dark > count / 2) glass++
+    columns++
+  }
+  console.log(`Columbus display: ${stripes} vertical sky stripes, ${glass}/${columns} dark glazed columns`)
+  if (stripes > 0 || glass * 2 < columns) throw Error('Expected a glazed shopfront without sky slits')
+  // Follow the projected valance across the deli. The old patch of checked
+  // canvas did not reach both ends and had no alternating stripes at eye level.
+  let last = 0, bands = 0
+  for (let x = Math.round(w * 0.594); x < w * 0.765; x++) {
+    const y = Math.round(h * (0.584 + (x / w - 0.594) * 0.21))
+    const i = (y * w + x) * ch
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]]
+    const stripe = r > 135 && g > 135 && b > 98 ? 1 : g > r * 1.5 && g > 47 && b < 120 ? -1 : 0
+    if (stripe && stripe !== last) { bands++; last = stripe }
+  }
+  console.log(`Columbus deli: ${bands} alternating canvas stripes`)
+  if (bands < 10) throw Error('The striped valance does not span the deli')
+  // A wire or rail has two neighbours along its axis. The old screen-door
+  // fade of a thin window frame left isolated bright and dark pixels instead.
+  const green = (x, y) => data[(y * w + x) * ch + 1]
+  let isolated = 0, area = 0
+  for (let y = Math.round(h * 0.32); y < h * 0.49; y++) {
+    for (let x = Math.round(w * 0.171); x < w * 0.277; x++) {
+      const g = green(x, y)
+      let contrast = 0
+      for (const d of [-1, 1]) {
+        if (Math.abs(g - green(x + d, y)) > 80) contrast++
+        if (Math.abs(g - green(x, y + d)) > 80) contrast++
+      }
+      if (contrast >= 3) isolated++
+      area++
+    }
+  }
+  console.log(`Columbus upper windows: ${isolated}/${area} isolated pixels`)
+  if (isolated > area / 100) throw Error('Speckled distant window trim')
+  // Across the fascia subtitle there should be only gold lettering on green.
+  // A white cornice poking through the sign covers most of a column.
+  for (let x = Math.round(0.747 * w); x < 0.78 * w; x++) {
+    let trim = 0
+    for (let y = Math.round(0.517 * h); y < 0.535 * h; y++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 90 && data[i + 1] > 90 && data[i + 2] > 90) trim++
+    }
+    if (trim > 0.012 * h) throw Error('Trim crosses the shop sign at column ' + x)
+  }
+}
+
 function findFrame(dirs, cam) {
   for (const d of dirs) { const f = d.endsWith('.png') ? d : join(d, `${cam}.png`); if (existsSync(f) && (d.endsWith('.png') ? d.includes(cam) : true)) return f }
   return null
@@ -196,6 +376,11 @@ function plates(dir) {
 
 function selfCheck() {
   const fails = []
+  for (const flag of captureFlags) {
+    if (!missingCapture([flag]) || !missingCapture([flag, '--tiles']) || missingCapture([flag, 'street.png'])) {
+      fails.push(`${flag} must require an image path`)
+    }
+  }
   const swatch = (rgb) => ({ w: 4, h: 4, ch: 3, data: Uint8Array.from({ length: 48 }, (_, i) => Math.round(rgb[i % 3] * 255)) })
   const kindOf = (rgb) => classify(boxMedian(swatch(rgb), [0, 0, 4, 4])).kind
   for (const [rgb, want] of [[[0.8, 0.8, 0.79], 'grey'], [[0.93, 0.88, 0.76], 'cream'], [[0.85, 0.55, 0.7], 'colour'], [[0.3, 0.3, 0.8], 'colour'], [[0.85, 0.85, 0.45], 'colour']]) {
@@ -270,7 +455,7 @@ function bay1(rows, coarse = null) {
 }
 /** Cooks a pack in core.wasm with the style on or off; its buildings' walls and its coarse wall layer. */
 function cook(core, bytes, on) {
-  core.bay_style(on ? 1 : 0)
+  if (on !== undefined) core.bay_style(on ? 1 : 0)
   const at = core.bay_room(bytes.length)
   new Uint8Array(core.memory.buffer, at, bytes.length).set(bytes)
   const n = core.bay_cook(0)
@@ -376,8 +561,9 @@ async function check() {
     return r.stdout
   }
   const liftAt = (wgsl) => { const m = wgsl.match(/base = looks\.palette\[ci\]\.rgb \* select\(1\.0, 1\.0 \+ ([\d.]+) \* \(1\.0 - clamp\(g\.weather\.z \* 3\.0, 0\.0, 1\.0\)\), stuff == 9u && ci >= 16u && \(ci - 16u\) % 10u >= 2u && \(ci - 16u\) % 10u <= 3u\)/); return m ? 1 + Number(m[1]) : 1 }
-  const lift = liftAt(paint('?style=c'))
-  if (liftAt(paint('')) !== 1) fail('style off: the march paints walls with Style C\'s lift')
+  const lift = liftAt(paint(''))
+  if (lift !== liftAt(paint('?style=c'))) fail('the launch shader must have the Style C wall lift')
+  if (liftAt(paint('?style=default')) !== 1) fail('style off: the march paints walls with Style C\'s lift')
   // The value a mid tone is drawn at by day under Style C: the pale tone's, as the palette has it.
   const wantLift = Math.max(...lin(colour(3, 0))) / Math.max(...lin(colour(3, 2)))
   if (Math.abs(lift - wantLift) > 1e-3) fail(`the march lifts Style C's mid-tone plaster by ${lift.toFixed(4)}, not the pale tone's value (${wantLift.toFixed(4)})`)
@@ -385,12 +571,24 @@ async function check() {
 
   // The near: each wall of a guess, alone on a pack (no neighbours to move it), and a surveyed or photographed one.
   const wasm = resolve(here, arg('--wasm', 'page/core.wasm'))
-  const core = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(wasm)), {}).exports
+  const module = new WebAssembly.Module(readFileSync(wasm))
+  const core = new WebAssembly.Instance(module, {}).exports
   const guess = bakeGuess()
   bakeGuessed = (k) => (k & 15) === PLASTER && (k >> 8) >= 16 && guess.hues.includes(hueOf(k)) && guess.tones.includes(toneOf(k))
   const lone = (wall, trim = kind(PLASTER, WHITE)) => bay1([{ lo: [100, 100], hi: [176, 300], wall, trim, seed: 7 }])
   const near = new Map(), offPlateHue = (h) => h === 4 || h === 5 || (h >= 15 && h <= 22)
   const guessed = [...new Set(guess.hues)].flatMap((h) => [...new Set(guess.tones)].map((t) => kind(PLASTER, colour(h, t))))
+  // A fresh Wasm instance must also style raw packs before any call to bay_style.
+  const probe = lone(kind(PLASTER, colour(3, 0)))
+  const initial = cook(core, probe).walls[0]
+  if (initial !== cook(core, probe, true).walls[0] || initial === cook(core, probe, false).walls[0]) fail('a fresh core must cook Style C walls')
+  // A replacement reads raw tiles. Its paint must match the page even when the core defaults to the other look.
+  for (const [search, on] of [['', true], ['?style=default', false]]) {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { search, module, probe } })
+    const [walls] = await once(worker, 'message')
+    const want = cook(core, probe, on).walls[0]
+    if (walls.some(w => w !== want)) fail(`${search || 'normal launch'}: initial and replacement walls ${walls} must both be ${want}`)
+  }
   for (const k of guessed) {
     const on = cook(core, lone(k), true).walls[0], off = cook(core, lone(k), false).walls[0]
     near.set(k, on)
@@ -479,7 +677,26 @@ async function check() {
   return { fails, notes }
 }
 
+// The style module reads location once, so give each launch a fresh module graph.
+if (parentPort) {
+  const { search, module, probe } = workerData
+  globalThis.location = { search }
+  const { open } = await import('../page/bay.ts')
+  const walls = []
+  for (const build of ['a', 'b']) {
+    const core = await open('/page/core.wasm?v=' + build.repeat(64), { module })
+    walls.push(cook(core, probe).walls[0])
+  }
+  parentPort.postMessage(walls)
+  process.exit(0)
+}
+
+const missing = missingCapture(args)
+if (missing) throw Error(`${missing} requires a PNG path`)
 if (args.includes('--self-check')) selfCheck()
+else if (many('--front').length) checkDisplay(arg('--front'))
+else if (many('--grant').length) checkGrant(arg('--grant'))
+else if (many('--night-shop').length) checkNightShop(arg('--night-shop'))
 else if (many('--plates').length) plates(arg('--plates'))
 else if (many('--png').length) frames()
 else {

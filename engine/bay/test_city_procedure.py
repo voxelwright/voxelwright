@@ -256,6 +256,8 @@ class TestMultiCityProcedure(unittest.TestCase):
                          street_detail.TRUNK_SPECIES_KNOWN)
         self.assertEqual(sq.trunks[2][3] & (street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN | street_detail.TRUNK_PALM_FAN),
                          street_detail.TRUNK_PALM | street_detail.TRUNK_SPECIES_KNOWN)
+        self.assertEqual(sq.trunks[1][3] >> 19, 1)  # surveyed plane, with the measured radius intact
+        self.assertEqual((sq.trunks[1][3] >> 8) & 255, 35)
         self.assertEqual(sq.trunks[3][3] >> 16, 0)
 
 

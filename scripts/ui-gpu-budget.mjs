@@ -1,5 +1,5 @@
-// Measure the shipped game at 1080p. A single span includes the lighting
-// pyramid and the draw. Summing pass durations double-counts work on tile GPUs.
+// Measure the shipped game at 1080p. Time the first hardware pass through
+// the final output. Summing pass durations double-counts work on tile GPUs.
 import { resolve } from 'node:path'
 import { plain } from '../engine/player/serve.mjs'
 import { CHROME, launchChrome, quiet } from '../engine/test/kit.mjs'
@@ -13,7 +13,7 @@ if (process.argv.length !== 3) throw new Error('Usage: node scripts/ui-gpu-budge
 // buffer in the player or stall a frame waiting for the preceding sample.
 function installClock(build) {
   localStorage.setItem('vw.hwBuild', JSON.stringify(build))
-  window.uiTiming = { error: '', samples: null }
+  window.uiTiming = { bakes: 0, error: '', samples: null }
   const request = GPUAdapter.prototype.requestDevice
   GPUAdapter.prototype.requestDevice = async function (options = {}) {
     if (!this.features.has('timestamp-query')) {
@@ -33,20 +33,27 @@ function installClock(build) {
       if (!samples || busy || desc?.label !== 'hardware-ui') return cmd
       let start = false, end = false
       const compute = cmd.beginComputePass.bind(cmd), render = cmd.beginRenderPass.bind(cmd)
-      cmd.beginComputePass = d => {
-        if (d?.label !== 'hw-ui-pyramid') return compute(d)
+      // A retained frame can consist of just the cover. Start at the
+      // first pass of any kind, including guide and cache updates.
+      const stamp = (d, last = false) => {
+        const first = !start
         start = true
-        return compute({ ...d, timestampWrites: { querySet, beginningOfPassWriteIndex: 0 } })
+        if (last) end = true
+        if (!first && !last) return d
+        const timestampWrites = { querySet }
+        if (first) timestampWrites.beginningOfPassWriteIndex = 0
+        if (last) timestampWrites.endOfPassWriteIndex = 1
+        return { ...d, timestampWrites }
       }
+      cmd.beginComputePass = d => compute(stamp(d, d.label === 'hw-ui'))
       cmd.beginRenderPass = d => {
-        if (d.label !== 'hw-ui') return render(d)
-        end = true
-        return render({ ...d, timestampWrites: { querySet, endOfPassWriteIndex: 1 } })
+        if (d.label === 'hw-ui-bake') window.uiTiming.bakes++
+        return render(stamp(d, d.label === 'hw-ui'))
       }
       const finish = cmd.finish.bind(cmd)
       cmd.finish = options => {
         if (!start || !end) {
-          window.uiTiming.error = 'Missing the hardware lighting pass or the draw'
+          window.uiTiming.error = 'Missing the hardware pass or its final output'
           return finish(options)
         }
         cmd.resolveQuerySet(querySet, 0, 2, resolve, 0)
@@ -90,23 +97,24 @@ try {
     if (name === 'settings') await page.locator('#realm-sky').waitFor()
     await page.waitForTimeout(1500)
     await page.evaluate(modal => {
-      const canvas = document.querySelector(modal ? '[data-hw-overlay]' : 'body > canvas')
+      const canvas = document.querySelector('[data-hw-overlay]') ?? (!modal && document.querySelector('body > canvas'))
       if (canvas?.width !== 1920 || canvas.height !== 1080 || !document.querySelector('[data-vx-gpu="1"]')) {
         throw new Error(window.uiTiming.error || 'Expected a live hardware UI at 1920 × 1080')
       }
+      window.uiTiming.bakes = 0
       window.uiTiming.samples = []
     }, name !== 'play')
     await page.waitForFunction(n => uiTiming.error || uiTiming.samples.length >= n, count, { timeout: 60000 })
-    const times = await page.evaluate(() => {
+    const { times, bakes } = await page.evaluate(() => {
       const { error, samples } = uiTiming
       uiTiming.samples = null
       if (error) throw new Error(error)
-      return samples
+      return { times: samples, bakes: uiTiming.bakes }
     })
     const sorted = times.slice(0, count).sort((a, b) => a - b)
     const p50 = (sorted[count / 2 - 1] + sorted[count / 2]) / 2
     const p95 = sorted[Math.ceil(0.95 * count) - 1]
-    console.log(name, { count, p50, p95, budget, unit: 'ms' })
+    console.log(name, { count, bakes, p50, p95, budget, unit: 'ms' })
     if (p95 > budget) process.exitCode = 1
   }
 } finally {

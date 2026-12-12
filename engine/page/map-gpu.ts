@@ -290,7 +290,7 @@ struct Out { @builtin(position) pos: vec4f, @location(0) wxz: vec2f }
     let land = mix(sea, vec3f(0.135, 0.225, 0.285) * relief, s.r);
     let dist = min(uv, 1.0 - uv) * u.bounds.zw;
     let fade = smoothstep(0.0, 410.0, min(dist.x, dist.y));
-    return vec4f(mix(sea, land + vec3f(0.34, 0.6, 0.72) * shore + vec3f(0.17, 0.23, 0.27) * contour * s.r, fade), 1.0);
+    return vec4f(mix(sea, land + vec3f(0.45, 0.76, 0.91) * shore + vec3f(0.17, 0.23, 0.27) * contour * s.r, fade), 1.0);
   }
   if (!inBounds) {
     return vec4f(deepWater, 1.0);
@@ -373,7 +373,7 @@ struct Out {
   // World half-width in metres: sleek GTA VI road proportions on both 3D minimap and cartographic fullscreen map.
   let baseMini = select(select(select(2.8, 4.4, tier > 0.5), 6.0, tier > 1.5), 7.6 + lanes * 0.65, tier > 2.5);
   let baseFull = select(select(select(1.4, 2.5, tier > 0.5), 4.1, tier > 1.5), 6.4 + lanes * 0.65, tier > 2.5);
-  let hw = mix(baseMini, baseFull, max(style, 0.0)) * zoomScale;
+  let hw = mix(baseMini, baseFull, max(style, 0.0)) * zoomScale * select(1.0, mix(1.48, 1.05, tier / 3.0), style < 0.0);
 
   let perp = vec2f(-dir.y, dir.x);
   // Extend slightly past endpoints for rounded caps that join intersections cleanly with zero gaps!
@@ -399,7 +399,8 @@ struct Out {
   let localFade = select(1.0, 1.0 - smoothstep(2600.0, 4200.0, span) * 0.55, in.tier < 1.5);
   let aa = max(fwidth(across), 0.04);
   if (style < 0.0) {
-    let ink = mix(vec3f(0.29, 0.44, 0.55), vec3f(0.50, 0.82, 0.98), clamp(in.tier / 3.0, 0.0, 1.0));
+    let street = mix(vec3f(0.36, 0.55, 0.65), vec3f(0.56, 0.90, 1.0), clamp(in.tier / 3.0, 0.0, 1.0));
+    let ink = select(street, vec3f(0.74, 0.69, 0.55), in.tier > 2.5 && across < 0.58);
     return vec4f(ink, (1.0 - smoothstep(1.0 - aa, 1.0, across)) * mix(0.6, 1.0, localFade));
   }
   let edgeAlpha = (1.0 - smoothstep(1.0 - aa, 1.0, across)) * alleyFade * localFade;

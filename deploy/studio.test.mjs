@@ -76,7 +76,7 @@ test('VWS-01 has a playable hero, three recessed tool bays and five canonical de
   assert.match(html, /data-gpu aria-pressed="false" disabled>[\s\S]*?WebGPU<\/button>/)
   assert.match(html, /data-audio aria-pressed="false" disabled>[\s\S]*?Audio<\/button>/)
   assert.match(html, /type="range"[^>]*data-light[^>]*aria-label="Light brightness"/)
-  assert.match(html, /alt="Red Richter K3 under studio lights"/)
+  assert.match(html, /alt="Red Adler V8 GT under studio lights"/)
   assert.match(html, /class="audio-wave"/)
   assert.match(html, /Signal Desk/)
   assert.equal([...html.matchAll(/data-sample=/g)].length, 4)
@@ -473,8 +473,9 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     assert.ok(kit)
     assert.deepEqual(readFileSync(join(out, 'studio/kit', kit[1])), readFileSync(new URL('../engine/kit/voxelmorphism.css', import.meta.url)))
     assert.match(html, /VWS-01/)
-    assert.match(html, /src="\.\/richter-k3\.webp"/)
-    const preview = readFileSync(join(studio, 'richter-k3.webp'))
+    assert.match(html, /src="\.\/adler-v8-gt\.webp"/)
+    const preview = readFileSync(join(studio, 'adler-v8-gt.webp'))
+    assert.deepEqual(preview, readFileSync(new URL('../engine/page/valet/adler-Red.webp', import.meta.url)))
     assert.equal(preview.toString('ascii', 8, 12), 'WEBP')
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/studio\/b\/:commit\/ \/studio\/podium\/ 302$/m)
     assert.match(readFileSync(join(out, '_headers'), 'utf8'), /Content-Security-Policy/)
@@ -728,9 +729,9 @@ test('mobile workbench headings clear the top-left screw even when they wrap', (
 
 function workbenchFixture() {
   const singles = [
-    'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
+    'light', 'gpu', 'audio', 'search', 'workbench-gpu', 'workbench-view', 'empty', 'mobile-mode', 'headlamps', 'throttle', 'tach',
     'time', 'offset', 'roller', 'time-readout', 'radio', 'monitor', 'start', 'drive-out', 'open-menu', 'demo-menu', 'sweep',
-  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-health', '[data-card="paint"]'])
+  ].map(name => `[data-${name}]`).concat(['.ui-city', '.ui-header', '.ui-toolbar', '.ui-health', '[data-card="paint"]'])
   const { doc, win, stored, find } = hubFixture(singles)
   const batch = new Map()
   const nodes = (selector, values, data) => {
@@ -816,6 +817,12 @@ test('theme, filters, preview mode, keyboard search and animation operate on the
   f.views[1].dispatch('click')
   assert.equal(f.panels[1].hidden, false)
   assert.equal(f.panels[0].hidden, true)
+  const menu = find('[data-workbench-view]')
+  assert.equal(menu.value, 'tokens')
+  menu.value = 'themes'
+  menu.dispatch('change')
+  assert.equal(f.panels[2].hidden, false)
+  assert.equal(f.views[2].getAttribute('aria-pressed'), 'true')
   win.dispatch('keydown', { key: 'k', metaKey: true })
   const search = find('[data-search]')
   assert.equal(f.doc.activeElement, search)

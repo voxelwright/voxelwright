@@ -613,11 +613,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
-      let glassPlayed = 0
+      let glassPlayed = 0, leavesPlayed = 0
       for (const d of told.dust) {
         if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
           glassPlayed++
           voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+        }
+        // Something going through leaves (#1447): the solver tells it a few times a second, more for more of it in them.
+        else if ((d.kind & 15) === 13 && leavesPlayed < 2) {
+          leavesPlayed++
+          voice.play(HIT.leaves, { at: d.at, force: Math.min(0.9, 0.3 + d.amount / 16), size: 0.85 + 0.3 * Math.random(), reach: 7, travels: false })
         }
       }
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).

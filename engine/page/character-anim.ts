@@ -3,7 +3,7 @@
 // Pure TypeScript (no WebGPU imports) so `engine/test/character-skin.mjs` can exercise every pose, blend,
 // weapon transition, upper-body layer, vault/get-up clamp, and `handR` weapon alignment directly in Node.
 import { drivingBlend } from './car-entry.ts'
-import { CHR_STATIC_FLOATS, detectRightHandBasis } from './character-format.ts'
+import { CHR_STATIC_FLOATS, DEFAULT_CHARACTER_HEIGHT_CELLS, detectRightHandBasis } from './character-format.ts'
 import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip } from './character-format.ts'
 import { applyRagdollPose, blendSimilarity, ragdollRigFor } from './character-ragdoll.ts'
 import {
@@ -12,7 +12,8 @@ import {
 } from './character-ik.ts'
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
-import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
+import { isPistolAnimTool, stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
 
 /** Cross-fade duration (seconds) between locomotion / stance clips. */
 export const CLIP_BLEND_SECONDS = 0.16
@@ -119,7 +120,7 @@ export interface LayeredClipPlan {
  * plays the same clips, so without this a street of them stands the same height and sways and steps in unison.
  */
 export interface CrowdVariety {
-  /** Standing height over the pack's (about 0.91 to 1.09): the person's own ±6% times the pack's own ±2%. */
+  /** Uniform scale around the feet, shared by the mesh, cadence and ground contacts. */
   readonly heightScale: number
   /** Where in a looping, free-running clip they start (0..1 of it), offset per clip so idle and walk do not line up. */
   readonly phase: number
@@ -127,21 +128,35 @@ export interface CrowdVariety {
   readonly idleRate: number
 }
 
-/** Each person's own height spread, either way (±6%), and each pack's (±2%). */
-export const CROWD_HEIGHT_SPREAD = 0.06
-export const PACK_HEIGHT_SPREAD = 0.02
+// Standing centimetres, including shoes and hair. The packs share a 176 cm rig
+// space for retargeting. Give each silhouette its own stature in the world,
+// then vary repeat wearers by a few cm. The elder's idle already stoops.
+const STATURE_CM = new Map<string, number>([
+  [SF_PLAYER_SKIN, 182],
+  [SF_SPECIALIST_SKINS.patrol, 188], [SF_SPECIALIST_SKINS.pursuit, 185],
+  [SF_SPECIALIST_SKINS.courier, 173], [SF_SPECIALIST_SKINS.barista, 165],
+  [SF_SPECIALIST_SKINS.chef, 181], [SF_SPECIALIST_SKINS.clerk, 174],
+  ['resident-01-tech-founder', 184], ['resident-02-ai-engineer', 172],
+  ['resident-03-marina-runner', 169], ['resident-04-fidi-executive', 189],
+  ['resident-05-dog-walker', 166], ['resident-06-mission-muralist', 175],
+  ['resident-07-haight-musician', 183], ['resident-08-ocean-beach-surfer', 187],
+  ['resident-09-bike-messenger', 171], ['resident-10-chinatown-elder', 177],
+  ['resident-11-north-beach-writer', 179], ['resident-12-streetwear-sneakerhead', 190],
+  ['resident-13-pier39-tourist', 176], ['resident-14-college-student', 185],
+  ['resident-15-muni-commuter', 168],
+])
 /** Idle playback rate spread, either way. */
 const IDLE_RATE_SPREAD = 0.08
 
 /** The same person (by seed) wearing the same pack (by id) always gets the same variety. */
-export function crowdVariety(seed: number, packId: string): CrowdVariety {
-  let h = 0x811c9dc5
-  for (let i = 0; i < packId.length; i++) h = Math.imul(h ^ packId.charCodeAt(i), 0x01000193)
+export function crowdVariety(seed: number, packId: string, player = false): CrowdVariety {
+  const cm = STATURE_CM.get(packId)
+  const scale = cm === undefined ? 1 : cm / (DEFAULT_CHARACTER_HEIGHT_CELLS * 10)
+  if (player) return { heightScale: scale, phase: 0, idleRate: 1 }
   // Two draws averaged: most people near the middle, a few at either end, as heights are.
   const own = (chance(seed, 1097) + chance(seed, 1098)) - 1
-  const pack = chance(h >>> 0, 1099) * 2 - 1
   return {
-    heightScale: (1 + own * CROWD_HEIGHT_SPREAD) * (1 + pack * PACK_HEIGHT_SPREAD),
+    heightScale: packId === SF_PLAYER_SKIN ? scale : scale * (1 + own * (cm === undefined ? 0.06 : 0.04)),
     phase: chance(seed, 1100),
     idleRate: 1 + (chance(seed, 1101) * 2 - 1) * IDLE_RATE_SPREAD,
   }
@@ -153,7 +168,7 @@ const NO_VARIETY: CrowdVariety = { heightScale: 1, phase: 0, idleRate: 1 }
 export interface CharacterAnimInstance {
   /** The pack it plays. Swapped in place (same skeleton) when the pack is lent more clips (`character-borrow.ts`). */
   asset: CharacterAsset
-  /** This person's height, start phase and idle rate (`crowdVariety`); the player's is none. */
+  /** This person's height, start phase and idle rate (`crowdVariety`); players keep their model's height. */
   readonly variety: CrowdVariety
   activeClip: number
   activeTime: number
@@ -243,6 +258,7 @@ export interface CharacterAnimInstance {
   /** The way the drawn body faces (radians, `Person.yaw`'s convention), turned smoothly toward `p.yaw`. */
   facing: number
   hasFacing: boolean
+  carryWeight: number
   /** How far the legs turn from the chest toward the way they go (radians), eased. */
   warp: number
   /** This loop's idle cadence (a rate factor) and how many loops of the standing clip have played (#1130). */
@@ -352,6 +368,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     grade: 0,
     facing: 0,
     hasFacing: false,
+    carryWeight: 0,
     warp: 0,
     cadence: 1,
     cycles: 0,
@@ -388,8 +405,37 @@ function pickAlias(asset: CharacterAsset, ...keys: CanonicalClipKey[]): number {
   return -1
 }
 
+// Only the orientation blends. The attachment position follows the animated
+// palm each frame, including through an interrupted raise or a change of heading.
+const oldGrip = new Float32Array(16), newGrip = new Float32Array(16)
+function gripRotation(h: Float64Array, out: Float32Array): void {
+  for (let k = 0; k < 3; k++) {
+    out[k] = h[k]
+    out[4 + k] = h[3 + k]
+    out[8 + k] = h[6 + k]
+  }
+}
+
+// Keep the lowered arm from the idle take, but close the gripping fingers as in
+// the recorded one-hand take. Index drives all four fingers on the player rig.
+const gripChannels = new WeakMap<CharacterClip, CharacterChannel[]>()
+function holdSidearm(inst: CharacterAnimInstance, weight: number): void {
+  const a = inst.asset
+  const clip = a.clips[pickAlias(a, 'pistolAim1h', 'pistolAim2h')]
+  if (!clip) return
+  let channels = gripChannels.get(clip)
+  if (!channels) {
+    channels = clip.channels.filter(c => c.path === 'rotation' && /RightHand(?:Index|Thumb)\d+$/i.test(a.nodes[c.node].name))
+    gripChannels.set(clip, channels)
+  }
+  for (const ch of channels) {
+    sampleChannel(ch, 0, inst.upperT, inst.upperR, inst.upperS)
+    blendRotation(inst.upperR, inst.localR, ch.node * 4, 1 - weight)
+  }
+}
+
 /** Resolves the weapon action clip (fire > swap/draw/holster > ADS aim > ready hold) for a `PersonWeaponAnim`. */
-function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim): ClipChoice | null {
+function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim, own: boolean): ClipChoice | null {
   const tool = wa.tool
 
   // 1. Active weapon fire recoil (highest priority — interrupts draw/swap/aim immediately for snappy shooting!)
@@ -454,6 +500,12 @@ function chooseWeaponClip(asset: CharacterAsset, wa: PersonWeaponAnim): ClipChoi
       fam === 'pistol1h' ? pickAlias(asset, 'pistolAim1h', 'pistolAim2h', 'aim') :
       fam === 'rifle' ? pickAlias(asset, 'rifleAim', 'rifleHold', 'aim') : -1
     if (aimIdx >= 0) return { clip: aimIdx, loop: true, rate: 1 }
+  }
+
+  // The ordinary idle leaves one hand by the thigh. Layer it over walking legs too.
+  if (own && (fam === 'pistol1h' || fam === 'pistol2h')) {
+    const idle = pickAlias(asset, 'idle')
+    if (idle >= 0) return { clip: idle, loop: true, rate: 1 }
   }
 
   // 4. Armed ready hold / carry stance
@@ -601,7 +653,7 @@ export function chooseClipPlanForPerson(
   // (#1131). `stepCharacterAnim` reels the chest the way it was pushed and brings it upright again.
   let action: ClipChoice | null = null
   if (p.weaponAnim) {
-    action = chooseWeaponClip(asset, p.weaponAnim)
+    action = chooseWeaponClip(asset, p.weaponAnim, !!p.own)
   }
   if (!action && p.moveName) {
     const named = findClipIndex(asset, p.moveName)
@@ -864,6 +916,71 @@ function applyHipsYawOffset(outR: Float32Array, hipsNode: number, yawRad: number
   mulQuat(0, Math.sin(half), 0, Math.cos(half), outR[h4], outR[h4 + 1], outR[h4 + 2], outR[h4 + 3], outR, h4)
 }
 
+// The street cast's shared Idle take pulls both clavicles down and forward
+// when retargeted. Measure the constant rotation offset once in chest space.
+// A fixed offset keeps shoulder motion through the cycle. Its inverse on the
+// upper arm preserves the swing and wrist orientation without stretching bones.
+interface ShoulderFit { shoulder: number; arm: number; delta: Float64Array }
+interface FreeArmFit { shoulders: ShoulderFit[]; hands: number[]; elbows: number[] }
+const freeArmFits = new WeakMap<CharacterClip, FreeArmFit>()
+
+function fitFreeArms(asset: CharacterAsset, clip: number, r: Float32Array): void {
+  const a = asset.clipAliases
+  if (clip !== a.idle && clip !== a.walk && clip !== a.briskWalk && clip !== a.run) return
+  // A borrowed brisk walk has a different donor from the elder’s slow
+  // shuffle. Calibrate it separately and leave the original stoop alone.
+  const ref = asset.clips[clip === a.briskWalk ? clip : a.idle ?? -1]
+  if (!ref) return
+  let fit = freeArmFits.get(ref)
+  if (!fit) {
+    fit = { shoulders: [], hands: [], elbows: [] }
+    freeArmFits.set(ref, fit)
+    if (!asset.materials[0]?.name?.startsWith('tripo_material_')) return
+    for (let i = 0; i < asset.nodes.length; i++) {
+      if (/hand(?:(?:index|thumb)[1-4])?$/i.test(asset.nodes[i].name)) fit.hands.push(i)
+    }
+    const rig = limbRigFor(asset)
+    for (const chain of [rig.armL, rig.armR]) {
+      if (!chain) continue
+      if (ref.name === 'Old Man Idle') fit.elbows.push(chain[1])
+      if (ref.name !== 'Idle' && clip !== a.briskWalk) continue
+      const arm = chain[0], shoulder = asset.nodes[arm].parent
+      if (shoulder < 0 || !/shoulder$/i.test(asset.nodes[shoulder].name)) continue
+      const channel = ref.channels.find(c => c.node === shoulder && c.path === 'rotation')
+      if (!channel) continue
+      const initial = new Float32Array(asset.nodes.length * 4)
+      sampleChannel(channel, 0, initial, initial, initial)
+      const o = shoulder * 4, delta = new Float64Array(8)
+      // Inverse reference rotation times the model's own rest rotation.
+      for (let i = o; i < o + 3; i++) initial[i] *= -1
+      qmul(initial, o, asset.nodes[shoulder].rotation, 0, delta, 0)
+      for (let i = 0; i < 4; i++) delta[4 + i] = i === 3 ? delta[i] : -delta[i]
+      fit.shoulders.push({ shoulder: o, arm: arm * 4, delta })
+    }
+  }
+  for (const { shoulder, arm, delta } of fit.shoulders) {
+    qmul(r, shoulder, delta, 0, r, shoulder)
+    qmul(delta, 4, r, arm, r, arm)
+  }
+  // One index chain deforms all four fingers. A transferred curl can fold
+  // the tips right through the palm. Keep the sculpted, already curled rest
+  // shape plus a little motion, fading out extreme rotations continuously.
+  for (const i of fit.hands) relaxJoint(asset, r, i, 0.25)
+  // Keep the elder's stoop and let the empty hands settle below the waist.
+  if (clip === a.idle) for (const i of fit.elbows) relaxJoint(asset, r, i, 1.5)
+}
+
+// Bias toward the sculpted pose. Near rest, a gain of 0.25 retains one
+// part motion to four parts rest. The dot product keeps q and -q equivalent.
+function relaxJoint(asset: CharacterAsset, r: Float32Array, i: number, gain: number): void {
+  const q = asset.nodes[i].rotation, o = i * 4
+  const dot = q[0] * r[o] + q[1] * r[o + 1] + q[2] * r[o + 2] + q[3] * r[o + 3]
+  const weight = gain * dot
+  for (let j = 0; j < 4; j++) r[o + j] = q[j] + r[o + j] * weight
+  const inv = 1 / Math.hypot(r[o], r[o + 1], r[o + 2], r[o + 3])
+  for (let j = 0; j < 4; j++) r[o + j] *= inv
+}
+
 /** Samples a clip's local pose at `time` into TRS buffers (bind pose for nodes the clip leaves alone). */
 export function sampleClipPose(asset: CharacterAsset, clip: CharacterClip, time: number, outT: Float32Array, outR: Float32Array, outS: Float32Array): void {
   evalClipTrs(asset, clip, time, outT, outR, outS)
@@ -911,16 +1028,20 @@ function blendTrsInPlace(
     toS[o3 + 0] = fromS[o3 + 0] + (toS[o3 + 0] - fromS[o3 + 0]) * weight
     toS[o3 + 1] = fromS[o3 + 1] + (toS[o3 + 1] - fromS[o3 + 1]) * weight
     toS[o3 + 2] = fromS[o3 + 2] + (toS[o3 + 2] - fromS[o3 + 2]) * weight
-    const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
-    let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
-    if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
-    const rx = ax + (bx - ax) * weight
-    const ry = ay + (by - ay) * weight
-    const rz = az + (bz - az) * weight
-    const rw = aw + (bw - aw) * weight
-    const rl = Math.hypot(rx, ry, rz, rw) || 1
-    toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
+    blendRotation(fromR, toR, o4, weight)
   }
+}
+
+function blendRotation(fromR: Float32Array, toR: Float32Array, o4: number, weight: number): void {
+  const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
+  let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
+  if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
+  const rx = ax + (bx - ax) * weight
+  const ry = ay + (by - ay) * weight
+  const rz = az + (bz - az) * weight
+  const rw = aw + (bw - aw) * weight
+  const rl = Math.hypot(rx, ry, rz, rw) || 1
+  toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
 }
 
 /** Crossfade the two real takes while the vehicle frame unwinds the entrance turn.
@@ -1402,29 +1523,15 @@ function adjustPose(
         forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
       }
       if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
-      const toes = [rig.toeL, rig.toeR]
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? shiftL : shiftR
         if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
-        const [a, b, c] = legs[k]
+        const c = legs[k][2]
         const fx = FOOT_AT[k * 3], fy = FOOT_AT[k * 3 + 1], fz = FOOT_AT[k * 3 + 2]
         quatFromMat(wm, c * 16, FOOT_Q, 0)
         if (tiltAnkle) qmul(SLOPE_Q, 0, FOOT_Q, 0, END_Q, 0)
         else { END_Q[0] = FOOT_Q[0]; END_Q[1] = FOOT_Q[1]; END_Q[2] = FOOT_Q[2]; END_Q[3] = FOOT_Q[3] }
-        let kx = wm[b * 16 + 12] - wm[a * 16 + 12], ky = wm[b * 16 + 13] - wm[a * 16 + 13], kz = wm[b * 16 + 14] - wm[a * 16 + 14]
-        const toe = toes[k]
-        let fdx = toe >= 0 ? wm[toe * 16 + 12] - fx : 0, fdz = toe >= 0 ? wm[toe * 16 + 14] - fz : -1
-        const fdl = Math.hypot(fdx, fdz)
-        if (fdl > 1e-4) { fdx /= fdl; fdz /= fdl } else { fdx = 0; fdz = -1 }
-        let rx = fx - wm[a * 16 + 12], ry = fy + s - wm[a * 16 + 13], rz = fz - wm[a * 16 + 14]
-        const rl = Math.hypot(rx, ry, rz) || 1
-        rx /= rl; ry /= rl; rz /= rl
-        const along = kx * rx + ky * ry + kz * rz
-        const px = kx - rx * along, py_ = ky - ry * along, pz = kz - rz * along
-        if (Math.hypot(px, py_, pz) < 0.25 || px * fdx + pz * fdz < 0.1) {
-          kx = fdx; ky = 0; kz = fdz
-        }
-        solveTwoBone(asset, wm, inst.localR, legs[k], fx, fy + s, fz, kx, ky, kz, 1, END_Q)
+        fitLeg(inst, legs[k], fx, fy + s, fz, 1, END_Q)
       }
     }
   }
@@ -1434,22 +1541,25 @@ function adjustPose(
   // hip with the elbows splayed (#1130), and with the hands left there no bend of the arm brings an elbow in. The hand
   // comes in front of the belly with it and keeps its own turn (a phone's screen still faces the eyes).
   if (standing) {
+    const relaxed = plan.base.clip === asset.clipAliases.idle && freeArmFits.get(asset.clips[plan.base.clip])?.shoulders.length
     const chest = rig.spine[n - 1]
     for (const arm of [rig.armL, rig.armR]) {
       if (!arm) continue
       const [a, b, c] = arm
       const side = Math.sign(wm[a * 16 + 12] - wm[chest * 16 + 12]) || 1
       const out = (wm[b * 16 + 12] - wm[a * 16 + 12]) * side
-      if (out <= ELBOW_SOFT_OUT) continue
+      // Let the wrists fall under the restored shoulders in a relaxed idle.
+      const limit = relaxed ? 0.46 : ELBOW_SOFT_OUT
+      if (out <= limit) continue
       const down = wm[a * 16 + 13] - wm[b * 16 + 13]
       const r = Math.hypot(out, down)
-      const want = ELBOW_SOFT_OUT + (out - ELBOW_SOFT_OUT) * ELBOW_OUT_KEEP
+      const want = limit + (out - limit) * ELBOW_OUT_KEEP
       if (!(r > want)) continue
       const swing = Math.atan2(out, down) - Math.asin(want / r)
       if (!(swing > 1e-4)) continue
       // Turning down toward the outside is +angle about (0, 0, side); in is the other way.
       rotateNodeModelAxis(asset, wm, inst.localR, a, 0, 0, side, -swing)
-      rotateNodeModelAxis(asset, wm, inst.localR, c, 0, 0, side, swing)
+      if (!relaxed) rotateNodeModelAxis(asset, wm, inst.localR, c, 0, 0, side, swing)
     }
     // On the phone both hands hold it: a hand further than PHONE_HAND_HALF from the middle comes in, and one not
     // PHONE_HAND_FRONT ahead of the hips comes forward, bending the elbow.
@@ -1470,6 +1580,69 @@ function adjustPose(
   }
 }
 
+/** Carry the captured knee bend to a new ankle target. Project against
+ * the original leg first. Using the new target can reverse a shallow bend,
+ * and a raised shoe can point behind the runner during the swing. */
+export function fitLeg(
+  inst: CharacterAnimInstance, leg: readonly [number, number, number],
+  x: number, y: number, z: number, weight: number, endRot?: Float64Array,
+): void {
+  if (!(weight > 0)) return
+  const w = inst.worldMats
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
+  const ax = w[f] - w[h], ay = w[f+1] - w[h+1], az = w[f+2] - w[h+2]
+  const kx = w[k] - w[h], ky = w[k+1] - w[h+1], kz = w[k+2] - w[h+2]
+  const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
+  const px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
+  // Keep the lateral bend. Reflect hyperextension toward model forward
+  // (-Z) and round off the last 2 cm so the pole never vanishes or flips
+  // as the leg straightens. A normal forward bend passes through unchanged.
+  const depth = Math.abs(pz)
+  const forward = depth < 0.2 ? 0.1 + depth*depth / 0.4 : depth
+  // The two-bone solve normalizes the pole, so scaling it cannot fade
+  // the knee correction. Fade the solved rotations as a unit instead.
+  const { asset, localR, blendR } = inst
+  if (weight < 1) {
+    // The previous clip has already blended into localR.
+    for (const node of leg) {
+      const o = node * 4
+      for (let i = o; i < o + 4; i++) blendR[i] = localR[i]
+    }
+  }
+  solveTwoBone(asset, w, localR, leg, x, y, z, px, py, -forward, 1, endRot)
+  if (weight < 1) for (const node of leg) blendRotation(blendR, localR, node * 4, weight)
+}
+
+/** A step around the door can move one shoe length horizontally, with
+ * height set by the pavement. A diverted driver's catch also limits height. */
+function fitFootContact(
+  inst: CharacterAnimInstance, leg: readonly [number, number, number],
+  x: number, y: number, z: number, weight: number, kind: 'step' | 'catch', swing = 0,
+): void {
+  const { asset, worldMats: wm, localT, localR, localS } = inst
+  const catching = kind === 'catch'
+  const limit = catching ? 1.5 : 2.4, reach = limit - 1e-4 // allow for Float32 rounding
+  const f = leg[2] * 16 + 12
+  const ax = wm[f], ay = wm[f+1], az = wm[f+2]
+  const dx = x - ax, dy = y - ay, dz = z - az
+  // Let a swinging foot keep the lift and most of the travel from the clip.
+  const distance = Math.hypot(dx, catching ? dy : 0, dz)
+  const fit = Math.min(1 - 0.65 * swing, reach / Math.max(1e-5, distance))
+  const targetY = catching ? ay + dy * fit : y + Math.max(0, -dy) * swing
+  fitLeg(inst, leg, ax + dx * fit, targetY, az + dz * fit, weight)
+  forwardKinematics(asset, localT, localR, localS, wm, leg)
+
+  // Blended rotations trace an arc. Project any overshoot back onto
+  // the limit using the blended knee direction and shoe orientation.
+  const mx = wm[f] - ax, my = wm[f+1] - ay, mz = wm[f+2] - az
+  const moved = Math.hypot(mx, catching ? my : 0, mz)
+  if (moved <= limit) return
+  const s = reach / moved
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12
+  solveTwoBone(asset, wm, localR, leg, ax + mx*s, catching ? ay + my*s : wm[f+1], az + mz*s,
+    wm[k] - wm[h], wm[k+1] - wm[h+1], wm[k+2] - wm[h+2], 1)
+}
+
 /** Keep the supporting shoe in world space as the actor turns. */
 function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly number[]): void {
   const steps = p.carEntry?.steps ?? p.struck?.steps
@@ -1483,7 +1656,7 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   const rig = limbRigFor(asset)
   const scale = Math.hypot(m[0], m[1], m[2])
   const inv = 1 / (scale * scale)
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < (catchAt ? 1 : 2); i++) {
     const leg = i ? rig.legR : rig.legL
     const at = i ? steps?.right : catchAt ?? steps?.left
     if (!leg || !at) continue
@@ -1491,38 +1664,13 @@ function plantFeet(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     // the inverse of the tilted, uniformly scaled seat frame.
     const x = at[0] - anchor[0] - m[12], z = at[2] - anchor[2] - m[14]
     const dy = at[1] - anchor[1] - m[13] + scale * (i ? rig.ankleRY : rig.ankleLY)
-    let tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
-    let y = (x*m[4] + dy*m[5] + z*m[6]) * inv
-    let tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
-    const toe = i ? rig.toeR : rig.toeL
-    const f = leg[2] * 16 + 12
-    let px = toe < 0 ? 0 : wm[toe*16+12] - wm[f], py = 0, pz = toe < 0 ? -1 : wm[toe*16+14] - wm[f+2]
-    let contact = weight
-    if (catchAt) {
-      // Cap the entire correction at 1.5 model cells, including height.
-      // A blocked driver may have been diverted away from the pivot.
-      const delta = Math.hypot(tx - wm[f], y - wm[f+1], tz - wm[f+2])
-      if (delta > 1.5) contact *= 1.5 / delta
-      // Keep the knee's recorded bend as the lock fades in and out.
-      // Use the toe direction only for a straight leg.
-      const hip = leg[0]*16 + 12, knee = leg[1]*16 + 12
-      const ax = wm[f] - wm[hip], ay = wm[f+1] - wm[hip+1], az = wm[f+2] - wm[hip+2]
-      const kx = wm[knee] - wm[hip], ky = wm[knee+1] - wm[hip+1], kz = wm[knee+2] - wm[hip+2]
-      const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
-      if (Math.hypot(kx - along*ax, ky - along*ay, kz - along*az) > 0.01) {
-        px = kx - along*ax; py = ky - along*ay; pz = kz - along*az
-      }
-    } else if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
-      // Keep the swing from the capture. Only a supporting foot needs
-      // a lock. Limit horizontal correction to 2.4 model cells (one shoe).
-      const dx = tx - wm[f], dz = tz - wm[f+2]
-      const swing = smoothstep01(at[3])
-      const fit = Math.min(1 - 0.65 * swing, 2.4 / Math.max(1e-5, Math.hypot(dx, dz)))
-      tx = wm[f] + dx * fit
-      tz = wm[f+2] + dz * fit
-      y += Math.max(0, wm[f+1] - y) * swing
-    }
-    solveTwoBone(asset, wm, localR, leg, tx, y, tz, px, py, pz, contact)
+    const tx = (x*m[0] + dy*m[1] + z*m[2]) * inv
+    const y = (x*m[4] + dy*m[5] + z*m[6]) * inv
+    const tz = (x*m[8] + dy*m[9] + z*m[10]) * inv
+    if (catchAt) fitFootContact(inst, leg, tx, y, tz, weight, 'catch')
+    else if (at.length === 4 && p.carEntry && p.carEntry.phase !== 'enter') {
+      fitFootContact(inst, leg, tx, y, tz, weight, 'step', smoothstep01(at[3]))
+    } else fitLeg(inst, leg, tx, y, tz, weight)
   }
   forwardKinematics(asset, localT, localR, localS, wm)
 }
@@ -1656,7 +1804,7 @@ const palmRot = new Float64Array(4)
 
 /** Keep the palm on the moving contact through the final blended pose. The
  * target is in world cells, the arm solve in unscaled model cells. */
-function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number): void {
+function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false): void {
   if (weight < 1e-4) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
@@ -1671,13 +1819,30 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   const upper = Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2])
   const lower = Math.hypot(wm[c] - wm[b], wm[c+1] - wm[b+1], wm[c+2] - wm[b+2])
   const span = upper + lower + palm
+  // Lead a low pull with the collarbone. Once the handle is below
+  // the relaxed wrist, roll the shoulder toward it by up to 23 degrees
+  // before asking the knees or spine to make up the remaining distance.
+  const clavicle = right ? rig.shoulderR : rig.shoulderL
+  const roll = Math.min(0.4, Math.max(0, (wm[a+1] - y - span + 1.7) * 0.2)) * weight
+  if (opening && roll > 0 && clavicle >= 0 && asset.nodes[arm[0]].parent === clavicle) {
+    const h = clavicle * 16 + 12
+    const sx = wm[a] - wm[h], sy = wm[a+1] - wm[h+1], sz = wm[a+2] - wm[h+2]
+    const tx = x - wm[h], ty = y - wm[h+1], tz = z - wm[h+2]
+    const ax = sy * tz - sz * ty, ay = sz * tx - sx * tz, az = sx * ty - sy * tx
+    const al = Math.hypot(ax, ay, az)
+    if (al > 1e-4) {
+      rotateNodeModelAxis(asset, wm, localR, clavicle, ax / al, ay / al, az / al, roll)
+      forwardKinematics(asset, localT, localR, localS, wm)
+    }
+  }
+  const drop = opening && rig.legL && rig.legR ? Math.min(1, Math.max(0, wm[a+1] - y - span + 0.75)) : 0
   // A low handle needs a bend at the waist. Turn the torso only as far
   // as necessary, with a small reserve to keep the elbow unlocked.
   const spine = rig.spine[0]
   if (spine !== undefined) {
     const h = spine * 16 + 12
     const sx = wm[a] - wm[h], sy = wm[a+1] - wm[h+1], sz = wm[a+2] - wm[h+2]
-    const tx = x - wm[h], ty = y - wm[h+1], tz = z - wm[h+2]
+    const tx = x - wm[h], ty = y + drop - wm[h+1], tz = z - wm[h+2]
     const l = Math.hypot(sx, sy, sz), d = Math.hypot(tx, ty, tz)
     const ax = sy * tz - sz * ty, ay = sz * tx - sx * tz, az = sx * ty - sy * tx
     const al = Math.hypot(ax, ay, az)
@@ -1685,7 +1850,15 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
       const now = Math.atan2(al, sx * tx + sy * ty + sz * tz)
       const reach = Math.acos(Math.max(-1, Math.min(1, (l*l + d*d - (span - 0.2) ** 2) / (2*l*d))))
       if (now > reach) {
-        rotateNodeModelAxis(asset, wm, localR, spine, ax / al, ay / al, az / al, Math.min(0.76, now - reach) * weight)
+        const bend = Math.min(0.76, now - reach) * weight
+        rotateNodeModelAxis(asset, wm, localR, spine, ax / al, ay / al, az / al, bend)
+        // Keep the captured gaze and let the free arm hang under its
+        // shoulder as the torso leans into the pull.
+        if (opening) {
+          if (rig.neck >= 0) rotateNodeModelAxis(asset, wm, localR, rig.neck, ax / al, ay / al, az / al, -bend)
+          const free = right ? rig.armL : rig.armR
+          if (free) rotateNodeModelAxis(asset, wm, localR, free[0], ax / al, ay / al, az / al, -0.7 * bend)
+        }
         forwardKinematics(asset, localT, localR, localS, wm)
       }
     }
@@ -1693,11 +1866,11 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   // Shorter arms and low doors need the knees to give as well. Move the
   // pelvis by the remaining reach, preserving both shoe contacts and the
   // original knee poles. Never stretch a bone to make up the difference.
-  const rx = x - wm[a], ry = y - wm[a+1], rz = z - wm[a+2]
+  const rx = x - wm[a], ry = y + drop - wm[a+1], rz = z - wm[a+2]
   const distance = Math.hypot(rx, ry, rz)
-  if (distance > span - 0.05 && rig.hips >= 0 && rig.legL && rig.legR) {
-    const k = weight * Math.min(2.2, distance - span + 0.05) / distance
-    const dx = rx * k, dy = ry * k, dz = rz * k
+  if ((drop > 0 || distance > span - 0.05) && rig.hips >= 0 && rig.legL && rig.legR) {
+    const k = weight * Math.max(0, Math.min(2.2 - drop, distance - span + 0.05)) / Math.max(distance, 1e-5)
+    const dx = rx * k, dy = ry * k - drop * weight, dz = rz * k
     translateNodeModel(asset, wm, localT, rig.hips, dx, dy, dz)
     // Before recomputing the hierarchy the legs still have the previous
     // origin. Solve for the inverse displacement in that frame.
@@ -1748,7 +1921,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   const blend = (1 - weight) / Math.max(1e-5, Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2]))
   solveTwoBone(asset, wm, localR, arm, x - ox, y - oy, z - oz,
     (wm[b] - wm[a]) * blend + (right ? 0.6 : -0.6) * weight, (wm[b+1] - wm[a+1]) * blend - weight,
-    (wm[b+2] - wm[a+2]) * blend + 0.4 * weight, weight, palmRot)
+    (wm[b+2] - wm[a+2]) * blend + (opening ? 1.4 : 0.4) * weight, weight, palmRot)
   forwardKinematics(asset, localT, localR, localS, wm)
 }
 
@@ -1912,6 +2085,7 @@ export function stepCharacterAnim(
   if (activeClipObj) {
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
+    fitFreeArms(asset, inst.activeClip, inst.localR)
     if (!override?.clip && inst.activeClip === asset.clipAliases.carEnter && p.carEntry) {
       settleIntoSeat(inst, inst.activeTime, inst.localT, inst.localR, inst.localS)
     }
@@ -1920,6 +2094,7 @@ export function stepCharacterAnim(
       if (prevClipObj) {
         const prevYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.prevClip, inst.aimYawCache)
         evalClipTrs(asset, prevClipObj, inst.prevTime, inst.blendT, inst.blendR, inst.blendS, inst.prevPinHipsXZ, prevYawOff)
+        fitFreeArms(asset, inst.prevClip, inst.blendR)
         if (!override?.clip && inst.prevClip === asset.clipAliases.carEnter && p.inCar) {
           settleIntoSeat(inst, inst.prevTime, inst.blendT, inst.blendR, inst.blendS)
         }
@@ -1988,12 +2163,14 @@ export function stepCharacterAnim(
     if (upperClipObj) {
       const upperYawOff = clipAimYawCorrection(asset, inst.upperClip, inst.aimYawCache)
       evalClipTrs(asset, upperClipObj, inst.upperTime, inst.upperT, inst.upperR, inst.upperS, false, upperYawOff)
+      fitFreeArms(asset, inst.upperClip, inst.upperR)
       compensateSpineForHips(inst.localR, inst.upperR, hipsNode, spineNode)
       if (inst.upperPrevClip >= 0 && upperAlpha < 1) {
         const upPrev = asset.clips[inst.upperPrevClip]
         if (upPrev) {
           const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
           evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
+          fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
           compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
           blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.upperT, inst.upperR, inst.upperS, smoothU, mask)
         }
@@ -2015,6 +2192,7 @@ export function stepCharacterAnim(
       if (upPrev) {
         const prevUpperYawOff = clipAimYawCorrection(asset, inst.upperPrevClip, inst.aimYawCache)
         evalClipTrs(asset, upPrev, inst.upperPrevTime, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, false, prevUpperYawOff)
+        fitFreeArms(asset, inst.upperPrevClip, inst.upperPrevR)
         compensateSpineForHips(inst.localR, inst.upperPrevR, hipsNode, spineNode)
         blendTrsInPlace(nNodes, inst.upperPrevT, inst.upperPrevR, inst.upperPrevS, inst.localT, inst.localR, inst.localS, smoothU, mask)
       }
@@ -2024,6 +2202,14 @@ export function stepCharacterAnim(
   // The drawn body turns to its facing over a few frames (#1083). The
   // driver's pivot already has a timed turn tied to the planted shoe.
   const wa = p.weaponAnim
+  const sidearmCarry = p.own && wa && isPistolAnimTool(wa.tool) && !wa.ads && !wa.transition &&
+    !p.move?.aim && (p.down ?? 0) < 0.2 && !p.inCar && !p.ragdollPose && (plan.upper ?? plan.base).clip === asset.clipAliases.idle
+  const targetGrip = sidearmCarry ? 1 : 0
+  const remaining = targetGrip - inst.carryWeight
+  const gripStep = !remaining || snapImmediate || teleported || !p.own || !isPistolAnimTool(wa?.tool)
+    ? 1 : Math.min(1, dt / (COMBAT_BLEND_SECONDS * Math.abs(remaining)))
+  inst.carryWeight += remaining * gripStep
+  if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)
   const aiming = Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
   if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
@@ -2083,7 +2269,7 @@ export function stepCharacterAnim(
     const grip = p.carEntry?.grip
     if (grip) {
       const { at, weight } = grip, m = inst.model
-      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight)
+      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open')
     }
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }
@@ -2111,6 +2297,9 @@ export function stepCharacterAnim(
   // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
   // and two-hand `handR -> handL` barrel alignment for rifles.
   if (p.handR && asset.bones.rightHand >= 0) {
+    const h = p.handR
+    const blendGrip = gripStep < 1 && h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25
+    if (blendGrip) gripRotation(h, oldGrip)
     const ho = asset.bones.rightHand * 16
     const m = inst.model
     const colWorld = (c: number): [number, number, number] => {
@@ -2174,11 +2363,38 @@ export function stepCharacterAnim(
         }
       }
     }
-    if (!usedTwoHand) {
+    if (sidearmCarry) {
+      // An open hand's thumb axis rolls the prop across the thigh. Follow the
+      // drawn body through turns, retaining the wrist's swing in its forward plane.
+      const inv = 1 / Math.hypot(m[0], m[1], m[2])
+      const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
+      const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
+      const down = Math.sqrt(1 - forward * forward)
+      for (let k = 0; k < 3; k++) {
+        h[k] = m[k] * inv
+        h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
+        h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
+      }
+      h[9] = rx; h[10] = ry; h[11] = rz
+    } else if (!usedTwoHand) {
       p.handR[0] = hr[0]; p.handR[1] = hr[1]; p.handR[2] = hr[2]
       p.handR[3] = hu[0]; p.handR[4] = hu[1]; p.handR[5] = hu[2]
       p.handR[6] = hback[0]; p.handR[7] = hback[1]; p.handR[8] = hback[2]
       p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
+    }
+    stabilizeWeaponHandFrame(p, h)
+    if (blendGrip) {
+      gripRotation(h, newGrip)
+      blendSimilarity(oldGrip, newGrip, gripStep, newGrip)
+      for (let k = 0; k < 3; k++) {
+        h[k] = newGrip[k]
+        h[3 + k] = newGrip[4 + k]
+        h[6 + k] = newGrip[8 + k]
+      }
+    }
+    // Seat the handle inside the curled fingers on the palm side.
+    if (inst.carryWeight) {
+      for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
     }
   }
 

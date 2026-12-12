@@ -58,7 +58,7 @@ const textEl = () => {
 /** A stand-in for #realm-sky: attributes, inline custom properties and the badge's three parts. */
 function craftRoot({ software = false } = {}) {
   const attrs = new Map(), props = new Map()
-  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()] }
+  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()], '.esc-pane > .esc-field': [textEl()] }
   return {
     attrs, props, parts,
     getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -128,13 +128,17 @@ check('the build follows storage (its own key only), focus, visibilitychange and
   const b = bindHardwareBuild({ root, storage, win, doc })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'nothing saved is Obsidian & Walnut')
   const swap = (id) => storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(HARDWARE_PRESETS[id].build))
+  const bay = root.parts['.esc-pane > .esc-field'][0]
   swap('atomic-jade')
   win.fire('storage', { key: 'vw.other' })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'another key is not ours')
   win.fire('storage', { key: HARDWARE_BUILD_KEY })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'jade-poly')
   assert.equal(root.props.get('--vx-craft-led'), '#FF7A2F', 'Atomic Jade lights tangerine-amber')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'cavity', 'the clear build draws frost below the switches')
+  assert.ok(bay.attrs.has('data-vx-flush'))
   swap('glossy-white-ceramic'); win.fire('focus')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'none', 'the opaque finish recovers its own well')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'glazed-ceramic')
   swap('carbon-low-pro'); doc.fire('visibilitychange')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'forged-carbon')
@@ -233,7 +237,13 @@ check('a chosen tab or option rebounds and inks up, so builds with their lights 
 check('wide TIME OF DAY uses the same rounded diffusers under the fill and a faceted metal centre', () => {
   const lights = one(/\.world \.esc-tod \.esc-fader-track::before,\s*#realm-sky \.world \.esc-tod \.esc-fader-fill$/)
   assert.equal(lights.match(/radial-gradient\(circle/g)?.length, 2)
-  assert.match(lights, /background-size:\s*28px 100%/)
+  // The first diffuser sits partly behind the stop. In the full-size
+  // drawing the second starts at 1131 and the sixth at 1306.
+  const pitch = Number(/background-size:\s*([\d.]+)px 100%/.exec(lights)?.[1]) * 2000 / 1300
+  const offset = Number(/background-position:\s*(-?[\d.]+)px 0/.exec(lights)?.[1]) * 2000 / 1300
+  for (const [i, x] of [1131, 1175, 1218, 1262, 1306].entries()) {
+    assert.ok(Math.abs(1098 + offset + (i + 1) * pitch - x) < 1.5, 'diffuser at ' + x)
+  }
   assert.match(one(/\.world \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
   assert.match(one(/\.world \.esc-tod \.esc-fader-thumb::after$/), /content: none/)
 })

@@ -22,7 +22,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, DEVICE, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -212,6 +212,8 @@ class Level {
   /** The box's low corner, in this level's sectors. */
   origin: [number, number, number] = [NaN, NaN, NaN]
   state: Uint8Array
+  /** Only during a live core swap. Each set bit marks a resident slot from the previous build. */
+  previousCore: Uint8Array | null = null
   /** Which sector each slot holds: three numbers a slot. */
   key: Int32Array
   /** Where each slot's tree is in the pool and how long, or -1. */
@@ -286,6 +288,7 @@ class Level {
   /** Sets what the shader reads for a slot, and how high its contents reach in it. */
   show(slot: number, word: number, high: number) {
     const gx = this.gx, gz = this.gz, slots = this.slots
+    if (this.previousCore) this.previousCore[slot] = 0
     this.top[slot] = word
     this.high[slot] = high
     let wx: number, wz: number, wy: number
@@ -425,6 +428,8 @@ export class World {
   private workers: Maker[] = []
   private asks: { level: number; sx: number; sz: number; y0: number; y1: number; rank: number }[] = []
   private nextId = 1
+  // Column IDs increase for the lifetime of this World, including across reloads.
+  private firstCoreAsk = 1
   private nextPillarId = 1
   private pillarPending = new Map<number, { resolve: (reply: PillarAnswer) => void; reject: (err: Error) => void }>()
   /** Optional callback receiving drained systemic physics & chemistry events from workers (#601). */
@@ -539,12 +544,15 @@ export class World {
     // The tier the page resolved (`?tier=`, the saved choice or the hardware): `TIER` alone only knows the hardware.
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
-    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }))
+    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false, {
+      rejected: this.rejectedCore, url: this.core, module: this.coreModule,
+    })
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
-    if (this.core) worker.postMessage(this.coreModule ? { core: this.core, module: this.coreModule } : { core: this.core })
+    if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
+      if (!this.workers.includes(slot)) return
       const began = streamOn() ? performance.now() : 0
       if ('kind' in e.data && e.data.kind === 'tidy') {
         slot.pillarIds.delete(e.data.id)
@@ -572,13 +580,22 @@ export class World {
         return
       }
       const msg = e.data
+      const staleCore = msg.id < this.firstCoreAsk
       if (msg.failed) {
+        // The old module trapped. Replace its worker without blaming the
+        // current build or backing off a column it has yet to try.
+        if (staleCore) { lose(); return }
         this.holdColumn(msg)
         if (this.core && ++this.coreFails >= 3) {
           const droppedUrl = this.core
+          this.rejectedCore = droppedUrl
           this.core = null
           this.coreModule = null
           this.coreReverted = true
+          this.dropPendingTakes()
+          this.invalidateCoreSectors()
+          // Retire the siblings too so no worker keeps building the rejected version.
+          for (const peer of [...this.workers]) if (peer !== slot) peer.lose()
           this.onCoreReverted?.({ url: droppedUrl, failures: this.coreFails, message: String(msg.failed) })
         }
         lose({
@@ -596,7 +613,10 @@ export class World {
       slot.asked.delete(msg.id)
       slot.askedAt.delete(msg.id)
       slot.askedInfo.delete(msg.id)
-      if (this.takeBudgetMs > 0) {
+      if (staleCore) {
+        releaseBuffer(msg.words?.buffer)
+        releaseBuffer(msg.sizes?.buffer)
+      } else if (this.takeBudgetMs > 0) {
         this.pendingTakes.push(msg)
       } else {
         this.applyAnswer(msg, began)
@@ -625,7 +645,7 @@ export class World {
       // A worker lost to an error (#392: a script that will not load, a core that will not open) holds off what it was
       // making, and one lost after another with no answer between is hired again later each time, 30 s apart at most:
       // a broken worker was a new one every frame, even with nothing asked of it.
-      for (const info of slot.askedInfo.values()) this.holdColumn(info)
+      for (const [id, info] of slot.askedInfo) if (id >= this.firstCoreAsk) this.holdColumn(info)
       const firstInfo = slot.askedInfo.values().next().value
       lose({
         cause: 'error',
@@ -648,7 +668,7 @@ export class World {
         }
         slot.pillarIds.clear()
       }
-      this.stats.crashed++
+      if (failure) this.stats.crashed++
       if (failure) this.stats.lastFailure = failure
       // Its merges will not come: their columns may be merged again.
       for (const [id, p] of this.tidyPending) if (p.maker === slot) { this.tidyPending.delete(id); this.tidying[p.level]?.delete(p.key) }
@@ -759,14 +779,26 @@ export class World {
     }
   }
   /** The core the workers were last told to use (`recore`), for one hired after. */
-  private core: string | null = null
-  private coreModule: WebAssembly.Module | null = null
+  private core: string | null = bootCoreURL ?? null
+  private coreModule: WebAssembly.Module | null = bootCoreModule ?? null
+  private rejectedCore?: string
+  get sectorBuild(): string {
+    if (!this.workers.length) return 'idle'
+    if (this.rehires.length) return 'pending'
+    const build = workerBuild(this.workers[0].worker)
+    return this.workers.every(w => workerBuild(w.worker) === build) ? build : 'mixed'
+  }
   /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
   private podium = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
   coreReverted = false
+  /** A replacement was requested, but the GPU still has sectors made by an older build. */
+  get corePending(): boolean {
+    for (const level of this.levels) if (level.previousCore) return true
+    return false
+  }
   /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
   /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
@@ -886,8 +918,13 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
+    // Pool buffers travel through the portal, their makers do not. A preview
+    // can predate a live reload, even when both realms now announce one build.
+    const sameCore = !this.coreReverted && !other.coreReverted
+      && (this.coreModule ?? this.core) === (other.coreModule ?? other.core)
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
+      if (!sameCore) world.invalidateCoreSectors()
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
       for (const level of world.levels) {
@@ -910,6 +947,8 @@ export class World {
    */
   recore(url: string, module?: WebAssembly.Module) {
     this.dropPendingTakes()
+    this.firstCoreAsk = this.nextId
+    this.rejectedCore = undefined
     this.core = url
     this.coreModule = module ?? null
     this.coreFails = 0
@@ -921,8 +960,16 @@ export class World {
     this.evictedKeys.clear()
     const msg = module ? { core: url, module } : { core: url }
     for (const w of this.workers) w.worker.postMessage(msg)
+    this.invalidateCoreSectors()
+  }
+
+  private invalidateCoreSectors() {
     for (const level of this.levels) {
       let changed = false
+      // Later edits also make sectors stale. Wait only for the slots inherited
+      // from the old core, including any already being remade when it changed.
+      const old = level.state.map(state => state >= READY ? 1 : 0)
+      level.previousCore = old.includes(1) ? old : null
       for (let slot = 0; slot < level.state.length; slot++) {
         if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
         else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
@@ -1482,7 +1529,7 @@ export class World {
     level.size[slot] = 0
     level.state[slot] = MISSING
     level.statsDirty = true
-    if (level.top[slot]) level.show(slot, 0, 0)
+    if (level.top[slot] || level.previousCore?.[slot]) level.show(slot, 0, 0)
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
@@ -1568,7 +1615,7 @@ export class World {
         const info = stalledId !== null ? w.askedInfo.get(stalledId) : w.askedInfo.values().next().value
         for (const [id, sent] of w.askedAt) {
           const held = w.askedInfo.get(id)
-          if (held && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
+          if (held && id >= this.firstCoreAsk && (stalledId === null || now - sent > askLimit)) this.holdColumn(held)
         }
         w.lose({
           cause: stalledId !== null ? 'stalled' : 'silent',
@@ -2386,6 +2433,9 @@ export class World {
         const w = level.whole, g = level.grid
         level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]
       }
+      // Clearing the last slot on the CPU is too early. The page may draw
+      // between the worker reply and this upload of the box's top pointers.
+      if (level.previousCore && !level.previousCore.includes(1)) level.previousCore = null
       if (level.statsDirty) {
         level.statsDirty = false
         let r = 0, wa = 0, fl = 0, st = 0, words = 0

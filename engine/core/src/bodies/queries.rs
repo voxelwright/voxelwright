@@ -903,6 +903,43 @@ impl Ground {
         }
     }
 
+    /// Whether the cell is there and stops a body that goes into it: solid, and not of a stuff that gives way to it
+    /// (kinds.rs `gives_way`: leaves). What a body touches, stands on and is pushed out of; `solid` is what is there.
+    /// As quick as `solid`: a leaf is told by the sector's fuel bits, and an unedited Bay column asks the Bay.
+    #[inline]
+    pub fn stops(&mut self, x: i32, y: i32, z: i32) -> bool {
+        // Solid first: in the open Bay it fills the column cache that `yields` then reads, and air asks no more.
+        self.solid(x, y, z) && self.yields(x, y, z) == 0.0
+    }
+
+    /// How the cell gives way to a body in it (kinds.rs `gives_way`): 0 for air and for what stops a body.
+    #[inline]
+    pub fn yields(&mut self, x: i32, y: i32, z: i32) -> f32 {
+        let key = [x >> 6, y >> 6, z >> 6];
+        let slot = if key == self.last.0 {
+            self.last.1 as usize
+        } else if let Some(&s) = self.sectors.get(&key) {
+            self.asked = self.asked.wrapping_add(1);
+            self.sector_stamps[s as usize] = self.asked;
+            self.last = (key, s);
+            s as usize
+        } else if crate::bay::on() && !self.box_hits_col(x, z, y, y) {
+            return crate::bay::yields_single(x, y, z);
+        } else {
+            self.slot(key)
+        };
+        match &self.slots[slot] {
+            Sector::Bits(_, fuel, coarse) => {
+                let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
+                if fuel[i >> 6] >> (i & 63) & 1 == 0 {
+                    return 0.0;
+                }
+                gives_way(FUELS[(coarse.sort[0][i >> 6] >> (i & 63) & 1 | (coarse.sort[1][i >> 6] >> (i & 63) & 1) << 1) as usize])
+            }
+            _ => 0.0,
+        }
+    }
+
     /// Samples a 3D strided grid of solidity flags (`0` air, `1` solid) at world cells
     /// `(ox + ix * step, oy + iy * step, oz + iz * step)` for `ix in 0..nx, iz in 0..nz, iy in 0..ny`,
     /// writing `out[ix + nx * (iz + nz * iy)]`.

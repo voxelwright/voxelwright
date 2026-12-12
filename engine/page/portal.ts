@@ -512,7 +512,7 @@ export async function portal(o: {
       // Where it stands is settled at once, as the person stood when they asked; where it leads, when the realm has said what it is.
       const here = g ? null : stand()
       let realm: Realm
-      try { realm = await o.far.ready(baseOf(to)) } catch { o.notice('That realm could not be reached'); return null }
+      try { realm = await o.far.ready(baseOf(to)) } catch { if (mine === asked) o.notice('That realm could not be reached'); return null }
       if (mine !== asked) return null
       const ready = performance.now() - began
       const first = !other
@@ -635,16 +635,30 @@ export async function portal(o: {
         return { ...o.pose, x: (x + a[2] * side * push) / M, y: y / M, z: (z - a[0] * side * push) / M }
       }
       const there = moved(eye()), stood = o.feet() ? moved(body()) : undefined
-      left.set(from, [g.at[0], g.at[1] - g.size[1] / 2, g.at[2]])
       // The window then stands in the other world, and leads back to where it stood in this one: from the very
       // moment the worlds change places, or the world behind it would be made round a place that is neither's.
       const back: Gate = { at: g.to, yaw: g.yaw, size: g.size, to: g.at }
-      const stepped = await o.realms.step(id, there, () => { trade(); gate = back; id = from; side = 0; came = true; theirs.clear(); taken.clear() }, stood)
-      const again = await self.open(from, back, true)
-      stepping = false
-      const took = { ...stepped, total: performance.now() - began, back: again }
-      stats.steps.push(took)
-      return took
+      let entered = false
+      try {
+        const stepped = await o.realms.step(id, there, () => {
+          entered = true
+          left.set(from, [g.at[0], g.at[1] - g.size[1] / 2, g.at[2]])
+          trade(); gate = back; id = from; side = 0; came = true; theirs.clear(); taken.clear()
+        }, stood)
+        const again = await self.open(from, back, true)
+        const took = { ...stepped, total: performance.now() - began, back: again }
+        stats.steps.push(took)
+        return took
+      } catch (err) {
+        if (entered) throw err
+        if (gate === g) {
+          self.close()
+          o.notice('That realm could not be reached')
+        }
+        return null
+      } finally {
+        stepping = false
+      }
     },
     /** What the window costs the GPU: the page's own march by itself, then with the other world marched into a window of a share of the picture, at the device's own pace, ms a frame at the canvas's full size. */
     async bench(view: View, flags: number, canvas: readonly [number, number]) {

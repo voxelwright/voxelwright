@@ -5,7 +5,7 @@ import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import type { Asker } from '../ask.ts'
-import { compileCore, dropped, open, STREAM } from '../bay.ts'
+import { bootCoreURL, compileCore, dropped, open, STREAM, untilCancelled, workerBuild, workerBuilds } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools, ToolName } from '../combat-tools.ts'
 import { crashFieldStatus, crashSettings, setCrashMode } from '../crash-field.ts'
@@ -28,7 +28,7 @@ import type { GlowPass } from '../glow.ts'
 import type { Hands, hands as handsFn } from '../hands.ts'
 import type { before as beforeEyeFn, block as blockFn, inHand as carriedFn } from '../held.ts'
 import type { Hud } from '../hud.ts'
-import { isShooterWeaponName, loadExperimentalTools, weaponHasScope, type ZoomStage } from '../hud-shell.ts'
+import { loadExperimentalTools } from '../hud-shell.ts'
 import type { Input, Mode } from '../input.ts'
 import type { Kept } from '../kept.ts'
 import type { link as linkFn } from '../link.ts'
@@ -60,7 +60,7 @@ import type { Things } from '../things.ts'
 import type { Under } from '../under.ts'
 import type { VolumetricClouds } from '../volumetric-clouds.ts'
 import type { Target as Aim, Wand } from '../wand.ts'
-import { wasmView } from '../wasm.ts'
+import { wasmView, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { Wheels } from '../wheels.ts'
 import type { World } from '../world.ts'
@@ -99,14 +99,13 @@ export interface ToolsApiDeps {
   readonly core: Core
   readonly getInner: () => Core
   readonly swapInner: (next: Core) => void
-  readonly applyMainBudget: () => void
+  readonly applyMainBudget: (core: Core) => void
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly tellCore: (words: Int32Array, group?: number) => void
   readonly world: World
   readonly getPodiumActive: () => boolean
   readonly getAhead: () => readonly [number, number, number] | null
   readonly setRecoreState: (url: string, mod: WebAssembly.Module) => void
-  readonly getShadow: () => { postMessage(ask: unknown): void } | null
+  readonly getShadow: () => Worker | null
   readonly getShadowAge: () => number
   readonly getShadowCoreReverted: () => boolean
   readonly budgetTier: BudgetTier
@@ -256,10 +255,6 @@ export interface ToolsApiDeps {
   readonly getCleave: () => Cleave | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getTelemetry: () => Recorder | null
-  readonly getManualZoomStage: () => ZoomStage
-  readonly setManualZoomStage: (s: ZoomStage) => void
-  readonly getAdsZoom: () => boolean
-  readonly setAdsZoom: (v: boolean) => void
   readonly setWeaponEquipTool: (t: ToolName | null) => void
   readonly setWeaponHeldFor: (t: number) => void
   readonly setTimeKey: (v: boolean) => void
@@ -309,10 +304,139 @@ export interface ToolsApiController {
   taken(edit: Edit): boolean
 }
 
+/** Reload the page, sector workers and foot shadow together. Loose bodies stay in the mover. */
+export function createRecore(deps: Pick<ToolsApiDeps,
+  'getInner' | 'swapInner' | 'getShadowCoreReverted' | 'applyMainBudget' | 'nearMain' | 'world' | 'getPodiumActive' | 'getAhead' |
+  'setRecoreState' | 'getShadow' | 'getShadowAge' | 'pose' | 'me' | 'controls' | 'march'
+>, stream = STREAM, manualTimeoutMs = 12_000) {
+  const { getInner, swapInner, applyMainBudget, nearMain, world, getPodiumActive, getAhead,
+    setRecoreState, getShadow, getShadowAge, pose, me, controls, march } = deps
+  let latest: AbortController | undefined, manual: AbortController | undefined, installed = bootCoreURL
+  const superseded = () => new Error('Core reload superseded')
+  // A Studio attempt is provisional. A failed attempt leaves the realm's
+  // candidate and receipt intact. A later realm announcement owns both.
+  return async (url: string, onRetry?: () => void, streamSignal?: AbortSignal) => {
+    streamSignal?.throwIfAborted()
+    const request = new AbortController()
+    manual?.abort(superseded())
+    if (streamSignal) {
+      latest?.abort(superseded())
+      latest = request
+      manual = undefined
+    } else manual = request
+    // Wake a waiting realm only once the manual candidate has been released.
+    const timeout = streamSignal ? undefined : new AbortController()
+    const signal = AbortSignal.any([request.signal, streamSignal ?? timeout!.signal])
+    const deadline = timeout && setTimeout(() => timeout.abort(new Error('Studio core reload timed out')), manualTimeoutMs)
+    try {
+      return await install(url, request, signal, onRetry, !!streamSignal)
+    } finally {
+      clearTimeout(deadline)
+      if (latest === request) latest = undefined
+      if (manual === request) manual = undefined
+      request.abort()
+    }
+  }
+
+  async function install(url: string, request: AbortController, signal: AbortSignal, onRetry: (() => void) | undefined, realm: boolean) {
+    const began = performance.now()
+    const checkCurrent = () => {
+      signal.throwIfAborted()
+      if (realm ? request !== latest : request !== manual) throw superseded()
+    }
+    // A matching join notification confirms boot without remaking the world.
+    // Manual reloads and recovery from a failed worker still replace the core.
+    if (realm && url === installed && !world.coreReverted && !deps.getShadowCoreReverted()) return 0
+    const mod = await untilCancelled(compileCore(url), signal)
+    checkCurrent()
+    const next = await open<Core>(url, { module: mod, signal })
+    try {
+      checkCurrent()
+      applyMainBudget(next)
+      if (stream) {
+        // Only realm notifications retry. Reuse the unpublished core and follow
+        // the player, who can keep moving on the old build during a tile outage.
+        const target = () => {
+          const ahead = getAhead()
+          return [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)]
+        }
+        let delay = 500
+        for (;;) {
+          const [bx, bz] = target()
+          const ready = await untilCancelled(nearMain(next, bx, bz), signal)
+          checkCurrent()
+          if (ready) {
+            // Wait for a provisional replacement before publishing, then
+            // check the eye again in case the player moved in the meantime.
+            if (realm && manual) {
+              await untilCancelled(new Promise<void>(r => manual!.signal.addEventListener('abort', () => r(), { once: true })), signal)
+              checkCurrent()
+              continue
+            }
+            // The previous core fielded any movement while these tiles loaded.
+            const [x, z] = target()
+            if (x === bx && z === bz) break
+            continue
+          }
+          if (!onRetry) throw new Error('Core reload could not load nearby tiles')
+          if (delay === 500) onRetry()
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(finish, delay)
+            function finish() {
+              clearTimeout(timer)
+              signal.removeEventListener('abort', finish)
+              resolve()
+            }
+            signal.addEventListener('abort', finish, { once: true })
+            if (signal.aborted) finish()
+          })
+          checkCurrent()
+          delay = Math.min(15_000, delay * 2)
+        }
+      }
+      // The live core kept receiving edits while this one was loading.
+      checkCurrent()
+      if (getPodiumActive()) next.world_podium?.(1)
+      if (world.options.bricks) next.fine_cells(1)
+      for (const edit of world.done()) writeWorldEdit(next, edit)
+    } catch (err) {
+      dropped(next)
+      throw err
+    }
+    // No await between the last ownership check and notifying all consumers.
+    if (!realm) latest?.abort(superseded())
+    const prev = getInner()
+    swapInner(next)
+    dropped(prev)
+    useFineCore(next)
+    setRecoreState(url, mod)
+    world.recore(url, mod)
+    const shadow = getShadow()
+    if (shadow) {
+      const moveCodes = [
+        actions.codeOf('moveForward'),
+        actions.codeOf('moveLeft'),
+        actions.codeOf('moveBack'),
+        actions.codeOf('moveRight'),
+        actions.codeOf('sprint'),
+        'ShiftRight',
+      ]
+      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
+      if (on) me.walk(false)
+      shadow.postMessage({ core: url, module: mod } as never)
+      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
+      if (stream) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
+      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
+      if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
+    }
+    installed = url
+    return performance.now() - began
+  }
+}
+
 export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiController> {
   const {
-    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, tellCore, world,
-    getPodiumActive, getAhead, setRecoreState, getShadow, getShadowAge, getShadowCoreReverted,
+    query, canvas, gpu, device, core, world, getShadowCoreReverted,
     budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff,
     debris, smoke, water, carWheels, streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
@@ -333,7 +457,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     tempo, moving, fell, leaning, loose, getLyingCount, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
     getResetInProgress, blockIfShielded, mover, afterDissolve,
     getCombat, getCleave, getEars, getTelemetry,
-    getManualZoomStage, setManualZoomStage, getAdsZoom, setAdsZoom, setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
+    setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
     blast, ignite, strike, make, put, change, burst, shoot, cut, place,
     wheelVehicles, drawAhead, fallOn, stepSpells, stepFight, drawSpells, syncWeapon, worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
@@ -396,28 +520,17 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     // 7. Experimental (opt-in)
     { name: 'Torch', use: () => ignite(4) },
   ]
-  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and right click scopes/toggles. */
+  /** While a weapon is in hand the picture's button is its: held, full-auto firearms & lasers fire continuously, R reloads, and holding aim gives zoom the wheel. */
   const fighting: Mode = {
     name: 'fighting',
     // Drawing or holstering mid-walk keeps W down (#1330). The trigger and zoom are let go by pickTool.
     keepHeld: true,
     pointerDown: () => { const combat = getCombat(); noteLocalWeapon(combat?.tool ?? null); const v = view(); combat?.primary(v.eye, baseAimForward(), true); return true },
     pointerUp: () => { const v = view(); getCombat()?.primary(v.eye, baseAimForward(), false); return true },
-    rightClick: () => {
-      const combat = getCombat()
-      const v = view()
-      const combatTel = combat?.telemetry()
-      const hasScope = combatTel?.hasScope ?? weaponHasScope(tools[tool]?.name)
-      combat?.secondary(v.eye, baseAimForward())
-      if (hasScope) {
-        if (combatTel?.zoomStage === undefined) {
-          setManualZoomStage(((getManualZoomStage() + 1) % 3) as ZoomStage)
-        }
-      } else if (isShooterWeaponName(tools[tool]?.name)) {
-        setAdsZoom(!getAdsZoom())
-      }
-      return true
-    },
+    rightDown: () => getCombat()?.setAim(true) ?? false,
+    rightUp: () => getCombat()?.setAim(false),
+    zoom: (direction) => getCombat()?.zoomBy(direction) ?? false,
+    rightClick: () => { getCombat()?.secondary(view().eye, baseAimForward()); return true },
     key: (code) => {
       const combat = getCombat()
       if (actions.matches('reload', code) && combat?.tool && FIREARM_TOOLS.has(combat.tool)) {
@@ -433,8 +546,6 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   const bar = over.tools(tools.map((t) => t.name), (i) => pickTool(i))
   const pickTool = (i: number) => {
     tool = i; bar.picked(i)
-    setManualZoomStage(0)
-    setAdsZoom(false)
     const name = tools[i]?.name ?? ''
     const cleave = getCleave()
     // The Cleave's gesture is the picture's while it is in hand; put away, whatever was begun comes to nothing.
@@ -943,50 +1054,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   if (makesHere) Object.assign(engineObj, { unmake: () => wishes.rule('', { undo: true }), making: makingSeam })
   // A voice for what people say (#264: being tried, off unless asked for): others' words, not this page's own.
   if (far && query.has('voices')) { const shown = far.onsaid; far.onsaid = (v) => { shown?.(v); if (v.by !== far.me) getEars()?.spoke(v, query.get('voices')) } }
-  // The core built again and taken while the page runs (#264): this thread's own, then the workers', and every
-  // sector is made again behind the picture. A person on foot is taken up, the core their body walks in (`shadow`)
-  // takes the new build and is told the world's edits again, and they are set down where they stood, keys held
-  // still held. Answers how long this thread's part took. Not carried across, alone: whatever is loose (the mover's core).
-  const recore = async (url: string) => {
-    const began = performance.now()
-    const prev = getInner()
-    const mod = await compileCore(url)
-    const next = await open<Core>(url, { module: mod })
-    swapInner(next)
-    const inner = next
-    dropped(prev)
-    useFineCore(inner)
-    applyMainBudget()
-    if (getPodiumActive()) inner.world_podium?.(1)
-    if (world.options.bricks) inner.fine_cells(1)
-    for (const edit of world.done()) tellCore(edit.words, edit.transient?.id)
-    if (STREAM) {
-      const ahead = getAhead()
-      const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)
-      await nearMain(inner, bx, bz)
-    }
-    setRecoreState(url, mod)
-    world.recore(url, mod)
-    const shadow = getShadow()
-    if (shadow) {
-      const moveCodes = [
-        actions.codeOf('moveForward'),
-        actions.codeOf('moveLeft'),
-        actions.codeOf('moveBack'),
-        actions.codeOf('moveRight'),
-        actions.codeOf('sprint'),
-        'ShiftRight',
-      ]
-      const on = me.on, held = on ? moveCodes.filter((code) => controls.held(code)) : []
-      if (on) me.walk(false)
-      shadow.postMessage({ core: url, module: mod } as never)
-      shadow.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
-      if (STREAM) shadow.postMessage({ bay: [Math.round(pose.x * M), Math.round(pose.z * M)] } as never)
-      for (const batch of replayEdits(world.done())) shadow.postMessage({ ...batch, age: getShadowAge() } satisfies Ask)
-      if (on) { me.walk(true); for (const code of held) dispatchEvent(new KeyboardEvent('keydown', { code })) }
-    }
-    return performance.now() - began
-  }
+  const recore = createRecore(deps)
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
     recore,
     get coreReverted() { return world.coreReverted || getShadowCoreReverted() },
@@ -1000,7 +1068,10 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
   Object.assign(engineObj, { draws: pluginDraws })
   if (far) {
     const { plugins } = await import('../plugins.ts')
-    Object.assign(engineObj, { plugins: plugins(far) })
+    Object.assign(engineObj, { plugins: plugins(far, recore, {
+      changes: workerBuilds,
+      read: () => ({ sectors: world.sectorBuild, shadow: workerBuild(deps.getShadow()) }),
+    }) })
   }
   // People (#218): which residents a rule of the world has taken off their rounds.
   Object.assign(engineObj, { takenOff })

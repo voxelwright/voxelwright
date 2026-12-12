@@ -1393,7 +1393,7 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = default, non-zero = Style C.
+/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = previous look, non-zero = Style C (default).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_style(on: i32) {
     bay::style(on != 0);
@@ -1655,13 +1655,13 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, None);
+    tell_world_edit(after, None, false);
 }
 
 /// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_transient(after: i32, group: i32) {
-    tell_world_edit(after, Some(group.max(0) as u32));
+    tell_world_edit(after, Some(group.max(0) as u32), false);
 }
 
 /// Keeps the local mover's solver edits until they are retired by the page.
@@ -1706,7 +1706,13 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
-fn tell_world_edit(after: i32, group: Option<u32>) {
+/// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edit_walk_in() {
+    tell_world_edit(-1, None, true);
+}
+
+fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -1736,6 +1742,8 @@ fn tell_world_edit(after: i32, group: Option<u32>) {
                 b.stir_edit(&e);
                 if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
+                } else if walk_in {
+                    b.ground.push_walk_in(e);
                 } else {
                     b.ground.push(e, false, after);
                 }
@@ -1958,6 +1966,18 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
             i.last_focus_xz = Some([x, z]);
         }
         moving(i).ground.solid_no_alloc(x, y, z) as u32
+    })
+}
+
+/// Whether a cell of the world stops a body (`1`): solid, and not of what gives way (kinds.rs `gives_way`, leaves),
+/// as the solver has it (`Ground::stops`). What the page asks to tell a player shut inside a wall from one in a bush.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_stops(x: i32, y: i32, z: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.stops(x, y, z) as u32
     })
 }
 
@@ -6531,16 +6551,17 @@ mod tests {
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
-        bay_style(0);
+        bay_style(1);
         bay_roofs(1);
         bay::clear();
         world_forget();
     }
 
     #[test]
-    fn bay_style_flag_toggles_bumps_gen_and_is_noop() {
+    fn bay_style_defaults_on_and_toggling_bumps_gen() {
+        assert!(bay::is_style_c(), "a fresh core must use Style C");
         bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style must default to false");
+        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
         let gen0 = bay::pack_gen();
         bay_style(1);
         assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
@@ -6549,8 +6570,6 @@ mod tests {
         bay_style(-3);
         assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
         assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
-        bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
     }
 
     #[test]

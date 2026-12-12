@@ -39,7 +39,7 @@ import { fileURLToPath } from 'node:url'
 import { CHANNELS, KEYS_MOST, NAMED as MOVES } from './page/moves.ts'
 import { CARRIED, WORN } from './page/wear.ts'
 import { OWN } from './page/keys.ts'
-import { found as pluginsFound } from './plugins.mjs'
+import { found as pluginsFound, swapChangedRealms } from './plugins.mjs'
 import { foreign, named, tailnet } from './guard.mjs'
 import { RULES_MOST, SOURCE_MOST } from './rules/run.mjs'
 import { door } from './mind/door.mjs'
@@ -165,7 +165,7 @@ async function studioAsset(res, url) {
   catch { send(res, 404, 'not here') }
 }
 
-async function file(res, path, host = '', allowRecorded = false) {
+async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
   // Of a plugin (plugins.mjs) a page may have its page side, and no more.
   if (rel.startsWith('..') || !(OPEN.includes(rel.split(sep)[0]) || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
@@ -179,7 +179,7 @@ async function file(res, path, host = '', allowRecorded = false) {
   }
   // A page talks to this server and to a helper on this machine or on the host it came from, and to nothing else:
   // a wish and a picture cannot be sent anywhere a made-up address says.
-  if (extname(rel) === '.html' && rel === join('page', 'index.html') && realms.size) body = pageWith(body)
+  if (extname(rel) === '.html' && rel === join('page', 'index.html') && realms.size) body = pageWith(body, realms.get(realmId ?? HOME)?.world?.coreVersion ?? activeBuild.core)
   if (extname(rel) === '.html' && rel === join('page', 'index.html') && studioOn) {
     body = Buffer.from(body.toString('utf8').replace('</head>', '<meta name="vw-studio" content="1">\n</head>'))
   }
@@ -475,7 +475,7 @@ async function handleWorkbenchRoute(req, res, url) {
 //  12 bodies  what people's bodies can do and how fast the world goes, as JSON: {clock: {rate, spare}, can: {by: {pace, jump, climb, fly, fall}}}. Not kept: said to each reader as it joins.
 //   8 offers  what the world's rules offer people to do, all of it, as JSON: [{rule, id, word, hold, aim, key, to}]. Not kept: said to each reader as it joins.
 //  10 (was a rule's sound, which is now the sound plugin's `once`: the number is not used again)
-//  11 plugged what of the engine's plugins a page is to have (plugins.mjs), as JSON: {list: [{name, v}]} (the page sides there are: a page imports /plugins/<name>/page.ts?v=<v> for each that is new to it), {plugin, state} (given to that plugin's page side; the latest is said to each reader as it joins), {plugin, once} (the same, kept for nobody) or {plugin, gone}; and {core: v} when the core has been built again and the world's process has taken it: a page takes /page/core.wasm?v=<v> the same way.
+//  11 plugged what of the engine's plugins a page is to have (plugins.mjs), as JSON: {list: [{name, v}]} (the page sides there are: a page imports /plugins/<name>/page.ts?v=<v> for each that is new to it), {plugin, state} (given to that plugin's page side; the latest is said to each reader as it joins), {plugin, once} (the same, kept for nobody) or {plugin, gone}; and {core: v, receipt} on join and when the world takes a new build: a page takes /page/core.wasm?v=<v> the same way.
 //   7 living  which body of the core a living thing is now, as JSON: {thing, body}; body 0 when it lives no more. Not kept: said to each reader as it joins.
 const worldFile = arg('world', '')
 const LOG = 1, STATE = 2, ECHO = 3, NOW = 4, HERE = 5, SAID = 6, LIVING = 7, OFFERS = 8, SHOWN = 9, PLUGGED = 11, BODIES = 12, BLOW = 13, GROUND = 14
@@ -518,7 +518,7 @@ const GROUND_WAIT = Number(arg('ground-wait', '3000')), TILES_MOST = Number(arg(
 /** What a world says of its ground: to a page before it makes anything (in the page itself, and first in the stream) and to anyone at `/world/ground`. */
 const groundWord = () => ({ release: ground?.release ?? null, pointer: ground ? '/release/current.json' : null, arrive: ground ? { at: ground.arrive.at, yaw: ground.arrive.yaw, pitch: ground.arrive.pitch ?? 0 } : null })
 /** The page, with its ground said in it (bay.ts `WORLD`), where this server keeps a world. */
-const pageWith = (body) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify(groundWord()).replace(/</g, '\\u003c')}</script>\n</head>`))
+const pageWith = (body, core) => Buffer.from(body.toString('utf8').replace('</head>', `<script type="application/json" id="ground">${JSON.stringify({ ...groundWord(), core }).replace(/</g, '\\u003c')}</script>\n</head>`))
 /** The fields other lanes own. To this server each is JSON of at most so many UTF-8 bytes: whoever uses one checks it. */
 const OPEN_FIELDS = ['parts', 'behaviour', 'affordances', 'controls', 'seats', 'sounds', 'facts']
 const FIELD_MOST = 16384
@@ -691,8 +691,8 @@ function grounded(words) {
 }
 const pluggedList = () => frame(PLUGGED, 0, Buffer.from(JSON.stringify({ list: plugins.filter((p) => p.page && !p.error).map((p) => ({ name: p.name, v: p.page })) })))
 const pluginsNow = () => plugins.map((p) => ({ name: p.name, world: p.world, page: p.page, does: plugged.get(p.name)?.does ?? [], error: p.error || plugged.get(p.name)?.error || '' }))
-/** The core each world's process runs, by the hash of its file when the server started or last swapped it. */
-let coreIs = ''
+/** New realms inherit the last server-wide success, including during a partial rollout. */
+let activeBuild
 // The maker of tiles of the Earth (#373): one child of the bake's Python, asked a tile a line, answering a line of JSON.
 let earthMaker = null
 const earthAsks = new Map()
@@ -718,21 +718,38 @@ function earth(ask) {
   earthMaker.stdin.write(ask + '\n')
   return w.promise
 }
-const coreOnDisk = () => createHash('sha256').update(readFileSync(join(root, 'page', 'core.wasm'))).digest('hex').slice(0, 12)
+// Hash and distribute one snapshot. Another build can replace the file even
+// while the first world is loading or a page is waiting to fetch its copy.
+function coreOnDisk() {
+  const bytes = readFileSync(join(root, 'page', 'core.wasm'))
+  return { core: createHash('sha256').update(bytes).digest('hex'), bytes }
+}
 /** Has every world that is awake take the core as it is on disk now, if it has changed (a realm that wakes later starts with it anyway). */
 let coreLooking = Promise.resolve()
 /** One look at a time: a second waits for the first, and then finds nothing changed. */
 const coreLook = () => (coreLooking = coreLooking.then(coreLookNow, coreLookNow))
+// Server swaps finish independently of what each connected page can load.
+function pageUpdates() {
+  const pages = []
+  for (const r of realms.values()) {
+    const counts = r.world?.coreStatus()
+    if (counts) pages.push({ realm: r.id, ...counts })
+  }
+  return pages
+}
 async function coreLookNow() {
-  const now = coreOnDisk()
-  if (now === coreIs) return { core: now, changed: false, worlds: [] }
-  const worlds = []
-  for (const r of realms.values()) if (r.world) { const went = await r.world.swap(); worlds.push({ realm: r.id, ...went }); if (!went.error) r.world.plugged({ core: now }) }
-  if (worlds.some((w) => w.error)) return { core: coreIs, changed: false, worlds }
-  coreIs = now
+  const build = coreOnDisk(), now = build.core
+  // A partial update can also be rolled back to the previous file.
+  if (now === activeBuild?.core) {
+    const pages = pageUpdates()
+    if (pages.every(p => p.core === now)) return { core: now, changed: false, worlds: [], pages }
+  }
+  const worlds = await swapChangedRealms(realms, build)
+  if (worlds.some((w) => w.error)) return { core: activeBuild?.core ?? '', changed: false, worlds, pages: pageUpdates() }
+  activeBuild = build
   // A plugin that needed something the old core did not have is tried again.
   const plugs = await pluginsLook()
-  return { core: now, changed: true, worlds, plugins: plugs.plugins }
+  return { core: now, changed: true, worlds, pages: pageUpdates(), plugins: plugs.plugins }
 }
 /** Reads the folder again and has every world that is awake, and every page, take what changed. Answers what is there now and how long each part took. */
 async function pluginsLook() {
@@ -1115,7 +1132,8 @@ function open(of) {
   const waiting = new Map()
   let questions = 0
   const anchorZones = anchorsFor(worldFile)
-  const thread = new Worker(new URL('./world.mjs', import.meta.url), { workerData: { core: join(root, 'page', 'core.wasm'), plugins: pluginsDir, fineDir, anchorZones, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
+  let announcedBuild = activeBuild
+  const thread = new Worker(new URL('./world.mjs', import.meta.url), { workerData: { core: announcedBuild.bytes, plugins: pluginsDir, fineDir, anchorZones, ground: ground && { release: ground.release, pointer: ground.pointer, bytes: ground.bytes, cache: ground.cache, remote: ground.remote, heroes: ground.heroes, squares: ground.squares, marks: ground.marks, kerbs: ground.kerbs, bridges: ground.bridges, arrive: ground.arrive, wait: GROUND_WAIT, most: TILES_MOST, players: MOST } } })
   // What was kept: the edits go back into the core in order, and the file is written again as those alone (bodies
   // that were in the air when the world last stopped are lost; where they came from is as they left it).
   const log = []
@@ -1214,6 +1232,14 @@ function open(of) {
   /** Which body of the core each living thing is now, by the thing's id: told to every page as it joins. */
   const living = new Map()
   const readers = new Set()
+  // A receipt belongs to one notification on one live stream. No player IDs
+  // or history are needed. Passive readers remain unconfirmed until they leave.
+  const coreReports = new WeakMap()
+  function announceCore(reader) {
+    const receipt = randomUUID()
+    coreReports.set(reader, { receipt, state: 'unconfirmed' })
+    reader.write(frame(PLUGGED, 0, Buffer.from(JSON.stringify({ core: announcedBuild.core, receipt }))))
+  }
   /** What the rules offer people to do, as last said: a frame for whoever joins. */
   let extractionFrame = null
   let offered = null, showing = null, bodied = null
@@ -1336,16 +1362,58 @@ function open(of) {
     },
     guide: async (res) => { await plugging; send(res, 200, guide()) },
     plug,
-    /** Says something of plugins or the core to every page reading now. */
-    plugged: (m) => { const f = frame(PLUGGED, 0, Buffer.from(JSON.stringify(m))); for (const r of readers) r.write(f) },
-    /** Has the world's process take the core as it now is on disk, while it runs (world.mjs `swap`): the edits kept are sent again, living things get up where they slept. Answers how long each part took. */
-    async swap() {
+    notifyCore(build) {
+      announcedBuild = build
+      for (const reader of readers) announceCore(reader)
+    },
+    get coreVersion() { return announcedBuild.core },
+    coreBytes(version) {
+      return announcedBuild.core === version ? announcedBuild.bytes : null
+    },
+    coreStatus() {
+      const counts = { core: announcedBuild.core, unconfirmed: 0, retrying: 0, applied: 0, failed: 0,
+        workers: { sectors: {}, shadow: {} } }
+      for (const reader of readers) {
+        const report = coreReports.get(reader)
+        if (!report) continue
+        counts[report.state]++
+        for (const name of ['sectors','shadow']) {
+          const build = report[name] ?? 'unknown'
+          counts.workers[name][build] = (counts.workers[name][build] ?? 0) + 1
+        }
+      }
+      return counts
+    },
+    async reportCore(req, res) {
+      const reply = await body(req, 320)
+      if (typeof reply?.receipt !== 'string' || !['retrying', 'applied', 'failed'].includes(reply.state)) return send(res, 400, 'invalid core report')
+      const workerUpdate = reply.sequence !== undefined || reply.sectors !== undefined || reply.shadow !== undefined
+      const valid = value => typeof value === 'string' && /^(?:[a-f0-9]{64}|stock|other|idle|pending|failed|mixed)$/.test(value)
+      if (workerUpdate && (reply.state !== 'applied' || !Number.isSafeInteger(reply.sequence) || reply.sequence < 1
+        || !valid(reply.sectors) || !valid(reply.shadow))) return send(res, 400, 'invalid worker builds')
+      for (const reader of readers) {
+        const report = coreReports.get(reader)
+        if (report?.receipt !== reply.receipt) continue
+        // A slow progress message must not undo a final result.
+        if (report.state !== reply.state && report.state !== 'unconfirmed' && report.state !== 'retrying') break
+        if (workerUpdate && reply.sequence > (report.sequence ?? 0)) {
+          report.sequence = reply.sequence
+          report.sectors = reply.sectors
+          report.shadow = reply.shadow
+        }
+        report.state = reply.state
+        return send(res, 200, '{}', TYPES['.json'])
+      }
+      return send(res, 409, 'core notification no longer pending')
+    },
+    /** Load this snapshot in the running world and replay the kept edits. */
+    async swap(bytes) {
       if (down) return { edits: 0, error: 'the world has stopped', all: 0 }
       const began = performance.now(), first = questions++, n = questions++
       // The world's process stops its core and starts the new one, and says when it has: everything the old core
       // logged has reached this process by then (it was said first), so the history sent back is whole. Anything
       // asked meanwhile waits in the world's process until its history is in, and is done once, after.
-      const ready = await new Promise((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: join(root, 'page', 'core.wasm'), id: first }) })
+      const ready = await new Promise((resolve) => { waiting.set(first, resolve); thread.postMessage({ swap: bytes, id: first }) })
       if (ready.error || ready.ready?.error) return { edits: 0, error: ready.error || ready.ready.error, all: Number((performance.now() - began).toFixed(1)) }
       let edits = 0
       for (const f of log) { const k = kept(f.readUInt32LE(0), f.subarray(12)); if (k?.edit) { thread.postMessage({ replay: k.edit, built: k.ask?.built }); edits++ } }
@@ -1525,7 +1593,7 @@ function open(of) {
       const id = questions++
       const m = await new Promise((resolve) => { waiting.set(id, resolve); thread.postMessage({ grounds: true, id }) })
       if (m.error) return send(res, m.status || 503, m.error)
-      send(res, 200, JSON.stringify({ ...groundWord(), held: m.held, rss: process.memoryUsage().rss }), TYPES['.json'])
+      send(res, 200, JSON.stringify({ ...groundWord(), core: announcedBuild.core, held: m.held, rss: process.memoryUsage().rss }), TYPES['.json'])
     },
     stream(res, from) {
       res.writeHead(200, { ...HEADERS, 'Content-Type': 'application/octet-stream', 'X-Accel-Buffering': 'no' })
@@ -1541,6 +1609,7 @@ function open(of) {
       if (showing) res.write(showing)
       if (bodied) res.write(bodied)
       res.write(pluggedList())
+      announceCore(res)
       for (const f of pluginStates.values()) res.write(f)
       // What sleeps says nothing: the world says once more where everything is.
       thread.postMessage({ nudge: true })
@@ -1804,6 +1873,7 @@ function fineSend(kept, res, head = false) {
   res.end(bytes)
 }
 if (worldFile || realmsDir) {
+  activeBuild = coreOnDisk()
   const home = worldFile || join(realmsDir, `${HOME}.log`)
   realms.set(HOME, { id: HOME, file: home, record: recordOf(home), world: null, used: Date.now() })
   if (existsSync(realmsDir)) for (const name of readdirSync(realmsDir).sort()) {
@@ -1837,7 +1907,17 @@ async function awake(r) {
     if (!idlest) return null
     await rest(idlest)
   }
-  return r.world && !r.world.dead ? r.world : (r.world = open(r))
+  // A rollout may already have passed this sleeping realm in its iteration.
+  // Join the same queue so wake-up cannot miss that swap or its rollback.
+  const start = () => {
+    if (realms.get(r.id) !== r) return null
+    if (r.world && !r.world.dead) return r.world
+    if ([...realms.values()].filter(o => o.world).length >= AWAKE_MOST) return null
+    return (r.world = open(r))
+  }
+  const waking = coreLooking.then(start, start)
+  coreLooking = waking.then(() => {}, () => {})
+  return waking
 }
 /** When a realm was made: when its file was (ms), asked once. Two realms of one name are told apart by it. */
 const madeAt = (r) => { if (r.made === undefined) { try { r.made = Math.round(statSync(r.file).birthtimeMs) } catch { r.made = 0 } } return r.made }
@@ -1932,6 +2012,18 @@ const server = createServer((req, res) => {
   if (url.pathname === '/plugins' && req.method === 'GET') return send(res, 200, JSON.stringify({ plugins: pluginsNow() }), TYPES['.json'])
   // The core, built again (npm run core): every world's process takes the new one while it runs. Nothing is sent in.
   if (url.pathname === '/core/look' && req.method === 'POST') return foreign(req) ? send(res, 403, 'not from another site') : done(coreLook().then((r) => send(res, 200, JSON.stringify(r), TYPES['.json'])))
+  // Keep the last server-wide build and those announced by awake realms. A retired
+  // version must never fall through to the mutable file served below.
+  const version = url.pathname === '/page/core.wasm' && url.searchParams.get('v')
+  if (version && /^[a-f0-9]{64}$/.test(version)) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'GET or HEAD')
+    if (version === activeBuild?.core) return send(res, 200, activeBuild.bytes, TYPES['.wasm'])
+    for (const r of realms.values()) {
+      const bytes = r.world?.coreBytes(version)
+      if (bytes) return send(res, 200, bytes, TYPES['.wasm'])
+    }
+    return send(res, 410, 'core build retired')
+  }
   if (url.pathname === '/plugins/look' && req.method === 'POST') return foreign(req) ? send(res, 403, 'not from another site') : done(pluginsLook().then((r) => send(res, 200, JSON.stringify(r), TYPES['.json'])))
   if (req.method === 'POST' && url.pathname === '/report') return foreign(req) ? send(res, 403, 'not from another site') : done(report(req, res))
   if (req.method === 'GET' && url.pathname === '/studio/bootstrap') {
@@ -2099,6 +2191,7 @@ const server = createServer((req, res) => {
     if (foreign(req)) return send(res, 403, 'not from another site')
     if (id !== undefined && route === '') return req.method === 'DELETE' ? done(remove(realm, res)) : req.method === 'GET' ? send(res, 200, JSON.stringify(listed(realm)), TYPES['.json']) : send(res, 405, 'GET or DELETE')
     if (!route.startsWith('/world/')) return send(res, 404, 'not here')
+    if (req.method === 'POST' && route === '/world/core') return realm.world ? done(realm.world.reportCore(req, res)) : send(res, 409, 'realm asleep')
     // What a rule's maker could not do, told to the realm it was for: kept without waking it.
     if (req.method === 'POST' && route === '/world/gap') return done(gapKeep(realm, req, res))
     if (req.method === 'POST' && route === '/world/fine') return done(fineKeep(req, res))
@@ -2232,9 +2325,8 @@ const server = createServer((req, res) => {
     return void done(studioAsset(res, url))
   }
   const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute ? 'page/index.html' : url.pathname === '/probe' ? 'probe/index.html' : url.pathname
-  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded))
+  done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))
 })
-try { coreIs = coreOnDisk() } catch { /* no core built: nothing serves a world anyway */ }
 server.listen(port, '127.0.0.1', () => {
   const pageUrl = `http://127.0.0.1:${server.address().port}`
   console.log(`engine page on ${pageUrl}/ (reports kept in ${reports})`)

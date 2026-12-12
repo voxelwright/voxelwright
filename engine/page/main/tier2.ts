@@ -442,7 +442,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     shots, createToldScratch, extrapolatePose, readInto, rehireDelay, ball, boxEdit, clusterBoxes, rows, splitWideRemovals, strikePedestrians,
   })
   moverBridge.setMoverLost(() => localUi?.moverLost())
-  const { far, mover, moving, went, streaks, hue, tellCore, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
+  const { far, mover, moving, went, streaks, hue, change, put, strike, struck, blast, fell, leaning, clearPutting, blockIfShielded } = moverBridge
 
   // 4. Async mesh/surface smoother worker pool.
   const smoother = createSmoother({
@@ -614,9 +614,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const cs = combatSpells
   // 10. Tools bar, spells, `recore`, fine edits & base `globalThis.engine` API.
   toolsApi = await createToolsAndApi({
-    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, tellCore, world,
+    query, canvas, gpu, device, core, getInner, swapInner, applyMainBudget, nearMain, world,
     getPodiumActive, getAhead: () => camera.ahead,
-    setRecoreState: (url, mod) => { personShadow.recoreUrl = url; personShadow.recoreModule = mod },
+    setRecoreState: personShadow.setRecoreState,
     getShadow: () => personShadow.shadow, getShadowAge: () => personShadow.shadowAge,
     getShadowCoreReverted: () => personShadow.shadowCoreReverted,
     budgetTier, hasCompute, march, blit, farModel, marine, falling, folk, folkClock, staff, debris, smoke, water,
@@ -675,8 +675,6 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getRunning: () => moverBridge.running, getWaiting: () => moverBridge.waiting,
     getResetInProgress: () => slots.isResetInProgress(), blockIfShielded, mover, afterDissolve: pipelines.afterDissolve,
     getCombat: () => cs.combat, getCleave: () => cs.cleave, getEars: () => pipelines.ears, getTelemetry: () => slots.telemetry,
-    getManualZoomStage: () => cs.manualZoomStage, setManualZoomStage: (s) => { cs.manualZoomStage = s },
-    getAdsZoom: () => cs.adsZoom, setAdsZoom: (v) => { cs.adsZoom = v },
     setWeaponEquipTool: (t) => { cs.weaponEquipTool = t }, setWeaponHeldFor: (t) => { cs.weaponHeldFor = t },
     setTimeKey: (v) => { cs.timeKey = v },
     blast, ignite, strike, make, put, change, burst: (n) => frameLoop.burst(n),

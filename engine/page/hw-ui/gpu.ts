@@ -3,13 +3,32 @@
 // glow pass has just written. It knows nothing of pages: a game, Studio or a test harness calls `encode` with its own
 // encoder and textures. Nothing here runs at import, so Node can load the module.
 //
-// Per frame, when there is something to draw: one compute pass builds the scene pyramid (a quarter of the
-// target, then halves), and one pass draws every primitive as an instanced quad. With nothing to draw it records no
-// pass at all. Passes are labelled `hw-ui-*`, so the frame-cost stamps (gpu-frame-cost.ts) time them by name.
+// Stable panels retain surface color and optical response. Only their cover
+// samples live HDR every frame. Direct draws build a scene pyramid, then
+// shade contiguous runs of like materials in painter's order. Empty lists
+// encode no passes. All passes are labelled for GPU timing.
 
-import { MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives, type HwPrimitive } from './primitives.ts'
+import { RetainedHardware } from './retained.ts'
+import { BOARD_ASPECT, consoleBoard } from './board.ts'
+import { HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives, type HwPrimitive } from './primitives.ts'
 import { THEME_BYTES, themeFromBuild, type HwTheme } from './theme.ts'
-import { DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, uiWgsl } from './wgsl.ts'
+import { COVER_TILE, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from './wgsl.ts'
+
+const meta = PRIM_LAYOUT.meta.offset / 4
+const state = PRIM_LAYOUT.state.offset / 4
+
+function poweredKey(words: Uint32Array, values: Float32Array, count: number): boolean {
+  for (let i = 0; i < count * PRIM_WORDS; i += PRIM_WORDS) {
+    if (words[i + meta] !== HW_KIND.keycap) continue
+    const flags = words[i + meta + 1]
+    if (flags & HW_FLAG.primary || ((flags & HW_FLAG.emitter) && values[i + state + 1] > 0)) return true
+  }
+  return false
+}
+
+function wideHousing(p: HwPrimitive): boolean {
+  return p.kind === 'panel' && !!((p.flags ?? 0) & HW_FLAG.rails) && p.w > BOARD_ASPECT * p.h
+}
 
 /** The scene picture the pass reads: the HDR texture before tone mapping and the part of it in use. */
 export interface HwSceneSource {
@@ -29,6 +48,8 @@ export interface HwUiFrame {
   scale: number
   /** A dedicated transparent UI layer can clear in the same tile pass. */
   clear?: boolean
+  /** Dedicated overlay in the renderer’s storageFormat. Requires canRetain() and replaces every pixel. */
+  storage?: boolean
 }
 
 export interface HwUiStats {
@@ -43,8 +64,10 @@ export interface HwUiStats {
 export interface HwUiRenderer {
   setTheme(build: unknown): HwTheme
   setPrimitives(list: readonly HwPrimitive[]): void
-  /** Records the pyramid and the UI pass into `encoder`, over `target`; returns whether anything was drawn. */
-  encode(encoder: GPUCommandEncoder, scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], frame: HwUiFrame): boolean
+  readonly storageFormat: GPUTextureFormat
+  canRetain(): boolean
+  /** Records the UI into `encoder`, over `target`; returns whether anything was drawn. */
+  encode(encoder: GPUCommandEncoder, scene: HwSceneSource, target: GPUTextureView | (() => GPUTextureView), targetSize: readonly [number, number], frame: HwUiFrame): boolean
   stats(): HwUiStats
   destroy(): void
 }
@@ -78,9 +101,10 @@ async function compiled(device: GPUDevice, label: string, code: string): Promise
 }
 
 export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions): Promise<HwUiRenderer> {
+  const storageFormat = options.format === 'bgra8unorm' && device.features?.has('bgra8unorm-storage') ? 'bgra8unorm' : 'rgba8unorm'
   const [downModule, uiModule] = await Promise.all([
     compiled(device, 'hw-ui-down', DOWN_WGSL),
-    compiled(device, 'hw-ui', uiWgsl(options.display)),
+    compiled(device, 'hw-ui', uiWgsl(options.display, storageFormat)),
   ])
   const sampler = device.createSampler({ label: 'hw-ui', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
@@ -102,6 +126,8 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       // The vertex stage reads the pyramid's top for the scene's mean light.
       { binding: 3, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
       { binding: 4, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
     ],
   })
   // Explicit layouts: the opaque variant drops the glass code, and its bind groups must still fit.
@@ -115,33 +141,78 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
     alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
   }
-  const uiPipe = (translucent: boolean) => device.createRenderPipelineAsync({
-    label: translucent ? 'hw-ui-glass' : 'hw-ui-opaque',
+  const layer = { format: 'rgba8unorm' as const, blend }
+  const uiPipes = (translucent: boolean, bake: boolean) => Promise.all(MATERIALS.map(name => device.createRenderPipelineAsync({
+    label: `hw-ui-${bake ? 'bake-' : ''}${translucent ? 'glass' : 'opaque'}-${name}`,
     layout: uiPipeLayout,
     vertex: {
       module: uiModule, entryPoint: 'vsUi',
       buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }],
     },
-    fragment: { module: uiModule, entryPoint: 'fsUi', targets: [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
+    fragment: { module: uiModule, entryPoint: (bake ? 'bake' : 'fs') + name, targets: bake ? [layer, layer] : [{ format: options.format, blend }], constants: { TRANSLUCENT: translucent ? 1 : 0 } },
+    primitive: { topology: 'triangle-strip' },
+  })))
+  const wipe = device.createRenderPipelineAsync({
+    label: 'hw-ui-wipe', layout: uiPipeLayout,
+    vertex: { module: uiModule, entryPoint: 'vsCover' },
+    fragment: { module: uiModule, entryPoint: 'wipe', targets: [{ format: layer.format }, { format: layer.format }] },
+  })
+  const compute = GPUShaderStage.COMPUTE
+  const coverLayout = device.createBindGroupLayout({ label: 'hw-ui-cover', entries: [
+    { binding: 0, visibility: compute, buffer: { type: 'uniform' } },
+    { binding: 1, visibility: compute, buffer: { type: 'uniform' } },
+    { binding: 2, visibility: compute, texture: { sampleType: 'float' } },
+    { binding: 4, visibility: compute, sampler: { type: 'filtering' } },
+    { binding: 5, visibility: compute, texture: { sampleType: 'float' } },
+    { binding: 6, visibility: compute, texture: { sampleType: 'float' } },
+    { binding: 7, visibility: compute, storageTexture: { format: storageFormat } },
+  ] })
+  const cover = device.createComputePipelineAsync({
+    label: 'hw-ui-cover', layout: device.createPipelineLayout({ bindGroupLayouts: [coverLayout] }),
+    compute: { module: uiModule, entryPoint: 'resolveCover' },
+  })
+  // Sum only incident light here. Each material samples it before its
+  // own shading, so a dark gasket, metal fastener or solid key can mask it.
+  const guideLayout = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+    { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+  ] })
+  const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
+  const guide = device.createRenderPipelineAsync({
+    label: 'hw-ui-guides',
+    layout: device.createPipelineLayout({ bindGroupLayouts: [guideLayout] }),
+    vertex: { module: uiModule, entryPoint: 'vsGuide',
+      buffers: [{ arrayStride: PRIM_BYTES, stepMode: 'instance', attributes: PRIM_ATTRIBUTES }] },
+    fragment: { module: uiModule, entryPoint: 'fsGuide',
+      targets: [{ format: 'rgba16float', blend: { color: add, alpha: add } }] },
     primitive: { topology: 'triangle-strip' },
   })
-  const [opaquePipe, glassPipe] = await Promise.all([uiPipe(false), uiPipe(true)])
+  const [opaque, glass, bakeOpaque, bakeGlass, wipePipe, coverPipe, guidePipe] = await Promise.all([
+    uiPipes(false, false), uiPipes(true, false), uiPipes(false, true), uiPipes(true, true), wipe, cover, guide,
+  ])
 
   const instances = device.createBuffer({ label: 'hw-ui-prims', size: MAX_PRIMS * PRIM_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
   const staging = new ArrayBuffer(MAX_PRIMS * PRIM_BYTES)
   const f32 = new Float32Array(staging), u32 = new Uint32Array(staging)
   const frameBuf = device.createBuffer({ label: 'hw-ui-frame', size: FRAME_VEC4S * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  let board: GPUTexture | undefined
+  let boardView: GPUTextureView | undefined
+  let triedBoard = false
   const frameData = new Float32Array(FRAME_VEC4S * 4)
   const themeBuf = device.createBuffer({ label: 'hw-ui-theme', size: THEME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
 
+  const guideGroup = device.createBindGroup({ layout: guideLayout, entries: [
+    { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+  ] })
+  const unlit = device.createTexture({ label: 'hw-ui-dark', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const unlitView = unlit.createView()
   let theme = themeFromBuild()
   device.queue.writeBuffer(themeBuf, 0, theme.data)
   let list: readonly HwPrimitive[] = []
   let count = 0, dropped = 0, encodeMs = 0
 
-  // The pyramid, remade when the target's size changes.
+  // Only the direct renderer needs the mip chain.
   interface Pyramid {
-    key: string
     texture: GPUTexture
     full: GPUTextureView
     levels: GPUTextureView[]
@@ -150,10 +221,18 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     groups: GPUBindGroup[]
     /** Level 0 reads the scene, whose view may change from frame to frame (TAA on or off). */
     sceneGroups: WeakMap<GPUTextureView, GPUBindGroup>
-    uiGroups: WeakMap<GPUTextureView, GPUBindGroup>
     levelCount: number
   }
-  let pyramid: Pyramid | null = null
+  interface Surfaces {
+    key: string
+    direct?: Pyramid
+    uiGroups: WeakMap<GPUTextureView, GPUBindGroup>
+    retained?: RetainedHardware
+    guides?: GPUTexture
+    guideView?: GPUTextureView
+    illuminated: boolean
+  }
+  let surfaces: Surfaces | null = null
   const downData = new Float32Array(DOWN_VEC4S * 4)
 
   const makePyramid = (targetSize: readonly [number, number]): Pyramid => {
@@ -176,21 +255,60 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       ] })
     }
     return {
-      key: `${targetSize[0]}x${targetSize[1]}`, texture, full: texture.createView(), levels: views, uniforms, groups,
-      sceneGroups: new WeakMap(), uiGroups: new WeakMap(), levelCount: levels,
+      texture, full: texture.createView(), levels: views, uniforms, groups,
+      sceneGroups: new WeakMap(), levelCount: levels,
     }
   }
 
+  function releaseSurfaces() {
+    surfaces?.direct?.texture.destroy()
+    for (const b of surfaces?.direct?.uniforms ?? []) b.destroy()
+    surfaces?.guides?.destroy()
+    surfaces?.retained?.destroy()
+    surfaces = null
+  }
+
   const downPass: GPUComputePassDescriptor = { label: 'hw-ui-pyramid' }
+  const guideAttachment: GPURenderPassColorAttachment = { view: unlitView, loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store' }
+  const guidePass: GPURenderPassDescriptor = { label: 'hw-ui-guides', colorAttachments: [guideAttachment] }
   const uiAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }
   const uiPass: GPURenderPassDescriptor = { label: 'hw-ui', colorAttachments: [uiAttachment] }
 
+  function drawParts(pass: GPURenderPassEncoder, group: GPUBindGroup, pipes: GPURenderPipeline[]) {
+    pass.setBindGroup(0, group)
+    pass.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
+    let first = 0
+    while (first < count) {
+      const family = materialIndex(u32[first * PRIM_WORDS + meta])
+      let end = first + 1
+      while (end < count && materialIndex(u32[end * PRIM_WORDS + meta]) === family) end++
+      pass.setPipeline(pipes[family])
+      pass.draw(4, end - first, 0, first)
+      first = end
+    }
+  }
+
+  // Keep materials with moving or complex probes on the direct path.
+  function canRetain() {
+    return theme.build.lightingMode !== 'spectrum' && list.every(p => {
+      if ((p.flags ?? 0) & (HW_FLAG.spectrum | HW_FLAG.ring | HW_FLAG.wheel)) return false
+      switch (p.kind) {
+        case 'panel': case 'cavity': case 'keycap': case 'grooveLed':
+        case 'pinholeLed': case 'aperture': case 'fader': return true
+        default: return false
+      }
+    })
+  }
+
   return {
     setTheme(build) {
-      theme = themeFromBuild(build)
+      const next = themeFromBuild(build)
+      if (next.data.some((v, i) => v !== theme.data[i])) surfaces?.retained?.invalidate()
+      theme = next
       device.queue.writeBuffer(themeBuf, 0, theme.data)
       return theme
     },
+    storageFormat, canRetain,
     setPrimitives(next) { list = next },
     encode(encoder, scene, target, targetSize, frame) {
       const began = performance.now()
@@ -200,67 +318,147 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       // the omitted parts with no paint at all.
       if (count === 0 || list.length > MAX_PRIMS || targetSize[0] < 1 || targetSize[1] < 1) { encodeMs = performance.now() - began; return false }
       const key = `${targetSize[0]}x${targetSize[1]}`
-      if (!pyramid || pyramid.key !== key) { pyramid?.texture.destroy(); for (const b of pyramid?.uniforms ?? []) b.destroy(); pyramid = makePyramid(targetSize) }
-      const py = pyramid
-      device.queue.writeBuffer(instances, 0, staging, 0, count * PRIM_WORDS * 4)
+      if (surfaces?.key !== key) {
+        releaseSurfaces()
+        surfaces = { key, uiGroups: new WeakMap(), illuminated: false }
+      }
+      const layers = surfaces
+      const housing = theme.translucent && list.find(wideHousing)
+      if (housing && !triedBoard) {
+        triedBoard = true
+        board = consoleBoard(device)
+        boardView = board?.createView()
+        if (boardView) layers.uiGroups = new WeakMap()
+      }
 
+      const retain = frame.storage
+      if (retain && !canRetain()) throw new Error('Live hardware requires a render target')
+      if (!retain && layers.retained) {
+        layers.retained.destroy()
+        layers.retained = undefined
+      }
+      const cache = retain ? (layers.retained ??= new RetainedHardware(device, targetSize)) : undefined
+      const dirty = !cache || cache.update(u32, f32, count)
+      if (dirty) device.queue.writeBuffer(instances, 0, staging, 0, count * PRIM_WORDS * 4)
       // Level 0 from the scene's active part.
       const alloc = scene.allocSize ?? scene.size
       const ax = Math.max(1, alloc[0]), ay = Math.max(1, alloc[1])
       const uvMaxX = scene.size[0] / ax, uvMaxY = scene.size[1] / ay
       const hiX = Math.max(0.5 / ax, uvMaxX - 0.5 / ax), hiY = Math.max(0.5 / ay, uvMaxY - 0.5 / ay)
-      downData.set([uvMaxX, uvMaxY, hiX, hiY, 0.5 / ax, 0.5 / ay, 1 / ax, 1 / ay])
-      device.queue.writeBuffer(py.uniforms[0], 0, downData)
-      let g0 = py.sceneGroups.get(scene.color)
-      if (!g0) {
-        g0 = device.createBindGroup({ layout: downLayout, entries: [
-          { binding: 0, resource: scene.color }, { binding: 1, resource: sampler }, { binding: 2, resource: { buffer: py.uniforms[0] } },
-          { binding: 3, resource: py.levels[0] },
-        ] })
-        py.sceneGroups.set(scene.color, g0)
+      const py = cache ? undefined : (layers.direct ??= makePyramid(targetSize))
+      if (py) {
+        downData.set([uvMaxX, uvMaxY, hiX, hiY, 0.5 / ax, 0.5 / ay, 1 / ax, 1 / ay])
+        device.queue.writeBuffer(py.uniforms[0], 0, downData)
+        let g0 = py.sceneGroups.get(scene.color)
+        if (!g0) {
+          g0 = device.createBindGroup({ layout: downLayout, entries: [
+            { binding: 0, resource: scene.color }, { binding: 1, resource: sampler }, { binding: 2, resource: { buffer: py.uniforms[0] } },
+            { binding: 3, resource: py.levels[0] },
+          ] })
+          py.sceneGroups.set(scene.color, g0)
+        }
+        // Each dispatch reads the previous mip and writes only the next one.
+        // A single compute pass keeps all levels in order without reopening attachments.
+        const reduce = encoder.beginComputePass(downPass)
+        reduce.setPipeline(downPipe)
+        for (let k = 0; k < py.levelCount; k++) {
+          reduce.setBindGroup(0, k === 0 ? g0 : py.groups[k])
+          reduce.dispatchWorkgroups(Math.ceil((py.texture.width >> k) / 8), Math.ceil((py.texture.height >> k) / 8))
+        }
+        reduce.end()
       }
-      // Each dispatch reads the previous mip and writes only the next one.
-      // A single compute pass keeps all levels in order without reopening attachments.
-      const reduce = encoder.beginComputePass(downPass)
-      reduce.setPipeline(downPipe)
-      for (let k = 0; k < py.levelCount; k++) {
-        reduce.setBindGroup(0, k === 0 ? g0 : py.groups[k])
-        reduce.dispatchWorkgroups(Math.ceil((py.texture.width >> k) / 8), Math.ceil((py.texture.height >> k) / 8))
-      }
-      reduce.end()
-
+      const exposure = Number.isFinite(frame.exposure) && frame.exposure > 0 ? frame.exposure : 1
       frameData.set([
         targetSize[0], targetSize[1], 1 / targetSize[0], 1 / targetSize[1],
         uvMaxX, uvMaxY, hiX, hiY,
-        0.5 / ax, 0.5 / ay, Number.isFinite(frame.exposure) && frame.exposure > 0 ? frame.exposure : 1, frame.time % 3600,
-        py.levelCount, Number.isFinite(frame.scale) && frame.scale > 0 ? frame.scale : 1, 0, 0,
+        0.5 / ax, 0.5 / ay, cache ? 1 : exposure, frame.time % 3600,
+        py?.levelCount ?? 1, Number.isFinite(frame.scale) && frame.scale > 0 ? frame.scale : 1,
+        housing && boardView ? housing.y : 0, housing && boardView ? housing.h : 0,
+        exposure, 1 / exposure, 0, 0,
       ])
       device.queue.writeBuffer(frameBuf, 0, frameData)
-      let ug = py.uiGroups.get(scene.color)
-      if (!ug) {
-        ug = device.createBindGroup({ layout: uiLayout, entries: [
-          { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
-          { binding: 2, resource: scene.color }, { binding: 3, resource: py.full }, { binding: 4, resource: sampler },
-        ] })
-        py.uiGroups.set(scene.color, ug)
+      let ug: GPUBindGroup | undefined
+      if (dirty) {
+        const illuminated = theme.transmitsLight && poweredKey(u32, f32, count)
+        if (illuminated !== layers.illuminated) {
+          layers.illuminated = illuminated
+          layers.uiGroups = new WeakMap()
+        }
+        if (illuminated) {
+          if (!layers.guides) {
+            const { width, height } = pyramidSize(targetSize)
+            layers.guides = device.createTexture({
+              label: 'hw-ui-incident', size: [width, height], format: 'rgba16float',
+              usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+            })
+            layers.guideView = layers.guides.createView()
+          }
+          guideAttachment.view = layers.guideView!
+          const lights = encoder.beginRenderPass(guidePass)
+          lights.setPipeline(guidePipe)
+          lights.setBindGroup(0, guideGroup)
+          lights.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
+          lights.draw(4, count)
+          lights.end()
+        }
+        // Static layers never sample the street. A neutral black input
+        // leaves the studio light on, and resolveCover adds the live response.
+        ug = layers.uiGroups.get(cache ? unlitView : scene.color)
+        if (!ug) {
+          ug = device.createBindGroup({ layout: uiLayout, entries: [
+            { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+            { binding: 2, resource: cache ? unlitView : scene.color }, { binding: 3, resource: py?.full ?? unlitView },
+            { binding: 4, resource: sampler }, { binding: 5, resource: boardView ?? unlitView },
+            { binding: 6, resource: illuminated ? layers.guideView! : unlitView },
+          ] })
+          layers.uiGroups.set(cache ? unlitView : scene.color, ug)
+        }
       }
-      uiAttachment.view = target
-      uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
-      const pass = encoder.beginRenderPass(uiPass)
-      pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
-      pass.setPipeline(theme.translucent ? glassPipe : opaquePipe)
-      pass.setBindGroup(0, ug)
-      pass.setVertexBuffer(0, instances, 0, count * PRIM_BYTES)
-      pass.draw(4, count)
-      pass.end()
+      const view = typeof target === 'function' ? target() : target
+      if (cache && ug) {
+        const loadOp = cache.full ? 'clear' : 'load'
+        const bake = encoder.beginRenderPass({ label: 'hw-ui-bake', colorAttachments: [
+          { view: cache.colorView, loadOp, storeOp: 'store' }, { view: cache.opticsView, loadOp, storeOp: 'store' },
+        ] })
+        if (!cache.full) {
+          bake.setScissorRect(cache.x, cache.y, cache.width, cache.height)
+          bake.setPipeline(wipePipe)
+          bake.setBindGroup(0, ug)
+          bake.draw(3)
+        }
+        drawParts(bake, ug, theme.translucent ? bakeGlass : bakeOpaque)
+        bake.end()
+      }
+      if (cache) {
+        // A fresh swapchain view arrives each frame. Write it once without
+        // reopening the scene attachment or building a lighting pyramid.
+        const group = device.createBindGroup({ layout: coverLayout, entries: [
+          { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: themeBuf } },
+          { binding: 2, resource: scene.color }, { binding: 4, resource: sampler },
+          { binding: 5, resource: cache.colorView }, { binding: 6, resource: cache.opticsView },
+          { binding: 7, resource: view },
+        ] })
+        const pass = encoder.beginComputePass({ label: 'hw-ui' })
+        pass.setPipeline(coverPipe)
+        pass.setBindGroup(0, group)
+        pass.dispatchWorkgroups(Math.ceil(targetSize[0] / COVER_TILE), Math.ceil(targetSize[1] / COVER_TILE))
+        pass.end()
+      } else {
+        uiAttachment.view = view
+        uiAttachment.loadOp = frame.clear ? 'clear' : 'load'
+        const pass = encoder.beginRenderPass(uiPass)
+        pass.setViewport(0, 0, targetSize[0], targetSize[1], 0, 1)
+        drawParts(pass, ug!, theme.translucent ? glass : opaque)
+        pass.end()
+      }
       encodeMs = performance.now() - began
       return true
     },
-    stats: () => ({ primitives: count, dropped, pyramidLevels: pyramid?.levelCount ?? 0, translucent: theme.translucent, encodeMs }),
+    stats: () => ({ primitives: count, dropped, pyramidLevels: surfaces?.retained ? 0 : surfaces?.direct?.levelCount ?? 0, translucent: theme.translucent, encodeMs }),
     destroy() {
-      pyramid?.texture.destroy()
-      for (const b of pyramid?.uniforms ?? []) b.destroy()
-      pyramid = null
+      board?.destroy()
+      unlit.destroy()
+      releaseSurfaces()
       instances.destroy(); frameBuf.destroy(); themeBuf.destroy()
     },
   }
