@@ -455,7 +455,7 @@ impl Bodies {
                 near_cars(list, active, &mut near);
                 let mut solid = |c: [i32; 3]| {
                     let [x, y, z] = o.out(c);
-                    ground.solid(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
+                    ground.stops(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
                 };
                 active.ragdoll.step_substep(H, &mut solid);
                 for limb in &mut active.detached {
@@ -827,7 +827,8 @@ impl Bodies {
         };
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
-        let mut torn: Vec<[i32; 3]> = Vec::new();
+        // What may still be torn this step, across every time through for what woke (`TORN`).
+        let (mut torn, mut tear_left): (Vec<[i32; 3]>, usize) = (Vec::new(), TORN);
         let origin = self.origin;
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
         // (small against small, sleeping pairs, living hull checks, deterministic ordering).
@@ -970,11 +971,12 @@ impl Bodies {
                     }
                     // Torn round the point, not at it alone: a car's points are a few cells apart, and the hedge
                     // between them stood as a lattice of the car's shape.
-                    if tears && torn.len() < TORN {
+                    if tears {
                         for d in 0..27 {
                             let c = [at[0] + d % 3 - 1, at[1] + d / 3 % 3 - 1, at[2] + d / 9 - 1];
-                            if self.ground.yields(c[0], c[1], c[2]) > 0.0 {
+                            if tear_left > 0 && self.ground.yields(c[0], c[1], c[2]) > 0.0 {
                                 torn.push(c);
+                                tear_left -= 1;
                             }
                         }
                     }
@@ -2055,7 +2057,7 @@ impl Bodies {
                         Some(stays) => stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)],
                         None => true,
                     };
-                    let kind = if here && body.solid(cell) && !self.ground.solid(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
+                    let kind = if here && body.solid(cell) && !self.ground.stops(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
                     match &mut open {
                         Some(r) if r.kind == kind && kind != 0 => r.x1 = x + 1,
                         _ => {

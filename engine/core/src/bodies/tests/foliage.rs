@@ -100,10 +100,14 @@ fn a_brick_falls_through_a_crown_slowed_and_a_person_cannot_stand_on_one() {
     // A crown 3 m deep whose underside is 2 m over the road.
     let crown: Vec<Run> = (2420..2450).flat_map(|y| (4030..4090).map(move |z| Run { x0: 730, x1: 800, y, z, kind: kind(LEAVES, OWN) })).collect();
     bodies.ground.push(Edit::Runs(crown), false, None);
-    let brick = bodies.spawn(vec![kind(BRICK, OWN); 64], [4, 4, 4], [760, 2500, 4058], false);
+    // A loose brick lump, as a blast or a crush throws one: no motor, put back as cells where it comes to rest.
+    let lump = Body::new(bodies.next, vec![kind(BRICK, OWN); 64], [4, 4, 4], [760, 2500, 4058]).seat(bodies.origin);
+    let brick = lump.id;
+    bodies.next += 1;
+    bodies.list.push(lump);
     let person = living::tests::person(&mut bodies, [770, 2460, 4070], 45.0);
     let (mut lowest, mut out_at, mut person_lowest) = (f32::MAX, None, f32::MAX);
-    for _ in 0..240 {
+    for _ in 0..480 {
         bodies.out.clear();
         bodies.advance(1.0 / 60.0);
         if let Some(b) = bodies.list.iter().find(|b| b.id == brick) {
@@ -117,9 +121,34 @@ fn a_brick_falls_through_a_crown_slowed_and_a_person_cannot_stand_on_one() {
     }
     let landed = (2400..2410).any(|y| (754..770).any(|x| (4052..4066).any(|z| crate::kinds::material(bodies.ground.kind(x, y, z)) == BRICK)));
     eprintln!("brick lowest {lowest:.1}, out of the crown at {out_at:?} cells/s, laid on the road {landed}; person lowest {person_lowest:.1}");
-    assert!(lowest < 2410.0 || landed, "the brick fell through the crown to the road: lowest {lowest}");
+    assert!(lowest < 2410.0, "the brick fell through the crown to the road: lowest {lowest}");
+    assert!(landed && !bodies.list.iter().any(|b| b.id == brick), "and lies there as cells again, under the leaves");
     // Falling free it would leave the crown, 30 cells deep under 50 of air, at 127 cells/s.
     let out_at = out_at.expect("the brick came out under the crown");
     assert!(out_at < 100.0, "and the leaves slowed it: out at {out_at} cells/s");
     assert!(person_lowest < 2415.0, "no one stands on a crown: their middle came down to {person_lowest}");
+}
+
+/// A loose block that comes to rest inside a hedge is laid where it lies, in place of the leaves: it was put back only
+/// where the world was air, so a block inside the leaves went from the world altogether.
+#[test]
+fn a_block_that_comes_to_rest_in_a_hedge_stays_there() {
+    let mut bodies = Bodies::new();
+    living::tests::level(&mut bodies);
+    block_across(&mut bodies, 750, 24, LEAVES);
+    let lump = Body::new(bodies.next, vec![kind(WOOD, OWN); 64], [4, 4, 4], [760, 2430, 4058]).seat(bodies.origin);
+    let id = lump.id;
+    bodies.next += 1;
+    bodies.list.push(lump);
+    for _ in 0..600 {
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        if !bodies.list.iter().any(|b| b.id == id) {
+            break;
+        }
+    }
+    let wood = (2400..2420).flat_map(|y| (750..774).flat_map(move |x| (4050..4070).map(move |z| (x, y, z)))).filter(|&(x, y, z)| crate::kinds::material(bodies.ground.kind(x, y, z)) == WOOD).count();
+    eprintln!("wood cells laid in the hedge: {wood}");
+    assert!(!bodies.list.iter().any(|b| b.id == id), "the block came to rest");
+    assert_eq!(wood, 64, "and every cell of it lies in the hedge, on the road");
 }

@@ -10874,7 +10874,7 @@ pub(crate) fn extract_nav_spans(
                         let kp = kind_at(&c, wx, py, wz, 1);
                         if kp != 0 {
                             let mat = material(kp);
-                            if mat != WATER && py + 1 >= min_foot {
+                            if mat != WATER && gives_way(mat) == 0.0 && py + 1 >= min_foot {
                                 has_floor = true;
                                 floor_y = py + 1;
                                 floor_mat = mat;
@@ -10935,7 +10935,8 @@ pub(crate) fn extract_nav_spans(
                         air_run = 0;
                         emitted = false;
                         let mat = material(k);
-                        if mat != WATER && y + 1 >= min_foot {
+                        // No floor on water, nor on leaves, which give way (#1447): as nav/heightfield.rs.
+                        if mat != WATER && gives_way(mat) == 0.0 && y + 1 >= min_foot {
                             has_floor = true;
                             floor_y = y + 1;
                             floor_mat = mat;

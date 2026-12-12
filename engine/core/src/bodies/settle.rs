@@ -236,7 +236,7 @@ impl Bodies {
                 }
             };
             let full = |cols: &[Vec<(i32, Kind)>], ground: &mut Ground, c: [i32; 3]| -> bool {
-                col_has(cols, c[0], c[1], c[2]) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
+                col_has(cols, c[0], c[1], c[2]) || ground.stops(c[0], c[1], c[2]) || body_at(c).is_some()
             };
             let mut buried_col: Vec<i32> = Vec::new();
             let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
@@ -397,7 +397,7 @@ impl Bodies {
                 })
             };
             let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| {
-                put.contains_key(&c) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
+                put.contains_key(&c) || ground.stops(c[0], c[1], c[2]) || body_at(c).is_some()
             };
             let mut buried_col: Map<[i32; 2], i32> = Map::default();
             let (mut total_escape_probes, mut failed_escape_probes) = (0usize, 0usize);
