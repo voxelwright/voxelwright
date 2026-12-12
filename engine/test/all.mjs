@@ -387,6 +387,7 @@ let checks = [
   ['neighborhood', 'node', ['test/neighborhood.mjs'], false],
   ['specialist-npcs', 'node', ['test/specialist-npcs.mjs'], false, here, { noCore: true }],
   ['storefront-slots', 'node', ['test/storefront-slots.mjs'], false],
+  ['shop-props', 'node', ['test/shop-props.mjs'], false],
   ['driver-headroom', 'node', ['test/driver-headroom.mjs'], false],
   ['coupe-liner', 'node', ['test/coupe-liner.mjs'], false],
   ['pickup-banner', 'node', ['test/pickup-banner.mjs'], false],
