@@ -142,13 +142,17 @@ export function heroSealClearance(exterior, size, seals) {
  * door tops (`windscreenApron`, default true), and its A-pillar / door-card seals (`seals`: five `[x, y, dz]`
  * columns, `top` and `foot`, `dz` out from the centreline). A spec without seals throws: they are the car's own.
  */
-export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, screenAnchor = undefined, spec }) {
+export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, screenAnchor = undefined, spec, entry }) {
   const { panes, dPillarBaffles, windscreenApron = true } = spec ?? {}
   // `seals.columns` (a car without hand numbers): measured off this exterior, `inset` inside its skin.
   const seals = spec?.seals?.columns ? deriveHeroSeals(exterior, outside.size, spec.seals) : spec?.seals
   if (!Number.isInteger(panes) || typeof dPillarBaffles !== 'boolean' || !seals?.top || !seals?.foot) {
     throw new Error(`hero cabin spec needs panes, dPillarBaffles and seals (got ${JSON.stringify(spec ?? null)})`)
   }
+  const doorFront = entry ? entry.front * 40 : -Infinity
+  const midZ = outside.size[2] * 0.5
+  const atDoor = ([x, y, z]) => entry && x >= entry.rear * 40 && x <= doorFront &&
+    Math.abs(z - midZ) > entry.halfWidth * 24 && y <= entry.belt * 40 + 3
   const loops = paneLoops(exterior)
   if (loops.length < panes) throw new Error(`expected ${panes} pane sockets, found ${loops.length}`)
   const vertices = [], triangles = [], innerRings = []
@@ -182,7 +186,8 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
         : 0
       // `windscreenApron: false` (a long raked windscreen whose side edges run beside the driver's head, the
       // pious's): its side returns keep their profile instead of dropping into the view out of the door glass.
-      const overlap = loop === windshield && !windscreenApron ? 0 : Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
+      const besideDoor = loop !== windshield && atDoor(p)
+      const overlap = besideDoor || (loop === windshield && !windscreenApron) ? 0 : Math.max(cornerApron, Math.max(0, Math.min(1, -outward[1] * 2, (p[0] - 78) / 20)))
       const lowerCowl = loop === windshield
         ? Math.max(0, Math.min(1, (loop.centroid[1] - p[1]) / 6, (p[0] - loop.centroid[0]) / 9)) : 0
       for (const [ring, [across, depth]] of profiles.entries()) {
@@ -202,6 +207,8 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
       }
     }
     for (let i = 0; i < samples.length; i++) {
+      // The moving card already caps the window. A second fixed lip hangs across the open door.
+      if (loop !== windshield && atDoor(blend([samples[i].p, samples[(i + 1) % samples.length].p], [0.5, 0.5]))) continue
       for (let ring = 0; ring < profiles.length - 1; ring++) {
         const a = base + i * profiles.length + ring
         const b = base + ((i + 1) % samples.length) * profiles.length + ring
@@ -251,18 +258,18 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
   }
   // Seal the lower-left and lower-right A-pillar / door-card / sill corners down behind the dash endcaps so the
   // driver camera never sees a bright street slit: the car's own seal columns (`seals`), mirrored about the middle.
-  const midZ = outside.size[2] * 0.5
   for (const side of [-1, 1]) {
     const nIn = unit([-0.32, 0.12, -side * 0.94])
     const base = vertices.length
     const at = ([x, y, dz]) => [x, y, midZ + side * dz].map(Math.f16round)
     section(`seals ${side < 0 ? 'low z' : 'high z'}`)
-    const cols = seals.top
-    for (let i = 0; i < cols.length; i++) {
-      vertices.push({ p: at(seals.top[i]), n: nIn })
-      vertices.push({ p: at(seals.foot[i]), n: nIn })
+    // Old closed-cabin seals extend behind the driver's shoulder on some bodies.
+    // End the fixed web at the hinge so it cannot span the open door.
+    for (const [i, top] of seals.top.entries()) {
+      if (Math.min(top[0], seals.foot[i][0]) < doorFront) continue
+      vertices.push({ p: at(top), n: nIn }, { p: at(seals.foot[i]), n: nIn })
     }
-    for (let i = 0; i < cols.length - 1; i++) {
+    for (let i = 0; i < (vertices.length - base) / 2 - 1; i++) {
       const a = base + i * 2, b = base + i * 2 + 1, c = base + (i + 1) * 2, d = base + (i + 1) * 2 + 1
       if (side < 0) triangles.push([a, c, b], [b, c, d])
       else triangles.push([a, b, c], [b, d, c])
@@ -306,6 +313,13 @@ export function buildHeroCabin(exterior, { eye, outside, coarse = null, seats, s
   const aim = unit(difference(eyeFine, center))
   const nearEye = center.map((x, i) => x + aim[i] * 4 * per)
   const hits = (a, b) => triangles.some((ids) => intersection(a, b, ...ids.map((id) => vertices[id].p)))
+  // Check the finished fixed trim, including joins and seals, across the centre of the entrance.
+  if (entry) for (const u of [0.32, 0.5, 0.68]) {
+    const x = 40 * (entry.rear + u * (entry.front - entry.rear))
+    for (let y = entry.bottom * 40 + 2; y < entry.belt * 40 + 1; y += 0.25) {
+      if (hits([x, y, 0], [x, y, eyeFine[2]])) throw new Error(`fixed cabin trim blocks the open door at ${x},${y}`)
+    }
+  }
   const blockedBy = {}
   const blame = (a, b) => {
     const t = triangles.findIndex((ids) => intersection(a, b, ...ids.map((id) => vertices[id].p)))

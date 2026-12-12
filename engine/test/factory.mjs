@@ -40,6 +40,7 @@ assert.equal(estimate(car).paid, 4, 'the car workflow runs four paid fal calls (
 assert.deepEqual(car.nodes.map((n) => n.id), ['badge', 'sheet', 'nowheels', 'key', 'cut', 'mesh', 'fair', 'assemble', 'pack'])
 assert.equal(car.nodes.find((n) => n.id === 'mesh').views, '{cut.views}')
 const asmArgs = car.nodes.find((n) => n.id === 'assemble').args
+assert.deepEqual(asmArgs.slice(0, 2), ['--route', 'uncut'])
 assert.ok(!asmArgs.includes('--glass') && asmArgs.includes('--key-views') && asmArgs.includes('--ref-views'), 'assemble runs the default uncut route with key and ref views')
 ok(`${listBases().length} shipped workflow(s) hold; the car workflow is $${estimate(car).total} a car (${estimate(car).paid} paid calls)`)
 
@@ -435,6 +436,12 @@ try {
 
   // Failing coarse_core gate blocks Add to game; clearing it lets Add copy `<name>.json` alongside `<name>.bin`.
   const reviewRows = factory.runner.job(id).review.rows
+  for (const row of ['cabin', 'entry']) {
+    assert.throws(() => factory.runner.add(id), new RegExp(row + ' gate'), 'missing ' + row)
+    reviewRows.push({ gate: 'uncut', row, pass: false })
+    assert.throws(() => factory.runner.add(id), new RegExp(row + ' gate'), 'failed ' + row)
+    reviewRows.at(-1).pass = true
+  }
   reviewRows.push({ gate: 'uncut', row: 'coarse_core', pass: false, why: 'no_fine_skin: fine look present' })
   assert.throws(() => factory.runner.add(id, { by: 'test', carId: 'Acme Blocked' }), /coarse-core gate/)
   reviewRows.pop()

@@ -589,6 +589,10 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
   function add(id, { by = 'page', carId = null } = {}) {
     const job = held(id)
     if (job.status !== 'review') throw Object.assign(new Error(`job ${id} is ${job.status}, not ready for review`), { status: 409 })
+    for (const row of ['cabin', 'entry']) {
+      const gate = job.review?.rows?.find(r => r.row === row)
+      if (!gate?.pass) throw Object.assign(new Error(`job ${id} failed the ${row} gate (${gate?.why ?? 'missing result'}). Rerun assembly before adding the car.`), { status: 409 })
+    }
     const badCore = (job.review?.rows ?? []).find((r) => (r.row === 'coarse_core' || r.gate === 'coregate') && !r.pass)
     if (badCore) throw Object.assign(new Error(`job ${id} failed the coarse-core gate (${badCore.why ?? badCore.row}); fix and retry before adding to the game`), { status: 409 })
     const asm = job.snapshot.nodes.find((n) => n.assembler)

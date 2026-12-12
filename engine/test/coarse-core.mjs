@@ -91,7 +91,7 @@ function pushBox(out, x0, x1, y0, y1, z0, z1, step = 0) {
 }
 
 /** Builds a synthetic watertight car-shaped mesh with empty wheel arches in assembler metres (x forward, y up, z right). */
-function buildSyntheticAssembledCar() {
+function buildSyntheticAssembledCar(occupants) {
   // Car length = 4.6 m (46 coarse cells), width = 1.8 m (18 coarse cells), height = 1.44 m (15 coarse cells).
   // Car body floor sits at y = 0.25 m above tyre bottom (ground y = 0).
   // Wheel arches carved at front x = +1.35 m and rear x = -1.35 m (radius = 0.34 m, width = 0.24 m).
@@ -161,7 +161,7 @@ function buildSyntheticAssembledCar() {
     scenes: [{ nodes: [0, 1] }],
     nodes: [
       { name: 'outside', mesh: 0 },
-      { name: 'cabin', mesh: 1 },
+      { name: 'cabin', mesh: 1, extras: { occupants } },
     ],
     meshes: [
       {
@@ -364,6 +364,16 @@ test('buildCoarseCoreFromMesh emits a single 6-connected 10 cm core and prunes d
   assert.equal(comp.components, 1)
   assert.ok(core.kinds.includes(DEFAULT_GLASS_KIND), 'coarse core keeps glass material on glazed faces')
   assert.ok(core.kinds.includes(DEFAULT_INTERIOR_KIND), 'coarse core fills enclosed interior')
+})
+
+test('factory seats and eye follow the fitted cabin in body cells, including the tyre offset', () => {
+  const anchors = { seats: [[-125, 305, -360], [-125, 305, 360]], eye: [-125, 950, -360] }
+  const build = () => buildCoarseCoreRecordFromAssembled(buildSyntheticAssembledCar(anchors)).record
+  const { seats, eye, size: [w, , d] } = build()
+  assert.deepEqual(seats, [[w / 2 - 1.25, 5.55, d / 2 - 3.6], [w / 2 - 1.25, 5.55, d / 2 + 3.6]])
+  assert.deepEqual(eye, [w / 2 - 1.25, 12, d / 2 - 3.6])
+  anchors.eye[0] = 9000
+  assert.throws(build, /anchor outside/)
 })
 
 test('assembled GLB -> core.mjs -> coregate.mjs emits a fine-skin-free core that passes all gate rows', () => {
@@ -601,7 +611,7 @@ test('gate_uncut.py folds --coregate into gate.json and fails PASS when coarse_c
     const mg = w('maskgate.json', { PASS: true, why: 'ok', glass_rows: {} })
     const lg = w('lampgate.json', { PASS: true, why: 'ok' })
     const wg = w('wheelgate.json', { pass: true })
-    const zg = w('zebra.json', { limit_edge_mm_p95: 15, views: { side: { paint: { measured_m2: 1.0, edge_mm_p95: 8.0 } } } })
+    const zg = w('zebra.json', { limit_edge_mm_p95: 15, glass_source: 'mask', views: { side: { glass: { measured_m2: 0.5, edge_mm_p95: 7.0 }, paint: { measured_m2: 1.0, edge_mm_p95: 8.0 } } } })
     const cg = w('crease.json', { pass_at_0_8: { car: true }, 'pass_at_0.8': { car: true }, min_share_of_ref: { car: 0.9 } })
     const ccPass = w('coregate-pass.json', { PASS: true, pass: { no_fine_skin: true, single_component: true, wheels_in_arches: true, mesh_agreement: true }, why: 'all ok' })
     const ccFail = w('coregate-fail.json', { PASS: false, pass: { no_fine_skin: false, single_component: true, wheels_in_arches: true, mesh_agreement: true }, why: 'no_fine_skin: fine look present' })
