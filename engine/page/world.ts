@@ -22,7 +22,7 @@ import type {
   StressCreakRecord,
   ThrusterPartSpec,
 } from './contraptions.ts'
-import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, lookaheadOf, share, silent, TIER, TIER_CODE } from './bay.ts'
+import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, end, FURNITURE_ON, lookaheadOf, ON as BAY_ON, share, silent, TIER, TIER_CODE } from './bay.ts'
 import { rehireDelay } from './worker-recovery.ts'
 
 export const SIDE = 64
@@ -115,6 +115,8 @@ export interface WorldOptions {
   recycleCooldownMs?: number
   /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
   podium?: boolean
+  /** The street's lamps, signs and poles are cells in this picture: whoever draws it has no shapes of its own for them (#1450). */
+  furnitureAsCells?: boolean
 }
 
 /** A run of the pool that is free. */
@@ -540,6 +542,7 @@ export class World {
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }
     this.podium = !!options.podium
+    this.furnitureAsCells = !!options.furnitureAsCells
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -548,12 +551,14 @@ export class World {
     // The tier the page resolved (`?tier=`, the saved choice or the hardware): `TIER` alone only knows the hardware.
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
-    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), false, {
+    const furnitureQuery = BAY_ON && FURNITURE_ON ? '&furniture=1' : ''
+    const worker = share(new Worker(new URL(`./worker.ts${BAY}${tierQuery}${furnitureQuery}`, import.meta.url), { type: 'module' }), false, {
       rejected: this.rejectedCore, url: this.core, module: this.coreModule,
     })
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
+    if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
       if (!this.workers.includes(slot)) return
@@ -585,6 +590,8 @@ export class World {
       }
       const msg = e.data
       const staleCore = msg.id < this.firstCoreAsk
+      // Said once a tile, so it is taken whatever comes of the column it came with.
+      if (msg.furniture) this.onFurniture?.(msg.furniture)
       if (msg.failed) {
         // The old module trapped. Replace its worker without blaming the
         // current build or backing off a column it has yet to try.
@@ -794,6 +801,7 @@ export class World {
   }
   /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
   private podium = false
+  private furnitureAsCells = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
@@ -805,6 +813,10 @@ export class World {
   }
   /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
+  /** The street lamps, stop signs and poles of tiles the makers came to (#1450, street-furniture.ts). */
+  onFurniture?: (tiles: NonNullable<Answer['furniture']>) => void
+  /** The page let go of a tile's things: whichever maker comes to it next lists them again. */
+  forgetFurniture(tile: string): void { for (const { worker } of this.workers) worker.postMessage({ furnitureForgotten: tile }) }
   /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
   private lackingCols = new Map<number, { level: number; sx: number; sz: number }>()
   /** Columns made while a tile they need had not come (#450): made again when due, a little later each time. */
@@ -925,7 +937,7 @@ export class World {
     // Pool buffers travel through the portal, their makers do not. A preview
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
-      && (this.coreModule ?? this.core) === (other.coreModule ?? other.core)
+      && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       if (!sameCore) world.invalidateCoreSectors()
@@ -964,6 +976,16 @@ export class World {
     this.evictedKeys.clear()
     const msg = module ? { core: url, module } : { core: url }
     for (const w of this.workers) w.worker.postMessage(msg)
+    this.invalidateCoreSectors()
+  }
+
+  /** The page cannot draw the street's lamps, signs and poles after all (#1450): their cells are put in the picture, and every sector is made again with them. */
+  showFurnitureCells() {
+    if (this.furnitureAsCells) return
+    this.furnitureAsCells = true
+    this.dropPendingTakes()
+    this.firstCoreAsk = this.nextId
+    for (const w of this.workers) w.worker.postMessage({ furnitureAsCells: true })
     this.invalidateCoreSectors()
   }
 

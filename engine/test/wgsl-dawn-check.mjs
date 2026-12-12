@@ -64,7 +64,11 @@ try {
       import('/page/normal-oct.ts'),
       import('/page/characters.ts'),
     ])
+    const { STREET_FURNITURE_WGSL } = await import('/page/street-furniture-view.ts'), { STREET_SPARKS_WGSL } = await import('/page/street-sparks.ts')
     const snippets = {
+      // Street lamps, stop signs, poles and the sparks of a fallen one (#1450).
+      STREET_FURNITURE_WGSL,
+      STREET_SPARKS_WGSL,
       CLUSTER_GOBO_WGSL: CLUSTER_LIGHTS_WGSL + clusterLightsBindings(0) + CLUSTER_GOBO_WGSL + clusterGoboBindings(0),
       DECAL_WGSL: DECAL_WGSL + '\n@group(0) @binding(0) var<storage, read> worldDecals: WorldDecalBuffer;',
       VOXEL_BVH_WGSL: VOXEL_BVH_WGSL + voxelBvhBindings(0),

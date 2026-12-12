@@ -8,7 +8,9 @@ import { extname, join, resolve } from 'node:path'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
-const OVERLAY_ROOT = /^(page|make|kit\/src|blocks|probe)\//
+// (The last are the modules at the engine's root the page shares with the servers: test/sf-overlay-modules.mjs walks
+// every import and says which is missing.)
+const OVERLAY_ROOT = /^(page|make|kit\/src|blocks|probe)\/|^[a-z-]+\.(js|mjs)$/
 
 function detectCommit(codeDir) {
   try {
