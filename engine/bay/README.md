@@ -40,6 +40,41 @@ On a timing host, append `--time-bake` to the Python bake command. It measures t
 
 The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
 
+### Local frontage trials (#1438)
+
+Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destination. This takes only the standard library. The three synthetic tiles share one 20 m wall running east from (60, 60) to (260, 60) in cells. `legacy.bay` has ordinary BAY1 bytes. `before.bay` adds the private records for the stoop at offset 18 and garage at 132. `after.bay` adds a café between them at offset 70. Use these to check direct loading and cooking with the #1439 reader. An older core should accept only the legacy file.
+
+The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
+
+For a real comparison, use an engine with the #1439 reader. Before copying either build, `segments` checks that the selected core loads the small fixture, cooks it with its records intact and loads the cooked result. It pins that core in `study.coreSha256`. Both sides freeze the same renderer and street data. The optional `whole` control reproduces the lost entrance flags from assigning a shop to an entire building. The `segments` pair changes only the wall records, from no place claims to nearby shop claims. Both modes disable manual photo notes. The default `observed` mode still runs #1437.
+
+```sh
+bay="$HOME/.village/engine/bay"
+PY="$bay/venv/bin/python"
+out=$(mktemp -d "$bay/frontages.XXXXXX")
+reader=engine  # requires #1439 in the selected engine
+npm --prefix engine run core -- --release
+if [ "$reader" != engine ]; then npm --prefix "$reader" run core -- --release; fi
+node engine/sf/build.mjs --fast --fresh-out --out "$out/source"
+for trial in whole segments; do
+  "$PY" engine/bay/north_beach.py "$out/$trial" --experiment "$trial" \
+    --square 551.7_4183.5 --dist "$out/source" --renderer-engine "$reader" --time-bake
+done
+(cd engine/bay && WHOLE_STUDY="$out/whole" SEGMENT_STUDY="$out/segments" \
+  "$PY" -m unittest test_frontage_trial test_frontage_segments test_frontage_study)
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase before
+ENGINE_TURNS=1 node engine/bay/north-beach-shots.mjs --study "$out/segments" --phase after
+node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
+```
+
+The captures use the saved renderer. The `--storefronts` command checks the after build with the saved core and the invoking checkout's JavaScript. For a separately selected engine, run the storefront test from that same revision to check its fitting and movement code. Use the paired entrance check to compare access across the two builds.
+
+To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
+
+Read `$out/segments/comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `$out/segments/before-frontages.json` and `$out/segments/after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building.
+
+Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:
