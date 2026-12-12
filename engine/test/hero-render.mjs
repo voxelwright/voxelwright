@@ -38,6 +38,8 @@ range(0,0,(tri,quad) => {
   quad([[25,15,3],[3,15,3],[3,15,12],[25,15,12]],[0,1,0])
 })
 range(1,0,(_tri,quad) => quad([[17,9,2.875],[17,14,2.875],[24,14,2.875],[24,9,2.875]],F))
+// Reproduce the driver pane's part tag after attachDriverGlass.
+for (let i = tags.length - 6*4 + 3; i < tags.length; i += 4) tags[i] = 5
 for (const [layer,sub,x,y] of [[2,8,4,12],[3,0,6,12],[4,1,8,12],[5,0,10,12],[6,6,13,12]]) {
   range(layer,sub,(_tri,quad) => quad([[x,y,2.875],[x,y+2,2.875],[x+1.75,y+2,2.875],[x+1.75,y,2.875]],F))
 }
@@ -582,6 +584,9 @@ try {
     expect('glass probe is nearest pane at final depth',r.probe[2].source==='hero-glass' && r.probe[2].hero.layer===1,r.probe[2])
     expect('trim/chrome/badge share final-depth coverage',[2,3,6].every((layer,i)=>r.probe[3+i].hero?.layer===layer),r.probe.slice(3).map(p=>p.hero))
     expect('paint diffuse demodulation is linear RGB',vector(r.surf[0].slice(0,3),[.8,.81,.82]),r.surf[0])
+    const shattered = await draw([pose(skin, { partMask: (~(1 << 11)) >>> 0 })], [[17.9,10]])
+    expect('clearing the glass mask hides the driver pane even with the left door attached',
+      shattered.probe[0].hero?.layer === 0 && near(shattered.surf[0][3],.55), shattered.probe[0])
     r = await draw([pose(skin)], [door,outside,[17.9,10],[4.5,13],[6.5,13],[14,13]],{size:[73,61],jitter:[.003,-.006]})
     expect('surfaceAux reactive values at second resolution with jitter',
       [.55,.22,.85,.10,.80,.35].every((v,i)=>near(r.surf[i][3],v)),r.surf.map(p=>p[3]))

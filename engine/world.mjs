@@ -62,7 +62,7 @@ import { directorCityBrief } from './make/director.mjs'
 import { text } from './text.mjs'
 import { reading } from './ground.mjs'
 import { AnchorZoneManager, ballRows, blocksOf, healable, rowsOf as cellRows, worldRows } from './anchor-zones.mjs'
-import { dropped, forget, ground as groundOf, hold, holding as tilesHeld, holds, owned, owning, prepare, shares, unpin } from './page/bay.ts'
+import { dropped, forget, ground as groundOf, preloadGround, hold, holding as tilesHeld, holds, owned, owning, prepare, shares, unpin } from './page/bay.ts'
 
 // ── The ground (#526) ──────────────────────────────────────────────────────
 // A world is the generated town, or San Francisco from the release the server was started with (ground.mjs): then
@@ -1995,7 +1995,7 @@ function handle(said) {
         syncEnv(next)
         if (GROUND) {
           await prepare(next, { roadMarks: GROUND.marks })
-          await Promise.all(owners(Date.now(), next).map((b) => groundOf(next, b[0], b[1], b[2], b[3], 1)))
+          await preloadGround(next, owners(Date.now(), next))
         }
         if (zones) seen = await witnesses(swap)
       } catch (e) {

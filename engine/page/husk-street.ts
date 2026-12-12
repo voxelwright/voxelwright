@@ -1451,6 +1451,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     },
     get lampAt() { return (models.find((m) => m.loaded !== null) ?? models[0])?.lampAt ?? null },
     lampAtFor: (modelName) => byName.get(modelName)?.lampAt ?? null,
+    driverDoorFor(name, size) {
+      const door = byName.get(name)?.loaded?.driverDoor
+      if (!door) return undefined
+      const [x, y, z] = door.hinge
+      return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
+    },
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     unload,
   }

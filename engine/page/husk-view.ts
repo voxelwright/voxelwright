@@ -17,6 +17,7 @@ import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './ma
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
+import type { DriverDoor } from './car-entry.ts'
 import { HUSK_ANIM_DOOR_FL, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
@@ -583,6 +584,53 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   return { level, order, ranges, draws, vertices, indices }
 }
 
+/** Sample just the moving door in the finest available level. Two side-on
+ * rays hit the outer skin and the inside trim, including broad triangles
+ * with no vertices near the hand. Keep only the contacts after upload.
+ * Like the pack, the hinge here is relative to the floor's centre. */
+export function huskDriverDoor(meta: HuskDoorMeta | undefined, plan: ReturnType<typeof huskDrawPlan>,
+  section: (name: string) => Uint8Array): DriverDoor | undefined {
+  if (!meta?.aperture || plan.level > 1) return undefined
+  const [rear, front, bottom, belt, , halfWidth] = meta.aperture
+  const [hx, hy, hz] = meta.hinge
+  const span = front - rear
+  if (!(span > 0 && belt > bottom && halfWidth > 0)) return undefined
+  const contact = (inside: boolean): DriverDoor['outer'] => {
+    const x = front - span * (inside ? 0.56 : 0.91)
+    const y = belt - (belt - bottom) * (inside ? 0.18 : 0.08)
+    let z: number | undefined
+    for (const { part, stem } of plan.ranges) {
+      if (!part.animRanges || part.kind !== (inside ? 'cabin' : 'paint')) continue
+      const vb = section(`${stem}.vertex`), ib = section(`${stem}.index`)
+      const v = new DataView(vb.buffer, vb.byteOffset, vb.byteLength)
+      const ix = new DataView(ib.buffer, ib.byteOffset, ib.byteLength)
+      for (const [, pane, anim, first, count] of part.animRanges) {
+        if (anim !== HUSK_ANIM_DOOR_FL || pane >= 0 || first < 0 || first + count > ix.byteLength / 4) continue
+        for (let i = first; i + 2 < first + count; i += 3) {
+          const a = ix.getUint32(i * 4, true) * VERTEX_FLOATS * 4
+          const b = ix.getUint32(i * 4 + 4, true) * VERTEX_FLOATS * 4
+          const c = ix.getUint32(i * 4 + 8, true) * VERTEX_FLOATS * 4
+          if (Math.max(a, b, c) + 12 > v.byteLength) continue
+          const ax = v.getFloat32(a, true), ay = v.getFloat32(a + 4, true)
+          const bx = v.getFloat32(b, true) - ax, by = v.getFloat32(b + 4, true) - ay
+          const cx = v.getFloat32(c, true) - ax, cy = v.getFloat32(c + 4, true) - ay
+          const det = bx * cy - by * cx
+          if (Math.abs(det) < 1e-7) continue
+          const u = ((x - ax) * cy - (y - ay) * cx) / det
+          const w = (bx * (y - ay) - by * (x - ax)) / det
+          if (u < 0 || w < 0 || u + w > 1) continue
+          const hit = (1 - u - w) * v.getFloat32(a + 8, true) + u * v.getFloat32(b + 8, true) + w * v.getFloat32(c + 8, true)
+          if (z === undefined || (inside ? hit > z : hit < z)) z = hit
+        }
+      }
+    }
+    // Gaps in a reduced panel still have the measured opening and hinge.
+    return [(hx - x) * FINE, ((z ?? (inside ? -halfWidth : hz)) - hz) * FINE, (belt - y) * FINE]
+  }
+  return { hinge: [hx * FINE, hy * FINE, hz * FINE], length: (hx - rear) * FINE, top: belt * FINE,
+    outer: contact(false), inner: contact(true) }
+}
+
 /** Byte budget for one sliced GPU geometry upload step (`Infinity` uploads the whole chunk; finite values align to 4 bytes). */
 export const huskChunkBytes = (byteLength: number, budgetBytes: number): number =>
   Math.min(byteLength, Number.isFinite(budgetBytes) ? Math.max(4, Math.floor(budgetBytes / 4) * 4) : byteLength)
@@ -646,6 +694,7 @@ export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: numb
 export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[]; hasDoorFL?: boolean }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
 export interface HuskLoaded {
+  driverDoor?: DriverDoor
   vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number
   /** Stops uploads still under way (frees their staging textures); `destroy` calls it. */
   cancel?: () => void
@@ -1029,6 +1078,7 @@ export function createHuskGpu(device: GPUDevice) {
         add(vertex, u.v * VERTEX_FLOATS * 4, bytesOf(vd)); add(frame, u.v * 36, bytesOf(fd)); add(index, u.i * 4, bytesOf(id))
       }
       u.bytes = u.chunks.reduce((a, c) => a + c.data.byteLength, 0)
+      if (plan.level === Math.min(...levelNos)) loaded.driverDoor = huskDriverDoor(header.doors?.fl, plan, section)
       u.assembled = true
     }
     // Coarsest level first.

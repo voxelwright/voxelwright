@@ -83,6 +83,12 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   await start(coverage, full, [1])
   await start(coverage, full, [0], true)
   await start(coverage, { byteLength: (128 << 20) + 4 }, [0])
+  // A valid manifest with a corrupt tile resolves ground() to 'failed'.
+  // Preparing a swap must reject it before the server discards the old core.
+  const { exports: next } = await WebAssembly.instantiate(wasm, {})
+  await bay.preloadGround(next, [])
+  await assert.rejects(bay.preloadGround(next, [[2600, 5100, 2620, 5120]]), /terrain preload failed/)
+  bay.dropped(next)
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
 }
 let requests = 0, available = false

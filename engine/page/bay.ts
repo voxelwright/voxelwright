@@ -2394,6 +2394,14 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
   trimCoreTiles(core, mine, level, keep[level], stamp)
   return why
 }
+
+/** A swap needs every owned tile. The normal streaming path can report a
+ * temporary miss as a value, which must abort a replacement core. */
+export async function preloadGround(core: object, boxes: readonly (readonly number[])[]) {
+  const loaded = await Promise.all(boxes.map(([x0, z0, x1, z1]) => ground(core, x0, z0, x1, z1, 1)))
+  const why = loaded.find(reason => reason !== null)
+  if (why) throw new Error('terrain preload ' + why)
+}
 /** Tiles `ground` was given `pins` for are waited on no longer. */
 export const unpin = (pins: object[]) => { for (const t of pins as Held[]) t.waiters = (t.waiters ?? 1) - 1 }
 

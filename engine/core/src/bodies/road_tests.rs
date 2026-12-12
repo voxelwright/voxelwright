@@ -165,7 +165,7 @@ fn reflectors_load_one_side_then_a_cut_removes_support() {
         split = split.max(feet[1].surf - feet[0].surf);
         if records(&bodies.out, LIVE)
             .iter()
-            .any(|r| (r[7] >> 6) & 3 == 3)
+            .any(|r| r[7] & 64 != 0 && f32::from_bits(r[10]) == 1.0)
         {
             pulses += 1;
         }
@@ -274,7 +274,7 @@ fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
         bodies.out.clear();
         bodies.advance(STEP);
         for r in records(&bodies.out, LIVE) {
-            level = level.max((r[7] >> 6) & 3);
+            level = level.max((f32::from_bits(r[10]) * 3.0).round() as u32);
         }
     }
     assert_eq!(level, 1);

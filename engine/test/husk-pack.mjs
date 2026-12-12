@@ -20,7 +20,7 @@ import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, hu
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
-import { huskDrawPlan } from '../page/husk-view.ts'
+import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
@@ -838,7 +838,7 @@ const faceSet = (index) => {
   // Cabin mm coordinates: bigCar's outside runs x [-2.3, 2.3] (4600 mm), y [0, 1.38] (1380 mm from shell min), z [-0.92, 0.92].
   // Note: left side mask glass runs across x ~[-0.5, 0.5], so setting rear=-350..front=750 splits front door glass from rear-left glass!
   const entryMm = {
-    rear: -350, front: 750, bottom: 180, belt: 880, top: 1320, halfWidth: 860,
+    rear: -350, front: 750, bottom: 180, belt: 720, top: 1320, halfWidth: 860,
     left: [staticTris, leftTris], right: [staticTris + leftTris, rightTris],
   }
   nodes[1] = { ...concatMesh([cabinStatic, cardL, cardR]), extras: { entry: entryMm } }
@@ -862,6 +862,21 @@ const faceSet = (index) => {
   assert.ok(Math.abs(hinge[1] - 0.5 * (expectedBottom + expectedTop)) < 0.05, 'hinge y centred vertically in aperture')
   assert.ok(hinge[2] <= -entryMm.halfWidth / 25 + 1e-2, `hinge z (${hinge[2]}) sits on outer left door skin`)
 
+  // The animation uses the same door hinge and two distinct surfaces.
+  // The inner card of this fixture is a vertical plane at z = -820 mm.
+  const entrySections = readContainer(packBytes.buffer, HUSK_MAGIC)
+  const grips = huskDriverDoor(pack.header.doors.fl, huskDrawPlan(pack.header), entrySections.section)
+  assert.deepEqual(grips.hinge, hinge.map(v => v / 4))
+  assert.ok(Math.abs(grips.length - 11) < 0.01)
+  assert.ok(Math.abs(grips.hinge[2] + grips.inner[1] + 8.2) < 0.01, 'inner palm hits the fitted door trim')
+  // The 720 mm belt puts the ray below the glass. Intersect bigCar's
+  // ellipsoid independently so a fallback to hinge depth fails the test.
+  const xMm = entryMm.front - 0.91 * (entryMm.front - entryMm.rear)
+  const yMm = entryMm.belt - 0.08 * (entryMm.belt - entryMm.bottom)
+  const outsideZ = -9.2 * Math.sqrt(1 - (xMm / 2300) ** 2 - ((yMm - 500) / 500) ** 2)
+  assert.ok(Math.abs(grips.hinge[2] - outsideZ) > 0.4)
+  assert.ok(Math.abs(grips.hinge[2] + grips.outer[1] - outsideZ) < 0.05, 'outer palm hits the ellipsoid within 5 mm')
+  assert.ok(grips.outer[0] > grips.inner[0], 'outside reach is closer to the rear seam')
   // The near levels use an exact cut. Shadow levels use the transferred labels.
   const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
   const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
@@ -920,6 +935,11 @@ const faceSet = (index) => {
   // Phone pack (L1..L4) keeps header.doors and L1 animRanges.
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phoneDoorPack = decodeHuskPack(phoneBytes)
+  const phoneGrips = huskDriverDoor(phoneDoorPack.header.doors.fl, huskDrawPlan(phoneDoorPack.header, 1),
+    readContainer(phoneBytes, HUSK_MAGIC).section)
+  assert.deepEqual(phoneGrips.hinge, grips.hinge)
+  assert.ok(Math.abs(phoneGrips.hinge[2] + phoneGrips.inner[1] + 8.2) < 0.01, 'phone palm hits the same inner trim')
+  assert.ok(Math.abs(phoneGrips.hinge[2] + phoneGrips.outer[1] - outsideZ) < 0.05, 'phone palm hits the ellipsoid within 5 mm')
   const scratch = mkdtempSync(join(tmpdir(), 'factory-library-'))
   try {
     const dir = join(scratch, 'tourer'), lib = join(scratch, 'cars')
