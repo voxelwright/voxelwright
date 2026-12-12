@@ -1,8 +1,12 @@
 // Synthetic watcher snapshots exercise the judge. Only shop-drive.mjs runs the actual comparison.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { judge, route, summarize } from './shop-drive.mjs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { judge, publish, route, summarize } from './shop-drive.mjs'
 
+const release = 'a'.repeat(64)
 const point = m => ({ x: route.x + route.ux * m, z: route.z + route.uz * m })
 const catalog = new Map([['a', { ...point(60), c: 'coffee' }], ['b', { ...point(75), c: 'florist' }]])
 function capture(enabled, eviction = -56) {
@@ -40,14 +44,14 @@ function capture(enabled, eviction = -56) {
       stats: { enabled, frame: i + 1, timeMs: at - 10, gapMs: 50, visible, active, queued, events,
         bays: active.length, rooms: 0, loads, upgrades: 0, unloads, edits: loads, editBytes: loads * 200 } })
   }
-  return { enabled, seed: route.seed, commit: '123456789abc', errors: [], peers: [], worstSamplerMs: 1, error: null, frames,
+  return { enabled, seed: route.seed, commit: '123456789abc', sfRelease: release, errors: [], peers: [], worstSamplerMs: 1, error: null, frames,
     device: { vendor: 'test', architecture: 'test', width: 1920, height: 1080, dpr: 1, tier: 'desktop', preset: 'med', target: 60 } }
 }
 const pair = () => [capture(false), capture(true)]
 
 test('two real edits, concurrent visible bays and evictions, with a matched control', () => {
   const runs = pair()
-  assert.deepEqual(judge(runs, catalog), [])
+  assert.deepEqual(judge(runs, catalog, release), [])
   const { summary } = runs[1]
   assert.equal(summary.peakBays, 2)
   assert.equal(summary.peakQueued, 1)
@@ -61,16 +65,16 @@ test('a manager tick can repeat without double-counting a load or hiding a watch
   const runs = pair(), frames = runs[1].frames
   frames.splice(41, 0, { ...frames[40], shells: [] })
   for (const f of frames.slice(41)) { f.at += 150; f.drawn++ }
-  assert.deepEqual(judge(runs, catalog), [])
+  assert.deepEqual(judge(runs, catalog, release), [])
   for (const f of frames.slice(41)) f.at++
-  assert.deepEqual(judge(runs, catalog), ['on: 1 watcher gaps over 150 ms'])
+  assert.deepEqual(judge(runs, catalog, release), ['on: 1 watcher gaps over 150 ms'])
   const summary = summarize(frames)
   assert.equal(summary.actions.load, 2)
   assert.deepEqual(summary.stalls, [{ at: frames[41].at, gapMs: 151, drawn: frames[41].drawn }])
 })
 
 test('two bays together for one tick do not count if they vanish before passing', () => {
-  assert.match(judge([capture(false), capture(true, 24.5)], catalog).join(' '), /two visible/)
+  assert.match(judge([capture(false), capture(true, 24.5)], catalog, release).join(' '), /two visible/)
 })
 
 test('a recessed fitted door and a changing automatic render scale are valid', () => {
@@ -83,7 +87,7 @@ test('a recessed fitted door and a changing automatic render scale are valid', (
   const { box } = frames[40].shells[0]
   box[0] += 80
   box[3] += 80
-  assert.deepEqual(judge(runs, catalog), [])
+  assert.deepEqual(judge(runs, catalog, release), [])
 })
 
 for (const [name, change, why] of [
@@ -111,6 +115,9 @@ for (const [name, change, why] of [
   ['camera stayed at start', off => { for (const f of off.frames) f.eyeX = route.x }, /camera/],
   ['teleport', off => { Object.assign(off.frames[31], point(21)) }, /jumped/],
   ['skipped watcher', off => { off.frames.splice(15, 1) }, /watcher/],
+  ['other SF data with the same code', off => { off.sfRelease = 'b'.repeat(64) }, /release/],
+  ['both sessions newer than the report', (off, on) => { off.sfRelease = on.sfRelease = 'b'.repeat(64) }, /release/],
+  ['missing SF pin', (_, on) => { delete on.sfRelease }, /release/],
   ['different seed', off => { off.seed++ }, /seed/],
   ['preset changed mid-drive', (_, on) => { on.frames[30].preset = 'min' }, /preset/],
   ['pinned resolution', (_, on) => { on.frames[30].pinned = true }, /scale/],
@@ -127,6 +134,17 @@ for (const [name, change, why] of [
   test('rejects ' + name, () => {
     const runs = pair()
     change(...runs)
-    assert.match(judge(runs, catalog).join(' '), why)
+    assert.match(judge(runs, catalog, release).join(' '), why)
   })
 }
+
+test('publishes complete evidence once and preserves it on collision or serialization failure', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'shop-drive-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'result.json')
+  publish(file, { seed: 1 })
+  assert.throws(() => publish(file, { seed: 2 }), { code: 'EEXIST' })
+  assert.throws(() => publish(join(dir, 'broken.json'), { bad: 1n }), TypeError)
+  assert.deepEqual(readdirSync(dir), ['result.json'])
+  assert.deepEqual(JSON.parse(readFileSync(file)), { seed: 1 })
+})

@@ -1,9 +1,10 @@
 // #1443. One continuous drive in each of two fresh desktop sessions, on the same built SF.
-// node engine/test/shop-drive.mjs --dist <build> --json /tmp/drive.json
+// node engine/test/shop-drive.mjs --dist <build> [--json <new-file>]
 // For smoothness run the unmodified play-gate separately. This route checks shop coverage and stalls.
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { plain } from '../player/serve.mjs'
 import { storefrontId } from '../page/storefront-layout.ts'
@@ -84,14 +85,14 @@ async function drive({ x, z, ux, uz, length, seed }) {
         e.input.hold('KeyA', turn < 0)
         e.input.hold('KeyD', turn > 0)
         e.input.hold('KeyW', kmh < 40)
-        worstSamplerMs = Math.max(worstSamplerMs, performance.now() - at)
       } catch (err) { resolve(String(err)) }
+      finally { worstSamplerMs = Math.max(worstSamplerMs, performance.now() - at) }
     })
   })
   stop()
   clearTimeout(timeout)
   for (const key of ['KeyA', 'KeyD', 'KeyW']) e.input.hold(key, false)
-  return { frames, device, error, worstSamplerMs, commit: realm.commit, seed }
+  return { frames, device, error, worstSamplerMs, commit: realm.commit, sfRelease: realm.pinned?.release, seed }
 }
 
 async function capture(site, enabled) {
@@ -134,17 +135,30 @@ async function capture(site, enabled) {
   } finally { await browser.close() }
 }
 
+// Publish a finished file without replacing another run, even if two callers named the same path.
+export function publish(path, report) {
+  mkdirSync(dirname(path), { recursive: true })
+  const dir = mkdtempSync(join(dirname(path), '.shop-drive-'))
+  try {
+    const staged = join(dir, 'report.json')
+    writeFileSync(staged, JSON.stringify(report), { mode: 0o600 })
+    linkSync(staged, path)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
 async function main() {
   const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST ?? join(here, 'dist-sf')))
-  const json = resolve(arg('json', '/tmp/shop-drive.json'))
-  const { shops } = JSON.parse(readFileSync(join(dist, 'bay/places.json')))
-  const catalog = new Map(shops.map(s => [storefrontId(s), s]))
-  const { release: sfRelease } = JSON.parse(readFileSync(join(dist, 'sf/current.json')))
+  const json = resolve(arg('json') ?? join(mkdtempSync(join(tmpdir(), 'shop-drive-')), 'report.json'))
   const site = await plain(dist)
-  const report = { sfRelease, route, runs: [], failures: [] }
+  const report = { route, runs: [], failures: [] }
   let release
   try {
     release = await quiet()
+    // Read after waiting for the GPU. Each browser uses the pin in its own realm record.
+    report.sfRelease = JSON.parse(readFileSync(join(dist, 'sf/current.json'))).release
+    const places = join(dist, 'bay/places.json')
+    const bytes = readFileSync(places)
+    const catalog = new Map(JSON.parse(bytes).shops.map(s => [storefrontId(s), s]))
     for (const enabled of [false, true]) {
       assertTurn()
       const peers = () => holders().filter(h => h.pid !== process.pid).map(h => h.pid)
@@ -157,15 +171,15 @@ async function main() {
       console.log({ enabled, device: run.device, commit: run.commit, error: run.error, errors: run.errors.slice(0, 3),
         frames: run.frames.length, start: [first?.x, first?.z], end: [last?.x, last?.z], worstSamplerMs: run.worstSamplerMs })
     }
-    report.failures = judge(report.runs, catalog)
+    report.failures = judge(report.runs, catalog, report.sfRelease)
+    if (!bytes.equals(readFileSync(places))) report.failures.push('Shop catalog changed during capture')
     for (const run of report.runs) console.log('shopWindows=' + Number(run.enabled), run.summary)
     if (!report.failures.length) console.log('shop-drive: matched coverage, no stalls')
   } catch (err) { report.failures.push(String(err)) }
   finally {
     release?.()
     site.stop()
-    mkdirSync(dirname(json), { recursive: true })
-    writeFileSync(json, JSON.stringify(report))
+    publish(json, report)
   }
   console.log('Saved', json)
   if (report.failures.length) {
@@ -333,10 +347,11 @@ function checkRun(run, enabled, catalog) {
   return enabled ? passed : candidates
 }
 
-export function judge(runs, catalog) {
+export function judge(runs, catalog, sfRelease) {
   const failures = []
   if (runs.length !== 2) return ['Expected one off and one on drive']
   const [off, on] = runs
+  if (!/^[0-9a-f]{64}$/.test(sfRelease) || runs.some(run => run.sfRelease !== sfRelease)) failures.push('Missing or mismatched SF release')
   if (off.commit !== on.commit || !isDeepStrictEqual(off.device, on.device)) failures.push('Mismatched build or desktop settings')
   const coverage = runs.map((run, i) => {
     const label = i ? 'on' : 'off'
