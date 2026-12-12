@@ -6199,8 +6199,7 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
   // Pre-compile scene-lighting pipeline variants sequentially (max 1 in-flight, paced across rAF + delay in browsers)
   // instead of dumping 24 `createRenderPipelineAsync` calls into `Promise.all`, which starved WebKit's serial Metal
   // work queue for 7-8 seconds on iPhone when the first hero car loaded (#903).
-  // Core Early-Z solid beauty + glass + aux variants compile first; secondary carved/cap/detailAtlas/mirrored variants
-  // finish pacing in the background.
+  // A skin can be damaged as soon as it arrives. Its first frame needs both intact and clipped glass (#1457).
   const inBrowser = typeof requestAnimationFrame === 'function'
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
   const isWebKitBrowser = inBrowser && (/AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua))
@@ -6224,31 +6223,41 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
       // Ignore prewarm failures; synchronous fallback in `pipe()` handles unsupported/mocked variants.
     }
   }
+  // Street cars can draw with or without a velocity attachment while temporal rendering starts or changes.
+  // A miss in pipe() can hold the GPU process for seconds even when the call returns immediately (#1457).
+  const streetVariants = (kind: 'colour' | 'colourVel', format: GPUTextureFormat): readonly Variant[] => [
+    [kind, format, false, false, 0, false, false, true, 'back'],
+    [kind, format, false, false, 0, false, false, true, 'none'],
+    [kind, format, false, false, 0, false], // mixed single-sided and liner triangles, or a clipped body
+    // Both sides of a pane take a multiply and an add. Intact panes use hardware culling, clipped ones PANE_SIDE.
+    [kind, format, false, false, 0, false, false, true, 'front', 1],
+    [kind, format, false, false, 0, false, false, true, 'front', 2],
+    [kind, format, false, false, 0, false, false, true, 'back', 1],
+    [kind, format, false, false, 0, false, false, true, 'back', 2],
+    [kind, format, false, false, 1, false, false, false, 'none', 1],
+    [kind, format, false, false, 1, false, false, false, 'none', 2],
+    [kind, format, false, false, 2, false, false, false, 'none', 1],
+    [kind, format, false, false, 2, false, false, false, 'none', 2],
+  ]
   const coreVariants: readonly Variant[] = warmFormat
     ? [
-        // Early-Z intact/crumpled pipelines (zero discard) compile first (#1141).
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'back'],
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'none'],
+        ...streetVariants('colour', warmFormat),
+        ...streetVariants('colourVel', warmFormat),
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, false, true, 'none'],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'back'],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'none'],
-        // A street's far LOD1 cars drawn whole in one Early-Z call (#957, #1141).
-        ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
-        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
-        ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
-        // Side-0 carved/mixed-range variants needed immediately when an intact mesh mixes single-sided and liner triangles.
-        ['colourVel', warmFormat, false, false, 0, false],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, false],
-        // Blended see-through glass: far panes (front faces culled) then near ones, each a multiply and an add (#1155).
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'front', 1],
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'front', 2],
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'back', 1],
-        ['colourVel', warmFormat, false, false, 0, false, false, true, 'back', 2],
+        // A cut through the body can expose a cross-section on the first damaged frame.
+        ['colourVel', warmFormat, false, true, 0, false],
+        ['colour', warmFormat, false, true, 0, false],
+        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
       ]
     : []
   const secondaryVariants: readonly Variant[] = warmFormat
     ? [
+        // Far cars already have range draws while mergedPipe waits for the one-draw version (#957).
+        ['colour', warmFormat, false, false, 0, false, true, true, 'back'],
+        ['aux', VIS_NORMAL_FORMAT, false, false, 0, false, true, true, 'back'],
+        ['colourVel', warmFormat, false, false, 0, false, true, true, 'back'],
         ['colourVel', warmFormat, false, false, 0, true, true, true, 'back'],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true, true, 'back'],
         ['colour', warmFormat, false, false, 0, true, true, true, 'back'],
@@ -6259,15 +6268,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colourVel', warmFormat, false, false, 0, true, true],
         ['aux', VIS_NORMAL_FORMAT, false, false, 0, true, true],
         ['colour', warmFormat, false, false, 0, true, true],
-        ['colourVel', warmFormat, false, false, 1, false, false, false, 'none', 1],
-        ['colourVel', warmFormat, false, false, 1, false, false, false, 'none', 2],
-        ['colourVel', warmFormat, false, false, 2, false, false, false, 'none', 1],
-        ['colourVel', warmFormat, false, false, 2, false, false, false, 'none', 2],
-        ['colour', warmFormat, false, false, 0, false],
-        ['colour', warmFormat, false, false, 1, false, false, false, 'none', 1],
-        ['colour', warmFormat, false, false, 1, false, false, false, 'none', 2],
-        ['colour', warmFormat, false, false, 2, false, false, false, 'none', 1],
-        ['colour', warmFormat, false, false, 2, false, false, false, 'none', 2],
         ['colourVel', warmFormat, false, false, 0, true, false, true, 'back'],
         ['colourVel', warmFormat, false, false, 0, true, false, true, 'none'],
         ['colourVel', warmFormat, false, false, 0, true],
@@ -6281,9 +6281,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colour', warmFormat, false, false, 1, true, false, false, 'none', 2],
         ['colour', warmFormat, false, false, 2, true, false, false, 'none', 1],
         ['colour', warmFormat, false, false, 2, true, false, false, 'none', 2],
-        ['colourVel', warmFormat, false, true, 0, false],
-        ['colour', warmFormat, false, true, 0, false],
-        ['aux', VIS_NORMAL_FORMAT, false, true, 0, false],
         ['colour', warmFormat, true, false, 0, false],
         ['colour', warmFormat, true, false, 1, false, false, false, 'none', 1],
         ['colour', warmFormat, true, false, 1, false, false, false, 'none', 2],
@@ -6295,10 +6292,6 @@ export async function createHeroRenderer(device: GPUDevice, get: HeroGet = fetch
         ['colour', warmFormat, true, false, 2, true, false, false, 'none', 1],
         ['colour', warmFormat, true, false, 2, true, false, false, 'none', 2],
         ['colour', warmFormat, true, true, 0, false],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'front', 1],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'front', 2],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'back', 1],
-        ['colour', warmFormat, false, false, 0, false, false, true, 'back', 2],
         // The podium reflection's mirrored glass.
         ['colour', warmFormat, true, false, 0, false, false, true, 'front', 1],
         ['colour', warmFormat, true, false, 0, false, false, true, 'front', 2],

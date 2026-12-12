@@ -709,7 +709,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
     limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
-    loadHeroRenderer: () => pipelines.loadHeroRenderer(), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
+    loadHeroRenderer: pipelines.loadHeroRenderer, askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
     nearPicture: pipelines.nearPicture, afterNearPaint: pipelines.afterNearPaint, afterDissolve: pipelines.afterDissolve,
