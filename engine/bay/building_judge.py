@@ -24,6 +24,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -241,20 +242,37 @@ def stage_renderer_assets(dist):
         shutil.copyfile(ENGINE / path, dest)
 
 
-def snapshot(code, dist, pointer):
+def snapshot(code, dist, pointer, *, revision=None):
     # Match sf-overlay.mjs and run both Node readers from this private copy.
-    # Live source edits or a rebuild of core.wasm cannot split a checkpoint.
-    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ENGINE, text=True).strip()
-    for folder in ("page", "kit/src", "make", "probe", "blocks"):
-        for src in (ENGINE / folder).rglob("*"):
-            if src.is_file() and src.suffix in (".ts", ".mjs", ".js", ".json", ".wasm"):
-                dst = code / src.relative_to(ENGINE)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
-    for path in ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
-                 "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
-        (code / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ENGINE / path, code / path)
+    roots = ("page", "kit/src", "make", "probe", "blocks")
+    files = ("package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+             "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs")
+    extensions = (".ts", ".mjs", ".js", ".json", ".wasm")
+    if revision is None:
+        # Ordinary judge runs can measure work in progress.
+        commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ENGINE, text=True).strip()
+        for folder in roots:
+            for src in (ENGINE / folder).rglob("*"):
+                if src.is_file() and src.suffix in extensions:
+                    dst = code / src.relative_to(ENGINE)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dst)
+        for path in files:
+            (code / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ENGINE / path, code / path)
+    else:
+        # A clean checkpoint must survive edits between preflight and the copy.
+        # Read tracked sources from the study commit and the compiled core from its build.
+        commit = revision
+        args = ["git", "archive", "--format=tar", commit, "--", *roots, *files]
+        with subprocess.Popen(args, cwd=ENGINE, stdout=subprocess.PIPE) as git:
+            with tarfile.open(fileobj=git.stdout, mode="r|") as archive:
+                for entry in archive:
+                    if entry.isfile() and Path(entry.name).suffix in extensions:
+                        archive.extract(entry, code, filter="data")
+        if git.returncode:
+            raise subprocess.CalledProcessError(git.returncode, args)
+        shutil.copyfile(dist / "page/core.wasm", code / "page/core.wasm")
     for dep in ("playwright", "playwright-core"):
         shutil.copytree(ENGINE / "node_modules" / dep, code / "node_modules" / dep)
     return dict(commit=commit, snapshot=source_digest(code, dist), release=pointer["release"])
@@ -366,8 +384,8 @@ def checkpoint(study, pose_file, out):
     controls = ["A", "A-rain", "B", "B-rain", "columbus-road"]
     with staging_directory(out) as tmp:
         code = tmp / "engine"
-        original = snapshot(code, sides["before"], pointers["before"])
-        if not identity["commit"].startswith(original["commit"]) or digest(code / "page/core.wasm") != core:
+        original = snapshot(code, sides["before"], pointers["before"], revision=identity["commit"])
+        if digest(code / "page/core.wasm") != core:
             raise ValueError("Renderer changed during capture setup")
         candidate = dict(original, snapshot=source_digest(code, sides["after"]), release=pins["after"])
         for side, dist in sides.items():

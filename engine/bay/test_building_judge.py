@@ -28,13 +28,25 @@ class PairedCapture(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.study, self.out, self.poses = root/"study", root/"frames", root/"poses.json"
         save(self.poses, {"A": {"street": [1, 2, 3, 90, 0]}, "B": {"street": [4, 5, 6, 8, 0]}})
-        engine = root/"repo/engine"
+        engine = self.engine = root/"repo/engine"
         self.enterContext(patch("building_judge.ENGINE", engine))
-        (engine/"page").mkdir(parents=True)
+        for path in ("page/style.ts", "kit/src/index.ts", "make/maker.mjs", "blocks/renderer.ts", "probe/index.ts",
+                     "package.json", "bay/building_faces.mjs", "player/serve.mjs", "test/style-c-anchors.mjs",
+                     "test/kit.mjs", "test/sf-overlay.mjs", "test/sf-towers.mjs"):
+            (engine/path).parent.mkdir(parents=True, exist_ok=True)
+            (engine/path).write_text("committed")
+        for dep in ("playwright", "playwright-core"):
+            (engine/"node_modules"/dep).mkdir(parents=True)
+        git = ["git", "-C", engine.parent, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+               "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "engine"], check=True)
+        subprocess.run([*git, "commit", "-qm", "fixture"], check=True)
+        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
         (engine/"sf/pilot").mkdir(parents=True)
         core = engine/"page/core.wasm"
         core.write_bytes(b"core")
-        identity = dict(commit="a"*40, dirty=False, coreSha256=digest(core))
+        identity = dict(commit=commit, dirty=False, coreSha256=digest(core))
         self.enterContext(patch("north_beach.checkpoint_source", return_value=identity))
         inventory = self.study/"square/after-frontages.json"
         inventory.parent.mkdir(parents=True)
@@ -45,6 +57,8 @@ class PairedCapture(unittest.TestCase):
         for side, folder in (("before", "baseline"), ("after", "dist")):
             sf = self.study/folder/"sf"
             sf.mkdir(parents=True)
+            (sf.parent/"page").mkdir()
+            shutil.copyfile(core, sf.parent/"page/core.wasm")
             manifest = sf/"manifest.json"
             save(manifest, {"side": side})
             pin = pins[side] = digest(manifest)
@@ -55,11 +69,6 @@ class PairedCapture(unittest.TestCase):
         shutil.copyfile(self.study/"baseline/sf/current.json", engine/"sf/pilot/current.json")
         save(self.study/"comparison.json", dict(**pins, study=report))
 
-        def overlay(code, dist, pointer):
-            shutil.copytree(engine/"page", code/"page")
-            return dict(commit="aaaaaaa", snapshot=source_digest(code, dist), release=pointer["release"])
-
-        self.enterContext(patch("building_judge.snapshot", overlay))
         self.run_session = self.enterContext(patch("building_judge.run_session", side_effect=self.frames))
         self.png = root/"sample.png"
         Image.new("RGB", (1920, 1080)).save(self.png)
@@ -87,6 +96,27 @@ class PairedCapture(unittest.TestCase):
         self.assertEqual(set(result["after"]["frames"]), controls | set(ANCHORS) |
                          {"columbus-rain", "homes-rain", "hill-day-car-rain"})
         self.assertNotEqual(result["before"]["snapshot"], result["after"]["snapshot"])
+
+    def test_edit_between_preflight_and_copy_cannot_enter_clean_frames(self):
+        def edited(out):
+            (self.engine/"page/style.ts").write_text("late edit")
+            (self.engine/"page/extra.js").write_text("untracked")
+            (self.engine/"page/core.wasm").write_bytes(b"late rebuild")
+            return staging_directory(out)
+
+        seen = []
+
+        def inspect(args):
+            code = args[args.index("--code")+1]
+            self.assertEqual((code/"page/core.wasm").read_bytes(), b"core")
+            seen.append(((code/"page/style.ts").read_text(), (code/"page/extra.js").exists()))
+            self.frames(args)
+
+        self.run_session.side_effect = inspect
+        with patch("building_judge.staging_directory", edited):
+            checkpoint(self.study, self.poses, self.out)
+        self.assertFalse(json.loads((self.out/"checkpoint.json").read_text())["dirty"])
+        self.assertEqual(seen, [("committed", False)] * 2)
 
     def test_runner_rejects_shared_or_default_output_before_serving(self):
         self.out.mkdir()

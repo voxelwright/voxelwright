@@ -90,14 +90,16 @@ node engine/sf/build.mjs --fast --no-bundle --fresh-out --out "$out/build"
 
 `baseline` keeps the published tiles. `dist` has all the automatic refits with manual observations disabled. Both use the same core. Shared tiles receive one set of final vertex indices, paint offsets and frontage records. Use the single-square `segments` comparison above to isolate a tenant change.
 
-For the private review, set `poses` to a JSON file outside both served folders. Give it two keys, `A` and `B`, each with one `street` array holding x, eye height and z in metres followed by yaw and pitch in degrees. Include the squares for both poses in the build above.
+For the private review, set `poses` to a JSON file outside both served folders. Give it two keys, `A` and `B`, each with one `street` array holding world x, y and z in metres followed by yaw and pitch in degrees. The second value is the eye's absolute world elevation. For an eye 1.7 m above a street at 30 m, use 31.7. Include the squares for both poses in the build above.
 
 ```sh
 ENGINE_TURNS=1 "$bay/venv/bin/python" engine/bay/building_judge.py \
   --checkpoint "$out/study" "$poses" --out "$out/frames"
 ```
 
-The judge checks the revision, core, release pins and inventory hashes, freezes one renderer and checks the served bytes again after each session. It creates a fresh output directory with `before` and `after` subdirectories. The five published controls cover the two private streets by day and wet night and the Columbus road view. The candidate adds the anchors in both lights. Grant day and rain already share a pose, giving thirteen candidate frames. The judge passes `--shop-windows` only for the candidate and checks the live switch on every frame.
+The judge checks the revision, core, release pins and inventory hashes. It takes the renderer sources directly from the study's Git commit and the compiled core from the verified build. Both sessions use this renderer. The judge rechecks the served bytes after each session.
+
+The judge creates a fresh output directory with `before` and `after` subdirectories. The five published controls cover the two private streets by day and wet night and the Columbus road view. The candidate adds the anchors in both lights. Grant day and rain already share a pose, giving thirteen candidate frames. The judge passes `--shop-windows` only for the candidate and checks the live switch on every frame.
 
 Only `$out/frames/checkpoint.json` records a complete pair with verified frame hashes. Direct runner output and interrupted runs lack this file. Choose a new destination after interruption. Nothing updates the published city.
 
