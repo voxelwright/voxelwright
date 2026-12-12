@@ -86,8 +86,12 @@ function steering(parts, x, y, z, face, radius) {
     parts.push(box([x - 0.017, y - 0.01, z + s * radius * 0.62], [0.006, 0.009, radius * 0.58], 'metal', { steps: 1 }))
   }
   parts.push(box([x - radius * 0.22, y - radius * 0.55, z], [0.024, radius, 0.042], 'metal', { tilt: -tilt, steps: 1 }))
-  parts.push(loft([x, y, z], [0.076, 0.115, 0.152], 'hub', 0.034, { axis: 0, lean: -0.4 }))
-  parts.push(loft([x - 0.041, y, z], [0.009, 0.027, 0.038], 'metal', 0.01, { axis: 0, bevel: false }))
+  // The first duplicated cap faces the driver. Project in the tilted face's plane
+  // with +z to the driver's right. A plain hub needs no separate cover or decal.
+  const hub = loft([x, y, z], [0.076, 0.115, 0.152], 'hub', 0.034, { axis: 0, lean: -0.4 })
+  hub.badgeUV = hub.P.map(([, py, pz], i) => i >= hub.P.length - 16 && i < hub.P.length - 8
+    ? [0.5 + (pz - z) / 0.132, 0.5 - (py - y) * Math.hypot(1, 0.4) / 0.132] : null)
+  parts.push(hub)
 }
 
 function chair(parts, x, y, z, w, height, floor) {

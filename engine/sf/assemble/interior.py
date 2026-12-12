@@ -1,6 +1,6 @@
 # The cabin behind an uncut car's glass (#1214): a parametric interior fitted to the body's own glass, written into the
 # car as a `cabin` node, so the game can draw the mask glass see-through without showing a hollow shell.
-#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json>
+#   python -I interior.py <car-masked.glb> <wheels.json> <length mm> <out car-cabin.glb> <out interior.json> [--badge <brand id | picture>]
 #
 # The glass is the mask map's R channel (lampmask.py) on the outside's UVs: a triangle is glass when R is over half at
 # its middle (as sf/husk-bindings.mjs `maskGlass`). From the glass alone it reads the cabin: the windshield (glass facing
@@ -141,8 +141,12 @@ def layout(m, floor_lo, roof_at):
                            bottom=(floor + 73) / 1000)
     kit = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'furnish.mjs')
     result = json.loads(subprocess.check_output([os.environ.get('VW_NODE', 'node'), kit], input=json.dumps(spec).encode()))
-    parts = [(np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side))
-             for v, t, slot, side in result.pop('parts')]
+    parts = []
+    for v, t, slot, side, badge_uv in result.pop('parts'):
+        if badge_uv:
+            start = sum(len(p[0]) for p in parts)
+            result['hub_uv'] = [(start + i, uv) for i, uv in enumerate(badge_uv) if uv]
+        parts.append((np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side)))
     entry = result['entry']
     entry['top'] = m['side_top_y']
     result.update(rear_headroom_mm=round(room, 1), floor_y=floor, cushion_y=cushion, hip_x=hip, seat_z=offset,
@@ -261,7 +265,7 @@ def floor_of(scene, m):
     return float(m['belt_y'] - np.median(t) + CLEAR) if len(t) else 0.0
 
 
-def build(pos, tri, uv, mask, length_mm, sx):
+def build(pos, tri, uv, mask, length_mm, sx, branded=False):
     """The cabin mesh in the GLB's units: (positions, normals, uvs, u32 indices, report)."""
     F = Frame(pos, length_mm, sx)
     P = F.to(pos)
@@ -302,7 +306,18 @@ def build(pos, tri, uv, mask, length_mm, sx):
     a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
     n = np.cross(b - a, c - a); n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     Nf = np.repeat(n, 3, 0)
-    U = np.stack([(Sf % 4 + 0.5) / 4, (Sf // 4 + 0.5) / 4], 1)
+    # Keep the original 4x4 swatches in the left square. A branded car uses
+    # the right square for the hub face, with padding for minification.
+    def swatch(slot):
+        return [(slot % 4 + 0.5) / (8 if branded else 4), (slot // 4 + 0.5) / 4]
+    U = np.stack(swatch(Sf), 1)
+    lay['upholstery'] = [swatch(slot) for slot in lay['upholstery']]
+    hub = lay.pop('hub_uv')
+    if branded:
+        for i, (u, v) in hub:
+            U[T.ravel() == i] = [(1 + u) / 2, v]
+        if np.count_nonzero(U[:, 0] > .5) != 18:
+            raise SystemExit('interior: the steering wheel badge face was clipped')
     Tf = np.arange(len(Vf), dtype=np.uint32).reshape(-1, 3)
     # Back to the GLB's frame; a turn by sx about y keeps handedness, so winding holds.
     Pg = F.back(Vf); Ng = Nf.copy(); Ng[:, 0] *= sx; Ng[:, 2] *= sx
@@ -311,13 +326,29 @@ def build(pos, tri, uv, mask, length_mm, sx):
     return Pg.astype(np.float32), Ng.astype(np.float32), U.astype(np.float32), Tf, rep
 
 
-def palette_png(palette):
+def palette_png(rep, emblem=None):
     im = np.zeros((4, 4, 3), np.uint8)
-    for i, colour in enumerate(palette): im[i // 4, i % 4] = colour
-    b = io.BytesIO(); Image.fromarray(im).resize((16, 16), Image.NEAREST).save(b, 'PNG'); return b.getvalue()
+    for i, colour in enumerate(rep["palette"]): im[i // 4, i % 4] = colour
+    side = 128 if emblem else 16
+    atlas = Image.fromarray(im).resize((side, side), Image.NEAREST)
+    if emblem:
+        import badge
+        alpha, colour, _ = badge.load_icon(badge.resolve_badge(emblem))
+        if alpha is None: raise SystemExit(f'interior: {colour}')
+        # Keep the brand's enamel colours. Lift neutral ink to satin silver so
+        # even a dark monochrome mark reads against the matte horn pad.
+        ink = np.where((np.ptp(colour, axis=2) < .045)[..., None], np.maximum(colour, .55), colour)
+        pad = np.asarray(rep['hubColour'], float) / 255
+        face = badge.srgb(ink * alpha[..., None] + badge.lin(pad) * (1 - alpha[..., None]))
+        mark = Image.fromarray(np.rint(face * 255).astype(np.uint8)).resize((60, 60), Image.LANCZOS)
+        texture = Image.new('RGB', (side * 2, side), tuple(rep['hubColour']))
+        texture.paste(atlas)
+        texture.paste(mark, (side + (side - mark.width) // 2, (side - mark.height) // 2))
+        atlas = texture
+    b = io.BytesIO(); atlas.save(b, 'PNG'); return b.getvalue()
 
 
-def add_cabin(J, B, P, N, U, T, rep):
+def add_cabin(J, B, P, N, U, T, rep, emblem=None):
     """Append a `cabin` node (one primitive, palette texture, rough, no coat) to the GLB's JSON; returns the new bytes."""
     J = json.loads(json.dumps(J))
     if any(n.get('name') == 'cabin' for n in J['nodes']): raise SystemExit('interior: the car already has a cabin node')
@@ -331,25 +362,29 @@ def add_cabin(J, B, P, N, U, T, rep):
         J['accessors'].append(a); return len(J['accessors']) - 1
     ap = acc(P, 5126, 'VEC3', 34962, True); an = acc(N, 5126, 'VEC3', 34962); au = acc(U, 5126, 'VEC2', 34962)
     ai = acc(T.reshape(-1), 5125, 'SCALAR', 34963)
-    J.setdefault('images', []).append({'bufferView': view(palette_png(rep['palette'])), 'mimeType': 'image/png', 'name': 'cabin_palette'})
+    J.setdefault('images', []).append({'bufferView': view(palette_png(rep, emblem)), 'mimeType': 'image/png', 'name': 'cabin_palette'})
     J.setdefault('samplers', []).append({'magFilter': 9728, 'minFilter': 9728})
     J.setdefault('textures', []).append({'source': len(J['images']) - 1, 'sampler': len(J['samplers']) - 1})
     J['materials'].append({'name': 'cabin', 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(J['textures']) - 1}, 'metallicFactor': 0, 'roughnessFactor': 0.8}})
     J['meshes'].append({'name': 'cabin', 'primitives': [{'attributes': {'POSITION': ap, 'NORMAL': an, 'TEXCOORD_0': au}, 'indices': ai, 'material': len(J['materials']) - 1}]})
     J['nodes'].append({'name': 'cabin', 'mesh': len(J['meshes']) - 1, 'extras': {
+        'upholstery': rep['upholstery'], 'wheelBadge': bool(emblem),
         'entry': rep['entry'], 'occupants': {'eye': rep['eye_mm'], 'seats': [s['hip_mm'] for s in rep['seats']]}}})
     J['scenes'][J.get('scene', 0)]['nodes'].append(len(J['nodes']) - 1)
     return J, blobs
 
 
 def main():
+    if len(sys.argv) != 6 and not (len(sys.argv) == 8 and sys.argv[6] == '--badge'):
+        raise SystemExit('usage: interior.py car.glb wheels.json length_mm out.glb report.json [--badge id_or_path]')
     glbp, wheelsp, length_mm, outp, repp = sys.argv[1:6]
     t0 = time.time()
     J, B = glbw.load(glbp)
     pos, tri, uv, mask = outside_of(J, B)
     sx = front_sign(json.load(open(wheelsp)))
-    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx)
-    J2, blobs = add_cabin(J, B, P, N, U, T, rep)
+    emblem = sys.argv[7] if len(sys.argv) == 8 else None
+    P, N, U, T, rep = build(pos, tri, uv, mask, float(length_mm), sx, bool(emblem))
+    J2, blobs = add_cabin(J, B, P, N, U, T, rep, emblem)
     # glbw.save re-lays every view: the old ones from B, the new ones from `blobs`.
     glbw.save(outp, J2, B, blobs)
     rep['ms'] = round((time.time() - t0) * 1000)
