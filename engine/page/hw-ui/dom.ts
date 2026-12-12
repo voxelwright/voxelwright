@@ -394,7 +394,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       const sx = canvas.width / box.width, sy = canvas.height / box.height
       // Rects already include CSS zoom. Corner radii, bevel depths and LED
       // falloff are in local CSS pixels and have to follow that same zoom.
-      lastScale = (sx + sy) * 0.5 * (overlayRoot?.currentCSSZoom || 1)
+      lastScale = (sx + sy) * 0.5 * ((overlayRoot ?? canvas).currentCSSZoom || 1)
       // A root is drawn only when the canvas holds all of its box: a rail beside the canvas (the podium's, on a
       // desktop) or one cut by its edge keeps its CSS whole rather than half of each.
       drawnRoots.clear(); partialRoots.clear()

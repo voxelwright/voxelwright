@@ -366,6 +366,22 @@
 .ui-kit .ui-mixer .vx-craft-dial-well { width: 66px; }
 .ui-kit .ui-mixer .vx-craft-knob { width: 58px; }
 .ui-kit .ui-key-bank { margin-block: 14px 22px; }
+/* Keep the physical controls and the surrounding fittings in proportion
+   on a large display. The canvas stays at the display's pixel density. */
+@media (min-width: 1440px) and (min-height: 870px) {
+  .ui-kit[data-preview="desktop"] {
+    --ui-scale: clamp(1, min(100vw / 1440px, 100svh / 832px), 2);
+    zoom: var(--ui-scale);
+    min-height: calc(100svh / var(--ui-scale));
+  }
+  .ui-kit[data-preview="desktop"] .ui-deck { min-height: calc(100svh / var(--ui-scale) - 86px); }
+  .ui-kit[data-preview="desktop"] .ui-header .ui-brand h1 { font-size: 21px; }
+  .ui-kit[data-preview="desktop"] .ui-card h2 { font-size: 13px; }
+  .ui-kit[data-preview="desktop"] .ui-card .dh-dial { width: 232px; }
+  .ui-kit[data-preview="desktop"] .ui-key { width: 79px; }
+  .ui-kit[data-preview="desktop"] .paint-bay { --g-chip: 44px; }
+  .ui-kit[data-preview="desktop"] .ui-search { max-width: 250px; margin-left: auto; }
+}
 @media (min-width: 1200px) and (min-height: 740px) {
   .ui-kit[data-preview="desktop"] .ui-key-bank { margin-block: 18px 26px; }
   .ui-kit[data-preview="desktop"] .ui-switch-bank { gap: 3.6vw; }

@@ -217,7 +217,25 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         'the phone hardware canvas draws at native display resolution')
       }
       if (out) await p.screenshot({ path: join(out, name + width + '.png') })
-      if (name === 'kit' && width === 1440) await exerciseKit(p)
+      if (name === 'kit' && width === 1440) {
+        await p.setViewportSize({ width: 2000, height: 1125 })
+        await settle(p)
+        const lamp = await pixels(p, '.ui-bottom [aria-pressed="true"] .ui-groove')
+        check(lamp.some((v, i) => i % 4 === 0 && v > 180 && v > lamp[i + 1] * 1.4),
+          'the selected view lights its groove inside the scaled desktop category rail')
+        check(await p.locator('.ui-cards').evaluate(el => {
+          const rail = document.querySelector('.ui-sidebar').getBoundingClientRect()
+          const canvas = document.querySelector('[data-workbench-gpu]')
+          const bottom = el.getBoundingClientRect().bottom
+          return rail.width >= innerWidth * .13 && rail.width <= innerWidth * .17 &&
+            bottom >= innerHeight * .92 && bottom <= innerHeight &&
+            canvas.width === innerWidth * devicePixelRatio && canvas.height === innerHeight * devicePixelRatio
+        }), 'the large desktop kit fills the screen with a full-resolution canvas and keeps both rows in view')
+        if (out) await p.screenshot({ path: join(out, 'kit2000.png') })
+        await p.setViewportSize({ width, height })
+        await settle(p)
+        await exerciseKit(p)
+      }
     } catch (error) { check(false, label + ' ' + error.message) }
     finally { await p.context().close() }
   }

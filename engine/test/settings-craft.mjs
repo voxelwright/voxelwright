@@ -230,6 +230,14 @@ check('a chosen tab or option rebounds and inks up, so builds with their lights 
 
 // ── 3. TIME OF DAY and Hold to reset world ──
 
+check('wide TIME OF DAY uses the same rounded diffusers under the fill and a faceted metal centre', () => {
+  const lights = one(/\.world \.esc-tod \.esc-fader-track::before,\s*#realm-sky \.world \.esc-tod \.esc-fader-fill$/)
+  assert.equal(lights.match(/radial-gradient\(circle/g)?.length, 2)
+  assert.match(lights, /background-size:\s*28px 100%/)
+  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
+  assert.match(one(/\.world \.esc-tod \.esc-fader-thumb::after$/), /content: none/)
+})
+
 check('TIME OF DAY: a dark smoked trough (Ceramic too), a segmented LED strip, hour ticks 00:00–24:00, a metal cap', () => {
   const track = one(/^#realm-sky \.esc-tod \.esc-fader-track$/)
   assert.match(track, /linear-gradient\(#030405, #0d0f12\)/, 'hard dark trough, not a plate token')

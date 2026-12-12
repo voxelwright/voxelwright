@@ -1174,10 +1174,29 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
     #realm-sky .world .esc-field:has(.capture-row) { margin-left: 6px; }
     #realm-sky .world .capture-row { justify-content: start; gap: 7px; }
     html:not(.first) #realm-sky .world .capture-row > .vx-button { flex: none; padding-inline: 14px; }
-    #realm-sky .world .esc-tod .esc-fader-track { height: 9px; }
-    #realm-sky .world .esc-tod .esc-fader-fill {
-      height: 5px; top: 2px; background: repeating-linear-gradient(90deg, #ffe8c7 0 24px, #0000 24px 28px);
+    #realm-sky .world .esc-tod .esc-fader-track {
+      height: 9px;
+      background: linear-gradient(#030405, #0d0f12);
     }
+    /* Each acrylic diffuser has two round ends. Both rows start at the
+       same stop so the fill follows the carriage between detents. */
+    #realm-sky .world .esc-tod .esc-fader-track::before,
+    #realm-sky .world .esc-tod .esc-fader-fill {
+      content: ""; position: absolute; left: 4px; top: 2px; height: 5px;
+      background:
+        radial-gradient(circle at 2.5px 50%, currentColor 2px, transparent 2.7px),
+        radial-gradient(circle at 21.5px 50%, currentColor 2px, transparent 2.7px),
+        linear-gradient(90deg, transparent 2.5px, currentColor 2.5px 21.5px, transparent 21.5px);
+      background-size: 28px 100%;
+      color: #ffe8c7;
+    }
+    #realm-sky .world .esc-tod .esc-fader-track::before { right: 4px; color: #ffffff0b; }
+    #realm-sky .world .esc-tod .esc-fader-thumb {
+      border-radius: 2px;
+      background: linear-gradient(90deg, #0003, #ffffff24 41%, #fff8 47%, #0008 51%, #0002 59%, #fff2),
+        var(--vx-craft-carriage, linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%));
+    }
+    #realm-sky .world .esc-tod .esc-fader-thumb::after { content: none; }
     #realm-sky .esc-tod .esc-fader-row { gap: 18px; margin-top: -4px; }
     #realm-sky .esc-tod .esc-slider { block-size: 36px; }
     #realm-sky .esc-tod .esc-fader { gap: 2px; }
@@ -1205,10 +1224,10 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
 }
 #realm-sky[data-vx-surface="hardware"] .esc-resume { color: #fff8ed; text-shadow: 0 1px 2px #72250b; }
 #realm-sky[data-vx-surface="hardware"] .esc-tab:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--vx-hw-ink, currentColor) 55%, transparent); outline-offset: 0;
+  outline: 1.5px solid color-mix(in srgb, var(--vx-hw-ink, currentColor) 65%, transparent); outline-offset: -3px;
 }
-#realm-sky[data-esc-translucent] :is(.esc-tab, .vx-toggle-group > label, .esc-util) {
-  color: #e2edeb; text-shadow: 0 1px 1px #0004;
+html:not(.first) #realm-sky[data-vx-keycap-material^="frosted-"][data-vx-gpu] :is(.esc-rail .esc-tab, .world .vx-toggle-group > label, .esc-util) {
+  color: #dbe7e6; text-shadow: 0 1px 1px #0004;
 }
 @media (forced-colors: active), (prefers-contrast: more) {
   #realm-sky[data-vx-surface="hardware"] .esc-tab:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

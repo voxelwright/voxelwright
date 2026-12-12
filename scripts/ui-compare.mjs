@@ -30,14 +30,20 @@ try {
       return ctx.getImageData(0, 0, width, height).data
     }
     const actual = read(b), expected = read(a)
-    let different = 0, maxDelta = 0
+    // A lighting change can leave every pixel unequal before and after.
+    // Keep the exact gate and also show how far the colours are apart.
+    let different = 0, maxDelta = 0, rgbError = 0
     for (let i = 0; i < expected.length; i += 4) {
       let delta = 0
-      for (let j = i; j < i + 4; j++) delta = Math.max(delta, Math.abs(expected[j] - actual[j]))
+      for (let j = i; j < i + 4; j++) {
+        const channel = Math.abs(expected[j] - actual[j])
+        if (j !== i + 3) rgbError += channel
+        delta = Math.max(delta, channel)
+      }
       if (delta) different++
       maxDelta = Math.max(maxDelta, delta)
     }
-    return { x, y, width, height, different, maxDelta }
+    return { x, y, width, height, different, maxDelta, meanAbsoluteRgbError: rgbError / (3 * width * height) }
   }, { inputs, rect })
   console.log(JSON.stringify(result))
   if (result.different) process.exitCode = 1

@@ -94,7 +94,7 @@ export function uiKitHtml(kitCss) {
 <div class="ui-deck">
   <aside class="ui-sidebar vx-craft-plate" data-vx-depth="1" ${root} aria-label="Component categories">
     <div class="ui-category-list">${filter('category-filter', modes, 'all')}</div>
-    <nav class="ui-bottom vx-craft-plate" data-vx-depth="1" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
+    <nav class="ui-bottom vx-craft-plate" data-vx-hw="none" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
     ${guide()}</aside>
   <main class="ui-main">
     <div class="ui-toolbar vx-craft-plate" data-vx-depth="1" ${root}>

@@ -66,6 +66,7 @@ try {
         lever: sum(65, 2, 63, 6), bezel: sum(54, 1, 62, 4),
         joint: sum(127, 2, 18, 9), flange: sum(134, 2, 18, 9),
         slots, hub: sum(124, 8, 60, 8), guided: sum(65, 4), south: sum(124, 8, 90, 2), corner: data[3],
+        face: sum(154, 24, 55, 18), outside: sum(53, 2, 50, 25),
       }
     }
     try {
@@ -101,6 +102,10 @@ try {
         housing: await draw('left', 0, false, [{ ...plate, flags: HW_FLAG.rails, x: -192, w: 640, h: 350 }]),
         darkKey: await draw('left', 0, true, [plate, key]),
         litKey: await draw('left', 0, true, [plate, { ...key, led: 1 }]),
+        latchedKey: await draw('left', 0, false, [plate, { ...key, flags: key.flags | HW_FLAG.active }]),
+        unlatchedKey: await draw('left', 0, false, [plate, key]),
+        accent: await draw('left', 0, true, [{ ...key, flags: HW_FLAG.primary }]),
+        accentOff: await draw('left', 0, false, [{ ...key, flags: HW_FLAG.primary }]),
       }
     } finally { renderer.destroy(); hdr.destroy(); out.destroy(); read.destroy(); device.destroy() }
   })
@@ -126,6 +131,10 @@ try {
     'dark wheel grooves persist and the recessed hub and transparent corners stay independent of selection')
   check(litKey.guided > darkKey.guided && litKey.south === darkKey.south,
     'the left guide lights the nearby resin without spilling along the bottom wall')
+  check(result.latchedKey.face > result.unlatchedKey.face,
+    'the selected frosted key has a lighter face away from the lamp even with lighting disabled')
+  check(result.accent.outside > 0 && result.accentOff.outside === 0,
+    'the primary resin key returns light around its socket only while the lamps have power')
   check(left.left > right.left && right.right > left.right, 'each rim brightens as the HDR light moves alongside it')
   check(left.lens > 0 && on.lens > left.lens && off.lens === left.lens, 'the unlit fitting stays visible and cutting power extinguishes its emitter')
   check(on.wall > left.wall && on.far === left.far, 'the groove lights its immediate wall without washing out the plate')

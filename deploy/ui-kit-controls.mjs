@@ -135,6 +135,11 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   function showMode() {
     const mobile = mobileChoice ?? preview.matches
     body.dataset.preview = mobile ? 'mobile' : 'desktop'
+    // On desktop the view lamps share the category rail's backing.
+    // The fixed phone bar needs its own opaque CSS surface over the cards.
+    const bar = find('.ui-bottom')
+    if (preview.matches) bar?.setAttribute('data-vx-surface', 'hardware')
+    else bar?.removeAttribute('data-vx-surface')
     for (const button of all('[data-mode]')) setBoolean(button, 'aria-pressed', button.dataset.mode === body.dataset.preview)
     for (const lamp of all('[data-mode-lamp]')) {
       const on = lamp.dataset.modeLamp === body.dataset.preview

@@ -652,6 +652,9 @@ await check('a raised overlay paints only its own controls and returns the under
   adapter.setActive(true)
   assert.ok(rail.hasAttribute('data-vx-gpu'))
   const scale = adapter.scale()
+  canvas.currentCSSZoom = 1.25
+  adapter.sync()
+  assert.equal(adapter.scale(), scale * 1.25, 'the workbench canvas scales bevels along with the fittings')
   modal.currentCSSZoom = 1.5
   assert.deepEqual(adapter.sync(modal).map(p => p.kind), ['panel'])
   assert.equal(adapter.scale(), scale * 1.5, 'the raised walls and corner radii follow the HUD zoom')
