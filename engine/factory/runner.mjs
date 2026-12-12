@@ -227,17 +227,41 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     Object.assign(env, fill(node.env ?? {}, ctx), { VW_ASSEMBLE_PYTHON: tools.python ?? '', VW_BLENDER: tools.blender ?? '', CAR_MM: String(job.inputs.lengthMm ?? ''), VW_WHEEL_ID: safeWheelId, ...badgeEnv(job, node) })
     const logPath = join(dir, 'log.txt')
     const fd = openSync(logPath, 'w')
-    writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
-    const nice = process.platform === 'win32' ? cmd : ['nice', ...cmd]
-    const code = await new Promise((res, rej) => {
-      const child = spawn(nice[0], nice.slice(1), { cwd: dir, env, stdio: ['ignore', fd, fd] })
-      track.child = child
-      const limit = setTimeout(() => { child.kill('SIGTERM'); rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`)) }, (node.timeoutMin ?? 60) * 60_000)
-      signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true })
-      child.on('error', (e) => { clearTimeout(limit); rej(e) })
-      child.on('exit', (c, sig) => { clearTimeout(limit); res(c ?? sig) })
-    })
-    closeSync(fd)
+    let code
+    try {
+      writeFileSync(fd, `$ ${cmd.map((c) => (/\s/.test(c) ? JSON.stringify(c) : c)).join(' ')}\n`)
+      const nice = process.platform === 'win32' ? cmd : ['nice', ...cmd]
+      const detached = process.platform !== 'win32'
+      code = await new Promise((res, rej) => {
+        const child = spawn(nice[0], nice.slice(1), { cwd: dir, env, stdio: ['ignore', fd, fd], detached })
+        track.child = child
+        const killGroup = (sig = 'SIGTERM') => {
+          if (detached && child.pid) {
+            try { process.kill(-child.pid, sig); return } catch {}
+          }
+          try { child.kill(sig) } catch {}
+        }
+        const onAbort = () => killGroup('SIGTERM')
+        const cleanup = () => {
+          clearTimeout(limit)
+          signal.removeEventListener('abort', onAbort)
+        }
+        const limit = setTimeout(() => {
+          cleanup()
+          killGroup('SIGTERM')
+          rej(new Error(`still running after ${node.timeoutMin ?? 60} min; stopped`))
+        }, (node.timeoutMin ?? 60) * 60_000)
+        if (signal.aborted) {
+          onAbort()
+        } else {
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        child.on('error', (e) => { cleanup(); rej(e) })
+        child.on('exit', (c, sig) => { cleanup(); res(c ?? sig) })
+      })
+    } finally {
+      closeSync(fd)
+    }
     if (signal.aborted) throw new Error('stopped')
     if (code !== 0) {
       const text = readFileSync(logPath, 'utf8')

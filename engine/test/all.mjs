@@ -343,6 +343,7 @@ let checks = [
   ['ragdoll-live', 'node', ['test/ragdoll-live.mjs'], false],
   ['combat-bone-panic', 'node', ['test/combat-bone-panic.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
+  ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],
   ['ai-statetree', 'node', ['test/ai-statetree.mjs'], false],
   ['eqs-perception', 'node', ['test/eqs-perception.mjs'], false],
   ['living-city-hybrid', 'node', ['test/living-city-hybrid.mjs'], false],

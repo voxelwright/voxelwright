@@ -5,9 +5,127 @@
 // chunks as main. `landing` adds zahynailo.dev's landing (#708, page/landing.ts): the same page bundled apart with
 // `globalThis.VW_LANDING` true, so the game's modules fold out of it; every other bundle has it false.
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+
+/**
+ * Rehashes a map of `filename -> jsText` chunks to a fixed point over the chunk import graph.
+ * Tarjan's SCC emits components in reverse topological order (leaves first, importers after), so:
+ * - Acyclic chunks have every dependency rewritten to its final filename BEFORE hashing, making their
+ *   filename hash equal `sha256(finalBytes).slice(0, 8)`.
+ * - Cyclic SCCs rewrite all external dependencies first, compute a combined SCC digest over canonicalized
+ *   intra-SCC members, derive deterministic member hashes from `(canonicalText, sccDigest)`, and then
+ *   rewrite intra-SCC references to those final names.
+ * @param {Map<string, string>} files
+ * @returns {{ renames: Map<string, string>, contents: Map<string, string> }}
+ */
+export function rehashChunks(files) {
+  const names = [...files.keys()].sort()
+  const texts = new Map(names.map((n) => [n, files.get(n)]))
+  const deps = new Map()
+  for (const u of names) {
+    const body = texts.get(u)
+    const edges = []
+    for (const v of names) {
+      if (body.includes(v)) edges.push(v)
+    }
+    deps.set(u, edges)
+  }
+
+  // Tarjan's strongly connected components (emitted in reverse topological order: dependencies before dependents).
+  let nextIndex = 0
+  const index = new Map(), low = new Map(), onStack = new Set(), stack = [], sccs = []
+  const strongConnect = (v) => {
+    index.set(v, nextIndex)
+    low.set(v, nextIndex++)
+    stack.push(v)
+    onStack.add(v)
+    for (const w of deps.get(v)) {
+      if (!index.has(w)) {
+        strongConnect(w)
+        low.set(v, Math.min(low.get(v), low.get(w)))
+      } else if (onStack.has(w)) {
+        low.set(v, Math.min(low.get(v), index.get(w)))
+      }
+    }
+    if (low.get(v) === index.get(v)) {
+      const comp = []
+      let w
+      do {
+        w = stack.pop()
+        onStack.delete(w)
+        comp.push(w)
+      } while (w !== v)
+      sccs.push(comp)
+    }
+  }
+  for (const u of names) if (!index.has(u)) strongConnect(u)
+
+  const renames = new Map()
+  const stemOf = (file) => /^(.+)-([A-Za-z0-9]{8})\.js$/.exec(file)?.[1] ?? null
+
+  for (const comp of sccs) {
+    comp.sort()
+    const inComp = new Set(comp)
+    // 1. Rewrite all external dependencies (already finalized in earlier SCCs).
+    for (const u of comp) {
+      let text = texts.get(u)
+      for (const v of deps.get(u)) {
+        if (inComp.has(v)) continue
+        const nextV = renames.get(v)
+        if (nextV && nextV !== v) text = text.replaceAll(v, nextV)
+      }
+      texts.set(u, text)
+    }
+
+    const isCyclic = comp.length > 1 || deps.get(comp[0]).includes(comp[0])
+    if (!isCyclic) {
+      const u = comp[0]
+      const stem = stemOf(u)
+      if (stem) {
+        const nextHash = createHash('sha256').update(texts.get(u)).digest('hex').slice(0, 8)
+        renames.set(u, `${stem}-${nextHash}.js`)
+      } else {
+        renames.set(u, u)
+      }
+      continue
+    }
+
+    // 2. Cyclic SCC: canonicalize intra-SCC references so hashes depend only on code + finalized external deps.
+    const canonical = new Map()
+    const sccHasher = createHash('sha256')
+    for (const u of comp) {
+      let canon = texts.get(u)
+      for (let i = 0; i < comp.length; i++) canon = canon.replaceAll(comp[i], `__VW_SCC_${i}__`)
+      canonical.set(u, canon)
+      sccHasher.update(stemOf(u) ?? u).update('\0').update(canon).update('\0')
+    }
+    const sccDigest = sccHasher.digest('hex')
+    for (const u of comp) {
+      const stem = stemOf(u)
+      if (stem) {
+        const nextHash = createHash('sha256').update(canonical.get(u)).update('\0').update(sccDigest).digest('hex').slice(0, 8)
+        renames.set(u, `${stem}-${nextHash}.js`)
+      } else {
+        renames.set(u, u)
+      }
+    }
+    // 3. Rewrite intra-SCC references to their final names.
+    for (const u of comp) {
+      let text = texts.get(u)
+      for (const v of comp) {
+        const nextV = renames.get(v)
+        if (nextV && nextV !== v) text = text.replaceAll(v, nextV)
+      }
+      texts.set(u, text)
+    }
+  }
+
+  const contents = new Map()
+  for (const u of names) contents.set(renames.get(u) ?? u, texts.get(u))
+  return { renames, contents }
+}
 
 /**
  * @param {{ root: string, out: string, esbuild: any, extra?: Record<string, string>, landing?: boolean, fail: (why: string) => never }} o
@@ -146,35 +264,20 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
   }
   const assetDir = join(out, 'assets')
   const jsFiles = () => readdirSync(assetDir).filter((f) => f.endsWith('.js'))
-  for (const file of jsFiles()) {
+  const builtJs = Object.keys(built.metafile.outputs).map((p) => basename(p)).filter((f) => f.endsWith('.js'))
+  const chunkTexts = new Map()
+  for (const file of builtJs) {
     let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
     for (const [token, target] of Object.entries(resolvedTargets)) {
-      if (text.includes(token)) { text = text.replaceAll(token, target); changed = true }
+      if (text.includes(token)) text = text.replaceAll(token, target)
     }
-    if (changed) writeFileSync(join(assetDir, file), text)
+    if (text.includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
+    chunkTexts.set(file, text)
   }
-  // Compute deterministic content hashes once across the resolved chunk graph (handles cyclic ESM chunk imports cleanly).
-  const renames = new Map()
-  for (const file of jsFiles()) {
-    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
-    if (!m) continue
-    const nextHash = createHash('sha256').update(readFileSync(join(assetDir, file))).digest('hex').slice(0, 8)
-    const nextFile = `${m[1]}-${nextHash}.js`
-    if (nextFile !== file) renames.set(file, nextFile)
-  }
-  for (const [oldName, newName] of renames) renameSync(join(assetDir, oldName), join(assetDir, newName))
-  for (const file of jsFiles()) {
-    let text = readFileSync(join(assetDir, file), 'utf8')
-    let changed = false
-    for (const [oldName, newName] of renames) {
-      if (text.includes(oldName)) { text = text.replaceAll(oldName, newName); changed = true }
-    }
-    if (changed) writeFileSync(join(assetDir, file), text)
-  }
-  for (const file of jsFiles()) {
-    if (readFileSync(join(assetDir, file), 'utf8').includes('__VW_ASSET_')) fail(`unresolved asset token in assets/${file}`)
-  }
+  // Rehash chunks in reverse topological order (with SCC cycle handling) so rewritten importers always get fresh immutable hashes.
+  const { renames, contents } = rehashChunks(chunkTexts)
+  for (const oldName of chunkTexts.keys()) rmSync(join(assetDir, oldName), { force: true })
+  for (const [newName, text] of contents) writeFileSync(join(assetDir, newName), text)
   const entryFiles = {}
   for (const [token, target] of Object.entries(resolvedTargets)) {
     const file = target.replace(/^\.\//, '')
@@ -234,23 +337,18 @@ async function bundleLanding({ root, out, esbuild, rewritePlugin, entryFiles, fa
   })
   const realmNamed = Object.fromEntries(Object.entries(entryFiles).map(([key, file]) => [`__VW_ASSET_${key}__`, `./${file}`]))
   const apartFiles = () => readdirSync(apart).filter((f) => f.endsWith('.js'))
+  const landingTexts = new Map()
   for (const file of apartFiles()) {
     let text = readFileSync(join(apart, file), 'utf8')
     for (const [token, target] of Object.entries(realmNamed)) text = text.replaceAll(token, target)
     if (text.includes('__VW_ASSET_')) fail(`unresolved asset token in the landing's ${file}`)
-    writeFileSync(join(apart, file), text)
+    landingTexts.set(file, text)
   }
-  const landingRenames = new Map()
-  for (const file of apartFiles()) {
-    const m = /^(.+)-([A-Z0-9]{8})\.js$/.exec(file)
-    if (m) landingRenames.set(file, `${m[1]}-${createHash('sha256').update(readFileSync(join(apart, file))).digest('hex').slice(0, 8)}.js`)
-  }
+  const { renames: landingRenames, contents: landingContents } = rehashChunks(landingTexts)
   let landingFile = basename(Object.keys(landingBuilt.metafile.outputs).find((o) => landingBuilt.metafile.outputs[o].entryPoint === 'page/landing.ts'))
   landingFile = landingRenames.get(landingFile) ?? landingFile
-  for (const file of apartFiles()) {
-    let text = readFileSync(join(apart, file), 'utf8')
-    for (const [oldName, newName] of landingRenames) text = text.replaceAll(oldName, newName)
-    const to = join(assetDir, landingRenames.get(file) ?? file)
+  for (const [newName, text] of landingContents) {
+    const to = join(assetDir, newName)
     if (existsSync(to)) fail(`the landing's ${basename(to)} is named as a file of the realm's`)
     writeFileSync(to, text)
   }

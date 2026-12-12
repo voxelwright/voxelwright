@@ -68,7 +68,7 @@ const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) 
  * renderer's TypeScript the kit imports (blocks/*.ts, not its serve.mjs), never the server or its tests.
  */
 const OPEN = ['probe', 'page', 'kit']
-const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.bin': 'application/octet-stream', '.hms': 'application/octet-stream', '.chr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
+const TYPES = { '.webp': 'image/webp', '.png': 'image/png', '.svg': 'image/svg+xml', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wgsl': 'text/plain; charset=utf-8', '.wasm': 'application/wasm', '.bin': 'application/octet-stream', '.hms': 'application/octet-stream', '.chr': 'application/octet-stream', '.glb': 'model/gltf-binary', '.json': 'application/json', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4' }
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
@@ -132,7 +132,7 @@ async function studioAsset(res, url) {
   const path = url.pathname.slice('/studio/'.length)
   const file = path === 'ui-kit' ? 'ui-kit.html' : !path || path.endsWith('/') ? path + 'index.html' : path
   const api = path.startsWith('audio/api/')
-  const type = TYPES[extname(file)] ?? ({ '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' })[extname(file)]
+  const type = TYPES[extname(file)]
   if ((!type && !api) || file.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(file)) return send(res, 404, 'not here')
   let dir
   try { dir = await (studioUi ??= buildStudioUi()) } catch (error) {
@@ -194,12 +194,16 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
     // The loading template contains one bundled inline script. Allow its exact bytes.
     const loading = rel === join('page', 'loading.html') && /<script>([\s\S]*?)<\/script>/.exec(body.toString())
     const hash = loading ? ` 'sha256-${createHash('sha256').update(loading[1]).digest('base64')}'` : ''
+    const extraConnect = (process.env.VW_CSP_CONNECT_EXTRA ?? '')
+      .split(/\s+/)
+      .filter((origin) => /^(?:https?|wss?):\/\/[^\s;'"]+$/.test(origin))
+    const extraConnectPart = extraConnect.length ? ` ${extraConnect.join(' ')}` : ''
     const policy = [
       "default-src 'self'", "frame-ancestors 'self'", "base-uri 'none'", "object-src 'none'",
       `script-src 'self' 'wasm-unsafe-eval'${hash} https://www.youtube.com https://s.ytimg.com https://sdk.scdn.co https://js-cdn.music.apple.com`,
       "style-src 'self' 'unsafe-inline'", "font-src 'self' data:", "img-src 'self' data: blob: https://i.ytimg.com http://127.0.0.1:* http://localhost:*", "media-src 'self' blob:", "worker-src 'self' blob:",
       "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://sdk.scdn.co",
-      `connect-src 'self' data: blob: https://vps-4ac3c2b9.vps.ovh.us http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*${local}`,
+      `connect-src 'self' data: blob:${extraConnectPart} http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*${local}`,
     ]
     res.writeHead(200, { ...HEADERS, 'Content-Type': TYPES['.html'], 'Content-Security-Policy': policy.join('; ') })
     return res.end(body)

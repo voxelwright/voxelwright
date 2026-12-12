@@ -72,9 +72,12 @@ export function takeLock(store) {
       return Object.assign(() => { if (owns()) rmSync(lock, { force: true }) }, { owns })
     } catch (e) {
       if (e.code !== 'EEXIST') throw e
-      const pid = Number(readFileSync(lock, 'utf8'))
+      const raw = readFileSync(lock, 'utf8').trim()
+      const pid = /^\d+$/.test(raw) ? Number(raw) : NaN
       let alive = false
-      try { process.kill(pid, 0); alive = true } catch {}
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, 0); alive = true } catch (err) { if (err?.code === 'EPERM') alive = true }
+      }
       if (alive && pid !== process.pid) throw new Error(`the factory already runs (process ${pid}); see ${join(store.dirs.root, 'daemon.json')}`)
       rmSync(lock, { force: true })
     }
@@ -107,7 +110,13 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
   const store = openStore(data)
   const config = loadConfig(store, flags)
   const clients = new Set()
-  const emit = (ev) => { const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`; for (const c of clients) c.write(line) }
+  const emit = (ev) => {
+    const line = `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`
+    for (const c of clients) {
+      if (c.destroyed || c.writableEnded) { clients.delete(c); continue }
+      try { c.write(line) } catch { clients.delete(c) }
+    }
+  }
   const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock, engineFetch })
   let gitSha = null
   try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() } catch {}
@@ -254,7 +263,10 @@ export function createHttp(factory, { token, hosts }) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' })
         res.write(': hello\n\n')
         factory.clients.add(res)
-        const beat = setInterval(() => res.write(': beat\n\n'), 20_000)
+        const beat = setInterval(() => {
+          if (res.destroyed || res.writableEnded) { clearInterval(beat); factory.clients.delete(res); return }
+          try { res.write(': beat\n\n') } catch { clearInterval(beat); factory.clients.delete(res) }
+        }, 20_000)
         req.on('close', () => { clearInterval(beat); factory.clients.delete(res) })
         return
       }
