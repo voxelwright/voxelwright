@@ -12,6 +12,7 @@
 // A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -569,6 +570,23 @@ export function checkBuildingPose(cam, state) {
   }
 }
 
+// A completed SF build can contain extra files copied from a staged release.
+// Guard every request before both the overlay and the static file handler.
+// The random credential stays in memory and is scoped to this loopback origin.
+function buildingAccess() {
+  const username = 'judge', password = randomBytes(32).toString('hex')
+  const expected = 'Basic ' + Buffer.from(username + ':' + password).toString('base64')
+  return {
+    credentials: { username, password },
+    extraHandler(req, res) {
+      if (req.headers.authorization === expected) return false
+      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="SF judge"', 'Cache-Control': 'no-store' })
+      res.end()
+      return true
+    },
+  }
+}
+
 async function runCli() {
   if (has('self-check')) { runSelfCheck(); process.exit(0) }
 
@@ -618,6 +636,8 @@ async function runCli() {
   }
 
   const url = arg('url', '')
+  if (poses && (url || has('built'))) throw Error('Building captures require the private overlay')
+  const access = poses ? buildingAccess() : null
   let site
   if (url) {
     site = { url: url.replace(/\/+$/, ''), address: url, stop: () => {}, commit: 'deployed' }
@@ -633,7 +653,7 @@ async function runCli() {
       site = { ...served, commit: 'built', address: `${served.url}/sf/index.html` }
     } else {
       const { overlay } = await import('./sf-overlay.mjs')
-      const served = await overlay(dist, resolve(arg('code', here)))
+      const served = await overlay(dist, resolve(arg('code', here)), { extraHandler: access?.extraHandler })
       site = { ...served, address: `${served.url}/sf/index.html` }
     }
   }
@@ -647,6 +667,12 @@ async function runCli() {
   }
 
   try {
+    if (access) {
+      // Exercise the actual static route without browser credentials on each run.
+      const probe = await fetch(site.url + '/sf/current.json')
+      await probe.body?.cancel()
+      assert.equal(probe.status, 401, 'SF judge files must reject anonymous requests')
+    }
     browser = await launchChrome({
       ...CHROME,
       headless: !has('headed'),
@@ -656,7 +682,10 @@ async function runCli() {
     const byCamera = new Map(selected.map((a) => [a.name, { runs: [], buffers: [], files: [], carInfo: null, device: null }]))
 
     const openSession = async () => {
-      const context = await browser.newContext({ ...PROFILES[profileName], bypassCSP: true })
+      const context = await browser.newContext({
+        ...PROFILES[profileName], bypassCSP: true,
+        httpCredentials: access ? { ...access.credentials, origin: site.url } : undefined,
+      })
       if (prefs !== 'auto') {
         await context.addInitScript((tier) => {
           try { localStorage.setItem('village.resolution', JSON.stringify({ v: 4, setup: tier, autoDetect: false })) } catch { /* ignore */ }
