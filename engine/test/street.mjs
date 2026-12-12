@@ -117,12 +117,20 @@ if (parts.includes('marks')) {
     const bytes = readFileSync(file)
     const ptr = walk.bay_room(bytes.length)
     new Uint8Array(walk.memory.buffer, ptr, bytes.length).set(bytes)
+    // As in the streaming worker, measure the cooked tile that both
+    // the sector renderer and the mover will actually load.
+    if (method === 'bay_load') {
+      const length = walk.bay_cook(0)
+      if (length < 0) throw new Error('Could not cook ' + file)
+      const dest = walk.bay_room(length)
+      new Uint8Array(walk.memory.buffer, dest, length).set(new Uint8Array(walk.memory.buffer, walk.bay_cooked(), length))
+    }
     if (walk[method]() < 0) throw new Error('Rejected ' + file)
   }
   load('bay_kerbs', join(dist, 'bay/kerbs.bin'))
   const manifest = join(dist, 'sf', JSON.parse(readFileSync(join(dist, 'sf/current.json'))).manifest)
   const level = JSON.parse(readFileSync(manifest)).levels.find(l => l.level === 0)
-  for (const key of ['204_263', '204_264']) load('bay_load', join(dirname(manifest), level.tiles[key].path))
+  for (const key of ['204_263', '204_264', '203_264']) load('bay_load', join(dirname(manifest), level.tiles[key].path))
   let narrowest = Infinity
   for (let z = 660030; z < 660060; z++) {
     let width = 0, best = 0
@@ -134,6 +142,31 @@ if (parts.includes('marks')) {
     narrowest = Math.min(narrowest, best)
   }
   check(narrowest >= 12, 'walk at Hyde and Lombard leaves room for a pedestrian (' + narrowest / 10 + ' m at its narrowest)')
+  // George Sterling Park. Walk the inside of the bend, not just the
+  // flattest row at each station. A 1.2 m ribbon must stay connected,
+  // clear to head height and within one step of the curb-side grade.
+  const park = (u, v) => [Math.round(510880 - 0.987 * u + 0.163 * v), Math.round(660018 + 0.161 * u + 0.987 * v)]
+  let blocked = 0, bank = 0, walls = 0
+  for (const hyde of [true, false]) {
+    const at = (s, d) => hyde ? park(d, s) : park(s, d)
+    for (let s = 17; s <= (hyde ? 790 : 1240); s++) {
+      const street = walk.ground_at(...at(s, -16))
+      let min = Infinity, max = -Infinity
+      for (let d = 11; d <= 23; d++) {
+        const [x, z] = at(s, d), g = walk.ground_at(x, z)
+        min = Math.min(min, g)
+        max = Math.max(max, g)
+        if ((walk.top_at(x, z) & 15) !== 7 || [3, 7, 12, 17, 21].some(h => walk.world_kind(x, g + h, z))) blocked++
+      }
+      if (max - min > 2 || max - street > 3 || min - street < -2) bank++
+      if (s >= 50 && s < 400) {
+        const [x, z] = at(s, 29)
+        if ((walk.world_kind(x, street + 8, z) & 15) === 7) walls++
+      }
+    }
+  }
+  check(!blocked && !bank, 'walk around the park stays clear at walking height and follows the street (' + blocked + ' blocked samples, ' + bank + ' steep sections)')
+  check(walls >= 650, 'a retaining wall holds the bank behind the walking route (' + walls + ' of 700 samples)')
   const packet = (x, z) => {
     const bytes = local(x, z)
     const ptr = walk.bay_marks_room(bytes.length)

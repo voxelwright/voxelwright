@@ -10,6 +10,7 @@
 
 mod frontage;
 mod sidewalks;
+mod park_walks;
 pub(crate) mod street_faces;
 #[path = "road.rs"]
 pub mod road;
@@ -2066,6 +2067,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
+    park_walks::fit(&mut p);
     repair_building_roofs(&mut p);
     // Which buildings and trunks reach into each patch (flat CSR to prevent small-Vec heap fragmentation on wasm32, #544).
     p.pw = (wide >> PATCH) + 1;
