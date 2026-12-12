@@ -17,6 +17,12 @@ pub(super) struct Shop {
 }
 
 impl Shop {
+    // One cell of backing on the far side of the pane is too thin on a
+    // diagonal. Carry the fittings into a second cell so the wall stays hidden.
+    pub(super) fn depth(size: i32) -> f32 {
+        (3.0 * size as f32).max(4.0)
+    }
+
     // One grade sample per column, always at the same point for the entire display,
     // including its canopy. Sampling under each voxel would tilt the lintels.
     pub(super) fn layout(pack: &Pack, b: &Building, p: &Probe) -> Option<Self> {
@@ -106,8 +112,8 @@ impl Shop {
             let y = up - self.sill;
             let motif = (b.seed as i32 + self.index) % 3;
             let lamp = x % 16 - 7;
-            if lamp == 0 && cap < 15 {
-                return kind(STEEL, grey(11));
+            if lamp.abs() <= 1 && cap < 15 {
+                return kind(STEEL, grey(6));
             }
             if (15..=16).contains(&cap) && lamp.abs() <= cap - 14 {
                 return kind(PLASTER, colour(3, 1));

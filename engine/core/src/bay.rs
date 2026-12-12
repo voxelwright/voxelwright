@@ -6431,7 +6431,7 @@ impl Pack {
     // queries and distant massing free of the extra ground sample.
     fn facade_idx(&self, x: i32, z: i32, size: i32) -> Option<(usize, Probe)> {
         let (i, mut p) = self.building_idx(x, z)?;
-        if size <= 2 && is_style_c() && (!p.inside || p.far < 3.0 * size as f32) {
+        if size <= 2 && is_style_c() && (!p.inside || p.far < frontage::Shop::depth(size)) {
             p.shop = frontage::Shop::layout(self, &self.buildings[i], &p);
         }
         Some((i, p))
@@ -7560,10 +7560,10 @@ fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32,
     }
     let pal = arch::VictorianPalette::from_building(b.wall, b.trim, b.seed);
     // Classic SF water-table / belt stringcourse with heritage frieze band dividing Floor 0 from upper storeys.
-    if wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
+    if p.shop.is_none() && wb.fy == 0 && wb.floor == 1 && up < top - 5 && p.far < 1.8 {
         return Some(pal.trim);
     }
-    if wb.floor == 0 && wb.fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
+    if p.shop.is_none() && wb.floor == 0 && wb.fy == b.storey - 1 && up < top - 6 && p.far < 1.1 {
         return Some(pal.accent);
     }
     if !wb.has_opening || wb.door != 0 || (street_y - (wb.fy - wb.eff_foot) < 3) {
@@ -10300,7 +10300,7 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 } else {
                     b.wall
                 }
-            } else if p.far < 3.0 * size as f32 && size <= 8 {
+            } else if (p.far < 3.0 * size as f32 && size <= 8) || p.shop.is_some_and(|shop| mid - b.base <= shop.belt) {
                 front(b, p, mid - b.base, *roof - b.base, mid - c.g, p.far, size, *pitched)
             } else if mid >= b.base + b.storey && mid > step_below.saturating_add(4) && *step_far < 3.0 * size as f32 && size <= 4 {
                 front(b, p, mid - b.base, *roof - b.base, (mid - c.g).max(32), *step_far, size, *pitched)
@@ -10384,11 +10384,11 @@ fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
                 }
             }
             if detail & 32 != 0 && up >= b.storey - 2 && up < top-5 && p.far <= 10.0 {
-                let along = p.along-p.long*0.5;
-                let fy = (up+2).rem_euclid(b.storey);
+                let along = p.along - p.long * 0.5;
+                let fy = (up + 2).rem_euclid(b.storey);
                 if along.abs() <= 12.0 && (fy < 2 || ((fy == 11 || (along as i32 % 5 == 0 && fy < 11)) && p.far >= 9.0))
                     || (along + 8.0).abs() < 3.0 && p.far >= 7.0 && ((along + 8.0).abs() >= 2.0 || fy % 4 == 0) {
-                    return kind(STEEL, grey(13));
+                    return kind(STEEL, if is_style_c() { grey(8) } else { grey(13) });
                 }
             }
             // Multi-step classical roofline cornice & eave trim (preserving all #60 stepped/pitched/short guards).
@@ -14757,11 +14757,16 @@ mod tests {
             let mut glass = 0;
             let mut doors = 0;
             let mut canvas = Vec::new();
+            let paint = PACKS.with_borrow(|packs| packs[0].buildings[0].wall);
             for x in lo..lo + 50 {
                 let g = ground(x, 200);
                 let pane = |dy| (200..203).any(|z| material(kind_single(x, g + dy, z)) == GLASS);
                 if pane(13) {
                     glass += 1;
+                    // At a diagonal a ray can pass the stepped edge of a one-cell backing.
+                    for z in [202, 203] {
+                        assert_ne!(kind_single(x, g + 13, z), paint, "exposed facade behind display at {x},{z}");
+                    }
                     if (200..203).any(|z| material(kind_single(x, g + 4, z)) == WOOD) {
                         doors += 1;
                     }
