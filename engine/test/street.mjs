@@ -150,21 +150,30 @@ if (parts.includes('marks')) {
   // Measure the shipped stripes themselves, including long segments
   // that cross a junction with both endpoints outside the turning area.
   const stripes = segs.filter(s => [STYLES.whiteDash, STYLES.yellowDouble, STYLES.stopBar].includes(s[4] & 15))
-  for (const [name, x, z, radius] of [
-    ['Mission and 7th', 518732, 685182, 70],
-    ['Howard and 6th', 522051, 684578, 70],
-    ['19th and Taraval', 461904, 725636, 70],
-    ['Oak and Octavia', 507169, 690109, 65],
-    ['Guerrero and 26th', 508737, 719013, 30],
-    ['Castro and Divisadero', 495993, 695288, 65],
-    ['South Van Ness and 13th', 512794, 695884, 20],
+  // Sample two approaches at surveyed offsets from each centre.
+  // Allow half a lane of lateral variation, but never count stop bars.
+  for (const [name, x, z, radius, approaches] of [
+    ['Mission and 7th', 518732, 685182, 70, [[140, -143], [-142, 141]]],
+    ['Howard and 6th', 522051, 684578, 70, [[145, 147], [-150, -145]]],
+    ['19th and Taraval', 461904, 725636, 70, [[3, -180], [0, 190]]],
+    ['Oak and Octavia', 507169, 690109, 65, [[-30, -185], [30, 185]]],
+    ['Guerrero and 26th', 508737, 719013, 30, [[-4, -180], [25, 180]]],
+    ['Castro and Divisadero', 495993, 695288, 65, [[165, 100], [8, 190]]],
+    ['South Van Ness and 13th', 512794, 695884, 20, [[-35, 160], [210, -90]]],
   ]) {
     let nearest = Infinity
-    for (const [a, b, c, d] of stripes) {
+    const distances = approaches.map(() => Infinity)
+    for (const [a, b, c, d, style] of stripes) {
       if (Math.min(a, c) > x + 250 || Math.max(a, c) < x - 250 || Math.min(b, d) > z + 250 || Math.max(b, d) < z - 250) continue
       nearest = Math.min(nearest, segSegDist(a, b, c, d, x, z, x, z))
+      if ((style & 15) === STYLES.stopBar) continue
+      for (const [i, [dx, dz]] of approaches.entries()) {
+        const px = x + dx, pz = z + dz
+        distances[i] = Math.min(distances[i], segSegDist(a, b, c, d, px, pz, px, pz))
+      }
     }
-    check(nearest >= radius && nearest < 250, `${name} has a clear middle and marked approaches (nearest stripe ${(nearest / 10).toFixed(1)} m)`)
+    check(nearest >= radius, `${name} has a clear middle (nearest stripe ${(nearest / 10).toFixed(1)} m)`)
+    check(distances.every(d => d <= 16), `${name} retains both sampled lane markings (offsets ${distances.map(Math.round)} cells)`)
   }
   // Two independently mapped lanes share the eastbound stop at the
   // streetcar tracks. A gap between their bars leaves a lane open.
@@ -180,7 +189,10 @@ if (parts.includes('marks')) {
   const scraps = zebras.filter(([a, b, c, d]) => Math.hypot(c - a, d - b) < 20 || Math.abs(Math.hypot(c - a, d - b) % 12 - 10) > 1.5)
   check(zebras.length > 0 && !scraps.length, `${zebras.length} zebra crossings with ${scraps.length} misaligned ends`)
   const bikes = segs.filter(s => (s[4] & 15) === STYLES.bikeCrossing)
-  const slivers = bikes.filter(([a, b, c, d]) => Math.abs(Math.hypot(c - a, d - b) % 30 - 15) > 1.5)
+  const slivers = bikes.filter(([a, b, c, d]) => {
+    const length = Math.hypot(c - a, d - b)
+    return length < 45 || length % 30 < 15 || length % 30 > 16.5
+  })
   check(bikes.length > 0 && !slivers.length, `${bikes.length} bicycle crossings with ${slivers.length} misaligned ends`)
   // The F line at the Ferry Building (37.7953, -122.3937) and at Castro and Market (37.7626, -122.4351), in cells.
   for (const [name, P] of [['the Ferry Building', [533794, 667234]], ['Castro and Market', [497564, 703743]]]) {

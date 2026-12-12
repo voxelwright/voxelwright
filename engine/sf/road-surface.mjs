@@ -142,22 +142,23 @@ export function paintedCrossings(graphs, colours = { ways: {}, nodes: {} }) {
   const corners = crossingIndex()
   const lengthOf = c => Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1])
   const zebras = result.filter(c => (c.style & 15) === ROAD_STYLE.crossBars)
+  // Rainbow bands occupy their entire footprint regardless of length.
+  const rainbow = c => (c.style >> 4) === COLOUR.rainbow
+  for (const c of zebras) if (rainbow(c)) corners.add(c.a, c.b)
   for (const crossing of zebras.sort((a, b) => lengthOf(a) - lengthOf(b))) {
-    const { a, b, style } = crossing
-    if ((style >> 4) === COLOUR.rainbow) {
-      corners.add(a, b)
-      continue
-    }
+    if (rainbow(crossing)) continue
+    const { a, b } = crossing
     const span = clearStrip(a, b, CROSSWALK_HALF, corners)
     const original = lengthOf(crossing)
     // Never drop a crossing or erase a short median refuge to resolve
     // a conflict. Limit each cut to the width of the meeting zebra.
-    const inset = (p, q) => Math.min(CROSSWALK_HALF * 2, (original - 22) / 2,
+    const inset = (p, q) => Math.min(CROSSWALK_HALF * 2, Math.max(0, (original - 22) / 2),
       Math.hypot(q[0] - p[0], q[1] - p[1]))
     const left = span ? inset(a, span[0]) : 0, right = span ? inset(b, span[1]) : 0
     // The shader leaves 20 cm at either end and paints 60 cm of
     // every 1.2 m. Keep two whole bars even on a 2 m refuge.
-    const pad = ((original - left - right - 10) % 12) / 2
+    const available = original - left - right
+    const pad = available < 22 ? (available - 22) / 2 : ((available - 10) % 12) / 2
     const [ux, uz] = dir(a, b)
     crossing.a = [a[0] + ux * (left + pad), a[1] + uz * (left + pad)].map(Math.round)
     crossing.b = [b[0] - ux * (right + pad), b[1] - uz * (right + pad)].map(Math.round)
@@ -638,10 +639,18 @@ function fitBikeCrossing(a, b, inOff, outOff, crossings) {
     // at each end for the final rounding and centre the whole pattern.
     const length = polylineLength(span)
     if (length < 47) continue
-    const inset = 1 + ((length - 17) % 30) / 2
-    const [start, end] = slicePolyline(span, inset, length - inset)[0]
-    if (isClearOfCrosswalks(start, end, half, crossings, 1))
-      return { start: start.map(Math.round), end: end.map(Math.round), shift }
+    const target = 15 + 30 * Math.floor((length - 17) / 30)
+    const inset = (length - target) / 2
+    const [from, to] = slicePolyline(span, inset, length - inset)[0]
+    const start = from.map(Math.round), end = to.map(Math.round)
+    // Snapping a diagonal can cut the final dash short. Use at most
+    // one spare cell at either end, then check the actual painted strip.
+    const axis = Math.abs(end[0] - start[0]) >= Math.abs(end[1] - start[1]) ? 0 : 1
+    const step = Math.sign(end[axis] - start[axis])
+    const short = () => Math.hypot(end[0] - start[0], end[1] - start[1]) < target
+    if (short()) start[axis] -= step
+    if (short()) end[axis] += step
+    if (!short() && isClearOfCrosswalks(start, end, half, crossings, 1)) return { start, end, shift }
   }
   return null
 }
@@ -649,23 +658,31 @@ function fitBikeCrossing(a, b, inOff, outOff, crossings) {
 // A separately mapped streetcar lane can share a stop line with the
 // adjacent traffic lane. Join only parallel, same-facing bars at the
 // same crossing, within one lane and with no kerb in between.
-function extendStopBar(bars, a, b, kerbs, crossings) {
+function joinStopBars([a, b], [c, d], kerbs, crossings) {
   const length = Math.hypot(b[0] - a[0], b[1] - a[1])
   const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length
   const along = p => (p[0] - a[0]) * ux + (p[1] - a[1]) * uz
   const across = p => Math.abs((p[0] - a[0]) * uz - (p[1] - a[1]) * ux)
-  for (const bar of bars) {
-    const c = bar.slice(0, 2), d = bar.slice(2, 4)
-    if (along(d) <= along(c) || Math.max(across(c), across(d)) > STOP_BAR_WIDTH) continue
-    if (along(c) > length + LANE_WIDTH || along(d) < -LANE_WIDTH) continue
-    const start = along(c) < 0 ? c : a, end = along(d) > length ? d : b
-    const dx = end[0] - start[0], dz = end[1] - start[1], span = Math.hypot(dx, dz)
-    if (kerbDistancesAt(kerbs, start[0], start[1], dx / span, dz / span, span).right !== null) continue
-    if (!isClearOfCrosswalks(start, end, STOP_BAR_WIDTH / 2, crossings, 1)) continue
-    bar.splice(0, 4, ...start.map(Math.round), ...end.map(Math.round))
-    return true
+  if (along(d) <= along(c) || Math.max(across(c), across(d)) > STOP_BAR_WIDTH) return null
+  if (along(c) > length + LANE_WIDTH || along(d) < -LANE_WIDTH) return null
+  const start = along(c) < 0 ? c : a, end = along(d) > length ? d : b
+  const dx = end[0] - start[0], dz = end[1] - start[1], span = Math.hypot(dx, dz)
+  if (kerbDistancesAt(kerbs, start[0], start[1], dx / span, dz / span, span).right !== null) return null
+  if (!isClearOfCrosswalks(start, end, STOP_BAR_WIDTH / 2, crossings, 1)) return null
+  return [start, end]
+}
+
+// A middle lane can bridge two previously separate bars. Recheck the
+// extended span against the rest of this crossing before emitting it.
+function addStopBar(bars, bar, kerbs, crossings) {
+  for (let i = 0; i < bars.length;) {
+    const joined = joinStopBars(bar, bars[i], kerbs, crossings)
+    if (!joined) { i++; continue }
+    bar = joined
+    bars.splice(i, 1)
+    i = 0
   }
-  return false
+  bars.push(bar)
 }
 
 // Follow the physical street, independent of direction, compass quadrant,
@@ -685,7 +702,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled) {
   }
   // Walk past survey points but stop at every fork. The opposite side of
   // a crosswalk is always a new block, even if it is only a few metres long.
-  const arms = new Map(), marked = new Set()
+  const arms = new Map(), marked = new Map()
   for (const [node, neighbours] of graph) {
     if (crossings.has(node) || (!junctions.has(node) && neighbours.size < 3)) continue
     const paths = []
@@ -702,7 +719,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled) {
       }
       const end = steps.at(-1).v
       const mouth = length < MAX_APPROACH && crossings.has(end)
-      if (mouth) marked.add(node)
+      if (mouth) marked.set(node, (marked.get(node) ?? 0) + 1)
       paths.push({ steps, length, end, mouth })
     }
     arms.set(node, paths)
@@ -711,8 +728,15 @@ function junctionLimits(roads, paint, crossings, junctions, handled) {
   // Accumulate both ends before cutting. A short block may have two
   // different setbacks. Keep the original nodes for graph ownership.
   const cuts = new Map()
-  const linked = (node, path) => path.length < MAX_APPROACH &&
-    (path.length <= 150 || [...(junctions.get(node) ?? [])].filter(n => junctions.get(path.end)?.has(n)).length >= 2)
+  const linked = (node, { length, end }) => {
+    if (length >= MAX_APPROACH) return false
+    const here = junctions.get(node), there = junctions.get(end)
+    // A short fork can be a turn pocket. Between named junctions,
+    // look for the same pair of streets or crossings on multiple arms.
+    // Two side streets alone do not make the through block a median.
+    if (here && there && [...here].filter(n => there.has(n)).length >= 2) return true
+    return length <= 150 && (!here || !there || marked.get(node) >= 2 || marked.get(end) >= 2)
+  }
   // A second interior junction can separate a turn lane from its zebra.
   // Count independent ways out, never flood through a chain of blocks.
   const bounded = new Set()
@@ -1044,11 +1068,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
             const p0 = [sample.x + sample.rx * leftOff, sample.z + sample.rz * leftOff]
             const p1 = [sample.x + sample.rx * rightOff, sample.z + sample.rz * rightOff]
             if (isClearOfCrosswalks(p0, p1, STOP_BAR_WIDTH / 2, crosswalkSegs, 1)) {
-              const bars = stopGroups.get(chain.endNode)
-              if (!extendStopBar(bars, p0, p1, kerbIndex, crosswalkSegs)) {
-                addSeg(p0, p1, packStyle(ROAD_STYLE.stopBar))
-                bars.push(segs.at(-1))
-              }
+              addStopBar(stopGroups.get(chain.endNode), [p0, p1], kerbIndex, crosswalkSegs)
               occupied.push({ s0: sbS - 12, s1: sbS + 12, offMin: leftOff - 4, offMax: rightOff + 4 })
             }
           }
@@ -1215,6 +1235,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         }
       }
     }
+  }
+
+  for (const bars of new Set(stopGroups.values())) {
+    for (const [a, b] of bars) addSeg(a, b, packStyle(ROAD_STYLE.stopBar))
   }
 
   // Connect only fitted, matching lanes on either side of this junction.

@@ -517,6 +517,9 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   const crossing = corridorMarksOf([tapered], { surfaceData: surfaceActive }).report.intersections[0].bikeCrossings
   const east = crossing.find((c) => c.dir === 'E')
   assert.deepEqual([east.offsetCells, east.outOffsetCells, east.a[1], east.b[1]], [41.5, 33.5, 42, 34])
+  // The tapered route used to round down to 134.24 cells, clipping dash five.
+  const length = Math.hypot(east.b[0] - east.a[0], east.b[1] - east.a[1])
+  assert.ok(length >= 135 && length < 136.5)
   const west = crossing.find((c) => c.dir === 'W')
   assert.equal(west.a[1], west.b[1])
   const narrow = computeLaneLayout(surfaceActive.blocks['9001'], 'S', 58)
@@ -619,6 +622,41 @@ test('a zebra remains continuous across short rail splits and clears its perpend
   assert.ok(!obbIntersects(...across.slice(0, 4), 15, ...down.slice(0, 4), 15))
 })
 
+test('a shorter zebra yields to a full rainbow crossing', () => {
+  const g = { square: '550.7_4179.5', roads: [], crossings: [
+    { id: 'white', nodes: [1, 2], line: [[0, 0], [100, 0]], markings: 'zebra' },
+    { id: 'pride', nodes: [2, 3], line: [[100, 0], [100, 120]], markings: 'zebra' },
+  ] }
+  const { segs: [white, rainbow] } = marksOf([g], { colours: { ways: { pride: 'rainbow' }, nodes: {} } })
+  assert.deepEqual(rainbow.slice(0, 4), [100, 0, 100, 120])
+  assert.ok(!obbIntersects(...white.slice(0, 4), 15, ...rainbow.slice(0, 4), 15))
+})
+
+test('overlapping short refuges each retain two bars even when neither can be trimmed', () => {
+  const g = { square: '550.7_4179.5', roads: [], crossings: [
+    { id: 'x', nodes: [1, 2], line: [[-10, 0], [10, 0]], markings: 'zebra' },
+    { id: 'z', nodes: [3, 4], line: [[0, -10], [0, 10]], markings: 'zebra' },
+  ] }
+  const { segs } = marksOf([g])
+  assert.equal(segs.length, 2)
+  for (const [x, z, a, b] of segs) assert.equal(Math.hypot(a - x, b - z), 22)
+})
+
+test('a middle stop bar connects both outer lanes regardless of survey order', () => {
+  const block = { cnn: '1', streetName: 'Main Street', axis: 'EW', lanes: { E: 1 }, pci: 75 }
+  const crossings = [0, 40, 80].map(z => ({
+    id: 'c' + z, nodes: [z, z + 40], line: [[0, z], [0, z + 40]], markings: 'zebra',
+  }))
+  for (const order of [[0, 80, 40], [80, 40, 0]]) {
+    const roads = order.map(z => ({ id: 'r' + z, name: block.streetName, cnn: '1', highway: 'primary',
+      nodes: [z + 1, z], line: [[-500, z], [0, z]], lanes: 1 }))
+    const bars = kerbs => corridorMarksOf([{ roads, crossings, kerbs }], { surfaceData: { blocks: { 1: block } } })
+      .segs.filter(s => (s[4] & 15) === STYLE.stopBar)
+    assert.equal(bars([]).length, 1)
+    assert.equal(bars([{ id: 'divider', line: [[-70, 37], [0, 37]] }]).length, 2)
+  }
+})
+
 test('bike dashes fit beside an offset zebra without drifting out of the approach lane', () => {
   const g = syntheticIntersectionGraph()
   const bike = { dirs: ['E'], green: true }
@@ -645,6 +683,25 @@ test('a lone crossing on a side street preserves the through lanes', () => {
   const through = segs.filter(s => (s[4] & 15) === STYLE.yellowDouble && s[1] === 0 && s[3] === 0)
   assert.ok(through.some(([x, , end]) => Math.max(x, end) === 0))
   assert.ok(through.some(([x, , end]) => Math.min(x, end) === 0))
+})
+
+test('two nearby T junctions with distinct side streets retain the through block', () => {
+  const roads = [], crossings = []
+  const connect = (u, v, a, b, name) => {
+    const road = { name, highway: 'secondary', lanes: 1 }
+    roads.push({ ...road, id: u + '/' + v, nodes: [u, v], line: [a, b] },
+      { ...road, id: v + '/' + u, nodes: [v, u], line: [b, a] })
+  }
+  connect(1, 2, [-500, 0], [0, 0], 'Main Street')
+  connect(2, 3, [0, 0], [120, 0], 'Main Street')
+  connect(3, 4, [120, 0], [620, 0], 'Main Street')
+  for (const [node, x, name] of [[2, 0, 'First Street'], [3, 120, 'Second Street']]) {
+    connect(node, node + 10, [x, 0], [x, 95], name)
+    crossings.push({ id: name, nodes: [node + 10, node + 20], line: [[x - 40, 95], [x + 40, 95]], markings: 'zebra' })
+  }
+  const { segs } = marksOf([{ square: '550.7_4179.5', roads, crossings }], { roadSurface: { pavement: {}, bikes: {}, transit: [] } })
+  assert.ok(segs.some(([x, z, a, b, style]) => (style & 15) === STYLE.yellowDouble &&
+    z === 0 && b === 0 && Math.min(x, a) === 0 && Math.max(x, a) === 120))
 })
 
 test('a skew crossing trims the edge of the lane instead of removing the entire run', () => {
