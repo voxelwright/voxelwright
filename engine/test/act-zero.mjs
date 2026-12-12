@@ -53,6 +53,9 @@ test('sight respects the car heading, range, other decks and walls that open', (
   const cop = { x: 0, y: 5, z: 0, heading: 0 }, car = [850, 5, 0]
   const air = () => false
   assert.ok(seesCar(cop, car, air))
+  for (let lo = 200; lo < 210; ++lo) {
+    assert.ok(!seesCar(cop, car, x => x === lo || x === lo + 1), 'two-cell wall at ' + lo)
+  }
   assert.ok(!seesCar(cop, car, x => x > 400 && x < 410))
   assert.ok(!seesCar(cop, [-850, 5, 0], air))
   assert.ok(seesCar(cop, [-190, 5, 0], air))

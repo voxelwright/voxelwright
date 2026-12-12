@@ -53,7 +53,7 @@ export function seesCar(c: Sight, at: readonly number[], solid: (x: number, y: n
   if (d > 180 * M || (d > 24 * M && dx * Math.cos(c.heading) + dz * Math.sin(c.heading) < 0.48 * d)) return false
   const y0 = c.y + 8, dy = at[1] + 5 - y0
   if (Math.abs(dy) > Math.max(45, d * 0.45)) return false
-  const n = Math.ceil(d / 3)
+  const n = Math.ceil(d / 2) // Two-cell outer walls must not fall between samples.
   for (let i = 1; i < n; i++) {
     const t = i / n
     if (solid(Math.floor(c.x + dx * t), Math.floor(y0 + dy * t), Math.floor(c.z + dz * t))) return false
@@ -66,8 +66,8 @@ export interface RunFrame {
   boosted: boolean
   onAir: boolean
   seen: boolean
-  nearest: number
-  speed: number
+  nearest: number // metres to the closest cruiser
+  speed: number // metres per second
   wreck: boolean
 }
 

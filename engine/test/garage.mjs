@@ -34,6 +34,41 @@ try {
     await page.goto(server.url + '/city?people=0', { waitUntil: 'domcontentloaded' })
     await page.waitForFunction(() => globalThis.engine?.phone, null, { timeout: 60000 })
     await page.evaluate(() => { globalThis.engine.first?.engage(); globalThis.engine.phone.openPhone() })
+    // Exercise the real Valet controls with a request kept pending until
+    // every selection input has been tried, then reset an unclaimed prize.
+    const locks = await page.evaluate(async () => {
+      const { createGarageApp, SEA_GLASS } = await import('/page/garage.ts')
+      const root = document.createElement('form')
+      document.body.append(root) // Native radio changes require a connected control.
+      const choice = { model: 'furia', color: 'Blue' }
+      const prizes = { clean: 1, rep: 5, bronze: true }
+      const owned = [{ model: 'saloon', respray: { ...SEA_GLASS }, bought: 1 }]
+      let finish
+      const pending = new Promise(resolve => { finish = resolve })
+      const app = createGarageApp(choice, () => pending, () => null, () => owned, prizes)
+      const view = app.mount(root, { sfx() {} })
+      const select = root.querySelector('select'), bronze = root.querySelector('.garage-rims input')
+      const row = () => root.querySelector('.garage-shelf button')
+      const get = root.querySelector('.garage-call')
+      root.querySelector('[aria-label="Sea Glass pearl"]').click()
+      const selected = choice.respray === SEA_GLASS
+      get.click()
+      prizes.rep++
+      view.onTick(0)
+      row().click()
+      bronze.click()
+      const locked = select.disabled && bronze.disabled && row().disabled && choice.model === 'furia' && !choice.rims
+      finish(true)
+      await pending
+      const unlocked = !select.disabled && !bronze.disabled && !row().disabled
+      prizes.clean = 0
+      view.onTick(0)
+      const cleared = !choice.respray
+      row().click()
+      root.remove()
+      return [selected, locked, unlocked, cleared, choice.respray === owned[0].respray]
+    })
+    assert.deepEqual(locks, [true, true, true, true, true], 'lock all Valet controls, drop only unowned reward paint')
     await page.locator('[data-app-id="garage"]').click()
     const fleet = {
       saloon: 'Marconi 3', paymo: 'PayMo', patrol: 'Caliber Interceptor', suv: 'Richter K3',

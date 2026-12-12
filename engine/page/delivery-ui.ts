@@ -581,8 +581,9 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
         return Math.max(0, Math.round((ctrl.playNowMs - shiftStartPlayMs) / 1000))
       }
 
-      let lastBlock = ''
+      let updateStart: (() => void) | null = null
       const renderNorthBeach = () => {
+        updateStart = null
         const nb = ctrl.northBeach
         if (!nb || ctrl.onShift || (ctrl.activeOrders.length && !nb.active)) return
         const { result, history: h, records } = nb
@@ -602,6 +603,7 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           line.className = 'ds-meta'
           line.textContent = text
           holder.append(line)
+          return line
         }
         const buttons = document.createElement('div')
         buttons.className = 'ds-btns'
@@ -626,14 +628,19 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
           note(result ? 'June  ·  ' + result.review : 'Pizza and soup to Columbus Ave. Follow GPS or jump the fence in Washington Square.')
           if (result?.reward) note(result.reward)
           if (records.bestSeconds) note('Best ' + runTime(records.bestSeconds) + '  ·  Beat the gold ghost on your map')
-          lastBlock = nb.blocked()
-          if (lastBlock) note(lastBlock)
+          const reason = note('')
           action(h.deliveries ? 'Run again' : 'Start at Grant Ave', () => {
-            if (nb.blocked()) { render(); return }
+            if (nb.blocked()) { updateStart?.(); return }
             void nb.start()
           }, 'nb-start')
           const start = buttons.querySelector<HTMLButtonElement>('.nb-start')!
-          start.disabled = !!lastBlock
+          updateStart = () => {
+            const blocked = nb.blocked()
+            if (reason.textContent !== blocked) reason.textContent = blocked
+            if (reason.hidden !== !blocked) reason.hidden = !blocked
+            if (start.disabled !== !!blocked) start.disabled = !!blocked
+          }
+          updateStart()
           if (h.deliveries) {
             const level = ctrl.upgradesFor(ctrl.activeVehicleId).fragileShock
             const cost = PRACTICAL_UPGRADES.fragileShock.costs[level]
@@ -1346,15 +1353,15 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       let tickAcc = 0
       return {
         onShow() {
-          if (ctrl.northBeach?.active || ctrl.northBeach?.result) {
-            tab = ctrl.northBeach.gearRequested ? 'upgrades' : 'orders'
+          const requested = ctrl.northBeach?.requestedTab
+          if (requested) {
+            tab = requested
             scrollEl.scrollTop = 0
           }
           render()
         },
         onTick(dt) {
-          const nb = ctrl.northBeach
-          if (nb && !nb.active && tab === 'orders' && !ctrl.onShift && !ctrl.activeOrders.length && lastBlock !== nb.blocked()) render()
+          if (tab === 'orders') updateStart?.()
           if (tab === 'orders' && (ctrl.onShift || ctrl.activeOrders.length)) {
             tickAcc += dt
             if (tickAcc >= 1) {

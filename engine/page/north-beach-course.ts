@@ -20,6 +20,7 @@ export function pickupSettled(before: object | undefined, x: number, y: number, 
     prior = report
     // One response can already be in flight before placement is posted.
     if (!received) { received = true; return false }
+    // Placement tolerance in cells, 50 horizontally (5 m) and 18 vertically (1.8 m).
     if (!at || at[1] <= 0 || Math.hypot(at[0] - x, at[2] - z) >= 50 || Math.abs(at[1] - y) > 18) settled = 0
     else settled++
     return settled >= 5
@@ -112,14 +113,26 @@ export function fenceEdit(land: DeliveryLand, gap = 0) {
  * the top, an unloaded tile or a nearby collision cannot open the cut. */
 export function createSquare(site: Site, gap: () => number, discover: (cut: number) => void) {
   let boards: ReturnType<typeof fenceEdit> | null = null
-  let ramp = 0, fence = 0
+  let ramp = 0, fence = 0, applied = 0
   const middle = acrossSquare(51)
   function prepare() {
     if (!site.ready(middle.x, middle.z)) return false
     if (!ramp || !site.retained(ramp)) ramp = site.lay(jumpEdit(site.land))
-    if (gap() !== 511 && (!fence || !site.retained(fence))) {
-      boards = fenceEdit(site.land, gap())
+    const opened = gap()
+    if (!fence || !site.retained(fence)) {
+      if (opened === 511) { boards = null; return true }
+      boards = fenceEdit(site.land, opened)
       if (boards.data.length) fence = site.lay(boards.edit)
+      applied = opened
+    } else if (boards && (opened & ~applied)) {
+      // Another tab can open the shortcut after this fence was stamped.
+      // Erase only the original timber boxes in the newly opened sections.
+      const { data, edit } = boards, cut: number[] = []
+      for (let i = 0; i < data.length; i += 7) {
+        if (section(data[i], data[i + 4]) & opened & ~applied) cut.push(...data.subarray(i, i + 6), 0)
+      }
+      if (cut.length) site.lay(boxes(Int32Array.from(cut), edit.box))
+      applied = opened
     }
     return true
   }

@@ -83,13 +83,61 @@ function validGhost(g: Ghost | null | undefined): g is Ghost {
   return Math.hypot(p.at(-3)! - p[0], p.at(-2)! - p[1]) >= 10 * CELLS
 }
 
-export function createStreetRecords(
-  onBank?: (record: StreetRecord, score: number, bank: readonly StreetRecord[]) => void,
-  prefs: Pick<PrefStorage, 'getItem' | 'setItem'> = save.prefs,
-): StreetRecords {
+function readBook(raw: string | null) {
   const streets = new Map<string, StreetRecord>()
+  let ghost: Ghost | null = null, reset = 0
+  if (raw && raw.length <= 100_000) {
+    try {
+      const data = JSON.parse(raw)
+      if (Number.isSafeInteger(data?.reset) && data.reset > 0) reset = data.reset
+      if (validGhost(data?.ghost)) ghost = { seconds: data.ghost.seconds, path: data.ghost.path }
+      if (Array.isArray(data?.records)) for (const r of data.records.slice(-MAX_STREETS)) {
+        const street = nameOf(r?.street)
+        if (!street || !Number.isSafeInteger(r.bestCombo) || r.bestCombo < 0
+          || !Number.isFinite(r.longestDrift) || r.longestDrift < 0 || r.longestDrift > MAX_CELLS
+          || !Number.isFinite(r.biggestJump) || r.biggestJump < 0 || r.biggestJump > MAX_CELLS) continue
+        streets.set(street, { street, bestCombo: r.bestCombo, longestDrift: r.longestDrift, biggestJump: r.biggestJump })
+      }
+    } catch { /* Damaged JSON is an empty local history. */ }
+  }
+  return { streets, ghost, reset }
+}
+
+function remember(to: Map<string, StreetRecord>, record: StreetRecord) {
+  to.delete(record.street)
+  if (to.size >= MAX_STREETS) to.delete(to.keys().next().value!)
+  to.set(record.street, record)
+}
+
+function addBest(streets: Map<string, StreetRecord>, r: StreetRecord, old = streets.get(r.street)) {
+  remember(streets, {
+    street: r.street, bestCombo: Math.max(old?.bestCombo ?? 0, r.bestCombo),
+    longestDrift: Math.max(old?.longestDrift ?? 0, r.longestDrift),
+    biggestJump: Math.max(old?.biggestJump ?? 0, r.biggestJump),
+  })
+}
+
+const encodeBook = (streets: Map<string, StreetRecord>, ghost: Ghost | null, reset: number) =>
+  JSON.stringify({ records: [...streets.values()], ghost, reset })
+
+function mergeBooks(older: string, newer: string) {
+  const a = readBook(older), b = readBook(newer)
+  // Keep the old table until all comparisons finish. Inserting a new
+  // street into a full book can evict one that is about to be compared.
+  const combined = new Map(a.streets)
+  for (const r of b.streets.values()) addBest(combined, r, a.streets.get(r.street))
+  // Only a deliberate reset can discard an otherwise faster trace.
+  const useA = a.reset > b.reset || (a.reset === b.reset && a.ghost && (!b.ghost || a.ghost.seconds < b.ghost.seconds))
+  return encodeBook(combined, useA ? a.ghost : b.ghost, Math.max(a.reset, b.reset))
+}
+
+export function createStreetRecords(
+  onBank?: (record: StreetRecord | null, score: number, bank: readonly StreetRecord[]) => void,
+  prefs: Pick<PrefStorage, 'getItem' | 'setItem' | 'reconcile'> = save.prefs,
+): StreetRecords {
+  prefs.reconcile?.(KEY, mergeBooks)
+  let { streets, ghost, reset } = readBook(null)
   const pending = new Map<string, StreetRecord>()
-  let ghost: Ghost | null = null
   let engine: StuntEngine | null = null
   let nextStreet: string | null = null
   let lastAward = ''
@@ -106,33 +154,16 @@ export function createStreetRecords(
     const raw = prefs.getItem(KEY)
     if (raw === loaded) return
     loaded = raw
-    streets.clear()
-    ghost = null
-    if (raw && raw.length <= 100_000) {
-      try {
-        const data = JSON.parse(raw)
-        if (validGhost(data?.ghost)) ghost = { seconds: data.ghost.seconds, path: data.ghost.path }
-        if (Array.isArray(data?.records)) for (const r of data.records.slice(-MAX_STREETS)) {
-          const street = nameOf(r?.street)
-          if (!street || !Number.isSafeInteger(r.bestCombo) || r.bestCombo < 0
-            || !Number.isFinite(r.longestDrift) || r.longestDrift < 0 || r.longestDrift > MAX_CELLS
-            || !Number.isFinite(r.biggestJump) || r.biggestJump < 0 || r.biggestJump > MAX_CELLS) continue
-          streets.set(street, { street, bestCombo: r.bestCombo, longestDrift: r.longestDrift, biggestJump: r.biggestJump })
-        }
-      } catch { /* Damaged JSON is an empty local history. */ }
-    }
+    const book = readBook(raw)
+    streets = book.streets
+    ghost = book.ghost
+    reset = book.reset
   }
   refresh()
   function persist() {
-    const raw = JSON.stringify({ records: [...streets.values()], ghost })
+    const raw = encodeBook(streets, ghost, reset)
     prefs.setItem(KEY, raw)
     loaded = raw
-  }
-
-  function remember(to: Map<string, StreetRecord>, record: StreetRecord) {
-    to.delete(record.street)
-    if (to.size >= MAX_STREETS) to.delete(to.keys().next().value!)
-    to.set(record.street, record)
   }
 
   const sink: StreetStunts = {
@@ -162,22 +193,13 @@ export function createStreetRecords(
           street, bestCombo: score, longestDrift: pending.get(street)?.longestDrift ?? 0,
           biggestJump: pending.get(street)?.biggestJump ?? 0,
         })
-        for (const r of pending.values()) {
-          const old = streets.get(r.street)
-          remember(streets, {
-            street: r.street, bestCombo: Math.max(old?.bestCombo ?? 0, r.bestCombo),
-            longestDrift: Math.max(old?.longestDrift ?? 0, r.longestDrift),
-            biggestJump: Math.max(old?.biggestJump ?? 0, r.biggestJump),
-          })
-        }
+        for (const r of pending.values()) addBest(streets, r)
         if (pending.size) persist()
       }
       const bank = score > 0 && onBank ? [...pending.values()] : []
       pending.clear()
-      if (score > 0 && street) {
-        if (running) bestCombo = Math.max(bestCombo, score)
-        onBank?.(streets.get(street)!, score, bank)
-      }
+      if (score > 0 && street && running) bestCombo = Math.max(bestCombo, score)
+      if (bank.length) onBank?.(street ? streets.get(street)! : null, score, bank)
     },
   }
 
@@ -247,13 +269,14 @@ export function createStreetRecords(
       engine?.resetSession()
     },
     cancel,
-    forgetRun() { cancel(); refresh(); ghost = null; persist() },
+    forgetRun() { cancel(); refresh(); reset++; ghost = null; persist() },
     get running() { return running },
     get seconds() { return seconds },
     get bestSeconds() { refresh(); return ghost?.seconds ?? 0 },
     get bestCombo() { return bestCombo },
     get records() { refresh(); return [...streets.values()].reverse() },
     mapLayer(ctx, map) {
+      if (running) refresh()
       // Accumulated frame fractions can undershoot the recorded millisecond by a few ulps.
       if (!running || !ghost || seconds === 0 || seconds + 1e-9 >= ghost.seconds) return
       const k = Math.floor(seconds * HZ), i = 3 * k, p = ghost.path

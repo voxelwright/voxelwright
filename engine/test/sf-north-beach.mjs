@@ -88,6 +88,20 @@ try {
   await page.waitForTimeout(320)
   await shot('offer')
   const before = await read()
+  const kept = await page.evaluate(async () => {
+    const summary = document.querySelector('.ds-beach summary')
+    summary.parentElement.open = true
+    summary.focus()
+    engine.police.setWanted(1)
+    await new Promise(requestAnimationFrame)
+    const disabled = document.querySelector('.nb-start').disabled
+    engine.police.clear()
+    await new Promise(requestAnimationFrame)
+    const ok = disabled && !document.querySelector('.nb-start').disabled && summary.parentElement?.open && document.activeElement === summary
+    if (summary.parentElement) summary.parentElement.open = false
+    return !!ok
+  })
+  assert.ok(kept, 'changing wanted status preserves the open street records and their focus')
   await hit('.nb-start')
   await wait(() => !engine.delivery.northBeach.pending, 45_000)
   console.log('Pickup', await read())
@@ -99,7 +113,9 @@ try {
   assert.equal(picked.cargo.length, 2)
   assert.equal(picked.cash, before.cash)
   assert.equal(await page.evaluate(() => engine.delivery.deliverOrder(engine.delivery.northBeach.orderId)), null)
-  await app()
+  await hit('[data-panel="north-beach"] .nb-actions button:first-child')
+  await page.locator('.ds-tab.on[data-tab="cargo"]').waitFor({ timeout: 5000 })
+  await hit('.ds-tab[data-tab="orders"]')
   const visibleControl = async selector => {
     if (!has('phone')) return
     await page.locator(selector).waitFor()
@@ -196,6 +212,9 @@ try {
     if (!has('traffic')) await page.evaluate(() => engine.street.holdLine(null))
     await hit('[data-panel="north-beach"] .nb-actions button:nth-child(2)')
     await page.locator('.ds-tab.on[data-tab="upgrades"]').waitFor({ timeout: 5000 })
+    await page.evaluate(() => engine.phone.closePhone())
+    await app()
+    await page.locator('.ds-tab.on[data-tab="upgrades"]').waitFor({ timeout: 5000 })
     await hit('.ds-tab[data-tab="orders"]')
     await page.waitForTimeout(400)
     await shot('receipt')
@@ -215,12 +234,13 @@ try {
       const request = n.start()
       while (n.pending && !engine.remembering.held.includes('pickup')) await new Promise(requestAnimationFrame)
       const placed = engine.remembering.held.includes('pickup')
+      const stayed = a.riding === car && Math.hypot(...a.where(car).at.map((v, i) => v - before[i])) < 20
       n.stop()
       const after = a.where(car)?.at
       const restored = a.riding === car && after && Math.hypot(...after.map((v, i) => v - before[i])) < 20
-      return { placed, restored, started: await request, active: n.active, held: engine.remembering.held.includes('pickup') }
+      return { placed, stayed, restored, started: await request, active: n.active, held: engine.remembering.held.includes('pickup') }
     })
-    assert.deepEqual(rolledBack, { placed: true, restored: true, started: false, active: false, held: false },
+    assert.deepEqual(rolledBack, { placed: true, stayed: true, restored: true, started: false, active: false, held: false },
       'cancelled pickup restores the car at June’s curb')
     await app()
     await hit('.nb-start')

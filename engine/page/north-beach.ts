@@ -19,7 +19,7 @@ export const FINISH_RADIUS = 10
 export interface NorthBeachWorld {
   engine: StuntEngine
   /** Prepare a reversible placement. Only an accepted order keeps the new vehicle. */
-  prepare(live: () => boolean, signal: AbortSignal): Promise<{ car: Thing; shop: StorePlaceMeta; accept?(): void } | null>
+  prepare(live: () => boolean, signal: AbortSignal): Promise<{ car: Thing; shop: StorePlaceMeta; pickupAt?: readonly number[]; accept?(): void } | null>
   busy(continuing?: boolean): string
   ready(x: number, z: number): boolean
   lay(edit: Edit): number
@@ -47,20 +47,46 @@ export interface LocalHistory {
   jump: boolean
   drift: boolean
   bronze: boolean
+  reset: number // Delivery reset generation. Street feats and fence gaps survive.
 }
 
 export function localHistory(prefs: Pick<PrefStorage, 'getItem'> = save.prefs): LocalHistory {
+  return readHistory(prefs.getItem(KEY))
+}
+
+function readHistory(raw: string | null): LocalHistory {
   let p: Partial<LocalHistory> = {}
   try {
-    const value = JSON.parse(prefs.getItem(KEY) ?? 'null')
+    const value = JSON.parse(raw ?? 'null')
     if (value && typeof value === 'object') p = value
   } catch { /* A broken local record cannot grant a reward. */ }
   const count = (n?: number) => Number.isSafeInteger(n) && n! > 0 ? Math.min(1_000_000, n!) : 0
   const deliveries = count(p.deliveries)
   const last = deliveries && p.last && ['soup','pizza','late','perfect','missing'].includes(p.last) ? p.last : null
   const gap = count(p.gap) <= 511 ? count(p.gap) : 0
-  return { deliveries, last, rep: count(p.rep), clean: Math.min(deliveries, count(p.clean)),
+  return { deliveries, last, reset: count(p.reset), rep: count(p.rep), clean: Math.min(deliveries, count(p.clean)),
     opened: gap > 0, gap, jump: p.jump === true, drift: p.drift === true, bronze: p.jump === true || p.drift === true }
+}
+
+const featRep = (h: LocalHistory) => 2 * (Number(h.jump) + Number(h.drift))
+
+// A slow or background tab can still be holding a different unflushed
+// unlock. A delivery reset starts a new set of dinner records only.
+export function mergeHistory(older: string, newer: string) {
+  const a = readHistory(older), b = readHistory(newer)
+  const h = a.reset > b.reset || (a.reset === b.reset && a.deliveries > b.deliveries) ? a : b
+  let rep = h.rep - featRep(h)
+  if (a.reset === b.reset) {
+    h.clean = Math.max(a.clean, b.clean)
+    rep = Math.max(a.rep - featRep(a), b.rep - featRep(b))
+  }
+  h.gap = a.gap | b.gap
+  h.opened = !!h.gap
+  h.jump = a.jump || b.jump
+  h.drift = a.drift || b.drift
+  h.bronze = h.jump || h.drift
+  h.rep = Math.max(0, rep) + featRep(h)
+  return JSON.stringify(h)
 }
 
 export function greeting(last: Dinner | null) {
@@ -123,6 +149,7 @@ export function atCustomer(x: number, z: number, kmh: number) {
 }
 
 export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorld, orders: Orders) {
+  save.prefs.reconcile?.(KEY, mergeHistory)
   const history = localHistory()
   let loaded = save.prefs.getItem(KEY)
   // Retain the live object shared with Valet. Rebase each edit on the last
@@ -145,13 +172,15 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   let pickup: AbortController | null = null
   let pending = false, generation = 0, waiting = 0, near = false, wasDriving = false
   let radioWait = 0, previousStreet = '', invited = false, drove = 0, cooldown = 0
-  let gearRequested = false
-  const showOrders = () => o.phone.openPhone('doorsmash')
-  const banner = runBanner(o.hud, showOrders, () => { void start() }, () => stop(), () => {
-    // Phone opens and calls the app's onShow synchronously.
-    gearRequested = true
-    try { showOrders() } finally { gearRequested = false }
-  })
+  type Destination = 'orders' | 'cargo' | 'upgrades'
+  let requestedTab: Destination | null = null
+  const show = (tab: Destination) => {
+    // Only the button that opened the phone chooses a tab.
+    requestedTab = tab
+    try { o.phone.openPhone('doorsmash') } finally { requestedTab = null }
+  }
+  const banner = runBanner(o.hud, () => show('orders'), () => { void start() }, () => stop(),
+    () => show('upgrades'), () => show('cargo'))
   function report(words: string, place = 'North Beach') {
     if (radioWait > 0 || world.radioVolume() <= 0) return
     radioWait = 12
@@ -173,16 +202,17 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     refresh()
     const air = bank.some(r => r.street === JUMP && r.biggestJump >= 6)
     const slide = bank.some(r => r.street === DRIFT && r.longestDrift >= 8)
-    const earned = (air && !history.jump) || (slide && !history.drift)
+    const jump = air && !history.jump, drift = slide && !history.drift
+    const earned = 2 * (Number(jump) + Number(drift))
     if (earned) {
-      history.jump ||= air
-      history.drift ||= slide
-      history.rep += 2
+      history.jump ||= jump
+      history.drift ||= drift
+      history.rep += earned
       history.bronze = true
       write()
-      banner.line(air ? 'Square flyer' : 'Union slide', '+2 rep  ·  Bronze wheels in Valet')
-    } else if (record.bestCombo === score) banner.line(record.street, score.toLocaleString('en-US') + ' pts  ·  Street best')
-    if (record.street !== previousStreet) {
+      banner.line(jump && drift ? 'Square flyer + Union slide' : jump ? 'Square flyer' : 'Union slide', '+' + earned + ' rep  ·  Bronze wheels in Valet')
+    } else if (record && record.bestCombo === score) banner.line(record.street, score.toLocaleString('en-US') + ' pts  ·  Street best')
+    if (record && record.street !== previousStreet) {
       report(air ? 'Someone just caught air over Washington Square and drove away clean.'
         : 'Heard that run on ' + record.street + '? ' + Math.round(score) + ' points, all in one go.', air ? 'North Beach' : record.street)
       previousStreet = record.street
@@ -211,9 +241,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     try {
       const ready = await world.prepare(live, attempt.signal)
       if (!ready || !live() || ready.car !== o.alive.riding) return false
-      const p = o.player()
-      const at = o.alive.where(ready.car)?.at
-      if (!at || !(at[1] > 0) || Math.hypot(p.x - START.x, p.z - START.z) > 7) return false
+      const at = ready.pickupAt ?? o.alive.where(ready.car)?.at
+      if (!at || !(at[1] > 0) || Math.hypot(at[0] / 10 - START.x, at[2] / 10 - START.z) > 7) return false
       square.prepare()
       const order = orders.pickup(ready.shop, greeting(refresh().last))
       if (!order) return false
@@ -339,7 +368,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     get history() { return refresh() },
     records, start, stop, finish, beforeStunts, frame, atDoor, blocked,
     get pending() { return pending },
-    get gearRequested() { return gearRequested },
+    get requestedTab() { return requestedTab },
     mechanic: (shocks: number) => mechanicLine(refresh(), shocks),
     get atCurb() { return atCurb > 0 && !!result },
     get bySquare() { return near && !trip && !pending && !world.busy() },
@@ -357,9 +386,10 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       if (progress) {
         // Delivery reset leaves independent road feats and world edits alone.
         refresh()
+        history.reset++
         history.deliveries = history.clean = 0
         history.last = null
-        history.rep = 2 * (Number(history.jump) + Number(history.drift))
+        history.rep = featRep(history)
         records.forgetRun()
         write()
         orders.changed()

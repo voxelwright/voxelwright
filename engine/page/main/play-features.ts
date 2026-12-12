@@ -382,38 +382,37 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             const y = core.feet_at(gx, gz)
             if (!(y > 0)) return null
             deps.getStreetLife()?.warmAt(gx, gz)
-            let car = original
-            if (!car || !car.alive || car.state?.wrecked || (car.controls ?? 'drive') !== 'drive') {
-              const { model, color, respray, rims } = garageChoice
-              car = await carSummon.remake({ model, color, rims, ...(respray ? { respray: coatOf(respray) } : {}) }, { x: gx, y, z: gz, yaw: START.yaw }, null, undefined, true)
-              if (!car) return null
-              // A cancelled pickup must never replace the car kept by Valet.
-              if (!live() || tileOwner !== deps.getInner() || original !== alive.riding) {
-                alive.vanish(car)
-                return null
-              }
-              carKinds.set(car, { from: 'summon', model, color, respray, rims })
+            const driving = original?.alive && !original.state?.wrecked && (original.controls ?? 'drive') === 'drive' ? original : null
+            const here = driving && alive.where(driving)?.at
+            const shopMeta = rawShopToMeta(shop, places)
+            // Never spawn a second body on top of a car already at Grant.
+            // 65 cells (6.5 m) covers the longest car. Check the same
+            // 18-cell height tolerance as the physics placement check.
+            if (driving && here && Math.hypot(here[0] - gx, here[2] - gz) < 65) {
+              if (Math.abs(here[1] - y) > 18 || !driving.state) return null
+              return { car: driving, shop: shopMeta }
             }
-            const staged = car, previous = alive.where(staged), onFoot = me.on
-            if (!previous) { if (staged !== original) alive.vanish(staged); return null }
-            const at: [number, number, number] = [...previous.at]
-            const rot: [number, number, number, number] = [...previous.rot]
-            // Until DoorSmash accepts, keep Valet ownership and saved position
-            // unchanged. Roll back synchronously even on a cancelled rematch.
+            // Test the landing with a spare body. The driver's own vehicle
+            // stays where it is, with its original condition, until acceptance.
+            const { model, color, respray, rims } = garageChoice
+            const kind = driving ? carKindOf(driving) : null
+            const ask = (kind && remadeOf(kind, null)) ?? { model, color, rims, ...(respray ? { respray: coatOf(respray) } : {}) }
+            const staged = await carSummon.remake(ask, { x: gx, y, z: gz, yaw: START.yaw }, null, undefined, true)
+            if (!staged) return null
+            const valid = () => live() && tileOwner === deps.getInner() && original === alive.riding &&
+              staged.alive && !staged.state?.wrecked && (!driving || (driving.alive && !driving.state?.wrecked))
+            if (!valid()) { alive.vanish(staged); return null }
+            const onFoot = me.on
             deps.remembering.hold('pickup', true)
             const undo = () => {
               deps.remembering.hold('pickup', false)
               if (tileOwner !== deps.getInner() || !staged.alive) return
-              if (staged === original) {
-                alive.place(staged, at, rot)
-              } else {
-                if (alive.riding === staged) {
-                  alive.mount(null, { suppressDismount: true })
-                  if (original?.alive) alive.mount(original)
-                  else if (onFoot) me.walk(true)
-                }
-                alive.vanish(staged)
+              if (alive.riding === staged) {
+                alive.mount(null, { suppressDismount: true })
+                if (original?.alive) alive.mount(original)
+                else if (onFoot) me.walk(true)
               }
+              alive.vanish(staged)
             }
             signal.addEventListener('abort', undo, { once: true })
             const settled = pickupSettled(staged.state, gx, y, gz)
@@ -421,17 +420,22 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             const end = performance.now() + 8000
             while (performance.now() < end) {
               await new Promise(requestAnimationFrame)
-              if (!live() || tileOwner !== deps.getInner() || original !== alive.riding || !staged.alive || staged.state?.wrecked) return null
-              if (!settled(staged.state, alive.where(staged)?.at)) continue
-              if (staged !== original) {
+              if (!valid()) return null
+              const landing = alive.where(staged)
+              if (!landing || !settled(staged.state, landing.at)) continue
+              if (!driving) {
+                carKinds.set(staged, { from: 'summon', model, color, respray, rims })
                 me.walk(false)
                 alive.mount(staged)
               }
               return {
-                car: staged, shop: rawShopToMeta(shop, places),
+                car: driving ?? staged, shop: shopMeta, pickupAt: landing.at,
                 accept() {
                   signal.removeEventListener('abort', undo)
-                  if (staged !== original) carSummon.adopt(staged)
+                  if (driving) {
+                    alive.vanish(staged)
+                    alive.place(driving, landing.at, headingQuat(driving.motor.front, START.yaw - Math.PI / 2))
+                  } else carSummon.adopt(staged)
                   deps.remembering.hold('pickup', false)
                 },
               }

@@ -168,7 +168,13 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
         if (paint) choice.respray = paint
         else delete choice.respray
       }
+      // Only the reward swatch assigns this exact object. An independently
+      // bought finish of the same colour belongs to its owner after a reset.
+      const dropLockedPaint = () => {
+        if (!prizes?.clean && choice.respray === SEA_GLASS) wearOwn()
+      }
       const updateVehicle = () => {
+        dropLockedPaint()
         const paint = finishes[choice.color], bought = mine(), worn = choice.respray
         const brand = brandForCar(choice.model)
         setBrandMark(icon, brand?.iconUrl)
@@ -203,6 +209,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       ownRadio.onchange = () => { ctx?.sfx('tap'); wearOwn(); updateVehicle() }
       model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; wearOwn(); updateVehicle() }
       /** What was bought since the app was last looked at: the list marks it, and the car picked puts its paint on. */
+      let busy = false
       let known = '', knownRep = -1, knownGlass = false, knownBronze = false
       const showOwned = () => {
         const cars = owned(), now = JSON.stringify(cars)
@@ -220,6 +227,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           const id = car.model as CarChoice['model']
           const row = document.createElement('button')
           row.type = 'button'
+          row.disabled = busy
           const img = document.createElement('img')
           img.loading = 'lazy'
           img.alt = ''
@@ -242,7 +250,10 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       }
       updateVehicle()
       showOwned()
-      let busy = false
+      const setBusy = (value: boolean) => {
+        busy = model.disabled = colors.disabled = bronze.disabled = value
+        for (const row of collection.querySelectorAll('button')) row.disabled = value
+      }
       const refresh = () => {
         const reason = unavailable()
         const disabled = busy || !!reason
@@ -253,7 +264,9 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       button.onclick = async () => {
         if (busy || unavailable()) return
         ctx?.sfx('tap')
-        busy = model.disabled = colors.disabled = true
+        showOwned()
+        dropLockedPaint()
+        setBusy(true)
         status.value = ''
         refresh()
         try {
@@ -264,7 +277,7 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
           ctx?.sfx('spill')
           status.value = 'Delivery failed. Try again.'
         } finally {
-          busy = model.disabled = colors.disabled = false
+          setBusy(false)
           refresh()
         }
       }

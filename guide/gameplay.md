@@ -562,12 +562,12 @@ Press **Up Arrow** (or **P** in solo play, or tap the Phone key, a slim voxel ke
 
 ### North Beach pizza run
 
-In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. Your run starts once the car has settled at pickup and DoorSmash has accepted the order. If pickup fails or you cancel while the car is being positioned, you keep your previous car and parking spot. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
+In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. Your run starts once the car has settled at pickup and DoorSmash has accepted the order. If you’re already driving, your vehicle stays put until the pickup spot is ready and the order is accepted. Tap **Cargo** to check the food. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
 
 - Follow GPS around Washington Square to keep the order intact, or follow the dashed line through the striped fence and over the ramp. The boards you knock out stay gone on a return visit. A hard landing can still shake the food. Police still respond to incidents along both routes. The chase camera eases back in the air unless reduced motion is on.
 - Stop within 10 m of June. Her review depends on what actually made it there. A delivery pays $65 plus any tip. Together with a fresh wallet, that covers **Fit shocks** for $140 on the delivery vehicle. Choose **Upgrades** on the receipt to open **Gear**. A hot, intact order earns **Sea Glass** pearl in Valet.
 - Choose **Run again** to race the gold marker on the minimap. It retraces your quickest completed run. Leaving the car, wrecking, rewinding or cancelling drops the order without payment and keeps your previous best.
-- Land a 6 m jump at the square or drift 8 m on Union Street and bank the combo to earn bronze wheels. You can do this between orders too. DoorSmash keeps your local reputation and named-street bests. Valet shows your collection. With the radio on, listen for reports about what you did.
+- Land a 6 m jump at the square or drift 8 m on Union Street and bank the combo to earn bronze wheels. Each new feat earns two reputation points, even when you land both in a single combo. You can do this between orders too. DoorSmash keeps your local reputation and named-street bests. Valet shows your collection. With the radio on, listen for reports about what you did.
 
 The checks in `engine/test/sf-north-beach.mjs` drive the shortcut. Add `--streets` for the gentle route or `--phone --cancel` to check a cancelled order using the touch layout.
 

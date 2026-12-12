@@ -53,7 +53,7 @@ export const squareMap = (ctx: CanvasRenderingContext2D, map: Parameters<StreetR
   ctx.restore()
 }
 
-export function runBanner(hud: Hud, view: () => void, start: () => void, stop: () => void, gear: () => void) {
+export function runBanner(hud: Hud, view: () => void, start: () => void, stop: () => void, gear: () => void, cargo: () => void) {
   const panel = hud.panel('north-beach')
   panel.dataset.hudClear = ''
   panel.dataset.slot = EVENT_BANNER_SLOT
@@ -121,7 +121,7 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
       if (!live) {
         clear()
         live = true
-        button(first, 'Cargo', view)
+        button(first, 'Cargo', cargo)
         button(second, '', clear)
         caption('June  ·  Pizza and soup to Columbus Ave', 4)
       }

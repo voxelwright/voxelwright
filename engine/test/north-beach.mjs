@@ -1,10 +1,11 @@
 // Free-roam North Beach rules. The city drive and phone are exercised by sf-north-beach.mjs.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine } from '../page/north-beach.ts'
+import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../page/north-beach.ts'
 import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../page/north-beach-course.ts'
 import { runTime } from '../page/north-beach-ui.ts'
-import { save } from '../page/save.ts'
+import { openSave, SAVE_KEY, save } from '../page/save.ts'
+import { createStreetRecords } from '../page/street-records.ts'
 
 const blank = () => localHistory({ getItem: () => null })
 test('a regular, a mechanic and an earned finish respond to the actual dinner', () => {
@@ -99,6 +100,24 @@ test('only a real breach opens boards, persists its location, and leaves both st
   assert.deepEqual(edits.at(-1).words.slice(2), data)
 })
 
+test('a gap received after placement removes only the affected boards once', () => {
+  let gap = 0
+  const edits = []
+  const square = createSquare({ land, ready: () => true, retained: () => true, lay: e => edits.push(e) },
+    () => gap, () => assert.fail('adopting a breach must not award it again'))
+  square.prepare()
+  gap = 16
+  square.prepare()
+  square.prepare()
+  assert.equal(edits.length, 3)
+  const cleared = edits.at(-1).words.slice(2)
+  assert.ok(cleared.length > 0)
+  for (let i = 0; i < cleared.length; i += 7) {
+    assert.equal(cleared[i+6], 0)
+    assert.ok(Math.abs(inSquare(cleared[i]/10, cleared[i+4]/10).right) <= 0.5)
+  }
+})
+
 function fixture() {
   const car = { alive: true, state: { horizontalSpeed: 0 } }
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
@@ -130,6 +149,7 @@ function fixture() {
     block(reason) { blocked = reason }, available(v) { active = v },
     radio() { onAir = true },
     place(pos) { moved = pos },
+    award(street, kind, distance) { sink.award(street, kind, distance) },
     bank(street, kind, distance, score) { sink.award(street, kind, distance); sink.settle(score) },
     tick(t) {
       moved = { x: START.x + (FINISH.x - START.x) * t, z: START.z + (FINISH.z - START.z) * t }
@@ -175,6 +195,92 @@ test('a stale controller keeps adopted fence gaps, deliveries and independent un
     if (previous) save.prefs.setItem(key, previous)
     else save.prefs.removeItem(key)
   }
+})
+
+test('two feats in one chain pay once each, even after an unnamed final spin', () => {
+  const key = 'vw.north-beach.v1', before = save.prefs.getItem(key)
+  save.prefs.removeItem(key)
+  const f = fixture()
+  try {
+    const prior = f.run.records.records.find(r => r.street === JUMP)?.bestCombo ?? 0
+    f.award('Union St', 'drift', 12)
+    f.award(JUMP, 'air', 7)
+    f.bank('', 'spin', 0, 480)
+    assert.equal(f.run.history.rep, 4)
+    assert.ok(f.run.history.bronze && f.run.history.drift && f.run.history.jump)
+    assert.equal(f.run.records.records.find(r => r.street === JUMP).bestCombo, prior)
+    f.run.reset(true)
+    assert.equal(f.run.history.rep, 4)
+  } finally {
+    f.run.destroy()
+    if (before) save.prefs.setItem(key, before)
+    else save.prefs.removeItem(key)
+  }
+})
+
+test('independent unflushed records converge in either write order, including a clock tie', () => {
+  const key = 'vw.north-beach.v1'
+  for (const reverse of [false, true]) {
+    let raw = null
+    const storage = {
+      getItem: k => k === SAVE_KEY ? raw : null,
+      setItem: (_, s) => { raw = s }, removeItem() {},
+    }
+    const open = () => {
+      const tab = openSave({ storage, now: () => 100, setTimer: () => 1, clearTimer() {} })
+      tab.prefs.reconcile(key, mergeHistory)
+      const book = createStreetRecords(undefined, tab.prefs)
+      let sink
+      book.attach({ setStreetStunts(s) { sink = s }, resetSession() { sink.settle(0) } })
+      return { tab, book, bank(street, n) { sink.award(street, 'air', n); sink.settle(n * 10) } }
+    }
+    const a = open(), b = open()
+    a.tab.prefs.setItem(key, JSON.stringify({ ...blank(), deliveries: 1, clean: 1, rep: 5, jump: true, gap: 2 }))
+    b.tab.prefs.setItem(key, JSON.stringify({ ...blank(), drift: true, rep: 2, gap: 4 }))
+    a.bank('Union St', 11)
+    b.bank('Grant Ave', 9)
+    b.bank('Union St', 7)
+    a.book.start()
+    for (let i = 0; i < 30; i++) a.book.update(0.1, 1000 + i * 6, 12, 900, 0, 'Union St')
+    a.book.finish()
+    const ghost = JSON.parse(a.tab.prefs.getItem('vw.street-records.v1')).ghost
+    assert.ok(ghost)
+    for (const {tab} of reverse ? [b, a] : [a, b]) tab.flush()
+    const c = open(), h = localHistory(c.tab.prefs)
+    assert.deepEqual([h.clean, h.gap, h.bronze, h.jump, h.drift, h.rep], [1, 6, true, true, true, 7])
+    assert.equal(c.book.records.find(r => r.street === 'Union St').biggestJump, 11)
+    assert.equal(c.book.records.find(r => r.street === 'Grant Ave').biggestJump, 9)
+    assert.deepEqual(JSON.parse(c.tab.prefs.getItem('vw.street-records.v1')).ghost, ghost)
+    c.book.forgetRun()
+    c.tab.prefs.setItem(key, JSON.stringify({ ...blank(), reset: 1 }))
+    c.tab.flush()
+    a.bank('Lombard St', 14)
+    a.tab.prefs.setItem(key, JSON.stringify({ ...h, gap: 7 }))
+    a.tab.flush()
+    const d = open(), after = localHistory(d.tab.prefs)
+    assert.deepEqual([after.clean, after.deliveries, after.rep, after.gap, d.book.bestSeconds], [0, 0, 4, 7, 0])
+    assert.equal(d.book.records.length, 3)
+    const stable = raw
+    b.tab.flush()
+    c.tab.flush()
+    assert.equal(raw, stable, 're-reading a settled record must not cause a write loop')
+  }
+})
+
+test('a full book compares an older high score before evicting its street', () => {
+  const key = 'vw.street-records.v1'
+  const records = Array.from({ length: 128 }, (_, i) => ({ street: 'Road ' + i, bestCombo: 1000, longestDrift: 0, biggestJump: 0 }))
+  let raw = null
+  const storage = { getItem: k => k === SAVE_KEY ? raw : null, setItem: (_, v) => { raw = v }, removeItem() {} }
+  const open = clock => openSave({ storage, now: () => clock, setTimer: () => 1, clearTimer() {} })
+  const a = open(1), b = open(2)
+  const book = createStreetRecords(undefined, b.prefs)
+  a.prefs.setItem(key, JSON.stringify({ records }))
+  b.prefs.setItem(key, JSON.stringify({ records: [{ ...records[0], street: 'New St' }, { ...records[0], bestCombo: 5 }] }))
+  a.flush()
+  b.flush()
+  assert.equal(book.records.length, 128)
+  assert.equal(book.records.find(r => r.street === 'Road 0').bestCombo, 1000)
 })
 
 test('the optimistic render position cannot count as a settled pickup', () => {
