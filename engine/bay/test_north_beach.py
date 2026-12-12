@@ -52,6 +52,7 @@ from north_beach_stage import (
     snapshot,
     stage,
     tile_keys,
+    tree_digest,
     unpack,
 )
 
@@ -421,6 +422,8 @@ class SourceBuild(unittest.TestCase):
         self.assertNotEqual(result["after"], pin)
         self.assertEqual(result["study"]["commit"], commit)
         self.assertEqual(result["study"]["trialTiles"]["tiles"], 2)
+        self.assertEqual(result["study"]["buildSha256"],
+                         {"before": tree_digest(self.output / "baseline"), "after": tree_digest(self.output / "dist")})
         for name in names:
             report = result["study"]["squares"][name]
             self.assertFalse(report["manualPhotoNotes"])

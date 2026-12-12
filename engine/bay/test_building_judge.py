@@ -21,6 +21,7 @@ from building_evidence import WALL_BIT, count_edges
 from building_judge import (ANCHORS, DIAGNOSTICS, EYES, HERE, ROAD_EYES, cameras, capture, checkpoint, check_pointer, photographs,
                             check_switched_displays, private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
 from full_run import digest, save
+from north_beach_stage import tree_digest
 
 
 class PairedCapture(unittest.TestCase):
@@ -52,13 +53,16 @@ class PairedCapture(unittest.TestCase):
         inventory.parent.mkdir(parents=True)
         save(inventory, [])
         square = dict(square="square", manualPhotoNotes=False, after=dict(sha256=digest(inventory)))
-        report = dict(**identity, manualPhotoNotes=False, experiment="checkpoint", squares={"square": square})
+        report = dict(**identity, manualPhotoNotes=False, experiment="checkpoint", squares={"square": square},
+                      buildSha256={})
         pins = {}
         for side, folder in (("before", "baseline"), ("after", "dist")):
             sf = self.study/folder/"sf"
             sf.mkdir(parents=True)
             (sf.parent/"page").mkdir()
             shutil.copyfile(core, sf.parent/"page/core.wasm")
+            (sf.parent/"bay").mkdir()
+            (sf.parent/"bay/marks.bin").write_bytes(b"original paint")
             manifest = sf/"manifest.json"
             save(manifest, {"side": side})
             pin = pins[side] = digest(manifest)
@@ -66,6 +70,7 @@ class PairedCapture(unittest.TestCase):
             (sf/rel).parent.mkdir(parents=True)
             manifest.rename(sf/rel)
             save(sf/"current.json", dict(version=1, release=pin, manifest=rel))
+            report["buildSha256"][side] = tree_digest(sf.parent)
         shutil.copyfile(self.study/"baseline/sf/current.json", engine/"sf/pilot/current.json")
         save(self.study/"comparison.json", dict(**pins, study=report))
 
@@ -96,6 +101,46 @@ class PairedCapture(unittest.TestCase):
         self.assertEqual(set(result["after"]["frames"]), controls | set(ANCHORS) |
                          {"columbus-rain", "homes-rain", "hill-day-car-rain"})
         self.assertNotEqual(result["before"]["snapshot"], result["after"]["snapshot"])
+        self.assertEqual(result["comparisonSha256"], digest(self.study/"comparison.json"))
+        self.assertEqual(result["before"]["buildSha256"], tree_digest(self.study/"baseline"))
+        self.assertEqual(result["after"]["buildSha256"], tree_digest(self.study/"dist"))
+
+    def test_older_study_cannot_self_certify_at_capture(self):
+        comparison = self.study/"comparison.json"
+        pins = json.loads(comparison.read_text())
+        del pins["study"]["buildSha256"]
+        save(comparison, pins)
+        with self.assertRaisesRegex(ValueError, "pin both"):
+            checkpoint(self.study, self.poses, self.out)
+        self.run_session.assert_not_called()
+
+    def test_replaced_road_paint_cannot_inherit_the_study_pin(self):
+        for side in ("baseline", "dist"):
+            marks = self.study/side/"bay/marks.bin"
+            marks.write_bytes(b"replaced paint")
+            with self.assertRaisesRegex(ValueError, "study build"):
+                checkpoint(self.study, self.poses, self.out/side)
+            self.assertFalse((self.out/side/"checkpoint.json").exists())
+            marks.write_bytes(b"original paint")
+        self.run_session.assert_not_called()
+
+    def test_temporary_study_edit_never_reaches_the_server(self):
+        served = []
+
+        def edit(args):
+            dist = args[args.index("--dist")+1]
+            original = self.study/("dist" if "--shop-windows" in args else "baseline")/"bay/marks.bin"
+            original.write_bytes(b"temporary edit")
+            try:
+                served.append((dist/"bay/marks.bin").read_bytes())
+                self.frames(args)
+            finally:
+                original.write_bytes(b"original paint")
+
+        self.run_session.side_effect = edit
+        checkpoint(self.study, self.poses, self.out)
+        self.assertEqual(served, [b"original paint"] * 2)
+        self.assertFalse(list(self.out.glob(".building-judge-*")))
 
     def test_edit_between_preflight_and_copy_cannot_enter_clean_frames(self):
         def edited(out):
@@ -790,8 +835,8 @@ if (!createWalkGraph() || text('walk', 4) !== 'walk') process.exit(1)
             (dist/"current.json").write_text("{}")
             copy = shutil.copytree
 
-            def rebuild(src, dest):
-                copy(src, dest)
+            def rebuild(src, dest, **options):
+                copy(src, dest, **options)
                 (p/"replacement").write_bytes(b"new")
                 (p/"replacement").replace(src/"marks.bin")
 

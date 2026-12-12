@@ -5,6 +5,7 @@ import re
 import shutil
 import stat
 import struct
+from hashlib import sha256
 from pathlib import Path
 from typing import NamedTuple
 
@@ -142,6 +143,20 @@ def source_state(roots):
         if root.exists():
             visit(root, set())
     return state
+
+
+def tree_digest(root, label="dist", *, combined=None):
+    """Pin every served file, including generated assets outside the terrain manifest."""
+    result = sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("Expected physical copies in the private capture")
+        if path.is_file():
+            row = (label + "/" + path.relative_to(root).as_posix()).encode() + b"\0" + bytes.fromhex(digest(path))
+            result.update(row)
+            if combined is not None:
+                combined.update(row)
+    return result.hexdigest()
 
 
 def snapshot(dist, output, *, renderer_engine=None):
@@ -300,5 +315,10 @@ def stage(name, dist, output, rebuild, *, renderer_engine=None, extra=()):
     trial, report["trialTiles"] = repin(pending, old, files, after)
     if control == trial:
         raise ValueError("the experiment produced no difference")
+    if report.get("experiment") == "checkpoint":
+        report["buildSha256"] = {
+            "before": tree_digest(output.parent / "baseline"),
+            "after": tree_digest(pending),
+        }
     pending.rename(output)
     save(output.parent / "comparison.json", {"before": control, "after": trial, "study": report})

@@ -77,7 +77,9 @@ Each shop's `pointOffset` records the projected claim. Its `entrance` can move t
 
 ### One street checkpoint (#1458)
 
-Use a clean merged checkout. Build the release core and a fresh unbundled SF folder once. Repeat `--square` for each retained square in the camera manifest. This example uses two training squares.
+Use a clean merged checkout. The example uses two training squares, `551.7_4183.5` and `550.7_4183.5`. For **each** square, prepare the [retained observations](#retained-observations) under `$bay/sf-450-city/inputs`. The square name needs all five suffixes, `.zip`, `.json.gz`, `.detail.json.gz`, `.fixtures.json.gz` and `.stops.json.gz`. Both are pilot squares and also need their verified `$bay/pilot450/packs/<square>.bay` seeds.
+
+Build the release core and a fresh unbundled SF folder once. Repeat `--square` for each retained square in the camera manifest.
 
 ```sh
 bay="$HOME/.village/engine/bay"
@@ -97,7 +99,9 @@ ENGINE_TURNS=1 "$bay/venv/bin/python" engine/bay/building_judge.py \
   --checkpoint "$out/study" "$poses" --out "$out/frames"
 ```
 
-The judge checks the revision, core, release pins and inventory hashes. It takes the renderer sources directly from the study's Git commit and the compiled core from the verified build. Both sessions use this renderer. The judge rechecks the served bytes after each session.
+Staging records the hashes of both complete builds in `$out/study/comparison.json` under `study.buildSha256`. These include road paint and other files outside the terrain manifest. Rebuild an older checkpoint if it lacks those hashes.
+
+The judge takes temporary copies of both builds and verifies their hashes, revision, core, release pins and inventories before opening a browser. Allow space for both copies on filesystems without copy-on-write cloning. On the Mac, APFS clones share unchanged blocks. Both sessions use the renderer sources from the study's Git commit and the compiled core from the verified build. The judge rechecks the served bytes after each session and removes the temporary copies on exit.
 
 The judge creates a fresh output directory with `before` and `after` subdirectories. The five published controls cover the two private streets by day and wet night and the Columbus road view. The candidate adds the anchors in both lights. Grant day and rain already share a pose, giving thirteen candidate frames. The judge passes `--shop-windows` only for the candidate and checks the live switch on every frame.
 
