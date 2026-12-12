@@ -156,8 +156,8 @@ const HEAD: Stuff = { colour: [0.3, 0.315, 0.33], rough: 0.45, metal: 0.2 }
 const CONCRETE: Stuff = { colour: [0.36, 0.35, 0.33], rough: 0.95 }
 const BLACK: Stuff = { colour: [0.02, 0.02, 0.022], rough: 0.6 }
 const WOOD: Stuff = { colour: [0.235, 0.17, 0.118], rough: 0.93, matter: MATTER.wood }
-const ARM_WOOD: Stuff = { colour: [0.32, 0.25, 0.185], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
-const PORCELAIN: Stuff = { colour: [0.2, 0.072, 0.04], rough: 0.22, stretch: 1, arm: true }
+const ARM_WOOD: Stuff = { colour: [0.215, 0.15, 0.1], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
+const PORCELAIN: Stuff = { colour: [0.27, 0.29, 0.32], rough: 0.24, stretch: 1, arm: true }
 
 /** How tall each thing's post is as its mesh is made: an instance says its own (`high`), and what is up there goes with it. */
 export const NOMINAL = { lamp: 83, stop: 27, pole: 96, steelPole: 96 } as const
@@ -268,7 +268,8 @@ const slab = (w: number, h: number, round = 0.18): [number, number][] => {
 /** Half a stop sign from flat to flat: 30 in. */
 export const SIGN_HALF = 3.81
 /** How high its middle is over the pavement, and its plaque's. */
-const SIGN_AT = 25, PLAQUE_AT = 20.3
+export const SIGN_AT = 25
+const PLAQUE_AT = 20.3
 
 function stop(fine: boolean): Float32Array<ArrayBuffer> {
   const b = new Build(), sides = fine ? 14 : 5, top = NOMINAL.stop + 2.2
@@ -339,6 +340,9 @@ export const LINES_AT = [-11, 3.4, 11] as const
 /** The groove of the insulator at `x` of the crossarm, where a line is tied. */
 export const insulator = (high: number, x: number): V3 => [x, high - armDrop(high) + 1.45, 1.5]
 
+/** A line's insulator, from over the arm to its head: four skirts, each a little wider than the one under it, and the groove (`insulator`). */
+const SKIRTS = [[0.72, 0.16], [0.75, 0.44], [0.81, 0.46], [0.86, 0.22], [0.9, 0.5], [0.96, 0.52], [1.01, 0.24], [1.05, 0.57], [1.11, 0.59], [1.16, 0.26], [1.2, 0.63], [1.27, 0.64], [1.34, 0.33], [1.45, 0.25], [1.54, 0.34], [1.68, 0.3], [1.74, 0.12]] as const
+
 /** A wooden pole: its crossarm hangs by `arm` under the top, its transformer on one side of those that have one. */
 function pole(fine: boolean): Float32Array<ArrayBuffer> {
   const b = new Build(), sides = fine ? 16 : 6, top = NOMINAL.pole
@@ -346,15 +350,21 @@ function pole(fine: boolean): Float32Array<ArrayBuffer> {
   const y = top
   b.box([0, y, 1.5], [12, 0.58, 0.46], ARM_WOOD)
   if (fine) {
-    const steel: Stuff = { ...DULL, stretch: 1, arm: true }
+    const steel: Stuff = { ...DULL, stretch: 1, arm: true }, zinc: Stuff = { ...ZINC, stretch: 1, arm: true }
     for (const side of [1, -1]) {
       const way = unit([4.2 * side, 5, 0.0]), across = unit([5, -4.2 * side, 0])
-      b.box([2.5 * side, y - 3.0, 1.75], [0.05, 3.2, 0.16], steel, across, way)
+      // Flat bar, its broad side to whoever looks along the line.
+      b.box([2.5 * side, y - 3.0, 2.02], [0.17, 3.3, 0.035], zinc, across, way)
     }
-    b.box([0, y, 2.0], [0.3, 0.3, 0.08], steel)
+    // Square washers, a bolt's head on each: through the pole, at the braces, and one spare.
+    for (const [x, up] of [[0, 0], [4.7, -0.2], [-4.7, -0.2], [8.9, 0.06]]) {
+      b.box([x, y + up, 1.99], [0.27, 0.27, 0.04], zinc)
+      b.box([x, y + up, 2.1], [0.13, 0.13, 0.1], steel)
+    }
     for (const x of [-11, -7.4, -3.4, 3.4, 7.4, 11]) {
-      b.tube([[x, y + 0.5, 1.5, 0.1], [x, y + 0.95, 1.5, 0.1]], 6, steel)
-      b.tube([[x, y + 0.85, 1.5, 0.2], [x, y + 0.95, 1.5, 0.42], [x, y + 1.15, 1.5, 0.3], [x, y + 1.3, 1.5, 0.36], [x, y + 1.55, 1.5, 0.22], [x, y + 1.75, 1.5, 0.2]], 10, PORCELAIN, { to: true })
+      b.tube([[x, y - 0.85, 1.5, 0.1], [x, y - 0.6, 1.5, 0.1]], 6, steel, { from: true })
+      b.tube([[x, y + 0.5, 1.5, 0.1], [x, y + 0.74, 1.5, 0.1]], 6, steel)
+      b.tube(SKIRTS.map(([up, r]) => [x, y + up, 1.5, r] as const), 10, PORCELAIN, { to: true })
     }
     b.tube([[0, top - 0.1, 0, 1.12], [0, top + 0.12, 0, 1.0]], sides, { ...DULL, stretch: 1 }, { to: true })
     // The ground wire in its moulding, and a conduit that goes up from the street.

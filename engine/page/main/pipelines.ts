@@ -2,7 +2,7 @@
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
 import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
-import { furniture, furnitureView, setFurnitureView } from '../street-furniture.ts'
+import { furniture, furnitureView, openFurniture } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
@@ -593,10 +593,11 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   /** The street's lamps, signs and poles in their true shapes (#1450): the makers leave their cells out, so this opens with the world. */
   const ensureFurniture = (): Promise<void> => {
     if (!BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
-    return (furnitureOpening ??= Promise.all([import('../street-furniture-view.ts'), import('../street-sparks.ts')])
-      .then(([{ createFurnitureView }, { createSparksView }]) => Promise.all([createFurnitureView(device, gpu.sceneFormat, furniture, { phone }), createSparksView(device, gpu.sceneFormat, furniture).catch((e: unknown) => { console.error('street sparks failed to open:', e); return null })]))
-      .then(([view, sparks]) => setFurnitureView(view, sparks), (e: unknown) => { console.error('street furniture failed to open:', e) })
-      .finally(() => { furnitureOpening = null }))
+    return (furnitureOpening ??= openFurniture({
+      view: async () => (await import('../street-furniture-view.ts')).createFurnitureView(device, gpu.sceneFormat, furniture, { phone }),
+      sparks: async () => (await import('../street-sparks.ts')).createSparksView(device, gpu.sceneFormat, furniture),
+      cells: () => world.showFurnitureCells(), lost: deps.getLost,
+    }))
   }
 
   const ensureCatenaryWires = (): Promise<void> => {

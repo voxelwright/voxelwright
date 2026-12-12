@@ -150,13 +150,14 @@ const initialTier = (): number | null => {
   return t === 'phone' || t === 'constrained' ? 2 : t === 'tablet' ? 1 : t === 'desktop' ? 0 : null
 }
 const furnitureAsked = new URLSearchParams(globalThis.location?.search ?? '').get('furniture') === '1'
+let furnitureAsCells = false
 let podiumOn = false
 let workerTier: number | null = initialTier()
 const applyInit = (p: Promise<Core>): Promise<Core> => p.then((core) => {
   if (workerTier !== null) core.world_budget?.(workerTier, 4, 0, 0)
   if (podiumOn) core.world_podium?.(1)
   // The page draws the street's lamps, signs and poles (#1450): their cells are the solver's, not this picture's.
-  if (furnitureAsked) core.bay_furniture_drawn?.(0)
+  if (furnitureAsked && !furnitureAsCells) core.bay_furniture_drawn?.(0)
   return core
 })
 /** The finest tiles whose lamps, signs and poles this maker has listed. */
@@ -275,6 +276,14 @@ async function handle(data: WorkerAsk): Promise<void> {
     podiumOn = podium
     const core = await ready
     core.world_podium?.(podiumOn ? 1 : 0)
+    return
+  }
+  // The page has no shapes of its own for the street's furniture after all: it is drawn as its cells from here on.
+  const asCells = (data as unknown as { furnitureAsCells?: boolean }).furnitureAsCells
+  if (typeof asCells === 'boolean') {
+    furnitureAsCells = asCells
+    const core = await ready
+    core.bay_furniture_drawn?.(furnitureAsCells || !furnitureAsked ? 1 : 0)
     return
   }
   const forgotten = (data as unknown as { furnitureForgotten?: string }).furnitureForgotten

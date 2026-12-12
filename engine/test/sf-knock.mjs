@@ -23,7 +23,7 @@ const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
   { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-5.6, 2.7, 4.9], to: [0.5, 1.2, 0] },
   { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
-  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 30, falls: false, keeps: 0, arcs: false, lines: true, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
+  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 30, falls: false, keeps: 0, arcs: false, lines: true, eye: [-5.5, 2.2, 2.5], to: [0, 1.5, -0.9] },
   { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, lines: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
 ]
 const only = parseOnly(CASES.map((c) => c.id), has('only'), arg('only', null))
@@ -114,12 +114,20 @@ try {
       K.look(at, eye, c.to)
       await K.settle(20_000)
       const stood = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      const x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = -Math.atan2(go[1], go[0])
-      const set = () => { const g = e.ground(x, z) * M; return [x * M, g + 9, z * M] }
-      // (One wrecked, or left so far behind that it was let go, is not driven again.)
-      if (!car || !e.alive.where(globalThis.T)) globalThis.T = await e.alive.spawn(e.car(set()))
+      // (One wrecked, or left so far behind that it was let go, is not driven again.) The car a player is brought, whose body
+      // is as tall as it looks: the plain `car()` is drawn 3 cells taller, and what lies on its roof is seen in its cabin.
+      if (!car || !e.alive.where(globalThis.T)) {
+        let made = null
+        for (let k = 0; k < 12 && !made; k++) { made = await e.summonCar(); if (!made) await K.wait(1000) }
+        if (!made) return { lost: 'no car was brought' }
+        await K.wait(1500)
+        const w = e.alive.where(made).at
+        globalThis.T = made
+        globalThis.LOW = w[1] - e.ground(w[0] / M, w[2] / M) * M
+      }
       const t = globalThis.T
-      e.alive.place(t, set(), [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)])
+      const x = at[0] - go[0] * D, z = at[2] - go[1] * D, yaw = [0, Math.PI, -Math.PI / 2, Math.PI / 2][t.motor.front] - Math.atan2(go[1], go[0])
+      e.alive.place(t, [x * M, e.ground(x, z) * M + globalThis.LOW + 1, z * M], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)])
       await K.wait(1500)
       let place = [at[0] * M - go[0] * D * M, 0, at[2] * M - go[1] * D * M]
       const far = () => { const w = (place = e.alive.where(t)?.at ?? place); return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
@@ -140,7 +148,7 @@ try {
           clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
           last = now
           const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
-          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, under: f ? +f.under.toFixed(1) : 0, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, under: f ? +f.under.toFixed(1) : 0, within: f ? +(f.within ?? 99).toFixed(1) : 0, post: stood && !f ? +Math.max(...[3, 5, 7].map((up) => e.furniture?.inCar?.([foot[0] + 0.5, at[1] * M + up, foot[2] + 0.5]) ?? 0)).toFixed(1) : 0, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
           if (keep && canvas.width) {
             const pic = new OffscreenCanvas(canvas.width, canvas.height)
             frames.push(pic)
@@ -154,7 +162,7 @@ try {
       const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
       return { thing, at, foot, go, stood, stands, log, was, before, lit: lit(), unlit: e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)?.unlit ?? false, lines: lines() }
     }, { c, car, keep: Boolean(film) })
-    if (got.lost) { check(false, `${c.id}: none of the ${got.lost} near there has a clear run at it`); continue }
+    if (got.lost) { check(false, `${c.id}: ${typeof got.lost === 'string' ? got.lost : `none of the ${got.lost} near there has a clear run at it`}`); continue }
     car = true
     console.log(`     at ${got.at.map((v) => v.toFixed(1))}, going ${got.go.map((v) => v.toFixed(2))}`)
     const { log } = got, met = log.findIndex((l) => l.car > -24), fell = log.findIndex((l) => l.lies)
@@ -174,10 +182,15 @@ try {
       check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
       const deep = Math.max(...log.map((l) => l.under))
       check(deep < 3, `${c.id}: none of it is drawn under the pavement (${deep} cells at the most)`)
+      const inside = Math.max(...log.map((l) => l.within))
+      check(inside < 2.5, `${c.id}: none of it is drawn in the car (${inside} cells deep at the most, in ${log.filter((l) => l.within >= 2.5).length} frames)`)
     } else {
       // (The car's middle stops half its length short of what it ran into. Rolled out before it got there, it proves nothing.)
       const end = log.at(-1).car
       check(end > -32 && end < 0, `${c.id}: the car gets to it and is stopped by it (${(end / 10).toFixed(1)} m off)`)
+      // (Drawn on from its last step, a car meets any wall a frame late: where it comes to stand is what counts.)
+      const stands = log.slice(-20).reduce((d, l) => Math.max(d, l.post), 0)
+      check(stands < 1.5, `${c.id}: it stands before the car and not in it (${stands} cells deep)`)
     }
     if (c.what === LAMP) check(got.was.lit === 1 && got.lit === 0 && got.unlit, `${c.id}: it lit the street (${got.was.lit}) and lies dark (${got.lit}${got.unlit ? '' : ', its own cells still lit'})`)
     if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
@@ -189,7 +202,7 @@ try {
       const n = await page.evaluate(() => globalThis.F.length)
       for (let i = Math.max(0, met - 2); i < Math.min(n, met + 70); i += i < met + 24 ? 1 : 2) {
         const b64 = await page.evaluate(async (i) => { const b = await globalThis.F[i].convertToBlob({ type: 'image/png' }), u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768)); return btoa(s) }, i)
-        writeFileSync(join(resolve(film), `${c.id}-${String(i).padStart(3, '0')}-${log[i].t.toFixed(2)}s-g${log[i].glow}.png`), Buffer.from(b64, 'base64'))
+        writeFileSync(join(resolve(film), `${c.id}-${String(i).padStart(3, '0')}-${log[i].t.toFixed(2)}s-g${log[i].glow}${log[i].within || log[i].post ? `-in${log[i].within || log[i].post}` : ''}.png`), Buffer.from(b64, 'base64'))
       }
     }
     await page.evaluate(() => { globalThis.F = [] })

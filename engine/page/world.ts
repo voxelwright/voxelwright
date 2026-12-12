@@ -115,6 +115,8 @@ export interface WorldOptions {
   recycleCooldownMs?: number
   /** Pure Studio Podium world mode (#630): flat floor + turntable with zero buildings/roads. */
   podium?: boolean
+  /** The street's lamps, signs and poles are cells in this picture: whoever draws it has no shapes of its own for them (#1450). */
+  furnitureAsCells?: boolean
 }
 
 /** A run of the pool that is free. */
@@ -536,6 +538,7 @@ export class World {
     this.topBuffer = device.createBuffer({ label: 'boxes', size: this.stride * levels * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
     this.stats = { ready: 0, wanted: 0, stale: 0, flying: 0, poolUsed: 0, poolWords, made: 0, makeMs: 0, full: 0, refused: 0, wholeLevels: 0, crashed: 0, lastFailure: null, lacking: 0, boxes: Array.from({ length: levels }, () => ({ made: 0, ms: 0, words: 0 })), tidiesAway: 0, tidiesKept: 0, tidiesDropped: 0 }
     this.podium = !!options.podium
+    this.furnitureAsCells = !!options.furnitureAsCells
     for (let i = 0; i < options.workers; i++) this.workers.push(this.hire())
   }
 
@@ -551,6 +554,7 @@ export class World {
     const slot: Maker = { worker, busy: 0, asked: new Set<number>(), askedAt: new Map<number, number>(), askedInfo: new Map(), pillarIds: new Set<number>(), wasmBytes: 0, retiring: false, lose: () => {} }
     if (this.core && !this.coreModule) worker.postMessage({ core: this.core })
     if (this.podium) worker.postMessage({ podium: true })
+    if (this.furnitureAsCells) worker.postMessage({ furnitureAsCells: true })
     const isPillarAnswer = (msg: WorkerAnswer): msg is PillarAnswer => 'kind' in msg && msg.kind === 'pillars'
     worker.onmessage = (e: MessageEvent<WorkerAnswer>) => {
       if (!this.workers.includes(slot)) return
@@ -793,6 +797,7 @@ export class World {
   }
   /** Pure Studio Podium world mode (#630): forwarded to newly hired workers and toggled via `setPodium`. */
   private podium = false
+  private furnitureAsCells = false
   /** Consecutive `{ failed }` responses while `this.core` is active: caps bad-URL respawn churn (#330). */
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
@@ -928,7 +933,7 @@ export class World {
     // Pool buffers travel through the portal, their makers do not. A preview
     // can predate a live reload, even when both realms now announce one build.
     const sameCore = !this.coreReverted && !other.coreReverted
-      && (this.coreModule ?? this.core) === (other.coreModule ?? other.core)
+      && (this.coreModule ?? this.core) === (other.coreModule ?? other.core) && this.furnitureAsCells === other.furnitureAsCells
     for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       if (!sameCore) world.invalidateCoreSectors()
@@ -967,6 +972,16 @@ export class World {
     this.evictedKeys.clear()
     const msg = module ? { core: url, module } : { core: url }
     for (const w of this.workers) w.worker.postMessage(msg)
+    this.invalidateCoreSectors()
+  }
+
+  /** The page cannot draw the street's lamps, signs and poles after all (#1450): their cells are put in the picture, and every sector is made again with them. */
+  showFurnitureCells() {
+    if (this.furnitureAsCells) return
+    this.furnitureAsCells = true
+    this.dropPendingTakes()
+    this.firstCoreAsk = this.nextId
+    for (const w of this.workers) w.worker.postMessage({ furnitureAsCells: true })
     this.invalidateCoreSectors()
   }
 

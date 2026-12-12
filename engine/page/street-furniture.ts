@@ -6,8 +6,9 @@
 // that list and the fallen, and street-furniture-view.ts draws the true shapes from it. What it shows of itself (the
 // arcs, the sparks, the light) is worked out from the thing's own place and the world's clock, so two players who see
 // one lamp fall see the same arcs.
-import { insulator, LAMP_FOOT, LAMP_LIGHT } from './street-furniture-mesh.ts'
+import { BLADES_AT, insulator, LAMP_FOOT, LAMP_LIGHT, SIGN_AT, SIGN_HALF } from './street-furniture-mesh.ts'
 import { LIGHT_EXTRA, type LocalLightSink } from './lights.ts'
+import { type Outlined, within } from './outline.ts'
 import type { Piece } from './pieces.ts'
 import type { Blade } from './street-names.ts'
 import type { FurnitureView } from './street-furniture-view.ts'
@@ -68,6 +69,9 @@ export interface Fallen {
 /** What the solver says as a thing falls (told.ts `felled`). */
 export interface Felled { id: number; what: number; at: V3; toward: [number, number]; how: number }
 
+/** A car that a falling thing may land on: its body, where its last step left it, and where it is drawn this frame. */
+export interface Near { readonly born: Outlined; readonly pos: readonly number[]; readonly rot: readonly number[]; readonly onPos: readonly number[]; readonly onRot: readonly number[] }
+
 /** A place that arcs: the pops of it, worked out when it starts, and how bright it is now. */
 interface Arc {
   readonly thing: Thing
@@ -95,7 +99,17 @@ interface Torn {
   readonly falls: number
   readonly thick: number
   readonly own: number
+  /** How much of its free end curls, as wire does that has lain on a reel (cells), how far round (radians). */
+  readonly loose: number
+  readonly round: number
+  /** The pole it still hangs from, and how long it is from there to its loose end. */
+  readonly far: V3
+  readonly long: number
+  /** How steeply it went up to its pole as it parted: the sine of it. */
+  readonly up: number
+  /** Where the line that hangs from the far pole comes to, and the loose end from there to its tip. */
   end: V3
+  tail: V3[]
   /** The arc that jumps from it, if it is the live one. */
   arc: Arc | null
 }
@@ -128,6 +142,15 @@ const hash = (x: number, z: number, k: number): number => {
   return ((h ^ (h >>> 15)) >>> 0) / 4294967296
 }
 const keyOf = (x: number, z: number) => `${x},${z}`
+const steps = (from: number, to: number, by: number): V3[] => Array.from({ length: Math.floor((to - from) / by) + 1 }, (_, k) => [0, from + k * by, 0])
+/** Places all over a thing, in its own frame: what is asked for when it is asked whether any of it is in a car. */
+const skinOf = (t: Thing): V3[] => {
+  if (t.what === LAMP) return [...steps(2, t.high, 4), ...[4, 8, 12, 15.9].map((x): V3 => [x, 84.5, 0])]
+  if (t.what !== STOP) return [...steps(2, t.high, 4), ...[-11, -6, 6, 11].map((x): V3 => { const p = insulator(t.high, x); return [x, p[1] - 1.45, 0] })]
+  const face = [0, 1, 2, 3, 4, 5, 6, 7].map((k): V3 => [0.46, SIGN_AT + SIGN_HALF * Math.sin((k * Math.PI) / 4), SIGN_HALF * Math.cos((k * Math.PI) / 4)])
+  const names = t.blades?.length ? [...steps(BLADES_AT[0], BLADES_AT[1] + 4, 2), ...BLADES_AT.flatMap((y): V3[] => [[0, y + 1.5, 3.8], [0, y + 1.5, -3.8], [3.8, y + 1.5, 0], [-3.8, y + 1.5, 0]])] : []
+  return [...steps(2, t.high, 2), [0.46, SIGN_AT, 0], ...face, ...names]
+}
 
 /** Copper and aluminium burning in the arc: a blue-white flash, greener the more copper. */
 const ARC_BLUE: V3 = [0.5, 0.78, 1.0], ARC_GREEN: V3 = [0.42, 1.0, 0.82]
@@ -139,6 +162,10 @@ const FLASH = 0.075, EMBER = 0.5
 const OUT = 2.1
 /** How far a pole's top pulls a line before its tie lets go (cells): that at least, and up to as much again and more. Each has its own. */
 const GIVES = 9, MORE = 22
+/** How high over the ground the middle of a line is that lies on it (cells). */
+const LIES = 0.4
+/** In how many straight pieces the loose end of a torn line is drawn. */
+const CURL = 12
 /** How high the plates with the streets' names reach over a sign's foot (cells). */
 const PLATES_TOP = 34.6
 /** What things fall by (cells a second a second). */
@@ -154,11 +181,21 @@ export function createFurniture() {
   const fallen = new Map<number, Fallen>()
   let arcs: Arc[] = [], pops: Pop[] = []
   let clock = 0, revision = 0, checkAt = Infinity, stir = 0, told = 0
+  /** Things not asked about since the world about them last changed: they are far off, or the page's core has not their ground yet. */
+  const unasked = new Set<Thing>()
+  /** Whether that is all of them: cells changed, hundreds of times a second as a house comes down. */
+  let changed = false
+  /** Whether nothing draws their shapes, and they are cells, fallen as standing. */
+  let cellsOnly = false
   const lampScratch: number[] = []
   let hung: readonly number[] = [], strung: readonly number[] = []
   const torn = new Map<string, Torn>()
-  /** How high the ground is, as the last step was told. */
+  /** How high the ground's surface is, as the last step was told. */
   let floor: (x: number, z: number) => number = () => -Infinity
+  /** The ground there, which from a pole to where its line comes down goes up or down by metres in SF; `by` where none is known. */
+  const road = (x: number, z: number, by: number): number => { const at = floor(x, z); return Math.abs(at - by) < 250 ? at : by }
+  /** Where a line lies that has come down there. */
+  const lying = (x: number, z: number, by: number): number => road(x, z, by) + LIES
   let forget: (tile: string) => void = () => {}
 
   const make = (w: ArrayLike<number>, o: number): Thing => {
@@ -207,32 +244,76 @@ export function createFurniture() {
     if (arcs.length > 8) arcs.shift()
     return made
   }
+  /**
+   * How deep a line of that length hangs between two places: what its length is over their distance, until it lies on
+   * the road somewhere. That is nearer its lower end: a line from `a` to `b` over the road, level or not, touches it at
+   * a sag of (√a + √b)² / 4.
+   */
+  const hangs = (from: V3, to: V3, long: number, by: number): number => {
+    const gap = Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2])
+    const a = Math.max(0, from[1] - lying(from[0], from[2], by)), b = Math.max(0, to[1] - lying(to[0], to[2], by))
+    return Math.min(Math.sqrt(Math.max(0, 3 * gap * (long - gap)) / 8), (Math.sqrt(a) + Math.sqrt(b)) ** 2 / 4)
+  }
   /** A line's end parts from its pole at `from` and falls to where the length that is left of it reaches. `far` is its other end. */
   const tear = (thing: Thing, tie: V3, from: V3, far: V3, long: number, thick: number, own: number): Torn => {
-    const body = [...fallen.values()].find((f) => f.thing === thing), low = thing.top + 0.4, seen = body ? body.live && clock - thing.downAt < 4 : clock - thing.downAt < 2
-    const level = Math.hypot(from[0] - far[0], from[2] - far[2]) || 1, reach = Math.min(level, Math.sqrt(Math.max(0, long * long - (far[1] - low) ** 2)) * (0.9 + 0.07 * own))
-    const way = [(from[0] - far[0]) / level, (from[2] - far[2]) / level], aside = (hash(thing.x, thing.z, 700 + Math.round(own * 997)) - 0.5) * 34
-    const rest: V3 = [far[0] + way[0] * reach - way[1] * aside, low, far[2] + way[1] * reach + way[0] * aside]
-    const t: Torn = { thing, tie, from, rest, since: seen ? clock : -Infinity, falls: Math.sqrt((2 * Math.max(1, from[1] - low)) / FALL), thick, own, end: seen ? from : rest, arc: null }
+    const body = [...fallen.values()].find((f) => f.thing === thing), seen = body ? body.live && clock - thing.downAt < 4 : clock - thing.downAt < 2
+    const side = hash(thing.x, thing.z, 700 + Math.round(own * 997)), loose = Math.min(0.25 * long, 42 + 30 * side)
+    const level = Math.hypot(from[0] - far[0], from[2] - far[2]) || 1, way = [(from[0] - far[0]) / level, (from[2] - far[2]) / level], aside = (side - 0.5) * 34
+    const rest: V3 = [from[0], lying(from[0], from[2], thing.top), from[2]]
+    // (How far it reaches is by how low it comes to lie, and that by where.)
+    for (let i = 0; i < 3; i++) {
+      const reach = Math.min(level - loose * 0.5, Math.sqrt(Math.max(0, (long - loose) ** 2 - (far[1] - rest[1]) ** 2)) * (0.9 + 0.07 * own))
+      rest[0] = far[0] + way[0] * reach - way[1] * aside
+      rest[2] = far[2] + way[1] * reach + way[0] * aside
+      rest[1] = lying(rest[0], rest[2], thing.top)
+    }
+    // Its loose end begins so far back along the curve it hung in.
+    const back = 1 - loose / long, deep = 4 * hangs(far, from, long, thing.top) * back * (1 - back)
+    const parts = [0, 1, 2].map((k) => far[k] + (from[k] - far[k]) * back - (k === 1 ? deep : 0)) as V3
+    const t: Torn = {
+      thing, tie, from: parts, rest, since: seen ? clock : -Infinity, falls: Math.sqrt((2 * Math.max(1, parts[1] - rest[1])) / FALL), thick, own,
+      loose, round: (2.4 + 3.4 * own) * (side < 0.5 ? -1 : 1), far: [...far], long: long - loose, up: (from[1] - parts[1]) / (Math.hypot(from[0] - parts[0], from[1] - parts[1], from[2] - parts[2]) || 1), end: parts, tail: [], arc: null,
+    }
+    drop(t)
     if (seen && body && ![...torn.values()].some((o) => o.thing === thing && o.arc)) {
       // The first to part is the live one: what burned between the lines burns at its end now, and goes down with it.
       for (const a of arcs) if (a.thing === thing) a.next = a.pops.length
-      t.arc = arc(clock, thing, 3, () => t.end, (n) => {
-        const a = hash(thing.x, thing.z, 500 + n) * Math.PI * 2, wide = 2.5 + 5 * hash(thing.x, thing.z, 600 + n), up = t.end[1] - low
-        const arm = at(body, tie), near = Math.hypot(arm[0] - t.end[0], arm[1] - t.end[1], arm[2] - t.end[2])
-        if (up > 8) return near > 1.5 && near < 22 ? arm : [t.end[0] + Math.cos(a) * wide, t.end[1] - wide * 0.8, t.end[2] + Math.sin(a) * wide]
-        return [t.end[0] + Math.cos(a) * wide, low - 0.2, t.end[2] + Math.sin(a) * wide]
+      const tip = (): V3 => t.tail[CURL - 1]
+      t.arc = arc(clock, thing, 3, tip, (n) => {
+        const a = hash(thing.x, thing.z, 500 + n) * Math.PI * 2, wide = 2.5 + 5 * hash(thing.x, thing.z, 600 + n), end = tip(), low = lying(end[0], end[2], thing.top), up = end[1] - low
+        const arm = at(body, tie), near = Math.hypot(arm[0] - end[0], arm[1] - end[1], arm[2] - end[2])
+        if (up > 8) return near > 1.5 && near < 22 ? arm : [end[0] + Math.cos(a) * wide, end[1] - wide * 0.8, end[2] + Math.sin(a) * wide]
+        return [end[0] + Math.cos(a) * wide, low - 0.2, end[2] + Math.sin(a) * wide]
       }, [-way[0] * 0.25, 0.35, -way[1] * 0.25], { lasts: 4, colour: ARC_GREEN, big: 1.2 })
     }
     return t
   }
-  /** Where a torn end is by now: it drops as anything does, drawn in by the line it hangs from, and hops while it is live. */
+  /**
+   * Where a torn end is by now: it drops as anything does, drawn in by the line it hangs from, and its loose end curls up
+   * as it goes, lies in a loop on the road, and hops while it is live.
+   */
   const drop = (t: Torn): void => {
-    const age = clock - t.since
-    if (!(age < t.falls + SETTLES) && !t.arc) { t.end = t.rest; return }
-    const s = Math.min(1, age / t.falls), ease = s * s * (3 - 2 * s), after = Math.max(0, age - t.falls), hop = t.arc ? t.arc.glow * 3.5 * hash(t.thing.x, t.thing.z, 800 + t.arc.next) : 0
-    const y = s < 1 ? t.from[1] - 0.5 * FALL * age * age : t.rest[1] + Math.max(0, 16 * after - 0.5 * FALL * after * after, hop)
-    t.end = [t.from[0] + (t.rest[0] - t.from[0]) * ease, Math.max(t.rest[1], y), t.from[2] + (t.rest[2] - t.from[2]) * ease]
+    const age = Math.min(clock - t.since, 60), s = Math.min(1, age / t.falls), ease = s * s * (3 - 2 * s), after = Math.max(0, age - t.falls)
+    const x = t.from[0] + (t.rest[0] - t.from[0]) * ease, z = t.from[2] + (t.rest[2] - t.from[2]) * ease, low = lying(x, z, t.thing.top)
+    const y = s < 1 ? t.from[1] - 0.5 * FALL * age * age : low + Math.max(0, 16 * after - 0.5 * FALL * after * after)
+    t.end = [x, Math.max(low, y), z]
+    const hop = t.arc ? t.arc.glow * 5 * hash(t.thing.x, t.thing.z, 800 + t.arc.next) : 0
+    // On from the line the way that comes to its end; wound round by the time it has landed, the more the nearer its tip.
+    const wound = Math.min(1, age / (t.falls + SETTLES * 0.7)), turned = t.round * wound * Math.sqrt(wound), way = Math.atan2(z - t.far[2], x - t.far[0])
+    const steep = (t.end[1] - t.far[1] + 4 * hangs(t.far, t.end, t.long, t.thing.top)) / Math.max(1, Math.hypot(x - t.far[0], z - t.far[2]))
+    // (As it parts it still points to where it was tied.)
+    const slope = t.up + (steep / Math.hypot(1, steep) - t.up) * Math.min(1, s * 5), flung = Math.sin(Math.PI * s) * 0.55, piece = t.loose / CURL
+    const p: V3 = [...t.end]
+    t.tail = Array.from({ length: CURL }, (_, k) => {
+      const on = (k + 0.5) / CURL, heading = way + turned * on ** 1.3, rises = Math.max(-0.95, Math.min(0.95, slope * (1 - 0.5 * on * Math.min(1, s * 5)) + flung * on)), flat = Math.sqrt(1 - rises * rises)
+      p[0] += Math.cos(heading) * flat * piece
+      p[1] += rises * piece
+      p[2] += Math.sin(heading) * flat * piece
+      // Wire that was wound keeps a little of it: the loop does not lie flat all round.
+      const lies = lying(p[0], p[2], t.thing.top) + 1.6 * t.own * Math.sin(Math.PI * on * 2) ** 2 * wound
+      if (s === 1 || p[1] < lies) p[1] = Math.max(lies, Math.min(p[1], lies + (t.end[1] - low)))
+      return [p[0], p[1] + hop * on * on, p[2]] as V3
+    })
   }
   /** How far under the ground any of a fallen thing would be drawn, its body being there (cells). */
   const under = (f: Fallen, pos: readonly number[], rot: readonly number[]): number => {
@@ -245,6 +326,32 @@ export function createFurniture() {
       if (d < 25) deep = Math.max(deep, d)
     }
     return deep
+  }
+
+  /** The cars there are, where each is drawn now (physics-bridge.ts says). */
+  let cars: () => readonly Near[] = () => []
+  /** How deep in a car any of a fallen thing would be, the two being there (cells). */
+  const into = (f: Fallen, car: Near, carPos: readonly number[], carRot: readonly number[], pos: readonly number[], rot: readonly number[]): number => {
+    if (Math.hypot(pos[0] - carPos[0], pos[1] - carPos[1], pos[2] - carPos[2]) > f.thing.high + 40) return 0
+    const back = [-carRot[0], -carRot[1], -carRot[2], carRot[3]], foot = rotate(rot, f.foot), q = times(rot, [0, f.thing.turnY, 0, f.thing.turnW])
+    const from = rotate(back, [pos[0] + foot[0] - carPos[0], pos[1] + foot[1] - carPos[1], pos[2] + foot[2] - carPos[2]]), turned = times(back, q)
+    let deep = 0
+    for (const p of skinOf(f.thing)) { const o = rotate(turned, p); deep = Math.max(deep, within(car.born, from[0] + o[0], from[1] + o[1], from[2] + o[2])) }
+    return deep
+  }
+  /** Brings a pose that was drawn on (`onPos`, `onRot`) back towards one that is right, no further than it has to go. */
+  const bring = (pos: readonly number[], rot: readonly number[], onPos: V3, onRot: Quat, fits: (p: readonly number[], q: readonly number[]) => boolean): void => {
+    if (fits(onPos, onRot)) return
+    const side = rot[0] * onRot[0] + rot[1] * onRot[1] + rot[2] * onRot[2] + rot[3] * onRot[3] < 0 ? -1 : 1
+    const part = (s: number): { p: V3; q: Quat } => {
+      const q = rot.map((v, k) => v * side + (onRot[k] - v * side) * s), size = Math.hypot(...q) || 1
+      return { p: [0, 1, 2].map((k) => pos[k] + (onPos[k] - pos[k]) * s) as V3, q: q.map((v) => v / size) as Quat }
+    }
+    let lo = 0, hi = 1
+    for (let i = 0; i < 6; i++) { const s = (lo + hi) / 2, { p, q } = part(s); if (fits(p, q)) lo = s; else hi = s }
+    const { p, q } = part(lo)
+    for (let k = 0; k < 3; k++) onPos[k] = p[k]
+    for (let k = 0; k < 4; k++) onRot[k] = q[k]
   }
 
   return {
@@ -271,12 +378,13 @@ export function createFurniture() {
         const place = (name: string) => name.split('_').map(Number), [x, z] = place(tile)
         let far = '', most = -1
         for (const name of tiles.keys()) { const [a, b] = place(name), d = Math.max(Math.abs(a - x), Math.abs(b - z)); if (d > most) { most = d; far = name } }
-        for (const t of tiles.get(far)!) if (!t.down) placed.delete(keyOf(t.x, t.z))
+        for (const t of tiles.get(far)!) if (!t.down) { placed.delete(keyOf(t.x, t.z)); unasked.delete(t) }
         tiles.delete(far)
         forget(far)
       }
       plaques(list)
       revision++
+      for (const t of list) unasked.add(t)
       checkAt = 0
     },
     /** The solver felled one: its body is drawn as it, and it arcs if there was a current in it. */
@@ -294,7 +402,7 @@ export function createFurniture() {
       revision++
       stir++
       if (!piece) return
-      piece.meshDrawn = true
+      piece.meshDrawn = !cellsOnly
       piece.unlit = true
       const low = piece.born.low, com = piece.born.com, thing = t
       const body: Fallen = {
@@ -336,7 +444,13 @@ export function createFurniture() {
       pops = []
       revision++
       stir++
+      changed = true
       checkAt = Math.min(checkAt, clock)
+    },
+    /** There is nothing to draw their shapes with: what has fallen is seen as its cells, and so is what falls from here on. */
+    asCells(): void {
+      cellsOnly = true
+      for (const f of fallen.values()) f.piece.meshDrawn = false
     },
     /** The world is as it was made: everything stands, until its cells say otherwise. */
     clear(): void {
@@ -345,21 +459,26 @@ export function createFurniture() {
       this.bodiless()
     },
     /** Cells of the world changed: what stands is asked about again. */
-    changed(): void { checkAt = Math.min(checkAt, clock + 0.1) },
+    changed(): void {
+      changed = true
+      checkAt = Math.min(checkAt, clock + 0.1)
+    },
     /**
      * Moves what arcs on by `dt` seconds of the world, and asks of the things near the eye whether they still stand.
-     * `kind` is what the world's cell is made of, `held` whether this core knows the ground there, `ground` how high it is.
+     * `kind` is what the world's cell is made of, `held` whether this core knows the ground there, `ground` how high its surface is (not its top cell, which is under that by one).
      */
     step(dt: number, eye: readonly number[], kind: (x: number, y: number, z: number) => number, held: (x: number, z: number) => boolean, ground: (x: number, z: number) => number, crackle: Crackle | null): void {
       clock += dt
       floor = (x, z) => (held(Math.round(x), Math.round(z)) ? ground(x, z) : -Infinity)
       if (clock >= checkAt) {
-        checkAt = Infinity
-        for (const t of placed.values()) {
+        if (changed) for (const t of placed.values()) unasked.add(t)
+        changed = false
+        for (const t of unasked) {
           if (Math.abs(t.x - eye[0]) > 2200 || Math.abs(t.z - eye[2]) > 2200 || !held(t.x, t.z)) continue
           const stands = kind(t.x, t.y + 10, t.z) !== 0
           // The word that it fell may come before its cells have gone from this core.
-          if (stands && t.down && clock - t.downAt < 2) { checkAt = clock + 0.5; continue }
+          if (stands && t.down && clock - t.downAt < 2) continue
+          unasked.delete(t)
           if (stands === t.down) {
             t.down = !stands
             if (stands) for (const [key, o] of torn) if (o.thing === t) torn.delete(key)
@@ -367,12 +486,14 @@ export function createFurniture() {
             stir++
           }
         }
+        // (A maker lists a tile before this core has it, and the eye comes back to what changed while it was away.)
+        checkAt = unasked.size ? clock + 0.5 : Infinity
       }
       // What a pop throws bounces on the ground under it, and SF's ground has a slope.
-      const pop = (on: V3, away: V3, size: number, sparks: number, colour: V3, low: number, seed: number, born = clock): void => {
+      const pop = (on: V3, away: V3, size: number, sparks: number, colour: V3, by: number, seed: number, born = clock): void => {
         const x = Math.round(on[0]), z = Math.round(on[2]), lean = (a: number, b: number) => Math.max(-0.35, Math.min(0.35, (a - b) / 24))
         const rise = held(x, z) ? [lean(ground(x + 12, z), ground(x - 12, z)), lean(ground(x, z + 12), ground(x, z - 12))] : [0, 0]
-        pops.push({ on: [on[0], on[1], on[2]], away, born, size, sparks, seed, ground: [low, rise[0], rise[1]], colour })
+        pops.push({ on: [on[0], on[1], on[2]], away, born, size, sparks, seed, ground: [Math.min(road(on[0], on[2], by), on[1] - 0.4), rise[0], rise[1]], colour })
       }
       pops = pops.filter((p) => clock - p.born < OUT)
       for (const a of arcs) {
@@ -394,9 +515,9 @@ export function createFurniture() {
       arcs = arcs.filter((a) => a.next < a.pops.length || a.glow > 0.01 || a.ember > 0.02)
       for (const t of torn.values()) {
         if (t.arc && !arcs.includes(t.arc)) t.arc = null
-        const was = t.end
+        const was = t.end, tip = t.tail[CURL - 1]
         drop(t)
-        if (Math.hypot(t.end[0] - was[0], t.end[1] - was[1], t.end[2] - was[2]) > 0.02) stir++
+        if ([0, 1, 2].some((k) => Math.abs(t.end[k] - was[k]) > 0.02 || Math.abs(t.tail[CURL - 1][k] - tip[k]) > 0.02)) stir++
       }
       for (const f of fallen.values()) {
         if (f.thing.what === POLE || f.thing.what === STEEL_POLE) {
@@ -408,7 +529,7 @@ export function createFurniture() {
         const head = at(f, LAMP_LIGHT)
         if (head[1] >= f.headY - 0.02 && head[1] < f.thing.top + 45) {
           f.headHit = true
-          pop(head, [0, 0.6, 0], 0.45, 46, [1, 0.8, 0.5], Math.min(f.thing.top, head[1] - 0.4), hash(f.thing.x, f.thing.z, 400))
+          pop(head, [0, 0.6, 0], 0.45, 46, [1, 0.8, 0.5], f.thing.top, hash(f.thing.x, f.thing.z, 400))
           crackle?.(head, 0.8, 'glass')
         }
         f.headY = head[1]
@@ -425,7 +546,7 @@ export function createFurniture() {
       for (const a of arcs) {
         if (a.glow < 0.02 && a.ember < 0.02) continue
         // Over the pavement by a lamp's width, or its light would only graze it. What is in the air lights it warm.
-        const p = a.on(), dark = 0.08 + 0.92 * night, flash = a.glow * a.glow * 46 * dark, warm = a.ember * 4.5 * dark, up = p[1] > a.thing.top + 20 ? -2 : 8
+        const p = a.on(), dark = 0.08 + 0.92 * night, flash = a.glow * a.glow * 46 * dark, warm = a.ember * 4.5 * dark, up = p[1] > road(p[0], p[2], a.thing.top) + 20 ? -2 : 8
         sink.addPoint(p[0], p[1] + up, p[2], a.colour[0] * flash + warm, a.colour[1] * flash + warm * 0.5, a.colour[2] * flash + warm * 0.14, 340, 42, 1.0, 120, LIGHT_EXTRA)
       }
       for (const f of fallen.values()) {
@@ -447,12 +568,16 @@ export function createFurniture() {
     },
     /** The bolts that jump now: from where to where, how bright, their own number (new every few hundredths of a second), colour and the ground under them. */
     bolts(put: (a: V3, b: V3, glow: number, seed: number, colour: V3, floor: number) => void): void {
-      for (const a of arcs) if (a.glow > 0.06) put(a.on(), a.to(a.next), a.glow, hash(a.thing.x, a.thing.z, 2000 + Math.floor(clock * 38)), a.colour, Math.min(a.thing.top, a.on()[1] - 0.5))
+      for (const a of arcs) {
+        if (a.glow <= 0.06) continue
+        const on = a.on()
+        put(on, a.to(a.next), a.glow, hash(a.thing.x, a.thing.z, 2000 + Math.floor(clock * 38)), a.colour, Math.min(road(on[0], on[2], a.thing.top), on[1] - 0.5))
+      }
     },
     /**
      * The overhead lines (`tieWires`, eight numbers a span) as they hang once poles are down: an end that was tied to
      * one goes with it a little way, and then its tie lets go. It falls to the road, the line lies from the far pole to
-     * there, and a short end hangs on at the insulator. The same list when no pole is down.
+     * there with its last few metres in a loop, and a short end hangs on at the insulator. The same list when no pole is down.
      */
     slack(spans: readonly number[]): readonly number[] {
       const poles: { thing: Thing; body: Fallen | undefined }[] = []
@@ -461,37 +586,35 @@ export function createFurniture() {
       if (!poles.length) return spans
       const out = spans.slice()
       for (let o = 0; o + 8 <= out.length; o += 8) {
-        const whole = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5]), long = whole + (8 * out[o + 6] ** 2) / (3 * Math.max(1, whole))
-        let tied = false, low = 0
+        const whole = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5]), full = whole + (8 * out[o + 6] ** 2) / (3 * Math.max(1, whole))
+        let tied = false, by = 0, long = full
         for (const end of [0, 3]) for (const { thing, body } of poles) {
           if (!tiedTo(thing, spans, o + end)) continue
           const place: V3 = [spans[o + end], spans[o + end + 1], spans[o + end + 2]], other = o + 3 - end, far: V3 = [out[other], out[other + 1], out[other + 2]]
           const key = [...place, spans[other], spans[other + 1], spans[other + 2]].map(Math.round).join()
           let t = torn.get(key)
           tied = true
-          low = thing.top + 0.4
+          by = thing.top
           if (!t) {
             const tie = rotate([0, -thing.turnY, 0, thing.turnW], [place[0] - thing.x, place[1] - thing.top, place[2] - thing.z])
             const now = body ? at(body, tie) : place, own = hash(Math.round(place[0] * 8), Math.round(place[2] * 8), o % 64 + end), pulled = Math.hypot(now[0] - place[0], now[1] - place[1], now[2] - place[2])
             const gap = Math.hypot(now[0] - far[0], now[1] - far[1], now[2] - far[2])
-            if (body?.live && pulled < GIVES + MORE * own && gap <= long * 1.03 && now[1] > low + 1) { for (let k = 0; k < 3; k++) out[o + end + k] = now[k]; break }
-            torn.set(key, t = tear(thing, tie, now, far, long, spans[o + 7], own))
+            if (body?.live && pulled < GIVES + MORE * own && gap <= full * 1.03 && now[1] > lying(now[0], now[2], by) + 1) { for (let k = 0; k < 3; k++) out[o + end + k] = now[k]; break }
+            torn.set(key, t = tear(thing, tie, now, far, full, spans[o + 7], own))
           }
           for (let k = 0; k < 3; k++) out[o + end + k] = t.end[k]
+          long -= t.loose
           break
         }
         if (!tied) continue
-        const gap = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5])
-        // A line's length over its gap is how deep it hangs, until its lowest point lies on the road. That point is
-        // nearer its lower end: a line from `a` to `b` over the road touches it at a sag of (√a + √b)² / 4.
-        const a = Math.max(0, out[o + 1] - low), b = Math.max(0, out[o + 4] - low)
-        out[o + 6] = Math.min(Math.sqrt(Math.max(0, 3 * gap * (long - gap)) / 8), (Math.sqrt(a) + Math.sqrt(b)) ** 2 / 4)
+        out[o + 6] = hangs([out[o], out[o + 1], out[o + 2]], [out[o + 3], out[o + 4], out[o + 5]], long, by)
       }
       for (const t of torn.values()) {
+        for (let k = 0, at = t.end; k < CURL; at = t.tail[k++]) out.push(...at, ...t.tail[k], 0, t.thick)
         const body = poles.find((p) => p.thing === t.thing)?.body
         if (!body) continue
         // What stayed at the insulator: a short end that hangs, and lies once the arm does.
-        const a = at(body, t.tie), long = 5 + 9 * t.own, down = Math.max(0, Math.min(long * 0.96, a[1] - t.rest[1])), out2 = Math.sqrt(long * long - down * down), way = Math.atan2(t.rest[2] - t.from[2], t.rest[0] - t.from[0])
+        const a = at(body, t.tie), long = 5 + 9 * t.own, down = Math.max(0, Math.min(long * 0.96, a[1] - lying(a[0], a[2], t.thing.top))), out2 = Math.sqrt(long * long - down * down), way = Math.atan2(t.rest[2] - t.from[2], t.rest[0] - t.from[0])
         out.push(a[0], a[1], a[2], a[0] + Math.cos(way) * out2, a[1] - down, a[2] + Math.sin(way) * out2, 0, t.thick)
       }
       return (hung = out)
@@ -522,26 +645,32 @@ export function createFurniture() {
     foot: footOf,
     /** How far under the ground any of it is drawn now (cells). */
     under: (f: Fallen): number => { const tip = at(f, [0, f.thing.blades?.length ? PLATES_TOP : 0.5, 0]); return Math.max(under(f, f.piece.pos, f.piece.rot), Math.min(25, floor(tip[0], tip[2]) - tip[1])) },
+    /** Who says which cars there are. */
+    among(say: () => readonly Near[]): void { cars = say },
+    /** How deep in a car any of it is drawn now (cells). */
+    within: (f: Fallen): number => cars().reduce((deep, c) => Math.max(deep, into(f, c, c.onPos, c.onRot, f.piece.pos, f.piece.rot)), 0),
+    /** How deep in a car a place in the world is (cells): where a post stands, for the checks. */
+    inCar: (at: readonly number[]): number => cars().reduce((deep, c) => {
+      const p = rotate([-c.onRot[0], -c.onRot[1], -c.onRot[2], c.onRot[3]], [at[0] - c.onPos[0], at[1] - c.onPos[1], at[2] - c.onPos[2]])
+      return Math.max(deep, within(c.born, p[0], p[1], p[2]))
+    }, 0),
     /**
      * A falling thing is drawn on from its last step to the time of the frame (physics-bridge.ts `drawAhead`), and a step
-     * before it lands that is through the pavement. This brings the drawn pose back to where it meets it, if it is past.
+     * before it lands that is through the pavement, or through the roof of the car it lands on, which is drawn on by
+     * its own way. This brings the drawn pose back to where it meets them, if it is past.
      */
-    meet(piece: Piece, pos: readonly number[], rot: readonly number[], onPos: V3, onRot: Quat): void {
+    meet(piece: Piece, pos: readonly number[], rot: readonly number[], onPos: V3, onRot: Quat, near: readonly Near[] = cars()): void {
       let f: Fallen | undefined
       for (const o of fallen.values()) if (o.piece === piece) f = o
       if (!f) return
-      const may = Math.max(0.3, under(f, pos, rot))
-      if (under(f, onPos, onRot) <= may) return
-      const side = rot[0] * onRot[0] + rot[1] * onRot[1] + rot[2] * onRot[2] + rot[3] * onRot[3] < 0 ? -1 : 1
-      const part = (s: number): { p: V3; q: Quat } => {
-        const q = rot.map((v, k) => v * side + (onRot[k] - v * side) * s), size = Math.hypot(...q) || 1
-        return { p: [0, 1, 2].map((k) => pos[k] + (onPos[k] - pos[k]) * s) as V3, q: q.map((v) => v / size) as Quat }
+      const it = f, may = Math.max(0.3, under(it, pos, rot))
+      bring(pos, rot, onPos, onRot, (p, q) => under(it, p, q) <= may)
+      for (const c of near) {
+        // Where it would be had it gone on with the car: as the solver left the two, which is as deep as they may be.
+        const deep = Math.max(0.3, into(it, c, c.pos, c.rot, pos, rot)), turn = times(c.onRot, [-c.rot[0], -c.rot[1], -c.rot[2], c.rot[3]])
+        const o = rotate(turn, [pos[0] - c.pos[0], pos[1] - c.pos[1], pos[2] - c.pos[2]])
+        bring([c.onPos[0] + o[0], c.onPos[1] + o[1], c.onPos[2] + o[2]], times(turn, rot), onPos, onRot, (p, q) => into(it, c, c.onPos, c.onRot, p, q) <= deep + 0.01)
       }
-      let lo = 0, hi = 1
-      for (let i = 0; i < 6; i++) { const s = (lo + hi) / 2, { p, q } = part(s); if (under(f, p, q) <= may) lo = s; else hi = s }
-      const { p, q } = part(lo)
-      for (let k = 0; k < 3; k++) onPos[k] = p[k]
-      for (let k = 0; k < 4; k++) onRot[k] = q[k]
     },
     turn: turnOf,
     at,
@@ -564,3 +693,25 @@ let thrown: SparksView | null = null
 export const furnitureView = (): FurnitureView | null => drawn
 export const sparksView = (): SparksView | null => thrown
 export const setFurnitureView = (view: FurnitureView | null, sparks: SparksView | null = null): void => { drawn = view; thrown = sparks }
+
+/**
+ * Opens what draws it, and what draws its sparks once that is there. What fails is tried again twice, some seconds
+ * apart; then `cells` has the makers put the things' cells back in the picture, for they are as solid unseen.
+ * Answered after the first try: nothing waits for the others.
+ */
+export function openFurniture(o: { view: () => Promise<FurnitureView>; sparks: () => Promise<SparksView>; cells: () => void; lost: () => boolean; wait?: (ms: number) => Promise<void> }, of: Furniture = furniture): Promise<void> {
+  const wait = o.wait ?? ((ms) => new Promise<void>((done) => { setTimeout(done, ms) }))
+  const go = async (tried: number): Promise<void> => {
+    if (o.lost()) return
+    let view: FurnitureView
+    try { view = await o.view() } catch (e) {
+      console.error('street furniture failed to open:', e)
+      if (tried < 2) void wait(2000 * 4 ** tried).then(() => go(tried + 1))
+      else if (!o.lost()) { of.asCells(); o.cells() }
+      return
+    }
+    setFurnitureView(view)
+    try { setFurnitureView(view, await o.sparks()) } catch (e) { console.error('street sparks failed to open:', e) }
+  }
+  return go(0)
+}

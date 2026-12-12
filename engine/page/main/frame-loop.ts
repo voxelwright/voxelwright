@@ -189,7 +189,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
+  readonly core: Pick<Core, 'ground_at' | 'surface4_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -569,6 +569,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const streetNames = createStreetNames(furniture, streetsNear)
   const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  /** Where the ground's surface is, which is what a thing lies on: its top cell is a cell lower, or more where a road is graded. */
+  const surfaceAt = (x: number, z: number) => core.surface4_at(Math.floor(x), Math.floor(z)) / 4
   const clockWordsScratch = new BigUint64Array(18)
   const canvasSizeScratch: [number, number] = [1, 1]
   const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
@@ -1004,7 +1006,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
         if (bayOn && FURNITURE_ON) {
-          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, groundAtFloor, crackle)
+          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
           if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
         }
         ph?.gathering.step(dt * worldRate)

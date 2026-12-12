@@ -54,6 +54,8 @@ export interface Core {
   world_road_step?(x: number, z: number, y: number, rain: number): number
   world_road_top?(x: number, z: number, top: number): number
   ground_at(x: number, z: number): number
+  /** Where the ground's surface is, in quarter cells (core/src/lib.rs). */
+  surface4_at(x: number, z: number): number
   top_at(x: number, z: number): number
   feet_at(x: number, z: number): number
   bay_bridge_y?(x: number, z: number, layer: number): number

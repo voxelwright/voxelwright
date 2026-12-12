@@ -390,7 +390,7 @@ export async function bootPortalAndFlight(deps: PortalFlightDeps): Promise<Porta
   const gate = far && realm ? await import('../portal.ts').then(({ portal }) => portal({
     gpu, far, realms: realm, world, march, pose, began,
     make: () => {
-      const w = new World(device, { ...world.options, workers: bounded(query.get('portalworkers'), world.options.workers, 1, 8, true) })
+      const w = new World(device, { ...world.options, furnitureAsCells: true, workers: bounded(query.get('portalworkers'), world.options.workers, 1, 8, true) })
       if (FINE !== 1) { const up = w.update.bind(w); w.update = (e) => up(eyeFine(e)) }
       return w
     },

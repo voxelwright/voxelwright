@@ -41,7 +41,7 @@ import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
-import { furniture } from '../street-furniture.ts'
+import { furniture, type Near } from '../street-furniture.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
 import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
@@ -476,6 +476,17 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  const landing: Piece[] = []
+  /** What lives and moves (the cars), where the last step left each and where it is drawn. */
+  const cars = (): Near[] => {
+    const near: Near[] = []
+    for (const { id } of getAlive().things) {
+      const piece = moving.get(id), w = piece && went.get(piece)
+      if (piece && w) near.push({ born: piece.born, pos: w.toPos, rot: w.toRot, onPos: piece.pos, onRot: piece.rot })
+    }
+    return near
+  }
+  if (FURNITURE_ON) furniture.among(cars)
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
     frameAt = now
@@ -487,11 +498,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const dp = nextFlip ? w.drawPosA : w.drawPosB
       const dr = nextFlip ? w.drawRotA : w.drawRotB
       if (!extrapolatePose(w.fromPos, w.fromRot, w.toPos, w.toRot, (now - w.at) / 1000, w.took, dp, dr)) continue
-      if (piece.meshDrawn) furniture.meet(piece, w.toPos, w.toRot, dp, dr)
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
+      if (piece.meshDrawn && furniture.fallen.size) landing.push(piece)
     }
+    if (!landing.length) return
+    // What fell in the street, once every car is drawn where it is: it lands on them (#1450).
+    const near = cars()
+    for (const piece of landing) { const w = went.get(piece)!; furniture.meet(piece, w.toPos, w.toRot, piece.pos, piece.rot, near) }
+    landing.length = 0
   }
   /** Bodies that are cells again, drawn where they lay until those cells are in the picture. */
   let lying: { piece: Piece; shown: number }[] = []

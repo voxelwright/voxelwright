@@ -4,7 +4,8 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
-import { createFurniture, LAMP, POLE, rotate, STOP } from '../page/street-furniture.ts'
+import { within } from '../page/outline.ts'
+import { createFurniture, furnitureView, LAMP, openFurniture, POLE, rotate, setFurnitureView, sparksView, STOP } from '../page/street-furniture.ts'
 import { furnitureMesh, insulator, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
 import { bladesAt, createStreetNames, signName } from '../page/street-names.ts'
 import { read as readTold } from '../page/told.ts'
@@ -16,7 +17,7 @@ const words = (...things) => Int32Array.from(things.flatMap(([what, at, high, to
 const piece = () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], meshDrawn: false, born: { low: [0, 0, 0], com: [0, 0, 0] } })
 /** A body whose middle is at the foot, so its turn is about the foot. */
 const bodyAt = (at) => { const p = piece(); p.born.low = [at[0], at[1] + 1, at[2]]; p.pos = [at[0], at[1] + 1, at[2]]; return p }
-const world = (f, over = {}) => (dt) => f.step(dt, [1000, 120, 2000], over.kind ?? (() => 1), () => true, () => 100, over.crackle ?? null)
+const world = (f, over = {}) => (dt) => f.step(dt, [1000, 120, 2000], over.kind ?? (() => 1), () => true, () => 101, over.crackle ?? null)
 const felled = (what, at, id = 7, toward = [1, 0]) => ({ id, what, at, toward, how: 1 })
 
 test('a tile is listed once, and a lamp that stands lights the street from its head', () => {
@@ -67,7 +68,7 @@ test('a lamp that falls goes dark, follows its body, and arcs the same for every
 
 test('no arc flashes brightly more than three times in any second', () => {
   for (let k = 0; k < 40; k++) {
-    const f = createFurniture(), at = [1000 + k * 37, 100, 2000 - k * 53], step = (dt) => f.step(dt, at, () => 0, () => true, () => 100, null), born = new Map()
+    const f = createFurniture(), at = [1000 + k * 37, 100, 2000 - k * 53], step = (dt) => f.step(dt, at, () => 0, () => true, () => 101, null), born = new Map()
     f.felled(felled(k & 1 ? POLE : LAMP, at), bodyAt(at), true)
     for (let t = 0; t < 6; t += 1 / 120) { step(1 / 120); for (const q of f.pops) if (q.size > 0.5) born.set(q.seed, q.born) }
     const bright = [...born.values()].sort((x, y) => x - y)
@@ -89,6 +90,28 @@ test('one that was already down when its tile came is down, and does not arc', (
   world(f, { kind: () => 0 })(1 / 60)
   assert.equal(f.lamps(1000, 2000, 500).length, 0)
   assert.equal(f.arcing, 0)
+})
+
+test('one listed before its ground came, or changed while the eye was away, is asked about once it can be', () => {
+  const f = createFurniture()
+  let has = false, gone = true, asked = 0, eye = [1000, 120, 2000]
+  const step = (s) => { for (let t = 0; t < s; t += 0.1) f.step(0.1, eye, () => { asked++; return gone ? 0 : 1 }, () => has, () => 101, null) }
+  f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+  step(3)
+  assert.deepEqual([asked, f.lamps(1000, 2000, 500).length], [0, 3])
+  has = true
+  step(1)
+  assert.equal(f.lamps(1000, 2000, 500).length, 0, 'it was gone when its ground came, and it lights the street')
+  // Put back while the eye is elsewhere.
+  eye = [9000, 120, 2000]; gone = false
+  f.changed()
+  step(3)
+  eye = [1000, 120, 2000]
+  step(1)
+  assert.equal(f.lamps(1000, 2000, 500).length, 3, 'it stands again, and is dark')
+  asked = 0
+  step(5)
+  assert.equal(asked, 0, 'what was answered is asked again')
 })
 
 test('its body gone, the page draws its cells again if it is born anew', () => {
@@ -127,6 +150,29 @@ test('past its tiles it lets go of the farthest, and the makers are told to list
   tell(0)
   assert.ok([...f.things].some((t) => t.x === 9), 'a tile come back to has invisible posts')
   assert.equal(forgotten.at(-1), '499_0')
+})
+
+test('what draws it is tried again, waits for no sparks, and if it cannot be the things are cells', async () => {
+  const said = console.error
+  console.error = () => {}
+  try {
+    for (const { fails, sparks, want } of [{ fails: 0, sparks: true, want: 'view' }, { fails: 0, sparks: false, want: 'view' }, { fails: 2, sparks: true, want: 'view' }, { fails: 9, sparks: true, want: 'cells' }]) {
+      setFurnitureView(null)
+      const f = createFurniture(), p = bodyAt(LAMP_AT), later = []
+      let tries = 0, cells = 0, threw = 0
+      f.hear('0_0', words([LAMP, LAMP_AT, 83]))
+      f.felled(felled(LAMP, LAMP_AT), p, true)
+      await openFurniture({
+        view: async () => { if (tries++ < fails) throw new Error('no pipeline'); return { stats: {} } },
+        sparks: async () => { threw++; assert.ok(furnitureView(), 'the sparks come first'); if (!sparks) throw new Error('no module'); return {} },
+        cells: () => { cells++ }, lost: () => false, wait: () => new Promise((go) => { later.push(go) }),
+      }, f)
+      for (let i = 0; i < 4; i++) { later.shift()?.(); await new Promise((go) => setTimeout(go, 1)) }
+      assert.deepEqual([Boolean(furnitureView()), cells, p.meshDrawn], want === 'view' ? [true, 0, true] : [false, 1, false], `${fails} fails: it is solid and nobody sees it`)
+      assert.deepEqual([tries, threw, Boolean(sparksView())], [Math.min(3, fails + 1), want === 'view' ? 1 : 0, want === 'view' && sparks])
+      if (want === 'cells') { const q = bodyAt(LAMP_AT); f.felled({ ...felled(LAMP, LAMP_AT), id: 8 }, q, true); assert.ok(!q.meshDrawn) }
+    }
+  } finally { console.error = said; setFurnitureView(null) }
 })
 
 test('the world put back, everything stands, nothing lies about and nothing arcs', () => {
@@ -197,6 +243,7 @@ test('a line goes a little way with its pole, then parts from it and falls to th
     f.slack(spans)
     f.felled(felled(POLE, POLE_AT), p, true)
     const ends = [], bright = []
+    let corner = 0
     for (let t = 0; t < 4; t += 1 / 60) {
       const a = (-way * Math.min(90, 60 * t * t) * Math.PI) / 180
       p.rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
@@ -205,21 +252,59 @@ test('a line goes a little way with its pole, then parts from it and falls to th
       assert.deepEqual(out.slice(8, 16), other, 'a line nowhere near moved')
       assert.ok(out.every(Number.isFinite))
       assert.ok(length(out) < length(SPAN) * 1.06, `${length(out).toFixed(0)} cells of a line ${length(SPAN).toFixed(0)} long`)
-      for (let o = 0; o < out.length; o += 8) assert.ok(o === 8 || lowestOf(out, o) > 100.9, `${t.toFixed(2)} s: it hangs ${(101 - lowestOf(out, o)).toFixed(1)} cells under the road`)
+      for (let o = 0; o < out.length; o += 8) assert.ok(o === 8 || lowestOf(out, o) > (o < 16 ? 100.9 : 100.3), `${t.toFixed(2)} s: it hangs ${(101 - lowestOf(out, o)).toFixed(1)} cells under the road`)
       assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
-      ends.push({ t, at: out.slice(0, 3), off: Math.hypot(out[0] - tip[0], out[1] - tip[1], out[2] - tip[2]), spans: out.length / 8 })
+      // Torn, its free end is twelve pieces more, and the short end at the insulator the last.
+      const torn = out.length > 16, loose = torn ? out.slice(16, -8) : []
+      for (let o = 0; o < loose.length; o += 8) assert.deepEqual(loose.slice(o, o + 3), o ? loose.slice(o - 5, o - 2) : out.slice(0, 3), 'its loose end is not one line')
+      // Where the loose end begins there is no corner in the line (the film of December 12: one of 40 degrees as it parted).
+      if (torn && out[1] > 103) {
+        const hang = [3, 4, 5].map((k) => out[k - 3] - out[k]), gone = [3, 4, 5].map((k) => loose[k] - loose[k - 3]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        hang[1] += 4 * out[6]
+        corner = Math.max(corner, (Math.acos(Math.min(1, dot(hang, gone) / Math.sqrt(dot(hang, hang) * dot(gone, gone)))) * 180) / Math.PI)
+      }
+      ends.push({ t, at: torn ? loose.slice(-5, -2) : out.slice(0, 3), off: Math.hypot(out[0] - tip[0], out[1] - tip[1], out[2] - tip[2]), torn, loose })
       if (f.pops.some((q) => q.size === 1)) bright.push(f.pops.find((q) => q.size === 1).on)
     }
+    assert.ok(corner < 15, `the line has a corner of ${corner.toFixed(0)} degrees where its loose end begins`)
     const part = ends.findIndex((e) => e.off > 2)
     assert.ok(part > 5 && ends[part].at[1] > 150, `it parts up where it hung, not at ${ends[part].at[1].toFixed(0)}`)
-    assert.ok(ends.find((e) => e.spans === 3).off < 0.5 && ends.every((e) => e.spans === 3 || e.off < 0.5), 'it is tied until then')
-    assert.equal(ends.at(-1).spans, 3, 'nothing is left at the insulator')
+    assert.ok(Math.hypot(...[0, 1, 2].map((k) => ends[part].at[k] - ends[part - 1].at[k])) < 6 && ends.every((e) => e.torn || e.off < 0.5), 'it is tied until then')
+    assert.equal(ends.at(-1).loose.length, 12 * 8, 'it has no loose end')
+    // The cold look of December 12: three torn lines lay as three straight strokes. Wire off a reel lies in a loop.
+    const heads = (e, o) => Math.atan2(e.loose[o + 5] - e.loose[o + 2], e.loose[o + 3] - e.loose[o]), round = (e) => { let sum = 0; for (let o = 8; o < e.loose.length; o += 8) { let d = heads(e, o) - heads(e, o - 8); d -= Math.round(d / (2 * Math.PI)) * 2 * Math.PI; sum += d } return Math.abs(sum) }
+    assert.ok(round(ends[part]) < 0.2 && round(ends.at(-1)) > 1.8, `its end lies ${round(ends.at(-1)).toFixed(1)} rad round`)
     const lands = ends.findIndex((e) => e.at[1] < 103)
     assert.ok(ends[lands].t - ends[part].t > 0.8 && ends[lands].t - ends[part].t < 1.8, `it takes ${(ends[lands].t - ends[part].t).toFixed(2)} s to fall 9 m`)
     for (let i = part + 1; i < ends.length; i++) assert.ok(Math.hypot(...[0, 1, 2].map((k) => ends[i].at[k] - ends[i - 1].at[k])) < 6, `it jumps at ${ends[i].t.toFixed(2)} s`)
     assert.ok(ends.at(-1).at[1] < 102)
     // And it burns where it parted, not at the top of the pole that went.
     assert.ok(bright.length && Math.hypot(...[0, 1, 2].map((k) => bright[0][k] - ends[part].at[k])) < 5, `the flash is at ${bright[0]}, the end at ${ends[part].at}`)
+  }
+})
+
+test('on a hill a torn line lies on the street, all of it, and its sparks bounce there', () => {
+  // The film of December 12: the line ended in the air at the height of the pole's foot, metres up the hill from where
+  // it lay, went straight down from there and was under the pavement for the rest of its length.
+  for (const grade of [-0.28, 0.28]) {
+    const f = createFurniture(), p = bodyAt(POLE_AT), hill = (x) => 101 + (x - POLE_AT[0]) * grade
+    const step = (dt) => f.step(dt, [1000, 120, 2000], () => 0, () => true, (x) => hill(x), null)
+    f.hear('0_0', words([POLE, POLE_AT, 96]))
+    const far = [SPAN[3], SPAN[4] + hill(SPAN[3]) - 101, SPAN[5]], spans = [...SPAN.slice(0, 3), ...far, ...SPAN.slice(6)]
+    f.felled(felled(POLE, POLE_AT), p, true)
+    let out, sparks = 0
+    for (let t = 0; t < 5; t += 1 / 60) {
+      const a = (-Math.min(90, 60 * t * t) * Math.PI) / 180
+      p.rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
+      step(1 / 60)
+      out = f.slack(spans)
+      if (t > 2) for (const q of f.pops) if (q.on[1] < hill(q.on[0]) + 8) { sparks++; assert.ok(Math.abs(q.ground[0] - hill(Math.round(q.on[0]))) < 1, `sparks bounce ${(q.ground[0] - hill(q.on[0])).toFixed(1)} cells off the street`) }
+    }
+    assert.ok(sparks > 0, 'it does not arc where it lies')
+    for (let o = 16; o < out.length - 8; o += 8) for (const k of [0, 3]) {
+      const over = out[o + k + 1] - hill(out[o + k])
+      assert.ok(over > 0.1 && over < 2.5, `a piece of its loose end is ${over.toFixed(1)} cells over the street`)
+    }
   }
 })
 
@@ -270,6 +355,55 @@ test('a fallen thing is drawn no further on than where it meets the ground', () 
     f.meet(p, p.pos, turn(30), [...p.pos], free)
     assert.deepEqual(free, turn(40))
   }
+})
+
+/** A car as the solver tells it: 44 by 18 cells, 8 high, with a cabin 6 high on it from 14 to 34. Only its walls are cells. */
+const carBorn = () => {
+  const faces = []
+  // One face a run, as told.ts packs them: where, how long, across which axis, of what.
+  const along = (x, y, z, long, axis) => faces.push((x | (y << 10) | (z << 20)) >>> 0, (long | (axis << 8) | (5 << 16)) >>> 0)
+  for (let y = 0; y < 14; y++) {
+    const [x0, x1] = y < 8 ? [0, 44] : [14, 34]
+    along(x0, y, 0, x1 - x0, 2); along(x0, y, 17, x1 - x0, 2); along(x0, y, 0, 18, 0); along(x1 - 1, y, 0, 18, 0)
+  }
+  return { size: [44, 14, 18], com: [22, 5, 9], faces: Uint32Array.from(faces) }
+}
+
+test('how deep a place is in a car counts its hollow cabin, and not the air over its bonnet', () => {
+  const car = carBorn(), at = (x, y, z) => within(car, x - 22, y - 5, z - 9)
+  assert.equal(at(24, 11, 9), 3, 'the cabin, 3 cells under the roof')
+  assert.equal(at(5, 11, 9), 0, 'over the bonnet')
+  assert.equal(at(5, 7, 9), 1)
+  assert.equal(at(24, 14.5, 9), 0, 'on the roof')
+  assert.equal(at(45, 4, 9), 0)
+})
+
+// The cold look of December 12: the sign's plate was seen through the side window of the car it was landing on. The solver
+// had it on the roof; the page draws each on from its last step by its own way, and drew the one through the other.
+test('a thing that lands on a car is drawn on it, however far both are drawn on', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT), tilt = (deg) => { const a = (-deg * Math.PI) / 360; return [0, 0, Math.sin(a), Math.cos(a)] }
+  f.hear('0_0', words([STOP, LAMP_AT, 27]))
+  f.felled(felled(STOP, LAMP_AT), p, true)
+  world(f, { kind: () => 0 })(1 / 60)
+  // Its last step left it a hand over the roof and coming down fast, over a car at 50 km/h the other way.
+  const born = carBorn(), roof = 100 + 9, pos = [1000, roof + 2, 2000], rot = tilt(84), flat = [0, 0, 0, 1]
+  const car = { born, pos: [1018, 100, 2000], rot: flat, onPos: [1004, 100, 2000], onRot: flat }
+  f.among(() => [car])
+  const drawn = { ...f.fallen.get(7), piece: p }
+  for (const on of [tilt(84), tilt(120), tilt(150)]) for (const drop of [0, 4, 9]) {
+    p.pos = [1003, pos[1] - drop, 2000]; p.rot = [...on]
+    const before = f.within(drawn)
+    f.meet(p, pos, rot, p.pos, p.rot)
+    const after = f.within(drawn)
+    assert.ok(after < 0.5, `drawn ${after.toFixed(1)} cells deep in the car (${before.toFixed(1)} before)`)
+    if (drop === 9) assert.ok(before > 2, `nobody sees that it would be in the car: ${before}`)
+    assert.ok(Math.abs(Math.hypot(...p.rot) - 1) < 1e-6 && p.pos.every(Number.isFinite))
+  }
+  // With no car under it, it is drawn on as it was.
+  f.among(() => [])
+  p.pos = [1003, pos[1] - 4, 2000]; p.rot = tilt(100)
+  f.meet(p, pos, rot, p.pos, p.rot)
+  assert.deepEqual([p.pos, p.rot], [[1003, pos[1] - 4, 2000], tilt(100)])
 })
 
 // Four poles in a row, 30 m apart, and their line in pieces of 10 m that sag 3 cells between two poles, as the bake has it.
