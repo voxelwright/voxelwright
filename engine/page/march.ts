@@ -447,7 +447,7 @@ fn inFog(col: vec3f, rd: vec3f, dist: f32) -> vec3f {
 }
 `
 
-const sunlitText = (marks: boolean) => /* wgsl */ `
+export const sunlitText = (marks: boolean) => /* wgsl */ `
 fn sunlit(p: vec3f, n: vec3f, level: u32) -> f32 {
   for (var L = level; L < g.levels; L++) {
     let texel = 1.0 / g.level[L].scale;

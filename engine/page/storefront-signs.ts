@@ -10,7 +10,7 @@ import { SHOP_SHADING } from './shop-shading.ts'
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { SHADE_EXTRA_WGSL, SKY_AERIAL_WGSL, SURFACE_AIR_WGSL } from './march-shade-wgsl.ts'
-import { AIR, FOG, GLOBALS, NOISE, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { AIR, FOG, GLOBALS, NOISE, SHADOWS, sunlitText, type Marcher, VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { signPainter, SLOT_H, SLOT_W, type SignPainter } from './sign-paint.ts'
 
 export interface SignStyle {
@@ -80,26 +80,29 @@ const ATLAS_H = ROWS * SLOT_H
 const MAX_SIGNS = COLS * ROWS // 64 slots
 const FLOATS_PER_INST = 20 // 5 x vec4f (80 bytes)
 
-const streetAir = /* wgsl */ `
+// Generate after boot selects the sun map size, just as the march does.
+const streetAir = () => /* wgsl */ `
 ${GLOBALS}
 ${SHADE_EXTRA_WGSL}
 @group(0) @binding(4) var<uniform> g: Globals;
 @group(0) @binding(5) var<uniform> shadeExtra: ShadeExtra;
 @group(0) @binding(6) var skyAerialTex: texture_3d<f32>;
 @group(0) @binding(7) var skyClampSampler: sampler;
+@group(0) @binding(8) var sunMap: texture_2d_array<f32>;
+${sunlitText(false)}
 ${NOISE}
 ${AIR}
 ${FOG}
 ${SKY_AERIAL_WGSL}
 ${SURFACE_AIR_WGSL}
 
-fn streetColour(in: Out) -> vec3f {
+fn streetColour(in: Out, sun: f32) -> vec3f {
   let ndc = in.curClip.xy / in.curClip.w;
   let ray = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let rd = normalize(ray);
   let dist = length(ray) * in.curClip.w * u.fineScale;
   let uv = ndc * vec2f(0.5,-0.5) + 0.5;
-  var col = surfaceAir(shopFinish(in), hazeColour(rd), rd, dist, uv);
+  var col = surfaceAir(shopFinish(in, sun), hazeColour(rd), rd, dist, uv);
   // The march zeros this density when the later froxel pass owns the fog.
   if (g.fog.x > 0.0) { col = inFog(col, rd, dist); }
   return col;
@@ -134,6 +137,7 @@ struct Out {
   @location(7) curClip: vec4f,
   @location(8) prevClip: vec4f,
   @location(9) @interpolate(flat) fade: vec3f,
+  ${atmosphere ? '@location(10) receiver: vec3f,' : ''}
 }
 
 const NEAR = 1.0;
@@ -157,6 +161,9 @@ const FAR = 100000.0;
   // Derive horizontal face handedness from cross(hu, hv) so double-sided blade signs read left-to-right on both sides even if norm differs.
   let uFront = select(0.0, 1.0, dot(cross(huBoth.xyz, hvPad.xyz), relCenter) < 0.0);
   var p = relCenter + huBoth.xyz * (corner.x * 2.0 - 1.0) + hvPad.xyz * (corner.y * 2.0 - 1.0);
+  var out: Out;
+  // Keep the sun receiver on the physical plane before applying camera bias.
+  ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
   // Small depth bias toward camera prevents z-fighting on voxel walls at distance without detaching the sign.
   let dist = max(length(p), 1.0);
   p -= (p / dist) * min(2.2, 0.35 + dist * 0.0012);
@@ -167,7 +174,6 @@ const FAR = 100000.0;
     FAR / (FAR - NEAR) * (d - NEAR),
     d,
   );
-  var out: Out;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitterX * clip.w, clip.y - u.jitterY * clip.w, clip.z, clip.w);
   out.prevClip = u.prevViewProj * vec4f(p + u.eyeDelta, 1.0);
@@ -188,7 +194,7 @@ fn signIgn(px: vec2f) -> f32 {
 }
 
 ${STYLE_C ? SHOP_SHADING : ''}
-${atmosphere ? streetAir : ''}
+${atmosphere ? streetAir() : ''}
 fn evalFs(in: Out) -> vec4f {
   if (in.front < 0.5 && in.both < 0.5) { discard; }
   // Smooth outer distance dissolve (last 22 m before cull) and brief 0.25 s dissolve-in on freshly painted signs.
@@ -203,7 +209,13 @@ fn evalFs(in: Out) -> vec4f {
     let behind = textureLoad(faced, min(vec2u(in.pos.xy), fsize - 1u), 0);
     if (behind > in.pos.w * 1.004) { discard; }
   }
-  ${STYLE_C ? `if (in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour' : 'shopFinish'}(in), 1.0); }` : ''}
+  var ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
+  ${atmosphere ? `if (ndl > 0.0 && u.direct > 0.0 && (g.flags & ${SHADOWS}u) != 0u && g.sunMaps != 0u) {
+    let visibility = sunlit(g.eye + in.receiver, in.norm, 0u);
+    // A negative result means no level has drawn the tile yet.
+    if (visibility >= 0.0) { ndl *= visibility; }
+  }` : ''}
+  ${STYLE_C ? `if (in.glow < 0.0) { return vec4f(${atmosphere ? 'streetColour' : 'shopFinish'}(in, u.direct * ndl), 1.0); }` : ''}
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
   let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
@@ -212,7 +224,6 @@ fn evalFs(in: Out) -> vec4f {
   if (tex.a < 0.45) { discard; }
   // Physically grounded daylight shading in linear HDR with realistic sky bounce so shaded storefront signs stay legible.
   let base = pow(max(tex.rgb, vec3f(0.0)), vec3f(2.2));
-  let ndl = max(dot(normalize(in.norm), normalize(u.sun)), 0.0);
   let daylight = (0.62 + 0.38 * ndl) * (0.30 + 0.70 * u.day) * (1.0 - 0.18 * u.dull);
   let night = 1.0 - u.day;
   // Illuminated signs & plaza plaques stay crisp in daytime shade and glow warmly in linear HDR at dusk/night.
@@ -244,7 +255,7 @@ struct SignVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
 export async function createStorefrontSigns(
   device: GPUDevice,
   format: GPUTextureFormat,
-  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'aerialView' | 'direct' | 'fineScale'> },
+  options?: { slotW?: number; slotH?: number; rows?: number; painter?: SignPainter; march?: Pick<Marcher, 'globals' | 'shadeExtra' | 'aerialView' | 'direct' | 'fineScale' | 'sun'> },
 ): Promise<StorefrontSigns> {
   const slotW = options?.slotW ?? BUDGET.signSlot[0]
   const slotH = options?.slotH ?? BUDGET.signSlot[1]
@@ -265,6 +276,7 @@ export async function createStorefrontSigns(
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
         { binding: 6, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' as const } },
         { binding: 7, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+        { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array' as const, sampleType: 'unfilterable-float' as const } },
       ] : []),
     ],
   })
@@ -354,6 +366,7 @@ export async function createStorefrontSigns(
               { binding: 5, resource: { buffer: march.shadeExtra } },
               { binding: 6, resource: aerial },
               { binding: 7, resource: sampler },
+              { binding: 8, resource: march.sun.all },
             ] : []),
           ],
         }),

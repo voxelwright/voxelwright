@@ -264,13 +264,17 @@ try {
     const { openGpu } = await import('/probe/gpu.ts')
     const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
     const { createNeighborhood } = await import('/page/neighborhood.ts')
-    const { GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
+    const { GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
+    const { SunMaps, setSunSide } = await import('/page/sun.ts')
     const { device } = await openGpu()
     try {
       device.pushErrorScope('validation')
       const uniform = size => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const sky = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
-      const march = { globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), aerialView: sky.createView(), direct: 0, fineScale: 1 }
+      // Boot can choose the small map after the renderer modules are imported.
+      setSunSide(512)
+      const sun = new SunMaps(device, 1, [0, 0, -1])
+      const march = { globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), aerialView: sky.createView(), direct: 0, fineScale: 1, sun }
       const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
       const size = [1, 1]
       const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
@@ -304,7 +308,7 @@ try {
         copy.unmap()
         return pixel
       }
-      const trim = await sample(15), back = await sample(15, 1)
+      const trim = await sample(15), back = await sample(15, 1), fascia = await sample(3)
       const room = await sample(1, -1, 20.1 / 27.25), side = await sample(1, -1, 20.1 / 26.75)
       // Swap in a red aerial volume after the first draw. A stale bind
       // group or a pass that skips aerial perspective leaves the trim grey.
@@ -324,6 +328,38 @@ try {
       device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
       march.direct = 1
       const lit = await sample(15)
+      // A wall at z=111, seen from z=11. Aim one sun texel through the
+      // panel centre. A blocker at 90 shades both the rail and the fascia.
+      const bits = new Uint32Array(globals.buffer), sunAt = 36 + MAX_LEVELS * 20
+      const anchor = [64,128,0], offset = [8.5,2.5,11]
+      sun.plan(anchor.map((a,i) => a+offset[i]), 1, true)
+      const tile = sun.tell(0, anchor)
+      globals.set(offset)
+      bits[15] = 1
+      globals.set(sun.s, 16)
+      bits[19] = SHADOWS
+      globals.set(sun.u, 28)
+      globals.set(sun.v, 32)
+      bits[35] = 1
+      globals[39] = 1
+      globals.set(tile.base, sunAt)
+      // The sun looks along -Z, so the map axes are -X and +Y.
+      const origin = [Math.floor(tile.base[0] - offset[0]), Math.floor(tile.base[1] + offset[1]), 0]
+      const blocker = z => device.queue.writeTexture({ texture: sun.texture, origin }, Float32Array.of(-z), {}, [1,1,1])
+      blocker(90)
+      const missing = await sample(15)
+      bits.set(tile.drawn, sunAt + 4)
+      const shade = await sample(15), shadedFascia = await sample(3), neon = await sample(9)
+      bits[19] = 0
+      const disabled = await sample(15)
+      bits[19] = SHADOWS
+      blocker(160)
+      const clear = await sample(15), clearFascia = await sample(3), clearNeon = await sample(9)
+      // At fine=1 the receiver is now at z=211 in march cells.
+      march.fineScale = 2
+      const fineShade = await sample(15)
+      march.fineScale = 1
+      globals.fill(0)
       // Dense green ground fog entirely covers this plane 10 m away.
       globals.set([1, 2000, 2000, 0, 0, 1, 0, 0], GLOBALS_LIGHT_SUN_F32 + 40)
       const fog = await sample(15)
@@ -363,6 +399,7 @@ try {
       hood.frame({ eye })
       const restored = visible()
       return { trim, back, room, side, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+        shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, restored, error: (await device.popErrorScope())?.message }
     } finally {
       device.destroy()
@@ -374,6 +411,11 @@ try {
   check(street.fitted && !street.reverted && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until a matching reload')
   check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'Only parallax glass rejects history with half-float (2, 2)')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
+  const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
+  check(same(street.shade, trim) && same(street.fineShade, trim), 'A building shades fitted trim in world and fine cells')
+  check(same(street.fascia, street.shadedFascia) && !same(street.fascia, street.clearFascia), 'A shaded shop fascia keeps only its ambient light')
+  check([street.missing, street.disabled, street.clear].every(p => same(p, lit)), 'Missing, disabled and unobstructed sun tiles leave the facade lit')
+  check(same(street.neon, street.clearNeon), 'World shadows leave neon emission intact')
   check(room.rgb.every((v, i) => Math.abs(v - side.rgb[i]) <= 8), 'Display pattern continues around the back corner')
   check(street.aerial.rgb[0] > trim.rgb[0] + 20 && street.aerial.rgb[1] === trim.rgb[1], 'Trim picks up the replacement aerial volume')
   check(fog.rgb.join() === '0,255,0', 'Ground fog covers fitted trim')

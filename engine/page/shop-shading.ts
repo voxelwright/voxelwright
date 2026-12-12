@@ -94,15 +94,14 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
 }
 
 ${STREET_TRIM}
-fn shopFinish(i: Out) -> vec3f {
+fn shopFinish(i: Out, sun: f32) -> vec3f {
   let mat = -i.glow;
-  if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat); }
+  if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat,sun); }
   let w = i.uvRect.x;
   let seed = i.uvRect.y;
   let pattern = u32(seed) % 6u;
   let day = u.day;
   let night = 1.0 - day;
-  let sun = u.direct * max(0.0, dot(u.sun, i.norm));
   let light = vec3f(0.17,0.19,0.26) * night + (day * 0.65 + sun * 0.59) * (1.0 - u.dull * 0.26);
   let paint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
     vec3f(0.16,0.072,0.042), vec3f(0.44,0.33,0.19), vec3f(0.035,0.17,0.155))[pattern];

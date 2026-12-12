@@ -1,7 +1,7 @@
 // Close detail along the real wall and the angled cheeks of projecting bays.
-// The voxel foundations, window lights, roofs and broad shadows remain in the march.
+// The march supplies the wall's sun visibility and draws the voxel backing.
 export const STREET_TRIM = /* wgsl */ `
-fn streetTrim(i: Out, mat: f32) -> vec3f {
+fn streetTrim(i: Out, mat: f32, sun: f32) -> vec3f {
   let uv = i.uv;
   let w = i.uvRect.x;
   let seed = i.uvRect.y;
@@ -9,7 +9,6 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
   let pane = i.uvRect.w;
   let day = u.day;
   let night = 1.0 - day;
-  let sun = u.direct * max(0.0, dot(i.norm,u.sun));
   let sky = mix(vec3f(0.32,0.35,0.42), vec3f(0.75,0.76,0.78), day);
   let trim = mix(vec3f(1.0,0.90,0.74), vec3f(0.84,0.91,0.93), (seed%4.0)*0.24) *
     (sky + sun * vec3f(0.94,0.78,0.54) * (1.0-u.dull*0.72));
