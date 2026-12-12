@@ -4,13 +4,14 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
 from building_checks import ROWS, geometry, jagged, pixels, wall_pixels, windows
 from building_evidence import WALL_BIT, count_edges
-from building_judge import EYES, HERE, ROAD_EYES, cameras, photographs
+from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs
 
 
 class BuildingJudge(unittest.TestCase):
@@ -122,6 +123,34 @@ class BuildingJudge(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             p = Path(tmp)
             self.assertEqual(photographs(rows, p, p, p/"out"), [r["place"] for r in rows])
+
+    def test_serial_capture(self):
+        rows = json.loads((HERE / "neighbourhoods.json").read_text())
+        seen = []
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+
+            revision = "a"
+
+            def run(args, check):
+                self.assertTrue(check)
+                group = args[args.index("--only")+1].split(",")
+                self.assertLessEqual(len(group), 8)
+                seen.extend(group)
+                (out / "summary.json").write_text(json.dumps(dict(commit=revision, query="")))
+
+            with patch("building_judge.subprocess.run", side_effect=run):
+                capture(out, out, out/"poses.json", rows)
+            self.assertEqual(seen, list(ANCHORS) + [r["place"] for r in rows])
+
+            def changed(args, check):
+                nonlocal revision
+                run(args, check)
+                revision = "b"
+
+            with patch("building_judge.subprocess.run", side_effect=changed):
+                with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
+                    capture(out, out, out/"poses.json", rows)
 
     def test_cached_photos(self):
         rows = json.loads((HERE / "neighbourhoods.json").read_text())

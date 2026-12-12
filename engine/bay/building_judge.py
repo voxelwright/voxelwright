@@ -1,4 +1,4 @@
-"""Private SF checkpoint. Run from the repo with the bay Python environment.
+r"""Private SF checkpoint. Run from the repo with the bay Python environment.
 
 python engine/bay/building_judge.py --refs one.webp two.webp three.png \
     --dist engine/dist-sf --out ~/.cache/sf-judge/checkpoint-1
@@ -138,6 +138,34 @@ def sheet(out, refs, rows, report):
     canvas.save(out / "sheet.jpg", quality=94, subsampling=0)
 
 
+def capture(out, dist, poses, rows):
+    # The handheld can lose the browser to memory pressure as it crosses the
+    # city. Close it between batches. Never reuse files from an earlier run.
+    groups = [list(ANCHORS)] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
+    sources = set()
+    for i, names in enumerate(groups):
+        subprocess.run(["node", ENGINE / "test/style-c-anchors.mjs", "--building-poses", poses,
+                        "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
+                        "--dist", dist, "--out", out, "--only", ",".join(names)], check=True)
+        file = (out / "summary.json").rename(out / f"session-{i+1}.json")
+        summary = json.loads(file.read_text())
+        sources.add((summary["commit"], summary["query"]))
+    if len(sources) != 1:
+        raise ValueError("Source or page query changed between camera sessions")
+
+
+def report_run(out, dist, pointer, refs, rows, data, missing):
+    checks = geometry(data["lots"], data["shops"]) | pixels(out, data["palette"])
+    state = json.loads((out / "columbus.json").read_text())
+    report = dict(commit=state["commit"], query=state["query"], release=pointer["release"], roadEyes=ROAD_EYES,
+                  checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]), missingPhotos=missing)
+    if pointer != json.loads((dist / "sf/current.json").read_text()):
+        raise ValueError("SF publication changed during capture")
+    sheet(out, refs, rows, report)
+    (out / "checks.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")
+    print(out / "sheet.jpg", out / "checks.json", sep="\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--refs", type=Path, nargs=3, required=True)
@@ -147,8 +175,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out, dist = args.out.resolve(), args.dist.resolve()
-    if out.is_relative_to(ENGINE.parent):
-        parser.error("Use a private output directory outside the checkout")
+    if out.is_relative_to(ENGINE.parent) or args.panel.resolve().is_relative_to(ENGINE.parent):
+        parser.error("Keep the private output and panel cache outside the checkout")
     for ref in args.refs:
         with Image.open(ref) as img:
             img.verify()
@@ -161,17 +189,8 @@ def main():
     poses.write_text(json.dumps(cameras(rows), indent=2))
     data = json.loads(subprocess.check_output(["node", HERE / "building_faces.mjs", dist, poses]))
     missing = photographs(rows, args.inputs, args.panel, out / "photos")
-    subprocess.run(["node", ENGINE / "test/style-c-anchors.mjs", "--building-poses", poses,
-                    "--settle-frames", "12", "--profile", "desktop", "--prefs", "high", "--dist", dist, "--out", out], check=True)
-    checks = geometry(data["lots"], data["shops"]) | pixels(out, data["palette"])
-    state = json.loads((out / "columbus.json").read_text())
-    report = dict(commit=state["commit"], query=state["query"], release=pointer["release"], roadEyes=ROAD_EYES,
-                  checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]), missingPhotos=missing)
-    if pointer != json.loads((dist / "sf/current.json").read_text()):
-        raise ValueError("SF publication changed during capture")
-    sheet(out, args.refs, rows, report)
-    (out / "checks.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")
-    print(out / "sheet.jpg", out / "checks.json", sep="\n")
+    capture(out, dist, poses, rows)
+    report_run(out, dist, pointer, args.refs, rows, data, missing)
     if missing:
         parser.error("Incomplete comparisons. Missing photos for " + ", ".join(missing))
 
