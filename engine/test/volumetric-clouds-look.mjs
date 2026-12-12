@@ -735,7 +735,7 @@ test('Defects 2 & 3: pier-day and golden-hour raymarches show sculpted shaded lo
   const pierC = probeLobes({
     camPos: [53.39, 0.0105, 66.565], ...cam(112, 8), tanHalf: Math.tan(25 * Math.PI / 180), aspect: 2.6,
     sunDir: sunFromHour(12.5), sunColor: [3.55, 3.40, 3.22], ambSky: [0.30, 0.44, 0.68], ambGround: [0.15, 0.17, 0.22],
-    coverage: 0.56, densityScale: 7.4, cloudType: 0.78, detailErosion: 0.36, silverLiningG: 0.72, wind: [0.018, 0, 0.006], time: 30,
+    coverage: 0.56, densityScale: 10, cloudType: 0.78, detailErosion: 0.56, silverLiningG: 0.72, wind: [0.018, 0, 0.006], time: 30,
   })
   assert.ok(pierC.count > 100 && pierC.ratio >= 2.5, `pier-day shaded lobe contrast ${pierC.ratio.toFixed(2)}x must be >= 2.5x (p15=${pierC.p15.toFixed(2)}, p90=${pierC.p90.toFixed(2)})`)
 
