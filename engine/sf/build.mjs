@@ -181,18 +181,34 @@ cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (existsSync(join(root, 'page/brands'))) cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
 const pageCorePath = join(root, 'page/core.wasm')
 let savedCoreBackup = null
+let installedTempBrowserCore = false
+let slimPath = null
+let restoredCore = false
+const restoreCore = () => {
+  if (restoredCore) return
+  restoredCore = true
+  if (savedCoreBackup && existsSync(savedCoreBackup)) {
+    renameSync(savedCoreBackup, pageCorePath)
+  } else if (installedTempBrowserCore) {
+    rmSync(pageCorePath, { force: true })
+  }
+  if (slimPath) rmSync(slimPath, { force: true })
+}
 if (browserCore) {
-  const slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
+  slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
   const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
-  if (built.status !== 0 || !existsSync(slimPath)) fail('core/build.mjs --release --browser failed')
+  if (built.status !== 0 || !existsSync(slimPath)) {
+    rmSync(slimPath, { force: true })
+    fail('core/build.mjs --release --browser failed')
+  }
+  process.once('exit', restoreCore)
   if (existsSync(pageCorePath)) {
     savedCoreBackup = join(root, `page/.core-full.${process.pid}.bak`)
     renameSync(pageCorePath, savedCoreBackup)
   }
   renameSync(slimPath, pageCorePath)
+  installedTempBrowserCore = true
 }
-if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
-if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 
 const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
 let mainScriptHref = '../page/main.js'
@@ -202,12 +218,15 @@ let landingScript = null
 let bundleCount = 0
 
 try {
+if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
+if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
   // `landing` adds the landing's bundle (#708, page/landing.ts, sf/landing.mjs) beside the realm's.
   let coreAsset = ''
-  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail, landing: true }))
+  const failClean = (why) => { restoreCore(); fail(why) }
+  ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true }))
   coreAssetHref = `../assets/${coreAsset}`
 } else {
   cpSync(pageCorePath, join(out, 'page/core.wasm'))
@@ -239,13 +258,11 @@ if (esbuild) {
   }
   // What the controls and the faces need is there.
   for (const need of ['page/realm-ui.js', 'page/weather.js', 'page/typeface.js', 'kit/src/index.js', 'kit/src/engine.js', 'kit/src/core/fonts/block.js', 'kit/src/core/fonts/zakon.js', 'blocks/renderer.js', 'blocks/stage.js', 'kit/voxelmorphism.css', 'kit/fonts/ibm-plex-sans/ibm-plex-sans-latin-wght-normal.woff2', 'kit/fonts/vox-text/vox-text-400-normal.woff2', 'kit/fonts/vox-zakon/vox-zakon-text-400-normal.woff2']) {
-    if (!existsSync(join(out, need))) { console.error(`${need} is not in ${relative(root, out)}: the realm's controls would not work`); process.exit(1) }
+    if (!existsSync(join(out, need))) { restoreCore(); console.error(`${need} is not in ${relative(root, out)}: the realm's controls would not work`); process.exit(1) }
   }
 }
 } finally {
-  if (savedCoreBackup && existsSync(savedCoreBackup)) {
-    renameSync(savedCoreBackup, pageCorePath)
-  }
+  restoreCore()
 }
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')

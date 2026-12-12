@@ -167,7 +167,10 @@ impl Pilot {
         if !raw_turn.is_finite() {
             return 0.0;
         }
-        let turn = (raw_turn + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        let mut turn = (raw_turn + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+        if turn == -std::f64::consts::PI && raw_turn > 0.0 {
+            turn = std::f64::consts::PI;
+        }
         // (x east, z south: a way turning from +x towards +z turns to the right of travel.)
         (turn / (b - a)) as f32
     }
@@ -308,6 +311,10 @@ mod tests {
         let wp = Pilot::new(&west, 0.0, 300.0).unwrap();
         let kw = wp.bend(wp.length() / 2.0);
         assert!((kw - 1.0 / r).abs() < 0.1 / r, "bend across +-PI wrap: {kw}");
+        // Exact +PI heading reversal (east +X -> south +Z -> west -X) preserves +PI (right bend).
+        let uturn = Pilot::new(&[0.0, 0.0, 200.0, 0.0, 200.0, 10.0, 0.0, 10.0], 0.0, 100.0).unwrap();
+        let ku = uturn.bend(205.0);
+        assert!(ku > 0.0, "east-to-west clockwise U-turn must preserve positive (+PI) bend, got {ku}");
     }
 }
 

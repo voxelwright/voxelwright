@@ -6322,7 +6322,8 @@ mod tests {
         let rope = joints_add_rope(0, 1, 700.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
         let other = joints_add_rope(0, 1, 704.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
         assert!(rope != 0 && other != 0 && rope != other);
-        assert_eq!(joints_count(), 2);
+        let active_joints = || INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()));
+        assert_eq!(active_joints(), 2);
         let asleep = |set: Option<bool>| {
             INSTANCE.with_borrow_mut(|i| {
                 let b = i.bodies.as_mut().unwrap().list.iter_mut().find(|b| b.id == 1).unwrap();
@@ -6334,7 +6335,7 @@ mod tests {
         };
         asleep(Some(true));
         assert_eq!(joints_remove(rope), 1, "a live rope is removed");
-        assert_eq!(joints_count(), 1, "the count drops by one, the other rope kept");
+        assert_eq!(active_joints(), 1, "the count drops by one, the other rope kept");
         assert!(!asleep(None), "the body the rope held is woken");
         assert_eq!(joints_remove(rope), 0, "a rope already removed is not removed again");
         assert_eq!(joints_remove(9_999), 0, "a joint never made is not removed");
@@ -6432,7 +6433,8 @@ mod tests {
         let j_rope = joints_add_rope(0, 1, 700.0, (y0 + 10) as f32, 4070.0, 700.0, y0 as f32, 4070.0, 12.0, 50_000.0);
         assert_ne!(j_hinge, 0);
         assert_ne!(j_rope, 0);
-        assert_eq!(joints_count(), 2);
+        let active_joints = || INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()));
+        assert_eq!(active_joints(), 2);
         assert_eq!(joints_set_winch(j_rope, 5.0), 1);
         assert_eq!(joints_set_winch(j_hinge, 5.0), 0, "winch only applies to distance/rope joints");
 
@@ -6443,7 +6445,7 @@ mod tests {
             std::ptr::copy_nonoverlapping(clear_words.as_ptr(), ptr, clear_words.len());
         }
         world_edit(-1);
-        assert_eq!(joints_count(), 1, "world_edit removing anchor cell must snap hinge");
+        assert_eq!(active_joints(), 1, "world_edit removing anchor cell must snap hinge");
 
         // 4. Ragdoll spawn, hit, count, and POSE record emitted by `bodies_advance`.
         let rid = ragdoll_spawn(720.0, y0 as f32, 4070.0);
@@ -6623,27 +6625,31 @@ mod tests {
         let _ = sports_rollback(1, 1);
         check_budget("sports_rollback");
 
-        // 4. eqs_find_cover
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_cover(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 40.0);
-        check_budget("eqs_find_cover");
+        #[cfg(feature = "test-ffi")]
+        {
+            // 4. eqs_find_cover
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_cover(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 40.0);
+            check_budget("eqs_find_cover");
 
-        // 5. eqs_find_shelter
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_shelter(60.0, 10.0, 1820.0, 40.0);
-        check_budget("eqs_find_shelter");
+            // 5. eqs_find_shelter
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_shelter(60.0, 10.0, 1820.0, 40.0);
+            check_budget("eqs_find_shelter");
 
-        // 6. eqs_find_vantage
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_vantage(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 10.0, 40.0);
-        check_budget("eqs_find_vantage");
+            // 6. eqs_find_vantage
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_vantage(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 10.0, 40.0);
+            check_budget("eqs_find_vantage");
+        }
 
         reset_budget();
     }
 
+    #[cfg(feature = "offline-tools")]
     #[test]
     fn hero_faces_rejects_nonpositive_and_oversized_volumes() {
         // Non-positive dimensions or step must return 0 cleanly.
@@ -6701,10 +6707,12 @@ mod tests {
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
         check_invalidation("bay_style", &|| { bay_style(1); });
+        #[cfg(feature = "offline-tools")]
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
         bay_style(1);
+        #[cfg(feature = "offline-tools")]
         bay_roofs(1);
         bay::clear();
         world_forget();
@@ -6920,7 +6928,13 @@ mod tests {
         assert!(INSTANCE.with_borrow(|i| i.bodies.is_none()), "a regrow with no solver made one");
         let g = ground_at(700, 4070);
         let (sx, sy, sz) = (700_i32.div_euclid(SIDE as i32), g.div_euclid(SIDE as i32), 4070_i32.div_euclid(SIDE as i32));
-        assert!(world_warm_sector(sx, sy, sz) > 0, "the sector the ground's top crosses is kept, of mixed cells");
+        let warmed = INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let s = tree::SIDE as i32;
+            let _ = b.ground.region([sx.saturating_mul(s), sy.saturating_mul(s), sz.saturating_mul(s)], [1, 1, 1]);
+            b.ground.kept_cells_count()
+        });
+        assert!(warmed > 0, "the sector the ground's top crosses is kept, of mixed cells");
         let wood = kinds::kind(kinds::WOOD, kinds::OWN) as u32;
         assert!(bodies_throw(700.0, (g + 40) as f32, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
         let asleep = |set: Option<bool>| {
@@ -6943,6 +6957,7 @@ mod tests {
 
     /// Sector pre-warm (#259, `world_warm_sector`): a sector warmed is kept, so a second warm of it makes
     /// nothing new and is quicker than the first, and the keep limit still holds.
+    #[cfg(feature = "test-ffi")]
     #[test]
     fn world_warm_sector_keeps_a_sector_and_hits_it_again() {
         world_forget();
@@ -7138,18 +7153,19 @@ mod tests {
         });
 
         // 3b. Phone nav_bake_area across a multi-tile drive stays bounded <= PHONE_NAV_TILES_CAP (112 vs 512 desktop).
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         // A crater by the origin, whose tile the drive leaves far behind.
         push_words(&[0, 32, 160, 32, 8, 0]);
         for step in 0..16 {
             let fx = (step * 400) as f32;
             let _ = nav_bake_area(fx, 0.0, 2, 25);
         }
+        let tile_count = INSTANCE.with_borrow(|i| i.nav.cache.tile_count());
         assert!(
-            nav_tile_count() <= PHONE_NAV_TILES_CAP,
+            tile_count <= PHONE_NAV_TILES_CAP,
             "phone nav_tile_count must stay <= {} (got {})",
             PHONE_NAV_TILES_CAP,
-            nav_tile_count()
+            tile_count
         );
         let origin = (nav::heightfield::world_to_tile(32), nav::heightfield::world_to_tile(32));
         INSTANCE.with_borrow(|i| {
@@ -7564,12 +7580,14 @@ mod tests {
 
         // Happy-path cable span + sever + snap drain + live wire registration.
         let cid = cable_span_add(60.0, 100.0, 1820.0, 100.0, 100.0, 1820.0, 8, 0);
-        assert!(cid > 0 && cable_span_count() == 1);
+        let cable_count = INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.cables().len()));
+        assert!(cid > 0 && cable_count == 1);
         let severed = cable_sever_at(80.0, 100.0, 1820.0, 10.0);
         assert!(severed >= 1, "expected at least one cable segment severed");
         let snaps = cable_snaps_drain();
         assert_eq!(snaps, severed);
-        assert!(water_live_wire_count() >= 1, "snapped trolley wire should register live wire source");
+        let live_wires = INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.water.live_wires().len()));
+        assert!(live_wires >= 1, "snapped trolley wire should register live wire source");
         assert_eq!(cable_snaps_drain(), 0, "second drain must be empty");
 
         // Happy-path ragdoll survival reflex triggers.
@@ -7579,7 +7597,11 @@ mod tests {
         assert_eq!(ragdoll_enable_reflexes(rid), 1);
         assert_eq!(ragdoll_blast_cover(rid, 80.0, gy + 5.0, 1820.0, 0.9), 1);
         assert_eq!(ragdoll_active_reflex(rid), ragdoll::SurvivalReflex::BlastCover as u32);
-        let tip = unsafe { *std::slice::from_raw_parts(ragdoll_hand_tip(rid, ragdoll::BoneId::ForearmL as u32), 3).as_ptr().cast::<[f32; 3]>() };
+        let tip = INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().unwrap();
+            let r = b.ragdolls.iter().find(|r| r.id == rid).unwrap();
+            b.origin.told(r.ragdoll.hand_tip_world(ragdoll::BoneId::ForearmL))
+        });
         assert_eq!(ragdoll_try_grab(rid, ragdoll::BoneId::ForearmL as u32, tip[0], tip[1], tip[2]), 1);
         assert_eq!(ragdoll_active_reflex(rid), ragdoll::SurvivalReflex::GrabCling as u32);
         assert_eq!(ragdoll_release_grab(rid, ragdoll::BoneId::ForearmL as u32), 1);
@@ -7713,7 +7735,7 @@ mod tests {
     fn phone_nav_cap_40_and_sector_bits_limit_tiers() {
         world_forget();
         world_budget(2, 4, 48, 1200);
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         let _ = nav_bake_area(0.0, 0.0, 1, 5);
         INSTANCE.with_borrow(|i| {
             let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
@@ -7725,7 +7747,7 @@ mod tests {
             assert_eq!(b.ground.sector_bits_limit(), 16, "keep_limit=8 must allocate 16 Sector::Bits slots");
         });
         world_budget(2, 10, 48, 1200);
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         for step in 0..20 {
             let fx = (step * 384) as f32;
             let _ = nav_bake_area(fx, 0.0, 2, 25);
@@ -7734,7 +7756,7 @@ mod tests {
             let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
             assert_eq!(b.ground.sector_bits_limit(), 24, "keep_limit=10 must allocate 24 Sector::Bits slots");
         });
-        let tiles = nav_tile_count();
+        let tiles = INSTANCE.with_borrow(|i| i.nav.cache.tile_count());
         let nav_bytes = core_mem_stat(20);
         assert!(tiles <= 40, "phone nav_tile_count must stay <= 40 (got {tiles})");
         assert!(nav_bytes > 0 && nav_bytes <= 4 * 1024 * 1024, "core_mem_stat(20) nav heap bounded (got {nav_bytes} bytes)");

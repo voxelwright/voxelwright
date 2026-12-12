@@ -28,7 +28,9 @@ if (outIdx !== -1 && !args[outIdx + 1]) { console.error('core: --out requires a 
 const out = outIdx !== -1 ? resolve(process.cwd(), args[outIdx + 1]) : join(engine, 'page', 'core.wasm')
 const featureTag = browser ? 'browser' : 'full'
 const cargoFeatureArgs = browser ? ['--no-default-features'] : []
-const built = join(core, 'target', 'wasm32-unknown-unknown', profile, 'village_core.wasm')
+const targetDir = browser ? join(core, 'target', 'browser') : join(core, 'target')
+const cargoTargetDirArgs = browser ? ['--target-dir', targetDir] : []
+const built = join(targetDir, 'wasm32-unknown-unknown', profile, 'village_core.wasm')
 const cache = join(homedir(), '.village', 'engine', 'core-cache')
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
 
@@ -73,7 +75,7 @@ if (kept && existsSync(kept)) {
   place(kept, out)
   console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}`)
 } else {
-  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoFeatureArgs, ...remap()], { cwd: core, stdio: 'inherit' })
+  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoTargetDirArgs, ...cargoFeatureArgs, ...remap()], { cwd: core, stdio: 'inherit' })
   let source = built
   let tempOpt = null
   if (profile === 'release') {
