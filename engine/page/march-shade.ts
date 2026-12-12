@@ -14,7 +14,7 @@ import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowW
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LIGHT_STREET, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
-import { LAMP_LIGHT } from './street-furniture-mesh.ts'
+import { LAMP_LIGHT, LENS_DEPTH } from './street-furniture-mesh.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import {
@@ -1097,10 +1097,15 @@ ${NIGHT_SURFACE_WGSL}
 fn wetLampWeight(head: vec3f, back: vec3f, hitT: f32, rough: f32) -> f32 {
   let t = dot(head, back);
   if (t <= 0.0 || (hitT >= 0.0 && t > hitT)) { return 0.0; }
-  let radius = vec3f(1.85, 0.8, 1.85) + t * (vec3f(1.6 * g.pixel) + rough * vec3f(0.055, 0.34, 0.055));
+  let lens = vec3f(1.85, ${LENS_DEPTH}, 1.85);
+  let radius = lens + t * (vec3f(1.6 * g.pixel) + rough * vec3f(0.055, 0.34, 0.055));
   let miss = (head - back * t) / radius;
   let weight = max(0.0, 1.0 - dot(miss, miss));
-  return weight * weight;
+  // Spread the same light over a larger footprint. The squared falloff
+  // averages 1/3 over the ellipse and the diffuser emits about four
+  // times the pool's radiance. A distant glint must not outshine its lamp.
+  let coverage = (lens.x * lens.y) / (radius.x * radius.y);
+  return weight * weight * min(1.0, 12.0 * coverage);
 }
 
 // Street furniture draws after the voxel trace. Find the lights near the
