@@ -132,6 +132,8 @@ WebGPU draws the hardware by default on supported devices. Use `?hwui=0` in the 
 
 The GPU draws key banks as recessed sockets, with separate raised caps and light grooves. Unlit meter lenses still reflect the key light. The tachometer has a hollow metal rim, leaving the needle and scale visible through the centre. In translucent builds, the edge lighting follows the selected brightness and mode.
 
+Add `data-vx-low` to a keycap for the shallow shoulder used on the Settings tabs. A selected tab has a lighter face even with the LEDs off. The taller switches keep their deeper skirt as they travel. On clear cases, the wall bends the light from the scene and the frosted back shows the circuit traces and brass inserts. Run `node deploy/studio-optics.mjs` to check these materials under controlled light.
+
 Settings, the report console and the radial wheel use a transparent canvas above the game. The plate samples the same scene light as the other hardware. A report captures the scene before the report console is drawn. The Studio instruments share this renderer. The UI Kit uses the street image under its touch controls as the source for refraction. A Studio instrument without a street scene uses a fixed light field.
 
 Studio draws the panel at the display’s native pixel density up to the device texture limit. The two meter rows use their dBFS zone colours even when the accent cycles through the spectrum. Each lens reads its own `data-on` state.
@@ -167,7 +169,7 @@ Move the slotted **Time of day** fader or turn the stopped **Time offset** dial 
 
 ### Mobile capacitive glass
 
-WebGPU draws a small 3D waterfront with a suspension bridge, water, terraced houses and a skyline. Use the roller or steering buttons to move the camera. The same scene feeds the glass refraction and frosted blur. CSS Lite places the lenses over a street capture. Press **Boost**, the steering arrows, **Drift**, **Brake** or **Gas** to try their press states and see the gauge react.
+WebGPU draws a waterfront with a suspension bridge and piers in Desktop UI. Mobile UI looks down a residential street lined with bay windows, with two cable cars on its tracks. Use the roller or steering buttons to move the camera. The same scene feeds the glass refraction and frosted blur. CSS Lite places the lenses over a street capture. Press **Boost**, the steering arrows, **Drift**, **Brake** or **Gas** to try their press states and see the gauge react.
 
 ### Overlays and menus
 

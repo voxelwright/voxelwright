@@ -114,7 +114,7 @@ The generalized **Asset Workbench** (`engine/page/workbench.ts`, `engine/page/wo
 
 ## The Studio Hub
 
-The VWS-01 deck opens on an interactive San Francisco map. The beacon marks the last place saved in this browser, or North Beach on a first visit. Drag to pan, and use the wheel after focusing the map or pinch on touch to zoom. With the map focused, the arrow keys pan, `+` and `−` zoom, and `Home` recenters the beacon. **Start** (`P`) enters the game. [Studio Hub](https://voxels.world/studio/)
+The VWS-01 deck opens on an interactive San Francisco map. On wide screens the map compresses the north axis to show both shores. The beacon and the drag distance follow the same projection in WebGPU and Lite. The beacon marks the last place saved in this browser, or North Beach on a first visit. Drag to pan, and use the wheel after focusing the map or pinch on touch to zoom. With the map focused, the arrow keys pan, `+` and `−` zoom, and `Home` recenters the beacon. **Start** (`P`) enters the game. [Studio Hub](https://voxels.world/studio/)
 
 The three lower bays open Car Podium (`1`), Audio Studio (`2`), and Finish & Fittings (`3`). The **UI Kit** key (`4`) sits next to **Customize hardware** in the third bay and opens the Hardware UI Kit Workbench. On a phone held upright, Car Podium and Audio Studio sit side by side above the full-width material swatches and paired keys. Touch layouts omit the carved shortcut legends.
 
@@ -132,7 +132,9 @@ Choose **Desktop UI** or **Mobile UI** to rearrange the same live fittings. Each
 
 The seven hardware finishes preview on every fitting without writing to the saved workspace. Use **Finish & Fittings** to save a custom build. **WebGPU** switches the shared renderer on and off, with CSS Lite available from first paint and after a device failure. **Audio** switches mechanical sounds and **Light** adjusts the preview's lamps.
 
-Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. WebGPU draws the touch controls over a 3D San Francisco waterfront. The steering buttons move the camera across the road, the roller moves it forward and back, the time fader changes the light and the pedals drive the tachometer. CSS Lite uses a street capture. [Workbench specimens](/kit#workbench-specimens)
+On a wide desktop, click **Hardware finish** to open all seven builds beside the quick keys. The speed and gear displays share the clock’s seven-segment lettering. With the gauge focused, press **Home** to see neutral and **End** to check the full three-digit speed.
+
+Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. WebGPU draws the touch controls over the waterfront on desktop and a street with two cable cars in the mobile preview. The steering buttons move the camera across the road, the roller moves it forward and back, the time fader changes the light and the pedals drive the tachometer. CSS Lite uses a street capture. [Workbench specimens](/kit#workbench-specimens)
 
 ## The hosted Car Podium
 

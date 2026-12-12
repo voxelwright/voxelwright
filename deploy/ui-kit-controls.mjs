@@ -56,6 +56,14 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   const time = find('[data-time]'), offset = find('[data-offset]'), roller = find('[data-roller]')
   const health = find('.ui-health'), segments = [...health.children], stars = all('[data-star]')
   const lights = find('[data-headlamps]')
+  function instrumentDigits(el, value) {
+    if (el.textContent === value && el.hasAttribute('data-segmented')) return
+    el.textContent = value
+    // Neutral has no seven-segment glyph. Leave it to the text layer.
+    if (value === 'N') { el.removeAttribute('data-segmented'); return }
+    el.style.setProperty('--clock-digits', clockFace(value, '#ffe6b5'))
+    el.setAttribute('data-segmented', '')
+  }
   const actions = new Map()
   let view = 'components', category = 'all', mobileChoice = null, demoStart = null, drive = false, target = .36
   let position = needleAt(target), boost = .8, held = null, sweepUntil = 0, wanted = 3
@@ -191,9 +199,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     const minutes = (time.valueAsNumber + offset.valueAsNumber + 1440) % 1440
     const readout = find('[data-time-readout]')
     const value = [Math.floor(minutes / 60), minutes % 60].map(n => String(n).padStart(2, '0')).join(':')
-    readout.textContent = value
-    readout.style.setProperty('--clock-digits', clockFace(value))
-    readout.setAttribute('data-segmented', '')
+    instrumentDigits(readout, value)
     city.style.setProperty('--scene-light', String(.65 + .35 * Math.max(0, Math.sin(Math.PI * (minutes - 360) / 840))))
   }
   for (const input of [time, offset]) listen(input, 'input', showTime)
@@ -386,8 +392,8 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     needle.style.transform = `rotate(${position.deg.toFixed(2)}deg)`
     crown.setAttribute('stroke-dashoffset', String(n2oOffset(charge)))
     const kmh = Math.round(rpm * 205), gearAt = kmh ? Math.min(6, 1 + Math.floor(kmh / 32)) : 'N'
-    if (speed.textContent !== String(kmh)) speed.textContent = String(kmh)
-    if (gear.textContent !== String(gearAt)) gear.textContent = String(gearAt)
+    instrumentDigits(speed, String(kmh))
+    instrumentDigits(gear, String(gearAt))
     activeGpu?.draw()
     if (now < refreshUntil || demoStart !== null || held || (activeGpu && build.lightingMode === 'spectrum' && !motion.matches)) frame = win.requestAnimationFrame(draw)
     else last = 0

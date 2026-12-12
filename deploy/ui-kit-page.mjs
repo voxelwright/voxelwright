@@ -36,7 +36,7 @@ function range(id, label, value, kind, min = 0, max = 100, step = 1) {
       : `<span class="vx-craft-track"><span class="${kind === 'roller' ? 'vx-craft-cylinder' : 'vx-craft-fader-thumb'}"></span></span>`}</span><span>${label}</span></label>`
 }
 const key = (id, label, legend, attrs = '') => `<button class="ui-key vx-craft-key" type="button" data-${id} aria-label="${label}" ${attrs}>
-  <span class="vx-craft-cap"><span class="vx-craft-legend">${legend}</span></span>${id === 'radio' ? '<i class="ui-radio-led vx-craft-led" data-vx-color="#38DB92" aria-hidden="true"></i>' : ''}</button>`
+  <span class="vx-craft-cap"><span class="vx-craft-legend">${legend}</span></span>${id === 'radio' ? '<i class="ui-radio-led vx-craft-led" data-vx-color="#2EE578" aria-hidden="true"></i>' : ''}</button>`
 
 function keys() {
   return `<div class="ui-key-bank">
@@ -62,7 +62,7 @@ function faders() {
 function telemetry() {
   return `<div class="ui-telemetry">
     <div class="ui-health" data-vx-hw="aperture" aria-label="Health" role="meter" aria-valuemin="0" aria-valuemax="10" aria-valuenow="8">
-     ${Array.from({ length: 10 }, (_, i) => `<i class="vx-craft-led" data-vx-hw="groove-led" data-vx-color="#38DB92" data-vx-led="${i < 8 ? 'on' : 'off'}" aria-hidden="true"></i>`).join('')}</div>
+     ${Array.from({ length: 10 }, (_, i) => `<i class="vx-craft-led" data-vx-hw="groove-led" data-vx-color="#2EE578" data-vx-led="${i < 8 ? 'on' : 'off'}" aria-hidden="true"></i>`).join('')}</div>
     <div class="ui-wanted" role="group" aria-label="Wanted level">${Array.from({ length: 5 }, (_, i) => `<button type="button" data-star="${i + 1}" aria-label="Wanted level ${i + 1}" aria-pressed="${i < 3}"><span aria-hidden="true">★</span></button>`).join('')}</div>
     <div class="ui-minimap" data-map role="region" aria-label="San Francisco minimap">
       <canvas data-map-lite aria-hidden="true"></canvas><canvas data-map-gpu aria-hidden="true" hidden></canvas>

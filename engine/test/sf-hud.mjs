@@ -793,7 +793,13 @@ try {
         // that is no longer offered: from behind it covered the car, upright and on its side.) The phone keeps clear of
         // the car and of the road just ahead of it (phone.ts ROAD_AHEAD, 48 px over the car's box), and of every control.
         if (scheme === 'drive') {
-          await page.evaluate(() => globalThis.engine.phone.openPhone())
+          const entering = await page.evaluate(() => {
+            const e = globalThis.engine
+            e.phone.openPhone()
+            const phone = document.querySelector('[data-panel="phone"].open .ph-chassis')
+            return (e.playHud.body()?.top ?? 0) - (phone?.getBoundingClientRect().bottom ?? innerHeight)
+          })
+          if (upright) check(entering >= 47.5, `drive: the phone clears the road from its first frame (${entering.toFixed(1)} px)`)
           await until(page, () => { const p = document.querySelector('[data-panel="phone"].open'); return !!p && parseFloat(getComputedStyle(p).opacity) > 0.9 && !!p.querySelector('.ph-chassis')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) }, 3000)
           await page.waitForTimeout(200)
           const ph = await page.evaluate(() => {
@@ -1421,6 +1427,7 @@ try {
             }
             const fields = [...document.querySelectorAll('#esc-pane-world > .esc-field')]
             return {
+              mask: getComputedStyle(document.querySelector('.esc-panes')).maskImage,
               case: read('#realm-sky'), tab: read('#esc-tab-world'),
               mode: read('#esc-pane-world .esc-field'), time: read('.esc-field.esc-tod'),
               weather: read('#esc-pane-world .esc-field:has(.weather)'), look: read('.esc-field.esc-look'),
@@ -1438,6 +1445,7 @@ try {
             const diff = layout[part].map((v, i) => Math.round(v) - box[i])
             check(diff.every(d => Math.abs(d) <= 3), 'Settings ' + part + ' follows the desktop drawing (x,y,w,h offsets ' + diff + ')')
           }
+          check(layout.mask === 'none', 'the complete World pane leaves the heading and final row at full contrast')
           check(layout.fit && layout.end === '24:00', 'world controls fit their wells and the 24-hour scale ends at 24:00')
         }
         const laid = await panelLaid(page)

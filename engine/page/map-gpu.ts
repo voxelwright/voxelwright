@@ -283,12 +283,14 @@ struct Out { @builtin(position) pos: vec4f, @location(0) wxz: vec2f }
 
   if (style < 0.0) {
     let sea = vec3f(0.034, 0.079, 0.105);
-    let contour = 1.0 - smoothstep(0.06, 0.50, abs(s.r - 0.5));
+    let shore = 1.0 - smoothstep(0.12, 0.54, abs(s.r - 0.5));
+    let altitude = s.a * 17.0;
+    let contour = 1.0 - smoothstep(0.0, 0.6 * fwidth(altitude) + 0.01, abs(fract(altitude) - 0.5));
     let relief = 0.75 + clamp((eL - eR + eU - eD) * 2.0, -0.28, 0.32);
     let land = mix(sea, vec3f(0.135, 0.225, 0.285) * relief, s.r);
     let dist = min(uv, 1.0 - uv) * u.bounds.zw;
     let fade = smoothstep(0.0, 410.0, min(dist.x, dist.y));
-    return vec4f(mix(sea, land + vec3f(0.22, 0.44, 0.57) * contour, fade), 1.0);
+    return vec4f(mix(sea, land + vec3f(0.34, 0.6, 0.72) * shore + vec3f(0.17, 0.23, 0.27) * contour * s.r, fade), 1.0);
   }
   if (!inBounds) {
     return vec4f(deepWater, 1.0);
@@ -397,8 +399,8 @@ struct Out {
   let localFade = select(1.0, 1.0 - smoothstep(2600.0, 4200.0, span) * 0.55, in.tier < 1.5);
   let aa = max(fwidth(across), 0.04);
   if (style < 0.0) {
-    let ink = mix(vec3f(0.22, 0.36, 0.44), vec3f(0.42, 0.73, 0.90), clamp(in.tier / 3.0, 0.0, 1.0));
-    return vec4f(ink, (1.0 - smoothstep(1.0 - aa, 1.0, across)) * localFade);
+    let ink = mix(vec3f(0.29, 0.44, 0.55), vec3f(0.50, 0.82, 0.98), clamp(in.tier / 3.0, 0.0, 1.0));
+    return vec4f(ink, (1.0 - smoothstep(1.0 - aa, 1.0, across)) * mix(0.6, 1.0, localFade));
   }
   let edgeAlpha = (1.0 - smoothstep(1.0 - aa, 1.0, across)) * alleyFade * localFade;
   if (edgeAlpha < 0.02) { discard; }

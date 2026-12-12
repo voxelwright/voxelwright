@@ -138,7 +138,7 @@ export function createTabRail<Id extends string>(o: {
  * `aria-selected="true"` (set by {@link createTabRail}), so the lit groove is always the one selected tab.
  */
 export function tabKeyMarkup(t: (typeof SETTINGS_TABS)[number], selected: boolean): string {
-  return `<button class="vx-hw-key vx-rail-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`
+  return `<button class="vx-hw-key vx-rail-key esc-tab" data-vx-low id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`
 }
 
 // ── Machined controls ──
@@ -503,6 +503,8 @@ export function bindApertureScrollbar(o: { scroller: ScrollerLike; track: Scroll
     track.style.setProperty('--esc-thumb-size', `${t.size.toFixed(1)}px`)
     track.style.setProperty('--esc-thumb-at', `${t.offset.toFixed(1)}px`)
     track.setAttribute('data-scrollable', String(t.scrollable))
+    track.setAttribute('data-fade-top', String(scroller.scrollHeight > scroller.clientHeight + 1 && scroller.scrollTop > 1))
+    track.setAttribute('data-fade-bottom', String(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop > 1))
   }
   const scrollTo = (offset: number) => {
     scroller.scrollTop = apertureScrollFor(offset, scroller.scrollHeight, scroller.clientHeight, track.clientHeight)
@@ -642,12 +644,29 @@ html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
 }
 
 /* ── Translucent builds (Prism Poly, Atomic Jade, Atomic Purple): the board inside shows through the plate ── */
-#realm-sky[data-vx-gpu] .esc-plate::before { display: none; }
+#realm-sky[data-vx-gpu] .esc-plate::before,
+#realm-sky[data-vx-gpu] > .vx-screw { display: none; }
+#realm-sky[data-vx-enclosure="graphite-walnut"] {
+  --esc-cap-ink: #e3e3e2;
+  --esc-cap-ink-dim: #afb0b2;
+}
+#realm-sky[data-vx-gpu][data-vx-enclosure="graphite-walnut"] .esc-brand { color: #e4e5e5; }
+#realm-sky[data-vx-gpu][data-vx-enclosure="graphite-walnut"] .esc-pane > .esc-field {
+  background: linear-gradient(135deg, #ffffff08, #ffffff03);
+  box-shadow: inset 0 1px 1px #ffffff22, 0 0 0 1.25px #0b0b0c, 0 2px 0 #ffffff28;
+}
+#realm-sky[data-vx-gpu][data-esc-translucent] :is(.esc-studio-housing, .esc-badge) {
+  background: #b4fffa0a;
+  box-shadow: inset 0 0 0 1px #a9f8ea33, 0 1px 3px #00191675;
+}
+#realm-sky[data-vx-gpu] :is(.esc-tod-oled, .esc-kbd-hints kbd.vx-craft-kbd) {
+  box-shadow: 0 0 0 1px #000a, inset 0 1px 2px #ffffff4a, 0 1.5px 2px #0006;
+}
 #realm-sky[data-vx-gpu][data-esc-translucent] .esc-pane > .esc-field {
   /* This DOM layer is above the hardware texture, including the emitters.
      Keep only the field edge here. The shader supplies the smoked backing. */
-  background: rgb(255 255 255 / .04);
-  box-shadow: inset 0 0 0 1px #ffffff38, 0 1px 2px #0005;
+  background: linear-gradient(140deg, #82d1ce14, #69c6c20d);
+  box-shadow: inset 0 0 0 1.5px #94e5dd42, 0 1px 2px #0005;
 }
 #realm-sky[data-esc-translucent] { --esc-stem: #ffffff17; --esc-copper: color-mix(in srgb, #d0813f 42%, transparent); }
 #realm-sky[data-esc-translucent] .esc-plate::before {
@@ -1111,33 +1130,32 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
   }
   @container settings (min-width: 1060px) and (min-height: 550px) {
     #realm-sky[data-vx-surface="hardware"] .esc-plate {
-      padding: 10px 13px 6px; gap: 13px;
+      padding: 9px 12.5px 8px; gap: 13px;
     }
     #realm-sky[data-vx-surface="hardware"] .esc-hdr {
       padding: 0 4px 12px 6px; gap: 8px;
+      border-bottom-color: #080a0bde; box-shadow: 0 1px #ffffff26;
     }
-    #realm-sky .esc-brand { font-size: 17px; line-height: 1.15; letter-spacing: 0; font-weight: 600; }
+    #realm-sky .esc-brand { font: 660 17px/1.15 var(--vx-craft-font); letter-spacing: -.014em; }
     #realm-sky .esc-brand strong { font-weight: inherit; }
     #realm-sky .esc-badge {
-      font: 500 11px/1 var(--vx-font); letter-spacing: 0; min-height: 20px;
+      font: 400 11px/1 var(--vx-craft-font); letter-spacing: 0; min-height: 20px;
       padding: 3px 7px; background: #0003;
     }
     #realm-sky .esc-ready { align-self: start; margin-top: 5px; font-weight: 500; letter-spacing: 0; }
     #realm-sky .esc-studio-housing { gap: 5px; padding: 2px 3px 2px 8px; }
-    #realm-sky .esc-studio { min-height: 41px; font-size: 13px; letter-spacing: 0; padding-inline: 19px 13px; }
+    #realm-sky .esc-studio { min-height: 41px; font: 500 13px/1 var(--vx-craft-font); letter-spacing: 0; padding-inline: 19px 13px; }
     #realm-sky .esc-studio-icon {
-      width: 17px; height: 14px; border: 1.5px solid; border-radius: 2px;
-      background:
-        linear-gradient(currentColor 0 0) 2px 60% / 2px 60% no-repeat,
-        linear-gradient(currentColor 0 0) 6px 60% / 2px 80% no-repeat,
-        linear-gradient(currentColor 0 0) 10px 60% / 2px 45% no-repeat;
+      width: 18px; height: 15px; border-radius: 2px;
+      background: currentColor;
+      mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 15'%3E%3Cpath fill-rule='evenodd' d='M0 0h18v15H0zM2 2v3h10V2zM14 2v2h2V2zM4 6v7h1V6zM8 6v7h1V6zM12 6v7h1V6zM3 8v2h3V8zM7 10v2h3v-2zM11 7v2h3V7z'/%3E%3C/svg%3E") center / contain no-repeat;
     }
-    #realm-sky[data-vx-surface="hardware"] .esc-close { width: 43px; height: 41px; font-size: 21px; }
+    #realm-sky[data-vx-surface="hardware"] .esc-close { width: 43px; height: 41px; font: 400 21px/1 var(--vx-craft-font); }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 27.2% minmax(0, 1fr); gap: 25px; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { padding: 21px 19.5px; gap: 6.5px; border-radius: 10px; }
     html:not(.first) #realm-sky .esc-rail .esc-tab {
-      padding-inline: 14px; gap: 13px; border-radius: 8px;
-      font-size: 16px; font-weight: 500; letter-spacing: 0; color: var(--esc-cap-ink);
+      padding-inline: 14px; padding-block: 5px 7px; gap: 12px; border-radius: 8px;
+      font: 650 16px/1.1 var(--vx-craft-font); letter-spacing: -.019em; color: var(--esc-cap-ink);
     }
     #realm-sky .esc-body::after {
       content: ""; position: absolute; inset: -13px auto -13px calc(27.2% + 12px);
@@ -1148,32 +1166,32 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
     #realm-sky .esc-aperture > .esc-panes { padding: 0 1px; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-pane.world {
       grid-template-columns: minmax(0, 33%) minmax(0, 1fr);
-      grid-template-rows: 26px repeat(4, 82px);
+      grid-template-rows: 27px repeat(4, 82px);
       gap: 11.8px 11px;
     }
     html:not(.first) #realm-sky .esc-pane.world::before {
-      font-size: 17px; line-height: 1.15; letter-spacing: 0; padding: 1px 0 0;
+      font: 640 16.75px/1.15 var(--vx-craft-font); letter-spacing: -.018em; color: var(--esc-cap-ink); padding: 2px 0 0;
     }
     #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-field {
       padding: 8px 12px 9px; gap: 6px; border-radius: 8px;
     }
-    #realm-sky .world :is(h2, h3) { font-size: 11.5px; letter-spacing: 0; line-height: 1.2; }
+    #realm-sky .world :is(h2, h3) { font: 500 11.5px/1.2 var(--vx-craft-font); letter-spacing: -.016em; }
     html:not(.first) #realm-sky .esc-pane.world .esc-field:has(.weather) { box-sizing: border-box; width: 47.7%; min-width: 0; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .vx-toggle-group { padding: 0; gap: 6px; }
     #realm-sky .world .modes { grid-template-columns: 1.03fr 1fr 1.22fr; }
-    html:not(.first) #realm-sky .esc-pane.world .themes { grid-template-columns: 1.12fr 1.44fr 1fr 1fr 1.22fr 1.36fr 1.32fr; }
-    #realm-sky .world .weather { grid-template-columns: 1.07fr 1.28fr 1fr 1fr; }
+    html:not(.first) #realm-sky .esc-pane.world .themes { grid-template-columns: 1.12fr 1.46fr 1fr 1fr 1.20fr 1.36fr 1.32fr; }
+    #realm-sky .world .weather { grid-template-columns: 1.1fr 1.3fr 1fr 1fr; }
     #realm-sky .world .window-fx { grid-template-columns: 1.4fr 1fr 1fr; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .world .vx-toggle-group > label,
     html:not(.first) #realm-sky .world .capture-row > .vx-button {
-      font-size: 13.5px; font-weight: 500; min-height: 43px; padding-inline: 19px 6px;
+      font: 550 13px/1.1 var(--vx-craft-font); letter-spacing: -.016em; min-height: 43px; padding-inline: 18px 9px; padding-block: 2px 7px;
       color: var(--esc-cap-ink); border-radius: 8px;
     }
-    #realm-sky .world .esc-option-led { left: 10px; width: 5px; height: 19px; border-radius: 3px; }
+    #realm-sky .world .esc-option-led { left: 10px; width: 5px; height: 19px; margin-top: -1px; border-radius: 3px; }
     #realm-sky .world .win-fx { margin-right: -5px; }
     #realm-sky .world .esc-field:has(.capture-row) { margin-left: 6px; }
     #realm-sky .world .capture-row { justify-content: start; gap: 7px; }
-    html:not(.first) #realm-sky .world .capture-row > .vx-button { flex: none; padding-inline: 14px; }
+    html:not(.first) #realm-sky .world .capture-row > .vx-button { flex: none; padding-inline: 15px; }
     #realm-sky .world .esc-tod .esc-fader-track {
       height: 9px;
       background: linear-gradient(#030405, #0d0f12);
@@ -1197,19 +1215,19 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
         var(--vx-craft-carriage, linear-gradient(90deg, #292d34, #a2a8ac 27%, #565d65 48%, #34393e 85%));
     }
     #realm-sky .world .esc-tod .esc-fader-thumb::after { content: none; }
-    #realm-sky .esc-tod .esc-fader-row { gap: 18px; margin-top: -4px; }
+    #realm-sky .esc-tod .esc-fader-row { gap: 18px; margin-top: -3px; }
     #realm-sky .esc-tod .esc-slider { block-size: 36px; }
     #realm-sky .esc-tod .esc-fader { gap: 2px; }
-    #realm-sky .esc-tod .esc-fader-scale { font: 500 10px/1 var(--vx-font); }
+    #realm-sky .esc-tod .esc-fader-scale { font: 400 10px/1 var(--vx-craft-font); }
     #realm-sky .esc-tod .esc-fader-thumb { width: 20px; height: 35px; margin: -17.5px 0 0 -10px; }
-    #realm-sky output.esc-tod-oled { box-sizing: border-box; min-inline-size: 87px; width: 87px; height: 39px; align-self: start; }
+    #realm-sky output.esc-tod-oled { box-sizing: border-box; margin-top: -1.5px; min-inline-size: 87px; width: 87px; height: 39px; align-self: start; border: 2px solid #0008; border-radius: 7px; box-shadow: inset 0 1px 4px #000, 0 1px 1px #fff3; }
     #realm-sky[data-vx-surface="hardware"] .esc-foot { padding: 14px 4px 0 6px; }
-    #realm-sky .esc-kbd-hints { font-size: 12.5px; gap: 6px; }
-    #realm-sky .esc-kbd-hints kbd.vx-craft-kbd { display: inline-grid; place-items: center; margin: 0; font: 500 11px/1 var(--vx-font); box-sizing: border-box; min-width: 26px; height: 26px; padding: 0 6px; text-transform: uppercase; }
+    #realm-sky .esc-kbd-hints { font: 400 12.5px/1.12 var(--vx-craft-font); gap: 6px; }
+    #realm-sky .esc-kbd-hints kbd.vx-craft-kbd { display: inline-grid; place-items: center; margin: 0; font: 500 11px/1 var(--vx-craft-font); box-sizing: border-box; min-width: 26px; height: 26px; padding: 0 7px; text-transform: uppercase; }
     #realm-sky[data-vx-surface="hardware"] .part.acts .foot { gap: 9px; }
     #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) {
-      min-height: 43px; padding-inline: 14px; border-radius: 7px;
-      font-size: 13.5px; font-weight: 500; letter-spacing: 0;
+      min-height: 43px; padding-inline: 14.25px; border-radius: 7px;
+      font: 500 13.2px/1.1 var(--vx-craft-font); letter-spacing: -.005em; padding-block: 2px 5px;
     }
     #realm-sky[data-vx-surface="hardware"] .part.acts .foot > .esc-hold { min-width: 132px; padding-inline: 10px; font-size: 12px; }
     #realm-sky[data-vx-surface="hardware"] .part.acts .foot > .esc-resume { min-width: 81px; }
@@ -1261,7 +1279,7 @@ html:not(.first) #realm-sky[data-vx-keycap-material^="frosted-"][data-vx-gpu] :i
   html:not(.first) #realm-sky .esc-brand { font-size: 11px; font-weight: 550; letter-spacing: .01em; }
   html:not(.first) #realm-sky .esc-brand strong { font-weight: inherit; }
   html:not(.first) #realm-sky .esc-studio { padding-inline: 8px; font-size: 12px; }
-  html:not(.first) #realm-sky .esc-badge { font: 500 10px/1 var(--vx-font); min-block-size: 19px; }
+  html:not(.first) #realm-sky .esc-badge { font: 400 10px/1 var(--vx-craft-font); min-block-size: 19px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { padding: 2px; gap: 5px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-tab {
     min-block-size: 44px; font-size: 10px; font-weight: 550; letter-spacing: .02em; gap: 4px;

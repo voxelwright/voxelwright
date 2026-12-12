@@ -38,16 +38,16 @@ const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vws-key
   <kbd aria-hidden="true">${shortcut.toUpperCase()}</kbd><span class="vx-label"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></a>`
 
 function audioPreview() {
-  // A continuous fast trace inside the slower envelope, like the workbench's meter.
-  const bars = Array.from({ length: 274 }, (_, x) => {
+  // Separate phosphor bars, with a quiet interval either side of the centre.
+  const bars = Array.from({ length: 97 }, (_, x) => {
     const swell = (at, width) => Math.exp(-(((x - at) / width) ** 2))
-    const envelope = 2 + 33 * swell(39, 16) + 16 * swell(85, 17) + 28 * swell(134, 23) +
-      9 * swell(172, 13) + 23 * swell(208, 18) + 13 * swell(248, 8)
-    const height = envelope * (.18 + .82 * Math.abs(Math.cos(x * 1.33) * Math.sin(x * .57)))
-    return `M${x} ${(40 - height).toFixed(1)}v${(height * 2).toFixed(1)}`
+    const envelope = 1 + 20 * swell(8, 3) + 31 * swell(17, 3) + 38 * swell(28, 3) +
+      17 * swell(38, 3) + 32 * swell(56, 4) + 19 * swell(66, 3) + 14 * swell(78, 4) + 10 * swell(86, 4)
+    const height = envelope * (.35 + .65 * Math.abs(Math.cos(x * 1.37)))
+    return `M${1 + x * 3} ${(40 - height).toFixed(1)}v${(height * 2).toFixed(1)}`
   }).join('')
-  return `<svg class="audio-wave" viewBox="0 0 274 80" preserveAspectRatio="none" aria-hidden="true"><path d="${bars}"/></svg>
-    <div class="vws-scale" aria-hidden="true"><span>−24</span><span>−18</span><span>−12</span><span>−6</span><span>0 dB</span></div>`
+  return `<svg class="audio-wave" viewBox="0 0 290 80" preserveAspectRatio="none" aria-hidden="true"><path d="${bars}"/></svg>
+    <div class="vws-scale" aria-hidden="true"><span>−24</span><span>−21</span><span>−18</span><span>−15</span><span>−12</span><span>−9</span><span>−6</span><span>−3</span><span>0 dB</span></div>`
 }
 
 function finishPreview() {
@@ -92,11 +92,11 @@ export function landingHtml(kitCss) {
         <div class="vws-cavity">${hubKey('/', 'p', 'Start')}</div></div>
     </section>
     <div class="vws-bays">
-      ${bay('podium', 'Car Podium', 'Explore cars on a lit stage. Pick a model, repaint it, or change the lights.', 'Inspect, repaint &amp; light cars.',
+      ${bay('podium', 'Car Podium', 'Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.', 'Inspect, repaint &amp; light cars.',
         `<img src="./${podiumPreview}" width="600" height="273" alt="Red Richter K3 under studio lights">`, hubKey(`${STUDIO_PREFIX}/podium`, '1', 'Open the podium', 'Open podium'))}
-      ${bay('audio', 'Audio Studio', 'Browse the game’s sounds, songs and radio stations. Listen to each one and see how it was made.', 'Browse &amp; audition sounds.',
+      ${bay('audio', 'Audio Studio', 'Every sound, song and radio station in the game: browse them, read how each was made, and play them.', 'Browse &amp; audition sounds.',
         audioPreview(), hubKey(AUDIO_PREFIX, '2', 'Open the audio studio', 'Open audio'))}
-      ${bay('finish', 'Finish &amp; Fittings', 'Customize enclosures, keycaps, lighting and desk mats. Every studio follows your build.', 'Customize enclosures, keycaps, lighting &amp; mats.',
+      ${bay('finish', 'Finish &amp; Fittings', 'Customize enclosures, keycaps, case lighting, and desk mats. Every studio and menu follows your build.', 'Customize enclosures, keycaps, lighting &amp; mats.',
         finishPreview(), hubKey(`${STUDIO_PREFIX}/finish`, '3', 'Customize hardware') + hubKey(`${STUDIO_PREFIX}/ui-kit`, '4', 'UI Kit'))}
     </div>
   </main><div class="vws-bezel"><span>VWS-01</span></div>
@@ -165,7 +165,7 @@ export const hubStyle = `
 }
 .vws-map {
   height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y;
-  background: repeating-linear-gradient(90deg,#638d9a54 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a54 0 1px,transparent 1px 32px), #0c171d;
+  background: repeating-linear-gradient(90deg,#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), #0c171d;
 }
 .vws-map:active { cursor: grabbing; }
 .vws-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -174,7 +174,7 @@ export const hubStyle = `
   background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); box-shadow: inset 0 0 0 1px #afc3c34d, inset 0 0 18px #0008;
 }
 .vws-map::after { background: linear-gradient(160deg,#d7edff18, #a8cbe205 33%, transparent 33.2%), linear-gradient(transparent 58%,#0a111978),
-  repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
+  repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
 .vws-beacon, .vws-coordinates { position: absolute; pointer-events: none; z-index: 2; }
 .vws-beacon { width: 10px; height: 10px; border-radius: 50%; translate: -50% -50%; background: #ffba8a; box-shadow: 0 0 0 2px var(--vws-vermilion), 0 0 12px 5px #ff472690; }
 .vws-beacon::before { content: ''; position: absolute; inset: -5px; border: 1px solid #ff7456; border-radius: 50%; animation: vws-pulse 2.3s ease-out infinite; }
@@ -202,6 +202,7 @@ export const hubStyle = `
   mask-image: linear-gradient(90deg, transparent, #000 11% 89%, transparent); }
 .vws-audio .vws-window { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 1px; padding: 3% 5%;
   background: repeating-linear-gradient(90deg,#72949a38 0 1px,transparent 1px 9%), repeating-linear-gradient(#72949a30 0 1px,transparent 1px 32%),#0b171d; }
+.vws-scale span:nth-child(even) { display: none; }
 .vws-scale { display: flex; justify-content: space-between; gap: 3px; color: #a8c4c8; font: 500 clamp(.5rem,.8vw,.7rem)/1 ui-monospace, monospace; }
 .vws-finish .vws-window { display: grid; place-items: center; background: radial-gradient(ellipse at 42% 0,#3b3e43,#131519 72%); }
 .vws-signal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 2px; width: min(79%, 340px); height: 90%; min-height: 0; padding: 3px 6px; border: 1px solid #0e0f12; border-radius: 5px;
@@ -230,7 +231,7 @@ export const hubStyle = `
   content: ''; position: absolute; top: -3px; left: 45%; height: 10px; width: 7px;
   background: linear-gradient(90deg,#676667,#e4ded0 40%,#6c6964); box-shadow: 1px 2px 2px #0009;
 }
-.vws-audio .audio-wave { stroke-width: 1; stroke: #5fb8cd; filter: drop-shadow(0 0 3px #41b5cd85); }
+.vws-audio .audio-wave { stroke-width: 1.9; stroke: #5fb8cd; filter: drop-shadow(0 0 3px #41b5cd85); }
 .vws-podium img { transform: scaleX(-1); }
 .vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
 .vws .vws-samples .socket { height: clamp(14px, 2.15vw, 29px); padding: 2px; border-radius: 4px; }
@@ -255,6 +256,46 @@ export const hubStyle = `
 .vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 8%, #080809); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 650 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
 .vws-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) and (min-width: 601px) { .vws-key kbd { display: block; } .vws .vws-key { padding-inline: 16px 7px; } }
+/* The console has two 44-unit cheeks around a 1704-unit plate.
+   Size the instruments off that plate, including on wide, shallow windows. */
+@media (min-width: 1200px) and (min-height: 680px) {
+  .vws .vws-mat { padding: 4.25svh 4vw 2.5svh; outline-offset: -1.4svh; }
+  .vws-deck { width: min(89.6vw, 177svh, 2400px); padding-inline: min(2.2vw, 4.35svh, 59px); container-type: inline-size;
+    border-radius: 12px; box-shadow: inset 0 4px 5px #ffe4ca80, inset 0 -8px 8px #120803ae, 0 12px 34px #000d; }
+  .vws .vws-face { --vws-gutter: 2.2cqi; --vws-grid: 3.05cqi; }
+  .vws-head { min-height: 6.78cqi; padding: .46cqi 1.32cqi .2cqi; }
+  .vws-brand { gap: 1cqi; }
+  .vws-brand h1 { font-size: 1.91cqi; letter-spacing: -.02em; }
+  .vws-oled { width: 3.78cqi; border-radius: .65cqi; }
+  .vws-controls { gap: 1.34cqi; }
+  .vws-toggle, .vws-dial { min-width: 4cqi; font: 400 max(12px,.96cqi)/1.2 system-ui, sans-serif; }
+  .vws-lens { width: max(44px,3.6cqi); }
+  .vws .vws-dial .vx-craft-dial-face { inline-size: max(44px,3.75cqi); }
+  .vws .vws-dial .vx-craft-dial-well { inline-size: 3.15cqi; }
+  .vws .vws-dial .vx-craft-knob { inline-size: 2.45cqi; }
+  .vws-content { gap: 1.5cqi; padding-top: 1.48cqi; }
+  .vws-map { height: 17.6cqi; border-radius: 1.15cqi; border-width: 3px; }
+  .vws-beacon { width: .76cqi; height: .76cqi; box-shadow: 0 0 0 5px #ff472699, 0 0 0 8px #f8724d55, 0 0 0 17px #ff472624, 0 0 20px 14px #ff472670; }
+  .vws-coordinates { font-size: max(10px,.82cqi); font-weight: 450; margin-inline: .58cqi; }
+  .vws-hero-controls { padding: 1.45cqi 1.62cqi; grid-template-columns: minmax(0,1fr) 13.4cqi; }
+  .vws-world img { width: 27cqi; }
+  .vws-world p { font-size: max(12px,1cqi); text-shadow: 0 1px 4px #000; }
+  .vws-bays { gap: 2.08cqi; }
+  .vws-bay { border: 3px solid #08090a; border-radius: 1.3cqi; gap: .81cqi; padding: 1.22cqi 2.04cqi; }
+  .vws-face[data-vx-gpu] .vws-bay { box-shadow: inset 1px 2px 1px #ffffff36, inset 0 -3px 4px #0006, 0 1px #ffffff35; }
+  .vws-bay .screws { display: none; }
+  .vws-window { border-radius: .91cqi; border-width: 3px; }
+  .vws-scale { font-size: .75cqi; }
+  .vws-scale span:nth-child(even) { display: inline; }
+  .vws-signal { width: 72%; padding: .38cqi .73cqi; gap: .25cqi; }
+  .vws-bay h2 { font-size: 1.42cqi; }
+  .vws-bay p { font-size: max(12px,1cqi); line-height: 1.33; letter-spacing: -.014em; }
+  .vws-cavity { border-radius: .55cqi; }
+  .vws .vws-key, .vws .vws-key[data-vx-kind="main"] { min-block-size: max(44px,3.96cqi); font-size: 1.15cqi; font-weight: 500; border-radius: .45cqi; }
+  .vws .vws-key kbd { inset: .78cqi auto auto .94cqi; font: 450 .9cqi/1 system-ui, sans-serif; }
+  .vws-bezel { padding-block: .91cqi 1.34cqi; }
+  .vws-bezel span { font-size: 2.13cqi; }
+}
 @media (max-width: 900px) and (orientation: landscape) {
   .vws .vws-mat { padding: 6px; } .vws-window { aspect-ratio: 4.4; }
   .vws-head { padding-block: 3px; }
@@ -287,7 +328,7 @@ export const hubStyle = `
   .vws-hero { padding: clamp(7px, 2.2vw, 14px); border: 1px solid #0d0e10; border-radius: 8px; box-shadow: inset 0 1px var(--vx-craft-bevel), 0 1px #0009; }
   .vws-map { height: clamp(92px, calc(30svh - 107px), 182px); }
   .vws-map::after { background: linear-gradient(160deg,#d7edff20, transparent 40%),
-    repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
+    repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
   .vws-coordinates, .vws-coordinates[data-left] { inset: auto 5px 4px auto !important; max-width: calc(100% - 10px) !important; translate: none; }
   .vws-hero-controls { position: static; grid-template-columns: minmax(0, 1fr); gap: 6px; pointer-events: auto; padding: 5px 0 0; text-align: center; }
   .vws-world img { width: min(100%, 226px); margin: 0 auto 3px; }
@@ -465,12 +506,16 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   let map, anchor, paint, native, observed, gpu, device, drawRequest, unobserve, zoom = 1, cx, cz
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
   const pointers = new Map()
-  const span = () => zoom * (viewport.classList?.contains('ui-minimap') ? 380 :
-    Math.max(2140, 6600 * viewport.clientHeight / viewport.clientWidth))
+  // Foreshorten the north axis of the wide chart. Project and drag in
+  // chart coordinates so the saved location stays pinned to the same road.
+  const minimap = viewport.classList?.contains('ui-minimap')
+  const chartHeight = () => minimap ? viewport.clientHeight : Math.max(viewport.clientHeight, viewport.clientWidth / 3)
+  const span = () => zoom * (minimap ? 1050 :
+    Math.max(2140, 1750 * chartHeight() / viewport.clientHeight, 6600 * chartHeight() / viewport.clientWidth))
   function queueDraw() { if (!signal?.aborted) drawRequest ??= win.requestAnimationFrame(draw) }
   function recenter() {
     zoom = 1
-    cx = anchor.x - span() * viewport.clientWidth / viewport.clientHeight * (viewport.classList?.contains('ui-minimap') ? 0 : .24)
+    cx = anchor.x - span() * viewport.clientWidth / chartHeight() * (minimap ? 0 : .24)
     cz = anchor.z - span() * (viewport.clientWidth > 3 * viewport.clientHeight ? .18 : .24)
     queueDraw()
   }
@@ -512,9 +557,9 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     drawRequest = undefined
     const w = viewport.clientWidth, h = viewport.clientHeight
     if (!map || !w || !h) return
-    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, studio: !viewport.classList?.contains('ui-minimap'), extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
+    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, studio: !minimap, extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
       routeAlong: 0, routeFadeLen: 0, time: 0, destActive: false, destX: 0, destZ: 0, night: 1 }
-    const dpr = Math.min(Math.max(1.5, win.devicePixelRatio || 1), 2), pw = Math.round(w * dpr), ph = Math.round(h * dpr)
+    const dpr = Math.min(Math.max(1.5, win.devicePixelRatio || 1), 2), pw = Math.round(w * dpr), ph = Math.round(chartHeight() * dpr)
     let vp = null
     if (native && gpu) {
       try { vp = gpu.render(canvas, pw, ph, cam) }
@@ -523,7 +568,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     canvas.hidden = !vp
     lite.hidden = Boolean(vp)
     if (!vp) paint(lite, pw, ph, cam)
-    const at = vp ? projectMapPoint(vp, anchor.x, 0, anchor.z, w, h) : [w / 2 + (anchor.x - cx) * h / (2 * cam.span), h / 2 + (anchor.z - cz) * h / (2 * cam.span)]
+    const at = vp ? projectMapPoint(vp, anchor.x, 0, anchor.z, w, h) : [w / 2 + (anchor.x - cx) * chartHeight() / (2 * cam.span), h / 2 + (anchor.z - cz) * h / (2 * cam.span)]
     const visible = at && at[0] >= 10 && at[0] <= w - 10 && at[1] >= 10 && at[1] <= h - 10
     beacon.hidden = coordinates.hidden = !visible
     if (!visible) return
@@ -536,7 +581,7 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   }
   function move(dx, dy) {
     const metres = 2 * span() / viewport.clientHeight
-    cx = clamp(cx - dx * metres, map.x0, map.x0 + map.spanX)
+    cx = clamp(cx - dx * metres * viewport.clientHeight / chartHeight(), map.x0, map.x0 + map.spanX)
     cz = clamp(cz - dy * metres, map.z0, map.z0 + map.spanZ)
     queueDraw()
   }

@@ -3046,7 +3046,9 @@ export function playHud(o: {
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    const aimHalf = shooterTelemetry?.active ? Math.min(20, Math.max(6, currentGapPx + 8)) : 3.5
+    // Each arm extends 8 px beyond its gap, plus its one-pixel outline.
+    // In free fall they can reach well outside the centre element's box.
+    const aimHalf = shooterTelemetry?.active ? currentGapPx + 9 : 3.5
     const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
     html.classList.toggle('aim-body', now - aimMetAt < 300)

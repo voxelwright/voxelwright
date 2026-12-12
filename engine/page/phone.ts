@@ -997,9 +997,11 @@ html.phone-open:is([data-phone-form="sheet"], [data-phone-form="drawer"]) :is(#r
   right: auto;
   bottom: auto !important;
   perspective: none;
-  translate: 0 var(--ph-stow, 48px);
+  /* The lower edge is already at the road clearance line. Fade in place
+     instead of moving up through the driver's view of the road. */
+  translate: 0 var(--ph-drag, 0px);
+  transition-property: opacity;
 }
-[data-panel="phone"].mobile-drive-dock.open { translate: 0 var(--ph-drag, 0px); }
 .mobile-drive-dock .ph-chassis { border-radius: 21px; padding: 3px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.3), 0 10px 28px #0b080899; }
 .mobile-drive-dock .ph-chassis::after { display: none; }
 .mobile-drive-dock .ph-screen { border-radius: 18px; }

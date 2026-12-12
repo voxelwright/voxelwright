@@ -32,6 +32,20 @@ async function pixels(p, selector) {
 }
 const delta = (a, b) => a.reduce((sum, x, i) => sum + Math.abs(x - b[i]), 0) / a.length
 
+// Transform the *painted* digit boxes back into the dial's SVG. Both
+// the irregular step and the curved outer edge must clear the readouts.
+async function dialFits(p) {
+  return p.locator('.dh-dial').evaluate(dial => {
+    const cutout = dial.querySelector('.tc-bay')
+    const inverse = cutout.getScreenCTM().inverse()
+    return ['.dh-gear', '.dh-spd', '.dh-unit'].every(selector => {
+      const r = dial.querySelector(selector).getBoundingClientRect()
+      return [r.left + 1, r.right - 1].every(x => [r.top + 1, r.bottom - 1].every(y =>
+        cutout.isPointInFill(new DOMPoint(x, y).matrixTransform(inverse))))
+    })
+  })
+}
+
 async function exerciseKit(p) {
   const radio = p.locator('.ui-key[data-radio]')
   const groove = '.ui-radio-led'
@@ -52,9 +66,15 @@ async function exerciseKit(p) {
     'steering changes the rendered waterfront with the Lite street image removed')
   await window.locator('img').evaluate(async (img, url) => { img.src = url; await img.decode(); img.parentElement.style.removeProperty('--scene-pan') }, src)
   await p.waitForTimeout(350)
+  check(await dialFits(p), 'the two-digit speed sits below the gear step')
+  await p.locator('[data-throttle]').press('Home')
+  await settle(p)
+  check(await p.locator('.dh-gear').evaluate(el => el.textContent === 'N' && !el.hasAttribute('data-segmented')),
+    'neutral uses the letter N instead of a blank seven-segment display')
   await p.locator('[data-throttle]').press('End')
   await settle(p)
   check(await p.locator('.dh-spd').textContent() === '205', 'the dial accepts direct keyboard rev changes')
+  check(await dialFits(p), 'all three speed digits clear the outer curve at full throttle')
   await p.locator('[data-throttle]').evaluate(el => { el.value = '36'; el.dispatchEvent(new Event('input', { bubbles: true })) })
   check(await p.locator('.ui-minimap').evaluate(el => {
     const canvas = el.querySelector('canvas:not([hidden])')
@@ -162,6 +182,17 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       if (name === 'hub') {
         await p.waitForFunction(() => document.querySelectorAll('[data-vx-gpu="1"]').length === 2)
         if (width === 1440) {
+          // Reference 41 has 93 rows of browser chrome above the page.
+          await p.setViewportSize({ width: 2000, height: 1032 })
+          await settle(p)
+          const deck = await p.locator('.vws-deck').boundingBox()
+          const banner = await p.locator('.vws-map').boundingBox()
+          check(Math.abs(deck.x - 104) <= 1 && Math.abs(deck.width - 1792) <= 2 && Math.abs(deck.y - 72) <= 3 &&
+            Math.abs(banner.x - 186) <= 2 && Math.abs(banner.y - 215) <= 3 && Math.abs(banner.height - 300) <= 2,
+          'the wide Hub encloses its 1628 × 300 map between the walnut cheeks ' + JSON.stringify({ deck, banner }))
+          if (out) await p.screenshot({ path: join(out, 'hub2000.png') })
+          await p.setViewportSize({ width, height })
+          await settle(p)
           const preview = await pixels(p, '.vws-instrument')
           const brass = preview.filter((c, i) => i % 4 === 0 && c > 150 && c - preview[i + 2] > 32).length
           check(brass > 32, 'the Signal Desk preview has a visible brass dial (' + brass + ' lit pixels)')
@@ -211,6 +242,20 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       }
       if (name === 'kit' && width === 390) {
         check(await p.locator('[data-card="tachometer"] .ui-telemetry').isVisible(), 'compact gauge includes telemetry')
+        // The first cable car is on the left track. This patch of the
+        // old desktop scene contained grey tarmac and the white crossing.
+        const city = p.locator('.ui-city')
+        const street = await pixels(p, city)
+        const columns = Math.round((await city.boundingBox()).width * 2)
+        const rows = street.length / (4 * columns)
+        let red = 0
+        for (let y = Math.round(rows * .51); y < rows * .76; y++) {
+          for (let x = Math.round(columns * .36); x < columns * .48; x++) {
+            const i = (y * columns + x) * 4
+            if (street[i] > 75 && street[i] > street[i + 1] * 1.65 && street[i] > street[i + 2] * 1.65) red++
+          }
+        }
+        check(red > 100, 'mobile preview looks down the cable car line (' + red + ' red pixels)')
         check(await p.locator('[data-workbench-gpu]').evaluate(el =>
           el.width === Math.round(el.getBoundingClientRect().width * devicePixelRatio) &&
           el.height === Math.round(el.getBoundingClientRect().height * devicePixelRatio)),
@@ -218,6 +263,23 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       }
       if (out) await p.screenshot({ path: join(out, name + width + '.png') })
       if (name === 'kit' && width === 1440) {
+        check(await p.locator('.ui-toolbar [data-ui-theme]').evaluate(el => {
+          const r = el.getBoundingClientRect()
+          return r.width > 80 && r.height > 24 && el.contains(document.elementFromPoint(r.left + 10, r.top + 10))
+        }), 'the finish menu is clickable on a short desktop')
+        await p.setViewportSize({ width: 2000, height: 1032 })
+        await settle(p)
+        const rail = await p.locator('.ui-sidebar').boundingBox()
+        const cards = await p.locator('.ui-cards').boundingBox()
+        const finishes = p.locator('.ui-toolbar [data-ui-theme]')
+        check(await finishes.evaluate(el => el.getBoundingClientRect().width > 80 && el.getBoundingClientRect().height > 24 &&
+          el.closest('label').getBoundingClientRect().width > 80 && Array.from(el.options).filter(o => o.value).length === 7) &&
+          await p.locator('.ui-quick-builds button:visible').count() === 4, 'the toolbar exposes all seven finishes alongside the four quick keys')
+        const touch = await p.locator('[data-card="touch"]').boundingBox()
+        check(Math.abs(rail.width - 302) <= 2 && Math.abs(cards.x - 333) <= 2 && Math.abs(cards.y - 217) <= 3 &&
+          Math.abs(touch.x - 1263) < 9 && cards.y + cards.height <= 1032,
+        'the Kit keeps the reference rail, header and wide touch window ' + JSON.stringify({ rail, cards, touch }))
+        if (out) await p.screenshot({ path: join(out, 'kit2000-content.png') })
         await p.setViewportSize({ width: 2000, height: 1125 })
         await settle(p)
         const lamp = await pixels(p, '.ui-bottom [aria-pressed="true"] .ui-groove')

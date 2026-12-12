@@ -279,7 +279,7 @@ const STYLE = /* css */ `
 #realm .esc-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(8 12 16 / 0.44);
+  background: rgb(8 12 16 / 0.085);
   opacity: 1;
   transition: opacity var(--vx-panel-time, 300ms) var(--vx-panel-ease, cubic-bezier(0.23, 1, 0.32, 1));
   z-index: 1;
@@ -517,9 +517,13 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   scrollbar-width: thin;
   scrollbar-color: rgb(160 185 200 / 0.35) transparent;
 }
-#realm-sky .esc-panes.vx-fade-y {
-  mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.72) 1.5%, #000 3.5%, #000 92%, rgb(0 0 0 / 0.45) 97%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgb(0 0 0 / 0.72) 1.5%, #000 3.5%, #000 92%, rgb(0 0 0 / 0.45) 97%, transparent 100%);
+/* The kit's default list mask fades both ends. Keep the first and last
+   lines solid at their stops, including when the entire pane fits. */
+#realm-sky .esc-panes.vx-fade-y { mask-image: none; }
+#realm-sky .esc-aperture:has([data-fade-top="true"]) { --esc-mask-top: transparent; }
+#realm-sky .esc-aperture:has([data-fade-bottom="true"]) { --esc-mask-bottom: transparent; }
+#realm-sky .esc-aperture:has([data-fade-top="true"], [data-fade-bottom="true"]) .esc-panes.vx-fade-y {
+  mask-image: linear-gradient(var(--esc-mask-top, black), black 4%, black 94%, var(--esc-mask-bottom, black));
 }
 #realm-sky .esc-pane {
   display: flex;

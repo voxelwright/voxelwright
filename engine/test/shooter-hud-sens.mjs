@@ -257,7 +257,10 @@ try {
   )
 
   // Verify `'foot'` default unarmed hides reticle vs `'shooter'` HUD mode + 4-pip dynamic crosshair + counter-strafe snap (#1269)
-  await page.evaluate(() => window.__tick())
+  // This harness reloads into Settings. Its modal hides the entire HUD,
+  // so return to play before testing visibility of individual overlays.
+  await page.evaluate(() => { window.__ui.fold(true); window.__tick() })
+  await page.waitForFunction(() => !document.querySelector('#realm.open > #realm-sky:not([hidden])'))
   const footState = await page.evaluate(() => ({
     hudMode: window.__hud.hudMode,
     shooterHud: document.documentElement.classList.contains('shooter-hud'),

@@ -52,6 +52,8 @@ export const HW_FLAG = Object.freeze({
   lampTint: 8192,
   /** White scattering layer for dark legends on the ceramic workbench. */
   opal: 16384,
+  /** Broad, low travel navigation key with a shallow skirt. */
+  low: 32768,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */

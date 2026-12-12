@@ -2788,6 +2788,7 @@ p > span.vx-figure:only-child { display: grid; }
 /* UI v1 studio hardware. These tokens and painted parts belong to opted-in surfaces. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   :scope {
+    --vx-craft-font: system-ui, sans-serif;
     --vx-craft-ink: #f5f0e8;
     --vx-craft-plate: radial-gradient(ellipse at 18% -15%, #ffffff0d, transparent 68%), linear-gradient(153deg, #303034, #232326 55%, #18181b);
     --vx-craft-walnut: repeating-linear-gradient(93deg, #1d0e082b 0 1px, transparent 2px 8px),
@@ -3317,7 +3318,10 @@ p > span.vx-figure:only-child { display: grid; }
     aspect-ratio: 1;
     border-radius: 50%;
     background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
-    mask-image: conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    /* Leave the turned face and its witness line clear of the ticks. */
+    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
+      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    mask-composite: intersect;
   }
   .vx-craft-dial-well {
     position: absolute;
@@ -3481,9 +3485,9 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
       .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
       .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
       .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
-  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
+  :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
       .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
     border-color: transparent !important;

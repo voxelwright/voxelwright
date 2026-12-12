@@ -449,6 +449,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
           | (part.ring ? HW_FLAG.ring : 0)
         if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
+        if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
         if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
         if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel
         if (part.el.hasAttribute('data-vx-mounted')) p.flags |= HW_FLAG.mounted

@@ -66,7 +66,7 @@ try {
         lever: sum(65, 2, 63, 6), bezel: sum(54, 1, 62, 4),
         joint: sum(127, 2, 18, 9), flange: sum(134, 2, 18, 9),
         slots, hub: sum(124, 8, 60, 8), guided: sum(65, 4), south: sum(124, 8, 90, 2), corner: data[3],
-        face: sum(154, 24, 55, 18), outside: sum(53, 2, 50, 25),
+        foot: sum(116, 24, 83, 2), face: sum(154, 24, 55, 18), outside: sum(53, 2, 50, 25),
       }
     }
     try {
@@ -89,7 +89,12 @@ try {
         metals.push([await draw('left', 0, true, [plate], preset), await draw('right', 0, true, [plate], preset)])
       }
       const pedal = { kind: 'touchGlass', x: 98, y: 12, w: 60, h: 104, chamfer: 14, color: [0.028, 0.78, 0.19] }
+      const graphite = HARDWARE_PRESETS['obsidian-walnut'].build
+      const tab = { ...key, flags: key.flags | HW_FLAG.low }
       return { left, right, on, off, rest, sweeps, metals,
+        tab: await draw('left', 0, false, [tab], graphite),
+        selected: await draw('left', 0, false, [{ ...tab, flags: tab.flags | HW_FLAG.active }], graphite),
+        tall: await draw('left', 0, false, [key], graphite),
         pedal: await draw('left', 0, true, [pedal]),
         pressed: await draw('left', 0, true, [{ ...pedal, press: 1 }]),
         deck: await draw('left', 0, true, [{ ...plate, flags: HW_FLAG.wings | HW_FLAG.flush }]),
@@ -131,6 +136,10 @@ try {
     'dark wheel grooves persist and the recessed hub and transparent corners stay independent of selection')
   check(litKey.guided > darkKey.guided && litKey.south === darkKey.south,
     'the left guide lights the nearby resin without spilling along the bottom wall')
+  // The two unpowered faces in the desktop drawing read at 51 and 66
+  // in sRGB. The raised control casts a longer shadow at its foot.
+  check(result.selected.face > 1.2 * result.tab.face && result.tab.foot > result.tall.foot,
+    'the selected graphite tab is brighter without power and its shoulder clears the tall key skirt')
   check(result.latchedKey.face > result.unlatchedKey.face,
     'the selected frosted key has a lighter face away from the lamp even with lighting disabled')
   check(result.accent.outside > 0 && result.accentOff.outside === 0,

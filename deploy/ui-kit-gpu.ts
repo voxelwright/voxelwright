@@ -65,7 +65,8 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     const style = getComputedStyle(picture ?? canvas)
     const transform = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform)
     const headlights = city?.hasAttribute('data-headlamps-on') ?? false
-    const bounds = [width, height, card.left, card.top, card.width, card.height].join('/')
+    const hillside = !!city?.closest('[data-preview="mobile"]')
+    const bounds = [width, height, card.left, card.top, card.width, card.height, hillside].join('/')
     const key = [bounds, style.transform,
       style.getPropertyValue('--scene-light'), headlights].join('/')
     const surface = context.getCurrentTexture().createView()
@@ -86,7 +87,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
       // carriageway. The change in parallax reaches both the window and lenses.
       if (street && card.width > 0) {
         street.draw(cmd, scene, card, [width, height], -transform.e / card.width * 22,
-          (transform.a - 1.15) * 48, Number(style.getPropertyValue('--scene-light')) || 1, headlights)
+          (transform.a - 1.15) * 48, Number(style.getPropertyValue('--scene-light')) || 1, headlights, hillside)
       }
     }
     const parts = chrome.sync()
