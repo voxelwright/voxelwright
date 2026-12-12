@@ -1306,6 +1306,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         for (let o = 0; o < spans.length; o += 8) for (const e of [o, o + 3]) if (Math.hypot(spans[e] - at[0], spans[e + 1] - at[1], spans[e + 2] - at[2]) < within) out.push(spans.slice(e, e + 3))
         return out
       },
+      /** Every line as it was last drawn, eight numbers a span (`slack`). */
+      get hung() { return furniture.hung },
       get arcing() { return furniture.arcing },
       get glow() { return furniture.glow },
       /** Seconds of the world it has been moved on by. */

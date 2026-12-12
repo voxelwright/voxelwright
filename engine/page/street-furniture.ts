@@ -86,6 +86,8 @@ interface Arc {
   glow: number
   /** The light of the sparks that are still in the air. */
   ember: number
+  /** Whether what it burns on is not there just now: its pops go by unseen. */
+  mute: boolean
 }
 /** The end of an overhead line that tore off a pole: where it parted, where it comes to lie, and where it is now. */
 interface Torn {
@@ -94,7 +96,7 @@ interface Torn {
   readonly tie: V3
   readonly from: V3
   readonly rest: V3
-  readonly since: number
+  since: number
   /** Seconds it falls for. */
   readonly falls: number
   readonly thick: number
@@ -102,18 +104,34 @@ interface Torn {
   /** How much of its free end curls, as wire does that has lain on a reel (cells), how far round (radians). */
   readonly loose: number
   readonly round: number
-  /** The pole it still hangs from, and how long it is from there to its loose end. */
+  /** Where its other end is, the pole it still hangs from as a rule, and how long it is from there to its loose end. */
   readonly far: V3
   readonly long: number
   /** How steeply it went up to its pole as it parted: the sine of it. */
   readonly up: number
   /** Whether it is too short to reach the road, and hangs straight down from the far pole. */
   readonly short: boolean
+  /** Whether the ground and the walls where it comes down were not known yet: it is laid again once they are. */
+  readonly blind: boolean
+  /** Which end of which span it is, and when that was last strung. */
+  key: string
+  had: number
   /** Where the line that hangs from the far pole comes to, and the loose end from there to its tip. */
   end: V3
   tail: V3[]
   /** The arc that jumps from it, if it is the live one. */
   arc: Arc | null
+}
+/** An end of a span at a pole that is down. */
+interface Off {
+  readonly thing: Thing
+  readonly body: Fallen | undefined
+  readonly key: string
+  /** Where it was strung to, where on the pole that is in the pole's own frame, and where that is now. */
+  readonly place: V3
+  readonly tie: V3
+  readonly now: V3
+  readonly own: number
 }
 /** One pop of an arc, for street-sparks.ts: where and when (this clock), which way it throws, how strong, and the ground it bounces on (height, and its slope along x and z). */
 export interface Pop {
@@ -168,6 +186,12 @@ const GIVES = 9, MORE = 22
 const LIES = 0.4
 /** In how many straight pieces the loose end of a torn line is drawn. */
 const CURL = 12
+/** How much farther to one side a line is tried that would come down through a wall (cells). */
+const ASIDE = [0, 12, -12, 24, -24, 38, -38, 54, -54, 72, -72]
+/** How far from a wall it comes down at the least, where there is room (cells). */
+const CLEAR = 4
+/** What a line hangs through, of the materials a cell can be (core/src/kinds.rs). */
+const LEAVES = 13
 /** How high the plates with the streets' names reach over a sign's foot (cells). */
 const PLATES_TOP = 34.6
 /** What things fall by (cells a second a second). */
@@ -198,6 +222,8 @@ export function createFurniture() {
   let floor: (x: number, z: number) => number = () => -Infinity
   /** The ground there, which from a pole to where its line comes down goes up or down by metres in SF; `by` where none is known. */
   const road = (x: number, z: number, by: number): number => { const at = floor(x, z); return Math.abs(at - by) < 250 ? at : by }
+  /** Whether something is there that a line does not go through. */
+  let walls: (x: number, y: number, z: number) => boolean = () => false
   /** Where a line lies that has come down there. */
   const lying = (x: number, z: number, by: number): number => road(x, z, by) + LIES
   let forget: (tile: string) => void = () => {}
@@ -243,7 +269,7 @@ export function createFurniture() {
       list.push({ at: t, size, sparks: Math.round((bright ? 60 + 50 * q : 6 + 10 * q) * o.big * (0.5 + 0.5 * left)) })
       t += (0.05 + 0.17 * r) * (1 + 1.6 * (1 - left)) + (q > 0.86 ? 0.3 : 0)
     }
-    const made: Arc = { thing, on, to, away, from, pops: list, colour: o.colour, next: 0, glow: 0, ember: 0 }
+    const made: Arc = { thing, on, to, away, from, pops: list, colour: o.colour, next: 0, glow: 0, ember: 0, mute: false }
     arcs.push(made)
     if (arcs.length > 8) arcs.shift()
     return made
@@ -263,7 +289,7 @@ export function createFurniture() {
    * (both its ends down, and a crest between them) in as many as lie on that.
    */
   const lay = (out: number[], o: number, deep: number, by: number): void => {
-    const [x0, y0, z0, x1, y1, z1, , thick] = out.slice(o, o + 8), parts = Math.min(40, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 12))
+    const [x0, y0, z0, x1, y1, z1, , thick] = out.slice(o, o + 8), parts = Math.max(1, Math.min(40, Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 12)))
     out[o + 6] = deep
     let through = false
     const on = Array.from({ length: parts + 1 }, (_, k): V3 => {
@@ -276,32 +302,73 @@ export function createFurniture() {
     out.splice(o + 3, 4, ...on[1], 0)
     for (let k = 1; k < parts; k++) out.push(...on[k], ...on[k + 1], 0, thick)
   }
-  /** A line's end parts from its pole at `from` and falls to where the length that is left of it reaches. `far` is its other end. */
-  const tear = (thing: Thing, tie: V3, from: V3, far: V3, long: number, thick: number, own: number): Torn => {
-    const body = [...fallen.values()].find((f) => f.thing === thing), seen = body ? body.live && clock - thing.downAt < 4 : clock - thing.downAt < 2
+  /** A torn end is no more, and nothing burns at it. */
+  const hush = (key: string, t: Torn): void => { torn.delete(key); if (t.arc) t.arc.next = t.arc.pops.length }
+  /** In how many places a line that came down so is in a wall: no more are counted than `most`. */
+  const buried = (t: Torn, most: number): number => {
+    const deep = hangs(t.far, t.end, t.long, t.thing.top), wide = Math.hypot(t.end[0] - t.far[0], t.end[2] - t.far[2]), parts = Math.ceil(wide / 3)
+    let n = 0
+    // (Half a metre up, over the pavement that is higher some cells on where a street is steep; and clear of the trim on a
+    // house's front, which stands out from its cells.)
+    const ask = (x: number, y: number, z: number) => {
+      const up = Math.max(y, road(x, z, t.thing.top) + 5)
+      if (walls(x, up, z) || walls(x + CLEAR, up, z) || walls(x - CLEAR, up, z) || walls(x, up, z + CLEAR) || walls(x, up, z - CLEAR)) n++
+    }
+    for (let k = 1; k <= parts && n < most; k++) {
+      const on = k / parts
+      if (on * wide > 12) ask(t.far[0] + (t.end[0] - t.far[0]) * on, t.far[1] + (t.end[1] - t.far[1]) * on - 4 * deep * on * (1 - on), t.far[2] + (t.end[2] - t.far[2]) * on)
+    }
+    for (const p of t.tail) if (n < most) ask(p[0], p[1], p[2])
+    return n
+  }
+  /**
+   * An end of a line parts from its pole and falls to where the length that is left of it reaches: on the street, and
+   * beside a house, not in it. That is worked out from where it was strung, so that it lies in the same place for who
+   * saw it fall and who comes later. `far` is where its other end is or comes to lie, `farNow` where that is now; `was`
+   * the same end before its other end changed, which it goes on from.
+   */
+  const tear = ({ thing, body, key, place, tie, now, own }: Off, far: V3, farNow: V3, long: number, thick: number, hangsOn: boolean, was: Torn | undefined): Torn => {
+    // (An arm that is far from where the line was strung has let go of it before.)
+    const pulled = Math.hypot(now[0] - place[0], now[1] - place[1], now[2] - place[2]), seen = (body ? body.live && clock - thing.downAt < 4 : clock - thing.downAt < 2) && pulled < 90
     const side = hash(thing.x, thing.z, 700 + Math.round(own * 997)), loose = Math.min(0.25 * long, 42 + 30 * side), left = long - loose
-    const level = Math.hypot(from[0] - far[0], from[2] - far[2]) || 1, way = [(from[0] - far[0]) / level, (from[2] - far[2]) / level]
-    const rest: V3 = [from[0], lying(from[0], from[2], thing.top), from[2]]
-    // (How far it reaches is by how low it comes to lie, and that by where. One too short for the road reaches nowhere: it hangs.)
-    for (let i = 0; i < 3; i++) {
-      rest[1] = Math.max(rest[1], far[1] - left)
-      const most = Math.sqrt(Math.max(0, left ** 2 - (far[1] - rest[1]) ** 2)), reach = Math.min(Math.max(0, level - loose * 0.5), most * (0.9 + 0.07 * own))
-      const wide = Math.sqrt(most * most - reach * reach), aside = Math.max(-wide, Math.min(wide, (side - 0.5) * 34))
-      rest[0] = far[0] + way[0] * reach - way[1] * aside
-      rest[2] = far[2] + way[1] * reach + way[0] * aside
-      rest[1] = lying(rest[0], rest[2], thing.top)
-    }
-    const short = rest[1] < far[1] - left
-    if (short) rest[1] = far[1] - left
+    const level = Math.hypot(place[0] - far[0], place[2] - far[2]) || 1, way = [(place[0] - far[0]) / level, (place[2] - far[2]) / level]
     // Its loose end begins so far back along the curve it hung in.
-    const back = 1 - loose / long, deep = 4 * hangs(far, from, long, thing.top) * back * (1 - back)
-    const parts = [0, 1, 2].map((k) => far[k] + (from[k] - far[k]) * back - (k === 1 ? deep : 0)) as V3
-    const t: Torn = {
-      thing, tie, from: parts, rest, since: seen ? clock : -Infinity, falls: Math.sqrt((2 * Math.max(1, parts[1] - rest[1])) / FALL), thick, own,
-      loose, round: (2.4 + 3.4 * own) * (side < 0.5 ? -1 : 1), far: [...far], long: left, short, up: (from[1] - parts[1]) / (Math.hypot(from[0] - parts[0], from[1] - parts[1], from[2] - parts[2]) || 1), end: parts, tail: [], arc: null,
+    const back = 1 - loose / long, deep = 4 * hangs(farNow, now, long, thing.top) * back * (1 - back)
+    const start = was ? (was.short ? was.end : was.from) : [0, 1, 2].map((k) => farNow[k] + (now[k] - farNow[k]) * back - (k === 1 ? deep : 0)) as V3
+    const up = was ? (was.short ? (was.tail[0][1] - was.end[1]) / (was.loose / CURL) : was.up) : (now[1] - start[1]) / (Math.hypot(now[0] - start[0], now[1] - start[1], now[2] - start[2]) || 1)
+    const round = (2.4 + 3.4 * own) * (side < 0.5 ? -1 : 1), known = (p: V3) => floor(p[0], p[2]) > -Infinity
+    let best: Torn | null = null, least = Infinity
+    for (const more of ASIDE) for (const turned of [1, -1]) {
+      if (least === 0) break
+      const rest: V3 = [place[0], lying(place[0], place[2], thing.top), place[2]]
+      let reaches = true
+      // (How far it reaches is by how low it comes to lie, and that by where. One too short for the road reaches nowhere: it hangs.)
+      for (let i = 0; i < 3; i++) {
+        if (hangsOn) rest[1] = Math.max(rest[1], far[1] - left)
+        const most = Math.sqrt(Math.max(0, left ** 2 - (far[1] - rest[1]) ** 2)), reach = Math.min(Math.max(0, level - loose * 0.5), most * (0.9 + 0.07 * own))
+        const wide = Math.sqrt(most * most - reach * reach), aside = Math.max(-wide, Math.min(wide, (side - 0.5) * 34)) + more
+        reaches = !more || Math.abs(aside) <= wide
+        rest[0] = far[0] + way[0] * reach - way[1] * aside
+        rest[2] = far[2] + way[1] * reach + way[0] * aside
+        rest[1] = lying(rest[0], rest[2], thing.top)
+      }
+      if (!reaches) continue
+      const short = hangsOn && rest[1] < far[1] - left
+      if (short) rest[1] = far[1] - left
+      const t: Torn = {
+        thing, tie, key, from: [...start], rest, since: -Infinity, falls: Math.sqrt((2 * Math.max(1, start[1] - rest[1])) / FALL), thick, own,
+        loose, round: round * turned, far: [...far], long: left, short, up, blind: !known(rest) || !known(far), had: clock, end: [...start], tail: [], arc: null,
+      }
+      drop(t)
+      const n = buried(t, least)
+      if (n < least) { best = t; least = n }
     }
+    let t = best!
+    t.since = was && !was.short ? was.since : seen || (was && clock - was.had < 2) ? clock : -Infinity
+    if (was) { torn.delete(was.key); t = Object.assign(was, t, { arc: was.arc }) }
+    torn.set(key, t)
     drop(t)
-    if (seen && body && ![...torn.values()].some((o) => o.thing === thing && o.arc)) {
+    if (!was && seen && body && ![...torn.values()].some((o) => o.thing === thing && o.arc)) {
       // The first to part is the live one: what burned between the lines burns at its end now, and goes down with it.
       for (const a of arcs) if (a.thing === thing) a.next = a.pops.length
       const tip = (): V3 => t.tail[CURL - 1]
@@ -498,6 +565,8 @@ export function createFurniture() {
     step(dt: number, eye: readonly number[], kind: (x: number, y: number, z: number) => number, held: (x: number, z: number) => boolean, ground: (x: number, z: number) => number, crackle: Crackle | null): void {
       clock += dt
       floor = (x, z) => (held(Math.round(x), Math.round(z)) ? ground(x, z) : -Infinity)
+      walls = (x, y, z) => { const of = held(Math.round(x), Math.round(z)) ? kind(Math.floor(x), Math.floor(y), Math.floor(z)) : 0; return of !== 0 && (of & 15) !== LEAVES }
+      for (const [key, t] of torn) if (t.blind && floor(t.rest[0], t.rest[2]) > -Infinity && floor(t.far[0], t.far[2]) > -Infinity) { hush(key, t); stir++ }
       if (clock >= checkAt) {
         if (changed) for (const t of placed.values()) unasked.add(t)
         changed = false
@@ -509,7 +578,7 @@ export function createFurniture() {
           unasked.delete(t)
           if (stands === t.down) {
             t.down = !stands
-            if (stands) for (const [key, o] of torn) if (o.thing === t) torn.delete(key)
+            if (stands) for (const [key, o] of torn) if (o.thing === t) hush(key, o)
             revision++
             stir++
           }
@@ -535,6 +604,7 @@ export function createFurniture() {
           a.glow = Math.max(a.glow, p.size * Math.exp(-Math.max(0, late - dt) / FLASH))
           a.ember = Math.min(1, a.ember + (p.sparks / 130) * Math.exp(-late / EMBER))
           a.next++
+          if (a.mute) { a.glow = a.ember = 0; continue }
           if (Math.hypot(on[0] - eye[0], on[2] - eye[2]) > SEEN) continue
           pop(on, a.away, p.size, p.sparks, a.colour, a.thing.top, hash(a.thing.x, a.thing.z, 300 + a.next), a.from + p.at)
           if (crackle && (p.size > 0.2 || a.next % 4 === 0)) crackle(on, p.size, 'arc')
@@ -614,33 +684,53 @@ export function createFurniture() {
       loose = []
       if (!poles.length) return spans
       const out = spans.slice(), ends = new Set<Torn>()
+      const place = (o: number): V3 => [spans[o], spans[o + 1], spans[o + 2]]
       for (let o = 0; o + 8 <= spans.length; o += 8) {
         const whole = Math.hypot(out[o] - out[o + 3], out[o + 1] - out[o + 4], out[o + 2] - out[o + 5]), full = whole + (8 * out[o + 6] ** 2) / (3 * Math.max(1, whole))
-        let tied = false, by = 0, long = full
-        for (const end of [0, 3]) for (const { thing, body } of poles) {
-          if (!tiedTo(thing, spans, o + end)) continue
-          const place: V3 = [spans[o + end], spans[o + end + 1], spans[o + end + 2]], other = o + 3 - end, far: V3 = [out[other], out[other + 1], out[other + 2]]
-          const key = [...place, spans[other], spans[other + 1], spans[other + 2]].map(Math.round).join()
-          let t = torn.get(key)
-          tied = true
-          by = thing.top
-          if (!t) {
-            const tie = rotate([0, -thing.turnY, 0, thing.turnW], [place[0] - thing.x, place[1] - thing.top, place[2] - thing.z])
-            const now = body ? at(body, tie) : place, own = hash(Math.round(place[0] * 8), Math.round(place[2] * 8), o % 64 + end), pulled = Math.hypot(now[0] - place[0], now[1] - place[1], now[2] - place[2])
-            const gap = Math.hypot(now[0] - far[0], now[1] - far[1], now[2] - far[2])
-            if (body?.live && pulled < GIVES + MORE * own && gap <= full * 1.03 && now[1] > lying(now[0], now[2], by) + 1) { for (let k = 0; k < 3; k++) out[o + end + k] = now[k]; break }
-            torn.set(key, t = tear(thing, tie, now, far, full, spans[o + 7], own))
+        const two = [0, 3].map((end): Off | null => {
+          const pole = poles.find(({ thing }) => tiedTo(thing, spans, o + end))
+          if (!pole) return null
+          const { thing, body } = pole, on = place(o + end), tie = rotate([0, -thing.turnY, 0, thing.turnW], [on[0] - thing.x, on[1] - thing.top, on[2] - thing.z])
+          return { thing, body, key: [...on, ...place(o + 3 - end)].map(Math.round).join(), place: on, tie, now: body ? at(body, tie) : on, own: hash(Math.round(on[0] * 8), Math.round(on[2] * 8), o % 64 + end) }
+        })
+        if (!two[0] && !two[1]) continue
+        // Which of its two ends has parted: its pole went too far with it, or is not there at all.
+        const off = two.map((e, k) => {
+          if (!e || torn.has(e.key)) return !!e
+          const other = two[1 - k], far = (other && torn.get(other.key)?.end) ?? place(o + 3 - 3 * k), { now, body, thing, own } = e
+          const pulled = Math.hypot(now[0] - e.place[0], now[1] - e.place[1], now[2] - e.place[2]), gap = Math.hypot(now[0] - far[0], now[1] - far[1], now[2] - far[2])
+          return !(body?.live && pulled < GIVES + MORE * own && gap <= full * 1.03 && now[1] > lying(now[0], now[2], thing.top) + 1)
+        })
+        let by = 0, long = full
+        // (The end that came down first is laid first: the other lies by where it does.)
+        const first = two[1] && torn.has(two[1].key) && !(two[0] && torn.has(two[0].key)) ? [1, 0] : [0, 1]
+        for (const k of first) {
+          const e = two[k], other = two[1 - k], end = o + 3 * k
+          if (!e) continue
+          by = e.thing.top
+          if (!off[k]) { for (let a = 0; a < 3; a++) out[end + a] = e.now[a]; continue }
+          let t = torn.get(e.key)
+          if (!t || (t.short && other && off[1 - k])) {
+            const on = place(o + 3 - 3 * k), there = other && off[1 - k] ? torn.get(other.key) : undefined, down = !!other && off[1 - k]
+            const far: V3 = there && !there.short ? there.rest : down ? [on[0], lying(on[0], on[2], other.thing.top), on[2]] : on
+            // (Its neighbour's tile came, say, and it is strung to another place there: the same end of it, all the same.)
+            const alike = (b: Torn) => b.thing === e.thing && !ends.has(b) && clock - b.had < 2 && Math.hypot(b.tie[0] - e.tie[0], b.tie[1] - e.tie[1], b.tie[2] - e.tie[2]) < 3
+              && (b.far[0] - e.place[0]) * (on[0] - e.place[0]) + (b.far[2] - e.place[2]) * (on[2] - e.place[2]) > 0
+            const was = t ?? [...torn.values()].find(alike)
+            t = tear(e, far, [out[o + 3 - 3 * k], out[o + 4 - 3 * k], out[o + 5 - 3 * k]], there ? full - there.loose : full, spans[o + 7], !down, was)
           }
           ends.add(t)
-          for (let k = 0; k < 3; k++) out[o + end + k] = t.end[k]
+          for (let a = 0; a < 3; a++) out[end + a] = t.end[a]
           long -= t.loose
-          break
         }
-        if (!tied) continue
         lay(out, o, hangs([out[o], out[o + 1], out[o + 2]], [out[o + 3], out[o + 4], out[o + 5]], long, by), by)
       }
-      // A line that is strung otherwise now (its neighbour's tile came) or not at all has no end that lies about.
-      for (const [key, t] of torn) if (!ends.has(t)) { torn.delete(key); if (t.arc) t.arc.next = t.arc.pops.length }
+      // A line that is strung otherwise now or not at all has no end that lies about. It may be back in a moment, and goes on then.
+      for (const [key, t] of torn) {
+        if (t.arc) t.arc.mute = !ends.has(t)
+        if (ends.has(t)) t.had = clock
+        else if (clock - t.had > 2) hush(key, t)
+      }
       loose = [...ends]
       for (const t of loose) {
         for (let k = 0, at = t.end; k < CURL; at = t.tail[k++]) out.push(...at, ...t.tail[k], 0, t.thick)
@@ -648,7 +738,8 @@ export function createFurniture() {
         if (!body) continue
         // What stayed at the insulator: a short end that hangs, and lies once the arm does.
         const a = at(body, t.tie), long = 5 + 9 * t.own, down = Math.max(0, Math.min(long * 0.96, a[1] - lying(a[0], a[2], t.thing.top))), out2 = Math.sqrt(long * long - down * down), way = Math.atan2(t.rest[2] - t.from[2], t.rest[0] - t.from[0])
-        out.push(a[0], a[1], a[2], a[0] + Math.cos(way) * out2, a[1] - down, a[2] + Math.sin(way) * out2, 0, t.thick)
+        const x = a[0] + Math.cos(way) * out2, z = a[2] + Math.sin(way) * out2
+        out.push(a[0], a[1], a[2], x, Math.max(a[1] - down, Math.min(a[1], lying(x, z, t.thing.top))), z, 0, t.thick)
       }
       return (hung = out)
     },

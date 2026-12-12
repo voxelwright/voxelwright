@@ -1,17 +1,21 @@
 // The overhead lines tied to the poles that carry them (#1450).
 //
-// The bake lays a line through the places its poles were surveyed at, in pieces of about 12 m. The core then moves a
-// pole whose place is on the asphalt to the pavement beside it (core/src/bay.rs `clean_road_fixtures`), which is every
-// third one: its line stayed behind and ran past it, metres away. Here each line goes to where its pole stands, and
-// what hangs between two poles is one span, so it can go down with either (`furniture.slack`).
+// The bake lays a line through the places its poles were surveyed at, in pieces of about 12 m. A pole whose place is on
+// the asphalt is moved to the pavement beside it, by the bake itself since release 97b6418b (a quarter of them) or by the
+// core (core/src/bay.rs `clean_road_fixtures`): its line stayed behind and ran past it, metres away. Here each line goes
+// to where its pole stands, and what hangs between two poles is one span, so it can go down with either (`furniture.slack`).
 
 import { insulator, LINES_AT } from './street-furniture-mesh.ts'
-import { POLE as WOODEN, rotate } from './street-furniture.ts'
+import { POLE as WOODEN, rotate, STEEL_POLE as STEEL } from './street-furniture.ts'
 
 /** A pole as the bake has it: its foot and how high it is, four numbers each. */
 export const MAST_WORDS = 4
 const SPAN = 8
-/** The furthest the core moves a pole (cells): 7.2 m, and 40 cm in from the edge. */
+/** How far under its pole's top the bake ties a line (cells): a wooden one's, and a steel one's. */
+const UNDER = 7, UNDER_STEEL = 4
+/** How much higher or lower the pavement may be that a pole was moved to than the road where its line is (cells). */
+const STEP = 12
+/** The furthest a pole is moved (cells): 7.2 m, and 40 cm in from the edge. */
 const MOVED = 80
 /** The most pieces a line has between two poles. */
 const PIECES = 48
@@ -73,13 +77,28 @@ export function tieWires(spans: readonly number[], masts: readonly number[], pol
     j.ends.push(end)
   }
   const tied: Joint[] = []
+  const bare: [number, Pole][] = []
   for (const [i, p] of pair(masts, poles)) {
-    const x = masts[i], y = masts[i + 1], z = masts[i + 2], high = masts[i + 3]
+    const x = masts[i], y = masts[i + 1], z = masts[i + 2], high = masts[i + 3], was = tied.length
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const j of columns.get(`${x + a},${z + b}`) ?? []) {
       if (j.by || j.y < y + high * 0.5 || j.y > y + high + 12) continue
       j.by = { dx: p.x - j.x, dy: p.y - y, dz: p.z - j.z, pole: p }
       tied.push(j)
     }
+    if (tied.length === was) bare.push([i, p])
+  }
+  // One the bake has moved is not where its line has a joint: that is the nearest one at the height of its arm.
+  const left: [number, number, Pole, Joint][] = []
+  for (const [i, p] of bare) for (const j of joints.values()) {
+    const far = Math.max(Math.abs(masts[i] - j.x), Math.abs(masts[i + 2] - j.z)), off = Math.abs(masts[i + 1] + masts[i + 3] - (p.what === STEEL ? UNDER_STEEL : UNDER) - j.y)
+    if (!j.by && far <= MOVED && off <= STEP) left.push([Math.hypot(masts[i] - j.x, masts[i + 2] - j.z) + 2 * off, i, p, j])
+  }
+  const done = new Set<number>()
+  for (const [far, i, p, j] of left.sort((a, b) => a[0] - b[0])) {
+    if (done.has(i) || j.by || far > MOVED) continue
+    done.add(i)
+    j.by = { dx: p.x - j.x, dy: p.y + p.high - (p.what === STEEL ? UNDER_STEEL : UNDER) - j.y, dz: p.z - j.z, pole: p }
+    tied.push(j)
   }
   if (!tied.length) return out
 

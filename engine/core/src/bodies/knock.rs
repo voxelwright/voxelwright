@@ -68,6 +68,9 @@ fn road_weight(b: &Body) -> f32 {
     (b.size.iter().product::<usize>() as f32 * ON_THE_ROAD).min(1.0 / b.inv_mass)
 }
 
+/// How fast the middle of what was cut starts over (cells a second): a mast of 8 m is down in about 3 s, a sign in one.
+const TIPS: f32 = 7.5;
+
 /// How far from a post's middle line its shaft reaches (cells): past that it is an arm, a lamp's head or a sign's face.
 const SHAFT: f32 = 3.0;
 
@@ -80,6 +83,21 @@ impl Body {
         let p = back(self.rot, r);
         let [x, z] = [0, 2].map(|a| (at[a] - self.born[a]) as f32 - self.com[a] - p[a]);
         if x.hypot(z) > SHAFT { r } else { add(r, turn(self.rot, [x, 0.0, z])) }
+    }
+
+    /// Starts a thing over about its foot, the way it hangs over already or, if it is straight, one of its own. What was
+    /// cut stands on its end with nothing to push it, and would go to sleep so.
+    fn tip(&mut self, at: [i32; 3]) {
+        let foot = [(at[0] - self.born[0]) as f32 - self.com[0], -self.com[1], (at[2] - self.born[2]) as f32 - self.com[2]];
+        let mut way = [-foot[0], 0.0, -foot[2]];
+        if way[0].hypot(way[2]) < 0.5 {
+            let own = at[0].wrapping_mul(73) ^ at[2].wrapping_mul(179);
+            way = [[1.0, 0.0, 0.3], [-0.3, 0.0, 1.0], [-1.0, 0.0, -0.3], [0.3, 0.0, -1.0]][(own >> 2 & 3) as usize];
+        }
+        let way = unit(way);
+        self.spin = scale([way[2], 0.0, -way[0]], TIPS / foot[1].abs().max(8.0));
+        self.vel = cross(self.spin, scale(foot, -1.0));
+        self.rouse();
     }
 }
 
@@ -370,8 +388,8 @@ impl Bodies {
             let cut = f.cells().into_iter().any(|c| {
                 c[1] > f.at[1] + 1 && (0..3).all(|k| c[k] >= lo[k] && c[k] < hi[k]) && self.ground.kind(c[0], c[1], c[2]) == 0
             });
-            if cut {
-                self.fell(&f, weight, CUT);
+            if cut && let Some(id) = self.fell(&f, weight, CUT) && let Some(b) = self.list.iter_mut().find(|b| b.id == id) {
+                b.tip(f.at);
             }
         }
     }
@@ -740,8 +758,9 @@ mod tests {
         assert!(bad.is_empty(), "\n{}", bad.join("\n"));
     }
 
-    /// How long, and how deep, a post that stands is in the middle of the car that ran into it (seconds, cells).
-    fn stuck(rods: &[[i32; 8]], kmh: f32, aside: f32, yaw: f32, grade: f32) -> (f32, f32) {
+    /// How long, and how deep, a post that stands is in the middle of the car that ran into it (seconds, cells), and
+    /// whether the car came to it at all: it is kept at its speed until then, or a slow one rolls back down a hill.
+    fn stuck(rods: &[[i32; 8]], kmh: f32, aside: f32, yaw: f32, grade: f32) -> (f32, f32, bool) {
         let _s = hill(rods, grade);
         let mut bodies = Bodies::new();
         let id = car(&mut bodies, [AT[0] - 70, AT[1] + 6 - (70.0 * grade) as i32, AT[2] - 9]);
@@ -750,20 +769,35 @@ mod tests {
         let post = bodies.origin.heard([AT[0] as f32 + 0.5, 0.0, AT[2] as f32 + 0.5]);
         let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
         b.rot = [0.0, (yaw / 2.0).sin(), 0.0, (yaw / 2.0).cos()];
-        b.pos[2] = post[2] + aside;
+        // It goes the way it points, and `aside` of the post.
+        let ahead = turn(b.rot, [1.0, 0.0, 0.0]);
+        let from = (post[0] - b.pos[0]) / ahead[0];
+        b.pos[2] = post[2] - ahead[2] * from + aside;
         b.rouse();
-        b.vel[0] = kmh * KMH;
-        let (mut held, mut deepest) = (0.0f32, 0.0f32);
-        for _ in 0..60 * 3 {
+        (b.vel[0], b.vel[2]) = (ahead[0] * kmh * KMH, ahead[2] * kmh * KMH);
+        let (mut held, mut deepest, mut met) = (0.0f32, 0.0f32, false);
+        for _ in 0..60 * 5 {
             run(&mut bodies, 1.0 / 60.0, id, [0.0; 3]);
+            // (The solver counts from somewhere else once what moves has gone far.)
+            let post = bodies.origin.heard([AT[0] as f32 + 0.5, 0.0, AT[2] as f32 + 0.5]);
             // (one that breaks up on it is no car any more)
-            let Some(car) = bodies.list.iter().find(|b| b.id == id) else { break };
+            let Some(car) = bodies.list.iter_mut().find(|b| b.id == id) else { break };
+            if !met {
+                let hull = car.live.as_ref().and_then(|l| l.hull.as_deref()).unwrap();
+                // (As near as it goes in a frame: at speed it is stopped and off again within one.)
+                let near = 2 + (kmh * KMH / 60.0).ceil() as i32;
+                met = (-12..13).any(|up| (0..=near).any(|k| hull.holds(car, back(car.rot, sub([post[0] - ahead[0] * k as f32, car.pos[1] + up as f32, post[2] - ahead[2] * k as f32], car.pos)))));
+                if !met {
+                    car.rouse();
+                    (car.vel[0], car.vel[2]) = (ahead[0] * kmh * KMH, ahead[2] * kmh * KMH);
+                }
+            }
             // (its nose is metres lower than its middle on a steep street)
             let deep = (-12..13).map(|up| inside(car, [post[0], car.pos[1] + up as f32, post[2]])).fold(0.0, f32::max);
             held += if deep > 0.0 { 1.0 / 60.0 } else { 0.0 };
             deepest = deepest.max(deep);
         }
-        (held, deepest)
+        (held, deepest, met)
     }
 
     /// The pole that stood up out of the bonnet of the car it had stopped: a car's points are some cells apart, and a
@@ -773,11 +807,11 @@ mod tests {
         let mut bad = Vec::new();
         for (name, rods, speeds) in [("lamp", lamp(), [5.0, 8.0, 12.0]), ("wooden pole", pole(WOOD), [10.0, 30.0, 45.0]), ("steel pole", pole(STEEL), [30.0, 60.0, 110.0])] {
             for kmh in speeds {
-                for aside in [-8.0, -5.0, -2.0, 0.0, 1.0, 3.0, 6.0, 9.0] {
+                for aside in [-8.0, -5.0, -2.0, 0.0, 1.0, 3.0, 6.0, 8.0] {
                     for (yaw, grade) in [(0.0, 0.0), (0.4, 0.0), (0.0, 0.12), (0.0, -0.12), (0.0, 0.32), (0.0, -0.32)] {
-                        let (held, deepest) = stuck(&rods, kmh, aside, yaw, grade);
-                        if held > 0.1 {
-                            bad.push(format!("{name} at {kmh}, {aside} aside, turned {yaw}, up {grade}: {held:.2} s in the car, {deepest:.1} cells deep"));
+                        let (held, deepest, met) = stuck(&rods, kmh, aside, yaw, grade);
+                        if held > 0.1 || !met {
+                            bad.push(format!("{name} at {kmh}, {aside} aside, turned {yaw}, up {grade}: {held:.2} s in the car, {deepest:.1} cells deep, came to it: {met}"));
                         }
                     }
                 }
@@ -804,6 +838,30 @@ mod tests {
         bodies.change(vec![Run { x0: AT[0] + 90, x1: AT[0] + 91, y: AT[1], z: AT[2], kind: 0 }]);
         bodies.advance(1.0 / 60.0);
         assert!(bodies.cut_boxes.is_empty() && bodies.given_back.is_empty());
+    }
+
+    /// The lamp that stood on as it had stood, whole and asleep, on the foot it had been cut from: nothing had pushed it.
+    #[test]
+    fn what_is_cut_does_not_go_to_sleep_on_its_end() {
+        let mut bad = Vec::new();
+        for (name, rods) in [("sign", stop()), ("lamp", lamp()), ("wooden pole", pole(WOOD)), ("steel pole", pole(STEEL))] {
+            for grade in [0.0, 0.1, 0.25, -0.15] {
+                let _s = hill(&rods, grade);
+                let mut bodies = Bodies::new();
+                bodies.change((-3..4).flat_map(|z| (-3..4).map(move |x| Run { x0: AT[0] + x, x1: AT[0] + x + 1, y: AT[1] + 12, z: AT[2] + z, kind: 0 })).collect());
+                let mut lies = None;
+                for k in 0..60 * 6 {
+                    bodies.advance(1.0 / 60.0);
+                    let up = bodies.list.iter().find(|b| b.felled.is_some()).map(|b| turn(b.rot, [0.0, 1.0, 0.0])[1]);
+                    lies = lies.or(up.filter(|&up| up < 0.5).map(|_| k as f32 / 60.0));
+                }
+                // (Nor all at once: it is a tall thing that goes over.)
+                if !lies.is_some_and(|t| (0.8..5.0).contains(&t)) {
+                    bad.push(format!("{name}, up {grade}: over at {lies:?} s"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} of 16\n{}", bad.len(), bad.join("\n"));
     }
 
     #[test]

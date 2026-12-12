@@ -90,7 +90,12 @@ try {
         }
         return true
       }
-      const sees = (at, eye) => { for (let k = 0; k <= 0.92; k += 0.015) if (!air(...[0, 1, 2].map((a) => at[a] + eye[a] + (c.to[a] - eye[a]) * k))) return false; return true }
+      // (Near the eye to either side too, or a tree beside it fills half the picture.)
+      const sees = (at, eye) => {
+        const long = Math.hypot(c.to[0] - eye[0], c.to[2] - eye[2]), aside = [-(c.to[2] - eye[2]) / long, 0, (c.to[0] - eye[0]) / long]
+        for (const turned of [0, 0.3, -0.3, 0.6, -0.6]) for (let k = 0; k <= (turned ? 0.6 : 0.92); k += 0.015) if (!air(...[0, 1, 2].map((a) => at[a] + eye[a] + (c.to[a] - eye[a] + aside[a] * turned * long) * k))) return false
+        return true
+      }
       const near = e.furniture?.near(c.at[0] * M, c.at[1] * M, 900)?.filter((t) => t.what === c.what && !t.down && Math.abs(t.x / M - c.at[0]) < 85) ?? []
       near.sort((a, b) => Math.hypot(a.x - c.at[0] * M, a.z - c.at[1] * M) - Math.hypot(b.x - c.at[0] * M, b.z - c.at[1] * M))
       // (A pole that carries a line before one that stands alone: its line has to go down with it.)
@@ -134,6 +139,8 @@ try {
       const top = thing ? [thing.x, thing.y + thing.high - 7, thing.z] : null, lines = () => (top ? e.furniture.lines?.(top, 12).length ?? 0 : 0)
       const lit = () => (thing?.what === 1 ? e.furniture.lit?.(at[0] * M, at[2] * M, 30) ?? 0 : 0)
       const was = { lit: lit(), lines: lines() }
+      const spans = () => { const all = e.furniture?.hung ?? [], out = []; for (let o = 0; o < all.length; o += 8) out.push(all.slice(o, o + 8)); return out }
+      const strung = new Set(spans().map(String))
       const frames = [], log = []
       let clock = 0, last = performance.now()
       const canvas = document.querySelector('body > canvas')
@@ -160,7 +167,20 @@ try {
       })
       globalThis.F = frames
       const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      return { thing, at, foot, go, stood, stands, log, was, before, lit: lit(), unlit: e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)?.unlit ?? false, lines: lines() }
+      // Where a line that hangs otherwise than it did is in a wall: not in leaves (13), nor at the poles themselves. Asked for
+      // half a metre up, for the pavement of a steep street is as high as that two cells on.
+      const walled = [], poles = c.lines && e.furniture.near(foot[0], foot[2], 900).filter((t) => t.what >= 3)
+      if (c.lines) for (const s of spans()) if (!strung.has(String(s))) {
+        const wide = Math.hypot(s[3] - s[0], s[5] - s[2]), n = Math.ceil(wide / 2)
+        for (let k = 0; k <= n; k++) {
+          const on = k / (n || 1), x = s[0] + (s[3] - s[0]) * on, z = s[2] + (s[5] - s[2]) * on
+          const y = s[1] + (s[4] - s[1]) * on - 4 * s[6] * on * (1 - on) + 5
+          // (Two cells from a house's cells is in the trim of its front.)
+          const wall = [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]].map(([a, b]) => e.kind(Math.floor(x + a), Math.floor(y), Math.floor(z + b))).find((of) => of !== 0 && (of & 15) !== 13)
+          if (wall && poles.every((t) => Math.hypot(t.x - x, t.z - z) > 12)) walled.push([...[x, y, z].map(Math.round), wall & 15])
+        }
+      }
+      return { thing, at, foot, go, stood, stands, log, was, before, walled, lit: lit(), unlit: e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)?.unlit ?? false, lines: lines() }
     }, { c, car, keep: Boolean(film) })
     if (got.lost) { check(false, `${c.id}: ${typeof got.lost === 'string' ? got.lost : `none of the ${got.lost} near there has a clear run at it`}`); continue }
     car = true
@@ -174,7 +194,7 @@ try {
       const l = log.filter((l) => l.car > a && l.car < b), mean = (of) => l.reduce((sum, v) => sum + of(v), 0) / l.length, t = mean((v) => v.t), x = mean((v) => v.car)
       return l.length < 3 ? 0 : l.reduce((sum, v) => sum + (v.t - t) * (v.car - x), 0) / l.reduce((sum, v) => sum + (v.t - t) ** 2, 0) / 10 * 3.6
     }
-    const before = pace(-80, -25), after = pace(10, 75)
+    const before = pace(-80, -25), after = pace(10, 75), came = before > c.kmh * 0.1 && after > 0
     console.log(`     ${log.length} frames over ${log.at(-1)?.t} s; met it at ${log[met]?.t ?? '-'} s`)
     check(got.stood, `${c.id}: it stands where the car is sent`)
     check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}${fell >= 0 ? ` (by ${{ 1: 'the car', 2: 'a blow beside it', 4: 'a cut' }[log[fell].how]})` : ''}`)
@@ -182,7 +202,7 @@ try {
       // (The car rolls free, uphill, and loses a fifth between the two by itself: what the thing alone costs it is the core's
       // to say, knock.rs `a_stop_sign_takes_next_to_nothing_of_a_cars_speed`.)
       check(fell >= 0, `${c.id}: it goes as one body`)
-      if (c.keeps) check(after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (${before.toFixed(0)} to ${after.toFixed(0)} km/h, at least ${c.keeps * 100}%)`)
+      if (c.keeps) check(came && after >= before * c.keeps, `${c.id}: the car drives on, with ${before ? Math.round((after / before) * 100) : 0}% of its speed (${came ? '' : 'too few frames to say: '}${before.toFixed(0)} to ${after.toFixed(0)} km/h, at least ${c.keeps * 100}%)`)
       // (Not by how far it drops: a sign may ride off on the bonnet, and a pole come to rest against a house.)
       const lean = Math.max(...log.map((l) => l.lean))
       check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
@@ -200,12 +220,13 @@ try {
     }
     if (c.what === LAMP) check(got.was.lit === 1 && got.lit === 0 && got.unlit, `${c.id}: it lit the street (${got.was.lit}) and lies dark (${got.lit}${got.unlit ? '' : ', its own cells still lit'})`)
     if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
+    if (c.lines && c.falls) check(got.walled.length === 0, `${c.id}: none of its lines lies in a house (${got.walled.length} places of them${got.walled.length ? `, as at ${got.walled[0]}` : ''})`)
     check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
     const bright = log.reduce((b, l, i) => (l.glow > (log[b]?.glow ?? 0) ? i : b), 0)
     check(c.arcs ? log[bright].glow > 0.5 && log.some((l) => l.glow > 0.3 && l.extra > 0) && Math.max(...log.map((l) => l.sparks)) > 60 : log.every((l) => l.glow === 0), `${c.id}: ${c.arcs ? `its wires arc (${log[bright].glow}), throw sparks (${Math.max(...log.map((l) => l.sparks))} at once), and light the street` : 'nothing arcs'}`)
     if (film) {
       mkdirSync(resolve(film), { recursive: true })
-      writeFileSync(join(resolve(film), `${c.id}.json`), JSON.stringify(log))
+      writeFileSync(join(resolve(film), `${c.id}.json`), JSON.stringify({ log, walled: got.walled }))
       const n = await page.evaluate(() => globalThis.F.length)
       for (let i = Math.max(0, met - 2); i < Math.min(n, met + 70); i += i < met + 24 ? 1 : 2) {
         const b64 = await page.evaluate(async (i) => { const b = await globalThis.F[i].convertToBlob({ type: 'image/png' }), u = new Uint8Array(await b.arrayBuffer()); let s = ''; for (let k = 0; k < u.length; k += 32768) s += String.fromCharCode(...u.subarray(k, k + 32768)); return btoa(s) }, i)

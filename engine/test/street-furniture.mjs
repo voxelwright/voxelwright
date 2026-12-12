@@ -462,6 +462,78 @@ test('a line down at both ends lies over the crest between them, not through it'
   assert.ok(out.length < 8 * 80, `${out.length / 8} pieces`)
 })
 
+// The five below: the review and the cold look that followed (#1454).
+/** The places along every line of a list, some cells apart. */
+const along = (out, by = 2) => {
+  const on = []
+  for (let o = 0; o < out.length; o += 8) for (let k = 0, n = Math.max(1, Math.ceil(Math.hypot(out[o + 3] - out[o], out[o + 4] - out[o + 1], out[o + 5] - out[o + 2]) / by)); k <= n; k++) {
+    const t = k / n
+    on.push([out[o] + (out[o + 3] - out[o]) * t, out[o + 1] + (out[o + 4] - out[o + 1]) * t - 4 * out[o + 6] * t * (1 - t), out[o + 2] + (out[o + 5] - out[o + 2]) * t])
+  }
+  return on
+}
+/** A pole that goes over in a second and a half, seen, and what is drawn of its lines at the end; `spans` by the second. */
+const toppled = (spans, { poles = [POLE_AT], at = [0], lasts = 6, kind = () => 0, live = true } = {}) => {
+  const f = createFurniture(), bodies = poles.map((p) => bodyAt(p))
+  f.hear('0_0', words(...poles.map((p) => [POLE, p, 96])))
+  let out = [], flashes = 0
+  for (let k = 0; k < lasts * 60; k++) {
+    const t = k / 60
+    poles.forEach((p, i) => {
+      if (k === Math.round(at[i] * 60)) f.felled(felled(POLE, p, 7 + i), bodies[i], live)
+      // (Who comes late finds it lying.)
+      const a = ((i ? -1 : 1) * (live ? Math.min(90, 60 * Math.max(0, t - at[i]) ** 2) : 90) * Math.PI) / 180
+      if (t >= at[i]) bodies[i].rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
+    })
+    const seen = new Set(f.pops)
+    f.step(1 / 60, [1000, 120, 2000], kind, () => true, (x, z) => { assert.ok(Number.isFinite(x) && Number.isFinite(z), 'the ground is asked for nowhere'); return 101 }, null)
+    flashes += f.pops.filter((q) => !seen.has(q) && q.size > 0.5).length
+    out = f.slack(spans(t))
+  }
+  return { f, out, flashes }
+}
+
+test('a short line whose two poles are down hangs from neither', () => {
+  const span = [1200, 190, 2000, 1260, 190, 2000, 2, 0.2], poles = [POLE_AT, [1260, 100, 2000]]
+  const highest = (out) => Math.max(...along(out).map((p) => p[1]))
+  // Both before anyone came, one after the other, and the other way round.
+  assert.ok(highest(lain(span, { poles }).out) < 125, `one that lay there hangs ${(highest(lain(span, { poles }).out) - 101).toFixed(0)} cells up`)
+  for (const at of [[0, 2.5], [2.5, 0]]) {
+    const { out } = toppled(() => span, { poles, at, lasts: 8 })
+    assert.ok(highest(out) < 125, `a piece hangs ${(highest(out) - 101).toFixed(0)} cells over the road, ${at} s`)
+  }
+})
+
+test('a line that is not strung for a moment lies where it would have, and arcs no more for it', () => {
+  const whole = toppled(() => SPAN)
+  const cut = toppled((t) => (t > 2.88 && t < 2.92 ? [] : SPAN))
+  assert.equal(cut.flashes, whole.flashes, 'it arcs anew')
+  assert.equal(cut.out.length, whole.out.length)
+  assert.ok(whole.out.every((v, k) => Math.abs(v - cut.out[k]) < 1e-6), 'it lies elsewhere')
+  // Nor does its neighbour's tile, which makes its far end another, start it over.
+  const other = [...SPAN.slice(0, 3), 1500, 188, 2006, ...SPAN.slice(6)], moved = toppled((t) => (t > 2.9 ? other : SPAN))
+  assert.equal(moved.flashes, whole.flashes, 'it arcs anew with another far end')
+})
+
+test('who comes later finds a line where those who saw it fall have it', () => {
+  const saw = toppled(() => SPAN).out, late = toppled(() => SPAN, { live: false }).out
+  // (but for the end that stays on the arm, the last)
+  const off = Math.max(...saw.slice(0, -8).map((v, k) => Math.abs(v - late[k])))
+  assert.ok(off < 1, `it lies ${off.toFixed(1)} cells from there`)
+})
+
+test('a line comes down beside a house and not through it', () => {
+  // The film of December 12: the line on the side of the houses lay through the front of one.
+  for (const side of [1, -1]) for (const far of [0, 6]) for (const front of [14, 8]) {
+    const house = (x, y, z) => (x > 1230 && x < 1440 && (z - 2000) * side > front && y < 190 ? 8 : 0), spans = [-11, 0, 11].flatMap((aside) => [1200, 190, 2000 + aside * 0.6, 1500, 190, 2000 + side * far + aside * 0.6, 8, 0.2])
+    for (const live of [true, false]) {
+      const { out } = toppled(() => spans, { kind: house, live }), within = along(out).filter(([x, y, z]) => house(x, y, z + side * 3))
+      assert.equal(within.length, 0, `${within.length} places of it are in the front of the house, as at ${within[0]?.map(Math.round)} (side ${side}, far ${far}, front ${front}, ${live ? 'seen' : 'late'})`)
+      assert.ok(Math.max(...along(out.slice(24)).map((p) => p[1])) < 125, 'it does not come down')
+    }
+  }
+})
+
 test('what a car pushes out of itself it does not push under the street', () => {
   const f = createFurniture(), p = bodyAt(LAMP_AT), flat = [0, 0, 0, 1], slope = (x) => 101 + Math.max(0, x - 1000) * 0.3
   f.hear('0_0', words([STOP, LAMP_AT, 27]))
@@ -517,6 +589,26 @@ test('between two crossarms the line is three, each from insulator to insulator,
   }
   const side = (s, end) => s[end + 2]
   for (const a of three) for (const b of three) if (a !== b) assert.ok((side(a, 0) - side(b, 0)) * (side(a, 3) - side(b, 3)) > 0, 'two lines cross')
+})
+
+test('a pole the bake moved off the road has the line that ran past it', () => {
+  // Release 97b6418b: a quarter of the poles stand 1 to 8 m from the joint of their line, on ground a little higher, and had bare arms.
+  const moved = ROW.map(([x, y, z, high], k) => [x, y + (k === 1 ? 3 : 0), z + [0, 32, -20, 0][k], high]), f = createFurniture()
+  f.hear('0_0', words(...moved.map(([x, y, z, high]) => [POLE, [x, y, z], high, [0, 1]])))
+  const spans = [], all = tieWires([...row(), ...trolley], moved.flat(), f.poles(4450, 2000, 900))
+  for (let o = 0; o < all.length; o += 8) spans.push(all.slice(o, o + 8))
+  assert.deepEqual(spans.filter((s) => s[2] === 1950).flat(), trolley, 'a line no pole carries moved')
+  const out = spans.filter((s) => s[2] !== 1950).flat()
+  assert.equal(out.length, 3 * 3 * 8, 'three lines between each two of the four')
+  const arm = moved.map(([x, y, z, high]) => [x, y + 1 + insulator(high, 0)[1], z])
+  for (const at of arm) {
+    const ends = []
+    for (let o = 0; o < out.length; o += 8) for (const e of [o, o + 3]) if (Math.hypot(out[e] - at[0], out[e + 1] - at[1], out[e + 2] - at[2]) < 13) ends.push(e)
+    assert.ok(ends.length === 3 || ends.length === 6, `${ends.length} lines at the pole at ${at}`)
+  }
+  // One with no line within reach stays bare, and takes nobody's.
+  const far = tieWires(row(), [...ROW.flat(), 4150, 100, 2095, 96], ROW.map((m) => poleAt(m)).concat(poleAt([4150, 100, 2095, 96])))
+  assert.deepEqual(far, tieWires(row(), ROW.flat(), ROW.map((m) => poleAt(m))))
 })
 
 test('every piece still meets the next where they are not one span', () => {

@@ -148,10 +148,10 @@ const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 const unit = (a: V3): V3 => { const l = Math.hypot(a[0], a[1], a[2]); return l > 1e-9 ? scale(a, 1 / l) : [0, 1, 0] }
 
-/** Hot-dip galvanised steel, weathered dull; the aluminium of a sign's back; the LED head's grey paint. */
+/** Hot-dip galvanised steel, weathered dull; the aluminium of a sign's back, dull from the mill (smoother, all of one flashed white in the sun as it fell); the LED head's grey paint. */
 const ZINC: Stuff = { colour: [0.36, 0.375, 0.385], rough: 0.52, metal: 0.55 }
 const DULL: Stuff = { colour: [0.25, 0.26, 0.265], rough: 0.62, metal: 0.45 }
-const ALUMINIUM: Stuff = { colour: [0.52, 0.53, 0.54], rough: 0.42, metal: 0.7 }
+const ALUMINIUM: Stuff = { colour: [0.52, 0.53, 0.54], rough: 0.6, metal: 0.45 }
 const HEAD: Stuff = { colour: [0.3, 0.315, 0.33], rough: 0.45, metal: 0.2 }
 const CONCRETE: Stuff = { colour: [0.36, 0.35, 0.33], rough: 0.95 }
 const BLACK: Stuff = { colour: [0.02, 0.02, 0.022], rough: 0.6 }
