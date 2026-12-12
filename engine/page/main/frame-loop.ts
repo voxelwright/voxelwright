@@ -8,7 +8,7 @@ import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import { ROAD_WORDS } from '../road-surface.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
-import { releaseBuffer } from '../wasm.ts'
+import { releaseBuffer, wasmView } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Far } from '../far.ts'
@@ -1004,7 +1004,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         if (epoch !== roadEpoch || core.memory !== roadMemory || Math.abs(v.eye[0] - roadX) > 100 || Math.abs(v.eye[2] - roadZ) > 100) {
           roadX = Math.floor(v.eye[0]); roadZ = Math.floor(v.eye[2]); roadEpoch = epoch; roadMemory = core.memory
           const ptr = core.bay_road_field(roadX, roadZ)
-          march.roadField(new Float32Array(core.memory.buffer, ptr, ROAD_WORDS))
+          march.roadField(wasmView(Float32Array, core.memory, ptr, ROAD_WORDS))
         }
       }
       for (const level of world.moved) march.sun.age(level)
