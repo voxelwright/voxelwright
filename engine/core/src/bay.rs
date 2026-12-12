@@ -8184,9 +8184,16 @@ enum TreeWhat {
     Palm(PalmColumn),
 }
 
+/// After clipping, a stem can outlast the upper crown. Keep the remaining
+/// leaf interval separate from the highest occupied cell.
+#[inline]
+fn crown_top(leaf_top: i32, trunk: Option<[i32; 2]>) -> i32 {
+    trunk.map_or(leaf_top, |[_, end]| leaf_top.max(end))
+}
+
 impl TreeWhat {
     fn top(self) -> i32 {
-        match self { Self::Crown { top, .. } => top, Self::Palm(p) => p.top }
+        match self { Self::Crown { top, trunk, .. } => crown_top(top, trunk), Self::Palm(p) => p.top }
     }
 
     // The same bridge clearance applies to trees beside a bay and in open space.
@@ -8605,7 +8612,8 @@ pub fn kind_single(x: i32, y: i32, z: i32) -> Kind {
                 What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
                 What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
                 What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
-                What::Crown { top, .. } | What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
             };
             let air_above = col_top.max(max_fix);
             SOLID_CACHE.with_borrow_mut(|cache| {
@@ -8757,7 +8765,8 @@ pub fn under(x: i32, y: i32, z: i32, depth: i32) -> i32 {
                 let col_top = match c.what {
                     What::By(_, _, roof, _, Some(t)) => t.top().max(roof + 4).max(c.g + c.kerb),
                     What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (roof + 4).max(c.g + c.kerb),
-                    What::Crown { top, .. } | What::Palm(PalmColumn { top, .. }) => top.max(c.g + c.kerb),
+                    What::Crown { top, trunk, .. } => crown_top(top, trunk).max(c.g + c.kerb),
+                    What::Palm(PalmColumn { top, .. }) => top.max(c.g + c.kerb),
                     What::Open => unreachable!(),
                 };
                 let air_above = col_top.max(max_fix);
@@ -10964,7 +10973,7 @@ pub fn street_probe(x: i32, z: i32) -> [i32; 8] {
             What::Open => (0, c.g, 0),
             What::In(_, _, roof, ..) => (1, *roof, 0),
             What::By(_, _, roof, ..) => (2, *roof, 0),
-            What::Crown { top, trunk, .. } => (3, *top, trunk.is_some_and(|[a, _]| a <= c.g) as i32),
+            What::Crown { top, trunk, .. } => (3, crown_top(*top, *trunk), trunk.is_some_and(|[a, _]| a <= c.g) as i32),
             What::Palm(palm) => (4, palm.top, (palm.trunk_hi >= palm.trunk_lo) as i32),
             What::Mass(roof, ..) => (5, *roof, 0),
         };
@@ -11862,7 +11871,8 @@ pub fn make_base(s: &mut Scratch) {
                             OwnedWhat::Open => if size == 1 { oc.g + oc.kerb } else { oc.g },
                             OwnedWhat::In(_, _, _, roof, ..) | OwnedWhat::Mass(roof, _, _) => roof.max(oc.g),
                             OwnedWhat::By(_, _, _, roof, _, tree) => tree.map_or(roof + 3, |t| t.top().max(roof + 3)).max(oc.g + oc.kerb),
-                            OwnedWhat::Crown { top, .. } | OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
+                            OwnedWhat::Crown { top, trunk, .. } => crown_top(top, trunk).max(oc.g + oc.kerb),
+                            OwnedWhat::Palm(PalmColumn { top, .. }) => top.max(oc.g + oc.kerb),
                         };
                         if !oc.bridges.is_empty() {
                             max_mid = max_mid.max(oc.bridges.max_y(oc.g));
@@ -16264,6 +16274,22 @@ mod tests {
         let tree = vegetation::crown(tr, 100, 162, 162, 100, 220, false, 1, 0).unwrap();
         assert!(matches!(tree.clipped(&bridges, 100),
             Some(TreeWhat::Crown { top: 166, trunk: Some([100, 166]), foot, .. }) if foot > 166));
+
+        // At the meeting point the short tree supplies the remaining leaves,
+        // but the taller tree's stem reaches the bridge clearance.
+        let short = [162, 162, 140, 1 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+        let tall = [166, 162, 220, 3 | (58 << 8) | TRUNK_SPECIES_KNOWN | (4 << 19)];
+        let packs = [read(&palm_test_pack(&[short, tall], 0)).unwrap()];
+        let p = &packs[0];
+        let (class, tint) = p.surface(164, 162);
+        let clipped = p.tree_what(&[None, None], 164, 162, 100, 1, class, tint)
+            .and_then(|tree| tree.clipped(&bridges, 100)).unwrap();
+        let col = column(&packs, 164, 162, 1);
+        let at = |y| material(tree_cell(&clipped, &col, 164, 162, y, 1));
+        assert!(matches!(clipped, TreeWhat::Crown { foot, top, .. } if foot <= top && top <= 140));
+        assert_eq!(at(166), WOOD);
+        assert_eq!(at(167), 0);
+        assert_eq!(clipped.top(), 166);
     }
 
     #[test]
