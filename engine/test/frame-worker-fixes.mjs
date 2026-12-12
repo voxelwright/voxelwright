@@ -1041,6 +1041,47 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
     placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
 })
 
+await check('D16: a core swap keeps fitted walls hidden until the old sectors leave the GPU', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world, workers, writes }) => {
+    const eye = [0, 0, 0], worker = workers[0]
+    const answer = ask => {
+      const sizes = new Uint32Array(ask.y1 - ask.y0 + 1)
+      sizes[0] = 1
+      worker.onmessage({ data: { ...ask, sizes, words: Uint32Array.of(7), ms: 1, refused: 0 } })
+    }
+    world.update(eye)
+    const original = worker.sent.filter(m => m.level === 0)
+    assert.equal(original.length, 2)
+    original.forEach(answer)
+    world.flush()
+    world.coreReverted = true
+    world.recore('/replacement.wasm')
+    assert.equal(world.coreReverted, false)
+    assert.ok(world.corePending, 'dispatching the replacement still leaves the old sectors visible')
+    world.update(eye)
+    const replacement = worker.sent.filter(m => m.level === 0).slice(2)
+    assert.equal(replacement.length, 2)
+    answer(replacement[0])
+    world.flush()
+    assert.ok(world.corePending, 'only one column has reached the GPU')
+    // An edit to the new column must not prolong the wait for the old one.
+    const { sx, y0, sz } = replacement[0]
+    const x = sx * 64, y = y0 * 64, z = sz * 64
+    world.edit({ words: Int32Array.of(0, x+1, y+1, z+1, 2, 8), box: [x, y, z, x+64, y+64, z+64] })
+    writes.length = 0
+    answer(replacement[1])
+    assert.ok(world.corePending, 'the last answer is still on the CPU')
+    world.flush()
+    assert.ok(writes.some(w => w.buf === 'boxes'))
+    assert.ok(world.stats.stale > 0)
+    assert.equal(world.corePending, false, 'both replacement columns have reached the GPU')
+    world.recore('/another.wasm')
+    assert.ok(world.corePending)
+    world.update([4096, 0, 4096])
+    assert.equal(world.corePending, false, 'moving past the old sectors releases solid and empty slots')
+  })
+})
+
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.
 
 // ── D18: World backs off deterministic { failed } columns with a cap while neighbors stream ───

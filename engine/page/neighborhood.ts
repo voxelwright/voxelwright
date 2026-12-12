@@ -120,7 +120,7 @@ export interface NeighborhoodLand {
 
 export interface NeighborhoodOptions {
   march?: Marcher
-  world?: { readonly coreReverted: boolean }
+  world?: { readonly coreReverted: boolean; readonly corePending: boolean }
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
@@ -1156,7 +1156,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     // exact same packs and edits. Memory identity survives memory.grow.
     // Sector workers can revert to their original build after repeated
     // failures. Drop fitted geometry until they share the page's build again.
-    const streetMemory = STYLE_C && !o.world?.coreReverted ? o.land.memory : undefined
+    const streetMemory = STYLE_C && !o.world?.coreReverted && !o.world?.corePending ? o.land.memory : undefined
     const replaced = streetMemory !== lastStreetMemory
     if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
     lastShockCount = o.shocks.length
@@ -1296,8 +1296,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     signCandidates.sort((a, b) => a.prio - b.prio)
     activeSignSpecs = signCandidates.slice(0, SIGN_MAX).map((c) => c.spec)
-    const panels = streetMemory ? shopJoinery(o.land, eyeXM * M, eyeZM * M, activeSignSpecs,
-      fittedDoors(nearShops.map(({ s }) => s)), o.keepClear) : undefined
+    // Retained signs still need the eye's local origin while the walls reload.
+    const panels = STYLE_C ? shopJoinery(streetMemory ? o.land : undefined, eyeXM * M, eyeZM * M, activeSignSpecs,
+      streetMemory ? fittedDoors(nearShops.map(({ s }) => s)) : [], o.keepClear) : undefined
     signsPass.sync(activeSignSpecs, panels)
     lastStreetRevision = revision
     lastStreetMemory = streetMemory

@@ -373,7 +373,7 @@ try {
         redInFog.push((await sample(15)).rgb[0])
       }
       let reads = 0
-      const world = { coreReverted: false }
+      const world = { coreReverted: false, corePending: false }
       const land = { memory: new WebAssembly.Memory({ initial: 1 }), bay_street_revision: () => 1n,
         bay_street_face_count: () => 1, bay_street_faces_local() {
           reads++
@@ -396,11 +396,55 @@ try {
       hood.frame({ eye })
       const reverted = visible()
       world.coreReverted = false
+      world.corePending = true
+      land.memory = new WebAssembly.Memory({ initial: 1 })
+      hood.frame({ eye })
+      const waiting = visible()
+      world.corePending = false
       hood.frame({ eye })
       const restored = visible()
+
+      // Keep a real fascia while the fitted panels are suppressed. Inspect
+      // the floats sent to WebGPU on opposite sides of an absolute f32 step.
+      const shop = { n: 'Bay', c: 'books', x: 66401, z: 52000, nx: 0, nz: -1, w: 6, h: 8, p: 'none', bl: 0 }
+      const retained = await createNeighborhood({ device, format: 'rgba8unorm', world, shocks: [], hour: () => 12,
+        land: { memory: land.memory, ground_at: () => 1, top_at: () => 7, world_kind: () => 9 },
+        loadPayload: async () => ({ shops: [shop], plazas: [] }) })
+      const { signPainter } = await import('/page/sign-paint.ts')
+      const painter = signPainter(), paint = painter.paint, write = device.queue.writeBuffer
+      let signX, cameraX
+      const separation = x => {
+        retained.prepareSigns({ size }, { eye: [x,0,520000], forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
+        return signX - cameraX
+      }
+      let fallbackMotion, fallbackOffset
+      try {
+        painter.paint = async ({ w, h }) => {
+          const canvas = new OffscreenCanvas(w, h)
+          canvas.getContext('2d').fillRect(0, 0, w, h)
+          return canvas.transferToImageBitmap()
+        }
+        device.queue.writeBuffer = function (buffer, offset, data, ...args) {
+          if (buffer.usage & GPUBufferUsage.VERTEX) signX = data[0]
+          if (buffer.usage & GPUBufferUsage.UNIFORM) cameraX = data[0]
+          write.call(this, buffer, offset, data, ...args)
+        }
+        retained.frame({ eye })
+        await Promise.resolve()
+        retained.frame({ eye })
+        await Promise.resolve()
+        separation(664000.03)
+        world.coreReverted = true
+        retained.frame({ eye })
+        fallbackOffset = separation(664000.03)
+        fallbackMotion = fallbackOffset - separation(664000.04)
+      } finally {
+        device.queue.writeBuffer = write
+        painter.paint = paint
+      }
       return { trim, back, room, side, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
-        fitted, reverted, restored, error: (await device.popErrorScope())?.message }
+        fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
       device.destroy()
     }
@@ -408,7 +452,9 @@ try {
   const { trim, back, room, side, lit, fog } = street
   check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
   check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
-  check(street.fitted && !street.reverted && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until a matching reload')
+  check(street.fitted && !street.reverted && !street.waiting && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until matching sectors are visible')
+  check(Math.abs(street.fallbackOffset - 9.97) < 1e-6 && Math.abs(street.fallbackMotion - 0.01) < 1e-6,
+    `A retained sign moves by 0.01 cells during fallback (got ${street.fallbackMotion})`)
   check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'Only parallax glass rejects history with half-float (2, 2)')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)

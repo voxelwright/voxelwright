@@ -21,11 +21,11 @@ export interface StreetPanels {
 }
 
 export function shopJoinery(
-  land: NeighborhoodLand, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
+  land: NeighborhoodLand | undefined, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean,
 ): StreetPanels {
   const originX = Math.trunc(eyeX), originZ = Math.trunc(eyeZ)
-  if (!land.bay_street_faces_local || !land.bay_street_face_count || !land.memory) return { originX, originZ, data: new Float32Array() }
+  if (!land?.bay_street_faces_local || !land.bay_street_face_count || !land.memory) return { originX, originZ, data: new Float32Array() }
   const ptr = land.bay_street_faces_local(originX, originZ)
   // world_kind can grow Wasm memory, invalidating a borrowed typed array.
   const runs = new Float32Array(land.memory.buffer, ptr >>> 0, land.bay_street_face_count() * RUN_FLOATS).slice()

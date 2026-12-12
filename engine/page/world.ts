@@ -212,6 +212,8 @@ class Level {
   /** The box's low corner, in this level's sectors. */
   origin: [number, number, number] = [NaN, NaN, NaN]
   state: Uint8Array
+  /** Only during a live core swap. Each set bit marks a resident slot from the previous build. */
+  previousCore: Uint8Array | null = null
   /** Which sector each slot holds: three numbers a slot. */
   key: Int32Array
   /** Where each slot's tree is in the pool and how long, or -1. */
@@ -286,6 +288,7 @@ class Level {
   /** Sets what the shader reads for a slot, and how high its contents reach in it. */
   show(slot: number, word: number, high: number) {
     const gx = this.gx, gz = this.gz, slots = this.slots
+    if (this.previousCore) this.previousCore[slot] = 0
     this.top[slot] = word
     this.high[slot] = high
     let wx: number, wz: number, wy: number
@@ -746,6 +749,11 @@ export class World {
   private coreFails = 0
   /** True once a hot-swapped `recore()` URL was dropped after repeated maker failures (#391). */
   coreReverted = false
+  /** A replacement was requested, but the GPU still has sectors made by an older build. */
+  get corePending(): boolean {
+    for (const level of this.levels) if (level.previousCore) return true
+    return false
+  }
   /** Optional trace hook called when a hot-swapped core URL is reverted to stock `core.wasm` (#391). */
   onCoreReverted?: (info: { url: string; failures: number; message: string }) => void
   /** Columns held off after `answer.lacking` on a finer box; woken immediately when their Bay tile arrives (`wakeLacking`). */
@@ -901,6 +909,9 @@ export class World {
     for (const w of this.workers) w.worker.postMessage(msg)
     for (const level of this.levels) {
       let changed = false
+      // Later edits also make sectors stale. Wait only for the slots inherited
+      // from the old core, including any already being remade when it changed.
+      level.previousCore = level.state.map(state => state >= READY ? 1 : 0)
       for (let slot = 0; slot < level.state.length; slot++) {
         if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
         else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
@@ -1422,7 +1433,7 @@ export class World {
     level.size[slot] = 0
     level.state[slot] = MISSING
     level.statsDirty = true
-    if (level.top[slot]) level.show(slot, 0, 0)
+    if (level.top[slot] || level.previousCore?.[slot]) level.show(slot, 0, 0)
   }
 
   /** Moves the boxes to be round `eye` (in the finest cells), asks for what is missing, and writes what changed to the GPU. */
@@ -2325,6 +2336,9 @@ export class World {
         const w = level.whole, g = level.grid
         level.isWhole = w.high[0] - w.low[0] === g[0] && w.high[1] - w.low[1] === g[1] && w.high[2] - w.low[2] === g[2]
       }
+      // Clearing the last slot on the CPU is too early. The page may draw
+      // between the worker reply and this upload of the box's top pointers.
+      if (level.previousCore && !level.previousCore.includes(1)) level.previousCore = null
       if (level.statsDirty) {
         level.statsDirty = false
         let r = 0, wa = 0, fl = 0, st = 0, words = 0
