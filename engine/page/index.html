@@ -32,7 +32,7 @@
   #aim .reload-ring { display: none; position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; margin: -18px; pointer-events: none; color: var(--vx-hw-amber, #ffbe66); transform: rotate(-90deg); filter: drop-shadow(0 0 1.5px rgba(6, 10, 14, 0.95)); }
   html.shooter-hud.aim-reloading:not(.riding):not(.workbench) body:not(.wand) #aim .reload-ring { display: block; }
   html.unarmed #aim { visibility: hidden; }
-  html.scoped #aim, html.ads-optic #aim { visibility: hidden !important; }
+  html.scoped #aim { visibility: hidden !important; }
   /* Keep the image and etching sharp on axis. Only the edge and the world outside
      the eyepiece go out of focus. All radii follow the short side, including in portrait. */
   [data-panel="awp-scope"] {
@@ -62,9 +62,6 @@
     font: 600 clamp(11px, 1.6vmin, 18px)/1 var(--vx-mono, ui-monospace, monospace);
     letter-spacing: 0.06em; text-shadow: 0 1px 2px black, 0 0 2px black, 0 0 4px black;
   }
-  [data-panel="optic-scope"] { position: fixed; inset: 0; pointer-events: none; z-index: 4; display: none; }
-  html.ads-optic:not(.scoped):not(.drawer):not(.choosing):not(.riding):not(.first):not(.workbench):not(.map-open):not(.phone-open):not(:has(#ask.open)) [data-panel="optic-scope"] { display: block; }
-  [data-panel="optic-scope"] svg { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   [data-panel="hitmarker"] { position: fixed; left: 50%; top: 50%; width: 28px; height: 28px; margin: -14px; pointer-events: none; z-index: 5; opacity: 0; transform: scale(0.92); transition: opacity 0.14s ease-out, transform 0.14s ease-out; }
   [data-panel="hitmarker"].on { opacity: 1; transform: scale(1); transition: none; }
   [data-panel="hitmarker"][data-kind="headshot"].on { transform: scale(1.16); }
