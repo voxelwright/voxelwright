@@ -53,6 +53,7 @@ import { save } from '../save.ts'
 import { setSunSide } from '../sun.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
+import { furniture } from '../street-furniture.ts'
 import { SIDE, World } from '../world.ts'
 import { FINE, M, type Core } from './types.ts'
 
@@ -679,6 +680,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
     podium: podiumActive,
   })
+  world.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
   // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
   const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")

@@ -41,6 +41,7 @@ import type { SocialCandidate } from '../social.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
+import { furniture } from '../street-furniture.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
 import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
@@ -509,6 +510,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const change = (edit: Edit, farToo = true): void => {
     if (!adopted) world.edit(edit)
     trackLampEdit(edit)
+    furniture.changed()
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
@@ -658,9 +660,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
             piece.pos = [w.toPos[0], w.toPos[1], w.toPos[2]]; piece.rot = [q[0], q[1], q[2], q[3]]
           }
           dropMovingPiece(was)
+          furniture.gone(born.id)
         } else { fell.pieces++; fell.cells += born.cells }
         moving.set(born.id, piece)
       }
+      // A street lamp, sign or pole that came down is drawn as itself and not as its cells (#1450).
+      for (const f of told.felled) furniture.felled(f, moving.get(f.id), !far || far.live)
       if (lapBorn) streamHeld(HELD['mover born'], performance.now() - lapBorn)
       // How much a cut cut, for how hard it lands (cleave.ts `stats.much`), and whoever waits for it (`engine.cut`): all
       // it freed, though a wide building or a tower comes loose over later answers.
@@ -669,7 +674,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (told.poses.length) ragdolls.ingestPoses(told.poses)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
-      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id) }
+      for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id) }
       // Something went up of itself: the cells it emptied came as edits, and this is its fire, smoke and shock.
       if (!far || far.live) {
         const pillars = getPillars()
@@ -775,6 +780,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       for (const { id } of told.gone) {
         const piece = moving.get(id)
         if (!piece) continue
+        furniture.gone(id)
         moving.delete(id)
         lying.push({ piece, shown: 0 })
         // Dust of what it is made of, where it came to rest.

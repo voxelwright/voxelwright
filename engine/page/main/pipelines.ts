@@ -1,7 +1,8 @@
 // Critical Frame-1 GPU pipeline creation, lazy secondary pass loaders, staggered warmup, and deferred sound (#83, #708, #840).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import { behind } from './behind-loader.ts'
-import { BUDGET, CATENARY_WIRES_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
+import { BUDGET, CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON, place, type Source } from '../bay.ts'
+import { furniture, furnitureView, setFurnitureView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
@@ -495,6 +496,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let planetOpening: Promise<void> | null = null
   let skyEggsOpening: Promise<void> | null = null
   let catenaryOpening: Promise<void> | null = null
+  let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
   let clusterOpening: Promise<void> | null = null
   let taaOpening: Promise<void> | null = null
@@ -586,6 +588,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { console.warn('eggSky lazy init failed:', e) },
       )
       .finally(() => { skyEggsOpening = null }))
+  }
+
+  /** The street's lamps, signs and poles in their true shapes (#1450): the makers leave their cells out, so this opens with the world. */
+  const ensureFurniture = (): Promise<void> => {
+    if (!BAY_ON || !FURNITURE_ON || furnitureView()) return Promise.resolve()
+    return (furnitureOpening ??= import('../street-furniture-view.ts')
+      .then(({ createFurnitureView }) => createFurnitureView(device, gpu.sceneFormat, furniture, { phone }))
+      .then(setFurnitureView, (e: unknown) => { console.error('street furniture failed to open:', e) })
+      .finally(() => { furnitureOpening = null }))
   }
 
   const ensureCatenaryWires = (): Promise<void> => {
@@ -924,6 +935,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     if (ctrl.water?.warm) slices.push(() => ctrl.water?.warm?.())
     if (ctrl.marine?.warm) slices.push(() => ctrl.marine?.warm?.())
     if (ctrl.staff?.warm) slices.push(() => ctrl.staff?.warm?.())
+    if (BAY_ON && FURNITURE_ON && !furnitureView()) slices.unshift(() => ensureFurniture())
     if (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires) {
       slices.push(() => (BAY_ON && CATENARY_WIRES_ON && !ctrl.catenaryWires ? ensureCatenaryWires() : undefined))
     }

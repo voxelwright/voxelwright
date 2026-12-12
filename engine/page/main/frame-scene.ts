@@ -16,6 +16,7 @@ import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
 import { hasHeroEngineBay, type HeroPosed } from '../hero-vehicle.ts'
 import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
+import { furnitureView } from '../street-furniture.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
   COUNT,
@@ -1051,6 +1052,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
         const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        if (!indoors && !podiumActive && !off.has('furniture') && !off.has('furnitureShadows')) furnitureView()?.castShadows(dynShadows, v.eye)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)

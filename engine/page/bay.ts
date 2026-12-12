@@ -19,6 +19,8 @@ import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 /** Analytic overhead catenary wires (#836): enabled by default; `?catenary=0` restores legacy voxel wire rods for A/B. */
 export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
+/** Street lamps, stop signs and poles in their true shapes (#1450, street-furniture.ts): `?furniture=0` leaves them cells. */
+export const FURNITURE_ON = query.get('furniture') !== '0'
 
 /**
  * What a world the page server keeps says of its ground (#526, serve.mjs `--release`): the release it holds (its
@@ -1820,6 +1822,8 @@ const wasmReady = new Promise<WebAssembly.Module | null>((r) => (wasmCame = r))
 let wasmResolved = false, initialBuild = 'stock', openGeneration = 0
 const deliverWasm = (m: WebAssembly.Module | null) => { if (!wasmResolved) { wasmResolved = true; wasmCame(m) } }
 let toldLevels: Level[] = LEVELS, toldKeep = HOLD.keep
+/** The sizes of tile this world is cut in, the finest first. */
+export const levels = (): readonly Level[] => toldLevels
 let toldHeroes: Landmark[] | undefined, toldSquares: TileBuffer | null | undefined, toldKerbs: TileBuffer | null | undefined, toldBridges: TileBuffer | null | undefined
 const waiting = new Map<number, (s: Said) => void>()
 let asks = 0

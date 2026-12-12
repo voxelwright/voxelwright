@@ -8,7 +8,7 @@ import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
-import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
@@ -48,6 +48,7 @@ import { createFrameClock, stepFrameClock, type FrameClock } from '../steer.ts'
 import { streamProbe } from '../stream-probe.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { Street } from '../street.ts'
+import { furniture, type Crackle } from '../street-furniture.ts'
 import type { TaaInput, TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -266,6 +267,8 @@ export interface FrameLoopDeps {
   readonly getRewind: () => Rewind | null
   readonly getSmoke: () => Puffs | null
   readonly getDebris: () => Crumbs | null
+  /** The core as it is now: what holds the ground (bay.ts `holds`). */
+  readonly getInner: () => object
   readonly getRoadTracks: () => Tracks | null
   readonly getCarWheels: () => Wheels | null
   readonly getStaff: () => Wand | null
@@ -560,6 +563,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     right: readonly [number, number, number]
     tanHalfX: number
   } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const kindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
+  const heldAt = (x: number, z: number) => holds(deps.getInner(), x, z, x + 1, z + 1, 1)
+  const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
   const clockWordsScratch = new BigUint64Array(18)
   const canvasSizeScratch: [number, number] = [1, 1]
@@ -995,6 +1001,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const carWheelsRef = getCarWheels()
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
+        if (bayOn && FURNITURE_ON) furniture.step(dt * worldRate, v.eye, kindAt, heldAt, getDebris(), crackle)
         ph?.gathering.step(dt * worldRate)
         smokeRef?.step(dt * worldRate)
         if (rewind && smokeRef) smokeRef.setClock(rewind.clock)

@@ -31,6 +31,7 @@ import type { Heavens } from '../almanac.ts'
 import type { footing as footingFn } from '../arrival.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import type { GT_COUPE } from '../car-sculpt.ts'
+import { furniture, furnitureView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -1288,6 +1289,15 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       get shadowActive() { return getLastCatenaryShadowActive() },
       get count() { return getCatenaryWires()?.count ?? 0 },
       stats: () => getCatenaryWires()?.stats() ?? null,
+    },
+    /** The street's lamps, stop signs and poles (#1450): how many are known, which have fallen and lie as what body, how bright they arc, and what is drawn. */
+    furniture: {
+      get known() { return [...furniture.things].length },
+      near: (x: number, z: number, within: number) => [...furniture.things].filter((t) => Math.hypot(t.x - x, t.z - z) < within),
+      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f) })) },
+      get arcing() { return furniture.arcing },
+      get glow() { return furniture.glow },
+      get drawn() { const view = furnitureView(); return view ? { ...view.stats } : null },
     },
   }))
 

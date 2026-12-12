@@ -1,6 +1,7 @@
 // Per-frame overlay, hero/street mesh, Studio Podium planar reflection, shared TBDR overlay pass,
 // 3D froxel volumetric fog, and plugin draw orchestration extracted from `engine/page/main.ts` (#165, #584, #630).
 import { huskStreet } from '../husk-car.ts'
+import { furnitureView } from '../street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
 import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
 import type { CarPlay } from '../carplay.ts'
@@ -22,6 +23,7 @@ import type {
 } from '../hero-mesh.ts'
 import { DOOR_BITS, type HeroPosed } from '../hero-vehicle.ts'
 import type { InteriorSystem } from '../interiors.ts'
+import { streetLampTint } from '../lights.ts'
 import { MIRRORS, MOON_DIRECT_SHARE, SHADOWS, type Marcher, type OverlayTemporal, type View } from '../march.ts'
 import type { Neighborhood } from '../neighborhood.ts'
 import type { SourceDisplayInput, SourceDisplayPass } from '../oracle-glb.ts'
@@ -1299,6 +1301,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const drawTubes = !indoors && march.tubeLights.prepare(to.size, v, overlayTemporal)
       // A race's checkpoint beacons (#704): added light, depth-tested against the world, no depth written.
       const drawBeacons = !indoors && !off.has('beacons') && (racing?.prepareBeacons(to, v, overlayTemporal) ?? false)
+      // The street's lamps, stop signs and poles (#1450), lit as the pieces are.
+      const furnishing = furnitureView()
+      const drawFurniture = Boolean(furnishing && !indoors && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
       // Analytic overhead catenary wires (#836): thin screen-space AA ribbons in linear HDR before froxel fog & TAA.
       let drawWires = false
       if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
@@ -1328,9 +1333,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -1360,6 +1365,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (drawSource && sourceDisplay) sourceDisplay.record(pass)
         if (drawHusk && husk) husk.record(pass)
+        if (drawFurniture) furnishing?.record(pass)
         if (drawSigns && neighborhood) neighborhood.recordSigns(pass)
         if (drawWalkInSigns && walkInSys) walkInSys.recordSigns(pass)
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)

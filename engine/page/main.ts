@@ -448,7 +448,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   frameLoop = createFrameLoop({
     query, canvas, context, gpu, device,
     isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
-    getPortalAlpha: shell.getPortalAlpha, core, world, march, farModel, nearLevels, askNowDefault,
+    getPortalAlpha: shell.getPortalAlpha, core, getInner, world, march, farModel, nearLevels, askNowDefault,
     getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,
     blit, getHwUi: () => hwUi, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
     getTaaSharpness: () => graphics.taaSharpness, getUpscaleMode: () => graphics.upscaleMode,
