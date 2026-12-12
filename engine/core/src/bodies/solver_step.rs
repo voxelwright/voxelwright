@@ -828,7 +828,8 @@ impl Bodies {
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
         // What may still be torn this step, across every time through for what woke (`TORN`).
-        let (mut torn, mut tear_left): (Vec<[i32; 3]>, usize) = (Vec::new(), TORN);
+        // Each body's are an edit of their own (`torn_ends`): one edit round two cars far apart woke all that slept between.
+        let (mut torn, mut torn_ends, mut tear_left): (Vec<[i32; 3]>, Vec<usize>, usize) = (Vec::new(), Vec::new(), TORN);
         let origin = self.origin;
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
         // (small against small, sleeping pairs, living hull checks, deterministic ordering).
@@ -1031,6 +1032,9 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
+            if torn.len() > torn_ends.last().copied().unwrap_or(0) {
+                torn_ends.push(torn.len());
+            }
             let held = give / self.list[i].points.len().max(1) as f32;
             if let Some(live) = self.list[i].live.as_mut() {
                 live.brush = held;
@@ -1056,10 +1060,16 @@ impl Bodies {
             keep(&mut found, i, NONE, rot, &mut self.touches);
         }
         if !torn.is_empty() {
-            torn.sort_unstable();
-            torn.dedup();
-            self.change(torn.iter().map(|c| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect());
+            let mut from = 0;
+            for &end in &torn_ends {
+                let one = &mut torn[from..end];
+                one.sort_unstable();
+                let runs: Vec<Run> = one.iter().enumerate().filter(|&(k, c)| k == 0 || one[k - 1] != *c).map(|(_, c)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
+                self.change(runs);
+                from = end;
+            }
             torn.clear();
+            torn_ends.clear();
         }
         if !ploughed.is_empty() {
             ploughed.sort_unstable();

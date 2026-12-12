@@ -44,13 +44,14 @@ seconds and kilograms.
 - **Leaves give way (#1447).** `Ground::solid` says a cell is there; `Ground::stops` says it stops a body, and is
   what contacts, feet (`ray_hit`), wheels (`vehicle.rs`), ragdoll bones, the anti-tunnel back-out
   (`first_solid_along`), rest and sleep support, and laying a body back as cells read: a block at rest in a hedge
-  takes the leaves' place, and the Bay's and the town's nav scans make no floor of leaves. Rubble still heaps on
+  takes the leaves' place, and the Bay's and the town's nav scans read leaves as air (`heightfield::walked`): a hedge is
+  room over the road, a crown no floor. Rubble still heaps on
   leaves (`settle.rs` `full`): laid into a crown it cut it apart, and a tower felled into a tree never came to rest.
   A body made of leaves that catches in a crown's forks, with nothing under it, is shed as dust at `OLD`, not `OLD × 3`. A cell stops a body unless its stuff has a `gives_way` rate in `kinds.rs` (leaves, 2 a second),
   told from the sector's fuel bits as fast as `solid`, and from the column cache on an unedited Bay column. A point
   in leaves makes no touch: the step slows the body by `rate × (its points in leaves / all its points)` a second
   (`Live::brush` slows a walk the same share, by `WADE`), a car over `TEARS` (40 cells/s) clears the leaves round
-  each such point (`TORN` a step, across every pass for what woke), and a `DUST` record of the leaf's kind every `RUSTLE` seconds rustles and throws
+  each such point (`TORN` a step, across every pass for what woke; one edit a body, so its wake stays near it), and a `DUST` record of the leaf's kind every `RUSTLE` seconds rustles and throws
   leaves on the page. `bodies/tests/foliage.rs` holds a car through a hedge against concrete, a walk through a
   bush against wood, and a brick and a person through a crown.
 

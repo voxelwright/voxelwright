@@ -8,6 +8,13 @@
 use crate::bodies::Ground;
 use crate::city;
 use crate::kinds::{WATER, gives_way, material, rubble};
+
+/// A cell as someone on foot meets it: leaves give way (kinds.rs `gives_way`, #1447), so to the scan they are air.
+/// A hedge on a pavement is room to wade through over the pavement, and a crown is no floor to stand on.
+#[inline]
+pub(crate) fn walked(k: Kind) -> Kind {
+    if gives_way(material(k)) > 0.0 { 0 } else { k }
+}
 use crate::support::Region;
 use crate::tree::Kind;
 
@@ -800,15 +807,16 @@ impl TileExtract {
             } else {
                 src.kind(wx, y_lo, wz)
             };
+            let k0 = walked(k0);
             if k0 == 0 {
                 let mut py = y_lo - 1;
                 let stop = (y_lo - 64).max(min_foot - 1);
                 while py >= stop {
                     cells += 1;
-                    let kp = src.kind(wx, py, wz);
+                    let kp = walked(src.kind(wx, py, wz));
                     if kp != 0 {
                         let mat = material(kp);
-                        if mat != WATER && gives_way(mat) == 0.0 && py + 1 >= min_foot {
+                        if mat != WATER && py + 1 >= min_foot {
                             let st = &mut self.col_state[cidx];
                             st.has_floor = true;
                             st.floor_y = py + 1;
@@ -860,6 +868,7 @@ impl TileExtract {
                 } else {
                     src.kind(col_center(tx, cx), y, wz)
                 };
+                let k = walked(k);
                 let st = &mut self.col_state[cidx];
                 if k == 0 {
                     if st.has_floor {
@@ -892,8 +901,7 @@ impl TileExtract {
                     st.air_run = 0;
                     st.emitted = false;
                     let mat = material(k);
-                    // No one stands on water, nor on leaves, which give way under them (#1447): a crown is no floor.
-                    if mat != WATER && gives_way(mat) == 0.0 && y + 1 >= min_foot {
+                    if mat != WATER && y + 1 >= min_foot {
                         st.has_floor = true;
                         st.floor_y = y + 1;
                         st.floor_mat = mat;

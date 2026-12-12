@@ -10867,14 +10867,14 @@ pub(crate) fn extract_nav_spans(
                 let mut floor_flags = 0u8;
                 let mut air_run = 0u16;
                 let mut last_span = u16::MAX;
-                let k0 = kind_at(&c, wx, y_lo, wz, 1);
+                let k0 = crate::nav::heightfield::walked(kind_at(&c, wx, y_lo, wz, 1));
                 if k0 == 0 {
                     let mut py = y_lo - 1;
                     while py >= stop_down {
-                        let kp = kind_at(&c, wx, py, wz, 1);
+                        let kp = crate::nav::heightfield::walked(kind_at(&c, wx, py, wz, 1));
                         if kp != 0 {
                             let mat = material(kp);
-                            if mat != WATER && gives_way(mat) == 0.0 && py + 1 >= min_foot {
+                            if mat != WATER && py + 1 >= min_foot {
                                 has_floor = true;
                                 floor_y = py + 1;
                                 floor_mat = mat;
@@ -10903,7 +10903,7 @@ pub(crate) fn extract_nav_spans(
                     }
                 }
                 for y in y_lo..y_hi {
-                    let k = kind_at(&c, wx, y, wz, 1);
+                    let k = crate::nav::heightfield::walked(kind_at(&c, wx, y, wz, 1));
                     if k == 0 {
                         if has_floor {
                             air_run = air_run.saturating_add(1);
@@ -10935,8 +10935,7 @@ pub(crate) fn extract_nav_spans(
                         air_run = 0;
                         emitted = false;
                         let mat = material(k);
-                        // No floor on water, nor on leaves, which give way (#1447): as nav/heightfield.rs.
-                        if mat != WATER && gives_way(mat) == 0.0 && y + 1 >= min_foot {
+                        if mat != WATER && y + 1 >= min_foot {
                             has_floor = true;
                             floor_y = y + 1;
                             floor_mat = mat;
