@@ -2,7 +2,7 @@
 //! The shop floor follows the pavement in level sections. The flats above it still
 //! line up with the rest of the building, even where a hill buries the first storey.
 
-use super::segments::Family;
+use super::segments::{self, Family, Use};
 use super::{Building, Pack, Probe, window_glass};
 use crate::arch::{self, VictorianPalette};
 use crate::kinds::*;
@@ -39,6 +39,12 @@ pub(super) fn sections(length: f32) -> f32 {
 pub(super) const STOOP_CLEARANCE: i32 = 34;
 pub(super) const GARAGE_CLEARANCE: i32 = 26;
 
+pub(super) const ENTRY_HALF: f32 = 8.0;
+
+pub(super) fn paired_entry(length: f32) -> f32 {
+    (length * 0.22).clamp(7.0, 18.0)
+}
+
 pub(super) fn garage_span(length: f32) -> (f32, f32) {
     (length * 0.66, (length * 0.23).min(19.0))
 }
@@ -52,8 +58,9 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             p.house.family = first.family;
         }
         let edge = pack.segments_for(p.side as usize, 1);
-        if edge.iter().any(|s| s.replaces_run()) {
-            p.shop = Shop::layout(pack, b, p).and_then(|mut shop| {
+        if edge.first().is_some_and(|s| s.clipped) {
+            let existing = Shop::layout(pack, b, p);
+            p.shop = existing.and_then(|mut shop| {
                 let left = shop.index as f32 * shop.width;
                 let (lo, hi) = super::segments::remaining(edge, left, left + shop.width)?;
                 shop.u = p.along - lo;
@@ -66,18 +73,27 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             let module = (b.module as f32).min(p.long);
             let start = (p.long % module) * 0.5;
             let left = start + ((p.along - start) / module).floor() * module;
-            for s in edge {
+            // A located reservation can be narrower than the opening.
+            // Include its centre even at the outermost garage jamb.
+            let near = segments::nearby(edge, p.long,
+                left.min(p.along - 20.), (left + module).max(p.along + 20.));
+            for s in near {
                 let grade = s.grade - b.base;
                 if let Some(entry) = s.threshold
                     && (p.along - entry.center).abs() <= entry.half
                 {
-                    // The stair, recess and trim must all meet one landing.
-                    p.house.threshold = Some(p.house.steps.unwrap_or(entry.grade - b.base));
+                    // On narrow walls the jambs can overlap. The entry
+                    // takes priority here just as it does in front().
+                    let stoop = p.looks >> 24 & 8 != 0
+                        && (p.along - paired_entry(p.long)).abs() <= ENTRY_HALF;
+                    if s.usage != Use::Garage || !stoop {
+                        p.house.threshold = Some(p.house.steps.unwrap_or(entry.grade - b.base));
+                    }
                 }
                 let Some(display) = s.display else { continue };
                 // Even if only one cheek overhangs the shop, lift the entire
                 // module, including the recessed sash beside that cheek.
-                let belt = grade + 36;
+                let belt = grade + Shop::HEIGHT;
                 if display.lo < left + module && display.hi > left {
                     p.house.lintel = Some(p.house.lintel.map_or(belt, |h| h.max(belt)));
                 }
@@ -95,6 +111,24 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
                         bay_base: b.storey.max(belt + 1),
                     });
                 }
+            }
+            // The other end of the same window can stand above a higher
+            // surviving shop. Look up only sections crossing this module.
+            if let (Some(mut belt), Some(shop)) = (p.house.lintel, existing) {
+                let wall = wall_edge(pack, b, p);
+                let count = sections(p.long);
+                let first = (left / shop.width).floor().max(0.) as i32;
+                let end = ((left + module) / shop.width).ceil().min(count) as i32;
+                for i in first..end {
+                    let lo = i as f32 * shop.width;
+                    if segments::remaining(edge, lo, lo + shop.width)
+                        .is_some_and(|(a, b)| a < left + module && b > left)
+                    {
+                        let grade = Shop::grade_at(pack, b, wall, i as f32, count);
+                        belt = belt.max(grade + Shop::HEIGHT);
+                    }
+                }
+                p.house.lintel = Some(belt);
             }
             if let Some(belt) = p.house.lintel {
                 p.house.bay_base = p.house.bay_base.max(belt + 1);
@@ -115,6 +149,14 @@ impl Shop {
         (3.0 * size as f32).max(4.0)
     }
 
+    const HEIGHT: i32 = 36;
+
+    fn grade_at(pack: &Pack, b: &Building, (a, c): ([i32; 3], [i32; 3]), section: f32, count: f32) -> i32 {
+        let t = (section + 0.5) / count;
+        let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * t).round() as i32;
+        pack.ground(at(0), at(1)) - b.base
+    }
+
     // One grade sample per column, always at the same point for the entire display,
     // including its canopy. Sampling under each voxel would tilt the lintels.
     pub(super) fn layout(pack: &Pack, b: &Building, p: &Probe) -> Option<Self> {
@@ -130,17 +172,12 @@ impl Shop {
         let count = sections(p.long);
         let width = p.long / count;
         let index = (p.along / width).floor().min(count - 1.0);
-        let (a, c) = wall_edge(pack, b, p);
-        let grade_at = |section: f32| {
-            let t = (section + 0.5) / count;
-            let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * t).round() as i32;
-            pack.ground(at(0), at(1)) - b.base
-        };
+        let wall = wall_edge(pack, b, p);
+        let grade_at = |section| Self::grade_at(pack, b, wall, section, count);
         let grade = grade_at(index);
         // A 3.6 m head leaves 2.3 m clear even under the 90 cm valance drop
         // four cells uphill from the midpoint. Check steeper pavements at the cell.
-        const HEIGHT: i32 = 36;
-        let belt = grade + HEIGHT;
+        let belt = grade + Self::HEIGHT;
         // A bay can straddle two level shopfronts. Use the higher lintel across
         // its whole width, including both cheeks, without moving the floors above.
         let mut highest = grade;
@@ -155,7 +192,7 @@ impl Shop {
                 }
             }
         }
-        let bay_base = b.storey.max(highest + HEIGHT + 1);
+        let bay_base = b.storey.max(highest + Self::HEIGHT + 1);
         Some(Self { index: index as i32, entrance: None, width, u: p.along - width * index, sill: grade + 6, belt, bay_base })
     }
 
@@ -324,8 +361,8 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
         z = next(z, pack.gz0).min(hi[1]);
     }
     let edge = pack.segments_for(p.side as usize, 1);
-    if edge.iter().any(|s| s.replaces_run()) {
-        for s in edge {
+    if edge.first().is_some_and(|s| s.clipped) {
+        for s in segments::nearby(edge, p.long, centre - half, centre + half) {
             if s.display.is_some_and(|d| d.hi > centre - half && d.lo < centre + half) {
                 lowest = lowest.max(s.grade - b.base + 37);
             }

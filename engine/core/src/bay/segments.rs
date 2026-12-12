@@ -29,6 +29,7 @@ pub(super) struct Segment {
     pub land: u8,
     pub height: i32,
     pub confidence: u8,
+    pub clipped: bool, // Any fitted display or reservation on this edge.
     pub display: Option<Display>,
     pub threshold: Option<Threshold>,
     pub family: Family,
@@ -132,10 +133,18 @@ impl Pack {
             // Charge each potential point-in-polygon or closing-edge lookup
             // by the size of its parent, plus the pavement scan for a shop.
             if usage == Use::Shop && word(44) != 0 {
-                let span = (hi - lo) as usize;
+                // A single tenant on a short commercial wall can inherit
+                // its full width. A diagonal crosses at most two cells per
+                // unit of distance, plus the two endpoints.
+                let span = if frontage::sections(len) == 1.0 {
+                    len.ceil() as usize
+                } else {
+                    (hi - lo) as usize
+                };
                 work = work
                     .checked_sub(outline)?
-                    .checked_sub(span.div_ceil(self.gstep as usize))?;
+                    .checked_sub(span.checked_mul(2)?)?
+                    .checked_sub(2)?;
             } else if matches!(usage, Use::Garage | Use::Home) && door != -1 {
                 work = work.checked_sub(outline)?;
             }
@@ -152,6 +161,7 @@ impl Pack {
                 land: word(36) as u8,
                 height: word(40),
                 confidence: word(44) as u8,
+                clipped: false,
                 display: None,
                 threshold: None,
                 family: Family::Legacy,
@@ -259,13 +269,38 @@ pub(super) struct Display {
     pub canopy: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CLIP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// The loader enforces sorted, non-overlapping raw intervals. Each probe
+// searches for its own slice instead of rescanning a long wall.
+fn intersecting(rows: &[Segment], left: f32, right: f32) -> &[Segment] {
+    let first = rows.partition_point(|s| s.hi as f32 <= left);
+    let rest = &rows[first..];
+    &rest[..rest.partition_point(|s| (s.lo as f32) < right)]
+}
+
+pub(super) fn nearby(rows: &[Segment], long: f32, left: f32, right: f32) -> &[Segment] {
+    // On a one-section wall only, a fitted shop can extend beyond its
+    // raw interval. There are fewer than 75 cells on such a wall.
+    if frontage::sections(long) == 1.0 {
+        rows
+    } else {
+        intersecting(rows, left, right)
+    }
+}
+
 // Keep the largest unclaimed piece of each existing commercial bay, using
 // the same endpoints in the sampled wall and the street plane. A bay can
 // keep one display. Thin remnants become piers instead of clipped doors.
 pub(super) fn remaining(rows: &[Segment], left: f32, right: f32) -> Option<(f32, f32)> {
     let mut start = left;
     let mut best = (left, left);
-    for s in rows {
+    for s in intersecting(rows, left, right) {
+        #[cfg(test)]
+        CLIP_VISITS.set(CLIP_VISITS.get() + 1);
         if !s.replaces_run() || !s.overlaps(left, right) {
             continue;
         }
@@ -424,15 +459,12 @@ impl Segment {
         if (pack.ground(x, z) - self.grade).abs() > 6 {
             return None;
         }
-        // The display and its head stay level. Check the whole span at
-        // the ground grid spacing, including both ends of a sloping wall.
-        let samples = ((hi - lo) / pack.gstep as f32).ceil() as i32;
-        for i in 0..=samples {
-            let u = lo + (hi - lo) * i as f32 / samples as f32;
-            let (x, z) = point(u, 0.);
-            if pack.ground(x, z) > self.grade + 6 {
-                return None;
-            }
+        // The walk is sampled at integer columns. A grid-spacing stride
+        // misses peaks both at grid knots and inside diagonal patches.
+        if super::street_faces::crosses((dx * lo, dz * lo), (dx * hi, dz * hi), |x, z| {
+            pack.ground(a[0] + x, a[1] + z) > self.grade + 6
+        }) {
+            return None;
         }
         let canopy = [lo, mid, hi].into_iter().all(|u| {
             let (x, z) = point(u, out);
@@ -465,10 +497,14 @@ impl Pack {
                 let family = Family::fit(b, here);
                 for edge in here.chunk_by_mut(|a, b| a.edge == b.edge) {
                     let single = edge.iter().filter(|s| s.usage != Use::Fallback).count() == 1;
-                    for s in edge {
+                    for s in edge.iter_mut() {
                         s.family = family;
                         s.display = s.fit_shop(self, b, single);
                         s.threshold = s.fit_entry(self, b);
+                    }
+                    let clipped = edge.iter().any(Segment::replaces_run);
+                    for s in edge {
+                        s.clipped = clipped;
                     }
                 }
             }

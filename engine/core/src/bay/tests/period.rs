@@ -802,3 +802,122 @@ fn a_stair_and_its_recess_share_one_header() {
         assert_eq!(header(), before);
     }
 }
+
+#[test]
+fn a_clipped_run_only_visits_the_reservations_in_each_section() {
+    let rows: Vec<_> = (0..400)
+        .map(|i| {
+            let mut row = GARAGE;
+            row[2..5].copy_from_slice(&[i, i + 1, -1]);
+            row
+        })
+        .collect();
+    let pack = read(&sff1(retail(16, 400), &rows)).unwrap();
+    segments::CLIP_VISITS.set(0);
+    for i in 0..8 {
+        let left = (i * 50) as f32;
+        assert!(segments::remaining(&pack.segments, left, left + 50.).is_none());
+    }
+    assert_eq!(segments::CLIP_VISITS.get(), rows.len());
+}
+
+#[test]
+fn the_highest_surviving_shop_clears_the_whole_upper_window() {
+    let mut raw = retail(16, 200);
+    let style = raw.len() - 4 * 4 - 4 * 12 - 24 + 16;
+    raw[style] = 40;
+    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+        for x in 27..=28 {
+            r[2 * x..2 * x + 2].copy_from_slice(&155i16.to_le_bytes());
+        }
+    }
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[35, 61, 48]);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[shop]), cooked);
+        assert!(faces.iter().any(|f| f.form == 0. && f.width == 26.));
+        PACKS.with_borrow(|packs| {
+            let pack = &packs[0];
+            for x in [256, 260, 264] {
+                let (i, p) = pack.facade_idx(x, 199, 1).unwrap();
+                let w = bay_window_layout(&pack.buildings[i], &p, 64, 120, 64).unwrap();
+                assert_eq!(w.eff_foot, 15, "sill at x={x}");
+            }
+        });
+        assert!(
+            faces
+                .iter()
+                .any(|f| f.form == 10. && f.x == -40. && f.ground == 195.)
+        );
+    }
+}
+
+#[test]
+fn the_adjacent_garage_cannot_move_a_short_stoops_jamb() {
+    let mut raw = retail(14, 25);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] = 1;
+    let mut home = STOOP;
+    home[2..5].copy_from_slice(&[0, 10, 7]);
+    let mut garage = GARAGE;
+    garage[2..6].copy_from_slice(&[10, 23, 16, 146]);
+    for cooked in [false, true] {
+        let jamb = || {
+            (165..177)
+                .map(|y| kind_single(211, y, 200))
+                .collect::<Vec<_>>()
+        };
+        install(sff1(raw.clone(), &[home]), cooked);
+        let before = jamb();
+        let faces = install(sff1(raw.clone(), &[home, garage]), cooked);
+        assert!(faces.iter().any(|f| f.form == 17. && f.ground == 140.));
+        assert!(faces.iter().any(|f| f.form == 25. && f.ground == 146.));
+        assert_eq!(jamb(), before);
+        assert_eq!(kind_single(216, 169, 201), kind(PLASTER, grey(3)));
+    }
+}
+
+#[test]
+fn a_grid_peak_between_level_samples_blocks_the_display() {
+    let mut raw = block(false, 2);
+    let i = 64 + 2 * (20 * 65 + 22);
+    raw[i..i + 2].copy_from_slice(&152i16.to_le_bytes());
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[5, 35, 15]);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[shop]), cooked);
+        assert!(faces.iter().all(|f| f.form != 0.));
+    }
+}
+
+#[test]
+fn a_located_door_owns_the_glazing_on_its_near_face() {
+    for cooked in [false, true] {
+        for (door, flag) in [(70, 4.), (-1, 0.)] {
+            let mut shop = CAFE;
+            shop[4] = door;
+            let faces = install(sff1(block(false, 2), &[shop]), cooked);
+            let face = faces.iter().find(|f| f.form == 0.).unwrap();
+            assert_eq!(face.edited, flag);
+        }
+    }
+}
+
+#[test]
+fn a_diagonal_display_checks_the_interior_of_a_ground_patch() {
+    let mut raw = block(false, 2);
+    let vertices = raw.len() - 4 * 4 - 4 * 12;
+    raw[vertices + 16..vertices + 20].copy_from_slice(&400i32.to_le_bytes());
+    raw[vertices + 24..vertices + 28].copy_from_slice(&300i32.to_le_bytes());
+    raw[vertices + 28..vertices + 32].copy_from_slice(&500i32.to_le_bytes());
+    for (x, z) in [(20, 21), (21, 20)] {
+        let i = 64 + 2 * (z * 65 + x);
+        raw[i..i + 2].copy_from_slice(&154i16.to_le_bytes());
+    }
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[0, 30, 15]);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[shop]), cooked);
+        assert!(faces.iter().all(|f| f.form != 0.));
+    }
+}

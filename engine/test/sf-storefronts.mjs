@@ -200,6 +200,19 @@ if (styleC) {
     assert.deepEqual(at(360), at(340), 'sash returns disappear at 35 m')
   }
 
+  // A located door already divides the voxel glazing. A second, seed-based
+  // door at the end of the display would cover the real one.
+  const materialsFor = flags => {
+    example.set([0,100,0,60,0,1,4,1,flags,0,39,4])
+    const data = shopJoinery({ ...source, world_kind: () => 9 }, 0, 0, [], [])
+    return Array.from(data.filter((_, i) => i % 20 === 3))
+  }
+  const ordinary = materialsFor(0)
+  assert.ok(ordinary.includes(-1) && ordinary.includes(-2) && ordinary.includes(-9))
+  assert.deepEqual(materialsFor(4), ordinary.filter(m => m !== -1))
+  assert.deepEqual(materialsFor(4 | 1), [])
+  assert.deepEqual(materialsFor(4 | 2), materialsFor(2).filter(m => m !== -1))
+
   // A second sign blocks a proposed move down to the nearer fascia.
   // Leave the ornament in place and allow a later band to use the name.
   const two = new Float32Array(memory.buffer, 0, 2 * RUN_FLOATS)

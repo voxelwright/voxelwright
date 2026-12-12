@@ -7311,7 +7311,7 @@ fn stoop_spec(b: &Building, p: &Probe, wall_h_over_ground: i32) -> Option<StoopS
     }
     let has_garage = detail & 4 != 0;
     let center = if has_garage {
-        (p.long * 0.22).clamp(7.0, 18.0)
+        frontage::paired_entry(p.long)
     } else if p.long < 40.0 {
         p.long * 0.5
     } else {
@@ -7899,10 +7899,10 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
     // Floor-0 window straight across the top of a garage door or front entry door (#60).
     if detail != 0 && over_ground < storey {
         let spec = stoop_spec(b, p, wall_h_over_ground);
-        let entry = spec.map_or_else(|| (p.long * 0.22).clamp(7.0, 18.0), |s| s.center);
+        let entry = spec.map_or_else(|| frontage::paired_entry(p.long), |s| s.center);
         let entry_half = spec.map_or(5.0, |s| s.half_w);
         let entry_top = spec.map_or(27, |s| s.portal_h);
-        if detail & 8 != 0 && (p.along - entry).abs() <= 8.0 {
+        if detail & 8 != 0 && (p.along - entry).abs() <= frontage::ENTRY_HALF {
             if (4..=entry_top).contains(&over_ground) && (size > 2 || spec.is_none()) {
                 let jamb = (p.along - entry).abs() > entry_half - 0.8;
                 if over_ground >= entry_top - 1 || jamb {
