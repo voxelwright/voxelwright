@@ -3947,14 +3947,40 @@ fn clean_canopy(p: &mut Pack) {
     sc.updates.clear();
     let CanopyScratch { visited, queue, canopy_cells, large_data, large_ranges, updates } = &mut *sc;
     let visited = &mut visited[..n];
+    // Yard canopy is excluded from the lidar flood. Mark the rest of a
+    // confirmed crown before that split can turn its fringe into a stray
+    // spike. Reuse the visit byte so the tile needs no second mask.
+    const SEEN: u8 = 1;
+    const SUPPORTED: u8 = 2;
+    for &[x, z, peak, flags] in &p.trunks {
+        if flags & (TRUNK_SPECIES_KNOWN | TRUNK_PALM) != TRUNK_SPECIES_KNOWN {
+            continue;
+        }
+        let r = ((flags >> 8) & 255).min(REACH);
+        let base = p.ground(x, z);
+        if r == 0 || peak < base + 28 || p.surface(x, z).0 & 7 == ROAD { continue; }
+        let cx = (x - p.tx0).div_euclid(5);
+        let cz = (z - p.tz0).div_euclid(5);
+        for j in (cz - r/5).max(0)..=(cz + r/5).min(p.tw - 1) {
+            for i in (cx - r/5).max(0)..=(cx + r/5).min(p.tw - 1) {
+                let k = j as usize * tw + i as usize;
+                let t = p.top[k] as i32;
+                if ((i-cx).pow(2) + (j-cz).pow(2)) * 25 <= r*r
+                    && t >= base + 28 && t <= peak && is_real_canopy(p.class[k], p.top[k])
+                {
+                    visited[k] |= SUPPORTED;
+                }
+            }
+        }
+    }
     for j in 0..tw {
         let row = j * tw;
         for i in 0..tw {
             let start = row + i;
-            if visited[start] != 0 || !is_real_canopy(p.class[start], p.top[start]) {
+            if visited[start] & SEEN != 0 || !is_real_canopy(p.class[start], p.top[start]) {
                 continue;
             }
-            visited[start] = 1;
+            visited[start] |= SEEN;
             queue.clear();
             queue.push(pack_xy(i, j));
             let mut head = 0usize;
@@ -3964,29 +3990,29 @@ fn clean_canopy(p: &mut Pack) {
                 head += 1;
                 if cx > 0 {
                     let nk = k - 1;
-                    if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] = 1;
+                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
+                        visited[nk] |= SEEN;
                         queue.push(pack_xy(cx - 1, cy));
                     }
                 }
                 if cx + 1 < tw {
                     let nk = k + 1;
-                    if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] = 1;
+                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
+                        visited[nk] |= SEEN;
                         queue.push(pack_xy(cx + 1, cy));
                     }
                 }
                 if cy > 0 {
                     let nk = k - tw;
-                    if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] = 1;
+                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
+                        visited[nk] |= SEEN;
                         queue.push(pack_xy(cx, cy - 1));
                     }
                 }
                 if cy + 1 < tw {
                     let nk = k + tw;
-                    if visited[nk] == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
-                        visited[nk] = 1;
+                    if visited[nk] & SEEN == 0 && is_real_canopy(p.class[nk], p.top[nk]) {
+                        visited[nk] |= SEEN;
                         queue.push(pack_xy(cx, cy + 1));
                     }
                 }
@@ -4011,6 +4037,7 @@ fn clean_canopy(p: &mut Pack) {
                     for &pk in queue.iter() {
                         let (cx, cy) = unpack_xy(pk);
                         let k = cy * tw + cx;
+                        if visited[k] & SUPPORTED != 0 { continue; }
                         p.class[k] &= !CANOPY;
                         p.top[k] = NONE;
                     }
@@ -4033,7 +4060,7 @@ fn clean_canopy(p: &mut Pack) {
     // Stop scanning a cell's 5x5 window as soon as peers reaches 6 (the cell is never modified once peers >= 6).
     for &pk in canopy_cells.iter() {
         let (i, j) = unpack_xy(pk);
-        if near_tagged_palm(p, i, j) {
+        if visited[j * tw + i] & SUPPORTED != 0 || near_tagged_palm(p, i, j) {
             continue;
         }
         let k = j * tw + i;
@@ -6937,44 +6964,29 @@ impl Pack {
         if best_broad.is_some_and(|(_, tr)| erased(tr)) {
             best_broad = None;
         }
-        // Always emit grounded broadleaf trunks within their LOD-safe stem radius even if the exact
-        // trunk cell lacks a `CANOPY` return (shifted lidar crown on a hillside or narrow street tree).
-        if let Some((bd2, trunk)) = best_broad {
-            let stem_r = ((trunk[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
-            if !on_road && (bd2 as f32) <= stem_r * stem_r && class & CANOPY == 0 {
-                let t_base = self.ground(trunk[0], trunk[1]);
-                let t_tall = trunk[2] - t_base;
-                if t_tall >= 28 {
-                    let measured = (trunk[3] >> 8) & 255;
-                    let rim = if measured > 0 { measured.min(REACH) as f32 } else { (t_tall as f32 * 0.4).clamp(14.0, REACH as f32) };
-                    let deep = (t_tall as f32 * 0.55).clamp(16.0, 95.0).min((rim * 2.4).max(24.0));
-                    let crown = ((g as f32 + t_tall as f32 - deep) as i32).max(g + 18);
-                    let stem_top = crown + (trunk[2] - crown).max(0) / 3;
-                    return Some(TreeWhat::Crown {
-                        foot: stem_top + 1,
-                        top: stem_top,
-                        lower: None,
-                        trunk: Some([g, stem_top]),
-                        tint,
-                        edge: 0.0,
-                    });
+        // A low or missing return limits foliage, but does not interrupt
+        // the stem. Use the same wood profile as a complete survey.
+        let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
+        let t = survey.unwrap_or(g);
+        if t < g + 28 && !on_road {
+            if let Some((d2, tr)) = best_broad {
+                let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
+                if d2 as f32 <= stem_r * stem_r {
+                    let base = self.ground(tr[0], tr[1]);
+                    if tr[2] >= base + 28 {
+                        return vegetation::crown(tr, base, x, z, g, g, false, size, tint);
+                    }
                 }
             }
         }
-        if class & CANOPY == 0 {
-            return None;
-        }
-        let Some(t) = self.top(x, z).filter(|&t| t > g + 4) else {
-            return None;
-        };
-        let tall = t - g;
-        if tall >= 28 {
+        if t <= g + 4 { return None; }
+        if t >= g + 28 {
             let (_, trunk) = best_broad?;
             let sample = |tr: [i32; 4]| vegetation::crown(tr, self.ground(tr[0], tr[1]), x, z, g, t, on_road, size, tint);
             let near = sample(trunk);
             // The raster records the highest return. When it exceeds the nearest
             // tree, keep its grounded wood and look for an overhanging crown.
-            if t > trunk[2] && trunk[3] & TRUNK_SPECIES_KNOWN != 0 {
+            if t > trunk[2] {
                 let mut upper: Option<TreeWhat> = None;
                 for &i in self.stems.get(patch) {
                     let tr = self.trunks[i as usize];
@@ -6988,11 +7000,12 @@ impl Pack {
                         }
                     }
                 }
-                if let Some(TreeWhat::Crown { foot, top, tint, edge, .. }) = upper {
+                if let Some(TreeWhat::Crown { foot, top, tint, edge, trunk: upper_wood, .. }) = upper {
                     let (lower, wood) = match near {
                         Some(TreeWhat::Crown { foot: a, top: b, trunk, .. }) => ((a <= b).then_some([a, b]), trunk),
                         _ => (None, None),
                     };
+                    let wood = vegetation::combine_wood(wood, upper_wood, g);
                     return Some(TreeWhat::Crown { foot, top, lower, trunk: wood, tint, edge });
                 }
             }
@@ -8851,7 +8864,8 @@ fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Opt
     let facade = p.facade_idx(x, z, size);
     // Projecting walls also depend on the surveyed roadway above kerb height.
     let by_wall = size <= 2 && facade.is_some_and(|(_, q)| !q.inside && q.looks & 2 != 0);
-    let need_kerbs = kerb_eligible && (min_y.is_none_or(|y| y <= g + 1) || raw_class & CANOPY != 0 || by_wall);
+    let need_kerbs = kerb_eligible && (raw_class & CANOPY != 0 || by_wall
+        || min_y.is_none_or(|y| y <= g + 1 || (!p.stems.is_empty() && p.has_stem_near(x, z, y))));
     let skipped_kerbs = kerb_eligible && !need_kerbs;
     let raw_sdf = if need_kerbs {
         KERBS.with_borrow(|kb| p.resolve_kerb_global(kb, x, z))
@@ -16145,25 +16159,96 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_crowns_keep_the_short_tree_and_the_air_below_the_cypress() {
-        let short = [182, 162, 140, 1 | (25 << 8) | TRUNK_SPECIES_KNOWN];
-        let tall = [162, 162, 220, 3 | (58 << 8) | TRUNK_SPECIES_KNOWN | (4 << 19)];
-        let mut bytes = palm_test_pack(&[short, tall], 0);
-        let tops = 64 + 41 * 41 * 2;
-        for j in 30..=34 {
-            for i in 34..=38 {
-                let k = j * 80 + i;
-                bytes[tops + 2 * k..tops + 2 * k + 2].copy_from_slice(&217_i16.to_le_bytes());
-            }
+    fn a_low_survey_return_does_not_shorten_a_grounded_stem() {
+        let tr = [162, 162, 220, 2 | (36 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let mut bytes = palm_test_pack(&[tr], 0);
+        let root = 64 + 41 * 41 * 2 + 2 * (32 * 80 + 32);
+        bytes[root..root + 2].copy_from_slice(&130_i16.to_le_bytes());
+        clear();
+        ROOM.with_borrow_mut(|b| *b = bytes);
+        assert_eq!(load(), 1);
+        assert_eq!(under(162, 140, 162, 1), 141);
+        assert_eq!(material(kind_single(162, 140, 162)), WOOD);
+        assert!(solid_single(162, 140, 162));
+        assert!(street_probe(162, 162)[4] > 140);
+        clear();
+    }
+
+    #[test]
+    fn an_overlapping_taller_stem_keeps_its_grounded_edge() {
+        let short = [162, 162, 140, 1 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+        let tall = [166, 162, 220, 3 | (58 << 8) | TRUNK_SPECIES_KNOWN | (4 << 19)];
+        let packs = [read(&palm_test_pack(&[short, tall], 0)).unwrap()];
+        for x in 162..=168 {
+            let c = column(&packs, x, 162, 1);
+            assert_eq!(material(kind_at(&c, x, 110, 162, 1)), WOOD, "stem at {x}");
         }
-        let packs = [read(&bytes).unwrap()];
-        let col = column(&packs, 182, 162, 1);
-        let at = |y| material(kind_at(&col, 182, y, 162, 1));
-        assert_eq!(at(110), WOOD);
-        assert!((130..=140).any(|y| at(y) == LEAVES));
-        assert_eq!(at(160), 0);
-        assert!((180..=217).any(|y| at(y) == LEAVES));
-        assert_eq!(at(218), 0);
+    }
+
+    #[test]
+    fn planted_yard_crown_crosses_a_single_grass_return_but_lidar_noise_does_not() {
+        let tr = [162, 162, 190, 2 | (36 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let mut bytes = palm_test_pack(&[tr], 0);
+        let tops = 64 + 41 * 41 * 2;
+        let classes = tops + 80 * 80 * 2;
+        for cls in &mut bytes[classes..classes + 80 * 80] {
+            *cls = (*cls & CANOPY) | YARD;
+        }
+        let edge = 32 * 80 + 33;
+        let stray = 32 * 80 + 57;
+        for k in [edge, stray] {
+            bytes[classes + k] = GRASS_HERE | CANOPY;
+            bytes[tops + 2*k..tops + 2*k + 2].copy_from_slice(&190_i16.to_le_bytes());
+        }
+        let p = read(&bytes).unwrap();
+        assert_eq!(p.top[stray], NONE);
+        assert_eq!(p.top[edge], 190);
+    }
+
+    #[test]
+    fn a_missing_root_return_still_respects_the_surveyed_road_edge() {
+        let tr = [162, 162, 190, 2 | (10 << 8) | TRUNK_SPECIES_KNOWN | (1 << 19)];
+        let mut bytes = palm_test_pack(&[tr], 160);
+        let tops = 64 + 41 * 41 * 2;
+        let k = 32 * 80 + 32;
+        bytes[tops + 2*k..tops + 2*k + 2].copy_from_slice(&NONE.to_le_bytes());
+        bytes[tops + 80 * 80 * 2 + k] &= !CANOPY;
+        clear();
+        ROOM.with_borrow_mut(|b| *b = bytes);
+        assert_eq!(load(), 1);
+        assert_eq!(take_kerbs(&[(false, vec![[164, 210], [164, 110]])]), 1);
+        let solid = solid_single(162, 110, 162);
+        let cold = kind_single(162, 110, 162);
+        assert_eq!(street_probe(162, 162)[1] & 7, ROAD as i32);
+        assert_eq!(under(162, 110, 162, 1), i32::MIN);
+        assert_eq!(cold, 0);
+        assert!(!solid);
+        assert_eq!(kind_single(162, 110, 162), cold);
+        clear();
+    }
+
+    #[test]
+    fn overlapping_crowns_keep_the_short_tree_and_the_air_below_the_cypress() {
+        for tag in [TRUNK_SPECIES_KNOWN, 0] {
+            let short = [182, 162, 140, 1 | (25 << 8) | tag];
+            let tall = [162, 162, 220, 3 | (58 << 8) | TRUNK_SPECIES_KNOWN | (4 << 19)];
+            let mut bytes = palm_test_pack(&[short, tall], 0);
+            let tops = 64 + 41 * 41 * 2;
+            for j in 30..=34 {
+                for i in 34..=38 {
+                    let k = j * 80 + i;
+                    bytes[tops + 2 * k..tops + 2 * k + 2].copy_from_slice(&217_i16.to_le_bytes());
+                }
+            }
+            let packs = [read(&bytes).unwrap()];
+            let col = column(&packs, 182, 162, 1);
+            let at = |y| material(kind_at(&col, 182, y, 162, 1));
+            assert_eq!(at(110), WOOD);
+            assert!((130..=140).any(|y| at(y) == LEAVES));
+            assert_eq!(at(160), 0);
+            assert!((180..=217).any(|y| at(y) == LEAVES));
+            assert_eq!(at(218), 0);
+        }
     }
 
     #[test]

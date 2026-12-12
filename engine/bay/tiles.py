@@ -204,6 +204,34 @@ def cut(paths, wanted=None):
         for dx, dz in ((0, 0), (1, 0), (0, 1), (1, 1)):
             u, v = i // 2 + dx, j // 2 + dz
             np.copyto(ground[v:v+m, u:u+m], p['ground'][gj+dz:gj+dz+m, gi+dx:gi+dx+m], where=bed)
+    # Adjacent interiors share DEM corners. Only after all corners settle
+    # can we preserve height above grade on both sides of the seam.
+    for p in squares:
+        x, z, size = p['interior']
+        m = size // 10
+        gi, gj = (x - p['gx0']) // 10, (z - p['gz0']) // 10
+        i, j = (x - X0) // 10, (z - Z0) // 10
+        original = p['ground'][gj:gj+m+1, gi:gi+m+1]
+        final = ground[j:j+m+1, i:i+m+1]
+        changed = original != final
+        if not changed.any():
+            continue
+        affected = changed[:-1, :-1] | changed[1:, :-1] | changed[:-1, 1:] | changed[1:, 1:]
+        def rise(u, v):
+            return earth.metre_ground(final, u, v) - earth.metre_ground(original, u, v)
+        ti, tj = (x - p['tx0']) // 5, (z - p['tz0']) // 5
+        for row, col in zip(*np.nonzero(affected)):
+            for v in (2*row, 2*row+1):
+                for u in (2*col, 2*col+1):
+                    k = tj+v, ti+u
+                    if p['class'][k] & 8 and p['top'][k] != NONE:
+                        top[2*j+v, 2*i+u] = int(p['top'][k]) + rise(5*u+2, 5*v+2)
+        for stem in p['trunks']:
+            sx, sz, peak, flags = stem
+            u, v = sx-x, sz-z
+            if 0 <= u < size and 0 <= v < size and affected[v//10, u//10]:
+                trunks.discard(stem)
+                trunks.add((sx, sz, peak + rise(u, v), flags))
     buildings, trunks = sorted(buildings.values()), sorted(trunks)
     # Where a building stands and its wall's colour, at half a metre: for the tiles that hold no outlines.
     mass = Image.new('I', (W, H), 0)

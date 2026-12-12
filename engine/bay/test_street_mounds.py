@@ -115,6 +115,16 @@ class PlantTests(unittest.TestCase):
         self.assertEqual(np.count_nonzero(sq.cls & 8), 7)
         self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
 
+    def test_tall_plane_requires_a_supported_crown_before_writing(self):
+        sq = SyntheticSquare()
+        sq.cls.fill(1)
+        blocked = np.ones_like(sq.cls, dtype=bool)
+        blocked[100, 97:104] = False
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "plane", radius_m=1.5, buildings=blocked))
+        self.assertTrue((sq.top == -32768).all() and (sq.cls == 1).all() and not sq.trunks)
+        blocked[99:102, 99:102] = False
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "plane", radius_m=1.5, buildings=blocked))
+
     def test_minimum_shrub_follows_the_interpolated_grade(self):
         sq = SyntheticSquare()
         sq.ground[:] = 150 + np.arange(101)
@@ -149,7 +159,10 @@ class PlantTests(unittest.TestCase):
         with TemporaryDirectory() as folder, patch.object(tiles, "PACKS", folder):
             owner, neighbour = Path(folder) / "a.bay", Path(folder) / "b.bay"
             sq = square(owner, 0)
-            square(neighbour, 800, grade=212)
+            other = square(neighbour, 800, grade=212)
+            for bed, x in [(sq, 897), (other, 902)]:
+                self.assertTrue(street_detail.plant(bed, x, 702, "shrub", height_m=0.5))
+            other.write(neighbour)
             self.assertTrue(street_detail.plant(sq, 852, 402, "plane"))
             self.assertTrue(street_detail.plant(sq, 852, 602, "shrub"))
             sq.write(owner)
@@ -159,6 +172,13 @@ class PlantTests(unittest.TestCase):
                 tiles.cut([owner, neighbour], wanted={(0, 0, 0)})
             out = tiles.read(Path(folder) / "tiles/0/0_0.bay")
             self.assertEqual(out["trunks"], [tuple(sq.trunks[0])])
+            # Both shrubs share the ground corner at x=900. Each must
+            # still rise five cells above its own interpolated final grade.
+            for x in (897, 902):
+                k = (702 - out["tz0"]) // 5, (x - out["tx0"]) // 5
+                i, u = divmod(x, 10)
+                a, b = map(int, out["ground"][70, i:i+2])
+                self.assertEqual(out["top"][k], (a*(10-u) + b*u + 5)//10 + 5)
             for z, height in [(402, 290), (602, 213)]:
                 k = (z - out["tz0"]) // 5, (852 - out["tx0"]) // 5
                 self.assertEqual(out["top"][k], height)

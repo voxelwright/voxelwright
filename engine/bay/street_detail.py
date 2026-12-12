@@ -16,7 +16,7 @@ from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, encode
 from street_detail_sources import palm_kind
-from earth import style
+from earth import metre_ground, style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
 from street_graph import cells
@@ -1628,22 +1628,6 @@ def planting_obstacles(sq):
     return buildings
 
 
-def _plant_ground(sq, x, z):
-    """Ground at a world cell, including the shoreline convention in Pack::ground_height."""
-    h = sq.h
-    i, u = divmod(x - h[6], h[4])
-    j, v = divmod(z - h[7], h[4])
-    if not (0 <= i < h[5] - 1 and 0 <= j < h[5] - 1):
-        return None
-    a, b, c, d = map(int, sq.ground[j:j+2, i:i+2].flat)
-    step = h[4]
-    if min(a, b, c, d) <= -30:
-        return int(sq.ground[j + int(2*v > step), i + int(2*u > step)])
-    north = a * (step - u) + b * u
-    south = c * (step - u) + d * u
-    return (north * (step - v) + south * v + step**2 // 2) // step**2
-
-
 def _plant_patch(samples, root):
     """Only write the four-connected patch containing the root."""
     if root not in samples:
@@ -1680,7 +1664,7 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     surface = int(sq.cls[j, i])
     if buildings[j, i] or (surface & 7) in (0, 5) or surface & 16 or (surface & 7 == 1 and surface & STEPS):
         return False
-    base = _plant_ground(sq, x, z)
+    base = metre_ground(sq.ground, x - h[6], z - h[7])
     if base is None or base <= -20:
         return False
     r = reach // 5
@@ -1700,7 +1684,7 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
                 cls = int(sq.cls[v, u])
                 if cls & 7 in (0, 5) or cls & (16 | STEPS):
                     continue
-                grade = _plant_ground(sq, cx, cz)
+                grade = metre_ground(sq.ground, cx - h[6], cz - h[7])
                 if grade is None or grade <= -20:
                     continue
                 top = grade + tall
@@ -1713,6 +1697,13 @@ def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings
     if not patch:
         return False
     if not bits & TRUNK_PALM:
+        # A tall tree needs a cluster around its leader, not just a long
+        # one-sample strip. Match the six peers in clean_canopy's 5x5 window.
+        if stem and tall > 60 and sum(
+            abs(u-i) <= 2 and abs(v-j) <= 2 and samples[u, v] >= base + tall - 45
+            for u, v in patch
+        ) < 6:
+            return False
         if surface & 7 in (1, 2):
             street = {(u, v) for u, v in patch if sq.cls[v, u] & 7 in (0, 1, 2)}
             connected = _plant_patch(street, (i, j))

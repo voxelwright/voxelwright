@@ -11,6 +11,20 @@ const FIG: i32 = 2;
 const GUM: i32 = 3;
 const CYPRESS: i32 = 4;
 
+/// One wood interval per column. Join touching limbs, but never fill the
+/// air between two trees. A grounded stem takes priority over a loose limb.
+pub(super) fn combine_wood(
+    near: Option<[i32; 2]>,
+    upper: Option<[i32; 2]>,
+    ground: i32,
+) -> Option<[i32; 2]> {
+    match (near, upper) {
+        (Some([a, b]), Some([c, d])) if c <= b + 1 && a <= d + 1 => Some([a.min(c), b.max(d)]),
+        (Some([a, _]), Some([c, _])) if c <= ground && a > ground => upper,
+        _ => near.or(upper),
+    }
+}
+
 pub(super) fn crown(
     tr: [i32; 4],
     base: i32,
@@ -123,12 +137,20 @@ pub(super) fn crown(
     let fleck = (hash(x, z, seed) & 3) as f32 * 0.6 + trim;
     let mut foot = ((lo + rough + fleck) as i32).max(clear);
     let mut top = ((hi - rough - fleck) as i32).min(survey).min(tr[2]);
-    wood = wood.and_then(|[a, b]| (a <= b.min(survey)).then_some([a, b.min(survey)]));
+    if !stem {
+        wood = wood.and_then(|[a, b]| (a <= b.min(survey)).then_some([a, b.min(survey)]));
+    }
     if top < foot.saturating_add(3) {
         top = wood?[1];
         foot = top + 1;
     } else if let Some([start, end]) = wood {
-        wood = Some([start, end.min(top)]);
+        if stem {
+            // Wood is tested before leaves. From the survey cap to the
+            // end of a continuous stem, only wood occupies this column.
+            top = top.max(end);
+        } else {
+            wood = (start <= top).then_some([start, end.min(top)]);
+        }
     }
     let tint = match form {
         PLANE => colour(6, 5),
