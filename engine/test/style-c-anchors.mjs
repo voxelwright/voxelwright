@@ -431,17 +431,6 @@ function runSelfCheck() {
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
   assert.equal(cameras.length, 6)
-  const pairs = checkpointCameras({ A: { street: [1, 2, 3, 90, 0] }, B: { street: [4, 5, 6, -30, 8] } })
-  assert.equal(pairs.length, 13) // Grant already has both lights. One extra daytime road control.
-  const byName = Object.fromEntries(pairs.map(c => [c.name, c]))
-  for (const name of ['columbus', 'grant', 'homes', 'hill-day-car', 'A', 'B']) {
-    const day = byName[name], night = byName[name === 'grant' ? 'rain' : name + '-rain']
-    assert.equal(day.weather.rain, 0)
-    assert.deepEqual([night.hour, night.weather], [22, { sky: 'rain', rain: 0.8, fog: 0 }])
-    for (const key of ['at', 'yaw', 'pitch', 'fov', 'car']) assert.deepEqual(night[key], day[key])
-  }
-  assert.equal(byName['columbus-road'].yaw, 80)
-  assert.throws(() => checkpointCameras({ 'Homes-Rain': { street: [1, 2, 3, 4, 5] } }), /Duplicate/)
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
@@ -510,7 +499,18 @@ function runSelfCheck() {
   const mB = measureFrame(pngB, { skyZenith: [0, 0, 1, 0.2], horizonBand: [0, 0.2, 1, 0.4], carHood: [0, 0.8, 1, 1.0] })
   const sum = summarizeRepeats([mA, mB], [d])
   if (sum.repeats !== 2 || sum.pixelDiffBetweenRuns.changedShareMax !== 0.1) throw new Error(`bad summary: ${JSON.stringify(sum)}`)
-  console.log(`style-c-anchors --self-check: ok (${ANCHORS.length} anchors validated, patch & spread math verified)`)
+  const pairs = checkpointCameras({ A: { street: [1, 2, 3, 90, 0] }, B: { street: [4, 5, 6, -30, 8] } })
+  assert.equal(pairs.length, 13) // Grant already has both lights. One extra daytime road control.
+  const byName = Object.fromEntries(pairs.map(c => [c.name, c]))
+  for (const name of ['columbus', 'grant', 'homes', 'hill-day-car', 'A', 'B']) {
+    const day = byName[name], night = byName[name === 'grant' ? 'rain' : name + '-rain']
+    assert.equal(day.weather.rain, 0)
+    assert.deepEqual([night.hour, night.weather], [22, { sky: 'rain', rain: 0.8, fog: 0 }])
+    for (const key of ['at', 'yaw', 'pitch', 'fov', 'car']) assert.deepEqual(night[key], day[key])
+  }
+  assert.equal(byName['columbus-road'].yaw, 80)
+  assert.throws(() => checkpointCameras({ 'Homes-Rain': { street: [1, 2, 3, 4, 5] } }), /Duplicate/)
+  console.log(`style-c-anchors --self-check: ok (${ANCHORS.length} anchors validated, day and wet-night pairs, patch and spread math verified)`)
 }
 
 function formatRgb(rgb) {
