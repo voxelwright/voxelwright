@@ -152,6 +152,10 @@ export interface Answer {
     wasmBytes?: number;
     pillarResults?: PillarResult[];
     pillarEvents?: DrainedPillarEvents;
+    furniture?: {
+        tile: string;
+        words: Int32Array<ArrayBuffer>;
+    }[];
 }
 ```
 
