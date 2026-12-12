@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
 
 const args = process.argv.slice(2)
 const failures = []
@@ -86,8 +86,8 @@ const outside = (out, n) => (n[0] < 0 ? out > 1e-6 : out > -1e-6)
 /** One wall on a bearing with a room's back wall behind it, a hole through it, a chip
  * 2 cells deep, a nick of the outermost cells alone and a pane; `n` faces
  * out of it, toward the eye. */
-function scene(degrees) {
-  const a = degrees * Math.PI / 180, n = [Math.sin(a), Math.cos(a)], mid = [48.3, 48.7], half = 34
+function scene(degrees, mid = [48.3, 48.7]) {
+  const a = degrees * Math.PI / 180, n = [Math.sin(a), Math.cos(a)], half = 34
   const cells = new Uint32Array(N * N * TALL)
   for (let y = 0; y < EAVE; y++) for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
     const d = [x + 0.5 - mid[0], z + 0.5 - mid[1]], out = d[0] * n[0] + d[1] * n[1], u = d[0] * n[1] - d[1] * n[0]
@@ -128,8 +128,18 @@ function corner(degrees, bend, aside = 4) {
   return { degrees, bend, n, walls, mid: at, cells, field, planes: 2, aside, eye: [at[0] + n[0] * 45 + n[1] * aside, 14, at[1] + n[1] * 45 - n[0] * aside] }
 }
 /** A wall with the eye inside one of its steps, short of its plane. */
-const nose = (degrees, back) => { const s = scene(degrees); return { ...s, nose: true, aim: [s.mid[0] - s.n[0] * 30, s.mid[1] - s.n[1] * 30], eye: [s.mid[0] - s.n[0] * back + s.n[1] * 9, 14.5, s.mid[1] - s.n[1] * back - s.n[0] * 9] } }
-const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map(scene), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
+function nose(degrees, back) {
+  const s = scene(degrees)
+  // The first place along the wall where that depth is still air: inside a cell every ray ends before it starts.
+  for (let u = 2; u < 14; u += 0.1) {
+    const eye = [s.mid[0] - s.n[0] * back + s.n[1] * u, 14.5, s.mid[1] - s.n[1] * back - s.n[0] * u]
+    if (!s.cells[Math.floor(eye[0]) + N * (Math.floor(eye[2]) + N * 14)]) return { ...s, nose: true, back, aim: [s.mid[0] - s.n[0] * 30, s.mid[1] - s.n[1] * 30], eye }
+  }
+  return null
+}
+// A wall a hair off the grid, whose nick takes out a cell with its middle 0.0015 inside the plane.
+const HAIR = Math.atan(1 / 200) * 180 / Math.PI
+const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)), scene(HAIR, [48.3, 48.5875]), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))).filter(Boolean), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
   // As they are seen from down the street.
   [0, 45, 70], [17, 45, 70], [90, 45, -70], [0, 90, 35], [0, -45, 35], [33, -45, -35]].map((c) => corner(...c))]
 const RAYS = 160
@@ -269,8 +279,8 @@ for (const [k, s] of scenes.entries()) {
       if (after.y > 6 && after.y < 14) middle.push([shade, sun])
     }
   }
-  const name = `a wall at ${s.degrees} degrees`, old = judgeWall(raw), now = judgeWall(smooth)
-  if (s.degrees % 90) check(old.fails.length > 0, `${name}, as voxels: fails, as it must (${old.fails.join('; ')})`)
+  const name = `a wall at ${+s.degrees.toFixed(2)} degrees`, old = judgeWall(raw), now = judgeWall(smooth)
+  if (s.degrees % 90 && s.degrees !== HAIR) check(old.fails.length > 0, `${name}, as voxels: fails, as it must (${old.fails.join('; ')})`)
   check(!now.fails.length, `${name}: ${now.fails.join('; ') || `${(now.share * 100).toFixed(1)}% smooth, within ${now.far.toFixed(3)} cells, one facing (${smooth.length} rays)`}`)
   check(throughHole > 50 && covered === 0, `${name}: its hole, chip and nick stay open (${covered} of ${throughHole} rays covered)`)
   check(glass > 50 && glassMoved === 0, `${name}: its glass keeps its own surface (${glassMoved} of ${glass} rays moved)`)
@@ -281,7 +291,21 @@ for (const [k, s] of scenes.entries()) {
 }
 
 // The eye in the gap between a step and the plane: the corrected surface would be behind it, which reads as open sky.
+const near = scenes.map((s, k) => [s, results[k]]).filter(([s]) => s.nose)
+const behind = near.map(([s, r]) => { let n = 0; for (let i = 0; i < r.length; i += 12) if (r[i + 6] && r[i + 7] && r[i + 3] > 0 && r[i + 3] < 3) n++; return n })
+check(near.length >= 8 && behind.every((n) => n > 100), `${near.length} eyes stand in the air between a step and the plane, and see the step (fewest ${Math.min(...behind)} rays)`)
 check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5] && !(r[i + 4] > 0)) return false; return true }), 'no smooth wall is drawn behind the eye')
+// The street still shows through the windows of a room, so its planes follow the packs and the core there too.
+{
+  const sent = [], update = wallFieldUpdater()
+  const core = (epoch) => ({ memory: new WebAssembly.Memory({ initial: 1 }), epoch, bay_road_epoch() { return this.epoch }, bay_wall_field: () => 0, bay_wall_field_words: () => 4 })
+  let now = core(1)
+  const tick = (active) => { const n = sent.length; update(now, { wallField: (f) => sent.push(f) }, 100, 100, active); return sent.length - n }
+  const seen = [tick(true), tick(true), tick(false)]
+  now.epoch = 2; seen.push(tick(false), tick(false))
+  now = core(2); seen.push(tick(false), tick(false))
+  check(seen.join() === '1,0,0,1,0,1,0', `indoors the planes are sent again for a new pack and a new core, and only then (${seen.join()})`)
+}
 // Rules of the pass around the function, read from its text.
 const trace = readFileSync(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
 check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')

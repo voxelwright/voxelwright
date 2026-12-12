@@ -30,9 +30,9 @@ export function wallFieldUpdater() {
       memory = undefined
       return
     }
-    // Indoors the street still shows through the windows, so a swapped core's planes cannot wait for the door.
-    if (!active && (!memory || memory === core.memory)) return
     const current = core.bay_road_epoch()
+    // Indoors the street still shows through the windows, so a swapped core or a pack that lands cannot wait for the door.
+    if (!active && (!memory || (memory === core.memory && epoch === current))) return
     if (epoch === current && memory === core.memory && Math.abs(eyeX - x) <= 120 && Math.abs(eyeZ - z) <= 120) return
     x = Math.floor(eyeX)
     z = Math.floor(eyeZ)
@@ -101,8 +101,10 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     // Cut from the polygon by its middle, so the cell in front of an outermost one has its middle outside. Where it lies
     // inside, a cell is missing there: a chip, a hole or an opening. The voxel trim stands a cell proud of the plane.
     // A middle exactly on the plane (common at 45 degrees) is wall only where the polygon lies to its +X (bay.rs, probe).
+    // That test rounds x to 1/256 of a cell this far from the city's corner, so the tie is as wide as that looks along n.
     let lean = dot(faceN, n);
-    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-0.005, 0.005, n.x < 0.0)) { continue; }
+    let tie = 0.0003 + 0.004 * abs(n.x);
+    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-tie, tie, n.x < 0.0)) { continue; }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
     if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);

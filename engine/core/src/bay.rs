@@ -7980,7 +7980,7 @@ fn front(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32, deep: f32
 fn measured_half(b: &Building, foot: i32, head: i32) -> Option<f32> {
     let share = b.glass?;
     let module = b.module as f32;
-    Some((share * module * b.storey as f32 / (2.0 * (head - foot).max(1) as f32)).clamp(2.0, module / 2.0 - 3.0))
+    Some((share * module * b.storey as f32 / (2.0 * (head - foot).max(1) as f32)).clamp(SLIMMEST_SASH, module / 2.0 - 3.0))
 }
 
 /// What a column of the Bay holds, in one pack's knowledge: asked cell by cell with `kind_at`.
@@ -16989,6 +16989,36 @@ mod tests {
                 });
             }
         }
+        style(false);
+        clear();
+    }
+
+    /// A front too low for a stoop still gets a plain doorway. Measured windows are as slim as their survey says, and
+    /// the one over that doorway is never cut, so no fitted sash may hang there (#1440).
+    #[test]
+    fn style_c_sashes_never_cover_the_plain_doorway() {
+        clear();
+        style(true);
+        ROOM.with_borrow_mut(|r| *r = pack());
+        assert_eq!(load(), 1);
+        PACKS.with_borrow_mut(|packs| {
+            let p = &mut packs[0];
+            p.ground.fill(140);
+            p.top.fill(173);
+            let b = &mut p.buildings[0];
+            (b.base, b.storey, b.module, b.eave_med, b.home, b.ground_floor, b.glass) = (110, 30, 25, 173, true, 0, Some(0.1));
+            p.verts = vec![[200,200,3 | 128 | (173 << 8) | (8 << 24)], [250,200,1], [250,400,1], [200,400,5]];
+            p.edge_len = vec![50.0, 200.0, 50.0, 200.0];
+        });
+        let ptr = street_faces::bay_street_faces_local(225, 160);
+        let faces = unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) }.to_vec();
+        let sashes: Vec<_> = faces.iter().filter(|r| r.form == 10.0 && r.nz < 0.0).collect();
+        for s in &sashes {
+            let (x, y) = (225 + s.x.floor() as i32, (s.ground + s.height * 0.25) as i32);
+            assert!((198..206).any(|z| material(kind_single(x, y, z)) == GLASS), "a sash at {x},{y} over a wall or a door");
+        }
+        // The same front's other window, 38 cells along, is clear of the door and keeps its sash.
+        assert_eq!(sashes.len(), 1);
         style(false);
         clear();
     }

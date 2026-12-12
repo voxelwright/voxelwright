@@ -727,7 +727,10 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                 });
             }
             let grade = pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32) - b.base;
-            let entry = stoop_spec(b, &p, top - grade);
+            // Where the wall is too low for a stoop, the plain doorway bay.rs cuts instead: 8 cells either side.
+            let entry = stoop_spec(b, &p, top - grade)
+                .map(|s| (s.center, s.half_w + 3.5))
+                .or_else(|| (a[2] >> 24 & 8 != 0).then(|| ((p.long * 0.22).clamp(7.0, 18.0), 8.0)));
             let base = p
                 .shop
                 .map_or(b.storey.max(p.house.bay_base), |s| s.bay_base);
@@ -830,8 +833,8 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     || wb.half < super::SLIMMEST_SASH
                     || (sill - grade < b.storey
                         && (a[2] >> 24 & 4 != 0
-                            || entry.is_some_and(|s| {
-                                (along - s.center).abs() < s.half_w + wb.half + 3.5
+                            || entry.is_some_and(|(centre, half)| {
+                                (along - centre).abs() < half + wb.half
                             })))
                     || (b.ground_floor == 1
                         && (p.shop.is_none() && sill - grade < 39 || floor == 0))
