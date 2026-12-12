@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
-import { createAnimInstance, crowdVariety, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
+import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
 import { footGroundAt } from '../page/foot-ground.ts'
@@ -1001,6 +1001,122 @@ check(() => {
   assert.notEqual(gait(14.5, DT), elder.clipAliases.walk)
   assert.equal(gait(3, 2 * DT), elder.clipAliases.walk)
   ok('#1405 the elder keeps the original shuffle at low speed and takes longer steps to keep up')
+})
+
+// A running shoe points backwards as the heel comes up. Even a 2 mm change
+// of pavement used to swing the knee behind the thigh on that frame.
+check(() => {
+  let worst = 0, who = ''
+  for (const asset of packs) {
+    const { legL, legR, ankleLY, ankleRY } = limbRigFor(asset)
+    for (const pace of [14.5, 32, 45]) {
+      const level = createAnimInstance(asset), street = createAnimInstance(asset)
+      const curbs = [createAnimInstance(asset), createAnimInstance(asset)]
+      for (let f = 0; f < 100; f++) {
+        const p = { at: [0, 0, -pace * f * DT], yaw: 0, seed: 1, walking: 1, pace }
+        stepCharacterAnim(level, p, [0, 0, 0], f * DT)
+        stepCharacterAnim(street, { ...p, footGround: () => 0.02 }, [0, 0, 0], f * DT)
+        for (const [side, leg] of [legL, legR].entries()) {
+          const [, knee, ankle] = leg
+          const error = Math.hypot(...sub(world(street, knee), world(level, knee)))
+          if (error > worst) { worst = error; who = `${asset.name} at ${pace} cells/s, frame ${f}` }
+          // Raise just this foot by one 10 cm cell. When the shoe is
+          // bearing weight the knee must stay ahead of the hip-ankle line.
+          const curb = curbs[side]
+          stepCharacterAnim(curb, { ...p, footGroundL: 1 - side, footGroundR: side }, [0, 0, 0], f * DT)
+          if (local(level, ankle)[1] <= (side ? ankleRY : ankleLY) + 0.6) {
+            const [h, k, a] = leg.map(n => local(curb, n))
+            const axis = norm(sub(a, h)), thigh = sub(k, h)
+            assert.ok(thigh[2] < dot(thigh, axis) * axis[2],
+              `${asset.name}: knee reversed on the curb at ${pace} cells/s, side ${side}, frame ${f}`)
+          }
+        }
+      }
+    }
+  }
+  // Even a fully extended 90 cm leg bends only 3 cm for a 2 mm lift.
+  const result = `${who}, worst knee deviation ${(10 * worst).toFixed(1)} cm`
+  assert.ok(worst < 0.35, result)
+  ok(`#1405 both knees follow the recorded stride on raised pavement and bend forward on a curb across ${packs.length} rigs (${result})`)
+})
+
+// Place an almost straight leg at a measured bend and bearing, then
+// observe the actual joints after the contact pass, including its fade.
+function kneeProbe(leg) {
+  const inst = createAnimInstance(player)
+  const { localT, localR, localS, worldMats } = inst
+  const update = () => forwardKinematics(player, localT, localR, localS, worldMats)
+  stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], 0)
+  const [hip, knee, foot] = leg.map(n => local(inst, n))
+  const thigh = Math.hypot(...sub(knee, hip)), shin = Math.hypot(...sub(foot, knee))
+  const rest = localR.slice()
+  return (bend, bearing, lift, weight) => {
+    const y = hip[1] - Math.sqrt(thigh ** 2 - bend ** 2) - Math.sqrt(shin ** 2 - bend ** 2)
+    localR.set(rest)
+    update()
+    solveTwoBone(player, worldMats, localR, leg, hip[0], y, hip[2], Math.sin(bearing), 0, -Math.cos(bearing), 1)
+    update()
+    fitLeg(inst, leg, hip[0], y + lift, hip[2], weight)
+    update()
+    const target = [hip[0], y + lift, hip[2]]
+    if (weight === 1) assert.ok(Math.hypot(...sub(local(inst, leg[2]), target)) < 0.01, 'supporting foot missed target')
+    return sub(local(inst, leg[1]), hip)
+  }
+}
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    let last = probe(0.2, Math.PI, 1, 1)
+    for (let i = 1; i <= 160; i++) {
+      const bend = 0.2 + 0.002 * i
+      const at = probe(bend, Math.PI, 1, 1)
+      assert.ok(Math.hypot(...sub(at, last)) < 0.15, `knee flipped at bend ${bend}`)
+      last = at
+    }
+  }
+  ok('#1405 a shallow backward bend changes continuously as the foot takes weight on a curb')
+})
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  let worst = 0
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    // The old unwrap flipped at +/-135 degrees. Sweep the full circle
+    // in quarter degrees so moving the seam elsewhere cannot pass.
+    let last = probe(0.375, 0, 1, 1)
+    for (let i = 1; i <= 1440; i++) {
+      const at = probe(0.375, i * Math.PI / 720, 1, 1)
+      worst = Math.max(worst, Math.hypot(...sub(at, last)))
+      last = at
+    }
+  }
+  const result = `largest knee step over a full circle on a curb ${(10 * worst).toFixed(2)} cm`
+  assert.ok(worst < 0.1, result)
+  ok(`#1405 ${result}`)
+})
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  let worst = 0
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    let last = probe(0.25, Math.PI, 0, 0)
+    // Exercise the old solver cutoff on both contact and release.
+    const fade = [0, 0.0002, ...Array.from({ length: 100 }, (_, i) => (i + 1) / 100)]
+    for (const weight of [...fade, ...fade.slice().reverse()]) {
+      const at = probe(0.25, Math.PI, 0, weight)
+      worst = Math.max(worst, Math.hypot(...sub(at, last)))
+      if (weight === 1) assert.ok(at[2] < -0.24, 'a planted, hyperextended knee should bend forward')
+      last = at
+    }
+    assert.ok(last[2] > 0.24, 'release should restore the recorded knee')
+  }
+  const result = `largest knee step as contact fades over a fixed ankle ${(10 * worst).toFixed(2)} cm`
+  assert.ok(worst < 0.02, result)
+  ok(`#1405 ${result}`)
 })
 
 // #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe

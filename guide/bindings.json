@@ -881,7 +881,8 @@
   },
   "guide/gameplay.md": {
     "engine/page/world-map-ui.ts": "file",
-    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
+    "engine/page/car-entry.ts": "lines:^export const CAR_ENTRY_|const yaw = basis.doorFaceYaw|panelPoint.*door.outer|const brace = foot|if \\(phase === 'approach' \\|\\| phase === 'open'\\)|return abort\\(|activeTarget\\.hasOccupant\\(\\)",
+    "engine/page/character-anim.ts": "lines:^function (reachForGrip|plantFeet)|const (drop|roll|clavicle|bend) =|rotateNodeModelAxis.*(clavicle|rig.neck|free)|translateNodeModel.*rig.hips|reachForGrip\\(inst,|^const wa = p[.]weaponAnim|sidearmCarry|clipAliases[.]idle$|carryWeight|holdSidearm|pickAlias[(]a, 'pistolAim1h'|gripChannels|gripStep|COMBAT_BLEND_SECONDS [*]|newGrip|channels = clip[.]channels[.]filter|sampleChannel[(]ch, 0, inst[.]upper|blendRotation[(]inst[.]upperR|^const swing = [(]hu|^const forward = Math[.]max|= [(]down [*] m",
     "engine/page/main/car-entry-runtime.ts": "lines:code === 'Escape'|thing\\.controls !== 'drive'|if \\(!me\\.on \\|\\| !me\\.feet\\) return false",
     "engine/core/src/heroes.rs": "lines:^(pub )?const (GG|GT)_",
     "engine/page/auto-stores.ts": "lines:^\\{ id: '|^\\{ model: '|^export const (BUY_NOTE|ZONE|DWELL_S)\\b|^testDrive\\(\\) \\{|host\\.drive\\(out, m, p\\)",
@@ -906,7 +907,6 @@
     "engine/page/hud-shell.ts": "lines:AWP_ZOOM_FACTORS|scopeZoomFovDeg|/ zoomFactor",
     "engine/page/glow.ts": "lines:SCOPE|scope(Size|Depth)|lens[A-Z]|inverseMetres|^return length[(]delta|^return uv - d|edge [*] edge|^let (step|dx|dy|offset|red|blue) =|^let soft = texture|^if [(]blur|^col = mix|^return vec4f[(]col, blur",
     "engine/page/looks.ts": "lines:SCOPE|lens[A-Z]|focused[.]|^let offset = clamp[(][(]sampleUv",
-    "engine/page/character-anim.ts": "lines:^const wa = p[.]weaponAnim|sidearmCarry|clipAliases[.]idle$|carryWeight|holdSidearm|pickAlias[(]a, 'pistolAim1h'|gripChannels|gripStep|COMBAT_BLEND_SECONDS [*]|newGrip|channels = clip[.]channels[.]filter|sampleChannel[(]ch, 0, inst[.]upper|blendRotation[(]inst[.]upperR|^const swing = [(]hu|^const forward = Math[.]max|= [(]down [*] m",
     "engine/page/weapon-pose.ts": "lines:!raised|longarm|^[?:] [{] liftR:|strafe: false",
     "engine/page/combat-tools.ts": "lines:shoulderZoom|closeShoulder|aimHeld|^const (setAim|zoomBy) =|setScope[(]firearmStateOf",
     "engine/page/person.ts": "lines:^export const (CANOPY|AS_IT_IS)|pointer: coarse|touchWide|weapon[?][.]shoulder|^const (look|near|back|over|aside|eyeOffset) =|^room =|^o[.]pose[.][xyz] =",
