@@ -377,82 +377,18 @@ export interface LocalRealmUiController {
  */
 export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiController {
   const {
-    query,
-    canvas,
-    laid,
-    device,
-    core,
-    getInner,
-    world,
-    march,
-    farModel,
-    far,
-    joined,
-    over,
-    controls,
-    own,
-    pwa,
-    pacing,
-    graphics,
-    engineGraphics,
-    windowEffectSetting,
-    getWindowEffect,
-    setWindowEffect,
-    onSettingsOpenChanged,
-    shooterApi,
-    engineSounds,
-    getEngineSound,
-    setEngineSound,
-    soundEnabled,
-    getSoundVoice,
-    getEars,
-    openRadioPicker,
-    quickTuner,
-    podiumHost,
-    agreed,
-    grid,
-    nearMain,
-    first,
-    firstEye,
-    firstStill,
-    arrivalAsked,
-    boardsWanted,
-    boardsPromise,
-    directLL,
-    deliveryAsked,
-    introAsked,
-    scenarioAsked,
-    marksAsked,
-    markRoads,
-    afterNearPaint,
-    neighborhoodReady,
-    finishLoading,
-    unveil,
-    noWayIn,
-    setDeaf,
-    pose,
-    began,
-    view,
-    jumpEye,
-    jumped,
-    project,
-    getFov,
-    setFov,
-    getScale,
-    setScale,
-    getRests,
-    setRests,
-    getResting,
-    getAhead,
-    setAhead,
-    getAheadOn,
-    setAheadOn,
-    setShot,
-    getWay,
-    setWay,
-    getMeant,
-    getAskedAct,
-    setAskedAct,
+    query, canvas, laid, device, core, getInner, world, march, farModel, far, joined,
+    over, controls, own, pwa, pacing, graphics, engineGraphics,
+    windowEffectSetting, getWindowEffect, setWindowEffect, onSettingsOpenChanged,
+    shooterApi, engineSounds, getEngineSound, setEngineSound, soundEnabled,
+    getSoundVoice, getEars, openRadioPicker, quickTuner,
+    podiumHost, agreed, grid, nearMain, first, firstEye, firstStill,
+    arrivalAsked, boardsWanted, boardsPromise, directLL, deliveryAsked,
+    introAsked, scenarioAsked, marksAsked, markRoads,
+    afterNearPaint, neighborhoodReady, finishLoading, unveil, noWayIn, setDeaf,
+    pose, began, view, jumpEye, jumped, project, getFov, setFov, getScale, setScale,
+    getRests, setRests, getResting, getAhead, setAhead, getAheadOn, setAheadOn, setShot,
+    getWay, setWay, getMeant, getAskedAct, setAskedAct,
     watchers,
     isLost,
     seen,
@@ -1458,6 +1394,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
+  if (introAsked) remembering.hold('intro', true)
   if (globalThis.VW_LANDING) remembering.hold('landing', true)
   else remembering.visit()
   watchers.add(() => {
@@ -1474,7 +1411,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     const respray = paint ? { respray: coatOf(paint) } : {}
     if (kind.from === 'summon') {
       return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color)
-        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, ...respray }
+        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, rims: kind.rims, ...respray }
         : null
     }
     if (kind.from === 'street') {
@@ -1507,7 +1444,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, respray: kind.respray })
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, rims: ask.rims, respray: kind.respray })
         return thing
       },
       sit: (on) => {
@@ -1540,8 +1477,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   }
 
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
-  // "Play the intro" (#707): marks it unseen and plays it now. Until the chase (#712) lands, the intro is its last part,
-  // the K3's delivery to the garage (`?delivery=1`).
+  // "Play the intro" replays Act 0 without losing the saved place or car.
   const savedGame: SavedGameController = {
     forget: () => {
       forgetPlace(save)

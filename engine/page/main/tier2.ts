@@ -514,6 +514,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getShadow: () => personShadow.shadow, nearMain, jumpEye, first, seen, arrivalAsked, stageWorkbench,
     nearPicture: pipelines.nearPicture, afterDissolve: pipelines.afterDissolve, watchers: frameLoop.watchers, features,
     getRacing: () => racingBoot?.racing ?? null, getPoliceFeat: () => playFeat?.police ?? null,
+    playLayer: (ctx, map) => playFeat?.mapLayer(ctx, map),
     getGaragesFeat: () => playFeat?.garages ?? null, getStoresFeat: () => playFeat?.autoStores ?? null,
     getPaused: () => frameLoop.paused,
     getCleave: () => combatSpells?.cleave ?? null, getResetTeardown: () => localUi?.resetTeardown ?? null,
@@ -683,7 +684,9 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     stepSpells: cs.stepSpells, stepFight: cs.stepFight, drawSpells: cs.drawSpells, syncWeapon: cs.syncWeapon, worldPace: cs.worldPace,
     shade, car, fineCar, hands, carried, block, beforeEye, thing, restedRows, rowsOf, fineRows, ball, stream,
   })
-  slots.playHooks = { ...toolsApi.playHooks, carEntry }
+  slots.playHooks = { ...toolsApi.playHooks, carEntry,
+    beforeStunts: (dt, reset) => playFeat?.delivery?.ctrl?.northBeach?.beforeStunts(dt, reset || !!cs.rewind && cs.rewind.state !== 'live'),
+  }
   Object.assign((globalThis as { engine?: Record<string, unknown> }).engine ?? {}, {
     shaders: pipelines.shaders,
     pace: {
@@ -865,6 +868,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
 
   // 13. Social, PhoneOS, Interiors, Walk-ins, Delivery, Garages, Police & Intro Chase.
   playFeat = createPlayFeatures({
+    stunts: stuntHud.engine,
     query, device, sceneFormat: gpu.sceneFormat, core, getInner, world, mover,
     getShadow: () => personShadow.shadow, getHeard: () => moverBridge.heard, put, change,
     setGrassNeedsRefresh: (r) => { tier1.scene.grassNeedsRefresh = r }, nearMain, over, controls, far, others,
@@ -877,7 +881,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
-    stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, laid, jumpEye,
+    stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, finishLoading: pipelines.finishLoading, laid, jumpEye,
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, setShot: (by) => { camera.shot = by },
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => slots.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,

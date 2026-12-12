@@ -21,6 +21,7 @@ export interface StreetRecords {
   update(dt: number, x: number, y: number, z: number, heading: number, street: string): void
   finish(): void
   cancel(): void
+  forgetRun(): void
   readonly running: boolean
   readonly bestSeconds: number
   readonly seconds: number
@@ -82,7 +83,7 @@ function validGhost(g: Ghost | null | undefined): g is Ghost {
 }
 
 export function createStreetRecords(
-  onBank?: (record: StreetRecord, score: number) => void,
+  onBank?: (record: StreetRecord, score: number, bank: readonly StreetRecord[]) => void,
   prefs: Pick<PrefStorage, 'getItem' | 'setItem'> = save.prefs,
 ): StreetRecords {
   const streets = new Map<string, StreetRecord>()
@@ -154,10 +155,11 @@ export function createStreetRecords(
         }
         if (pending.size) persist()
       }
+      const bank = score > 0 && onBank ? [...pending.values()] : []
       pending.clear()
       if (score > 0 && street) {
         if (running) bestCombo = Math.max(bestCombo, score)
-        onBank?.(streets.get(street)!, score)
+        onBank?.(streets.get(street)!, score, bank)
       }
     },
   }
@@ -218,6 +220,7 @@ export function createStreetRecords(
       engine?.resetSession()
     },
     cancel,
+    forgetRun() { cancel(); ghost = null; persist() },
     get running() { return running },
     get seconds() { return seconds },
     get bestSeconds() { return ghost?.seconds ?? 0 },

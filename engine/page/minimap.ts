@@ -238,6 +238,18 @@ function drawMarkers(
 
 export type MapWaypoint = GpsStop
 
+type DestMeta = {
+  categoryId?: string
+  categoryLabel?: string
+  address?: string
+  neighborhood?: string
+  kind?: string
+  isGarage?: boolean
+  /** A drop-off with its own physical trigger keeps guiding past the curb. */
+  manualArrival?: boolean
+  isDoorSmash?: boolean
+}
+
 export interface MapSystem {
   readonly open: boolean
   /** True when the fullscreen map is open in pre-entry starting-location picker mode. */
@@ -280,7 +292,7 @@ export interface MapSystem {
   closeEntry(): void
   toggle(open?: boolean): void
   setMode(mode: '2d' | '3d'): void
-  setDestination(x: number, z: number, name?: string): GpsRoute | null
+  setDestination(x: number, z: number, name?: string, meta?: DestMeta): GpsRoute | null
   clearDestination(): void
   /** Sets an ordered multi-stop GPS route (Apple Maps / Google Maps style) with numbered pins & reorder UI. */
   setWaypoints(stops: readonly MapWaypoint[], opts?: { onReorder?: (stops: MapWaypoint[]) => void }): MultiStopRoute | null
@@ -541,7 +553,7 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
 html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
-html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on) #hood-toast { visibility: hidden; }
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }
 @media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
@@ -2563,15 +2575,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let lastRenderedShift = false
   let sheetState: SheetSnap = 'dismissed'
   let baseViewportH = typeof innerHeight === 'number' ? innerHeight : 0
-  type DestMeta = {
-    categoryId?: string
-    categoryLabel?: string
-    address?: string
-    neighborhood?: string
-    kind?: string
-    isGarage?: boolean
-    isDoorSmash?: boolean
-  }
   let destMeta: DestMeta | null = null
 
   const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
@@ -5571,7 +5574,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (engaged && destination && route) {
       const activeLeg = multiRoute?.legs[0] ?? route
       progress = trackRoute(map, activeLeg, p.x, p.z)
-      if (progress.arrived && waypoints.length === 0) {
+      if (progress.arrived && waypoints.length === 0 && !destMeta?.manualArrival) {
         const reached = destination.name
         clearDestination()
         opts.hud.notice(`Arrived at ${reached}`, 3500)

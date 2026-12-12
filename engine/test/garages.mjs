@@ -95,6 +95,25 @@ let bay = null
     for (let i = 0; i < n; i++) boxes.push(Array.from(edit.words.slice(2 + i * 7, 9 + i * 7)))
     const kindAt = (cx, cy, cz) => { let k = null; for (const [x0, x1, y0, y1, z0, z1, kind] of boxes) if (cx >= x0 && cx < x1 && cy >= y0 && cy < y1 && cz >= z0 && cz < z1) k = kind; return k }
     const mid = (door.left + door.right) / 2
+    // Mack's entrance on South Van Ness has a hanging sign above the
+    // apron. The lit number belongs at the jamb, out of the driver's way.
+    const mack = { ...bay, fit: { ...fit, widthM: 6.4, depthM: 9.6, heightM: 3.8 }, door: { left: 11, right: 53, high: 32 } }
+    const art = bayEdit(mack, true).words
+    const cell = (u, up, d) => {
+      const [x, z] = toWorld(mack.fit, u, d), y = fit.floorYCells + up
+      for (let i = art.length - 7; i >= 2; i -= 7) {
+        if (x >= art[i] && x < art[i+1] && y >= art[i+2] && y < art[i+3] && z >= art[i+4] && z < art[i+5]) return art[i+6] & 15
+      }
+      return -1
+    }
+    check(cell(32, 23, 0) === 12 && cell(32, 22, 0) === 0, 'Mack leaves 2.2 m open under a steel shutter')
+    check([16, 20, 24].every(y => cell(8, y, -6) === 15) && cell(8, 18, -6) !== 15, 'lit Bay 2 sign faces the approach')
+    check(cell(0, 15, 33) === 8 && cell(61, 24, 25) === 15 && cell(59, 6, 25) === 12, 'brick, work lights and tool drawers flank the car')
+    let intrusions = 0
+    for (let u = 18; u <= 46; u++) for (let d = -12; d < 73; d++) for (let y = 2; y <= 21; y++) {
+      if (cell(u, y, d) !== 0) intrusions++
+    }
+    check(intrusions === 0, 'every cell in the 2.9 m drive into Bay 2 is clear')
     let blocked = 0, inside = 0
     for (let lz2 = -12; lz2 < 60; lz2 += 2) for (let dl = -10; dl <= 10; dl += 2) for (let up = 2; up <= 18; up += 2) {
       const [wx, wz] = toWorld(fit, mid + dl, lz2), k = kindAt(wx, fit.floorYCells + up, wz)

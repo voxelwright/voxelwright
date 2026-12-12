@@ -4,7 +4,7 @@
 // and personal bests kept in the save (save.prefs). Zero CPU/DOM overhead when parked or not driving.
 import type { Hud } from './hud.ts'
 import type { Living } from './living.ts'
-import type { Struck } from './told.ts'
+import { STRUCK_ROAD_LOAD, type Struck } from './told.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
@@ -959,7 +959,7 @@ export function stunts(o: {
     const idx = lastStruck ? list.lastIndexOf(lastStruck) : -1
     for (let i = idx + 1; i < list.length; i++) {
       const s = list[i]
-      if ((s.a === ridingId || s.b === ridingId) && (s.flags & 3) !== 0) impactsBuf.push(s.speed)
+      if ((s.a === ridingId || s.b === ridingId) && (s.flags & 3) !== 0 && !(s.flags & STRUCK_ROAD_LOAD)) impactsBuf.push(s.speed)
     }
     lastStruck = list[list.length - 1]
     return impactsBuf

@@ -335,6 +335,8 @@
       "currentLevel": "L1",
       "summary": "Toro Furia police chase -> escape -> garage contact dialogue, name & character picker -> 1-of-3 starter car -> exit phone text installing Valet app.",
       "gates": [
+        "node engine/test/act-zero.mjs",
+        "node engine/test/sf-act-zero.mjs",
         "node engine/test/intro-chase.mjs",
         "node engine/test/intro-route.mjs",
         "node engine/test/sf-intro-chase.mjs",
@@ -342,12 +344,16 @@
       ],
       "watchedPaths": [
         "engine/page/intro/",
+        "engine/sf/intro/",
+        "engine/test/act-zero.mjs",
+        "engine/test/sf-act-zero.mjs",
         "engine/page/features/intro.ts",
         "engine/page/features/garages.ts",
         "engine/page/phone.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
+        { "id": "intro-act-zero", "text": "The final Act 0 opens at speed on the Bay Bridge, exits downtown and ends with the Toro in Mack’s Bay 2. Radio, boost, hiding and recovery follow play (#1456).", "done": false },
         { "id": "intro-furia-chase", "text": "Chase uses Toro Furia 6.0 + Caliber Hawk cruisers with organic driving/boost/hide tutorial prompts", "done": false },
         { "id": "intro-garage-identity", "text": "Garage contact dialogue lets player enter name & pick character model", "done": false },
         { "id": "intro-starter-choice", "text": "Player picks 1 of 3 starter cars (Hoshi WRT / Valor Duelist / Marconi 3), persisted for spawn & Valet", "done": false },
@@ -367,6 +373,8 @@
         "node engine/test/garage.mjs",
         "node engine/test/garages.mjs",
         "node engine/test/sf-garage.mjs",
+        "node engine/test/north-beach.mjs",
+        "node engine/test/sf-north-beach.mjs",
         "node --test engine/test/player-recovery.mjs"
       ],
       "watchedPaths": [
@@ -376,6 +384,11 @@
         "engine/page/delivery.ts",
         "engine/page/delivery-vehicles.ts",
         "engine/page/delivery-ui.ts",
+        "engine/page/north-beach",
+        "engine/page/street-records.ts",
+        "engine/page/stunts.ts",
+        "engine/test/north-beach.mjs",
+        "engine/test/sf-north-beach.mjs",
         "engine/page/features/delivery.ts",
         "engine/page/walkin-interiors.ts",
         "engine/page/shop-joinery.ts",
@@ -387,6 +400,8 @@
       ],
       "subchecks": [
         { "id": "loop-delivery-access", "text": "Players can walk into most SF restaurants, cafés and stores for deliveries. Fitted displays leave the doorway and its approach clear (#1407).", "done": false },
+        { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": false },
+        { "id": "loop-north-beach", "text": "Drive a North Beach pizza run, open a reusable shortcut, hear from a regular and earn an upgrade inside ten minutes. Retry against a personal ghost. Street records, discoveries, local reputation and earned car finishes survive a return visit (#1455).", "done": false },
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": false },
         { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
         { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },

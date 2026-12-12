@@ -62,7 +62,7 @@ export interface PlaceRecord extends Pose, Pinned {}
  * `respray` is the paint a garage sprayed it (#711, paint.ts `Respray`): the colour and finish it is made again in.
  */
 export type CarKind =
-  | { from: 'summon'; model: string; color: string; respray?: Respray }
+  | { from: 'summon'; model: string; color: string; rims?: 'bronze'; respray?: Respray }
   | { from: 'street'; model: string; paint: number; name: string; coat?: number; respray?: Respray }
   | { from: 'other'; name: string }
 
@@ -134,6 +134,8 @@ export const PREFS = {
   'vw.perfmode': 'perf-mode.ts',
   'vw.tier': 'perf-mode.ts',
   'vw.doorsmash.v1': 'delivery.ts',
+  'vw.street-records.v1': 'street-records.ts',
+  'vw.north-beach.v1': 'north-beach.ts',
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',
   'vw.toolPins.v1': 'play-hud.ts',
@@ -216,7 +218,7 @@ const isPinned = (p: Record<string, unknown>) => strOrNull(p.realm) && strOrNull
 const isCarKind = (c: unknown): c is CarKind => {
   if (!obj(c)) return false
   switch (c.from) {
-    case 'summon': return str(c.model, 64) && str(c.color, 64) && (c.respray === undefined || isRespray(c.respray))
+    case 'summon': return str(c.model, 64) && str(c.color, 64) && (c.rims === undefined || c.rims === 'bronze') && (c.respray === undefined || isRespray(c.respray))
     case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128) && (c.coat === undefined || (Number.isInteger(c.coat) && (c.coat as number) >= 0 && (c.coat as number) < 2 ** 31)) && (c.respray === undefined || isRespray(c.respray))
     case 'other': return str(c.name, 128)
     default: return false

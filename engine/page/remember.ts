@@ -106,11 +106,10 @@ export function forgetPlace(save: Save): void {
 }
 
 /** The address that plays the intro now, from the page's own (the settings' "Play the intro"): where the player was
- * (`at`, `look`) is dropped, as the intro sets its own start. It is the chase (#712, `?intro=1`), which hands over to
- * the K3's delivery. */
+ * (`at`, `look`) is dropped, as the intro sets its own start. Act 0 (`?intro=1`) ends at Mack’s Bay 2. */
 export function introAddress(href: string): string {
   const u = new URL(href)
-  for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police']) u.searchParams.delete(k)
+  for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police', 'route']) u.searchParams.delete(k)
   u.searchParams.set('intro', '1')
   return u.toString()
 }

@@ -230,9 +230,8 @@ export async function createCameraAndEntry(deps: CameraAndEntryDeps): Promise<Ca
   // Not after a join the visitor chose (#526: the list's ticket, or the question answered yes in this load): they asked
   // to be in that world, and are. An address alone never skips it, nor does a join that failed.
   const scenarioAsked = query.get('scenario')?.trim() || ''
-  // The K3's delivery (#711, features/garages.ts): `?delivery=1` starts it in the K3 down the street from the garage
-  // until the intro (#712) hands it over; the settings' "Play the intro" asks for it. Every garage in the city is open
-  // (#733) unless `?garages=0` (the landing has none).
+  // The standalone K3 garage check starts down the street from the shop.
+  // Act 0 takes the Toro there from the bridge. Both need the garage open.
   const deliveryAsked = query.get('delivery') === '1'
   // The intro's chase (#712, features/intro.ts): `?intro=1` plays it from the Bay Bridge, then hands over to the delivery.
   const introAsked = query.get('intro') === '1' && !deliveryAsked && !globalThis.VW_LANDING

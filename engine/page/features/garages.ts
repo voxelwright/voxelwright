@@ -22,6 +22,7 @@ import type { Patch } from '../sound/patch.ts'
 const M = 10
 
 export interface GaragesInit {
+  driverNote?(): string
   /** Input stack to lock game controls and release pointer lock while the bay card is open (#930). */
   input?: Pick<Input, 'push'>
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
@@ -79,7 +80,8 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
    * The K3's delivery (#711): the goal to the delivery garage, with its route on the map, for the car the player
    * drives now. The intro (#712) calls it as the chase is escaped. Done when that car is in the bay.
    */
-  deliver(): void
+  deliver(toro?: Thing): void
+  cancelDelivery(): void
   /** Where the delivery is: not asked, on its way, or done (the car brought in). */
   readonly delivery: 'none' | 'going' | 'done'
   /** The work now, and the bays cut so far. */
@@ -128,6 +130,7 @@ const cut = new Map<string, number>()
 let bays: Bay[] = []
 let delivery: 'none' | 'going' | 'done' = 'none'
 let deliveredNow = false
+let toro: Thing | null = null
 /** Whether the delivery's route is on the map, and when it was last asked for (seconds). */
 let routed = false, routeAsked = -Infinity
 /** The eye's way into the bay and out: where it was when it began, and since when (seconds). */
@@ -188,7 +191,7 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     }
     if (!bay) continue
     const was = cut.get(s.id)
-    if (was === undefined || !o.retained(was)) cut.set(s.id, o.lay(bayEdit(bay)))
+    if (was === undefined || !o.retained(was)) cut.set(s.id, o.lay(bayEdit(bay, !!toro && s.id === DELIVERY_GARAGE)))
   }
   bays = sites.map((s) => fitted.get(s.id)).filter((b): b is Bay => !!b && cut.has(b.site.id))
 }
@@ -250,7 +253,7 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
     o.phase?.(phase)
     const car = o.riding(), at = car ? o.where(car)?.at ?? null : null
     if (phase === 'arriving') {
-      if (delivery === 'going' && bay?.site.id === DELIVERY_GARAGE) { delivery = 'done'; deliveredNow = true; ui?.goal(null); if (routed) o.unroute(); routed = false }
+      if (delivery === 'going' && (!toro || car === toro) && bay?.site.id === DELIVERY_GARAGE) { delivery = 'done'; deliveredNow = true; ui?.goal(null); if (routed) o.unroute(); routed = false }
       else deliveredNow = false
       takeEye(o, true)
       if (at) o.sound(DOOR_SOUND, at, 0.7)
@@ -261,6 +264,7 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
       if (shotOn && !eyeLeaving) { eyeLeaving = true; eyeT = 0 }
       if (phase === 'leaving' && deliveredNow) {
         deliveredNow = false
+        toro = null
         ui?.tip(() => o.openMap())
       }
     }
@@ -268,8 +272,11 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
     const car = o.riding(), at = car ? o.where(car)?.at : null
     if (at) o.sound(CLANK_SOUND, at, 0.7)
   }
-  ui?.show(phase, bay ? { name: bay.site.name, street: bay.site.street } : null, through, {
-    delivered: deliveredNow,
+  const mack = !!toro && bay?.site.id === DELIVERY_GARAGE
+  ui?.show(phase, bay ? { name: mack ? 'Mack’s Bay 2' : bay.site.name, street: bay.site.street } : null, through, {
+    delivered: deliveredNow && !mack,
+    mack: deliveredNow && mack,
+    driverNote: !deliveredNow && phase === 'repair' ? o.driverNote?.() : undefined,
     paint: phase === 'paint' ? paintShown : undefined,
     vehicle: phase === 'paint' ? o.riding() : undefined,
   })
@@ -309,13 +316,21 @@ export const garagesFeature: GaragesFeature = {
       done: (car, _bay, paint) => o.done(car, paint),
     })
   },
-  deliver() {
+  deliver(car) {
     const o = init, s = site(DELIVERY_GARAGE)
     if (!o || !s || delivery === 'going') return
     delivery = 'going'
+    toro = car ?? null
+    if (toro) cut.delete(DELIVERY_GARAGE)
     routed = false
     routeAsked = -Infinity
-    ui?.goal({ title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
+    ui?.goal(toro ? null : { title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
+  },
+  cancelDelivery() {
+    if (delivery !== 'going') return
+    if (routed) init?.unroute()
+    ui?.goal(null)
+    delivery = 'none'; toro = null; routed = false
   },
   markers: () => markers,
   folk(seconds) {
@@ -347,7 +362,7 @@ export const garagesFeature: GaragesFeature = {
     if (delivery === 'going' && !routed && frame.seconds - routeAsked > 3) {
       routeAsked = frame.seconds
       const s = site(DELIVERY_GARAGE)
-      if (s) void o.route(s.x, s.z, s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
+      if (s) void o.route(s.x, s.z, toro ? 'Mack’s Bay 2' : s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
     }
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at, frame.seconds)
@@ -395,6 +410,6 @@ export const garagesFeature: GaragesFeature = {
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cut.clear(); bays = []; sites = []; markers = []; walkIns = null; placesAsked = -Infinity
-    delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
+    delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
   },
 }
