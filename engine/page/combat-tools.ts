@@ -764,11 +764,11 @@ export interface CombatTools {
   select(tool: ToolName | null): void
   /** Primary input: a click (down) and its release (up). What it does depends on the tool. */
   primary(eye: Vec3, dir: Vec3, down: boolean): void
-  /** Held shoulder aim and its zoom step. Only a scoped tool starts magnified. */
+  /** Holding aim narrows the view. Only a dedicated scope replaces the shoulder camera. */
   setAim(held: boolean): boolean
   zoomBy(direction: 1 | -1): boolean
   readonly raised: boolean
-  readonly closeAim: boolean
+  readonly shoulderZoom: number
   /** Tap input: saber on/off, AWP 2-stage scope cycle, grapple cancel, tennis new match. */
   secondary(eye: Vec3, dir: Vec3): void
   /** Starts reloading the active firearm (`KeyR`); returns true if a reload began. */
@@ -1001,7 +1001,7 @@ export async function createCombatTools(
   let triggerHeld = false
   // The physical hold owns zoom input even when a reload temporarily lowers the view.
   let aimHeld = false
-  let closeSight = false
+  let closeShoulder = false
   const activeFirearm = () => {
     const fid = firearmIdOf(tool)
     return fid ? firearmStateOf(fid) : null
@@ -1312,7 +1312,7 @@ export async function createCombatTools(
     st.reloadTimer = spec.reloadSec
     st.boltTimer = 0
     st.pendingBoltZoom = 0
-    if (!aimHeld) { st.zoomStage = 0; closeSight = false }
+    if (!aimHeld) { st.zoomStage = 0; closeShoulder = false }
     const muzzle = muzzleOf(eye, aim, tool ?? fid)
     audio?.reload?.({ at: muzzle, weapon: fid })
     return true
@@ -1330,7 +1330,7 @@ export async function createCombatTools(
     const fid = firearmIdOf(tool)
     if (!fid && tool !== 'rocket' && tool !== 'laser') return false
     aimHeld = held
-    closeSight = false
+    closeShoulder = false
     if (fid && WEAPONS[fid].zoomFactors.length > 1) setScope(firearmStateOf(fid), held ? 1 : 0)
     return true
   }
@@ -1340,7 +1340,7 @@ export async function createCombatTools(
     if (fid && WEAPONS[fid].zoomFactors.length > 1) {
       setScope(firearmStateOf(fid), direction > 0 ? 2 : 1)
     } else {
-      closeSight = direction > 0
+      closeShoulder = direction > 0
     }
     return true
   }
@@ -2563,7 +2563,7 @@ export async function createCombatTools(
     get tool() { return tool },
     select(next) {
       if (next === tool) return
-      aimHeld = closeSight = false
+      aimHeld = closeShoulder = false
       lastFireTool = null
       const prevFid = firearmIdOf(tool)
       if (prevFid) {
@@ -2629,12 +2629,16 @@ export async function createCombatTools(
     },
     setAim,
     zoomBy,
-    get closeAim() { return closeSight && !activeFirearm()?.reloading },
+    get shoulderZoom() {
+      const st = activeFirearm()
+      if (st?.reloading || st?.zoomStage) return 1
+      return closeShoulder ? 1.5 : aimHeld ? 1.2 : 1
+    },
     get raised() {
       // Span one recoil and recovery, including the gaps between automatic shots.
       // A dry click or a held semi-auto trigger cannot prolong the pose.
       const st = activeFirearm()
-      return !st?.reloading && (aimHeld || closeSight || !!st?.zoomStage || laserHeld ||
+      return !st?.reloading && (aimHeld || closeShoulder || !!st?.zoomStage || laserHeld ||
         (tool !== null && lastFireTool === tool && now - lastFireAt < 0.45))
     },
     secondary(at, dir) {
@@ -2645,7 +2649,7 @@ export async function createCombatTools(
         return
       }
       if (fid || tool === 'rocket' || tool === 'laser') {
-        if (!activeFirearm()?.reloading) closeSight = !closeSight
+        if (!activeFirearm()?.reloading) closeShoulder = !closeShoulder
       } else if (tool === 'saber') ignite()
       else if (tool === 'grapple') pending = null
       else if (tool === 'tennis' && court) court.resetMatch('near')
@@ -2696,7 +2700,7 @@ export async function createCombatTools(
     },
     action,
     clear(removeJoints = false) {
-      aimHeld = closeSight = false
+      aimHeld = closeShoulder = false
       stopLaser()
       if (removeJoints) {
         for (const c of cables) cb.jointsRemove?.(c.id)

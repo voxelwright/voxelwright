@@ -20,7 +20,6 @@ import type { Grass } from '../grass.ts'
 import type { Hud } from '../hud.ts'
 import {
   activeHudMode,
-  ADS_ZOOM_FACTOR,
   isShooterWeaponName,
   loadShooterPrefs,
   saveShooterPrefs,
@@ -831,7 +830,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         dt: dt * rate,
         hasSkinnedPlayer: Boolean(deps.hasSkinnedPlayer?.()),
       })
-      me.weapon = act?.tool ? { strafe: true } : null
+      me.weapon = act?.tool ? { strafe: true, shoulder: lastShooterTelemetry.active } : null
       return
     }
     const curTool: ToolName | null = act?.tool ?? null
@@ -880,7 +879,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     if (hasSkinned && tracked.swapCarryTool && weaponMeshes) {
       model = weaponMeshes[tracked.swapCarryTool as ToolName] ?? model
     }
-    me.weapon = { ...poseOut, model, anim: tracked.anim ?? undefined }
+    me.weapon = { ...poseOut, model, shoulder: lastShooterTelemetry.active, anim: tracked.anim ?? undefined }
   }
 
   /** Where each grappled anchor sits on its body, in the body's own frame, so that the cable is drawn to it as the body moves. */
@@ -1133,10 +1132,10 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
     const hasScope = ext?.hasScope ?? weaponHasScope(ext?.weaponId ?? toolName)
     const zoomStage = ext?.zoomStage ?? 0
-    const ads = hasScope ? zoomStage > 0 : Boolean(combat?.closeAim)
-    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (ads ? ADS_ZOOM_FACTOR : 1)
+    const zoomFactor = hasScope ? scopeZoomFactor(zoomStage) : (combat?.shoulderZoom ?? 1)
+    const ads = zoomFactor > 1
     const raised = !downed && !ext?.reloading && (me.view === 'head' || Boolean(combat?.raised))
-    me.scoped = Boolean(ads && me.on && !alive.riding && !me.feet?.frame)
+    me.scoped = Boolean(hasScope && zoomStage > 0 && me.on && !alive.riding && !me.feet?.frame)
     let zoomBlend = getShooterZoomBlend()
     zoomBlend = reduce ? zoomFactor : zoomBlend + (zoomFactor - zoomBlend) * (1 - Math.exp(-dt / 0.035))
     if (Math.abs(zoomBlend - zoomFactor) < 1e-3) zoomBlend = zoomFactor

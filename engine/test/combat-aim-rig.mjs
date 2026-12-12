@@ -15,7 +15,7 @@ import { parseCharacterAuto } from '../page/character-format.ts'
 import { input as createInput, zoomSensitivityScale } from '../page/input.ts'
 import { PlayerHealth } from '../page/player-health.ts'
 import { hasAimReticle } from '../page/play-hud.ts'
-import { stabilizeWeaponHandFrame } from '../page/people.ts'
+import { scopeZoomFovDeg } from '../page/hud-shell.ts'
 import { person } from '../page/person.ts'
 import { PoliceSystem } from '../page/police.ts'
 import { WEAPON_MESHES } from '../page/weapon-mesh.ts'
@@ -30,6 +30,8 @@ const check = (ok, what) => {
 const wrapAngle = (a) => a - Math.round(a / (Math.PI * 2)) * Math.PI * 2
 
 // ── Minimal EventTarget/DOM shim for input + person in pure Node ──────────────
+// person() caches the live pointer query between frames, as the browser does.
+const pointer = { matches: false, addEventListener: () => {} }
 function withNodeGlobals(fn) {
   const listeners = new Map()
   const add = (ev, cb) => {
@@ -70,7 +72,7 @@ function withNodeGlobals(fn) {
   Object.defineProperty(globalThis, 'addEventListener', { value: add, configurable: true })
   Object.defineProperty(globalThis, 'removeEventListener', { value: rem, configurable: true })
   Object.defineProperty(globalThis, 'dispatchEvent', { value: dispatch, configurable: true })
-  Object.defineProperty(globalThis, 'matchMedia', { value: () => ({ matches: false, addEventListener: () => {} }), configurable: true })
+  Object.defineProperty(globalThis, 'matchMedia', { value: () => pointer, configurable: true })
   Object.defineProperty(globalThis, 'document', {
     value: {
       documentElement: docEl,
@@ -91,6 +93,7 @@ function withNodeGlobals(fn) {
   try {
     return fn({ canvas: canvasStub, dispatch, setPad: (p) => { fakePad = p } })
   } finally {
+    pointer.matches = false
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globalThis[k]
       else Object.defineProperty(globalThis, k, { value: v, configurable: true })
@@ -253,6 +256,32 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
   )
 })
 
+// #1427: a sideways phone needs room beside the head even at level pitch.
+withNodeGlobals(({ canvas }) => {
+  pointer.matches = true
+  Object.defineProperty(globalThis, 'innerWidth', { value: 844 })
+  Object.defineProperty(globalThis, 'innerHeight', { value: 390 })
+  const { me, pose, ackAsleep } = makeFakePersonRig(createInput(canvas, undefined, undefined, null))
+  const settle = () => {
+    for (let i = 0; i < 30; i++) { me.frame(1 / 60); ackAsleep() }
+    return pose.x * 10 - me.feet.at[0]
+  }
+  const unarmed = settle()
+  me.weapon = { shoulder: true, strafe: false }
+  const carry = settle()
+  me.weapon.strafe = true
+  const raised = settle()
+  check(Math.abs(carry - raised) < 0.01, 'raising keeps the same shoulder as the carry dot')
+  for (const zoom of [1.2, 1.5]) {
+    const focal = innerHeight / 2 / Math.tan(scopeZoomFovDeg(70, zoom) * Math.PI / 360)
+    // Rightmost corner of playHud.body() at yaw zero, in pixels left of centre.
+    const gap = focal * (raised - 3) / (pose.z * 10 - me.feet.at[2] + 2)
+    check(gap > 14, `landscape ${zoom}× clears the outlined idle crosshair (${gap.toFixed(1)}px to centre)`)
+  }
+  me.weapon = null
+  check(Math.abs(settle() - unarmed) < 0.01, 'holstering restores the unarmed landscape camera')
+})
+
 // #1421: held aim and trigger release are separate, even when the wheel, blur or a disconnect intervenes.
 {
   const eye = [0, 16, 0], forward = [0, 0, -1], target = [0, 16, -100]
@@ -298,37 +327,37 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
     check(!me.weapon.strafe && !me.weapon.move.aim && me.feet.yaw === initial && pose.yaw !== initial, 'drawing a sidearm keeps free orbit')
     dispatch({ type: 'mousedown', button: 0 })
     body()
-    check(tools.raised && me.weapon.strafe && me.feet.yaw === pose.yaw && impact && Math.hypot(...impact.map((v, i) => v - target[i])) < 1e-5, 'a shot from lowered carry raises toward the center dot even after orbit')
+    check(tools.raised && tools.shoulderZoom === 1 && me.weapon.strafe && me.feet.yaw === pose.yaw && impact && Math.hypot(...impact.map((v, i) => v - target[i])) < 1e-5, 'a shot from lowered carry raises toward the center dot even after orbit')
     step(40)
     check(!tools.raised && tools.state().rifle.shots === 1, 'holding a semi-auto trigger only raises for one shot')
     dispatch({ type: 'mouseup', button: 0 })
     dispatch({ type: 'mousedown', button: 2 })
-    check(tools.raised && !tools.closeAim, 'RMB starts at the shoulder')
+    check(tools.raised && tools.shoulderZoom === 1.2, 'RMB starts at the shoulder')
     dispatch({ type: 'wheel', deltaY: -1 })
     dispatch({ type: 'wheel', deltaY: -1 })
-    check(tools.closeAim, 'wheel zoom clamps at one closer step')
+    check(tools.shoulderZoom === 1.5, 'wheel zoom clamps at one closer step')
     dispatch({ type: 'wheel', deltaY: 1 })
-    check(!tools.closeAim && tools.raised, 'wheel down returns to shoulder')
+    check(tools.shoulderZoom === 1.2 && tools.raised, 'wheel down returns to shoulder')
     dispatch({ type: 'mouseup', button: 2 })
-    check(!tools.raised && !tools.zoomBy(1), 'RMB release restores orbit and frees the wheel')
+    check(!tools.raised && tools.shoulderZoom === 1 && !tools.zoomBy(1), 'RMB release restores orbit and frees the wheel')
     const beforeReload = me.feet.yaw
     assert.ok(tools.reload())
     input.turnBy(0.7, 0)
     body()
     check(!me.weapon.strafe && me.feet.yaw === beforeReload, 'reloading in carry preserves orbit')
     poll(6, 12)
-    check(!tools.raised && !tools.closeAim && !keys.length, 'aim pressed mid-reload reserves the D-pad without opening the optic')
+    check(!tools.raised && tools.shoulderZoom === 1 && !keys.length, 'aim pressed mid-reload reserves the D-pad without zooming')
     step(240)
-    check(tools.raised && tools.closeAim, 'aim held through reload raises the selected sight when ready')
+    check(tools.raised && tools.shoulderZoom === 1.5, 'aim held through reload restores the selected zoom when ready')
     poll()
     tools.select('ak47')
     poll(6, 12, 7)
     step(36)
-    check(tools.closeAim && tools.state().rifle.shots > 5 && !keys.length, 'L2 + Up zooms without opening phone, R2 sustains fire')
+    check(tools.shoulderZoom === 1.5 && tools.state().rifle.shots > 5 && !keys.length, 'L2 + Up zooms without opening phone, R2 sustains fire')
     poll(6, 13)
     const count = tools.state().rifle.shots
     step(36)
-    check(tools.raised && !tools.closeAim && !keys.length && count === tools.state().rifle.shots, 'Down returns to shoulder without flight, R2 release stops fire')
+    check(tools.raised && tools.shoulderZoom === 1.2 && !keys.length && count === tools.state().rifle.shots, 'Down returns to shoulder without flight, R2 release stops fire')
     poll()
     poll(12)
     poll(13)
@@ -511,8 +540,6 @@ withNodeGlobals(({ canvas, dispatch, setPad }) => {
       weaponAnim: { tool: step < 60 ? 'ak47' : 'sixSeven', ads: step % 20 < 10, fireAge: 5, transition: null },
     }
     stepCharacterAnim(inst, p, [0, 0, 0], p.time)
-    const okStab = stabilizeWeaponHandFrame(p, handR)
-    assert.ok(okStab, `step ${step} stabilized handR`)
 
     // Verify barrel (-col1) stays forward, up (-col2) stays upright, basis stays orthonormal (det = +1)
     const bFwd = [-handR[3], -handR[4], -handR[5]]

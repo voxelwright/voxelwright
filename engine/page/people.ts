@@ -2238,7 +2238,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
           drawn.figures++
         } else {
-          if (p.handR) stabilizeWeaponHandFrame(p, p.handR)
           n = drawHandCarry(p, packed, n, anchor)
         }
         if (p.weaponMesh) prepareWeapon(p, anchor)

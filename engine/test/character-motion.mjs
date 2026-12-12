@@ -62,6 +62,64 @@ const norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / 
 const drawnYaw = (inst) => Math.atan2(-inst.model[8], inst.model[10])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
 
+// #1427. A loose wrist's thumb axis used to roll the whole prop across the thigh.
+// Measure the actual grip and finger joints through the idle and a moving carry.
+check(() => {
+  const tip = player.nodes.findIndex(n => /RightHandIndex4$/i.test(n.name))
+  assert.ok(tip >= 0)
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player)
+    const h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    for (let i = 0; i < 180; i++) {
+      // The knockdown blend approaches zero asymptotically after getting up.
+      if (i === 90) p.down = 1e-6
+      if (i > 60) {
+        p.walking = 1
+        p.pace = 14
+        p.yaw += 0.035
+        p.at[0] += Math.sin(p.yaw) * p.pace * DT
+        p.at[2] -= Math.cos(p.yaw) * p.pace * DT
+      }
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
+      const grip = h.subarray(9), along = h.subarray(3, 6)
+      assert.ok(dot(right, h) > 0.93, tool + ' stays side-on to the thigh')
+      assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
+      assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
+      assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+    }
+  }
+  ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
+})
+
+// Include quick reversals as well as a full raise and release. Follow the
+// final displayed basis, since stabilization can override the raw wrist.
+check(() => {
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player), h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    let prev
+    for (let i = 0; i < 70; i++) {
+      const raised = (i >= 12 && i < 30) || (i >= 46 && i < 49)
+      p.weaponAnim.ads = raised
+      p.move = raised ? { aim: [0, 15, -80] } : undefined
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      const along = h.slice(3, 6)
+      if (prev) {
+        const angle = deg(Math.acos(Math.min(1, dot(prev, along))))
+        assert.ok(angle < 24, tool + ' jumps ' + angle.toFixed(1) + '° on frame ' + i)
+      }
+      assert.ok(Math.abs(Math.hypot(...along) - 1) < 1e-5 && Math.abs(dot(h, along)) < 1e-5, 'orthonormal grip')
+      if (i === 28) assert.ok(h[5] > 0.95, 'fully raised')
+      if (i === 44 || i === 69) assert.ok(h[4] > 0.65, 'lowered')
+      prev = along
+    }
+  }
+  ok('sidearm rotation follows the arm through raise, lower and interrupted aim')
+})
+
 /** The joint palette of the pack at rest: every node's own transform, no clip over it. */
 function bindJoints(asset) {
   const n = asset.nodes.length
@@ -871,7 +929,8 @@ check(() => {
       // The ground under the feet as the core has it: whole cells, a step up every few cells of the climb (north up).
       const ground = (zz) => grade * (-zz)
       const y = Math.floor(ground(z))
-      const p = { at: [0, y, z], yaw: dirZ < 0 ? 0 : Math.PI, seed: 1, walking: 1, running: 1, pace, aloft: i % 17 === 5, handR, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }
+      // Test the player's free carry. NPCs stabilize to their heading after the hand solve.
+      const p = { own: true, at: [0, y, z], yaw: dirZ < 0 ? 0 : Math.PI, seed: 1, walking: 1, running: 1, pace, aloft: i % 17 === 5, handR, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }
       const pose = stepCharacterAnim(inst, p, [0, 0, 0], t)
       t += DT
       if (pose.activeClipIndex === player.clipAliases.jump) jumped++
