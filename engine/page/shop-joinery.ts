@@ -318,7 +318,7 @@ export function shopJoinery(
     if (sign.kind !== 'fascia' || fascias.has(sign.id)) continue
     const [nx, , nz] = sign.normal, [x, y, z] = sign.at
     const half = Math.hypot(sign.hu[0], sign.hu[2])
-    let lo = -half, hi = half
+    const blocked: [number, number][] = []
     for (let i = 0; i < runs.length; i += RUN_FLOATS) {
       const form = runs[i + RUN.form]
       if (form !== 10 && form !== 11 && form !== 17) continue
@@ -328,15 +328,24 @@ export function shopJoinery(
       const dx = originX + runs[i] - x, dz = originZ + runs[i + RUN.z] - z
       if (Math.abs(dx * nx + dz * nz) > 18) continue
       const u = dx * nz - dz * nx, edge = runs[i + RUN.width] * 0.5 + 4
-      if (u + edge <= lo || u - edge >= hi) continue
-      if (u - lo > hi - u) hi = u - edge
-      else lo = u + edge
+      if (u + edge > -half && u - edge < half) blocked.push([u - edge, u + edge])
     }
-    if (hi - lo === half * 2) continue
-    const mid = (hi + lo) / 2, w = (hi - lo) / 2
-    const moved: SignSpec = { ...sign, at: [x + mid * nz, y, z - mid * nx],
-      hu: [w * nz, 0, -w * nx], hv: [0, Math.min(sign.hv[1], w / 4), 0] }
-    if (w >= Math.max(8, sign.title.length * 1.2) && signFits(signs, index, moved)) signs[index] = moved
+    if (!blocked.length) continue
+    // Sweep overlapping trim from left to right, including the gap after
+    // the last opening. Keep the widest readable gap clear of other signs.
+    blocked.sort((a, b) => a[0] - b[0])
+    blocked.push([half, half])
+    const minHalf = Math.max(8, sign.title.length * 1.2)
+    let lo = -half, best: SignSpec | undefined, widest = 0
+    for (const [hi, end] of blocked) {
+      const mid = (hi + lo) / 2, w = (hi - lo) / 2
+      lo = Math.max(lo, end)
+      if (w < minHalf || w <= widest) continue
+      const moved: SignSpec = { ...sign, at: [x + mid * nz, y, z - mid * nx],
+        hu: [w * nz, 0, -w * nx], hv: [0, Math.min(sign.hv[1], w / 4), 0] }
+      if (signFits(signs, index, moved)) { best = moved; widest = w }
+    }
+    if (best) signs[index] = best
     else signs.splice(index, 1)
   }
   for (let i = 0; i < panels.length; i += 20) {

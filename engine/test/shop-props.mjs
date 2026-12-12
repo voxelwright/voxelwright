@@ -188,6 +188,23 @@ const longName = [{ ...board, title: 'The Nursery and Garden Centre' }]
 layOut([sash(-7,15)], longName)
 assert.deepEqual(longName, [])
 
+// Overlapping trim on the right must leave the same usable gap on the
+// left whichever sash the tile returns first.
+const market = { ...board, title: 'Market', hu: [31, 0, 0] }
+const pair = [sash(0, 14.7), sash(22, 14.7)]
+for (const rows of [pair, pair.toReversed()]) {
+  const signs = [market]
+  layOut(rows, signs)
+  assert.equal(signs.length, 1, 'discarded the free side of a two-sash fascia')
+  const { at, hu } = signs[0]
+  assert.ok(Math.abs(at[0] - hu[0] + 31) < 0.001 && Math.abs(at[0] + hu[0] + 11.35) < 0.001)
+}
+// A blade in the wider gap still leaves the other side available.
+const besideBlade = [market, { ...blade, at: [-21, 134, 8], hu: [0, 0, 4] }]
+layOut([sash(1, 14.7)], besideBlade)
+assert.equal(besideBlade[0].kind, 'fascia')
+assert.ok(besideBlade[0].at[0] > 12)
+
 // The frontage projection supplies a bounded point in the only free gap.
 const { fasciaSpec, plainWall, bladePlace } = await import('../page/sign-slots.ts')
 const site = { n: 'Florist', c: 'florist', x: 5.05, z: 0, nx: 0, nz: 1, w: 3.1, sw: 3, bl: 1 }
