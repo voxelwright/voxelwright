@@ -7,7 +7,8 @@
 //   node --test engine/test/kerbs.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { kerbsOf } from '../sf/kerbs.mjs'
+import { kerbsOf, kerbsBytes } from '../sf/kerbs.mjs'
+import { blockWidth, widthsOf, widthAt } from '../sf/sidewalk-widths.mjs'
 import { MARKS } from '../page/marks.ts'
 
 const signedArea2 = (pts) => {
@@ -61,4 +62,35 @@ test('closed kerb loop enclosing a road splits into consistently oriented curb r
 test('MARKS WGSL supports railsOnly mode for concrete transitway rails', () => {
   assert.match(MARKS, /fn marked\((?:\s*\w+:\s*vec3f,){3}\s*\w+:\s*f32,\s*railsOnly:\s*bool\s*\)/)
   assert.match(MARKS, /railsOnly && kind != 6u && kind != 7u/)
+})
+
+test('actual sidewalk width is sided and ignores planning targets, gaps and corrupt feet', () => {
+  const features = [12, 0, -3, 1112, 15, 10].map((feet, i) => ({
+    properties: { cnn: String(i + 1), street: 'TEST', st_type: 'ST', sidewalk_f: String(feet),
+      side: ['S', 'Both', 'N', 'E', 'Both', null][i], width_min: '8', width_reco: '18' },
+  }))
+  const blocks = widthsOf(features)
+  assert.deepEqual(Object.keys(blocks), ['1', '5'])
+  const lower = [[0, 200], [400, 200]], upper = [[400, -200], [0, -200]]
+  const street = [0, 0, 100, 0, blocks[1]]
+  assert.equal(widthAt(...lower, [street]), 37)
+  assert.equal(widthAt(...upper, [street]), 0)
+  assert.equal(widthAt(...upper, [[100, 0, 0, 0, blocks[5]]]), 46)
+  assert.equal(widthAt(...lower, [[50, 0, 50, 300, blocks[5]]]), 0)
+  assert.equal(widthAt(...lower, [[0, 90, 100, 90, blocks[5]]]), 0)
+  assert.equal(widthAt(...lower, [street, [0, 25, 100, 25, undefined]]), 0)
+})
+
+test('the city lists 15 feet for both park frontages and leaves legacy kerb vertices intact', () => {
+  for (const [name, cnn] of [['Hyde Street', '7144000'], ['Lombard Street', '8450000']]) {
+    assert.deepEqual(blockWidth({ name, cnn })?.slice(1), [15, 0])
+    assert.equal(blockWidth({ name: 'Another Street', cnn }), undefined)
+    const graph = { roads: [{ name, cnn, id: 1, line: [[0, 0], [1000, 0]] }],
+      kerbs: [{ id: 5, line: [[0, 50], [1000, 50]] }] }
+    const polys = kerbsOf([graph])
+    const packed = kerbsBytes(polys)
+    const old = kerbsBytes(polys.map(({ pts, closed }) => ({ pts, closed })))
+    assert.deepEqual(packed.subarray(0, old.length), old)
+    assert.deepEqual(packed.subarray(old.length), Buffer.from([83, 87, 48, 49, 46, 0]))
+  }
 })

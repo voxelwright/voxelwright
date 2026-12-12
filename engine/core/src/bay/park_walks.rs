@@ -19,7 +19,9 @@ const LOMBARD: &[i32] = &[
 const HYDE: &[i32] = &[
     848, 850, 852, 855, 858, 861, 863, 866, 869, 872, 875, 878, 881, 884, 886, 889, 892, 895,
 ];
-const WALL: f32 = 29.0;
+// Both frontages are recorded as 15 feet (4.572 m) in DataSF 4g86-grxu,
+// CNNs 7144000 and 8450000. The wall centre follows that back line.
+const WALL: f32 = 46.0;
 
 fn axes(x: i32, z: i32) -> (f32, f32) {
     let x = x as f32 - 510880.0;
@@ -85,7 +87,11 @@ pub(super) fn fit(p: &mut Pack) {
                 .min((1300.0 - u) / 65.0)
                 .min((820.0 - v) / 35.0)
                 .min(1.0);
-            let ceiling = grade(u, v) + (d * 0.02).max(0.0) + (d - 36.0).max(0.0) * 1.02;
+            // Round the inside of the planted bank instead of leaving
+            // a knife edge along the diagonal between the street grades.
+            let blend = (60.0 - (u - v).abs()).max(0.0);
+            let bank = (d - WALL - 6.0 - blend * blend / 240.0).max(0.0);
+            let ceiling = grade(u, v) + (d * 0.02).max(0.0) + bank * 1.12;
             let excess = (*g as f32 - ceiling).max(0.0);
             *g -= (weight * excess).round() as i16;
         }
@@ -108,7 +114,7 @@ pub(super) fn fit(p: &mut Pack) {
             let x = (p.tx0 + i * p.tstep).saturating_add(p.tstep / 2);
             let (u, v) = axes(x, z);
             let d = u.min(v);
-            if d < 0.0 || d >= 95.0 || u >= 1270.0 || v >= 810.0 {
+            if d < 0.0 || d >= WALL + 65.0 || u >= 1270.0 || v >= 810.0 {
                 continue;
             }
             let k = (j * p.tw + i) as usize;
@@ -127,13 +133,13 @@ pub(super) fn fit(p: &mut Pack) {
                 // follow the corrected slope in broad, irregular drifts.
                 let ground = p.ground(x, z);
                 let patch = hash(x >> 5, z >> 5, 1430);
-                let edge = 53.0 + (patch % 42) as f32;
+                let edge = WALL + 31.0 + (patch % 34) as f32;
                 if d < edge && (c & CANOPY == 0 || i32::from(p.top[k]) < ground + 28) {
                     let height = 12 + (patch % 10) as i32 + (hash(x >> 3, z >> 3, 1) % 4) as i32;
                     p.class[k] = GRASS_HERE | CANOPY;
                     p.top[k] = (ground + height) as i16;
                     p.tint[k] = colour(6 + (patch % 3) as u8, 5 + (patch % 2) as u8);
-                } else if d < 60.0 {
+                } else if d < WALL + 30.0 {
                     p.class[k] = GRASS_HERE | (c & CANOPY);
                 }
             }
@@ -164,7 +170,7 @@ pub(super) fn fit(p: &mut Pack) {
                 && z.min(ez) <= p.gz0 + wide + 4
                 && z.max(ez) >= p.gz0 - 4
             {
-                for (dy, radius, shade) in [(11, 24, 6), (8, 20, 8), (4, 20, 8), (0, 20, 9)] {
+                for (dy, radius, shade) in [(11, 23, 6), (8, 20, 7), (4, 20, 7), (0, 20, 8)] {
                     p.fixtures.push([
                         x,
                         y + dy,

@@ -6,6 +6,7 @@ Each layer keeps its source terms when baked. Local Bay packs and derived tiles 
 | --- | --- | --- |
 | Surface points, heights and bare ground | US Geological Survey, 3DEP lidar and 1 m DEM | US public domain |
 | Building outlines and heights, street centrelines, addresses, curbs and islands, street trees | City and County of San Francisco, DataSF: ynuv-fyni, 3psu-pn9h, 3mea-di5p, emxt-b6yg, tkzw-k3nq respectively | PDDL |
+| [Sidewalk Widths (2014)](https://data.sf.gov/d/4g86-grxu) | City and County of San Francisco, DataSF 4g86-grxu, street segment, side and reported width | PDDL |
 | Parcel shapes, uses and dwelling units | DataSF, c5ge-t6pj | CC0 1.0 |
 | Aerial colour | USGS, USDA, The National Map: Orthoimagery (NAIP) | US public domain. USDA states “Aerial photography and digital orthophotography acquired by the USDA are in the public domain”. Keep the service credit at left. [USDA imagery services](https://www.fpacbc.usda.gov/geospatial-services/customer-services) |
 | Streets, buildings, land use, tags and associated fixtures | © OpenStreetMap contributors | [ODbL 1.0](https://www.openstreetmap.org/copyright) |

@@ -36,11 +36,12 @@ pub extern "C" fn bay_sidewalks(x: i32, z: i32) -> *const f32 {
     })
 }
 
-// Each record holds a start point, unit tangent, length and chainage, all
+// Each record holds a start point, unit tangent, length, chainage and width, all
 // in 10 cm cells. Zero length denotes a crossing pad, pointing along the curb.
-type Edge = [f32; 6];
+const WORDS: usize = 7;
+type Edge = [f32; WORDS];
 
-fn bins([x, z, u, v, len, _]: Edge, mut visit: impl FnMut(usize)) {
+fn bins([x, z, u, v, len, _, _]: Edge, mut visit: impl FnMut(usize)) {
     let reach = if len == 0.0 { 62.0 } else { 52.0 };
     let bin = |a: f32| (a / BIN as f32).floor() as i32;
     let end_x = x + u * len;
@@ -70,8 +71,8 @@ fn landing(edges: &[f32], x: f32, z: f32, dx: f32, dz: f32) -> Option<Edge> {
     let (dx, dz) = (dx / length, dz / length);
     let mut best = 36.0;
     let mut hit = None;
-    for edge in edges.chunks_exact(6) {
-        let [ax, az, u, v, len, _] = Edge::try_from(edge).unwrap();
+    for edge in edges.chunks_exact(WORDS) {
+        let [ax, az, u, v, len, _, _] = Edge::try_from(edge).unwrap();
         let across = u * dz - v * dx;
         if across < 0.50 {
             continue;
@@ -83,10 +84,51 @@ fn landing(edges: &[f32], x: f32, z: f32, dx: f32, dz: f32) -> Option<Edge> {
         let d = ((az - z) * u - (ax - x) * v) / across;
         if d.abs() < best && d > -0.48 * length {
             best = d.abs();
-            hit = Some([x + dx * d, z + dz * d, u, v, 0.0, 0.0]);
+            hit = Some([x + dx * d, z + dz * d, u, v, 0.0, 0.0, 0.0]);
         }
     }
     hit
+}
+
+// Carry the joint spacing through an unmeasured corner only when
+// the two adjoining measured frontages agree. This interpolated value
+// never affects land cover or collision.
+fn paving_width(k: &Kerbs, pi: usize, si: usize) -> f32 {
+    let (first, packed) = k.polys[pi];
+    let n = (packed & !super::KERB_POLY_CLOSED) as usize;
+    let Some(w) = k.widths.get(first as usize..first as usize + n) else {
+        return 0.0;
+    };
+    if w[si] != 0 {
+        return f32::from(w[si]);
+    }
+    let closed = packed & super::KERB_POLY_CLOSED != 0;
+    let next = |forward: bool| {
+        let mut i = si;
+        for _ in 0..n.min(24) {
+            if forward {
+                if i + 1 == n && !closed {
+                    break;
+                }
+                i = if i + 1 == n { 0 } else { i + 1 };
+            } else {
+                if i == 0 && !closed {
+                    break;
+                }
+                i = if i == 0 { n - 1 } else { i - 1 };
+            }
+            if w[i] != 0 {
+                return w[i];
+            }
+        }
+        0
+    };
+    let prev = next(false);
+    if prev != 0 && prev == next(true) {
+        f32::from(prev)
+    } else {
+        0.0
+    }
 }
 
 fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) -> bool {
@@ -130,6 +172,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
             -e.nx,
             e.len2.sqrt(),
             run,
+            paving_width(k, pi, si),
         ];
         let mut inside = false;
         bins(edge, |_| inside = true);
@@ -157,7 +200,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
         if !borders_road {
             continue;
         }
-        if out.len() + 6 > LIMIT {
+        if out.len() + WORDS > LIMIT {
             return false;
         }
         out.extend(edge);
@@ -183,12 +226,12 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
                 continue;
             };
             if out[end..]
-                .chunks_exact(6)
+                .chunks_exact(WORDS)
                 .any(|p| (p[0] - pad[0]).powi(2) + (p[1] - pad[1]).powi(2) < 16.0 * 16.0)
             {
                 continue;
             }
-            if out.len() + 6 > LIMIT {
+            if out.len() + WORDS > LIMIT {
                 return false;
             }
             out.extend(pad);
@@ -198,7 +241,7 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
     // for each record reaching it, even for a diagonal spanning the city.
     let mut cursor = [0usize; (SIDE * SIDE) as usize];
     let records = out.len();
-    for edge in out[HEADER..].chunks_exact(6) {
+    for edge in out[HEADER..].chunks_exact(WORDS) {
         bins(edge.try_into().unwrap(), |i| cursor[i] += 1);
     }
     let mut total = records;
@@ -213,8 +256,8 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
     }
     out[HEADER - 1] = total as f32;
     out.resize(total, 0.0);
-    for at in (HEADER..records).step_by(6) {
-        bins(out[at..at + 6].try_into().unwrap(), |i| {
+    for at in (HEADER..records).step_by(WORDS) {
+        bins(out[at..at + WORDS].try_into().unwrap(), |i| {
             out[cursor[i]] = at as f32;
             cursor[i] += 1;
         });
@@ -228,9 +271,9 @@ mod tests {
 
     #[test]
     fn crossing_snaps_only_to_the_bank_it_approaches() {
-        let edge = [0.0, 10.0, 0.8, 0.6, 100.0, 0.0];
+        let edge = [0.0, 10.0, 0.8, 0.6, 100.0, 0.0, 46.0];
         let pad = landing(&edge, 46.0, 32.0, -60.0, 80.0).unwrap();
-        assert_eq!(pad, [40.0, 40.0, 0.8, 0.6, 0.0, 0.0]);
+        assert_eq!(pad, [40.0, 40.0, 0.8, 0.6, 0.0, 0.0, 0.0]);
         assert!(landing(&edge, 46.0, 32.0, 60.0, -80.0).is_none());
         assert!(landing(&edge, 46.0, 32.0, 80.0, 60.0).is_none());
         assert!(landing(&edge, 70.0, 0.0, -60.0, 80.0).is_none());

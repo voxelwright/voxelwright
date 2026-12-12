@@ -9,8 +9,9 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
-mod sidewalks;
 mod park_walks;
+mod sidewalks;
+mod walk_widths;
 pub(crate) mod street_faces;
 #[path = "road.rs"]
 pub mod road;
@@ -213,6 +214,8 @@ const KERB_MAX_VERTS_PER_POLY: usize = (1 << 15) - 1;
 /// Every segment is oriented so LEFT of `a -> b` in `(x east, z south)` is PAVEMENT (`sdf >= 0`) and RIGHT is ROAD (`sdf < 0`).
 #[derive(Default)]
 struct Kerbs {
+    /// Optional DataSF sidewalk width in 10 cm cells for each outgoing edge.
+    widths: Vec<u8>,
     /// Quarter-cell coordinates (`x * 4, z * 4`, 2.5 cm precision).
     verts: Vec<[i32; 2]>,
     /// Per polyline: `(first_vert, len | (closed << 31))`.
@@ -620,11 +623,14 @@ pub fn kerbs() -> i32 {
         }
         polys.push((first, header));
     }
-    if off != bytes.len() || verts.len() != n_verts {
-        return -1;
-    }
+    if verts.len() != n_verts { return -1; }
+    let widths = match &bytes[off..] {
+        [] => Vec::new(),
+        [b'S', b'W', b'0', b'1', w @ ..] if w.len() == n_verts && w.iter().all(|&n| n <= 122) => w.to_vec(),
+        _ => return -1,
+    };
     if n_polys == 0 {
-        KERBS.with_borrow_mut(|held| *held = Kerbs::default());
+        install_kerbs(Kerbs::default());
         bump_gen();
         return 0;
     }
@@ -690,11 +696,17 @@ pub fn kerbs() -> i32 {
             }
         }
     }
-    KERBS.with_borrow_mut(|held| {
-        *held = Kerbs { verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs };
-    });
+    install_kerbs(Kerbs { widths, verts, polys, bx0: min_bx, bz0: min_bz, bw, bh, bucket_offsets, bucket_segs });
     bump_gen();
     n_polys as i32
+}
+
+// The deferred page survey can settle after the first terrain tiles.
+fn install_kerbs(k: Kerbs) {
+    PACKS.with_borrow_mut(|packs| {
+        for p in packs { walk_widths::apply(p, &k); }
+    });
+    KERBS.with_borrow_mut(|held| *held = k);
 }
 
 /// Takes surveyed elevated bridges, viaducts, ramps and concrete piers in the room (`room`; sf/bridges.mjs, #228).
@@ -1024,6 +1036,8 @@ struct Pack {
     /// Bitset over `tw * tw` marking `ROAD` samples restored to `PAVEMENT` along unkerbed wide-street building fronts
     /// so `surface_inner` still yields to surveyed `kerbs.bin` boundaries wherever one exists.
     restored_sidewalk: Vec<u64>,
+    /// Reversible land cover changes from the live width survey.
+    walk_edits: Vec<(u32, u8)>,
     pw: i32,
     /// The lowest ground and the highest thing in each patch of 6.4 m.
     lows: Vec<i16>,
@@ -1130,7 +1144,8 @@ pub fn load() -> i32 {
             }
         });
     }
-    let Some(pack) = pack else { return -1 };
+    let Some(mut pack) = pack else { return -1 };
+    KERBS.with_borrow(|k| walk_widths::apply(&mut pack, k));
     let held = PACKS.with_borrow_mut(|p| {
         // Replace any existing pack covering the exact same `(gx0, gz0, gstep)` so overlapping fetches can never duplicate it (#255).
         if let Some(at) = p.iter().position(|q| (q.gx0, q.gz0, q.gstep) == (pack.gx0, pack.gz0, pack.gstep)) {
@@ -1177,6 +1192,7 @@ impl Pack {
             + self.fixtures_near.heap_bytes()
             + self.skybridges.capacity() * std::mem::size_of::<Skybridge>()
             + self.restored_sidewalk.capacity() * 8
+            + self.walk_edits.capacity() * 8
             + self.lows.capacity() * 2
             + self.highs.capacity() * 2
             + self.roofs.capacity() * std::mem::size_of::<FittedRoof>()
@@ -1234,7 +1250,7 @@ pub fn extra_mem_bytes() -> usize {
     let heroes = HEROES.with_borrow(|h| h.capacity() * std::mem::size_of::<Hero>());
     let marks = MARKS.with_borrow(|m| m.covers.capacity() * 16 + m.lines.bytes()) + road::field_bytes() + sidewalks::bytes();
     let kerbs = KERBS.with_borrow(|k| {
-        k.verts.capacity() * 8
+        k.verts.capacity() * 8 + k.widths.capacity()
             + k.polys.capacity() * 8
             + k.bucket_offsets.capacity() * 4
             + k.bucket_segs.capacity() * 4
@@ -1693,6 +1709,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
         read_i16s(&mut pack.lows, take(n_lows.checked_mul(2)?)?);
         read_i16s(&mut pack.highs, take(n_lows.checked_mul(2)?)?);
     }
+    pack.walk_edits.clear();
     refill(&mut pack.class, take(n_samples)?.iter().copied());
     refill(&mut pack.tint, take(n_samples)?.iter().copied());
     refill(&mut pack.under_leaf_road, take(n_under_leaf)?.iter().copied());
@@ -2022,7 +2039,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
     // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
@@ -17324,7 +17341,7 @@ mod tests {
             fixtures: Vec::new(),
             fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(),
-            restored_sidewalk: Vec::new(),
+            restored_sidewalk: Vec::new(), walk_edits: Vec::new(),
             pw: 1, lows: vec![100], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
@@ -17381,7 +17398,7 @@ mod tests {
             verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         // 1. Enclosed 8x8 m road crater (like 5th St Powell BART sinkhole: 100 -> 14 -> 100) + narrow sidewalk trench.
@@ -17430,7 +17447,7 @@ mod tests {
                 verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
                 near: PatchIndex::default(), stems: PatchIndex::default(),
                 fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-                skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
+                skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
                 roofs: Vec::new(), roof_boxes: Vec::new(),
             }
         };
@@ -17838,7 +17855,7 @@ mod tests {
             under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
-            skybridges: Vec::new(), restored_sidewalk: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
+            skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
             roofs: Vec::new(), roof_boxes: Vec::new(),
         };
         clean_sidewalks(&mut p);

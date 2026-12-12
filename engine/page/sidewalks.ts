@@ -26,6 +26,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   var axis = vec2f(1.0, 0.0);
   var s = 0.0;
   var signed = 0.0;
+  var width = 0.0;
   for (var i = u32(walkWord(k)); i < last; i++) {
     let j = base + u32(walkWord(base + i));
     let r = local - walkPair(j);
@@ -41,6 +42,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
     let square = dot(offset, offset);
     if (square < best && b > -1.25) {
       signed = b;
+      width = walkWord(j + 6u);
       best = square;
       axis = u;
       s = walkWord(j + 5u) + a;
@@ -61,8 +63,13 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   // tooled joint catch different amounts of light. Integrate each across
   // the projected pixel so a long downhill look does not flicker.
   let uv = vec2f(s, d - 1.95);
-  let edge = (fract(uv / 15.0 + 0.5) - 0.5) * 15.0;
-  let slab = markHash(vec2i(floor(uv / 15.0))) - 0.5;
+  // Fit whole rows across the recorded sidewalk. An unmeasured
+  // frontage or a corner keeps the ordinary five-foot pitch.
+  let span = max(1.0, width - 1.95);
+  let row = select(15.0, span / max(1.0, round(span / 15.0)), width >= 12.0);
+  let pitch = vec2f(15.0, row);
+  let edge = (fract(uv / pitch + 0.5) - 0.5) * pitch;
+  let slab = markHash(vec2i(floor(uv / pitch))) - 0.5;
   let cut = max(markBand(edge.x, -0.115, 0.115, footprint.x), markBand(edge.y, -0.115, 0.115, footprint.y));
   let lip = max(markBand(edge.x, 0.115, 0.25, footprint.x), markBand(edge.y, 0.115, 0.25, footprint.y));
   let sand = (markHash((at & vec2i(2047)) * 5 + vec2i(fr * 5.0)) - 0.5) * (1.0 - smoothstep(0.1, 0.27, pixel));

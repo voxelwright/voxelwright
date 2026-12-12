@@ -481,7 +481,7 @@ try {
       const marks = grid(new Int32Array([0x4b52414d, 0, 2,
         100000, -199940, 100180, -199940, 3, 100000, -199880, 100180, -199880, 2]).buffer)
       // A single bin, one curb along +x and a landing just inside it.
-      const walk = new Float32Array([100000, -200000, 1, 80, 18, 20, 0, 5, 1, 0, 80, 0, 32, 5, 1, 0, 0, 0, 6, 12])
+      const walk = new Float32Array([100000, -200000, 1, 80, 20, 22, 0, 5, 1, 0, 80, 0, 46, 32, 5, 1, 0, 0, 0, 0, 6, 13])
       const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
       device.queue.writeBuffer(lines, marks.byteLength, walk)
