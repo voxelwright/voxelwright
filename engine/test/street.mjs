@@ -22,6 +22,9 @@ import { arg, has, here } from './kit.mjs'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
 import { installMarks } from '../page/wasm.ts'
+import { numbers } from '../page/living.ts'
+import { BODY, ON_FOOT } from '../page/person.ts'
+import { read } from '../page/told.ts'
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 if (!has('no-build') && arg('parts', 'cars,marks,shots').split(',').some((p) => p === 'marks' || p === 'shots')) {
@@ -167,6 +170,26 @@ if (parts.includes('marks')) {
   }
   check(!blocked && !bank, 'walk around the park stays clear at walking height and follows the street (' + blocked + ' blocked samples, ' + bank + ' steep sections)')
   check(walls >= 650, 'a retaining wall holds the bank behind the walking route (' + walls + ' of 700 samples)')
+  // Drive the same figure as the game. No jumps, teleport or terrain
+  // snaps. In the original tile it stopped just after turning onto Lombard.
+  const start = park(17, 775), bend = park(17, 17), end = park(1235, 17)
+  walk.living_figure(start[0] - 2, walk.ground_at(...start) + 5, start[1] - 1, ...BODY)
+  const id = walk.living_last(), motor = numbers(ON_FOOT)
+  const address = walk.edits_room(motor.length)
+  new Float32Array(walk.memory.buffer, address, motor.length).set(motor)
+  walk.living_motor(id, motor.length)
+  let [px, pz] = start
+  const reach = ([x, z]) => {
+    for (let tick = 0; tick < 3000; tick++) {
+      if (Math.hypot(x - px, z - pz) <= 3) return true
+      walk.living_walk(id, Math.atan2(z - pz, x - px), 0.84, 0, 0, 0)
+      const words = walk.bodies_advance(1 / 60)
+      const move = read(new Uint32Array(walk.memory.buffer, walk.bodies_words(), words)).moves.find(m => m.id === id)
+      if (move) [px, , pz] = move.pos
+    }
+    return false
+  }
+  check([bend, end, bend, start].every(reach), 'on-foot round trip along Hyde and Lombard around the park without jumping')
   const packet = (x, z) => {
     const bytes = local(x, z)
     const ptr = walk.bay_marks_room(bytes.length)
