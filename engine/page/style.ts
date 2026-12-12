@@ -1,5 +1,5 @@
 // Visual style switch (`?style=c`) and decoupled sky/IBL/haze exposure controls (#1042, tracker #1039).
-// Single owner for `?style=c` query parsing and the decoupled sky/IBL/haze control defaults:
+// Single owner for `?style` query parsing and the decoupled sky/IBL/haze control defaults:
 //   - visibleSkyGain:   gain on visible sky radiance (`skyBasePhys` + analytic `skyBase` -> water.ts, far.ts)
 //   - reflectedSkyGain: gain on reflected sky radiance (`reflSkyBasePhys` -> split reflections & hero env probe, plus PBR `envSky`)
 //   - skyShGain:        gain on diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`, hero car IBL `skyExposure`)
@@ -8,15 +8,15 @@
 
 export type VisualStyle = 'default' | 'c'
 
-/** Parse `?style=c` from a URL search string. Default off (`'default'`). */
+/** Style C is the launch look. Only `?style=default` selects the previous look (#1435). */
 export function readVisualStyle(search: string): VisualStyle {
-  return new URLSearchParams(search).get('style') === 'c' ? 'c' : 'default'
+  return new URLSearchParams(search).get('style') === 'default' ? 'default' : 'c'
 }
 
-/** Active visual style for this page or worker, read once at load (`?style=c`). */
+/** Active visual style for this page or worker, read once at load. */
 export const STYLE: VisualStyle = readVisualStyle(globalThis.location?.search ?? '')
 
-/** True when `?style=c` is active. */
+/** True for a normal launch and explicit `?style=c`. */
 export const STYLE_C: boolean = STYLE === 'c'
 
 /** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
@@ -146,7 +146,7 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 1,
 })
 
-/** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
+/** Default sky controls for a visual style: `'c'` takes the Style C day sky, 'default' the previous sky. */
 export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
   return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
 }

@@ -10,7 +10,7 @@ import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './
 import { installMarks, MAX_MARK_BYTES, releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
-import { STYLE_C } from './style.ts'
+import { STYLE, STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { fetchStored, WIRE_HEADER } from './stored.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
@@ -141,7 +141,7 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
-  if (STYLE_C) parts.push('style=c')
+  parts.push(`style=${STYLE}`)
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
@@ -2220,7 +2220,7 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
   // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
-  if (STYLE_C) core.bay_style(1)
+  core.bay_style(STYLE_C ? 1 : 0)
   // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
   const kerbsP = surveyedKerbs()
   const bridgesP = surveyedBridges()

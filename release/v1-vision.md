@@ -228,6 +228,8 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-12 (Owner, #1435)** The full Style C look ships by default. This brings the Gate 3 switch forward. The seven-camera review still applies. Use `?style=default` for comparisons.
+
 - **2026-12-11 (Owner, #1405)** raised the animation bar for the player and NPCs. The everyday motions and the transitions between them should make the world feel alive enough to keep playing. Judge the rig in motion, including a run into a shot and a complete trip through the driver's door. In the owner’s footage the driver is still recovering as the player takes the seat. The two actions should overlap.
 
 - **2026-12-11 (Owner, #1378):** The issue's Vermilion `#FF4726` is read as the existing `--vx-vermilion` (`#FF4F24`) token, not a second accent; Ice Cyan, Warm Bone and Signal Emerald join the kit as `--vx-n2o-ice`, `--vx-bone` and `--vx-signal-emerald`.

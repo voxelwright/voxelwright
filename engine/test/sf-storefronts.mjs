@@ -61,7 +61,7 @@ function crossThreshold(core, fit, store) {
 function loadNeighborhood(key, style = false) {
   const core = new WebAssembly.Instance(module, {}).exports
   core.bay_begin()
-  if (style) core.bay_style(1)
+  core.bay_style(style ? 1 : 0)
   const loadBytes = (method, bytes) => {
     const ptr = core.bay_room(bytes.length)
     new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
