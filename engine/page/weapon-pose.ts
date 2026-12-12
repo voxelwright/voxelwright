@@ -80,7 +80,7 @@ export function weaponPose(
   if (!tool) return null
   const model = WEAPON_MESHES[tool]
   const t = Math.max(0.001, heldFor)
-  if (!raised && !action.reloading && tool !== 'saber' && tool !== 'tennis' && tool !== 'grapple') {
+  if (!raised && tool !== 'saber' && tool !== 'tennis' && tool !== 'grapple') {
     // Carry follows the walking body. No world-space aim target drives the arms or the hand frame.
     const longarm = tool === 'ak47' || tool === 'rifle' || tool === 'awp' || tool === 'rocket' || tool === 'laser'
     const arms = longarm

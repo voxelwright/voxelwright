@@ -1799,7 +1799,7 @@ export function playHud(o: {
                  M-4 -500V-315L0 -298L4 -315V-500Z M-4 500V315L0 298L4 315V500Z"/>
         <g fill="none" stroke="currentColor" stroke-width="1.5">
           <path d="M-340 0H-56 M56 0H340 M0 -315V-52 M0 52V315 M-12 -52H12 M-12 52H12 ${ticks}"/>
-          <path stroke-width="1.1" d="M-480 140H480 M-362 140Q-173 140 -70 418 M362 140Q173 140 70 418 M-180 224H180"/>
+          <path stroke-width="1.1" stroke-opacity=".7" d="M-480 140H480 M-362 140Q-173 140 -70 418 M362 140Q173 140 70 418 M-179 224H179"/>
         </g>
         <circle r="3.1" stroke="#f5ebd6" stroke-opacity=".6" stroke-width=".8"/>
       </svg>
