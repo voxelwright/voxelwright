@@ -14,6 +14,7 @@ import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowW
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
 import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
+import { WET_LAMP_WGSL } from './lamp-reflections.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
 import {
@@ -1090,6 +1091,8 @@ fn worldClear(p: vec3f, n: vec3f, lPos: vec3f) -> f32 {
 }
 ${localLightsEval({ withOcclusion: true, withWet: true })}
 ${NIGHT_SURFACE_WGSL}
+
+${WET_LAMP_WGSL}
 
 // 512-light 3D frustum-clustered local-light evaluator calibrated identically to PR #192/#208 HDR GGX
 // (lights.ts scales cluster radiance by dHalf^2 and stores dHalf in extra.x, shadow in extra.y, focus in extra.w).
@@ -2597,6 +2600,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             } else {
               seen = reflCol;
             }
+          }
+          if (NIGHT && wetNight > 0.0 && shadeExtra.anchorInfo.w < 0.5) {
+            let lamp = wetLampHeads(startR, safeDir, farHit.t, effRough, g.pixel, hit.t);
+            seen += lamp.rgb;
+            reflT = lamp.w;
           }
         }
         if (glass) {

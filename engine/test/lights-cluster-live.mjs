@@ -154,20 +154,16 @@ try {
 
       // Sentinel Test 1A: Vertical skyscraper separation at identical (X, Z) = (ancX, ancZ - 200 m).
       // Street-level lobby lantern (Y = 5 m) vs skyscraper roof beacon (Y = 120 m).
-      const idStreet = localLights.clusterCount
       localLights.addPoint(ancX, ancY + 50, ancZ - 2000, 3.2, 2.2, 1.1, 200, 56, 1.0, 95, LIGHT_STREET)
-      const idRoof = localLights.clusterCount
       localLights.addPoint(ancX, ancY + 1200, ancZ - 2000, 1.1, 2.8, 4.4, 200, 56, 1.0, 95, LIGHT_EXTRA)
 
       // Sentinel Test 1B: Depth Z-slice separation along center ray (X = ancX, Y = 42 m):
       // Near light at Z = -25 m (range 4 m) vs Far light at Z = -180 m (range 14 m).
-      const idNear = localLights.clusterCount
       localLights.addPoint(ancX, ancY + 420, ancZ - 250, 3.8, 1.1, 0.5, 40, 14, 1.0, 110, LIGHT_EXTRA)
-      const idFar = localLights.clusterCount
       localLights.addPoint(ancX, ancY + 420, ancZ - 1800, 0.7, 3.6, 1.4, 140, 42, 1.0, 110, LIGHT_EXTRA)
 
       // 20 far-lateral out-of-frustum lights (inside CLUSTER_REACH so they stage into clustered, then MUST cull to 0 clusters).
-      const outIds = new Set()
+      const outside = []
       for (let i = 0; i < 20; i++) {
         const side = i % 4
         const pz = ancZ - (220 + rand() * 350)
@@ -177,9 +173,8 @@ try {
         else if (side === 1) px = ancX + (1900 + rand() * 700)
         else if (side === 2) py = ancY + (2400 + rand() * 700)
         else py = ancY - (1200 + rand() * 600)
-        const id = localLights.clusterCount
         localLights.addPoint(px, py, pz, 2.5, 1.8, 3.0, radius, 32, 1.0, 40, LIGHT_EXTRA)
-        if (localLights.clusterCount > id) outIds.add(id)
+        outside.push([px, py, pz])
       }
 
       // 40 vehicles distributed across Market St + adjacent Mission/Sutter/Howard avenues (headlights, taillights, brakes, hazards).
@@ -242,7 +237,7 @@ try {
       }
 
       localLights.finishFrame()
-      return { idStreet, idRoof, idNear, idFar, outIds }
+      return outside
     }
 
     // ── Check Low / Medium / High Uniform Preset Budgets + Clustered Staging ──
@@ -250,7 +245,7 @@ try {
     const statsLow = { ...localLights.stats, count: localLights.count, clusterCount: localLights.clusterCount }
     populateMarketSt('medium')
     const statsMed = { ...localLights.stats, count: localLights.count, clusterCount: localLights.clusterCount }
-    const sentinels = populateMarketSt('high')
+    const outside = populateMarketSt('high')
     const statsHigh = { ...localLights.stats, count: localLights.count, clusterCount: localLights.clusterCount }
 
     // Dispatch 3D frustum clustering through LocalLights.dispatchCluster().
@@ -262,6 +257,23 @@ try {
     }
 
     const clustered = localLights.clustered
+    // IDs are assigned at finishFrame after budget selection. Identify the
+    // sentinels in the uploaded buffer, independent of their staging order.
+    const uploaded = new Float32Array((await readBufferU32(clustered.lightsBuffer, statsHigh.clusterCount * 16)).buffer)
+    const idAt = ([x, y, z]) => {
+      for (let i = 0; i < uploaded.length; i += 16) {
+        if (uploaded[i] === Math.fround(x) - ancX && uploaded[i + 1] === Math.fround(y) - ancY &&
+            uploaded[i + 2] === Math.fround(z) - ancZ) return i / 16
+      }
+      throw Error(`Missing test light at ${x}, ${y}, ${z}`)
+    }
+    const sentinels = {
+      idStreet: idAt([ancX, ancY + 50, ancZ - 2000]),
+      idRoof: idAt([ancX, ancY + 1200, ancZ - 2000]),
+      idNear: idAt([ancX, ancY + 420, ancZ - 250]),
+      idFar: idAt([ancX, ancY + 420, ancZ - 1800]),
+      outIds: new Set(outside.map(idAt)),
+    }
     const counters = await readBufferU32(clustered.counterBuffer, 4)
     const gridRaw = await readBufferU32(clustered.clusterGridBuffer, CLUSTER_COUNT * 2)
     const totalAllocated = counters[0]
@@ -672,7 +684,44 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
       bgNull: localLights.clusterBindGroup === null,
     }
 
+    // Run the actual split/inline lens lookup with no clustered backend.
+    // The uphill ray passes the nominal lamp height 69 m short of the lamp.
+    const { WET_LAMP_WGSL } = await import('/page/lamp-reflections.ts')
+    const lamps = [0, 354.2, 900, 20, 84.2, 350, 2000, -50, 0, -1000, 80, 2000]
+    localLights.beginFrame({ eye: [0, 0, 0], forward: [0, 0, 1] }, 0, 0, 0, 'high', 1, 0.8)
+    localLights.addStreetLamps(lamps, undefined, 1, true)
+    localLights.finishFrame()
+    const probe = device.createShaderModule({ code: `
+      ${LOCAL_LIGHTS_STRUCT}
+      @group(0) @binding(0) var<uniform> localLights: LocalLights;
+      @group(0) @binding(1) var<storage, read_write> found: array<vec4f>;
+      ${WET_LAMP_WGSL}
+      @compute @workgroup_size(1) fn main() {
+        let uphill = normalize(vec3f(0, 354.2, 900));
+        let p = vec3f(0.0);
+        found[0] = wetLampHeads(p, uphill, -1, 0.12, 0.001, 0);
+        found[1] = wetLampHeads(p, uphill, 500, 0.12, 0.001, 0);
+        found[2] = wetLampHeads(p, normalize(vec3f(80, 354.2, 900)), -1, 0.12, 0.001, 0);
+        found[3] = wetLampHeads(p, normalize(vec3f(20, 84.2, 350)), 600, 0.12, 0.001, 0);
+        found[4] = wetLampHeads(p, normalize(vec3f(2000, -50, 0)), -1, 0.12, 0.001, 0);
+        found[5] = wetLampHeads(vec3f(-2000, 0, 3000), normalize(vec3f(1000, 80, -1000)), -1, 0.12, 0.001, 3606);
+      }` })
+    const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: probe, entryPoint: 'main' } })
+    const hits = device.createBuffer({ size: 96, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE })
+    const enc = device.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
+      entries: [localLights.buffer, hits].map((buffer, binding) => ({ binding, resource: { buffer } })) }))
+    pass.dispatchWorkgroups(1)
+    pass.end()
+    device.queue.submit([enc.finish()])
+    const reflected = Array.from(new Float32Array((await readBufferU32(hits, 24)).buffer))
+    hits.destroy()
+    localLights.clear()
+
     return {
+      reflected,
       faults: gpu.faults,
       canTime: gpu.canTime,
       beforeInit,
@@ -727,6 +776,12 @@ fn fsUniform(vIn: VsOut) -> @location(0) vec4f {
   })
 
   check(result.faults.length === 0, `zero WebGPU uncaptured errors (${result.faults.join('; ') || 'clean'})`)
+  const h = result.reflected
+  check(h[0] > 0 && Math.abs(h[3] - Math.hypot(354.2, 900)) < 0.1 && h[12] > 0,
+    'the uphill lens and its nearer neighbour both reflect from their own heights')
+  check(h[4] === 0 && h[7] === 500 && h[8] === 0 && h[11] === -1,
+    'a blocking surface and a ray that misses both lenses give no glint')
+  check(h[16] > 0 && h[20] > 0, 'distant downhill and reverse rays cross lamp grid seams')
   check(
     result.beforeInit.clusteredNull && result.beforeInit.clusterCount === 0
       && result.beforeInit.bglNull && result.beforeInit.bgNull

@@ -1,6 +1,6 @@
 // Indoor room testing, placed lamp edit tracking, Broadway Tunnel lights, and unified per-frame local light updates (#163, #352, #584).
 import { FURNITURE_ON, ON as BAY_ON, streetLamps } from '../bay.ts'
-import { furniture } from '../street-furniture.ts'
+import { furniture, furnitureView } from '../street-furniture.ts'
 import type { Edit } from '../edits.ts'
 import { patrolPulseMask } from '../hero-constants.ts'
 import type { InteriorSystem } from '../interiors.ts'
@@ -134,10 +134,6 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
     getStreetLife, getFalling, getSmoke, getPillars, getClusterLightsEnabled,
   } = deps
   const spaceY = deps.spaceY ?? DEFAULT_SPACE_Y
-  /** The lamps that stand and where their glass is (#1450); the tiles' own list until the makers have told any. */
-  const lampsNear = (x: number, z: number, radius: number) => {
-    return FURNITURE_ON && furniture.known ? furniture.lamps(x, z, radius) : streetLamps(x, z, radius)
-  }
 
   // How far one is in a room (#163), for the daylight a room is lit by (march.ts shade): something over one's head within
   // 8 m, something standing within 8 m on three of its four sides, and a metre each way either a wall or more cover.
@@ -377,7 +373,11 @@ export function createLocalLights(deps: LocalLightsDeps): LocalLightsController 
       const lampRadius = useClust
         ? (lightQuality === 'high' ? 3200 : lightQuality === 'medium' ? 2200 : 1200)
         : (lightQuality === 'high' ? 1450 : lightQuality === 'medium' ? 1050 : 650)
-      march.localLights.addStreetLamps(lampsNear(v.eye[0], v.eye[2], lampRadius), undefined, nightWeight(march.day))
+      // A lamp drawn as cells already shows up in the road's traced reflection.
+      const known = FURNITURE_ON && furniture.known
+      const lamps = known ? furniture.lamps(v.eye[0], v.eye[2], lampRadius) : streetLamps(v.eye[0], v.eye[2], lampRadius)
+      const mesh = known && !!furnitureView() && !off.has('furniture') && !podiumActive
+      march.localLights.addStreetLamps(lamps, undefined, nightWeight(march.day), mesh)
     }
     getPillars()?.syncLocalLights()
     march.localLights.finishFrame()
