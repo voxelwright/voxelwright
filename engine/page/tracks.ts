@@ -209,6 +209,20 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
           const probe = Math.max(s.ay, s.by) + 6, len = Math.hypot(s.bx - s.ax, s.bz - s.az)
           const at = (t: number) => ground(s.ax + (s.bx - s.ax) * t, probe, s.az + (s.bz - s.az) * t)
           const n = Math.max(2, Math.ceil(len)), pieces: number[] = []
+          // The survey interpolates between cells. When adjacent samples
+          // vary continuously, join the actual endpoints and keep the depth
+          // offset constant instead of inventing a riser at each integer.
+          let continuous = true, last = s.ay
+          for (let k = 1; k <= n; k++) {
+            const h = k === n ? s.by : at(k / n)
+            if (Math.abs(h - last) > 0.55) { continuous = false; break }
+            last = h
+          }
+          if (continuous) {
+            s.step = false
+            quad(s, s.ax, s.ay, s.az, s.bx, s.by, s.bz, a0, a1)
+            continue
+          }
           let from = 0, height = s.ay, tread = Math.floor(s.ay)
           for (let k = 1; k <= n; k++) {
             const t = k / n, h = k === n ? s.by : at(t)

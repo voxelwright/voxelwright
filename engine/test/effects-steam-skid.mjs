@@ -54,10 +54,10 @@ check(/debris\.steam\s*=.*smoke\.steam/.test(readFileSync(`${here}page/main/tier
 // ── 2. Skid marks over steps ──
 const { tracks } = await import(`${here}page/tracks.ts`)
 const RISE = 5 // a road climbing a cell every 5 cells (20 %), as in effects-compositing's stair
-const ground = (x) => Math.floor(x / RISE)
+const stair = (x) => Math.floor(x / RISE)
 const view = { eye: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], tanHalf: 0.7 }
 /** Lays a mark up the stair every `every` cells at an angle, and measures its centre line against the treads. */
-const skid = async (every) => {
+const skid = async (every, ground = stair) => {
   const t = await tracks(device, 'rgba16float')
   for (let s = 0; s <= 90; s += every) { const x = s * 0.94, z = s * 0.34; t.mark(0, [x, ground(x), z], 1) }
   writes.length = 0
@@ -93,6 +93,11 @@ check(one.gaps === 0, `and is unbroken along the road (${one.gaps} gaps)`)
 const many = await skid(12)
 check(many.samples > 0 && many.off / many.samples < 0.01, `a mark crossing several risers lies on every tread between (${many.off} of ${many.samples} samples more than 0.25 cells off, worst ${many.worst.toFixed(2)})`)
 check(many.gaps === 0, `and is unbroken (${many.gaps} gaps)`)
+
+for (const slope of [-0.2, 0.2]) {
+  const grade = await skid(12, x => 5.1 + x * slope)
+  check(grade.samples > 0 && grade.gaps === 0 && grade.worst < 0.01, `a continuous ${slope * 100}% grade leaves no flat or buried pieces (worst ${grade.worst.toFixed(3)} cells)`)
+}
 
 if (failures.length) { console.log(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('effects-steam-skid: ok')

@@ -1251,7 +1251,11 @@ impl Live {
                     foot.road = met;
                     relief_speed = ((relief - foot.relief) / h).clamp(-5.0, 5.0);
                     if rolls.abs().max(lat_vel.abs()) > 8.0 {
-                        self.road_pulse = self.road_pulse.max((relief_speed.abs() * 0.6).round() as u32);
+                        // Compress deflection velocity into the two LIVE bits.
+                        // A gentle lane change across paint is ~0.3 cells/s,
+                        // while a raised button can hit the 5 cells/s limit.
+                        let pulse = (relief_speed.abs().sqrt() * 1.34).round() as u32;
+                        self.road_pulse = self.road_pulse.max(pulse);
                     }
                 } else if (guess - met).abs() < 1.5 {
                     let e = met - guess;

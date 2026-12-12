@@ -219,3 +219,24 @@ fn a_roof_shelters_pavement_until_removed() {
     run(&mut bodies, 0.1, id, [0.1, 0.0, 0.0]);
     assert!(grip(&bodies) < 0.9);
 }
+
+#[test]
+fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
+    // 36 km/h with a shallow 9 degree crossing. A small change in spring
+    // travel still needs to survive quantisation in the two LIVE bits.
+    let _street = street(false, &[[100, 93, 300, 125, 1]]);
+    let mut bodies = Bodies::new();
+    let id = car(&mut bodies, [100, 22, 100]);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.kick(id, [100.0, 0.0, 0.0]));
+    let mut level = 0;
+    for _ in 0..120 {
+        bodies.drive(id, 0.1, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        for r in records(&bodies.out, LIVE) {
+            level = level.max((r[7] >> 6) & 3);
+        }
+    }
+    assert_eq!(level, 1);
+}

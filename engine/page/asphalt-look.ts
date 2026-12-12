@@ -297,20 +297,21 @@ fn asphaltLook(worldCell: vec3i, q: vec3f, n: vec3f, sharp: f32, wetness: f32, b
     albedo *= (1.0 + binderTone * up * asphaltOnly) * mix(vec3f(1.0), vec3f(0.90, 0.965, 1.045), asphaltOnly);
     var tilt = vec2f(0.0);
     if (gravelOn > 0.0) {
-      // Rotate two different grain sizes away from the world grid. Rounded
-      // chips have a worn centre, a darker rim and a small sloping shoulder.
+      // Rotate two different grain sizes away from the world grid. Vary
+      // chip centres and the sign of their contrast to hide the lattice.
       let plane = vec2f(c) + fr;
-      let uv = vec2f(dot(plane, vec2f(4.0, 3.0)), dot(plane, vec2f(-3.0, 4.0)));
+      let twist = vec2f(grain * 5.0, w1 * 9.0);
+      let uv = vec2f(dot(plane, vec2f(4.0, 3.0)), dot(plane, vec2f(-3.0, 4.0))) + twist;
       let pebble = vec2i(floor(uv));
       let tone = asphHash(pebble, 57u);
       let jitter = asphHash(pebble, 58u);
-      let r = fract(uv) - 0.5 + (vec2f(tone, jitter) - 0.5) * 0.36;
+      let r = fract(uv) - 0.5 + (vec2f(jitter, fract(jitter * 31.0)) - 0.5) * 0.59;
       let chip = 1.0 - smoothstep(0.025, 0.185, dot(r, r));
       let fleckUV = vec2f(dot(plane, vec2f(7.0, -11.0)), dot(plane, vec2f(11.0, 7.0)));
       let fleck = (asphHash(vec2i(floor(fleckUV)), 59u) - 0.5) * smoothstep(8.0, 23.0, sharp);
-      let stone = (chip - 0.33) * 0.17 + (tone - 0.5) * chip * 0.38 + fleck * 0.28;
+      let stone = (tone - 0.5) * chip * 0.50 + fleck * 0.33;
       albedo *= 1.0 + stone * gravelOn * (0.35 + 0.65 * asphaltOnly);
-      tilt = (r * chip + vec2f(fleck, -fleck) * 0.25) * (0.10 * gravelOn * dry);
+      tilt = (r * chip * (tone - 0.5) + vec2f(fleck, -fleck) * 0.4) * (0.10 * gravelOn * dry);
     }
     if (crackOn > 0.0) {
       let sA = asphSeam(c.y, fr.y, c.x, fr.x, 0.62, 31u);

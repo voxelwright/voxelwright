@@ -46,8 +46,18 @@ fn unpackFace(idx: u32) -> vec3f {
 }
 // Shared by shading, the normal prepass and wet reflections. Panes retain
 // exclusive use of the third floating-point channel when present.
+fn refinedRoad(packed: u32, metaValue: f32) -> bool {
+  return (packed & 0x010f000fu) == 6u && metaValue > 0.0;
+}
+// The primary surface is continuous but secondary rays traverse full cells.
+// Start above the containing block (including a partially filled cap). A
+// constant vertical lift keeps the ray origin continuous across cell edges.
+// Leave cuts, glass, non-roads and the actual puddle coordinates alone.
+fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32) -> vec3f {
+  return p + vec3f(0.0, select(0.0, 1.25, refinedRoad(packed, metaValue)), 0.0);
+}
 fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
-  if ((packed & 0x010f000fu) == 6u && metaValue > 0.0) {
+  if (refinedRoad(packed, metaValue)) {
     let code = u32(metaValue) - 1u;
     let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
     return normalize(vec3f(-grade.x, 1.0, -grade.y));
@@ -2717,7 +2727,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
-      let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
+      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z), level), checkRainSky);
       if (skyVis > 0.05) {
         let localWet = g.weather.y * skyVis;
         let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32;
@@ -2853,7 +2863,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let wp = evalWetPuddle(p, n, stuff, level, wide);
+    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z), n, stuff, level, wide);
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
       effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
@@ -2882,12 +2892,13 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
   let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
-  let hitR = reflTrace(p + n * (0.06 / scale), safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
+  let startR = roadRayPoint(p, packed, v1.z) + n * (0.06 / scale);
+  let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
-    let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
+    let reflCol = air(reflLitHit(startR, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
       let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
       let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);

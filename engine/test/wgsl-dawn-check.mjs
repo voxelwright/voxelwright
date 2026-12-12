@@ -30,7 +30,7 @@ try {
       { HOVER_HIGHLIGHT_WGSL },
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE },
-      { MARK_RAIN_WGSL, MARKS },
+      { MARK_RAIN_WGSL, MARKS, grid },
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
@@ -101,10 +101,14 @@ try {
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
       const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + ASPHALT_LOOK_WGSL + `
-        struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f }
+        const SHADE_CUT = 0u;
+        var<private> tally: u32;
+        struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
+        struct MarkLooks { palette: array<vec4f, 64> }
+        var<private> looks: MarkLooks;
         var<private> g: Frame;
         @group(0) @binding(0) var<storage, read_write> result: array<vec4f>;
-      ` + ROAD_SURFACE + `
+      ` + ROAD_SURFACE + MARKS + `
         @compute @workgroup_size(8)
         fn main(@builtin(local_invocation_index) lane: u32) {
           let x = select(9.25 + f32(lane) * 0.25, 5.5, lane == 7u);
@@ -115,8 +119,11 @@ try {
           let cut = lane == 7u;
           let cell = vec3i(100000 + i32(x), select(21, 20, cut), -199990);
           let h = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut), cell, 3u, 6u);
-          let n = surfaceNormal(packVis0W(6u, 0u, 3u, true, false, 0u), h.y);
-          result[lane] = vec4f(h, n.x, n.y);
+          let flags = packVis0W(6u, 0u, 3u, true, false, 0u);
+          let n = surfaceNormal(flags, h.y);
+          let p = g.eye - vec3f(0.0, h.x, 0.0);
+          let ray = roadRayPoint(p, flags, h.y);
+          result[lane] = vec4f(h, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
           // Inspect 32 adjacent samples per strip. Aggregate confined to
           // axis-aligned 2.5 cm squares changes almost only at every 8th step.
           for (var j = 0u; j < 32u; j++) {
@@ -124,6 +131,14 @@ try {
             let look = asphaltLook(vec3i(58, 21, 44), f, vec3f(0.0, 1.0, 0.0), 32.0, 0.0, vec3f(0.13), 0.9);
             result[8u + lane * 32u + j] = vec4f(look.albedo, 0.0);
           }
+          // Two lenses, housing and paint. Repeat between double yellows
+          // and in a 3 m dash's gap, on the same segments as the solver.
+          let dash = lane >= 4u;
+          let offset = array<f32, 4>(-0.28, 0.28, 0.0, 0.0)[lane % 4u];
+          let track = select(30.0, 60.0, dash) + offset;
+          let at = select(vec2f(track, select(60.0, 120.0, dash)), select(vec2f(30.0, 61.0), vec2f(12.0, 120.0), dash), lane % 4u == 3u);
+          g.pixel = 0.001;
+          result[264u + lane] = marked(vec3f(0.1), vec3f(at.x, 10.0, at.y), vec3f(0.0, -1.0, 0.0), 4.0, false);
         }
       ` })
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: roadModule, entryPoint: 'main' } })
@@ -132,7 +147,11 @@ try {
       for (let i = 2; i < field.length; i++) field[i] = 21 + (i - 2) % ROAD_SIDE
       const input = device.createBuffer({ size: field.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(input, 0, field)
-      const size = (8 + 8 * 32) * 16
+      const marks = grid(new Int32Array([0x4b52414d, 0, 2,
+        100000, -199940, 100180, -199940, 3, 100000, -199880, 100180, -199880, 2]).buffer)
+      const lines = device.createBuffer({ size: marks.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(lines, 0, marks)
+      const size = (8 + 8 * 32 + 8) * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -140,6 +159,7 @@ try {
       pass.setPipeline(pipeline)
       pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
         { binding: 0, resource: { buffer: output } }, { binding: 4, resource: { buffer: input } },
+        { binding: 6, resource: { buffer: lines } },
       ] }))
       pass.dispatchWorkgroups(1)
       pass.end()
@@ -150,10 +170,11 @@ try {
       const errors = []
       for (let i = 0; i < 7; i++) {
         const t = 5 - (8.75 + i * 0.25) * 0.1
-        if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] / hits[4 * i + 3] + 0.1) < 0.001))
+        if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
           errors.push(`wrong depth or slope at sample ${i}`)
+        if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
-      if (hits[28] !== 5 || hits[29] !== -1) errors.push('a cut was resurfaced or painted')
+      if (hits[28] !== 5 || hits[29] !== -1 || hits[31] !== 0) errors.push('a cut was resurfaced or painted')
       let edges = 0, within = 0
       for (let j = 1; j < 256; j++) {
         if (j % 32 === 0) continue
@@ -163,6 +184,11 @@ try {
         else within += change
       }
       if (!(within > edges)) errors.push('aggregate is missing or locked to quarter-cell boundaries')
+      for (const i of [264, 268]) {
+        const lens = (j) => hits[(i + j) * 4 + 3]
+        if (!(lens(0) > 0.99 && lens(1) > 0.99 && lens(2) === 0 && lens(3) === 0))
+          errors.push('raised reflector lenses must be distinct from their housing and lane paint')
+      }
       copy.unmap()
       const reports = await Promise.race([
         Promise.all(Object.entries(snippets).map(async ([label, code]) => {
@@ -176,7 +202,7 @@ try {
         })),
         device.lost.then(({ reason, message }) => { throw new Error(`WebGPU device lost (${reason}): ${message}`) }),
       ])
-      return [...reports, { label: 'Road depth, slope, grain and crater readback', errors }]
+      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }]
     } finally {
       device.destroy()
     }

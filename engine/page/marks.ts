@@ -71,7 +71,7 @@ export function grid(bytes: ArrayBuffer): Uint32Array<ArrayBuffer> | null {
 }
 
 /**
- * The marks over the colour of asphalt a ray met `t` along `rd` from `ro` (WGSL; needs `marks`, `g` and `looks`).
+ * Marked asphalt at ray distance `t`. RGB carries its colour and alpha the area of raised reflector lens.
  * Every position is whole cells (the march's corner near the eye and the cell `ro` is in) and a small remainder, so a
  * line keeps its edge to the millimetre half a megametre from the frame's origin, where a float steps by 6 mm.
  */
@@ -135,9 +135,9 @@ fn markLines(col: vec3f, slot: u32, d: f32, w: f32, wear: f32) -> vec3f {
 // A crossing is a segment over 30 degrees off the nearest one, so lines all within 14 degrees of one of them (a
 // straight road's lanes) have none, and most asphalt was walking its square twice to learn so. The same picture.
 const MARK_CROSSINGS_LAZY: bool = ${MARK_CROSSINGS_LAZY ? 'true' : 'false'};
-fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
+fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec4f {
   let nx = marks[2];
-  if (nx == 0u || t > 4000.0) { return col; }
+  if (nx == 0u || t > 4000.0) { return vec4f(col, 0.0); }
   // The march's numbers are measured from a corner near the eye (march.ts \`tell\`), which the fog's terms carry.
   let o = floor(ro);
   let oi = vec2i(i32(g.fog.w), i32(g.fogTint.a)) + vec2i(i32(o.x), i32(o.z));
@@ -148,11 +148,11 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
   let at = oi + vec2i(floor(p));
   let gx = (at.x >> ${SHIFT}u) - i32(marks[0]);
   let gz = (at.y >> ${SHIFT}u) - i32(marks[1]);
-  if (gx < 0 || gz < 0 || gx >= i32(nx) || gz >= i32(marks[3])) { return col; }
+  if (gx < 0 || gz < 0 || gx >= i32(nx) || gz >= i32(marks[3])) { return vec4f(col, 0.0); }
   let k = marks[4] + u32(gz) * nx + u32(gx);
   let first = marks[k];
   let last = marks[k + 1u];
-  if (first == last) { return col; }
+  if (first == last) { return vec4f(col, 0.0); }
   // The pixel's footprint on the road: a pixel across the look, longer along it as the look glances (a mip's filter).
   let across = g.pixel * max(t, 1.0);
   let along = across / max(abs(rd.y), 0.03);
@@ -165,6 +165,7 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
   var c = col;
   var reflector = 0.0;
   var rim = 0.0;
+  var lens = 0.0;
   var track = 0.0;
   // Lines whose bands are drawn round the nearest of their segments (so that a track's rails bend with it): white,
   // yellow, a cable car's, a streetcar's; how far, and the footprint's half-width across that segment.
@@ -208,9 +209,11 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
       let period = select(60.0, 90.0, kind == 2u);
       let offset = select(30.0, 60.0, kind == 2u);
       let run = tt - floor(tt / period) * period - offset;
-      let button = markBand(side, -0.55, 0.55, wq) * markBand(run, -0.56, 0.56, wu);
-      reflector = max(reflector, button);
-      rim = max(rim, markBand(side, -0.72, 0.72, wq) * markBand(run, -0.78, 0.78, wu));
+      let corner = smoothstep(0.23, 0.60, abs(side)) * 0.18;
+      let button = markBand(side, -0.47, 0.47, wq) * markBand(run, -0.54 + corner, 0.54 - corner, wu);
+      reflector = max(reflector, button * (1.0 - 0.46 * smoothstep(0.17, 0.5, abs(side))));
+      lens = max(lens, markBand(side, -0.32, 0.32, wq) * markBand(abs(run), 0.13, 0.42, wu));
+      rim = max(rim, markBand(side, -0.56, 0.56, wq) * markBand(run, -0.61 + corner, 0.61 - corner, wu));
       // A broad, slightly darker polish along the paths of passing tyres.
       let taper = smoothstep(0.0, 12.0, min(tt, l - tt));
       let rut = min(abs(abs(side) - 8.0), abs(abs(side) - 21.0));
@@ -277,7 +280,8 @@ fn marked(col: vec3f, ro: vec3f, rd: vec3f, t: f32, railsOnly: bool) -> vec3f {
   }
   let binder = c * (1.0 - 0.19 * track * (1.0 - smoothstep(1.0, 5.0, across)));
   let edge = mix(binder, vec3f(0.028, 0.023, 0.021), rim);
-  return mix(edge, vec3f(0.94, 0.68, 0.21), reflector);
+  let housing = mix(edge, vec3f(0.54, 0.29, 0.045), reflector);
+  return vec4f(mix(housing, vec3f(1.0, 0.78, 0.36), lens), lens);
 }
 `
 

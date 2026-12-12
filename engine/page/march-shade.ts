@@ -1399,14 +1399,14 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
 
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
-fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
+fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
   let stuff = select(rawStuff, 7u, seawallWater);
   let m = looks.material[stuff];
   let paintKind = select(hit.kind, 7u, seawallWater);
-  var at = p;
+  var at = roadRayPoint(p, v0Center.w, roadMeta);
   var n = hit.n;
   let faced = dot(n, n) >= 0.5;
   if (!faced) { n = -rd; }
@@ -1454,7 +1454,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }` : ''}
   }
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u && !refinedRoad(v0Center.w, roadMeta)) {
     let c = hit.cell - lvh.cells;
     let up = vec3i(0, 1, 0);
     var step = false;
@@ -1628,11 +1628,15 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let bare = albedo;
     let railsOnly = stuff == 7u;
-    albedo = marked(albedo, ro, rd, hit.t, railsOnly);
+    let markings = marked(albedo, ro, rd, hit.t, railsOnly);
+    albedo = markings.rgb;
     if (!railsOnly) {
       // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
       let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
       retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+      // The inset lenses stand above the water film and return headlights
+      // like sign sheeting. Without an aligned light they stay dark.
+      retro = max(retro, markings.a);
     }
   }
   }` : ''}
@@ -2120,7 +2124,7 @@ fn net(at: vec2f) -> f32 {
   let b = noise2(at * 0.047 + shadeExtra.patDeep0.zw);
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
-fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
+fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let M = 0.1;
   let down = (g.sea - g.eye.y) * M;
   var out = 1e9;
@@ -2136,7 +2140,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center:
     far = hit.t;
     let p = g.eye + rd * hit.t;
     let under = max(g.sea - p.y, 0.0);
-    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center);
+    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center, roadMeta);
     outN = lp.n;
     outR = lp.rough;
     col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
@@ -2247,7 +2251,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
     }
     let d = depthOf(depthT, rd);
-    let dp = deep(rd, hit, shadows, px, jitUV, v0);
+    let dp = deep(rd, hit, shadows, px, jitUV, v0, v1.z);
     let vel = motionVector(rd, depthT, jitUV);
     let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
@@ -2397,7 +2401,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let glass = stuff == 11u && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0);
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
       probeAlbedoOut = lp.albedo;
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
@@ -2435,7 +2439,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(p, n, stuff, hit.level, across);
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z), n, stuff, hit.level, across);
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
@@ -2519,7 +2523,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
           let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
-          let farHit = shadeTrace(p + n * (0.06 / scale), safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
+          let startR = roadRayPoint(p, packed, v1.z) + n * (0.06 / scale);
+          let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {
             skySeen = max(skyWaterBasePhys(safeDir), vec3f(0.0));
@@ -2530,7 +2535,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           seen = skySeen;
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
-            let reflCol = air(litReflect(p, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
+            let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
               let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
