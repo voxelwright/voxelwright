@@ -49,7 +49,7 @@ try {
       await page.getByRole('radio', { name: color, exact: true }).check()
       const freeVisible = await page.locator('.garage-free').isVisible()
       assert.equal(freeVisible, model === 'scooter', `${model}: free badge visibility should be ${model === 'scooter'} (got ${freeVisible})`)
-      const portrait = page.locator('.garage img')
+      const portrait = page.locator('.garage-portrait')
       await portrait.evaluate(img => img.decode())
       assert.ok((await portrait.getAttribute('src')).endsWith(`/${model}-${color}.webp`))
       if (model === 'coupe' || model === 'kart') {
