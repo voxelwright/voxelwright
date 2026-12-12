@@ -1,12 +1,15 @@
 """#1437. Set NORTH_BEACH_DIST to check the actual game tiles as well."""
 
+import gzip
 import hashlib
 import json
 import os
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
+import zipfile
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,12 +19,16 @@ import numpy as np
 from shapely.geometry import LineString, box
 
 import street_detail
+from coverage import bounds
 from evidence_tile import WALL_BIT
-from frontage_trial import Segment, decode, encode
+from frontage_segments import Building as SurveyBuilding
+from frontage_trial import Segment, decode, encode, fixture
+from full_run import digest, save
 from north_beach import (
     NAME,
     PLASTER,
     bake,
+    checkpoint_source,
     cut_vertices,
     divide,
     edges,
@@ -351,6 +358,74 @@ class SourceBuild(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "square"):
                     run(self.output, self.dist, self.dist, experiment=experiment, extra=[square])
             stage_pair.assert_not_called()
+
+    def test_checkpoint_keeps_publication_and_stages_two_squares(self):
+        # Replace the survey and Wasm preflight, keeping projection, assignment,
+        # both copies, the manifest writer and the SFF1 reader on their real paths.
+        names = [NAME, "550.7_4183.5"]
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
+        core = self.dist / "page/core.wasm"
+        shutil.copyfile(self.engine / "page/core.wasm", core)
+        for path in ("page/main.js", "sf-walks.js", "text.js"):
+            (self.dist / path).touch()
+        with self.assertRaisesRegex(ValueError, "expected the SF page"):
+            checkpoint_source(self.dist, digest(core))
+        save(self.dist / "bay/places.json", {"shops": []})
+        release = self.dist / "sf/releases" / self.pin
+        (release / "tiles/0").mkdir(parents=True)
+        tiles, samples = {}, {}
+        for name in names:
+            west, north, _, _ = bounds(name)
+            tx, tz = (west + 500) // 250, (north + 500) // 250
+            x, z = tx * 2500, tz * 2500
+            sample = bytearray(fixture()["legacy"])
+            for i in range(len(sample) - 48, len(sample), 12):
+                a, b = struct.unpack_from("<2i", sample, i)
+                struct.pack_into("<2i", sample, i, x + a, z + b)
+            samples[name] = sample
+            head = struct.pack("<16i", 0x31594142, x, z, 2500, 10, 251, x, z, 5, 532, x - 80, z - 80, 1, 4, 0, 0)
+            path = release / f"tiles/0/{tx}_{tz}.bay"
+            path.write_bytes(head + bytes(2 * 251**2 + 4 * 532**2) + sample[-72:])
+            tiles[f"{tx}_{tz}"] = dict(path=str(path.relative_to(release)), sha256=digest(path))
+            with zipfile.ZipFile(self.dist / f"{name}.zip", "w"):
+                pass
+            with gzip.open(self.dist / f"{name}.detail.json.gz", "wt") as f:
+                json.dump({"assessor2025": []}, f)
+        save(release / "manifest.json", {"levels": [{"tiles": tiles}]})
+        pin = digest(release / "manifest.json")
+        release.rename(release.with_name(pin))
+        save(self.dist / "sf/current.json", dict(release=pin, manifest=f"releases/{pin}/manifest.json"))
+        realm = json.dumps({"commit": commit[:12]})
+        self.page.write_text(f'releases/{pin}/<script type="application/json" id="realm">{realm}</script>')
+        with self.assertRaisesRegex(ValueError, "different core"):
+            checkpoint_source(self.dist, "other-core")
+
+        def bake_sample(inputs, seed, base, name):
+            (base / f"{name}.bay").write_bytes(samples[name])
+            save(base / "photos.json", [])
+
+        def fit_sample(sq, *args, catalog, **kwargs):
+            key = outline_key(sq.verts)
+            catalog[key] = SurveyBuilding(sq.rows[0], 1921, 2, 96, True)
+            return {key: sq.rows}, {}
+
+        with (
+            patch("north_beach.check_reader", return_value=digest(core)),
+            patch("north_beach.bake", bake_sample),
+            patch("north_beach.check_square"),  # 32 m survey fixture
+            patch("north_beach.refit", fit_sample),
+        ):
+            run(self.output, self.dist, self.dist, experiment="checkpoint", name=names[0], extra=names[1:])
+        result = json.loads((self.output / "comparison.json").read_text())
+        self.assertEqual(result["before"], pin)
+        self.assertNotEqual(result["after"], pin)
+        self.assertEqual(result["study"]["commit"], commit)
+        self.assertEqual(result["study"]["trialTiles"]["tiles"], 2)
+        for name in names:
+            report = result["study"]["squares"][name]
+            self.assertFalse(report["manualPhotoNotes"])
+            self.assertEqual(report["after"]["sha256"], digest(self.output / name / "after-frontages.json"))
+            self.assertGreater(report["after"]["segments"], 0)
 
     def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
         def stop(_):

@@ -6,6 +6,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -571,6 +572,22 @@ def check_reader(engine):
     return probe.stdout.decode().strip()
 
 
+def checkpoint_source(dist, reader):
+    """Check the page's build stamp as well as the separately compiled core."""
+    expected = ("page/core.wasm", "page/main.js", "sf/index.html", "sf-walks.js", "text.js")
+    missing = [path for path in expected if not (dist / path).is_file()]
+    if missing or digest(dist / "page/core.wasm") != reader:
+        problem = "missing " + ", ".join(missing) if missing else "different core"
+        raise ValueError(f"{problem}, rebuild --dist with --fast --no-bundle from this checkout")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip()
+    page = (dist / "sf/index.html").read_text()
+    realm = re.search(r'<script type="application/json" id="realm">(.*?)</script>', page, re.S)
+    if not realm or json.loads(realm[1]).get("commit") != commit[:12]:
+        raise ValueError(f"expected the SF page built at {commit[:12]}, rebuild --dist")
+    dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "."], cwd=HERE.parent)
+    return dict(commit=commit, dirty=bool(dirty), coreSha256=reader)
+
+
 def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed", renderer_engine=None, extra=()):
     names = (name, *extra)
     if extra and experiment != "checkpoint":
@@ -586,10 +603,7 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
     if experiment == "checkpoint" and renderer_engine is not None:
         raise ValueError("run the checkpoint from one checkout without --renderer-engine")
     reader = check_reader(renderer_engine or HERE.parent) if experiment in ("segments", "checkpoint") else None
-    if experiment == "checkpoint":
-        core = dist / "page/core.wasm"
-        if not core.is_file() or digest(core) != reader:
-            raise ValueError("rebuild --dist with --fast --no-bundle from this checkout for the checkpoint")
+    source = checkpoint_source(dist, reader) if experiment == "checkpoint" else None
 
     def rebuild_square(protected, name, work):
         base = work / "base"
@@ -651,7 +665,7 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
     def rebuild(protected):
         if reader and digest(dest / "renderer/page/core.wasm") != reader:
             raise ValueError("renderer changed since SFF1 preflight")
-        if experiment == "checkpoint" and digest(dest / "baseline/page/core.wasm") != reader:
+        if source and checkpoint_source(dest / "baseline", reader) != source:
             raise ValueError("build changed since SFF1 preflight")
         if experiment != "checkpoint":
             return rebuild_square(protected, name, dest)
@@ -665,7 +679,7 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
                 yield trial
 
         trial = combine(trials())
-        return None, trial, dict(experiment=experiment, manualPhotoNotes=False, squares=reports)
+        return None, trial, dict(experiment=experiment, manualPhotoNotes=False, squares=reports, **source)
 
     stage(name, dist, dest / "dist", rebuild, renderer_engine=renderer_engine, extra=extra)
 
