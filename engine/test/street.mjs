@@ -19,7 +19,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { arg, has, here } from './kit.mjs'
-import { segSegDist } from '../sf/road-surface.mjs'
+import { segSegDist, validateCorridorMarks } from '../sf/road-surface.mjs'
 import { grid, STYLES } from '../page/marks.ts'
 import { FINISH_SIDE, ROAD_WORDS } from '../page/road-surface.ts'
 import { installMarks } from '../page/wasm.ts'
@@ -137,6 +137,16 @@ if (parts.includes('marks')) {
   check(count((k) => k === 3) > 5000, `${count((k) => k === 3)} segments of centre line (the city's grid, two ways)`)
   check(count((k, c) => k === 4 && c === 1) >= 50, `${count((k, c) => k === 4 && c === 1)} segments of yellow crossing`)
   check(count((k) => k === 7) > 1000 && count((k) => k === 6) > 500, `${count((k) => k === 7)} segments of streetcar rails, ${count((k) => k === 6)} of cable car rails`)
+  // Check the final rounded geometry after deck cuts against the
+  // actual zebra and cross-line rectangles in this release.
+  const crossings = [], surface = []
+  for (const s of segs) {
+    const kind = s[4] & 15
+    if (kind === STYLES.crossBars || kind === STYLES.crossLines) crossings.push({ a: s.subarray(0, 2), b: s.subarray(2, 4) })
+    else if (kind !== STYLES.rails && kind !== STYLES.railsCable) surface.push(s)
+  }
+  const errors = validateCorridorMarks(surface, [], crossings)
+  check(!errors.length, `${surface.length} road segments clear of ${crossings.length} pedestrian crossings, ${errors.length} errors ${errors.slice(0, 3).join(', ')}`.trim())
   // Measure the shipped stripes themselves, including long segments
   // that cross a junction with both endpoints outside the turning area.
   const stripes = segs.filter(s => [STYLES.whiteDash, STYLES.yellowDouble, STYLES.stopBar].includes(s[4] & 15))

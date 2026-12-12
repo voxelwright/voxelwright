@@ -198,6 +198,14 @@ test('underDecks preserves upper payload byte and never splits glyphs, covers, c
   assert.equal(ceilingOf(stencils[1][4]), 250)
 })
 
+test('a deck cut cannot leave a rounded sliver of wear angled into the crossing', () => {
+  const style = packStyle(STYLE.laneWear, { payload: 45 })
+  const segs = [[0, 0, 90, 4, style], [0, 20, 93, 24, style]]
+  const out = underDecks({ covers: [], segs }, x => x < 85 ? 100 : null).segs
+  assert.equal(out.length, 2)
+  assert.ok(out.every(s => ceilingOf(s[4]) === 100 && payloadOf(s[4]) === 45))
+})
+
 test('only bounded profile records reach the frame loop while the GPU gets every mark', () => {
   const paint = [0, 5, 20, 5, STYLE.whiteLine]
   const details = [

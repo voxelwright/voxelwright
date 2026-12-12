@@ -1288,10 +1288,10 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
  * Programmatic validator for corridor MARK segments: checks style contract bounds, crosswalk clearance, and
  * non-red route enforcement. Returns an array of error strings (empty when all checks pass).
  */
-export function validateCorridorMarks(segs, graphs = []) {
+export function validateCorridorMarks(segs, graphs = [], crossings = paintedCrossings(graphs)) {
   const errors = []
   const crosswalkSegs = crossingIndex()
-  for (const { a, b } of paintedCrossings(graphs)) crosswalkSegs.add(a, b)
+  for (const { a, b } of crossings) crosswalkSegs.add(a, b)
   for (let i = 0; i < segs.length; i++) {
     const [x0, z0, x1, z1, style] = segs[i]
     const kind = style & 15

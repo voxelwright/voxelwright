@@ -248,6 +248,13 @@ export function underDecks({ covers, segs }, deckTop) {
     let from = 0, low = lowest(x0, z0, dx, dz, 0, Math.min(DECK_STEP, l))
     for (let t = DECK_STEP; t < l; t += DECK_STEP) {
       const next = lowest(x0, z0, dx, dz, t, Math.min(t + DECK_STEP, l))
+      // A sub-metre end of a 3.3 m wear strip can round to a point
+      // or rotate into a zebra. Keep it with the preceding piece and
+      // use the lower ceiling across the two, as for an atomic mark.
+      if (kind === STYLE.laneWear && l - t < 10) {
+        if (next !== null && (low === null || next < low)) low = next
+        break
+      }
       if ((next === null) === (low === null)) { if (next !== null && next < low) low = next; continue }
       put(from ? at(from) : [x0, z0], at(t), style, low)
       from = t; low = next
