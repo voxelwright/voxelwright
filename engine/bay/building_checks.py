@@ -192,6 +192,11 @@ def pixels(root, palette):
     }
 
 
+def pixel_index(x, y):
+    """Top-left RGB sample for bilinear interpolation at screen coordinates."""
+    return np.clip(x-.5, 0, 1918).astype(int), np.clip(y-.5, 0, 1078).astype(int)
+
+
 class View:
     """The actual High frame and first-hit ranges in metres. Coordinates below are in dm."""
     def __init__(self, root, name):
@@ -223,21 +228,26 @@ class View:
     def sample(self, x, y, distance, *, behind=3, front=.6, radius=0, guard=False):
         """Bilinear reads at pixel centres. Reject offscreen, foreground and missing hits."""
         visible = (x >= 1) & (x < 1919) & (y >= 1) & (y < 1079)
-        x = np.clip(x-0.5, 0, 1918)
-        y = np.clip(y-0.5, 0, 1078)
-        i, j = x.astype(int), y.astype(int)
+        i, j = pixel_index(x, y)
+        dx, dy = np.clip(x-.5-i, 0, 1), np.clip(y-.5-j, 0, 1)
         # A thin pole can lie *between* two lattice sites and bleed through
         # the low-pass filter. Test the footprint in the native depth buffer.
-        reach = math.ceil(radius) if guard else 0  # two sigma at half resolution
-        for row in range(-reach, reach+1):
-            for col in range(-reach, reach+1):
-                observed = self.depth[np.clip(j//2+row, 0, 539), np.clip(i//2+col, 0, 959)]
+        # Pillow uses three extended box passes. Bound their combined
+        # support in native pixels, plus both non-zero bilinear taps.
+        reach = 3*math.ceil(radius) if guard else 0
+        left, top = (i-reach)//2, (j-reach)//2
+        right, bottom = (i+reach+(dx > 0))//2, (j+reach+(dy > 0))//2
+        for row in range(int((bottom-top).max())+1):
+            v = np.clip(np.minimum(top+row, bottom), 0, 539)
+            for col in range(int((right-left).max())+1):
+                u = np.clip(np.minimum(left+col, right), 0, 959)
+                observed = self.depth[v, u]
                 visible &= (observed >= distance-front) & (observed <= distance+behind)
-        dx, dy = (x-i)[..., None], (y-j)[..., None]
+        dx, dy = dx[..., None], dy[..., None]
         src = self.rgb
         if radius:
             # The blur is in native pixels, before any decimation or perspective sampling.
-            margin = math.ceil(4*radius) + 2
+            margin = max(reach, math.ceil(4*radius)) + 2
             l, t = max(0, i.min()-margin), max(0, j.min()-margin)
             region = src[t:j.max()+margin, l:i.max()+margin]
             src = np.asarray(Image.fromarray(region).filter(ImageFilter.GaussianBlur(float(radius))))
@@ -268,7 +278,8 @@ def interior(view, f):
         return None
     # Mark only actual visible display glass, not every selected category
     # or a world where the capability was turned on.
-    display = view.displays[np.clip((py/2).astype(int), 0, 539), np.clip((px/2).astype(int), 0, 959)]
+    i, j = pixel_index(px, py)
+    display = view.displays[j//2, i//2]
     return rgb.astype(np.float32), mask, dict(quad=np.round(np.stack((x, y), axis=1), 1).tolist(),
                                              visible=float(mask.mean()), display=float((mask & display).mean()),
                                              rangeM=float(d.mean()))
@@ -478,6 +489,8 @@ def compare_layout(a, b, shop):
             # Unsupported patches cannot become distinct by going blank.
             if min(np.mean(first**2), np.mean(second**2)) < 1:
                 continue
+            if not shop and any(np.mean(e[s]**2) < 1 for e in (first, second) for s in (bands[0], bands[-1])):
+                continue  # no usable head or sill in one of the two windows
             if shop:
                 # Pendants, stock and foreground objects lie at different
                 # depths. They need not shift together when seen obliquely.
@@ -540,9 +553,8 @@ def matched_detail(near, far, mask):
 def relief(view, face, u, v, x, y, distance, mask):
     """Unproject each near hit to the actual bay or recess in wall coordinates."""
     camera = view.pose
-    i = np.clip((x-.5).astype(int)//2, 0, 959)
-    j = np.clip((y-.5).astype(int)//2, 0, 539)
-    ratio = np.where(mask, view.depth[j, i]/distance - 1, 0)
+    i, j = pixel_index(x, y)
+    ratio = np.where(mask, view.depth[j//2, i//2]/distance - 1, 0)
     dx = face["x"] - 10*camera["x"] + u*face["nz"]
     dz = face["z"] - 10*camera["z"] - u*face["nx"]
     dy = face["y"] - 10*camera["y"] + v
@@ -589,10 +601,10 @@ def distance_faces(near, far, lots, out):
     return records
 
 
-def row_pairs(fronts):
-    """Nearest usable aperture to the right on the same row, including the next lot."""
+def row_pairs(fronts, crops):
+    """Keep rejected attempts, stopping at the nearest usable aperture on the right."""
     for i, f in enumerate(fronts):
-        closest = None
+        candidates = []
         for j, g in enumerate(fronts):
             if bool(f["form"]) != bool(g["form"]) or abs(f["y"]-g["y"]) > 12:
                 continue
@@ -603,10 +615,12 @@ def row_pairs(fronts):
                 continue
             along = dx*f["nz"] - dz*f["nx"]
             if 5 < along <= (f["width"]+g["width"])/2 + 70:
-                if closest is None or along < closest[0]:
-                    closest = along, j
-        if closest:
-            yield i, closest[1]
+                candidates.append((along, j))
+        for skipped, (_, j) in enumerate(sorted(candidates)):
+            match = compare_layout(crops[i], crops[j], not f["form"])
+            yield i, j, skipped, match
+            if match is not None:
+                break
 
 
 def rendered_rows(root, apertures, out, lots, survey):
@@ -643,10 +657,11 @@ def rendered_rows(root, apertures, out, lots, survey):
         coverage[name] = dict(candidates=len(candidates), regions=regions,
                               displayHits=int(view.displays.sum()),
                               walls=wall_examples(view, lots, survey, out))
-        for i, j in row_pairs(faces):
+        for i, j, skipped, match in row_pairs(faces, [crops[r["file"]] for r in regions]):
             a, b = faces[i].get("lot"), faces[j].get("lot")
             kind = "neighbours" if a and b and a != b else "upper"
-            compare(regions[i]["file"], regions[j]["file"], kind if faces[i]["form"] else "shop", name)
+            pairs.append(dict(a=regions[i]["file"], b=regions[j]["file"], camera=name, skipped=skipped,
+                              kind=kind if faces[i]["form"] else "shop", match=match))
         if name in targets:
             picks = []
             for x in targets[name]:

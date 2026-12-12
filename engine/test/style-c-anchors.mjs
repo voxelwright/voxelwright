@@ -430,6 +430,11 @@ function runSelfCheck() {
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
   assert.equal(cameras.length, 10)
+  const earlier = { pageErrors: [], contributed: true }
+  const replacement = { pageErrors: [] }
+  earlier.pageErrors.push('late error')
+  assert.throws(() => checkBuildingContexts([earlier, replacement]), /late error/)
+  checkBuildingContexts([{ ...earlier, contributed: false }, replacement])
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
@@ -621,6 +626,11 @@ async function wallSamples(page, cam) {
 
 function checkBuildingRelease(actual, expected) {
   if (!actual || actual !== expected) throw Error(`SF page rendered ${actual}, expected ${expected}`)
+}
+
+function checkBuildingContexts(contexts) {
+  const bad = contexts.find(c => c.contributed && c.pageErrors.length)
+  if (bad) throw Error('Building capture page error: ' + bad.pageErrors[0])
 }
 
 export function checkBuildingPose(cam, state) {
@@ -885,6 +895,7 @@ async function runCli() {
     for (let r = 1; r <= repeat; r++) {
       console.log(`\n[session ${r}/${repeat}] ${profileName}, prefs=${prefs}${queryStr ? `, query=${queryStr}` : ''} (${source.commit ?? site.commit})`)
       let session = await openSession()
+      const contexts = [{ pageErrors: session.pageErrors, contributed: false }]
 
       const captureCamera = async (cam) => {
         const { page, device, targetScale } = session
@@ -1223,16 +1234,18 @@ async function runCli() {
             console.warn(`  warn ${cam.name}: ${msg} — reopening fresh WebGPU context and retrying camera once`)
             await session.context.close().catch(() => {})
             session = await openSession()
+            contexts.push({ pageErrors: session.pageErrors, contributed: false })
             await captureCamera(cam)
           } else {
             throw err
           }
         }
+        contexts.at(-1).contributed = true
       }
 
-      if (poses && session.pageErrors.length) throw Error('Building capture page error: ' + session.pageErrors[0])
       if (session.pageErrors.length) console.error(`  session ${r} had ${session.pageErrors.length} page error(s): ${session.pageErrors[0]}`)
       await session.context.close()
+      if (poses) checkBuildingContexts(contexts)
     }
 
     // Write canonical <camera>.png / <camera>.json (for repeat > 1) + side-by-side plates + summary.json.

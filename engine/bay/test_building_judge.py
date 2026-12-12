@@ -16,10 +16,10 @@ import numpy as np
 from PIL import Image
 
 from building_checks import (ROWS, View, assess, blank_span, compare_layout, distance_faces, facade_checks, geometry, hill_rows,
-                             interior, jagged, layout, matched_detail, pixels, row_pairs, wall_pixels, windows)
+                             interior, jagged, layout, matched_detail, pixel_index, pixels, row_pairs, wall_pixels, windows)
 from building_evidence import WALL_BIT, count_edges
 from building_judge import (ANCHORS, DIAGNOSTICS, EYES, HERE, ROAD_EYES, cameras, capture, check_pointer, photographs,
-                            private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
+                            check_switched_displays, private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
 
 
 class BuildingJudge(unittest.TestCase):
@@ -54,6 +54,25 @@ class BuildingJudge(unittest.TestCase):
             with patch("building_judge.run_session", side_effect=ignored), self.assertRaisesRegex(ValueError, "switch"):
                 capture(out, code, out/"poses.json", [], code, source, shop_windows=True)
 
+    def test_both_switched_union_windows_in_each_light(self):
+        slots = {"union": ["a", "b"], "union-rain": ["c", "d"], "grant": ["e"]}
+        views = {k: dict(regions=[dict(file=f, face=dict(form=0), display=.25) for f in files])
+                 for k, files in slots.items()}
+        rows = dict(slots=slots, views=views)
+
+        def check(query):
+            report = dict(query=query, rows=rows, missing=[])
+            check_switched_displays(report)
+            return report
+        self.assertFalse(check("shopWindows=1")["missing"])
+        views["union"]["regions"][1]["display"] = .24
+        report = check("shopWindows=1")
+        self.assertEqual(report["switchedDisplays"], ["a", "c", "d", "e"])
+        self.assertEqual(len(report["missing"]), 1)
+        slots["union-rain"][0] = None
+        self.assertEqual(len(check("shopWindows=1")["missing"]), 2)
+        self.assertFalse(check("")["missing"])
+
     def test_one_opening_does_not_cover_a_wall(self):
         row = dict(self.lots[0], id="left", camera="test", a=10, b=10, base=10, top=100,
                    features=[dict(form=17, along=10, width=20, y=10, height=30)], glass=[])
@@ -75,6 +94,11 @@ class BuildingJudge(unittest.TestCase):
                 lots.append(dict(r, id=str(i), camera="hill", top=100+i*step, features=features))
             return lots
         flat, stepped = slope(1), slope(10)
+        for lots in (flat, stepped):
+            pairs = hill_rows(lots)["pairs"]
+            self.assertEqual(len(pairs), 3)
+            for pair in pairs:
+                self.assertEqual(set(pair["bands"]), {"cornice", "base", "sill", "entrance"})
         self.assertEqual(geometry(flat, self.shops)["Hill stepping"]["levelPairs"], 0)
         self.assertTrue(all(b["continuous"] for pair in hill_rows(flat)["pairs"] for b in pair["bands"].values()))
         self.assertTrue(all(not b["continuous"] and b["errorM"] == 0
@@ -125,7 +149,7 @@ class BuildingJudge(unittest.TestCase):
         rgb = np.full((60, 48, 3), 30, np.float32)
         rgb[28:32] = 130
         rail = layout(rgb, mask, False)
-        self.assertFalse(compare_layout(rail, rail, False)["repeated"])
+        self.assertIsNone(compare_layout(rail, rail, False))
         rgb[5:8] = 150
         rgb[51:54] = 110
         old = layout(rgb, mask, False)
@@ -136,7 +160,26 @@ class BuildingJudge(unittest.TestCase):
         self.assertFalse(compare_layout(old, layout(rgb, mask, False), False)["repeated"])
         row = [dict(x=i*24, y=50+i, z=0, nx=0, nz=1, width=15, form=10) for i in range(3)]
         row.extend([dict(row[1], y=85), dict(row[0], nz=-1), dict(row[2], z=50)])
-        self.assertEqual(list(row_pairs(row)), [(0, 1), (1, 2)])
+        self.assertEqual([(i, j) for i, j, *_ in row_pairs(row, [old]*len(row))], [(0, 1), (1, 2)])
+        attempts = list(row_pairs(row[:3], [old, rail, changed]))
+        self.assertIsNone(attempts[0][-1])
+        self.assertEqual(attempts[1][:3], (0, 2, 1))
+        self.assertTrue(attempts[1][-1]["repeated"])
+
+    def test_packed_sample_and_filter_footprint(self):
+        i, j = pixel_index(np.array([960.2]), np.array([540.2]))
+        self.assertEqual((i[0]//2, j[0]//2), (479, 269))
+        view = View.__new__(View)
+        view.rgb = np.zeros((1080, 1920, 3), np.uint8)
+        view.depth = np.full((540, 960), 25.)
+        view.rgb[:, 15] = 255
+        view.depth[:, 7] = 5
+        rgb, allowed = view.sample(np.array([20.5, 28.5]), np.array([90., 90.]), 25, radius=2, guard=True)
+        self.assertGreater(rgb[0, 0], 0)
+        self.assertEqual(allowed.tolist(), [False, True])
+        # The second bilinear tap lies across a packed-block boundary.
+        _, allowed = view.sample(np.array([14.2]), np.array([90.]), 25, guard=True)
+        self.assertFalse(allowed[0])
 
     def test_fixture_parallax(self):
         mask = np.ones((60, 144), bool)
