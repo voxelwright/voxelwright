@@ -1,5 +1,5 @@
-// Characters in the world's light (#1066): stages one skinned character beside a voxel figure in four lights
-// (noon sun, building shade, night under a street lamp, a storefront at night) at play distance, saves the
+// Characters in the world's light (#1066): stages one skinned character beside a voxel figure in six lights
+// (noon sun, building shade, night under a street lamp, a storefront at night, a sunny plaza and a rainy street) at play distance, saves the
 // frames and the luminance of the character, the voxel figure, the wall behind them and the ground.
 //
 // At night (the lamp and the storefront) it fails when the skinned body reads much brighter than the street it stands
@@ -34,8 +34,9 @@ export const LIGHTS = [
   { name: 'shade', x: 76, z: 408.3, yaw: 0, pitch: -14, hour: 17, ahead: 5, apart: 1.2 },
   { name: 'lamp', x: 76, z: 408.3, yaw: 270, pitch: -8, hour: 22, ahead: 6, apart: 0.9 },
   { name: 'neon', x: 76, z: 408.3, yaw: 90, pitch: -8, hour: 22, ahead: 5, apart: 0.9 },
-  // Not one of the four: an open plaza at noon, where both people throw whole shadows onto open ground.
+  // An open plaza at noon, where both people throw whole shadows onto open ground.
   { name: 'plaza', x: 76, z: 408.3, yaw: 180, pitch: -8, hour: 12.5, ahead: 5, apart: 0.9, walk: 16 },
+  { name: 'rain', x: 76, z: 408.3, yaw: 90, pitch: -8, hour: 22, ahead: 5, apart: 0.9, rain: 0.85 },
 ]
 
 /** Waits until the eye has stopped turning and moving (the camera eases toward a set pose over several frames). */
@@ -67,16 +68,18 @@ const NIGHT_RIM = 0.03
 try {
   const page = await city(`quality=ultra&fire=0&rest=0${extra ? `&${extra}` : ''}`)
   await still(page)
+  await page.waitForFunction(() => !!globalThis.engine.avatar)
   await page.evaluate(async (pack) => {
     const e = globalThis.engine
     globalThis.lightStage = []
     e.folk.from.push(() => globalThis.lightStage)
-    await e.avatar.setNpc(91001, `/characters/${pack}.chr`)
+    await e.avatar.setNpc(91001, `/characters/${pack}.chr?shipped=1`)
   }, pack)
   for (const L of LIGHTS) {
     await page.evaluate((L) => {
       const e = globalThis.engine
       e.hour = L.hour
+      e.rain = L.rain ?? 0
       e.pose.x = L.x; e.pose.z = L.z; e.pose.y = e.ground(L.x, L.z) + 1.7
       e.pose.yaw = L.yaw * Math.PI / 180; e.pose.pitch = L.pitch * Math.PI / 180
     }, L)
@@ -101,8 +104,16 @@ try {
       globalThis.lightStage.length = 0
       globalThis.lightStage.push(put(91001, -L.apart), put(91002, L.apart))
     }, L)
-    await page.waitForTimeout(1200)
     await still(page)
+    // Shader compilation can outlast a wall-clock delay. Require an actual
+    // lit frame before taking the measurement, even on a busy integrated GPU.
+    await page.waitForFunction((disabled) => {
+      const e = globalThis.engine, s = e.avatar.status()
+      return e.gi?.active && s.drawnInstances > 0 && (disabled || s.giProbed > 0)
+    }, extra.includes('charGi=0'), { timeout: 60_000 })
+    await page.evaluate(async () => {
+      for (let i = 0; i < 12; i++) await new Promise(requestAnimationFrame)
+    })
     const png = await shotBuffer(page)
     writeFileSync(join(out, `${L.name}.png`), png)
     // Screen points of interest, in fractions of the frame.
@@ -142,7 +153,7 @@ try {
       check(spots.giProbed > 0, `${L.name}: the world's GI ran and ${spots.giProbed} bodies were lit by it${spots.charError ? ` (character error: ${spots.charError})` : ''}`)
     }
     // Wherever the world's GI runs, whatever the characters do with it (main and `?charGi=0` fail here).
-    if ((L.name === 'lamp' || L.name === 'neon') && spots.giActive) {
+    if ((L.name === 'lamp' || L.name === 'neon' || L.name === 'rain') && spots.giActive) {
       const street = Math.max(luma.wall, luma.ground)
       const most = NIGHT_ALBEDO_RATIO * street + NIGHT_RIM
       check(luma.skinnedChest <= most, `${L.name}: the skinned chest reads ${luma.skinnedChest} against the street's ${street}, at most ${most.toFixed(3)} (no glow in the dark, #1066)`)
