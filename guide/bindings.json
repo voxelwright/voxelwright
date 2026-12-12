@@ -704,7 +704,7 @@
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^bay::style[(]|GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|defer_bay_fine|apply_fine|bay::road::|world_edit_walk_in|tell_world_edit|push_walk_in|^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words|^const PHONE_(GROUND|NAV)_|release_coarse_scratch\\(|reclaim_edits_scratch\\(|^fn (trim_phone_nav_tiles|prune_phone_ground_edits|load_bay)\\(|reuse_packs\\(|\\.cache\\.(trim_to|keep_around)\\(",
     "engine/core/src/tree.rs": "lines:fine_leaf_table|block_table|blocks_out|fn encode_fine|^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
-    "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn gives_way|^[A-Z][A-Z |]* => [0-9]+[.][0-9]+,$",
+    "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn gives_way|^([A-Z][A-Z |]*|_) => [0-9]+[.][0-9]+,$",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:walkInShell|^export function (ball|rows|stream|fineRows)",

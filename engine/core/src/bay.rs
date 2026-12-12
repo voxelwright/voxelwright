@@ -8680,7 +8680,7 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
         }
         // Every cell from knee to head, as the heightfield probes a region (#401): a thin rail or deck between the old
         // five sample heights is a barrier here too.
-        crate::nav::heightfield::probe_barrier_dense(|wy| kind_at(&c, x, wy, z, 1) != 0, y_hi)
+        crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(&c, x, wy, z, 1)) != 0, y_hi)
     })
 }
 

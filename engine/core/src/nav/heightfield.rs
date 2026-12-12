@@ -553,7 +553,7 @@ enum ExtractStage {
 }
 
 /// Ground's edited sectors are gathered one at a time. Keep full kinds only at the 16×16 column
-/// centers. Edges need solidity, so retain a bit per cell for their gap probes.
+/// centers. Edges need solidity, so retain a bit per cell for their gap probes: what stops someone on foot (`walked`).
 #[derive(Default)]
 pub(crate) struct TileBuffers {
     slab: Vec<Kind>,
@@ -572,7 +572,7 @@ impl TileBuffers {
             for (z, row) in layer.chunks_exact(64).enumerate() {
                 let mut solid = 0;
                 for (x, &kind) in row.iter().enumerate() {
-                    solid |= u64::from(kind != 0) << x;
+                    solid |= u64::from(walked(kind) != 0) << x;
                 }
                 self.solid_rows[y * 64 + z] = solid;
             }
@@ -980,10 +980,10 @@ impl TileExtract {
                             return self.buffers.solid_rows[row] >> lx & 1 != 0;
                         }
                         if let Some(reg) = region {
-                            return reg.cells[lx as usize + 64 * row] != 0;
+                            return walked(reg.cells[lx as usize + 64 * row]) != 0;
                         }
                     }
-                    src.kind(wx, wy, wz) != 0
+                    walked(src.kind(wx, wy, wz)) != 0
                 },
                 y_hi,
             )
@@ -998,21 +998,20 @@ impl TileExtract {
             let cells = &reg.cells;
             let s2 = stride * 2;
             let s3 = stride * 3;
+            // Leaves in the gap are waded through, as the floor scan reads them (`walked`).
+            let shut = |p: usize| walked(cells[p + stride]) != 0 || walked(cells[p + s2]) != 0 || walked(cells[p + s3]) != 0;
             for dy in 11..AGENT_TALL {
-                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                if shut(base_col + (((y_hi + dy - y_lo) as usize) << 12)) {
                     return Some(3);
                 }
             }
             for dy in 7..=10 {
-                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                if shut(base_col + (((y_hi + dy - y_lo) as usize) << 12)) {
                     return Some(2);
                 }
             }
             for dy in 3..=6 {
-                let p = base_col + (((y_hi + dy - y_lo) as usize) << 12);
-                if (cells[p + stride] | cells[p + s2] | cells[p + s3]) != 0 {
+                if shut(base_col + (((y_hi + dy - y_lo) as usize) << 12)) {
                     return Some(1);
                 }
             }
