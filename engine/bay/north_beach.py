@@ -1,11 +1,15 @@
-"""Offline #1437 experiment. Refit only North Beach, in a separate BAY1 square."""
+"""Refit one retained survey square in a private pair of SF builds (#1437, #1438)."""
 
 import argparse
 import gzip
 import itertools
 import json
 import math
+import os
 import shutil
+import subprocess
+import sys
+import tempfile
 import time
 import zipfile
 import zlib
@@ -19,14 +23,17 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
 
 import appearance
+import intermediate
 import street_detail
 import street_graph
 import street_trees
 import surface_detail
 from bake import PLASTER
+from coverage import bounds
 from evidence_tile import WALL_BIT
+from frontage_segments import Building, edges, exterior, infer, inventory, land_use, project
 from full_run import BAY, HERE, digest, save, verify
-from north_beach_stage import outline_key, stage
+from north_beach_stage import Refit, outline_key, stage
 
 NAME = "551.7_4183.5"
 LOT = 76.2  # 25 feet, in 10 cm cells. All lengths and heights below are in cells.
@@ -45,21 +52,6 @@ def module_width(width):
     # of frontage two slots, one flat (the entrance) and one projecting.
     bays = max(1, round(width / LOT))
     return max(16, math.floor(width / (2 * bays)))
-
-
-def edges(vertices):
-    first = 0
-    for i, v in enumerate(vertices):
-        yield v, vertices[first if v[2] & 4 else i + 1]
-        if v[2] & 4:
-            first = i + 1
-
-
-def exterior(vertices):
-    for a, b in edges(vertices):
-        yield a, b
-        if a[2] & 4:
-            break
 
 
 def front(vertices):
@@ -348,7 +340,7 @@ def prepare(sq, shape, vertices, base, parts, grid, origin, stats, *, simplify):
     return [parent]
 
 
-def refit(sq, src, assessor, photo_rows, protected):
+def refit(sq, src, assessor, photo_rows, protected, *, catalog=None, whole=()):
     """Keep a map from each original outline to its replacement rows for every seam copy."""
     stats = Counter()
     lots, props = [], []
@@ -369,11 +361,12 @@ def refit(sq, src, assessor, photo_rows, protected):
         for f in json.loads(src.read("footprints.geojson"))["features"]
         for _ in street_detail.outlines(f["geometry"])
     ]
+    id_counts = Counter(ids)
     old, old_verts = sq.rows, sq.verts
     if len(ids) > len(old) or any(
         (zlib.crc32(str(k).encode()) >> 24) != (r[4] >> 24 & 255) for k, r in zip(ids, old)
     ):
-        raise ValueError("footprint order differs from the verified pilot seed")
+        raise ValueError("footprint order differs from the survey seed")
     sq.rows, sq.verts = [], []
     changed, houses = {}, []
     for index, original in enumerate(old):
@@ -454,7 +447,22 @@ def refit(sq, src, assessor, photo_rows, protected):
             # project. Leave the entrance slot free on a flat residential front.
             if units and frontage:
                 row[4] |= 1 << 24
-            evidence = OBSERVED.get(ids[index], {}) if index < len(ids) and len(fits) == 1 else {}
+            # Only the historical #1437 comparison uses hand-read observations.
+            evidence = {}
+            if catalog is None:
+                if index < len(ids) and len(fits) == 1:
+                    evidence = OBSERVED.get(ids[index], {})
+            else:
+                outline = outline_key(piece)
+                if outline in catalog:
+                    raise ValueError("duplicate refitted outline")
+                original_id = index < len(ids) and ids[index] and id_counts[ids[index]] == 1
+                catalog[outline] = Building(
+                    row, year, land_use(prop, units), roof - base, bool(original_id and key == outline)
+                )
+                if outline in whole:
+                    row[4] = (row[4] & ~(7 << 20)) | 1 << 20
+                    stats["wholeShops"] += 1
             if evidence:
                 if "wall" in evidence and not measured:
                     row[2] = row[2] & 255 | evidence["wall"] << 8
@@ -512,51 +520,107 @@ def ring_points(vertices):
             ring = []
 
 
-def bake(inputs, seed, dest):
-    """Replay full_run's pilot path, including measured walls that equal their seed colour."""
-    path = dest / (NAME + ".bay")
-    archive = inputs / (NAME + ".zip")
-    streets = inputs / (NAME + ".json.gz")
+def check_square(path, name):
+    x, z, _, _ = bounds(name)
+    verify(path, x * 10, z * 10, 10000, 10, 5, 160, 0)
+
+
+def bake(inputs, seed, dest, name=NAME):
+    """Replay the retained survey, including measured walls that equal their seed colour."""
+    path = dest / (name + ".bay")
+    archive = inputs / (name + ".zip")
+    streets = inputs / (name + ".json.gz")
     graph = dest / "graph.json"
-    if digest(seed) != json.loads((HERE / "pilot-hashes.json").read_text())[NAME][".bay"]:
-        raise ValueError("North Beach needs the verified pilot seed")
-    shutil.copyfile(seed, path)
-    street_graph.build(NAME, archive, streets, graph)
+    pilot = json.loads((HERE / "pilot-hashes.json").read_text()).get(name)
+    if pilot and seed.is_file():
+        if digest(seed) != pilot[".bay"]:
+            raise ValueError("incorrect pilot seed")
+        shutil.copyfile(seed, path)
+    else:
+        # Same offline reconstruction as full_run.square, confined to one temporary root.
+        with tempfile.TemporaryDirectory(dir=dest) as work:
+            intermediate.restore(archive, Path(work) / "raw" / name)
+            subprocess.run(
+                [sys.executable, HERE / "bake.py", name],
+                env={**os.environ, "VILLAGE_BAY_ROOT": work},
+                check=True,
+            )
+            shutil.move(Path(work) / "packs" / path.name, path)
+    street_graph.build(name, archive, streets, graph)
     with zipfile.ZipFile(archive) as src:
         street_trees.align(path, zipfile.Path(src, "trees.geojson"))
     photos = set()
     appearance.enhance(path, archive, streets, graph, photo_rows=photos)
     street_detail.apply(
-        path, archive, inputs / (NAME + ".detail.json.gz"), graph, public_works_fixtures=True
+        path, archive, inputs / (name + ".detail.json.gz"), graph, public_works_fixtures=True
     )
     surface_detail.apply(path, archive)
-    verify(path, 517000, 655000, 10000, 10, 5, 160, 0)
+    check_square(path, name)
     save(dest / "photos.json", sorted(photos))
 
 
-def run(dest, inputs, dist, *, time_bake=False):
+def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"):
+    if name not in json.loads((HERE / "sf-squares.json").read_text())["lidar"]:
+        raise ValueError("expected the name of a retained lidar square")
+    manual = experiment == "observed"
+    if manual and name != NAME:
+        raise ValueError("the historical observation study is limited to North Beach")
+    if not manual and dist.resolve() == (HERE.parent / "dist-sf").resolve():
+        raise ValueError("use a separate, freshly built --dist for this experiment")
 
     def rebuild(protected):
         base = dest / "base"
         base.mkdir(parents=True)
-        if time_bake:
-            start = time.monotonic()
-        bake(inputs, BAY / "pilot450/packs" / (NAME + ".bay"), base)
-        sq = street_detail.Square(base / (NAME + ".bay"), with_fixtures=True)
+        start = time.monotonic()
+        filename = name + ".bay"
+        bake(inputs, BAY / "pilot450/packs" / filename, base, name)
         photos = set(json.loads((base / "photos.json").read_text()))
-        with gzip.open(inputs / (NAME + ".detail.json.gz")) as f:
+        with gzip.open(inputs / (name + ".detail.json.gz")) as f:
             data = json.load(f)
-        with zipfile.ZipFile(inputs / (NAME + ".zip")) as src:
-            changes, stats = refit(sq, src, data["assessor2025"], photos, protected)
-        sq.write(dest / (NAME + ".bay"))
-        verify(dest / (NAME + ".bay"), 517000, 655000, 10000, 10, 5, 160, 0)
+
+        def fit(catalog, whole=()):
+            sq = street_detail.Square(base / filename, with_fixtures=True)
+            with zipfile.ZipFile(inputs / (name + ".zip")) as src:
+                changes, stats = refit(
+                    sq, src, data["assessor2025"], photos, protected, catalog=catalog, whole=whole
+                )
+            return Refit(changes, sq), stats
+
+        catalog = None if manual else {}
+        model, stats = fit(catalog)
+        before = None
+        report = {"square": name, "experiment": experiment, "manualPhotoNotes": manual}
+        if not manual:
+            places = dest / "baseline/bay/places.json"
+            matches, counts = project(model.square, catalog, json.loads(places.read_text())["shops"])
+            report.update(placesSha256=digest(places), projection=counts)
+            before = model
+            if experiment == "whole":
+                # The failed approach only knew how to address an unchanged civic outline.
+                targets = {
+                    k for k, _ in matches if catalog[k].original and not catalog[k].row[4] >> 20 & 7
+                }
+                report["beforeFlags"] = stats
+                model, stats = fit({}, targets)
+            else:
+                control = infer(model.square, catalog, {}, Counter())
+                trial = infer(model.square, catalog, matches, counts)
+                before = model._replace(segments=control)
+                model = model._replace(segments=trial)
+                for tag, rows in (("before", control), ("after", trial)):
+                    records, summary = inventory(model.square, catalog, rows)
+                    report[tag] = summary
+                    save(dest / (tag + "-frontages.json"), records)
+        model.square.write(dest / filename)
+        check_square(dest / filename, name)
+        report["bakeSeconds"] = round(time.monotonic() - start, 2)
         if time_bake:
-            print(f"Square bake including verification: {time.monotonic() - start:.2f} s")
+            print(f"Square bake including verification: {report['bakeSeconds']} s")
         save(dest / "counts.json", stats)
         print(stats, flush=True)
-        return changes, sq
+        return before, model, report
 
-    stage(NAME, dist, dest / "dist", rebuild)
+    stage(name, dist, dest / "dist", rebuild)
 
 
 if __name__ == "__main__":
@@ -564,8 +628,14 @@ if __name__ == "__main__":
     parser.add_argument("dest", type=Path)
     parser.add_argument("--inputs", type=Path, default=BAY / "sf-450-city/inputs")
     parser.add_argument("--dist", type=Path, default=HERE.parent / "dist-sf")
+    parser.add_argument("--square", default=NAME)
+    parser.add_argument(
+        "--experiment", choices=("observed", "whole", "segments"), default="observed",
+        help="Historical comparison, destructive whole-building control, or wall segments",
+    )
     parser.add_argument(
         "--time-bake", action="store_true", help="Time the square, excluding release staging"
     )
     args = parser.parse_args()
-    run(args.dest, args.inputs, args.dist, time_bake=args.time_bake)
+    run(args.dest, args.inputs, args.dist, time_bake=args.time_bake, name=args.square,
+        experiment=args.experiment)
