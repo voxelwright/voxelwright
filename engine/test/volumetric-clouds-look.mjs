@@ -491,7 +491,7 @@ test('Defect 1: detail erosion preserves bright cloud streak interiors with 0% b
 
   const presets = [
     { name: 'pier-day-default', coverage: 0.51, densityScale: 7.4, cloudType: 0.78, detailErosion: 0.36, wind: [0.018, 0, 0.006], time: 30 },
-    { name: 'pier-day-style-c', coverage: 0.56, densityScale: 7.4, cloudType: 0.78, detailErosion: 0.36, wind: [0.018, 0, 0.006], time: 30 },
+    { name: 'pier-day-style-c', coverage: 0.56, densityScale: 10, cloudType: 0.78, detailErosion: 0.56, wind: [0.018, 0, 0.006], time: 30 },
     { name: 'golden-hour-default', coverage: 0.51, densityScale: 7.4, cloudType: 0.78, detailErosion: 0.36, wind: [0.018, 0, 0.006], time: 30 },
     { name: 'golden-hour-style-c', coverage: 0.56, densityScale: 10.6, cloudType: 0.78, detailErosion: 0.45, wind: [0.018, 0, 0.006], time: 30 },
   ]

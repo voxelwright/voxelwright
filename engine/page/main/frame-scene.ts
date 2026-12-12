@@ -930,6 +930,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         let erosion = 0.36
         // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
         if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
+        // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
+        if (airCloud > 0 && skyControls.clearCloudCover > 0) { dens = 10; erosion = 0.56 }
         if (march.cloud > 0) {
           cov = Math.max(cov, 0.58 + march.cloud * 0.32)
           dens = Math.max(dens, 7.2 + march.cloud * 2.0)

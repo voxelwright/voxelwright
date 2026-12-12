@@ -14,6 +14,7 @@ mod sidewalks;
 mod vegetation;
 mod walk_widths;
 pub(crate) mod street_faces;
+pub(crate) mod wall_planes;
 #[path = "road.rs"]
 pub mod road;
 

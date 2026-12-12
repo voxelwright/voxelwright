@@ -8,6 +8,7 @@ import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
+import { wallFieldUpdater } from '../wall-surface.ts'
 import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
@@ -540,6 +541,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let nearbyProfiles: Uint8Array | null = null
   const installRoadFinish = roadFinishInstaller(() => nearbyProfiles)
   const updateRoadField = roadFieldUpdater()
+  const updateWallField = wallFieldUpdater()
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
@@ -1010,6 +1012,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         installRoadFinish(core, now)
       }
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
+      updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
       for (const level of world.moved) march.sun.age(level)
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1

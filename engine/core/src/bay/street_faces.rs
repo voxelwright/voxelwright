@@ -113,7 +113,7 @@ thread_local! {
 
 const RADIUS: i32 = 830;
 
-fn edge_eave(flags: i32, fallback: i32) -> i32 {
+pub(super) fn edge_eave(flags: i32, fallback: i32) -> i32 {
     if flags & 128 != 0 { (flags >> 8) as i16 as i32 } else { fallback }
 }
 
@@ -402,7 +402,7 @@ pub extern "C" fn bay_street_face_count() -> usize {
 
 // The same bays and window openings as the voxels, in the wall's own plane.
 // The page adds the small mouldings without inventing another window grid.
-fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
+pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
     use super::{Probe, bay_window_layout, frontage, projected_module, stoop_spec, window_glass};
     const RANGE: f32 = 720.0;
     let mut ring_start = b.first;

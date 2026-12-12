@@ -36,6 +36,7 @@ import {
   wgslF32,
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
+import { WALL_FINISH_WGSL } from './wall-surface.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
 
@@ -510,6 +511,7 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 ${deps.LIGHT}
 ${deps.GLASS}
 ${deps.PAINT}
+${world.options.surveyedWalls ? WALL_FINISH_WGSL : ''}
 ${deps.AIR}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
@@ -1380,8 +1382,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let lvh = g.level[hit.level];
   let qc = clamp((p - lvh.boxMin) * lvh.scale - vec3f(hit.cell - lvh.cells), vec3f(0.0), vec3f(0.999));
   var face = n;
-  let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
-  var slope = false;
+  // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
+  let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
+  let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
+  var slope = onWall;
+  if (onWall) { at = p + n * (0.95 / lvh.scale); }
   var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
@@ -1458,7 +1463,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
     let c = hit.cell - lvh.cells;
     let ring = array<vec2i, 8>(vec2i(5,0),vec2i(4,2),vec2i(3,3),vec2i(2,4),
                                 vec2i(0,5),vec2i(-2,4),vec2i(-3,3),vec2i(-4,2));
@@ -1507,6 +1512,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
+    let tint = (paintKind >> 8u) & 255u;
+    let plain = select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u);
+    let pixel = hit.t * g.pixel / ROAD_UNIT;
+    let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
+    albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
+  }` : ''}
   // The old colour varied by whole block and re-seeded whenever the road
   // climbed a cell. Keep the material tint and get wear from continuous XZ.
   ${world.options.surveyedWalls ? `if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
@@ -1685,6 +1697,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     sunVisOut = sunVis;
     direct *= sunVis;
   }
+  var trimAo = 1.0;
+  if (onWall) {
+    let shade = wallShade(roadMeta);
+    trimAo = shade.x;
+    sunVisOut *= shade.y;
+    direct *= shade.y;
+  }
   var directOpen = 1.0;
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
@@ -1716,10 +1735,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       directOpen = mix(directOpen, 1.0, farHillW);
     }
   }
+  ambientAo *= trimAo;
+  specAo *= trimAo;
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).
   var grimeRough = 0.0;
   let canGrime = stuff == 2u || stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u;
-  if (shadows == 1u && (g.flags & 32u) == 0u && !bwSmooth && canGrime && aoScalar < 0.74) {
+  if (shadows == 1u && (g.flags & 32u) == 0u && !bwSmooth && !onWall && canGrime && aoScalar < 0.74) {
     let crevice = smoothstep(0.74, 0.24, aoScalar);
     let grimeNoise = 0.65 + 0.35 * hash3i(hit.cell, 83u);
     let grimeAmt = crevice * grimeNoise * 0.24;
@@ -1737,7 +1758,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let giMix = indirectWeight(hit.t, kerbFace);
     if (giMix > 0.001) {
       let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
-      let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
+      var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
+      ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { giIrr = wallLight(giIrr); }' : ''}
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
@@ -1752,6 +1774,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
   skyShIrr = surfaceSkySH(n);
+  ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { skyShIrr = vec4f(wallLight(skyShIrr.rgb), skyShIrr.a); }' : ''}
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
   ` : ''}${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}

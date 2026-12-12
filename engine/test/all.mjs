@@ -255,6 +255,7 @@ let checks = [
   ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
   ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
+  ['style-c-finish', 'node', ['test/style-c-finish.mjs'], false, here, { noCore: true }],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
   ['road-marks', 'node', ['--test', 'sf/road-marks-test.mjs'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
