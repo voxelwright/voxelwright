@@ -213,8 +213,9 @@ export function isTownEye(eyeX: number, eyeZ: number): boolean {
 
 /** World-space foot contacts for a step with a planted support. */
 export interface FootPlants {
-  readonly left: readonly [number, number, number]
-  readonly right: readonly [number, number, number]
+  /** The last component is swing progress above the local slope, zero while planted. */
+  readonly left: readonly [x: number, y: number, z: number, swing: number]
+  readonly right: readonly [x: number, y: number, z: number, swing: number]
   readonly weight: number
 }
 
@@ -222,6 +223,8 @@ export interface FootPlants {
 export interface PersonCarEntryAnim {
   /** Shoe contacts on the ground during the step around the door. */
   readonly steps?: FootPlants
+  /** Grip on the other actor's forearm after both skeletons are evaluated. */
+  readonly brace?: { readonly seed: number; readonly weight: number }
   /** Palm contact in absolute world cells, including when the view origin shifts. */
   readonly grip?: { hand: 'left' | 'right'; at: readonly [number, number, number]; weight: number }
   readonly phase: 'open' | 'pull' | 'enter'
@@ -270,7 +273,7 @@ export interface Person {
   /** 0 standing to 1 lying on the ground. */
   down?: number
   /** Something struck them: how many seconds ago, and the way it pushed them (the world's axes). They reel that way and come upright again. */
-  struck?: { t: number; way: readonly [number, number, number]; steps?: FootPlants }
+  struck?: { t: number; way: readonly [number, number, number]; steps?: FootPlants; pronePhase?: number }
   /** What they hold up before them and look at (a phone), 0 to 1. */
   reading?: number
   /** Holding up a phone forward at eye/chest level to film something ahead, 0 to 1. */

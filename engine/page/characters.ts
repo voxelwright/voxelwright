@@ -19,6 +19,8 @@ import {
   type CharacterMaterial,
 } from './character-format.ts'
 import {
+  braceDriverArm,
+  cacheSupportSkin,
   createAnimInstance,
   crowdVariety,
   stepCharacterAnim,
@@ -805,6 +807,7 @@ export function createCharacterRenderer(
   let farthestDrawn = -1, nearestLeftOut = -1, farthestDrawing = -1, nearestLeavingOut = -1
   let jointCursor = 0
   const queued: QueuedDraw[] = []
+  let brace: { player: CharacterAnimInstance; driver: number; offset: number; weight: number } | undefined
   let preparedFormat: GPUTextureFormat | null = null
   let preparedWriteVel = false
   let preparedPanes: GPUTextureView | null = null
@@ -1246,6 +1249,7 @@ export function createCharacterRenderer(
   function shedUploadedCpuBuffers(asset: CharacterAsset, keepSource?: ArrayBuffer): CharacterAsset {
     // Warm `handsInSkin` cache (keyed on `asset.nodes`) before dropping `staticVertices`/`skinJoints`/`skinWeights`.
     handsInSkin(asset)
+    cacheSupportSkin(asset)
     const keepBufs = new Set<ArrayBufferLike>([
       asset.inverseBindMatrices.buffer,
       asset.rootNorm.buffer,
@@ -1511,6 +1515,11 @@ export function createCharacterRenderer(
       const res = await fetch(url, { signal })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const buf = await res.arrayBuffer()
+      // A resident fetch may hold the phone slot indefinitely. Detach the
+      // queued bytes on replacement even if its turn never arrives.
+      const discard = () => releaseBuffer(buf)
+      if (stop.signal.aborted) return discard()
+      stop.signal.addEventListener('abort', discard, { once: true })
       try {
         // Only the decode needs a slot. Check identity again after waiting
         // and append to the current asset so intervening loans survive.
@@ -1524,7 +1533,10 @@ export function createCharacterRenderer(
           // this download was pending. The number of donors hasn't changed.
           for (const m of models.values()) m.borrowFor = 0
         })
-      } finally { releaseBuffer(buf) }
+      } finally {
+        stop.signal.removeEventListener('abort', discard)
+        discard()
+      }
     } catch (e) {
       if (!stop.signal.aborted && models.get(model.id) === model) {
         model.supplementWarning = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}`
@@ -1733,6 +1745,7 @@ export function createCharacterRenderer(
       anchorScratch[1] = anchor[1]
       anchorScratch[2] = anchor[2]
       queued.length = 0
+      brace = undefined
       jointCursor = 0
       lastDrawnTris = 0
     },
@@ -1820,6 +1833,9 @@ export function createCharacterRenderer(
       instanceData[io + 36] = p.own ? 1 : Math.max(0, Math.min(1, (drawRadius - distCells) / (FADE_BAND * drawRadius)))
       if (!p.own && distCells > farthestDrawing) farthestDrawing = distCells
 
+      if (p.own && p.carEntry?.brace && !clipOverride) {
+        brace = { player: inst, driver: p.carEntry.brace.seed, offset: jointCursor * 16, weight: p.carEntry.brace.weight }
+      }
       currJointData.set(inst.currJoints, jointCursor * 16)
       prevJointData.set(inst.prevJoints, jointCursor * 16)
       jointCursor += jCount
@@ -1835,6 +1851,16 @@ export function createCharacterRenderer(
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false
+      // claim() can see the members of a pair in either order. Only bind
+      // to this frame's driver, never a pose left over from a previous draw.
+      if (brace) {
+        const driver = animInstances.get(brace.driver)
+        if (driver?.seenFrame === frameNo && driver !== brace.player) {
+          braceDriverArm(brace.player, driver, brace.weight)
+          currJointData.set(brace.player.currJoints, brace.offset)
+        }
+        brace = undefined
+      }
       // Evict stale animation instances not seen recently
       if (animInstances.size > MAX_CHAR_INSTANCES * 2) {
         for (const [seed, ai] of animInstances) {

@@ -394,6 +394,29 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       'the late take reaches the already equipped rig')
     for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
     check(residentHasDoor(), 'a resident who tried before the supplement arrived borrows the new take')
+    // A completed download can be parked behind a resident request. Drop
+    // the old bytes as soon as the model goes away, even if that slot stalls.
+    let unblock
+    const normal = globalThis.fetch
+    globalThis.fetch = (url, opts) => url.endsWith('/resident-03-marina-runner.chr')
+      ? new Promise(resolve => { unblock = () => resolve(serve(url)) }) : normal(url, opts)
+    const waiting = renderer.load('resident-03-marina-runner')
+    await nextTurn()
+    assert.ok(unblock)
+    for (const replace of [true, false]) {
+      await renderer.loadBuffer('style-c', legacy.slice(0))
+      const bytes = shipped()
+      finishBody(bytes)
+      await nextTurn()
+      assert.ok(bytes.byteLength > 0 && info()?.clipAliases.carEnter === undefined)
+      if (replace) await renderer.loadBuffer('style-c', legacy.slice(0))
+      else renderer.unload('style-c')
+      check(bytes.byteLength === 0, `queued donor detached immediately on ${replace ? 'replacement' : 'unload'}`)
+    }
+    unblock()
+    await waiting
+    await nextTurn()
+    globalThis.fetch = normal
     await renderer.loadBuffer('style-c', legacy.slice(0))
     await nextTurn()
     const stale = finishBody, oldSignal = signal

@@ -567,7 +567,13 @@ export function attachDriverGlass(mesh: MeshData, size: V3, vertices: Uint8Array
   const indices = new Uint16Array(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength / 2)
   const parent = new Map<number, number>()
   const root = (i: number): number => {
-    while (parent.has(i)) i = parent.get(i)!
+    // Halve chains as we go. A strip can arrive in reverse index order.
+    for (let up = parent.get(i); up !== undefined; up = parent.get(i)) {
+      const grand = parent.get(up)
+      if (grand === undefined) return up
+      parent.set(i, grand)
+      i = grand
+    }
     return i
   }
   const glass = new Map<number, number>()

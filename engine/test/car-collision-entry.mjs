@@ -81,7 +81,7 @@ try {
   const pack = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
   const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) })
   let legacyLoads = 0
-  const page = await city('fire=0&people=0&hour=11&scale=0.5', {
+  const page = await city('fire=0&people=0&hour=11&scale=0.5&seat=1', {
     size: [1280, 720], dpr: 1,
     beforeGoto: p => p.route('**/characters/style-c.chr', route => {
       legacyLoads++
@@ -155,29 +155,36 @@ try {
   // Exercise the actual F binding, living rider callback, player provider and drawn
   // motion. Releasing the seat must not bypass the animation or spawn a second body.
   await page.waitForFunction(() => globalThis.engine.avatar.status().activePlayerClip === 'Driving', null, { timeout: 5000 })
+  kitCheck(await page.evaluate(() => {
+    const { alive } = globalThis.engine
+    alive.view(true)
+    return alive.inside
+  }), 'enter the Seat camera before stepping out')
   await page.keyboard.press('KeyF')
   const exit = await page.evaluate(async () => {
     const e = globalThis.engine
     const seen = new Set()
-    let angle = 0, body = 0, outside = null
+    let angle = 0, body = 0, outside = null, yaw
     const until = performance.now() + 15_000
     while (performance.now() < until) {
       await new Promise(resolve => requestAnimationFrame(resolve))
       const frame = e.me.carEntryPose
       if (frame) {
         seen.add(e.avatar.status().activePlayerClip?.split(' (from ')[0])
-        if (frame.seatBlend === 0) outside = frame.at
+        if (frame.seatBlend === 0) { outside = frame.at; yaw = frame.yaw }
         angle = Math.max(angle, globalThis.car.doorFL ?? 0)
         if (e.me.id) body ||= e.me.id
       } else if (!e.alive.riding && e.me.feet) break
     }
     return { clips: [...seen], angle, closed: !globalThis.car.doorFL,
+      turn: e.me.feet && yaw !== undefined ? Math.acos(Math.cos(e.me.feet.yaw - yaw)) : null,
       walking: !e.alive.riding && !e.me.carEntryPose && body > 0 && body === e.me.id,
       gap: outside && e.me.feet ? Math.hypot(outside[0] - e.me.feet.at[0], outside[2] - e.me.feet.at[2]) : null }
   })
   kitCheck(exit.clips.includes('car_enter') && exit.clips.includes('car_open') && exit.angle > 1 && exit.closed,
     `F plays the rise and door close on the live avatar (${JSON.stringify(exit)})`)
   kitCheck(exit.walking && exit.gap !== null && exit.gap < 1.5, 'the same on-foot body takes over at the landing')
+  kitCheck(exit.turn !== null && exit.turn < 0.12, `leaving Seat keeps the door-facing heading (turn ${exit.turn} rad)`)
 
   const drop = () => page.evaluate(async () => {
     const avatar = globalThis.engine.avatar

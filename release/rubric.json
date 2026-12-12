@@ -159,6 +159,10 @@
         "engine/page/characters.ts",
         "engine/page/character-anim.ts",
         "engine/page/character-borrow.ts",
+        "engine/sf/characters/",
+        "engine/page/person.ts",
+        "engine/page/people.ts",
+        "engine/page/character-ik.ts",
         "engine/page/car-entry.ts",
         "engine/page/main/car-entry-runtime.ts",
         "engine/page/living.ts",
@@ -177,7 +181,7 @@
         { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
         { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
         { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
-        { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Player and driver maintain contact through a pull and shove, then separate into a stumble or fall (#1405)", "done": false }
+        { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
       "signoffs": []
     },

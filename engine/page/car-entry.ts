@@ -63,9 +63,9 @@ export const CAR_ENTRY_MAX_APPROACH_DIST = 95
 /** Hard timeout for `approach` so an obstructed vehicle can never soft-lock (seconds). */
 export const CAR_ENTRY_APPROACH_TIMEOUT_S = 4.5
 /** Phase durations (seconds) for the retimed clips from `style-c.chr` (`car_open`, `car_pull`, `car_enter`). */
-export const CAR_ENTRY_OPEN_DUR_S = 1.37
-export const CAR_ENTRY_PULL_DUR_S = 1.95
-export const CAR_ENTRY_ENTER_DUR_S = 1.77
+export const CAR_ENTRY_OPEN_DUR_S = 1.14
+export const CAR_ENTRY_PULL_DUR_S = 1.79
+export const CAR_ENTRY_ENTER_DUR_S = 1.38
 /** Progress in `pull` when the seated driver joins the paired reach. */
 export const CAR_ENTRY_PULL_EJECT_FRAC = 0.21
 export const DRIVER_RISE_SECONDS = 1.06
@@ -77,6 +77,8 @@ export interface DriverPull {
   elapsed: number
   held: boolean
   grip?: PersonCarEntryAnim['grip']
+  /** Only the street knows the driver and whether there's room for a full landing. */
+  driverSeed?: number
 }
 /** Normalized clip progress in `open` over which the driver's door swings from 0 to `DOOR_OPEN_MAX_RAD`. */
 export const CAR_ENTRY_OPEN_DOOR_START = 0.31
@@ -92,8 +94,8 @@ export const CAR_ENTRY_ENTER_CLIP_YAW_OFFSET = 0.93
 // Leave a stationary car with the same captured sit and reach, scrubbed in reverse.
 // Keep the quick dismount for a moving or overturned vehicle.
 const EXIT_MAX_SPEED = 3
-const EXIT_RISE_SECONDS = 1.28
-const EXIT_CLOSE_SECONDS = 1.18
+const EXIT_RISE_SECONDS = 1.09
+const EXIT_CLOSE_SECONDS = 1.02
 /** Minimum vehicle up-vector Y component (~56 deg tilt); a flipped/rolled vehicle aborts entry cleanly. */
 export const CAR_ENTRY_MAX_TILT_COS = 0.55
 /** Grace window (seconds) ignoring pre-held movement keys after starting entry so walking up + tapping F never self-cancels. */
@@ -233,11 +235,55 @@ const smoothstep = (e0: number, e1: number, x: number): number => {
   return t * t * (3 - 2 * t)
 }
 
-const stride = (from: Point, to: Point, t: number): Point => [
-  from[0] + (to[0] - from[0]) * t,
-  from[1] + (to[1] - from[1]) * t + 3.6 * t * (1 - t),
-  from[2] + (to[2] - from[2]) * t,
-]
+const stride = (from: Point, to: Point, t: number): FootPlants['left'] => {
+  const swing = 4 * t * (1 - t)
+  return [
+    from[0] + (to[0] - from[0]) * t,
+    from[1] + (to[1] - from[1]) * t + 0.9 * swing,
+    from[2] + (to[2] - from[2]) * t,
+    swing,
+  ]
+}
+
+// On clear pavement the driver tips forward before the player lets go.
+// The recorded prone take has the hands down at 39%, body down at 20%,
+// and its first upright stride at 68%. The catch is faster than the push up.
+export const DRIVER_RECOVERY_SECONDS = 2.18
+export function driverLanding(t: number): number {
+  if (t < 0.43) return 0.68 * (1 - smoothstep(-0.21, 0.43, t))
+  return 0.68 * smoothstep(0.50, DRIVER_RECOVERY_SECONDS, t)
+}
+
+/** Carry the momentum past release, braking as the palms take the weight. */
+export function driverSlide(age: number): number {
+  const t = clamp01(age / 0.36)
+  return 4.8 * (1 - (1 - t) ** 2)
+}
+
+function stepOrigin(at: Point, way: Point, travel: number) {
+  return (ahead: number, right: number): Point => [
+    at[0] + way[0] * (ahead - travel) - way[2] * right, at[1],
+    at[2] + way[2] * (ahead - travel) + way[0] * right,
+  ]
+}
+
+/** A boot hits the street before the driver lets go. The trailing boot
+ * comes through as the first one pushes off. End before the hands land. */
+export function driverFooting(at: Point, way: Point, t: number): FootPlants | undefined {
+  if (t <= -0.48 || t >= 0.045) return undefined
+  const shoe = stepOrigin(at, way, driverSlide(t))
+  return {
+    weight: smoothstep(-0.48, -0.32, t) * (1 - smoothstep(-0.04, 0.045, t)),
+    left: stride(shoe(-4.2, -1.45), shoe(-1.25, -1.6), smoothstep(-0.14, 0.04, t)),
+    right: stride(shoe(-7.5, 1.6), shoe(-1.65, 1.7), smoothstep(-0.36, -0.14, t)),
+  }
+}
+
+// Keep some speed at release. Both the grip and the departing hips follow
+// this path so a long cabin doesn't stretch the hand away from the arm.
+function pullTravel(u: number): number {
+  return smoothstep(0.08, 1.20, u) / smoothstep(0.08, 1.20, 1)
+}
 
 // The first landing catches the shove. The other shoe comes around it as
 // the driver turns to run. Use the same decelerating travel as the street
@@ -248,11 +294,7 @@ export function stumbleDistance(t: number): number {
 }
 
 export function driverStumble(at: Point, way: Point, age: number): FootPlants {
-  const travel = stumbleDistance(age)
-  const shoe = (ahead: number, right: number): Point => [
-    at[0] + way[0] * (ahead - travel) - way[2] * right, at[1],
-    at[2] + way[2] * (ahead - travel) + way[0] * right,
-  ]
+  const shoe = stepOrigin(at, way, stumbleDistance(age))
   const catchAt = shoe(4.2, 0.45)
   return {
     weight: smoothstep(0, 0.09, age) * (1 - smoothstep(0.57, DRIVER_STUMBLE_SECONDS, age)),
@@ -325,7 +367,7 @@ export function seatTransfer(
 ) {
   const travel = smoothstep(0.29, 0.81, frac)
   // A displaced driver travels farther, carried by the pull even after clearing the sill.
-  const across = pulled ? smoothstep(0.04, 0.92, frac) : travel
+  const across = pulled ? 1 - pullTravel(1 - frac) : travel
   at[0] = outside[0] + (seat[0] - outside[0]) * across
   at[1] = outside[1] + (seat[1] - outside[1]) * travel
   at[2] = outside[2] + (seat[2] - outside[2]) * across
@@ -685,7 +727,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       running: 0,
       pace: 0,
       stride: curStride,
-      carEntry: { phase: clip, t, duration: phaseDuration, seatBlend, grip, steps },
+      carEntry: { phase: clip, t, duration: phaseDuration, seatBlend, grip, steps,
+        brace: p === 'pull' && pull?.driverSeed !== undefined
+          ? { seed: pull.driverSeed, weight: smoothstep(0.03, 0.25, pull.elapsed) * (1 - smoothstep(0.64, 0.87, pull.elapsed)) }
+          : undefined },
       move,
       moveName,
       enclosed: anc.enclosed,
@@ -913,7 +958,25 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const f = anc.frontLocal, r = anc.rightLocal
       return sample.placeLocal([hinge[0] + f[0] * along + r[0] * across, top - drop, hinge[2] + f[2] * along + r[2] * across])
     }
+    // After letting go, catch the fixed rear edge of the opening. Keep
+    // that support across the change of clip until the inside hand reaches.
+    const catchJamb = (weight: number): void => {
+      const { hinge, length, top, outer } = anc.door
+      const f = anc.frontLocal, r = anc.rightLocal
+      const at = sample.placeLocal([hinge[0] - f[0]*length + r[0]*outer[1], top - outer[2],
+        hinge[2] - f[2]*length + r[2]*outer[1]])
+      grip = { hand: 'right', at, weight }
+    }
     const threshold = sample.placeLocal(anc.thresholdLocal)
+    // Step 12 cm closer to brace on the jamb, up to 23 cm for low cars.
+    // Carry that support through the handoff to the seated clip.
+    if (occupantEjected && !leaving) {
+      const { top, outer } = anc.door
+      const inward = Math.min(2.3, 1.2 + 0.6 * Math.max(0, 9.4 - (top - outer[2])))
+        * (phase === 'pull' ? smoothstep(0.79, 1, phaseTime / phaseDuration) : 1)
+      threshold[0] += basis.rx * inward
+      threshold[2] += basis.rz * inward
+    }
     threshold[1] = groundY(threshold[0], threshold[2], doorY)
     // Alternate supports. While one shoe is planted the other clears
     // the pavement. The same contacts work in reverse on the way out.
@@ -936,7 +999,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       const step = smoothstep(0, 0.3, fraction)
       const toX = doorWorld[0] + (x - doorWorld[0]) * step
       const toZ = doorWorld[2] + (z - doorWorld[2]) * step
-      const dstX = toX + (threshold[0] - toX) * clear, dstZ = toZ + (threshold[2] - toZ) * clear
+      // Leave room for the bent knee as the hip rounds a low door.
+      const arc = 6.4 * clear * (1 - clear) * (1 - smoothstep(9.4, 10.8, anc.door.top))
+      const dstX = toX + (threshold[0] - toX) * clear - basis.fx * arc
+      const dstZ = toZ + (threshold[2] - toZ) * clear - basis.fz * arc
       if (!wayClear(curAt, dstX, dstZ)) return false
       const settle = leaving || fraction >= 0.27 ? 1 : 1 - Math.exp(-dt * 18)
       curAt[0] += (dstX - curAt[0]) * settle
@@ -1018,32 +1084,33 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       // Reach into the cabin, step rearward to leave a lane for the
       // driver, then pivot and extend the arm to send them past the sill.
       const u = clamp01(elapsed / DRIVER_RISE_SECONDS)
-      const draw = smoothstep(0.08, 0.96, u)
+      const draw = pullTravel(u)
       const brace = smoothstep(0, 0.23, frac)
-      const sweep = smoothstep(0.02, 0.66, u)
-      const shove = smoothstep(0.53, 0.85, u)
-      const reset = smoothstep(0.74, 1, frac)
+      const sweep = smoothstep(0.10, 0.79, u)
+      const shove = smoothstep(0.53, 0.90, u)
+      const reset = smoothstep(0.79, 1, frac)
       const px = seat[0] + (ejectWorld[0] - seat[0]) * draw
       const pz = seat[2] + (ejectWorld[2] - seat[2]) * draw
-      const rear = 4.65 + 1.5 * sweep - 2.7 * shove
-      const back = -2.2 * brace + 0.4 * sweep + 0.7 * shove
+      const rear = 4.35 + 3.25 * sweep - 1.45 * shove
+      const back = -2.2 * brace + 1.65 * sweep + 0.5 * shove
       const along = (px - threshold[0]) * basis.fx + (pz - threshold[2]) * basis.fz - rear
       const step = brace * (1 - reset)
       const x = threshold[0] + (basis.fx * along - basis.rx * back) * step
       const z = threshold[2] + (basis.fz * along - basis.rz * back) * step
       if (!wayClear(curAt, x, z)) return abort('blocked', true)
       curAt[0] = x; curAt[1] = groundY(x, z, doorY); curAt[2] = z
-      curYaw = basis.doorFaceYaw - (0.22 + 1.35 * sweep + 0.97 * shove) * step
+      curYaw = basis.doorFaceYaw - (0.10 + 1.01 * sweep + 0.88 * shove) * step
       setSafeExterior(...curAt)
       const weight = smoothstep(0.09, 0.31, frac) * (1 - smoothstep(0.78, 0.98, u))
-      const handBack = 1.45 + 0.65 * sweep - 2 * shove
-      const handOut = 4.25 - 3.5 * sweep - 1.8 * shove
+      const handBack = 1.6 + 1.75 * sweep - 1.1 * shove
+      const handOut = 4.55 - 3.55 * sweep - 1.35 * shove
       const hand: Point = [px - basis.fx * handBack - basis.rx * handOut,
-        doorY + 10.7 + 1.8 * sweep - 0.6 * shove, pz - basis.fz * handBack - basis.rz * handOut]
+        doorY + 10.7 + 1.0 * sweep - 2.5 * shove, pz - basis.fz * handBack - basis.rz * handOut]
       if (weight > 0) grip = { hand: 'right', at: hand, weight }
+      else if (frac > 0.83) catchJamb(smoothstep(0.83, 0.99, frac))
       // Brace on the foot beside the sill, draw back onto the other,
       // then step forward again as the driver clears the player's path.
-      const outside = foot(ejectWorld, -5.55, 8.5)
+      const outside = foot(ejectWorld, -6.8, 7.3)
       const sill = foot(threshold, (seat[0] - threshold[0]) * basis.fx + (seat[2] - threshold[2]) * basis.fz - 5.5, 3)
       steps = {
         weight: smoothstep(0, 0.15, frac) * (1 - smoothstep(0.91, 1, frac)),
@@ -1051,8 +1118,8 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
           ? stride(foot(threshold, -1.5, -0.5), outside, smoothstep(0.28, 0.52, frac))
           : stride(outside, foot(threshold, 1.45, -1.0), smoothstep(0.76, 0.99, frac)),
         right: frac < 0.74
-          ? stride(sill, foot(ejectWorld, -2, 8.5), smoothstep(0.45, 0.65, frac))
-          : stride(foot(ejectWorld, -2, 8.5), foot(threshold, -1.5, 0.5), smoothstep(0.82, 1, frac)),
+          ? stride(sill, foot(ejectWorld, -4.2, 7.2), smoothstep(0.45, 0.65, frac))
+          : stride(foot(ejectWorld, -4.2, 7.2), foot(threshold, -1.5, 0.5), smoothstep(0.82, 1, frac)),
       }
       if (pull) {
         pull.elapsed = elapsed
@@ -1075,10 +1142,14 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     const { seatBlend, frame } = seatTransfer(curAt, threshold, seatWorld, sample.rot, basis.doorFaceYaw, anc, frac)
 
     if (anc.hasDoor) {
-      const closeFactor = smoothstep(CAR_ENTRY_CLOSE_DOOR_START, CAR_ENTRY_CLOSE_DOOR_END, frac)
+      // In a low seat the shoulder drops behind the sill sooner. Start
+      // drawing the panel in as soon as the palm has taken its weight.
+      const start = CAR_ENTRY_CLOSE_DOOR_START - 0.05 * (1 - smoothstep(7.8, 9.8, anc.door.top))
+      const closeFactor = smoothstep(start, CAR_ENTRY_CLOSE_DOOR_END, frac)
       doorAngle = DOOR_OPEN_MAX_RAD * (1 - closeFactor)
       const weight = smoothstep(0.26, 0.5, frac) * (1 - smoothstep(0.81, 0.94, frac))
       if (weight > 0) grip = { hand: 'left', at: panelPoint(...anc.door.inner), weight }
+      else if (occupantEjected && !leaving && frac < 0.26) catchJamb(1 - smoothstep(0.10, 0.26, frac))
       activeTarget.setDoorAngle?.(doorAngle)
     }
 

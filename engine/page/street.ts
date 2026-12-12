@@ -41,7 +41,7 @@ import { detailImage, type Piece, type Pieces } from './pieces.ts'
 import type { Fine, Living, Making, Motor, Thing } from './living.ts'
 import { fitCabin, isWornLook } from './living.ts'
 import {
-  DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverStumble, seatTransfer, stumbleDistance,
+  DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, DRIVER_RECOVERY_SECONDS, driverFooting, driverLanding, driverSlide, driverStumble, seatTransfer, stumbleDistance,
   type DriverPull, type CarEntryTarget, type CarEntryTargetPose,
 } from './car-entry.ts'
 import { SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
@@ -2328,6 +2328,25 @@ export function street(o: {
     }
     return Math.max(-12, Math.min(12, step))
   }
+  const pedCarBoxes: { cx: number; cy: number; cz: number; fx: number; fz: number; hl: number; hw: number; tall: number; vx: number; vz: number }[] = []
+  const pedCarBoxPen = (b: typeof pedCarBoxes[number], px: number, py: number, pz: number, radius: number): number => {
+    if (py >= b.cy + b.tall - 2.0 || py + 17 <= b.cy + 1) return 0
+    const maxR = Math.max(b.hl, b.hw) + radius + 2
+    const dx = px - b.cx, dz = pz - b.cz
+    if (Math.abs(dx) > maxR || Math.abs(dz) > maxR) return 0
+    const rx = -b.fz, rz = b.fx
+    const lx = dx * b.fx + dz * b.fz
+    const lz = dx * rx + dz * rz
+    const cx = lx < -b.hl ? -b.hl : lx > b.hl ? b.hl : lx
+    const cz = lz < -b.hw ? -b.hw : lz > b.hw ? b.hw : lz
+    const ex = lx - cx, ez = lz - cz
+    const d2 = ex * ex + ez * ez
+    if (d2 >= radius * radius) return 0
+    if (d2 > 1e-8) return radius - Math.sqrt(d2)
+    const dF = b.hl - lx, dB = lx + b.hl, dR = b.hw - lz, dL = lz + b.hw
+    return Math.min(dF, dB, dR, dL) + radius
+  }
+
   const shown: Person[] = [], held = new Map<number, { x: number; z: number; at: number }>()
   const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { path: [number, number][]; dist: number } }>()
   // ── WASM ORCA/RVO2 Crowd Avoidance, Panic Flow Fields & Rain-Awning Shelter (#164) ──
@@ -2665,7 +2684,7 @@ export function street(o: {
     }
 
     // Pre-collect nearby static/slow vehicle OBBs once per folk() frame for unified lookahead, ORCA, and hard clamping (#1133, #1134).
-    const pedCarBoxes: { cx: number; cy: number; cz: number; fx: number; fz: number; hl: number; hw: number; tall: number; vx: number; vz: number }[] = []
+    pedCarBoxes.length = 0
     const pushPedCarBox = (cx: number, cy: number, cz: number, fx: number, fz: number, hl: number, hw: number, tall: number, vx: number, vz: number) => {
       if (Math.hypot(cx - eye[0], cz - eye[2]) > 460) return
       pedCarBoxes.push({ cx, cy, cz, fx, fz, hl, hw, tall, vx, vz })
@@ -2730,24 +2749,6 @@ export function street(o: {
       pedCarPush[0] = sx - px
       pedCarPush[1] = sz - pz
       return hit
-    }
-
-    const pedCarBoxPen = (b: typeof pedCarBoxes[number], px: number, py: number, pz: number, radius: number): number => {
-      if (py >= b.cy + b.tall - 2.0 || py + 17 <= b.cy + 1) return 0
-      const maxR = Math.max(b.hl, b.hw) + radius + 2
-      const dx = px - b.cx, dz = pz - b.cz
-      if (Math.abs(dx) > maxR || Math.abs(dz) > maxR) return 0
-      const rx = -b.fz, rz = b.fx
-      const lx = dx * b.fx + dz * b.fz
-      const lz = dx * rx + dz * rz
-      const cx = lx < -b.hl ? -b.hl : lx > b.hl ? b.hl : lx
-      const cz = lz < -b.hw ? -b.hw : lz > b.hw ? b.hw : lz
-      const ex = lx - cx, ez = lz - cz
-      const d2 = ex * ex + ez * ez
-      if (d2 >= radius * radius) return 0
-      if (d2 > 1e-8) return radius - Math.sqrt(d2)
-      const dF = b.hl - lx, dB = lx + b.hl, dR = b.hw - lz, dL = lz + b.hw
-      return Math.min(dF, dB, dR, dL) + radius
     }
 
     const pedCarMaxPen = (px: number, py: number, pz: number, radius: number): number => {
@@ -4320,8 +4321,9 @@ export function street(o: {
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
       const at = p.at as [number, number, number]
       at[0] = ed.x; at[1] = ed.y; at[2] = ed.z
-      // Stagger backwards facing the door, then turn toward the escape path.
-      const turn = Math.min(1, ed.age / 0.63)
+      // A falling driver leaves shoulder first. A driver with no space
+      // to fall staggers back facing the door, then turns to run.
+      const turn = ed.fall ? 1 : Math.min(1, ed.age / 0.63)
       p.yaw = ed.yaw + Math.PI * (1 - turn * turn * (3 - 2 * turn))
       p.frame = undefined
       p.seed = ed.seed
@@ -4333,7 +4335,7 @@ export function street(o: {
       p.cabinHalfW = undefined
       p.move = undefined
       p.time = seconds
-      const reeling = ed.age < DRIVER_STUMBLE_SECONDS
+      const reeling = ed.age < (ed.fall ? DRIVER_RECOVERY_SECONDS : DRIVER_STUMBLE_SECONDS)
       p.stride = ed.stride
       p.walking = reeling ? 0 : 1
       p.running = reeling ? 0 : 1
@@ -4347,18 +4349,25 @@ export function street(o: {
       p.flinch = reeling ? 0.75 : 0.35
       p.down = 0
       p.glance = 0
-      p.struck = reeling && !ed.rise ? { t: ed.age, way: ed.struckWay, steps: driverStumble(at, ed.struckWay, ed.age) } : undefined
+      p.struck = reeling && !ed.rise && !ed.fall ? { t: ed.age, way: ed.struckWay, steps: driverStumble(at, ed.struckWay, ed.age) } : undefined
+      const sinceRelease = ed.rise ? ed.rise.pull.elapsed - DRIVER_RISE_SECONDS : ed.age
+      const footing = ed.fall ? driverFooting(at, ed.struckWay, sinceRelease) : undefined
       if (ed.rise) {
         const { seat, rot, cab, doorYaw, pull } = ed.rise
         const t = pull.elapsed
         const frac = 1 - t / DRIVER_RISE_SECONDS
-        const { frame, seatBlend } = seatTransfer(at, at, seat, rot, doorYaw, cab, frac, true)
+        const { frame, seatBlend } = seatTransfer(at, at, seat, rot, ed.fall ? ed.yaw : doorYaw, cab, frac, true)
         // Leave the final standing frames in world yaw for the turn into the run.
         p.frame = frac > 0.28 ? frame : undefined
-        p.yaw = p.frame ? 0 : doorYaw
+        p.yaw = p.frame ? 0 : ed.fall ? ed.yaw : doorYaw
         p.cabinHeight = cab.cabinHeight
         p.cabinHalfW = cab.cabinHalfW
-        p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - t, duration: DRIVER_RISE_SECONDS, seatBlend, grip: pull.grip }
+        p.carEntry = { phase: 'enter', t: DRIVER_RISE_SECONDS - t, duration: DRIVER_RISE_SECONDS, seatBlend, grip: pull.grip, steps: footing }
+      }
+      if (ed.fall && reeling && sinceRelease >= -0.31) {
+        const pronePhase = driverLanding(sinceRelease)
+        p.struck = { t: sinceRelease, way: ed.struckWay, pronePhase, steps: footing }
+        p.down = Math.min(1, Math.max(0, (0.67 - pronePhase) / 0.46))
       }
       const qp = p as { waiting?: boolean; crossing?: boolean; sig?: number; cdx?: number; cdz?: number; lod?: number; archetype?: string; activity?: string; phase?: string; panicRole?: PanicRole; sheltered?: boolean }
       qp.waiting = undefined; qp.crossing = undefined; qp.sig = undefined; qp.cdx = undefined; qp.cdz = undefined
@@ -8442,6 +8451,7 @@ export function street(o: {
     maxAge: number
     fleeDirX: number; fleeDirZ: number
     struckWay: [number, number, number]
+    fall: boolean
     stride: number
   }
   const ejectedDrivers: EjectedDriver[] = []
@@ -8460,7 +8470,26 @@ export function street(o: {
     const y = Number.isFinite(g) && Math.abs(g - worldAt[1]) <= 25 ? g : worldAt[1]
     // Capture the seat at release. A disappearing car must never take the pedestrian with it.
     const cab = driverCabinOf(car.model)
+    // A prone body needs a wider, flatter patch than a standing person.
+    // Keep the catch step next to a kerb, wall or drop.
+    let fall = Boolean(cab?.enclosed)
+    for (let along = -4; fall && along <= 14; along++) {
+      for (const side of [-3, 0, 3]) {
+        const x = worldAt[0] + ox * along - oz * side, z = worldAt[2] + oz * along + ox * side
+        const ground = feetAt(x, z)
+        if (!Number.isFinite(ground) || Math.abs(ground - y) > 0.75 ||
+            o.land.world_kind(Math.round(x), Math.round(y + 2), Math.round(z))) { fall = false; break }
+      }
+    }
+    for (const box of pedCarBoxes) {
+      if (!fall) break
+      for (let d = -3; d <= 10; d += 3) {
+        if (pedCarBoxPen(box, worldAt[0] + d*ox, y, worldAt[2] + d*oz, 3.5) > 0) { fall = false; break }
+      }
+    }
+    pull.driverSeed = seed
     ejectedDrivers.push({
+      fall,
       rise: cab?.enclosed ? { seat: sample.placeLocal(cab.seat), rot: [...sample.rot], cab, doorYaw: Math.atan2(-ox, oz), pull } : undefined,
       seed,
       sfSpecialist: car.emergency === 'police' ? SF_SPECIALIST_SKINS.patrol : undefined,
@@ -8478,18 +8507,24 @@ export function street(o: {
     if (!(dt > 0) || !ejectedDrivers.length) return
     for (let i = ejectedDrivers.length - 1; i >= 0; i--) {
       const ed = ejectedDrivers[i]
+      let elapsed = dt
       if (ed.rise) {
         const pull = ed.rise.pull
         if (pull.held) continue
-        pull.elapsed += dt
+        // Only an interrupted pull needs the street to finish the transfer.
+        if (pull.elapsed < DRIVER_RISE_SECONDS) pull.elapsed += dt
         if (pull.elapsed < DRIVER_RISE_SECONDS) continue
+        elapsed = pull.elapsed - DRIVER_RISE_SECONDS
         ed.rise = undefined
       }
-      ed.age += dt
+      ed.age += elapsed
       if (ed.age >= ed.maxAge) { ejectedDrivers.splice(i, 1); continue }
-      const reeling = ed.age < DRIVER_STUMBLE_SECONDS
-      const step = stumbleDistance(ed.age) - stumbleDistance(ed.age - dt)
-        + 30 * Math.max(0, Math.min(dt, ed.age - DRIVER_STUMBLE_SECONDS))
+      const recovery = ed.fall ? DRIVER_RECOVERY_SECONDS : DRIVER_STUMBLE_SECONDS
+      const reeling = ed.age < recovery
+      const travel = ed.fall ? driverSlide : stumbleDistance
+      const step = travel(ed.age) - travel(ed.age - elapsed)
+        + 30 * Math.max(0, Math.min(elapsed, ed.age - recovery))
+      if (step <= 0) continue
       let dx = reeling ? ed.struckWay[0] : ed.fleeDirX
       let dz = reeling ? ed.struckWay[2] : ed.fleeDirZ
       const probeDist = reeling ? 3.5 : 6.0
@@ -9332,7 +9367,7 @@ export function street(o: {
       for (const c of parked.values()) c.evicted = true
       for (const c of pending.keys()) c.evicted = true
       for (const c of living) hide(c)
-      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); ejectedDrivers.length = 0; heard = o.shocks.length
+      traffic.length = 0; depotCars.length = 0; forgetTrams(); parked.clear(); gone.clear(); takenSlots.clear(); holds.clear(); living.clear(); cables.length = 0; pending.clear(); ejectedDrivers.length = 0; pedCarBoxes.length = 0; heard = o.shocks.length
       dropCue()
       o.onEmergencySiren?.(null); o.onWaymoNear?.(null)
       rng = 0x2545f491; filled = false; parkAt = -Infinity; spawnAt = -Infinity; wantedAt = -Infinity
