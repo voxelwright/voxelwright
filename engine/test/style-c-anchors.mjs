@@ -7,6 +7,7 @@
 //   node engine/test/style-c-anchors.mjs [--prefs ultra|min|med|high|auto] [--profile desktop-ultrawide|desktop|phone]
 //       [--query "style=c"] [--only hill-day-car,skyline-day] [--out DIR] [--label NAME]
 //       [--repeat 3] [--plates DIR] [--dist DIR | --url URL] [--built] [--code DIR] [--headed]
+//       [--building-poses FILE --building-source JSON [--building-pairs]]
 //       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
 //
 // A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
@@ -430,6 +431,17 @@ function runSelfCheck() {
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
   assert.equal(cameras.length, 6)
+  const pairs = checkpointCameras({ A: { street: [1, 2, 3, 90, 0] }, B: { street: [4, 5, 6, -30, 8] } })
+  assert.equal(pairs.length, 13) // Grant already has both lights. One extra daytime road control.
+  const byName = Object.fromEntries(pairs.map(c => [c.name, c]))
+  for (const name of ['columbus', 'grant', 'homes', 'hill-day-car', 'A', 'B']) {
+    const day = byName[name], night = byName[name === 'grant' ? 'rain' : name + '-rain']
+    assert.equal(day.weather.rain, 0)
+    assert.deepEqual([night.hour, night.weather], [22, { sky: 'rain', rain: 0.8, fog: 0 }])
+    for (const key of ['at', 'yaw', 'pitch', 'fov', 'car']) assert.deepEqual(night[key], day[key])
+  }
+  assert.equal(byName['columbus-road'].yaw, 80)
+  assert.throws(() => checkpointCameras({ 'Homes-Rain': { street: [1, 2, 3, 4, 5] } }), /Duplicate/)
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
@@ -503,6 +515,25 @@ function runSelfCheck() {
 
 function formatRgb(rgb) {
   return rgb ? `${rgb[0].toFixed(0)},${rgb[1].toFixed(0)},${rgb[2].toFixed(0)}` : 'n/a'
+}
+
+// Across the road from the displays, distinct from the downhill skyline anchor.
+export const COLUMBUS_ROAD = { at: [51947.8, 27.4, 66207.3], yaw: 80, pitch: 0, fov: 70 } // 1194860254413003
+
+// Use the actual Grant rain preset for every camera. Preserve both original
+// Grant names without drawing the same pose twice under either light.
+function checkpointCameras(poses) {
+  const cameras = buildingCameras(poses).filter(c => !c.diagnostic)
+  const rain = cameras.find(c => c.name === 'rain')
+  const paired = cameras.flatMap(c => c.name === 'grant' || c.name === 'rain' ? [c] : [
+    c, { ...c, name: c.name + '-rain', description: c.name + ' wet night', hour: rain.hour, weather: rain.weather },
+  ])
+  paired.push({ ...cameras.find(c => c.name === 'columbus'), ...COLUMBUS_ROAD,
+    name: 'columbus-road', description: 'Columbus road control', diagnostic: true })
+  if (new Set(paired.map(c => c.name.toLowerCase())).size !== paired.length) {
+    throw Error('Duplicate building camera or wet-night filename')
+  }
+  return paired
 }
 
 // The #1414 street comparisons. Reuse the same weather, car and projection
@@ -631,13 +662,15 @@ async function runCli() {
     process.exit(2)
   }
 
-  let selected = poses ? buildingCameras(JSON.parse(readFileSync(poses))) : ANCHORS
+  if (has('building-pairs') && !poses) throw Error('--building-pairs requires --building-poses')
+  const selectBuildings = has('building-pairs') ? checkpointCameras : buildingCameras
+  let selected = poses ? selectBuildings(JSON.parse(readFileSync(poses))) : ANCHORS
   if (onlyRaw) {
     const names = onlyRaw.split(',').map((s) => s.trim()).filter(Boolean)
     const known = new Set(selected.map((a) => a.name))
     const unknown = names.filter((n) => !known.has(n))
     if (!names.length || unknown.length) {
-      console.error(`unknown camera${unknown.length > 1 ? 's' : ''} in --only: ${unknown.join(', ') || '(empty)'}. Valid cameras: ${ANCHORS.map((a) => a.name).join(', ')}`)
+      console.error(`unknown camera${unknown.length > 1 ? 's' : ''} in --only: ${unknown.join(', ') || '(empty)'}. Valid cameras: ${selected.map((a) => a.name).join(', ')}`)
       process.exit(2)
     }
     selected = selected.filter((a) => names.includes(a.name))
