@@ -53,6 +53,14 @@ try {
         }
         return total
       }
+      const rgbAvg = (x, w, y0, height) => {
+        let r = 0, g = 0, b = 0, n = 0
+        for (let y = y0; y < y0 + height; y++) for (let u = x; u < x + w; u++) {
+          const i = (y * 256 + u) * 4
+          r += data[i]; g += data[i + 1]; b += data[i + 2]; n++
+        }
+        return [r / n, g / n, b / n]
+      }
       const slots = Array.from({ length: 8 }, (_, i) => {
         const angle = i * Math.PI / 4
         return sum(Math.round(127 + 55.96 * Math.sin(angle)), 2, Math.round(63 - 55.96 * Math.cos(angle)), 2)
@@ -73,7 +81,15 @@ try {
         jointLight: sum(63, 10, 61, 5), nextRim: sum(63, 10, 71, 4),
         innerBevel: sum(63, 10, 76, 3),
         nextFace: sum(63, 10, 84, 6), farRim: sum(156, 10, 71, 4),
-        returnLight: sum(43, 4, 60, 8),
+        // Primary key (x=56, y=36, w=144, h=56): bottom-centre amber glow vs dark top/side gaskets.
+        bottomReturn: sum(116, 24, 94, 5),
+        topReturn: sum(116, 24, 29, 5),
+        sideReturn: sum(45, 5, 58, 12),
+        capLip: sum(140, 28, 39, 2),
+        capUndercut: sum(140, 28, 41, 2),
+        capDish: sum(140, 28, 56, 14),
+        capDishRgb: rgbAvg(152, 24, 56, 16),
+        brassRgb: rgbAvg(60, 5, 24, 5),
         belowWing: sum(50, 8, 90, 8), lowerPanel: sum(120, 8, 90, 8),
         contact: data[(116 * 256 + 128) * 4 + 3], shadow: data[(125 * 256 + 128) * 4 + 3],
         rollerEdge: sum(125, 6, 14, 8), rollerMiddle: sum(125, 6, 60, 8),
@@ -90,7 +106,10 @@ try {
         bus: [62, 68, 74].map(y => sum(75, 98, y - 1, 2)),
         spaces: [65, 71, 77].map(y => sum(75, 98, y - 1, 2)),
         slots, hub: sum(124, 8, 60, 8), guided: sum(65, 4), south: sum(124, 8, 90, 2), corner: data[3],
-        foot: sum(116, 24, 83, 2), face: sum(154, 24, 55, 18), outside: sum(53, 2, 50, 25),
+        foot: sum(116, 24, 83, 2), face: sum(154, 24, 55, 18),
+        outsideBottom: sum(116, 24, 93, 3),
+        outsideTop: sum(116, 24, 32, 3),
+        outsideSide: sum(52, 3, 52, 24),
       }
     }
     try {
@@ -243,8 +262,15 @@ try {
     'the selected graphite tab is brighter without power and its shoulder clears the tall key skirt')
   check(result.latchedKey.face > result.unlatchedKey.face,
     'the selected frosted key has a lighter face away from the lamp even with lighting disabled')
-  check(result.accent.outside > 0 && result.accentOff.outside === 0,
-    'the primary resin key returns light around its socket only while the lamps have power')
+  check(result.accent.outsideBottom > 0 && result.accentOff.outsideBottom === 0
+    && result.accent.outsideTop === 0 && result.accent.outsideSide === 0,
+    'the primary resin key glows through its bottom-centre edge when lit and keeps top/side gaskets dark (' + [result.accent.outsideBottom, result.accent.outsideTop, result.accent.outsideSide] + ')')
+  check(darkKey.capLip / 56 > darkKey.capDish / 392 * 1.15 && darkKey.capLip > darkKey.capUndercut,
+    'translucent jade keycaps resolve a narrow bright specular lip, machined undercut and darker dish (' + [Math.round(darkKey.capLip / 56), Math.round(darkKey.capUndercut / 56), Math.round(darkKey.capDish / 392)] + ')')
+  check(darkKey.capDishRgb[1] > darkKey.capDishRgb[0] * 1.45 && litKey.capDishRgb[1] > litKey.capDishRgb[0] * 1.35,
+    'frosted jade stays saturated green-teal away from the lamp on both unlit and lit keys (' + [darkKey.capDishRgb.map(Math.round), litKey.capDishRgb.map(Math.round)] + ')')
+  check(left.brassRgb[0] > left.brassRgb[2] * 1.4 && left.brassRgb[0] > left.brassRgb[1] && left.brassRgb[0] > 75,
+    'retained brass fasteners stay warm gold-brass (' + left.brassRgb.map(Math.round) + ')')
   check(left.left > right.left && right.right > left.right, 'each rim brightens as the HDR light moves alongside it')
   check(left.lens > 0 && on.lens > left.lens && off.lens === left.lens, 'the unlit fitting stays visible and cutting power extinguishes its emitter')
   check(on.wall > left.wall && on.far === left.far, 'the groove lights its immediate wall without washing out the plate')
@@ -256,13 +282,18 @@ try {
   const rim = (bank.nextRim - unpowered.nextRim) / 40
   const inner = (bank.innerBevel - unpowered.innerBevel) / 30
   const face = (bank.nextFace - unpowered.nextFace) / 60
-  check(joint > rim && rim > face && rim > 12 && face >= 0 && bank.farRim === unpowered.farRim,
-    'light crosses the clear joint and reaches the facing rim of the next key (' + [joint, rim, face] + ')')
+  check(joint > 0 && rim > joint && rim > face && rim > 12 && face >= 0 && bank.farRim === unpowered.farRim,
+    'light crosses the clear joint and concentrates on the facing rim of the next key (' + [joint, rim, face] + ')')
   check(inner > 6 && inner < rim && inner > 3 * face,
     'a weaker reflection continues along the inner bevel before fading on the face (' + inner + ')')
   check(reverse.nextRim === bank.nextRim && clipped.nextRim === unpowered.nextRim && solid.nextRim === solidOff.nextRim,
     'transmitted light respects clips and opaque switches regardless of key order')
-  check(result.housed.returnLight > result.housedOff.returnLight && result.accent.returnLight === result.accentOff.returnLight,
-    'the primary key lights its housing beyond the retaining lip and leaves empty space clear')
+  const botDelta = result.housed.bottomReturn - result.housedOff.bottomReturn
+  const topDelta = result.housed.topReturn - result.housedOff.topReturn
+  const sideDelta = result.housed.sideReturn - result.housedOff.sideReturn
+  check(botDelta > 4000 && topDelta < botDelta * 0.08 && sideDelta < botDelta * 0.05
+    && result.accent.bottomReturn > result.accentOff.bottomReturn
+    && result.accent.topReturn === result.accentOff.topReturn && result.accent.sideReturn === result.accentOff.sideReturn,
+    'the primary key casts amber glow below its bottom-centre edge without an even outer halo on top or sides (' + [botDelta, topDelta, sideDelta] + ')')
 } catch (e) { check(false, e.message) }
 finally { await p.context().close(); await finish('studio-optics') }
