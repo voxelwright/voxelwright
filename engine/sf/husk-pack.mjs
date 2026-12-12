@@ -290,27 +290,39 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     metas.push(meta)
   }
   // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
-  // buffer reordered into contiguous (part, pane) ranges.
-  const { labels, bindings } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), { lengthMm: frame.lengthMm, bodySize })
+  // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), L0/L1
+  // also order independent driver-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
+  const cabinPart = parts.find((p) => p.name === 'cabin')
+  const { labels, bindings, doors } = bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
+    lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
+  })
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
   const levels = buildLevels(base, levelSpecs).map((L) => ({
     level: L.level,
     triangles: L.parts.reduce((a, p) => a + p.index.length / 3, 0),
     parts: L.parts.map((p) => {
       const stem = L.level === 0 ? p.name : `${p.name}.L${L.level}`
-      const { index, ranges } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name))
+      const { index, ranges, animRanges } = bindLevelPart(labels, p, p.index === baseIndex.get(p.name), { includeAnim: L.level <= 1 })
       sections[`${stem}.vertex`] = p.vertex
       sections[`${stem}.index`] = index
       if (p.frame) sections[`${stem}.frame`] = p.frame
-      return { name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: index.length, triangles: index.length / 3, frame: p.frame !== null, ranges }
+      return {
+        name: p.name, kind: p.kind, vertexCount: p.vertex.length / F, indexCount: index.length, triangles: index.length / 3, frame: p.frame !== null, ranges,
+        ...(animRanges ? { animRanges } : {}),
+      }
     }),
   }))
   // The header's parts reflect the top level present in this pack (L0 on desktop, L1 on phone).
   for (const m of metas) {
     const top = levels[0].parts.find((p) => p.name === m.name)
-    if (top) { m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame; m.ranges = top.ranges }
-    else { m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = [] }
+    if (top) {
+      m.vertexCount = top.vertexCount; m.indexCount = top.indexCount; m.triangles = top.triangles; m.frame = top.frame; m.ranges = top.ranges
+      if (top.animRanges) m.animRanges = top.animRanges
+    } else {
+      m.vertexCount = 0; m.indexCount = 0; m.triangles = 0; m.frame = false; m.ranges = []
+    }
   }
+  const hasAnyAnimRanges = levels.some((L) => L.parts.some((p) => p.animRanges && p.animRanges.length > 0))
   const header = {
     version: 3, variant, maxTextureSize: capTex || null, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
@@ -318,6 +330,7 @@ export function packHusk(parts, manifest, { source = '', variant = 'desktop', ma
     parts: metas, wheels: huskWheels(manifest, frame),
     ...(resolvedWheelId ? { wheelId: resolvedWheelId } : {}),
     lamps: lampCentres(lampSums), levels, bindings,
+    ...(doors && hasAnyAnimRanges ? { doors } : {}),
   }
   const container = writeContainer(HUSK_MAGIC, header, sections)
   if (variant === 'phone') {

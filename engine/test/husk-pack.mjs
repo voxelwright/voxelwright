@@ -183,7 +183,7 @@ function glb(nodes) {
     materials.push(material)
     meshes.push({ name: n.name, primitives: [{ attributes, indices: acc(n.indices, 'SCALAR', 5125), material: materials.length - 1 }] })
   }
-  const json = { asset: { version: '2.0' }, scenes: [{ nodes: nodes.map((_, i) => i) }], nodes: nodes.map((n, i) => ({ name: n.name, mesh: i })), meshes, materials, images, textures, accessors, bufferViews: views, buffers: [{ byteLength: at }] }
+  const json = { asset: { version: '2.0' }, scenes: [{ nodes: nodes.map((_, i) => i) }], nodes: nodes.map((n, i) => ({ name: n.name, mesh: i, ...(n.extras ? { extras: n.extras } : {}) })), meshes, materials, images, textures, accessors, bufferViews: views, buffers: [{ byteLength: at }] }
   let js = Buffer.from(JSON.stringify(json)); js = Buffer.concat([js, Buffer.alloc((4 - (js.length % 4)) % 4, 0x20)])
   const body = Buffer.concat(bin), head = Buffer.alloc(12)
   head.writeUInt32LE(0x46546c67, 0); head.writeUInt32LE(2, 4); head.writeUInt32LE(12 + 8 + js.length + 8 + body.length, 8)
@@ -746,6 +746,139 @@ const faceSet = (index) => {
   assert.match(view, /function prepare\(input: SourceDisplayInput\): boolean \{\n\s+if \(!displayOn \|\| !loaded\) return false/, 'prepare draws nothing while the switch is off')
   assert.match(view, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('off by default: the husk view is imported only by the switch, and adds no draw until it is on')
+}
+
+// ── Driver door animation ranges from cabin node.extras.entry (#1409) ──
+{
+  // 1. Legacy pack without cabin extras.entry emits no doors metadata and no animRanges.
+  const legacy = bigCar({ panes: false })
+  legacy.nodes[0].normals = legacy.nodes[0].normals.map((v) => -v)
+  const legacyPack = decodeHuskPack(packHusk(readGlbParts(glb(legacy.nodes)), legacy.manifest))
+  assert.equal(legacyPack.header.doors, undefined, 'legacy pack without extras.entry has no header.doors')
+  for (const L of legacyPack.levels) {
+    for (const p of L.parts) assert.equal(p.animRanges, undefined, `legacy L${L.level} ${p.name} has no animRanges`)
+  }
+
+  // 2. Uncut mask-glass factory car with cabin extras.entry: exterior skin, upper fitted trim, front-left mask glass,
+  // and exact cabin left door card triangles separate cleanly into animRanges while preserving every damage label.
+  const { nodes, manifest } = bigCar({ panes: false })
+  const glassAt = (u, v) => u > 0.15 && u < 0.3 && [[-0.06, 0.06], [0.94, 1.06], [0.44, 0.56], [0.18, 0.32], [0.68, 0.82]].some(([a, z]) => v > a && v < z)
+  nodes[0].normals = nodes[0].normals.map((v) => -v)
+  nodes[0].maskPng = patternPng(256, 256, (u, v) => (glassAt(u, v) ? [255, 0, 0, 0] : [0, 0, 0, 0]))
+  // Build a cabin with distinct static seats/dash + left door card + right door card triangle slices.
+  const cabinStatic = grid('cabin', 16, 16, (u, v) => [-0.4 + 0.8 * u, 0.35 + 0.45 * v, -0.3 + 0.6 * v], { basePng: png(2, 2, [80, 60, 45, 255]) })
+  const cardL = grid('cardL', 6, 6, (u, v) => [-0.3 + 0.9 * u, 0.25 + 0.55 * v, -0.82], { basePng: png(2, 2, [80, 60, 45, 255]) })
+  const cardR = grid('cardR', 6, 6, (u, v) => [-0.3 + 0.9 * u, 0.25 + 0.55 * v, 0.82], { basePng: png(2, 2, [80, 60, 45, 255]) })
+  const concatMesh = (parts) => {
+    const vCount = parts.reduce((a, p) => a + p.positions.length / 3, 0)
+    const iCount = parts.reduce((a, p) => a + p.indices.length, 0)
+    const positions = new Float32Array(vCount * 3), normals = new Float32Array(vCount * 3), uvs = new Float32Array(vCount * 2), indices = new Uint32Array(iCount)
+    let vo = 0, io = 0
+    for (const p of parts) {
+      positions.set(p.positions, vo * 3); normals.set(p.normals, vo * 3); uvs.set(p.uvs, vo * 2)
+      for (let k = 0; k < p.indices.length; k++) indices[io + k] = p.indices[k] + vo
+      vo += p.positions.length / 3; io += p.indices.length
+    }
+    return { name: 'cabin', positions, normals, uvs, indices, basePng: parts[0].basePng }
+  }
+  const staticTris = cabinStatic.indices.length / 3
+  const leftTris = cardL.indices.length / 3
+  const rightTris = cardR.indices.length / 3
+  // Cabin mm coordinates: bigCar's outside runs x [-2.3, 2.3] (4600 mm), y [0, 1.38] (1380 mm from shell min), z [-0.92, 0.92].
+  // Note: left side mask glass runs across x ~[-0.5, 0.5], so setting rear=-350..front=750 splits front door glass from rear-left glass!
+  const entryMm = {
+    rear: -350, front: 750, bottom: 180, belt: 880, top: 1320, halfWidth: 860,
+    left: [staticTris, leftTris], right: [staticTris + leftTris, rightTris],
+  }
+  nodes[1] = { ...concatMesh([cabinStatic, cardL, cardR]), extras: { entry: entryMm } }
+
+  const read = readGlbParts(glb(nodes))
+  assert.deepEqual(read[1].extras?.entry, entryMm, 'readGlbParts preserves cabin node.extras.entry')
+  const packBytes = packHusk(read, manifest)
+  const pack = decodeHuskPack(packBytes)
+  assert.deepEqual(bindingFaults(pack, { panes: 4, glass: { coverage: 0.9, purity: 0.9 } }), [], 'entry-equipped pack keeps all damage binding invariants')
+
+  // Header door metadata converted from cabin mm to pack fine cells (25 mm), subtracting groundMm on y.
+  assert.ok(pack.header.doors?.fl, 'header.doors.fl emitted when cabin carries extras.entry')
+  const { hinge, aperture } = pack.header.doors.fl
+  const expectedFront = entryMm.front / 25
+  const expectedBottom = (entryMm.bottom - pack.header.groundMm) / 25
+  const expectedTop = (entryMm.top - pack.header.groundMm) / 25
+  assert.ok(Math.abs(aperture[1] - expectedFront) < 0.05, 'aperture front converted to fine cells')
+  assert.ok(Math.abs(aperture[2] - expectedBottom) < 0.05, 'aperture bottom subtracts groundMm before dividing by 25')
+  assert.ok(Math.abs(aperture[4] - expectedTop) < 0.05, 'aperture top subtracts groundMm before dividing by 25')
+  assert.ok(hinge[0] < expectedFront && hinge[0] > expectedFront - 3, `hinge x (${hinge[0]}) inset slightly behind front door seam (${expectedFront})`)
+  assert.ok(Math.abs(hinge[1] - 0.5 * (expectedBottom + expectedTop)) < 0.05, 'hinge y centred vertically in aperture')
+  assert.ok(hinge[2] <= -entryMm.halfWidth / 25 + 1e-2, `hinge z (${hinge[2]}) sits on outer left door skin`)
+
+  // L0 and L1 carry animRanges; L2..L4 omit them (no L0 leak onto coarse levels).
+  const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
+  const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
+  assert.ok(Array.isArray(l0Out.animRanges) && l0Out.animRanges.length > 0, 'L0 outside has animRanges')
+  assert.ok(Array.isArray(l0Cab.animRanges) && l0Cab.animRanges.length === 2, 'L0 cabin has 2 animRanges (static + left card)')
+  const l0CabDoorIdx = l0Cab.animRanges.filter((r) => r[2] === 1).reduce((a, r) => a + r[4], 0)
+  assert.equal(l0CabDoorIdx, leftTris * 3, 'L0 cabin door animRange holds exact entry.left triangle count')
+  assert.ok(l0Cab.animRanges.every((r) => r[0] === 10), 'L0 cabin animRanges keep part === COCKPIT')
+
+  // Outside L0 has door metal (DOOR_FL, anim=1), door fitted trim/body (BODY, anim=1), AND front-left mask glass (GLASS_FIXED, left pane, anim=1).
+  const leftPaneIds = new Set(pack.header.bindings.panes.filter((p) => p.zone === 2).map((p) => p.id))
+  const outDoorMetal = l0Out.animRanges.filter((r) => r[2] === 1 && r[1] < 0).reduce((a, r) => a + r[4], 0)
+  const outDoorGlass = l0Out.animRanges.filter((r) => r[2] === 1 && r[1] >= 0).reduce((a, r) => a + r[4], 0)
+  const outBodyGlass = l0Out.animRanges.filter((r) => r[2] === 0 && r[1] >= 0).reduce((a, r) => a + r[4], 0)
+  assert.ok(outDoorMetal > 0, 'L0 outside animRanges include exterior door skin & trim')
+  assert.ok(outDoorGlass > 0, 'L0 outside animRanges include front-left mask glass')
+  assert.ok(outBodyGlass > 0, 'L0 outside keeps fixed windshield/rear/right/rear-left glass static')
+  assert.ok(l0Out.animRanges.filter((r) => r[2] === 1 && r[1] >= 0).every((r) => leftPaneIds.has(r[1])), 'only left-zone mask glass moves with driver door')
+
+  // animRanges tile the index buffer identically to ranges.
+  for (const part of [l0Out, l0Cab]) {
+    let at = 0
+    for (const [, , , first, count] of part.animRanges) {
+      assert.equal(first, at, `${part.name} animRanges contiguous`)
+      at += count
+    }
+    assert.equal(at, part.indexCount, `${part.name} animRanges cover whole index buffer`)
+  }
+  for (const L of pack.levels.filter((x) => x.level >= 2)) {
+    for (const p of L.parts) assert.equal(p.animRanges, undefined, `L${L.level} ${p.name} omits animRanges`)
+  }
+
+  // huskDrawPlan splits mask glass into see-through `glass:mask` while preserving `anim` tags at L0 and omitting at L2.
+  const plan0 = huskDrawPlan(pack.header, 0)
+  const glassDraw0 = plan0.draws.find((d) => d.key === 'glass:mask')
+  assert.ok(glassDraw0 && glassDraw0.glass, 'L0 huskDrawPlan splits mask glass into glass:mask draw')
+  assert.ok(glassDraw0.ranges.some((r) => r.anim === 1) && glassDraw0.ranges.some((r) => r.anim === 0), 'glass:mask preserves both animated driver glass and static glass')
+  const plan2 = huskDrawPlan(pack.header, 2)
+  assert.ok(plan2.draws.every((d) => d.ranges.every((r) => r.anim === undefined)), 'L2 huskDrawPlan does not inherit L0 animRanges')
+
+  // Phone pack (L1..L4) keeps header.doors and L1 animRanges.
+  const phoneDoorPack = decodeHuskPack(packHusk(read, manifest, { variant: 'phone' }))
+  assert.ok(phoneDoorPack.header.doors?.fl, 'phone variant retains header.doors.fl')
+  assert.ok(phoneDoorPack.levels[0].parts.find((p) => p.name === 'outside').animRanges?.some((r) => r[2] === 1), 'phone L1 outside carries door animRanges')
+
+  // 3. Cut-pane route (`pane_left_front_door` + `pane_windscreen` + `pane_right_front_door`) with cabin entry.
+  const { nodes: cutNodes, manifest: cutMan } = syntheticCar()
+  cutNodes[1] = { ...cutNodes[1], extras: { entry: { rear: -500, front: 500, bottom: 200, belt: 600, top: 950, halfWidth: 850, left: [0, 1], right: [1, 1] } } }
+  const cutPack = decodeHuskPack(packHusk(readGlbParts(glb(cutNodes)), cutMan))
+  assert.ok(cutPack.header.doors?.fl, 'cut-pane pack with entry emits header.doors.fl')
+  const cutLeftPane = cutPack.levels[0].parts.find((p) => p.name === 'pane_left_front_door')
+  const cutRightPane = cutPack.levels[0].parts.find((p) => p.name === 'pane_right_front_door')
+  assert.ok(cutLeftPane.animRanges?.every((r) => r[2] === 1), 'pane_left_front_door moves with driver door')
+  assert.equal(cutRightPane.animRanges, undefined, 'pane_right_front_door stays static')
+
+  // 4. Turned (-x facing) car with entry still classifies driver door on -z (left) and preserves cabin left card count.
+  const flipNodes = nodes.map((n) => ({ ...n, positions: Float32Array.from(n.positions, (v, i) => (i % 3 === 1 ? v : -v)), normals: Float32Array.from(n.normals, (v, i) => (i % 3 === 1 ? v : -v)) }))
+  const flipManifest = { ...manifest, wheels: { wheels: Object.fromEntries(Object.entries(manifest.wheels.wheels).map(([k, w]) => [k, { ...w, arch_centre_mm: [-w.arch_centre_mm[0], w.arch_centre_mm[1]] }])) } }
+  const flipPack = decodeHuskPack(packHusk(readGlbParts(glb(flipNodes)), flipManifest))
+  assert.equal(flipPack.header.turned, true)
+  assert.ok(flipPack.header.doors?.fl.hinge[2] < 0, 'turned car hinge z remains on left (-z)')
+  assert.equal(flipPack.levels[0].parts.find((p) => p.name === 'cabin').animRanges.filter((r) => r[2] === 1).reduce((a, r) => a + r[4], 0), leftTris * 3, 'turned car keeps exact cabin left card range')
+
+  // 5. Malformed cabin extras.entry (out-of-bounds triangle slice) fails cleanly.
+  const badNodes = cutNodes.map((n) => (n.name === 'cabin' ? { ...n, extras: { entry: { rear: -500, front: 500, bottom: 200, belt: 600, top: 950, halfWidth: 850, left: [0, 999], right: [0, 0] } } } : n))
+  assert.throws(() => packHusk(readGlbParts(glb(badNodes)), cutMan), /exceeds cabin triangle count/, 'out-of-bounds entry.left rejected')
+
+  ok(`driver door animation (#1409): hinge [${hinge.join(', ')}], L0 outside door ${outDoorMetal / 3} metal/trim + ${outDoorGlass / 3} glass tris, cabin card ${leftTris} tris; legacy & L2..L4 untouched`)
 }
 
 // ── Real packs (local only) ──
