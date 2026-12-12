@@ -32,7 +32,7 @@ import {
   createAnimInstance,
   stepCharacterAnim,
 } from '../page/character-anim.ts'
-import { avatarParam, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
+import { avatarParam, characterSurface, canClaimSkinnedPerson, resolveCharacterUrl, shadowCascadeMask } from '../page/characters.ts'
 import { ragdollRigFor } from '../page/character-ragdoll.ts'
 import { borrowClips, handsInSkin } from '../page/character-borrow.ts'
 import { createWalkBack, poseToLimbTransforms } from '../page/ragdoll-bridge.ts'
@@ -812,6 +812,13 @@ if (existsSync(shippedManifest)) {
   for (const key of ['idle', 'walk', 'run', 'sprint', 'jump', 'drive', 'rifleHold', 'rifleAim', 'rifleFire', 'pistolHold2h', 'pistolDraw', 'rifleDraw', 'hitArmed', 'vaultLow', 'getUpProne']) {
     assert.notEqual(asset.clipAliases[key], undefined, `player character has ${key}`)
   }
+  const base = Buffer.from(asset.images[asset.materials[0].baseColorImage].bytes)
+  // Shipped opaque WebP with a VP8 keyframe. Read its actual width and height.
+  assert.equal(base.toString('ascii', 12, 16), 'VP8 ')
+  for (const offset of [26, 28]) assert.ok((base.readUInt16LE(offset) & 0x3fff) >= 2048, 'keep the player colour map at source resolution')
+  assert.equal(asset.triangleCount, entry.triangles)
+  const authored = characterSurface({ ...asset, materials: [{ ...asset.materials[0], metallicRoughnessImage: 1 }] })
+  assert.ok(authored.every((x, i) => i % 4 === 0 || x === 0), 'an authored roughness map opts out of the painted fallback')
   ok(`the player character ${SF_PLAYER_SKIN} ships with ${asset.clips.length} clips and stays off the street roster`)
 }
 
@@ -1021,6 +1028,17 @@ if (existsSync(shippedManifest)) {
     const b = readFileSync(join(SHIPPED_CHARACTERS_DIR, f))
     const asset = parseCharacterAuto(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
     assert.ok(asset.ao && asset.ao.length >= asset.vertexCount, `${f}: has a baked ao section (node sf/character-ao.mjs adds it)`)
+    const surface = characterSurface(asset)
+    const regions = new Set()
+    for (let v = 0; v < asset.vertexCount; v++) {
+      const i = v * 4
+      assert.equal(surface[i], asset.ao[v])
+      assert.equal(surface[i + 3], 255, `${f}: generated single-material pack needs a material response`)
+      if (surface[i + 2] > 200) regions.add('head')
+      else if (surface[i + 1] > 200) regions.add('hands or neck')
+      else if (surface[i + 1] === 0) regions.add('cloth')
+    }
+    assert.equal(regions.size, 3, `${f}: head, hands and clothing must shade separately`)
     let sum = 0, dark = 0, open = 0
     for (let v = 0; v < asset.vertexCount; v++) { const x = asset.ao[v] / 255; sum += x; if (x < 0.5) dark++; if (x > 0.85) open++ }
     const mean = sum / asset.vertexCount

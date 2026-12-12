@@ -326,7 +326,7 @@ struct VertOut {
   @location(4) currClip: vec4f,
   @location(5) prevClip: vec4f,
   @location(6) @interpolate(flat) feetY: f32,
-  @location(7) ao: f32,
+  @location(7) surface: vec4f,
   @location(8) @interpolate(flat) hasAo: f32,
   @location(9) @interpolate(flat) fade: f32,
   @location(10) @interpolate(flat) slot: u32,
@@ -367,7 +367,7 @@ struct VertOut {
   out.currClip = currClip;
   out.prevClip = prevClip;
   out.feetY = inst.feetY;
-  out.ao = aoIn.x;
+  out.surface = aoIn;
   out.hasAo = inst.hasAo;
   out.fade = inst.fade;
   out.slot = instIdx;
@@ -381,11 +381,14 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let baseSample = textureSample(baseTex, texSampler, in.uv) * mat.baseColor;
   let mrSample = textureSample(mrTex, texSampler, in.uv);
   let nrmSample = textureSample(normalTex, texSampler, in.uv);
+  // The screen Y axis points down. Recover the posed triangle plane before any discard.
+  let plane = cross(dpdy(in.worldPos), dpdx(in.worldPos));
+  let faceN = plane * inverseSqrt(max(dot(plane, plane), 1e-24));
   if (mat.isMask > 0.5 && baseSample.a < mat.alphaCutoff) { discard; }
   if (in.fade < 1.0 && in.fade <= fadeDither(in.pos.xy)) { discard; }
-  let rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
+  var rough = clamp(mrSample.g * mat.roughness, 0.08, 0.98);
   let metal = clamp(mrSample.b * mat.metallic, 0.0, 1.0);
-  let albedo = baseSample.rgb * (1.0 - metal * 0.45);
+  var albedo = baseSample.rgb * (1.0 - metal * 0.45);
 
   let seen = in.worldPos - u.eye;
   let dist = max(length(seen), 0.001);
@@ -400,6 +403,30 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       let ts = nrmSample.xyz * 2.0 - 1.0;
       n = normalize(tVec * ts.x + bVec * ts.y + n * max(ts.z, 0.05));
     }
+  }
+
+  // The generated characters arrive as one painted material, with no roughness map.
+  // Keep authored PBR materials untouched. Bound the colour cues by the rig so a
+  // tan coat never shades as skin and dark trousers do not take a hair highlight.
+  var skin = 0.0;
+  let painted = in.surface.w;
+  if (painted > 0.5) {
+    let peak = max(albedo.r, max(albedo.g, albedo.b));
+    let chroma = (peak - min(albedo.r, min(albedo.g, albedo.b))) / max(peak, 0.01);
+    let warm = smoothstep(0.02, 0.28, (albedo.r - albedo.b) / max(peak, 0.01));
+    skin = in.surface.y * warm * smoothstep(0.018, 0.095, peak);
+    let hair = in.surface.z * (1.0 - smoothstep(0.03, 0.14, peak));
+    let satin = smoothstep(0.38, 0.82, chroma) * smoothstep(0.055, 0.32, peak);
+    rough = mix(mix(mix(0.81, 0.56, satin), 0.68, skin), 0.52, hair);
+
+    // Keep broad folds planar, easing back on faces and at a distance. A surviving
+    // vertex can carry a source normal well outside the simplified triangle.
+    let near = 1.0 - smoothstep(28.0, 90.0, dist);
+    let repair = 1.0 - smoothstep(-0.3, 0.5, dot(n, faceN));
+    let weight = mix(0.24, 0.83, repair) * (1.0 - 0.76 * skin) * near;
+    n = normalize(mix(n, faceN, weight));
+    let grey = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
+    albedo = max(vec3f(0.0), mix(vec3f(grey), albedo, 1.0 + 0.23 * satin * (1.0 - skin)));
   }
 
   var direct = max(dot(n, g.sun), 0.0);
@@ -420,7 +447,7 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   let aboveFeet = in.worldPos.y - in.feetY;
   var open = clamp(0.65 + 0.025 * aboveFeet + 0.2 * n.y, 0.48, 1.0);
   if (in.hasAo > 0.5) {
-    open = clamp(in.ao, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
+    open = clamp(in.surface.x, 0.0, 1.0) * mix(0.75, 1.0, smoothstep(0.0, 3.0, aboveFeet));
   }
   // Scaled into the picture's exposure so 1 reads light grey and the folds read dark, not all clipped to white.
   if (u.debugAo > 0.5) { return vec4f(vec3f(open * 0.22), 1.0); }
@@ -435,7 +462,12 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
       + nn.z * select(giProbes[pb + 5u].rgb, giProbes[pb + 4u].rgb, n.z >= 0.0);
     giOverride = vec4f(min(max(cube, vec3f(0.0)) * u.giGain, vec3f(60000.0)), 1.0);
   }
-  var col = shade(albedo, n, rd, g.sun, direct, open, rough, 0.0);
+  // Preserve painted colour through the daylight shoulder. Wrap a little warm
+  // bounce into the skin on the shaded side, modulated by occlusion.
+  let key = direct * (1.0 - painted * (0.41 + 0.17 * skin) * g.day);
+  let exposure = giOpenness(g.lightFill.rgb, saturate(dot(n, -rd)));
+  var col = shade(albedo, n, rd, g.sun, key, open, rough, 0.0);
+  col += albedo * vec3f(0.21, 0.18, 0.16) * skin * g.day * open * exposure * (1.0 - direct);
   giOverride = vec4f(0.0);
 
   // Add material emissive if present
@@ -443,7 +475,22 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
 
   // Town street-lamp pools at night (matching people.ts)
   if (g.weather.z > 0.0 && u.lamps > 0.0) {
-    col += albedo * vec3f(1.0, 0.78, 0.48) * min(lamplight(in.worldPos, n, in.feetY), 1.3) * g.weather.z * 1.5;
+    let field = lampField(in.worldPos, n, in.feetY);
+    let pool = min(field.w, 1.3);
+    let lamp = mix(pool * 1.5, pool * (0.42 + 0.68 * pool) * open * (1.0 - 0.65 * u.giOn), painted);
+    // A warm reflection follows the nearest lamps over the shoulders as the
+    // body turns. The squared falloff keeps distant lamps out of the highlight.
+    let energy = length(field.xyz);
+    let sum = field.xyz / max(energy, 1e-5) - rd;
+    let h = sum * inverseSqrt(max(dot(sum, sum), 1e-6));
+    let wet = g.weather.y * (1.0 - 0.6 * skin);
+    let highlight = pow(saturate(dot(n, h)), 22.0 - 9.0 * wet) * min(energy, 1.0);
+    // Light reflected up from the wet pavement reaches the undersides of
+    // cuffs and the chin. Keep its falloff tied to the actual lamp pool.
+    let reflected = wet * painted * pool * open * g.weather.z * smoothstep(0.65, 1.5, 1.0 - n.y);
+    col += vec3f(1.0, 0.62, 0.36) * (albedo * 0.48 + vec3f(0.045)) * reflected;
+    col += vec3f(1.0, 0.68, 0.38) * highlight * (1.0 + 2.0 * wet) * (1.0 - rough) * open * painted * g.weather.z;
+    col += albedo * vec3f(1.0, 0.78, 0.48) * lamp * g.weather.z;
     col += albedo * vec3f(0.9, 0.8, 0.7) * 0.06 * g.weather.z;
   }
 
@@ -452,14 +499,24 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   // and read the same under a lamp as under neon (#1066). The faint rim stays for the silhouette.
   let night = 1.0 - smoothstep(0.1, 0.5, g.day);
   if (night > 0.0) {
-    let toEye = max(dot(n, -rd), 0.0);
+    let toEye = saturate(dot(n, -rd));
     let bright = max(albedo.r, max(albedo.g, albedo.b));
-    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (0.4 + 0.6 * toEye) * open * night * (1.0 - u.giOn);
-    col += (NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0) * (0.6 + 0.4 * max(n.y, 0.0)) * night;
+    col += albedo / (1.0 + 3.0 * bright) * NIGHT_FILL * (1.0 - 0.18 * painted) * (0.4 + 0.6 * toEye) * open * night * (1.0 - u.giOn);
+    col += (NIGHT_EDGE + albedo / (1.0 + 3.0 * bright) * 0.25) * pow(1.0 - toEye, 2.0 + painted * 0.5) * (0.6 + 0.4 * max(n.y, 0.0)) * night;
   }
 
   if (localLights.info.x > 0u) {
     col += evalLocalLights(in.worldPos, n, rd, albedo, rough, 0.0, 0.0);
+  }
+
+  // Sky sheen on fibres and hair. A narrow grazing band picks out folds against
+  // the street. Keep it off undersides and out of occluded creases.
+  if (painted > 0.5) {
+    let edge = 1.0 - saturate(dot(n, -rd));
+    let wetEdge = night * g.weather.y;
+    let sheen = edge * (edge + wetEdge) * smoothstep(-0.45, 0.65, n.y) * open * exposure;
+    let sky = mix(vec3f(0.23, 0.42, 0.88), g.lightFill.rgb, g.day);
+    col += sky * sheen * (1.0 - rough + 0.35 * wetEdge) * (1.0 - 0.6 * skin);
   }
 
   // Wet clothes darken slightly in rain
@@ -517,7 +574,7 @@ interface GpuCharacterModel {
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
-  /** Baked ambient occlusion, `unorm8x4` per vertex (x used; all 255 when the pack has none). */
+  /** Baked ambient occlusion (x, 255 if absent) and material masks, `unorm8x4` per vertex. */
   readonly aoBuf: GPUBuffer
   readonly textures: GPUTexture[]
   readonly materials: GpuMaterial[]
@@ -710,6 +767,41 @@ interface CharGpuState {
   pipelines: Map<string, GPURenderPipeline>
   /** One ambient cube (`GI_PROBE_FACES` x `vec4f`) per instance slot, written by `cs_probe`, read by the colour pass. */
   giProbeBuf: GPUBuffer
+}
+
+/** Reuse the spare bytes of the AO stream for exposed skin, head and painted-material masks. */
+export function characterSurface(asset: CharacterAsset): Uint8Array<ArrayBuffer> {
+  const surface = new Uint8Array(asset.vertexCount * 4)
+  const [mat] = asset.materials
+  const painted = asset.materials.length === 1 && mat.name?.startsWith('tripo_material_') &&
+    mat.baseColorImage >= 0 && mat.metallicRoughnessImage < 0 && mat.roughnessFactor === 1 && mat.metallicFactor === 0
+  const region = new Uint8Array(asset.jointNodes.length)
+  if (painted) {
+    const { head, leftHand, rightHand } = asset.bones
+    for (let j = 0; j < region.length; j++) {
+      let node = asset.jointNodes[j]
+      for (let depth = 0; node >= 0 && depth < asset.nodes.length; depth++) {
+        if (node === head) { region[j] = 2; break }
+        if (node === leftHand || node === rightHand || /neck$/i.test(asset.nodes[node].name)) { region[j] = 1; break }
+        node = asset.nodes[node].parent
+      }
+    }
+  }
+  for (let v = 0; v < asset.vertexCount; v++) {
+    const i = v * 4
+    surface[i] = asset.ao?.[v] ?? 255
+    if (!painted) continue
+    let exposed = 0, head = 0
+    for (let k = i; k < i + 4; k++) {
+      const part = region[asset.skinJoints[k]]
+      if (part) exposed += asset.skinWeights[k]
+      if (part === 2) head += asset.skinWeights[k]
+    }
+    surface[i + 1] = Math.round(exposed / 257)
+    surface[i + 2] = Math.round(head / 257)
+    surface[i + 3] = 255
+  }
+  return surface
 }
 
 export interface CharacterRendererOptions {
@@ -1364,9 +1456,7 @@ export function createCharacterRenderer(
       createdBuffers.push(skinBuf)
       device.queue.writeBuffer(skinBuf, 0, skinInterleaved)
 
-      // Baked ambient occlusion as `unorm8x4` (x used), or open sky where the pack has none (the shader then keeps its ramp).
-      const aoBytes = new Uint8Array(asset.vertexCount * 4)
-      for (let v = 0; v < asset.vertexCount; v++) aoBytes[v * 4] = asset.ao ? asset.ao[v] : 255
+      const aoBytes = characterSurface(asset)
       aoBuf = device.createBuffer({
         label: `char-ao-${id}`,
         size: Math.max(4, aoBytes.byteLength),
@@ -1834,7 +1924,7 @@ export function createCharacterRenderer(
       // The pack was lent more clips: same skeleton, so keep playing where it was.
       if (inst && inst.asset !== model.asset && inst.asset.nodes === model.asset.nodes) inst.asset = model.asset
       if (!inst || inst.asset !== model.asset) {
-        inst = createAnimInstance(model.asset, p.own ? null : crowdVariety(p.seed, id))
+        inst = createAnimInstance(model.asset, crowdVariety(p.seed, id, p.own))
         animInstances.set(p.seed, inst)
       } else if (inst.seenFrame !== frameNo - 1) {
         // Back after a gap (out of view, out of reach, left out of the budget): start clean rather than blend from,

@@ -1003,7 +1003,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       // Clear the inside edge of the glass as it swings behind the
       // paint. Keep the pivot behind the opening until the hand lets go.
       const tip = panelPoint(anc.door.length, 0, 0)
-      const back = 2.35 + (1.2 + anc.door.outer[1]) * smoothstep(0, 0.68, u)
+      const back = 2.75 + (1.2 + anc.door.outer[1]) * smoothstep(0, 0.68, u)
       const reach = (4.75 - anc.door.outer[1]) * (1 - u) - 0.85 * u
       const x = tip[0] - basis.fx * back - basis.rx * reach
       const z = tip[2] - basis.fz * back - basis.rz * reach
@@ -1020,7 +1020,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       curAt[1] = groundY(curAt[0], curAt[2], doorY)
       // Face the panel with the left shoulder leading slightly. Follow
       // the swinging handle, then square up to the seat on release.
-      const yaw = basis.doorFaceYaw - (0.23 + 0.77 * doorAngle) * (1 - smoothstep(0.73, 1, fraction))
+      const yaw = basis.doorFaceYaw - (0.23 + 0.75 * doorAngle) * (1 - smoothstep(0.73, 1, fraction))
       curYaw = lerpAngle(leaving ? basis.doorFaceYaw : arrivalYaw, yaw, step)
       if (weight > 0) grip = { hand: 'left', at: panelPoint(...anc.door.outer), weight }
       // Brace back on the right shoe. Clear the leading knee before the

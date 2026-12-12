@@ -72,9 +72,9 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
 6. **Pack into `style-c.chr`:**
    ```sh
-   node engine/sf/character-pack.mjs --latest --name style-c --ship
+   node engine/sf/character-pack.mjs --latest --name style-c --base-tex 2048 --ship
    ```
-   Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and always keep `--name style-c` when the exported filename differs so `character-pack.mjs` writes `style-c.chr` rather than deriving a slug from the master filename.
+   Keep the 2048 colour map for the player (#1423). Pass the explicit `.glb` path instead of `--latest` if another export was written more recently, and always keep `--name style-c` when the exported filename differs so `character-pack.mjs` writes `style-c.chr` rather than deriving a slug from the master filename.
 7. **Register new canonical clip aliases (when adding a new slot):**
    - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.
    - Add the key to `BORROWED_CLIPS` in `engine/page/character-borrow.ts` so all 21 other packs borrow it at runtime.

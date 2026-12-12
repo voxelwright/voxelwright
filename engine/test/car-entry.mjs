@@ -43,6 +43,7 @@ import {
   cacheSupportSkin,
   chooseClipPlanForPerson,
   createAnimInstance,
+  crowdVariety,
   stepCharacterAnim,
   writeCharacterModelMatrix,
 } from '../page/character-anim.ts'
@@ -169,8 +170,8 @@ function makeMockTarget(opts = {}) {
 
 // Inspect the final posed joints, after blending, placement, scale and IK.
 const distance = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
-function actor(asset) {
-  const inst = createAnimInstance(asset)
+function actor(asset, variety = null) {
+  const inst = createAnimInstance(asset, variety)
   const rig = limbRigFor(asset)
   const basisL = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: rig.armL[2] }, asset.bounds).basis
   const anchor = [93, 11, 175]
@@ -537,11 +538,12 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   let widest = 0, drift = 0, minLift = Infinity
   for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
     const asset = borrowClips(loadPack(file), [donor])
-    for (const fps of [20, 60]) {
+    // Exercise both the normalized rig and each playable skin at its street height.
+    for (const variety of [null, crowdVariety(1, asset.name, true)]) for (const fps of [20, 60]) {
       const car = makeMockTarget({ spec: target.spec })
       const ctrl = createCarEntryController(), sample = car.sample()
       const hinge = sample.placeLocal(door.hinge)
-      const a = actor(asset), { hips, armL, armR, head, legL, legR } = a.rig
+      const a = actor(asset, variety), { hips, armL, armR, head, legL, legR } = a.rig
       let time = 0, lastHead
       for (const exit of [false, true]) {
         if (exit) assert.ok(ctrl.startExit(car, () => 40))
@@ -580,7 +582,7 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
           const pos = a.world(head), l = a.world(armL[0]), r = a.world(armR[0])
           const dx = r[0] - l[0], dz = r[2] - l[2], width = Math.hypot(dx, dz)
           headRoom = Math.min(headRoom, pos[1] - (l[1] + r[1]) / 2)
-          hipRatio = Math.min(hipRatio, (a.world(hips)[1] - 40) / asset.bounds.standHipYCells)
+          hipRatio = Math.min(hipRatio, (a.world(hips)[1] - 40) / (asset.bounds.standHipYCells * a.inst.variety.heightScale))
           armSwing = Math.max(armSwing, Math.hypot(wrist[0] - r[0], wrist[2] - r[2]))
           // Signed spacing in the chest frame also catches crossed feet.
           footSpacing = Math.min(footSpacing, (dx*(right[0] - left[0]) + dz*(right[2] - left[2])) / width)
