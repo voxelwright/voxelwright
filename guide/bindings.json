@@ -704,7 +704,7 @@
     "engine/page/mover.ts": "lines:bodies_last_steps|steppedSeconds",
     "engine/core/src/lib.rs": "lines:^bay::style[(]|GradeReplay|FineOwners|edit_records|owners[.](row|replay)|needed[.]contains|jobs[.]|planes[.]chunk_by|cy >= side - 2|group\\[0\\][.]1|replay[.](publish|fine)|if publish|committed_neighbour|edge[.]fine_stroke|defer_bay_fine|apply_fine|bay::road::|world_edit_walk_in|tell_world_edit|push_walk_in|^pub mod |^pub extern \"C\" fn|^pub enum Edit|^(Ball \\{|Runs\\(|Rows\\(|Fine\\()|out\\.push\\(match words|^const PHONE_(GROUND|NAV)_|release_coarse_scratch\\(|reclaim_edits_scratch\\(|^fn (trim_phone_nav_tiles|prune_phone_ground_edits|load_bay)\\(|reuse_packs\\(|\\.cache\\.(trim_to|keep_around)\\(",
     "engine/core/src/tree.rs": "lines:fine_leaf_table|block_table|blocks_out|fn encode_fine|^pub const (SIDE|CELLS|UNIFORM)|^pub type Kind",
-    "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =",
+    "engine/core/src/kinds.rs": "lines:^pub const [A-Z_]+: (u8|Kind) =|^pub const fn gives_way|^([A-Z][A-Z |]*|_) => [0-9]+[.][0-9]+,$",
     "engine/core/build.mjs": "lines:execFileSync\\('cargo'|out = join|^const cache =|includes\\('--no-cache'\\)",
     "engine/core/.cargo/config.toml": "file",
     "engine/page/edits.ts": "lines:walkInShell|^export function (ball|rows|stream|fineRows)",
@@ -718,7 +718,8 @@
     "engine/core/src/bodies/ground.rs": "lines:edit_roles|edited_box|push_walk_in|kept_pool|bits_pool|^pub fn set_keep_limit|^pub\\(super\\) fn sector_bits_limit|^const LATEST_CAP|let touches|touches[(]r|Edit::Boxes[(]boxes[)] => boxes|r[.][xyz][01] [<>]|lo.*contains.*shift|let hit = match|if hit|col_edits.get|self.boxes.*index|edited_box|bounds|empty|hi\\[|lo\\[|x0 <|y0 <|z0 <|fitted_faces_ignore_gaps",
     "engine/core/src/nav/heightfield.rs": "lines:TileBuffers|tile_region_slab_into\\(|column_edit_y\\(|^self\\.(centers|solid_rows)\\.resize|^y_hi = y_hi\\.min\\(",
     "engine/core/src/nav/tiles.rs": "lines:^pub const MAX_CACHED_TILES|return_buffers\\(|\\b(keep_around|trim_to|evict_tile)\\(|^self\\.(dirty_set|tiles)\\.remove\\(",
-    "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*="
+    "engine/core/src/bodies/ballast.rs": "lines:^(pub )?const |fn (fit|weigh|weight_at)\\(|mass_scale = |turn_scale\\[a\\] = |b\\.grad = |heaviest > HEAVIEST|inertia\\[a\\]\\[c\\] \\*=",
+    "engine/core/src/bodies/queries.rs": "lines:pub fn stops|pub fn yields|self[.]solid[(]x, y, z[)] && self[.]yields|return crate::bay::yields_single|gives_way[(]FUELS"
   },
   "guide/engine-looks.md": {
     "engine/page/looks.ts": "lines:^export (const (LOOK_THEME_IDS|LOOK_THEMES|MOTION_TILE_K)|function (getLookTheme|isLookThemeId|loadSavedLookTheme|saveLookTheme|prefersReducedMotion|isMotionBlurActive|isDofActive|isLookCompositeActive|packLookUniforms)|interface (LookThemeSpec|LookBuffers|DofSettings|GlowLookInput))",

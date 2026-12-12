@@ -8680,7 +8680,7 @@ pub(crate) fn nav_barrier_column(x: i32, z: i32, y_hi: i32) -> u8 {
         }
         // Every cell from knee to head, as the heightfield probes a region (#401): a thin rail or deck between the old
         // five sample heights is a barrier here too.
-        crate::nav::heightfield::probe_barrier_dense(|wy| kind_at(&c, x, wy, z, 1) != 0, y_hi)
+        crate::nav::heightfield::probe_barrier_dense(|wy| crate::nav::heightfield::walked(kind_at(&c, x, wy, z, 1)) != 0, y_hi)
     })
 }
 
@@ -8720,6 +8720,27 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
         return hit;
     }
     kind_single(x, y, z) != 0
+}
+
+/// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for
+/// what stops a body. The ground and the kerb, which every wheel touches every step, and the open air over them are
+/// answered from the column cache without building the column; only a cell in what stands on it asks what it is.
+#[inline]
+pub fn yields_single(x: i32, y: i32, z: i32) -> f32 {
+    if !near_broadway_tunnel(x, z) {
+        let epoch = PACK_GEN.get();
+        let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
+        let cached = SOLID_CACHE.with_borrow(|cache| {
+            let e = cache[idx];
+            (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
+        });
+        if let Some(e) = cached {
+            if y > e.air_above || y <= e.g || y < e.ceil {
+                return 0.0;
+            }
+        }
+    }
+    crate::kinds::gives_way(crate::kinds::material(kind_single(x, y, z)))
 }
 
 /// Fast single-column top solid cell + 1 at or below `y` within `depth` cells (#73), or `i32::MIN` if none.
@@ -10846,11 +10867,11 @@ pub(crate) fn extract_nav_spans(
                 let mut floor_flags = 0u8;
                 let mut air_run = 0u16;
                 let mut last_span = u16::MAX;
-                let k0 = kind_at(&c, wx, y_lo, wz, 1);
+                let k0 = crate::nav::heightfield::walked(kind_at(&c, wx, y_lo, wz, 1));
                 if k0 == 0 {
                     let mut py = y_lo - 1;
                     while py >= stop_down {
-                        let kp = kind_at(&c, wx, py, wz, 1);
+                        let kp = crate::nav::heightfield::walked(kind_at(&c, wx, py, wz, 1));
                         if kp != 0 {
                             let mat = material(kp);
                             if mat != WATER && py + 1 >= min_foot {
@@ -10882,7 +10903,7 @@ pub(crate) fn extract_nav_spans(
                     }
                 }
                 for y in y_lo..y_hi {
-                    let k = kind_at(&c, wx, y, wz, 1);
+                    let k = crate::nav::heightfield::walked(kind_at(&c, wx, y, wz, 1));
                     if k == 0 {
                         if has_floor {
                             air_run = air_run.saturating_add(1);
@@ -15937,6 +15958,40 @@ mod tests {
             for w in tr { b.extend(w.to_le_bytes()); }
         }
         b
+    }
+
+    /// Whether a cell gives way (`yields_single`, #1447) is what the cell is, whether the column cache is warm or cold:
+    /// the cache answers the ground and the air over it, and a street tree's or a palm's leaves must not be taken for
+    /// either. Read over a broadleaf, a feather palm and a fan palm, every cell from the ground to over the crowns.
+    #[test]
+    fn what_gives_way_is_what_the_cell_is_in_tree_columns() {
+        let g = 100i32;
+        let broadleaf = [162, 162, 190, 2 | (25 << 8) | TRUNK_SPECIES_KNOWN];
+        let feather = [280, 160, g + 140, 2 | (18 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN];
+        let fan = [160, 300, g + 160, 1 | (14 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN];
+        let bytes = palm_test_pack(&[broadleaf, feather, fan], 0);
+        for warm in [false, true] {
+            clear();
+            ROOM.with_borrow_mut(|b| *b = bytes.clone());
+            assert_eq!(load(), 1);
+            let (mut leaves, mut cells) = (0, 0);
+            for &(cx, cz) in &[(162, 162), (280, 160), (160, 300)] {
+                for z in (cz - 40..=cz + 40).step_by(3) {
+                    for x in (cx - 40..=cx + 40).step_by(3) {
+                        for y in g - 4..g + 200 {
+                            if warm {
+                                solid_single(x, y, z);
+                            }
+                            let want = crate::kinds::gives_way(crate::kinds::material(kind_single(x, y, z)));
+                            assert_eq!(yields_single(x, y, z), want, "({x}, {y}, {z}), cache {}", if warm { "warm" } else { "cold" });
+                            cells += 1;
+                            leaves += (want > 0.0) as usize;
+                        }
+                    }
+                }
+            }
+            assert!(leaves > 1000, "the crowns were read: {leaves} leaf cells of {cells}");
+        }
     }
 
     #[test]

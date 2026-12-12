@@ -304,6 +304,33 @@ mod tests {
         );
     }
 
+    /// Leaves give way (#1447), so the scan reads them as air: a hedge on the road leaves the road walkable under it
+    /// (it was taken for the floor, and the road under it for none), and a crown over it is no floor to stand on.
+    #[test]
+    fn a_hedge_is_waded_through_and_a_crown_is_no_floor() {
+        use crate::kinds::LEAVES;
+        let mut world = SyntheticWorld::new(Some(9), 0, 130);
+        // A hedge 1.2 m tall on the road at x=16..32, z=0..64; a crown 3 m deep 2.5 m over it at x=40..56.
+        world.fill([16, 10, 0], [32, 22, 64], kind(LEAVES, 0));
+        world.fill([40, 35, 0], [56, 65, 64], kind(LEAVES, 0));
+        let hf = extract_tile(&mut world, 0, 0, None);
+        for (cx, what) in [(6, "the hedge"), (12, "the crown")] {
+            let (s0, n) = hf.col_spans[col_index(cx, 8)];
+            let ys: Vec<i32> = hf.spans[s0 as usize..s0 as usize + n as usize].iter().map(|s| s.y).collect();
+            assert_eq!(ys, vec![10], "under {what} the road is the one floor: {ys:?}");
+        }
+        // And it is walked from the open road into the hedge and on through it (`MOVE_WALK` both ways).
+        for (from, to) in [(3, 4), (4, 5), (5, 6), (6, 7), (7, 8)] {
+            let (a, _) = hf.col_spans[col_index(from, 8)];
+            let (b, _) = hf.col_spans[col_index(to, 8)];
+            for (p, q) in [(a, b), (b, a)] {
+                let s = &hf.spans[p as usize];
+                let edges = &hf.edges[s.edge_start as usize..s.edge_start as usize + s.edge_count as usize];
+                assert!(edges.iter().any(|e| e.to_span == q && e.move_kind == MOVE_WALK), "a walk from column {from} to {to} and back, through the hedge");
+            }
+        }
+    }
+
     /// 2. Dirty-tile invalidation & incremental rebake after real crater blast in the live city;
     ///    assert single tile rebuild < 0.5 ms in `--release`!
     #[test]
