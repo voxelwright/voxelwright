@@ -226,7 +226,7 @@ const SHADOW_SEGMENTS = ${CATENARY_SEGMENTS}u;
   // never break into dashes or shimmer, while scaling peak optical density inversely with widening
   // so Cascade 1 stays soft and subtle instead of bloating into thick dark bars.
   let texelSize = c.axisUTexel.w;
-  let physHalf = max(bRad.w, 0.15) + 0.35;
+  let physHalf = max(abs(bRad.w), 0.15) + 0.35;
   let minCoreHalf = texelSize * 0.90;
   let aaPad = texelSize * 0.95;
   let coreHalf = max(physHalf, minCoreHalf);
@@ -321,7 +321,7 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   // with distance so parallel pairs stay delicate hairlines instead of merging into a heavy band.
   let safeD = max(dCenter, NEAR_Z);
   let pixelWorld = (2.0 * safeD * u.tanHalf) / max(u.viewport.y, 1.0);
-  let physHalfPx = bRad.w / max(pixelWorld, 1e-5);
+  let physHalfPx = abs(bRad.w) / max(pixelWorld, 1e-5);
   let distFade = 1.0 - smoothstep(u.fadeStart, u.maxDist, dist);
   let distThin = smoothstep(450.0, 2200.0, dist);
   let effMinHalfPx = mix(u.minHalfPx, u.minHalfPx * 0.62, distThin);
@@ -343,7 +343,8 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   var out: Out;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitter.x * clip.w, clip.y - u.jitter.y * clip.w, clip.z, clip.w);
-  out.prevClip = u.prevViewProj * vec4f(pCorner, 1.0);
+  // A line that moved since the last picture (its radius is told negative) has no place in it to keep from ("fs_vel").
+  out.prevClip = select(u.prevViewProj * vec4f(pCorner, 1.0), vec4f(0.0), bRad.w < 0.0);
   out.edgePx = side * drawHalfPx;
   out.coreHalfPx = coreHalfPx;
   out.coverage = coverage;
@@ -640,6 +641,9 @@ export async function createCatenaryWires(
 
   let spanAnchor: [number, number, number] = [0, 0, 0]
   let spanCount = 0
+  /** Where each span was when it was last told, in the world, to know which have moved: a torn line falling (#1450). */
+  const toldAt = new Float64Array(MAX_CATENARY_SPANS * 7)
+  let told = false, moving = false
   let uploads = 0
   let prepared = false
   let preparedWriteVel = false
@@ -790,6 +794,13 @@ export async function createCatenaryWires(
   }
 
   const prepare: CatenaryWires['prepare'] = (to, view, lighting, faced = null, temporal) => {
+    if (moving && !told) {
+      // None moved since the last picture: they keep their history again.
+      for (let i = 0; i < spanCount; i++) instData[i * INSTANCE_FLOATS + 7] = Math.abs(instData[i * INSTANCE_FLOATS + 7])
+      if (spanCount) device.queue.writeBuffer(instanceBuf, 0, instData.subarray(0, spanCount * INSTANCE_FLOATS))
+      moving = false
+    }
+    told = false
     if (spanCount <= 0) {
       prepared = false
       return false
@@ -857,9 +868,17 @@ export async function createCatenaryWires(
         instData[s + 4] = spans[s + 3] - ax0
         instData[s + 5] = spans[s + 4] - ay0
         instData[s + 6] = spans[s + 5] - az0
-        instData[s + 7] = spans[s + 7] // radiusCells
+        let gone = false
+        for (let k = 0; k < 7; k++) {
+          if (i < spanCount && Math.abs(toldAt[i * 7 + k] - spans[s + k]) > 0.02) gone = true
+          toldAt[i * 7 + k] = spans[s + k]
+        }
+        // Drawn as if it had stood still, a falling line was dashes: each pixel it came to kept some of the sky there.
+        instData[s + 7] = gone ? -spans[s + 7] : spans[s + 7] // radiusCells
+        if (gone) moving = true
       }
       spanCount = n
+      told = true
       if (n > 0) {
         device.queue.writeBuffer(instanceBuf, 0, instData.subarray(0, n * INSTANCE_FLOATS))
         uploads++
