@@ -1,0 +1,359 @@
+// Verification tests for authentic SF road-surface markings (#1418):
+//   - Strict MARK style bit-packing, payload preservation in underDecks, and non-splitting of glyphs/covers/bars/patches
+//   - Controlled synthetic corridors (red vs non-red transit, future vs active, taxi vs bus-only, bidirectional vs
+//     one-way transit, Class II bike lanes & crossings, measured kerb fitting, crosswalk exclusion, PCI-driven repairs,
+//     driver stencil order, perpendicular driveway rejection)
+//   - Actual SF street graph verification (Mission St 16th-18th & 17th St Hoff-Capp in square 550.7_4179.5)
+//
+//   node engine/sf/road-marks-test.mjs
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import {
+  COVER,
+  STENCIL,
+  STYLE,
+  ceilingOf,
+  marksBytes,
+  marksIn,
+  marksOf,
+  marksSummary,
+  packStyle,
+  payloadOf,
+  said,
+  underDecks,
+} from './marks.mjs'
+import {
+  DEFAULT_ROAD_SURFACE_URL,
+  NON_SPLIT_KINDS,
+  REPAIR_MAX_HALF_WIDTH,
+  computeLaneLayout,
+  corridorMarksOf,
+  loadRoadSurfaceData,
+  obbIntersects,
+  validateCorridorMarks,
+} from './road-surface.mjs'
+
+/** Build a controlled orthogonal 4-way synthetic intersection graph (NS main street + EW cross street, 4 crosswalks, kerbs). */
+function syntheticIntersectionGraph({
+  nsName = 'Mission Street',
+  ewName = '17th Street',
+  nsCnnN = '9001',
+  nsCnnS = '9002',
+  ewCnnW = '8001',
+  ewCnnE = '8002',
+  nsKerbW = 62,
+  nsKerbE = 96,
+  ewKerbN = 56,
+  ewKerbS = 78,
+  blockLen = 1000,
+  crossOffset = 95,
+  includeDriveway = false,
+} = {}) {
+  // Center junction node 10 at (0, 0). Crosswalk nodes at ±crossOffset. Far nodes at ±(crossOffset + blockLen).
+  const far = crossOffset + blockLen
+  const roads = [
+    // NS north block (southbound + northbound)
+    { id: '1/1/2', nodes: [1, 2], line: [[0, -far], [0, -crossOffset]], lanes: 2, lanesInferred: false, cnn: nsCnnN, name: nsName, highway: 'primary' },
+    { id: '1/2/1', nodes: [2, 1], line: [[0, -crossOffset], [0, -far]], lanes: 1, lanesInferred: false, cnn: nsCnnN, name: nsName, highway: 'primary' },
+    // NS north box edge
+    { id: '1/2/10', nodes: [2, 10], line: [[0, -crossOffset], [0, 0]], lanes: 2, lanesInferred: false, cnn: nsCnnN, name: nsName, highway: 'primary' },
+    { id: '1/10/2', nodes: [10, 2], line: [[0, 0], [0, -crossOffset]], lanes: 1, lanesInferred: false, cnn: nsCnnN, name: nsName, highway: 'primary' },
+    // NS south box edge
+    { id: '2/10/3', nodes: [10, 3], line: [[0, 0], [0, crossOffset]], lanes: 2, lanesInferred: false, cnn: nsCnnS, name: nsName, highway: 'primary' },
+    { id: '2/3/10', nodes: [3, 10], line: [[0, crossOffset], [0, 0]], lanes: 1, lanesInferred: false, cnn: nsCnnS, name: nsName, highway: 'primary' },
+    // NS south block
+    { id: '2/3/4', nodes: [3, 4], line: [[0, crossOffset], [0, far]], lanes: 2, lanesInferred: false, cnn: nsCnnS, name: nsName, highway: 'primary' },
+    { id: '2/4/3', nodes: [4, 3], line: [[0, far], [0, crossOffset]], lanes: 1, lanesInferred: false, cnn: nsCnnS, name: nsName, highway: 'primary' },
+    // EW west block
+    { id: '3/5/6', nodes: [5, 6], line: [[-far, 0], [-crossOffset, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnW, name: ewName, highway: 'secondary' },
+    { id: '3/6/5', nodes: [6, 5], line: [[-crossOffset, 0], [-far, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnW, name: ewName, highway: 'secondary' },
+    // EW west box edge
+    { id: '3/6/10', nodes: [6, 10], line: [[-crossOffset, 0], [0, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnW, name: ewName, highway: 'secondary' },
+    { id: '3/10/6', nodes: [10, 6], line: [[0, 0], [-crossOffset, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnW, name: ewName, highway: 'secondary' },
+    // EW east box edge
+    { id: '4/10/7', nodes: [10, 7], line: [[0, 0], [crossOffset, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnE, name: ewName, highway: 'secondary' },
+    { id: '4/7/10', nodes: [7, 10], line: [[crossOffset, 0], [0, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnE, name: ewName, highway: 'secondary' },
+    // EW east block
+    { id: '4/7/8', nodes: [7, 8], line: [[crossOffset, 0], [far, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnE, name: ewName, highway: 'secondary' },
+    { id: '4/8/7', nodes: [8, 7], line: [[far, 0], [crossOffset, 0]], lanes: 1, lanesInferred: false, cnn: ewCnnE, name: ewName, highway: 'secondary' },
+  ]
+  if (includeDriveway) {
+    roads.push(
+      { id: '99/7/99', nodes: [7, 99], line: [[crossOffset + 250, 0], [crossOffset + 250, -90]], lanes: 1, lanesInferred: true, cnn: ewCnnE, name: '17TH ST', highway: 'service' },
+    )
+  }
+  const crossings = [
+    { id: 'cN/20/2', nodes: [20, 2], line: [[-nsKerbW, -crossOffset], [0, -crossOffset]], markings: 'zebra' },
+    { id: 'cN/2/21', nodes: [2, 21], line: [[0, -crossOffset], [nsKerbE, -crossOffset]], markings: 'zebra' },
+    { id: 'cS/22/3', nodes: [22, 3], line: [[-nsKerbW, crossOffset], [0, crossOffset]], markings: 'zebra' },
+    { id: 'cS/3/23', nodes: [3, 23], line: [[0, crossOffset], [nsKerbE, crossOffset]], markings: 'zebra' },
+    { id: 'cW/24/6', nodes: [24, 6], line: [[-crossOffset, -ewKerbN], [-crossOffset, 0]], markings: 'zebra' },
+    { id: 'cW/6/25', nodes: [6, 25], line: [[-crossOffset, 0], [-crossOffset, ewKerbS]], markings: 'zebra' },
+    { id: 'cE/26/7', nodes: [26, 7], line: [[crossOffset, -ewKerbN], [crossOffset, 0]], markings: 'zebra' },
+    { id: 'cE/7/27', nodes: [7, 27], line: [[crossOffset, 0], [crossOffset, ewKerbS]], markings: 'zebra' },
+  ]
+  const kerbs = [
+    { id: 'kNW', line: [[-nsKerbW, -far], [-nsKerbW, -crossOffset]] },
+    { id: 'kNE', line: [[nsKerbE, -far], [nsKerbE, -crossOffset]] },
+    { id: 'kSW', line: [[-nsKerbW, crossOffset], [-nsKerbW, far]] },
+    { id: 'kSE', line: [[nsKerbE, crossOffset], [nsKerbE, far]] },
+    { id: 'kWN', line: [[-far, -ewKerbN], [-crossOffset, -ewKerbN]] },
+    { id: 'kWS', line: [[-far, ewKerbS], [-crossOffset, ewKerbS]] },
+    { id: 'kEN', line: [[crossOffset, -ewKerbN], [far, -ewKerbN]] },
+    { id: 'kES', line: [[crossOffset, ewKerbS], [far, ewKerbS]] },
+  ]
+  return { version: 1, square: '550.7_4179.5', roads, crossings, kerbs, tracks: [] }
+}
+
+test('MARK style bit-packing, Int32Array round-trip, and marksSummary counts', () => {
+  for (const kind of Object.values(STYLE)) {
+    for (const payload of [0, 1, 7, 49, 100, 128, 255]) {
+      for (const ceiling of [0, 1, 401, 65535]) {
+        const s = packStyle(kind, { ceiling, payload })
+        assert.equal(s & 15, kind)
+        assert.equal(payloadOf(s), payload)
+        assert.equal(ceilingOf(s), ceiling ? ceiling - 1 : null)
+      }
+    }
+  }
+  const segs = [
+    [0, 0, 100, 0, packStyle(STYLE.redTransit)],
+    [0, 0, 100, 0, packStyle(STYLE.greenBike)],
+    [0, 0, 100, 0, packStyle(STYLE.bikeCrossing)],
+    [0, 0, 40, 0, packStyle(STYLE.stopBar)],
+    [0, 0, 24, 0, packStyle(STYLE.stencil, { payload: STENCIL.bus })],
+    [0, 0, 18, 0, packStyle(STYLE.stencil, { payload: STENCIL.bike })],
+    [0, 0, 100, 0, packStyle(STYLE.asphaltLane, { payload: 49 })],
+    [0, 0, 30, 0, packStyle(STYLE.repairPatch, { payload: 12 })],
+    [0, 0, 7, 0, packStyle(STYLE.ironCover, { payload: COVER.manhole })],
+    [0, 0, 10, 0, packStyle(STYLE.ironCover, { payload: COVER.drain })],
+  ]
+  const raw = { covers: [[0, 0, 1000, 1000]], segs }
+  const bytes = marksBytes(raw)
+  assert.deepEqual(marksSummary(bytes), marksSummary(raw))
+  const sum = marksSummary(bytes)
+  assert.equal(sum.segments, 10)
+  assert.equal(sum.byKind.redTransit, 1)
+  assert.equal(sum.byKind.stencil, 2)
+  assert.equal(sum.stencils.bus, 1)
+  assert.equal(sum.stencils.bike, 1)
+  assert.equal(sum.covers.manhole, 1)
+  assert.equal(sum.covers.drain, 1)
+  assert.deepEqual(sum.pci, { count: 1, min: 49, max: 49 })
+  assert.match(said(bytes), /"redTransit":1/)
+})
+
+test('underDecks preserves upper payload byte and never splits glyphs, covers, crossings, stopBars, or patches', () => {
+  const deckTop = (x) => (x >= 100 && x <= 320 ? 250 : null)
+  const segs = [
+    // Continuous strip with payload (asphaltLane PCI=49): MAY split across deck boundary, MUST preserve payload 49!
+    [0, 0, 450, 0, packStyle(STYLE.asphaltLane, { payload: 49 })],
+    // Atomic kinds longer than DECK_STEP=90 straddling deck boundary: MUST NOT split, MUST preserve payload & set ceiling!
+    [80, 0, 240, 0, packStyle(STYLE.bikeCrossing, { payload: 0 })],
+    [80, 10, 240, 10, packStyle(STYLE.stopBar, { payload: 0 })],
+    [80, 20, 240, 20, packStyle(STYLE.stencil, { payload: STENCIL.taxi })],
+    [80, 30, 240, 30, packStyle(STYLE.repairPatch, { payload: 18 })],
+    [80, 40, 240, 40, packStyle(STYLE.ironCover, { payload: COVER.drain })],
+    // High-bit payload test (200) to guarantee signed bit 31 is preserved!
+    [120, 50, 160, 50, packStyle(STYLE.stencil, { payload: 200 })],
+  ]
+  const out = underDecks({ covers: [], segs }, deckTop).segs
+
+  // asphaltLane split into 3 pieces (before, under, after), all keeping payload=49
+  const asphalt = out.filter((s) => (s[4] & 15) === STYLE.asphaltLane)
+  assert.equal(asphalt.length, 3)
+  for (const s of asphalt) assert.equal(payloadOf(s[4]), 49)
+  assert.equal(ceilingOf(asphalt[0][4]), null)
+  assert.equal(ceilingOf(asphalt[1][4]), 250)
+  assert.equal(ceilingOf(asphalt[2][4]), null)
+
+  // Atomic kinds stay single unsplit segments with exact payload and ceiling=250
+  for (const [kind, expectedPayload] of [
+    [STYLE.bikeCrossing, 0],
+    [STYLE.stopBar, 0],
+    [STYLE.repairPatch, 18],
+    [STYLE.ironCover, COVER.drain],
+  ]) {
+    assert.ok(NON_SPLIT_KINDS.has(kind))
+    const matches = out.filter((s) => (s[4] & 15) === kind)
+    assert.equal(matches.length, 1, `kind ${kind} must never be split`)
+    assert.equal(payloadOf(matches[0][4]), expectedPayload, `kind ${kind} payload preserved`)
+    assert.equal(ceilingOf(matches[0][4]), 250, `kind ${kind} ceiling applied`)
+  }
+  const stencils = out.filter((s) => (s[4] & 15) === STYLE.stencil)
+  assert.equal(stencils.length, 2)
+  assert.equal(payloadOf(stencils[0][4]), STENCIL.taxi)
+  assert.equal(ceilingOf(stencils[0][4]), 250)
+  assert.equal(payloadOf(stencils[1][4]), 200)
+  assert.equal(ceilingOf(stencils[1][4]), 250)
+})
+
+test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus-only, bike crossings, kerbs & PCI', () => {
+  const g = syntheticIntersectionGraph({ includeDriveway: true })
+
+  // 1. Red active SB transit (with taxi) + NB general + Class II EW bikeway + PCI contrast (28 vs 85).
+  const surfaceActive = {
+    blocks: {
+      '9001': { cnn: '9001', streetName: 'Mission Street', from: 'A', to: 'B', axis: 'NS', pci: 28, lanes: { S: 2, N: 1 }, transit: { dirs: ['S'], red: true, taxi: true, active: true }, bike: null },
+      '9002': { cnn: '9002', streetName: 'Mission Street', from: 'B', to: 'C', axis: 'NS', pci: 55, lanes: { S: 2, N: 1 }, transit: { dirs: ['S'], red: true, taxi: false, active: true }, bike: null },
+      '8001': { cnn: '8001', streetName: '17th Street', from: 'W', to: 'B', axis: 'EW', pci: 85, lanes: { E: 1, W: 1 }, transit: null, bike: { facility: 'CLASS II', dirs: ['E', 'W'] } },
+      '8002': { cnn: '8002', streetName: '17th Street', from: 'B', to: 'E', axis: 'EW', pci: 76, lanes: { E: 1, W: 1 }, transit: null, bike: { facility: 'CLASS II', dirs: ['E', 'W'] } },
+    },
+    intersections: [
+      { name: 'Mission & 17th', node: 10, bikeStreet: '17th Street', crossStreet: 'Mission Street', bikeCnns: ['8001', '8002'], bikeDirs: ['E', 'W'] },
+    ],
+  }
+  const r1 = corridorMarksOf([g], { surfaceData: surfaceActive })
+  assert.deepEqual(validateCorridorMarks(r1.segs, [g]), [])
+  assert.deepEqual(r1.report.warnings, [])
+  const s1 = marksSummary({ covers: [[0, 0, 0, 0]], segs: r1.segs })
+
+  // Red transit present ONLY southbound (all redTransit segments have z1 > z0)
+  const redSegs = r1.segs.filter((s) => (s[4] & 15) === STYLE.redTransit)
+  assert.ok(redSegs.length >= 2)
+  for (const [x0, z0, x1, z1] of redSegs) assert.ok(z1 > z0, 'red transit only on southbound')
+
+  // Verify BUS -> TAXI -> ONLY near-to-far order on 9001 (north block, z < 0)
+  const northStencils = r1.segs.filter((s) => (s[4] & 15) === STYLE.stencil && s[1] < -100 && s[3] < -100)
+  const busZ = northStencils.filter((s) => payloadOf(s[4]) === STENCIL.bus).map((s) => s[1])
+  const taxiZ = northStencils.filter((s) => payloadOf(s[4]) === STENCIL.taxi).map((s) => s[1])
+  const onlyZ = northStencils.filter((s) => payloadOf(s[4]) === STENCIL.only).map((s) => s[1])
+  assert.equal(busZ.length, taxiZ.length)
+  assert.equal(busZ.length, onlyZ.length)
+  assert.ok(busZ.length >= 1)
+  for (let i = 0; i < busZ.length; i++) {
+    assert.ok(busZ[i] < taxiZ[i] && taxiZ[i] < onlyZ[i], `BUS (${busZ[i]}) < TAXI (${taxiZ[i]}) < ONLY (${onlyZ[i]}) along SB travel`)
+  }
+  // On 9002 (taxi: false, z > 100), BUS & ONLY appear with ZERO TAXI!
+  const southStencils = r1.segs.filter((s) => (s[4] & 15) === STYLE.stencil && s[1] > 100 && s[3] > 100)
+  assert.ok(southStencils.some((s) => payloadOf(s[4]) === STENCIL.bus))
+  assert.ok(southStencils.some((s) => payloadOf(s[4]) === STENCIL.only))
+  assert.equal(southStencils.filter((s) => payloadOf(s[4]) === STENCIL.taxi).length, 0)
+
+  // Both bike crossings across intersection + bike stencils + perpendicular driveway rejected!
+  assert.equal(s1.byKind.bikeCrossing, 2)
+  assert.ok(s1.stencils.bike >= 4)
+  assert.ok(!r1.handledRoadIds.has('99/7/99'), 'perpendicular ALL-CAPS driveway must be rejected')
+
+  // PCI-directed repairs: low-PCI block (9001, PCI 28) has more patches than high-PCI block (8001, PCI 85 -> 0 patches)
+  const northPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch && s[1] < -100)
+  const westPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch && s[0] < -100)
+  assert.ok(northPatches.length > westPatches.length, `PCI 28 (${northPatches.length}) > PCI 85 (${westPatches.length})`)
+  assert.equal(westPatches.length, 0)
+  for (const p of r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch)) {
+    const hw = payloadOf(p[4])
+    assert.ok(hw >= 1 && hw <= REPAIR_MAX_HALF_WIDTH)
+  }
+
+  // 2. Non-red transit route (red: false, active: true) MUST skip kind 8 red strip while keeping stencils!
+  const surfaceNonRed = {
+    blocks: {
+      '9001': { cnn: '9001', streetName: 'Mission Street', from: 'A', to: 'B', axis: 'NS', pci: 70, lanes: { S: 2, N: 1 }, transit: { dirs: ['S'], red: false, taxi: true, active: true }, bike: null },
+    },
+    intersections: [],
+  }
+  const rNonRed = corridorMarksOf([g], { surfaceData: surfaceNonRed })
+  assert.deepEqual(validateCorridorMarks(rNonRed.segs, [g]), [])
+  assert.equal(rNonRed.segs.filter((s) => (s[4] & 15) === STYLE.redTransit).length, 0, 'skip red on nonred routes')
+  assert.ok(rNonRed.segs.some((s) => (s[4] & 15) === STYLE.stencil && payloadOf(s[4]) === STENCIL.bus), 'nonred transit still emits BUS stencil')
+
+  // 3. Future corridor (active: false) MUST skip both red strip and transit stencils!
+  const surfaceFuture = {
+    blocks: {
+      '9001': { cnn: '9001', streetName: 'Mission Street', from: 'A', to: 'B', axis: 'NS', pci: 70, lanes: { S: 2, N: 1 }, transit: { dirs: ['S'], red: true, taxi: true, active: false }, bike: null },
+    },
+    intersections: [],
+  }
+  const rFuture = corridorMarksOf([g], { surfaceData: surfaceFuture })
+  assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.redTransit).length, 0)
+  assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.stencil && payloadOf(s[4]) === STENCIL.bus).length, 0)
+
+  // 4. Measured kerb width fitting: narrow kerb pulls red transit strip inward so outer edge stays inside kerb!
+  const narrow = computeLaneLayout(surfaceActive.blocks['9001'], 'S', 58)
+  assert.ok(narrow.fitsKerb && narrow.outerTravelEdge <= 56)
+  const wide = computeLaneLayout(surfaceActive.blocks['9001'], 'S', 90)
+  assert.ok(wide.fitsKerb && wide.transitCenter === 49 && wide.dashOff === 33)
+})
+
+test('exact 2D SAT crosswalk test distinguishes perpendicular clear ends from real overlaps', () => {
+  // Perpendicular segment ending 18 cells before a crosswalk of half-width 15 -> CLEAR!
+  assert.equal(obbIntersects(18, 0, 120, 0, 8.5, 0, -80, 0, 80, 15), false)
+  // Perpendicular segment ending 14 cells from crosswalk -> OVERLAPS!
+  assert.equal(obbIntersects(14, 0, 120, 0, 8.5, 0, -80, 0, 80, 15), true)
+  // Parallel segment at y=25 with halfW=8.5 vs crosswalk at y=0 with halfW=15 -> 25 > 23.5 -> CLEAR!
+  assert.equal(obbIntersects(-50, 25, 50, 25, 8.5, -50, 0, 50, 0, 15), false)
+  // Parallel segment at y=20 with halfW=8.5 -> 20 < 23.5 -> OVERLAPS!
+  assert.equal(obbIntersects(-50, 20, 50, 20, 8.5, -50, 0, 50, 0, 15), true)
+})
+
+const SF_GRAPH_DIR = join(homedir(), '.village', 'engine', 'bay', 'sf-450-city', 'packs', 'graph')
+const MISSION_SQ = join(SF_GRAPH_DIR, '550.7_4179.5.json')
+
+test('actual SF street graph: Mission St (16th-18th) & 17th St (Hoff-Capp) verified corridor & marksIn default', (t) => {
+  if (!existsSync(MISSION_SQ)) {
+    t.skip(`SF city graph not present at ${MISSION_SQ}`)
+    return
+  }
+  const graph = JSON.parse(readFileSync(MISSION_SQ, 'utf8'))
+  const surfaceData = loadRoadSurfaceData(DEFAULT_ROAD_SURFACE_URL)
+  const cor = corridorMarksOf([graph], { surfaceData })
+
+  assert.deepEqual(validateCorridorMarks(cor.segs, [graph]), [], 'zero geometry or crosswalk violations')
+  assert.deepEqual(cor.report.warnings, [], 'zero corridor layout warnings')
+
+  // Verify all 6 blocks present and kerb-fitted
+  assert.deepEqual(Object.keys(cor.report.blocks).sort(), ['796000', '797000', '9116000', '9117000', '9118000', '9119000'])
+  for (const br of Object.values(cor.report.blocks)) {
+    for (const dirInfo of Object.values(br.dirs)) {
+      assert.equal(dirInfo.fitsKerb, true, `${br.cnn} must fit measured kerbs`)
+      assert.ok(dirInfo.kerbWidth !== null && dirInfo.kerbWidth >= 120 && dirInfo.kerbWidth <= 170)
+    }
+  }
+
+  // Mission St: Southbound has red transit, Northbound does NOT
+  for (const cnn of ['9116000', '9117000', '9118000', '9119000']) {
+    assert.equal(cor.report.blocks[cnn].dirs.S.hasRedTransit, true)
+    assert.equal(cor.report.blocks[cnn].dirs.N.hasRedTransit, false)
+  }
+
+  // Mission & 17th intersection: both Eastbound and Westbound dashed green bike crossings
+  assert.equal(cor.report.intersections.length, 1)
+  const ix = cor.report.intersections[0]
+  assert.equal(ix.name, 'Mission Street & 17th Street')
+  assert.deepEqual(ix.center, [511273, 702729])
+  assert.deepEqual(ix.bikeCrossings.map((c) => c.dir).sort(), ['E', 'W'])
+
+  const corSum = marksSummary({ covers: [[0, 0, 0, 0]], segs: cor.segs })
+  assert.ok(corSum.byKind.redTransit >= 8)
+  assert.ok(corSum.byKind.greenBike >= 8)
+  assert.equal(corSum.byKind.bikeCrossing, 2)
+  assert.equal(corSum.byKind.stopBar, 7)
+  assert.ok(corSum.stencils.bus >= 6 && corSum.stencils.taxi >= 6 && corSum.stencils.only >= 6)
+  assert.ok(corSum.stencils.bike >= 6)
+  assert.ok(corSum.stencils.arrowStraight >= 6 && corSum.stencils.arrowRight >= 2)
+  assert.ok(corSum.covers.manhole >= 6 && corSum.covers.drain >= 6)
+  assert.ok(corSum.byKind.repairPatch >= 5)
+  assert.deepEqual(corSum.pci, { count: corSum.byKind.asphaltLane, min: 31, max: 84 })
+
+  // Test default marksIn() signature used by sf/build.mjs & serve.mjs on a temp directory with 550.7_4179.5.json
+  const tmp = join(tmpdir(), `vw-marks-1418-${process.pid}`)
+  rmSync(tmp, { recursive: true, force: true })
+  mkdirSync(tmp, { recursive: true })
+  try {
+    symlinkSync(MISSION_SQ, join(tmp, '550.7_4179.5.json'))
+    const made = marksIn(tmp)
+    const bytes = marksBytes(made)
+    const sum = marksSummary(bytes)
+    assert.equal(sum.squares, 1)
+    assert.equal(sum.byKind.redTransit, corSum.byKind.redTransit)
+    assert.equal(sum.byKind.bikeCrossing, 2)
+    assert.equal(sum.byKind.stencil, corSum.byKind.stencil)
+    assert.equal(sum.byKind.ironCover, corSum.byKind.ironCover)
+    assert.deepEqual(sum, marksSummary(made))
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
