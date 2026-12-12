@@ -7,6 +7,7 @@
 import type { World } from './world.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
+import { ROAD_SURFACE } from './road-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
@@ -42,6 +43,33 @@ fn unpackFace(idx: u32) -> vec3f {
     case 6u: { return vec3f(0.0, 0.0, -1.0); }
     default: { return vec3f(0.0); }
   }
+}
+// Shared by shading, the normal prepass and wet reflections. Panes retain
+// exclusive use of the third floating-point channel when present.
+fn refinedRoad(packed: u32, metaValue: f32) -> bool {
+  return (packed & 0x010f000fu) == 6u && metaValue > 0.0;
+}
+// The primary surface is continuous but secondary rays traverse full cells.
+// Start above the containing block (including a partially filled cap). A
+// constant vertical lift keeps the ray origin continuous across cell edges.
+// Leave cuts, glass, non-roads and the actual puddle coordinates alone.
+fn roadRayPoint(p: vec3f, packed: u32, metaValue: f32, unit: f32) -> vec3f {
+  return p + vec3f(0.0, select(0.0, 1.25 * unit, refinedRoad(packed, metaValue)), 0.0);
+}
+// Both sun map samplers already lift the receiver by 0.6 texels along
+// the normal. Budget that into the clearance over a refined road so a
+// low curb still casts a shadow. Only L0 road hits carry a slope.
+fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit: f32) -> vec3f {
+  let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
+  return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
+}
+fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+  if (refinedRoad(packed, metaValue)) {
+    let code = u32(metaValue) - 1u;
+    let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
+    return normalize(vec3f(-grade.x, 1.0, -grade.y));
+  }
+  return unpackFace((packed >> 20u) & 7u);
 }
 fn packVis0W(kind: u32, level: u32, faceIdx: u32, hitValid: bool, hasPane: bool, paneLevel: u32) -> u32 {
   return (kind & 0xffffu)
@@ -128,6 +156,7 @@ export const treeCommonWgsl = (world: World) => {
   const blockRoofs = roofs + grid[0] * grid[2]
   return /* wgsl */ `
 const GRID = vec3u(${grid[0]}u, ${grid[1]}u, ${grid[2]}u);
+const ROAD_UNIT = ${1 << (world.options.fine ?? 0)}.0;
 const SLOTS = ${slots}u;
 const STRIDE = ${world.stride}u;
 const ROOFS = ${roofs}u;
@@ -1069,6 +1098,21 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
 }
 
+${world.options.surveyedWalls ? ROAD_SURFACE + `
+fn roadKind(cell: vec3i) -> u32 {
+  return kindExactAt(cell - g.level[0].cells, 0u);
+}
+` : ''}
+fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32) {
+  var hit = vec2f(t, 0.0);
+  ${world.options.surveyedWalls ? `if (level == 0u && (kind & 15u) == 6u && t < 480.0 * ROAD_UNIT) {
+    hit = roadHit(rd, t, cell, face, kind);
+  }` : ''}
+  let side = select(face, 3u, hit.y > 0.0);
+  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u)));
+  textureStore(vis1Out, dest, vec4f(hit.x, -1.0, hit.y, visWVal(hit.x, rd)));
+}
+
 fn visRay(px: vec2u) -> vec3f {
   let at = vec2f(px) + vec2f(0.5) + tp.jitter.xy;
   let uv = (at / g.res) * 2.0 - 1.0;
@@ -1171,8 +1215,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     }
   }
   let face = packFace(hit.n);
-  textureStore(vis0Out, storeCoord, vec4u(bitcast<vec3u>(hit.cell), packVis0W(hit.kind, hit.level, face, true, false, 0u)));
-  textureStore(vis1Out, storeCoord, vec4f(hit.t, -1.0, 0.0, visWVal(hit.t, rd)));
+  storeOpaque(storeCoord, rd, hit.cell, hit.level, hit.kind, face, hit.t);
 }
 
 @compute @workgroup_size(8, 8)
@@ -1322,8 +1365,7 @@ fn cs_vis_flat(
                       let hitKind = kindExactAt(localCell, l00);
                       if (hitKind != 0u && (hitKind & 64u) == 0u && !(MIRRORS && (hitKind & 15u) == 11u && l00 <= 1u) && !solidAt(frontCell, l00)) {
                         work = 1u;
-                        textureStore(vis0Out, vec2i(px), vec4u(bitcast<vec3u>(localCell + lv.cells), packVis0W(hitKind, l00, f00, true, false, 0u)));
-                        textureStore(vis1Out, vec2i(px), vec4f(tPlane, -1.0, 0.0, visWVal(tPlane, rd)));
+                        storeOpaque(vec2i(px), rd, localCell + lv.cells, l00, hitKind, f00, tPlane);
                         resolved = true;
                       }
                     }
@@ -1536,7 +1578,7 @@ struct HalfGbufOut {
   let kind = v0.w & 0xffffu;
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
-  var n = unpackFace((v0.w >> 20u) & 7u);
+  var n = surfaceNormal(v0.w, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   if (abs(n.y) < 0.5) {
     if (stuff == 1u || stuff == 3u || stuff == 4u || stuff == 6u) {
@@ -2702,7 +2744,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
-      let skyVis = select(1.0, rainSkyVisibility(p, level), checkRainSky);
+      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level), checkRainSky);
       if (skyVis > 0.05) {
         let localWet = g.weather.y * skyVis;
         let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32;
@@ -2819,7 +2861,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let stuff = select(rawStuff, 7u, seawallWater);
   let scale = g.level[level].scale;
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
-  var n = unpackFace(faceIdx);
+  var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
   let polished = (packed & 128u) != 0u;
   let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
@@ -2838,7 +2880,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let wp = evalWetPuddle(p, n, stuff, level, wide);
+    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, level, wide);
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
       effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
@@ -2867,12 +2909,13 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
   let styleWater = shadeExtra.skyReflect.y > 0.001;
   let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && styleWater);
-  let hitR = reflTrace(p + n * (0.06 / scale), safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
+  let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+  let hitR = reflTrace(startR, safe, 0.0, level, stepCap, v1.x * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
   var seen = skySeen;
   var outReflT = 60000.0;
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
-    let reflCol = air(reflLitHit(p, safe, hitR, rp.state.z * 2u), safe, hitR.t);
+    let reflCol = air(reflLitHit(startR, safe, hitR, rp.state.z * 2u), safe, hitR.t);
     if (isWater) {
       let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
       let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);

@@ -387,7 +387,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     releaseBuffer(piece.born.faces.buffer)
   }
   const hireMover = (): Worker => {
-    const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }))
+    const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
     w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient } })
     if (getPodiumActive()) w.postMessage({ podium: true })
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
@@ -1171,7 +1171,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   const hireShadow = (): Worker => {
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
-    const w = share(new Worker(new URL(`../mover.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }))
+    const w = share(new Worker(new URL(`../mover.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), true)
     w.postMessage({ budget: mainBudget })
     if (recoreUrl) w.postMessage(recoreModule ? { core: recoreUrl, module: recoreModule } : { core: recoreUrl })
     w.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)

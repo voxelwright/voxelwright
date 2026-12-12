@@ -1400,7 +1400,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
 
 // Single-site primary surface shading: evaluates paint, slope/diagonal normals, compute GTAO or legacy openness,
 // shadows, GGX Metallic/Roughness PBR, night windows/landmarks, and local lights (with LOCAL_OCCLUDE / 3D clustering).
-fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
+fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let rawStuff = hit.kind & 15u;
   let p = ro + rd * hit.t;
   let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
@@ -1455,7 +1455,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }` : ''}
   }
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && ground && faced && hit.level <= 1u && (hit.kind & 64u) == 0u && !refinedRoad(v0Center.w, roadMeta)) {
     let c = hit.cell - lvh.cells;
     let up = vec3i(0, 1, 0);
     var step = false;
@@ -1537,6 +1537,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  // The old colour varied by whole block and re-seeded whenever the road
+  // climbed a cell. Keep the material tint and get wear from continuous XZ.
+  ${world.options.surveyedWalls ? `if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
+    let tint = (paintKind >> 8u) & 255u;
+    albedo = select(m.colour, looks.palette[tint].rgb, tint != 0u);
+  }` : ''}
   // Style C (#1159, #1288): distant hillside terrain is shaded by broad world-space macro folds instead of coarse voxel
   // faces, their 16.7 m albedo patches (warmA) and their sun-map self-shadow speckle (W-01, C-03). Two bands, combined
   // by max: by day from 3.2 km (Angel Island at ~6 km, unchanged), and at every hour from ${STYLE_C_HILL.midFrom / 10} m to
@@ -1620,14 +1626,18 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
-  if ((stuff == 6u || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
+  if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let bare = albedo;
     let railsOnly = stuff == 7u;
-    albedo = marked(albedo, ro, rd, hit.t, railsOnly);
+    let markings = marked(albedo, ro, rd, hit.t, railsOnly);
+    albedo = markings.rgb;
     if (!railsOnly) {
       // Paint is the share of the pixel the mark brightened; beads flooded by rain return less.
       let paint = clamp(dot(albedo - bare, vec3f(0.2126, 0.7152, 0.0722)) * 6.0, 0.0, 1.0);
       retro = RETRO_PAINT * paint * (1.0 - 0.6 * g.weather.y);
+      // The inset lenses stand above the water film and return headlights
+      // like sign sheeting. Without an aligned light they stay dark.
+      retro = max(retro, markings.a);
     }
   }
   }` : ''}
@@ -1642,7 +1652,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   var asphRough = -1.0;
   ${world.options.surveyedWalls ? `if (!FAST_SHADE && stuff == 6u && !bwSmooth && n.y > 0.5) {
     let asphScale = f32(1u << hit.level);
-    let asph = asphaltLook(hit.cell * i32(1u << hit.level), qc * asphScale, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
+    let surfaceQ = (p - lvh.boxMin) - vec3f(hit.cell - lvh.cells) * asphScale;
+    let asph = asphaltLook(hit.cell * i32(1u << hit.level), surfaceQ, n, 1.0 / (max(hit.t, 1.0) * g.pixel), g.weather.y, albedo, m.rough);
     albedo = asph.albedo;
     n = asph.n;
     asphRough = asph.rough;
@@ -1658,12 +1669,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
     if (g.sunMaps != 0u) {
-      if (FAST_SHADE) { sunny = sunlit(at, geomN, hit.level); }
-      else { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN, f32(hit.cell.y + 1) + g.sea, ROAD_UNIT);
+      if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
+      else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
     if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
-      let o = at + geomN * (0.05 / lvh.scale);
+      let o = roadRayPoint(at, v0Center.w, roadMeta, ROAD_UNIT) + geomN * (0.05 / lvh.scale);
       var past = 0.0;
       var level = hit.level;
       sunny = 1.0;
@@ -2017,11 +2029,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       ${useF16 ? 'col += vec3<f16>(min(max(tubeAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += tubeAdd;'}
       ${probe ? 'probeEnv += tubeAdd; probeClearcoat += tubeAdd * tubeCoat;' : ''}
     }
-    // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
-    if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
-      let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
-      ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
-    }
+  }
+  // One call site for both the ReSTIR and the clustered paths (both keep the cluster lists current).
+  if (USE_CLUSTER_LIGHTS && retro > 0.004 && shadeExtra.anchorInfo.w < 0.5 && hit.t < 4000.0) {
+    let retroAdd = retroLocalLights(select(p, at, bwSmooth), n, rd, albedo, retro, screenUv, max(hit.t * dot(rd, g.forward), NEAR));
+    ${useF16 ? 'col += vec3<f16>(min(max(retroAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += retroAdd;'}
   }
   return PrimaryLit(vec3f(col), n, surfRough, outAlpha, albedo, surfMet);
 }
@@ -2114,7 +2126,7 @@ fn net(at: vec2f) -> f32 {
   let b = noise2(at * 0.047 + shadeExtra.patDeep0.zw);
   return pow(clamp(1.0 - abs(a - b) * 3.2, 0.0, 1.0), 5.0);
 }
-fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u) -> PrimaryLit {
+fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center: vec4u, roadMeta: f32) -> PrimaryLit {
   let M = 0.1;
   let down = (g.sea - g.eye.y) * M;
   var out = 1e9;
@@ -2130,7 +2142,7 @@ fn deep(rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv: vec2f, v0Center:
     far = hit.t;
     let p = g.eye + rd * hit.t;
     let under = max(g.sea - p.y, 0.0);
-    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center);
+    let lp = litPrimary(g.eye, rd, hit, shadows, px, screenUv, v0Center, roadMeta);
     outN = lp.n;
     outR = lp.rough;
     col = lp.col * (1.05 + 1.1 * net(p.xz + sun.xz * (under / sun.y)) * (0.15 + 0.85 * max(hit.n.y, 0.0)));
@@ -2217,10 +2229,13 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
   hit.t = select(-1.0, v1.x, hitValid);
   hit.kind = packed & 0xffffu;
   hit.level = (packed >> 16u) & 15u;
-  hit.n = unpackFace((packed >> 20u) & 7u);
+  hit.n = surfaceNormal(packed, v1.z);
   hit.cell = bitcast<vec3i>(v0.xyz);
   hit.left = !hitValid;
   hit.out = 0.0;
+  ${world.options.surveyedWalls ? `if (!hasPane && (hit.kind & 15u) == 6u && hit.level == 0u) {
+    if (v1.z < 0.0) { hit.out = -1.0; }
+  }` : ''}
 
   if ((g.flags & 16u) != 0u) {
     var v = 0u;
@@ -2238,7 +2253,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       depthT = max((g.sea - g.eye.y) / rd.y, 0.0);
     }
     let d = depthOf(depthT, rd);
-    let dp = deep(rd, hit, shadows, px, jitUV, v0);
+    let dp = deep(rd, hit, shadows, px, jitUV, v0, v1.z);
     let vel = motionVector(rd, depthT, jitUV);
     let deepAux = vec4f(1.0, 1.0, 1.0, 0.65);
     if ((g.flags & 4u) != 0u) {
@@ -2399,7 +2414,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let glass = stuff == 11u && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
-      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0);
+      let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
       probeAlbedoOut = lp.albedo;
       var own = lp.col;
       outAlpha = min(outAlpha, lp.alpha);
@@ -2437,7 +2452,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(p, n, stuff, hit.level, across);
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across);
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
@@ -2521,7 +2536,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           let coarse = select(select(2.0, 3.0 + effRough * 22.0, effRough >= 0.08), 6.0, isWater);
           let roughTrace = isWater || effRough >= 0.14;
           let stepCap = select(select(64u, 48u, effRough >= 0.14 && !isWater), ${STYLE_C_WATER_REFL.stepCap}u, isWater && waterStyle > 0.001);
-          let farHit = shadeTrace(p + n * (0.06 / scale), safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
+          let startR = roadRayPoint(p, packed, v1.z, ROAD_UNIT) + n * (0.06 / scale);
+          let farHit = shadeTrace(startR, safeDir, 0.0, hit.level, stepCap, hit.t * g.pixel * coarse, g.pixel * coarse, roughTrace, isWater);
           var skySeen = vec3f(0.0);
           if (waterDay >= 0.999) {
             skySeen = max(skyWaterBasePhys(safeDir), vec3f(0.0));
@@ -2532,7 +2548,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           seen = skySeen;
           if (farHit.t >= 0.0) {
             reflT = farHit.t;
-            let reflCol = air(litReflect(p, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
+            let reflCol = air(litReflect(startR, safeDir, farHit, shadows * 2u), safeDir, farHit.t);
             if (isWater) {
               let styleWater = waterStyle > 0.001;
               let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);

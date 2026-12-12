@@ -65,6 +65,14 @@ on('struck', (world, e) => {
 try {
   await ready
 
+  // A rejected replacement must release requests queued during preparation.
+  // The server only sends 'swapped' on success.
+  const refused = ask({ swap: corePath + '.missing' })
+  const held = ask({ at: [700, 150, 4050] })
+  check(!!(await refused).ready?.error, 'a missing replacement reports a failed swap')
+  const resumed = await Promise.race([held, wait(2000)])
+  if (typeof resumed?.kind !== 'number') throw new Error('the previous core stopped answering after a failed swap')
+
   // 1. Join a seat (`target`) and install the rule before the swap so its ghost lives in the initial core.
   const joined = await ask({ seat: { op: 'join', by: 'target', at: [700, 4050] } })
   check(!!joined.you, `target seat joined before swap (${joined.you?.at?.join(',') ?? joined.error})`)

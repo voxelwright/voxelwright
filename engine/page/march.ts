@@ -16,6 +16,7 @@ import type { VoxelGIPass, VoxelGISky } from './gi.ts'
 import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
+import { ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -1226,6 +1227,7 @@ export interface Marcher {
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
   marks(bytes: ArrayBuffer): number
+  roadField(knots: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -1287,7 +1289,7 @@ export interface Marcher {
   readEdgeWorklistStats(): Promise<{ wgX: number; wgY: number; count: number } | null>
   /** Primary geometry visibility buffer 0 (rgba32uint: cell xyz, packed kind/level/face/flags w). */
   readonly vis0View: GPUTextureView
-  /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta, workSteps). */
+  /** Primary geometry visibility buffer 1 (rgba32float: hitT, pane1T, pane1Meta or opaque road slope, depth). */
   readonly vis1View: GPUTextureView
   /** Whether the maps are used for shadows (they are, unless a check wants every shadow traced). */
   maps: boolean
@@ -1642,6 +1644,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 1, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: C, buffer: { type: 'read-only-storage' } },
       { binding: 3, visibility: C, buffer: {} },
+      { binding: 4, visibility: C, buffer: { type: 'read-only-storage' } },
     ],
   })
   const visLayout1 = device.createBindGroupLayout({
@@ -2903,6 +2906,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   // ── Shared Buffers & Bind Groups ──
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
+  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -3095,7 +3099,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   })
   const makeVisBind0 = () => device.createBindGroup({
     layout: visLayout0,
-    entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: { buffer: looks } }],
+    entries: [{ binding: 0, resource: { buffer: globals } }, { binding: 1, resource: { buffer: world.poolBuffer } }, { binding: 2, resource: { buffer: world.topBuffer } }, { binding: 3, resource: { buffer: looks } }, { binding: 4, resource: { buffer: roadBuffer } }],
   })
   const makeShadeBind0 = () => device.createBindGroup({
     layout: shadeLayout0,
@@ -4456,6 +4460,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       sunBind0 = makeSunBind0()
       if (reflWorldBind0) reflWorldBind0 = makeReflWorldBind0()
       voxelizer?.rebind()
+    },
+    roadField(knots) {
+      if (world.options.surveyedWalls) device.queue.writeBuffer(roadBuffer, 0, knots)
     },
     marks(bytes) {
       const words = marksGrid(bytes)

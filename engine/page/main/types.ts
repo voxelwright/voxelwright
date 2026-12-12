@@ -43,6 +43,9 @@ export interface Core {
   town_shop_front(x: number, z: number, shop: number): number
   hero_night(sort: number, which: number): number
   hero_reach(sort: number, which: number): number
+  bay_road_epoch?(): number
+  bay_road_field?(x: number, z: number): number
+  world_road_top?(x: number, z: number, top: number): number
   ground_at(x: number, z: number): number
   top_at(x: number, z: number): number
   feet_at(x: number, z: number): number
