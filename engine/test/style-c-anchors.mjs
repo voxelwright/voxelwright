@@ -431,7 +431,8 @@ function runSelfCheck() {
   if (ANCHORS.length !== 9) throw new Error(`expected 9 anchors, got ${ANCHORS.length}`)
   const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
-    hour: 15, rain: 0, scale: 1, giActive: true, mirrorsActive: true, preset: 'high', traffic: false }
+    hour: 15, rain: 0, scale: 1, giActive: true, mirrorsActive: true, preset: 'high', traffic: false,
+    shadeDrawn: { wanted: true, mirrors: true, localLights: false }, lights: 0 }
   assert.equal(cameras.length, 10)
   const earlier = { pageErrors: [], contributed: true }
   const replacement = { pageErrors: [] }
@@ -452,6 +453,8 @@ function runSelfCheck() {
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, mirrorsActive: false }), /reflections/)
   const shadeDrawn = { wanted: true, mirrors: true, localLights: false }
   const warming = { gi: { active: true }, march: { shadeDrawn, localLights: { count: 1 } } }
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, lights: 1 }), /street lighting/)
+  assert.throws(() => checkBuildingPose(cameras[5], { ...state, shadeDrawn: { ...shadeDrawn, wanted: false } }), /street lighting/)
   assert.equal(lightingReady(true, warming), false, 'the day shader is standing in for lit shops')
   shadeDrawn.localLights = true
   assert.equal(lightingReady(true, warming), true)
@@ -595,15 +598,11 @@ export function buildingCameras(poses) {
 // Read the page's final depth (including fitted joinery, wires and awnings).
 // vis0 alone sees only the voxel behind an overlay. Keep its samples for the
 // original diagnostics and consult the first pane in vis1 on switched runs.
-async function wallSamples(page, cam) {
+async function buildingFrame(page, cam, readState) {
   const { NEAR, FAR } = await import('../probe/gpu.ts')
   const { DISPLAY_PANE } = await import('../page/storefront-layout.ts')
-  const encoded = await page.evaluate(async ({ at: [x, y, z], fov, near, far, display }) => {
+  return page.evaluate(async ({ at: [x, y, z], fov, near, far, display, readState }) => {
     const { gpu: { device }, march } = globalThis.engine
-    const scene = march.buildGlowLook().buffers
-    if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080') {
-      throw Error('Expected High depth and both visibility buffers at 1920x1080')
-    }
     // A read-only test probe. Take the nearest of four native depths to
     // avoid stepping over a narrow occluder. Each fourth pixel also carries
     // the original raw hit for the sparse material and range diagnostic.
@@ -637,6 +636,23 @@ async function wallSamples(page, cam) {
           data[id.y*960u+id.x] = select(0u, u32(min(round(first), 32767.0)), glass || d < 1.0) | (u32(pane) << 15u);
         }` })
       const pipe = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'readHits' } })
+      // The rendered canvas is live only until presentation. Like shotBuffer,
+      // take the image, state and depth in the same turn just after submit.
+      await new Promise((done, reject) => {
+        const timer = setTimeout(() => { off(); reject(Error('No building frame drawn')) }, 30_000)
+        const off = globalThis.engine.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
+      })
+      const live = readState()
+      const scene = march.buildGlowLook().buffers
+      const world = document.querySelector('body > canvas')
+      if (!scene?.depth || !scene.vis0 || !scene.vis1 || scene.renderSize?.join() !== '1920,1080' ||
+          world?.width !== 1920 || world.height !== 1080) {
+        throw Error('Expected High canvas, depth and both visibility buffers at 1920x1080')
+      }
+      const copy = document.createElement('canvas')
+      copy.width = world.width
+      copy.height = world.height
+      copy.getContext('2d', { alpha: false }).drawImage(world, 0, 0)
       const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0),
         entries: [scene.depth, scene.vis0, scene.vis1, { buffer: storage }].map((resource, binding) => ({ binding, resource })) })
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass()
@@ -658,17 +674,17 @@ async function wallSamples(page, cam) {
         samples[p+2] = Math.min(255, Math.round(metres / 2))
         samples[p+3] = (meta >>> 24) & 1
       }
-      return [samples, new Uint8Array(depth.buffer)].map(data => {
+      const encoded = [samples, new Uint8Array(depth.buffer)].map(data => {
         let bytes = ''
         for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
         return btoa(bytes)
       })
+      return { live, png: copy.toDataURL('image/png').split(',')[1], samples: encoded }
     } finally {
       read.destroy()
       storage.destroy()
     }
-  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE })
-  return encoded.map(bytes => Buffer.from(bytes, 'base64'))
+  }, { at: cam.at, fov: cam.fov, near: NEAR, far: FAR, display: DISPLAY_PANE, readState })
 }
 
 
@@ -696,7 +712,10 @@ function checkBuildingContexts(contexts) {
 }
 
 export function checkBuildingPose(cam, state, shopWindows) {
-  if (!state.mirrorsActive) throw Error(`${cam.name}: High frame drawn without reflections`)
+  if (!state.mirrorsActive || !state.shadeDrawn?.mirrors) throw Error(`${cam.name}: High frame drawn without reflections`)
+  if (!state.shadeDrawn.wanted || ((state.lights || state.rain) && !state.shadeDrawn.localLights)) {
+    throw Error(`${cam.name}: requested street lighting unavailable on captured frame`)
+  }
   if (shopWindows !== undefined) {
     assert.equal(state.shopWindows, shopWindows, `${cam.name}: wrong live shop display state`)
   }
@@ -1178,7 +1197,7 @@ async function runCli() {
         }
 
         // Read actual live render scale / camera / sun map state before capture.
-        const liveState = await page.evaluate((hasCar) => {
+        const readState = await page.evaluateHandle((hasCar) => () => {
           const e = globalThis.engine
           let carAfter = null
           if (hasCar && e.carSummon?.car) {
@@ -1210,6 +1229,7 @@ async function runCli() {
             giActive: e.gi?.active ?? false,
             mirrorsActive: e.march?.shadeDrawn?.mirrors ?? false,
             shadeDrawn: e.march?.shadeDrawn ?? null,
+            lights: e.march?.localLights?.count ?? 0,
             restirActive: e.restir?.active ?? false,
             volCloudsActive: e.volClouds?.active ?? false,
             taaEnabled: e.taa?.enabled ?? false,
@@ -1217,6 +1237,13 @@ async function runCli() {
             carAfter,
           }
         }, Boolean(cam.car))
+        let liveState, building
+        try {
+          if (poses) building = await buildingFrame(page, cam, readState)
+          liveState = poses ? building.live : await readState.evaluate(read => read())
+        } finally {
+          await readState.dispose()
+        }
         if (poses) checkBuildingPose(cam, liveState, paired ? shopWindows : undefined)
         if (liveState.deviceLost) {
           throw new Error(`WebGPU device lost before screenshot on ${cam.name}`)
@@ -1230,12 +1257,12 @@ async function runCli() {
 
         // Capture screenshot directly while the WebGPU swapchain has a live presented frame (pausing before screenshot
         // can blank Chromium's WebGPU canvas on slow frames; use a generous timeout for heavy Ultra frames).
-        const pngBuf = await page.screenshot({ type: 'png', timeout: 120_000 })
+        const pngBuf = poses ? Buffer.from(building.png, 'base64') : await page.screenshot({ type: 'png', timeout: 120_000 })
         const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
         const pngPath = join(outDir, `${stem}.png`)
         const jsonPath = join(outDir, `${stem}.json`)
         if (poses) {
-          const [walls, depth] = await wallSamples(page, cam)
+          const [walls, depth] = building.samples.map(data => Buffer.from(data, 'base64'))
           writeFileSync(join(outDir, `${stem}.walls`), walls)
           writeFileSync(join(outDir, `${stem}.depth`), depth)
         }
