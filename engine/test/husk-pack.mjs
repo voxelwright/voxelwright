@@ -19,7 +19,7 @@ import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, hu
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16 } from '../sf/detail.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
-import { huskDrawPlan } from '../page/husk-view.ts'
+import { huskDrawPlan, huskDriverDoor } from '../page/husk-view.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
@@ -812,6 +812,15 @@ const faceSet = (index) => {
   assert.ok(Math.abs(hinge[1] - 0.5 * (expectedBottom + expectedTop)) < 0.05, 'hinge y centred vertically in aperture')
   assert.ok(hinge[2] <= -entryMm.halfWidth / 25 + 1e-2, `hinge z (${hinge[2]}) sits on outer left door skin`)
 
+  // The animation uses the same door hinge and two distinct surfaces.
+  // The inner card of this fixture is a vertical plane at z = -820 mm.
+  const entrySections = readContainer(packBytes.buffer, HUSK_MAGIC)
+  const grips = huskDriverDoor(pack.header.doors.fl, huskDrawPlan(pack.header), entrySections.section)
+  assert.deepEqual(grips.hinge, hinge.map(v => v / 4))
+  assert.ok(Math.abs(grips.length - 11) < 0.01)
+  assert.ok(Math.abs(grips.hinge[2] + grips.inner[1] + 8.2) < 0.01, 'inner palm hits the fitted door trim')
+  assert.ok(grips.outer[1] < grips.inner[1], 'outer palm hits the skin outside the trim')
+  assert.ok(grips.outer[0] > grips.inner[0], 'outside reach is closer to the rear seam')
   // The near levels use an exact cut. Shadow levels use the transferred labels.
   const l0Out = pack.levels[0].parts.find((p) => p.name === 'outside')
   const l0Cab = pack.levels[0].parts.find((p) => p.name === 'cabin')
@@ -870,6 +879,11 @@ const faceSet = (index) => {
   // Phone pack (L1..L4) keeps header.doors and L1 animRanges.
   const phoneBytes = packHusk(read, manifest, { variant: 'phone' })
   const phoneDoorPack = decodeHuskPack(phoneBytes)
+  const phoneGrips = huskDriverDoor(phoneDoorPack.header.doors.fl, huskDrawPlan(phoneDoorPack.header, 1),
+    readContainer(phoneBytes, HUSK_MAGIC).section)
+  assert.deepEqual(phoneGrips.hinge, grips.hinge)
+  assert.ok(Math.abs(phoneGrips.hinge[2] + phoneGrips.inner[1] + 8.2) < 0.01, 'phone palm hits the same inner trim')
+  assert.ok(phoneGrips.outer[1] < phoneGrips.inner[1], 'phone outside reach stays on the outer skin')
   const scratch = mkdtempSync(join(tmpdir(), 'factory-library-'))
   try {
     const dir = join(scratch, 'tourer'), lib = join(scratch, 'cars')

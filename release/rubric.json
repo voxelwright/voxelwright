@@ -165,6 +165,10 @@
         "engine/page/street.ts",
         "engine/page/hero-mesh.ts",
         "engine/page/street-mesh.ts",
+        "engine/page/husk-view.ts",
+        "engine/page/husk-street.ts",
+        "engine/page/told.ts",
+        "engine/core/src/bodies/living.rs",
         "engine/page/character-ragdoll.ts",
         "engine/page/avatar-ctrl.ts"
       ],

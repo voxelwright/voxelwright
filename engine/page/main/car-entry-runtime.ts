@@ -122,7 +122,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         size: thing.size,
         front: thing.motor.front,
         seats: thing.seats,
-        door: alive.driverDoor?.(thing),
+        door: alive.driverDoor?.(thing) ?? getStreetLife()?.entryTargetForThing?.(thing)?.spec.door,
         ...(thing.cabin ? { cabin: thing.cabin } : {}),
         kind: thing.controls === 'drive' && pt === 'scooter' ? 'scooter' : 'car',
       },
@@ -132,7 +132,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         const w = alive.where(thing)
         if (!w) return null
         const center = alive.placeLocal?.(thing, [thing.size[0] * 0.5, thing.size[1] * 0.5, thing.size[2] * 0.5]) ?? w.at
-        const speed = Math.abs(thing.state?.speed ?? 0)
+        const speed = thing.state?.horizontalSpeed ?? Math.abs(thing.state?.speed ?? 0)
         return {
           alive: true,
           center,

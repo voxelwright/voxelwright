@@ -8546,7 +8546,7 @@ export function street(o: {
         size: m.size,
         front,
         seats: m.seats,
-        door: (car.thing && o.alive.driverDoor?.(car.thing)) ?? streetMesh?.driverDoor(m),
+        door: huskStreet()?.driverDoorFor?.(m.id, m.size) ?? (car.thing && o.alive.driverDoor?.(car.thing)) ?? streetMesh?.driverDoor(m),
         kind: m.kind,
         ...(cab ? { cabin: { seat: cab.seat, enclosed: cab.enclosed, floorY: cab.seat[1], ceilY: cab.seat[1] + cab.cabinHeight, halfW: cab.cabinHalfW } } : {}),
       },
@@ -8557,7 +8557,7 @@ export function street(o: {
           const w = o.alive.where(car.thing)
           if (!w) return null
           const center = o.alive.placeLocal?.(car.thing, [m.size[0] * 0.5, m.size[1] * 0.5, m.size[2] * 0.5]) ?? w.at
-          const speed = Math.abs(car.thing.state?.speed ?? 0)
+          const speed = car.thing.state?.horizontalSpeed ?? Math.abs(car.thing.state?.speed ?? 0)
           return {
             alive: true,
             center,

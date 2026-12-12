@@ -6,7 +6,7 @@ import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from './hero-limits.mjs'
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroSubMeshDescriptor, type VehicleHero, type HeroOwnership, type WornHero } from './hero-vehicle.ts'
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type SharedHuskRef, type VehicleDamageSnapshot } from './vehicle-damage.ts'
 import type { HeroPlane, HeroRenderer, HeroSkin } from './hero-mesh.ts'
-import type { HuskCarPose } from './husk-car.ts'
+import { huskStreet, type HuskCarPose } from './husk-car.ts'
 // Living things on the page (#245): a thing that is a body for as long as it lives (the core's
 // bodies/living.rs), that a person can get on and drive. The page decides nothing about how it
 // moves: it says what the keys ask (go, turn, rise, roll, jump) again and again, and the solver's
@@ -3429,6 +3429,7 @@ export function living(o: {
     },
     unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
     driverDoor: (thing) => {
+      if (thing.husk) return huskStreet()?.driverDoorFor?.(thing.husk.id, thing.size)
       const orig = origSkins.get(thing.id)
       return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
     },

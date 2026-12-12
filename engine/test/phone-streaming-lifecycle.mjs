@@ -357,6 +357,57 @@ console.log('\n1. characters.ts phone 512 px texture cap, LRU eviction, and CPU 
       `no character pack is fetched twice while streaming (${fetchedPacks.length} fetches, ${new Set(fetchedPacks).size} packs)`)
 
     renderer.unload()
+
+    // A missing take is optional. Hold its response body open while both
+    // the primary avatar and the next resident use the phone's upload slot.
+    const { parseCharacterPack, writeCharacterPack } = await import('../page/character-format.ts')
+    const bytes = readFileSync(join(charDir, 'style-c.chr'))
+    const shipped = () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+    const pack = parseCharacterPack(shipped())
+    const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) }).buffer
+    const serve = globalThis.fetch
+    let finishBody, signal
+    globalThis.fetch = async (url, opts) => {
+      if (url.endsWith('/style-c.chr?shipped=1')) {
+        signal = opts?.signal
+        return { ok: true, arrayBuffer: () => new Promise(resolve => { finishBody = resolve }) }
+      }
+      if (url.endsWith('/style-c.chr')) return { ok: true, arrayBuffer: async () => legacy.slice(0) }
+      return serve(url)
+    }
+    const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+    const base = renderer.setPlayerAvatar('style-c')
+    const residentLoad = renderer.load('resident-05-dog-walker')
+    await nextTurn()
+    assert.ok(finishBody, 'supplement body requested')
+    const pending = renderer.stats()
+    check(pending.playerAvatar === 'style-c' && pending.loadedModels.length === 2,
+      'a stalled donor download allows the base avatar and the next phone resident to load')
+    const residentHasDoor = () => renderer.stats().loadedModels.find(m => m.id === 'resident-05-dog-walker')?.clipAliases.carEnter !== undefined
+    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], f / 60)
+    assert.equal(residentHasDoor(), false)
+    finishBody(shipped())
+    const [baseInfo] = await Promise.all([base, residentLoad])
+    await nextTurn()
+    const info = () => renderer.stats().loadedModels.find(m => m.id === 'style-c')
+    check(baseInfo.clipAliases.carEnter === undefined && info()?.clipAliases.carEnter !== undefined,
+      'the late take reaches the already equipped rig')
+    for (let f = 0; f < 20; f++) renderer.beginFrame([0, 0, 0], (20 + f) / 60)
+    check(residentHasDoor(), 'a resident who tried before the supplement arrived borrows the new take')
+    await renderer.loadBuffer('style-c', legacy.slice(0))
+    await nextTurn()
+    const stale = finishBody, oldSignal = signal
+    await renderer.loadBuffer('style-c', legacy.slice(0))
+    await nextTurn()
+    stale(shipped())
+    await nextTurn()
+    check(oldSignal?.aborted && info()?.clipAliases.carEnter === undefined && !renderer.stats().lastError,
+      'a replaced avatar cancels its supplement and ignores a stale response')
+    renderer.unload()
+    finishBody(shipped())
+    await nextTurn()
+    check(signal?.aborted && renderer.stats().loadedModels.length === 0 && !renderer.stats().lastError,
+      'unloading during a supplemental request leaves no ghost avatar or error')
   } finally {
     globalThis.createImageBitmap = prevCreateBitmap
     globalThis.fetch = prevFetch

@@ -510,6 +510,8 @@ interface GpuCharacterModel {
   borrowFor: number
   needsActions: boolean
   borrowKeys: CanonicalClipKey[]
+  supplement?: AbortController
+  supplementWarning?: string
   readonly staticBuf: GPUBuffer
   readonly skinBuf: GPUBuffer
   readonly indexBuf: GPUBuffer
@@ -1201,6 +1203,7 @@ export function createCharacterRenderer(
   }
 
   function destroyModel(m: GpuCharacterModel): void {
+    m.supplement?.abort()
     m.staticBuf.destroy()
     m.skinBuf.destroy()
     m.indexBuf.destroy()
@@ -1278,15 +1281,7 @@ export function createCharacterRenderer(
     }
   }
 
-  async function uploadAsset(id: string, source: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
-    // Both dropped files and local URLs can shadow the shipped donor. Keep
-    // their skin and existing takes, including when the supplement is offline.
-    let warning: string | null = null
-    let asset = source
-    if (id === SF_PLAYER_SKIN) {
-      try { asset = await completeDonor(source) }
-      catch (e) { warning = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}` }
-    }
+  async function uploadAsset(id: string, asset: CharacterAsset, bytes: number, keepSource?: ArrayBuffer): Promise<CharacterModelInfo> {
     const t0 = performance.now()
     const g = await ensureGpu()
     const hasAo = Boolean(asset.ao)
@@ -1474,7 +1469,10 @@ export function createCharacterRenderer(
     models.set(id, loaded)
     evictedUntil.delete(id)
     evictIdleModels(id)
-    lastError = warning
+    lastError = null
+    // Publish the usable rig first. A slow optional response must never
+    // hold the phone upload queue or a dropped avatar's equip operation.
+    if (id === SF_PLAYER_SKIN) void completeDonor(loaded)
     return modelInfo(loaded)
   }
 
@@ -1500,17 +1498,38 @@ export function createCharacterRenderer(
     })
   }
 
-  async function completeDonor(asset: CharacterAsset): Promise<CharacterAsset> {
-    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && asset.clipAliases[k] === undefined)
-    if (!missing.length || asset.bones.leftFoot < 0 || asset.bones.rightFoot < 0) return asset
+  async function completeDonor(model: GpuCharacterModel): Promise<void> {
+    const { bones, clipAliases } = model.asset
+    if (bones.leftFoot < 0 || bones.rightFoot < 0) return
+    const missing = BORROWED_CLIPS.filter(k => k !== 'phoneRead' && k !== 'sit' && k !== 'briskWalk' && clipAliases[k] === undefined)
+    if (!missing.length) return
     const url = `/characters/${SF_PLAYER_SKIN}.chr?shipped=1`
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const buf = await res.arrayBuffer()
+    const stop = new AbortController()
+    model.supplement = stop
     try {
-      const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
-      return borrowClips(asset, [donor], missing)
-    } finally { releaseBuffer(buf) }
+      const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)])
+      const res = await fetch(url, { signal })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const buf = await res.arrayBuffer()
+      try {
+        // Only the decode needs a slot. Check identity again after waiting
+        // and append to the current asset so intervening loans survive.
+        await withPhoneCharLoadSlot(async () => {
+          if (models.get(model.id) !== model) return
+          const donor = parseCharacterAuto(buf, { name: SF_PLAYER_SKIN, source: url })
+          const ready = borrowClips(model.asset, [donor], missing)
+          if (ready === model.asset) return
+          model.asset = ready
+          // Residents may already have looked for the missing clips while
+          // this download was pending. The number of donors hasn't changed.
+          for (const m of models.values()) m.borrowFor = 0
+        })
+      } finally { releaseBuffer(buf) }
+    } catch (e) {
+      if (!stop.signal.aborted && models.get(model.id) === model) {
+        model.supplementWarning = `supplementing player clips: ${e instanceof Error ? e.message : String(e)}`
+      }
+    } finally { model.supplement = undefined }
   }
 
   async function load(nameOrUrl: string, opts?: { force?: boolean }): Promise<CharacterModelInfo> {
@@ -2071,7 +2090,7 @@ export function createCharacterRenderer(
         activePlayerUpperClip: lastPlayerUpperClip,
         activePlayerTime: +lastPlayerTime.toFixed(3),
         override: clipOverride,
-        lastError,
+        lastError: lastError ?? models.get(SF_PLAYER_SKIN)?.supplementWarning ?? null,
         declined: { ...declined },
         drawRadius,
         farthestDrawn,

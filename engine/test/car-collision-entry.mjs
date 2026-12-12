@@ -95,6 +95,9 @@ try {
     globalThis.car = await e.alive.spawn(e.car([x, ground + 5, z]))
   })
   kitCheck(legacyLoads > 0, 'the player loaded the older pack without the door takes')
+  const waitForEntry = () => page.waitForFunction(() => globalThis.engine.avatar.status().loadedModels
+    .some(m => m.id === 'style-c' && m.clipAliases.carEnter !== undefined))
+  await waitForEntry()
   await page.waitForFunction(() => globalThis.engine.bodies === 0 && globalThis.engine.alive.where(globalThis.car), null, { timeout: 20_000 })
 
   // Place player on foot 3.5 m west of the car, facing east straight into the car, and spy on crash/glint/debris FX.
@@ -180,16 +183,19 @@ try {
     const avatar = globalThis.engine.avatar
     const raw = await (await fetch('/characters/style-c.chr')).arrayBuffer()
     const model = await avatar.loadFile(new File([raw], 'style-c.chr'))
-    return { count: model.clips.length, hasEntry: model.clipAliases.carEnter !== undefined, error: avatar.status().lastError }
+    return { count: model.clips.length, hasEntry: model.clipAliases.carEnter !== undefined }
   })
   const shipped = '**/characters/style-c.chr?shipped=1'
   await page.route(shipped, route => route.fulfill({ status: 404, body: '' }))
   const failed = await drop()
-  kitCheck(!failed.hasEntry && failed.count > 0 && failed.error?.includes('HTTP 404'),
+  await page.waitForFunction(() => globalThis.engine.avatar.status().lastError?.includes('HTTP 404'))
+  kitCheck(!failed.hasEntry && failed.count > 0,
     'a dropped avatar stays usable and reports a failed supplement')
   await page.unroute(shipped)
-  const restored = await drop()
-  kitCheck(restored.hasEntry && restored.count > failed.count && !restored.error,
+  await drop()
+  await waitForEntry()
+  const restored = await page.evaluate(() => globalThis.engine.avatar.status())
+  kitCheck(restored.loadedModels.find(m => m.id === 'style-c').clips.length > failed.count && !restored.lastError,
     'dropping the older file again restores the missing door clips and clears the warning')
 } catch (err) {
   kitCheck(false, err instanceof Error ? err.stack : String(err))

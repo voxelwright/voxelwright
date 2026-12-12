@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { read as readTold } from '../page/told.ts'
 import { actions } from '../page/actions.ts'
 import {
   CAR_ENTRY_APPROACH_TIMEOUT_S,
@@ -1126,7 +1127,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
 
   assert.ok(ENTRY_CAM_OVER <= 2.5, `ENTRY_CAM_OVER (${ENTRY_CAM_OVER}) stays low instead of 6.5 cells above eyes`)
 
-  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch) => {
+  const makeMockRuntimeEnv = (startFeet, initYaw, initPitch, alive = { riding: null }) => {
     const pose = { x: startFeet[0] / M, y: (startFeet[1] + 16.5) / M, z: startFeet[2] / M, yaw: initYaw, pitch: initPitch }
     const me = {
       on: true,
@@ -1144,7 +1145,7 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
     }
     const runtime = createCarEntryRuntime({
       getMe: () => me,
-      getAlive: () => ({ riding: null }),
+      getAlive: () => alive,
       getStreetLife: () => null,
       input,
       pose,
@@ -1153,6 +1154,39 @@ console.log('\n6. Entry camera 16:9 720p framing & social prompt suppression (#1
       groundUnder: () => 40,
     })
     return { runtime, pose, me }
+  }
+
+  // Decode the actual LIVE layout. The car is sliding across its own
+  // forward axis, so the dash reads zero but a slow exit is unsafe.
+  {
+    const raw = new Uint32Array(14), floats = new Float32Array(raw.buffer)
+    raw.set([11, 12, 42])
+    raw[2 + 7] = 64
+    floats[2 + 8] = 0.25
+    floats[2 + 9] = 24
+    floats[2 + 11] = 1
+    const state = readTold(raw).live[0]
+    assert.equal(state.speed, 0)
+    assert.equal(state.horizontalSpeed, 24)
+    assert.deepEqual(state.frame, [0.25, 0, 0, 1])
+    const car = makeMockTarget()
+    const thing = { ...car.spec, id: 42, alive: true, motor: { front: 0 }, state }
+    const alive = { riding: thing, where: () => ({ at: car.sample().center, rot: car.sample().rot }),
+      placeLocal: (_, local) => car.sample().placeLocal(local), mount: () => { alive.riding = null } }
+    const { runtime } = makeMockRuntimeEnv([100, 40, 200], 0, 0, alive)
+    assert.equal(runtime.exitLiving(thing), false)
+    assert.equal(alive.riding, thing)
+    state.horizontalSpeed = 0
+    assert.ok(runtime.exitLiving(thing))
+    state.horizontalSpeed = 24
+    runtime.frame(1 / 60)
+    assert.equal(runtime.active, false)
+    raw[2 + 7] = 0
+    floats[2 + 9] = 0.5
+    const walker = readTold(raw).live[0]
+    assert.equal(walker.horizontalSpeed, undefined)
+    assert.deepEqual(walker.frame, [0.25, 0.5, 0, 1])
+    ok('#1405 a sideways slide prevents or interrupts a slow exit without changing steering or walker rotation')
   }
 
   // Test across multiple realistic arrival angles (facing driver door, rear-left 3/4, front-left 3/4) and pitches.
