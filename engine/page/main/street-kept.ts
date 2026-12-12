@@ -122,7 +122,7 @@ export interface StreetKeptDeps {
   readonly inTheWay: () => readonly (readonly [number, number, number])[]
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly facePool: SharedLent | null
-  readonly loadHeroRenderer: () => Promise<HeroRenderer>
+  readonly loadHeroRenderer: (mode?: 'warm') => Promise<HeroRenderer>
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
   readonly detailImage: typeof detailImageFn
@@ -406,7 +406,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
     if (streetMeshFlag && !stageWorkbench) {
-      void afterNearPaint.then(loadHeroRenderer).catch((error: unknown) => { console.warn('Street car pipelines failed:', error) })
+      void afterNearPaint.then(() => loadHeroRenderer('warm')).catch((error: unknown) => { console.warn('Street car pipelines failed:', error) })
     }
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }

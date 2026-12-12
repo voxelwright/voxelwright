@@ -270,7 +270,7 @@ export interface PipelinesController {
   ensureVolClouds(): void
   ensureVolCloudsSize(needW: number, needH: number): void
   ensureRestirPass(): void
-  loadHeroRenderer(): Promise<HeroRenderer>
+  loadHeroRenderer(mode?: 'warm'): Promise<HeroRenderer>
   ensurePodiumRefl(): void
   applyHeroSurfaceMask(on: boolean): boolean
   bindSmokeSolidSampler(s: Puffs): void
@@ -506,6 +506,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let froxelFogOpening: Promise<void> | null = null
   let volCloudsGrowing: Promise<void> | null = null
   let restirOpening: Promise<void> | null = null
+  let heroWarming: Promise<HeroRenderer> | undefined
   let heroLoading: Promise<HeroRenderer> | undefined
 
   let firstPicturedResolve: (() => void) | null = null
@@ -798,8 +799,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const fetchCarAsset = carsPackFetch(LOCAL?.street?.cars, LOCAL?.packs, fetchStored)
-  const loadHeroRenderer = (): Promise<HeroRenderer> =>
-    (heroLoading ??= Promise.all([import('../hero-mesh.ts'), import('../hero-vehicle.ts')])
+  const startHeroRenderer = (): Promise<HeroRenderer> =>
+    Promise.all([import('../hero-mesh.ts'), import('../hero-vehicle.ts')])
       .then(([hm, hv]) => {
         ctrl.heroMeshMod = hm
         ctrl.heroVehicleMod = hv
@@ -808,11 +809,15 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         // A release's cars (`.hms`, LODs, masks) come from `cars.pack` when packed (#1112), else stored Brotli copies (#1113).
         return hm.createHeroRenderer(device, fetchCarAsset, gpu.sceneFormat)
       })
-      .then(
-        (renderer) => (ctrl.heroRenderer = renderer),
-        // A failed early warmup must leave the first car free to try again (#1457).
-        (error: unknown) => { heroLoading = undefined; throw error },
-      ))
+      .then((renderer) => (ctrl.heroRenderer = renderer))
+  const loadHeroRenderer = (mode?: 'warm'): Promise<HeroRenderer> => {
+    if (heroLoading) return heroLoading
+    if (mode === 'warm') return (heroWarming ??= startHeroRenderer())
+    // StreetMesh remembers a failed model. Cars joining a failed warmup share one real attempt (#1457).
+    const attempt = heroWarming?.catch(startHeroRenderer) ?? startHeroRenderer()
+    heroWarming = undefined
+    return (heroLoading = attempt.catch((error: unknown) => { heroLoading = undefined; throw error }))
+  }
 
   const ensurePodiumRefl = () => {
     if (!getPodiumActive() || ctrl.podiumRefl) return

@@ -318,29 +318,42 @@ const runUnitChecks = async () => {
         createStreetAndKept({
           me: {}, signs: { list: () => [] }, stageWorkbench, query: new URLSearchParams(`boards=0&neighborhood=0&${search}`),
           nearPicture: Promise.resolve(), afterNearPaint: paint.promise, afterDissolve: pending,
-          loadHeroRenderer: () => { started.push(stageWorkbench ? 'workbench' : search); return pending },
+          loadHeroRenderer: mode => { started.push([stageWorkbench ? 'workbench' : search, mode]); return pending },
         })
       }
       await Promise.resolve()
       check(started.length === 0, 'car pipelines leave the first near paint alone')
       paint.resolve()
       await paint.promise
-      check(started.length === 1 && started[0] === '', 'only mesh streets start car pipelines before the dissolve')
+      check(started.length === 1 && started[0][0] === '' && started[0][1] === 'warm',
+        'only mesh streets start car pipelines before the dissolve')
       check(behindNames().every(name => name === 'street life'), 'the loader never waits for car pipelines')
     }
 
-    // A speculative start can fail before a car actually needs the renderer (#1457).
-    {
+    // A sleeping model remembers a failed load. It must get its own attempt if it joined a failed warmup (#1457).
+    for (const failCount of [0, 1, 2]) {
       const { ctrl, device } = await makeHarness()
       const create = device.createShaderModule, failure = new Error('car shader unavailable')
-      device.createShaderModule = () => { throw failure }
-      const early = ctrl.loadHeroRenderer()
-      check(ctrl.loadHeroRenderer() === early, 'concurrent cars share one renderer startup')
-      check(await early.catch(error => error) === failure && !ctrl.heroRenderer, 'a failed startup reaches its caller')
-      device.createShaderModule = create
+      let attempts = 0
+      device.createShaderModule = desc => {
+        if (desc.label === 'hero-mesh' && ++attempts <= failCount) throw failure
+        return create(desc)
+      }
+      const warm = ctrl.loadHeroRenderer('warm')
+      const first = ctrl.loadHeroRenderer(), second = ctrl.loadHeroRenderer()
+      const [prepared, a, b] = await Promise.allSettled([warm, first, second])
+      check(failCount ? prepared.reason === failure : prepared.value === ctrl.heroRenderer,
+        `warmup reports its own result to the street (${failCount} failures)`)
+      if (failCount === 2) {
+        check(a.reason === failure && b.reason === failure && !ctrl.heroRenderer && attempts === 2,
+          'a failed demand reaches both cars without further automatic retries')
+      } else {
+        check(a.status === 'fulfilled' && a.value === ctrl.heroRenderer && b.value === a.value && attempts === failCount + 1,
+          failCount ? 'cars joining a failed warmup share one fresh attempt' : 'cars reuse an in-flight warmup')
+      }
       const renderer = await ctrl.loadHeroRenderer()
-      check(renderer === ctrl.heroRenderer && await ctrl.loadHeroRenderer() === renderer,
-        'the next car can start the renderer after a failed warmup and later cars reuse it')
+      check(renderer === ctrl.heroRenderer && attempts === failCount + 1,
+        `the next car retries only a failed setup (${failCount} failures)`)
       renderer.destroy()
     }
   } finally {
