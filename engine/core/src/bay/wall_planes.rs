@@ -44,6 +44,7 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     || x + REACH < b.low[0] - 12 || z + REACH < b.low[1] - 12
                     || x - REACH > b.high[0] + 12 || z - REACH > b.high[1] + 12
                 { continue; }
+                let family = p.segments_for(b.first, b.count).first().map(|s| s.family).unwrap_or_default();
                 let mut start = b.first;
                 for i in b.first..b.first + b.count {
                     let a = p.verts[i];
@@ -61,9 +62,10 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let street = a[2] & 2 != 0 && long <= 480.0 && (39..=260).contains(&(eave - b.base))
                         && (b.home || b.ground_floor == 1) && b.storey >= 20 && b.module >= 10;
                     let uphill = p.ground(a[0], a[1]).max(p.ground(c[0], c[1]));
-                    let clear = uphill + if b.ground_floor == 1 { 42 } else { 24 };
-                    let first = if street { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
-                    let cornice = street && long >= 10.0 && a[2] & 131 == 131;
+                    let shop = p.segments_for(i, 1).iter().filter(|s| s.display.is_some()).map(|s| s.grade + 42).max();
+                    let clear = (uphill + if b.ground_floor == 1 { 42 } else { 24 }).max(shop.unwrap_or(i32::MIN));
+                    let first = if street && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
+                    let cornice = street && family.bracketed() && long >= 10.0 && a[2] & 131 == 131;
                     planes.push(Plane {
                         x: mid[0] - corner[0] as f32, z: mid[1] - corner[1] as f32, half: long * 0.5, n,
                         base: b.base, eave, trim: storey | first << 8 | (cornice as i32) << 16,
