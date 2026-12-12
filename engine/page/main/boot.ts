@@ -124,6 +124,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_memory_budget: 1,
     core_mem_stat: 1,
     fine_cells: 1,
+    bay_street_revision: 0,
+    bay_street_face_count: 0,
+    bay_street_faces_local: 2,
+    world_edit_walk_in: 0,
     bay_road_epoch: 0,
     bay_road_field: 2,
     world_road_top: 3,
@@ -145,13 +149,16 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
-  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'world_road_top'])
+  const optionalQueries = new Set([
+    'bay_road_epoch', 'bay_road_field', 'world_road_top',
+    'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'world_edit_walk_in',
+  ])
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...roadQueries])].map((k) => {
+      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
         const raw = (inner as unknown as Record<string, unknown>)[k]
-        if (typeof raw !== 'function' && !roadQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+        if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
           fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
@@ -170,7 +177,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
                     : (...a: number[]) => fn(...a)
-        return [k, roadQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
+        return [k, optionalQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
       }),
     ),
   ) as Core

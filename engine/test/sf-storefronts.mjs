@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
 import { buildWalkInShellEdit, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
-import { RUN, RUN_FLOATS, shopJoinery } from '../page/shop-joinery.ts'
+import { RUN, RUN_FLOATS, shopJoinery as localJoinery } from '../page/shop-joinery.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
@@ -154,6 +154,41 @@ for (const style of [false, true]) {
 }
 console.log('2 Vallejo palette modes: neutral upper setback and intact low podium')
 
+// The renderer uploads positions in a local frame. Compare them with
+// surveyed landmarks in double precision and inspect the actual vertex axes.
+function shopJoinery(...args) {
+  const { data, originX, originZ } = localJoinery(...args)
+  const panels = Float64Array.from(data)
+  for (let i = 0; i < panels.length; i += 20) {
+    panels[i] += originX
+    panels[i+2] += originZ
+    const [nx,ny,nz] = panels.subarray(i+12,i+15)
+    for (const k of [i+4, i+8]) {
+      assert.ok(Math.abs(nx*panels[k] + ny*panels[k+1] + nz*panels[k+2]) < 0.0001, 'normal is not perpendicular to the panel')
+    }
+    assert.ok(Math.abs(Math.hypot(nx,ny,nz)-1) < 1e-5)
+    if (panels[i+3] === -16) {
+      assert.ok(Math.abs(panels[i+16]-2*Math.hypot(panels[i+4],panels[i+6])) < 1e-4)
+      assert.ok(Math.abs(panels[i+18]-2*panels[i+9]) < 1e-4)
+    }
+  }
+  return panels
+}
+
+if (styleC) {
+  const memory = new WebAssembly.Memory({initial: 1})
+  const example = new Float32Array(memory.buffer, 0, RUN_FLOATS)
+  example.set([10.02,120,4,12,0,1,5,24,0,11,18,0])
+  const source = { memory, bay_street_faces_local: () => 0, bay_street_face_count: () => 1 }
+  const sash = localJoinery(source, 664000.03, 500000, [], [])
+  const relative = x => sash.data[0] - Math.fround(x - sash.originX)
+  assert.ok(Math.abs(relative(664000.03)-9.99)<1e-5 && Math.abs(relative(664000.04)-9.98)<1e-5)
+  const panels = shopJoinery(source, 664000.03, 500000, [], [])
+  const heights = []
+  for (let i=0;i<panels.length;i+=20) if (panels[i+3] === -16) heights.push(Math.round(100*panels[i+18]))
+  assert.deepEqual(heights, [456,1080], 'apron shader needs both physical heights')
+}
+
 if (styleC) {
   // The actual angled deli was a row of disconnected windows and a strip of
   // floating trim. It must have a single pitched cover over the whole shop.
@@ -161,10 +196,12 @@ if (styleC) {
   const deli = stores.find(s => s.name === 'Molinari Delicatessen')
   assert.ok(deli)
   const x = Math.round(deli.x * 10), z = Math.round(deli.z * 10)
-  const ptr = core.bay_street_faces(x, z)
-  const runs = new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS).slice()
+  const ptr = core.bay_street_faces_local(x, z)
+  const runs = Float64Array.from(new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS))
   const fronts = []
   for (let i = 0; i < runs.length; i += RUN_FLOATS) {
+    runs[i] += x
+    runs[i + RUN.z] += z
     if (runs[i + RUN.form] === 0 && Math.hypot(runs[i] - x, runs[i + RUN.z] - z) < 18) fronts.push(runs.slice(i, i + RUN_FLOATS))
   }
   assert.equal(fronts.length, 1)
@@ -192,7 +229,7 @@ if (styleC) {
   const joined = []
   for (let i = 0; i < all.length; i += 20) {
     if (all[i+3] !== -6 || Math.hypot(all[i]-run[0], all[i+2]-run[2]) > run[RUN.width]+2) continue
-    if (all[i+12]*run[RUN.nx]+all[i+14]*run[RUN.nz] > 0.99) joined.push(all[i+17])
+    if (all[i+12]*run[RUN.nx]+all[i+14]*run[RUN.nz] > 0.99 * Math.hypot(all[i+12], all[i+14])) joined.push(all[i+17])
   }
   assert.equal(joined.length, 2)
   assert.equal(joined[0], joined[1], 'canvas changes colour mid-frontage')

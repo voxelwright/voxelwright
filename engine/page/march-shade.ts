@@ -24,6 +24,8 @@ import {
   SHADER_PROBE_FIND_WGSL,
   SHADER_PROBE_STRUCTS_WGSL,
   SKY_LUT_WGSL,
+  SHADE_EXTRA_WGSL,
+  SURFACE_AIR_WGSL,
   STYLE_C_WATER_NORMAL_WGSL,
   STYLE_C_WATER_REFL,
   WIRE_SHADOW_WGSL,
@@ -95,46 +97,7 @@ export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, pr
   return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
-struct ShadeExtra {
-  // Previous frame view-projection matrix evaluated relative to the CURRENT frame's anchor.
-  prevViewProj: mat4x4f,
-  // x: 1.0 if prevViewProj is valid (0.0 on frame 0), y: resX, z: resY, w: pad
-  info: vec4f,
-  // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
-  jitter: vec4f,
-  // xy: active GTAO texture size (aoW, aoH), z: 1.0 if halfRes else 0.0, w: moon disc/glint visibility (0..1)
-  gtaoInfo: vec4f,
-  // x: skyLutBlend (0..1), y: volCloudsActive (0/1), z: dynShadowActive (0/1), w: clusterActive (0/1)
-  atmoInfo: vec4f,
-  // xyz: physical unclamped unit sun direction, w: skyExposure
-  skySunDir: vec4f,
-  // x: overcast (0..1), y: aerialStrength (0..1), z: camAltKm, w: dayFade (0..1)
-  skyOvercast: vec4f,
-  // xyz: world anchor in cells (floor(eye / SIDE) * SIDE), w: pad
-  anchorInfo: vec4f,
-  // xy: half-res G-Buffer dims (halfW, halfH), z: giGain (0 when off), w: restirOn (1 when active)
-  moonshotInfo: vec4f,
-  // World-fixed pattern lattice phases at the march anchor, wrapped in f64 on the CPU (#407).
-  patWet: vec4f,
-  patWater0: vec4f,
-  patWater1: vec4f,
-  patGlint: vec4f,
-  patPane: vec4f,
-  patPaneS: vec4f,
-  patDeep0: vec4f,
-  patDeep1: vec4f,
-  patDeep2: vec4f,
-  patDeep3: vec4f,
-  patDeep4: vec4f,
-  patPuddle: vec4f,
-  patRipple: vec4f,
-  // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
-  hover: vec4u,
-  // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
-  skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
-  skyReflect: vec4f,
-}
+${SHADE_EXTRA_WGSL}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> pool: array<u32>;
@@ -177,6 +140,7 @@ ${clusterGoboBindings(2, 4)}
 ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
+${SURFACE_AIR_WGSL}
 ${skyLutBindings(3, 3)}
 ${STYLE_C_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
@@ -2693,18 +2657,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         col = wallHitFs.rgb;
       }
     } else {
-      let hazed = mix(col, airColour, haze(rd, first));
-      let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
-      if (apBlend > 0.001) {
-        let ap = sampleAerialPerspective(jitUV, first * 0.0001);
-        var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810, #835).
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-        let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
-        col = mix(hazed, phys, apBlend);
-      } else {
-        col = hazed;
-      }
+      col = surfaceAir(col, airColour, rd, first, jitUV);
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
         let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.05 + vec3f(0.006, 0.012, 0.018);

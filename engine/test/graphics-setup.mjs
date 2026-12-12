@@ -20,6 +20,27 @@ let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacing.due((t += 1000 / hz)); return t }
 
+ok('street queries and walk-in edits follow live upgrades and rollbacks', () => {
+  const old = { memory: {} }
+  const current = { memory: {}, bay_street_faces_local: (x,z) => x+z, bay_street_revision: () => 3n,
+    bay_street_face_count: () => 5, world_edit_walk_in: () => 1 }
+  for (const first of [old, current]) {
+    const { core, swapInner } = createCoreHandle(first)
+    swapInner(old)
+    for (const key of Object.keys(current).filter(k => k !== 'memory')) assert.equal(core[key], undefined)
+    swapInner(current)
+    assert.equal(core.bay_street_revision(), 3n)
+    assert.equal(core.bay_street_faces_local(4,6), 10)
+    assert.equal(core.bay_street_face_count(), 5)
+    assert.equal(core.world_edit_walk_in(), 1)
+    const mem = core.memory
+    swapInner({ ...current, memory: {}, bay_street_face_count: () => 7 })
+    assert.notEqual(core.memory, mem)
+    assert.equal(core.bay_street_revision(), 3n)
+    assert.equal(core.bay_street_face_count(), 7)
+  }
+})
+
 ok('live core rollback disables road queries and the next upgrade restores them', () => {
   const old = { ground_at: () => 10 }
   const current = { ...old, bay_road_epoch: () => 7, bay_road_field: () => 32, world_road_top: () => 9.8 }

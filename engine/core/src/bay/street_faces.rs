@@ -20,6 +20,31 @@ pub struct StreetFace {
     pub glass: f32,
 }
 
+impl StreetFace {
+    pub(super) fn edit_bounds(&self, x: i32, z: i32) -> ([i32; 3], [i32; 3]) {
+        // Include the 13.8-cell valance and both canvas returns.
+        let reach = if self.form == 0.0 && self.canopy > 0.0 { 14.0 } else { 12.0 };
+        let dx = self.nz.abs() * self.width * 0.5 + self.nx.abs() * reach;
+        let dz = self.nx.abs() * self.width * 0.5 + self.nz.abs() * reach;
+        let low = [
+            x + (self.x - dx).floor() as i32,
+            self.ground as i32
+                - if self.form == 11.0 {
+                    (self.canopy as i32).max(9)
+                } else {
+                    1
+                },
+            z + (self.z - dz).floor() as i32,
+        ];
+        let high = [
+            x + (self.x + dx).floor() as i32,
+            (self.ground + self.height) as i32 + 1,
+            z + (self.z + dz).floor() as i32,
+        ];
+        (low, high)
+    }
+}
+
 thread_local! {
     static RUNS: RefCell<Vec<StreetFace>> = const { RefCell::new(Vec::new()) };
 }
@@ -58,13 +83,42 @@ fn end_edge(v: &[[i32; 3]], lens: &[f32], start: usize) -> usize {
 
 fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
     let mut ring = Vec::with_capacity(b.count + 1);
+    let mut lengths = Vec::with_capacity(b.count);
     for i in b.first..b.first + b.count {
         let vertex = pack.verts[i];
         ring.push(vertex);
         if vertex[2] & 4 == 0 && i + 1 < b.first + b.count {
             continue;
         }
-        let lens = &pack.edge_len[i + 1 - ring.len()..=i];
+        lengths.clear();
+        lengths.extend_from_slice(&pack.edge_len[i + 1 - ring.len()..=i]);
+        // Cut the circular list at a real break, never halfway along a shop.
+        // A fully commercial ring starts at its sharpest turn between long
+        // faces. Ignore tiny returns that end_edge can step over.
+        let mut cut = 0;
+        let mut least = 1.0;
+        let mut prev = lengths.iter().rposition(|&d| d >= 12.0);
+        for (j, v) in ring.iter().enumerate() {
+            if v[2] & 3 != 3 || v[2] >> 24 & 12 != 0 || lengths[j] >= 75.0 {
+                cut = j;
+                break;
+            }
+            if lengths[j] < 12.0 { continue; }
+            if let Some(k) = prev {
+                let tangent = |i: usize, axis: usize| {
+                    (ring[(i + 1) % ring.len()][axis] - ring[i][axis]) as f32 / lengths[i]
+                };
+                let dot = tangent(j, 0) * tangent(k, 0) + tangent(j, 1) * tangent(k, 1);
+                if dot < least {
+                    least = dot;
+                    cut = j;
+                }
+            }
+            prev = Some(j);
+        }
+        ring.rotate_left(cut);
+        lengths.rotate_left(cut);
+        let lens = &lengths[..];
         ring.push(ring[0]);
         let mut j = 0;
         while j < lens.len() {
@@ -105,8 +159,8 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             // slope. Taller steps still follow the individual shop grade.
             let grade = |t: f32| {
                 pack.ground(
-                    (a[0] as f32 + dx * t).round() as i32,
-                    (a[1] as f32 + dz * t).round() as i32,
+                    a[0] + (dx * t).round() as i32,
+                    a[1] + (dz * t).round() as i32,
                 )
             };
             let low = grade(0.5 / count);
@@ -117,8 +171,8 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             let mut previous = None;
             for k in 0..count as i32 {
                 let t = (k as f32 + 0.5) / count;
-                let x = a[0] as f32 + dx * t;
-                let z = a[1] as f32 + dz * t;
+                let x = (a[0] - eye[0]) as f32 + dx * t;
+                let z = (a[1] - eye[1]) as f32 + dz * t;
                 let local_grade = grade(t);
                 let g = if (high - low).abs() <= 4 {
                     ((high + low + 1) / 2).clamp(local_grade - 1, local_grade + 2)
@@ -129,7 +183,7 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                     canvas = b.seed + 11 * k as u32;
                 }
                 previous = Some(g);
-                if (x - eye[0] as f32).powi(2) + (z - eye[1] as f32).powi(2)
+                if x * x + z * z
                     > (RADIUS * RADIUS) as f32
                 {
                     continue;
@@ -139,8 +193,8 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 }
                 let mut clear = covered;
                 for f in [-0.5, 0.0, 0.5] {
-                    let px = (x + nx * (offset + 12.0) + nz * f * width) as i32;
-                    let pz = (z + nz * (offset + 12.0) - nx * f * width) as i32;
+                    let px = eye[0] + (x + nx * (offset + 12.0) + nz * f * width).floor() as i32;
+                    let pz = eye[1] + (z + nz * (offset + 12.0) - nx * f * width).floor() as i32;
                     if pack.ground(px, pz) > g + 3
                         || pack
                             .cell(px, pz)
@@ -176,9 +230,10 @@ pub extern "C" fn bay_street_revision() -> u64 {
     (u64::from(super::pack_gen()) << 32) | (edits & 0xffff_ffff)
 }
 
-/// A borrowed slice. Valid through the next call to bay_street_faces.
+/// Borrowed through the next call. X/Z are relative to the integer query
+/// origin. A distinct export keeps old absolute-coordinate pages safe at reload.
 #[unsafe(no_mangle)]
-pub extern "C" fn bay_street_faces(x: i32, z: i32) -> *const StreetFace {
+pub extern "C" fn bay_street_faces_local(x: i32, z: i32) -> *const StreetFace {
     RUNS.with_borrow_mut(|out| {
         out.clear();
         if is_style_c() {
@@ -212,7 +267,7 @@ pub extern "C" fn bay_street_faces(x: i32, z: i32) -> *const StreetFace {
                         let mut i = n;
                         while i < out.len() {
                             let r = out[i];
-                            if pick(packs, r.x as i32, r.z as i32, 1)
+                            if pick(packs, x + r.x.floor() as i32, z + r.z.floor() as i32, 1)
                                 .is_some_and(|owner| std::ptr::eq(p, owner))
                             {
                                 i += 1;
@@ -227,23 +282,7 @@ pub extern "C" fn bay_street_faces(x: i32, z: i32) -> *const StreetFace {
         crate::INSTANCE.with_borrow(|i| {
             if let Some(bodies) = &i.bodies {
                 for row in out.iter_mut() {
-                    let dx = row.nz.abs() * row.width * 0.5 + row.nx.abs() * 12.0;
-                    let dz = row.nx.abs() * row.width * 0.5 + row.nz.abs() * 12.0;
-                    let low = [
-                        (row.x - dx) as i32,
-                        row.ground as i32
-                            - if row.form == 11.0 {
-                                (row.canopy as i32).max(9)
-                            } else {
-                                1
-                            },
-                        (row.z - dz) as i32,
-                    ];
-                    let high = [
-                        (row.x + dx) as i32,
-                        (row.ground + row.height) as i32 + 1,
-                        (row.z + dz) as i32,
-                    ];
+                    let (low, high) = row.edit_bounds(x, z);
                     row.edited = bodies.ground.edited_box(low, high) as u8 as f32;
                 }
             }
@@ -283,18 +322,18 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         }
         let dx = (c[0] - a[0]) as f32 / long;
         let dz = (c[1] - a[1]) as f32 / long;
-        let at = |u: f32| (a[0] as f32 + dx * u, a[1] as f32 + dz * u);
+        let at = |u: f32| ((a[0] - eye[0]) as f32 + dx * u, (a[1] - eye[1]) as f32 + dz * u);
         let (mx, mz) = at(long * 0.5);
-        if (mx - eye[0] as f32).abs().max((mz - eye[1] as f32).abs()) > RANGE + long * 0.5 {
+        if mx.abs().max(mz.abs()) > RANGE + long * 0.5 {
             continue;
         }
-        let sign = if pack.point_inside(b, (mx + dz * 3.0) as i32, (mz - dx * 3.0) as i32) {
+        let sign = if pack.point_inside(b, eye[0] + (mx + dz * 3.0).floor() as i32, eye[1] + (mz - dx * 3.0).floor() as i32) {
             -1.0
         } else {
             1.0
         };
         let (nx, nz) = (dz * sign, -dx * sign);
-        let facing = (eye[0] as f32 - mx) * nx + (eye[1] as f32 - mz) * nz;
+        let facing = -mx * nx - mz * nz;
         if facing < -35.0 || facing > RANGE {
             continue;
         }
@@ -398,7 +437,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 long,
                 looks: a[2],
                 side: edge as u32,
-                on: [x, z],
+                on: [x + eye[0] as f32, z + eye[1] as f32],
                 shop: None,
                 house: Default::default(),
                 escape_min: 0,
@@ -526,7 +565,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                         let (x, z) = at(u);
                         if wb.door != 0
                             && wb.has_opening
-                            && pack.ground(x as i32, z as i32) < b.base + wb.eff_head
+                            && pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32) < b.base + wb.eff_head
                         {
                             gaps.push((u - wb.half, u + wb.half));
                         }
@@ -545,9 +584,8 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
         }
-        if super::cornice_at(b, &mid, top, top, false, 1).is_some()
-            && a[2] & 128 != 0
-            && long <= 480.0
+        if a[2] & 128 != 0 && long <= 480.0
+            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
         {
             out.push(StreetFace {
                 form: 13.0,
@@ -562,7 +600,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             let grade = p
                 .house
                 .steps
-                .map_or_else(|| pack.ground(x as i32, z as i32), |g| g + b.base);
+                .map_or_else(|| pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32), |g| g + b.base);
             let spec = stoop_spec(b, &p, eave - grade).unwrap_or(spec);
             if eave - grade >= 34 {
                 out.push(StreetFace {
@@ -580,7 +618,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         for idx in 0..count {
             let along = centre(idx);
             let (x, z) = at(along);
-            if (x - eye[0] as f32).powi(2) + (z - eye[1] as f32).powi(2) > RANGE * RANGE {
+            if x * x + z * z > RANGE * RANGE {
                 continue;
             }
             let p = sample(along);
@@ -595,7 +633,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                     ..face
                 });
             }
-            let grade = pack.ground(x as i32, z as i32) - b.base;
+            let grade = pack.ground(eye[0] + x.floor() as i32, eye[1] + z.floor() as i32) - b.base;
             let entry = stoop_spec(b, &p, top - grade);
             let base = p
                 .shop

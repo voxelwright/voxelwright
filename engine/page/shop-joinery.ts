@@ -12,12 +12,21 @@ export const RUN_FLOATS = 12
 export const RUN = { x: 0, ground: 1, z: 2, width: 3, nx: 4, nz: 5, seed: 6, canopy: 7, edited: 8, form: 9, height: 10, glass: 11 }
 export const MAX_PANELS = 5600
 
+// The same integer origin is used by Wasm, the sign instances and the view.
+// World positions are reconstructed only in JS doubles for layout queries.
+export interface StreetPanels {
+  originX: number
+  originZ: number
+  data: Float32Array<ArrayBuffer>
+}
+
 export function shopJoinery(
   land: NeighborhoodLand, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
   keepClear?: (x: number, z: number) => boolean,
-): Float32Array<ArrayBuffer> {
-  if (!land.bay_street_faces || !land.bay_street_face_count || !land.memory) return new Float32Array()
-  const ptr = land.bay_street_faces(eyeX, eyeZ)
+): StreetPanels {
+  const originX = Math.trunc(eyeX), originZ = Math.trunc(eyeZ)
+  if (!land.bay_street_faces_local || !land.bay_street_face_count || !land.memory) return { originX, originZ, data: new Float32Array() }
+  const ptr = land.bay_street_faces_local(originX, originZ)
   // world_kind can grow Wasm memory, invalidating a borrowed typed array.
   const runs = new Float32Array(land.memory.buffer, ptr >>> 0, land.bay_street_face_count() * RUN_FLOATS).slice()
   // Preserve the whole glazed frontage as well as the approach. The local
@@ -36,13 +45,13 @@ export function shopJoinery(
     order.push(i)
     if (runs[i + RUN.form] === 10 || runs[i + RUN.form] === 11) windows.push(i)
   }
-  const distance = (i: number) => (runs[i] - eyeX) ** 2 + (runs[i + 2] - eyeZ) ** 2
+  const distance = (i: number) => (originX + runs[i] - eyeX) ** 2 + (originZ + runs[i + 2] - eyeZ) ** 2
   order.sort((a, b) => distance(a) - distance(b))
   const panels: number[] = []
   const used = new Set<string>()
   for (const i of order) {
     if (panels.length > (MAX_PANELS - 40) * 20) break
-    const x = runs[i + RUN.x], y = runs[i + RUN.ground], z = runs[i + RUN.z], width = runs[i + RUN.width]
+    const x = originX + runs[i + RUN.x], y = runs[i + RUN.ground], z = originZ + runs[i + RUN.z], width = runs[i + RUN.width]
     const nx = runs[i + RUN.nx], nz = runs[i + RUN.nz], seed = runs[i + RUN.seed], canopy = runs[i + RUN.canopy]
     const h = width * 0.5, rx = nz, rz = -nx
     const wallX = (u: number, out: number) => x + rx * u + nx * out
@@ -58,18 +67,27 @@ export function shopJoinery(
         floor = Math.max(floor, opening.floor)
       }
     }
+    // cross(right, up + slope * outward). The shader flips the normal
+    // for the reverse side of a two-sided soffit or canvas.
+    const normal = (rise: number, slope: number, reach: number) => {
+      const length = Math.hypot(rise, slope)
+      panels.push(nx * rise / length, -slope / length, nz * rise / length, reach)
+    }
     if (form) {
       const apron = form === 11 ? Math.max(8.3, canopy) : 1.45
       if (walkIn && y - apron < floor + 24) continue
       const glass = runs[i + RUN.glass]
       const face = (mat: number, u: number, low: number, high: number, depth: number, half: number, slope = 0) => {
         panels.push(wallX(u, depth), y + (low + high) / 2, wallZ(u, depth), -mat, rx * half, 0, rz * half, 1,
-          nx * slope, (high - low) / 2, nz * slope, 0, nx, 0, nz, 570)
+          nx * slope, (high - low) / 2, nz * slope, 0)
+        normal((high - low) / 2, slope, 570)
         if (mat === 26) {
           // Linear RGB of the actual wall, including changes of house
           // paint along a row where the original colour was guessed.
           const ci = (glass || 4) * 4
           panels.push(height, paint[ci], paint[ci+1], paint[ci+2])
+        } else if (mat === 16) {
+          panels.push(2 * half, seed, high - low, glass)
         } else {
           panels.push(width, seed, height, glass)
         }
@@ -216,7 +234,9 @@ export function shopJoinery(
     // The negative material number distinguishes joinery from atlas lettering.
     const quad = (material: number, u: number, v: number, d: number, w: number, height: number, slope = 0) => {
       panels.push(wallX(u, d), y + v, wallZ(u, d), -material, rx * w, 0, rz * w, 1,
-        nx * slope, height, nz * slope, 0, nx, 0, nz, 830, width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, slot >= 0 ? 1 : 0)
+        nx * slope, height, nz * slope, 0)
+      normal(height, slope, 830)
+      panels.push(width, material >= 6 ? runs[i + RUN.glass] : seed, canopy, slot >= 0 ? 1 : 0)
     }
     if (!walkIn) quad(1, 0, 14, 1.3, h, 18) // window and panelled door, below grade at the downhill end
     const cap = 37.5
@@ -237,7 +257,7 @@ export function shopJoinery(
       const pier = [h - 3.4, 3.4 - h, h / 2, -h / 2, 0].find(u => !windows.some(j => {
         const base = runs[j + RUN.ground]
         if (base > y + 58 || base + runs[j + RUN.height] < y + 39) return false
-        const dx = runs[j] - x, dz = runs[j + RUN.z] - z
+        const dx = runs[j] - runs[i], dz = runs[j + RUN.z] - runs[i + RUN.z]
         const out = dx * nx + dz * nz
         return out > -11 && out < 15 && Math.abs(dx * rx + dz * rz - u) < runs[j + RUN.width] / 2 + 2.0
       }))
@@ -263,5 +283,9 @@ export function shopJoinery(
       }
     }
   }
-  return new Float32Array(panels)
+  for (let i = 0; i < panels.length; i += 20) {
+    panels[i] -= originX
+    panels[i + 2] -= originZ
+  }
+  return { originX, originZ, data: new Float32Array(panels) }
 }

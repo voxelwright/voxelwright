@@ -256,6 +256,98 @@ try {
     const diagnostics = errors.length ? errors : validationError ? [validationError] : []
     check(diagnostics.length === 0, `${label} — ${errors.length} compilation errors${diagnostics.length ? `\n    ${diagnostics.join('\n    ')}` : ''}`)
   }
+
+  // Load a fresh module graph with Style C selected before the style module runs.
+  await page.goto(harnessUrl)
+  const street = await page.evaluate(async () => {
+    history.replaceState(null, '', '?style=c')
+    const { openGpu } = await import('/probe/gpu.ts')
+    const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
+    const { createNeighborhood } = await import('/page/neighborhood.ts')
+    const { GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
+    const { device } = await openGpu()
+    try {
+      device.pushErrorScope('validation')
+      const uniform = size => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const sky = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const march = { globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), aerialView: sky.createView(), direct: 0 }
+      const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
+      const size = [1, 1]
+      const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const colour = target('rgba8unorm'), velocity = target(VELOCITY_FORMAT), depth = target('depth24plus')
+      const copy = device.createBuffer({ size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const globals = new Float32Array(GLOBALS_BYTES / 4)
+      const eye = [664000.03, 0, 520000]
+      // Aim above the bottles (local y = 23). Straddle the room corner by
+      // a quarter cell to clear the vertex depth bias without crossing a shelf.
+      async function sample(material, sunZ = -1, slope = 0) {
+        const k = 1 / Math.hypot(slope, 1)
+        const view = { eye, forward: [k*slope, 0, k], right: [k, 0, -k*slope], up: [0, 1, 0], tanHalf: 0.5 }
+        signs.sync([], { originX: 664000, originZ: 520000, data: new Float32Array([
+          0.03 + 100*slope, material === 1 ? -9 : 0, 100, -material, 20, 0, 0, 1, 0, 18, 0, 0, 0, 0, -1, 830, 40, 0, 36, 0,
+        ]) })
+        device.queue.writeBuffer(march.globals, 0, globals)
+        signs.prepare({ size }, view, [0, 0, sunZ], 0.5, 0, null, { writeVelocity: true, ndcJitter: [0, 0] })
+        const encoder = device.createCommandEncoder()
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [colour, velocity].map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
+          depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+        })
+        signs.record(pass)
+        pass.end()
+        encoder.copyTextureToBuffer({ texture: colour }, { buffer: copy }, size)
+        encoder.copyTextureToBuffer({ texture: velocity }, { buffer: copy, offset: 256 }, size)
+        device.queue.submit([encoder.finish()])
+        await copy.mapAsync(GPUMapMode.READ)
+        const data = copy.getMappedRange()
+        const pixel = { rgb: [...new Uint8Array(data, 0, 3)], motion: [...new Uint16Array(data, 256, 2)] }
+        copy.unmap()
+        return pixel
+      }
+      const trim = await sample(15), back = await sample(15, 1)
+      const room = await sample(1, -1, 20.1 / 27.25), side = await sample(1, -1, 20.1 / 26.75)
+      // Swap in a red aerial volume after the first draw. A stale bind
+      // group or a pass that skips aerial perspective leaves the trim grey.
+      const red = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: red }, new Uint16Array([0x4c00, 0, 0, 0x3c00]), {}, [1, 1, 1])
+      march.aerialView = red.createView()
+      const extra = new Float32Array(256)
+      extra[28] = extra[37] = extra[39] = extra[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = 1
+      device.queue.writeBuffer(march.shadeExtra, 0, extra)
+      const aerial = await sample(15)
+      device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
+      march.direct = 1
+      const lit = await sample(15)
+      // Dense green ground fog entirely covers this plane 10 m away.
+      globals.set([1, 2000, 2000, 0, 0, 1, 0, 0], GLOBALS_LIGHT_SUN_F32 + 40)
+      const fog = await sample(15)
+      let reads = 0
+      const land = { memory: new WebAssembly.Memory({ initial: 1 }), bay_street_revision: () => 1n,
+        bay_street_face_count: () => 0, bay_street_faces_local() { reads++; return 0 } }
+      const hood = await createNeighborhood({ device, format: 'rgba8unorm', land, shocks: [], hour: () => 12,
+        loadPayload: async () => ({ shops: [], plazas: [] }) })
+      hood.frame({ eye })
+      await Promise.resolve()
+      hood.frame({ eye })
+      land.memory.grow(1)
+      hood.frame({ eye })
+      const before = reads
+      land.memory = new WebAssembly.Memory({ initial: 1 })
+      hood.frame({ eye })
+      return { trim, back, room, side, aerial, lit, fog, before, reads, error: (await device.popErrorScope())?.message }
+    } finally {
+      device.destroy()
+    }
+  })
+  const { trim, back, room, side, lit, fog } = street
+  check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
+  check(street.before === 1 && street.reads === 2, 'A core replacement at equal revision refreshes stationary trim once')
+  check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'Only parallax glass rejects history with half-float (2, 2)')
+  check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
+  check(room.rgb.every((v, i) => Math.abs(v - side.rgb[i]) <= 8), 'Display pattern continues around the back corner')
+  check(street.aerial.rgb[0] > trim.rgb[0] + 20 && street.aerial.rgb[1] === trim.rgb[1], 'Trim picks up the replacement aerial volume')
+  check(fog.rgb.join() === '0,255,0', 'Ground fog covers fitted trim')
 } catch (error) {
   check(false, error.stack ?? String(error))
 }

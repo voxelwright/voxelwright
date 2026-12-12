@@ -491,7 +491,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
     neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint).then(() => import('../neighborhood.ts')).then(({ createNeighborhood }) => createNeighborhood({
-      device, format: gpu.sceneFormat, pieces: falling, land: core,
+      device, format: gpu.sceneFormat, pieces: falling, land: core, march,
       hour: () => deps.getHour() ?? 11, rain: () => march.rain, clock: () => folkClock.now(), shocks,
       load: placesData,
       loadPayload: ensurePlacesPayload,

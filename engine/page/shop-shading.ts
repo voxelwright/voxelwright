@@ -8,6 +8,9 @@ fn shopHash(x: f32) -> f32 {
   return fract(b * (b + b));
 }
 
+// A shelf behind the glass has a different velocity from the glass itself.
+var<private> parallaxDisplay: bool = false;
+
 fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   let night = 1.0 - day;
   let lamp = vec3f(1.0,0.56,0.22);
@@ -16,7 +19,9 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
   let side = abs(farX - q.x) / max(0.001, abs(ray.x));
   let back = min(27.0, side);
   let hit = q + ray * back;
-  let x = select(hit.x, back, side < 27.0);
+  // Unwrap both side walls from the point where they meet the back.
+  let around = 27.0 - back;
+  let x = hit.x + select(-around, around, ray.x > 0.0);
   let y = hit.y;
   let light = 0.18 + 0.95 * smoothstep(0.0, 1.0, 1.0 - abs(fract(x / 17.0) - 0.5) * 2.0);
   let wood = vec3f(0.28,0.107,0.048);
@@ -41,7 +46,7 @@ fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
       room *= 1.0 - fx;
     }
   }
-  room *= (0.45 + light) * (0.48 + night * 0.72) * select(1.0, 0.60, side < 27.0);
+  room *= (0.45 + light) * (0.48 + night * 0.72) * mix(1.0, 0.60, smoothstep(0.0, 4.0, around));
   // Counter top, kickboard and fluted timber front.
   let counter = q + ray * 11.0;
   if (side > 11.0 && counter.y < 10.5 && counter.x > 4.0) {
@@ -97,8 +102,8 @@ fn shopFinish(i: Out) -> vec3f {
   let pattern = u32(seed) % 6u;
   let day = u.day;
   let night = 1.0 - day;
-  let sun = max(0.0, dot(normalize(u.sun), i.norm));
-  let light = vec3f(0.17,0.19,0.26) * night + day * (0.65 + sun * 0.59) * (1.0 - u.dull * 0.26);
+  let sun = u.direct * max(0.0, dot(u.sun, i.norm));
+  let light = vec3f(0.17,0.19,0.26) * night + (day * 0.65 + sun * 0.59) * (1.0 - u.dull * 0.26);
   let paint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
     vec3f(0.16,0.072,0.042), vec3f(0.44,0.33,0.19), vec3f(0.035,0.17,0.155))[pattern];
   let cream = vec3f(1.06,0.87,0.61);
@@ -209,6 +214,7 @@ fn shopFinish(i: Out) -> vec3f {
   let ndc = i.curClip.xy / i.curClip.w;
   let viewRay = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
   let ray = vec2f(dot(viewRay.xz, vec2f(i.norm.z,-i.norm.x)),viewRay.y) / max(0.15,abs(dot(viewRay,i.norm)));
+  parallaxDisplay = true;
   var glass = shopRoom(vec2f(x,y), ray, w, seed, day);
   glass *= 0.50 + 0.50 * smoothstep(0.0,1.25,min(border - 0.5,abs(y - 24.5)));
   if (transom) { glass = glass * 0.45 + night * vec3f(0.46,0.21,0.057); }

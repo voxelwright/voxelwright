@@ -9,10 +9,10 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
   let pane = i.uvRect.w;
   let day = u.day;
   let night = 1.0 - day;
-  let sun = max(0.0, dot(i.norm,u.sun));
+  let sun = u.direct * max(0.0, dot(i.norm,u.sun));
   let sky = mix(vec3f(0.32,0.35,0.42), vec3f(0.75,0.76,0.78), day);
   let trim = mix(vec3f(1.0,0.90,0.74), vec3f(0.84,0.91,0.93), (seed%4.0)*0.24) *
-    (sky + day * sun * vec3f(0.94,0.78,0.54) * (1.0-u.dull*0.72));
+    (sky + sun * vec3f(0.94,0.78,0.54) * (1.0-u.dull*0.72));
   let edge = min(uv.x,1.0-uv.x);
   let side = edge * w;
   let v = uv.y;
@@ -28,13 +28,13 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
     let board = 0.953 + 0.059 * shopHash(floor(course)) + 0.035 * fract(course);
     let occlusion = (0.45+0.55*smoothstep(1.3,7.3,top)) * (0.65+0.35*smoothstep(0.0,4.0,v*w));
     let bounce = 0.88 + 0.18*i.norm.z - 0.14*i.norm.x;
-    let light = vec3f(0.20,0.24,0.33)*night + day*(bounce+sun*0.87);
+    let light = vec3f(0.20,0.24,0.33)*night + day*bounce+sun*0.87;
     return i.uvRect.yzw * light * occlusion * board * corner;
   }
   if (mat == 25.0) {
     // Panelled carriage door, clerestory lights and a recessed handle.
     let teak = mix(vec3f(0.37,0.095,0.037),vec3f(0.048,0.161,0.185),seed%2.0) *
-      (sky + day * (0.30 + sun * 0.79));
+      (sky + day * 0.30 + sun * 0.79);
     if (side < 1.63 || y > height - 1.13) { return trim * select(0.64,0.98,side>0.45); }
     if (side < 2.12 || y > height - 1.62) {return dark * 0.55;}
     let sx = abs(fract((uv.x*w-2.12)/(w-4.24)*4.0)-0.5)*2.0;
@@ -86,7 +86,7 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
     if (border < 0.38 || (brick < 0.09 && border < 1.8)) {discard;}
     if (border < 1.35) {paint = vec3f(0.92,0.75,0.55);}
     return mix(paint,vec3f(0.59,0.53,0.43),0.10+brick*0.21) * (0.92+0.08*brick) *
-      (vec3f(0.083,0.113,0.21)*night + vec3f(0.71+0.37*sun)*day);
+      (vec3f(0.083,0.113,0.21)*night + vec3f(0.71*day+0.37*sun));
   }
   if (mat == 13.0) {
     // Paired brackets and a recessed frieze with small dentils at half pitch.
@@ -112,7 +112,7 @@ fn streetTrim(i: Out, mat: f32) -> vec3f {
   if (mat == 16.0) {
     // A recessed field of the same paint, with a fine shadow at the
     // top and sides. The reveal faces the sky at the bottom.
-    let border = min(side,min(v,1.0-v)*4.56);
+    let border = min(side,min(v,1.0-v)*height);
     if (border > 0.71) { discard; }
     let lip = v < 0.16 || (border < 0.14 && v < 0.8);
     return trim * select(select(0.16,0.38,border<0.27),0.72,lip);

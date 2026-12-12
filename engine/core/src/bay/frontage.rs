@@ -193,8 +193,7 @@ impl Shop {
 }
 
 // Every column of a landing needs the same start height, even when it
-// crosses an uphill lintel. Sample the wall at intervals below the 1 m
-// ground grid pitch, as well as both shop sections under the landing.
+// crosses an uphill lintel. Check both the ground and the shop sections under it.
 pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
     let centre = p.long * 0.5;
     let half = (centre - 1.0).min(15.0);
@@ -210,13 +209,31 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
     );
     let (x, z) = point(centre, 3.0);
     let sign = if pack.point_inside(b, x, z) { -1.0 } else { 1.0 };
-    let mut lowest = 0;
-    for i in -2..=2 {
-        let along = centre + half * i as f32 * 0.5;
-        for depth in [0.0, 5.5, 11.0] {
-            let (x,z) = point(along, sign * depth);
-            lowest = lowest.max(pack.ground(x, z) - b.base + 23);
+    // Bilinear ground reaches its maximum at a corner of a grid patch.
+    // Cover the landing's bounding rectangle, including clipped patches at
+    // its edges. A fixed sampling pitch can miss a single high grid knot.
+    let mut lo = [i32::MAX; 2];
+    let mut hi = [i32::MIN; 2];
+    for along in [centre - half, centre + half] {
+        for depth in [0.0, sign * 11.0] {
+            let (x, z) = point(along, depth);
+            lo = [lo[0].min(x - 1), lo[1].min(z - 1)];
+            hi = [hi[0].max(x), hi[1].max(z)];
         }
+    }
+    let step = pack.gstep;
+    let next = |v: i32, origin: i32| v + step - (v - origin).rem_euclid(step);
+    let mut lowest = 0;
+    let mut z = lo[1];
+    loop {
+        let mut x = lo[0];
+        loop {
+            lowest = lowest.max(pack.ground(x, z) - b.base + 23);
+            if x == hi[0] { break; }
+            x = next(x, pack.gx0).min(hi[0]);
+        }
+        if z == hi[1] { break; }
+        z = next(z, pack.gz0).min(hi[1]);
     }
     if let Some(shop) = p.shop {
         lowest = lowest.max(shop.belt + 1);

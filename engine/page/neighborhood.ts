@@ -8,7 +8,7 @@ import type { Target } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
 import { STYLE_C } from './style.ts'
 import { shopJoinery } from './shop-joinery.ts'
-import type { OverlayTemporal, View } from './march.ts'
+import type { Marcher, OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from './neighborhood-props.ts'
 import type { Person } from './people.ts'
@@ -109,7 +109,7 @@ export interface PlacesPayload {
 
 export interface NeighborhoodLand {
   memory?: WebAssembly.Memory
-  bay_street_faces?(x: number, z: number): number
+  bay_street_faces_local?(x: number, z: number): number
   bay_street_face_count?(): number
   bay_street_revision?(): bigint
   ground_at(x: number, z: number): number
@@ -119,6 +119,7 @@ export interface NeighborhoodLand {
 }
 
 export interface NeighborhoodOptions {
+  march?: Marcher
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
@@ -278,7 +279,7 @@ interface BuiltShop {
 }
 
 export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighborhood> {
-  const signsPass: StorefrontSigns = await createStorefrontSigns(o.device, o.format, DEVICE === 'phone' ? { rows: 8 } : undefined)
+  const signsPass: StorefrontSigns = await createStorefrontSigns(o.device, o.format, { march: o.march, rows: DEVICE === 'phone' ? 8 : undefined })
   let kit: PropKit | null = null
   const getKit = () => (kit ??= neighborhoodPropKit())
 
@@ -324,6 +325,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let activePeopleCount = 0
 
   let lastSyncX = -1e9, lastSyncZ = -1e9
+  let lastStreetMemory: WebAssembly.Memory | undefined
   let lastStreetRevision: bigint | undefined
   let lastMarketOn = false
   let lastRefreshMs = 0
@@ -1149,10 +1151,13 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const now = performance.now()
     const moved = Math.hypot(eyeXM - lastSyncX, eyeZM - lastSyncZ)
     const shocked = o.shocks.length !== lastShockCount
-    if (!shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
+    // Revision counters restart in a fresh core, even when it replays the
+    // exact same packs and edits. Memory identity survives memory.grow.
+    const replaced = STYLE_C && o.land.memory !== lastStreetMemory
+    if (!replaced && !shocked && moved < 8.0 && marketOpen === lastMarketOn && now - lastRefreshMs < 450) return
     lastShockCount = o.shocks.length
     lastRefreshMs = now
-    let dirty = moved >= 8.0
+    let dirty = replaced || moved >= 8.0
     if (moved >= 8.0) {
       lastSyncX = eyeXM
       lastSyncZ = eyeZM
@@ -1271,7 +1276,6 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
 
     const revision = STYLE_C ? o.land.bay_street_revision?.() : undefined
     if (!dirty && revision === lastStreetRevision) return
-    lastStreetRevision = revision
 
     // 3. Collect prioritized signs (plaza title signs first, then nearest storefront fascia & blade signs up to 64!)
     const signCandidates: { spec: SignSpec; prio: number }[] = []
@@ -1291,6 +1295,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     const panels = STYLE_C ? shopJoinery(o.land, eyeXM * M, eyeZM * M, activeSignSpecs,
       fittedDoors(nearShops.map(({ s }) => s)), o.keepClear) : undefined
     signsPass.sync(activeSignSpecs, panels)
+    lastStreetRevision = revision
+    if (STYLE_C) lastStreetMemory = o.land.memory
   }
 
   /** Time-of-day & rain activity scalar [0..1] for neighborhood plaza & patio crowds. */
