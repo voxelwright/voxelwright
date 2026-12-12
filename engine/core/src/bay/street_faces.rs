@@ -827,7 +827,7 @@ pub(super) fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<St
                     || wb.door != 0
                     || !wb.has_opening
                     || sill < grade + 3
-                    || wb.half < 3.0
+                    || wb.half < super::SLIMMEST_SASH
                     || (sill - grade < b.storey
                         && (a[2] >> 24 & 4 != 0
                             || entry.is_some_and(|s| {

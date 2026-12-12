@@ -7431,6 +7431,10 @@ struct WindowBay {
     has_opening: bool,
 }
 
+/// Half the width of the slimmest window Style C cuts, on a narrow surveyed facet. The fitted joinery
+/// (`street_faces.rs`) covers every window from here up: one it skips shows its stepped voxel trim (#1440).
+const SLIMMEST_SASH: f32 = 2.0;
+
 #[inline]
 fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i32) -> Option<WindowBay> {
     let (storey, module) = (b.storey, b.module as f32);
@@ -7492,7 +7496,7 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
         // One tall sash on a narrow facet, a pair on a wider front. Leave painted
         // piers between openings and preserve measured glass shares.
         half = if facet {
-            (bay_half_cap - 0.5).clamp(2.0, 6.0)
+            (bay_half_cap - 0.5).clamp(SLIMMEST_SASH, 6.0)
         } else if b.home && module >= 32.0 && (b.seed + bay as u32) % 3 == 0 {
             10.0
         } else {
