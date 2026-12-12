@@ -82,6 +82,7 @@ struct Mid {
 const LEAF_TABLE_SIZE: usize = 8192; // >= 2 * 4096 max leaves per sector
 const MONO_TABLE_SIZE: usize = 8192; // >= 2 * 4096 max distinct mono kinds per sector
 const MID_TABLE_SIZE: usize = 256; // >= 4 * 64 max mids per sector
+const BLOCK_TABLE_SIZE: usize = 4096; // deduplicates up to 2,048 distinct fine blocks per sector
 
 #[derive(Clone, Copy, Default)]
 struct DedupSlot {
@@ -151,6 +152,22 @@ fn pack_kinds(kinds: &[Kind], out: &mut [u32; 32]) -> usize {
     w
 }
 
+#[inline]
+fn pack_kinds_slice(kinds: &[Kind], out: &mut [u32]) -> usize {
+    let mut w = 0usize;
+    let mut i = 0usize;
+    while i + 1 < kinds.len() {
+        out[w] = (kinds[i] as u32) | ((kinds[i + 1] as u32) << 16);
+        w += 1;
+        i += 2;
+    }
+    if i < kinds.len() {
+        out[w] = kinds[i] as u32;
+        w += 1;
+    }
+    w
+}
+
 /// Inserts or finds an exact word slice in `storage` via a generation-stamped open-addressing table.
 #[inline]
 fn dedup_slice(table: &mut [DedupSlot], stamp: u32, storage: &mut Vec<u32>, words: &[u32]) -> u32 {
@@ -170,6 +187,42 @@ fn dedup_slice(table: &mut [DedupSlot], stamp: u32, storage: &mut Vec<u32>, word
             let off = slot.offset as usize;
             if &storage[off..off + words.len()] == words {
                 return slot.offset;
+            }
+        }
+        idx = (idx + 1) & mask;
+    }
+}
+
+/// As `dedup_slice`, returning `(offset, is_new)` and capping table occupancy at 50% so sectors with many
+/// distinct fine blocks never exceed open-addressing load bounds.
+#[inline]
+fn dedup_slice_capped(
+    table: &mut [DedupSlot],
+    stamp: u32,
+    used: &mut usize,
+    storage: &mut Vec<u32>,
+    words: &[u32],
+) -> (u32, bool) {
+    let cap = table.len() >> 1;
+    let mask = table.len() - 1;
+    let h = hash_words(words);
+    let len = words.len() as u16;
+    let mut idx = (h as usize) & mask;
+    loop {
+        let slot = table[idx];
+        if slot.stamp != stamp {
+            let off = storage.len() as u32;
+            storage.extend_from_slice(words);
+            if *used < cap {
+                table[idx] = DedupSlot { stamp, hash: h, offset: off, len };
+                *used += 1;
+            }
+            return (off, true);
+        }
+        if slot.hash == h && slot.len == len {
+            let off = slot.offset as usize;
+            if &storage[off..off + words.len()] == words {
+                return (slot.offset, false);
             }
         }
         idx = (idx + 1) & mask;
@@ -268,6 +321,10 @@ struct TreeScratch {
     pointers: Vec<usize>,
     leaf_table: Vec<DedupSlot>,
     leaf_stamp: u32,
+    fine_leaf_table: Vec<DedupSlot>,
+    fine_leaf_stamp: u32,
+    block_table: Vec<DedupSlot>,
+    block_stamp: u32,
     mono_table: Vec<MonoSlot>,
     mono_list: Vec<u16>,
     mono_stamp: u32,
@@ -284,6 +341,10 @@ thread_local! {
         pointers: Vec::new(),
         leaf_table: vec![DedupSlot::default(); LEAF_TABLE_SIZE],
         leaf_stamp: 0,
+        fine_leaf_table: vec![DedupSlot::default(); LEAF_TABLE_SIZE],
+        fine_leaf_stamp: 0,
+        block_table: vec![DedupSlot::default(); BLOCK_TABLE_SIZE],
+        block_stamp: 0,
         mono_table: vec![MonoSlot::default(); MONO_TABLE_SIZE],
         mono_list: Vec::new(),
         mono_stamp: 0,
@@ -294,7 +355,8 @@ thread_local! {
 
 /// Writes a sector's cells as a tree into `out` (cleared first).
 pub fn encode(cells: &[Kind], out: &mut Vec<u32>) -> Whole {
-    encode_fine(cells, &Default::default(), &[], out)
+    let empty: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    encode_fine(cells, &empty, &[], out)
 }
 
 /// As `encode`, where some cells hold finer cells (#259; kinds.rs FINE, scratch.rs): one more level, only there. A
@@ -309,10 +371,16 @@ pub fn encode(cells: &[Kind], out: &mut Vec<u32>) -> Whole {
 /// as a plain cell, whatever its kind says. So whoever reads a tree (`fine_at`, the page's `fineWord`) finds a table
 /// and a block behind every mark.
 ///
-/// Identical non-uniform leaf payloads (exact multi-kind word slices and shared mono-kind runs) and identical
-/// non-uniform mid leaf-node arrays are deduplicated within the sector (intra-sector SVDAG, #165) while keeping the
-/// exact same binary format and reader semantics. `FINE` leaves keep dedicated payloads and block pointer tables.
-pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>, fine: &[[Kind; 512]], out: &mut Vec<u32>) -> Whole {
+/// Identical non-uniform leaf payloads (exact multi-kind word slices, shared mono-kind runs, and deduplicated
+/// `FINE` leaf tables), identical fine sub-cell blocks, and identical non-uniform mid leaf-node arrays are
+/// deduplicated within the sector (intra-sector SVDAG, #165, #1418) while keeping the exact same binary format
+/// and reader semantics.
+pub fn encode_fine<S: std::hash::BuildHasher>(
+    cells: &[Kind],
+    fine_of: &std::collections::HashMap<u32, u32, S>,
+    fine: &[[Kind; 512]],
+    out: &mut Vec<u32>,
+) -> Whole {
     let fine_mark = crate::kinds::FINE;
     assert_eq!(cells.len(), CELLS);
     out.clear();
@@ -325,6 +393,10 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
             pointers,
             leaf_table,
             leaf_stamp,
+            fine_leaf_table,
+            fine_leaf_stamp,
+            block_table,
+            block_stamp,
             mono_table,
             mono_list,
             mono_stamp,
@@ -334,6 +406,10 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
         kinds_out.clear();
         mono_list.clear();
         let cur_leaf_stamp = next_stamp_dedup(leaf_stamp, leaf_table);
+        let cur_fine_leaf_stamp = next_stamp_dedup(fine_leaf_stamp, fine_leaf_table);
+        let cur_block_stamp = next_stamp_dedup(block_stamp, block_table);
+        let mut fine_leaf_used = 0usize;
+        let mut block_used = 0usize;
         let cur_mono_stamp = next_stamp_mono(mono_stamp, mono_table);
         // A cell's block, where it has the mark and a block that is not empty.
         let block_of = |i: usize| -> Option<&[Kind; 512]> {
@@ -350,17 +426,18 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
         // Leaves: 16 a side, each 4 cells a side.
         let mut any = false;
         let plain_fast = fine_of.is_empty();
-        if plain_fast {
-            let clear_fine4 = !((fine_mark as u64) * 0x0001_0001_0001_0001u64);
-            for ly in 0..16usize {
-                let y_base = (ly * 4) * (SIDE * SIDE);
-                for lz in 0..16usize {
-                    let yz_base = y_base + (lz * 4) * SIDE;
-                    let leaf_row = 16 * (lz + 16 * ly);
-                    for lx in 0..16usize {
-                        let base0 = yz_base + lx * 4;
-                        let mut rows = [0u64; 16];
-                        let mut any_bits = 0u64;
+        let clear_fine4 = !((fine_mark as u64) * 0x0001_0001_0001_0001u64);
+        let fine_mask4 = (fine_mark as u64) * 0x0001_0001_0001_0001u64;
+        for ly in 0..16usize {
+            let y_base = (ly * 4) * (SIDE * SIDE);
+            for lz in 0..16usize {
+                let yz_base = y_base + (lz * 4) * SIDE;
+                let leaf_row = 16 * (lz + 16 * ly);
+                for lx in 0..16usize {
+                    let base0 = yz_base + lx * 4;
+                    let mut rows = [0u64; 16];
+                    let mut any_bits = 0u64;
+                    if plain_fast {
                         for dy in 0..4usize {
                             let by = base0 + dy * (SIDE * SIDE);
                             let r0 = row4_le(cells, by) & clear_fine4;
@@ -373,10 +450,25 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
                             rows[dy * 4 + 3] = r3;
                             any_bits |= r0 | r1 | r2 | r3;
                         }
-                        if any_bits == 0 {
-                            leaves[leaf_row + lx] = Leaf::default();
-                            continue;
+                    } else {
+                        for dy in 0..4usize {
+                            let by = base0 + dy * (SIDE * SIDE);
+                            let r0 = row4_le(cells, by);
+                            let r1 = row4_le(cells, by + SIDE);
+                            let r2 = row4_le(cells, by + 2 * SIDE);
+                            let r3 = row4_le(cells, by + 3 * SIDE);
+                            rows[dy * 4] = r0;
+                            rows[dy * 4 + 1] = r1;
+                            rows[dy * 4 + 2] = r2;
+                            rows[dy * 4 + 3] = r3;
+                            any_bits |= r0 | r1 | r2 | r3;
                         }
+                    }
+                    if any_bits == 0 {
+                        leaves[leaf_row + lx] = Leaf::default();
+                        continue;
+                    }
+                    if plain_fast || (any_bits & fine_mask4) == 0 {
                         any = true;
                         let first = rows[0] as Kind;
                         if first != 0 {
@@ -430,48 +522,42 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
                                 word3: pack_leaf_word3(most(&kinds[..n]), lo, hi, TAG_MULTI),
                             };
                         }
+                        continue;
                     }
-                }
-            }
-        } else {
-            for ly in 0..16usize {
-                for lz in 0..16usize {
-                    for lx in 0..16usize {
-                        let mut mask = 0u64;
-                        let mut kinds = [0 as Kind; 64];
-                        let mut n = 0;
-                        let mut any_fine = false;
-                        for c in 0..64usize {
-                            let k = kind_of(at(lx * 4 + (c & 3), ly * 4 + (c >> 4), lz * 4 + ((c >> 2) & 3)));
-                            if k != 0 {
-                                mask |= 1 << c;
-                                kinds[n] = k;
-                                n += 1;
-                                any_fine |= k & fine_mark != 0;
-                            }
+                    let mut mask = 0u64;
+                    let mut kinds = [0 as Kind; 64];
+                    let mut n = 0;
+                    let mut any_fine = false;
+                    for c in 0..64usize {
+                        let k = kind_of(at(lx * 4 + (c & 3), ly * 4 + (c >> 4), lz * 4 + ((c >> 2) & 3)));
+                        if k != 0 {
+                            mask |= 1 << c;
+                            kinds[n] = k;
+                            n += 1;
+                            any_fine |= k & fine_mark != 0;
                         }
-                        let idx = lx + 16 * (lz + 16 * ly);
-                        if n == 0 {
-                            leaves[idx] = Leaf::default();
-                            continue;
-                        }
-                        any = true;
-                        let (lo, hi) = bounds_from_mask(mask);
-                        let first_k = kinds[0];
-                        let all_same = kinds[1..n].iter().all(|&k| k == first_k);
-                        if n == 64 && all_same && !any_fine {
-                            leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(first_k, lo, hi, UNIFORM) };
-                        } else if any_fine {
-                            leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(most(&kinds[..n]) & !fine_mark, lo, hi, TAG_FINE) };
-                        } else if all_same {
-                            let slot_idx = record_mono(mono_table, cur_mono_stamp, mono_list, first_k, n as u16);
-                            leaves[idx] = Leaf { mask, kinds_off: slot_idx, word3: pack_leaf_word3(first_k, lo, hi, TAG_MONO) };
-                        } else {
-                            let mut packed = [0u32; 32];
-                            let w = pack_kinds(&kinds[..n], &mut packed);
-                            let off = dedup_slice(leaf_table, cur_leaf_stamp, kinds_out, &packed[..w]);
-                            leaves[idx] = Leaf { mask, kinds_off: off, word3: pack_leaf_word3(most(&kinds[..n]), lo, hi, TAG_MULTI) };
-                        }
+                    }
+                    let idx = leaf_row + lx;
+                    if n == 0 {
+                        leaves[idx] = Leaf::default();
+                        continue;
+                    }
+                    any = true;
+                    let (lo, hi) = bounds_from_mask(mask);
+                    let first_k = kinds[0];
+                    let all_same = kinds[1..n].iter().all(|&k| k == first_k);
+                    if n == 64 && all_same && !any_fine {
+                        leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(first_k, lo, hi, UNIFORM) };
+                    } else if any_fine {
+                        leaves[idx] = Leaf { mask, kinds_off: 0, word3: pack_leaf_word3(most(&kinds[..n]) & !fine_mark, lo, hi, TAG_FINE) };
+                    } else if all_same {
+                        let slot_idx = record_mono(mono_table, cur_mono_stamp, mono_list, first_k, n as u16);
+                        leaves[idx] = Leaf { mask, kinds_off: slot_idx, word3: pack_leaf_word3(first_k, lo, hi, TAG_MONO) };
+                    } else {
+                        let mut packed = [0u32; 32];
+                        let w = pack_kinds(&kinds[..n], &mut packed);
+                        let off = dedup_slice(leaf_table, cur_leaf_stamp, kinds_out, &packed[..w]);
+                        leaves[idx] = Leaf { mask, kinds_off: off, word3: pack_leaf_word3(most(&kinds[..n]), lo, hi, TAG_MULTI) };
                     }
                 }
             }
@@ -590,7 +676,6 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
                 continue;
             }
             let mut len = 0usize;
-            let mut mid_has_fine = false;
             let mut mm = mid.mask;
             while mm != 0 {
                 let c = mm.trailing_zeros() as usize;
@@ -604,54 +689,97 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
                         TAG_MONO => mono_table[leaf.kinds_off as usize].offset,
                         TAG_MULTI => leaf.kinds_off,
                         _ => {
-                            mid_has_fine = true;
-                            let off = kinds_out.len() as u32;
                             let (lx, lz, ly) = (i & 15, (i >> 4) & 15, i >> 8);
                             let (bx, by, bz) = (lx * 4, ly * 4, lz * 4);
-                            let (mut word, mut half) = (0u32, 0u32);
+                            let mut flbuf = [0u32; 96];
+                            let mut fl_kinds = [0 as Kind; 64];
+                            let mut fl_cells = [0usize; 64];
+                            let mut n = 0usize;
                             let mut lm = leaf.mask;
                             while lm != 0 {
                                 let cell = lm.trailing_zeros() as usize;
                                 lm &= lm - 1;
-                                let k = kind_of(at(bx + (cell & 3), by + (cell >> 4), bz + ((cell >> 2) & 3))) as u32;
-                                word |= k << (16 * half);
-                                half ^= 1;
-                                if half == 0 {
-                                    kinds_out.push(word);
-                                    word = 0;
-                                }
-                            }
-                            if half == 1 {
-                                kinds_out.push(word);
-                            }
-                            let mut fm = leaf.mask;
-                            while fm != 0 {
-                                let cell = fm.trailing_zeros() as usize;
-                                fm &= fm - 1;
                                 let ci = at(bx + (cell & 3), by + (cell >> 4), bz + ((cell >> 2) & 3));
+                                fl_cells[n] = ci;
+                                fl_kinds[n] = kind_of(ci);
+                                n += 1;
+                            }
+                            let kw = pack_kinds_slice(&fl_kinds[..n], &mut flbuf);
+                            let mut bbuf = [0u32; 273];
+                            let mut present = [0 as Kind; 512];
+                            for j in 0..n {
+                                let ci = fl_cells[j];
                                 let Some(block) = block_of(ci) else {
-                                    kinds_out.push(0);
+                                    flbuf[kw + j] = 0;
                                     continue;
                                 };
-                                pointers.push(kinds_out.len());
-                                let (coarse, began) = (alike_in_twos(block), blocks_out.len());
-                                kinds_out.push(blocks_out.len() as u32 | if coarse { 0 } else { 1 << 31 });
-                                let bcells: Vec<Kind> = if coarse {
-                                    (0..64).map(|c| block[(c & 3) * 2 + 8 * ((c >> 2) & 3) * 2 + 64 * (c >> 4) * 2]).collect()
+                                let coarse = alike_in_twos(block);
+                                let blen = if coarse {
+                                    let (mut m0, mut m1) = (0u32, 0u32);
+                                    let mut pn = 0usize;
+                                    let mut first = 0 as Kind;
+                                    let mut one = true;
+                                    for c in 0..64usize {
+                                        let k = block[(c & 3) * 2 + 16 * ((c >> 2) & 3) + 128 * (c >> 4)];
+                                        if k != 0 {
+                                            if c < 32 { m0 |= 1u32 << c; } else { m1 |= 1u32 << (c - 32); }
+                                            if pn == 0 { first = k; } else if k != first { one = false; }
+                                            present[pn] = k;
+                                            pn += 1;
+                                        }
+                                    }
+                                    bbuf[0] = m0;
+                                    bbuf[1] = m1;
+                                    if one {
+                                        bbuf[2] = first as u32 | UNIFORM;
+                                        3
+                                    } else {
+                                        bbuf[2] = 0;
+                                        3 + pack_kinds_slice(&present[..pn], &mut bbuf[3..])
+                                    }
                                 } else {
-                                    block.to_vec()
+                                    let mut pn = 0usize;
+                                    let mut first = 0 as Kind;
+                                    let mut one = true;
+                                    for w in 0..16usize {
+                                        let mut m = 0u32;
+                                        let base = w * 32;
+                                        for bit in 0..32usize {
+                                            let k = block[base + bit];
+                                            if k != 0 {
+                                                m |= 1u32 << bit;
+                                                if pn == 0 { first = k; } else if k != first { one = false; }
+                                                present[pn] = k;
+                                                pn += 1;
+                                            }
+                                        }
+                                        bbuf[w] = m;
+                                    }
+                                    if one {
+                                        bbuf[16] = first as u32 | UNIFORM;
+                                        17
+                                    } else {
+                                        bbuf[16] = 0;
+                                        17 + pack_kinds_slice(&present[..pn], &mut bbuf[17..])
+                                    }
                                 };
-                                for part in bcells.chunks(32) {
-                                    blocks_out.push(part.iter().enumerate().fold(0u32, |m, (c, &k)| if k != 0 { m | 1 << c } else { m }));
+                                debug_assert_eq!(blen, block_words(block));
+                                let (boff, _) = dedup_slice_capped(block_table, cur_block_stamp, &mut block_used, blocks_out, &bbuf[..blen]);
+                                flbuf[kw + j] = boff | if coarse { 0 } else { 1 << 31 };
+                            }
+                            let (off, is_new) = dedup_slice_capped(
+                                fine_leaf_table,
+                                cur_fine_leaf_stamp,
+                                &mut fine_leaf_used,
+                                kinds_out,
+                                &flbuf[..kw + n],
+                            );
+                            if is_new {
+                                for j in 0..n {
+                                    if fl_kinds[j] & fine_mark != 0 {
+                                        pointers.push(off as usize + kw + j);
+                                    }
                                 }
-                                let present: Vec<Kind> = bcells.iter().copied().filter(|&k| k != 0).collect();
-                                if present.iter().all(|&k| k == present[0]) {
-                                    blocks_out.push(present[0] as u32 | UNIFORM);
-                                } else {
-                                    blocks_out.push(0);
-                                    blocks_out.extend(present.chunks(2).map(|p| p[0] as u32 | (*p.get(1).unwrap_or(&0) as u32) << 16));
-                                }
-                                debug_assert_eq!(blocks_out.len() - began, block_words(block));
                             }
                             off
                         }
@@ -663,13 +791,7 @@ pub fn encode_fine(cells: &[Kind], fine_of: &std::collections::HashMap<u32, u32>
                 mid_leaves[len + 3] = leaf.word3 & !TAG_MASK;
                 len += 4;
             }
-            let rel_leaf_off = if mid_has_fine {
-                let off = leaf_nodes_out.len();
-                leaf_nodes_out.extend_from_slice(&mid_leaves[..len]);
-                off
-            } else {
-                dedup_slice(mid_table, cur_mid_stamp, leaf_nodes_out, &mid_leaves[..len]) as usize
-            };
+            let rel_leaf_off = dedup_slice(mid_table, cur_mid_stamp, leaf_nodes_out, &mid_leaves[..len]) as usize;
             node(out, mid.mask, leaves_base + rel_leaf_off, mid);
         }
         debug_assert_eq!(out.len(), leaves_base);
@@ -1546,5 +1668,49 @@ pub(crate) mod tests {
             "svdag native encode speed ({} city sectors x {rounds}): before={raw_ms:.3} ms/sector, after={dedup_ms:.3} ms/sector (sink={sink})",
             sector_cells.len()
         );
+    }
+
+    #[test]
+    fn encode_fine_deduplicates_slabs_and_leaves_exact_at_boff_zero() {
+        use crate::scratch::{FineSlab, Run, Scratch};
+        let asphalt = crate::kinds::kind(crate::kinds::ASPHALT, 9);
+        let mut s = Scratch::new();
+        s.finer = true;
+        s.start(0, 0, 0, 0);
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                for y in 0..8 {
+                    s.cells[at(x, y, z)] = asphalt;
+                }
+            }
+        }
+        // Repeated quarter-cell slabs across the entire 64x64 road sheet (exact case of graded Bay roads).
+        let mut slabs = Vec::new();
+        for z in 0..SIDE {
+            for x in 0..SIDE {
+                slabs.push(FineSlab { cell: at(x, 8, z) as u32, fill: ((x / 16) % 3 + 1) as u8, kind: asphalt });
+            }
+        }
+        assert!(s.fine_slabs(&slabs));
+        // Also mix in an 8x8x8 fine cell in one leaf to exercise coarse+fine pointers together.
+        assert!(s.fine_runs(&[Run { x0: 16, x1: 19, y: 80, z: 16, kind: 0x0509 }], 3));
+        let mut tree = Vec::new();
+        let Whole::Tree(words) = encode_fine(&s.cells, &s.fine_of, &s.fine, &mut tree) else {
+            panic!("expected tree");
+        };
+        assert_eq!(words, tree.len());
+        assert_eq!(sound(&tree), SIDE * SIDE + 1, "all fine blocks including boff=0 must be sound");
+        // Without fine block + leaf dedup, 4096 fine slabs + 256 fine leaves would take >30,000 words;
+        // deduplicated it collapses to a tiny fraction.
+        assert!(words < 4_000, "deduplicated fine road sheet should be compact, got {words} words");
+        for z in (0..SIDE).step_by(3) {
+            for x in (0..SIDE).step_by(3) {
+                let fill = ((x / 16) % 3 + 1) * 2;
+                assert_eq!(fine_at(&tree, x * 8 + 3, 8 * 8 + fill - 1, z * 8 + 3), asphalt);
+                assert_eq!(fine_at(&tree, x * 8 + 3, 8 * 8 + fill, z * 8 + 3), 0);
+            }
+        }
+        assert_eq!(fine_at(&tree, 16, 80, 16), 0x0509);
+        assert_eq!(fine_at(&tree, 19, 80, 16), 0);
     }
 }

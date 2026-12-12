@@ -62,7 +62,7 @@ export interface PipelinesDeps {
   readonly world: World
   readonly core: Pick<
     Core,
-    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
+    'memory' | 'ground_at' | 'top_at' | 'paving_at' | 'world_road_step' | 'feet_at' | 'edits_room' | 'world_edit' | 'world_kind' | 'world_solid' | 'world_solid_box'
   >
   readonly controls: Input
   readonly over: Hud
@@ -1153,6 +1153,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
             return n
           },
           paving: core.paving_at,
+          roadStep: (x, z, y) => core.world_road_step?.(x, z, y, march.rain) ?? 0,
           rain: () => march.rain,
           under: () => march.under,
           flames: deps.getFlames,

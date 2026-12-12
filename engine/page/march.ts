@@ -16,7 +16,7 @@ import type { VoxelGIPass, VoxelGISky } from './gi.ts'
 import type { GiEmissiveInput, WorldVoxelizer } from './gi-world.ts'
 import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
-import { ROAD_WORDS } from './road-surface.ts'
+import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { grid as marksGrid } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -1223,7 +1223,7 @@ export interface Marcher {
   /** The world's buffers on the GPU are others than they were (world.ts `trade`): they are bound again. */
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
-  marks(bytes: ArrayBuffer): number
+  marks(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void): number
   roadField(knots: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
@@ -2903,7 +2903,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   // ── Shared Buffers & Bind Groups ──
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_BUFFER_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
   const tubeLights = createTubeLights(device, format)
@@ -4459,10 +4459,14 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       voxelizer?.rebind()
     },
     roadField(knots) {
-      if (world.options.surveyedWalls) device.queue.writeBuffer(roadBuffer, 0, knots)
+      if (world.options.surveyedWalls) {
+        device.queue.writeBuffer(roadBuffer, 0, knots)
+        // A rolled-back core with only the two survey planes has no detail flag.
+        if (knots.length === ROAD_WORDS) device.queue.writeBuffer(roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
+      }
     },
-    marks(bytes) {
-      const words = marksGrid(bytes)
+    marks(bytes, onFinish) {
+      const words = marksGrid(bytes, onFinish)
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
       marksBuffer.destroy()
@@ -4641,8 +4645,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
       }
 
-      // Async pre-warm underwater vis + shade pipelines when approaching sea level (< 12 m) so splashing in never stalls.
-      if (!isReadback && !wantUnder && rawView.eye[1] < 120) {
+      // At low-lying streets give the active night/road shader priority over
+      // speculative underwater shading. Close to water, warm it immediately.
+      if (!isReadback && !wantUnder && rawView.eye[1] < 120 && (rawView.eye[1] < 40 || !wantNight || (lastShadeWanted && !shadeMaking.size))) {
         warmVis(false, false, true)
         warmShade(false, false, wantNight, true, false, undefined, targetFormat, false, false, false)
       }
@@ -4699,18 +4704,21 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       let useGi = runGi
       let useRestir = runRestir
       let useCaustics = wantCaustics
-      if (wantNight && splitReflOn && !reflTraceNightPipe && secondaryWarmStarted && !isReadback && !wantUnder) {
-        ensureReflNightPipelines()
+      if (wantNight && splitReflOn && secondaryWarmStarted && !isReadback && !wantUnder) {
+        // The night trace alone cannot display a wet road. Start the common
+        // classify/denoise passes with it, before speculative GI and ocean work.
+        if (rain > 0.01 && wantsMirrors && !reflClassifyPipe) ensureReflPipelines()
+        if (!reflTraceNightPipe) ensureReflNightPipelines()
       }
       const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
-      const wantSplitRefl = Boolean(
+      const canSplitRefl = Boolean(
         runCompute && !behind && splitReflOn
         && !(podiumFast && tubeLights.darkBackdrop > 0.5)
         && !isReadback && !wantUnder && !only
         && w >= 16 && h >= 16
-        && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
-        && reflPipesReady,
+        && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0,
       )
+      const wantSplitRefl = canSplitRefl && reflPipesReady
       let useSplitRefl = wantSplitRefl
       if (wantsMirrors && !wantUnder) {
         const visMirrorsReady = !runCompute || visPipelines.has(visKeyOf(true, useFar, wantUnder))
@@ -4746,7 +4754,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           // Avoid compiling a throwaway intermediate mirrors variant while warmSecondary() is actively
           // bringing up GTAO / split-reflection pipelines and already warming the steady-state variant.
           const skipIntermediate = secondaryInFlight && !wantNight && !wantFog && ((gtaoWanted && !shadeUseGtao) || (splitReflOn && !wantSplitRefl))
-          if (!skipIntermediate) {
+          // Wet night boots can otherwise start two additional, short-lived
+          // inline-reflection pipelines (with and without local occlusion).
+          const waitingForSplit = canSplitRefl && !reflPipesReady && (reflLoading || (wantNight && reflNightLoading))
+          if (!skipIntermediate && !waitingForSplit) {
             warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
             if (wantFog) warmShadeWith(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
           }

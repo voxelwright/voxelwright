@@ -59,6 +59,7 @@ export const RULES = [
   [/^engine\/factory\//, 'the Car Factory: its queue, workflows, page and MCP tools (#1028)', ['factory']],
   [/^engine\/sf\/(sketchfab-fetch\.mjs|weapons\/)/, 'Sketchfab weapon importer, normalizer, and normalized GLB weapon packs (#1084)', ['sketchfab-fetch']],
   [/^engine\/sf\/source-fair\.mjs$/, "source fairing, which the factory's fair step and the hero gates run", ['factory', 'source-gate', 'hero-modules', 'workbench-tooling']],
+  [/^engine\/sf\/(road-surface(-fetch)?\.mjs|road-surface-data\.json|road-marks-test\.mjs)$/, 'SF street markings, lane geometry and source data', ['road-marks', 'street', ...REALM]],
   [/^engine\/sf\//, "the SF realm's build and data", ['street', ...REALM]],
   [/^engine\/player\//, 'the static host and player', ['types', ...REALM]],
   [/^engine\/(blocks|kit)\//, 'the Voxelmorphism kit and its stage, which the SF realm carries', ['types', 'blocks', ...REALM]],

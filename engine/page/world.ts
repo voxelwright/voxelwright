@@ -4,7 +4,7 @@
 // wrapped round the box, so moving the camera makes and drops sectors at the edges and moves
 // nothing. Workers make the sectors; this file decides which, keeps their trees in one pool of
 // words, and tells the shader which part of each box is whole enough to march.
-import { stream, streamForColumn, type Edit, type TransientEditGroup } from './edits.ts'
+import { holdsFiner, stream, streamForColumn, type Edit, type TransientEditGroup } from './edits.ts'
 import { maxMergeWordsOf, planTidy } from './tidy.ts'
 import { mark, BOX_SHIFT, POOL_EVICT, TILE_SWAP } from './pace-probe.ts'
 import { streamAhead, streamAsk, streamMoved, streamOn, streamTake, streamUpdate } from './stream-probe.ts'
@@ -348,16 +348,36 @@ export interface WorldStats {
   tidiesDropped: number
 }
 
-/** Whether an edit's numbers hold rows of finer cells (tags 3 and 4) anywhere among them: one edit may be balls and rows one after another (edits.ts). */
-function holdsFiner(words: Int32Array): boolean {
-  for (let i = 0; i < words.length;) {
-    if (words[i] === 3 || words[i] === 4) return true
-    if (words[i] === 0) i += 6
-    else if (words[i] === 5 && i + 1 < words.length && words[i + 1] >= 0) i += 2 + words[i + 1] * 7
-    else if (i + 1 < words.length && words[i + 1] >= 0) i += 2 + words[i + 1] * 5
-    else return false
+/**
+ * For a worker ask, walk the strokes backwards to include the history
+ * required by each owner. On retirement, walk later strokes forwards to
+ * find the sections whose answers may have changed. Each record can
+ * extend either end by at most one sector, regardless of its row order.
+ */
+function seamRange(edits: readonly Edit[], start: number, x0: number, x1: number, low: number, high: number, z0: number, z1: number, history: boolean) {
+  let strokes: { words: Int32Array; begin: number; end: number; shift: number }[] | undefined
+  for (let i = start; i < edits.length; i++) {
+    const { words, box } = edits[i]
+    if (box[0] >= x1 || box[3] <= x0 || box[2] >= z1 || box[5] <= z0) continue
+    holdsFiner(words, (begin, end, shift) => { (strokes ??= []).push({ words, begin, end, shift }) })
   }
-  return false
+  if (strokes) for (let j = 0; j < strokes.length; j++) {
+    const { words, begin, end, shift } = strokes[history ? strokes.length - 1 - j : j]
+    const floor = low, ceiling = high
+    for (let k = begin; k < end; k += 5) {
+      const y = words[k + 2] >> shift
+      // A floor reads two support layers below. A ceiling reads one
+      // headroom layer above. Follow the opposite direction on retirement.
+      const below = history ? y === floor - 1 || y === floor - 2 : y === floor
+      const above = history ? y === ceiling : y === ceiling - 1 || y === ceiling - 2
+      if (!below && !above) continue
+      const z = words[k + 3] >> shift
+      if (z < z0 || z >= z1 || words[k] >= words[k + 1] || (words[k] >> shift) >= x1 || ((words[k + 1] - 1) >> shift) < x0) continue
+      if (below) low = floor - SIDE
+      if (above) high = ceiling + SIDE
+    }
+  }
+  return [low, high] as const
 }
 
 /** A maker of sectors as the world keeps it: how many asks it has in hand, which, when each was sent, its last reported WASM bytes, whether it is draining to recycle, and how to let it go. */
@@ -412,6 +432,7 @@ export class World {
   private edits: Edit[] = []
   private editSeqs: number[] = []
   private editSeq = 0
+  private lastFineSeq = 0
   private retiredEdits = 0
   private editsBytes = 0
   /** One retirement decision covers all drawing records for the group. */
@@ -798,7 +819,7 @@ export class World {
       return
     }
     // The first edit of finer cells (tags 3 and 4) turns the switch on, before the sectors it reaches are made again with it.
-    if (holdsFiner(e.words)) this.finer()
+    if (holdsFiner(e.words)) { this.lastFineSeq = this.editSeq; this.finer() }
     if (e.transient) {
       let members = this.transientEdits.get(e.transient)
       if (!members) {
@@ -836,6 +857,7 @@ export class World {
     this.edits = []
     this.editSeqs = []
     this.editSeq = 0
+    this.lastFineSeq = 0
     this.retiredEdits = 0
     this.editsBytes = 0
     this.transientEdits.clear()
@@ -864,7 +886,7 @@ export class World {
     other.dropPendingTakes()
     this.flush()
     other.flush()
-    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
+    for (const key of ['levels', 'pool', 'poolBuffer', 'topBuffer', 'edits', 'editSeqs', 'editSeq', 'lastFineSeq', 'retiredEdits', 'editsBytes', 'transientEdits', 'transientBytes', 'prunedEditFocus', 'reach', 'reachSizes', 'reachBytes'] as const) { const mine = this[key]; (this as Record<string, unknown>)[key] = other[key]; (other as unknown as Record<string, unknown>)[key] = mine }
     for (const world of [this, other]) {
       // What each now holds may be finer than it has looked into yet.
       if (world.edits.some((e) => holdsFiner(e.words))) world.finer()
@@ -1036,7 +1058,7 @@ export class World {
         this.edits[at] = RETIRED_EDIT
         this.retiredEdits++
         // Cached merged rows can contain the retired cells too. Rebuild from the remaining history.
-        this.touch(edit, false, true)
+        this.touch(edit, false, at)
         releaseOwnedEditWords(edit)
         retired.push(edit)
       }
@@ -1130,6 +1152,7 @@ export class World {
       const idx = prunedIndices[i]
       const prev = this.edits[idx]
       this.edits[idx] = { words: PRUNED_WORDS, box: prev.box }
+      if (this.options.surveyedWalls && this.lastFineSeq > this.editSeqs[idx]) this.touch(prev, false, idx)
       // `newest` is the edit this very `edit()` call was given: its caller still hands the words on (the core, the
       // walker), so they are left to the collector instead of detached.
       if (prev !== newest) releaseOwnedEditWords(prev)
@@ -1206,14 +1229,41 @@ export class World {
     return list
   }
 
+  // A 10 or 20 cm Bay cell can support the next sector's
+  // two-layer kerb, or fill the space above the previous one. Rebuild both sides
+  // of that seam using the same reach in the maker's ask.
+  private surfaceReach(level: number) {
+    const lod = level - (this.options.fine ?? 0)
+    return this.options.surveyedWalls && this.options.bricks && (lod === 0 || lod === 1) ? 1 << lod : 0
+  }
+
+  private columnEdits(reach: readonly Edit[], x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, lod: number, pad: number) {
+    if (pad === 1) {
+      const bounds = seamRange(reach, 0, x0, x1, y0, y1, z0, z1, true)
+      y0 = bounds[0]
+      y1 = bounds[1]
+    }
+    const result = streamForColumn(reach, x0, x1, y0 - 2 * pad, y1 + pad, z0, z1, lod)
+    const { heights } = result
+    // Heights select which sectors the worker visits. Leave the
+    // actual edit words untouched so a 10 cm cut stays 10 cm deep.
+    if (pad) for (let j = 0; j < heights.length; j += 2) {
+      heights[j] = Math.max(-2147483648, heights[j] - pad)
+      heights[j + 1] = Math.min(2147483647, heights[j + 1] + 2 * pad)
+    }
+    return result
+  }
+
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
-  private touch(e: Edit, keep: boolean, retired = false) {
+  private touch(e: Edit, keep: boolean, retiredAt = -1) {
+    const retired = retiredAt >= 0
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
-      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
+      const pad = this.surfaceReach(level.index)
+      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor(((e.box[1] - pad) * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
+      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor(((e.box[4] + 2 * pad) * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
       if (keep || retired) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
@@ -1228,13 +1278,23 @@ export class World {
         }
       }
       let changed = false
-      for (let sy = lo1; sy <= hi1; sy++) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
-        if (!level.holds(sx, sy, sz)) continue
-        const slot = level.slot(sx, sy, sz)
-        if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
-        // One being made was asked before this edit: what comes back is already old.
-        else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
-        else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+      const follow = retired && pad === 1 && this.lastFineSeq > this.editSeqs[retiredAt]
+      for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
+        let first = lo1, last = hi1
+        if (follow && this.inBoxXZ(level, sx, sz)) {
+          const [low, high] = seamRange(this.edits, retiredAt + 1, sx * SIDE, (sx + 1) * SIDE,
+            lo1 * SIDE, (hi1 + 1) * SIDE, sz * SIDE, (sz + 1) * SIDE, false)
+          first = low / SIDE
+          last = high / SIDE - 1
+        }
+        for (let sy = first; sy <= last; sy++) {
+          if (!level.holds(sx, sy, sz)) continue
+          const slot = level.slot(sx, sy, sz)
+          if (level.state[slot] === READY) { level.state[slot] = STALE; changed = true }
+          // One being made was asked before this edit: what comes back is already old.
+          else if (level.state[slot] === FLYING) { level.state[slot] = MISSING; changed = true }
+          else if (level.state[slot] === STALE_FLYING) { level.state[slot] = STALE; changed = true }
+        }
       }
       if (changed) level.statsDirty = true
     }
@@ -1871,7 +1931,8 @@ export class World {
         }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
         const c0 = timed ? performance.now() : 0
-        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
+        const pad = this.surfaceReach(ask.level)
+        const { words: edits, heights } = this.columnEdits(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod, pad)
         if (timed) this.sentReachMs += performance.now() - c0
         w.busy++
         const askId = this.nextId++

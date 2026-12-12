@@ -20,6 +20,26 @@ export interface TransientEditGroup {
   readonly box: Edit['box']
 }
 
+/** A single edit may contain mixed records. Stop at the same incomplete
+ * record as the core. With a visitor, report every complete fine stroke. */
+export function holdsFiner(words: Int32Array, visit?: (begin: number, end: number, shift: number) => void): boolean {
+  let found = false
+  for (let i = 0; i < words.length;) {
+    const tag = words[i]
+    if (tag === 0) { i += 6; continue }
+    if (i + 1 >= words.length || words[i + 1] < 0) break
+    const end = i + 2 + words[i + 1] * (tag === 5 ? 7 : 5)
+    if (end > words.length) break
+    if (tag === 3 || tag === 4) {
+      if (!visit) return true
+      found = true
+      visit(i + 2, end, tag - 1)
+    }
+    i = end
+  }
+  return found
+}
+
 /** How far from its centre a ball can change a cell. A blast reaches glass 44 sixteenths of its radius away (kinds.rs). */
 export const reachOf = (radius: number, kind: number) => (kind === 0 ? Math.ceil((radius * 44) / 16) + 1 : radius)
 

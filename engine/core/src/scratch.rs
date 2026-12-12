@@ -29,6 +29,15 @@ pub struct BoxRun {
     pub kind: Kind,
 }
 
+/// A horizontal quarter-cell slab inside one sector cell: `0..fill` quarters filled with `kind`, `fill..4` air.
+/// Used by procedural Bay road/pavement/bank grading so horizontal slabs skip intermediate `Run` lists and block scans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FineSlab {
+    pub cell: u32,
+    pub fill: u8,
+    pub kind: Kind,
+}
+
 /// How a shape meets cells bigger than its detail.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Meet {
@@ -74,7 +83,7 @@ pub struct Scratch {
     /// the tree says which it is (tree.rs `encode_fine`). A cell has the mark only while it has a block here that is
     /// neither empty nor all one kind: `fine_runs` alone gives the mark, and no shape or edit can (`plain`). A cell
     /// that lost its mark to a later shape may still be listed until the next edit of finer cells.
-    pub fine_of: std::collections::HashMap<u32, u32>,
+    pub fine_of: std::collections::HashMap<u32, u32, std::hash::BuildHasherDefault<crate::bodies::Mix>>,
     pub fine: Vec<[Kind; 512]>,
     /// Blocks of `fine` that are no cell's, to be used again; how many words each block is in the tree; the cells an
     /// edit being tried reaches, a bit each; and what it changed: the cell, what it was, its block before and now.
@@ -185,7 +194,7 @@ impl BlastBounds {
 /// as it gives (kinds.rs), the edge left ragged by `seed` where it crumbles. Cells in fours share a number, so the
 /// edge breaks in pieces bigger than a cell.
 #[inline]
-fn blown(at: [i64; 3], kind: Kind, centre: [i64; 3], r: i64, seed: u32) -> bool {
+pub(crate) fn blown(at: [i64; 3], kind: Kind, centre: [i64; 3], r: i64, seed: u32) -> bool {
     let m = material(kind);
     let lump = (hash3((at[0] >> 1) as i32, (at[1] >> 1) as i32, (at[2] >> 1) as i32, seed) & 15) as i64 - 8;
     let out = r * (gives(m) as i64 * 8 + crumbles(m) as i64 * lump) / 128;
@@ -209,6 +218,33 @@ fn root(v: i64) -> i64 {
 #[inline]
 pub const fn plain(kind: Kind) -> Kind {
     kind & !crate::kinds::FINE
+}
+
+/// Both the sector and the adjacent grade guard use the same 8³ block.
+#[inline]
+fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
+    for dy in 0..wide {
+        for dz in 0..wide {
+            let line = 8 * (lz + dz) + 64 * (ly + dy);
+            b[line + from..line + to].fill(kind);
+        }
+    }
+}
+
+fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
+    use crate::kinds::FINE;
+    counts.clear();
+    for &k in b.iter().filter(|&&k| k != 0) {
+        match counts.iter_mut().find(|c| c.0 == k) {
+            Some(c) => c.1 += 1,
+            None => counts.push((k, 1)),
+        }
+    }
+    match counts.iter().max_by_key(|c| c.1) {
+        None => 0,
+        Some(&(k, 512)) => k,
+        Some(&(k, _)) => k | FINE,
+    }
 }
 
 impl Scratch {
@@ -547,6 +583,12 @@ impl Scratch {
     /// through the middle of one of its cells sets or empties that cell, a later row over an earlier. So what rows put there, the same rows of
     /// kind 0 take away. It has no blocks and no limit, and takes rows the finest copy refused for a limit.
     pub fn fine_runs(&mut self, runs: &[Run], shift: u32) -> bool {
+        self.fine_runs_with(runs, shift, |_, _, _, _, _| {})
+    }
+
+    /// Report centre-sampled spans at coarse levels, including adjacent
+    /// layers used by the road grader. At L0 report only committed cells.
+    pub fn fine_runs_with(&mut self, runs: &[Run], shift: u32, mut replaced: impl FnMut(usize, usize, i64, usize, Kind)) -> bool {
         if !self.finer || !(2..=3).contains(&shift) {
             self.refused += 1;
             return false;
@@ -563,18 +605,29 @@ impl Scratch {
                     continue;
                 }
                 let (y, z) = ((r.y as i64 >> k) - low[1], (r.z as i64 >> k) - low[2]);
-                if y < 0 || y >= side || z < 0 || z >= side {
+                if y < -2 || y > side || z < 0 || z >= side {
                     continue;
                 }
                 let x0 = (((r.x0 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 let x1 = (((r.x1 as i64 + half - 1) >> k) - low[0]).clamp(0, side) as usize;
                 if x0 < x1 {
-                    self.cells[at(x0, y as usize, z as usize)..at(x1, y as usize, z as usize)].fill(plain(r.kind));
+                    let kind = plain(r.kind);
+                    if (0..side).contains(&y) {
+                        let i = at(x0, y as usize, z as usize);
+                        self.cells[i..i + (x1 - x0)].fill(kind);
+                    }
+                    replaced(x0, x1, y, z as usize, kind);
                 }
             }
             return true;
         }
-        self.sector_fine_runs(runs, shift)
+        if !self.sector_fine_runs(runs, shift) { return false; }
+        for &(cell, ..) in &self.tried {
+            let i = cell as usize;
+            let x = i % SIDE;
+            replaced(x, x + 1, (i / (SIDE * SIDE)) as i64, i / SIDE % SIDE, self.cells[i]);
+        }
+        true
     }
 
     /// Rows of fine subcells (`1 << shift` per sector cell, 4 or 8) in this sector's own cell coordinates
@@ -623,6 +676,7 @@ impl Scratch {
                 return false;
             }
         }
+        self.tried.clear();
         if reached == 0 {
             return true;
         }
@@ -634,7 +688,6 @@ impl Scratch {
             self.fine.reserve_exact(need_blocks);
             self.words.reserve_exact(need_blocks);
         }
-        self.tried.clear();
         if self.tried.capacity() < reached {
             self.tried.reserve_exact(reached);
         }
@@ -672,30 +725,14 @@ impl Scratch {
                     slot
                 };
                 let (from, to) = ((x0.max(x * per) - x * per) as usize * wide, (x1.min((x + 1) * per) - x * per) as usize * wide);
-                for dy in 0..wide {
-                    for dz in 0..wide {
-                        let line = 8 * (lz + dz) + 64 * (ly + dy);
-                        self.fine[slot as usize][line + from..line + to].fill(kind);
-                    }
-                }
+                paint_fine_row(&mut self.fine[slot as usize], from, to, ly, lz, wide, kind);
             }
         }
         // What each block came to: air, a plain cell, or a cell of fine cells whose own kind is what most of them are.
         let mut counts: Vec<(Kind, u32)> = Vec::new();
         for &(i, _, _, slot) in &self.tried {
             let b = &self.fine[slot as usize];
-            counts.clear();
-            for &k in b.iter().filter(|&&k| k != 0) {
-                match counts.iter_mut().find(|c| c.0 == k) {
-                    Some(c) => c.1 += 1,
-                    None => counts.push((k, 1)),
-                }
-            }
-            self.cells[i as usize] = match counts.iter().max_by_key(|c| c.1) {
-                None => 0,
-                Some(&(k, 512)) => k,
-                Some(&(k, _)) => k | FINE,
-            };
+            self.cells[i as usize] = fine_kind(b, &mut counts);
             self.words[slot as usize] = crate::tree::block_words(b) as u32;
         }
         // How many blocks the sector now has, and what they and a table for each leaf that has one are in its tree.
@@ -738,6 +775,119 @@ impl Scratch {
         took
     }
 
+    /// Reclaims `fine_of` entries whose coarse cells lost the `FINE` bit to a later coarse edit so `tree::encode_fine`
+    /// can take its `plain_fast` path when no fine cells remain.
+    pub fn prune_stale_fine(&mut self) {
+        use crate::kinds::FINE;
+        if self.fine_of.is_empty() {
+            return;
+        }
+        let Scratch { cells, fine_of, spare, .. } = self;
+        fine_of.retain(|&i, slot| {
+            let keeps = cells[i as usize] & FINE != 0;
+            if !keeps {
+                spare.push(*slot);
+            }
+            keeps
+        });
+    }
+
+    /// Writes horizontal quarter-cell slabs (`0..fill` solid `kind`, `fill..4` air) directly into `fine` blocks,
+    /// enforcing the same atomic `FINE_BLOCKS` and `TREE_WORDS` budgets as `sector_fine_runs` without per-run loops,
+    /// 512-cell frequency counts, or `block_words` rescans.
+    pub fn fine_slabs(&mut self, slabs: &[FineSlab]) -> bool {
+        use crate::kinds::FINE;
+        if !self.finer {
+            self.refused += 1;
+            return false;
+        }
+        if slabs.is_empty() {
+            return true;
+        }
+        self.prune_stale_fine();
+        self.reached.clear();
+        self.reached.resize(CELLS / 64, 0);
+        let (mut blocks, mut words, mut leaves) = (0usize, 0usize, [0u64; 64]);
+        for (&i, &slot) in &self.fine_of {
+            blocks += 1;
+            let iu = i as usize;
+            let leaf = (iu % SIDE) / 4 + 16 * ((iu / SIDE % SIDE) / 4 + 16 * (iu / (SIDE * SIDE) / 4));
+            if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                leaves[leaf / 64] |= 1 << (leaf % 64);
+                words += 64;
+            }
+            words += self.words[slot as usize] as usize;
+        }
+        let mut new_blocks = 0usize;
+        for slab in slabs {
+            let i = slab.cell as usize;
+            if i >= CELLS || !(1..=3).contains(&slab.fill) || plain(slab.kind) == 0 {
+                continue;
+            }
+            if self.reached[i / 64] >> (i % 64) & 1 != 0 {
+                continue;
+            }
+            self.reached[i / 64] |= 1 << (i % 64);
+            if let Some(&old_slot) = self.fine_of.get(&slab.cell) {
+                words = words + 3 - self.words[old_slot as usize] as usize;
+            } else {
+                blocks += 1;
+                new_blocks += 1;
+                let leaf = (i % SIDE) / 4 + 16 * ((i / SIDE % SIDE) / 4 + 16 * (i / (SIDE * SIDE) / 4));
+                if leaves[leaf / 64] >> (leaf % 64) & 1 == 0 {
+                    leaves[leaf / 64] |= 1 << (leaf % 64);
+                    words += 64;
+                }
+                words += 3;
+            }
+        }
+        // A later slab can replace a more expensive block. Judge the final
+        // size, independent of the order of disjoint replacements.
+        if blocks > FINE_BLOCKS || PLAIN_WORDS + words > TREE_WORDS {
+            self.refused += 1;
+            return false;
+        }
+        if new_blocks > 0 {
+            let need = new_blocks.saturating_sub(self.spare.len());
+            if self.fine.capacity() < self.fine.len() + need {
+                self.fine.reserve_exact(need);
+                self.words.reserve_exact(need);
+            }
+            if self.fine_of.capacity() < self.fine_of.len() + new_blocks {
+                self.fine_of.reserve(new_blocks);
+            }
+        }
+        for slab in slabs {
+            let i = slab.cell as usize;
+            if i >= CELLS || !(1..=3).contains(&slab.fill) || plain(slab.kind) == 0 {
+                continue;
+            }
+            let k = plain(slab.kind);
+            let split = (slab.fill as usize) * 128;
+            let slot = match self.fine_of.get(&slab.cell).copied() {
+                Some(existing) => existing,
+                None => {
+                    let slot = match self.spare.pop() {
+                        Some(s) => s,
+                        None => {
+                            self.fine.push([0; 512]);
+                            self.words.push(0);
+                            self.fine.len() as u32 - 1
+                        }
+                    };
+                    self.fine_of.insert(slab.cell, slot);
+                    slot
+                }
+            };
+            let b = &mut self.fine[slot as usize];
+            b[..split].fill(k);
+            b[split..].fill(0);
+            self.cells[i] = k | FINE;
+            self.words[slot as usize] = 3;
+        }
+        true
+    }
+
     /// Sets rows of cells in the finest copy: a piece taken out of the world (kind 0) or put down in it. The rows are
     /// sorted by y, then z, then x.
     pub fn runs(&mut self, runs: &[Run]) {
@@ -747,6 +897,13 @@ impl Scratch {
         let (first, last) = (runs.partition_point(|r| (r.y as i64) < low[1]), runs.partition_point(|r| (r.y as i64) < low[1] + side));
         // Rows that are not in order may give a first past the last: then all are looked at.
         let rows = if first <= last { &runs[first..last] } else { runs };
+        self.run_slice(rows);
+    }
+
+    // A streamed chunk can include unsorted support and headroom rows.
+    pub(crate) fn run_slice(&mut self, rows: &[Run]) {
+        let side = SIDE as i64;
+        let low = self.low.map(i64::from);
         for r in rows {
             let (y, z) = (r.y as i64 - low[1], r.z as i64 - low[2]);
             if y < 0 || y >= side || z < 0 || z >= side {
@@ -975,38 +1132,51 @@ impl Scratch {
     /// At `lod == 0`, fills contiguous X slices directly; at `lod > 0`, clears wholly covered coarse cells in O(1)
     /// and applies the same ground-band half-volume rule as `Scratch::rows` on partially covered boundary cells.
     pub fn boxes(&mut self, boxes: &[BoxRun]) {
-        if boxes.is_empty() {
-            return;
-        }
+        self.boxes_with::<false>(boxes, |_, _, _, _, _| {});
+    }
+
+    /// With grading, report only the spans actually replaced, including two
+    /// support layers and one layer of headroom beyond this sector. Partial
+    /// volumes on those planes share the owning sector's exact threshold.
+    pub(crate) fn boxes_with<const EDGES: bool>(
+        &mut self, boxes: &[BoxRun], mut replaced: impl FnMut(usize, usize, i64, usize, Kind),
+    ) {
+        if boxes.is_empty() { return; }
         let (k, side) = (self.lod, SIDE as i64);
         let low = self.low.map(|v| v as i64);
+        let below = if EDGES { 2 } else { 0 };
+        let height = side + below + i64::from(EDGES);
+        // Temporary overlap keys use padded Y, dense scratch never does.
+        let mut write = |cells: &mut [Kind], x0: usize, x1: usize, cy: usize, z: usize, kind: Kind| {
+            let y = cy as i64 - below;
+            if (0..side).contains(&y) {
+                let start = at(x0, y as usize, z);
+                cells[start..start + x1 - x0].fill(kind);
+            }
+            if EDGES { replaced(x0, x1, y, z, kind); }
+        };
         if k == 0 {
             for b in boxes {
-                let y0 = (b.y0 as i64 - low[1]).clamp(0, side) as usize;
-                let y1 = (b.y1 as i64 - low[1]).clamp(0, side) as usize;
+                let y0 = (b.y0 as i64 - low[1] + below).clamp(0, height) as usize;
+                let y1 = (b.y1 as i64 - low[1] + below).clamp(0, height) as usize;
                 let z0 = (b.z0 as i64 - low[2]).clamp(0, side) as usize;
                 let z1 = (b.z1 as i64 - low[2]).clamp(0, side) as usize;
                 let x0 = (b.x0 as i64 - low[0]).clamp(0, side) as usize;
                 let x1 = (b.x1 as i64 - low[0]).clamp(0, side) as usize;
-                if x0 >= x1 || y0 >= y1 || z0 >= z1 {
-                    continue;
-                }
-                let kind = plain(b.kind);
-                for y in y0..y1 {
+                if x0 >= x1 || y0 >= y1 || z0 >= z1 { continue; }
+                for cy in y0..y1 {
                     for z in z0..z1 {
-                        self.cells[at(x0, y, z)..at(x1, y, z)].fill(kind);
+                        write(&mut self.cells, x0, x1, cy, z, plain(b.kind));
                     }
                 }
             }
             return;
         }
-        if k > 30 {
-            return;
-        }
+        if k > 30 { return; }
         let step = 1i64 << k;
         let half = step >> 1;
-        let (sx0, sy0, sz0) = (low[0] << k, low[1] << k, low[2] << k);
-        let (sx1, sy1, sz1) = (sx0 + (side << k), sy0 + (side << k), sz0 + (side << k));
+        let (sx0, sy0, sz0) = (low[0] << k, (low[1] - below) << k, low[2] << k);
+        let (sx1, sy1, sz1) = (sx0 + (side << k), sy0 + (height << k), sz0 + (side << k));
         let mut any_partial = false;
         let full_vol = 1i64 << (3 * k);
         let mut tops: Vec<i64> = Vec::new();
@@ -1024,14 +1194,14 @@ impl Scratch {
             let cx0 = ((bx0 - sx0) >> k) as usize;
             let cx1 = (((bx1 - 1 - sx0) >> k) as usize).min(SIDE - 1);
             let cy0 = ((by0 - sy0) >> k) as usize;
-            let cy1 = (((by1 - 1 - sy0) >> k) as usize).min(SIDE - 1);
+            let cy1 = ((by1 - 1 - sy0) >> k) as usize;
             let cz0 = ((bz0 - sz0) >> k) as usize;
             let cz1 = (((bz1 - 1 - sz0) >> k) as usize).min(SIDE - 1);
             if b.kind != 0 {
                 let kind = plain(b.kind);
                 for cy in cy0..=cy1 {
                     for cz in cz0..=cz1 {
-                        self.cells[at(cx0, cy, cz)..=at(cx1, cy, cz)].fill(kind);
+                        write(&mut self.cells, cx0, cx1 + 1, cy, cz, kind);
                     }
                 }
                 continue;
@@ -1066,7 +1236,7 @@ impl Scratch {
                         let i = at(cx, cy, cz);
                         let vol = ox * oy_oz;
                         if vol == full_vol {
-                            self.cells[i] = 0;
+                            write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                             continue;
                         }
                         if tops.is_empty() {
@@ -1085,7 +1255,7 @@ impl Scratch {
                         if structural && cell_y0 > hi_g && yz_hits_mid {
                             let mx = cell_x0 + half;
                             if mx >= b.x0 as i64 && mx < b.x1 as i64 + hi_pad {
-                                self.cells[i] = 0;
+                                write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                                 continue;
                             }
                         }
@@ -1120,7 +1290,7 @@ impl Scratch {
                 let has = sh << (2 * k);
                 let [all_v, under_v, _] = counts.map(|n| n as i64);
                 if all_v >= full_vol || (has > 0 && under_v * 2 >= has) {
-                    self.cells[i] = 0;
+                    write(&mut self.cells, cx, cx + 1, cy, cz, 0);
                 }
             }
         }
@@ -2097,5 +2267,55 @@ pub(crate) mod tests {
                 assert_ne!(direct.cells[at(gx as usize, gy as usize, gz as usize)], 0, "LOD {lod}: Edit::Boxes must not carve ground");
             }
         }
+    }
+
+    #[test]
+    fn fine_slabs_matches_fine_runs_and_prunes_stale_blocks() {
+        use crate::kinds::{ASPHALT, FINE, kind};
+        let asphalt = kind(ASPHALT, 9);
+        let mut by_runs = Scratch::new();
+        let mut by_slabs = Scratch::new();
+        by_runs.finer = true;
+        by_slabs.finer = true;
+        by_runs.start(0, 0, 0, 0);
+        by_slabs.start(0, 0, 0, 0);
+
+        let mut runs = Vec::new();
+        let mut slabs = Vec::new();
+        for (idx, fill) in [(at(4, 10, 6), 1u8), (at(5, 10, 6), 2u8), (at(6, 10, 6), 3u8)] {
+            let (x, y, z) = ((idx % SIDE) as i32, (idx / (SIDE * SIDE)) as i32, (idx / SIDE % SIDE) as i32);
+            for sy in 0..fill as i32 {
+                for sz in 0..4 {
+                    runs.push(Run { x0: x * 4, x1: x * 4 + 4, y: y * 4 + sy, z: z * 4 + sz, kind: asphalt });
+                }
+            }
+            slabs.push(FineSlab { cell: idx as u32, fill, kind: asphalt });
+        }
+        assert!(by_runs.fine_runs(&runs, 2));
+        assert!(by_slabs.fine_slabs(&slabs));
+        assert_eq!(by_runs.cells, by_slabs.cells);
+        for slab in &slabs {
+            assert_eq!(by_slabs.cells[slab.cell as usize], asphalt | FINE);
+            let b_runs = by_runs.fine[by_runs.fine_of[&slab.cell] as usize];
+            let b_slabs = by_slabs.fine[by_slabs.fine_of[&slab.cell] as usize];
+            assert_eq!(b_runs, b_slabs, "fine_slabs block must be bit-exact with fine_runs for fill={}", slab.fill);
+        }
+
+        // Clearing those cells and pruning stale fine entries empties `fine_of` cleanly.
+        by_slabs.boxes(&[BoxRun { x0: 4, x1: 7, y0: 10, y1: 11, z0: 6, z1: 7, kind: 0 }]);
+        by_slabs.prune_stale_fine();
+        assert!(by_slabs.fine_of.is_empty(), "prune_stale_fine must reclaim cleared fine blocks");
+
+        // Refuses atomically when `finer == false` or `FINE_BLOCKS` exceeded.
+        by_slabs.finer = false;
+        assert!(!by_slabs.fine_slabs(&slabs));
+        assert_eq!(by_slabs.refused, 1);
+        assert!(by_slabs.fine_of.is_empty());
+
+        by_slabs.finer = true;
+        let too_many: Vec<FineSlab> = (0..=FINE_BLOCKS).map(|i| FineSlab { cell: i as u32, fill: 2, kind: asphalt }).collect();
+        assert!(!by_slabs.fine_slabs(&too_many));
+        assert_eq!(by_slabs.refused, 2);
+        assert!(by_slabs.fine_of.is_empty(), "over-budget fine_slabs must leave scratch untouched");
     }
 }

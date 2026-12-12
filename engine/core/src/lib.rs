@@ -69,6 +69,121 @@ pub enum Edit {
     Boxes(Vec<scratch::BoxRun>),
 }
 
+/// A boundary row can affect the surface one sector away. Follow these
+/// dependencies backwards in edit order. All rows of a single stroke see
+/// the same pre-stroke surface, so only an earlier stroke can extend a chain.
+#[derive(Default)]
+struct FineOwners {
+    // Record index, owner sector Y, sector Y that reads this plane.
+    planes: Vec<(usize, i32, i32)>,
+}
+
+impl FineOwners {
+    fn row(&mut self, step: usize, low: [i32; 3], shift: u32, [x0, x1, y, z]: [i32; 4]) {
+        if !(2..=3).contains(&shift) || x0 >= x1 { return; }
+        let side = tree::SIDE as i32;
+        let y = y >> shift;
+        let delta = match y.rem_euclid(side) {
+            0 => -1,
+            cy if cy >= side - 2 => 1,
+            _ => return,
+        };
+        if !(0..side).contains(&(z >> shift).wrapping_sub(low[2]))
+            || (x1 - 1) >> shift < low[0] || (x0 >> shift) as i64 >= low[0] as i64 + side as i64 { return; }
+        let owner = y.div_euclid(side);
+        let plane = (step, owner, owner + delta);
+        if self.planes.last() != Some(&plane) { self.planes.push(plane); }
+    }
+
+    fn jobs(self, sy: i32) -> Vec<(usize, i32)> {
+        let (mut first, mut last) = (sy, sy);
+        let mut jobs = Vec::new();
+        for group in self.planes.chunk_by(|a, b| a.0 == b.0).rev() {
+            let needed = first..=last;
+            for &(step, owner, neighbour) in group {
+                if !needed.contains(&neighbour) { continue; }
+                jobs.push((step, owner));
+                first = first.min(owner);
+                last = last.max(owner);
+            }
+        }
+        jobs.sort_unstable();
+        jobs.dedup();
+        jobs
+    }
+
+    /// One scratch sector regardless of chain length. Keep only committed
+    /// boundary changes between passes, batching consecutive jobs of the
+    /// same owner. Refused strokes never add entries. Ordinary cuts take
+    /// just the final pass, without any journal or extra sector builds.
+    fn replay(self, s: &mut Scratch, mut run: impl FnMut(&mut Scratch, &mut GradeReplay) -> bool) {
+        let [sx, sy, sz] = s.low.map(|v| v / tree::SIDE as i32);
+        let jobs = self.jobs(sy);
+        let mut replay = GradeReplay::default();
+        for group in jobs.chunk_by(|a, b| a.1 == b.1) {
+            s.start(sx, group[0].1, sz, 0);
+            bay::make_base(s);
+            replay.edge = bay::EditBoundary::new();
+            replay.read = 0;
+            replay.publish.extend(group.iter().rev().map(|&(step, _)| step));
+            run(s, &mut replay);
+            debug_assert!(replay.publish.is_empty());
+        }
+        if !jobs.is_empty() {
+            s.start(sx, sy, sz, 0);
+            replay.edge = bay::EditBoundary::new();
+            replay.read = 0;
+        }
+        bay::make_base(s);
+        let edited = run(s, &mut replay);
+        bay::apply_fine(s, edited.then_some(&replay.edge));
+    }
+}
+
+#[derive(Default)]
+struct GradeReplay {
+    edge: bay::EditBoundary,
+    publish: Vec<usize>,
+    // Record index, local X, world Y, local Z and committed material.
+    changes: Vec<(usize, u8, i32, u8, tree::Kind)>,
+    read: usize,
+}
+
+impl GradeReplay {
+    fn ball(&mut self, s: &mut Scratch, centre: [i32; 3], radius: i32, kind: tree::Kind) {
+        let seed = if kind == 0 { scratch::lumps(&centre) } else { 0 };
+        self.edge.mark_ball(s.low, 0, centre, radius, kind, seed);
+        if kind == 0 { s.blast(centre, radius, seed); }
+        else { s.ball(centre, radius, scratch::plain(kind), 0, 0, None); }
+    }
+
+    fn runs(&mut self, s: &mut Scratch, runs: &[scratch::Run]) {
+        for r in runs { self.edge.mark_run(s.low, 0, r); }
+        s.run_slice(runs);
+    }
+
+    // Returns true when the last requested result of a peer is available.
+    fn fine(&mut self, s: &mut Scratch, step: usize, runs: &[scratch::Run], shift: u32, edited: &mut bool) -> bool {
+        let publish = self.publish.last() == Some(&step);
+        *edited |= self.edge.fine_stroke(s, runs, shift, |x, y, z, kind| {
+            if publish { self.changes.push((step, x as u8, y as i32, z as u8, kind)); }
+        });
+        // Apply other owners' results only after evaluating our portion,
+        // including when it has no local rows or exceeded its budget.
+        while let Some(&(record, x, y, z, kind)) = self.changes.get(self.read) {
+            if record > step { break; }
+            let dy = y as i64 - s.low[1] as i64;
+            if matches!(dy, -2 | -1) || dy == tree::SIDE as i64 {
+                self.edge.committed_neighbour(x as usize, dy, z as usize, kind);
+                *edited = true;
+            }
+            self.read += 1;
+        }
+        if publish { self.publish.pop(); }
+        publish && self.publish.is_empty()
+    }
+}
+
 /// One sector's cells as the world stands: the city's rules, then the edits, in order.
 pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]) {
     fill_of(s, sx, sy, sz, lod, edits.iter());
@@ -78,17 +193,45 @@ pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]
 pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: impl Iterator<Item = &'a Edit>) {
     s.start(sx, sy, sz, lod);
     let lumps = scratch::lumps;
+    let defer_bay_fine = bay::on() && !podium::on() && s.finer && s.fine_detail && lod <= 1;
     if lod == 0 {
-        city::make(s);
-        for e in edits {
-            match e {
-                Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, lumps(centre)),
-                Edit::Ball { centre, radius, kind } => s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None),
-                Edit::Runs(runs) | Edit::Rows(runs) => s.runs(runs),
-                Edit::Boxes(boxes) => s.boxes(boxes),
-                // A sector that does not take them says so itself (`Scratch::refused`).
-                Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
+        if defer_bay_fine {
+            let edits: Vec<_> = edits.collect();
+            let mut owners = FineOwners::default();
+            for (step, e) in edits.iter().enumerate() {
+                if let Edit::Fine(runs, shift) = e {
+                    for r in runs { owners.row(step, s.low, *shift, [r.x0, r.x1, r.y, r.z]); }
+                }
             }
+            owners.replay(s, |s, replay| {
+                let mut any_edit = false;
+                for (step, e) in edits.iter().enumerate() {
+                    match e {
+                        Edit::Ball { centre, radius, kind } => replay.ball(s, *centre, *radius, *kind),
+                        Edit::Runs(runs) | Edit::Rows(runs) => replay.runs(s, runs),
+                        Edit::Boxes(boxes) => replay.edge.boxes(s, boxes),
+                        Edit::Fine(runs, shift) => {
+                            if replay.fine(s, step, runs, *shift, &mut any_edit) { break; }
+                            continue;
+                        }
+                    }
+                    any_edit = true;
+                }
+                any_edit
+            });
+        } else {
+            city::make(s);
+            for e in edits {
+                match e {
+                    Edit::Ball { centre, radius, kind: 0 } => s.blast(*centre, *radius, lumps(centre)),
+                    Edit::Ball { centre, radius, kind } => s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None),
+                    Edit::Runs(runs) | Edit::Rows(runs) => s.runs(runs),
+                    Edit::Boxes(boxes) => s.boxes(boxes),
+                    // A sector that does not take them says so itself (`Scratch::refused`).
+                    Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
+                }
+            }
+            s.prune_stale_fine();
         }
         return;
     }
@@ -101,28 +244,76 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
     if edits.iter().any(|e| matches!(e, Edit::Runs(_) | Edit::Rows(_))) {
         s.track();
     }
-    city::make(s);
+    if defer_bay_fine {
+        bay::make_base(s);
+    } else {
+        city::make(s);
+    }
+    let mut boundary = bay::EditBoundary::new();
+    let mut any_edit = false;
     let mut laid = scratch::Laid::of(s);
     for e in edits {
         match e {
             Edit::Ball { centre, radius, kind: 0 } => {
-                s.blast(*centre, *radius, lumps(centre));
-                laid.blast(*centre, *radius, lumps(centre));
+                let seed = lumps(centre);
+                if defer_bay_fine {
+                    boundary.mark_ball(s.low, lod, *centre, *radius, 0, seed);
+                    any_edit = true;
+                }
+                s.blast(*centre, *radius, seed);
+                laid.blast(*centre, *radius, seed);
             }
             Edit::Ball { centre, radius, kind } => {
+                if defer_bay_fine {
+                    boundary.mark_ball(s.low, lod, *centre, *radius, *kind, 0);
+                    any_edit = true;
+                }
                 s.ball(*centre, *radius, scratch::plain(*kind), 0, 0, None);
                 laid.ball(*centre, *radius);
             }
             Edit::Boxes(boxes) => {
-                s.boxes(boxes);
+                if defer_bay_fine {
+                    boundary.boxes(s, boxes);
+                    any_edit = true;
+                } else {
+                    s.boxes(boxes);
+                }
                 laid.boxes(boxes);
             }
-            Edit::Runs(runs) => laid.take(runs, lod >= 2),
-            Edit::Rows(runs) => laid.take(runs, false),
-            Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
+            Edit::Runs(runs) => {
+                if defer_bay_fine {
+                    for r in runs {
+                        boundary.mark_run(s.low, lod, r);
+                    }
+                    any_edit = true;
+                }
+                laid.take(runs, lod >= 2);
+            }
+            Edit::Rows(runs) => {
+                if defer_bay_fine {
+                    for r in runs {
+                        boundary.mark_run(s.low, lod, r);
+                    }
+                    any_edit = true;
+                }
+                laid.take(runs, false);
+            }
+            Edit::Fine(runs, shift) => {
+                if defer_bay_fine {
+                    boundary.coarse_stroke(s, runs, *shift);
+                    any_edit = true;
+                } else {
+                    s.fine_runs(runs, *shift);
+                }
+            }
         }
     }
     s.rows(&laid.rows());
+    if defer_bay_fine {
+        bay::apply_fine(s, any_edit.then_some(&boundary));
+    } else {
+        s.prune_stale_fine();
+    }
     s.release_coarse_scratch();
 }
 
@@ -130,6 +321,106 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
 pub fn sector(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit], out: &mut Vec<u32>) -> Whole {
     fill(s, sx, sy, sz, lod, edits);
     tree::encode_fine(&s.cells, &s.fine_of, &s.fine, out)
+}
+
+fn replay_encoded_l0(
+    s: &mut Scratch, words: &[i32], run_buf: &mut Vec<scratch::Run>, box_buf: &mut Vec<scratch::BoxRun>,
+    defer_bay_fine: bool, replay: &mut GradeReplay,
+) -> bool {
+    const RUN_CHUNK: usize = 1024;
+    const BOX_CHUNK: usize = 512;
+    let lo = s.low.map(i64::from);
+    let hi = lo.map(|v| v + tree::SIDE as i64);
+    let (y0, y1) = if defer_bay_fine { (lo[1] - 2, hi[1] + 1) } else { (lo[1], hi[1]) };
+    let mut any_edit = false;
+    for (step, (tag, w)) in edit_records(words).enumerate() {
+        if tag == 0 {
+            let centre = [w[0], w[1], w[2]];
+            let radius = w[3];
+            let kind = scratch::plain(w[4] as tree::Kind);
+            if defer_bay_fine {
+                replay.ball(s, centre, radius, kind);
+                any_edit = true;
+            } else if kind == 0 {
+                s.blast(centre, radius, scratch::lumps(&centre));
+            } else {
+                s.ball(centre, radius, kind, 0, 0, None);
+            }
+        } else if tag == 5 {
+            box_buf.clear();
+            for b in w.chunks_exact(7) {
+                if (b[1] as i64) <= lo[0] || (b[0] as i64) >= hi[0] || (b[5] as i64) <= lo[2] || (b[4] as i64) >= hi[2] {
+                    continue;
+                }
+                let box_run = scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) };
+                if (b[3] as i64) <= y0 || (b[2] as i64) >= y1 { continue; }
+                any_edit = true;
+                box_buf.push(box_run);
+                if box_buf.len() >= BOX_CHUNK {
+                    if defer_bay_fine { replay.edge.boxes(s, box_buf); } else { s.boxes(box_buf); }
+                    box_buf.clear();
+                }
+            }
+            if !box_buf.is_empty() {
+                if defer_bay_fine { replay.edge.boxes(s, box_buf); } else { s.boxes(box_buf); }
+                box_buf.clear();
+            }
+        } else {
+            if tag == 3 || tag == 4 {
+                let shift = if tag == 3 { 2u32 } else { 3u32 };
+                if !s.finer {
+                    let _ = s.fine_runs(&[], shift);
+                } else {
+                    let flo = lo.map(|v| v << shift);
+                    let fhi = hi.map(|v| v << shift);
+                    run_buf.clear();
+                    for r in w.chunks_exact(5) {
+                        if (r[2] as i64) < flo[1]
+                            || (r[2] as i64) >= fhi[1]
+                            || (r[3] as i64) < flo[2]
+                            || (r[3] as i64) >= fhi[2]
+                            || (r[1] as i64) <= flo[0]
+                            || (r[0] as i64) >= fhi[0]
+                        {
+                            continue;
+                        }
+                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
+                    }
+                    if defer_bay_fine {
+                        if replay.fine(s, step, run_buf, shift, &mut any_edit) {
+                            run_buf.clear();
+                            break;
+                        }
+                    } else {
+                        s.fine_runs(run_buf, shift);
+                    }
+                    run_buf.clear();
+                }
+            } else {
+                run_buf.clear();
+                for r in w.chunks_exact(5) {
+                    if (r[3] as i64) < lo[2] || (r[3] as i64) >= hi[2] || (r[1] as i64) <= lo[0] || (r[0] as i64) >= hi[0] {
+                        continue;
+                    }
+                    let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                    if (r[2] as i64) < y0 || (r[2] as i64) >= y1 {
+                        continue;
+                    }
+                    any_edit = true;
+                    run_buf.push(run);
+                    if run_buf.len() >= RUN_CHUNK {
+                        if defer_bay_fine { replay.runs(s, run_buf); } else { s.runs(run_buf); }
+                        run_buf.clear();
+                    }
+                }
+                if !run_buf.is_empty() {
+                    if defer_bay_fine { replay.runs(s, run_buf); } else { s.runs(run_buf); }
+                    run_buf.clear();
+                }
+            }
+        }
+    }
+    any_edit
 }
 
 /// Streams wire-encoded edits (`read_edits` format) directly into `Scratch` without allocating a full-column
@@ -145,7 +436,6 @@ fn fill_encoded(
     box_buf: &mut Vec<scratch::BoxRun>,
 ) {
     const RUN_CHUNK: usize = 1024;
-    const BOX_CHUNK: usize = 512;
     s.start(sx, sy, sz, lod);
     if words.is_empty() {
         city::make(s);
@@ -156,99 +446,23 @@ fn fill_encoded(
     let lo = s.low.map(|v| (v as i64) << sh);
     let hi = s.low.map(|v| (v as i64 + side) << sh);
     let lumps = scratch::lumps;
+    let defer_bay_fine = bay::on() && !podium::on() && s.finer && s.fine_detail && lod <= 1;
 
     if lod == 0 {
-        city::make(s);
-        let mut i = 0usize;
-        while i < words.len() {
-            let tag = words[i];
-            if tag == 0 {
-                let Some(w) = words.get(i + 1..i + 6) else { break };
-                let centre = [w[0], w[1], w[2]];
-                let radius = w[3];
-                let kind = scratch::plain(w[4] as tree::Kind);
-                if kind == 0 {
-                    s.blast(centre, radius, lumps(&centre));
-                } else {
-                    s.ball(centre, radius, kind, 0, 0, None);
-                }
-                i += 6;
-            } else if tag == 5 {
-                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
-                let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
-                i += 2 + n * 7;
-                box_buf.clear();
-                for b in w.chunks_exact(7) {
-                    if (b[1] as i64) <= lo[0]
-                        || (b[0] as i64) >= hi[0]
-                        || (b[3] as i64) <= lo[1]
-                        || (b[2] as i64) >= hi[1]
-                        || (b[5] as i64) <= lo[2]
-                        || (b[4] as i64) >= hi[2]
-                    {
-                        continue;
-                    }
-                    box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
-                    if box_buf.len() >= BOX_CHUNK {
-                        s.boxes(box_buf);
-                        box_buf.clear();
-                    }
-                }
-                if !box_buf.is_empty() {
-                    s.boxes(box_buf);
-                    box_buf.clear();
-                }
-            } else {
-                let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
-                let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
-                i += 2 + n * 5;
+        if defer_bay_fine {
+            let mut owners = FineOwners::default();
+            for (step, (tag, w)) in edit_records(words).enumerate() {
                 if tag == 3 || tag == 4 {
-                    let shift = if tag == 3 { 2u32 } else { 3u32 };
-                    if !s.finer {
-                        let _ = s.fine_runs(&[], shift);
-                    } else {
-                        let flo = lo.map(|v| v << shift);
-                        let fhi = hi.map(|v| v << shift);
-                        run_buf.clear();
-                        for r in w.chunks_exact(5) {
-                            if (r[2] as i64) < flo[1]
-                                || (r[2] as i64) >= fhi[1]
-                                || (r[3] as i64) < flo[2]
-                                || (r[3] as i64) >= fhi[2]
-                                || (r[1] as i64) <= flo[0]
-                                || (r[0] as i64) >= fhi[0]
-                            {
-                                continue;
-                            }
-                            run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
-                        }
-                        let _ = s.fine_runs(run_buf, shift);
-                        run_buf.clear();
-                    }
-                } else {
-                    run_buf.clear();
                     for r in w.chunks_exact(5) {
-                        if (r[2] as i64) < lo[1]
-                            || (r[2] as i64) >= hi[1]
-                            || (r[3] as i64) < lo[2]
-                            || (r[3] as i64) >= hi[2]
-                            || (r[1] as i64) <= lo[0]
-                            || (r[0] as i64) >= hi[0]
-                        {
-                            continue;
-                        }
-                        run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
-                        if run_buf.len() >= RUN_CHUNK {
-                            s.runs(run_buf);
-                            run_buf.clear();
-                        }
-                    }
-                    if !run_buf.is_empty() {
-                        s.runs(run_buf);
-                        run_buf.clear();
+                        owners.row(step, s.low, (tag - 1) as u32, [r[0], r[1], r[2], r[3]]);
                     }
                 }
             }
+            owners.replay(s, |s, replay| replay_encoded_l0(s, words, run_buf, box_buf, true, replay));
+        } else {
+            city::make(s);
+            replay_encoded_l0(s, words, run_buf, box_buf, false, &mut GradeReplay::default());
+            s.prune_stale_fine();
         }
         return;
     }
@@ -295,7 +509,13 @@ fn fill_encoded(
     if has_rows {
         s.track();
     }
-    city::make(s);
+    if defer_bay_fine {
+        bay::make_base(s);
+    } else {
+        city::make(s);
+    }
+    let mut boundary = bay::EditBoundary::new();
+    let mut any_edit = false;
     let mut laid = scratch::Laid::of(s);
     let mut i = 0usize;
     while i < words.len() {
@@ -306,9 +526,18 @@ fn fill_encoded(
             let radius = w[3];
             let kind = scratch::plain(w[4] as tree::Kind);
             if kind == 0 {
-                s.blast(centre, radius, lumps(&centre));
-                laid.blast(centre, radius, lumps(&centre));
+                let seed = lumps(&centre);
+                if defer_bay_fine {
+                    boundary.mark_ball(s.low, lod, centre, radius, 0, seed);
+                    any_edit = true;
+                }
+                s.blast(centre, radius, seed);
+                laid.blast(centre, radius, seed);
             } else {
+                if defer_bay_fine {
+                    boundary.mark_ball(s.low, lod, centre, radius, kind, 0);
+                    any_edit = true;
+                }
                 s.ball(centre, radius, kind, 0, 0, None);
                 laid.ball(centre, radius);
             }
@@ -322,19 +551,17 @@ fn fill_encoded(
             // `Edit::Boxes` together (capacity is trimmed back to <= 1024 right after `make_sector`).
             box_buf.clear();
             for b in w.chunks_exact(7) {
-                if (b[1] as i64) <= lo[0]
-                    || (b[0] as i64) >= hi[0]
-                    || (b[3] as i64) <= lo[1]
-                    || (b[2] as i64) >= hi[1]
-                    || (b[5] as i64) <= lo[2]
-                    || (b[4] as i64) >= hi[2]
-                {
+                if (b[1] as i64) <= lo[0] || (b[0] as i64) >= hi[0] || (b[5] as i64) <= lo[2] || (b[4] as i64) >= hi[2] {
                     continue;
                 }
-                box_buf.push(scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) });
+                let box_run = scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) };
+                let (y0, y1) = if defer_bay_fine { (lo[1] - (2 << sh), hi[1] + (1 << sh)) } else { (lo[1], hi[1]) };
+                if (b[3] as i64) <= y0 || (b[2] as i64) >= y1 { continue; }
+                any_edit = true;
+                box_buf.push(box_run);
             }
             if !box_buf.is_empty() {
-                s.boxes(box_buf);
+                if defer_bay_fine { boundary.boxes(s, box_buf); } else { s.boxes(box_buf); }
                 laid.boxes(box_buf);
                 box_buf.clear();
             }
@@ -354,18 +581,31 @@ fn fill_encoded(
                         // Use right-shift matching `Scratch::fine_runs` so `k` in `32..=40` never wraps `i64`.
                         let cy = (r[2] as i64 >> k) - sl[1];
                         let cz = (r[3] as i64 >> k) - sl[2];
-                        if cy < 0 || cy >= side || cz < 0 || cz >= side {
+                        if cz < 0 || cz >= side || (!(0..side).contains(&cy) && !(defer_bay_fine && (-2..=side).contains(&cy))) {
                             continue;
                         }
                         run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
                     }
-                    let _ = s.fine_runs(run_buf, shift);
+                    if defer_bay_fine {
+                        boundary.coarse_stroke(s, run_buf, shift);
+                        any_edit |= !run_buf.is_empty();
+                    } else {
+                        s.fine_runs(run_buf, shift);
+                    }
                     run_buf.clear();
                 }
             } else {
                 let whole = lod >= 2 && tag != 2;
                 run_buf.clear();
                 for r in w.chunks_exact(5) {
+                    if defer_bay_fine && (r[3] as i64) >= lo[2] && (r[3] as i64) < hi[2] && (r[1] as i64) > lo[0] && (r[0] as i64) < hi[0] {
+                        let cy = (r[2] as i64 >> sh) - s.low[1] as i64;
+                        if (-2..=side).contains(&cy) {
+                            let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
+                            boundary.mark_run(s.low, lod, &run);
+                            any_edit = true;
+                        }
+                    }
                     if (r[2] as i64) < lo[1]
                         || (r[2] as i64) >= hi[1]
                         || (r[3] as i64) < lo[2]
@@ -379,6 +619,7 @@ fn fill_encoded(
                         }
                         continue;
                     }
+                    any_edit = true;
                     let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
                     // Flush only at `(y, z)` line boundaries so `whole` gap-filling across runs on a line stays bit-exact.
                     if run_buf.len() >= RUN_CHUNK && run_buf.last().is_some_and(|p| p.y != run.y || p.z != run.z) {
@@ -396,6 +637,11 @@ fn fill_encoded(
     }
     if has_rows {
         s.rows(&laid.rows());
+    }
+    if defer_bay_fine {
+        bay::apply_fine(s, any_edit.then_some(&boundary));
+    } else {
+        s.prune_stale_fine();
     }
     s.release_coarse_scratch();
 }
@@ -481,6 +727,23 @@ fn merged_encoded(
     laid.rows()
 }
 
+/// Borrow complete records, stopping at the first malformed length.
+fn edit_records(mut words: &[i32]) -> impl Iterator<Item = (i32, &[i32])> {
+    std::iter::from_fn(move || {
+        let tag = *words.first()?;
+        let (header, len) = if tag == 0 {
+            (1, 5)
+        } else {
+            let n = usize::try_from(*words.get(1)?).ok()?;
+            (2, n.checked_mul(if tag == 5 { 7 } else { 5 })?)
+        };
+        let tail = words.get(header..)?;
+        let payload = tail.get(..len)?;
+        words = &tail[len..];
+        Some((tag, payload))
+    })
+}
+
 /// Edits as whole numbers, one after another: 0, x, y, z, radius, kind for a ball; 1, how many rows, then x0, x1, y, z, kind for each;
 /// 2 as 1, for rows that many edits came to; 3 as 1, for rows of cells a quarter the size (x0, x1, y, z in quarter cells); 4 as 3, in cells an eighth the size;
 /// 5, how many boxes, then x0, x1, y0, y1, z0, z1, kind (7 words) for each (`Edit::Boxes`).
@@ -491,28 +754,19 @@ fn merged_encoded(
 /// begins an edit is read as 1, as it always was. No kind read has the mark of finer cells (kinds.rs `FINE`): that is
 /// the core's own to give, so nothing that is told of an edit, the solver included, sees one from outside.
 pub fn read_edits(words: &[i32]) -> Vec<Edit> {
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i < words.len() {
-        if words[i] == 0 {
-            let Some(w) = words.get(i + 1..i + 6) else { break };
+    let mut out = Vec::new();
+    for (tag, w) in edit_records(words) {
+        if tag == 0 {
             out.push(Edit::Ball { centre: [w[0], w[1], w[2]], radius: w[3], kind: scratch::plain(w[4] as tree::Kind) });
-            i += 6;
-        } else if words[i] == 5 {
-            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
-            let Some(w) = (n <= (words.len() - i - 2) / 7).then(|| &words[i + 2..i + 2 + n * 7]) else { break };
+        } else if tag == 5 {
             let boxes = w
                 .chunks_exact(7)
                 .map(|b| scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) })
                 .collect();
             out.push(Edit::Boxes(boxes));
-            i += 2 + n * 7;
         } else {
-            let Some(n) = words.get(i + 1).and_then(|&n| usize::try_from(n).ok()) else { break };
-            // No more rows than there are numbers left, so this cannot overflow.
-            let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
             let rows = w.chunks_exact(5).map(|r| scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) }).collect();
-            out.push(match words[i] { 2 => Edit::Rows(rows), 3 => Edit::Fine(rows, 2), 4 => Edit::Fine(rows, 3), _ => Edit::Runs(rows) });
-            i += 2 + n * 5;
+            out.push(match tag { 2 => Edit::Rows(rows), 3 => Edit::Fine(rows, 2), 4 => Edit::Fine(rows, 3), _ => Edit::Runs(rows) });
         }
     }
     out
@@ -1041,6 +1295,31 @@ pub extern "C" fn bay_road_field(x: i32, z: i32) -> *const f32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bay_road_field_words() -> usize { bay::road::field_words() }
+
+/// Install the compact subset used for render relief and foot placement.
+/// Return a segment count, -1 for invalid data, -2 to retry after memory
+/// pressure, or -3 when page indexing would exceed the work budget.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_road_finish() -> i32 { bay::load_marks(true) }
+
+/// Sound calls this only after a footfall has found live asphalt. Reject
+/// other decks and cuts, and check overhead cover before adding a splash.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_road_step(x: f64, z: f64, y: i32, rain: f32) -> u32 {
+    let (ix, iz) = (x.floor() as i32, z.floor() as i32);
+    let (fx, fz) = ((x - x.floor()) as f32, (z - z.floor()) as f32);
+    let cell = [ix, y, iz];
+    let Some((_, runoff)) = bay::road::profile(cell, fx, fz) else { return 0 };
+    let c = bay::road::contact(cell, fx, fz, [0.0; 2], |_, _| true);
+    if c.on_iron() { return 1; }
+    if rain > 0.15 && c.pooling(cell, fx, fz, rain, runoff) * rain > 0.5
+        && INSTANCE.with_borrow_mut(|i| moving(i).ground.under(ix, y + 320, iz, 317) == i32::MIN)
+    { return 2; }
+    0
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn bay_road_epoch() -> u32 { bay::pack_gen() }
 
 /// Refine an existing height query for a shoe or a drawn tyre. A live
@@ -1051,7 +1330,8 @@ pub extern "C" fn world_road_top(x: f64, z: f64, top: i32) -> f32 {
     let (ix, iz) = (x.floor() as i32, z.floor() as i32);
     let Some(h) = bay::road::height([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32) else { return top as f32 };
     let mat = INSTANCE.with_borrow_mut(|i| kinds::material(moving(i).ground.kind_no_alloc(ix, top - 1, iz)));
-    if mat == kinds::ASPHALT { h } else { top as f32 }
+    if mat != kinds::ASPHALT { return top as f32; }
+    h + bay::road::contact([ix, top - 1, iz], (x - x.floor()) as f32, (z - z.floor()) as f32, [0.0; 2], |_, _| true).lift()
 }
 
 /// Takes surveyed kerb polylines from the street graph in the room (`bay_room`; bay.rs `kerbs`): every core of a world
