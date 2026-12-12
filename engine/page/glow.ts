@@ -1331,8 +1331,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const portalPipes: (GPURenderPipeline | null)[] = [null, null, null, null]
   const portalMaking = [false, false, false, false]
   const warmPortalVariant = (mask: number) => {
-    if (!portalMod || portalPipes[mask] || portalMaking[mask]) return
+    if (!portalMod || portalPipes[mask]) return
+    // A failed fallback can retry while the scoped pipeline is still pending.
     if (mask & 4) warmPortalVariant(mask & 3)
+    if (portalMaking[mask]) return
     portalMaking[mask] = true
     void device.createRenderPipelineAsync({
       label: `glow lastPortal${variantLabel(mask)}`,

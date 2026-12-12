@@ -12,6 +12,7 @@
 //
 //   node engine/test/render-pass-perf.mjs
 import { readFileSync } from 'node:fs'
+import { mock } from 'node:test'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
 globalThis.location ??= { href: 'http://127.0.0.1/', search: '' }
@@ -198,6 +199,45 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
   check(!equip.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE &&
     ready.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE === 1,
     'equip precompiles the lens and leaves the unscoped picture alone')
+
+  // A transient portal fallback failure must retry even if the lens pipeline
+  // is still compiling. Hold that request open across the next two frames.
+  const portal = { view: dev.makeView('mask'), uvMax: [1, 1], uvClamp: [1, 1] }
+  const drawPortal = () => {
+    const enc = dev.makeEncoder()
+    g(enc, src, swapView, 0.5, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, portal, null, 1, 1, 0, 0.65, src.size)
+    return enc.renderPasses.at(-1).pipelines[0].desc.fragment
+  }
+  const transient = new Error('initial portal fallback failure')
+  let attempts = 0, scopeAttempts = 0, finishPortal
+  dev.createRenderPipelineAsync = desc => {
+    const { entryPoint, constants } = desc.fragment
+    if (entryPoint === 'lastPortal' && constants.RAIN) {
+      if (constants.SCOPE) {
+        scopeAttempts++
+        return new Promise(resolve => { finishPortal = () => resolve(compile(desc)) })
+      }
+      attempts++
+      if (attempts === 1) return Promise.reject(transient)
+    }
+    return compile(desc)
+  }
+  const logged = mock.method(console, 'error', () => {})
+  try {
+    drawPortal()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  } finally { logged.mock.restore() }
+  check(logged.mock.callCount() === 1 && logged.mock.calls[0].arguments.includes(transient), 'portal reports the failed fallback')
+  drawPortal()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const recovered = drawPortal()
+  check(attempts === 2 && scopeAttempts === 1 && recovered.entryPoint === 'lastPortal' && recovered.constants.RAIN && recovered.constants.RCAS &&
+    !recovered.constants.SCOPE, 'portal mask, rain and sharpening recover while scope compilation is pending')
+  dev.createRenderPipelineAsync = compile
+  finishPortal()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const scopedPortal = drawPortal()
+  check(scopedPortal.entryPoint === 'lastPortal' && scopedPortal.constants.SCOPE, 'portal uses the scope variant once ready')
 
   // Look composite + motion blur + DoF: warm once, then steady-state creates 0 bind groups and 1 swapchain pass.
   const look = {
