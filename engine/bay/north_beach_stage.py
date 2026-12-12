@@ -1,10 +1,11 @@
-"""Re-pin private copies of an SF build for a single survey-square comparison."""
+"""Re-pin a pair of private SF builds, writing each shared tile only once."""
 
 import json
 import re
 import shutil
 import stat
 import struct
+from hashlib import sha256
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,8 +19,29 @@ from full_run import HERE, digest, save, verify
 
 class Refit(NamedTuple):
     changes: dict
-    square: object
+    verts: list
     segments: dict | None = None
+
+
+def combine(models):
+    """Join independent interior refits before computing any tile vertex indices."""
+    trial = Refit({}, [], {})
+    parents = set()
+    for model in models:
+        if model.segments is None:
+            raise ValueError("checkpoint requires segment data for every square")
+        if model.changes.keys() & trial.changes.keys() or model.segments.keys() & trial.segments.keys():
+            raise ValueError("two survey squares claim the same outline")
+        for rows in model.segments.values():
+            if rows[0].parent in parents:
+                raise ValueError("ambiguous trial parent across squares")
+            parents.add(rows[0].parent)
+        offset = len(trial.verts)
+        for key, rows in model.changes.items():
+            trial.changes[key] = [[start + offset, *fields] for start, *fields in rows]
+        trial.verts.extend(model.verts)
+        trial.segments.update(model.segments)
+    return trial
 
 
 def outline_key(vertices):
@@ -61,14 +83,14 @@ def protected(tiles):
     return result
 
 
-def replace(blob, changes, sq, seen):
+def replace(blob, model, seen):
     """Keep the published ground, lidar relief, trees, fixtures and per-edge paint."""
     h, terrain, buildings, tail, paint = unpack(blob)
     rows, verts, offsets = [], [], {}
     painted = {struct.unpack_from("<I", data)[0] for data in paint}
     for first, original, vertices in buildings:
         key = outline_key(vertices)
-        replacements = changes.get(key)
+        replacements = model.changes.get(key)
         if not replacements:
             offsets[first] = len(verts)
             rows.append((len(verts), len(vertices), *original))
@@ -87,7 +109,7 @@ def replace(blob, changes, sq, seen):
             if original[1] & WALL_BIT or (has_paint and not trim & WALL_BIT):
                 wall, trim = original[:2]
             rows.append((len(verts), count, wall, trim, style, base))
-            verts.extend(sq.verts[start : start + count])
+            verts.extend(model.verts[start : start + count])
     h[12:14] = len(rows), len(verts)
     result = struct.pack("<16i", *h) + terrain
     result += b"".join(struct.pack("<6i", *r) for r in rows)
@@ -118,9 +140,23 @@ def source_state(roots):
                     visit(child, parents)
 
     for root in roots:
-        if root.is_dir():
+        if root.exists():
             visit(root, set())
     return state
+
+
+def tree_digest(root, label="dist", *, combined=None):
+    """Pin every served file, including generated assets outside the terrain manifest."""
+    result = sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError("Expected physical copies in the private capture")
+        if path.is_file():
+            row = (label + "/" + path.relative_to(root).as_posix()).encode() + b"\0" + bytes.fromhex(digest(path))
+            result.update(row)
+            if combined is not None:
+                combined.update(row)
+    return result.hexdigest()
 
 
 def snapshot(dist, output, *, renderer_engine=None):
@@ -134,11 +170,12 @@ def snapshot(dist, output, *, renderer_engine=None):
     folders = ("bay", "kit", "page", "sf")
     # An unbundled --fast build loads page/main.js directly.
     optional = ("assets", "characters", "blocks", "make", "probe")
+    modules = ("sf-walks.js", "text.js")
     roots = ("page", "make", "kit/src", "blocks", "probe")
     engine = (renderer_engine or HERE.parent).resolve()
     if renderer_engine and not (engine / "page/core.wasm").is_file():
         raise ValueError("build the selected renderer core before staging")
-    sources = [dist / folder for folder in folders + optional]
+    sources = [dist / folder for folder in folders + optional + modules]
     sources.extend(engine / folder for folder in roots)
     before = source_state(sources)
     pointer = json.loads((sf / "current.json").read_text())
@@ -156,6 +193,9 @@ def snapshot(dist, output, *, renderer_engine=None):
         raise ValueError("stage outside the renderer source folders")
     baseline.mkdir(parents=True)
     renderer.mkdir()
+    for module in modules:
+        if (dist / module).is_file():
+            shutil.copyfile(dist / module, baseline / module)
     for folder in folders + optional:
         if folder in optional and not (dist / folder).is_dir():
             continue
@@ -211,7 +251,7 @@ def repin(root, old, files, model):
     additions = records = 0
     for key, rel in files.items():
         path = release / rel
-        blob = replace(path.read_bytes(), model.changes, model.square, seen)
+        blob = replace(path.read_bytes(), model, seen)
         path.write_bytes(blob)
         x, z = map(int, key.split("_"))
         verify(path, x * 2500, z * 2500, 2500, 10, 5, 80, 0)
@@ -248,7 +288,7 @@ def repin(root, old, files, model):
     return pin, dict(tiles=len(files), records=records, trailerBytes=additions)
 
 
-def stage(name, dist, output, rebuild, *, renderer_engine=None):
+def stage(name, dist, output, rebuild, *, renderer_engine=None, extra=()):
     """Publish the side build only after its new pin and comparison are complete."""
     if output.exists() or (output.parent / "comparison.json").exists():
         raise ValueError("use a fresh study directory")
@@ -257,7 +297,8 @@ def stage(name, dist, output, rebuild, *, renderer_engine=None):
     manifest = json.loads((candidate / "manifest.json").read_text())
     tiles = manifest["levels"][0]["tiles"]
     files = {}
-    for level, x, z in tile_keys(name, (8, 0, 0)):
+    covered = {tile for square in (name, *extra) for tile in tile_keys(square, (8, 0, 0))}
+    for level, x, z in sorted(covered):
         if level:
             continue
         key = f"{x}_{z}"
@@ -274,5 +315,10 @@ def stage(name, dist, output, rebuild, *, renderer_engine=None):
     trial, report["trialTiles"] = repin(pending, old, files, after)
     if control == trial:
         raise ValueError("the experiment produced no difference")
+    if report.get("experiment") == "checkpoint":
+        report["buildSha256"] = {
+            "before": tree_digest(output.parent / "baseline"),
+            "after": tree_digest(pending),
+        }
     pending.rename(output)
     save(output.parent / "comparison.json", {"before": control, "after": trial, "study": report})

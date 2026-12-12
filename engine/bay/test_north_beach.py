@@ -1,12 +1,15 @@
 """#1437. Set NORTH_BEACH_DIST to check the actual game tiles as well."""
 
+import gzip
 import hashlib
 import json
 import os
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
+import zipfile
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,11 +19,16 @@ import numpy as np
 from shapely.geometry import LineString, box
 
 import street_detail
+from coverage import bounds
 from evidence_tile import WALL_BIT
+from frontage_segments import Building as SurveyBuilding
+from frontage_trial import Segment, decode, encode, fixture
+from full_run import digest, save
 from north_beach import (
     NAME,
     PLASTER,
     bake,
+    checkpoint_source,
     cut_vertices,
     divide,
     edges,
@@ -35,12 +43,16 @@ from north_beach import (
     section,
 )
 from north_beach_stage import (
+    Refit,
+    combine,
     outline_key,
     protected,
+    remap,
     replace,
     snapshot,
     stage,
     tile_keys,
+    tree_digest,
     unpack,
 )
 
@@ -172,14 +184,22 @@ class Building(unittest.TestCase):
         record = struct.pack("<IiHHB", 6, 20, 1, 1, 123)
         tile = head + bytes(6) + rows + verts + struct.pack("<4sI", b"SFPT", 1) + record
         pieces = [cut_vertices(p, self.outline) for p in self.parts()]
-        sq = SimpleNamespace(verts=pieces[0] + pieces[1] + other)
-        changes = {
-            outline_key(self.outline): [[0, 4, 9, 265, 38, 0], [4, 4, 9, 265, 39, 0]],
-            outline_key(other): [[8, 4, 9, 265, 40, 0]],
-        }
-        _, _, buildings, _, records = unpack(replace(tile, changes, sq, set()))
+        # Two survey squares meet in one tile. Both use local vertex zero.
+        first = Refit({outline_key(self.outline): [[0, 4, 9, 265, 38, 0], [4, 4, 9, 265, 39, 0]]},
+                      pieces[0] + pieces[1], {})
+        shop = Segment(0, 117, 10, 60, 35, 100, 1, 8, 1910, 2, 120, 1)
+        second = Refit({outline_key(other): [[0, 4, 9, 265, 40, 0]]}, other, {outline_key(other): [shop]})
+        model = combine([first, second])
+        blob = replace(tile, model, set())
+        _, _, buildings, _, records = unpack(blob)
         self.assertEqual(buildings[-1][1], [521, 265 | WALL_BIT, 40, 0])
         self.assertEqual(records, [struct.pack("<I", 10) + record[4:]])
+        self.assertEqual(decode(encode(remap(blob, model.segments, set()))), [shop._replace(edge=8)])
+        self.assertEqual(replace(tile, combine([second, first]), set()), blob)
+        with self.assertRaisesRegex(ValueError, "outline"):
+            combine([first, first])
+        with self.assertRaisesRegex(ValueError, "parent"):
+            combine([first._replace(segments={outline_key(pieces[0]): [shop]}), second])
 
     def painted_tile(self, width):
         head = struct.pack("<16i", 0x31594142, 0, 0, 0, 10, 1, 0, 0, 5, 1, 0, 0, 1, 4, 0, 0)
@@ -200,7 +220,7 @@ class Building(unittest.TestCase):
         changes = {key: [[0, 4, 9 | 38 << 8, 265, 38, 0]]}
         for width, expected in [(0, 8 | 38 << 8), (5, 8 | 2 << 8)]:
             blob = self.painted_tile(width)
-            result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
+            result = replace(blob, Refit(changes, self.outline), set())
             self.assertEqual(unpack(result)[2][0][1][0], expected)
 
     def test_sparse_paint_keeps_indices_without_overriding_stronger_evidence(self):
@@ -215,7 +235,7 @@ class Building(unittest.TestCase):
                 self.assertEqual(protected(copies)[key], 8 | 108 << 8)
         for bit, expected in [(0, 2), (WALL_BIT, 38)]:
             changes = {key: [[0, 4, 9 | 38 << 8, 265 | bit, 38, 0]]}
-            result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
+            result = replace(blob, Refit(changes, self.outline), set())
             _, _, buildings, _, records = unpack(result)
             self.assertEqual(buildings[0][1][:2], [8 | expected << 8, 265 | bit])
             self.assertEqual(records, unpack(blob)[4])
@@ -298,8 +318,12 @@ class SourceBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing bundled assets"):
             snapshot(self.dist, self.output)
         self.page.write_text(page + " ../page/main.js")
+        for module in ("sf-walks.js", "text.js"):
+            (self.dist / module).write_text(module)
         snapshot(self.dist, self.output)
         self.assertTrue((self.output / "page").is_dir())
+        for module in ("sf-walks.js", "text.js"):
+            self.assertEqual((self.output / module).read_text(), module)
 
     def test_comparison_can_freeze_a_separately_built_reader(self):
         reader = self.engine.parent / "reader"
@@ -322,6 +346,89 @@ class SourceBuild(unittest.TestCase):
             stage_pair.assert_not_called()
             run(self.output, self.dist, self.dist, experiment="whole", renderer_engine=self.engine)
             stage_pair.assert_called_once()
+
+    def test_invalid_checkpoint_does_not_stage_a_partial_set(self):
+        with patch("north_beach.stage") as stage_pair:
+            with self.assertRaisesRegex(ValueError, "one checkout"):
+                run(self.output, self.dist, self.dist, experiment="checkpoint", renderer_engine=self.engine)
+            with patch("north_beach.check_reader", return_value="other-build"):
+                (self.dist / "page/core.wasm").write_bytes(b"old core")
+                with self.assertRaisesRegex(ValueError, "no-bundle"):
+                    run(self.output, self.dist, self.dist, experiment="checkpoint")
+            for experiment, square in (("checkpoint", NAME), ("checkpoint", "../invalid"), ("segments", NAME)):
+                with self.assertRaisesRegex(ValueError, "square"):
+                    run(self.output, self.dist, self.dist, experiment=experiment, extra=[square])
+            stage_pair.assert_not_called()
+
+    def test_checkpoint_keeps_publication_and_stages_two_squares(self):
+        # Replace the survey and Wasm preflight, keeping projection, assignment,
+        # both copies, the manifest writer and the SFF1 reader on their real paths.
+        names = [NAME, "550.7_4183.5"]
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=Path(__file__).parent, text=True).strip()
+        core = self.dist / "page/core.wasm"
+        shutil.copyfile(self.engine / "page/core.wasm", core)
+        for path in ("page/main.js", "sf-walks.js", "text.js"):
+            (self.dist / path).touch()
+        with self.assertRaisesRegex(ValueError, "expected the SF page"):
+            checkpoint_source(self.dist, digest(core))
+        save(self.dist / "bay/places.json", {"shops": []})
+        release = self.dist / "sf/releases" / self.pin
+        (release / "tiles/0").mkdir(parents=True)
+        tiles, samples = {}, {}
+        for name in names:
+            west, north, _, _ = bounds(name)
+            tx, tz = (west + 500) // 250, (north + 500) // 250
+            x, z = tx * 2500, tz * 2500
+            sample = bytearray(fixture()["legacy"])
+            for i in range(len(sample) - 48, len(sample), 12):
+                a, b = struct.unpack_from("<2i", sample, i)
+                struct.pack_into("<2i", sample, i, x + a, z + b)
+            samples[name] = sample
+            head = struct.pack("<16i", 0x31594142, x, z, 2500, 10, 251, x, z, 5, 532, x - 80, z - 80, 1, 4, 0, 0)
+            path = release / f"tiles/0/{tx}_{tz}.bay"
+            path.write_bytes(head + bytes(2 * 251**2 + 4 * 532**2) + sample[-72:])
+            tiles[f"{tx}_{tz}"] = dict(path=str(path.relative_to(release)), sha256=digest(path))
+            with zipfile.ZipFile(self.dist / f"{name}.zip", "w"):
+                pass
+            with gzip.open(self.dist / f"{name}.detail.json.gz", "wt") as f:
+                json.dump({"assessor2025": []}, f)
+        save(release / "manifest.json", {"levels": [{"tiles": tiles}]})
+        pin = digest(release / "manifest.json")
+        release.rename(release.with_name(pin))
+        save(self.dist / "sf/current.json", dict(release=pin, manifest=f"releases/{pin}/manifest.json"))
+        realm = json.dumps({"commit": commit[:12]})
+        self.page.write_text(f'releases/{pin}/<script type="application/json" id="realm">{realm}</script>')
+        with self.assertRaisesRegex(ValueError, "different core"):
+            checkpoint_source(self.dist, "other-core")
+
+        def bake_sample(inputs, seed, base, name):
+            (base / f"{name}.bay").write_bytes(samples[name])
+            save(base / "photos.json", [])
+
+        def fit_sample(sq, *args, catalog, **kwargs):
+            key = outline_key(sq.verts)
+            catalog[key] = SurveyBuilding(sq.rows[0], 1921, 2, 96, True)
+            return {key: sq.rows}, {}
+
+        with (
+            patch("north_beach.check_reader", return_value=digest(core)),
+            patch("north_beach.bake", bake_sample),
+            patch("north_beach.check_square"),  # 32 m survey fixture
+            patch("north_beach.refit", fit_sample),
+        ):
+            run(self.output, self.dist, self.dist, experiment="checkpoint", name=names[0], extra=names[1:])
+        result = json.loads((self.output / "comparison.json").read_text())
+        self.assertEqual(result["before"], pin)
+        self.assertNotEqual(result["after"], pin)
+        self.assertEqual(result["study"]["commit"], commit)
+        self.assertEqual(result["study"]["trialTiles"]["tiles"], 2)
+        self.assertEqual(result["study"]["buildSha256"],
+                         {"before": tree_digest(self.output / "baseline"), "after": tree_digest(self.output / "dist")})
+        for name in names:
+            report = result["study"]["squares"][name]
+            self.assertFalse(report["manualPhotoNotes"])
+            self.assertEqual(report["after"]["sha256"], digest(self.output / name / "after-frontages.json"))
+            self.assertGreater(report["after"]["segments"], 0)
 
     def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
         def stop(_):

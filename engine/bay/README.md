@@ -75,6 +75,38 @@ Read `$out/segments/comparison.json` for the two manifest pins, bake time, added
 
 Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
 
+### One street checkpoint (#1458)
+
+Use a clean merged checkout. The example uses two training squares, `551.7_4183.5` and `550.7_4183.5`. For **each** square, prepare the [retained observations](#retained-observations) under `$bay/sf-450-city/inputs`. The square name needs all five suffixes, `.zip`, `.json.gz`, `.detail.json.gz`, `.fixtures.json.gz` and `.stops.json.gz`. Both are pilot squares and also need their verified `$bay/pilot450/packs/<square>.bay` seeds.
+
+Build the release core and a fresh unbundled SF folder once. Repeat `--square` for each retained square in the camera manifest.
+
+```sh
+bay="$HOME/.village/engine/bay"
+out=$(mktemp -d "$bay/checkpoint.XXXXXX")
+npm --prefix engine run core -- --release
+node engine/sf/build.mjs --fast --no-bundle --fresh-out --out "$out/build"
+"$bay/venv/bin/python" engine/bay/north_beach.py "$out/study" --dist "$out/build" \
+  --experiment checkpoint --square 551.7_4183.5 --square 550.7_4183.5
+```
+
+`baseline` keeps the published tiles. `dist` has all the automatic refits with manual observations disabled. Both use the same core. Shared tiles receive one set of final vertex indices, paint offsets and frontage records. Use the single-square `segments` comparison above to isolate a tenant change.
+
+For the private review, set `poses` to a JSON file outside both served folders. Give it two keys, `A` and `B`, each with one `street` array holding world x, y and z in metres followed by yaw and pitch in degrees. The second value is the eye's absolute world elevation. For an eye 1.7 m above a street at 30 m, use 31.7. Include the squares for both poses in the build above.
+
+```sh
+ENGINE_TURNS=1 "$bay/venv/bin/python" engine/bay/building_judge.py \
+  --checkpoint "$out/study" "$poses" --out "$out/frames"
+```
+
+Staging records the hashes of both complete builds in `$out/study/comparison.json` under `study.buildSha256`. These include road paint and other files outside the terrain manifest. Rebuild an older checkpoint if it lacks those hashes.
+
+The judge takes temporary copies of both builds and verifies their hashes, revision, core, release pins and inventories before opening a browser. Allow space for both copies on filesystems without copy-on-write cloning. On the Mac, APFS clones share unchanged blocks. Both sessions use the renderer sources from the study's Git commit and the compiled core from the verified build. The judge rechecks the served bytes after each session and removes the temporary copies on exit.
+
+The judge creates a fresh output directory with `before` and `after` subdirectories. The five published controls cover the two private streets by day and wet night and the Columbus road view. The candidate adds the anchors in both lights. Grant day and rain already share a pose, giving thirteen candidate frames. The judge passes `--shop-windows` only for the candidate and checks the live switch on every frame.
+
+Only `$out/frames/checkpoint.json` records a complete pair with verified frame hashes. Direct runner output and interrupted runs lack this file. Choose a new destination after interruption. Nothing updates the published city.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:

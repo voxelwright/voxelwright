@@ -258,6 +258,7 @@ let checks = [
   ['asphalt-look', 'node', ['--test', 'test/asphalt-look.mjs'], false, here, { noCore: true }],
   ['volumetric-clouds-look', 'node', ['--test', 'test/volumetric-clouds-look.mjs'], false, here, { noCore: true }],
   ['style-c-polish', 'node', ['--test', 'test/style-c-polish.mjs'], false, here, { noCore: true }],
+  ['style-c-anchors', 'node', ['test/style-c-anchors.mjs', '--self-check'], false, here, { noCore: true }],
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
   ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
   ['style-c-finish', 'node', ['test/style-c-finish.mjs'], false, here, { noCore: true }],
