@@ -103,12 +103,20 @@ impl Body {
     }
 }
 
-/// Whether an edit puts cells there, and does not only take them.
-fn puts(e: &Edit) -> bool {
+/// The columns in which a thing has its foot that has cells in this box. An edit is any numbers.
+fn near(lo: [i32; 3], hi: [i32; 3]) -> ([i32; 2], [i32; 2]) {
+    ([lo[0], lo[2]].map(|v| v.saturating_sub(CUT_NEAR)), [hi[0], hi[2]].map(|v| v.saturating_add(CUT_NEAR)))
+}
+
+/// Whether an edit puts cells into a box, and does not only take some there or put others round it.
+fn puts(e: &Edit, low: [i32; 3], high: [i32; 3]) -> bool {
+    let meets = |a: [i32; 3], b: [i32; 3]| (0..3).all(|i| a[i] < high[i] && b[i] > low[i]);
     match e {
-        Edit::Ball { kind, .. } => *kind != 0,
-        Edit::Boxes(boxes) => boxes.iter().any(|b| b.kind != 0),
-        Edit::Runs(rows) | Edit::Rows(rows) | Edit::Fine(rows, _) => rows.iter().any(|r| r.kind != 0),
+        Edit::Ball { kind, .. } => *kind != 0 && { let (a, b) = reach(e); meets(a, b) },
+        Edit::Boxes(boxes) => boxes.iter().any(|b| b.kind != 0 && meets([b.x0, b.y0, b.z0], [b.x1, b.y1, b.z1])),
+        Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().any(|r| r.kind != 0 && meets([r.x0, r.y, r.z], [r.x1, r.y.saturating_add(1), r.z.saturating_add(1)])),
+        // (In finer cells than these, and no lamp is built of them.)
+        Edit::Fine(..) => false,
     }
 }
 
@@ -117,8 +125,15 @@ impl Bodies {
     pub(crate) fn was_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
         // (Only where a thing stands: a world replayed tells hundreds of edits at once, and every one counts. The page's
         // own core is told of them too and never moves: it keeps no more than these.)
-        if crate::bay::on() && self.cut_boxes.len() < 4096 && furniture::any([lo[0] - CUT_NEAR, lo[2] - CUT_NEAR], [hi[0] + CUT_NEAR, hi[2] + CUT_NEAR]) {
-            self.cut_boxes.push((lo, hi));
+        let (a, b) = near(lo, hi);
+        if !crate::bay::on() || self.cut_boxes.len() >= 4096 || !furniture::any(a, b) {
+            return;
+        }
+        // (What reaches over half a kilometre asks of every thing there: however many such come, that is asked once.)
+        let wide = |lo: [i32; 3], hi: [i32; 3]| hi[0].saturating_sub(lo[0]).max(hi[2].saturating_sub(lo[2])) > 4096;
+        match self.cut_boxes.iter_mut().find(|c| wide(lo, hi) && wide(c.0, c.1)) {
+            Some(c) => *c = ([0, 1, 2].map(|i| c.0[i].min(lo[i])), [0, 1, 2].map(|i| c.1[i].max(hi[i]))),
+            None => self.cut_boxes.push((lo, hi)),
         }
     }
 
@@ -387,8 +402,7 @@ impl Bodies {
                 continue;
             }
             let (low, high) = ([f.at[0] - 1, f.at[1] + 1, f.at[2] - 1], [f.at[0] + 2, f.at[1] + f.high, f.at[2] + 2]);
-            let newer = later..self.ground.edits.len();
-            if newer.into_iter().any(|n| puts(&self.ground.edits[n]) && { let (a, b) = self.ground.boxes[n]; (0..3).all(|i| a[i] < high[i] && b[i] > low[i]) }) {
+            if self.ground.edits[later..].iter().any(|e| puts(e, low, high)) {
                 continue;
             }
             if let Some(id) = self.fell(&f, weight, BY_BLAST) {
@@ -403,7 +417,7 @@ impl Bodies {
 
     /// What else took cells out of a thing (a saw, a spade, a falling wall) brings the rest of it down.
     pub(super) fn fell_cut(&mut self, lo: [i32; 3], hi: [i32; 3]) {
-        let (a, b) = ([lo[0] - CUT_NEAR, lo[2] - CUT_NEAR], [hi[0] + CUT_NEAR, hi[2] + CUT_NEAR]);
+        let (a, b) = near(lo, hi);
         for f in furniture::standing(a, b) {
             let Some((_, weight)) = takes(f.what) else { continue };
             if lo[1] > f.at[1] + f.high + 8 || hi[1] <= f.at[1] + 1 {
@@ -949,6 +963,10 @@ mod tests {
                 (1..=80).for_each(|k| bodies.change(vec![Run { x0: AT[0] + k % 10 + 8, x1: AT[0] + k % 10 + 9, y: AT[1] + 30, z: AT[2] + k / 10, kind: 0 }]));
                 bodies.change(vec![cut(AT[0])]);
             }
+            // (From another player: any numbers.)
+            let far_off = Run { x0: i32::MIN, x1: i32::MIN + 1, y: 32, z: AT[2], kind: 0 };
+            bodies.change(vec![far_off, Run { x0: i32::MAX - 1, x1: i32::MAX, ..far_off }]);
+            assert!(bodies.cut_boxes.iter().filter(|c| c.1[0] as i64 - c.0[0] as i64 > 4096).count() == 1);
             bodies.advance(1.0 / 60.0);
             assert_eq!(records(&bodies.out, FELLED).len(), 1, "far {far}: it hangs over its cut foot");
         }
@@ -957,15 +975,17 @@ mod tests {
     /// CodeRabbit on #1454: a blast heard late took a lamp that had been built again since.
     #[test]
     fn a_blast_heard_late_leaves_a_lamp_built_since() {
-        for (after, stands) in [(Some(0), true), (None, false)] {
+        // (The third: cells put to both sides of its post, which are not the lamp.)
+        for (after, built, stands) in [(Some(0), true, true), (None, true, false), (Some(0), false, false)] {
             let _s = street(&lamp());
             let mut bodies = Bodies::new();
             let f = furniture::standing([AT[0], AT[2]], [AT[0] + 1, AT[2] + 1]).remove(0);
             let cells: Vec<Run> = f.cells().into_iter().map(|[x, y, z]| Run { x0: x, x1: x + 1, y, z, kind: bodies.ground.kind(x, y, z) }).collect();
-            bodies.change(cells);
+            let beside = |dx: i32| Run { x0: AT[0] + dx, x1: AT[0] + dx + 1, y: AT[1] + 70, z: AT[2] + dx, kind: kind(WOOD, 3) };
+            bodies.change(if built { cells } else { vec![beside(-10), beside(10)] });
             bodies.out.clear();
             bodies.blast([AT[0] + 10, AT[1] + 4, AT[2]], 14, after, false);
-            assert_eq!(records(&bodies.out, FELLED).is_empty(), stands, "after {after:?}");
+            assert_eq!(records(&bodies.out, FELLED).is_empty(), stands, "after {after:?}, built {built}");
         }
     }
 

@@ -167,7 +167,7 @@ impl Pack {
         if self.fixtures_near.is_empty() {
             return;
         }
-        let patch = |v: i32, from: i32| ((v - from) >> PATCH).clamp(0, self.pw - 1);
+        let patch = |v: i32, from: i32| (v.saturating_sub(from) >> PATCH).clamp(0, self.pw - 1);
         for pz in patch(lo[1], self.gz0)..=patch(hi[1], self.gz0) {
             for px in patch(lo[0], self.gx0)..=patch(hi[0], self.gx0) {
                 for &i in self.fixtures_near.get((pz * self.pw + px) as usize) {
