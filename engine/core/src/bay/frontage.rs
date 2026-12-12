@@ -50,12 +50,16 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
         }
         let edge = pack.segments_for(p.side as usize, 1);
         if edge.iter().any(|s| s.replaces_run()) {
-            // Preserve complete, unclaimed commercial bays in the gaps.
-            p.shop = Shop::layout(pack, b, p).filter(|shop| {
+            p.shop = Shop::layout(pack, b, p).and_then(|mut shop| {
+                // Short walls share a single run around surveyed facets.
+                if p.long < 75.0 {
+                    return None;
+                }
                 let left = shop.index as f32 * shop.width;
-                !edge
-                    .iter()
-                    .any(|s| s.blocks_section(left, left + shop.width))
+                let (lo, hi) = super::segments::remaining(edge, left, left + shop.width)?;
+                shop.u = p.along - lo;
+                shop.width = hi - lo;
+                (lo..hi).contains(&p.along).then_some(shop)
             });
             if p.shop.is_none() {
                 p.looks &= !(16 << 24);
@@ -66,7 +70,7 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             for s in edge {
                 let here = (s.lo as f32..s.hi as f32).contains(&p.along);
                 let grade = s.grade - b.base;
-                if here && s.entrance.is_some() {
+                if here && s.located {
                     let entry = match s.usage {
                         Use::Home => super::stoop_spec(b, p, b.eave_med - s.grade)
                             .map(|spec| (spec.center, spec.half_w + 2.5)),
@@ -480,11 +484,11 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
         if size == 1 && fy == (head + sill) / 2 {
             return Some(pal.trim);
         }
-        return Some(window_glass(b.seed, p.side, floor, bay, false));
+        return Some(window_glass(b.seed, p.house.family.light_side(b, p.side), floor, bay, false));
     }
     let u = if cheek > 0.0 { 2.0 * cheek / (span - face) - 1.0 } else { mu / face };
     let v = (fy - sill) as f32 / (head - sill) as f32;
-    let room = arch::InteriorStyle::for_window(b.seed, p.side, floor, bay);
+    let room = arch::InteriorStyle::for_window(b.seed, p.house.family.light_side(b, p.side), floor, bay);
     Some(arch::window_interior(room, b.seed, floor, bay, u, v, None))
 }
 
@@ -611,6 +615,16 @@ pub(super) fn garage_center(b: &Building, p: &Probe) -> f32 {
 }
 
 impl Family {
+    // Copies of an outline in neighbouring tiles have different absolute
+    // vertex indices. Keep a sash lit the same way on either side of a seam.
+    pub(super) fn light_side(self, b: &Building, side: u32) -> u32 {
+        if self == Self::Legacy {
+            side
+        } else {
+            side - b.first as u32
+        }
+    }
+
     // Cope the whole wall once, including short returns. Only a level,
     // uninterrupted Victorian eave carries the projecting bracket rail.
     pub(super) fn coping(self, b: &Building, p: &Probe, down: i32) -> Option<Kind> {
@@ -618,7 +632,7 @@ impl Family {
             Self::Victorian if p.looks & 2 != 0 => return cornice(b, p, down),
             Self::Edwardian => match down {
                 -1..=0 => (5.0, b.trim),
-                1..=2 => (3.0, b.wall),
+                1..=2 => (3.0, b.trim),
                 3..=4 => (2.0, b.trim),
                 _ => return None,
             },
@@ -655,18 +669,12 @@ impl Family {
             Self::Legacy => return None,
             Self::Quiet => (6., 8, b.storey - 5),
             Self::Victorian => (5., 7, b.storey - 5),
-            Self::Edwardian => (10., 7, b.storey - 5),
+            Self::Edwardian => (10_f32.min(cap * 0.70), 7, b.storey - 5),
             Self::Stucco => (15., 8, b.storey - 6),
             Self::Masonry => (cap - 2., 6, b.storey - 5),
             Self::Modern => (cap, 3, b.storey - 3),
         };
-        Some((
-            super::measured_half(b, foot, head)
-                .unwrap_or(half)
-                .clamp(2., cap),
-            foot,
-            head,
-        ))
+        Some((half.clamp(2., cap), foot, head))
     }
 
     // Side lights on stucco houses flank a wide, unbroken central pane.

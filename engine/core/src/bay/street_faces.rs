@@ -246,7 +246,15 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             let mut canvas = b.seed + 11 * (count as u32 / 2);
             let mut previous = None;
             for k in 0..count as i32 {
-                let t = (k as f32 + 0.5) / count;
+                let left = k as f32 * width;
+                let (left, width, t) = if segments.iter().any(|s| s.replaces_run()) {
+                    let Some((lo, hi)) = super::segments::remaining(segments, left, left + width) else {
+                        continue;
+                    };
+                    (lo, hi - lo, (lo + hi) * 0.5 / len)
+                } else {
+                    (left, width, (k as f32 + 0.5) / count)
+                };
                 let x = (a[0] - eye[0]) as f32 + dx * t;
                 let z = (a[1] - eye[1]) as f32 + dz * t;
                 let local_grade = grade(t);
@@ -267,10 +275,6 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
                 // A section can span several surveyed edges. The lowest
                 // overlapping eave limits its head, even on a corner lot.
                 let along = |v: [i32; 3]| ((v[0] - a[0]) as f32 * dx + (v[1] - a[1]) as f32 * dz) / len;
-                let left = k as f32 * width;
-                if segments.iter().any(|s| s.blocks_section(left, left + width)) {
-                    continue;
-                }
                 if faces.windows(2).any(|pair| {
                     let (u, v) = (along(pair[0]), along(pair[1]));
                     let eave = edge_eave(pair[0][2], b.eave_med);
@@ -473,7 +477,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         for s in edge_rows {
             let Some(display) = s.display else { continue };
             let (x, z) = at((display.lo + display.hi) * 0.5);
-            if x*x + z*z > (RADIUS * RADIUS) as f32 { continue; }
+            if x * x + z * z > (RADIUS * RADIUS) as f32 { continue; }
             let seed = b.seed + s.lo as u32;
             out.push(StreetFace {
                 x, z, nx, nz, width: display.hi - display.lo, ground: s.grade as f32,
@@ -707,6 +711,16 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 stone(start, long);
             }
         }
+        // Plain coping uses the same mitred lip as a stringcourse. Keep a
+        // clear edge around short facets without adding Victorian brackets.
+        if !matches!(mid.house.family, Family::Legacy | Family::Victorian)
+            && a[2] & 131 == 131 && long <= 480.0
+            && super::cornice_at(b, &mid, top, top, pack.stepped_eave(b, mid.on, [-nx, -nz], eave), 1).is_some()
+        {
+            out.push(StreetFace {
+                form: 19.0, ground: (eave - 1) as f32, height: 2.0, ..rail
+            });
+        }
         // The belt wraps the returns even when they are too short for glazing.
         if long < 10.0 || a[2] & 3 != 3 {
             continue;
@@ -725,7 +739,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
         if a[2] >> 24 & 4 != 0 {
             let (u, half) = frontage::garage_span(long);
             if let Some(s) = edge_rows.iter().find(|s| s.usage == Use::Garage
-                && s.overlaps(u, u) && s.entrance.is_some() && eave - s.grade >= 26) {
+                && s.overlaps(u, u) && s.located && eave - s.grade >= 26) {
                 let (x, z) = at(u);
                 out.push(StreetFace {
                     x, z, form: 25.0, width: half * 2.0,

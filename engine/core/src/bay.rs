@@ -9,9 +9,9 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
-use segments::Family;
-mod segments;
 mod park_walks;
+mod segments;
+use segments::Family;
 mod sidewalks;
 mod vegetation;
 mod walk_widths;
@@ -7327,7 +7327,8 @@ fn stoop_spec(b: &Building, p: &Probe, wall_h_over_ground: i32) -> Option<StoopS
     };
     let half_w = if is_style_c() && p.long >= 52.0 && !has_garage { 7.5f32 } else if !has_garage && p.long >= 26.0 { 5.5f32 } else { 5.0f32 };
     let gar_left = if has_garage {
-        { let (u, half) = frontage::garage_span(p.long); u - half - 2.0 }
+        let (u, half) = frontage::garage_span(p.long);
+        u - half - 2.0
     } else {
         p.long
     };
@@ -7486,6 +7487,11 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
         }
         ((within / module) as i32, within % module - module / 2.0, module / 2.0 - 2.0, p.side)
     };
+    let window_side = if floor > 0 && p.looks & 2 != 0 {
+        p.house.family.light_side(b, window_side)
+    } else {
+        window_side
+    };
     let chance = hash(bay, window_side as i32, b.seed);
     let (half, foot, head, door) = if floor == 0 && p.looks & 2 != 0 && over_ground < storey && storey <= 60 {
         if b.ground_floor == 2 || b.ground_floor == 3 {
@@ -7514,10 +7520,19 @@ fn bay_window_layout(b: &Building, p: &Probe, up: i32, top: i32, over_ground: i3
         (measured_half(b, 8, storey - 6).unwrap_or((module / 2.0 - 5.0).min(8.0)), 8, storey - 6, 0)
     };
     let (mut half, foot, head, door) = if floor > 0 && p.looks & 2 != 0
-        && let Some((width,sill,lintel)) = p.house.family.opening(b,bay_half_cap)
+        && let Some((width, sill, lintel)) = p.house.family.opening(b, bay_half_cap)
     {
-        (width,sill,lintel,0)
-    } else { (half,foot,head,door) };
+        (width, sill, lintel, 0)
+    } else { (half, foot, head, door) };
+    // Where the grade leaves too little headroom for a generated door,
+    // fit a garden-level light above the high end of the same module.
+    let (foot, head, door) = if p.house.family != Family::Legacy && b.home
+        && b.ground_floor == 0 && door != 0 && p.house.sill > 0
+        && head < p.house.sill - 5 + 18
+    {
+        half = bay_half_cap.min(7.);
+        (p.house.sill, storey - 5, 0)
+    } else { (foot, head, door) };
     if p.house.family == Family::Legacy && is_style_c() && floor > 0 && b.special == 0 && p.looks & 2 != 0 && b.glass.is_none() && storey <= 60 {
         // One tall sash on a narrow facet, a pair on a wider front. Leave painted
         // piers between openings and preserve measured glass shares.

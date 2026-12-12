@@ -376,3 +376,141 @@ fn narrow_shop_fits_beyond_a_raised_stoop_without_blocking_the_walk() {
         );
     }
 }
+
+#[test]
+fn flat_caps_meet_at_the_corner_but_never_bridge_a_roof_step() {
+    for (year, land) in [(1912, 1), (1935, 1), (1935, 4), (2000, 3), (0, 1)] {
+        let mut raw = block(land == 1, 3);
+        let at = raw.len() - 4 * 4 - 4 * 12 + 12 + 8;
+        for height in [260, 230] {
+            raw[at..at + 4].copy_from_slice(&(3i32 | 128 | height << 8).to_le_bytes());
+            // Supply actual lower roof returns as well as the eave flag.
+            // The normal lidar repair lifts a stale flag on a level roof.
+            if height != 260 {
+                let top = 64 + 65 * 65 * 2;
+                for z in 40..80 {
+                    for x in 70..80 {
+                        let pos = top + 2 * (128 * z + x);
+                        raw[pos..pos + 2].copy_from_slice(&(height as i16).to_le_bytes());
+                    }
+                }
+            }
+            install(sff1(raw.clone(), &[row(year, land)]), true);
+            let ptr = street_faces::bay_street_faces_local(450, 150);
+            // SAFETY: no other query until the next installation.
+            let faces =
+                unsafe { std::slice::from_raw_parts(ptr, street_faces::bay_street_face_count()) };
+            let caps = faces
+                .iter()
+                .filter(|f| f.form == 19. && f.ground == 259.)
+                .collect::<Vec<_>>();
+            if height == 260 {
+                assert_eq!(caps.len(), 2, "missing cap for {year}");
+                for f in caps {
+                    assert_eq!(f.width, 200.);
+                    assert_eq!(f.glass + f.canopy, 1.);
+                }
+            } else {
+                assert!(!caps.is_empty());
+                assert!(caps.iter().all(|f| f.glass + f.canopy == 0.));
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unusable_buried_door_becomes_a_garden_window_above_the_uphill_grade() {
+    let mut raw = block(true, 2);
+    for g in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(2) {
+        g.copy_from_slice(&150i16.to_le_bytes());
+    }
+    install(sff1(raw, &[row(1911, 1)]), false);
+    let lights = |y| {
+        (210..230)
+            .filter(|&x| material(kind_single(x, y, 201)) == GLASS)
+            .count()
+    };
+    assert_eq!(lights(153), 0);
+    assert!(lights(159) >= 8);
+}
+
+#[test]
+fn no_unanchored_entry_when_reservation_grade_is_far_below_the_street() {
+    let raw = block(true, 14);
+    install(sff1(raw.clone(), &[STOOP]), false);
+    let before = opening(205, 230);
+    let mut bad = STOOP;
+    bad[5] = -140;
+    let faces = install(sff1(raw, &[bad]), true);
+    assert!(faces.iter().any(|f| f.form == 17. && f.ground == 140.));
+    assert!(before == opening(205, 230));
+}
+
+#[test]
+fn a_surveyed_facet_keeps_its_actual_sash_and_never_acquires_a_second_bay() {
+    let mut raw = block(true, 3);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    for corner in [1, 2] {
+        let x = at + 24 + corner * 12;
+        raw[x..x + 4].copy_from_slice(&218i32.to_le_bytes());
+    }
+    let faces = install(
+        sff1(raw, &[[0, 42, 0, 18, -1, 140, 0, 0, 1890, 1, 120, 0]]),
+        true,
+    );
+    assert!(faces.iter().all(|f| f.form != 26.));
+    assert!(
+        faces
+            .iter()
+            .any(|f| f.form == 10. && f.x == -91. && f.ground > 172.)
+    );
+}
+
+#[test]
+fn an_already_commercial_gap_keeps_a_full_height_display_if_it_fits() {
+    let mut raw = block(false, 16);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] |= 1 << 4;
+    let faces = install(sff1(raw, &[CAFE]), false);
+    assert!(
+        faces
+            .iter()
+            .any(|f| f.form == 0. && f.x == -80. && f.width == 40.)
+    );
+    assert_eq!(material(kind_single(221, 154, 201)), GLASS);
+}
+
+#[test]
+fn copying_a_building_to_another_tile_does_not_relight_the_upper_floors() {
+    let raw = block(true, 3);
+    let mut record = row(1912, 2);
+    let lights = |raw, record, cooked| {
+        install(sff1(raw, &[record]), cooked)
+            .into_iter()
+            .filter(|f| f.form == 10. && f.ground > 172.)
+            .map(|f| (f.x, f.ground, f.width, f.glass))
+            .collect::<Vec<_>>()
+    };
+    let expected = lights(raw.clone(), record, false);
+    assert!(!expected.is_empty());
+    let mut moved = raw;
+    let at = moved.len() - 4 * 4 - 4 * 12 - 24;
+    moved[52..56].copy_from_slice(&5i32.to_le_bytes());
+    moved[at..at + 4].copy_from_slice(&1i32.to_le_bytes());
+    moved.splice(at + 24..at + 24, [0; 12]);
+    record[0] = 1;
+    assert_eq!(expected, lights(moved, record, true));
+}
+
+#[test]
+fn a_cooked_trial_requires_valid_dimensions_before_fitting() {
+    let mut p = read(&sff1(block(true, 10), &[CAFE])).unwrap();
+    let mut bytes = Vec::new();
+    p.buildings[0].module = 0;
+    write_bayc(&p, &mut bytes);
+    assert!(read(&bytes).is_none());
+    p.buildings[0].module = 40;
+    p.buildings[0].storey = 0;
+    write_bayc(&p, &mut bytes);
+    assert!(read(&bytes).is_none());
+}
