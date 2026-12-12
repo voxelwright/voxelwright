@@ -4,6 +4,7 @@
 // texture atlas (4 cols x 16 rows of crisp 512x128 sign slots).
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
+import { WALLS_ON } from './wall-surface.ts'
 import { STYLE_C } from './style.ts'
 import { MAX_PANELS, type StreetPanels } from './shop-joinery.ts'
 import { SHOP_SHADING } from './shop-shading.ts'
@@ -185,7 +186,10 @@ const FAR = 100000.0;
   ${atmosphere ? 'out.receiver = p * u.fineScale;' : ''}
   // Small depth bias toward camera prevents z-fighting on voxel walls at distance without detaching the sign.
   let dist = max(length(p), 1.0);
-  p -= (p / dist) * min(2.2, 0.35 + dist * 0.0012);
+  ${STYLE_C && WALLS_ON ? `// The backing inside a bay's painted faces is there to be hidden. At a corner the smooth wall covers it by a quarter of
+  // a cell, less than this bias, and its dark edges drew a seam down the bay (#1440). Past the smooth walls it keeps it.
+  let pull = select(1.0, smoothstep(520.0, 600.0, dist), atGlow.w == -26.0);` : 'let pull = 1.0;'}
+  p -= (p / dist) * min(2.2, 0.35 + dist * 0.0012) * pull;
   let d = dot(p, u.forward);
   let clip = vec4f(
     dot(p, u.right) / (u.tanHalf * u.aspect),

@@ -115,7 +115,9 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   skyShGain: 1.0,
   aerialGain: 1.0,
   atmoHazeFloor: 0.15,
-  rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
+  // Round 2 (#1440): [0.1, 0.45, 1.4] drew a 24,103,247 sky, the bluest end of the plates (W-01 8,98,240; C-02 35,131,234;
+  // DR-02 56,129,229), and lit every shaded wall with it. This is their middle.
+  rayleighScale: Object.freeze([0.2, 0.56, 1.3]) as readonly [number, number, number],
   horizonWhiten: 0.4,
   clearCloudCover: 0.56,
   fogLowLying: 1,

@@ -18,6 +18,7 @@ import type { RestirDIPass } from './restir.ts'
 import { SIDE, type World } from './world.ts'
 import { ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { SIDEWALK_WORDS } from './sidewalks.ts'
+import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { grid as marksGrid, type RoadProfiles } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -1236,6 +1237,8 @@ export interface Marcher {
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
   marks(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => void): number
   roadField(knots: Float32Array<ArrayBuffer>, walk?: Float32Array<ArrayBuffer>): void
+  /** The wall planes round the eye (wall-surface.ts, #1440). */
+  wallField(planes: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
   /** Rebuilds the marcher's shaders while the page runs (#264, workshop). `change` is given the shading's text;
@@ -2925,7 +2928,7 @@ fn clayNormal(p: vec3f) -> vec3f {
   // ── Shared Buffers & Bind Groups ──
   const screenTexture = device.createTexture({ label: 'window screen', size: [...SCREEN_SIZE], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT })
   const screen = { texture: screenTexture, view: screenTexture.createView(), up: 0, moon: 0, sky: false, portal: false, rect: [0, 0, 1, 1] as [number, number, number, number] }
-  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? ROAD_BUFFER_WORDS * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+  const roadBuffer = device.createBuffer({ label: 'road survey', size: world.options.surveyedWalls ? (WALL_AT + WALL_WORDS) * 4 : 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const noWalk = new Float32Array(4)
   let marksBuffer = device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   const localLights = createLocalLights(device)
@@ -4493,6 +4496,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         // A rolled-back core with only the two survey planes has no detail flag.
         if (knots.length === ROAD_WORDS) device.queue.writeBuffer(roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
+    },
+    wallField(planes) {
+      if (world.options.surveyedWalls && planes.length <= WALL_WORDS) device.queue.writeBuffer(roadBuffer, WALL_AT * 4, planes)
     },
     marks(bytes, onFinish) {
       const words = marksGrid(bytes, onFinish)

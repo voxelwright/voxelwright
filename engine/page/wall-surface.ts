@@ -1,0 +1,218 @@
+import { ROAD_BUFFER_WORDS } from './road-surface.ts'
+import type { Core } from './main/types.ts'
+import type { Marcher } from './march.ts'
+import { wasmView } from './wasm.ts'
+
+// The exact plane behind a stepped voxel wall (#1440). A wall off the grid's bearing is a flight of 10 cm steps, and
+// each step's face took its own normal, sunlight, GI and paint: pinstripes and patches on the wall and saw teeth
+// beside its fitted trim. The traversal still finds the cell. An intact outermost cell is then drawn on the plane it
+// was cut from (core/src/bay/wall_planes.rs), before AO, GI, depth testing and motion read it.
+// Holes, openings, glass, rubble and anything deeper than the first cell keep the voxels' own surface.
+export const WALL_WORDS = 65536
+export const WALL_BIN = 16
+export const WALL_SIDE = 80
+export const WALL_PLANE = 8
+export const WALL_SLOTS = 64
+/** Where the walls start in the road survey's buffer. The trace pass has no storage binding to spare. */
+export const WALL_AT = ROAD_BUFFER_WORDS
+/** `?walls=0` draws the voxel steps, for A/B at one camera. */
+export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
+
+type WallCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_wall_field' | 'bay_wall_field_words'>
+
+/** Sends the planes round the eye again after 12 m, or when a pack lands. */
+export function wallFieldUpdater() {
+  let epoch = -1, x = 0, z = 0, memory: WebAssembly.Memory | undefined
+  return (core: WallCore, march: Pick<Marcher, 'wallField'>, eyeX: number, eyeZ: number, active: boolean) => {
+    if (!WALLS_ON || !core.bay_wall_field || !core.bay_wall_field_words || !core.bay_road_epoch) {
+      // A live rollback to a core without the planes must not keep the last one's.
+      if (memory) march.wallField(new Float32Array(4))
+      memory = undefined
+      return
+    }
+    const current = core.bay_road_epoch()
+    // Indoors the street still shows through the windows, so a swapped core or a pack that lands cannot wait for the door.
+    if (!active && (!memory || (memory === core.memory && epoch === current))) return
+    if (epoch === current && memory === core.memory && Math.abs(eyeX - x) <= 120 && Math.abs(eyeZ - z) <= 120) return
+    x = Math.floor(eyeX)
+    z = Math.floor(eyeZ)
+    epoch = current
+    memory = core.memory
+    const ptr = core.bay_wall_field(x, z)
+    march.wallField(wasmView(Float32Array, memory, ptr, core.bay_wall_field_words()))
+  }
+}
+
+/** Reads the packed plan angle, the trim's contact shade and its sunlight back out of vis1.z. */
+export const WALL_PACK_WGSL = /* wgsl */ `
+fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
+fn wallNormal(metaValue: f32) -> vec3f {
+  let a = f32((u32(metaValue) - 1u) & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
+  return vec3f(sin(a), 0.0, cos(a));
+}
+// x: ambient left by the belt or cornice overhead, y: sun left by its shadow.
+fn wallShade(metaValue: f32) -> vec2f {
+  let code = u32(metaValue) - 1u;
+  return vec2f(f32((code >> 12u) & 31u) / 31.0, f32((code >> 17u) & 63u) / 63.0);
+}
+`
+
+export const WALL_SURFACE = /* wgsl */ `
+// A belt or cornice \`reach\` cells deep whose underside is \`gap\` cells above.
+fn wallUnder(gap: f32, reach: f32, n: vec3f) -> vec2f {
+  if (gap < -0.2) { return vec2f(1.0); }
+  let near = max(gap, 0.0);
+  let shade = 1.0 - 0.62 * exp(-near / (0.85 * reach));
+  let out = dot(g.sun.xz, n.xz);
+  let drop = reach * g.sun.y / max(out, 0.02);
+  let lit = select(1.0, mix(0.14, 1.0, smoothstep(-0.3, 0.3 + 0.14 * reach, near - drop)), out > 0.02 && g.sun.y > 0.0);
+  return vec2f(shade, lit);
+}
+// Returns the corrected distance, and the packed surface or 0 where the cell keeps its own face.
+fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
+  let none = vec2f(t, 0.0);
+  let stuff = kind & 15u;
+  if ((kind & 80u) != 0u || face == 0u || face == 3u || face == 4u
+      || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) { return none; }
+  if (arrayLength(&roadField) < ${WALL_AT + WALL_WORDS}u || roadField[${WALL_AT + 2}] != ${WALL_SIDE}.0) { return none; }
+  let corner = vec2i(i32(roadField[${WALL_AT}]), i32(roadField[${WALL_AT + 1}]));
+  let cell = vec3i(floor(vec3f(fineCell) / ROAD_UNIT));
+  let local = cell.xz - corner;
+  if (any(local < vec2i(0)) || any(local >= vec2i(${WALL_BIN * WALL_SIDE}))) { return none; }
+  let bin = local / ${WALL_BIN};
+  let list = u32(roadField[${WALL_AT + 4} + bin.y * ${WALL_SIDE} + bin.x]);
+  let first = ${WALL_AT}u + list / ${WALL_SLOTS}u;
+  let count = list % ${WALL_SLOTS}u;
+  let planes = ${WALL_AT}u + u32(roadField[${WALL_AT + 3}]);
+  let anchor = vec2i(i32(g.fog.w), i32(g.fogTint.a)) / i32(ROAD_UNIT);
+  let world = (g.eye + rd * t) / ROAD_UNIT;
+  let p = vec3f(world.x + f32(anchor.x - corner.x), world.y - g.sea / ROAD_UNIT, world.z + f32(anchor.y - corner.y));
+  let middle = vec2f(local) + 0.5;
+  let faceN = unpackFace(face).xz;
+  var best = 1e9;
+  var shift = 0.0;
+  var won = 0u;
+  for (var i = 0u; i < count; i++) {
+    let k = planes + u32(roadField[first + i]) * ${WALL_PLANE}u;
+    let n = vec2f(roadField[k + 3u], roadField[k + 4u]);
+    let away = middle - vec2f(roadField[k], roadField[k + 1u]);
+    let out = dot(away, n);
+    let toward = -dot(rd.xz, n);
+    // Cut from the polygon by its middle, so the cell in front of an outermost one has its middle outside. Where it lies
+    // inside, a cell is missing there: a chip, a hole or an opening. The voxel trim stands a cell proud of the plane.
+    // A middle exactly on the plane (common at 45 degrees) is wall only where the polygon lies to its +X (bay.rs, probe).
+    // That test rounds x to 1/256 of a cell this far from the city's corner, so the tie is as wide as that looks along n.
+    let lean = dot(faceN, n);
+    let tie = 0.0003 + 0.004 * abs(n.x);
+    if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-tie, tie, n.x < 0.0)) { continue; }
+    if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
+    if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
+    let proud = select(0.0, 1.0, out > 0.02);
+    let slide = (dot(p.xz - vec2f(roadField[k], roadField[k + 1u]), n) - proud) / toward;
+    // Inside its own wall a cell may stand proud of the next one round a corner: its own always wins.
+    // At a corner the ray may meet this plane past its own end, in front of the other wall.
+    let ahead = p.xz + rd.xz * slide - vec2f(roadField[k], roadField[k + 1u]);
+    let past = max(abs(dot(ahead, vec2f(n.y, -n.x))) - roadField[k + 2u] - 0.05 - proud, 0.0);
+    let cost = abs(slide) + 100.0 * proud + 20.0 * past;
+    if (cost < best) { best = cost; shift = slide; won = k; }
+  }
+  // With the eye between the steps and the plane there is no surface ahead to draw: the step itself is.
+  if (won == 0u || abs(shift) > 40.0 || t + shift * ROAD_UNIT < 0.05) { return none; }
+  // The corrected point must still have wall behind it: it may have slid past a jamb or into a hole.
+  let n = vec3f(roadField[won + 3u], 0.0, roadField[won + 4u]);
+  let q = p + rd * shift;
+  let behind = vec3i(floor(q - n * 0.75)) + vec3i(corner.x, 0, corner.y);
+  if (any(behind != cell)) {
+    let live = kindExactAt(behind * i32(ROAD_UNIT) - g.level[0].cells, 0u) & 15u;
+    if (live == 0u || live == 5u || live == 11u) { return none; }
+  }
+  let trim = u32(roadField[won + 7u]);
+  let base = roadField[won + 5u];
+  let eave = roadField[won + 6u];
+  let storey = f32(trim & 255u);
+  let line = max(f32((trim >> 8u) & 255u), ceil((q.y - base + 0.15) / storey));
+  let belt = base + line * storey - 0.35;
+  var shade = vec2f(1.0);
+  if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
+  if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
+  let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
+  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)));
+}
+fn wallBits(metaValue: f32) -> u32 {
+  // Eighths of a turn, centred so a wall on an axis never straddles two.
+  return 0x20000000u | (((((((u32(metaValue) - 1u) & 4095u) + 256u) >> 9u) & 3u)) << 30u);
+}
+`
+
+/**
+ * How far the light a wall gathers by day is taken to its own grey. Style C's sky is cobalt with almost no red in it, and
+ * the GI and the sky's fill brought that onto shaded paint whole: an aqua wall kept a tenth of its red and read as a
+ * lamp. An eye on a street has adapted to the sky's blue, which the sky itself keeps.
+ */
+export const WALL_LIGHT_WHITEN = 0.8
+
+/** Cladding at its real size in the wall's own plane, filtered to the pixel. `p` is in 10 cm cells, y over the sea. */
+export const WALL_FINISH_WGSL = /* wgsl */ `
+fn wallLight(c: vec3f) -> vec3f {
+  return mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))), ${WALL_LIGHT_WHITEN.toFixed(2)} * clamp(g.day, 0.0, 1.0));
+}
+// The share of a pixel \`w\` wide, centred at \`x\` in a unit period, that a line from 0 to \`size\` covers.
+fn wallLine(x: f32, size: f32, w: f32) -> f32 {
+  let wide = max(w, 1e-4);
+  let a = x - 0.5 * wide;
+  let b = x + 0.5 * wide;
+  let sum = (floor(b) * size + min(fract(b), size)) - (floor(a) * size + min(fract(a), size));
+  return clamp(sum / wide, 0.0, 1.0);
+}
+fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }
+fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
+  let stuff = kind & 15u;
+  let ci = (kind >> 8u) & 255u;
+  let tangent = vec2f(n.z, -n.x);
+  // Whole, not wrapped: any wrap that is not a common multiple of every pitch moves the boards as the eye travels. Over
+  // the city an f32 still holds a hundredth of a cell.
+  let u = dot(p.xz, tangent) + dot(vec2f(g.fog.w, g.fogTint.a) / ROAD_UNIT, tangent);
+  let y = p.y;
+  // Weather on a scale of metres, the same on every step of the wall.
+  let worn = (soft(vec2f(u, y) / 31.0, 3u) - 0.5) * 0.075 + (soft(vec2f(u / 7.0, y / 43.0), 5u) - 0.5) * 0.045;
+  var v = 1.0 + worn;
+  if (stuff == 8u) {
+    let row = y / 0.75;
+    let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75));
+    v += wallGrain(floor(across), floor(row), 4u) * 0.30 * seen;
+    let joint = max(wallLine(row, 0.14, px.y / 0.75), wallLine(across, 0.05, px.x / 2.2));
+    return mix(base * v, vec3f(0.50, 0.48, 0.44), joint * 0.62);
+  }
+  if (stuff == 14u) {
+    let row = y / 1.7;
+    let jitter = wallGrain(0.0, floor(row), 8u);
+    let across = u / 1.5 + jitter * 2.0;
+    let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 1.5, px.y / 1.7));
+    v += wallGrain(floor(across), floor(row), 7u) * 0.15 * seen;
+    v -= wallLine(row, 0.10, px.y / 1.7) * 0.34 + wallLine(across, 0.05, px.x / 1.5) * 0.18;
+    return base * max(v, 0.2);
+  }
+  if (stuff == 10u) {
+    let across = u / 1.4;
+    v += wallGrain(floor(across), 0.0, 5u) * 0.10 * (1.0 - smoothstep(0.35, 1.0, px.x / 1.4));
+    return base * max(v - wallLine(across, 0.07, px.x / 1.4) * 0.3, 0.2);
+  }
+  if (stuff == 7u) {
+    let row = y / 6.0;
+    let across = u / 12.0 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
+    v += wallGrain(floor(across), floor(row), 9u) * 0.06;
+    return base * max(v - max(wallLine(row, 0.03, px.y / 6.0), wallLine(across, 0.016, px.x / 12.0)) * 0.22, 0.2);
+  }
+  // Coloured plaster is the town's painted timber: 14 cm lapped boards. The pale tone is stucco.
+  if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+    let row = y / 1.4;
+    let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
+    let butt = u / 41.0 + wallGrain(0.0, floor(row), 11u) * 7.0;
+    v += (wallGrain(floor(butt), floor(row), 12u) * 0.035 + (fract(row) - 0.5) * 0.06) * seen;
+    v -= wallLine(row, 0.13, px.y / 1.4) * 0.30 + wallLine(butt, 0.003, px.x / 41.0) * 0.12 * seen;
+    return base * max(v, 0.2);
+  }
+  return base * (v + (soft(vec2f(u, y) * 1.9, 13u) - 0.5) * 0.05 * (1.0 - smoothstep(0.2, 0.7, max(px.x, px.y))));
+}
+`

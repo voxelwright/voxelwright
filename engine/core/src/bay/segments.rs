@@ -229,6 +229,16 @@ pub(super) enum Family {
 }
 
 impl Family {
+    /// Whether a string course runs along each upper floor.
+    pub(super) fn belted(self) -> bool {
+        !matches!(self, Family::Modern | Family::Masonry | Family::Quiet)
+    }
+
+    /// Whether the roof edge is a deep bracketed cornice, not a plain coping.
+    pub(super) fn bracketed(self) -> bool {
+        matches!(self, Family::Legacy | Family::Victorian)
+    }
+
     // The building owns the period, even when a side has no shops. Use only
     // dimensions and evidence that are the same on both copies of a tile seam.
     fn fit(b: &Building, rows: &[Segment]) -> Self {
