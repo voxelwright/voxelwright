@@ -196,13 +196,16 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
         ring.push(ring[0]);
         let mut j = 0;
         while j < lens.len() {
-            let a = ring[j];
+            let original = i + 1 - lens.len() + (cut + j) % lens.len();
+            let a = pack.verts[original];
             if lens[j] < 12.0 || a[2] & 3 != 3 || a[2] >> 24 & 12 != 0 {
                 j += 1;
                 continue;
             }
             let start = j;
-            j = end_edge(&ring, lens, j) + 1;
+            // A clipped short wall is a break in the ring, yet its own
+            // unclaimed section can still fit a complete display.
+            j = if ring[j][2] & 2 == 0 { j + 1 } else { end_edge(&ring, lens, j) + 1 };
             let c = ring[j];
             let dx = (c[0] - a[0]) as f32;
             let dz = (c[1] - a[1]) as f32;
@@ -227,8 +230,8 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             let covered = faces[..faces.len() - 1]
                 .iter()
                 .any(|v| v[2] >> 24 & 16 != 0);
-            let original = i + 1 - lens.len() + (cut + start) % lens.len();
             let segments = pack.segments_for(original, 1);
+            let clipped = segments.iter().any(|s| s.replaces_run());
             let count = super::frontage::sections(len);
             let width = len / count;
             // A shared head and level hems across neighbouring tenants on a mild
@@ -247,18 +250,21 @@ fn runs(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) {
             let mut previous = None;
             for k in 0..count as i32 {
                 let left = k as f32 * width;
-                let (left, width, t) = if segments.iter().any(|s| s.replaces_run()) {
+                let section_mid = (k as f32 + 0.5) / count;
+                let (left, width, t) = if clipped {
                     let Some((lo, hi)) = super::segments::remaining(segments, left, left + width) else {
                         continue;
                     };
                     (lo, hi - lo, (lo + hi) * 0.5 / len)
                 } else {
-                    (left, width, (k as f32 + 0.5) / count)
+                    (left, width, section_mid)
                 };
                 let x = (a[0] - eye[0]) as f32 + dx * t;
                 let z = (a[1] - eye[1]) as f32 + dz * t;
-                let local_grade = grade(t);
-                let g = if (high - low).abs() <= 4 {
+                // Shop::layout keeps the original section datum when its
+                // surviving glass moves sideways. Keep the fascia on it.
+                let local_grade = grade(section_mid);
+                let g = if !clipped && (high - low).abs() <= 4 {
                     ((high + low + 1) / 2).clamp(local_grade - 1, local_grade + 2)
                 } else {
                     local_grade
@@ -675,7 +681,7 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
                 let mut gaps = Vec::new();
                 for s in edge_rows {
                     if s.display.is_some() || matches!(s.usage, Use::Loading | Use::Lobby) {
-                        gaps.push((s.lo as f32, s.hi as f32));
+                        gaps.push(s.span());
                     }
                 }
                 if let Some(spec) = stoop_spec(b, &mid, eave - high) {
@@ -737,16 +743,15 @@ fn joinery(pack: &Pack, b: &Building, eye: [i32; 2], out: &mut Vec<StreetFace>) 
             });
         }
         if a[2] >> 24 & 4 != 0 {
-            let (u, half) = frontage::garage_span(long);
-            if let Some(grade) = edge_rows.iter()
-                .find(|s| s.usage == Use::Garage && (s.lo as f32..s.hi as f32).contains(&u))
-                .and_then(|s| s.threshold)
-                .filter(|&g| eave - g >= 26)
+            if let Some(entry) = edge_rows.iter()
+                .filter(|s| s.usage == Use::Garage)
+                .find_map(|s| s.threshold)
+                .filter(|e| eave - e.grade >= 26)
             {
-                let (x, z) = at(u);
+                let (x, z) = at(entry.center);
                 out.push(StreetFace {
-                    x, z, form: 25.0, width: half * 2.0,
-                    ground: grade as f32, height: 23.0, ..face
+                    x, z, form: 25.0, width: entry.half * 2.0,
+                    ground: entry.grade as f32, height: 23.0, ..face
                 });
             }
         }

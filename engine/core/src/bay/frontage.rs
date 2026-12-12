@@ -2,7 +2,7 @@
 //! The shop floor follows the pavement in level sections. The flats above it still
 //! line up with the rest of the building, even where a hill buries the first storey.
 
-use super::segments::{Family, Use};
+use super::segments::Family;
 use super::{Building, Pack, Probe, window_glass};
 use crate::arch::{self, VictorianPalette};
 use crate::kinds::*;
@@ -51,10 +51,6 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
         let edge = pack.segments_for(p.side as usize, 1);
         if edge.iter().any(|s| s.replaces_run()) {
             p.shop = Shop::layout(pack, b, p).and_then(|mut shop| {
-                // Short walls share a single run around surveyed facets.
-                if p.long < 75.0 {
-                    return None;
-                }
                 let left = shop.index as f32 * shop.width;
                 let (lo, hi) = super::segments::remaining(edge, left, left + shop.width)?;
                 shop.u = p.along - lo;
@@ -68,18 +64,11 @@ pub(super) fn fit(pack: &Pack, b: &Building, p: &mut Probe) {
             let start = (p.long % module) * 0.5;
             let left = start + ((p.along - start) / module).floor() * module;
             for s in edge {
-                let here = (s.lo as f32..s.hi as f32).contains(&p.along);
                 let grade = s.grade - b.base;
-                if here && let Some(y) = s.threshold {
-                    let entry = match s.usage {
-                        Use::Home => super::stoop_spec(b, p, b.eave_med - y)
-                            .map(|spec| (spec.center, spec.half_w + 2.5)),
-                        Use::Garage if p.looks >> 24 & 4 != 0 => Some(garage_span(p.long)),
-                        _ => None,
-                    };
-                    if entry.is_some_and(|(u, half)| (p.along - u).abs() <= half) {
-                        p.house.threshold = Some(y - b.base);
-                    }
+                if let Some(entry) = s.threshold
+                    && (p.along - entry.center).abs() <= entry.half
+                {
+                    p.house.threshold = Some(entry.grade - b.base);
                 }
                 let Some(display) = s.display else { continue };
                 // Even if only one cheek overhangs the shop, lift the entire
@@ -335,6 +324,18 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
         for s in edge {
             if s.display.is_some_and(|d| d.hi > centre - half && d.lo < centre + half) {
                 lowest = lowest.max(s.grade - b.base + 37);
+            }
+        }
+        // A landing is at most 30 cells across, narrower than a section
+        // on a multi-shop wall. Either end can cross a surviving shop.
+        for along in [centre - half, centre + half] {
+            if let Some(shop) = Shop::layout(pack, b, &Probe { along, ..*p }) {
+                let left = shop.index as f32 * shop.width;
+                if super::segments::remaining(edge, left, left + shop.width)
+                    .is_some_and(|(lo, hi)| hi > centre - half && lo < centre + half)
+                {
+                    lowest = lowest.max(shop.belt + 1);
+                }
             }
         }
     } else if let Some(shop) = p.shop {

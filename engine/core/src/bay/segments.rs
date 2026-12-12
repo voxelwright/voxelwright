@@ -30,8 +30,15 @@ pub(super) struct Segment {
     pub height: i32,
     pub confidence: u8,
     pub display: Option<Display>,
-    pub threshold: Option<i32>,
+    pub threshold: Option<Threshold>,
     pub family: Family,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Threshold {
+    pub center: f32,
+    pub half: f32,
+    pub grade: i32,
 }
 
 impl Pack {
@@ -85,6 +92,15 @@ impl Pack {
                     return None;
                 }
                 end = b.first.checked_add(b.count)?;
+                // The cook writes these exact floats. Check once per outline
+                // before a cached length can control the pavement scan.
+                if self.cooked && edge < end {
+                    let walls = self.verts.get(b.first..end)?;
+                    let cached = self.edge_len.get(b.first..end)?;
+                    if super::wall_lengths(walls).ne(cached.iter().copied()) {
+                        return None;
+                    }
+                }
                 parent = word(4);
             }
             if parent <= 0
@@ -236,11 +252,11 @@ pub(super) fn remaining(rows: &[Segment], left: f32, right: f32) -> Option<(f32,
         if !s.replaces_run() || !s.overlaps(left, right) {
             continue;
         }
-        let end = s.lo as f32;
+        let (end, resume) = s.span();
         if end - start > best.1 - best.0 {
             best = (start, end);
         }
-        start = start.max(s.hi as f32);
+        start = start.max(resume);
     }
     if right - start > best.1 - best.0 {
         best = (start, right);
@@ -259,28 +275,53 @@ impl Segment {
 
     // A reservation can cover a parcel with no known entrance. A located
     // threshold must still meet the walk immediately outside the actual door.
-    fn entry_grade(&self, pack: &Pack, b: &Building) -> Option<i32> {
-        let u = self.entrance?;
-        if !matches!(self.usage, Use::Home | Use::Garage) {
-            return None;
-        }
+    fn fit_entry(&self, pack: &Pack, b: &Building) -> Option<Threshold> {
+        let point = self.entrance?;
         let p = Probe {
             side: self.edge as u32,
+            looks: pack.verts[self.edge][2],
+            long: pack.edge_len[self.edge],
             ..Default::default()
         };
+        let (center, half) = match self.usage {
+            Use::Home => {
+                let eave = super::street_faces::edge_eave(p.looks, b.eave_med);
+                let spec = super::stoop_spec(b, &p, eave - b.base)?;
+                (spec.center, spec.half_w + 2.5)
+            }
+            Use::Garage if p.looks >> 24 & 4 != 0 => frontage::garage_span(p.long),
+            _ => return None,
+        };
+        if !(self.lo as f32..self.hi as f32).contains(&center) {
+            return None;
+        }
         let (a, c) = frontage::wall_edge(pack, b, &p);
-        let t = u as f32 / pack.edge_len[self.edge];
+        let t = center / p.long;
         let axis = |i: usize| a[i] + ((c[i] - a[i]) as f32 * t).round() as i32;
         let walk = pack.ground(axis(0), axis(1));
-        Some(if (walk - self.grade).abs() <= 6 {
+        // A different point in the reservation cannot lower this door.
+        let grade = if (center - point as f32).abs() <= 1. && (walk - self.grade).abs() <= 6 {
             self.grade
         } else {
             walk
+        };
+        Some(Threshold {
+            center,
+            half,
+            grade,
         })
     }
 
+    // A lone shop can inherit a wider existing display. Subtract its
+    // fitted extent everywhere, so it cannot also leave a second display.
+    pub fn span(&self) -> (f32, f32) {
+        self.display
+            .map_or((self.lo as f32, self.hi as f32), |d| (d.lo, d.hi))
+    }
+
     pub fn overlaps(&self, left: f32, right: f32) -> bool {
-        (self.lo as f32) < right && (self.hi as f32) > left
+        let (lo, hi) = self.span();
+        lo < right && hi > left
     }
 
     // Evaluate a proposal once, before it reaches either the cell generator
@@ -296,6 +337,9 @@ impl Segment {
             || b.storey > 60
             || looks & 3 != 3
             || self.hi - self.lo < 22
+            // A display longer than the entire ground grid's diagonal
+            // cannot have its pavement verified by this tile.
+            || (self.hi - self.lo) as f32 > ((pack.gw - 1) * pack.gstep) as f32 * std::f32::consts::SQRT_2
             || eave < self.grade + 40
         {
             return None;
@@ -400,7 +444,7 @@ impl Pack {
                     for s in edge {
                         s.family = family;
                         s.display = s.fit_shop(self, b, single);
-                        s.threshold = s.entry_grade(self, b);
+                        s.threshold = s.fit_entry(self, b);
                     }
                 }
             }

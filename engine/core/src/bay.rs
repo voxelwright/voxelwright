@@ -1883,6 +1883,22 @@ fn fill_block_bounds(p: &mut Pack) {
     }
 }
 
+// Rings close at their own first vertex, including holes and the final ring.
+fn wall_lengths(verts: &[[i32; 3]]) -> impl Iterator<Item = f32> + '_ {
+    let mut start = 0;
+    verts.iter().enumerate().map(move |(i, a)| {
+        let c = if a[2] & 4 != 0 || i + 1 == verts.len() {
+            let first = verts[start];
+            start = i + 1;
+            first
+        } else {
+            verts[i + 1]
+        };
+        let (dx, dz) = (c[0].abs_diff(a[0]) as f32, c[1].abs_diff(a[1]) as f32);
+        (dx * dx + dz * dz).sqrt()
+    })
+}
+
 fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     let mut head = [0i32; 16];
     if b.len() < 64 {
@@ -2051,17 +2067,9 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     let under_leaf_road = road_greys(&class, &tint, tw);
     let mut edge_len = vec![0.0f32; verts.len()];
     for b in &buildings {
-        let own = &verts[b.first..b.first + b.count];
-        let mut start = 0;
-        for i in 0..own.len() {
-            let a = own[i];
-            let last = a[2] & 4 != 0 || i == own.len() - 1;
-            let c = if last { own[start] } else { own[i + 1] };
-            let (dx, dz) = ((c[0] - a[0]) as f32, (c[1] - a[1]) as f32);
-            edge_len[b.first + i] = (dx * dx + dz * dz).sqrt();
-            if last {
-                start = i + 1;
-            }
+        let own = b.first..b.first + b.count;
+        for (slot, len) in edge_len[own.clone()].iter_mut().zip(wall_lengths(&verts[own])) {
+            *slot = len;
         }
     }
     let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
@@ -2162,7 +2170,6 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
     // The lowest ground and the highest thing in each patch of 6.4 m, for knowing which sectors are worth making.
     p.bw = (wide >> BLOCK) + 1;
     fill_block_bounds(&mut p);
-    p.fit_segments();
     include_frontage_bounds(&mut p);
     for &i in &valid_trunks {
         let t = p.trunks[i as usize];
@@ -2214,6 +2221,7 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     clean_sidewalks(&mut p);
+    p.fit_segments();
     Some(p)
 }
 
@@ -7787,7 +7795,7 @@ fn window_surround_at(b: &Building, p: &Probe, up: i32, top: i32, street_y: i32,
             return (w.fy <= 1 && p.far < 1.6).then_some(kind(CONCRETE, grey(4)));
         }
         if w.mu.abs() >= w.bay_half_cap - 0.5 { return Some(b.wall); }
-        return ((w.fy == w.eff_head || w.fy == w.eff_foot - 1) && p.far < 1.5)
+        return (w.has_opening && (w.fy == w.eff_head || w.fy == w.eff_foot - 1) && p.far < 1.5)
             .then_some(kind(CONCRETE, grey(4)));
     }
     if (!b.home && p.shop.is_none()) || b.special != 0 || p.looks & 2 == 0 || p.long < 8.0 || up >= top - 3 || street_y < 24 || p.far >= 3.0 {

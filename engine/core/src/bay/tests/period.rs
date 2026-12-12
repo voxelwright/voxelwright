@@ -572,3 +572,161 @@ fn an_oblique_cap_needs_the_full_cell_on_the_wall() {
         }
     }
 }
+
+#[test]
+fn trial_checks_cached_lengths_against_the_outline_before_fitting() {
+    for side in [0, 3] {
+        let mut p = read(&sff1(block(false, 2), &[CAFE])).unwrap();
+        p.edge_len[side] = 400.;
+        let mut bytes = Vec::new();
+        write_bayc(&p, &mut bytes);
+        assert!(
+            read(&bytes).is_none(),
+            "accepted a false length on edge {side}"
+        );
+    }
+}
+
+#[test]
+fn grades_belong_to_the_retained_openings() {
+    let mut raw = block(true, 14);
+    // The survey point is level at 110. The retained door centre is uphill at 132.
+    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+        for x in (21..=23).chain(32..=40) {
+            r[2 * x..2 * x + 2].copy_from_slice(&150i16.to_le_bytes());
+        }
+    }
+    let mut shifted = GARAGE;
+    shifted[4] = 110;
+    let mut home = STOOP;
+    home[4] = 2;
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[home, shifted]), cooked);
+        assert!(faces.iter().any(|f| f.form == 17. && f.ground == 150.));
+        assert!(faces.iter().any(|f| f.form == 25. && f.ground == 150.));
+        assert_eq!(material(kind_single(332, 168, 201)), WOOD);
+    }
+}
+
+#[test]
+fn a_narrow_reservation_does_not_step_a_door_header() {
+    for (mut entry, center, half) in [(GARAGE, 132, 18), (STOOP, 18, 7)] {
+        entry[5] = 146;
+        let raw = block(true, 14);
+        install(sff1(raw.clone(), &[entry]), false);
+        let before = opening(200 + center - half, 200 + center + half);
+        entry[2] = center - 2;
+        entry[3] = center + 3;
+        for cooked in [false, true] {
+            install(sff1(raw.clone(), &[entry]), cooked);
+            assert!(
+                before == opening(200 + center - half, 200 + center + half),
+                "entry {center}"
+            );
+        }
+    }
+}
+
+fn retail(detail: u8, len: i32) -> Vec<u8> {
+    let mut raw = block(false, detail);
+    let at = raw.len() - 4 * 4 - 4 * 12 - 24;
+    raw[at + 18] |= 1 << 4;
+    for corner in [1, 2] {
+        let x = at + 24 + corner * 12;
+        raw[x..x + 4].copy_from_slice(&(200 + len).to_le_bytes());
+    }
+    raw
+}
+
+#[test]
+fn a_failed_neighbour_keeps_a_short_commercial_display() {
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[0, 37, 18]);
+    let mut uphill = CAFE;
+    uphill[2..6].copy_from_slice(&[37, 74, 54, 170]);
+    for cooked in [false, true] {
+        let faces = install(sff1(retail(16, 74), &[shop, uphill]), cooked);
+        let shops: Vec<_> = faces.iter().filter(|f| f.form == 0.).collect();
+        assert_eq!(shops.len(), 2);
+        assert!(shops.iter().any(|f| f.width == 37. && f.x == -44.5));
+        assert_eq!(material(kind_single(255, 154, 201)), GLASS);
+    }
+}
+
+#[test]
+fn a_single_expanded_shop_does_not_gain_a_duplicate_display() {
+    let mut shop = CAFE;
+    shop[2..5].copy_from_slice(&[0, 37, 18]);
+    for cooked in [false, true] {
+        let faces = install(sff1(retail(16, 74), &[shop]), cooked);
+        let widths: Vec<_> = faces
+            .iter()
+            .filter(|f| f.form == 0.)
+            .map(|f| f.width)
+            .collect();
+        assert_eq!(widths, [74.]);
+    }
+}
+
+#[test]
+fn clipped_display_and_belt_share_the_original_section_grade() {
+    let mut raw = retail(16, 200);
+    for r in raw[64..64 + 65 * 65 * 2].chunks_exact_mut(130) {
+        for (x, g) in r.chunks_exact_mut(2).enumerate() {
+            g.copy_from_slice(&(100 + 2 * x as i16).to_le_bytes());
+        }
+    }
+    let mut shop = CAFE;
+    shop[2..6].copy_from_slice(&[40, 70, 55, 151]);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[shop]), cooked);
+        let face = faces
+            .iter()
+            .find(|f| f.form == 0. && f.width == 30. && f.x == -15.)
+            .unwrap();
+        assert_eq!(face.ground, 155.);
+        let p = read(&sff1(raw.clone(), &[shop])).unwrap();
+        let (_, probe) = p.facade_idx(285, 199, 1).unwrap();
+        assert_eq!(probe.shop.unwrap().belt + 140, face.ground as i32 + 36);
+    }
+}
+
+#[test]
+fn escape_stays_above_surviving_shops_beside_reservations() {
+    style(true);
+    let mut reserve = GARAGE;
+    reserve[2..5].copy_from_slice(&[0, 40, -1]);
+    let pack = read(&sff1(retail(32, 200), &[reserve])).unwrap();
+    for x in [286, 300, 314] {
+        let (i, p) = pack.facade_idx(x, 193, 1).unwrap();
+        assert_eq!(p.escape_min, 37);
+        assert!(frontage::fire_escape(&pack.buildings[i], &p, 40, 120, 1).is_none());
+    }
+}
+
+#[test]
+fn canopy_uses_the_repaired_sidewalk_in_both_readers() {
+    let mut raw = block(false, 2);
+    let class = 64 + 65 * 65 * 2 + 128 * 128 * 2;
+    raw[class..class + 40 * 128].fill(ROAD);
+    for cooked in [false, true] {
+        let faces = install(sff1(raw.clone(), &[CAFE]), cooked);
+        assert!(
+            faces.iter().any(|f| f.form == 0. && f.canopy == 1.),
+            "cooked {cooked}"
+        );
+        assert_eq!(kind_single(270, 168, 193), kind(PLASTER, grey(10)));
+    }
+}
+
+#[test]
+fn masonry_keeps_piers_without_sills_on_a_blind_storey() {
+    style(true);
+    let pack = read(&sff1(block(false, 3), &[row(1937, 4)])).unwrap();
+    let (i, p) = pack.facade_idx(220, 199, 1).unwrap();
+    let b = &pack.buildings[i];
+    assert!(!bay_window_layout(b, &p, 34, 46, 34).unwrap().has_opening);
+    assert!(window_surround_at(b, &p, 34, 46, 34, 1).is_none());
+    let (_, pier) = pack.facade_idx(240, 199, 1).unwrap();
+    assert_eq!(window_surround_at(b, &pier, 34, 46, 34, 1), Some(b.wall));
+}
