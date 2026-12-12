@@ -40,7 +40,7 @@ import type {
 } from './interiors.ts'
 
 const M = 10 // 10 world cells per metre
-import { DOOR_HALF_WIDTH_CELLS } from './storefront-layout.ts'
+import { DISPLAY_PANE, DOOR_HALF_WIDTH_CELLS } from './storefront-layout.ts'
 
 const CONCRETE = 7, PLASTER = 9, WOOD = 10, GLASS = 11, LAMP = 15
 const GLASS_CLR = k(GLASS, grey(10))
@@ -627,7 +627,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement, di
   const frontIn = 10
   // Unlit sash glass (248) transmits the real room even at night. On diagonal
   // walls the marcher also joins the steps of this pane into one sheet.
-  const glazing = display ? k(GLASS, 248) : GLASS_CLR
+  const glazing = display ? DISPLAY_PANE : GLASS_CLR
   const frontage: Fitting[] = [
     [1, W - 1, 1, 7, 0, 1, wainscotKind],
     [1, W - 1, 7, H - 1, 0, 1, accentKind],

@@ -74,11 +74,11 @@ export function shopJoinery(
     if (edited & 1) {
       // An open shop has only the canopy and fascia here. Damage to the
       // glazing below cannot take those with it. The blade checks its own piers.
-      if (!walkIn || !land.world_edited_box) continue
+      if (!walkIn || !land.world_trim_edited) continue
       const reach = canopy ? 14 : 12
       const dx = Math.abs(rx) * h + Math.abs(nx) * reach
       const dz = Math.abs(rz) * h + Math.abs(nz) * reach
-      if (land.world_edited_box(Math.floor(x - dx), Math.floor(y + (canopy ? 25 : 31)), Math.floor(z - dz),
+      if (land.world_trim_edited(Math.floor(x - dx), Math.floor(y + (canopy ? 25 : 31)), Math.floor(z - dz),
         Math.floor(x + dx), Math.floor(y + 38.01), Math.floor(z + dz))) continue
     }
     // cross(right, up + slope * outward). The shader flips the normal

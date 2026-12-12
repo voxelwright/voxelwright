@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { BUDGETS } from '../page/bay.ts'
 import { ball, boxes, clusterBoxes, fineRows, replayEdits, rows, splitWideRemovals, stream, streamForColumn } from '../page/edits.ts'
+import { displayCut } from '../page/storefront-layout.ts'
 import { planTidy } from '../page/tidy.ts'
 import { sortFaces } from '../page/pieces.ts'
 import { releaseBuffer, retireCoreEdits, wasmView, writeCoreEdits } from '../page/wasm.ts'
@@ -742,22 +743,34 @@ await check('#544e: World enforces maxEditsBytes, swap([]) tombstone boxes, and 
 await check('#1443: two returns to a pruned walk-in keep the broken glass and both neighbours', async () => {
   const core = await loadCore()
   const glass = 11 | 128 | (109 << 8)
-  const build = () => ({ ...rows([-5, 6, 800, 0, glass], [-5, 800, 0, 6, 801, 1]), walkInShell: true })
+  const build = () => ({ ...rows([-5, 6, 800, 0, glass, 0, 1, 803, 0, glass], [-5, 800, 0, 6, 804, 1]), walkInShell: true })
   await withMockWorld({ levels: 1, maxEditsBytes: 2048, merge: makeCoreMerge(core) }, async ({ world }) => {
     world.update([0, 800, 0])
-    world.edit(build())
+    const source = build(), impact = ball(0, 800, 0, 1, 0)
+    world.edit(source)
     const first = world.editCount
-    world.edit(ball(0, 800, 0, 1, 0))
+    world.edit(impact)
+    const batches = [...replayEdits(world.done())]
+    assert.deepEqual(batches.map(b => !!b.walkInShell), [true, false], 'mover replay must keep the shell role separate')
+    for (const b of batches) writeCoreEdits(core, b.edit, b.after, b.editGroup, b.walkInShell)
+    // A neck three cells above the centre survives the blast but loses support.
+    assert.equal(core.world_kind(0, 803, 0), glass)
+    const neck = rows([0, 1, 803, 0, 0], [0, 803, 0, 1, 804, 1])
+    const cut = displayCut(neck.words.subarray(2), neck.box, core)
+    assert.equal(displayCut(neck.words.subarray(2), neck.box, { world_kind: () => 11 }), null, 'ordinary glass should retire')
+    world.edit(cut ?? { ...neck, transient: { id: 1, age: 0, serials: [1], bytes: neck.words.byteLength, box: neck.box } })
+    world.setEditFocus(5000, 0)
     let previous = first
     for (let visit = 0; visit < 2; visit++) {
       world.update([5000, 800, 0])
       world.edit(makeRunsEdit(5000, 8, 0, 150))
       assert.ok(!world.hasLiveEdit(previous), 'construction must actually retire')
       world.update([0, 800, 0])
-      world.edit(world.recoverWalkIn(build(), first))
+      world.edit({ ...world.recoverWalkIn(build(), first), walkInShell: true })
       previous = world.editCount
       const replay = await loadCore()
-      for (const batch of replayEdits(world.done())) writeCoreEdits(replay, batch.edit)
+      for (const b of replayEdits(world.done())) writeCoreEdits(replay, b.edit, b.after, b.editGroup, b.walkInShell)
+      assert.equal(replay.world_kind(0, 803, 0), 0, 'a loose neck returned above the gap')
       assert.equal(replay.world_kind(0, 800, 0), 0, 'returning replaced the broken stock')
       for (const x of [-5, 5]) assert.equal(replay.world_kind(x, 800, 0), glass)
     }

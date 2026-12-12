@@ -413,6 +413,7 @@ impl Bodies {
 
         // A one-cell chip needs the actual material set, including glass in
         // cold sectors. Skipping those sectors would make support depend on cache state.
+        let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
         let mut hit_materials = 0u16;
         if commutes {
             self.ground.blast_stream(
@@ -489,10 +490,12 @@ impl Bodies {
         if radius >= FAR_FROM && !tall_owned {
             self.ask_far(at, radius);
         }
-        // A chip entirely in glass can free nearby pieces, but should not
-        // re-evaluate a whole block of pre-existing overhangs (#1443). Use
-        // the small impact region. Anything structural keeps the full check.
-        let size = if radius == 1 && hit_materials == 1 << GLASS { [20, 32, 20] } else { rel_size };
+        // A bottle stands directly on its shelf. A chip through both must
+        // release loose stock without re-evaluating the storeys above (#1443).
+        // Keep the usual structural check outside the room and for masonry.
+        let fittings = (1 << GLASS) | (1 << WOOD);
+        let local = in_shop && hit_materials != 0 && hit_materials & !fittings == 0;
+        let size = if local { [20, 32, 20] } else { rel_size };
         made + self.release_box(at, radius, size, usize::MAX)
     }
 

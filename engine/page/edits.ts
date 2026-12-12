@@ -77,11 +77,11 @@ export function stream(edits: readonly Edit[]): Int32Array {
 export function* replayEdits(edits: readonly Edit[]) {
   let start = 0
   while (start < edits.length) {
-    const editGroup = edits[start].transient?.id
+    const editGroup = edits[start].transient?.id, walkInShell = edits[start].walkInShell
     let end = start + 1
-    while (end < edits.length && edits[end].transient?.id === editGroup) end++
+    while (end < edits.length && edits[end].transient?.id === editGroup && edits[end].walkInShell === walkInShell) end++
     const batch = edits.slice(start, end).filter((e) => !(e.words.length === 2 && e.words[0] === 2 && e.words[1] === 0))
-    if (batch.length) yield { edit: stream(batch), editGroup, after: -1 }
+    if (batch.length) yield { edit: stream(batch), editGroup, walkInShell, after: -1 }
     start = end
   }
 }

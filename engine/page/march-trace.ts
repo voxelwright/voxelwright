@@ -5,6 +5,7 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
@@ -1022,6 +1023,9 @@ fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
 // also carries face and level above the low 16 bits of the cell.
 export function glassClassWgsl(stock: boolean): string {
   return /* wgsl */ `
+fn displayPane(kind: u32) -> bool {
+  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+}
 fn glassStock(kind: u32) -> bool {
   ${stock ? `let ci = (kind >> 8u) & 255u;
   return (kind & 15u) == 11u && (kind & 128u) != 0u && ci >= 16u && ci < 248u;` : 'return false;'}
@@ -1193,7 +1197,7 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
     let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
     var n1 = hit.n;
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    let polished = (hit.kind & 128u) != 0u;
+    let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
     var mir1 = glassMirror(rd, n1);
     if (polished) { mir1 = max(mir1, 0.62); }
     let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;

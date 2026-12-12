@@ -136,6 +136,10 @@ const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
   check(edits.length === 1 && stock && stock.words.length === edits[0].words.length &&
     stock.words.every((w, i) => w === edits[0].words[i]) && stock.words.length !== buildWalkInShellEdit(bp, fit).words.length,
     'the driver sees one complete, stocked shell')
+  // Palette entry 248 alone belongs to every unlit residential window.
+  const sash = 11 | (248 << 8)
+  check(stock.words.includes(sash | 128) && !stock.words.includes(sash),
+    'clear display panes are distinguishable from ordinary unlit windows')
   check(!piecesAdded && !manager.isWalkInReady(store.id), 'no furniture staged for the driver')
   for (let f = 0; f < 90 && !manager.isWalkInReady(store.id); f++) {
     manager.frame(1 / 60, { ...at, onFoot: true, driving: false }, [store])

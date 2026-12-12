@@ -310,6 +310,26 @@ if (styleC) {
     assert.equal(stock(1.85) === 0, depth > 0.1, 'only a direct hit breaks the bottle')
     assert.deepEqual(nearby([room], replacement), open, 'window hit stripped the canopy')
   }
+  // Each trial starts with the intact deli. A low hit also clips the timber
+  // below the glass. At the top, the blast's broad-phase box reaches the trim.
+  for (const [across, height, depth, material] of [
+    [1.85, 1.45, 0.45, 11], [1.85, 0.75, 0.45, 10], [1.85, 0.85, 0.45, 0],
+    [1.95, 0.85, 0.45, 11], [1.85, 2.15, 0.05, 11], [1.85, 2.25, 0.05, 11],
+  ]) {
+    const trial = loadNeighborhood('208_265', true).core
+    writeWorldEdit(trial, edit)
+    const at = walkInLocalToWorld(room, room.doorLocalX + across, height, depth).map(Math.floor)
+    assert.equal(trial.world_kind(...at) & 15, material, 'unexpected material at ' + height + ' m')
+    const inspect = n => {
+      if (!n) return
+      for (const cut of read(new Uint32Array(trial.memory.buffer, trial.bodies_words(), n)).edits) {
+        assert.ok(cut.box[4] <= room.floorYCells + 24, 'upper storey fell after hit at ' + height + ' m')
+      }
+    }
+    inspect(trial.bodies_blast(...at, 1, -1, 0))
+    for (let tick = 0; tick < 90; tick++) inspect(trial.bodies_advance(1 / 60))
+    assert.deepEqual(nearby([room], trial), open, 'lost trim after hit at ' + height + ' m')
+  }
   crossThreshold(replacement, room, deli)
   const px = Math.floor(run[0] + rx * 8), pz = Math.floor(run[2] + rz * 8)
   const chip = [px, px + 1, g + 16, g + 17, pz, pz + 1, 0]

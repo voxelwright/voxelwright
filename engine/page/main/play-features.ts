@@ -205,7 +205,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     deps.getTelemetry()?.noteUnreplayableEdit('lay')
     put()
     change(edit, false)
-    mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask)
+    mover.postMessage({ edit: edit.words, after: deps.getHeard(), walkInShell: edit.walkInShell } satisfies Ask)
     deps.setGrassNeedsRefresh(true)
     return world.editCount
   }

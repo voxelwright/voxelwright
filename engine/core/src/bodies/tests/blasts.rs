@@ -1043,9 +1043,17 @@ fn a_glass_chip_only_releases_local_debris() {
     let at = [X, y, Z];
     let near = [X, y + 6, Z];
     let high = [X, y + 32, Z];
-    for (material, radius, remote_falls) in [(GLASS, 1, false), (BRICK, 1, true), (GLASS, 2, true)] {
+    for (mat, radius, shop, remote_falls) in [
+        (GLASS, 1, true, false), (WOOD, 1, true, false), (BRICK, 1, true, true),
+        (GLASS, 2, true, true), (GLASS, 1, false, true), (WOOD, 1, false, true),
+    ] {
         let mut b = Bodies::new();
-        for (centre, mat) in [(at, material), (near, GLASS), (high, WOOD)] {
+        let source = Edit::Runs(vec![
+            Run { x0: X, x1: X + 1, y, z: Z, kind: kind(mat, OWN) },
+            Run { x0: X, x1: X + 1, y: y + 1, z: Z, kind: kind(GLASS, OWN) },
+        ]);
+        if shop { b.ground.push_walk_in(source, None); } else { b.ground.push(source, false, None); }
+        for (centre, mat) in [(near, GLASS), (high, WOOD)] {
             b.ground.push(Edit::Ball { centre, radius: 1, kind: kind(mat, OWN) }, false, None);
         }
         let cell = |b: &mut Bodies, p| b.ground.region(p, [1; 3]).cells[0];
@@ -1057,6 +1065,6 @@ fn a_glass_chip_only_releases_local_debris() {
         }
         assert_eq!(cell(&mut b, at), 0);
         assert_eq!(cell(&mut b, near), 0);
-        assert_eq!(cell(&mut b, high) == 0, remote_falls);
+        assert_eq!(cell(&mut b, high) == 0, remote_falls, "material {mat}, radius {radius}, shop {shop}");
     }
 }

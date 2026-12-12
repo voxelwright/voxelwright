@@ -9,6 +9,8 @@ import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
 import { replayEdits } from '../edits.ts'
+import { displayCut, SHOP_WINDOWS } from '../storefront-layout.ts'
+import { STYLE_C } from '../style.ts'
 import type { Edit, TransientEditGroup, ball as ballFn, boxes as boxesFn, clusterBoxes as clusterBoxesFn, rows as rowsFn, splitWideRemovals as splitWideRemovalsFn } from '../edits.ts'
 import type { Far } from '../far.ts'
 import type { EngineFrame } from '../feature-registry.ts'
@@ -630,10 +632,16 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         // Cells put back wait a moment for others near them: a heap comes down as hundreds of bodies, and the town
         // is made again once for many of them. Cells taken out go at once, after any overlapping waiting rubble.
         if (runs[4] !== 0) { if (!putting.length) putSince = performance.now(); putting.push({ runs, box, serial: heard }); continue }
+        putIfOverlapping(box)
+        const cut = SHOP_WINDOWS && STYLE_C && displayCut(runs, box, core)
+        if (cut) {
+          releaseBuffer(runs.buffer)
+          change(cut)
+          continue
+        }
         const split = splitWideRemovals(runs, box)
         const rawBytes = runs.byteLength + 8
         releaseBuffer(runs.buffer)
-        putIfOverlapping(box)
         changeTransient(split, box, [heard], rawBytes)
       }
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)

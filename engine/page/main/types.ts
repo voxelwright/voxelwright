@@ -37,7 +37,7 @@ export const nearestPosed = <T extends { pos: readonly number[] }>(posed: readon
 /** Main-thread WebAssembly core exports read by `page/main.ts` and its submodules. */
 export interface Core {
   memory: WebAssembly.Memory
-  world_edited_box?(x: number, y: number, z: number, u: number, v: number, w: number): number
+  world_trim_edited?(x: number, y: number, z: number, u: number, v: number, w: number): number
   bay_street_faces_local?(x: number, z: number): number
   bay_street_face_count?(): number
   bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
@@ -60,7 +60,7 @@ export interface Core {
   bay_bridge_y?(x: number, z: number, layer: number): number
   bay_tunnel_y?(x: number, z: number): number
   world_edit(after: number): void
-  world_edit_walk_in?(): void
+  world_edit_walk_in?(after: number): void
   world_edit_transient?(after: number, group: number): void
   world_retire_edits?(groupCount: number): void
   world_set_focus?(x: number, z: number): void

@@ -207,6 +207,7 @@ async function capture(page, frames, settle) {
     assert.equal(pane?.material, 11, 'first hit must pick glass')
     assert.ok(full?.every(kind => (kind & 15) === 11 && (kind >> 8) >= 16), 'missing glass stock')
     assert.deepEqual(await stock(), full, 'the glass chip also broke a bottle')
+    const start = await page.evaluate(() => engine.world.editCount)
     const bottle = await hit()
     const broken = await shot('broken')
     changedOutside(window, broken, chipped)
@@ -215,6 +216,12 @@ async function capture(page, frames, settle) {
     assert.ok(bottle.t > pane.t, 'the bottle must be behind the glass')
     const remaining = [full[0], 0, full[2]]
     assert.deepEqual(await stock(), remaining, 'only the targeted bottle should break')
+    // The label hit leaves the neck outside the blast. Its actual solver
+    // removal must outlive phone rubble eviction as a permanent box edit.
+    const removed = await page.evaluate(({ start, at }) => engine.world.editsSince(start).some(e =>
+      !e.transient && e.words[0] === 5 && e.box[1] > at[1] + 2 &&
+      Math.abs(e.box[0] - at[0]) <= 2 && Math.abs(e.box[2] - at[2]) <= 2), { start, at: bottle.at })
+    assert.ok(removed, 'detached neck was not recorded with the permanent damage')
     checkPigment(window, chipped)
     checkFront(anchor, window, chipped)
     if (!walk) return

@@ -6,7 +6,17 @@ impl Ground {
     /// Conservative overlay invalidation. A fitted front must yield to the
     /// actual edited cells, even for a hole between its mounting points.
     pub(crate) fn edited_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
-        if self.edits.is_empty() { return false; }
+        self.edits_touch(lo, hi, false)
+    }
+
+    /// Glazing can break further from the impact than its timber surround.
+    /// Keep the broad conservative test for other street panels.
+    pub(crate) fn trim_edited(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.edits_touch(lo, hi, true)
+    }
+
+    fn edits_touch(&self, lo: [i32; 3], hi: [i32; 3], trim: bool) -> bool {
+        if self.edits.is_empty() || (0..3).any(|i| lo[i] > hi[i]) { return false; }
         let s = SIDE as i32;
         for x in lo[0].div_euclid(s)..=hi[0].div_euclid(s) {
             for z in lo[2].div_euclid(s)..=hi[2].div_euclid(s) {
@@ -30,7 +40,13 @@ impl Ground {
                             }),
                             Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().any(|r| touches(r, 0)),
                             Edit::Fine(rows, shift) => rows.iter().any(|r| touches(r, (*shift).min(31))),
-                            // A blast's reach also depends on the material.
+                            Edit::Ball { centre, radius, kind: 0 } if trim => {
+                                let d2 = (0..3).fold(0i64, |sum, i| {
+                                    let d = centre[i].clamp(lo[i], hi[i]) as i64 - centre[i] as i64;
+                                    sum.saturating_add(d.saturating_mul(d))
+                                });
+                                d2 <= crate::scratch::BlastBounds::new(*centre, *radius, 0).max_r2[WOOD as usize]
+                            }
                             Edit::Ball { .. } => true,
                         };
                         if hit { return true; }
@@ -864,9 +880,17 @@ impl Ground {
             .unwrap_or(self.edits.len())
     }
 
-    pub(crate) fn push_walk_in(&mut self, edit: Edit) {
-        self.push(edit, false, None);
-        *self.edit_roles.last_mut().unwrap() = EditRole::WalkIn;
+    pub(crate) fn push_walk_in(&mut self, edit: Edit, after: Option<usize>) {
+        let at = self.edit_insert_at(after);
+        self.push(edit, false, after);
+        self.edit_roles[at] = EditRole::WalkIn;
+    }
+
+    /// Check the exact stroke at the impact, not the bounding box of a rotated room.
+    pub(super) fn walk_in_fitting(&self, [x, y, z]: [i32; 3]) -> bool {
+        let key = [x, y, z].map(|v| v.div_euclid(SIDE as i32));
+        let Some((Some((pos, kind)), _)) = self.eval_edits_at(x, y, z, key, false) else { return false };
+        matches!(material(kind), 0 | GLASS | WOOD) && self.edit_roles[self.sector_edits[&key][pos] as usize] == EditRole::WalkIn
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {

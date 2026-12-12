@@ -7,7 +7,7 @@ The core is the crate in `engine/core`. It decides what every cell of the world 
 
 The generated town exposes ground-floor shop entrances through `town_shop_front`. Each shop type occupies distinct house lots. The page uses the returned frontage, depth and floor elevation to place its room and route couriers to the same door.
 
-A radius-one impact that removes only glass runs the local 20 × 32 × 20 cell support check (#1443). This lets loose fragments fall without re-evaluating unrelated overhangs several storeys above a window. Both the initial scan and the overlap scan count glass across sector boundaries even when the next sector is cold. Mixed materials and larger impacts retain the usual support region. The page can ask `world_edited_box` about an inclusive cell range to distinguish damage to the canopy from a hole below it. Fitted walk-in shells are excluded from that query.
+A radius-one chip inside a fitted walk-in that removes only glass or timber runs a local 20 × 32 × 20 cell support check (#1443). This lets the detached neck of a bottle fall without releasing overhangs several storeys above its shelf. The page and the mover pass the same shell role and edit order to the core, including on replay. Both blast scans count glass across cold sector boundaries. Masonry, larger impacts and hits outside a fitted room retain the usual support check. The page asks `world_trim_edited` about the inclusive canopy bounds. This query ignores fitted shells and tests the reach of a blast against timber.
 
 ## Build it
 

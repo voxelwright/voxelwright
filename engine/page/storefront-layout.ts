@@ -1,7 +1,37 @@
 import type { RawShop } from './neighborhood.ts'
+import { boxes, type Edit } from './edits.ts'
 
 export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') === '1'
 export const DOOR_HALF_WIDTH_CELLS = 9
+
+// The ordinary unlit window code (248) is shared across the Bay. Only the
+// polished version on a display gets clear transmission and a cut edge.
+export const DISPLAY_PANE = (248 << 8) | 128 | 11
+
+/** Loose bottle necks fall outside the blast itself. Keep the solver's small
+ * stock cuts as exact boxes alongside the permanent blast, so dropping the
+ * distant rubble group cannot put them back. The page still has the pre-cut
+ * cells when the mover reports the removal. */
+export function displayCut(runs: Int32Array, box: Edit['box'], land: { world_kind(x: number, y: number, z: number): number }): Edit | null {
+  // Only local cuts in the display can be stock. Avoid probing structural releases.
+  if (box[3] - box[0] > 20 || box[4] - box[1] > 32 || box[5] - box[2] > 20) return null
+  let stock = false
+  for (let i = 0; i < runs.length; i += 5) {
+    if (runs[i + 4] !== 0) return null
+    for (let x = runs[i]; !stock && x < runs[i+1]; x++) {
+      const k = land.world_kind(x, runs[i+2], runs[i+3])
+      stock = (k & 143) === (128 | 11) && (k >> 8) >= 16 && (k >> 8) <= 248
+    }
+  }
+  if (!stock) return null
+  const cuts = new Int32Array(runs.length / 5 * 7)
+  for (let i = 0, j = 0; i < runs.length; i += 5, j += 7) {
+    cuts[j] = runs[i]; cuts[j+1] = runs[i+1]
+    cuts[j+2] = runs[i+2]; cuts[j+3] = runs[i+2] + 1
+    cuts[j+4] = runs[i+3]; cuts[j+5] = runs[i+3] + 1
+  }
+  return boxes(cuts, box)
+}
 
 export function storefrontId(shop: RawShop): string {
   return `shop:${shop.n}:${shop.x.toFixed(1)},${shop.z.toFixed(1)}`

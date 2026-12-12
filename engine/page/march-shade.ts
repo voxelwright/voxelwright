@@ -2355,7 +2355,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let fade1 = smoothstep(${deps.THROUGH}, ${deps.THROUGH} * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
     ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
     // Highlight exposed cut edges where the adjacent ray goes through a hole.
-    if (pCi == 248u && pane1Level == 0u) {
+    if (displayPane(pane1Kind) && pane1Level == 0u) {
       add1 = own1 * 0.25 + vec3f(0.025, 0.042, 0.058) * mir1;
       through1 = vec3f(0.93 * (1.0 - mir1));
       if (across1 > 4.0) {
@@ -2383,7 +2383,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       lights = shadows * 2u;
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
-      ${STYLE_C && SHOP_WINDOWS ? 'if (pCi == 248u) { skyLit = 1.0; roomLit = 1.0; }' : ''}
+      ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
       visT = pane1T;

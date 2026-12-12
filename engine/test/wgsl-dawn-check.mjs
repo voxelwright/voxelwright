@@ -627,7 +627,7 @@ try {
                           sashGap(pane,pane+256u,vec3i(1,0,1)), sashGap(pane,pane,vec3i(1,0,2)));
             let bottle = (109u << 8u) | 128u | 11u;
             let classified = vec4<bool>(windowGlass(bottle), windowGlass(bottle | (3u << 20u)),
-                                        windowGlass(pane), windowGlass(bottle & ~128u));
+                                        windowGlass(pane) && !displayPane(pane), windowGlass(pane | 128u) && displayPane(pane | 128u));
             values[1] = select(vec4f(0), vec4f(1), classified);
           }` }), entryPoint: 'gaps',
       } })
@@ -887,7 +887,7 @@ try {
   check(room.rgb.some(v => v > 0) && side.rgb.some(v => v > 0), 'Both sides of the display corner have visible colour')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
-  check(street.windowGlass.join() === '0,0,1,1', 'Only window panes receive room glow in direct and packed reflection hits')
+  check(street.windowGlass.join() === '0,0,1,1', 'Stock ignores window glow and only polished unlit panes get the display treatment')
   check(street.paneGaps.every((v,i) => i === 1 ? v === 1.5 : v < 0.011), 'Only diagonal steps of one sash bridge the air gap between hits')
   check(street.phoneSigns.length === 32 && street.phoneSigns.at(-1) === 'Shop 31', 'Phone fascias only use the first 32 signs in priority order')
   check(street.traced.rgb.every(v => v === 0) && same(street.noShadows, lit), 'Traced shadows expose the voxel wall while disabled shadows keep fitted panels')

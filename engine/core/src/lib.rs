@@ -1706,17 +1706,16 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
-/// Whether any ordinary edit intersects these inclusive cell bounds.
-/// The page uses this to check overhead trim separately from the window below.
+/// Whether an edit reaches the timber trim within these inclusive cell bounds.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_edited_box(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.edited_box([x, y, z], [u, v, w])) as u32)
+pub extern "C" fn world_trim_edited(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.trim_edited([x, y, z], [u, v, w])) as u32)
 }
 
-/// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
+/// Fitted walk-in geometry, in the same edit order on the page and the mover.
 #[unsafe(no_mangle)]
-pub extern "C" fn world_edit_walk_in() {
-    tell_world_edit(-1, None, true);
+pub extern "C" fn world_edit_walk_in(after: i32) {
+    tell_world_edit(after, None, true);
 }
 
 fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
@@ -1750,7 +1749,7 @@ fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
                 if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
                 } else if walk_in {
-                    b.ground.push_walk_in(e);
+                    b.ground.push_walk_in(e, after);
                 } else {
                     b.ground.push(e, false, after);
                 }
