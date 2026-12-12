@@ -9,6 +9,7 @@
 //! y is up from the bay's water. Sources and licences: .agents/skills/bay-sources.
 
 mod frontage;
+mod segments;
 mod park_walks;
 mod sidewalks;
 mod vegetation;
@@ -1040,6 +1041,7 @@ struct Pack {
     verts: Vec<[i32; 3]>,
     /// Precomputed edge lengths for each vertex in `verts` (avoids per-edge sqrt in `Pack::probe`).
     edge_len: Vec<f32>,
+    segments: Vec<segments::Segment>,
     /// Trunks: x, z, the crown's top, how thick.
     trunks: Vec<[i32; 4]>,
     near: PatchIndex,
@@ -1199,6 +1201,7 @@ impl Pack {
             + self.buildings.capacity() * std::mem::size_of::<Building>()
             + self.verts.capacity() * 12
             + self.edge_len.capacity() * 4
+            + self.segments.capacity() * size_of::<segments::Segment>()
             + self.trunks.capacity() * 16
             + self.near.heap_bytes()
             + self.stems.heap_bytes()
@@ -1364,7 +1367,8 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
         + p.tint.len()
         + p.under_leaf_road.len()
         + p.roofs.len() * FITTED_ROOF_BAYC_BYTES
-        + p.roof_boxes.len() * ROOF_BOX_BAYC_BYTES;
+        + p.roof_boxes.len() * ROOF_BOX_BAYC_BYTES
+        + p.segment_bytes();
     out.clear();
     if out.capacity() < total {
         out.reserve_exact(total - out.capacity());
@@ -1503,6 +1507,7 @@ fn write_bayc(p: &Pack, out: &mut Vec<u8>) {
     for bx in &p.roof_boxes {
         roofs::write_roof_box_bayc(bx, out);
     }
+    p.write_segments(out);
     debug_assert_eq!(out.len(), total);
 }
 
@@ -1737,9 +1742,7 @@ fn read_bayc(b: &[u8]) -> Option<Pack> {
     for c in boxes_bytes.chunks_exact(ROOF_BOX_BAYC_BYTES) {
         pack.roof_boxes.push(roofs::read_roof_box_bayc(c)?);
     }
-    if from != b.len() {
-        return None;
-    }
+    pack.read_segments(b.get(from..)?)?;
     if n_lows == 0 {
         fill_block_bounds(&mut pack);
     }
@@ -1960,9 +1963,9 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         }
     }
     let mut paint: Vec<Option<&[u8]>> = Vec::new();
-    if from < b.len() {
-        let mut tail = b.get(from..)?;
-        if head[4] != 10 || tail.get(..4)? != b"SFPT" { return None; }
+    let mut tail = b.get(from..)?;
+    if tail.starts_with(b"SFPT") {
+        if head[4] != 10 { return None; }
         let n = u32::from_le_bytes(tail.get(4..8)?.try_into().ok()?) as usize;
         if n > nv { return None; }
         tail = tail.get(8..)?;
@@ -1979,7 +1982,6 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             if paint[edge].replace(tail.get(12..end)?).is_some() { return None; }
             tail = tail.get(end..)?;
         }
-        if !tail.is_empty() { return None; }
     }
     let mut buildings = Vec::with_capacity(nb);
     let style_c = is_style_c();
@@ -2059,7 +2061,8 @@ fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             }
         }
     }
-    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    let mut p = Pack { cooked: false, gstep: head[4], gw: head[5], gx0: head[6], gz0: head[7], ground, tstep: head[8], tw: tw as i32, tx0: head[10], tz0: head[11], top, class, tint, under_leaf_road, walls, buildings, verts, edge_len, segments: Vec::new(), trunks, near: PatchIndex::default(), stems: PatchIndex::default(), fixtures, fixtures_near: PatchIndex::default(), skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 0, lows: Vec::new(), highs: Vec::new(), bw: 0, roofs: Vec::new(), roof_boxes: Vec::new() };
+    p.read_segments(tail)?;
     clean_ground(&mut p);
     // Only run load-time street mound repair when a valid `bridges.bin` survey is installed in this core (#1115).
     // Missing or truncated bridge surveys leave `BRIDGES_LOADED == false`, cleanly disabling repair without blocking
@@ -12777,6 +12780,80 @@ mod tests {
         bytes
     }
 
+    const SHOP_ROW: [i32; 12] = [0, 77, 12, 62, 34, 154, 1, 8, 1911, 2, 110, 1];
+
+    fn sff1(mut bytes: Vec<u8>, rows: &[[i32; 12]]) -> Vec<u8> {
+        bytes.extend(b"SFF1");
+        bytes.extend((rows.len() as u32).to_le_bytes());
+        for word in rows.iter().flatten() {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn sff1_optional_after_fixtures_and_paint_survives_cooking() {
+        let mut both = pack();
+        both.extend(b"SFST");
+        both.extend(1u32.to_le_bytes());
+        for word in [20i32, 100, 10, 20, 100, 30, 1, WIRE_DARK_KIND] {
+            both.extend(word.to_le_bytes());
+        }
+        both.extend(&painted(&[colour(4, 7); 30])[pack().len()..]);
+        let rows = [SHOP_ROW, [0, 77, 62, 98, -1, 158, 5, 0, 1911, 2, 110, 2],
+            [3, 77, 0, 200, -1, 140, 0, 0, 1911, 2, 110, 0]];
+        for raw in [pack(), painted(&[WHITE; 30]), both] {
+            let mut plain = vec![];
+            write_bayc(&read_bay1(&raw, true).unwrap(), &mut plain);
+            let local = sff1(raw.clone(), &rows);
+            ROOM.with_borrow_mut(|r| *r = local);
+            let len = cook(true);
+            assert!(len > 0, "cook rejected local L0");
+            let cooked = COOKED.with_borrow(Clone::clone);
+            assert_eq!(cooked, sff1(plain.clone(), &rows));
+            let mut replay = vec![];
+            let p = read(&cooked).unwrap();
+            write_bayc(&p, &mut replay);
+            assert_eq!(replay, cooked);
+            reuse_packs(true);
+            recycle_pack(p);
+            write_bayc(&read(&plain).unwrap(), &mut replay);
+            reuse_packs(false);
+            assert_eq!(replay, plain, "segments leaked from a recycled tile");
+            assert!(read(&sff1(raw, &[])).is_none(), "empty trial uses no trailer");
+        }
+    }
+
+    #[test]
+    fn sff1_rejects_bad_rows_and_trailing_bytes_raw_and_cooked() {
+        let mut cooked = vec![];
+        write_bayc(&read(&pack()).unwrap(), &mut cooked);
+        for bytes in [pack(), cooked] {
+            let mut good = sff1(bytes.clone(), &[SHOP_ROW]);
+            assert!(read(&good).is_some());
+            for end in bytes.len()+1..good.len() {
+                assert!(read(&good[..end]).is_none(), "partial trailer {end}");
+            }
+            good.push(0);
+            assert!(read(&good).is_none());
+            good[bytes.len()+4..bytes.len()+8].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(read(&good).is_none());
+            for (at, val) in [(0,-1),(0,4),(1,0),(2,-1),(3,12),(3,201),(4,-2),(4,11),(4,62),
+                              (5,i32::MIN),(6,6),(7,23),(8,-1),(9,6),(10,i32::MAX),(11,3)] {
+                let mut bad = SHOP_ROW;
+                bad[at] = val;
+                assert!(read(&sff1(bytes.clone(), &[bad])).is_none(), "{bad:?}");
+            }
+            for bad in [SHOP_ROW, [0,77,61,70,67,150,1,1,1911,2,110,1],
+                        [0,77,1,5,-1,150,0,0,1911,2,110,1], [1,78,0,20,-1,150,0,0,1911,2,110,1]] {
+                assert!(read(&sff1(bytes.clone(), &[SHOP_ROW, bad])).is_none(), "{bad:?}");
+            }
+        }
+        let mut coarse = pack();
+        coarse[16..20].copy_from_slice(&20i32.to_le_bytes());
+        assert!(read(&sff1(coarse, &[SHOP_ROW])).is_none());
+    }
+
     #[test]
     fn photographs_give_a_house_one_wall_colour_not_a_mosaic() {
         style(false);
@@ -17768,7 +17845,7 @@ mod tests {
             walls: Vec::new(),
             buildings: Vec::new(),
             verts: Vec::new(),
-            edge_len: Vec::new(),
+            edge_len: Vec::new(), segments: Vec::new(),
             trunks: vec![[100, 100, 155, 1 | (20 << 8)]],
             near: PatchIndex::default(),
             stems: PatchIndex::default(),
@@ -17829,7 +17906,7 @@ mod tests {
             class: vec![PAVEMENT; (tw * tw) as usize],
             tint: vec![grey(5); (tw * tw) as usize],
             under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
-            verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
+            verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
@@ -17878,7 +17955,7 @@ mod tests {
                 class: vec![ROAD; (tw * tw) as usize],
                 tint: vec![grey(9); (tw * tw) as usize],
                 under_leaf_road: Vec::new(), walls: Vec::new(), buildings: Vec::new(),
-                verts: Vec::new(), edge_len: Vec::new(), trunks: Vec::new(),
+                verts: Vec::new(), edge_len: Vec::new(), segments: Vec::new(), trunks: Vec::new(),
                 near: PatchIndex::default(), stems: PatchIndex::default(),
                 fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
                 skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![10], highs: vec![200], bw: 1,
@@ -18286,7 +18363,7 @@ mod tests {
             top: vec![200; (tw * tw) as usize],
             class: cls,
             tint: vec![grey(5); (tw * tw) as usize],
-            under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, trunks: Vec::new(),
+            under_leaf_road: Vec::new(), walls: Vec::new(), buildings, verts, edge_len, segments: Vec::new(), trunks: Vec::new(),
             near: PatchIndex::default(), stems: PatchIndex::default(),
             fixtures: Vec::new(), fixtures_near: PatchIndex::default(),
             skybridges: Vec::new(), restored_sidewalk: Vec::new(), walk_edits: Vec::new(), pw: 1, lows: vec![100], highs: vec![200], bw: 1,
