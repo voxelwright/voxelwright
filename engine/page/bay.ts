@@ -7,7 +7,7 @@ import { CONSTRAINED_MAX_CANVAS_PIXELS, isTouchOnlyInput, memoryTierOf, memoryTi
 import { releaseCredits } from './release-credits.ts'
 import { LOCAL } from './local.ts'
 import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './pack.ts'
-import { releaseBuffer, wasmView } from './wasm.ts'
+import { installMarks, MAX_MARK_BYTES, releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
 import { STYLE_C } from './style.ts'
@@ -2079,14 +2079,9 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
   for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // A server has the full graph up front. If it is damaged, keep the
   // independent coverage file so the world can still start and swap cores.
-  const install = (bytes: Uint8Array) => {
-    const at = core.bay_room(bytes.byteLength)
-    wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(bytes)
-    return core.bay_marks() >= 0
-  }
-  if (!opts?.roadMarks || !install(opts.roadMarks)) {
-    if (opts?.roadMarks) console.warn('Invalid road marks, continuing without tire contact markings')
-    if (lines && !install(new Uint8Array(lines))) throw new Error('marks this core does not read')
+  if (!opts?.roadMarks || !installMarks(core, opts.roadMarks)) {
+    if (opts?.roadMarks) console.warn('Could not load road marks, continuing without tire contact markings')
+    if (lines && !installMarks(core, new Uint8Array(lines), true)) throw new Error('marks this core does not read')
   }
   if (opts?.deferSurvey && owns) {
     const bDone = bridgesP
@@ -2184,6 +2179,10 @@ const movers = new Set<Worker>()
 let contactMarks: Uint8Array | null = null
 export const marks = async () => {
   const bytes = await markFile('marks.bin', 'the roads are bare asphalt until they come')
+  if (bytes && bytes.byteLength > MAX_MARK_BYTES) {
+    console.warn('Road markings exceed the decoder limit')
+    return null
+  }
   if (bytes) {
     // The renderer releases its buffer. Keep one independent copy for a
     // replacement physics worker, without making sector workers index it.

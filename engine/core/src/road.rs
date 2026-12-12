@@ -174,6 +174,7 @@ impl Lines {
             budget = budget
                 .checked_sub(((x1 - x0 + 1) as usize).checked_mul((z1 - z0 + 1) as usize)?)?;
             let id = lines.segments.len() as u32;
+            lines.segments.try_reserve(1).ok()?;
             lines.segments.push(Segment {
                 x,
                 z,
@@ -184,7 +185,10 @@ impl Lines {
             });
             for j in z0..=z1 {
                 for i in x0..=x1 {
-                    lines.bins.entry([i, j]).or_default().push(id);
+                    lines.bins.try_reserve(1).ok()?;
+                    let bin = lines.bins.entry([i, j]).or_default();
+                    bin.try_reserve(1).ok()?;
+                    bin.push(id);
                 }
             }
         }

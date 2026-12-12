@@ -109,17 +109,38 @@ struct Marks {
     covers: Vec<[i32; 4]>,
 }
 
+const MAX_MARK_BYTES: usize = 128 << 20;
+
+/// Reserve the optional graph without trapping on memory pressure. Leave
+/// the staging buffer usable for the smaller coverage file on refusal.
+pub fn marks_room(bytes: usize) -> *mut u8 {
+    if bytes < 12 || bytes % 4 != 0 || bytes > MAX_MARK_BYTES {
+        return std::ptr::null_mut();
+    }
+    ROOM.with_borrow_mut(|r| {
+        r.clear();
+        if r.try_reserve_exact(bytes).is_err() { return std::ptr::null_mut(); }
+        r.resize(bytes, 0);
+        r.as_mut_ptr()
+    })
+}
+
 /// Takes the marks in the room (`room`): little-endian words, `MARK`, how many covered squares and how many segments,
 /// then the squares (x0, z0, x1, z1) and the segments (x0, z0, x1, z1, style). Returns the segments, or -1.
 pub fn marks() -> i32 {
     let bytes = ROOM.with_borrow_mut(std::mem::take);
-    if bytes.len() % 4 != 0 || bytes.len() > 128 << 20 { return -1; }
-    let w: Vec<i32> = bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    if bytes.len() % 4 != 0 || bytes.len() > MAX_MARK_BYTES { return -1; }
+    let mut w = Vec::new();
+    if w.try_reserve_exact(bytes.len() / 4).is_err() { return -1; }
+    w.extend(bytes.chunks_exact(4).map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    std::mem::drop(bytes);
     if w.len() < 3 || w[0] != 0x4b52_414d { return -1; }
     let (Ok(nc), Ok(ns)) = (usize::try_from(w[1]), usize::try_from(w[2])) else { return -1; };
     let Some(end) = nc.checked_mul(4).and_then(|n| n.checked_add(3)) else { return -1; };
     if ns.checked_mul(5).and_then(|n| end.checked_add(n)) != Some(w.len()) { return -1; }
-    let covers = w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let mut covers = Vec::new();
+    if covers.try_reserve_exact(nc).is_err() { return -1; }
+    covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
     let Some(lines) = road::Lines::read(&w[end..]) else { return -1; };
     MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
     bump_gen();
@@ -15887,6 +15908,26 @@ mod tests {
 #[cfg(test)]
 mod header_limits {
     use super::*;
+
+    #[test]
+    fn marks_room_rejects_oversize_before_allocating_and_accepts_coverage_afterward() {
+        let capacity = ROOM.with_borrow(|r| r.capacity());
+        for bytes in [0, 8, 15, MAX_MARK_BYTES + 4, usize::MAX] {
+            assert!(marks_room(bytes).is_null());
+        }
+        assert_eq!(ROOM.with_borrow(|r| r.capacity()), capacity);
+        let coverage = [0x4b52_414di32, 1, 0, 0, 0, 2500, 2500];
+        let at = marks_room(coverage.len() * 4);
+        assert!(!at.is_null());
+        ROOM.with_borrow_mut(|r| {
+            for (word, value) in r.chunks_exact_mut(4).zip(coverage) {
+                word.copy_from_slice(&value.to_le_bytes());
+            }
+        });
+        assert_eq!(marks(), 0);
+        assert!(marked_place(42, 42));
+        MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
 
     #[test]
     fn marks_reject_impossible_counts() {

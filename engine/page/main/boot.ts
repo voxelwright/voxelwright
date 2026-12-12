@@ -143,12 +143,15 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_regrow: 4,
     make_sector: 4,
   }
+  // A live rollback may predate the survey. Keep optional calls guarded
+  // even if the page was first opened on a core with the opposite ABI.
+  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'world_road_top'])
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      Object.keys(inner).map((k) => {
+      [...new Set([...Object.keys(inner), ...roadQueries])].map((k) => {
         const raw = (inner as unknown as Record<string, unknown>)[k]
-        if (typeof raw !== 'function') return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+        if (typeof raw !== 'function' && !roadQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
           fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
@@ -167,7 +170,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
                     : (...a: number[]) => fn(...a)
-        return [k, { value }]
+        return [k, roadQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
       }),
     ),
   ) as Core

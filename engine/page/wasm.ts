@@ -6,6 +6,26 @@
 /** Converts a signed wasm `i32` pointer to an unsigned 32-bit byte offset. */
 export const wasmPtr = (ptr: number): number => ptr >>> 0
 
+// Match bay.rs before cloning the optional road graph into any worker.
+export const MAX_MARK_BYTES = 128 << 20
+
+interface MarksCore {
+  memory: WebAssembly.Memory
+  bay_marks_room?(bytes: number): number
+  bay_room(bytes: number): number
+  bay_marks(): number
+}
+
+/** A legacy core only needs the small coverage file. A current core can
+ * decline the full graph without trapping or overwriting the held marks. */
+export function installMarks(core: MarksCore, bytes: Uint8Array, coverage = false): boolean {
+  if (bytes.byteLength > MAX_MARK_BYTES || (!coverage && !core.bay_marks_room)) return false
+  const ptr = core.bay_marks_room ? core.bay_marks_room(bytes.byteLength) : core.bay_room(bytes.byteLength)
+  if (core.bay_marks_room && !ptr) return false
+  wasmView(Uint8Array, core.memory, ptr, bytes.byteLength).set(bytes)
+  return core.bay_marks() >= 0
+}
+
 /** Creates a typed-array view into `memory.buffer` at unsigned offset `ptr >>> 0`. */
 export const wasmView = <T extends ArrayBufferView>(
   Ctor: new (buffer: ArrayBuffer, byteOffset: number, length: number) => T,

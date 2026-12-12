@@ -56,7 +56,7 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   const wasm = await WebAssembly.compile(readFileSync(new URL('../page/core.wasm', import.meta.url)))
   const coverage = new Int32Array([0x4b52414d, 1, 0, 0, 0, 2500, 2500]).buffer
   const full = new Uint8Array(new Int32Array([0x4b52414d, 1, 1, 0, 0, 2500, 2500, 0, 0, 200, 0, 1]).buffer)
-  const start = async (squares, roadMarks) => {
+  const start = async (squares, roadMarks, expected, refuseFull = false) => {
     await bay.hold({
       pointer: 'http://localhost/current.json', heroes: [], squares,
       read: async url => new URL(url).pathname === '/current.json' ? Response.json(pointer) : new Response(manifest),
@@ -64,12 +64,25 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
     for (let i = 0; i < 2; i++) {
       const { exports: core } = await WebAssembly.instantiate(wasm, {})
       const decoded = []
-      await bay.prepare({ ...core, bay_marks() { const n = core.bay_marks(); decoded.push(n); return n } }, { roadMarks })
-      assert.deepEqual(decoded, roadMarks === full ? [1] : [-1, 0], 'initial and replacement cores take full marks or fall back to coverage')
+      const staged = []
+      const room = n => {
+        staged.push(n)
+        assert.ok(n <= full.byteLength, 'oversize marks must never reach Wasm')
+        if (refuseFull && n === full.byteLength) return 0
+        return core.bay_marks_room(n)
+      }
+      await bay.prepare({
+        ...core, bay_marks_room: room,
+        bay_marks() { const n = core.bay_marks(); decoded.push(n); return n },
+      }, { roadMarks })
+      assert.deepEqual(decoded, expected, 'initial and replacement cores take full marks or fall back to coverage')
+      if (refuseFull) assert.deepEqual(staged, [full.byteLength, coverage.byteLength])
     }
   }
-  await start(coverage, full.subarray(0, 15))
-  await start(coverage, full)
+  await start(coverage, full.subarray(0, 16), [-1, 0])
+  await start(coverage, full, [1])
+  await start(coverage, full, [0], true)
+  await start(coverage, { byteLength: (128 << 20) + 4 }, [0])
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
 }
 let requests = 0, available = false

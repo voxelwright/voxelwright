@@ -1006,6 +1006,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           const ptr = core.bay_road_field(roadX, roadZ)
           march.roadField(wasmView(Float32Array, core.memory, ptr, ROAD_WORDS))
         }
+      } else if (roadMemory && (!core.bay_road_field || !core.bay_road_epoch)) {
+        // A live rollback must not render the previous core's survey.
+        march.roadField(new Float32Array(ROAD_WORDS).fill(-32768))
+        roadMemory = undefined
       }
       for (const level of world.moved) march.sun.age(level)
       // (Moving: more than a metre a second.)

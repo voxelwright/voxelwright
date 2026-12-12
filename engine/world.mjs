@@ -1984,8 +1984,34 @@ function handle(said) {
     swapping = { held: [], began, fire: fireSeen }
     // Flush any unsaved physical or throttled vehicle damage before clearing `alive` for core hot-swap (#1151).
     for (const [id, a] of alive) if (syncPhysicalIntoDamage(a) || a.damagePending) commitDamage(id, a)
-    alive.clear()
-    void readFile(swap).then((bytes) => WebAssembly.instantiate(bytes, {})).then(async ({ instance }) => { const next = instance.exports; next.fine_cells(1); syncEnv(next); if (GROUND) { await prepare(next, { roadMarks: GROUND.marks }); await Promise.all(owners(Date.now(), next).map((b) => groundOf(next, b[0], b[1], b[2], b[3], 1))); dropped(core) } if (zones) seen = await witnesses(swap); core = next; swapping.ms = performance.now() - began }, (e) => { swapping.error = String(e?.message ?? e).slice(0, 200) }).then(() => parentPort.postMessage({ id, ready: { error: swapping.error ?? '' } }))
+    // Keep the old core, its live bodies and its tile pins until preparation
+    // succeeds. The server sends no replay or "swapped" after a refusal.
+    void (async () => {
+      let next
+      try {
+        const { instance } = await WebAssembly.instantiate(await readFile(swap), {})
+        next = instance.exports
+        next.fine_cells(1)
+        syncEnv(next)
+        if (GROUND) {
+          await prepare(next, { roadMarks: GROUND.marks })
+          await Promise.all(owners(Date.now(), next).map((b) => groundOf(next, b[0], b[1], b[2], b[3], 1)))
+        }
+        if (zones) seen = await witnesses(swap)
+      } catch (e) {
+        if (GROUND && next) dropped(next)
+        const held = swapping.held
+        swapping = null
+        parentPort.postMessage({ id, ready: { error: String(e?.message ?? e).slice(0, 200) || 'core preparation failed' } })
+        for (const m of held) hear(m)
+        return
+      }
+      if (GROUND) dropped(core)
+      alive.clear()
+      core = next
+      swapping.ms = performance.now() - began
+      parentPort.postMessage({ id, ready: { error: '' } })
+    })().catch(fail)
     return
   }
   // While the swap is under way: the world's own history is taken as it comes (the server sends it once the new

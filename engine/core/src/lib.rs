@@ -1019,7 +1019,13 @@ pub extern "C" fn bay_begin() {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Takes the road's marks from the street graph in the room (`bay_room`; bay.rs `marks`): every core of a world is told
+/// Null on invalid size or allocation failure. The caller may retry with coverage alone.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_marks_room(bytes: usize) -> *mut u8 {
+    bay::marks_room(bytes)
+}
+
+/// Takes the road's marks from the street graph in the room (`bay_marks_room`; bay.rs `marks`): every core of a world is told
 /// the same before its sectors are made. Returns how many segments it holds, or -1 where the bytes are not marks.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_marks() -> i32 {

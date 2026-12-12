@@ -23,6 +23,7 @@
 //
 // It listens on this machine only. A phone reaches it through `tailscale serve`.
 import { PILLAR, readPillarAsk } from './page/link.ts'
+import { MAX_MARK_BYTES } from './page/wasm.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
 import { promisify } from 'node:util'
@@ -408,6 +409,11 @@ if (ground && !ground.squares && !ground.remote) {
   if (!ground.kerbs) {
     try { const k = await import('./sf/kerbs.mjs'); ground.kerbs = k.kerbsBytes(k.kerbsIn(graphs)) } catch (e) { console.error(`no surveyed kerbs from ${graphs}: ${e.message}: sidewalks keep the bake's raster`) }
   }
+}
+// Avoid cloning an oversized release sidecar into every world's worker.
+if (ground?.marks && ground.marks.byteLength > MAX_MARK_BYTES) {
+  console.warn('Road markings exceed the decoder limit, keeping coverage only')
+  ground.marks = null
 }
 if (ground?.remote) {
   // From an address: what this server hands its pages of the release is read through bay.ts as its worlds read it,
