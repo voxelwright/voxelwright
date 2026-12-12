@@ -1706,6 +1706,13 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
+/// Whether any ordinary edit intersects these inclusive cell bounds.
+/// The page uses this to check overhead trim separately from the window below.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edited_box(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.edited_box([x, y, z], [u, v, w])) as u32)
+}
+
 /// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_walk_in() {

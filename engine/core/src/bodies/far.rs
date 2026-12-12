@@ -411,15 +411,19 @@ impl Bodies {
         let core_r2 = r2_f * 0.16;
         let wander = |a: i32, b: i32, seed: u32| (hash3(a >> 2, b >> 2, seed as i32, 11) & 3) as i32;
 
+        // A one-cell chip needs the actual material set, including glass in
+        // cold sectors. Skipping those sectors would make support depend on cache state.
+        let mut hit_materials = 0u16;
         if commutes {
             self.ground.blast_stream(
                 at,
                 radius,
                 Some(insert_at),
                 Some(rel_sbox),
-                true,
+                radius != 1,
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -446,6 +450,7 @@ impl Bodies {
                 Some(rel_sbox),
                 |c| caught_seeds.push(c),
                 |c, kind, d2| {
+                    hit_materials |= 1u16 << material(kind);
                     if material(kind) == GLASS || charged(kind) {
                         return;
                     }
@@ -484,7 +489,11 @@ impl Bodies {
         if radius >= FAR_FROM && !tall_owned {
             self.ask_far(at, radius);
         }
-        made + self.release_box(at, radius, rel_size, usize::MAX)
+        // A chip entirely in glass can free nearby pieces, but should not
+        // re-evaluate a whole block of pre-existing overhangs (#1443). Use
+        // the small impact region. Anything structural keeps the full check.
+        let size = if radius == 1 && hit_materials == 1 << GLASS { [20, 32, 20] } else { rel_size };
+        made + self.release_box(at, radius, size, usize::MAX)
     }
 
     /// Schedules a coarse 64 m skyscraper collapse check (`TallFar`, `by = 8`) when a charge strikes a tall building

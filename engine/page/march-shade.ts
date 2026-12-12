@@ -2374,7 +2374,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let rawStuff = hit.kind & 15u;
       let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
       let stuff = select(rawStuff, 7u, seawallWater);
-      let glass = stuff == 11u && MIRRORS;
+      // Polished coloured glass is dense stock. Trace already stops on it,
+      // so shade its pigment and specular instead of transmitting a second sky.
+      let glass = stuff == 11u && MIRRORS${STYLE_C ? ' && !((hit.kind & 128u) != 0u && (hit.kind >> 8u) >= 16u && (hit.kind >> 8u) < 248u)' : ''};
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);

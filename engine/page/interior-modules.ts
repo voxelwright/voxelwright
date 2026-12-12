@@ -2,6 +2,8 @@
 // Designed for non-cookie-cutter procedural generation from real map/brand data AND seamless future
 // 1:1 custom interiors (including photo/video-derived layouts and custom image wall panels).
 import { faces as facesOf } from './fine.ts'
+import { POLISHED } from './spells.ts'
+import { hash01, hashStr } from './sign-slots.ts'
 import type { Born } from './told.ts'
 import type { SignStyle } from './storefront-signs.ts'
 
@@ -266,6 +268,33 @@ const PACK_PINK = k(PLASTER, hue(22, 4))
 const LAMP_PINK = k(LAMP, hue(22, 4))
 const LAMP_EMERALD = k(LAMP, hue(9, 3))
 const PRICE_RAIL = k(PLASTER, grey(2))
+
+/** World-cell module. Both shell writers consume these half-open boxes, so the
+ * solver sees exactly the stock behind the glass, including individual labels. */
+export type Fitting = [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, kind: number]
+
+export function dressWindow(boxes: Fitting[], id: string, lo: number, hi: number) {
+  const seed = hashStr(id) ^ lo
+  const wood = seed & 1 ? CEDAR : WALNUT
+  const start = lo + (hi - lo === 4 ? 1 : 2)
+  boxes.push([lo, hi, 1, 7, 3, 7, wood], [lo, hi, 7, 8, 2, 8, OAK])
+  for (const x of [lo, hi - 1]) boxes.push([x, x + 1, 8, 22, 3, 7, wood])
+  for (const y of [8, 15]) {
+    boxes.push([lo, hi, y + 6, y + 7, 2, 8, wood])
+    for (let x = start; x + 2 < hi; x += 4) {
+      const variant = Math.floor(hash01(seed, y * 257 + x) * 12)
+      const pick = (seed + (x - start) / 4 + y) & 3
+      const bottle = k(GLASS | POLISHED, hue([9, 2, 12, 0][pick], 4))
+      const label = k(GLASS | POLISHED, hue(variant % 3 === 0 ? 3 : 4, 1))
+      const neck = y + 3
+      boxes.push([x, x + 2, y, neck, 4, 6, bottle],
+        [x, x + 2, y + 1, y + 2, 4, 6, label],
+        [x, x + 1, neck, neck + 1, 4, 6, bottle],
+        [x, x + 1, neck + 1, neck + 2, 4, 6, k(GLASS | POLISHED, hue(variant % 2 ? 0 : 3, 4))])
+    }
+  }
+  boxes.push([lo + 1, hi - 1, 21, 22, 3, 4, WARM_LAMP])
+}
 
 let cachedModules: Record<ModuleKind, ModuleAsset> | null = null
 

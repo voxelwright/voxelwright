@@ -61,7 +61,7 @@ export function shopJoinery(
     const wallZ = (u: number, out: number) => z + rz * u + nz * out
     const form = runs[i + RUN.form], height = runs[i + RUN.height]
     const edited = runs[i + RUN.edited]
-    if (edited & 1) continue
+    if (form && (edited & 1)) continue
     const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
     let walkIn = false, floor = -Infinity
     for (const opening of openings) {
@@ -70,6 +70,16 @@ export function shopJoinery(
         walkIn = true
         floor = Math.max(floor, opening.floor)
       }
+    }
+    if (edited & 1) {
+      // An open shop has only the canopy and fascia here. Damage to the
+      // glazing below cannot take those with it. The blade checks its own piers.
+      if (!walkIn || !land.world_edited_box) continue
+      const reach = canopy ? 14 : 12
+      const dx = Math.abs(rx) * h + Math.abs(nx) * reach
+      const dz = Math.abs(rz) * h + Math.abs(nz) * reach
+      if (land.world_edited_box(Math.floor(x - dx), Math.floor(y + (canopy ? 25 : 31)), Math.floor(z - dz),
+        Math.floor(x + dx), Math.floor(y + 38.01), Math.floor(z + dz))) continue
     }
     // cross(right, up + slope * outward). The shader flips the normal
     // for the reverse side of a two-sided soffit or canvas.
@@ -265,7 +275,7 @@ export function shopJoinery(
         const out = dx * nx + dz * nz
         return out > -11 && out < 15 && Math.abs(dx * rx + dz * rz - u) < runs[j + RUN.width] / 2 + 2.0
       }))
-      if (pier !== undefined && (!(edited & 2) ||
+      if (pier !== undefined && (!edited ||
           land.bay_street_blade_edited?.(i / RUN_FLOATS, pier, originX, originZ) === 0)) {
         const u = pier
         for (const v of [42, 55]) {

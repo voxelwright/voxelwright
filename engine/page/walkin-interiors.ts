@@ -17,6 +17,8 @@ import type { Piece, Pieces } from './pieces.ts'
 import { createStorefrontSigns, type SignSpec, type StorefrontSigns } from './storefront-signs.ts'
 import { releaseBuffer } from './wasm.ts'
 import {
+  dressWindow,
+  type Fitting,
   getInteriorModuleKit,
   getItemBeaconAsset,
   grey,
@@ -98,6 +100,8 @@ interface WalkInLand extends InteriorLand {
 }
 
 export interface WalkInManagerOptions {
+  /** #1443. Stream the coarse room with real window stock before the furniture. */
+  shopWindows?: boolean
   device: GPUDevice
   format: GPUTextureFormat
   pieces: Pieces
@@ -438,6 +442,7 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
   const isOptional = (kind: InteriorModulePlacement['kind']) =>
     kind === 'booth_red' || kind === 'booth_teal' || kind === 'booth_tan' || kind === 'table_bistro' || kind === 'stool_bar' || kind === 'planter_indoor'
 
+  const compact = fit.widthM < 6.2 || fit.depthM < 6.4
   // Place essential fixtures first (counters, ovens, aisles, pickup shelf, checkout), then decor/seating if room permits.
   const ordered = [...bp.modules].sort((a, b) => (isOptional(a.kind) ? 1 : 0) - (isOptional(b.kind) ? 1 : 0))
   for (const m of ordered) {
@@ -453,15 +458,19 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
     if (asset.solid && (blocksDoor || 2 * hx + 0.5 > fit.widthM || 2 * hz + 1.2 > fit.depthM)) continue
     if (asset.solid) {
       const overlaps = placedBoxes.some((b) => x + hx > b.x0 && x - hx < b.x1 && z + hz > b.z0 && z - hz < b.z1)
-      if (overlaps && isOptional(m.kind)) continue
-      if (overlaps && !isOptional(m.kind) && (fit.widthM < 6.2 || fit.depthM < 6.4)) continue
+      if (overlaps && (isOptional(m.kind) || compact)) continue
       placedBoxes.push({ x0: x - hx, x1: x + hx, z0: z - hz, z1: z + hz })
     }
     const y = m.y !== undefined ? Math.min(fit.heightM - 0.45, m.y) : 0.1
     modules.push({ ...m, x, y, z })
   }
 
-  const signs: InteriorSignPlacement[] = bp.signs.map((s) => {
+  // In a compact deli the fitting pass drops entire aisles and cooler banks.
+  // Their full-sized department headers would overlap each other in the window.
+  const signsToFit = compact && bp.source === 'procedural' && bp.category === 'grocery'
+    ? bp.signs.filter(s => s.id === 'market-banner' || s.id === 'exit-sign')
+    : bp.signs
+  const signs: InteriorSignPlacement[] = signsToFit.map((s) => {
     if (s.id === 'exit-sign') {
       return {
         ...s,
@@ -560,8 +569,8 @@ export function fitBlueprintToWalkIn(bp: InteriorBlueprint, fit: WalkInPlacement
  * Uses compact `Edit::Boxes` for axis-aligned facades and sorted horizontal `Edit::Runs` for angled streets.
  * All at once: the page builds a shell a slice a frame with `startWalkInShell` (#958).
  */
-export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement): Edit {
-  const build = startWalkInShell(bp, fit)
+export function buildWalkInShellEdit(bp: InteriorBlueprint, fit: WalkInPlacement, display = false): Edit {
+  const build = startWalkInShell(bp, fit, display)
   return build.step(Infinity)!
 }
 
@@ -579,7 +588,7 @@ export interface WalkInShellBuild {
  * box's columns once, then its layers, a cell at a time, so the page spreads it over frames (#958: built whole,
  * a 1.7 M-cell shell held the page's thread 11 to 23 ms as a car drove past).
  */
-export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): WalkInShellBuild {
+export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement, display = false): WalkInShellBuild {
   const W = Math.round(fit.widthM * M)
   const H = Math.round(fit.heightM * M)
   const D = Math.round(fit.depthM * M)
@@ -603,7 +612,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
   const d0 = doorCX - doorHalfW, d1 = doorCX + doorHalfW + 1
   const frontOut = -ENTRY_CLEAR_CELLS - recess
   const frontIn = 10
-  const frontage: [number, number, number, number, number, number, number][] = [
+  const frontage: Fitting[] = [
     [1, W - 1, 1, 7, 0, 1, wainscotKind],
     [1, W - 1, 7, H - 1, 0, 1, accentKind],
   ]
@@ -614,6 +623,7 @@ export function startWalkInShell(bp: InteriorBlueprint, fit: WalkInPlacement): W
       [lo, hi, 7, doorH + 1, 0, 1, GLASS_CLR],
       [lo, hi, 6, 7, 0, 1, trimKind],
     )
+    if (display) dressWindow(frontage, bp.id, lo, hi)
   }
   frontage.push(
     [d0, d1, 1, doorH + 1, frontOut, 2, 0],
@@ -878,6 +888,7 @@ export const shopPriority = (
 }
 
 export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
+  const hasDisplay = (place: StorePlaceMeta) => opts.shopWindows && place.category === 'grocery'
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
   let builds = 0
@@ -1147,7 +1158,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (!fit || !evictFor(keep, true)) return null
     const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit)
     const kept = needsShell(place.id) ? shells.get(place.id) ?? null : null
-    const build = needsShell(place.id) && !kept ? startWalkInShell(bp, fit) : null
+    const build = needsShell(place.id) && !kept ? startWalkInShell(bp, fit, hasDisplay(place)) : null
     return { place, driverQueueCount, fit, bp, build, edit: kept, moduleAt: 0, furnitureReady: false, furniture: [], colliders: [] }
   }
   const layShell = (j: ShopJob) => {
@@ -1172,6 +1183,12 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       keepShell(j.place.id, edit)
       if (Number.isFinite(cellBudget)) return null
     }
+    if (hasDisplay(j.place) && j.edit && needsShell(j.place.id)) {
+      // The window and everything on its shelves go down with the shell.
+      // Returning on foot stages the finer fixtures without touching damage.
+      layShell(j)
+      if (Number.isFinite(cellBudget)) return null
+    }
     if (!j.furnitureReady) {
       j.furnitureReady = stageFurniture(j, Number.isFinite(cellBudget))
       if (Number.isFinite(cellBudget)) return null
@@ -1180,7 +1197,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (!j.edit && needsShell(j.place.id)) {
       j.edit = shells.get(j.place.id) ?? null
       if (!j.edit) {
-        j.build = startWalkInShell(j.bp, j.fit)
+        j.build = startWalkInShell(j.bp, j.fit, hasDisplay(j.place))
         return Number.isFinite(cellBudget) ? null : pump(cellBudget, keep)
       }
     }
@@ -1299,9 +1316,9 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       }
     }
 
-    // Stop a passerby's pending work immediately when they get into a car, even between scans.
+    // Off foot, stop as soon as the shell is present, even between scans.
     lastPriorityId = priorityStore?.id ?? null
-    if (job && !player.onFoot && job.place.id !== priorityStore?.id) cancelJob()
+    if (job && !player.onFoot && job.place.id !== priorityStore?.id && (!hasDisplay(job.place) || !needsShell(job.place.id))) cancelJob()
     const steppedOnFoot = player.onFoot && !wasOnFoot
     wasOnFoot = player.onFoot
     if (steppedOnFoot) scanAcc = SCAN_INTERVAL_S
@@ -1310,9 +1327,8 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     scanAcc += dt
     if (scanAcc >= SCAN_INTERVAL_S) {
       scanAcc = 0
-      // Nothing of a room is seen from a car until its shell is carved, so no room is made for an eye off foot
-      // (a car, or #704's flying bench eye) but the one an active pickup waits in (#958: rooms made for a car
-      // driving past held its frames 53 to 103 ms). Rooms already made stay until the eye is far from them.
+      // Keep the 5 cm furniture, sign atlas and staff off the driving path (#958).
+      // A visible Style C window can use just the shell and its 10 cm stock.
       const offFoot = !player.onFoot
       const [fwdX, fwdZ] = playerForward(player.yaw)
       const groundHere = sampleLoadedGroundCells(opts.land, player.x, player.z)
@@ -1345,7 +1361,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         }
         const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
           if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
-          if (offFoot && place.id !== priorityStore?.id) return
+          if (offFoot && place.id !== priorityStore?.id) {
+            if (!hasDisplay(place) || !needsShell(place.id)) return
+            const dx = place.x - player.x, dz = place.z - player.z
+            if (dx * place.nx + dz * place.nz > 0 || dx * fwdX + dz * fwdZ < 0) return
+          }
           const f = measured.get(place.id)
           const doorX = f?.doorX ?? place.x, doorZ = f?.doorZ ?? place.z
           const distance = Math.hypot(doorX - player.x, doorZ - player.z)

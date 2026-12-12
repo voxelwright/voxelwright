@@ -1,5 +1,6 @@
 // Client-side social interaction, Smartphone OS, modular store interiors, walk-in interiors,
 // garages, Auto Stores, DoorSmash delivery, police wanted system, and intro chase extracted from `engine/page/main.ts`.
+import { STYLE_C } from '../style.ts'
 import type { PlayerHealth } from '../player-health.ts'
 import { behind } from './behind-loader.ts'
 import { actions } from '../actions.ts'
@@ -283,6 +284,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       },
     })
     walkInSys = !far ? createWalkInManager({
+      shopWindows: BAY_ON && STYLE_C && query.get('shopWindows') === '1',
       device,
       format: sceneFormat,
       pieces: falling,

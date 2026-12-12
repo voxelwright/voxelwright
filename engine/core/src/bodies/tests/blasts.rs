@@ -1021,3 +1021,29 @@ fn shrapnel_shatters_dynamic_body_glass() {
     );
     assert!(saw_glass_dust, "shrapnel shattering dynamic-body glass must emit MAT_GLASS DUST");
 }
+
+#[test]
+fn a_glass_chip_only_releases_local_debris() {
+    // A loose glass fragment just above the hit, plus an unrelated overhang
+    // above the storey. A structural cut must still check both (#1443).
+    let y = city::ground(X, Z) + 100;
+    let at = [X, y, Z];
+    let near = [X, y + 6, Z];
+    let high = [X, y + 32, Z];
+    for (material, radius, remote_falls) in [(GLASS, 1, false), (BRICK, 1, true), (GLASS, 2, true)] {
+        let mut b = Bodies::new();
+        for (centre, mat) in [(at, material), (near, GLASS), (high, WOOD)] {
+            b.ground.push(Edit::Ball { centre, radius: 1, kind: kind(mat, OWN) }, false, None);
+        }
+        let cell = |b: &mut Bodies, p| b.ground.region(p, [1; 3]).cells[0];
+        assert_eq!(cell(&mut b, high), kind(WOOD, OWN));
+        b.blast(at, radius, None, false);
+        for _ in 0..90 {
+            b.out.clear();
+            b.advance(1.0 / 60.0);
+        }
+        assert_eq!(cell(&mut b, at), 0);
+        assert_eq!(cell(&mut b, near), 0);
+        assert_eq!(cell(&mut b, high) == 0, remote_falls);
+    }
+}

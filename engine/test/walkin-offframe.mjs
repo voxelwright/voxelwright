@@ -65,7 +65,7 @@ const land = { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) =
 let laid = [], retained = true, piecesAdded = 0, packedBytes = 0
 const livePieces = new Set()
 const frame = { lays: 0, pieces: 0, paints: 0, bytes: 0 }
-const walkin = createWalkInManager({
+const options = {
   device, format: 'rgba16float',
   pieces: { add(born) {
     piecesAdded++
@@ -80,7 +80,8 @@ const walkin = createWalkInManager({
   lay: (edit) => { laid.push(edit); return laid.length - 1 },
   shellRetained: () => retained,
   blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
-})
+}
+const walkin = createWalkInManager(options)
 const tick = async (player, priority = null) => {
   const lays = laid.length, pieces = piecesAdded, painted = paints, bytes = packedBytes
   walkin.frame(1 / 60, player, shops, priority)
@@ -91,6 +92,31 @@ const tick = async (player, priority = null) => {
   frame.bytes = packedBytes - bytes
 }
 const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
+
+// #1443. Only the visible grocer gets stock. On foot, keep the exact same
+// shell, including any holes left by the player while the furniture was cold.
+{
+  const edits = []
+  const manager = createWalkInManager({ ...options, shopWindows: true, lay: e => edits.push(e) - 1 })
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz) }
+  const drive = yaw => manager.frame(1 / 60, { ...at, yaw, onFoot: false, driving: true }, shops)
+  for (let f = 0; f < 60; f++) drive(at.yaw + Math.PI)
+  check(!edits.length, 'a window behind the driver does no work')
+  for (let f = 0; f < 60; f++) drive(at.yaw)
+  const fit = manager.placementFor(store.id)
+  const bp = fit && fitBlueprintToWalkIn(synthesizeInteriorBlueprint(store, 2), fit)
+  const stock = bp && buildWalkInShellEdit(bp, fit, true)
+  check(edits.length === 1 && stock && stock.words.length === edits[0].words.length &&
+    stock.words.every((w, i) => w === edits[0].words[i]) && stock.words.length !== buildWalkInShellEdit(bp, fit).words.length,
+    'the driver sees one complete, stocked shell')
+  check(!piecesAdded && !manager.isWalkInReady(store.id), 'no furniture staged for the driver')
+  for (let f = 0; f < 90 && !manager.isWalkInReady(store.id); f++) {
+    manager.frame(1 / 60, { ...at, onFoot: true, driving: false }, [store])
+  }
+  check(manager.isWalkInReady(store.id) && edits.length === 1, 'walking in furnishes the existing shell without replacing it')
+  manager.reset()
+  piecesAdded = 0
+}
 
 // 1. A car driving past both shops at 15 m/s, from a standing start beside the first: no room is made.
 {
