@@ -142,17 +142,31 @@ if (parts.includes('marks')) {
     const start = walk.bay_sidewalks(x, z)
     return new Float32Array(walk.memory.buffer, start, walk.bay_sidewalk_words()).slice()
   }
+  const hyde = packet(511015, 660040)
+  let edges = 0, falseEdges = 0
+  for (let i = 261; i < hyde[4]; i += 6) {
+    const [ax, az, u, v, length] = hyde.subarray(i, i + 5)
+    const x = hyde[0] + ax + u * length / 2, z = hyde[1] + az + v * length / 2
+    if (length === 0 || Math.hypot(x - 511015, z - 660040) > 140) continue
+    edges++
+    if ((walk.top_at(Math.floor(x + 3 * v), Math.floor(z - 3 * u)) & 15) !== 6) falseEdges++
+  }
+  check(edges > 0 && !falseEdges, 'Hyde paving follows the settled road (' + falseEdges + ' false curbs of ' + edges + ')')
+  load('bay_load', join(dirname(manifest), level.tiles['208_265'].path))
   const atCorner = (a) => {
     const found = []
     for (let i = 261; i < a[4]; i += 6) {
       const x = a[0] + a[i], z = a[1] + a[i + 1]
-      if (a[i + 4] === 0 && Math.hypot(x - 521525, z - 663601) < 15) found.push([x, z, a[i + 2], a[i + 3]])
+      if (a[i + 4] === 0 && Math.hypot(x - 521525, z - 663601) < 30) found.push([x, z, a[i + 2], a[i + 3]])
     }
     return found
   }
   const hereWalk = atCorner(packet(521515, 663592)), moved = atCorner(packet(521715, 663492))
-  check(hereWalk.length === 1 && moved.length === 1 && hereWalk[0].every((v, i) => Math.abs(v - moved[0][i]) < 0.01),
-    'one stable landing where two crossings meet at Columbus and Vallejo')
+  const nearPaint = ([x, z]) => segs.some(([ax, az, bx, bz, style]) => [4, 5].includes(style & 15)
+    && Math.min(Math.hypot(x - ax, z - az) + ((style >>> 24) & 15) * 2, Math.hypot(x - bx, z - bz) + (style >>> 28) * 2) < 5)
+  check(hereWalk.length === 2 && moved.length === 2 && hereWalk.every((pad, k) =>
+    nearPaint(pad) && pad.every((v, i) => Math.abs(v - moved[k][i]) < 0.01)),
+    'two stable landings within 50 cm of the paint at Columbus and Vallejo')
   check(packet(0, 0).length === 0, 'leaving the survey clears the local paving')
   const missing = []
   for (const { place, square } of squares) {

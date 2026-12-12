@@ -6312,18 +6312,17 @@ impl Pack {
     // a lot or within 1.2 m of a wall on pavement separated from the road
     // by a full raster sample. A surveyed edge beside road still wins.
     #[inline]
+    fn accepts_kerb(&self, x: i32, z: i32) -> bool {
+        let Some(k) = self.cell(x, z) else { return true };
+        let class = self.class[k] & 7;
+        class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
+            && self.building_idx(x, z).is_some_and(|(_, p)| p.inside || p.far < 12.0))
+    }
+
+    #[inline]
     fn street_edge(&self, hit: KerbHit) -> Option<f32> {
-        if hit.signed < 0.0 {
-            let (x, z) = (hit.cx.floor() as i32, hit.cz.floor() as i32);
-            if let Some(k) = self.cell(x, z) {
-                let class = self.class[k] & 7;
-                if class == YARD || (class == PAVEMENT && !self.road_within(k, 1)
-                    && self.building_idx(x, z).is_some_and(|(_, p)| p.inside || p.far < 12.0)) {
-                    return None;
-                }
-            }
-        }
-        Some(hit.signed)
+        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
+            .then_some(hit.signed)
     }
 
     fn resolve_kerb_slice(&self, kerbs: &[KerbEval], x: i32, z: i32) -> Option<f32> {

@@ -2426,7 +2426,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
             own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            wetNight = asphWetNight(select(stuff, 6u, refinedRoad(packed, v1.z)), wp.localWet, g.day);
+            wetNight = asphWetNight(stuff, wp.localWet, g.day);
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);

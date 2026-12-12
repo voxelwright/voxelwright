@@ -550,7 +550,7 @@ export function computeLaneLayout(block, dir, rightKerb, leftKerb = null, both =
  *   - `handledRoadIds`: Set of graph road IDs whose double-yellow & lane dashes are emitted here (clipped at crosswalks)
  *   - `report`: structured verification telemetry (blocks, intersections, kerb spans, endpoints, counts, warnings)
  */
-export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null } = {}) {
+export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = null, kerbIndex = null } = {}) {
   const data = loadRoadSurfaceData(surfaceData)
   if (!data) {
     return { segs: [], handledRoadIds: new Set(), report: { blocks: {}, intersections: [], warnings: [] } }
@@ -640,7 +640,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     matchedByBlockDir.get(key).edges.push(r)
   }
 
-  const kerbIndex = buildKerbIndex(graphs)
+  kerbIndex ??= buildKerbIndex(graphs)
   const segs = []
   const warnings = []
   const blockReports = {}

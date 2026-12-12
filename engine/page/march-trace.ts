@@ -2768,7 +2768,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(select(stuff, 6u, refinedRoad(packed, v1.z)), localWet, g.day));
+        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(stuff, localWet, g.day));
         res = ReflClass(true, false, false, true, isRoughSpec, effR);
       } else if (isRoughSpec) {
         let m = looks.material[stuff];
@@ -2899,7 +2899,7 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
     let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(select(stuff, 6u, refinedRoad(packed, v1.z)), wp.localWet, g.day));
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
     }
   }
 

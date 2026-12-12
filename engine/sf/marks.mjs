@@ -33,6 +33,9 @@ import {
   PAYLOAD_SHIFT,
   ROAD_STYLE,
   STENCIL,
+  buildKerbIndex,
+  kerbDistancesAt,
+  obbIntersects,
   corridorMarksOf,
   centreLine,
   ownsCentre,
@@ -159,7 +162,8 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
   const add = (a, b, style) => segs.push([Math.round(a[0]), Math.round(a[1]), Math.round(b[0]), Math.round(b[1]), style | 0])
   const planResult = paintPlan(graphs, { tags })
   const { roads, paint, tracks, trackNear } = planResult
-  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult }) : { segs: [], handledRoadIds: new Set() }
+  const kerbIndex = buildKerbIndex(graphs)
+  const corridor = roadSurface ? corridorMarksOf(graphs, { surfaceData: roadSurface, paintPlanResult: planResult, kerbIndex }) : { segs: [], handledRoadIds: new Set() }
   const clip = corridor.clip ?? ((a, b) => [a, b])
   for (const r of roads.values()) {
     if (corridor.handledRoadIds.has(r.id)) continue
@@ -201,25 +205,7 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
     const [a, b, st] = crossings[i]
     for (const p of [a, b]) { const k = ptKey(p, st); let list = byEnd.get(k); if (!list) byEnd.set(k, (list = [])); list.push(i) }
   }
-  // Two 3 m stripes sharing a corner overlap until the angle bisector
-  // clears both half-widths. Store the setback at each end (20 cm per
-  // step) in the payload. Keep the original ends for locating curb pads.
-  const meeting = new Map()
-  for (const [a, b] of crossings) for (const [p, q] of [[a, b], [b, a]]) {
-    const key = p.join(',')
-    if (!meeting.has(key)) meeting.set(key, [])
-    meeting.get(key).push(dir(p, q))
-  }
-  const setback = (a, b) => {
-    const [x, z] = dir(a, b)
-    let cells = 0
-    for (const [u, v] of meeting.get(a.join(','))) {
-      const dot = x * u + z * v
-      if (Math.abs(dot) < 0.96) cells = Math.max(cells, 15 * Math.sqrt((1 + dot) / (1 - dot)) + 1)
-    }
-    // Keep at least a full bar even on a short crossing between islands.
-    return Math.min(15, Math.ceil(cells / 2), Math.max(0, Math.floor((Math.hypot(a[0] - b[0], a[1] - b[1]) - 10) / 4)))
-  }
+  const joined = []
   const usedCross = new Uint8Array(crossings.length)
   for (let i = 0; i < crossings.length; i++) {
     if (usedCross[i]) continue
@@ -240,8 +226,54 @@ export function marksOf(graphs, { tags = null, colours = { ways: {}, nodes: {} }
         if (end) b = other; else a = other
       }
     }
-    add(a, b, st | (setback(a, b) << 24) | (setback(b, a) << 28))
+    joined.push([a, b, st])
   }
+  // At a shared graph node two 3 m crossings can weave through each
+  // other. Spread their mouths either side of the angle bisector, then
+  // cast back from the street to the curb. Both must fit or neither moves.
+  const mouths = new Map()
+  for (const [a, b] of joined) for (const [p, q] of [[a, b], [b, a]]) {
+    const key = p.join(',')
+    if (!mouths.has(key)) mouths.set(key, [])
+    mouths.get(key).push([p, q])
+  }
+  for (const pair of mouths.values()) {
+    if (pair.length !== 2 || !kerbIndex.segs.length) continue
+    const [[a, b], [c, d]] = pair
+    const [x, z] = dir(a, b), [u, v] = dir(c, d)
+    if (Math.abs(x * u + z * v) > 0.85 || Math.min(Math.hypot(a[0] - b[0], a[1] - b[1]), Math.hypot(c[0] - d[0], c[1] - d[1])) < 80) continue
+    const [dx, dz] = dir([u, v], [x, z])
+    const fit = (end, shift) => {
+      const p = [a[0] + dx * shift, a[1] + dz * shift]
+      const [ix, iz] = dir(p, end)
+      const { left } = kerbDistancesAt(kerbIndex, p[0] + 40 * ix, p[1] + 40 * iz, ix, iz, 66)
+      if (left === null) return null
+      const tx = Math.round(p[0] + (40 - left) * ix), tz = Math.round(p[1] + (40 - left) * iz)
+      return Math.hypot(tx - a[0], tz - a[1]) <= 28 ? [tx, tz] : null
+    }
+    for (const shift of [16, 19, 22, 25, 28]) {
+      const p = fit(b, shift), q = fit(d, -shift)
+      if (!p || !q || obbIntersects(...p, ...b, 15.5, ...q, ...d, 15.5)) continue
+      a.splice(0, 2, ...p)
+      c.splice(0, 2, ...q)
+      break
+    }
+  }
+  // Where there is no reliable fit, restrict the paint to the part
+  // clear of the other approach. The two four-bit offsets leave the
+  // original endpoints in place for the survey and tyre contacts.
+  const setback = (a, b) => {
+    const [x, z] = dir(a, b)
+    let cells = 0
+    for (const [p, q] of mouths.get(a.join(',')) ?? []) {
+      if (p === a || p[0] !== a[0] || p[1] !== a[1]) continue
+      const [u, v] = dir(p, q)
+      const dot = x * u + z * v
+      if (Math.abs(dot) < 0.96) cells = Math.max(cells, 15 * Math.sqrt((1 + dot) / (1 - dot)) + 1)
+    }
+    return Math.min(15, Math.ceil(cells / 2), Math.max(0, Math.floor((Math.hypot(a[0] - b[0], a[1] - b[1]) - 10) / 4)))
+  }
+  for (const [a, b, style] of joined) add(a, b, style | (setback(a, b) << 24) | (setback(b, a) << 28))
   // The rails of the squares covered (street-tags.json holds the whole city's).
   const inside = (p) => covers.some((c) => p[0] >= c[0] - 50 && p[1] >= c[1] - 50 && p[0] < c[2] + 50 && p[1] < c[3] + 50)
   for (const t of tracks) {

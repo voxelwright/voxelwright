@@ -174,7 +174,7 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
         let grad = vec2u(round(clamp(slope * fade * 1800.0 + 1024.0, vec2f(0.0), vec2f(2047.0))));
         let grade2 = dot(grade,grade);
         let retention = detail.y - 0.24 * grade2 / (0.0036 + grade2);
-        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), retention * fade);
+        out = vec3f(corrected, f32(1u + grad.x + (grad.y << 11u)), select(retention * fade, 0.0, walk));
       } else if (error > 1.0 && error < 7.5) {
         out.y = -1.0;
       }

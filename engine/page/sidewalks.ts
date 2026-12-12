@@ -66,7 +66,11 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let cut = max(markBand(edge.x, -0.115, 0.115, footprint.x), markBand(edge.y, -0.115, 0.115, footprint.y));
   let lip = max(markBand(edge.x, 0.115, 0.25, footprint.x), markBand(edge.y, 0.115, 0.25, footprint.y));
   let sand = (markHash((at & vec2i(2047)) * 5 + vec2i(fr * 5.0)) - 0.5) * (1.0 - smoothstep(0.1, 0.27, pixel));
-  let tone = 1.0 + 0.17 * slab + 0.19 * wash + 0.10 * grit + 0.13 * sand;
+  // Dust settles just inside the curb. A darker tide mark breaks up
+  // individual flags without repeating a stain at every joint.
+  let damp = smoothstep(0.18, 0.36, wash + 0.23 * grit + 0.045 * sand);
+  let dirt = (1.0 - smoothstep(0.0, 1.4, abs(edge.y))) * (0.10 + 0.16 * grit);
+  let tone = 1.0 + 0.21 * slab + 0.19 * wash + 0.13 * grit + 0.15 * sand - 0.13 * damp - dirt;
   var concrete = mix(col, vec3f(0.355, 0.333, 0.302), 0.89) * tone;
   let cap = clamp(0.5 + (1.95 - d) / (2.0 * footprint.y), 0.0, 1.0);
   var curb = vec3f(0.40, 0.384, 0.35) * (0.98 + 0.1 * slab + 0.16 * sand + 0.09 * wash);

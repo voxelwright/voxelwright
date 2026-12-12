@@ -136,6 +136,27 @@ fn write(out: &mut Vec<f32>, k: &Kerbs, crossings: &[[i32; 4]], x: i32, z: i32) 
         if !inside {
             continue;
         }
+        // Use the same settlement as the ground at the centre of the
+        // segment. A curb through a lot must not leave a cap or a landing
+        // after the terrain restores the underlying walk.
+        let mx = e.ax + e.dx * 0.5;
+        let mz = e.az + e.dz * 0.5;
+        let borders_road = super::PACKS.with_borrow(|packs| {
+            for (d, expected) in [(-3.0, super::ROAD), (3.0, super::PAVEMENT)] {
+                let px = (mx + d * e.nx).floor() as i32;
+                let pz = (mz + d * e.nz).floor() as i32;
+                if let Some(p) = super::pick(packs, px, pz, 1) {
+                    let sdf = p.resolve_kerb_global(k, px, pz);
+                    if p.surface_with_kerbs(px, pz, sdf).0 & 7 != expected {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+        if !borders_road {
+            continue;
+        }
         if out.len() + 6 > LIMIT {
             return false;
         }
