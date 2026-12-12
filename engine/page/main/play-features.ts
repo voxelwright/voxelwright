@@ -111,6 +111,7 @@ export interface PlayFeaturesDeps {
   readonly getCachedPlaces: () => PlacesPayload | null
   readonly ensurePlacesPayload: () => Promise<PlacesPayload | null>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
+  readonly remembering: import('../remember.ts').Remember
   readonly carSummon: CarSummon
   readonly garageChoice: CarChoice
   readonly summonCarNow: () => Promise<Thing | null>
@@ -241,7 +242,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     garagesWanted && !far ? import('../features/garages.ts') : Promise.resolve(null),
     !far && BAY_ON && lively && query.get('police') !== '0' ? import('../features/police.ts') : Promise.resolve(null),
     !far && BAY_ON && !stageWorkbench && query.get('stores') !== '0' ? import('../features/auto-stores.ts') : Promise.resolve(null),
-  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, { PIZZA, START }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
+  ]).then(([{ createSocial }, { createPhone }, { createInteriorSystem }, { createWalkInManager }, { createGarageApp }, { deliveryFeature }, { PIZZA, START, pickupSettled }, { rawShopToMeta }, garagesMod, garagesFeatMod, policeFeatMod, storesMod]) => {
     if (garagesMod) {
       beforeDoorFn = garagesMod.beforeDoor
       garagesOpen = garagesMod.openGarages()
@@ -365,7 +366,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (interiorSys?.active || walkInSys?.inside || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'Head back to the street first.'
           return ''
         },
-        async prepare(live) {
+        async prepare(live, signal) {
           const original = alive.riding
           const gx = Math.round(START.x * M), gz = Math.round(START.z * M)
           const [places] = await Promise.all([ensurePlacesPayload(), deps.ensureMap(), reach(gx, gz)])
@@ -391,22 +392,49 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
                 alive.vanish(car)
                 return null
               }
-              carSummon.adopt(car)
               carKinds.set(car, { from: 'summon', model, color, respray, rims })
-              me.walk(false)
-              alive.mount(car)
             }
-            alive.place(car, [gx, y + 8, gz], headingQuat(car.motor.front, START.yaw - Math.PI / 2))
-            // The renderer moves first. Let the mover acknowledge the same
-            // position before sampling a ghost or taking custody of the food.
+            const staged = car, previous = alive.where(staged), onFoot = me.on
+            if (!previous) { if (staged !== original) alive.vanish(staged); return null }
+            const at: [number, number, number] = [...previous.at]
+            const rot: [number, number, number, number] = [...previous.rot]
+            // Until DoorSmash accepts, keep Valet ownership and saved position
+            // unchanged. Roll back synchronously even on a cancelled rematch.
+            deps.remembering.hold('pickup', true)
+            const undo = () => {
+              deps.remembering.hold('pickup', false)
+              if (tileOwner !== deps.getInner() || !staged.alive) return
+              if (staged === original) {
+                alive.place(staged, at, rot)
+              } else {
+                if (alive.riding === staged) {
+                  alive.mount(null, { suppressDismount: true })
+                  if (original?.alive) alive.mount(original)
+                  else if (onFoot) me.walk(true)
+                }
+                alive.vanish(staged)
+              }
+            }
+            signal.addEventListener('abort', undo, { once: true })
+            const settled = pickupSettled(staged.state, gx, y, gz)
+            alive.place(staged, [gx, y + 8, gz], headingQuat(staged.motor.front, START.yaw - Math.PI / 2))
             const end = performance.now() + 8000
-            let settled = 0
-            while (live() && car === alive.riding && performance.now() < end) {
+            while (performance.now() < end) {
               await new Promise(requestAnimationFrame)
-              const at = alive.where(car)?.at
-              if (at && at[1] > 0 && Math.hypot(at[0] - gx, at[2] - gz) < 50 && Math.abs(at[1] - y) <= 18) {
-                if (++settled >= 5) return { car, shop: rawShopToMeta(shop, places) }
-              } else settled = 0
+              if (!live() || tileOwner !== deps.getInner() || original !== alive.riding || !staged.alive || staged.state?.wrecked) return null
+              if (!settled(staged.state, alive.where(staged)?.at)) continue
+              if (staged !== original) {
+                me.walk(false)
+                alive.mount(staged)
+              }
+              return {
+                car: staged, shop: rawShopToMeta(shop, places),
+                accept() {
+                  signal.removeEventListener('abort', undo)
+                  if (staged !== original) carSummon.adopt(staged)
+                  deps.remembering.hold('pickup', false)
+                },
+              }
             }
             return null
           } finally { unpin(pins) }
@@ -517,7 +545,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         sparks: (at) => smoke.emitMoltenSparks([at[0], at[1], at[2]], 3, [0, 0.6, 0], [1, 0.92, 0.76]),
         mist: (at, colour) => smoke.paint([at[0], at[1], at[2]], [0, 0, 0], colour, true),
         jet: (at, toward, colour) => smoke.paint([at[0], at[1], at[2]], [toward[0], toward[1], toward[2]], colour),
-        route: (x, z, name) => deps.ensureMap().then((ok) => !!ok && !!deps.getMapSys()?.setDestination(x, z, name, { isGarage: true, manualArrival: true })),
+        ensureMap: deps.ensureMap,
+        route: (x, z, name) => !!deps.getMapSys()?.setDestination(x, z, name, { isGarage: true, manualArrival: true }),
         unroute: () => deps.getMapSys()?.clearDestination(),
         openMap: () => deps.getMapSys()?.toggle(true),
       })
@@ -633,7 +662,6 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
             storesFeat?.open ||
             (first && !first.engaged) ||
             (racing && racing.state !== 'idle') ||
-            (!policeFeat?.stars && deliveryCtrl.northBeach?.onCourse) ||
             inIntro()
           )
         },
@@ -770,14 +798,16 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         cancelDelivery: () => garagesFeat?.cancelDelivery(),
         finish: (scene) => {
           const done = scene === 'done'
+          if (done) {
+            deps.remembering.hold('intro', false)
+            deps.remembering.tick()
+          }
           save.set('intro', done ? { state: 'completed' } : { state: 'skipped', stage: scene })
           save.flush()
           delete document.documentElement.dataset.bayRun
           const href = afterOpening(location.href)
           if (!done) { location.replace(href); return }
           history.replaceState(history.state, '', href)
-          const engine = (globalThis as unknown as { engine: { remembering?: { hold(reason: string, on: boolean): void } } }).engine
-          engine.remembering?.hold('intro', false)
         },
       } : undefined,
       road: nameRoad,

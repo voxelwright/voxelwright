@@ -74,7 +74,8 @@ const driveToJune = speed => page.evaluate(({ pts, speed, finish, traffic }) => 
 }, { pts: line.flat().map(v => v * 10), speed, finish: FINISH, traffic: has('traffic') })
 
 try {
-  await page.goto(site.url + '/sf/index.html?intro=0&first=0&sound=0&scale=0.58&weather=clear')
+  // The cancel case also exercises placement without mover lookahead.
+  await page.goto(site.url + '/sf/index.html?intro=0&first=0&sound=0&scale=0.58&weather=clear' + (has('cancel') ? '&ahead=0' : ''))
   await wait(() => globalThis.engine?.delivery?.northBeach && !document.querySelector('#loading'))
   // A repeatable line for the steering test. A live traffic run can
   // have a car stop across the programmed turn with no driver to evade it.
@@ -110,12 +111,22 @@ try {
     })
     assert.ok(fullyVisible, selector + ' must fit above the dock tabs')
   }
+  const left = page.locator('.ds-left').first()
+  const seconds = parseInt(await left.innerText())
+  await page.waitForFunction(before => parseInt(document.querySelector('.ds-left')?.textContent) < before, seconds, { timeout: 9000 })
   await visibleControl('.nb-seal')
   await hit('.nb-seal')
   await visibleControl('.nb-resume')
   await shot('sealed')
   await hit('.nb-resume')
   if (has('cancel')) {
+    // A witnessed street incident still counts on the shortcut.
+    const witnessed = await page.evaluate(({x,z}) => {
+      const e = engine, car = e.alive.riding, w = e.alive.where(car)
+      e.alive.place(car, [x * 10, 254, z * 10], w.rot)
+      return e.police.reportCrime('reckless_crash', e.alive.where(car).at, { policeWitness: true })
+    }, acrossSquare(65))
+    assert.ok(witnessed, 'the course must not silence unrelated incidents')
     await page.evaluate(() => engine.delivery.cancelOrder(engine.delivery.northBeach.orderId))
     const stopped = await read()
     assert.ok(!stopped.active && !stopped.running && !stopped.ghost && !stopped.cargo.length)
@@ -183,11 +194,35 @@ try {
     assert.equal(done.cargo.length, 0)
     assert.equal(+done.cash.toFixed(2), +(picked.cash + done.result.paid).toFixed(2))
     if (!has('traffic')) await page.evaluate(() => engine.street.holdLine(null))
-    await app()
+    await hit('[data-panel="north-beach"] .nb-actions button:nth-child(2)')
+    await page.locator('.ds-tab.on[data-tab="upgrades"]').waitFor({ timeout: 5000 })
+    await hit('.ds-tab[data-tab="orders"]')
     await page.waitForTimeout(400)
     await shot('receipt')
     await hit('.nb-shocks')
     assert.equal(await page.evaluate(() => { const d=engine.delivery; return d.upgradesFor(d.activeVehicleId).fragileShock }), 1)
+    // Cancel after placement, while the mover has yet to settle. An old
+    // request must not adopt the car or move it again after cancellation.
+    const rolledBack = await page.evaluate(async () => {
+      const n = engine.delivery.northBeach, a = engine.alive, car = a.riding
+      // A witnessed crash on the test line legitimately locks rematches.
+      // Check that first, then isolate rollback from the pursuit.
+      if (engine.police.stars) {
+        if (await n.start()) throw new Error('Rematch started with wanted stars')
+        engine.police.clear()
+      }
+      const before = [...a.where(car).at]
+      const request = n.start()
+      while (n.pending && !engine.remembering.held.includes('pickup')) await new Promise(requestAnimationFrame)
+      const placed = engine.remembering.held.includes('pickup')
+      n.stop()
+      const after = a.where(car)?.at
+      const restored = a.riding === car && after && Math.hypot(...after.map((v, i) => v - before[i])) < 20
+      return { placed, restored, started: await request, active: n.active, held: engine.remembering.held.includes('pickup') }
+    })
+    assert.deepEqual(rolledBack, { placed: true, restored: true, started: false, active: false, held: false },
+      'cancelled pickup restores the car at June’s curb')
+    await app()
     await hit('.nb-start')
     await wait(() => engine.delivery.northBeach.records.running, 30_000)
     await page.waitForTimeout(2000)

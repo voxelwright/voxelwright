@@ -118,6 +118,7 @@ export class BayRun {
     // The eight-second sweep starts on Dispatch's "Visual lost". Getting
     // behind cover during Mack's call is useful, but never queue a stale
     // sighting that only airs after the player has been spotted again.
+    if (f.seen) this.calledSearch = false
     if (!f.seen && !this.calledSearch && !f.onAir) { this.calledSearch = true; this.say('lost') }
     this.lost = !this.calledSearch || f.seen ? 0 : this.lost + dt
     if (this.spotted >= 25 && !this.warned) { this.warned = true; this.say('hot') }

@@ -5,17 +5,17 @@ import type { Sound } from '../sound/sound.ts'
 import { BARRIER_M, CLEAR_S, FORK_M, type BayRun } from './act-zero.ts'
 import { createScanner } from './radio.ts'
 
-function prompt(run: BayRun, m: number, fromEnd: number, device: InputDevice) {
+export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: InputDevice) {
   if (run.failure) return [run.failure === 'wreck' ? 'Car wrecked' : 'Boxed in', 'Back to the bridge']
   if (run.scene === 'bridge') {
     if (fromEnd < 120) return ['Keep left', 'Fremont St  ·  ' + Math.max(10, Math.ceil(fromEnd / 10) * 10) + ' m']
     if (m >= FORK_M && fromEnd > 300) return ['Ease off', 'Follow the bend downtown']
     if (m >= FORK_M) return ['Downtown', 'Follow the ramp to Fremont St']
     if (m > FORK_M - 525) return ['Exit right', 'Downtown  ·  ' + Math.ceil((FORK_M - m) / 10) * 10 + ' m']
-    const steer = device === 'touch' ? 'Steer  ·  Gas' : actions.glyph('moveLeft', device) + ' ' + actions.glyph('moveRight', device) + '  ·  ' + actions.glyph('moveForward', device)
+    const steer = device === 'pad' ? 'LS  ·  RT / LT' : device === 'touch' ? 'Steer  ·  Gas' : actions.glyph('moveLeft', device) + ' ' + actions.glyph('moveRight', device) + '  ·  ' + actions.glyph('moveForward', device)
     return [steer, m > BARRIER_M - 115 && m < BARRIER_M - 4 ? 'Gap on the right' : 'Get off the bridge']
   }
-  if (run.scene === 'boost') return run.boosted ? ['Boost', 'Get off the main grid'] : ['Hold ' + actions.glyph('sprint', device), 'Burn past the roadblock']
+  if (run.scene === 'boost') return run.boosted ? ['Boost', 'Get off the main grid'] : ['Hold ' + (device === 'pad' ? 'B / ○' : actions.glyph('sprint', device)), 'Burn past the roadblock']
   if (run.scene === 'garage') return ['Mack’s Bay 2', 'Pull into Avenue Body Shop']
   if (!run.seen && (run.lost === 0 || run.lost >= CLEAR_S)) return ['Out of sight', 'Stay low until the sweep passes']
   if (run.lost > 0) return ['Evading', 'Stay hidden  ·  ' + Math.max(1, Math.ceil(CLEAR_S - run.lost)) + ' s']
@@ -51,7 +51,7 @@ export function openingHud(hud: Hud, device: () => InputDevice, sound: () => Sou
     frame(dt: number, run: BayRun, metres: number, fromEnd: number) {
       scanner.frame(dt, run.seen)
       panel.hidden = false
-      const [headline, detail] = prompt(run, metres, fromEnd, device())
+      const [headline, detail] = drivingPrompt(run, metres, fromEnd, device())
       renderEventBanner(strip, eventBannerView({ tone: 'mission', headline, detail, ...(run.scene === 'hide' && run.lost > 0 ? { progress: Math.min(1, run.lost / CLEAR_S) } : {}) }, 0))
     },
     destroy() {

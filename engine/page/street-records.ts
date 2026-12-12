@@ -20,6 +20,7 @@ export interface StreetRecords {
   /** Before stuntHud.frame on every driving frame, including free roam. Units are seconds, cells and clockwise radians from north. */
   update(dt: number, x: number, y: number, z: number, heading: number, street: string): void
   finish(): void
+  dismount(): void
   cancel(): void
   forgetRun(): void
   readonly running: boolean
@@ -97,21 +98,36 @@ export function createStreetRecords(
   let px = NaN, py = 0, pz = 0, yaw = 0
 
   // Read only the bounded, validated values we created. Neither a load nor a retry replays a reward.
-  const raw = prefs.getItem(KEY)
-  if (raw && raw.length <= 100_000) {
-    try {
-      const data = JSON.parse(raw)
-      if (validGhost(data?.ghost)) ghost = { seconds: data.ghost.seconds, path: data.ghost.path }
-      if (Array.isArray(data?.records)) for (const r of data.records.slice(-MAX_STREETS)) {
-        const street = nameOf(r?.street)
-        if (!street || !Number.isSafeInteger(r.bestCombo) || r.bestCombo < 0
-          || !Number.isFinite(r.longestDrift) || r.longestDrift < 0 || r.longestDrift > MAX_CELLS
-          || !Number.isFinite(r.biggestJump) || r.biggestJump < 0 || r.biggestJump > MAX_CELLS) continue
-        streets.set(street, { street, bestCombo: r.bestCombo, longestDrift: r.longestDrift, biggestJump: r.biggestJump })
-      }
-    } catch { /* Damaged JSON is an empty local history. */ }
+  // Save can adopt a different tab's record after this controller opens.
+  // Reload before merging a bank or comparing times. Pending stunts and
+  // the run in flight stay local, and an explicit reset stays reset.
+  let loaded: string | null = null
+  function refresh() {
+    const raw = prefs.getItem(KEY)
+    if (raw === loaded) return
+    loaded = raw
+    streets.clear()
+    ghost = null
+    if (raw && raw.length <= 100_000) {
+      try {
+        const data = JSON.parse(raw)
+        if (validGhost(data?.ghost)) ghost = { seconds: data.ghost.seconds, path: data.ghost.path }
+        if (Array.isArray(data?.records)) for (const r of data.records.slice(-MAX_STREETS)) {
+          const street = nameOf(r?.street)
+          if (!street || !Number.isSafeInteger(r.bestCombo) || r.bestCombo < 0
+            || !Number.isFinite(r.longestDrift) || r.longestDrift < 0 || r.longestDrift > MAX_CELLS
+            || !Number.isFinite(r.biggestJump) || r.biggestJump < 0 || r.biggestJump > MAX_CELLS) continue
+          streets.set(street, { street, bestCombo: r.bestCombo, longestDrift: r.longestDrift, biggestJump: r.biggestJump })
+        }
+      } catch { /* Damaged JSON is an empty local history. */ }
+    }
   }
-  const persist = () => prefs.setItem(KEY, JSON.stringify({ records: [...streets.values()], ghost }))
+  refresh()
+  function persist() {
+    const raw = JSON.stringify({ records: [...streets.values()], ghost })
+    prefs.setItem(KEY, raw)
+    loaded = raw
+  }
 
   function remember(to: Map<string, StreetRecord>, record: StreetRecord) {
     to.delete(record.street)
@@ -141,6 +157,7 @@ export function createStreetRecords(
       const street = lastAward
       lastAward = ''
       if (score > 0) {
+        refresh()
         if (street) remember(pending, {
           street, bestCombo: score, longestDrift: pending.get(street)?.longestDrift ?? 0,
           biggestJump: pending.get(street)?.biggestJump ?? 0,
@@ -184,7 +201,16 @@ export function createStreetRecords(
       engine = core
       core?.setStreetStunts(sink)
     },
-    start() { cancel(); running = true },
+    start() { cancel(); refresh(); running = true },
+    dismount() {
+      // The global stunt HUD still has to bank a clean ordinary dismount.
+      // Only the location-specific prizes require a timed bank.
+      if (running) return cancel()
+      pending.clear()
+      lastAward = ''
+      nextStreet = null
+      px = NaN
+    },
     update(dt, x, y, z, heading, street) {
       if (dt === 0) return // paused
       if (!(dt > 0 && dt <= 0.1) || !withinMap(x) || !withinMap(y) || !withinMap(z) || !Number.isFinite(heading)
@@ -210,6 +236,7 @@ export function createStreetRecords(
     finish() {
       if (!running) return
       running = false
+      refresh()
       seconds = Math.round(seconds * 1000) / 1000
       if (seconds <= LIMIT && (!ghost || seconds < ghost.seconds)) {
         if (path.length < (Math.ceil(seconds * HZ) + 1) * 3) sample(px, pz, yaw)
@@ -220,12 +247,12 @@ export function createStreetRecords(
       engine?.resetSession()
     },
     cancel,
-    forgetRun() { cancel(); ghost = null; persist() },
+    forgetRun() { cancel(); refresh(); ghost = null; persist() },
     get running() { return running },
     get seconds() { return seconds },
-    get bestSeconds() { return ghost?.seconds ?? 0 },
+    get bestSeconds() { refresh(); return ghost?.seconds ?? 0 },
     get bestCombo() { return bestCombo },
-    get records() { return [...streets.values()].reverse() },
+    get records() { refresh(); return [...streets.values()].reverse() },
     mapLayer(ctx, map) {
       // Accumulated frame fractions can undershoot the recorded millisecond by a few ulps.
       if (!running || !ghost || seconds === 0 || seconds + 1e-9 >= ghost.seconds) return

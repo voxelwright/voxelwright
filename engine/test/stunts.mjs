@@ -148,6 +148,7 @@ console.log('street records and personal ghost')
     'street lookup snaps world cells to a named road only within 18 m, with no label fallback')
 
   const banks = []
+  const stale = createStreetRecords(undefined, prefs)
   const book = createStreetRecords((r, score) => banks.push({ ...r, score }), prefs)
   const core = createStuntEngine({ storage: null })
   book.attach(core)
@@ -210,6 +211,12 @@ console.log('street records and personal ghost')
   frame(60)
   check(!book.bestCombo && store.get(key) === kept && banks.length === 2, 'a parked near-miss event cannot mint a street prize')
   book.cancel()
+  drift(30)
+  frame(5)
+  book.dismount()
+  core.stepIdle(0.05, true)
+  check(core.state.phase === 'banked' && core.state.lastBanked > 0 && store.get(key) === kept && banks.length === 2,
+    'free-roam dismount keeps the global bank but drops pending street prizes')
   for (let i = 0; i < 140; i++) {
     street = (i + 1) + 'th Ave'
     drift(10)
@@ -242,7 +249,17 @@ console.log('street records and personal ghost')
   book.finish()
   book.finish()
   check(!book.running && book.seconds === 3.05 && book.bestSeconds === 3.05 && !draw(book).count, 'one successful finish keeps precise play time and stops capture')
+  let sink
+  stale.attach({ setStreetStunts(s) { sink = s }, resetSession() { sink?.settle(0) } })
+  sink.award('Lombard Street', 'drift', 32)
+  sink.settle(250)
+  stale.start()
+  drive(stale, 50)
+  stale.finish()
   const run = createStreetRecords(undefined, prefs)
+  check(run.bestSeconds === 3.05 && run.records.some(r => r.street === '140th Ave') &&
+    run.records.some(r => r.street === 'Lombard St' && r.longestDrift === 32),
+    'a bank and slower finish in a stale tab retain other streets and the faster ghost')
   run.start()
   drive(run, 3)
   const a = draw(run), b = draw(run, true)

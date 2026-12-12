@@ -879,6 +879,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     falling, jumped, features, getStreetLife: () => streetKept?.streetLife ?? null,
     getCachedPlaces: () => mapNav.cachedPlaces, ensurePlacesPayload: mapNav.ensurePlacesPayload, prebakeLook,
     onStorefrontPlacement: (fit) => streetKept?.neighborhood?.entranceFitted(fit),
+    remembering: localUi.remembering,
     carSummon: localUi.carSummon, garageChoice: localUi.garageChoice, summonCarNow: localUi.summonCarNow,
     carKinds: streetKept.carKinds, carKindOf: localUi.carKindOf, remadeOf: localUi.remadeOf, carWheels,
     stageWorkbench, folk, observeNpcFolk, lively, garagesWanted, deliveryAsked, introAsked, finishLoading: pipelines.finishLoading, laid, jumpEye,

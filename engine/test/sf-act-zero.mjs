@@ -1,5 +1,5 @@
 // Act 0 on the real streets. Run on a fast SF build with --dist <directory>.
-// Only the test supplies steering. No mission state or event is set by the test.
+// The test supplies steering. The retry case also cancels a pending garage route.
 import { strict as assert } from 'node:assert'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -75,6 +75,17 @@ try {
   await shot('behind')
   await page.keyboard.up('x')
   if (has('retry')) {
+    // Cancel in the same turn that requests the map. Even if it loads
+    // during recovery, a cancelled route must never appear on the GPS.
+    await page.evaluate(() => {
+      const g = engine.garages
+      g.deliver(engine.alive.riding)
+      g.onTick(0, { seconds: 0 })
+      g.cancelDelivery()
+    })
+    await wait(() => engine.map?.data, 15_000)
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    assert.equal(await page.evaluate(() => engine.map.destination), null, 'no late Bay 2 destination')
     await page.evaluate(() => engine.alive.mount(null))
     await wait(() => engine.intro.events.some(e => e.kind === 'wreck'))
     await shot('retry')
@@ -252,6 +263,9 @@ try {
     assert.ok(bay.events.includes('delivered') && !bay.held.includes('intro'))
     assert.equal(bay.goal, 'done')
     assert.equal(bay.stars, 0)
+    const parked = await page.evaluate(() => engine.save.get('car'))
+    assert.equal(parked?.car.model, TORO.model)
+    assert.ok(parked.pose.x > 512890, 'the completed save includes the car inside the door')
     assert.ok(bay.at[0] > 51289, 'the Toro must cross the threshold')
     await page.waitForTimeout(1100)
     await shot('delivered')

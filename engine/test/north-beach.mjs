@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine } from '../page/north-beach.ts'
-import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, RAMP, START } from '../page/north-beach-course.ts'
+import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../page/north-beach-course.ts'
 import { runTime } from '../page/north-beach-ui.ts'
 import { save } from '../page/save.ts'
 
@@ -100,7 +100,7 @@ test('only a real breach opens boards, persists its location, and leaves both st
 })
 
 function fixture() {
-  const car = { alive: true }
+  const car = { alive: true, state: { horizontalSpeed: 0 } }
   let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
   let release, paused = false, blocked = '', active = true, broadcasts = 0, onAir = false
   const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => null })
@@ -158,20 +158,35 @@ test('cargo damage shares the tap target and later lines can still be read', asy
   f.run.destroy()
 })
 
-test('the jump counts as a marked stunt course only inside the timed square and on the trial car', async () => {
-  const f = fixture()
-  f.place(acrossSquare(65))
-  assert.ok(!f.run.onCourse)
-  f.place(START)
-  assert.ok(await f.run.start())
-  for (const [x, z, expected] of [[-10, 0, false], [35, 0, true], [91, 11, true], [90, -18, false], [205, 0, false]]) {
-    f.place(acrossSquare(x, z))
-    assert.equal(f.run.onCourse, expected)
+test('a stale controller keeps adopted fence gaps, deliveries and independent unlocks', () => {
+  const key = 'vw.north-beach.v1', previous = save.prefs.getItem(key)
+  save.prefs.removeItem(key)
+  const a = fixture(), b = fixture(), valet = a.run.history
+  try {
+    save.prefs.setItem(key, JSON.stringify({ ...blank(), gap: 5, deliveries: 1, clean: 1, last: 'perfect', rep: 3 }))
+    b.bank(JUMP, 'air', 12, 180)
+    a.bank('Union St', 'drift', 17, 110)
+    assert.deepEqual([valet.clean, valet.jump, valet.drift, valet.bronze, valet.gap, valet.rep], [1, true, true, true, 5, 7])
+    b.run.reset(true)
+    assert.deepEqual([a.run.history.clean, valet.jump, valet.drift, valet.bronze, valet.gap, valet.rep], [0, true, true, true, 5, 4])
+  } finally {
+    a.run.destroy()
+    b.run.destroy()
+    if (previous) save.prefs.setItem(key, previous)
+    else save.prefs.removeItem(key)
   }
-  f.place(acrossSquare(70))
-  f.alive.riding = {}
-  assert.ok(!f.run.onCourse)
-  f.run.destroy()
+})
+
+test('the optimistic render position cannot count as a settled pickup', () => {
+  const at = [30, 24, 70], old = {}
+  const settled = pickupSettled(old, 30, 16, 70)
+  for (let i = 0; i < 50; i++) assert.equal(settled(old, at), false)
+  const inFlight = {}
+  for (let i = 0; i < 50; i++) assert.equal(settled(inFlight, at), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
+  assert.equal(settled({}, [30, -2, 70]), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
+  assert.equal(settled({}, at), true)
 })
 
 test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {
@@ -232,9 +247,11 @@ test('only a clean bank earns wheels and one bulletin, a record needs a real sto
   assert.equal(f.state.broadcasts, 1)
   assert.ok(f.run.history.bronze)
   assert.equal(f.run.history.rep, 2)
-  f.alive.telemetry.kmh = 24
+  f.alive.riding.state.horizontalSpeed = 100
+  f.alive.telemetry.kmh = 0 // sideways slide at 36 km/h
   for (let i = 0; i <= 100; i++) f.tick(i / 100)
   assert.ok(!f.run.atDoor() && !f.state.deliveries && !f.run.records.bestSeconds)
+  f.alive.riding.state.horizontalSpeed = 11
   f.alive.telemetry.kmh = 4
   for (let i = 0; i < 6; i++) f.tick(1)
   assert.equal(f.state.deliveries, 1)

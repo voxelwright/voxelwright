@@ -203,11 +203,13 @@ export function createGarageApp(choice: CarChoice, summon: () => Promise<unknown
       ownRadio.onchange = () => { ctx?.sfx('tap'); wearOwn(); updateVehicle() }
       model.onchange = () => { ctx?.sfx('tap'); choice.model = model.value as CarChoice['model']; wearOwn(); updateVehicle() }
       /** What was bought since the app was last looked at: the list marks it, and the car picked puts its paint on. */
-      let known = '', knownRep = -1
+      let known = '', knownRep = -1, knownGlass = false, knownBronze = false
       const showOwned = () => {
         const cars = owned(), now = JSON.stringify(cars)
-        if (now === known && knownRep === (prizes?.rep ?? 0)) return
+        if (now === known && knownRep === (prizes?.rep ?? 0) && knownGlass === !!prizes?.clean && knownBronze === !!prizes?.bronze) return
         knownRep = prizes?.rep ?? 0
+        knownGlass = !!prizes?.clean
+        knownBronze = !!prizes?.bronze
         const before = known ? (JSON.parse(known) as OwnedCarRecord[]) : []
         known = now
         collection.replaceChildren()

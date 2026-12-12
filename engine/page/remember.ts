@@ -62,7 +62,11 @@ export function remember<T>(o: RememberOptions<T>): Remember {
 
   return {
     get held() { return [...holds] },
-    hold(reason, on) { if (on) holds.add(reason); else holds.delete(reason) },
+    hold(reason, on) {
+      if (on) holds.add(reason)
+      // A checkpoint may flush immediately after releasing the last hold.
+      else if (holds.delete(reason) && !holds.size) next = 0
+    },
     visit() {
       const t = now(), v = o.save.get('visit')
       o.save.set('visit', v ? { first: v.first, last: t, count: v.count + (t - v.last > VISIT_GAP ? 1 : 0) } : { first: t, last: t, count: 1 })

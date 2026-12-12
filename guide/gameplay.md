@@ -562,10 +562,10 @@ Press **Up Arrow** (or **P** in solo play, or tap the Phone key, a slim voxel ke
 
 ### North Beach pizza run
 
-In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
+In solo free roam, open **Phone → DoorSmash → North Beach** and choose **Start at Grant Ave**. Finish any other orders first. Your run starts once the car has settled at pickup and DoorSmash has accepted the order. If pickup fails or you cancel while the car is being positioned, you keep your previous car and parking spot. June is waiting for a pizza and soup on Columbus Avenue. You can reopen DoorSmash to **Seal the soup** before heading down Union Street.
 
-- Follow GPS around Washington Square to keep the order intact, or follow the dashed line through the striped fence and over the ramp. The boards you knock out stay gone on a return visit. A hard landing can still shake the food. The chase camera eases back in the air unless reduced motion is on.
-- Stop within 10 m of June. Her review depends on what actually made it there. A delivery pays $65 plus any tip. Together with a fresh wallet, that covers **Fit shocks** for $140 on the delivery vehicle. A hot, intact order earns **Sea Glass** pearl in Valet.
+- Follow GPS around Washington Square to keep the order intact, or follow the dashed line through the striped fence and over the ramp. The boards you knock out stay gone on a return visit. A hard landing can still shake the food. Police still respond to incidents along both routes. The chase camera eases back in the air unless reduced motion is on.
+- Stop within 10 m of June. Her review depends on what actually made it there. A delivery pays $65 plus any tip. Together with a fresh wallet, that covers **Fit shocks** for $140 on the delivery vehicle. Choose **Upgrades** on the receipt to open **Gear**. A hot, intact order earns **Sea Glass** pearl in Valet.
 - Choose **Run again** to race the gold marker on the minimap. It retraces your quickest completed run. Leaving the car, wrecking, rewinding or cancelling drops the order without payment and keeps your previous best.
 - Land a 6 m jump at the square or drift 8 m on Union Street and bank the combo to earn bronze wheels. You can do this between orders too. DoorSmash keeps your local reputation and named-street bests. Valet shows your collection. With the radio on, listen for reports about what you did.
 
@@ -605,9 +605,9 @@ Quick Race suspends health damage. A hospital or police-station recovery already
 A new solo game cuts from black to the westbound upper deck at dawn. You have control at 95 mph in a pearl-orange Toro Furia. Two police cars are behind you. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
 
 1. Steer around the striped barricade or knock it apart. Take the right fork for Downtown and follow the ramp to Fremont Street.
-2. Hold boost on the straight as a third cruiser pulls out. On a keyboard, drive with **W**, steer with **A** and **D**, and boost with **Shift**.
+2. Hold boost on the straight as a third cruiser pulls out. On a keyboard, drive with **W**, steer with **A** and **D**, and boost with **Shift**. On a gamepad, steer with the left stick, accelerate with **RT**, brake with **LT** and boost with **B** or **○**.
 3. Get out of the red cones on the minimap. A corner that puts a building between you and the nearest cruiser works too. When Dispatch loses you, stay out of view for eight seconds. If the cruisers see you again, the radio call cuts off and the countdown starts over.
-4. When Mack calls the all-clear, follow the route to South Van Ness. Turn into **Bay 2** under the partly raised shutter in the same car. Driving inside finishes Act 0 and hands the car to the garage.
+4. When Mack calls the all-clear, follow the route to South Van Ness. Turn into **Bay 2** under the partly raised shutter in the same car. Other garages wait until you finish the handoff. Driving inside saves the Toro at Bay 2 and completes Act 0.
 
 If you wreck, leave the Toro or get boxed in, the chase restarts on the bridge. **Skip** takes you to free roam. Your saved place and car are protected during the chase. A return visit after completion or Skip goes straight to regular play. **Settings → Saved game → Play the intro** replays the run. Radio and phone lines are captioned. Spoken lines use a local English voice when available and sound is enabled.
 

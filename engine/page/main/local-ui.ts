@@ -50,6 +50,7 @@ import type { Grass } from '../grass.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import { highwayTest } from '../intro/opening.ts'
 import type { Link } from '../link.ts'
 import type { Living, Making, Thing } from '../living.ts'
 import type { LookThemeId } from '../looks.ts'
@@ -1289,7 +1290,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
-  if (introAsked) remembering.hold('intro', true)
+  if (introAsked && !highwayTest(query)) remembering.hold('intro', true)
   if (globalThis.VW_LANDING) remembering.hold('landing', true)
   else remembering.visit()
   watchers.add(() => {

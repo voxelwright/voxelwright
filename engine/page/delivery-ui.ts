@@ -1346,17 +1346,20 @@ export function createDoorSmashApp(ctrl: DeliveryController): PhoneApp {
       let tickAcc = 0
       return {
         onShow() {
-          if (ctrl.northBeach?.active || ctrl.northBeach?.result) { tab = 'orders'; scrollEl.scrollTop = 0 }
+          if (ctrl.northBeach?.active || ctrl.northBeach?.result) {
+            tab = ctrl.northBeach.gearRequested ? 'upgrades' : 'orders'
+            scrollEl.scrollTop = 0
+          }
           render()
         },
         onTick(dt) {
           const nb = ctrl.northBeach
           if (nb && !nb.active && tab === 'orders' && !ctrl.onShift && !ctrl.activeOrders.length && lastBlock !== nb.blocked()) render()
-          if (tab === 'orders' && ctrl.onShift) {
+          if (tab === 'orders' && (ctrl.onShift || ctrl.activeOrders.length)) {
             tickAcc += dt
             if (tickAcc >= 1) {
               tickAcc = 0
-              const el = scrollEl.querySelector<HTMLElement>('.ds-shift-meta')
+              const el = ctrl.onShift && scrollEl.querySelector<HTMLElement>('.ds-shift-meta')
               if (el) {
                 const sh = ctrl.shift
                 const elapsedS = shiftElapsedSeconds()

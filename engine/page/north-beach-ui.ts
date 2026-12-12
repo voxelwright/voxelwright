@@ -53,7 +53,7 @@ export const squareMap = (ctx: CanvasRenderingContext2D, map: Parameters<StreetR
   ctx.restore()
 }
 
-export function runBanner(hud: Hud, view: () => void, start: () => void, stop: () => void) {
+export function runBanner(hud: Hud, view: () => void, start: () => void, stop: () => void, gear: () => void) {
   const panel = hud.panel('north-beach')
   panel.dataset.hudClear = ''
   panel.dataset.slot = EVENT_BANNER_SLOT
@@ -140,7 +140,7 @@ export function runBanner(hud: Hud, view: () => void, start: () => void, stop: (
         '+$' + result.paid.toFixed(2) + '  ·  +' + result.rep + ' rep', 16)
       caption('June  ·  ' + result.review + (result.reward ? '  ' + result.reward : ''), 16)
       button(first, 'Run again', start)
-      button(second, 'Upgrades', view)
+      button(second, 'Upgrades', gear)
     },
     tick(dt: number) {
       if (lineTime > 0 && (lineTime -= dt) <= 0) { lineTime = 0; sub.hidden = true }

@@ -451,6 +451,8 @@ export interface ServiceNeeds<T> {
   riding(): T | null
   /** Where a car is (cells), the way its nose points, and how fast it goes (metres a second); null once it is gone. */
   where(car: T): { at: readonly number[]; front: readonly number[]; speed: number } | null
+  /** Only this car, at the delivery bay, may begin work during a bound delivery. */
+  deliveryCar?(): T | null
   /** The bays there are now. */
   bays(): readonly Bay[]
   /** Holds the car still (or lets it go). */
@@ -538,7 +540,8 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         const w = n.where(r)
         if (!w || w.speed > 3) return
         const b = n.bays().find((b) => inBay(b, w.at))
-        if (!b) return
+        const target = n.deliveryCar?.()
+        if (!b || (target && (target !== r || b.site.id !== DELIVERY_GARAGE))) return
         bay = b; car = r; mended = false; fresh = false; busy = false; out = false
         wore = picked = n.paint(r)
         n.hold(true)

@@ -70,7 +70,8 @@ export interface GaragesInit {
   /** A small, quick puff of paint in the spray gun's jet, thrown `toward` (cells a second). */
   jet(at: readonly number[], toward: readonly number[], colour: readonly [number, number, number]): void
   /** The map: a route to a place (false while the map is not in), its clearing, and opening it. */
-  route(xM: number, zM: number, name: string): Promise<boolean>
+  ensureMap(): Promise<boolean>
+  route(xM: number, zM: number, name: string): boolean
   unroute(): void
   openMap(): void
 }
@@ -132,7 +133,7 @@ let delivery: 'none' | 'going' | 'done' = 'none'
 let deliveredNow = false
 let toro: Thing | null = null
 /** Whether the delivery's route is on the map, and when it was last asked for (seconds). */
-let routed = false, routeAsked = -Infinity
+let routed = false, routeAsked = -Infinity, deliveryId = 0
 /** The eye's way into the bay and out: where it was when it began, and since when (seconds). */
 let eyeFrom: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeLast: { at: number[]; yaw: number; pitch: number } | null = null
@@ -302,6 +303,7 @@ export const garagesFeature: GaragesFeature = {
       riding: () => o.riding(),
       where: (car) => { const w = o.where(car); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },
       bays: () => bays,
+      deliveryCar: () => delivery === 'going' ? toro : null,
       hold: (on) => o.hold(on),
       repair: (car) => o.repair(car),
       remake: (car, bay, paint, out) => {
@@ -319,6 +321,7 @@ export const garagesFeature: GaragesFeature = {
   deliver(car) {
     const o = init, s = site(DELIVERY_GARAGE)
     if (!o || !s || delivery === 'going') return
+    deliveryId++
     delivery = 'going'
     toro = car ?? null
     if (toro) cut.delete(DELIVERY_GARAGE)
@@ -362,7 +365,13 @@ export const garagesFeature: GaragesFeature = {
     if (delivery === 'going' && !routed && frame.seconds - routeAsked > 3) {
       routeAsked = frame.seconds
       const s = site(DELIVERY_GARAGE)
-      if (s) void o.route(s.x, s.z, toro ? 'Mack’s Bay 2' : s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
+      const id = deliveryId
+      if (s) void o.ensureMap().then(ok => {
+        // A later delivery may already be underway when the old map loads.
+        if (ok && id === deliveryId && delivery === 'going' && !routed) {
+          routed = o.route(s.x, s.z, toro ? 'Mack’s Bay 2' : s.name)
+        }
+      })
     }
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at, frame.seconds)

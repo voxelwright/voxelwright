@@ -11,9 +11,25 @@ export const TURN = { x: 52015, z: 66161 }
 const dx = -167, dz = -79, len = Math.hypot(dx, dz)
 const ax = dx / len, az = dz / len
 const M = 10
+// The mover issues one new LIVE object per physics report. A render frame
+// alone can repeat the optimistic position from Living.place indefinitely.
+export function pickupSettled(before: object | undefined, x: number, y: number, z: number) {
+  let prior = before, settled = 0, received = false
+  return (report: object | undefined, at: readonly number[] | undefined) => {
+    if (!report || report === prior) return false
+    prior = report
+    // One response can already be in flight before placement is posted.
+    if (!received) { received = true; return false }
+    if (!at || at[1] <= 0 || Math.hypot(at[0] - x, at[2] - z) >= 50 || Math.abs(at[1] - y) > 18) settled = 0
+    else settled++
+    return settled >= 5
+  }
+}
+
 export const FENCE = 31
 export const RAMP = 62
-const RUN = 12, RISE = 12, HALF = 38
+const RUN = 12 // length in metres
+const RISE = 12, HALF = 38 // rise and half-width in 10 cm cells
 export function acrossSquare(along: number, right = 0) {
   return { x: TURN.x + ax * along - az * right, z: TURN.z + az * along + ax * right }
 }

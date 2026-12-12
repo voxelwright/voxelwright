@@ -5,6 +5,7 @@ import { startOpening, afterOpening } from '../page/intro/opening.ts'
 import { BARRIER_M, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, TORO, bridgeBarricade, downtownRoute, seesCar } from '../page/intro/act-zero.ts'
 import { M } from '../page/intro/chase.ts'
 import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../page/hero-livery.ts'
+import { drivingPrompt } from '../page/intro/run-ui.ts'
 import { createScanner, localSpeech } from '../page/intro/radio.ts'
 
 test('solo start, interrupted game, return, opt-out and explicit replay', () => {
@@ -83,7 +84,15 @@ test('the bridge cannot auto-clear, boost reacts once and regaining sight resets
   assert.equal(run.scene, 'hide')
   step(5, { seen: false })
   assert.equal(run.scene, 'garage')
-  assert.deepEqual(cues, ['call', 'boost', 'hide', 'hot', 'lost', 'clear'])
+  assert.deepEqual(cues, ['call', 'boost', 'hide', 'hot', 'lost', 'lost', 'clear'])
+})
+
+test('mounted pad prompts use the throttle trigger and face button for boost', () => {
+  const { run, step } = play()
+  assert.match(drivingPrompt(run, OPENING_M, 800, 'pad')[0], /RT/)
+  step(1, { downtown: true })
+  assert.equal(drivingPrompt(run, 0, 0, 'pad')[0], 'Hold B / ○')
+  assert.equal(drivingPrompt(run, 0, 0, 'touch')[0], 'Hold Boost')
 })
 
 test('no boost charge cannot strand a driver and a pause cannot advance capture', () => {

@@ -18,7 +18,8 @@ export const FINISH_RADIUS = 10
 
 export interface NorthBeachWorld {
   engine: StuntEngine
-  prepare(live: () => boolean): Promise<{ car: Thing; shop: StorePlaceMeta } | null>
+  /** Prepare a reversible placement. Only an accepted order keeps the new vehicle. */
+  prepare(live: () => boolean, signal: AbortSignal): Promise<{ car: Thing; shop: StorePlaceMeta; accept?(): void } | null>
   busy(continuing?: boolean): string
   ready(x: number, z: number): boolean
   lay(edit: Edit): number
@@ -123,13 +124,34 @@ export function atCustomer(x: number, z: number, kmh: number) {
 
 export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorld, orders: Orders) {
   const history = localHistory()
+  let loaded = save.prefs.getItem(KEY)
+  // Retain the live object shared with Valet. Rebase each edit on the last
+  // value adopted by Save, including a reset in another tab.
+  function refresh() {
+    const raw = save.prefs.getItem(KEY)
+    if (raw !== loaded) {
+      Object.assign(history, localHistory())
+      loaded = raw
+    }
+    return history
+  }
+  function write() {
+    loaded = JSON.stringify(history)
+    save.prefs.setItem(KEY, loaded)
+  }
   const radio = localSpeech(world.radioVolume)
-  const write = () => save.prefs.setItem(KEY, JSON.stringify(history))
   let result: RunResult | null = null, atCurb = 0
   let trip: { car: Thing; order: DeliveryOrder; cut: boolean } | null = null
+  let pickup: AbortController | null = null
   let pending = false, generation = 0, waiting = 0, near = false, wasDriving = false
   let radioWait = 0, previousStreet = '', invited = false, drove = 0, cooldown = 0
-  const banner = runBanner(o.hud, () => o.phone.openPhone('doorsmash'), () => { void start() }, () => stop())
+  let gearRequested = false
+  const showOrders = () => o.phone.openPhone('doorsmash')
+  const banner = runBanner(o.hud, showOrders, () => { void start() }, () => stop(), () => {
+    // Phone opens and calls the app's onShow synchronously.
+    gearRequested = true
+    try { showOrders() } finally { gearRequested = false }
+  })
   function report(words: string, place = 'North Beach') {
     if (radioWait > 0 || world.radioVolume() <= 0) return
     radioWait = 12
@@ -138,8 +160,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     banner.line(station, words)
   }
   const square = createSquare({ land: o.land, ready: world.ready, lay: world.lay, retained: world.retained }, () => history.gap, gap => {
-    const first = !history.opened
-    history.gap = gap
+    const first = !refresh().opened
+    history.gap |= gap
     history.opened = true
     write()
     if (!first) return
@@ -148,6 +170,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     orders.changed()
   })
   const records = createStreetRecords((record, score, bank) => {
+    refresh()
     const air = bank.some(r => r.street === JUMP && r.biggestJump >= 6)
     const slide = bank.some(r => r.street === DRIFT && r.longestDrift >= 8)
     const earned = (air && !history.jump) || (slide && !history.drift)
@@ -180,19 +203,22 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     pending = true
     result = null
     atCurb = 0
+    const attempt = pickup = new AbortController()
     const token = ++generation, live = () => token === generation && pending && orders.available() && !world.busy()
     orders.changed()
     o.phone.closePhone()
     banner.loading()
     try {
-      const ready = await world.prepare(live)
+      const ready = await world.prepare(live, attempt.signal)
       if (!ready || !live() || ready.car !== o.alive.riding) return false
       const p = o.player()
       const at = o.alive.where(ready.car)?.at
       if (!at || !(at[1] > 0) || Math.hypot(p.x - START.x, p.z - START.z) > 7) return false
       square.prepare()
-      const order = orders.pickup(ready.shop, greeting(history.last))
+      const order = orders.pickup(ready.shop, greeting(refresh().last))
       if (!order) return false
+      ready.accept?.()
+      pickup = null
       trip = { car: ready.car, order, cut: false }
       waiting = 0
       records.start()
@@ -201,6 +227,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       console.warn('North Beach pickup failed', error)
       return false
     } finally {
+      if (pickup === attempt) { pickup = null; attempt.abort() }
       if (generation === token) {
         pending = false
         if (!trip) { banner.clear(); o.hud.notice('Couldn’t reach North Beach. Try the run again.', 3500) }
@@ -212,6 +239,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   function stop(cancelOrder = true) {
     generation++
     pending = false
+    pickup?.abort()
+    pickup = null
     const id = trip?.order.id
     trip = null
     records.cancel()
@@ -224,7 +253,8 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   function atDoor() {
     if (!trip || !records.running || trip.car !== o.alive.riding || !trip.car.alive || trip.car.state?.wrecked) return false
     const p = o.player()
-    return atCustomer(p.x, p.z, o.alive.telemetry?.kmh ?? Infinity) && records.seconds > 4 && records.seconds <= LIMIT
+    const kmh = (trip.car.state?.horizontalSpeed ?? Infinity) * 0.36 // cells/s to km/h, including a sideways slide
+    return atCustomer(p.x, p.z, kmh) && records.seconds > 4 && records.seconds <= LIMIT
   }
 
   function finish(outcome: Dinner, receipt: DeliveryReceipt) {
@@ -232,7 +262,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     const { cut } = trip, old = records.bestSeconds
     records.finish()
     const combo = records.bestCombo
-    const feedback = dinner(history, outcome, combo, cut)
+    const feedback = dinner(refresh(), outcome, combo, cut)
     result = { seconds: records.seconds, best: records.bestSeconds > 0 && (!old || records.bestSeconds < old), combo, cut, paid: receipt.totalPay, ...feedback }
     receipt.review = feedback.review
     receipt.flags.push('North Beach · +' + feedback.rep + ' rep')
@@ -251,7 +281,10 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     if (pending) { if (interrupted) stop(); return }
     if (trip && (!driving || trip.car !== car || world.busy(true))) { stop(); return }
     if (!driving) {
-      if (wasDriving) records.cancel()
+      if (wasDriving) {
+        if (!interrupted && !car) records.dismount()
+        else records.cancel()
+      }
       wasDriving = false
       return
     }
@@ -264,6 +297,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   }
 
   function frame(dt: number) {
+    refresh()
     atCurb -= dt
     radioWait -= dt
     cooldown -= dt
@@ -302,22 +336,17 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
   }
 
   return {
-    history, records, start, stop, finish, beforeStunts, frame, atDoor, blocked,
+    get history() { return refresh() },
+    records, start, stop, finish, beforeStunts, frame, atDoor, blocked,
     get pending() { return pending },
-    mechanic: (shocks: number) => mechanicLine(history, shocks),
+    get gearRequested() { return gearRequested },
+    mechanic: (shocks: number) => mechanicLine(refresh(), shocks),
     get atCurb() { return atCurb > 0 && !!result },
     get bySquare() { return near && !trip && !pending && !world.busy() },
     impact: banner.impact,
     get result() { return result },
     get orderId() { return trip?.order.id },
     get active() { return pending || !!trip },
-    // This is a marked stunt run only across the square. The streets on
-    // either side of the jump remain ordinary open-world driving.
-    get onCourse() {
-      if (!trip || !records.running || o.alive.riding !== trip.car) return false
-      const p = o.player(), pos = inSquare(p.x, p.z)
-      return pos.along >= 0 && pos.along < 196 && Math.abs(pos.right) <= 12
-    },
     get tip() { return trip ? Math.min(720, records.bestCombo) : 0 },
     reset(progress = false) {
       result = null
@@ -327,6 +356,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
       square.reset()
       if (progress) {
         // Delivery reset leaves independent road feats and world edits alone.
+        refresh()
         history.deliveries = history.clean = 0
         history.last = null
         history.rep = 2 * (Number(history.jump) + Number(history.drift))

@@ -263,6 +263,23 @@ if (bay) {
   const run = async (w, secs, dt = 0.05) => { for (let t = 0; t < secs; t += dt) { w.tick(dt); await null } }
 
   {
+    const p = page()
+    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    const other = { ...bay, site: { ...bay.site, id: 'other' } }
+    const target = { ...bay, site: { ...bay.site, id: DELIVERY_GARAGE } }
+    let open = other
+    const w = service({ ...p.n, deliveryCar: () => p.car, bays: () => [open] })
+    await run(w, ARRIVE_S + REPAIR_S + 1)
+    check(w.phase === 'idle' && !p.held && p.repaired === 0, 'another garage cannot service or remake the delivery car')
+    open = target
+    p.riding = { ...p.car }
+    await run(w, 0.2)
+    check(w.phase === 'idle', 'a different car cannot start the targeted service')
+    p.riding = p.car
+    await run(w, 0.1)
+    check(w.phase === 'arriving' && p.held, 'the original car is admitted at the designated door')
+  }
+  {
     const p = page(), w = service(p.n)
     await run(w, 0.5)
     check(w.phase === 'idle', 'nothing happens while the car is out in the street')
