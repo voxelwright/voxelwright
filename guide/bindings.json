@@ -775,6 +775,8 @@
     "scripts/race-pilot.mjs": "file",
     "engine/page/worker.ts": "types:Ask,Answer",
     "engine/page/interior-modules.ts": "file",
+    "engine/page/shop-props.ts": "file",
+    "engine/test/shop-props.mjs": "file",
     "engine/page/main/local-ui.ts": "lines:replayEdits|pendingDisplayHits|mover[.]postMessage.*forget|bumpMoverAge",
     "engine/page/main/stage-boot.ts": "lines:alive[.]forget|mover[.]postMessage.*forget|clearStage|world[.]swap",
     "engine/page/world.ts": "lines:supportHits|displayLive|editsFromSnapshot|walkInCutSurvives|solidCells|lastCut|newer[.]|remaining = this[.]options[.]merge|uploadBytes|editBytes|onRetireWalkIns|walkInGroup|reserved[.]|remaining = this[.]maxEditsBytes|^if [(]e[.]words[.]byteLength <= remaining|^remaining -= e[.]words|covers[?]|covers[.]push|^const wide = radius|^const (side|below) = wide|y [+] 176|ownershipMasks|rowMask|pendingDisplayHits|uncoveredDisplayCut|^if [(]b\\[0\\] < x1|recoverWalkIn|^return b\\[0\\] < x1|recovered[.]words|e[.]transient|surfaceReach|columnEdits|seamRange|pad === 1|lastFineSeq|if \\(follow|holdsFiner|history \\?|if \\((below|above)\\)|y0 - 2 [*] pad|this[.]touch\\(edit, false, at\\)|heights.*pad|^const MISSING|^class Pool|^class Level|label: '(trees|boxes)'|^private hire\\(|maxWorkerWasmBytes|coreReverted|corePending|previousCore|writeBuffer\\(this.topBuffer|sameCore|this[.]coreModule|other[.]coreModule|invalidateCoreSectors|level[.]previousCore|old[.]includes|state >= READY|^if .level[.]state.*READY|^trade[(]|world[.]moved|rejectedCore|bootCore|workerBuild|sectorBuild|peer[.]lose|coreFails|dropPendingTakes|this[.]hire|this[.]rehires|firstCoreAsk|staleCore|msg[.]failed|holdColumn|lose[(][)]",

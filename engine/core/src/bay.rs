@@ -16855,6 +16855,12 @@ mod tests {
         let width = |y| (284..316).filter(|&x| steel(x, y, 11)).count();
         assert!(width(202) >= 28 && width(212) >= 28, "missing landing or handrail");
         assert!((4..14).contains(&width(207)), "rail should have posts with air between");
+        // Looking up from the pavement, daylight must pass through every
+        // section of the grating. A solid slab also passes the front view.
+        for start in (285..315).step_by(5) {
+            let open = (start..start + 5).filter(|&x| (3..=8).all(|d| !steel(x, 202, d))).count();
+            assert!((1..5).contains(&open), "expected bars and air at {start}, found {open} gaps");
+        }
         for dy in [6, 16, 26] {
             let x = 300 + (dy - 16) * 2 / 3;
             assert!((x - 2..=x + 2).any(|u| steel(u, 202 + dy, 7)), "missing stair at {dy}");
@@ -17215,6 +17221,45 @@ mod tests {
         }
         style(false);
         clear();
+    }
+
+    #[test]
+    fn style_c_escape_grating_stays_attached_on_diagonal_walls() {
+        let b = Building {
+            first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
+            storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
+            has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        };
+        let probe = |along: f32, far| Probe {
+            shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
+            looks: 3 | 128 | (196 << 8) | (35 << 24), side: 1, on: [0.0, 0.0],
+        };
+        for degrees in [20_f32, 35., 45., 60., 73.] {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for offset in [0., 0.37, 0.75] {
+                let mut deck = std::collections::HashSet::new();
+                let mut wall = Vec::new();
+                for x in -22..=22 {
+                    for z in -22..=22 {
+                        let dx = x as f32 + offset;
+                        let dz = z as f32 + 0.5;
+                        let far = dz * cos - dx * sin;
+                        let p = probe(54. + dx * cos + dz * sin, far);
+                        if far >= 0. && frontage::fire_escape(&b, &p, 30, 96, 1).is_some() {
+                            deck.insert((x, z));
+                            if far < 1. { wall.push((x, z)); }
+                        }
+                    }
+                }
+                assert!(!wall.is_empty());
+                while let Some((x, z)) = wall.pop() {
+                    if deck.remove(&(x, z)) {
+                        wall.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+                    }
+                }
+                assert!(deck.is_empty(), "{} loose cells at {degrees} degrees, offset {offset}", deck.len());
+            }
+        }
     }
 
     #[test]
