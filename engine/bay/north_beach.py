@@ -10,10 +10,11 @@ import time
 import zipfile
 import zlib
 from collections import Counter
+from copy import copy
 from pathlib import Path
 
 import numpy as np
-from shapely import STRtree, contains_xy, get_parts
+from shapely import STRtree, contains_xy, get_parts, line_merge
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
 
@@ -54,9 +55,18 @@ def edges(vertices):
             first = i + 1
 
 
+def exterior(vertices):
+    for a, b in edges(vertices):
+        yield a, b
+        if a[2] & 4:
+            break
+
+
 def front(vertices):
     """Measure the projected run of a faceted front, without counting the returns twice."""
-    sides = [(a, b, math.dist(a[:2], b[:2])) for a, b in edges(vertices) if a[2] & 2 and a[:2] != b[:2]]
+    sides = [
+        (a, b, math.dist(a[:2], b[:2])) for a, b in exterior(vertices) if a[2] & 2 and a[:2] != b[:2]
+    ]
     if not sides:
         return None
     a, b, length = max(sides, key=lambda s: (bool(s[0][2] >> 24 & 8), s[2]))
@@ -97,7 +107,8 @@ def roof_step(shape, seam, grid, origin):
         return False
     a, b = np.array(seam.coords)[[0, -1]]
     length = math.dist(a, b)
-    if length < 35:
+    # The sampler uses one normal. Never replace a dogleg with a diagonal cut.
+    if length < 35 or seam.length > length + 1e-6:
         return False
     axis = (b - a) / length
     normal = np.array([-axis[1], axis[0]])
@@ -125,7 +136,7 @@ def divide(shape, lots, grid, origin, stats, min_area=None):
     for i, lot in enumerate(lots):
         for other in lots[i + 1 :]:
             common = lot.boundary.intersection(other.boundary).intersection(shape)
-            for seam in get_parts(common):
+            for seam in get_parts(line_merge(common)):
                 if seam.geom_type != "LineString" or seam.length < 35:
                     continue
                 reason = "noRoofStep"
@@ -286,6 +297,57 @@ def paint(houses):
         fixed[i] = colour
 
 
+def prepare(sq, shape, vertices, base, parts, grid, origin, stats, *, simplify):
+    """Fit all children before emitting any. Invalid cuts fall back to the intact parent."""
+
+    def fit(part, piece):
+        roof = section(part, grid, origin)
+        if roof is None:
+            return None, "sparseRoof"
+        frontage = front(piece)
+        grade = base
+        if frontage:
+            a, b, _ = frontage
+            # Median grade on the entrance edge is a proxy for the doorstep.
+            grade = round(float(np.median(street_detail.along([a, b], sq.ground, sq.h)[3])))
+        if roof - grade < 24:
+            return None, "lowRoof"
+        return (part, piece, roof, frontage, grade), None
+
+    if len(parts) > 1:
+        children = []
+        for part in parts:
+            piece = cut_vertices(part, vertices)
+            if not piece or not front(piece):
+                stats["noSeparateFront"] += 1
+                break
+            child, reason = fit(part, piece)
+            if reason:
+                stats["invalidChild"] += 1
+                break
+            children.append(child)
+        else:
+            # Sample each new edge inwards on its own section. Pitched or
+            # sparse returns must not acquire a flat parapet from the median.
+            survey = copy(sq)
+            survey.rows, survey.verts, survey.top = [], [], grid
+            for _, piece, *_ in children:
+                survey.rows.append([len(survey.verts), len(piece)])
+                survey.verts.extend(piece)
+            street_detail.walls(survey, Counter())
+            stats["split"] += 1
+            return children
+
+    piece = sash_edges(vertices) if simplify else vertices
+    parent, reason = fit(shape, piece)
+    if reason:
+        stats[reason] += 1
+        return []
+    if len(piece) < len(vertices):
+        stats["joinedFronts"] += 1
+    return [parent]
+
+
 def refit(sq, src, assessor, photo_rows, protected):
     """Keep a map from each original outline to its replacement rows for every seam copy."""
     stats = Counter()
@@ -321,6 +383,9 @@ def refit(sq, src, assessor, photo_rows, protected):
         rings = list(ring_points(vertices))
         shape = Polygon(rings[0], rings[1:])
         x, z, u, v = shape.bounds
+        # The release may have a reviewed wall or a majority of painted
+        # cells absent from the pilot. Reserve its visible hue for neighbours.
+        fixed = [0, 0, protected[key]] if key in protected else original
         # Don't change landmarks or a house shared with a neighbouring square.
         if (
             not shape.is_valid
@@ -332,59 +397,55 @@ def refit(sq, src, assessor, photo_rows, protected):
             ] += 1
             sq.rows.append([len(sq.verts), *original[1:]])
             sq.verts.extend(vertices)
-            houses.append((shape, original, 0, True))
+            houses.append((shape, fixed, 0, True))
             continue
         matches = sorted(
             ((shape.intersection(lots[i]).area, i) for i in tree.query(shape)), reverse=True
         )
         owners = [i for area, i in matches if area >= 0.15 * shape.area]
         parts = [shape]
+        measured = index in photo_rows or bool(original[3] & WALL_BIT)
         if len(owners) >= 2:
             stats["candidates"] += 1
-            if key in protected:
+            # A colour measured on the unsplit parent cannot be attributed
+            # to either child without a new match to the photograph.
+            if key in protected or measured:
                 stats["paintedEdge"] += 1
             else:
                 parts = divide(shape, [lots[i] for i in owners], grid, origin, stats)
-        pieces = [vertices if key in protected else sash_edges(vertices)]
-        if len(parts) == 1 and len(pieces[0]) < len(vertices):
-            stats["joinedFronts"] += 1
-        if len(parts) > 1:
-            pieces = [cut_vertices(p, vertices) for p in parts]
-            if any(not piece for piece in pieces) or not any(front(piece) for piece in pieces):
-                stats["noSeparateFront"] += 1
-                parts, pieces = [shape], [vertices]
-            else:
-                stats["split"] += 1
+        fits = prepare(
+            sq,
+            shape,
+            vertices,
+            original[5],
+            parts,
+            grid,
+            origin,
+            stats,
+            simplify=bool(owners) and key not in protected,
+        )
+        if not fits:
+            sq.rows.append([len(sq.verts), *original[1:]])
+            sq.verts.extend(vertices)
+            houses.append((shape, fixed, 0, True))
+            continue
+
         changed[key] = []
-        for part, piece in zip(parts, pieces):
+        for part, piece, roof, frontage, base in fits:
             row = [len(sq.verts), len(piece), *original[2:]]
             sq.rows.append(row)
             sq.verts.extend(piece)
             changed[key].append(row)
-            roof = section(part, grid, origin)
-            if roof is None:
-                stats["sparseRoof"] += 1
-                houses.append((part, row, 0, True))
-                continue
             prop = props[max(owners, key=lambda i: part.intersection(lots[i]).area)] if owners else {}
             year, units, stories = assessor.get(prop.get("mapblklot"), (0, 0, 0))
             units = max(units, int(float(prop.get("resunits") or 0)))
             if prop:
                 row[4] = (row[4] & ~(1 << 16)) | int(units > 0) << 16
-            frontage = front(piece)
-            if frontage:
-                a, b, width = frontage
-                # Median grade along the entrance edge, a proxy for the doorstep.
-                grade = street_detail.along([a, b], sq.ground, sq.h)[3]
-                base = round(float(np.median(grade)))
-            else:
+            if not frontage:
                 stats["noFront"] += 1
-                width = min(part.minimum_rotated_rectangle.exterior.length / 4, LOT)
-                base = row[5]
-            if roof - base < 24:
-                stats["lowRoof"] += 1
-                houses.append((part, row, 0, True))
-                continue
+            width = (
+                frontage[2] if frontage else min(part.minimum_rotated_rectangle.exterior.length / 4, LOT)
+            )
             floors, storey, accepted = fit_floors(roof - base, year, stories)
             stats["recordFloors" if accepted else "lidarFloors"] += 1
             row[4] = (row[4] & ~65535) | storey | module_width(width) << 8
@@ -393,8 +454,7 @@ def refit(sq, src, assessor, photo_rows, protected):
             # project. Leave the entrance slot free on a flat residential front.
             if units and frontage:
                 row[4] |= 1 << 24
-            measured = index in photo_rows or bool(row[3] & WALL_BIT)
-            evidence = OBSERVED.get(ids[index], {}) if index < len(ids) and len(parts) == 1 else {}
+            evidence = OBSERVED.get(ids[index], {}) if index < len(ids) and len(fits) == 1 else {}
             if evidence:
                 if "wall" in evidence and not measured:
                     row[2] = row[2] & 255 | evidence["wall"] << 8
@@ -409,22 +469,31 @@ def refit(sq, src, assessor, photo_rows, protected):
                 stats["observedFronts"] += 1
             if measured and key not in protected:
                 row[3] |= WALL_BIT
-            houses.append((part, row, year, measured or key in protected))
+            if key in protected:
+                houses.append((part, fixed, year, True))
+            else:
+                houses.append((part, row, year, measured))
             if measured:
                 stats["photoWalls"] += 1
+            if not prop:
+                # Without a parcel, retain the pilot's original use and facade flags.
+                continue
             lengths, fronts = [], []
-            for i, (a, b) in enumerate(edges(piece)):
+            for i, (a, b) in enumerate(exterior(piece)):
                 length = math.dist(a[:2], b[:2])
                 lengths.append(length)
                 if a[2] & 2 and length >= 7:
                     fronts.append(i)
-                # Preserve pitched and recessed eaves. On a new section the
-                # former shared front may have averaged two distinct roofs.
                 a[2] &= 0xFFFFFF
-                if len(parts) > 1:
-                    a[2] = (a[2] & 7) | 128 | (roof & 65535) << 8
             if fronts:
                 street_detail.facade_features(sq, row, fronts, lengths, year, units, floors, stats)
+                if evidence.get("paired"):
+                    # The older bay profile clips its own cheeks inside these
+                    # narrow sash slots. Keep the paired casings on the wall.
+                    for i in fronts:
+                        if piece[i][2] >> 24 & 1:
+                            piece[i][2] &= ~(1 << 24)
+                            stats["bayFronts"] -= 1
                 if evidence.get("no_escape"):
                     for i in fronts:
                         if piece[i][2] >> 24 & 32:

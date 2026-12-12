@@ -6,9 +6,13 @@ import { arg, here, launchChrome, still, turn } from '../test/kit.mjs'
 import { overlay } from '../test/sf-overlay.mjs'
 import { ANCHORS } from '../test/style-c-anchors.mjs'
 
-const dist = arg('dist', join(here, 'dist-sf')), out = arg('out')
-if (!out) throw new Error('Supply --out DIR for the game frames')
+const study = arg('study'), phase = arg('phase')
+if (!study || !['before', 'after'].includes(phase)) throw new Error('Supply --study DIR --phase before|after')
+const pins = JSON.parse(readFileSync(join(study, 'comparison.json')))
+const dist = phase === 'before' ? arg('dist', join(here, 'dist-sf')) : join(study, 'dist')
+const out = join(study, phase)
 const release = JSON.parse(readFileSync(join(dist, 'sf/current.json'))).release
+if (!release || release !== pins[phase]) throw new Error('Release differs from the staged ' + phase + ' pin')
 const only = arg('only')
 const views = [
   { name: 'columbus', at: [51947.8, 27.4, 66207.3], yaw: 80, pitch: 0, fov: 70 }, // 1194860254413003

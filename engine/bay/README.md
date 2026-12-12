@@ -20,7 +20,7 @@ cd engine && node serve.mjs --port 5920   # then open http://127.0.0.1:5920/city
 
 ### North Beach comparison (#1437)
 
-This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, the three retained `sf-450-city/inputs` files and a built `engine/dist-sf` with BAY1 near tiles. Use a fresh output folder with space for a separate copy of the build. The city pin and the shared build stay untouched.
+This offline experiment needs the verified `$bay/pilot450/packs/551.7_4183.5.bay` seed, five retained files from `$bay/sf-450-city/inputs` and a built `engine/dist-sf` with BAY1 near tiles. Supply `551.7_4183.5` with all five suffixes, `.zip` for observations, `.json.gz` for streets, `.detail.json.gz` for property records, `.fixtures.json.gz` for Public Works and `.stops.json.gz` for stop signs. The street libraries and terrain must share a release pin. Use a fresh output folder with space for a separate copy of the build. The city pin and the shared build stay untouched.
 
 ```sh
 bay="$HOME/.village/engine/bay"
@@ -28,10 +28,12 @@ PY="$bay/venv/bin/python"
 out=$(mktemp -d "$bay/north-beach.XXXXXX")
 "$PY" engine/bay/north_beach.py "$out"
 (cd engine/bay && NORTH_BEACH_DIST="$out/dist" "$PY" -m unittest test_north_beach)
-node engine/bay/north-beach-shots.mjs --out "$out/before"
-node engine/bay/north-beach-shots.mjs --dist "$out/dist" --out "$out/after"
+node engine/bay/north-beach-shots.mjs --study "$out" --phase before
+node engine/bay/north-beach-shots.mjs --study "$out" --phase after
 npm --prefix engine run sf -- --only sf-storefronts --style-c --dist "$out/dist"
 ```
+
+Both captures check their release against `$out/comparison.json`. If the shared build moves, stage a new comparison or pass the matching original build with `--dist` for the before run.
 
 On a timing host, append `--time-bake` to the Python bake command. It measures the pilot replay through verification of the rebuilt square and excludes copying the release. `$out/counts.json` records split decisions and fallbacks. Read the staged tiles with the tests above to check the actual eaves, sashes, wall and trim codes.
 

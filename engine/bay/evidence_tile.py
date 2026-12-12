@@ -84,6 +84,21 @@ def fields(rec, wall, trim):
     return mat | colour << 8, (trim & 0xFFFF) | flags
 
 
+def painted_majority(tail, first, count):
+    """bay.rs `painted_colour` over a building's SFPT rows: the colour a building took from paint, or None."""
+    def dark(v):
+        return v >= 9 if v < 16 else (v - 16) % 10 in (5, 6, 9)
+
+    count_ = [0] * 256
+    for edge, cells in tail.items():
+        if first <= edge < first + count:
+            for c in cells:
+                if c and not dark(c):
+                    count_[c] += 1
+    total, best = sum(count_), count_.index(max(count_))
+    return best if total >= 24 and count_[best] * 10 >= total * 3 and best > 2 else None
+
+
 def rows_at(h):
     """Where a level-0 tile's building rows begin, from its 16-number head (bay.rs `read`: walls when head[15] bit 0)."""
     return 64 + 2 * h[5] ** 2 + (4 + 2 * (h[15] & 1)) * h[9] ** 2

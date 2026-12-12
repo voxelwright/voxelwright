@@ -1,13 +1,14 @@
 """Re-pin a private copy of a built SF release with only #1437's near building rows replaced."""
 
 import json
+import re
 import shutil
 import struct
 from pathlib import Path
 
 from compact_store import split_tile
 from coverage import tile_keys
-from evidence_tile import WALL_BIT, rows_at
+from evidence_tile import GLASS_BIT, WALL_BIT, painted_majority, rows_at
 from full_run import digest, save, verify
 
 
@@ -30,13 +31,17 @@ def unpack(blob):
 
 
 def protected(tiles):
-    result = set()
+    """Reserve the wall actually seen in the release, including painted edge majorities."""
+    result = {}
     for path in tiles:
         _, _, buildings, _, paint = unpack(path.read_bytes())
-        painted = {struct.unpack_from("<I", data)[0] for data in paint}
-        for first, row, vertices in buildings:
-            if row[1] & WALL_BIT or painted.intersection(range(first, first + len(vertices))):
-                result.add(outline_key(vertices))
+        painted = {struct.unpack_from("<I", data)[0]: data[12:] for data in paint}
+        for first, (wall, trim, *_), vertices in buildings:
+            if trim & WALL_BIT:
+                result[outline_key(vertices)] = wall
+            elif not painted.keys().isdisjoint(range(first, first + len(vertices))):
+                tint = painted_majority(painted, first, len(vertices))
+                result[outline_key(vertices)] = wall if tint is None else (wall & 255) | tint << 8
     return result
 
 
@@ -44,6 +49,7 @@ def replace(blob, changes, sq, seen):
     """Keep the published ground, lidar relief, trees, fixtures and per-edge paint."""
     h, terrain, buildings, tail, paint = unpack(blob)
     rows, verts, offsets = [], [], {}
+    painted = {struct.unpack_from("<I", data)[0] for data in paint}
     for first, original, vertices in buildings:
         key = outline_key(vertices)
         replacements = changes.get(key)
@@ -56,7 +62,12 @@ def replace(blob, changes, sq, seen):
         for start, count, wall, trim, style, base in replacements:
             if len(replacements) == 1:
                 offsets[first] = len(verts)
-            if original[1] & WALL_BIT:
+            # Material-only reviews have no wall evidence bit. The experiment
+            # never changes the published cladding or glass measurements.
+            wall = (wall & ~15) | (original[0] & 15)
+            if original[1] & GLASS_BIT:
+                trim = (trim & 0x1FFFF) | (original[1] & ~0x1FFFF)
+            if original[1] & WALL_BIT or not painted.isdisjoint(range(first, first + len(vertices))):
                 wall, trim = original[:2]
             rows.append((len(verts), count, wall, trim, style, base))
             verts.extend(sq.verts[start : start + count])
@@ -73,17 +84,39 @@ def replace(blob, changes, sq, seen):
     return result
 
 
-def stage(name, dist, output, rebuild):
-    """Use a fresh copy. Never leave old Brotli twins or modify the shared build."""
+def snapshot(dist, output):
+    """Copy a single generation before the bake. Check the copy, then work only there."""
     if output.resolve().is_relative_to(dist.resolve()) or output.exists():
         raise ValueError("use a fresh destination outside the source build")
     sf = dist / "sf"
     pointer = json.loads((sf / "current.json").read_text())
     old = pointer["release"]
-    source = sf / "releases" / old
-    if digest(source / "manifest.json") != old:
-        raise ValueError("incorrect base release digest")
-    manifest = json.loads((source / "manifest.json").read_text())
+    if not re.fullmatch("[0-9a-f]{64}", old) or pointer["manifest"] != f"releases/{old}/manifest.json":
+        raise ValueError("incorrect base pointer")
+    page = (sf / "index.html").read_text()
+    if set(re.findall(r"releases/([0-9a-f]{64})/", page)) != {old}:
+        raise ValueError("expected a single release pin for the page and street libraries")
+    candidate = output / "sf/releases/candidate"
+    for folder in ("assets", "bay", "kit", "page", "sf"):
+        shutil.copytree(
+            dist / folder, output / folder, ignore=shutil.ignore_patterns("*.br", "releases")
+        )
+    shutil.copytree(sf / "releases" / old, candidate, ignore=shutil.ignore_patterns("*.br", "panel-*"))
+    for path in (sf, output / "sf"):
+        if (
+            json.loads((path / "current.json").read_text()) != pointer
+            or (path / "index.html").read_text() != page
+        ):
+            raise ValueError("source build changed during copy")
+    if digest(candidate / "manifest.json") != old:
+        raise ValueError("incorrect copied manifest digest")
+    return old, candidate
+
+
+def stage(name, dist, output, rebuild):
+    """Repin an isolated copy. The parent panel receipt cannot approve a new pin."""
+    old, candidate = snapshot(dist, output)
+    manifest = json.loads((candidate / "manifest.json").read_text())
     tiles = manifest["levels"][0]["tiles"]
     files = {}
     for level, x, z in tile_keys(name, (8, 0, 0)):
@@ -93,16 +126,10 @@ def stage(name, dist, output, rebuild):
         relative = Path("tiles/0") / (key + ".bay")
         if key not in tiles:
             continue
-        if tiles[key]["path"] != str(relative) or digest(source / relative) != tiles[key]["sha256"]:
+        if tiles[key]["path"] != str(relative) or digest(candidate / relative) != tiles[key]["sha256"]:
             raise ValueError(f"incorrect base tile {key}")
         files[key] = relative
-    changes, sq = rebuild(protected(source / rel for rel in files.values()))
-    candidate = output / "sf/releases/candidate"
-    for folder in ("assets", "bay", "kit", "page", "sf"):
-        shutil.copytree(
-            dist / folder, output / folder, ignore=shutil.ignore_patterns("*.br", "releases")
-        )
-    shutil.copytree(source, candidate, ignore=shutil.ignore_patterns("*.br"))
+    changes, sq = rebuild(protected(candidate / rel for rel in files.values()))
     seen = set()
     for key, rel in files.items():
         path = candidate / rel
@@ -115,8 +142,11 @@ def stage(name, dist, output, rebuild):
     save(candidate / "manifest.json", manifest)
     pin = digest(candidate / "manifest.json")
     candidate.rename(candidate.with_name(pin))
-    pointer.update(release=pin, manifest=f"releases/{pin}/manifest.json")
-    save(output / "sf/current.json", pointer)
+    save(
+        output / "sf/current.json",
+        {"version": 1, "release": pin, "manifest": f"releases/{pin}/manifest.json"},
+    )
+    save(output.parent / "comparison.json", {"before": old, "after": pin})
     page = output / "sf/index.html"
     page.write_text(page.read_text().replace(old, pin))
     print(f"{len(seen)} outlines in {len(files)} verified tiles, release {pin}")
