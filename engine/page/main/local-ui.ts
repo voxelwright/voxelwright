@@ -1296,7 +1296,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     furniture: {
       get known() { return [...furniture.things].length },
       near: (x: number, z: number, within: number) => [...furniture.things].filter((t) => Math.hypot(t.x - x, t.z - z) < within),
-      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, how: f.how, unlit: f.piece.unlit === true, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f) })) },
+      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, how: f.how, unlit: f.piece.unlit === true, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f), under: furniture.under(f) })) },
       /** How many street lamps shine within `within` cells of a column. */
       lit: (x: number, z: number, within: number) => furniture.lamps(x, z, within).length / 3,
       /** The ends of the overhead lines within `within` cells of a point, as they were last drawn. */

@@ -1,5 +1,5 @@
 // A car against San Francisco's street lamps, stop signs and wooden poles, in the realm itself (#1450): what a player
-// must get. At 50 km/h a lamp and a sign go down whole and the car drives on; a wooden pole stops the car at 35 km/h
+// must get. At 50 km/h a lamp and a sign go down whole and the car drives on; a wooden pole stops the car at 30 km/h
 // and goes down at 75; what fell is one body, drawn in its true shape and not as cells; the wires it tore arc, and the
 // arcs light the street round them.
 //
@@ -23,7 +23,7 @@ const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
   { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-5.6, 2.7, 4.9], to: [0.5, 1.2, 0] },
   { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
-  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 25, falls: false, keeps: 0, arcs: false, lines: true, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
+  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 30, falls: false, keeps: 0, arcs: false, lines: true, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
   { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, lines: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
 ]
 const only = parseOnly(CASES.map((c) => c.id), has('only'), arg('only', null))
@@ -66,6 +66,12 @@ try {
       const rough = [c.at[0], e.ground(c.at[0], c.at[1]), c.at[1]]
       K.look(rough, c.eye, c.to)
       await K.settle()
+      // (Settled may be said before the streets of a place come to are even asked for.)
+      for (const t = performance.now(); e.furniture && performance.now() - t < 60_000; await K.wait(500)) {
+        const there = e.furniture.near(c.at[0] * M, c.at[1] * M, 300).find((t) => t.what === c.what)
+        if (there && Math.abs(e.ground(there.x / M, there.z / M) * M - there.top) < 12) break
+      }
+      await K.settle(20_000)
       // One with a clear run at it: the nearest to the place given that a car can be driven at and on past, over even
       // ground, and that can be watched from somewhere. A hedge in the way would be blamed on the thing. A page without
       // the list (before #1450) is asked at the place itself.
@@ -134,7 +140,7 @@ try {
           clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
           last = now
           const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
-          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, under: f ? +f.under.toFixed(1) : 0, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null, lean: f ? Math.round((Math.acos(Math.max(-1, 1 - 2 * (f.rot[0] ** 2 + f.rot[2] ** 2))) * 180) / Math.PI) : 0 })
           if (keep && canvas.width) {
             const pic = new OffscreenCanvas(canvas.width, canvas.height)
             frames.push(pic)
@@ -166,7 +172,13 @@ try {
       // (Not by how far it drops: a sign may ride off on the bonnet, and a pole come to rest against a house.)
       const lean = Math.max(...log.map((l) => l.lean))
       check(lean > 40, `${c.id}: it falls over, to ${lean} degrees from upright`)
-    } else check(log.at(-1).car < 0, `${c.id}: the car is stopped by it`)
+      const deep = Math.max(...log.map((l) => l.under))
+      check(deep < 3, `${c.id}: none of it is drawn under the pavement (${deep} cells at the most)`)
+    } else {
+      // (The car's middle stops half its length short of what it ran into. Rolled out before it got there, it proves nothing.)
+      const end = log.at(-1).car
+      check(end > -32 && end < 0, `${c.id}: the car gets to it and is stopped by it (${(end / 10).toFixed(1)} m off)`)
+    }
     if (c.what === LAMP) check(got.was.lit === 1 && got.lit === 0 && got.unlit, `${c.id}: it lit the street (${got.was.lit}) and lies dark (${got.lit}${got.unlit ? '' : ', its own cells still lit'})`)
     if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
     check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
@@ -187,15 +199,16 @@ try {
     const back = await page.evaluate(async () => {
       const e = globalThis.engine
       if (!e.furniture) return null
-      const fell = e.furniture.fallen.map((f) => f.at)
+      const fell = e.furniture.fallen.map((f) => f.at), what = e.furniture.fallen.map((f) => `${['', 'lamp', 'sign', 'pole', 'steel pole'][f.what]} at ${f.at} by ${f.how}`)
       await e.reset()
       await globalThis.K.settle(20_000)
-      return { fell: fell.length, lie: e.furniture.fallen.length, arcing: e.furniture.arcing, up: fell.filter(([x, y, z]) => {
+      return { what, fell: fell.length, lie: e.furniture.fallen.length, arcing: e.furniture.arcing, up: fell.filter(([x, y, z]) => {
         // (Far from the eye the core holds no tile to ask of.)
         const here = Math.hypot(x / 10 - e.pose.x, z / 10 - e.pose.z) < 150
         return (!here || e.kind(x, y + 10, z) !== 0) && e.furniture.near(x, z, 3).every((t) => !t.down)
       }).length }
     })
+    if (back?.fell) console.log(`what fell: ${back.what.join('; ')}`)
     if (back?.fell) check(back.lie === 0 && back.arcing === 0 && back.up === back.fell, `the world put back: ${back.up} of the ${back.fell} that fell stand, ${back.lie} still lie`)
   }
 } finally {

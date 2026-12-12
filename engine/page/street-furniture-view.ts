@@ -8,7 +8,7 @@ import { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import { LAMP, POLE, rotate, STOP, times, type Fallen, type Furniture, type Thing } from './street-furniture.ts'
-import { BLADES_AT, furnitureMesh, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
+import { armDrop, BLADES_AT, furnitureMesh, MATTER, NOMINAL, paintAtlas, paintName, PLATE, plateLength, SHAPES, SIGN_HALF, VERTEX_WORDS, type Shape } from './street-furniture-mesh.ts'
 import type { Blade } from './street-names.ts'
 
 /** An instance: foot and height; turn; the frame before's foot and lamp glow; its turn; how it is (fallen, plaque, crossarm's drop, its own number; of a street's name: fallen, its slot and what it has, its length, its own number). */
@@ -207,11 +207,14 @@ fn lit(in: Out) -> vec4f {
     face = true;
   } else if (mat == ${MATTER.wood}u) {
     // Checks and long grain, darker to the ground where the creosote has sunk, grey where the sun has been.
-    let along = select(vec2f(around * 11.0, in.own.y * 0.16), vec2f(in.own.y * 9.0 + in.own.z * 7.0, in.own.x * 0.22), abs(in.own.x) > 1.7);
+    // (The grain wanders as it goes up, and a check is as long as it is: straight and even it was a striped pole.)
+    let sway = grain(vec2f(around * 1.3 + in.how.w * 7.0, in.own.y * 0.045)) * 3.2;
+    let along = select(vec2f(around * 7.0 + sway, in.own.y * 0.13 + around * 2.1), vec2f(in.own.y * 9.0 + in.own.z * 7.0, in.own.x * 0.22), abs(in.own.x) > 1.7);
     let long = grain(along + vec2f(in.how.w * 91.0, 0.0));
     let fine = grain(along * vec2f(3.7, 1.9) + vec2f(13.0, in.how.w * 57.0));
     albedo *= mix(1.0, 0.62 + 0.5 * long + 0.36 * fine, 0.35 + 0.65 * near);
     albedo *= 1.0 - 0.62 * smoothstep(0.80, 0.92, fine) * near * smoothstep(0.35, 0.6, long);
+    albedo = mix(albedo, vec3f(dot(albedo, vec3f(0.34))) * vec3f(1.12, 1.06, 0.98), 0.45 * grain(vec2f(around * 1.7 + in.how.w * 23.0, in.own.y * 0.06)));
     albedo = mix(albedo, albedo * vec3f(0.62, 0.56, 0.5), smoothstep(14.0, 2.0, in.own.y) * 0.5);
   } else if (mat == ${MATTER.lens}u) {
     // Four rows of LEDs behind a clear glass.
@@ -422,8 +425,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     data.set([foot[0] - corner[0], foot[1] - corner[1], foot[2] - corner[2], thing.high - nominal, ...turn, was[0] - corner[0], was[1] - corner[1], was[2] - corner[2], glow, ...turnWas], at)
     data[at + 16] = down ? 1 : 0
     data[at + 17] = (thing.allWay ? 1 : 0) | (wood && thing.own > 0.68 && thing.high > 84 ? 2 : 0)
-    // Where its line runs, under its insulators (bay/street_furniture.py): a sensed pole's wire leaves 4 cells under its top.
-    data[at + 18] = thing.high === NOMINAL.pole ? 8.6 : 5.8
+    data[at + 18] = armDrop(thing.high)
     data[at + 19] = thing.own
   }
   /** A street's name: along its street, at its height up the post. */
@@ -545,7 +547,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
         } else {
           box(foot, q, [0, high / 4, 0], [1.4, high / 4, 1.4])
           box(foot, q, [0, high * 0.75, 0], [1.1, high / 4, 1.1])
-          if (thing.what === POLE) box(foot, q, [0, high - (high === NOMINAL.pole ? 8.6 : 5.8), 1.5], [12, 0.58, 0.46])
+          if (thing.what === POLE) box(foot, q, [0, high - armDrop(high), 1.5], [12, 0.58, 0.46])
         }
       }
       for (const thing of from.things) {

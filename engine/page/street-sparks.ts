@@ -69,7 +69,7 @@ fn line(v: u32, head: vec3f, tail: vec3f, wide: f32, colour: vec3f, star: f32) -
   let along = select(vec2f(1.0, 0.0), gap / max(long, 1e-4), long > 0.05);
   let side = vec2f(-along.y, along.x);
   let px = max(wide / (u.pixel * a.w), 0.75);
-  let reach = px * 3.0 + star * 16.0 * clamp(90.0 / a.w, 0.4, 2.2);
+  let reach = px * 3.0 + star * 8.0 * clamp(90.0 / a.w, 0.4, 1.6);
   let c = CORNER[v % 6u];
   let s = mix(-reach, long + reach, c.x);
   let p = pa + along * s + side * (c.y * reach);
@@ -99,8 +99,13 @@ fn line(v: u32, head: vec3f, tail: vec3f, wide: f32, colour: vec3f, star: f32) -
   let turn = r0 * 6.2831853;
   let z = r1 * 2.0 - 1.0;
   let ball = vec3f(sqrt(max(1.0 - z * z, 0.0)) * cos(turn), z, sqrt(max(1.0 - z * z, 0.0)) * sin(turn));
-  let way = normalize(pop.away * mix(0.5, 1.25, r6) + ball);
-  var vel = way * mix(26.0, 205.0, r2 * r2) * (0.5 + 0.55 * pop.size);
+  // Most are spat in a few sprays and the rest fly anywhere: a ball of them would be a firework.
+  let jet = u32(hash(seed, 7u) * 4.0);
+  let nozzle = u32(pop.seed * 65535.0) * 31u + jet * 5u;
+  let spray = vec3f(hash(nozzle, 41u) * 2.0 - 1.0, hash(nozzle, 42u) * 1.5 - 0.6, hash(nozzle, 43u) * 2.0 - 1.0);
+  let loose = select(0.34, 1.0, jet == 3u);
+  let way = normalize(pop.away * mix(0.5, 1.25, r6) + spray * (1.0 - loose) * 1.7 + ball * loose);
+  var vel = way * mix(18.0, mix(230.0, 130.0, loose), r2 * r2) * (0.5 + 0.55 * pop.size);
   var at = pop.on;
   // Its flight in steps of one length, so that where it bounces does not move as it ages.
   var left = age;
@@ -120,12 +125,12 @@ fn line(v: u32, head: vec3f, tail: vec3f, wide: f32, colour: vec3f, star: f32) -
   }
   let old = age / lives;
   let t = (1.0 - old * 0.86) * mix(0.82, 1.0, r3);
-  // Hot metal burns in fits; one in four goes out in a star.
+  // Hot metal burns in fits; one in eight goes out in a star.
   let fit = 0.72 + 0.28 * sin(age * mix(50.0, 120.0, r1) + r0 * 40.0);
   let last = smoothstep(0.80, 0.9, old) * (1.0 - smoothstep(0.93, 1.0, old));
-  let star = select(0.0, last, r6 > 0.74);
+  let star = select(0.0, last, r6 > 0.88);
   let start = exp(-age * 22.0);
-  let colour = mix(heat(t), pop.colour, start * 0.85) * (mix(5.5, 17.0, t * t) * fit + 26.0 * star + 5.0 * start);
+  let colour = mix(heat(t), pop.colour, start * 0.85) * (mix(5.5, 17.0, t * t) * fit + 14.0 * star + 5.0 * start);
   // As long as a shutter of a fortieth of a second would draw it.
   let tail = at - vel * min(age, 0.026);
   return line(v, at, tail, mix(0.05, 0.13, r3), colour * mix(0.7, 1.0, pop.size), star);
@@ -178,7 +183,7 @@ fn glow(in: Out) -> vec3f {
   let fade = 1.0 - 0.8 * clamp(in.at.x / max(in.long, 1.0), 0.0, 1.0);
   var light = exp(-d * d * 1.1) * fade;
   if (in.star > 0.01) {
-    let p = abs(in.at) / (in.star * 9.0 + 1.0);
+    let p = abs(in.at) / (in.star * 5.0 + 1.0);
     light += in.star * (exp(-p.x * 2.2 - p.y * 26.0) + exp(-p.y * 2.2 - p.x * 26.0)) * 0.8;
   }
   return in.colour * light;

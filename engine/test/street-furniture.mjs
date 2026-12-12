@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import test from 'node:test'
-import { createFurniture, LAMP, POLE, STOP } from '../page/street-furniture.ts'
-import { furnitureMesh, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
+import { createFurniture, LAMP, POLE, rotate, STOP } from '../page/street-furniture.ts'
+import { furnitureMesh, insulator, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
 import { bladesAt, createStreetNames, signName } from '../page/street-names.ts'
 import { read as readTold } from '../page/told.ts'
 import { tieWires } from '../page/wire-ties.ts'
@@ -186,23 +186,89 @@ test('the lines of a pole that stands hang as they were strung', () => {
   assert.equal(f.slack(spans), spans)
 })
 
-test('a line goes down with its pole, and is never longer than it was', () => {
+const lowestOf = (out, o = 0) => Math.min(...Array.from({ length: 65 }, (_, k) => { const t = k / 64; return out[o + 1] + (out[o + 4] - out[o + 1]) * t - 4 * out[o + 6] * t * (1 - t) }))
+
+test('a line goes a little way with its pole, then parts from it and falls to the road', () => {
+  // Towards the far pole, then away from it, over a second and a half.
+  for (const way of [1, -1]) {
+    const f = createFurniture(), p = bodyAt(POLE_AT), step = world(f, { kind: () => 0 })
+    f.hear('0_0', words([POLE, POLE_AT, 96]))
+    const other = [3000, 190, 2000, 3300, 190, 2000, 8, 0.2], spans = [...SPAN, ...other]
+    f.slack(spans)
+    f.felled(felled(POLE, POLE_AT), p, true)
+    const ends = [], bright = []
+    for (let t = 0; t < 4; t += 1 / 60) {
+      const a = (-way * Math.min(90, 60 * t * t) * Math.PI) / 180
+      p.rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
+      step(1 / 60)
+      const out = f.slack(spans), tip = f.at(f.fallen.get(7), [0, 89, 0])
+      assert.deepEqual(out.slice(8, 16), other, 'a line nowhere near moved')
+      assert.ok(out.every(Number.isFinite))
+      assert.ok(length(out) < length(SPAN) * 1.06, `${length(out).toFixed(0)} cells of a line ${length(SPAN).toFixed(0)} long`)
+      for (let o = 0; o < out.length; o += 8) assert.ok(o === 8 || lowestOf(out, o) > 100.9, `${t.toFixed(2)} s: it hangs ${(101 - lowestOf(out, o)).toFixed(1)} cells under the road`)
+      assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
+      ends.push({ t, at: out.slice(0, 3), off: Math.hypot(out[0] - tip[0], out[1] - tip[1], out[2] - tip[2]), spans: out.length / 8 })
+      if (f.pops.some((q) => q.size === 1)) bright.push(f.pops.find((q) => q.size === 1).on)
+    }
+    const part = ends.findIndex((e) => e.off > 2)
+    assert.ok(part > 5 && ends[part].at[1] > 150, `it parts up where it hung, not at ${ends[part].at[1].toFixed(0)}`)
+    assert.ok(ends.find((e) => e.spans === 3).off < 0.5 && ends.every((e) => e.spans === 3 || e.off < 0.5), 'it is tied until then')
+    assert.equal(ends.at(-1).spans, 3, 'nothing is left at the insulator')
+    const lands = ends.findIndex((e) => e.at[1] < 103)
+    assert.ok(ends[lands].t - ends[part].t > 0.8 && ends[lands].t - ends[part].t < 1.8, `it takes ${(ends[lands].t - ends[part].t).toFixed(2)} s to fall 9 m`)
+    for (let i = part + 1; i < ends.length; i++) assert.ok(Math.hypot(...[0, 1, 2].map((k) => ends[i].at[k] - ends[i - 1].at[k])) < 6, `it jumps at ${ends[i].t.toFixed(2)} s`)
+    assert.ok(ends.at(-1).at[1] < 102)
+    // And it burns where it parted, not at the top of the pole that went.
+    assert.ok(bright.length && Math.hypot(...[0, 1, 2].map((k) => bright[0][k] - ends[part].at[k])) < 5, `the flash is at ${bright[0]}, the end at ${ends[part].at}`)
+  }
+})
+
+test('a sign that comes down on its head stands on the plates over it', () => {
+  const f = createFurniture(), p = bodyAt(LAMP_AT)
+  f.hear('0_0', words([STOP, LAMP_AT, 27]))
+  f.felled(felled(STOP, LAMP_AT), p, true)
+  world(f, { kind: () => 0 })(1 / 60)
+  const body = f.fallen.get(7)
+  // Upside down, its face's top edge on the road.
+  p.rot = [1, 0, 0, 0]
+  p.pos = [1000, 100 + 29, 2000]
+  assert.equal(f.foot(body)[1], 129, 'one without plates is drawn where it is')
+  body.thing.blades = [{}, {}]
+  assert.ok(f.at(body, [0, 34.6, 0])[1] >= 100 - 1e-6 && f.foot(body)[1] < 136)
+  assert.ok(f.under(body) < 0.01)
+  // Flat on the road, or up in the air, nothing lifts it.
+  for (const [rot, y] of [[[0, 0, Math.SQRT1_2, Math.SQRT1_2], 101], [[1, 0, 0, 0], 150]]) { p.rot = rot; p.pos = [1000, y, 2000]; assert.equal(f.foot(body)[1], y) }
+})
+
+test('a line that tore before anyone saw it lies there', () => {
   const f = createFurniture(), p = bodyAt(POLE_AT)
   f.hear('0_0', words([POLE, POLE_AT, 96]))
-  f.felled(felled(POLE, POLE_AT), p, true)
-  const other = [3000, 190, 2000, 3300, 190, 2000, 8, 0.2]
-  // Towards the far pole, then away from it: slack at first, torn at last.
-  for (const way of [1, -1]) for (let turn = 0; turn <= 90; turn += 5) {
-    const a = (-way * turn * Math.PI) / 180
-    p.rot = [0, 0, Math.sin(a / 2), Math.cos(a / 2)]
-    const out = f.slack([...SPAN, ...other])
-    assert.deepEqual(out.slice(8), other, 'a line nowhere near moved')
-    assert.ok(out.every(Number.isFinite))
-    assert.ok(length(out) < length(SPAN) * 1.06, `${way > 0 ? 'towards' : 'away'} ${turn}°: ${length(out).toFixed(0)} cells of a line ${length(SPAN).toFixed(0)} long`)
-    const lowest = Math.min(...Array.from({ length: 65 }, (_, k) => { const t = k / 64; return out[1] + (out[4] - out[1]) * t - 4 * out[6] * t * (1 - t) }))
-    assert.ok(lowest > 101, `${turn}°: it hangs ${(101 - lowest).toFixed(1)} cells under the road`)
-    assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
-    if (turn === 90) assert.ok(out[1] < 106, `its end is ${out[1] - 101} cells up with the pole flat`)
+  f.felled(felled(POLE, POLE_AT), p, false)
+  const out = f.slack([...SPAN])
+  assert.ok(out[1] < 102 && f.arcing === 0)
+  // The world put back, it hangs again.
+  f.clear()
+  assert.deepEqual([...f.slack(SPAN)], SPAN)
+})
+
+test('a fallen thing is drawn no further on than where it meets the ground', () => {
+  for (const [what, at, high, reach] of [[LAMP, LAMP_AT, 83, 85], [POLE, POLE_AT, 96, 96], [STOP, LAMP_AT, 27, 35]]) {
+    const f = createFurniture(), p = bodyAt(at)
+    f.hear('0_0', words([what, at, high]))
+    f.felled(felled(what, at), p, true)
+    world(f, { kind: () => 0 })(1 / 60)
+    const turn = (deg) => { const a = (-deg * Math.PI) / 360; return [0, 0, Math.sin(a), Math.cos(a)] }, low = (rot, pos) => pos[1] + (1 - 2 * (rot[0] ** 2 + rot[2] ** 2)) * reach
+    // Its last step left it at 80 degrees, and a tenth of a second on it would be at 104.
+    const pos = [...p.pos], rot = turn(104)
+    assert.ok(low(rot, pos) < 95, 'it would be through the road')
+    assert.ok(f.under({ ...f.fallen.get(7), piece: { ...p, rot } }) > 5, `${what}: nobody sees that it is`)
+    f.meet(p, p.pos, turn(80), pos, rot)
+    const lean = (Math.acos(1 - 2 * (rot[0] ** 2 + rot[2] ** 2)) * 180) / Math.PI
+    assert.ok(lean > 78 && lean < 92, `${what}: drawn at ${lean.toFixed(0)} degrees`)
+    // Still high up, it is drawn on as it was.
+    const free = turn(40)
+    f.meet(p, p.pos, turn(30), [...p.pos], free)
+    assert.deepEqual(free, turn(40))
   }
 })
 
@@ -227,6 +293,22 @@ test('a line runs from pole to pole, one span between two, where the poles stand
   assert.ok(Math.abs(spans[0][6] - 3) < 0.4, `it hangs ${spans[0][6]} cells deep, of the bake's 3`)
   assert.equal(spans.length, 2, 'one from the first to the second, and one on past the pole that went')
   for (const p of poles) assert.ok(spans.some((s) => [0, 3].some((e) => s[e] === p.x && s[e + 2] === p.z && s[e + 1] === p.y + 89)), `no line at the pole at ${p.x}, ${p.z}`)
+})
+
+test('between two crossarms the line is three, each from insulator to insulator, and none crosses another', () => {
+  // The second pole's arm looks the other way round, as half of them do.
+  const arms = (i, toward) => { const f = createFurniture(); f.hear('0_0', words([POLE, ROW[i].slice(0, 3), 96, toward])); return f.poles(ROW[i][0], 2000, 9)[0] }
+  const poles = [arms(0, [0, 1]), arms(1, [0, -1])]
+  const out = tieWires([...row(), ...trolley], ROW.flat(), poles), spans = []
+  for (let o = 0; o < out.length; o += 8) spans.push(out.slice(o, o + 8))
+  const three = spans.filter((s) => Math.hypot(s[0] - s[3], s[2] - s[5]) > 250)
+  assert.equal(three.length, 3, JSON.stringify(spans))
+  for (const [end, pole] of [[0, poles[0]], [3, poles[1]]]) {
+    const on = three.map((s) => { const a = insulator(96, 0), q = [0, pole.turnY, 0, pole.turnW]; return [-11, -7.4, -3.4, 3.4, 7.4, 11].findIndex((x) => { const o = rotate(q, insulator(96, x)); return Math.hypot(pole.x + o[0] - s[end], pole.top + a[1] - s[end + 1], pole.z + o[2] - s[end + 2]) < 1e-6 }) })
+    assert.ok(!on.includes(-1) && new Set(on).size === 3, `two lines on one insulator, or one beside it: ${JSON.stringify(three)}`)
+  }
+  const side = (s, end) => s[end + 2]
+  for (const a of three) for (const b of three) if (a !== b) assert.ok((side(a, 0) - side(b, 0)) * (side(a, 3) - side(b, 3)) > 0, 'two lines cross')
 })
 
 test('every piece still meets the next where they are not one span', () => {

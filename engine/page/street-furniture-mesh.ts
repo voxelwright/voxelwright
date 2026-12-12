@@ -155,8 +155,8 @@ const ALUMINIUM: Stuff = { colour: [0.52, 0.53, 0.54], rough: 0.42, metal: 0.7 }
 const HEAD: Stuff = { colour: [0.3, 0.315, 0.33], rough: 0.45, metal: 0.2 }
 const CONCRETE: Stuff = { colour: [0.36, 0.35, 0.33], rough: 0.95 }
 const BLACK: Stuff = { colour: [0.02, 0.02, 0.022], rough: 0.6 }
-const WOOD: Stuff = { colour: [0.215, 0.135, 0.082], rough: 0.93, matter: MATTER.wood }
-const ARM_WOOD: Stuff = { colour: [0.27, 0.185, 0.12], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
+const WOOD: Stuff = { colour: [0.235, 0.17, 0.118], rough: 0.93, matter: MATTER.wood }
+const ARM_WOOD: Stuff = { colour: [0.32, 0.25, 0.185], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
 const PORCELAIN: Stuff = { colour: [0.2, 0.072, 0.04], rough: 0.22, stretch: 1, arm: true }
 
 /** How tall each thing's post is as its mesh is made: an instance says its own (`high`), and what is up there goes with it. */
@@ -306,9 +306,9 @@ function blade(fine: boolean): Float32Array<ArrayBuffer> {
   for (const [matter, size, y, left, right] of [[MATTER.name, PLATE, 1.5, PRINT.name, PRINT.name], [MATTER.block, BLOCK_PLATE, 3.36, PRINT.left, PRINT.right]] as const) {
     const bare: Stuff = { ...ALUMINIUM, matter }, print: Stuff = { ...enamel, matter }
     const out: [number, number][] = fine ? slab(size.w / 2, size.h / 2, 0.16) : [[size.w / 2, size.h / 2], [-size.w / 2, size.h / 2], [-size.w / 2, -size.h / 2], [size.w / 2, -size.h / 2]]
-    b.plate(out, [0.37, y, 0], 0.05, print, bare, bare, size, left, left)
-    b.plate(out, [-0.37, y, 0], 0.05, bare, print, bare, size, right, right)
-    if (fine) for (const z of [-0.5, 0.5]) for (const x of [0.4, -0.4]) b.box([x, y - size.h * 0.38, z], [0.03, 0.06, 0.06], DULL)
+    b.plate(out, [0.335, y, 0], 0.022, print, bare, bare, size, left, left)
+    b.plate(out, [-0.335, y, 0], 0.022, bare, print, bare, size, right, right)
+    if (fine) for (const z of [-0.5, 0.5]) for (const x of [0.36, -0.36]) b.box([x, y - size.h * 0.38, z], [0.03, 0.06, 0.06], DULL)
   }
   const cap: Stuff = { ...DULL, matter: MATTER.cap }
   b.tube([[0, 3.95, 0, 0.36], [0, 4.2, 0, 0.36], [0, 4.3, 0, 0.16], [0, 4.5, 0, 0.14], [0, 4.62, 0, 0.27], [0, 4.8, 0, 0.27], [0, 4.92, 0, 0.12], [0, 5.35, 0, 0.03]], sides, cap, { from: true, to: true })
@@ -331,6 +331,13 @@ function stub(r: number, high: number, s: Stuff, teeth: number): Float32Array<Ar
   }
   return b.done()
 }
+
+/** How far under its top a wooden pole's crossarm hangs: where its line runs, under its insulators (bay/street_furniture.py): a sensed pole's wire leaves 4 cells under its top. */
+export const armDrop = (high: number): number => (high === NOMINAL.pole ? 8.6 : 5.8)
+/** Where along the crossarm its three lines are tied, in its own frame: the other insulators are spare. */
+export const LINES_AT = [-11, 3.4, 11] as const
+/** The groove of the insulator at `x` of the crossarm, where a line is tied. */
+export const insulator = (high: number, x: number): V3 => [x, high - armDrop(high) + 1.45, 1.5]
 
 /** A wooden pole: its crossarm hangs by `arm` under the top, its transformer on one side of those that have one. */
 function pole(fine: boolean): Float32Array<ArrayBuffer> {
@@ -485,8 +492,8 @@ export function letter(ink: Ink, word: string, x: number, y: number, high: numbe
 }
 
 /** How high a street's name stands on its plate, and how much longer than the least plate it needs (cells). */
-const NAME_HIGH = 1.42
-export const plateLength = (name: string): number => Math.max(1, Math.min(1.75, (wordWidth(name, NAME_HIGH, 1.7) + 1.3) / PLATE.w))
+const NAME_HIGH = 1.42, NAME_STROKE = 1.45
+export const plateLength = (name: string): number => Math.max(1, Math.min(1.75, (wordWidth(name, NAME_HIGH, NAME_STROKE) + 1.5) / PLATE.w))
 
 /** Prints a street's plate and its block's in a slot of `w` by `h`: black on white enamel with a black line round it. */
 export function paintName(ink: Ink, x: number, y: number, w: number, h: number, name: string, block: number): void {
@@ -503,7 +510,7 @@ export function paintName(ink: Ink, x: number, y: number, w: number, h: number, 
   }
   const line = (wide: number, high: number, in_: number, thick: number) => { ink.lineWidth = thick; ink.beginPath(); ink.roundRect(-wide / 2 + in_, -high / 2 + in_, wide - 2 * in_, high - 2 * in_, 0.13); ink.stroke() }
   const long = PLATE.w * plateLength(name)
-  part(PRINT.name, long, PLATE.h, () => { line(long, PLATE.h, 0.15, 0.06); letter(ink, name, 0, 0.02, NAME_HIGH, long - 0.9, INK, 1.7) })
+  part(PRINT.name, long, PLATE.h, () => { line(long, PLATE.h, 0.15, 0.06); letter(ink, name, 0, 0.02, NAME_HIGH, long - 1.0, INK, NAME_STROKE) })
   if (block) for (const [at, way] of [[PRINT.left, -1], [PRINT.right, 1]] as const) part(at, BLOCK_PLATE.w, BLOCK_PLATE.h, () => {
     line(BLOCK_PLATE.w, BLOCK_PLATE.h, 0.1, 0.05)
     letter(ink, String(block), -way * 0.38, 0.02, 0.76, 1.7, INK, 1.6)
@@ -514,7 +521,7 @@ export function paintName(ink: Ink, x: number, y: number, w: number, h: number, 
   })
 }
 
-const RED = '#a9141f', WHITE = '#e9eae4', INK = '#15161a'
+const RED = '#c4161f', WHITE = '#f4f5ef', INK = '#15161a'
 /** The faces of the signs, painted once. 2048 by 1024: a 30 in plate is 0.75 mm a texel. */
 export function paintAtlas(ink: Ink, w: number, h: number): void {
   ink.fillStyle = '#85878a'

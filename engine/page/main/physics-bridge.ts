@@ -487,6 +487,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const dp = nextFlip ? w.drawPosA : w.drawPosB
       const dr = nextFlip ? w.drawRotA : w.drawRotB
       if (!extrapolatePose(w.fromPos, w.fromRot, w.toPos, w.toRot, (now - w.at) / 1000, w.took, dp, dr)) continue
+      if (piece.meshDrawn) furniture.meet(piece, w.toPos, w.toRot, dp, dr)
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
