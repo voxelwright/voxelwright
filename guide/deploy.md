@@ -79,6 +79,8 @@ Assembly fails when two sources would write the same path, when a `_headers` lin
 
 ## Binary tiles and Brotli
 
+Factory car records pin both desktop and phone meshes and any reusable wheel by hash. The realm build keeps these streams out of `cars.pack` and stages them separately under `/husk/` and `/wheels/`.
+
 The realm build writes a quality-11 Brotli copy (`<file>.br`) beside each release file. The Worker sends that copy byte for byte, so what crosses the wire is what the realm's checks measured. Static assets alone can't do this: an asset given `Content-Encoding: br` in `_headers` gets compressed a second time, and the edge sends `.bay`, `.far`, `.bin` and `.pack` files uncompressed.
 
 For a `GET` or `HEAD` under `/releases/` or `/bay/`, [worker.mjs](https://github.com/voxelwright/voxelwright/blob/main/deploy/worker.mjs) does this:

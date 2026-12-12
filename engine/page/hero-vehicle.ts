@@ -724,7 +724,38 @@ export function computeHeroSubMeshVisible(sub: Pick<HeroSubMeshDescriptor, 'visi
 }
 
 const HOOD_BIT = 1 << HERO_PART_ID.HOOD
+/** The front door cards a modular cockpit carries (`HERO_PART_ID.DOOR_FL` / `DOOR_FR`): each follows its exterior panel. */
+const COCKPIT_DOOR_CARD_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR)
 export const DOOR_BITS = (1 << HERO_PART_ID.DOOR_FL) | (1 << HERO_PART_ID.DOOR_FR) | (1 << HERO_PART_ID.DOOR_RL) | (1 << HERO_PART_ID.DOOR_RR)
+
+/** Inverse of a column-major rigid-or-scaled affine 4x4 (bottom row 0 0 0 1), or `null` when singular. */
+export function invertAffine4(m: ArrayLike<number>): number[] | null {
+  const a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10]
+  const A = e*i - f*h, B = -(d*i - f*g), C = d*h - e*g
+  const det = a*A + b*B + c*C
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null
+  const r = 1 / det
+  const i00 = A*r, i01 = -(b*i - c*h)*r, i02 = (b*f - c*e)*r
+  const i10 = B*r, i11 = (a*i - c*g)*r, i12 = -(a*f - c*d)*r
+  const i20 = C*r, i21 = -(a*h - b*g)*r, i22 = (a*e - b*d)*r
+  const tx = m[12], ty = m[13], tz = m[14]
+  return [i00, i10, i20, 0, i01, i11, i21, 0, i02, i12, i22, 0,
+    -(i00*tx + i01*ty + i02*tz), -(i10*tx + i11*ty + i12*tz), -(i20*tx + i21*ty + i22*tz), 1]
+}
+
+/**
+ * The parent exterior's driver-door hinge pivot expressed in a sub-mesh's rest space (`sub.transform` maps sub rest
+ * into parent rest, so the pivot goes through its inverse). A cockpit's front door card then swings about the very
+ * line its exterior panel turns on, not one derived from the card's own bounds. `undefined` when the skin has no
+ * `DOOR_FL` to hinge on.
+ */
+function cockpitDoorHinge(hinge: V3, transform: readonly number[] | undefined): V3 | undefined {
+  if (!transform) return [hinge[0], hinge[1], hinge[2]]
+  const inv = invertAffine4(transform)
+  if (!inv) return undefined
+  const [x, y, z] = hinge
+  return [inv[0]*x + inv[4]*y + inv[8]*z + inv[12], inv[1]*x + inv[5]*y + inv[9]*z + inv[13], inv[2]*x + inv[6]*y + inv[10]*z + inv[14]]
+}
 
 function mul4(a: ArrayLike<number>, b: readonly number[]): number[] {
   const out = new Array<number>(16)
@@ -814,11 +845,19 @@ export function heroSubMeshInstances(piece: HeroPosed, origin: V3,
     slicedOrWreck: lodState.slicedOrWreck ?? (Boolean(hero.hulk) || hero.planes.length > 0 || heroHasStructuralCarve(hero) || (piece.charred ?? 0) > 0),
   }
   const out: HeroInstance[] = []
+  // A cockpit's front door cards (`DOOR_FL` / `DOOR_FR`) leave with their exterior panels, and the driver's swing on the
+  // exterior's own hinge. Other sub-meshes keep every part and their own door-less behaviour.
+  const cardsGone = (~mask) & COCKPIT_DOOR_CARD_BITS
+  const hinge = doorOpen ? parent.skin.doorFLHinge?.(Boolean(parent.frontZ), Boolean(parent.frontNegative)) : undefined
   for (const { sub, skin } of hero.subs) {
     if (!computeHeroSubMeshVisible(sub, lod)) continue
-    out.push({ ...parent, skin, coarse: false, opaqueGlass: false, live: undefined, partMask: HERO_ALL_PARTS,
+    const cockpit = sub.slot === 'cockpit'
+    const doorHinge = cockpit && hinge ? cockpitDoorHinge(hinge, sub.transform) : undefined
+    out.push({ ...parent, skin, coarse: false, opaqueGlass: false, live: undefined,
+      partMask: cockpit && cardsGone ? (HERO_ALL_PARTS & ~cardsGone) >>> 0 : HERO_ALL_PARTS,
       worldMat: sub.transform ? mul4(parent.worldMat, sub.transform) : parent.worldMat,
-      cabin: sub.visibility === 'cabin' })
+      cabin: sub.visibility === 'cabin',
+      ...(doorHinge ? { doorFLHinge: doorHinge } : {}) })
   }
   return out
 }

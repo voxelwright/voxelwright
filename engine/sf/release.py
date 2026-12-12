@@ -80,6 +80,16 @@ def hero_sidecars(car):
     refs = [car.get("heroMesh"), car.get("heroLod1"), car.get("heroSurfaceMask")]
     refs += [(sub or {}).get("descriptor") for sub in car.get("heroSubMeshes") or []]
     names = []
+    husk = car.get("husk")
+    if isinstance(husk, dict) and "desktop" in husk:
+        for key in ("desktop", "phone", "wheel"):
+            if key == "wheel" and key not in husk:
+                continue
+            ref = husk.get(key)
+            url = ref.get("url") if isinstance(ref, dict) else None
+            if not isinstance(url, str) or not re.fullmatch(r"[0-9a-f]{64}\.bin", url) or url[:-4] != ref.get("sha256"):
+                raise ValueError(f"invalid Factory {key} pack: {url!r}")
+            names.append(url)
     for ref in refs:
         if ref is None:
             continue

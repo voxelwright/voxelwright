@@ -368,7 +368,7 @@ export function bakeReviewedHero({ glb, baked, source, recipe, outside = null, e
   const coarseOutside = !outside?.kinds
     ? { low: [0, 0, 0], size: coarse.size, per: 1, kinds: coarse.kinds, cells: coarse.kinds }
     : null
-  const cabin = buildHeroCabin(exterior, { outside: restBox, coarse: coarseOutside, eye: resolvedEye, seats: resolvedSeats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec })
+  const cabin = buildHeroCabin(exterior, { outside: restBox, coarse: coarseOutside, eye: resolvedEye, seats: resolvedSeats, screenAnchor: moduleBake?.cockpit?.screen, spec: cabinSpec, entry: interior?.entry })
   if (cabin.clear !== cabin.rays || cabin.panesClear !== cabin.panes || cabin.joined !== cabin.panes - 1 || !cabin.enclosed) {
     throw new Error(`Hero "${vehicleId}" cabin clearance failed (${cabin.clear}/${cabin.rays} display rays, ${cabin.panesClear}/${cabin.panes} panes, ${cabin.joined} joins, enclosed ${cabin.enclosed}, blocked ${JSON.stringify(cabin.blockedPanes)}, display rays blocked by ${JSON.stringify(cabin.blockedBy)}, eye ${JSON.stringify(resolvedEye)})`)
   }

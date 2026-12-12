@@ -3479,6 +3479,7 @@ export function living(o: {
           hide: worn.length ? worn : [body],
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         })
       }

@@ -776,6 +776,41 @@ def uncut_cabin(bad):
     subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/filled.glb', f'{d}/wheels.json', '4600', f'{d}/g-filled.json'], check=True, capture_output=True)
     gf = json.load(open(f'{d}/g-filled.json'))
     if not gf['PASS']: bad.append(f'uncut_cabin: filled car failed interiorgate: {gf}'); return
+    # Hold five differently sized bodies and glass spans, including an offset short cab, in both axle orientations.
+    # Transform the sealed shell, then run the actual fitter and re-read its emitted GLB for each case.
+    for kind, length, height, width, belt, tail, nose, sx, want in [
+        ('compact', 3.4, 1.28, 1.49, .79, -.77, .76, -1, 'bench'),
+        ('coupe', 4.4, 1.07, 1.86, .68, -.63, .70, 1, 'two-seat'),
+        ('sedan', 4.8, 1.32, 1.92, .84, -1.25, .96, 1, 'bench'),
+        ('suv', 5.0, 1.72, 2.16, 1.0, -1.65, 1.02, -1, 'bench'),
+        ('truck', 6.8, 2.3, 2.46, 1.43, 1.55, 2.46, 1, 'two-seat'),
+    ]:
+        shell, buf = glbw.load(f'{d}/empty.glb')
+        p, t, u, mask = I.outside_of(shell, buf)
+        p[:, 0] = np.interp(p[:, 0], [-2.3, -1.2, 1.1, 2.3], [-length/2, tail, nose, length/2]) * sx
+        p[:, 1] = np.interp(p[:, 1], [0, .85, 1.45], [0, belt, height])
+        p[:, 2] *= sx * width / 1.9
+        v, n, tex, idx, report = I.build(p, t, u, mask, length * 1000, sx)
+        car, blobs = I.add_cabin(shell, buf, v, n, tex, idx, report)
+        blobs[0] = p.astype(np.float32).tobytes()
+        glbw.save(f'{d}/{kind}.glb', car, buf, blobs)
+        doc, data = glbw.load(f'{d}/{kind}.glb')
+        c, ct = IG.cabin_of(doc, data)
+        frame = I.Frame(p, length * 1000, sx)
+        fault = IG.entry_fault(doc, frame.to(c), ct)
+        if fault or report['layout'] != want or IG.measure_poke(frame.to(p), t, frame.to(c), ct)[0]:
+            bad.append(f"{kind}: {fault or report['layout']}, wanted {want} inside the shell"); return
+        # Leaving a second copy of the card behind fails even though the closed view is identical.
+        start, count = report['entry']['left']
+        clipped = frame.to(c)
+        frame_ids = ct[start:start + count].ravel()
+        clipped[frame_ids, 1] = np.minimum(clipped[frame_ids, 1], report['entry']['belt'])
+        if 'window frame missing' not in (IG.entry_fault(doc, clipped, ct) or ''):
+            bad.append(f'{kind}: frameless panel passed'); return
+        blocked = np.vstack([ct, ct[start:start + count]])
+        if 'blocks entry' not in (IG.entry_fault(doc, frame.to(c), blocked) or ''):
+            bad.append(f'{kind}: missed the fixed wall across the entrance'); return
+    print('  ok   five cabin fits: compact, coupe, sedan, SUV, short truck cab. Fixed door trim fails all five')
     # 3. Subdividing glass 4x on the SAME cabin gives essentially the same score (triangulation invariance)
     Jf, Bf = glbw.load(f'{d}/filled.glb'); Cf, CTf = IG.cabin_of(Jf, Bf)
     Js, Bs = glbw.load(f'{d}/subdiv.glb'); ps, ts, uvs, ms = I.outside_of(Js, Bs); Fs = I.Frame(ps, 4600.0, 1.0)
@@ -787,31 +822,36 @@ def uncut_cabin(bad):
     # 3b. Headrests sit over their seat backs (not floated ~18 cm forward by a sign flip)
     m_box = I.measure(Ps, ts, gs_mask)
     parts_box, _ = I.layout(m_box, 100.0, lambda _x: 1420.0)
-    hr_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['headrest']]
-    seat_parts = [p for p in parts_box if len(p[2]) and p[2][0] == I.SLOTS['seat']]
-    if not hr_parts: bad.append('uncut_cabin: synthetic car produced no headrests'); return
-    for hv, _, _ in hr_parts:
-        hc = hv.mean(0)
-        # Nearest backrest top (highest vertices of seat boxes on the same z side)
-        tops = [sv[sv[:, 1] > sv[:, 1].max() - 40].mean(0) for sv, _, _ in seat_parts if (sv[:, 1].max() - sv[:, 1].min()) > 220 and abs(sv[:, 2].mean() - hc[2]) < 350 or ((sv[:, 2].max() - sv[:, 2].min()) > 900 and (sv[:, 1].max() - sv[:, 1].min()) > 220)]
-        nearest_dx = min(abs(hc[0] - (t[0] - 40)) for t in tops) if tops else 999.0
-        if nearest_dx > 80.0: bad.append(f'uncut_cabin: headrest at x={hc[0]:.1f} is {nearest_dx:.1f} mm off its backrest top'); return
+    # Compare the actual seat pads to the headrests, including their posts' gap.
+    pads = [v for v, _, slot, _ in parts_box if slot[0] == 0]
+    rests = [v for v in pads if 120 < np.ptp(v[:, 1]) < 190 and np.ptp(v[:, 0]) < 200]
+    backs = [v for v in pads if np.ptp(v[:, 1]) > 220]
+    if len(rests) != 2: bad.append('uncut_cabin: missing front headrests'); return
+    for v in rests:
+        x, y, z = v.mean(0)
+        if not any(abs(b[:, 2].mean() - z) < 100 and abs(b[b[:, 1] > b[:, 1].max() - 40, 0].mean() - 90 - x) < 80
+                   and 0 < v[:, 1].min() - b[:, 1].max() < 110 for b in backs):
+            bad.append('uncut_cabin: front headrest off its backrest'); return
+    def cube(c, size):
+        import open3d as o3d
+        mesh = o3d.geometry.TriangleMesh.create_box(*size)
+        return np.asarray(mesh.vertices) + c - np.array(size) / 2, np.asarray(mesh.triangles)
     # 4. Tiny sliver cabin (50 mm cube at centre) AND flat beltline lid (no seats/headrests above beltline) both fail
     J, B = glbw.load(f'{d}/empty.glb'); pos, tri, uv, mask = I.outside_of(J, B); F = I.Frame(pos, 4600.0, 1.0)
     glass = IG.glass_panes(F.to(pos), tri, I.glass_triangles(tri, uv, mask)); P = F.to(pos); belt = IG.beltline_y(P, tri, glass)
-    sv, st, _ = I.box((0, 500, 0), (50, 50, 50), 'seat', steps=1)
+    sv, st = cube((0, 500, 0), (50, 50, 50))
     _, tiny_share, _, _, _ = IG.measure(P, tri, glass, sv, st, belt)
     if tiny_share >= IG.FLOOR: bad.append(f'uncut_cabin: tiny 50 mm cabin cube passed ({tiny_share:.3f})'); return
-    lv, lt, _ = I.box((0, belt - 40, 0), (3800, 20, 1700), 'floor', steps=1)
+    lv, lt = cube((0, belt - 40, 0), (3800, 20, 1700))
     _, lid_share, lid_upper, _, _ = IG.measure(P, tri, glass, lv, lt, belt)
     if lid_upper >= IG.UPPER_FLOOR: bad.append(f'uncut_cabin: flat beltline lid without seats passed upper_share ({lid_upper:.3f}, share {lid_share:.3f})'); return
     # 4b. Cabin poking 30 mm outside the body must fail poke check
-    pv, pt, _ = I.box((-2350, 500, 0), (100, 100, 100), 'trim', steps=1)
+    pv, pt = cube((-2350, 500, 0), (100, 100, 100))
     poke_n, poke_mm = IG.measure_poke(P, tri, pv, pt)
     if poke_n == 0 or poke_mm <= 0.0: bad.append(f'uncut_cabin: cabin poking outside shell was not caught ({poke_n}, {poke_mm})'); return
     # 4c. Interior-crossing poke: all 7 sample points strictly inside a shell while a narrow shell fin pokes through the triangle interior
-    box_v, box_t, _ = I.box((0, 500, 0), (2000, 1000, 2000), 'trim', steps=1)
-    fin_v, fin_t, _ = I.box((150, 500, 0), (30, 600, 30), 'trim', steps=1)
+    box_v, box_t = cube((0, 500, 0), (2000, 1000, 2000))
+    fin_v, fin_t = cube((150, 500, 0), (30, 600, 30))
     sh_v = np.concatenate([box_v, fin_v]); sh_t = np.concatenate([box_t, fin_t + len(box_v)])
     # Cabin triangle spanning x=[-400, 400], z=[-400, 400] at y=500: vertices, midpoints and centroid are all far from (150, 500, 0)
     cab_v = np.array([[-400.0, 500.0, -400.0], [400.0, 500.0, -400.0], [0.0, 500.0, 400.0]])
