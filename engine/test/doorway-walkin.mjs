@@ -72,8 +72,8 @@ console.log('doorway walk-in: 26 checks ok')
   const payload = { shops: [pin], styles: [] }
   const fit = { ...shop, doorX: 0, doorZ: 4.5, widthM: 2.9, sharedFront: true }
   const walk = (z, route = false) => {
-    let cue, entered, gps, tab, rejected = route
-    const map = { setWaypoints(stops) { gps = stops.map(s => s.id) } }
+    let cue, entered, gps, gpsZ, tab, rejected = route, placement = fit, separate = !route
+    const map = { setWaypoints(stops) { gps = stops.map(s => s.id); gpsZ = stops.map(s => s.z) } }
     const player = { x: 1.6, z, y: 0, yaw: 0, onFoot: true, driving: false }
     const engine = createDeliveryEngine({
       land: { ground_at: () => 0, feet_at: () => 0, world_kind: () => 4, top_at: () => 4 },
@@ -82,8 +82,8 @@ console.log('doorway walk-in: 26 checks ok')
       pieces: { add: () => ({ destroy() {} }) },
       phone: { setStatusChip() {} }, sound: () => null,
       interiors: { active: false, enter(args) { this.active = true; entered = args } },
-      walkIn: { shopWindows: true, frame() {}, needsSeparateRoom: () => !route,
-        isDoorRejected: id => rejected && id === 'blocked', placementFor: id => rejected || id === 'unknown' ? undefined : fit },
+      walkIn: { shopWindows: true, frame() {}, needsSeparateRoom: () => separate,
+        isDoorRejected: id => rejected && id === 'blocked', placementFor: id => rejected || id === 'unknown' ? undefined : placement },
       places: () => payload, player: () => player, engaged: () => true, map: () => route ? map : null, street: () => null, hour: () => 12,
     })
     if (route) {
@@ -104,6 +104,26 @@ console.log('doorway walk-in: 26 checks ok')
         'the replacement survey restores a valid pickup before its dropoff')
       assert.deepEqual(gps, tab, 'GPS and Route agree after restoring pickups')
       assert.equal(engine.routeStops[0].z, fit.doorZ)
+      engine.offers.push({ ...engine.activeOrders[0], id: 'next', chat: [], etaSeconds: 300 })
+      assert.ok(engine.acceptOffer('next'))
+      assert.equal(gpsZ.at(-2), fit.doorZ, 'an accepted pickup must use the known fit on its first map update')
+      // A pending support check can hold the replacement survey across frames.
+      // Sample both the live stops and the coordinates published to the map.
+      const pickupPositions = () => [0, 2].flatMap(i => [engine.routeStops[i].z, gpsZ[i]])
+      const pending = []
+      placement = undefined
+      for (let i = 2; i < 8; i++) {
+        engine.frame(0.05, i * 0.05)
+        pending.push(pickupPositions())
+      }
+      assert.deepEqual(pending, Array(6).fill(Array(4).fill(fit.doorZ)), 'a pending survey routed pickups back to the home')
+      placement = { ...fit, doorZ: 6.25 }
+      engine.frame(0.05, 0.4)
+      assert.deepEqual(pickupPositions(), Array(4).fill(placement.doorZ), 'a replacement fit must move both pickups')
+      placement = undefined
+      separate = true
+      engine.frame(0.05, 0.45)
+      assert.deepEqual(pickupPositions(), Array(4).fill(pin.z), 'an approved separate room must restore the original pin')
       return
     }
     for (let i = 0; i < 12; i++) {
@@ -118,5 +138,5 @@ console.log('doorway walk-in: 26 checks ok')
   assert.equal(actual.entered?.returnPose.z, fit.doorZ, 'leaving returns to a different door')
   assert.deepEqual(walk(0), { cue: undefined, entered: undefined }, 'walking to the home enters the shop')
   walk(20, true)
-  console.log('mixed frontage: 4 entry and 6 routing checks ok')
+  console.log('mixed frontage: 4 entry and 11 routing checks ok')
 }

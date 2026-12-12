@@ -1209,10 +1209,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const rebuildStopsForOrder = (order: DeliveryOrder) => {
     // Append pickup/shop stop then dropoff stop at the tail so user's existing stop order stays intact!
+    const door = opts.walkIn?.shopWindows ? opts.walkIn.placementFor(order.store.id) : undefined
     const pickStop: GpsStop = {
       id: `stop:pick:${order.id}`,
-      x: order.store.x,
-      z: order.store.z,
+      x: door?.doorX ?? order.store.x,
+      z: door?.doorZ ?? order.store.z,
       name: `${order.isSupermarket ? 'Shop' : 'Pickup'}: ${order.store.name}`,
       subtitle: order.store.address || (order.isSupermarket ? 'Supermarket Checklist' : 'Restaurant Counter'),
       kind: order.isSupermarket ? 'shop' : 'pickup',
@@ -2483,17 +2484,20 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const stop = routeStops[i]
         if (stop.kind !== 'pickup' && stop.kind !== 'shop') continue
         const order = activeOrders.find(o => o.id === stop.orderId)
+        if (!order) continue
+        const store = order.store
         // A rejected residential pin is different from an as-yet unmeasured
         // shop. Keep the order card and dropoff, but withdraw this waypoint.
-        if (order && opts.walkIn.isDoorRejected(order.store.id)) {
+        if (opts.walkIn.isDoorRejected(store.id)) {
           withdrawnPickups.set(order.id, stop)
           routeStops.splice(i, 1)
           pickupMoved = changed = true
           continue
         }
-        const door = order && opts.walkIn.placementFor(order.store.id)
-        const store = order?.store
-        if (!store || (!door && !opts.walkIn.shopWindows)) continue
+        const door = opts.walkIn.placementFor(store.id)
+        // During a Studio reload keep the last waypoint until a new fit
+        // arrives or the survey approves a separate room at the original pin.
+        if (!door && (!opts.walkIn.shopWindows || !opts.walkIn.needsSeparateRoom(store))) continue
         const x = door?.doorX ?? store.x, z = door?.doorZ ?? store.z
         if (stop.x !== x || stop.z !== z) {
           stop.x = x
