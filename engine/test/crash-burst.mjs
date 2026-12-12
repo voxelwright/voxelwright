@@ -67,6 +67,7 @@ const binary = (kinds) => Uint8Array.from(kinds, (k) => (k ? 1 : 0))
 /** A device that keeps what each 3D texture was given, cell by cell, and counts the cells sent to each. */
 function recordingDevice() {
   const made = [], written = new Map(), writes = new Map()
+  const syncPipelines = [], warmed = []
   let cellsSent = 0
   const device = {
     limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
@@ -80,8 +81,8 @@ function recordingDevice() {
       if (desc.dimension === '3d' && desc.format === 'r8uint') { texture.cells = new Uint8Array(desc.size[0] * desc.size[1] * desc.size[2]); made.push(texture) }
       return texture
     },
-    createRenderPipeline: (desc) => ({ label: desc.label }),
-    createRenderPipelineAsync: async (desc) => ({ label: desc.label }),
+    createRenderPipeline: ({ label }) => { syncPipelines.push(label); return { label } },
+    createRenderPipelineAsync: async ({ label }) => { warmed.push(label); return { label } },
     queue: {
       writeBuffer(buffer, offset, data) { written.set(buffer, new Uint32Array((data.buffer ?? data).slice(data.byteOffset ?? 0, (data.byteOffset ?? 0) + (data.byteLength ?? data.length)))) },
       writeTexture({ texture, origin = [0, 0, 0] }, data, { bytesPerRow, rowsPerImage }, size) {
@@ -96,7 +97,7 @@ function recordingDevice() {
       onSubmittedWorkDone: () => new Promise(() => {}),
     },
   }
-  return { device, made, written, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
+  return { device, made, written, syncPipelines, warmed, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
 }
 /** A texture's cells in the kinds' own order (x fastest, then z, then y), to set beside `binary(kinds)`. */
 function asKinds(texture) {
@@ -105,7 +106,7 @@ function asKinds(texture) {
   return out
 }
 
-async function withRenderer(run) {
+async function withRenderer(run, writeVelocity = true) {
   const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
   globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
@@ -114,31 +115,68 @@ async function withRenderer(run) {
   try {
     const rec = recordingDevice()
     const vertices = [0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, -1, .1, 0, 0, 1, 0, 0, 0, -1, 0, .1]
-    const mesh = packHeroMesh({ vertices: Float32Array.from(vertices), tags: Uint8Array.from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-      ranges: Uint32Array.from([0, 3, 0, 0]), indices: Uint16Array.from([0, 1, 2]), atlas: new Uint8Array(128 * 128 * 4) })
+    // One solid range, one mixing body and double-sided liner, and a pane.
+    const tags = new Uint8Array(12 * 4)
+    for (let i = 6; i < 9; i++) tags[i * 4 + 1] = 4
+    for (let i = 9; i < 12; i++) tags[i * 4] = 1
+    const mesh = packHeroMesh({ vertices: Float32Array.from([...vertices, ...vertices, ...vertices, ...vertices]), tags,
+      ranges: Uint32Array.of(0, 3, 0, 0, 3, 6, 0, 0, 9, 3, 1, 0), indices: Uint16Array.from({ length: 12 }, (_, i) => i), atlas: new Uint8Array(128 * 128 * 4) })
     const sha = createHash('sha256').update(mesh).digest('hex')
     const payload = mesh.buffer.slice(mesh.byteOffset, mesh.byteOffset + mesh.byteLength)
-    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
+    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float', writeVelocity)
     const kinds = intactKinds()
     const root = await renderer.loadSkin('model', 1, { descriptor: { version: 1, url: '/car.hms', sha256: sha, byteLength: mesh.byteLength }, baseline: { size: SIZE, kinds }, charts: [[0, 0, 0, 0, 1, 1]] })
     const loaded = rec.made.length
     const skin = renderer.forkSkin(root, 'car:1', 2)
     const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
       ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
+    const prepare = (live, more) => {
+      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
+      return renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity, main: true }, [instance])
+    }
     // `inFlight`: the frame is submitted and the GPU never says it is done, as in a page where the next frame is
     // prepared before the last has finished; otherwise it is let go at once.
     const frame = (live, more, inFlight = false) => {
-      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
       const before = rec.sent()
-      const made = renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity: true, main: true }, [instance])
+      const made = prepare(live, more)
       if (inFlight) made.submitted(); else made.discard()
       return rec.sent() - before
     }
-    await run({ renderer, skin, kinds, frame, rec, liveTextures: () => rec.made.slice(loaded) })
-    renderer.destroy()
+    try { await run({ renderer, skin, kinds, frame, prepare, rec, liveTextures: () => rec.made.slice(loaded) }) }
+    finally { renderer.destroy() }
   } finally {
     Object.assign(globalThis, prev)
   }
+}
+
+for (const writeVelocity of [false, true]) {
+  test(`first car and first broken pane draw without synchronous compilation, velocity=${writeVelocity} (#1457)`, async (t) => {
+    // The browser releases the skin after the essential pipelines. Without rAF, Node would wait for every variant.
+    const raf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = (cb) => setImmediate(cb)
+    t.after(() => { if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame })
+    await withRenderer(({ kinds, prepare, rec }) => {
+      const { after, dirty } = struck(kinds)
+      for (const live of [undefined, { kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }]) {
+        const draws = []
+        let pipeline
+        const pass = {
+          setPipeline(p) { pipeline = p }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
+          drawIndexed() { draws.push(pipeline.label) },
+        }
+        const frame = prepare(live)
+        frame.recordOpaque(pass)
+        frame.recordGlass(pass, undefined, 1)
+        frame.recordGlass(pass, undefined, 2)
+        assert.equal(draws.length, 6, 'two body ranges and the multiply/add pair for both sides of the glass')
+        assert.equal(draws.filter(label => !label.includes('/solid/')).length, live ? 6 : 1, 'only the mixed range needs clipping until the pane breaks')
+        frame.discard()
+      }
+      assert.deepEqual(rec.syncPipelines, [], 'the first visible car must not stall the GPU process compiling pipelines')
+      const alternate = writeVelocity ? 'hero-colour/' : 'hero-colourVel/'
+      assert.ok(!rec.warmed.some(label => label.startsWith(alternate)), 'show the car before compiling the other output mode')
+    }, writeVelocity)
+  })
 }
 
 test('intact cars allocate zero pre-warmed occupancy textures; carved cars upload coarse occupancy on demand and update dirty boxes in place (#1141)', async () => {
