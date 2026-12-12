@@ -3,7 +3,7 @@
 // glow pass has just written. It knows nothing of pages: a game, Studio or a test harness calls `encode` with its own
 // encoder and textures. Nothing here runs at import, so Node can load the module.
 //
-// Per frame, when there is something to draw: up to six small passes build the scene pyramid (a quarter of the
+// Per frame, when there is something to draw: one compute pass builds the scene pyramid (a quarter of the
 // target, then halves), and one pass draws every primitive as an instanced quad. With nothing to draw it records no
 // pass at all. Passes are labelled `hw-ui-*`, so the frame-cost stamps (gpu-frame-cost.ts) time them by name.
 
@@ -87,9 +87,10 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
   const downLayout = device.createBindGroupLayout({
     label: 'hw-ui-down',
     entries: [
-      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-      { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-      { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { format: 'rgba16float' } },
     ],
   })
   const uiLayout = device.createBindGroupLayout({
@@ -104,12 +105,10 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     ],
   })
   // Explicit layouts: the opaque variant drops the glass code, and its bind groups must still fit.
-  const downPipe = await device.createRenderPipelineAsync({
+  const downPipe = await device.createComputePipelineAsync({
     label: 'hw-ui-down',
     layout: device.createPipelineLayout({ bindGroupLayouts: [downLayout] }),
-    vertex: { module: downModule, entryPoint: 'vsDown' },
-    fragment: { module: downModule, entryPoint: 'fsDown', targets: [{ format: 'rgba16float' }] },
-    primitive: { topology: 'triangle-list' },
+    compute: { module: downModule, entryPoint: 'down' },
   })
   const uiPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [uiLayout] })
   const blend: GPUBlendState = {
@@ -161,7 +160,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     const { width, height, levels } = pyramidSize(targetSize)
     const texture = device.createTexture({
       label: 'hw-ui-pyramid', size: [width, height], format: 'rgba16float', mipLevelCount: levels,
-      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
     })
     const views = Array.from({ length: levels }, (_, k) => texture.createView({ baseMipLevel: k, mipLevelCount: 1 }))
     const uniforms = Array.from({ length: levels }, (_, k) => device.createBuffer({ label: `hw-ui-down-${k}`, size: DOWN_VEC4S * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }))
@@ -173,6 +172,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       device.queue.writeBuffer(uniforms[k], 0, downData)
       groups[k] = device.createBindGroup({ layout: downLayout, entries: [
         { binding: 0, resource: views[k - 1] }, { binding: 1, resource: sampler }, { binding: 2, resource: { buffer: uniforms[k] } },
+        { binding: 3, resource: views[k] },
       ] })
     }
     return {
@@ -181,10 +181,9 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
     }
   }
 
-  const downPass: GPURenderPassDescriptor = { label: 'hw-ui-pyramid', colorAttachments: [{ view: null as unknown as GPUTextureView, loadOp: 'clear', clearValue: [0, 0, 0, 1], storeOp: 'store' }] }
+  const downPass: GPUComputePassDescriptor = { label: 'hw-ui-pyramid' }
   const uiAttachment: GPURenderPassColorAttachment = { view: null as unknown as GPUTextureView, loadOp: 'load', clearValue: [0, 0, 0, 0], storeOp: 'store' }
   const uiPass: GPURenderPassDescriptor = { label: 'hw-ui', colorAttachments: [uiAttachment] }
-  const downColor = (downPass.colorAttachments as GPURenderPassColorAttachment[])[0]
 
   return {
     setTheme(build) {
@@ -216,17 +215,19 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       if (!g0) {
         g0 = device.createBindGroup({ layout: downLayout, entries: [
           { binding: 0, resource: scene.color }, { binding: 1, resource: sampler }, { binding: 2, resource: { buffer: py.uniforms[0] } },
+          { binding: 3, resource: py.levels[0] },
         ] })
         py.sceneGroups.set(scene.color, g0)
       }
+      // Each dispatch reads the previous mip and writes only the next one.
+      // A single compute pass keeps all levels in order without reopening attachments.
+      const reduce = encoder.beginComputePass(downPass)
+      reduce.setPipeline(downPipe)
       for (let k = 0; k < py.levelCount; k++) {
-        downColor.view = py.levels[k]
-        const pass = encoder.beginRenderPass(downPass)
-        pass.setPipeline(downPipe)
-        pass.setBindGroup(0, k === 0 ? g0 : py.groups[k])
-        pass.draw(3)
-        pass.end()
+        reduce.setBindGroup(0, k === 0 ? g0 : py.groups[k])
+        reduce.dispatchWorkgroups(Math.ceil((py.texture.width >> k) / 8), Math.ceil((py.texture.height >> k) / 8))
       }
+      reduce.end()
 
       frameData.set([
         targetSize[0], targetSize[1], 1 / targetSize[0], 1 / targetSize[1],

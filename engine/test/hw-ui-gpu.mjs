@@ -296,9 +296,10 @@ function fakeDevice({ compileError = false } = {}) {
     createSampler: () => ({}),
     createBindGroupLayout: (d) => ({ ...d }),
     createPipelineLayout: (d) => { log.layouts.push(d); return { ...d } },
+    createComputePipelineAsync: async (d) => { log.pipelines.push(d); return { label: d.label } },
     createRenderPipelineAsync: async (d) => { log.pipelines.push(d); return { label: d.label } },
     createBuffer: (d) => { const b = { ...d, destroyed: false, destroy() { b.destroyed = true } }; log.buffers.push(b); return b },
-    createTexture: (d) => { const t = { ...d, destroyed: false, destroy() { t.destroyed = true }, createView: (v) => ({ texture: t, ...v }) }; log.textures.push(t); return t },
+    createTexture: (d) => { const t = { ...d, width: d.size[0], height: d.size[1], destroyed: false, destroy() { t.destroyed = true }, createView: (v) => ({ texture: t, ...v }) }; log.textures.push(t); return t },
     createBindGroup: (d) => ({ ...d }),
     queue: { submit: ([cmd]) => (log.submitted ??= []).push(cmd), writeBuffer: (buffer, offset, data, dataOffset = 0, size) => log.writes.push({ buffer, offset, data, dataOffset, size }) },
   }
@@ -309,6 +310,12 @@ function fakeEncoder() {
   return {
     passes,
     finish() { return this },
+    beginComputePass(d) {
+      const p = { label: d.label, ops: [] }
+      passes.push(p)
+      const op = (name) => (...a) => p.ops.push([name, ...a])
+      return { setPipeline: op('pipeline'), setBindGroup: op('group'), dispatchWorkgroups: op('dispatch'), end: op('end') }
+    },
     beginRenderPass(d) {
       const p = { label: d.label, view: d.colorAttachments[0].view, ops: [] }
       passes.push(p)
@@ -338,7 +345,10 @@ await check('explicit layouts, premultiplied blending, the shared vertex layout 
     assert.equal(p.primitive.topology, 'triangle-strip')
   }
   const down = device.log.pipelines.find(p => p.label === 'hw-ui-down')
-  assert.equal(down.fragment.targets[0].format, 'rgba16float')
+  assert.equal(down.compute.entryPoint, 'down')
+  const output = down.layout.bindGroupLayouts[0].entries.find(e => e.binding === 3)
+  assert.equal(output.storageTexture.format, 'rgba16float')
+  assert.equal(output.visibility, GPUShaderStage.COMPUTE)
   // Every binding the vertex stage reads (the frame, and the pyramid and sampler for the mean light) is visible to it.
   const ui0 = ui[0].layout.bindGroupLayouts[0].entries
   const vsUi = UI.slice(UI.indexOf('@vertex fn vsUi('), UI.indexOf('// ---------- shapes'))
@@ -413,7 +423,7 @@ await check('nothing to draw records no pass at all', async () => {
   assert.equal(enc.passes.length, 0)
 })
 
-await check('with primitives: the pyramid passes, then one hw-ui pass drawing every instance over the backbuffer', async () => {
+await check('with primitives: a single compute pass builds the pyramid, then one hw-ui pass drawing every instance over the backbuffer', async () => {
   const device = fakeDevice(), enc = fakeEncoder()
   const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
   r.setTheme(HARDWARE_PRESETS['obsidian-walnut'].build)
@@ -421,7 +431,19 @@ await check('with primitives: the pyramid passes, then one hw-ui pass drawing ev
   assert.equal(r.encode(enc, scene, target, [1920, 1080], frame), true)
   const { levels, width, height } = pyramidSize([1920, 1080])
   assert.deepEqual([width, height, levels], [480, 270, 6])
-  assert.deepEqual(enc.passes.map(p => p.label), [...Array(levels).fill('hw-ui-pyramid'), 'hw-ui'])
+  assert.deepEqual(enc.passes.map(p => p.label), ['hw-ui-pyramid', 'hw-ui'])
+  const ops = enc.passes[0].ops
+  const groups = ops.filter(op => op[0] === 'group').map(op => op[2].entries)
+  assert.equal(groups.length, levels)
+  assert.deepEqual(ops.filter(op => op[0] === 'dispatch').map(op => op.slice(1)),
+    [[60, 34], [30, 17], [15, 9], [8, 5], [4, 2], [2, 1]])
+  for (let i = 0; i < levels; i++) {
+    const input = groups[i].find(e => e.binding === 0).resource
+    const output = groups[i].find(e => e.binding === 3).resource
+    assert.equal(output.baseMipLevel, i)
+    assert.equal(output.mipLevelCount, 1)
+    assert.equal(input, i === 0 ? scene.color : groups[i - 1].find(e => e.binding === 3).resource)
+  }
   const ui = enc.passes.at(-1)
   assert.equal(ui.view, target)
   assert.deepEqual(ui.ops.find(o => o[0] === 'draw'), ['draw', 4, 3])

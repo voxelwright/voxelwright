@@ -56,15 +56,7 @@ struct Down {
 @group(0) @binding(1) var lin: sampler;
 @group(0) @binding(2) var<uniform> D: Down;
 
-struct DownOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
-
-@vertex fn vsDown(@builtin(vertex_index) i: u32) -> DownOut {
-  let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-  var o: DownOut;
-  o.pos = vec4f(p * 2.0 - 1.0, 0.0, 1.0);
-  o.uv = vec2f(p.x, 1.0 - p.y);
-  return o;
-}
+@group(0) @binding(3) var dst: texture_storage_2d<rgba16float, write>;
 
 fn tap(uv: vec2f) -> vec3f {
   let c = textureSampleLevel(src, lin, clamp(uv, D.uvLo, D.uvHi), 0.0).rgb;
@@ -72,11 +64,14 @@ fn tap(uv: vec2f) -> vec3f {
   return clamp(select(c, vec3f(0.0), c != c), vec3f(0.0), vec3f(64.0));
 }
 
-@fragment fn fsDown(i: DownOut) -> @location(0) vec4f {
-  let s = i.uv * D.uvMax;
+@compute @workgroup_size(8, 8)
+fn down(@builtin(global_invocation_id) id: vec3u) {
+  let dims = textureDimensions(dst);
+  if (any(id.xy >= dims)) { return; }
+  let s = ((vec2f(id.xy) + 0.5) / vec2f(dims)) * D.uvMax;
   let t = D.texel;
   let c = tap(s + vec2f(-t.x, -t.y)) + tap(s + vec2f(t.x, -t.y)) + tap(s + vec2f(-t.x, t.y)) + tap(s + vec2f(t.x, t.y));
-  return vec4f(c * 0.25, 1.0);
+  textureStore(dst, id.xy, vec4f(c * 0.25, 1.0));
 }
 `
 
