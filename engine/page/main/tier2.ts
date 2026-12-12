@@ -470,6 +470,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     getRacing: () => racingBoot?.racing ?? null, getPillars: () => combatSpells?.pillars ?? null, getEars: () => pipelines.ears,
     living, stunts, thing, refitLook, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
+    onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
   })
   const { alive, stuntHud, shades, wheelVehicles, groundUnder, loose } = livingWiring

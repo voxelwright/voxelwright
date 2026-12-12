@@ -6,6 +6,8 @@
 //    and still allows entering the car with KeyF.
 //
 //   node test/car-collision-entry.mjs
+import { readFileSync } from 'node:fs'
+import { parseCharacterPack, writeCharacterPack } from '../page/character-format.ts'
 import { planParkedWakes } from '../page/street.ts'
 import { STRUCK_FIGURE_MASK } from '../page/told.ts'
 import { start, still } from './kit.mjs'
@@ -73,12 +75,29 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 // ── 2. Real Chrome WebGPU check: running on foot into a physical car ──
 const { city, check: kitCheck, finish } = await start()
 try {
-  const page = await city('fire=0&people=0&hour=11', { size: [1280, 720], dpr: 1 })
+  // Reproduce a local import shadowing the donor on a clean checkout too.
+  // The shipped-only request must still reach the real server.
+  const bytes = readFileSync(new URL('../sf/characters/style-c.chr', import.meta.url))
+  const pack = parseCharacterPack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+  const legacy = writeCharacterPack({ ...pack, clips: pack.clips.filter(c => !c.name.startsWith('car_')) })
+  let legacyLoads = 0
+  const page = await city('fire=0&people=0&hour=11&scale=0.5&seat=1', {
+    size: [1280, 720], dpr: 1,
+    beforeGoto: p => p.route('**/characters/style-c.chr', route => {
+      legacyLoads++
+      return route.fulfill({ body: Buffer.from(legacy) })
+    }),
+  })
   await still(page)
   await page.evaluate(async () => {
     const e = globalThis.engine, x = 660, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
+    await e.avatar.use('/characters/style-c.chr')
     globalThis.car = await e.alive.spawn(e.car([x, ground + 5, z]))
   })
+  kitCheck(legacyLoads > 0, 'the player loaded the older pack without the door takes')
+  const waitForEntry = () => page.waitForFunction(() => globalThis.engine.avatar.status().loadedModels
+    .some(m => m.id === 'style-c' && m.clipAliases.carEnter !== undefined))
+  await waitForEntry()
   await page.waitForFunction(() => globalThis.engine.bodies === 0 && globalThis.engine.alive.where(globalThis.car), null, { timeout: 20_000 })
 
   // Place player on foot 3.5 m west of the car, facing east straight into the car, and spy on crash/glint/debris FX.
@@ -130,8 +149,72 @@ try {
 
   // Pressing F beside the car enters it cleanly.
   await page.keyboard.press('KeyF')
-  await page.waitForFunction(() => globalThis.engine.alive.riding?.id === globalThis.car.id, null, { timeout: 5_000 })
+  await page.waitForFunction(() => globalThis.engine.alive.riding?.id === globalThis.car.id, null, { timeout: 25_000 })
   kitCheck(await page.evaluate(() => globalThis.engine.alive.riding?.id === globalThis.car.id), 'KeyF enters the car cleanly after bumping into it')
+
+  // Exercise the actual F binding, living rider callback, player provider and drawn
+  // motion. Releasing the seat must not bypass the animation or spawn a second body.
+  await page.waitForFunction(() => globalThis.engine.avatar.status().activePlayerClip === 'Driving', null, { timeout: 5000 })
+  kitCheck(await page.evaluate(() => {
+    const { alive, me } = globalThis.engine
+    const heard = me.heard
+    globalThis.exitFigures = []
+    me.heard = function(answer, told) {
+      if (answer.figure > 0) globalThis.exitFigures.push(answer.figure)
+      return heard.call(this, answer, told)
+    }
+    globalThis.restoreHeard = () => { me.heard = heard }
+    alive.view(true)
+    return alive.inside
+  }), 'enter the Seat camera before stepping out')
+  await page.keyboard.press('KeyF')
+  const exit = await page.evaluate(async () => {
+    const e = globalThis.engine
+    const seen = new Set()
+    let angle = 0, body = 0, outside = null, yaw
+    const until = performance.now() + 15_000
+    while (performance.now() < until) {
+      await new Promise(resolve => requestAnimationFrame(resolve))
+      const frame = e.me.carEntryPose
+      if (frame) {
+        seen.add(e.avatar.status().activePlayerClip?.split(' (from ')[0])
+        if (frame.seatBlend === 0) { outside = frame.at; yaw = frame.yaw }
+        angle = Math.max(angle, globalThis.car.doorFL ?? 0)
+        if (e.me.id) body ||= e.me.id
+      } else if (!e.alive.riding && e.me.feet) break
+    }
+    globalThis.restoreHeard()
+    return { clips: [...seen], angle, closed: !globalThis.car.doorFL, figures: globalThis.exitFigures, body,
+      turn: e.me.feet && yaw !== undefined ? Math.acos(Math.cos(e.me.feet.yaw - yaw)) : null,
+      walking: !e.alive.riding && !e.me.carEntryPose && body > 0 && body === e.me.id,
+      gap: outside && e.me.feet ? Math.hypot(outside[0] - e.me.feet.at[0], outside[2] - e.me.feet.at[2]) : null }
+  })
+  kitCheck(exit.clips.includes('car_enter') && exit.clips.includes('car_open') && exit.angle > 1 && exit.closed,
+    `F plays the rise and door close on the live avatar (${JSON.stringify(exit)})`)
+  kitCheck(exit.walking && exit.gap !== null && exit.gap < 1.5, 'the same on-foot body takes over at the landing')
+  kitCheck(exit.figures.length === 1 && exit.figures[0] === exit.body, 'the mover created exactly one walking body during exit')
+  kitCheck(exit.turn !== null && exit.turn < 0.12, `leaving Seat keeps the door-facing heading (turn ${exit.turn} rad)`)
+
+  const drop = () => page.evaluate(async () => {
+    const avatar = globalThis.engine.avatar
+    const raw = await (await fetch('/characters/style-c.chr')).arrayBuffer()
+    const model = await avatar.loadFile(new File([raw], 'style-c.chr'))
+    return { count: model.clips.length, hasEntry: model.clipAliases.carEnter !== undefined }
+  })
+  const shipped = '**/characters/style-c.chr?shipped=1'
+  await page.route(shipped, route => route.fulfill({ status: 404, body: '' }))
+  const failed = await drop()
+  await page.waitForFunction(() => globalThis.engine.avatar.status().lastError?.includes('HTTP 404'))
+  kitCheck(!failed.hasEntry && failed.count > 0,
+    'a dropped avatar stays usable and reports a failed supplement')
+  await page.unroute(shipped)
+  await drop()
+  await waitForEntry()
+  const restored = await page.evaluate(() => globalThis.engine.avatar.status())
+  kitCheck(restored.loadedModels.find(m => m.id === 'style-c').clips.length > failed.count && !restored.lastError,
+    'dropping the older file again restores the missing door clips and clears the warning')
+} catch (err) {
+  kitCheck(false, err instanceof Error ? err.stack : String(err))
 } finally {
   for (const f of failures) kitCheck(false, f)
   await finish('car-collision-entry')

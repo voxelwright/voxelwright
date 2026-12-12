@@ -112,6 +112,7 @@ export interface LivingWiringDeps {
   readonly introPlant: typeof introPlantFn
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   readonly onEnterThing?: (thing: Thing) => boolean
+  readonly onExitThing?: (thing: Thing) => boolean
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   readonly suppressEnter?: () => boolean
 }
@@ -198,6 +199,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
+    onExit: (thing) => wasAfoot && Boolean(deps.onExitThing?.(thing)),
     suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
     send: (ask) => { if (!far) mover.postMessage(ask) },

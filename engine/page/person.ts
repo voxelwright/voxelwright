@@ -468,7 +468,12 @@ export function person(o: {
     },
     get isDown() { return on && (playClock.now() < downUntil || lying > 0.35) },
     get carEntryPose() { return carEntryPose },
-    set carEntryPose(p) { carEntryPose = p },
+    set carEntryPose(p) {
+      carEntryPose = p
+      // Leaving the Seat camera resets the view to the car's forward
+      // direction. Carry the visible exterior heading into the walker.
+      if (on && p && !p.frame) heading = p.yaw - Math.PI / 2
+    },
     vault: doVault,
     get hasVaultAnim() { return hasVaultAnim },
     set hasVaultAnim(v) { hasVaultAnim = Boolean(v) },

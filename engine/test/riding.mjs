@@ -105,7 +105,7 @@ console.log('2. the 64-wheel budget goes to the ridden car first, then the neare
 {
   const cars = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, pos: [i * 100, 0, 0], feet: [1, 2, 3, 4] }))
   cars.push({ id: 99, pos: [5000, 0, 0], feet: [1, 2, 3, 4], ridden: true })   // made last and far off: the player's own
-  const chosen = typeof wheels.wheelsFirst === 'function' ? wheels.wheelsFirst(cars, [1900, 0, 0]) : cars.slice(0, 16)
+  const chosen = typeof wheels.wheelsFirst === 'function' ? wheels.wheelsFirst(cars, [1900, 0, 0], 64) : cars.slice(0, 16)
   const ids = new Set(chosen.map((v) => v.id)), wheelsDrawn = chosen.reduce((n, v) => n + v.feet.length, 0)
   check(ids.has(99), 'the ridden car, made last, has its wheels')
   check(ids.has(20) && ids.has(19) && !ids.has(1), `the nearest the eye have theirs and the farthest go without (${[...ids].sort((a, b) => a - b).join(' ')})`)

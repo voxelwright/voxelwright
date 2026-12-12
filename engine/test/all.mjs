@@ -323,7 +323,7 @@ let checks = [
   ['pool-and-reach-bounds', 'node', ['test/pool-and-reach-bounds.mjs'], false],
   ['mover-memory-soak', 'node', ['test/mover-memory-soak.mjs'], false],
   ['wasm-core-memory-soak', 'node', ['test/wasm-core-memory-soak.mjs'], false],
-  ['phone-streaming-lifecycle', 'node', ['test/phone-streaming-lifecycle.mjs'], false],
+  ['phone-streaming-lifecycle', 'node', ['--expose-gc', 'test/phone-streaming-lifecycle.mjs'], false],
   ['phone-edits-persist', 'node', ['test/phone-edits-persist.mjs'], true],
   ['iphone-perf-fixes', 'node', ['test/iphone-perf-fixes.mjs'], false],
   ['hitch-fixes-node', 'node', ['test/hitch-fixes-node.mjs'], false],
