@@ -997,16 +997,20 @@ function blendTrsInPlace(
     toS[o3 + 0] = fromS[o3 + 0] + (toS[o3 + 0] - fromS[o3 + 0]) * weight
     toS[o3 + 1] = fromS[o3 + 1] + (toS[o3 + 1] - fromS[o3 + 1]) * weight
     toS[o3 + 2] = fromS[o3 + 2] + (toS[o3 + 2] - fromS[o3 + 2]) * weight
-    const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
-    let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
-    if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
-    const rx = ax + (bx - ax) * weight
-    const ry = ay + (by - ay) * weight
-    const rz = az + (bz - az) * weight
-    const rw = aw + (bw - aw) * weight
-    const rl = Math.hypot(rx, ry, rz, rw) || 1
-    toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
+    blendRotation(fromR, toR, o4, weight)
   }
+}
+
+function blendRotation(fromR: Float32Array, toR: Float32Array, o4: number, weight: number): void {
+  const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
+  let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
+  if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
+  const rx = ax + (bx - ax) * weight
+  const ry = ay + (by - ay) * weight
+  const rz = az + (bz - az) * weight
+  const rw = aw + (bw - aw) * weight
+  const rl = Math.hypot(rx, ry, rz, rw) || 1
+  toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
 }
 
 /** Crossfade the two real takes while the vehicle frame unwinds the entrance turn.
@@ -1552,36 +1556,30 @@ export function fitLeg(
   inst: CharacterAnimInstance, leg: readonly [number, number, number],
   x: number, y: number, z: number, weight: number, endRot?: Float64Array,
 ): void {
+  if (!(weight > 0)) return
   const w = inst.worldMats
   const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
   const ax = w[f] - w[h], ay = w[f+1] - w[h+1], az = w[f+2] - w[h+2]
   const kx = w[k] - w[h], ky = w[k+1] - w[h+1], kz = w[k+2] - w[h+2]
   const along = (kx*ax + ky*ay + kz*az) / Math.max(1e-6, ax*ax + ay*ay + az*az)
-  let px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
-  // Near extension, fade out capture noise toward model forward (-Z).
-  // A slightly hyperextended knee must fold forward to step onto a curb.
-  const bendSq = px*px + py*py + pz*pz
-  if (bendSq < 0.5 ** 2 && pz > -0.1) {
-    // Fade by both the direction and the depth of the bend. Interpolate
-    // the angle in the plane normal to the leg: opposite vectors would
-    // cancel in a linear blend and flip the knee in a single frame.
-    const shallow = smoothstep01((0.5 - Math.sqrt(bendSq)) / 0.25)
-    const keep = 1 - shallow * smoothstep01(1 + pz / 0.1)
-    const length = Math.hypot(ax, ay, az), across = Math.hypot(ax, ay)
-    if (across > 1e-5) {
-      // At a backward pole, tiny lateral noise must not choose between
-      // two opposite arcs. Unwrap the turn toward the outside of this leg.
-      const outward = leg === limbRigFor(inst.asset).legL ? -1 : 1
-      let turn = Math.atan2(ax*py - ay*px, -length*pz)
-      if (outward * turn < -0.75 * Math.PI) turn += outward * 2 * Math.PI
-      const angle = keep * turn
-      const side = Math.sin(angle) / across, forward = Math.cos(angle) / (length * across)
-      px = -ay*side + ax*az*forward
-      py = ax*side + ay*az*forward
-      pz = -across*across*forward
+  const px = kx - along*ax, py = ky - along*ay, pz = kz - along*az
+  // Keep the lateral bend. Reflect hyperextension toward model forward
+  // (-Z) and round off the last 2 cm so the pole never vanishes or flips
+  // as the leg straightens. A normal forward bend passes through unchanged.
+  const depth = Math.abs(pz)
+  const forward = depth < 0.2 ? 0.1 + depth*depth / 0.4 : depth
+  // The two-bone solve normalizes the pole, so scaling it cannot fade
+  // the knee correction. Fade the solved rotations as a unit instead.
+  const { asset, localR, blendR } = inst
+  if (weight < 1) {
+    // The previous clip has already blended into localR.
+    for (const node of leg) {
+      const o = node * 4
+      for (let i = o; i < o + 4; i++) blendR[i] = localR[i]
     }
   }
-  solveTwoBone(inst.asset, w, inst.localR, leg, x, y, z, px, py, pz, weight, endRot)
+  solveTwoBone(asset, w, localR, leg, x, y, z, px, py, -forward, 1, endRot)
+  if (weight < 1) for (const node of leg) blendRotation(blendR, localR, node * 4, weight)
 }
 
 /** Keep the supporting shoe in world space as the actor turns. */
