@@ -40,6 +40,12 @@ On a timing host, append `--time-bake` to the Python bake command. It measures t
 
 The comparison views use Mapillary panoramas 1194860254413003 (Columbus, yaw 80°) and 1139208080050415 (Union, 34°), with the 70° vertical field of view of `recognition.perspective`. Keep the reference photographs private. The extra `skyline-street` view is the standard downhill anchor. The reverse `wedge` view illustrates an observation used in the fit. The six hand-checked fronts use other views of the same blocks, so these comparisons cannot establish how well the rules transfer to another neighbourhood.
 
+### Local frontage trials (#1438)
+
+Run `python3 engine/bay/frontage_trial.py "$out/fixture"` with a fresh destination. This takes only the standard library. The three synthetic tiles share one 20 m wall running east from (60, 60) to (260, 60) in cells. `legacy.bay` has ordinary BAY1 bytes. `before.bay` adds the private records for the stoop at offset 18 and garage at 132. `after.bay` adds a café between them at offset 70. Use these to check direct loading and cooking with the #1439 reader. An older core should accept only the legacy file.
+
+The experiment appends `SFF1` and a little-endian unsigned 32-bit count after the last ordinary tile section. Each row contains twelve little-endian signed 32-bit values in the order of `Segment` in `frontage_trial.py`. The edge is the starting vertex index in that tile. The interval includes its start and excludes its end. The entrance uses the same origin, or −1 for no entrance. All lengths and absolute ground levels are in 10 cm cells. Keep these trials out of the release pipeline.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:
