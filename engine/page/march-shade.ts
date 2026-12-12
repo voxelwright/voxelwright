@@ -13,7 +13,7 @@ import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { BROADWAY_WGSL } from './broadway-wgsl.ts'
-import { CLUSTER_LIGHTS_WGSL, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
+import { CLUSTER_LIGHTS_WGSL, LIGHT_STREET, LOCAL_LIGHTS_STRUCT, clusterLightsBindings, localLightsEval } from './lights.ts'
 import { LAMP_LIGHT } from './street-furniture-mesh.ts'
 import { TUBE_LIGHTS_EVAL_WGSL, TUBE_LIGHTS_STRUCT } from './tube-lights.ts'
 import { WORKBENCH_KNOBS_STRUCT } from './workbench-knobs.ts'
@@ -1092,30 +1092,58 @@ fn worldClear(p: vec3f, n: vec3f, lPos: vec3f) -> f32 {
 ${localLightsEval({ withOcclusion: true, withWet: true })}
 ${NIGHT_SURFACE_WGSL}
 
-// Street furniture draws after the voxel trace. Look up the light grid
-// where the reflected ray reaches lamp height, then test the actual lens
-// positions against the ray and its first hit. The road's roughness spreads
-// the glint more along the street than across it.
+// A rough road spreads a highlight more along the street than across it.
+// Reject any lens behind the first obstruction in the mirror.
+fn wetLampWeight(head: vec3f, back: vec3f, hitT: f32, rough: f32) -> f32 {
+  let t = dot(head, back);
+  if (t <= 0.0 || (hitT >= 0.0 && t > hitT)) { return 0.0; }
+  let radius = vec3f(1.85, 0.8, 1.85) + t * (vec3f(1.6 * g.pixel) + rough * vec3f(0.055, 0.34, 0.055));
+  let miss = (head - back * t) / radius;
+  let weight = max(0.0, 1.0 - dot(miss, miss));
+  return weight * weight;
+}
+
+// Street furniture draws after the voxel trace. Find the lights near the
+// reflected ray at lamp height, then test their actual lens positions.
 fn wetLampHeads(p: vec3f, back: vec3f, hitT: f32, rough: f32) -> vec3f {
-  let masks = localLightMask(p + back * (${LAMP_LIGHT[1]} / max(back.y, 0.05)));
+  let at = p + back * (${LAMP_LIGHT[1]} / max(back.y, 0.025));
   var glow = vec3f(0.0);
-  for (var word = 0u; word < 2u; word++) {
-    var mask = select(masks.x, masks.y, word == 1u);
-    while (mask != 0u) {
-      let bit = countTrailingZeros(mask);
-      mask &= mask - 1u;
-      let l = localLights.items[word * 32u + bit];
-      if (l.shape.z >= 0.0) { continue; }
-      let head = l.posRange.xyz - vec3f(0.0, l.shape.z, 0.0) - p;
-      let t = dot(head, back);
-      if (t <= 0.0 || (hitT >= 0.0 && t > hitT)) { continue; }
-      let radius = vec3f(1.85, 0.8, 1.85) + t * (vec3f(1.6 * g.pixel) + rough * vec3f(0.03, 0.18, 0.03));
-      let miss = (head - back * t) / radius;
-      let weight = max(0.0, 1.0 - dot(miss, miss));
-      glow += mix(l.colSpot.rgb, vec3f(l.colSpot.r), 0.45) * (weight * weight);
+  if (USE_CLUSTER_LIGHTS) {
+    // Use the cluster at the reflected lamp, not the near light budget
+    // or the cluster at the puddle. The lamp may be several blocks away.
+    let rel = at - clusterParams.eyeTanHalf.xyz;
+    let depth = dot(rel, clusterParams.fwdAspect.xyz);
+    if (clusterParams.counts.x == 0u || depth <= 0.0 || depth >= clusterParams.upFar.w) { return glow; }
+    let xy = vec2f(dot(rel, clusterParams.rightNear.xyz) / clusterParams.fwdAspect.w, -dot(rel, clusterParams.upFar.xyz));
+    let uv = vec2f(0.5) + xy * (0.5 / (depth * clusterParams.eyeTanHalf.w));
+    let cell = clusterGrid[clusterIndexFor(uv, depth)];
+    let lim = min(cell.count, clusterParams.counts.y);
+    for (var i = 0u; i < lim; i++) {
+      let slot = cell.offset + i;
+      if (slot >= clusterParams.counts.z) { break; }
+      let li = clusterLightIndices[slot];
+      if (li >= clusterParams.counts.x) { continue; }
+      let l = clusterLights[li];
+      if (l.extra.z != ${LIGHT_STREET}.0 || l.extra.y >= -1.0) { continue; }
+      let head = l.posRange.xyz - vec3f(0.0, l.extra.y, 0.0) - p;
+      let rgb = l.colorType.rgb / (l.extra.x * l.extra.x);
+      glow += rgb * wetLampWeight(head, back, hitT, rough);
+    }
+  } else if (localLights.info.x > 0u) {
+    let masks = localLightMask(at);
+    for (var word = 0u; word < 2u; word++) {
+      var mask = select(masks.x, masks.y, word == 1u);
+      while (mask != 0u) {
+        let bit = countTrailingZeros(mask);
+        mask &= mask - 1u;
+        let l = localLights.items[word * 32u + bit];
+        if (l.shape.z >= 0.0) { continue; }
+        let head = l.posRange.xyz - vec3f(0.0, l.shape.z, 0.0) - p;
+        glow += l.colSpot.rgb * wetLampWeight(head, back, hitT, rough);
+      }
     }
   }
-  return glow;
+  return mix(glow, vec3f(glow.r), 0.45);
 }
 
 // 512-light 3D frustum-clustered local-light evaluator calibrated identically to PR #192/#208 HDR GGX
@@ -2640,7 +2668,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
             // reflSky is whitened and on the reflected exposure), so it is its own reference: always the sky's share.
             let lumWet = vec3f(0.2126, 0.7152, 0.0722);
             let wetSkyLum = select(dot(sky(safe, reflectCloud), lumWet), dot(seen, lumWet), reflT < 0.0);
-            if (NIGHT && ask && back.y > 0.0 && localLights.info.x > 0u) {
+            if (NIGHT && ask && !skyShown && back.y > 0.0) {
               seen += wetLampHeads(roadRayPoint(p, packed, v1.z, ROAD_UNIT), back, reflT, effRough);
             }
             seen = asphWetSeen(seen, wetSkyLum, wetNight);

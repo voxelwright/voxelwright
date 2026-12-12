@@ -103,9 +103,9 @@ fn turned(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.x
   let mid = turned(in.turn, p) + in.foot.xyz + u.shift;
   let away = max(distance(mid, u.eye), 1.0);
   if (in.radius > 0.0) { p += n * max(away * u.pixel * 0.62 - in.radius, 0.0); }
-  // Keep the lit aperture at least a pixel deep, as for the pole. The
-  // upper edge stays attached to the housing even as a broken head turns.
-  if (mat == ${MATTER.lens}u && p.y < ${LAMP_LIGHT[1]}) {
+  // Keep the standing lamp's lit aperture at least a pixel deep, as for
+  // the pole. A fallen lamp keeps its physical size as the light dies.
+  if (mat == ${MATTER.lens}u && in.how.x < 0.5 && p.y < ${LAMP_LIGHT[1]}) {
     p.y -= in.footWas.w * max(away * u.pixel * 1.8 - ${LENS_DEPTH}, 0.0);
   }
   // What this one has not: its plaque, its transformer.

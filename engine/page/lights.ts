@@ -584,6 +584,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const b = clCandF32[o + 8] * scale
       const cosOuter = clCandF32[o + 11]
       const kind = clCandKind[ci] as ClusterLightKind
+      // -1 means unshadowed, below -1 additionally locates a street lamp's mesh lens.
       const shadowTag = clCandF32[o + 14] === 0 ? -1 : clCandF32[o + 14]
       const idx = cosOuter < -1.5
         ? clustered.addPoint(
@@ -1001,7 +1002,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           pushCluster(
             lx, ly - LAMP_DROP, lz,
             0, -1, 0, cr, cg, cb,
-            215, 82, -0.05, 0.58, 0.0, 0.0,
+            215, 82, -0.05, 0.58, 0.0, meshHeads ? -LAMP_DROP : 0,
             score, LIGHT_STREET,
           )
         }

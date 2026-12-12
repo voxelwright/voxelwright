@@ -450,6 +450,13 @@ function runSelfCheck() {
   }
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, traffic: true }), /fixed High/)
   assert.throws(() => checkBuildingPose(cameras[5], { ...state, mirrorsActive: false }), /reflections/)
+  const shadeDrawn = { wanted: true, mirrors: true, localLights: false }
+  const warming = { gi: { active: true }, march: { shadeDrawn, localLights: { count: 1 } } }
+  assert.equal(lightingReady(true, warming), false, 'the day shader is standing in for lit shops')
+  shadeDrawn.localLights = true
+  assert.equal(lightingReady(true, warming), true)
+  shadeDrawn.wanted = false
+  assert.equal(lightingReady(true, warming), false, 'previous view is still standing in')
   for (const change of [{ y: 10 }, { canvas: [1280, 720] }, { fov: 60 }]) {
     assert.throws(() => checkBuildingPose(cameras[5], { ...state, pose: { ...state.pose, ...change } }), /fixed High/)
   }
@@ -668,6 +675,15 @@ async function wallSamples(page, cam) {
 function buildingQuery(style, shopWindows) {
   // A fresh profile must reach free roam on both sides of a comparison.
   return ['intro=0', style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&')
+}
+
+// Playwright runs this in the page. A cold renderer can have GI and
+// mirrors but still be using the daylight shader for a lit street.
+function lightingReady(building, e = globalThis.engine) {
+  if (!e.gi?.active) return false
+  if (!building) return true
+  const shade = e.march.shadeDrawn
+  return shade.wanted && shade.mirrors && (shade.localLights || (!e.rain && !e.march.localLights.count))
 }
 
 function checkBuildingRelease(actual, expected) {
@@ -1149,18 +1165,15 @@ async function runCli() {
         // pin the scale again (which restores any shed quality step), wait for it and settle, up to three times.
         if (['high', 'ultra'].includes(prefs) && new URLSearchParams(queryStr).get('gi') !== '0') {
           let ready = false
-          const lit = building => {
-            const e = globalThis.engine
-            return e.gi?.active && (!building || e.march.shadeDrawn.mirrors)
-          }
           for (let tries = 0; tries < 3 && !ready; tries++) {
             await page.evaluate((scale) => { globalThis.engine.scale = scale }, targetScale)
             // On a cold start GI can be active a full shader compile before
             // the road reflects anything. Settle the variant that draws it.
-            await page.waitForFunction(lit, Boolean(poses), { timeout: 90_000, polling: 500 }).catch(() => null)
+            await page.waitForFunction(lightingReady, Boolean(poses), { timeout: 90_000, polling: 500 }).catch(() => null)
             await page.evaluate((frames) => new Promise((done) => { let n = 0; const deadline = performance.now() + 60_000; const t = () => (++n >= frames || performance.now() >= deadline ? done() : requestAnimationFrame(t)); requestAnimationFrame(t) }), settleFrames)
-            ready = await page.evaluate(lit, Boolean(poses))
+            ready = await page.evaluate(lightingReady, Boolean(poses))
           }
+          if (poses && !ready) throw Error(`${cam.name}: lighting did not settle after 3 tries`)
           if (!ready) console.log(`  warn: ${cam.name}: lighting did not settle after 3 tries`)
         }
 
@@ -1196,6 +1209,7 @@ async function runCli() {
             froxelActive: e.froxelFog?.active ?? false,
             giActive: e.gi?.active ?? false,
             mirrorsActive: e.march?.shadeDrawn?.mirrors ?? false,
+            shadeDrawn: e.march?.shadeDrawn ?? null,
             restirActive: e.restir?.active ?? false,
             volCloudsActive: e.volClouds?.active ?? false,
             taaEnabled: e.taa?.enabled ?? false,
