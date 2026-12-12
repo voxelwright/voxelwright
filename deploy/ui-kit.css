@@ -379,7 +379,7 @@
   .ui-kit .ui-card header { padding-inline: 22px; }
   .ui-kit .ui-card[data-card="telemetry"] .ui-tag { display: none; }
 }
-.ui-kit[data-vx-enclosure="glazed-ceramic"][data-preview="desktop"] .ui-glass { --ui-glass: #fbf8eee0; color: #202120; text-shadow: 0 1px 2px #ffffff61; }
+.ui-kit[data-vx-enclosure="glazed-ceramic"][data-preview="desktop"] .ui-glass { --ui-glass: #fbf8eee0; --pedal-cutout: #fbf8ee; color: #202120; text-shadow: 0 1px 2px #ffffff61; }
 .ui-kit[data-vx-enclosure="glazed-ceramic"] .ui-glass[data-touch="boost"] > span { color: inherit; }
 .ui-kit[data-vx-enclosure="glazed-ceramic"][data-preview="mobile"] .ui-glass { color: white; text-shadow: 0 1px 3px #151619; }
 .ui-kit .ui-card header { border-color: color-mix(in srgb, currentColor 14%, transparent); }

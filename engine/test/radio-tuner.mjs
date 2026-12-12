@@ -379,6 +379,8 @@ try {
     }
   })
   check(footSnap.isOpen && footSnap.powerLegend === 'N', 'On-foot hold N switches ⏻ RADIO dual-legend to N')
+  check(await page.locator('[data-rt-oled-sub]').textContent() === 'MIDNIGHT CRUISE · TWIN PEAKS TRIO',
+    'an individual FM song keeps its title and artist')
 
   await page.locator('[data-rt-source="youtube"]').click()
   await page.waitForTimeout(50)
@@ -619,7 +621,10 @@ try {
     let station = STATIONS[0]
     const listeners = new Set()
     const radio = {
-      get state() { return { station, lastStation: STATIONS[1], stations: STATIONS, playing, active: station.id !== 'off', provider: 'fm', playlist: null, track: null, providers: { youtube: { playlists: [] } } } },
+      get state() {
+        const track = { title: station.name + ' Theme', artist: station.name + ' · ' + station.freq + ' FM' }
+        return { station, lastStation: STATIONS[1], stations: STATIONS, playing, active: station.id !== 'off', provider: 'fm', playlist: null, track, providers: { youtube: { playlists: [] } } }
+      },
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
       tune(id) { station = STATIONS.find((s) => s.id === id) || STATIONS[1]; playing = station.id !== 'off'; listeners.forEach((f) => f(this.state)); return station },
       async selectPlaylist(p) { this.tune(p.id); return true },
@@ -684,7 +689,9 @@ try {
         heldGlow: window.__M.btn.classList.contains('is-radio-held'),
         inBounds: rect.left >= 0 && rect.right <= window.innerWidth + 1 && rect.top >= 0 && rect.bottom <= window.innerHeight + 1,
         hits,
-        compact: rect.width <= 266 && [...deck.querySelectorAll('.rt-step-btn')].every(key => !key.offsetWidth)
+        subtitle: deck.querySelector('[data-rt-oled-sub]').textContent,
+        ticks: deck.querySelector('.rt-ticks').getBoundingClientRect().height,
+        compact: rect.width <= 225 && rect.height <= 115 && [...deck.querySelectorAll('.rt-step-btn')].every(key => !key.offsetWidth)
           && [...deck.querySelectorAll('.rt-tile-name')].every(name => name.scrollWidth <= name.clientWidth && name.scrollHeight <= name.clientHeight + 1),
         ytText,
         kbdVisible,
@@ -694,6 +701,8 @@ try {
     })
     check(mLayout.open && mLayout.heldGlow, `${vp.name}: hold lights Radio octagon Vermilion & opens upper sky deck`)
     check(mLayout.compact, vp.name + ': touch deck fits all three sleeves with no desktop stepper bank')
+    check(mLayout.ticks >= 2, vp.name + ': minor frequency ticks are visible between major divisions')
+    check(mLayout.subtitle === 'SF NIGHT SYNTH · OUTRUN', vp.name + ': station themes show the format without repeating the name and frequency (' + mLayout.subtitle + ')')
     check(mLayout.inBounds && mLayout.hits.length === 0 && mLayout.rect.h >= 80, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads & readable height (hits=${JSON.stringify(mLayout.hits)})`)
     check(mLayout.ytText === 'YT' && !mLayout.kbdVisible && mLayout.leds.fm !== mLayout.leds.yt, `${vp.name}: compact YT label, PC legends omitted, recessed LED dots kept distinct`)
 

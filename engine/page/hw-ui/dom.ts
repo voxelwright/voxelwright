@@ -444,9 +444,10 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         p.color = part.color ?? undefined
         p.finish = part.finish
         const on = isOn(part.stateEl ?? part.el)
+        // The focused HTML control owns its outline, including forced colours.
+        // A second additive halo here washes the edge of a clear cap to white.
         p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
           | (part.ring ? HW_FLAG.ring : 0)
-          | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
         if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
         if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings
         if (part.el.hasAttribute('data-vx-wheel')) p.flags |= HW_FLAG.wheel

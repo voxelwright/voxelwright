@@ -1136,7 +1136,7 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 27.2% minmax(0, 1fr); gap: 25px; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { padding: 21px 19.5px; gap: 6.5px; border-radius: 10px; }
     html:not(.first) #realm-sky .esc-rail .esc-tab {
-      padding-inline: 14px; gap: 12px; border-radius: 8px;
+      padding-inline: 14px; gap: 13px; border-radius: 8px;
       font-size: 16px; font-weight: 500; letter-spacing: 0; color: var(--esc-cap-ink);
     }
     #realm-sky .esc-body::after {
@@ -1144,7 +1144,7 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
       width: 2px; pointer-events: none; background: linear-gradient(90deg, #0006, #fff1);
     }
     #realm-sky .esc-body { position: relative; }
-    #realm-sky .esc-tab .esc-groove { inline-size: 6px; block-size: 29px; }
+    #realm-sky .esc-tab .esc-groove { inline-size: 7px; block-size: 30px; }
     #realm-sky .esc-aperture > .esc-panes { padding: 0 1px; }
     html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-pane.world {
       grid-template-columns: minmax(0, 33%) minmax(0, 1fr);
@@ -1205,7 +1205,10 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
 }
 #realm-sky[data-vx-surface="hardware"] .esc-resume { color: #fff8ed; text-shadow: 0 1px 2px #72250b; }
 #realm-sky[data-vx-surface="hardware"] .esc-tab:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--vx-hw-ink) 55%, transparent); outline-offset: 0;
+  outline: 2px solid color-mix(in srgb, var(--vx-hw-ink, currentColor) 55%, transparent); outline-offset: 0;
+}
+#realm-sky[data-esc-translucent] :is(.esc-tab, .vx-toggle-group > label, .esc-util) {
+  color: #e2edeb; text-shadow: 0 1px 1px #0004;
 }
 @media (forced-colors: active), (prefers-contrast: more) {
   #realm-sky[data-vx-surface="hardware"] .esc-tab:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

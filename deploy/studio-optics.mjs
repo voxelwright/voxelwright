@@ -55,6 +55,8 @@ try {
         return sum(Math.round(127 + 55.96 * Math.sin(angle)), 2, Math.round(63 - 55.96 * Math.cos(angle)), 2)
       })
       return {
+        lip: sum(116, 24, 12, 1), shoulder: sum(116, 24, 13, 1),
+        upper: sum(116, 24, 28, 5), lower: sum(116, 24, 96, 5),
         left: sum(48, 4), right: sum(204, 4), lens: sum(103, 3), wall: sum(108, 2), far: sum(128, 4),
         belowWing: sum(50, 8, 90, 8), lowerPanel: sum(120, 8, 90, 8),
         contact: data[(116 * 256 + 128) * 4 + 3], shadow: data[(125 * 256 + 128) * 4 + 3],
@@ -85,7 +87,10 @@ try {
         const preset = HARDWARE_PRESETS[name].build
         metals.push([await draw('left', 0, true, [plate], preset), await draw('right', 0, true, [plate], preset)])
       }
+      const pedal = { kind: 'touchGlass', x: 98, y: 12, w: 60, h: 104, chamfer: 14, color: [0.028, 0.78, 0.19] }
       return { left, right, on, off, rest, sweeps, metals,
+        pedal: await draw('left', 0, true, [pedal]),
+        pressed: await draw('left', 0, true, [{ ...pedal, press: 1 }]),
         deck: await draw('left', 0, true, [{ ...plate, flags: HW_FLAG.wings | HW_FLAG.flush }]),
         roller: await draw('left', 0, false, [{ kind: 'roller', x: 112, y: 12, w: 32, h: 104 }]),
         low: await draw('left', 1, true, [{ ...fader, value: 0 }]),
@@ -100,6 +105,8 @@ try {
     } finally { renderer.destroy(); hdr.destroy(); out.destroy(); read.destroy(); device.destroy() }
   })
   const { left, right, on, off, rest, sweeps, litKey, darkKey } = result
+  check(result.pedal.lip > 1.5 * result.pedal.shoulder && result.pedal.lower > result.pedal.upper
+    && result.pressed.upper > result.pedal.lower, 'the pedal has a fine polished lip, light at the heel and a brighter face under pressure')
   check(result.roller.rollerMiddle > result.roller.rollerEdge * 2, 'the metal barrel sits inside dark recesses at its ends')
   check(result.deck.left > 0 && result.deck.lowerPanel > 0 && !result.deck.belowWing,
     'the tuner has side wings around the switches and a narrow central readout')

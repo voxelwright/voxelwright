@@ -1309,7 +1309,6 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="gas"] .hud-ic { color: #e6fff0; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] { --lens-accent-on: rgb(255 71 38 / 0.6); }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .hud-ic { color: #f4f1ea; }
-  html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="brake"] .ic-brake .cal { stroke: var(--vx-vermilion, #ff4f24); }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] { --lens-accent: rgb(75 232 255 / 0.16); --lens-accent-on: rgb(75 232 255 / 0.62); color: #4be8ff; }
   html[data-hud].driving [data-panel="living"] .dt-cluster [data-act="boost"] > .hud-lens { --r: rgb(75 232 255 / 0.78); --rl: rgb(75 232 255 / 0.34); }
   html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .hud-lbl { font: 700 14px/1 var(--hud-font); letter-spacing: 0.01em; text-shadow: 0 0 8px rgb(75 232 255 / 0.55); }
@@ -1324,6 +1323,7 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] .vx-label {
     flex-direction: row; gap: 8px; color: #6ceaff;
   }
+  html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button[data-act="boost"] :is(.hud-ic, .hud-lbl) { color: #6ceaff; }
   html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="gas"], [data-act="brake"], [data-act="drift"]) .hud-lbl { font-size: 11px; }
   html[data-hud].driving [data-panel="living"] .dt-cluster .vx-button:is([data-act="left"], [data-act="right"]) .hud-ic { inline-size: 36px; block-size: 36px; }
 }

@@ -674,9 +674,11 @@ await check('rects map through the canvas box and its drawing buffer; state and 
   assert.deepEqual(chip.color.map(v => +v.toFixed(3)), [1, 0, 0])
   assert.equal(sw.value, 1)
   held.activeState = false
+  tab.focusState = true
   tab.setAttribute('aria-selected', 'false')
   toggle.setAttribute('aria-checked', 'false')
   const again = a.sync()
+  assert.equal(again[1].flags & HW_FLAG.focus, 0, 'the accessible DOM tab already paints keyboard focus above the resin')
   assert.equal(again[4].press, 0)
   assert.equal(again[2].led, 0)
   assert.equal(again[7].value, 0)

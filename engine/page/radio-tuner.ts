@@ -610,13 +610,13 @@ html:has([data-panel="radio-tuner"]:not([hidden])) :is([data-panel="radio-toast"
 .rt-oled-title { font: 600 19px/1.25 'Space Grotesk', system-ui, sans-serif; }
 .rt-oled-sub { font: 400 12px/1.4 'Space Grotesk', system-ui, sans-serif; opacity: .76; }
 [data-panel="radio-tuner"].is-mobile {
-  padding: 6px 7px;
-  border-radius: 10px;
+  padding: 4px 5px;
+  border-radius: 8px;
 }
-.is-mobile .rt-row { grid-template-columns: 39px minmax(0, 1fr) 39px; gap: 5px; }
+.is-mobile .rt-row { grid-template-columns: 34px minmax(0, 1fr) 34px; gap: 4px; }
 .is-mobile .rt-sources { padding: 0; gap: 2px; }
-.is-mobile .rt-src-btn { min-height: 0; height: 28px; padding: 0 4px; gap: 4px; font-size: 10px; }
-.is-mobile .rt-carousel { height: 64px; padding: 4px; grid-template-columns: 1fr; }
+.is-mobile .rt-src-btn { min-height: 0; height: 25px; padding: 0 2px; gap: 3px; font-size: 10px; }
+.is-mobile .rt-carousel { height: 56px; padding: 4px; grid-template-columns: 1fr; }
 .is-mobile .rt-step-btn { display: none; }
 .is-mobile .rt-stage { gap: 5px; grid-template-columns: 1fr 1.08fr 1fr; }
 .is-mobile .rt-tile { border-radius: 6px; border-width: 1px; }
@@ -626,15 +626,17 @@ html:has([data-panel="radio-tuner"]:not([hidden])) :is([data-panel="radio-toast"
 .is-mobile .rt-power-glyph { font-size: 14px; }
 .is-mobile .rt-tile-led { top: calc(100% + 6px); height: 3px; }
 .is-mobile .rt-power-col { margin: 0; padding: 2px 2px 10px; }
-.is-mobile .rt-power-key { height: 46px; }
-.is-mobile .rt-power-label { font-size: 8px; }
-.is-mobile .rt-power-led { width: 26px; }
-.is-mobile .rt-lower { width: 100%; margin-top: 13px; }
-.is-mobile .rt-scrubber { height: 14px; }
-.is-mobile .rt-ticks { inset: 5px 8px; }
-.is-mobile .rt-oled { margin-top: 4px; }
-.is-mobile .rt-oled-title { font-size: 14px; }
-.is-mobile .rt-oled-sub { font-size: 10px; }
+.is-mobile .rt-power-key { height: 42px; }
+.is-mobile .rt-power-label { font-size: 7px; }
+.is-mobile .rt-power-led { width: 21px; }
+.is-mobile .rt-lower { width: 100%; margin-top: 8px; }
+.is-mobile .rt-scrubber { height: 10px; }
+.is-mobile .rt-ticks { inset: 2px 8px; }
+.is-mobile .rt-ticks::after { inset: -2px 0; }
+.is-mobile .rt-pip-lens { width: 8px; height: 8px; }
+.is-mobile .rt-oled { margin-top: 2px; }
+.is-mobile .rt-oled-title { font-size: 12px; }
+.is-mobile .rt-oled-sub { font-size: 10px; line-height: 1.2; }
 
 /* Mobile live waveform octagon trigger (.rt-wave inside .drive-util [data-act="radio"] and [data-panel="radio-trigger"] .rt-trig) */
 .rt-wave {
@@ -986,10 +988,16 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       oledTitleEl.textContent = `${centerItem.freq} · ${centerItem.name}`
       if (!powered) {
         oledSubEl.textContent = `OFF · ${centerItem.subtitle}`
-      } else if (liveTrack) {
-        oledSubEl.textContent = (liveArtist ? `${liveTrack} · ${liveArtist}` : liveTrack).toUpperCase()
       } else {
-        oledSubEl.textContent = centerItem.subtitle
+        // FM can report the station itself as the artist and its theme as the track.
+        // The upper line already identifies it. Preserve individual song credits.
+        const fm = centerItem.source === 'fm'
+        const title = liveTrack.toUpperCase()
+        const artist = liveArtist.toUpperCase()
+        const stationCredit = fm && (artist === centerItem.name || artist === `${centerItem.name} · ${centerItem.freq} FM`)
+        const theme = fm && (title === centerItem.name || (stationCredit && title === `${centerItem.name} THEME`))
+        oledSubEl.textContent = !title || theme ? centerItem.subtitle
+          : artist && !stationCredit ? `${title} · ${artist}` : title
       }
     }
   }
@@ -1116,7 +1124,9 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       const rightBoxes = measureBoxes(rightSelectors).filter((r) => r.right > vw * 0.48 && r.top < vh * 0.55)
       const intersectsBand = (r: DOMRect, y0: number, y1: number) => r.bottom > y0 && r.top < y1
 
-      root.style.width = `${Math.min(252, vw - 24)}px`
+      // The touch head unit spans 26.5% of the landscape reference and 55% upright.
+      const naturalW = Math.round(Math.max(214, Math.min(236, vw * 0.265)))
+      root.style.width = `${naturalW}px`
       const estH = Math.max(84, Math.ceil(root.getBoundingClientRect().height) || 96)
 
       const topY = Math.max(8, Math.round(vh * 0.057))
@@ -1130,7 +1140,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       let leftEdge = topLeftEdge
       let rightEdge = topRightEdge
 
-      if (topGap < 246) {
+      if (topGap < naturalW) {
         const topRightRow = rightBoxes.filter((r) => r.top < 36 && r.bottom <= 80)
         const belowTop = topRightRow.length ? Math.ceil(Math.max(...topRightRow.map((r) => r.bottom))) + 4 : 62
         const belowLeft = leftBoxes.filter((r) => intersectsBand(r, belowTop, belowTop + estH))
@@ -1145,11 +1155,9 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       }
 
       const gap = Math.max(180, rightEdge - leftEdge)
-      const naturalW = 252
       const scale = gap >= naturalW ? 1 : Math.min(1, gap / naturalW)
       const actualW = naturalW * scale
       const centerX = Math.max(leftEdge + actualW / 2, Math.min(rightEdge - actualW / 2, vw / 2))
-      root.style.width = `${naturalW}px`
       root.style.left = `${centerX}px`
       root.style.top = `${deckTop}px`
       root.style.setProperty('--rt-scale', scale.toFixed(3))
@@ -1163,7 +1171,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       ].filter((r) => r.top < vh * 0.45 && r.bottom < vh * 0.45)
       const clearTop = topBoxes.length ? Math.max(...topBoxes.map((r) => r.bottom)) + 8 : 74
       const maxTop = Math.max(68, Math.min(Math.max(clearTop, vh * 0.247), vh * 0.34))
-      root.style.width = `${Math.min(Math.max(252, vw * 0.55), 266, vw - 16)}px`
+      root.style.width = `${Math.min(Math.max(214, vw * 0.55), 236, vw - 16)}px`
       root.style.left = '50%'
       root.style.top = `${Math.round(maxTop)}px`
       root.style.setProperty('--rt-scale', '1')

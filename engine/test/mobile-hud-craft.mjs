@@ -359,6 +359,14 @@ try {
       return act === 'boost' ? icon.right <= label.left && label.height >= 13 : icon.bottom <= label.top
     }))
     check(pedals, 'pedal legends sit below their icons and Boost is beside its bolt')
+    const engravings = await page.evaluate(() => {
+      const pedal = document.querySelector('.dt-cluster .ic-gas')
+      const holes = [...pedal.querySelectorAll('circle')].filter(c => c.getBoundingClientRect().width > 1)
+      const bolt = document.querySelector('.dt-cluster [data-act="boost"] .hud-ic path')
+      return holes.length === 8 && new Set(holes.map(c => c.cx.baseVal.value)).size === 2
+        && getComputedStyle(bolt).fill === 'rgb(108, 234, 255)'
+    })
+    check(engravings, 'the accelerator has twin rows of perforations and Boost carries the solid cyan bolt')
     const tag = at('.dh-drift')
     check(!!dial && !!tag && Math.abs((tag.left + tag.right) / 2 - (dial.left + dial.right) / 2) < 2 && tag.top >= dial.bottom, `DRIFT stands centred under the dial (${tag ? `${Math.round(tag.left)}..${Math.round(tag.right)} under ${Math.round(dial?.left)}..${Math.round(dial?.right)}` : 'not shown'})`)
     if (screen.portrait) {

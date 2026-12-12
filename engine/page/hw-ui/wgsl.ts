@@ -1073,11 +1073,16 @@ fn shadeTouchGlass(p: Prim, amb: vec3f) -> Shaded {
   let scatter = diffuse / (1.0 + 1.65 * hwLuma(diffuse) * F.exposure);
   let opal = (p.flags & 16384u) != 0u;
   let backing = select(smoke, T.plate.rgb * keyLight(n, amb), opal);
-  let base = mix(scatter, backing, select(0.53, 0.75, opal));
+  let base = mix(scatter, backing, select(0.55, 0.75, opal));
   let body = select(base, base * 0.26 + tint * 0.74, primary);
-  let edgeLight = p.color.a * (0.025 + 0.16 * edge);
+  // A narrow polish on the outside of the bevel catches the overhead light.
+  // The coloured guide sits under the heel, not across the white engraving.
+  let lip = 1.0 - smoothstep(0.45, 1.15, -sd / p.scale);
+  let polish = lip * (0.32 - 0.11 * g.y) + 0.025 * edge;
+  let heel = smoothstep(-0.18, 1.0, p.q.y / max(p.b.y, 1.0));
+  let edgeLight = p.color.a * (0.006 + 0.085 * heel + 0.16 * lip);
   let col = body + reflection + tint * (edgeLight + drive * (0.23 + 0.48 * edge))
-    + vec3f(0.13) * edge * (1.0 + drive);
+    + vec3f(polish * (1.0 + drive));
   let halo = tint * edge * (select(0.0, 0.09, primary) + drive * 0.25);
   return Shaded(col, coverage(sd), halo * (1.0 - smoothstep(0.0, p.depth * 1.8, sd)), dropShadow(sd, p.depth, 0.28));
 }
