@@ -1,4 +1,4 @@
-"""Refit one retained survey square in a private pair of SF builds (#1437, #1438)."""
+"""Refit retained survey squares in one private pair of SF builds."""
 
 import argparse
 import gzip
@@ -34,7 +34,7 @@ from evidence_tile import WALL_BIT
 from frontage_segments import Building, edges, exterior, infer, inventory, land_use, project
 from frontage_trial import fixture
 from full_run import BAY, HERE, digest, save, verify
-from north_beach_stage import Refit, outline_key, stage
+from north_beach_stage import Refit, combine, outline_key, stage
 
 NAME = "551.7_4183.5"
 LOT = 76.2  # 25 feet, in 10 cm cells. All lengths and heights below are in cells.
@@ -571,20 +571,28 @@ def check_reader(engine):
     return probe.stdout.decode().strip()
 
 
-def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed", renderer_engine=None):
-    if name not in json.loads((HERE / "sf-squares.json").read_text())["lidar"]:
-        raise ValueError("expected the name of a retained lidar square")
+def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed", renderer_engine=None, extra=()):
+    names = (name, *extra)
+    if extra and experiment != "checkpoint":
+        raise ValueError("repeat --square only with --experiment checkpoint")
+    retained = json.loads((HERE / "sf-squares.json").read_text())["lidar"]
+    if len(set(names)) != len(names) or set(names).difference(retained):
+        raise ValueError("expected distinct retained lidar square names")
     manual = experiment == "observed"
     if manual and name != NAME:
         raise ValueError("the historical observation study is limited to North Beach")
     if not manual and dist.resolve() == (HERE.parent / "dist-sf").resolve():
         raise ValueError("use a separate, freshly built --dist for this experiment")
-    reader = check_reader(renderer_engine or HERE.parent) if experiment == "segments" else None
+    if experiment == "checkpoint" and renderer_engine is not None:
+        raise ValueError("run the checkpoint from one checkout without --renderer-engine")
+    reader = check_reader(renderer_engine or HERE.parent) if experiment in ("segments", "checkpoint") else None
+    if experiment == "checkpoint":
+        core = dist / "page/core.wasm"
+        if not core.is_file() or digest(core) != reader:
+            raise ValueError("rebuild --dist with --fast --no-bundle from this checkout for the checkpoint")
 
-    def rebuild(protected):
-        if reader and digest(dest / "renderer/page/core.wasm") != reader:
-            raise ValueError("renderer changed since SFF1 preflight")
-        base = dest / "base"
+    def rebuild_square(protected, name, work):
+        base = work / "base"
         base.mkdir(parents=True)
         start = time.monotonic()
         filename = name + ".bay"
@@ -599,15 +607,15 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
                 changes, stats = refit(
                     sq, src, data["assessor2025"], photos, protected, catalog=catalog, whole=whole
                 )
-            return Refit(changes, sq), stats
+            return sq, Refit(changes, sq.verts), stats
 
         catalog = None if manual else {}
-        model, stats = fit(catalog)
+        sq, model, stats = fit(catalog)
         before = None
         report = {"square": name, "experiment": experiment, "manualPhotoNotes": manual}
         if not manual:
             places = dest / "baseline/bay/places.json"
-            matches, counts = project(model.square, catalog, json.loads(places.read_text())["shops"])
+            matches, counts = project(sq, catalog, json.loads(places.read_text())["shops"])
             report.update(placesSha256=digest(places), projection=counts)
             before = model
             if experiment == "whole":
@@ -616,28 +624,50 @@ def run(dest, inputs, dist, *, time_bake=False, name=NAME, experiment="observed"
                     k for k, _ in matches if catalog[k].original and not catalog[k].row[4] >> 20 & 7
                 }
                 report["beforeFlags"] = stats
-                model, stats = fit({}, targets)
+                sq, model, stats = fit({}, targets)
             else:
                 report["coreSha256"] = reader
-                control = infer(model.square, catalog, {}, Counter())
-                trial = infer(model.square, catalog, matches, counts)
-                before = model._replace(segments=control)
+                trial = infer(sq, catalog, matches, counts)
+                before = None
+                if experiment == "segments":
+                    before = model._replace(segments=infer(sq, catalog, {}, Counter()))
                 model = model._replace(segments=trial)
-                for tag, rows in (("before", control), ("after", trial)):
-                    records, summary = inventory(model.square, catalog, rows, matches)
-                    path = dest / (tag + "-frontages.json")
+                for tag, side in (("before", before), ("after", model)):
+                    if side is None:
+                        continue
+                    records, summary = inventory(sq, catalog, side.segments, matches)
+                    path = work / (tag + "-frontages.json")
                     save(path, records)
                     report[tag] = dict(summary, sha256=digest(path))
-        model.square.write(dest / filename)
-        check_square(dest / filename, name)
+        sq.write(work / filename)
+        check_square(work / filename, name)
         report["bakeSeconds"] = round(time.monotonic() - start, 2)
         if time_bake:
             print(f"Square bake including verification: {report['bakeSeconds']} s")
-        save(dest / "counts.json", stats)
+        save(work / "counts.json", stats)
         print(stats, flush=True)
         return before, model, report
 
-    stage(name, dist, dest / "dist", rebuild, renderer_engine=renderer_engine)
+    def rebuild(protected):
+        if reader and digest(dest / "renderer/page/core.wasm") != reader:
+            raise ValueError("renderer changed since SFF1 preflight")
+        if experiment == "checkpoint" and digest(dest / "baseline/page/core.wasm") != reader:
+            raise ValueError("build changed since SFF1 preflight")
+        if experiment != "checkpoint":
+            return rebuild_square(protected, name, dest)
+        # Compare the unmodified publication to every automatic refit in one
+        # release. Only the single-square segments study isolates the shop join.
+        reports = {}
+
+        def trials():
+            for square in names:
+                _, trial, reports[square] = rebuild_square(protected, square, dest / square)
+                yield trial
+
+        trial = combine(trials())
+        return None, trial, dict(experiment=experiment, manualPhotoNotes=False, squares=reports)
+
+    stage(name, dist, dest / "dist", rebuild, renderer_engine=renderer_engine, extra=extra)
 
 
 if __name__ == "__main__":
@@ -645,15 +675,16 @@ if __name__ == "__main__":
     parser.add_argument("dest", type=Path)
     parser.add_argument("--inputs", type=Path, default=BAY / "sf-450-city/inputs")
     parser.add_argument("--dist", type=Path, default=HERE.parent / "dist-sf")
-    parser.add_argument("--square", default=NAME)
+    parser.add_argument("--square", action="append", help="Retained square, repeat for a combined checkpoint")
     parser.add_argument("--renderer-engine", type=Path, help="engine directory with the matching built reader")
     parser.add_argument(
-        "--experiment", choices=("observed", "whole", "segments"), default="observed",
-        help="Historical comparison, destructive whole-building control, or wall segments",
+        "--experiment", choices=("observed", "whole", "segments", "checkpoint"), default="observed",
+        help="Historical comparison, whole-building control, wall segments, or publication vs automatic refits",
     )
     parser.add_argument(
         "--time-bake", action="store_true", help="Time the square, excluding release staging"
     )
     args = parser.parse_args()
-    run(args.dest, args.inputs, args.dist, time_bake=args.time_bake, name=args.square,
+    first, *extra = args.square or [NAME]
+    run(args.dest, args.inputs, args.dist, time_bake=args.time_bake, name=first, extra=extra,
         experiment=args.experiment, renderer_engine=args.renderer_engine)

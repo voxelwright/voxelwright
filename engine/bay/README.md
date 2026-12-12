@@ -75,6 +75,23 @@ Read `$out/segments/comparison.json` for the two manifest pins, bake time, added
 
 Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
 
+### One street checkpoint (#1458)
+
+Use a clean merged checkout. Build the release core and a fresh unbundled SF folder once. Repeat `--square` for each retained square in the camera manifest. This example uses two training squares.
+
+```sh
+bay="$HOME/.village/engine/bay"
+out=$(mktemp -d "$bay/checkpoint.XXXXXX")
+npm --prefix engine run core -- --release
+node engine/sf/build.mjs --fast --no-bundle --fresh-out --out "$out/build"
+"$bay/venv/bin/python" engine/bay/north_beach.py "$out/study" --dist "$out/build" \
+  --experiment checkpoint --square 551.7_4183.5 --square 550.7_4183.5
+```
+
+`baseline` keeps the published tiles. `dist` has all the automatic refits with manual observations disabled. Both use the same core. Shared tiles receive one set of final vertex indices, paint offsets and frontage records. Check the two release pins in `$out/study/comparison.json` and the inventory hashes in `study.squares` before taking pictures. Use the single-square `segments` comparison above to isolate a tenant change.
+
+For the private review, pass `--building-pairs` to the fixed-camera runner with the judge's `--building-poses` and `--building-source`. Use opaque names for extra street poses and keep the camera file outside both served folders. Grant day and rain already share a pose. The other cameras gain a `-rain` view at the same lens and position. Two additional streets give twelve distinct day and wet-night frames plus the separate `columbus-road` shop comparison. Use `--shop-windows` for the candidate. Use `--only` for the matching controls on the publication. No city release changes.
+
 ## Run the city
 
 On the bake Mac, start or resume the detached city job, and check on it:

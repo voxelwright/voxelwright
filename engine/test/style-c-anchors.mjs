@@ -10,7 +10,7 @@
 //       [--building-poses FILE --building-source JSON [--building-pairs]]
 //       [--settle-frames 32] [--sky JSON] [--sweep JSON-ARRAY [--sweep-frames 120] [--sweep-save]] [--self-check]
 //
-// A visual QA tool, not a pass/fail suite check (registered in test/changed.mjs OUTSIDE_RUNNERS as kind: 'tool').
+// The engine runs --self-check without a browser. Captures are explicit.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'

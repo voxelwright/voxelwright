@@ -17,6 +17,7 @@ from shapely.geometry import LineString, box
 
 import street_detail
 from evidence_tile import WALL_BIT
+from frontage_trial import Segment, decode, encode
 from north_beach import (
     NAME,
     PLASTER,
@@ -35,8 +36,11 @@ from north_beach import (
     section,
 )
 from north_beach_stage import (
+    Refit,
+    combine,
     outline_key,
     protected,
+    remap,
     replace,
     snapshot,
     stage,
@@ -172,14 +176,22 @@ class Building(unittest.TestCase):
         record = struct.pack("<IiHHB", 6, 20, 1, 1, 123)
         tile = head + bytes(6) + rows + verts + struct.pack("<4sI", b"SFPT", 1) + record
         pieces = [cut_vertices(p, self.outline) for p in self.parts()]
-        sq = SimpleNamespace(verts=pieces[0] + pieces[1] + other)
-        changes = {
-            outline_key(self.outline): [[0, 4, 9, 265, 38, 0], [4, 4, 9, 265, 39, 0]],
-            outline_key(other): [[8, 4, 9, 265, 40, 0]],
-        }
-        _, _, buildings, _, records = unpack(replace(tile, changes, sq, set()))
+        # Two survey squares meet in one tile. Both use local vertex zero.
+        first = Refit({outline_key(self.outline): [[0, 4, 9, 265, 38, 0], [4, 4, 9, 265, 39, 0]]},
+                      pieces[0] + pieces[1], {})
+        shop = Segment(0, 117, 10, 60, 35, 100, 1, 8, 1910, 2, 120, 1)
+        second = Refit({outline_key(other): [[0, 4, 9, 265, 40, 0]]}, other, {outline_key(other): [shop]})
+        model = combine([first, second])
+        blob = replace(tile, model, set())
+        _, _, buildings, _, records = unpack(blob)
         self.assertEqual(buildings[-1][1], [521, 265 | WALL_BIT, 40, 0])
         self.assertEqual(records, [struct.pack("<I", 10) + record[4:]])
+        self.assertEqual(decode(encode(remap(blob, model.segments, set()))), [shop._replace(edge=8)])
+        self.assertEqual(replace(tile, combine([second, first]), set()), blob)
+        with self.assertRaisesRegex(ValueError, "outline"):
+            combine([first, first])
+        with self.assertRaisesRegex(ValueError, "parent"):
+            combine([first._replace(segments={outline_key(pieces[0]): [shop]}), second])
 
     def painted_tile(self, width):
         head = struct.pack("<16i", 0x31594142, 0, 0, 0, 10, 1, 0, 0, 5, 1, 0, 0, 1, 4, 0, 0)
@@ -200,7 +212,7 @@ class Building(unittest.TestCase):
         changes = {key: [[0, 4, 9 | 38 << 8, 265, 38, 0]]}
         for width, expected in [(0, 8 | 38 << 8), (5, 8 | 2 << 8)]:
             blob = self.painted_tile(width)
-            result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
+            result = replace(blob, Refit(changes, self.outline), set())
             self.assertEqual(unpack(result)[2][0][1][0], expected)
 
     def test_sparse_paint_keeps_indices_without_overriding_stronger_evidence(self):
@@ -215,7 +227,7 @@ class Building(unittest.TestCase):
                 self.assertEqual(protected(copies)[key], 8 | 108 << 8)
         for bit, expected in [(0, 2), (WALL_BIT, 38)]:
             changes = {key: [[0, 4, 9 | 38 << 8, 265 | bit, 38, 0]]}
-            result = replace(blob, changes, SimpleNamespace(verts=self.outline), set())
+            result = replace(blob, Refit(changes, self.outline), set())
             _, _, buildings, _, records = unpack(result)
             self.assertEqual(buildings[0][1][:2], [8 | expected << 8, 265 | bit])
             self.assertEqual(records, unpack(blob)[4])
@@ -298,8 +310,12 @@ class SourceBuild(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing bundled assets"):
             snapshot(self.dist, self.output)
         self.page.write_text(page + " ../page/main.js")
+        for module in ("sf-walks.js", "text.js"):
+            (self.dist / module).write_text(module)
         snapshot(self.dist, self.output)
         self.assertTrue((self.output / "page").is_dir())
+        for module in ("sf-walks.js", "text.js"):
+            self.assertEqual((self.output / module).read_text(), module)
 
     def test_comparison_can_freeze_a_separately_built_reader(self):
         reader = self.engine.parent / "reader"
@@ -322,6 +338,19 @@ class SourceBuild(unittest.TestCase):
             stage_pair.assert_not_called()
             run(self.output, self.dist, self.dist, experiment="whole", renderer_engine=self.engine)
             stage_pair.assert_called_once()
+
+    def test_invalid_checkpoint_does_not_stage_a_partial_set(self):
+        with patch("north_beach.stage") as stage_pair:
+            with self.assertRaisesRegex(ValueError, "one checkout"):
+                run(self.output, self.dist, self.dist, experiment="checkpoint", renderer_engine=self.engine)
+            with patch("north_beach.check_reader", return_value="other-build"):
+                (self.dist / "page/core.wasm").write_bytes(b"old core")
+                with self.assertRaisesRegex(ValueError, "no-bundle"):
+                    run(self.output, self.dist, self.dist, experiment="checkpoint")
+            for experiment, square in (("checkpoint", NAME), ("checkpoint", "../invalid"), ("segments", NAME)):
+                with self.assertRaisesRegex(ValueError, "square"):
+                    run(self.output, self.dist, self.dist, experiment=experiment, extra=[square])
+            stage_pair.assert_not_called()
 
     def test_interrupted_replay_does_not_publish_the_control_as_a_refit(self):
         def stop(_):
