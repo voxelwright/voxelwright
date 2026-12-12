@@ -552,3 +552,23 @@ fn coping_stops_at_unpaired_ends_even_when_the_roof_steps_behind_them() {
         }
     }
 }
+
+#[test]
+fn an_oblique_cap_needs_the_full_cell_on_the_wall() {
+    let mut raw = block(true, 2);
+    // A short diagonal facet turns onto a side without a street rail.
+    let end = raw.len() - 4 * 4 - 3 * 12;
+    raw[end..end + 4].copy_from_slice(&214i32.to_le_bytes());
+    raw[end + 4..end + 8].copy_from_slice(&213i32.to_le_bytes());
+    let mut facet = row(1912, 1);
+    facet[3] = 19;
+    for cooked in [false, true] {
+        install(sff1(raw.clone(), &[facet]), cooked);
+        // Both centres project onto the last 7 cm of the facet. A corner
+        // of each cell projects beyond the end, unlike the cell before it.
+        for (x, z) in [(216, 209), (214, 211)] {
+            assert_eq!(kind_single(x, 260, z), 0, "overhang at {x}, {z}");
+            assert_ne!(kind_single(x - 1, 260, z), 0, "lost cap at {x}, {z}");
+        }
+    }
+}
