@@ -47,6 +47,8 @@ export interface Core {
   bay_road_epoch?(): number
   bay_road_field?(x: number, z: number): number
   bay_road_field_words?(): number
+  bay_sidewalks?(x: number, z: number): number
+  bay_sidewalk_words?(): number
   bay_road_finish?(): number
   bay_marks_room?(bytes: number): number
   world_road_step?(x: number, z: number, y: number, rain: number): number

@@ -377,6 +377,21 @@ fn asphWetNight(stuff: u32, localWet: f32, day: f32) -> f32 {
   return w;
 }
 
+// Follow the material across LOD and the edge of the near-road grade
+// correction. Paint and warning tiles on the plain paving mix share its
+// film. The slabs absorb more water than asphalt and their reflection
+// stays a little broader.
+fn asphWetPaving(packed: u32) -> bool {
+  return asphWetStyleC && (packed & 0xff1fu) == 0x0607u;
+}
+fn asphWetStreet(packed: u32, stuff: u32, wet: f32, day: f32) -> f32 {
+  if (asphWetPaving(packed)) { return 0.82 * asphWetNight(6u, wet, day); }
+  return asphWetNight(stuff, wet, day);
+}
+fn asphWetAlbedo(packed: u32, wet: f32, puddle: f32) -> f32 {
+  return 1.0 - (select(0.26, 0.53, asphWetPaving(packed)) + 0.16 * puddle) * wet;
+}
+
 // The wet mirror's roughness, capped toward a crisp night mirror.
 fn asphWetRough(rough: f32, wn: f32) -> f32 {
   return mix(rough, min(rough, ${f(ASPHALT.styleWetRough)}), wn);

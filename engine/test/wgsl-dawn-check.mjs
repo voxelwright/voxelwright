@@ -33,7 +33,7 @@ try {
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid, STYLES: S },
-      { ASPHALT_LOOK_WGSL },
+      { ASPHALT_LOOK_WGSL, asphaltWetWgsl },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
       { HUSK_WORLD_WGSL, GLASS_WGSL, HUSK_SHADOW_WGSL },
@@ -369,7 +369,7 @@ try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
-      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + `
+      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + asphaltWetWgsl(true) + `
         const SHADE_CUT = 0u;
         var<private> tally: u32;
         struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
@@ -395,7 +395,25 @@ try {
           let cut = lane == 7u;
           let cell = vec3i(100000 + i32(x), select(21, 20, cut), -199990);
           let h = roadHit(vec3f(0.0, -1.0, 0.0), select(4.0, 5.0, cut), cell, 3u, select(6u, 70u, lane % 2u == 1u));
+          // The walking course sits one cell above the road. It follows
+          // the same grade, without sinking to the drainage profile.
+          let walk = roadHit(vec3f(0.0, -1.0, 0.0), select(3.0, 4.0, cut), cell + vec3i(0, 1, 0), 3u, 0x0607u);
           let flags = packVis0W(6u, 0u, 3u, true, false, 0u);
+          let normal = vec3f(0.0, 1.0, 0.0);
+          let sampleXZ = array<vec2f, 8>(vec2f(32.3, 6.3), vec2f(55.0, 1.0), vec2f(55.0, 7.0), vec2f(71.0, 60.0),
+            vec2f(45.0, 9.0), vec2f(45.4, 9.0), vec2f(55.0, -3.0), vec2f(55.0, 0.0))[lane];
+          let finishWalk = sidewalkLook(vec3f(0.18), vec3f(sampleXZ.x, 6.0, sampleXZ.y + 5.0), -normal, 4.0, normal, 1.0);
+          result[296u + lane] = vec4f(finishWalk.colour, finishWalk.face.y);
+          let depth = select(12.0, 62.0, lane >= 4u);
+          let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
+            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6));
+          result[320u + lane] = vec4f(curb.colour, curb.face.z);
+          result[304u + lane] = vec4f(walk.xy, surfaceNormal(packVis0W(0x0607u, 0u, 3u, true, false, 0u), walk.y).x, 0.0);
+          // The film must still be there on a fine cap and across the
+          // change of LOD, independent of the grade correction channel.
+          let mat = packVis0W(select(0x0607u, 0x0647u, lane % 2u == 1u), lane / 2u, 3u, true, false, 0u);
+          result[312u + lane] = vec4f(asphWetStreet(mat, 7u, 1.0, 0.0), asphWetAlbedo(mat, 1.0, 0.0),
+            asphWetStreet(mat, 7u, 0.0, 0.0), asphWetStreet(0x0807u, 7u, 1.0, 0.0));
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
@@ -462,9 +480,12 @@ try {
       device.queue.writeBuffer(input, 0, field)
       const marks = grid(new Int32Array([0x4b52414d, 0, 2,
         100000, -199940, 100180, -199940, 3, 100000, -199880, 100180, -199880, 2]).buffer)
-      const lines = device.createBuffer({ size: marks.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+      // A single bin, one curb along +x and a landing just inside it.
+      const walk = new Float32Array([100000, -200000, 1, 80, 20, 22, 0, 5, 1, 0, 80, 0, 46, 32, 5, 1, 0, 0, 0, 0, 6, 13])
+      const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
-      const size = 296 * 16
+      device.queue.writeBuffer(lines, marks.byteLength, walk)
+      const size = 328 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -482,10 +503,25 @@ try {
       const hits = new Float32Array(copy.getMappedRange())
       const errors = []
       if (!hits.every(Number.isFinite)) errors.push('non-finite road depth, slope or finish sample')
+      if (!(hits[4 * 324] < 0.6 * hits[4 * 320] && hits[4 * 320 + 3] < -0.9)) errors.push('curb loses contact shadow or exposes voxel normals')
+      for (let i = 312; i < 320; i++) {
+        const [film, diffuse, dry, other] = hits.subarray(4 * i, 4 * i + 4)
+        if (!(film > 0.5 && film < 1 && film === hits[4 * 312] && diffuse < 0.6 && dry === 0 && other === 0))
+          errors.push('soaked paving loses its film with distance or wets another material')
+      }
+      const w = hits.subarray(296 * 4)
+      if (!(w[0] > 0.55 && w[1] > 0.22 && w[2] < 0.06)) errors.push('missing amber landing')
+      if (!(w[4] > w[5] * 4 && w[8] < w[9] * 1.4)) errors.push('curb paint absent or spread onto the walking lane')
+      if (!(w[16] < w[20] * 0.75)) errors.push('slab joint vanished')
+      if (![12, 24].every(i => Math.abs(w[i] - 0.18) < 0.001)) errors.push('paving on the road or beyond the curb strip')
+      if (!(w[4 * 15 + 1] < 0)) errors.push('sidewalk applied a new top over a cut')
       for (let i = 0; i < 7; i++) {
         const t = 5.75 - (8.75 + i * 0.25) * 0.1
         if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
           errors.push(`wrong depth or slope at sample ${i}`)
+        const pavement = 4 * (304 + i)
+        if (!(Math.abs(hits[pavement] - (t - 1)) < 0.001 && hits[pavement + 1] > 0 && hits[pavement + 2] < -0.09))
+          errors.push('walk did not keep its rise and normal above the graded road')
         const k = 4 * (272 + i), bias = hits[k]
         if (Math.abs(hits[k + 1] + 0.24 / 1.36) > 0.001) errors.push('wrong runoff on a 10% slope')
         if (Math.abs(hits[k + 2] + 0.11) > 0.001 || Math.abs(hits[k + 3] + 0.4) > 0.001)
