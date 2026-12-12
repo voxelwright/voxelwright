@@ -587,6 +587,14 @@ function buildingAccess() {
   }
 }
 
+// The judge keeps this pipe open for one session. Release the server even
+// when only the Python parent is stopped, including while waiting for a turn.
+export function watchJudge(stop) {
+  process.stdin.once('end', stop)
+  process.stdin.resume()
+  process.stdin.unref()
+}
+
 async function runCli() {
   if (has('self-check')) { runSelfCheck(); process.exit(0) }
 
@@ -659,14 +667,14 @@ async function runCli() {
   }
 
   mkdirSync(outDir, { recursive: true })
-  const giveBack = await turn()
-  let browser = null
-  const cleanup = () => { giveBack(); site.stop?.() }
-  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.on(sig, () => { cleanup(); process.exit(130) })
-  }
+  let giveBack, browser
+  const cleanup = () => { giveBack?.(); site.stop?.() }
+  const stop = () => { cleanup(); process.exit(130) }
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, stop)
+  if (poses) watchJudge(stop)
 
   try {
+    giveBack = await turn()
     if (access) {
       // Exercise the actual static route without browser credentials on each run.
       const probe = await fetch(site.url + '/sf/current.json')

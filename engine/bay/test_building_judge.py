@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import shutil
 import struct
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 import zipfile
@@ -142,6 +144,33 @@ class BuildingJudge(unittest.TestCase):
             self.assertEqual(photographs(rows, p, p, p/"out"),
                              {r["place"]: "Survey archive missing" for r in rows})
 
+    def test_judge_killed(self):
+        # Start the real pipe watchers with a tiny Node session instead of Chrome.
+        node = """
+import { watchJudge } from '../test/style-c-anchors.mjs'
+const timeout = setTimeout(() => process.exit(1), 8000)
+watchJudge(() => { clearTimeout(timeout); console.log('stopped') })
+console.log('ready')
+"""
+        script = """
+from pathlib import Path
+import sys
+from building_judge import staging_directory, run_session
+with staging_directory(Path(sys.argv[1])) as tmp:
+    (tmp/'asset').write_bytes(b'private')
+    run_session(['node', '--input-type=module', '-e', sys.argv[2]])
+"""
+        with TemporaryDirectory() as out, subprocess.Popen(
+            [sys.executable, "-c", script, out, node], cwd=HERE, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as judge:
+            self.assertEqual(judge.stdout.readline().strip(), "ready")
+            self.assertEqual(len(list(Path(out).glob("*/asset"))), 1)
+            judge.kill()
+            stdout, stderr = judge.communicate(timeout=12)
+            self.assertEqual(stdout.strip(), "stopped", stderr)
+            self.assertEqual(list(Path(out).iterdir()), [])
+
     def test_serial_capture(self):
         rows = json.loads((HERE / "neighbourhoods.json").read_text())
         seen = []
@@ -161,8 +190,7 @@ class BuildingJudge(unittest.TestCase):
             core.write_bytes(b"before")
             source = dict(commit="a", snapshot=source_digest(code, dist), release="pinned")
 
-            def run(args, check):
-                self.assertTrue(check)
+            def run(args):
                 self.assertIn("--code", args)
                 self.assertEqual(args[args.index("--code")+1], code)
                 group = args[args.index("--only")+1].split(",")
@@ -170,16 +198,16 @@ class BuildingJudge(unittest.TestCase):
                 seen.extend(group)
                 (out / "summary.json").write_text(json.dumps(dict(**source, query="")))
 
-            with patch("building_judge.subprocess.run", side_effect=run):
+            with patch("building_judge.run_session", side_effect=run):
                 capture(out, dist, out/"poses.json", rows, code, source)
             self.assertEqual(seen, list(ANCHORS) + [r["place"] for r in rows])
 
-            def changed(args, check):
-                run(args, check)
+            def changed(args):
+                run(args)
                 asset.write_bytes(b"after")
 
             for asset in (core, marks):
-                with patch("building_judge.subprocess.run", side_effect=changed):
+                with patch("building_judge.run_session", side_effect=changed):
                     with self.assertRaisesRegex(ValueError, "changed between camera sessions"):
                         capture(out, dist, out/"poses.json", rows, code, source)
                 asset.write_bytes(b"before")

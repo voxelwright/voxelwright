@@ -10,13 +10,14 @@ JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sh
 and measurements if any panel photos are missing. Keep the whole directory local.
 """
 import argparse
+from contextlib import contextmanager
 from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 import shutil
 import stat
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -230,16 +231,46 @@ def snapshot(code, dist, pointer):
     return dict(commit=commit, snapshot=source_digest(code, dist), release=pointer["release"])
 
 
+@contextmanager
+def staging_directory(out):
+    # A separate owner can still remove its own directory after SIGKILL of
+    # the judge. EOF arrives on normal close and on loss of the parent.
+    owner = """
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+with TemporaryDirectory(dir=".") as tmp:
+    print(Path(tmp).name, flush=True)
+    sys.stdin.buffer.read()
+"""
+    with subprocess.Popen([sys.executable, "-I", "-c", owner], cwd=out, start_new_session=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+        name = child.stdout.readline().rstrip("\n")
+        if not name:
+            raise RuntimeError("Could not create SF staging directory")
+        yield out / name
+    if child.returncode:
+        raise RuntimeError("SF staging cleanup failed")
+
+
+def run_session(args):
+    # Keep the write end open until the browser finishes. communicate()
+    # closes it immediately, which would signal cancellation to the runner.
+    with subprocess.Popen(args, stdin=subprocess.PIPE) as child:
+        if child.wait():
+            raise subprocess.CalledProcessError(child.returncode, args)
+
+
 def capture(out, dist, poses, rows, code, source):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
     groups = [list(ANCHORS)] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
     queries = set()
     for i, names in enumerate(groups):
-        subprocess.run(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
-                        "--building-source", json.dumps(source),
-                        "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
-                        "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)], check=True)
+        run_session(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
+                     "--building-source", json.dumps(source),
+                     "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
+                     "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)])
         file = (out / "summary.json").rename(out / f"session-{i+1}.json")
         summary = json.loads(file.read_text())
         if any(summary[k] != v for k, v in source.items()) or source_digest(code, dist) != source["snapshot"]:
@@ -285,11 +316,11 @@ def main():
     poses = out / "poses.json"
     poses.write_text(json.dumps(cameras(rows), indent=2))
     missing = photographs(rows, args.inputs, args.panel, out / "photos")
-    with TemporaryDirectory(dir=out) as tmp:
-        code = Path(tmp) / "engine"
+    with staging_directory(out) as tmp:
+        code = tmp / "engine"
         # Dereference links as well. The page, analysis and evidence reader
         # must all use identical bytes even if the original build changes.
-        dist = stage_build(dist, Path(tmp) / "dist", private)
+        dist = stage_build(dist, tmp / "dist", private)
         source = snapshot(code, dist, pointer)
         manifest = dist / "sf" / pointer["manifest"]
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
