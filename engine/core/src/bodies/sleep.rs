@@ -1093,7 +1093,10 @@ impl Bodies {
             }
             // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
             let stuck = b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            let (rested, old) = (b.still >= STILL_FOR || stuck, b.age >= OLD * 3.0);
+            // Leaves torn loose (#1447) fall through other leaves and can catch in a crown's forks, where nothing is under
+            // them to lie on: what gives way is shed as falling leaves once it is old, not left about for three times that.
+            let shed = if crate::kinds::gives_way(b.stuff) > 0.0 { OLD } else { OLD * 3.0 };
+            let (rested, old) = (b.still >= STILL_FOR || stuck, b.age >= shed);
             // (what passes leaves nothing where it stops, whatever it stops on)
             if b.passing || lies(&self.list, &self.id_to_idx, b, &ties, &mut scratch) {
                 if rested || old {
