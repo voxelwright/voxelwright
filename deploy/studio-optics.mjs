@@ -108,6 +108,8 @@ try {
         slots, hub: sum(124, 8, 60, 8), guided: sum(65, 4), south: sum(124, 8, 90, 2), corner: data[3],
         foot: sum(116, 24, 83, 2), face: sum(154, 24, 55, 18),
         outsideBottom: sum(116, 24, 93, 3),
+        outsideBottomRows: [92, 93, 94, 95, 96].map(y => sum(116, 24, y, 1)),
+        housedBottomRows: [93, 95, 97, 99, 101].map(y => sum(104, 48, y, 1)),
         outsideTop: sum(116, 24, 32, 3),
         outsideSide: sum(52, 3, 52, 24),
       }
@@ -262,9 +264,11 @@ try {
     'the selected graphite tab is brighter without power and its shoulder clears the tall key skirt')
   check(result.latchedKey.face > result.unlatchedKey.face,
     'the selected frosted key has a lighter face away from the lamp even with lighting disabled')
+  const [b0, b1, b2, b3, b4] = result.accent.outsideBottomRows
   check(result.accent.outsideBottom > 0 && result.accentOff.outsideBottom === 0
-    && result.accent.outsideTop === 0 && result.accent.outsideSide === 0,
-    'the primary resin key glows through its bottom-centre edge when lit and keeps top/side gaskets dark (' + [result.accent.outsideBottom, result.accent.outsideTop, result.accent.outsideSide] + ')')
+    && result.accent.outsideTop === 0 && result.accent.outsideSide === 0
+    && b0 >= b1 && b1 >= b2 && b2 >= b3 && b3 < b0 * 0.3 && b4 === 0,
+    'the primary resin key glows through its bottom-centre edge, fades smoothly before the quad boundary, and keeps top/side gaskets dark (' + [result.accent.outsideBottom, result.accent.outsideTop, result.accent.outsideSide, b0, b1, b2, b3, b4] + ')')
   check(darkKey.capLip / 56 > darkKey.capDish / 392 * 1.15 && darkKey.capLip > darkKey.capUndercut,
     'translucent jade keycaps resolve a narrow bright specular lip, machined undercut and darker dish (' + [Math.round(darkKey.capLip / 56), Math.round(darkKey.capUndercut / 56), Math.round(darkKey.capDish / 392)] + ')')
   check(darkKey.capDishRgb[1] > darkKey.capDishRgb[0] * 1.45 && litKey.capDishRgb[1] > litKey.capDishRgb[0] * 1.35,
@@ -291,9 +295,11 @@ try {
   const botDelta = result.housed.bottomReturn - result.housedOff.bottomReturn
   const topDelta = result.housed.topReturn - result.housedOff.topReturn
   const sideDelta = result.housed.sideReturn - result.housedOff.sideReturn
-  check(botDelta > 4000 && topDelta < botDelta * 0.08 && sideDelta < botDelta * 0.05
+  const housedRows = result.housed.housedBottomRows.map((v, i) => v - result.housedOff.housedBottomRows[i])
+  check(botDelta > 3000 && topDelta < botDelta * 0.10 && sideDelta < botDelta * 0.05
+    && housedRows.every((v, i) => v > 0 && (i === 0 || v <= housedRows[i - 1]))
     && result.accent.bottomReturn > result.accentOff.bottomReturn
     && result.accent.topReturn === result.accentOff.topReturn && result.accent.sideReturn === result.accentOff.sideReturn,
-    'the primary key casts amber glow below its bottom-centre edge without an even outer halo on top or sides (' + [botDelta, topDelta, sideDelta] + ')')
+    'the primary key casts smooth bottom-centre amber glow without an even outer halo on top or sides (' + [botDelta, topDelta, sideDelta, ...housedRows] + ')')
 } catch (e) { check(false, e.message) }
 finally { await p.context().close(); await finish('studio-optics') }

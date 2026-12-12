@@ -1129,7 +1129,8 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     col = shadeSocket(p, sd, sdGrad(p.q, p.b, p.r, p.ch), amb, select(p.led, 0.0, guided));
     if (frosted) {
       let outer = 1.0 - smoothstep(0.0, 1.0, abs(sd / p.scale + 0.44));
-      let bottomCenter = smoothstep(0.32, 0.96, p.q.y / max(p.b.y, 1.0)) * exp(-pow(p.q.x / max(p.b.x * 0.62, 1.0), 2.0));
+      let bcx = p.q.x / max(p.b.x * 0.62, 1.0);
+      let bottomCenter = smoothstep(0.32, 0.96, p.q.y / max(p.b.y, 1.0)) * exp(-bcx * bcx);
       let rimTint = select(T.plate.rgb * 1.15, vec3f(0.028, 0.036, 0.034) + T.primary.rgb * 0.08 * bottomCenter, primary);
       // Dark smoked gasket around the top and sides of primary keys (never pitch-black #000),
       // and a rich dark-jade recessed groove around translucent switches.
@@ -1262,8 +1263,10 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
         // contrasting against an incandescent golden-amber bottom-centre edge,
         // soft upper-left heart behind "esu", and crisp narrow top specular rim.
         let insertLight = ledColor(vec4f(0.0), 0u, p.px);
-        let coreBot = exp(-pow(dq.x * 1.75, 2.0) - pow((dq.y - 0.66) * 1.95, 2.0));
-        let coreMid = exp(-pow((dq.x + 0.12) * 1.65, 2.0) - pow((dq.y + 0.14) * 1.75, 2.0));
+        let botOff = vec2f(dq.x * 1.75, (dq.y - 0.66) * 1.95);
+        let midOff = vec2f((dq.x + 0.12) * 1.65, (dq.y + 0.14) * 1.75);
+        let coreBot = exp(-dot(botOff, botOff));
+        let coreMid = exp(-dot(midOff, midOff));
         let botCenter = smoothstep(0.18, 0.96, dq.y) * exp(-dq.x * dq.x * 2.4);
         // Sculpt flanks into deeper burnt copper so corners & sides never form a flat peach frame.
         let flankDark = wall * (1.0 - botCenter) * (0.34 + 0.34 * smoothstep(-0.2, 0.9, dq.x) + 0.20 * smoothstep(0.1, 0.95, dq.y));
@@ -1290,7 +1293,8 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     // glass around the lamp and catches a controlled warm highlight along the left bevels.
     let footLight = exp(-max(0.0, edgeIn) * 0.85);
     let lampLight = ledColor(p.color, p.flags, p.px) * p.led;
-    let lampCol = exp(-pow(delta.x / 10.5, 2.0));
+    let lcx = delta.x / 10.5;
+    let lampCol = exp(-lcx * lcx);
     let bevelCatch = (specLip + lowerRim) * lampCol * (0.30 + 0.70 * smoothstep(0.35, 1.0, abs(dq.y)));
     let bodyWarm = exp(-dot(delta / vec2f(22.0, 16.0), delta / vec2f(22.0, 16.0)));
     cap += lampLight * vec3f(1.0, 0.90, 0.68) * (local * (0.022 + 0.022 * wall + footLight * (0.042 + 0.055 * returnLight)) + bevelCatch * 0.058 + bodyWarm * 0.018 * (1.0 - wall));
@@ -1359,7 +1363,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
     let source = ledColor(vec4f(0.0), 0u, p.px);
     let bottomCenter = smoothstep(0.32, 0.96, dq.y) * exp(-dq.x * dq.x * 2.4);
     o.col += source * T.led2.a * lip * bottomCenter * vec3f(0.42, 0.26, 0.14);
-    o.glow += source * T.led2.a * bottomCenter * 0.075 * (1.0 - smoothstep(0.0, 8.5, sd / p.scale));
+    o.glow += source * T.led2.a * bottomCenter * 0.085 * exp(-max(sd, 0.0) / (1.45 * p.scale)) * (1.0 - smoothstep(1.6, 3.8, sd / p.scale));
   }
   // A standing cap shades only under its lower edge, fading to zero well inside the
   // quad margin so neighbouring gaps never show a clipped shadow seam.
