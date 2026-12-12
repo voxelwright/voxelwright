@@ -1133,12 +1133,17 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
 
     // Replay the same street turn on every rig and independently sample
     // its recorded stride, without contact fitting or a prior seat blend.
-    let samples = 0, maxFit = 0, worstSlide = 0
+    let samples = 0, maxFit = 0, worstSlide = 0, blockedFit = 0, blockedSamples = 0
+    const ankle = (actor, node) => actor.inst.worldMats.subarray(node * 16 + 12, node * 16 + 15)
     for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
       const asset = borrowClips(loadPack(file), [donor], ['walk', 'briskWalk'])
       const a = actor(asset), raw = actor(asset)
       const walk = asset.clipAliases.briskWalk ?? asset.clipAliases.walk
       assert.notEqual(walk, undefined, file)
+      // A wall diverts the body from the planted foot. Keep the original
+      // pivot through the turn, including the fades into and out of contact.
+      const blocked = [[5, 0, 0], [-5, 0, 0], [0, 0, 5], [0, 0, -5], [2, -1, 2], [-2, 1, -2]]
+        .map(offset => ({ driver: actor(asset), offset }))
       let plant
       for (const p of recovery) {
         const t = p.struck.t
@@ -1148,6 +1153,12 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
         const l = a.rig.legL[2], r = a.rig.legR[2]
         const foot = a.world(l)
         maxFit = Math.max(maxFit, distance(foot, raw.world(l)))
+        for (const { driver, offset } of blocked) {
+          driver.pose({ ...p, at: p.at.map((v, i) => v + offset[i]) }, 1 + t)
+          blockedFit = Math.max(blockedFit, distance(ankle(driver, l), ankle(raw, l)))
+          assert.ok(distance(ankle(driver, r), ankle(raw, r)) < 0.001, file + ' diverted swing')
+          blockedSamples++
+        }
         assert.ok(distance(a.world(r), raw.world(r)) < 0.001, `${file} swing foot left its take at ${t}`)
         if (t >= 0.21 && t <= 0.43) {
           plant ??= foot
@@ -1159,15 +1170,8 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     assert.ok(maxFit <= 1.501 && worstSlide < 0.5, `catch fit ${10*maxFit} cm, slide ${10*worstSlide} cm`)
     ok(`#1405 ${samples} catch poses keep the swing intact, support correction ${(10*maxFit).toFixed(1)} cm, slide ${(10*worstSlide).toFixed(1)} cm`)
 
-    // Deflect the body away from the original contact, as at a wall.
-    const mid = recovery.find(p => p.struck.t >= 0.3)
-    const diverted = { ...mid, at: [mid.at[0]+5, mid.at[1], mid.at[2]] }
-    const fitted = actor(donor), raw = actor(donor)
-    fitted.pose(diverted, 1)
-    raw.pose(diverted, 1, { clip: donor.clips[donor.clipAliases.walk].name, time: fitted.inst.activeTime })
-    const ankle = fitted.rig.legL[2]
-    assert.ok(distance(fitted.world(ankle), raw.world(ankle)) <= 1.501, 'a wall stretched the step past 15 cm')
-    ok('#1405 a blocked driver limits the reach toward an unreachable foot contact')
+    assert.ok(blockedFit > 1.49 && blockedFit <= 1.5, `blocked catch moved the ankle by ${blockedFit} model cells`)
+    ok(`#1405 ${blockedSamples} blocked catches keep the swing intact and the supporting ankle within ${(10*blockedFit).toFixed(2)} cm`)
 
   } finally {
     globalThis.document = origDoc
