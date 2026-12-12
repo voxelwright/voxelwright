@@ -10,7 +10,7 @@ impl Drop for Street {
     }
 }
 
-fn street(hill: bool, lines: &[[i32; 5]]) -> Street {
+fn street(metres_per_rise: usize, lines: &[[i32; 5]]) -> Street {
     crate::bay::clear();
     let street = Street;
     let mut bytes = Vec::new();
@@ -37,8 +37,8 @@ fn street(hill: bool, lines: &[[i32; 5]]) -> Street {
     for (size, stride) in [(101, 1), (201, 2)] {
         for i in 0..size * size {
             let h = 20i16
-                + if hill {
-                    ((i % size) / stride) as i16
+                + if metres_per_rise != 0 {
+                    ((i % size) / stride / metres_per_rise) as i16
                 } else {
                     0
                 };
@@ -69,28 +69,34 @@ fn street(hill: bool, lines: &[[i32; 5]]) -> Street {
 
 #[test]
 fn running_follows_the_grade() {
-    let _street = street(true, &[]);
-    let mut bodies = Bodies::new();
-    let id = person(&mut bodies, [100, 35, 100], 45.0);
-    let mut peak = 0.0f32;
-    for step in 0..360 {
-        bodies.walk(id, 0.0, 1.0, 0.0, 0.0, false);
-        bodies.out.clear();
-        bodies.advance(STEP);
-        if step >= 180 {
-            let v = the(&bodies, id).vel;
-            peak = peak.max((v[1] - 0.1 * v[0]).abs());
+    // A 5% grade has alternating flat and rising samples. Keep its
+    // extra bounce below 1 cm/s, including the survey's rounding.
+    for (spacing, limit) in [(1, 0.5), (2, 0.1)] {
+        let rise = 10 / spacing as i32;
+        let slope = rise as f32 * 0.01;
+        let _street = street(spacing, &[]);
+        let mut bodies = Bodies::new();
+        let id = person(&mut bodies, [100, 25 + rise, 100], 45.0);
+        let mut peak = 0.0f32;
+        for step in 0..360 {
+            bodies.walk(id, 0.0, 1.0, 0.0, 0.0, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if step >= 180 {
+                let v = the(&bodies, id).vel;
+                peak = peak.max((v[1] - slope * v[0]).abs());
+            }
         }
+        eprintln!("{rise}% grade, peak vertical speed error {peak:.4} cells/s");
+        assert!(spot(&bodies, id)[0] > 200.0);
+        assert!(peak < limit, "a runner should not hop at cell boundaries");
     }
-    eprintln!("10% grade, peak vertical speed error {peak:.4} cells/s");
-    assert!(spot(&bodies, id)[0] > 200.0);
-    assert!(peak < 0.5, "a runner should not hop at cell boundaries");
 }
 
 #[test]
 fn braking_on_wet_paint_takes_longer() {
     let stop = |rain, lines: &[[i32; 5]]| {
-        let _street = street(false, lines);
+        let _street = street(0, lines);
         let mut bodies = Bodies::new();
         bodies.set_env(Some(0.0), rain);
         let id = car(&mut bodies, [100, 22, 100]);
@@ -116,7 +122,7 @@ fn braking_on_wet_paint_takes_longer() {
 
 #[test]
 fn reflectors_load_one_side_then_a_cut_removes_support() {
-    let _street = street(false, &[[100, 101, 900, 101, 2]]);
+    let _street = street(0, &[[100, 101, 900, 101, 2]]);
     let mut bodies = Bodies::new();
     let id = car(&mut bodies, [100, 22, 100]);
     run(&mut bodies, 1.0, id, [0.0; 3]);
@@ -154,29 +160,35 @@ fn reflectors_load_one_side_then_a_cut_removes_support() {
 
 #[test]
 fn suspension_follows_a_surveyed_hill_at_speed() {
-    let _street = street(true, &[]);
-    let mut bodies = Bodies::new();
-    let id = car(&mut bodies, [100, 36, 100]);
-    run(&mut bodies, 1.5, id, [0.0; 3]);
-    assert!(bodies.kick(id, [150.0, 15.0, 0.0]));
-    let mut peak = 0.0f32;
-    for step in 0..240 {
-        bodies.drive(id, 0.3, 0.0, 0.0, false, false);
-        bodies.out.clear();
-        bodies.advance(STEP);
-        if step >= 120 {
-            let b = the(&bodies, id);
-            peak = peak.max((b.vel[1] - 0.1 * b.vel[0]).abs());
-            assert_eq!(b.live.as_ref().unwrap().on, 4);
+    // A 5% grade has alternating flat and rising samples. Keep its
+    // extra bounce below 1 cm/s, including the survey's rounding.
+    for (spacing, limit) in [(1, 0.5), (2, 0.1)] {
+        let rise = 10 / spacing as i32;
+        let slope = rise as f32 * 0.01;
+        let _street = street(spacing, &[]);
+        let mut bodies = Bodies::new();
+        let id = car(&mut bodies, [100, 26 + rise, 100]);
+        run(&mut bodies, 1.5, id, [0.0; 3]);
+        assert!(bodies.kick(id, [150.0, slope * 150.0, 0.0]));
+        let mut peak = 0.0f32;
+        for step in 0..240 {
+            bodies.drive(id, 0.3, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(STEP);
+            if step >= 120 {
+                let b = the(&bodies, id);
+                peak = peak.max((b.vel[1] - slope * b.vel[0]).abs());
+                assert_eq!(b.live.as_ref().unwrap().on, 4);
+            }
         }
+        eprintln!("driving uphill, {rise}% grade, peak vertical speed error {peak:.4} cells/s");
+        assert!(spot(&bodies, id)[0] > 350.0 && peak < limit);
     }
-    eprintln!("driving uphill, 10% grade, peak vertical speed error {peak:.4} cells/s");
-    assert!(spot(&bodies, id)[0] > 350.0 && peak < 0.5);
 }
 
 #[test]
 fn damage_reduces_grip_at_just_that_tyre() {
-    let _street = street(false, &[]);
+    let _street = street(0, &[]);
     let grip = |wet: f32, health: f32| {
         let mut bodies = Bodies::new();
         bodies.set_env(Some(0.0), wet);
@@ -197,7 +209,7 @@ fn damage_reduces_grip_at_just_that_tyre() {
 
 #[test]
 fn a_roof_shelters_pavement_until_removed() {
-    let _street = street(false, &[]);
+    let _street = street(0, &[]);
     let mut bodies = Bodies::new();
     bodies.set_env(Some(0.0), 1.0);
     let id = car(&mut bodies, [100, 22, 100]);
@@ -224,7 +236,7 @@ fn a_roof_shelters_pavement_until_removed() {
 fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
     // 36 km/h with a shallow 9 degree crossing. A small change in spring
     // travel still needs to survive quantisation in the two LIVE bits.
-    let _street = street(false, &[[100, 93, 300, 125, 1]]);
+    let _street = street(0, &[[100, 93, 300, 125, 1]]);
     let mut bodies = Bodies::new();
     let id = car(&mut bodies, [100, 22, 100]);
     run(&mut bodies, 1.0, id, [0.0; 3]);

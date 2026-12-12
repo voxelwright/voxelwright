@@ -1406,7 +1406,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let stuff = select(rawStuff, 7u, seawallWater);
   let m = looks.material[stuff];
   let paintKind = select(hit.kind, 7u, seawallWater);
-  var at = roadRayPoint(p, v0Center.w, roadMeta);
+  var at = p;
   var n = hit.n;
   let faced = dot(n, n) >= 0.5;
   if (!faced) { n = -rd; }
@@ -1668,12 +1668,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     ${world.options.bricks && !world.options.fineSun ? 'at += g.sun * (1.8 * f32((hit.kind >> 6u) & 1u));' : ''}
     sunBlock = 1e9;
     if (g.sunMaps != 0u) {
-      if (FAST_SHADE) { sunny = sunlit(at, geomN, hit.level); }
-      else { sunny = sunlitSoft(at, geomN, hit.level, px, v0Center); }
+      let receiver = roadSunPoint(at, v0Center.w, roadMeta, geomN);
+      if (FAST_SHADE) { sunny = sunlit(receiver, geomN, hit.level); }
+      else { sunny = sunlitSoft(receiver, geomN, hit.level, px, v0Center); }
     }
     if ((SHADE_CUT & 512u) != 0u && sunny < 0.0) { sunny = 1.0; }
     if (sunny < 0.0 && (shadows == 1u || g.sunMaps == 0u)) {
-      let o = at + geomN * (0.05 / lvh.scale);
+      let o = roadRayPoint(at, v0Center.w, roadMeta) + geomN * (0.05 / lvh.scale);
       var past = 0.0;
       var level = hit.level;
       sunny = 1.0;

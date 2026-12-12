@@ -2,7 +2,7 @@
 // still owns visibility, cuts, walls and material. The spline supplies depth
 // and slope before GTAO, paint, depth testing, motion vectors and reflections.
 export const ROAD_SIDE = 128
-export const ROAD_WORDS = 2 + ROAD_SIDE * ROAD_SIDE
+export const ROAD_WORDS = 2 + 2 * ROAD_SIDE * ROAD_SIDE
 
 export const ROAD_SURFACE = /* wgsl */ `
 @group(0) @binding(4) var<storage, read> roadField: array<f32>;
@@ -43,13 +43,19 @@ fn roadHit(rd: vec3f, t: f32, cell: vec3i, face: u32, kind: u32) -> vec2f {
       if (cell.y < original) {
         return vec2f(t, select(0.0, -1.0, cell.y >= original - 7));
       }
+      // Only after checking the live column, use the filtered metre
+      // survey for both derivatives and the surface intersection.
+      let j = i + ${ROAD_SIDE * ROAD_SIDE};
+      let lo = roadRow(j - ${ROAD_SIDE});
+      let mid = roadRow(j);
+      let hi = roadRow(j + ${ROAD_SIDE});
       let f = uv - vec2f(ij);
       let wx = roadWeight(f.x);
       let wz = roadWeight(f.y);
-      let rows = vec3f(dot(a, wx), dot(b, wx), dot(c, wx));
+      let rows = vec3f(dot(lo, wx), dot(mid, wx), dot(hi, wx));
       let h = dot(rows, wz);
       let dx = roadD(f.x);
-      let slope = 0.1 * vec2f(dot(vec3f(dot(a, dx), dot(b, dx), dot(c, dx)), wz), dot(rows, roadD(f.y)));
+      let slope = 0.1 * vec2f(dot(vec3f(dot(lo, dx), dot(mid, dx), dot(hi, dx)), wz), dot(rows, roadD(f.y)));
       let error = h - (p.y - g.sea);
       // Only the narrow height interval occupied by the original wearing
       // course. No fill across empty space, retaining walls or other decks.

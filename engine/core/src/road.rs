@@ -14,28 +14,49 @@ fn knot(packs: &[Pack], x: i32, z: i32) -> f32 {
         .map_or(MISSING, |p| p.ground_height(x, z) + 1.0)
 }
 
+// The survey rounds elevations to 10 cm. A constant 5% hill therefore
+// alternates flat and 10% even with continuous interpolation. Filter that
+// two-sample ripple before fitting, preserving planes and leaving sharp
+// transitions and incomplete neighbourhoods alone. Both consumers use this.
+#[inline]
+fn filtered(raw: &[f32], k: usize, stride: usize) -> f32 {
+    let row = |i: usize| raw[i - 1] + 2.0 * raw[i] + raw[i + 1];
+    let h = (row(k - stride) + 2.0 * row(k) + row(k + stride)) * (1.0 / 16.0);
+    if (h - raw[k]).abs() <= 0.5 { h } else { raw[k] }
+}
+
 thread_local! {
     static FIELD: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// The visibility pass only needs survey knots, never a second copy of the
-/// voxel world. First two floats are the SW grid origin in world cells.
+/// voxel world. The SW origin in cells is followed by two planes. Raw
+/// knots identify the original voxel even at a cut. Filtered knots give
+/// the same surface a driver or runner stands on.
 pub fn field(x: i32, z: i32) -> *const f32 {
     let (x0, z0) = (
         x.div_euclid(STEP) * STEP - 640,
         z.div_euclid(STEP) * STEP - 640,
     );
     FIELD.with_borrow_mut(|out| {
-        out.resize(2 + SIDE * SIDE, MISSING);
+        out.resize(2 + 2 * SIDE * SIDE, MISSING);
         out[0] = x0 as f32;
         out[1] = z0 as f32;
+        let (raw, grade) = out[2..].split_at_mut(SIDE * SIDE);
         PACKS.with_borrow(|packs| {
-            for (j, row) in out[2..].chunks_exact_mut(SIDE).enumerate() {
+            for (j, row) in raw.chunks_exact_mut(SIDE).enumerate() {
                 for (i, val) in row.iter_mut().enumerate() {
                     *val = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
                 }
             }
         });
+        grade.copy_from_slice(raw);
+        for j in 1..SIDE - 1 {
+            for i in 1..SIDE - 1 {
+                let k = j * SIDE + i;
+                grade[k] = filtered(raw, k, SIDE);
+            }
+        }
         out.as_ptr()
     })
 }
@@ -67,17 +88,33 @@ pub fn height([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<f32> {
         };
         let (cx, wx) = axis(x, fx);
         let (cz, wz) = axis(z, fz);
+        // One extra knot on each side filters the 3x3 fit. Interior
+        // patches read five short runs directly out of the metre grid.
+        let (x0, z0) = (cx - 2 * STEP, cz - 2 * STEP);
+        let mut raw = [0.0; 25];
+        if p.holds(x0, z0)
+            && p.holds(cx + 2 * STEP, cz + 2 * STEP)
+            && (x0 - p.gx0) % STEP == 0
+            && (z0 - p.gz0) % STEP == 0
+        {
+            let base = ((z0 - p.gz0) / STEP * p.gw + (x0 - p.gx0) / STEP) as usize;
+            for (j, row) in raw.chunks_exact_mut(5).enumerate() {
+                let start = base + j * p.gw as usize;
+                for (v, &y) in row.iter_mut().zip(&p.ground[start..start + 5]) {
+                    *v = y as f32 + 1.0;
+                }
+            }
+        } else {
+            for (j, row) in raw.chunks_exact_mut(5).enumerate() {
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = knot(packs, x0 + i as i32 * STEP, z0 + j as i32 * STEP);
+                }
+            }
+        }
         let mut h = 0.0;
         for (j, b) in wz.into_iter().enumerate() {
             for (i, a) in wx.into_iter().enumerate() {
-                let (kx, kz) = (cx + (i as i32 - 1) * STEP, cz + (j as i32 - 1) * STEP);
-                // Most patches fit one tile. Only search the resident set
-                // again when crossing a tile boundary.
-                let y0 = if p.holds(kx, kz) {
-                    p.ground_height(kx, kz) + 1.0
-                } else {
-                    knot(packs, kx, kz)
-                };
+                let y0 = filtered(&raw, 6 + j * 5 + i, 5);
                 if y0 == MISSING {
                     return None;
                 }
