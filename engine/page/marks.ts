@@ -118,7 +118,7 @@ fn markWear(at: vec2i, fr: vec2f, across: f32) -> f32 {
   let flecks = markHash(c + vec2i(4096, 0));
   let worn = 0.07 + 0.03 * (patches - 0.5) * clamp((3.0 - across) / 2.0, 0.0, 1.0)
     + 0.09 * (flecks - 0.5) * clamp((0.8 - across) / 0.5, 0.0, 1.0)
-    + 0.75 * chips * close;
+    + 0.57 * chips * close;
   return 1.0 - worn;
 }
 // How much a lane's tyres run over a point this far from its middle: two paths, each the width drivers wander over.
@@ -378,12 +378,21 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
       let snake = markBoth(abs(laneSide) - 13.2 - 4.4 * (hand - 0.5), 0.0, 0.16 + 0.16 * blot, laneWide);
       tar = snake * smoothstep(0.50, 0.56, mix(spot, hand, 0.5)) * smoothstep(0.1, 0.4, broken);
       // Crazing where a tired wheel path gave way: blocks near, their mean dirt once a pixel is wider than a crack.
-      let gone = clamp(rut, 0.0, 1.0) * smoothstep(0.35, 0.9, broken) * smoothstep(0.35, 0.6, 1.0 - spot);
+      // A block's PCI controls how often local failures appear. A tyre
+      // track is polished along its length, but cracks branch in short,
+      // irregular clusters where the binder has actually failed.
+      let weak = markField(at + vec2i(217, 899), fr, 3u);
+      let failure = mix(weak, 1.0 - blot, 0.34) + 0.16 * (0.5 - spot);
+      let gone = clamp(rut, 0.0, 1.0) * smoothstep(0.35, 0.9, broken) * smoothstep(0.51, 0.76, failure);
       if (gone > 0.01) {
         let fine = 1.0 - smoothstep(0.12, 0.35, across);
         var crack = 0.0;
-        if (fine > 0.0) { crack = 1.0 - smoothstep(0.02, 0.08 + across, markCraze(at, fr)); }
-        tone *= 1.0 - gone * mix(0.10, (0.30 + 0.35 * blot) * crack, fine);
+        if (fine > 0.0) {
+          let grain = markField(at, fr, 1u);
+          let warped = fr + vec2f(grain - 0.5, blot - 0.5) * 0.6;
+          crack = 1.0 - smoothstep(0.008, 0.035 + 0.03 * grain + across * 0.55, markCraze(at, warped));
+        }
+        tone *= 1.0 - gone * mix(0.065, (0.27 + 0.23 * blot) * crack, fine);
       }
     }
   }
@@ -395,10 +404,11 @@ fn marked(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, railsOnly: bool
     // A trench filled with new black top, hand-poured tar along its saw cuts.
     let hand = cutIn + 0.5 * (markField(at, fr, 2u) - 0.5) * (1.0 - smoothstep(0.2, 0.8, across));
     let inside = markBand(cutIn, 0.0, 1e6, cutWide);
-    c = mix(c, vec4f(col * vec3f(0.50, 0.49, 0.50), 0.0), inside);
+    let fill = 0.54 + 0.14 * (markField(at, fr, 3u) - 0.5);
+    c = mix(c, vec4f(col * fill, 0.0), inside);
     skin = mix(skin, vec3f(0.0), inside);
     rut *= 1.0 - inside;
-    tar = max(tar, markBoth(hand, 0.0, 0.36, cutWide));
+    tar = max(tar, markBoth(hand, 0.0, 0.27 + 0.12 * blot, cutWide));
   }
   c = mix(c, vec4f(0.017, 0.017, 0.019, 0.0), tar * 0.92);
   skin = mix(skin, vec3f(0.36, 1.0, 0.0), tar * 0.92);

@@ -7,7 +7,7 @@
 //
 //   node engine/sf/road-marks-test.mjs
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -120,50 +120,50 @@ test('MARK style bit-packing, Int32Array round-trip, and marksSummary counts', (
     }
   }
   const segs = [
-    [0, 0, 100, 0, packStyle(STYLE.redTransit)],
-    [0, 0, 100, 0, packStyle(STYLE.greenBike)],
+    [0, 0, 100, 0, packStyle(STYLE.transitRed)],
+    [0, 0, 100, 0, packStyle(STYLE.bikeGreen)],
     [0, 0, 100, 0, packStyle(STYLE.bikeCrossing)],
     [0, 0, 40, 0, packStyle(STYLE.stopBar)],
     [0, 0, 24, 0, packStyle(STYLE.stencil, { payload: STENCIL.bus })],
-    [0, 0, 18, 0, packStyle(STYLE.stencil, { payload: STENCIL.bike })],
-    [0, 0, 100, 0, packStyle(STYLE.asphaltLane, { payload: 49 })],
-    [0, 0, 30, 0, packStyle(STYLE.repairPatch, { payload: 12 })],
-    [0, 0, 7, 0, packStyle(STYLE.ironCover, { payload: COVER.manhole })],
-    [0, 0, 10, 0, packStyle(STYLE.ironCover, { payload: COVER.drain })],
+    [0, 0, 18, 0, packStyle(STYLE.stencil, { payload: STENCIL.bicycle })],
+    [0, 0, 100, 0, packStyle(STYLE.laneWear, { payload: 49 })],
+    [0, 0, 30, 0, packStyle(STYLE.repair, { payload: 12 })],
+    [0, 0, 7, 0, packStyle(STYLE.iron, { payload: COVER.manhole })],
+    [0, 0, 10, 0, packStyle(STYLE.iron, { payload: COVER.drain })],
   ]
   const raw = { covers: [[0, 0, 1000, 1000]], segs }
   const bytes = marksBytes(raw)
   assert.deepEqual(marksSummary(bytes), marksSummary(raw))
   const sum = marksSummary(bytes)
   assert.equal(sum.segments, 10)
-  assert.equal(sum.byKind.redTransit, 1)
+  assert.equal(sum.byKind.transitRed, 1)
   assert.equal(sum.byKind.stencil, 2)
   assert.equal(sum.stencils.bus, 1)
-  assert.equal(sum.stencils.bike, 1)
+  assert.equal(sum.stencils.bicycle, 1)
   assert.equal(sum.covers.manhole, 1)
   assert.equal(sum.covers.drain, 1)
   assert.deepEqual(sum.pci, { count: 1, min: 49, max: 49 })
-  assert.match(said(bytes), /"redTransit":1/)
+  assert.match(said(bytes), /"transitRed":1/)
 })
 
 test('underDecks preserves upper payload byte and never splits glyphs, covers, crossings, stopBars, or patches', () => {
   const deckTop = (x) => (x >= 100 && x <= 320 ? 250 : null)
   const segs = [
-    // Continuous strip with payload (asphaltLane PCI=49): MAY split across deck boundary, MUST preserve payload 49!
-    [0, 0, 450, 0, packStyle(STYLE.asphaltLane, { payload: 49 })],
+    // Continuous strip with payload (laneWear PCI=49): MAY split across deck boundary, MUST preserve payload 49!
+    [0, 0, 450, 0, packStyle(STYLE.laneWear, { payload: 49 })],
     // Atomic kinds longer than DECK_STEP=90 straddling deck boundary: MUST NOT split, MUST preserve payload & set ceiling!
     [80, 0, 240, 0, packStyle(STYLE.bikeCrossing, { payload: 0 })],
     [80, 10, 240, 10, packStyle(STYLE.stopBar, { payload: 0 })],
     [80, 20, 240, 20, packStyle(STYLE.stencil, { payload: STENCIL.taxi })],
-    [80, 30, 240, 30, packStyle(STYLE.repairPatch, { payload: 18 })],
-    [80, 40, 240, 40, packStyle(STYLE.ironCover, { payload: COVER.drain })],
+    [80, 30, 240, 30, packStyle(STYLE.repair, { payload: 18 })],
+    [80, 40, 240, 40, packStyle(STYLE.iron, { payload: COVER.drain })],
     // High-bit payload test (200) to guarantee signed bit 31 is preserved!
     [120, 50, 160, 50, packStyle(STYLE.stencil, { payload: 200 })],
   ]
   const out = underDecks({ covers: [], segs }, deckTop).segs
 
-  // asphaltLane split into 3 pieces (before, under, after), all keeping payload=49
-  const asphalt = out.filter((s) => (s[4] & 15) === STYLE.asphaltLane)
+  // laneWear split into 3 pieces (before, under, after), all keeping payload=49
+  const asphalt = out.filter((s) => (s[4] & 15) === STYLE.laneWear)
   assert.equal(asphalt.length, 3)
   for (const s of asphalt) assert.equal(payloadOf(s[4]), 49)
   assert.equal(ceilingOf(asphalt[0][4]), null)
@@ -174,8 +174,8 @@ test('underDecks preserves upper payload byte and never splits glyphs, covers, c
   for (const [kind, expectedPayload] of [
     [STYLE.bikeCrossing, 0],
     [STYLE.stopBar, 0],
-    [STYLE.repairPatch, 18],
-    [STYLE.ironCover, COVER.drain],
+    [STYLE.repair, 18],
+    [STYLE.iron, COVER.drain],
   ]) {
     assert.ok(NON_SPLIT_KINDS.has(kind))
     const matches = out.filter((s) => (s[4] & 15) === kind)
@@ -211,8 +211,8 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   assert.deepEqual(r1.report.warnings, [])
   const s1 = marksSummary({ covers: [[0, 0, 0, 0]], segs: r1.segs })
 
-  // Red transit present ONLY southbound (all redTransit segments have z1 > z0)
-  const redSegs = r1.segs.filter((s) => (s[4] & 15) === STYLE.redTransit)
+  // Red transit present ONLY southbound (all transitRed segments have z1 > z0)
+  const redSegs = r1.segs.filter((s) => (s[4] & 15) === STYLE.transitRed)
   assert.ok(redSegs.length >= 2)
   for (const [x0, z0, x1, z1] of redSegs) assert.ok(z1 > z0, 'red transit only on southbound')
 
@@ -235,15 +235,15 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
 
   // Both bike crossings across intersection + bike stencils + perpendicular driveway rejected!
   assert.equal(s1.byKind.bikeCrossing, 2)
-  assert.ok(s1.stencils.bike >= 4)
+  assert.ok(s1.stencils.bicycle >= 4)
   assert.ok(!r1.handledRoadIds.has('99/7/99'), 'perpendicular ALL-CAPS driveway must be rejected')
 
   // PCI-directed repairs: low-PCI block (9001, PCI 28) has more patches than high-PCI block (8001, PCI 85 -> 0 patches)
-  const northPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch && s[1] < -100)
-  const westPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch && s[0] < -100)
+  const northPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repair && s[1] < -100)
+  const westPatches = r1.segs.filter((s) => (s[4] & 15) === STYLE.repair && s[0] < -100)
   assert.ok(northPatches.length > westPatches.length, `PCI 28 (${northPatches.length}) > PCI 85 (${westPatches.length})`)
   assert.equal(westPatches.length, 0)
-  for (const p of r1.segs.filter((s) => (s[4] & 15) === STYLE.repairPatch)) {
+  for (const p of r1.segs.filter((s) => (s[4] & 15) === STYLE.repair)) {
     const hw = payloadOf(p[4])
     assert.ok(hw >= 1 && hw <= REPAIR_MAX_HALF_WIDTH)
   }
@@ -257,7 +257,7 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
   }
   const rNonRed = corridorMarksOf([g], { surfaceData: surfaceNonRed })
   assert.deepEqual(validateCorridorMarks(rNonRed.segs, [g]), [])
-  assert.equal(rNonRed.segs.filter((s) => (s[4] & 15) === STYLE.redTransit).length, 0, 'skip red on nonred routes')
+  assert.equal(rNonRed.segs.filter((s) => (s[4] & 15) === STYLE.transitRed).length, 0, 'skip red on nonred routes')
   assert.ok(rNonRed.segs.some((s) => (s[4] & 15) === STYLE.stencil && payloadOf(s[4]) === STENCIL.bus), 'nonred transit still emits BUS stencil')
 
   // 3. Future corridor (active: false) MUST skip both red strip and transit stencils!
@@ -268,7 +268,7 @@ test('controlled corridor: red vs non-red transit, future corridors, taxi vs bus
     intersections: [],
   }
   const rFuture = corridorMarksOf([g], { surfaceData: surfaceFuture })
-  assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.redTransit).length, 0)
+  assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.transitRed).length, 0)
   assert.equal(rFuture.segs.filter((s) => (s[4] & 15) === STYLE.stencil && payloadOf(s[4]) === STENCIL.bus).length, 0)
 
   // 4. Measured kerb width fitting: narrow kerb pulls red transit strip inward so outer edge stays inside kerb!
@@ -327,31 +327,29 @@ test('actual SF street graph: Mission St (16th-18th) & 17th St (Hoff-Capp) verif
   assert.deepEqual(ix.bikeCrossings.map((c) => c.dir).sort(), ['E', 'W'])
 
   const corSum = marksSummary({ covers: [[0, 0, 0, 0]], segs: cor.segs })
-  assert.ok(corSum.byKind.redTransit >= 8)
-  assert.ok(corSum.byKind.greenBike >= 8)
+  assert.ok(corSum.byKind.transitRed >= 8)
+  assert.ok(corSum.byKind.bikeGreen >= 8)
   assert.equal(corSum.byKind.bikeCrossing, 2)
   assert.equal(corSum.byKind.stopBar, 7)
   assert.ok(corSum.stencils.bus >= 6 && corSum.stencils.taxi >= 6 && corSum.stencils.only >= 6)
-  assert.ok(corSum.stencils.bike >= 6)
-  assert.ok(corSum.stencils.arrowStraight >= 6 && corSum.stencils.arrowRight >= 2)
+  assert.ok(corSum.stencils.bicycle >= 6)
+  assert.ok(corSum.stencils.straight >= 6 && corSum.stencils.right >= 2)
   assert.ok(corSum.covers.manhole >= 6 && corSum.covers.drain >= 6)
-  assert.ok(corSum.byKind.repairPatch >= 5)
-  assert.deepEqual(corSum.pci, { count: corSum.byKind.asphaltLane, min: 31, max: 84 })
+  assert.ok(corSum.byKind.repair >= 5)
+  assert.deepEqual(corSum.pci, { count: corSum.byKind.laneWear, min: 31, max: 84 })
 
   // Test default marksIn() signature used by sf/build.mjs & serve.mjs on a temp directory with 550.7_4179.5.json
-  const tmp = join(tmpdir(), `vw-marks-1418-${process.pid}`)
-  rmSync(tmp, { recursive: true, force: true })
-  mkdirSync(tmp, { recursive: true })
+  const tmp = mkdtempSync(join(tmpdir(), 'vw-marks-1418-'))
   try {
-    symlinkSync(MISSION_SQ, join(tmp, '550.7_4179.5.json'))
+    copyFileSync(MISSION_SQ, join(tmp, '550.7_4179.5.json'))
     const made = marksIn(tmp)
     const bytes = marksBytes(made)
     const sum = marksSummary(bytes)
     assert.equal(sum.squares, 1)
-    assert.equal(sum.byKind.redTransit, corSum.byKind.redTransit)
+    assert.equal(sum.byKind.transitRed, corSum.byKind.transitRed)
     assert.equal(sum.byKind.bikeCrossing, 2)
     assert.equal(sum.byKind.stencil, corSum.byKind.stencil)
-    assert.equal(sum.byKind.ironCover, corSum.byKind.ironCover)
+    assert.equal(sum.byKind.iron, corSum.byKind.iron)
     assert.deepEqual(sum, marksSummary(made))
   } finally {
     rmSync(tmp, { recursive: true, force: true })

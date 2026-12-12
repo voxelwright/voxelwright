@@ -543,12 +543,23 @@ console.log('\n4. march.ts Phase 2B deferred Frame-1 pipelines and USE_GTAO=1 gu
   )
 
   // Transitioning to night triggers async night reflection / env-probe pipelines.
+  const nightStart = asyncRender.length
   m2.light([0, 1, 0], 0, 1)
+  // The reflection compute pipeline is unresolved for this frame. Compiling
+  // another complete night march with inline reflections can take tens of
+  // seconds and compete with the split one already requested by light().
+  m2.draw(enc2, tgt2, view2, S2 | M2, 0)
+  const transient = asyncRender.slice(nightStart).filter(({ constants: c }) => c?.NIGHT && c.MIRRORS && !c.SPLIT_REFL)
+  check(!transient.length, `night transition avoids throwaway inline reflections (got ${transient.length})`)
   await new Promise((r) => setTimeout(r, 20))
   check(
     asyncCompute.some((p) => p.label.toLowerCase().includes('night')),
     `m.light(night) after warmSecondarySteps() warms night reflection/env-probe pipelines asynchronously`,
   )
+
+  m2.draw(enc2, tgt2, view2, S2 | M2, 0)
+  check(asyncRender.some(({ constants: c }) => c?.NIGHT && c.MIRRORS && c.SPLIT_REFL),
+    'night reflection shading still warms on split-capable streets')
 
   // Live fastShade tier switch AND lighting permutation switches (night/GI/ReSTIR/cluster) reuse lastDrawnShade with 0 sync compiles.
   const syncBeforeTier = syncPipes.length

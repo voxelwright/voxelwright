@@ -1,5 +1,6 @@
 // Compile the #601 WGSL libraries (and #810's asphalt look and road marks, #1066's character shaders) in headless Chrome without starting the renderer.
 // Run with node engine/test/wgsl-dawn-check.mjs.
+import { readFileSync, writeFileSync } from 'node:fs'
 import { start } from './kit.mjs'
 
 const { url, page: open, check, finish } = await start()
@@ -29,7 +30,7 @@ try {
       { TIME_BUBBLE_WGSL },
       { HOVER_HIGHLIGHT_WGSL },
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
-      { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE },
+      { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid },
       { ASPHALT_LOOK_WGSL },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
@@ -143,6 +144,10 @@ try {
       for (const r of pile(heap + 2048).reverse()) seg(...r)
       for (let j = 0; j < 40; j++) for (const o of [0, 2048]) probe(`heap ${o} ${j}`, heap + o + 2 + (j * 17) % 56, -14 + (j * 11) % 29)
       x += 200
+      // Read four 20 m stretches along a single worn wheel path, one point per cm.
+      // Some local damage must show. It must not form a continuous dark track.
+      seg(-880, 0, -40, 0, style(S.laneWear, 31))
+      for (let i = 0; i < 8000; i++) probe('fatigue ' + i, -860 + i * 0.1, 8, { across: 0.04 })
       // Every stencil, going each of four ways: a 23 x 24 picture of it, the driver's right to the right and his way up.
       const ways = [[1, 0], [0, -1], [-1, 0], [0, 1]], size = { bicycle: 11 }
       for (const [w, code] of Object.entries(W)) for (const [k, [ux, uz]] of ways.entries()) {
@@ -167,6 +172,12 @@ try {
       x += 200
       seg(x, 0, x + 24, 0, style(S.stencil, 9)); for (let j = 0; j < 24; j++) probe(`unknown ${j}`, x + j, (j * 7) % 23 - 11)
 
+      // Bake the same stencil coverage for the solver. At 5 cm spacing
+      // each sample integrates a 16 cm tread, including the holes in letters.
+      const startInk = probes.length
+      for (let id = 1; id <= 7; id++) for (let j = 0; j < 48; j++) for (let i = 0; i < 48; i++)
+        probes.push([i * 0.5 - 11.75, (j + 0.5) / 48, id === W.bicycle ? 18 : id >= W.straight ? 28 : 24, 0, 0, 0, id, 0])
+
       const code = `const SHADE_CUT: u32 = 0u;
         const ROAD_UNIT = 1.0;
         var<private> tally: u32;
@@ -182,6 +193,11 @@ try {
           if (id.x * 2u < arrayLength(&probes)) {
             let p = probes[id.x * 2u];
             let q = probes[id.x * 2u + 1u];
+            if (q.z > 0.0) {
+              let ink = markStencil(u32(q.z), p.x, p.y * p.z, p.z, 0.8, 0.8);
+              result[id.x * 2u] = vec4f(clamp(ink, 0.0, 1.0));
+              return;
+            }
             looks.palette[2] = vec4f(0.617, 0.617, 0.603, 1.0);
             looks.palette[59] = vec4f(0.417, 0.417, 0.072, 1.0);
             g.fog.w = ${X}.0; g.fogTint.a = ${Z}.0; g.sea = 0.0;
@@ -283,11 +299,21 @@ try {
       }
       const depth = (n) => 1 - mean(`${n} rut`, (r) => r.lum) / mean(`${n} crown`, (r) => r.lum)
       must(depth('worn') > 1.5 * depth('sound') && mean('sound crown', (r) => r.lum) < mean('worn crown', (r) => r.lum), 'condition does not age a lane')
+      let damaged = 0, consecutive = 0, longest = 0
+      for (let metre = 0; metre < 80; metre++) {
+        let deep = 0
+        for (let cm = 0; cm < 100; cm++) if (read('fatigue ' + (metre * 100 + cm)).lum < 0.087) deep++
+        damaged += deep
+        consecutive = deep > 3 ? consecutive + 1 : 0
+        longest = Math.max(longest, consecutive)
+      }
+      must(damaged > 0 && longest < 5, `broken pavement should come in patches, saw ${damaged} dark cm, ${longest} consecutive broken metres`)
       // A line a tenth of a pixel wide still returns its own share of a headlight, no more; steel returns none.
       const line = read('line'), thin = read('line thin'), share = (thin.lum * thin.beads) / (line.lum * line.beads)
       must(line.beads > 0.95 && share > 0.1 && share < 0.16, `a thin line returns ${share.toFixed(3)} of a full one, not its eighth`)
       must(read('rail').lum > 0.2 && read('rail').beads === 0, 'rails return headlights like paint')
-      return errors
+      const tread = Array.from({ length: probes.length - startInk }, (_, i) => Math.round(out[(startInk + i) * 8] * 255))
+      return { errors, ink: tread }
     }
 
     const { device } = await openGpu()
@@ -326,7 +352,8 @@ try {
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
           let sun = roadSunPoint(p, flags, h.y, n, f32(cell.y + 1) + g.sea, ROAD_UNIT) + n * 0.6;
-          result[272u + lane] = vec4f(sun.y - p.y, 0.0, 0.0, 0.0);
+          let finish = roadFinish(vec2f(640.0), 20.0);
+          result[272u + lane] = vec4f(sun.y - p.y, h.z, finish.xy);
           result[lane] = vec4f(h.xy, n.x / n.y, ray.y - g.sea - f32(cell.y + 1));
           // Inspect 32 adjacent samples per strip. Aggregate confined to
           // axis-aligned 2.5 cm squares changes almost only at every 8th step.
@@ -365,7 +392,10 @@ try {
         }
       ` })
       const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module: roadModule, entryPoint: 'main' } })
-      const field = new Float32Array(ROAD_WORDS)
+      const field = new Float32Array(ROAD_BUFFER_WORDS)
+      field[ROAD_WORDS] = FINISH_SIDE
+      // Depth and retention under a recessed grate, signed in both channels.
+      field.fill((-110 & 255) | ((-400 & 1023) << 8), ROAD_WORDS + 1)
       field.set([100000, -200000])
       // Exercise coarse and fine hits up to 0.875 cell below their
       // voxel top. The filtered grade also falls below the raw cut's rounding
@@ -402,7 +432,10 @@ try {
         const t = 5.75 - (8.75 + i * 0.25) * 0.1
         if (!(Math.abs(hits[4 * i] - t) < 0.001 && Math.abs(hits[4 * i + 2] + 0.1) < 0.001))
           errors.push(`wrong depth or slope at sample ${i}`)
-        const bias = hits[4 * (272 + i)]
+        const k = 4 * (272 + i), bias = hits[k]
+        if (Math.abs(hits[k + 1] + 0.24 / 1.36) > 0.001) errors.push('wrong runoff on a 10% slope')
+        if (Math.abs(hits[k + 2] + 0.11) > 0.001 || Math.abs(hits[k + 3] + 0.4) > 0.001)
+          errors.push('grate depth or drainage changed crossing the GPU boundary')
         if (!(bias > t - 4 && bias < 1)) errors.push('sun receiver must clear the surface and stay below a one-cell curb')
         if (!(hits[4 * i + 3] > 0)) errors.push(`rain or reflection starts inside the original road at sample ${i}`)
       }
@@ -442,12 +475,19 @@ try {
         })),
         device.lost.then(({ reason, message }) => { throw new Error(`WebGPU device lost (${reason}): ${message}`) }),
       ])
-      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }, { label: 'Street coatings, stencils, lane wear, repairs and iron readback', errors: street }]
+      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }, { label: 'Street coatings, stencils, lane wear, repairs and iron readback', ...street }]
     } finally {
       device.destroy()
     }
   })
 
+  const stencil = new URL('../core/src/road-stencils.bin', import.meta.url)
+  const { ink, errors: inkErrors } = results.find(r => r.ink)
+  if (process.argv.includes('--bake-road-stencils') && !inkErrors.length && ink.length === 7 * 48 * 48)
+    writeFileSync(stencil, Uint8Array.from(ink))
+  const baked = readFileSync(stencil)
+  check(baked.length === ink.length && ink.every((value, i) => Math.abs(baked[i] - value) <= 2),
+    'tyres use the same ink as the shader (regenerate with --bake-road-stencils)')
   for (const { label, errors, validationError } of results) {
     const diagnostics = errors.length ? errors : validationError ? [validationError] : []
     check(diagnostics.length === 0, `${label} — ${errors.length} compilation errors${diagnostics.length ? `\n    ${diagnostics.join('\n    ')}` : ''}`)

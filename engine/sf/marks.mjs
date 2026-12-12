@@ -1,7 +1,7 @@
 // The paint and rails on San Francisco's roads (#450), from the city run's street graphs, its street tags (sf/street-tags.json) and
 // the colours OSM gives crossings (sf/crossing-colours.mjs); sf/build.mjs writes them as `bay/marks.bin` beside the
 // tiles, and the page server (serve.mjs) the same for its own. The march draws them as lines (page/marks.ts); the core
-// reads only the squares they cover, where the bake's own paint is not drawn (bay.rs `marks`).
+// uses them for road contact. Terrain workers read only the coverage squares to suppress baked paint.
 //
 //   node sf/marks.mjs <graph dir> <out.bin> [--tags sf/street-tags.json] [--colours sf/crossing-colours.json]
 //
@@ -339,10 +339,10 @@ export function marksSummary(input) {
     if (kind === STYLE.stencil) {
       const sn = STENCIL_NAME[p] ?? `p${p}`
       stencils[sn] = (stencils[sn] ?? 0) + 1
-    } else if (kind === STYLE.ironCover) {
+    } else if (kind === STYLE.iron) {
       const cn = COVER_NAME[p] ?? `p${p}`
       covers[cn] = (covers[cn] ?? 0) + 1
-    } else if (kind === STYLE.asphaltLane) {
+    } else if (kind === STYLE.laneWear) {
       pciCount++
       if (p < pciMin) pciMin = p
       if (p > pciMax) pciMax = p

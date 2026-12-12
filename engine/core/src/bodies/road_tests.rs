@@ -96,11 +96,16 @@ fn a_cut_between_two_intact_contacts_removes_the_stud() {
 
 #[test]
 fn lane_surfaces_have_distinct_wet_grip_and_wheel_paths() {
-    let _street = street(0, &[
-        [100, 100, 400, 100, 8], [100, 150, 400, 150, 10],
-        [100, 200, 400, 200, 11], [100, 250, 400, 250, 13 | 20 << 24],
-        [100, 300, 400, 300, 13 | 95 << 24],
-    ]);
+    let _street = street(
+        0,
+        &[
+            [100, 100, 400, 100, 8],
+            [100, 150, 400, 150, 10],
+            [100, 200, 400, 200, 11],
+            [100, 250, 400, 250, 13 | 20 << 24],
+            [100, 300, 400, 300, 13 | 95 << 24],
+        ],
+    );
     let mut bodies = Bodies::new();
     let mut at = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.0, 0.0, [0.0; 2]);
     let bus = at(137, 100);
@@ -117,7 +122,10 @@ fn lane_surfaces_have_distinct_wet_grip_and_wheel_paths() {
 
 #[test]
 fn one_wheel_crosses_a_repair_and_an_inset_iron_cover() {
-    let _street = street(0, &[[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]]);
+    let _street = street(
+        0,
+        &[[145, 101, 165, 101, 14 | 5 << 24], [180, 101, 187, 101, 15]],
+    );
     let mut bodies = Bodies::new();
     let mut sample = |x, z| road_contact(&mut bodies.ground, [x, 20, z], 0.5, 0.0, [0.0; 2]);
     assert!(sample(145, 101).lift() > sample(154, 101).lift());
@@ -133,13 +141,22 @@ fn one_wheel_crosses_a_repair_and_an_inset_iron_cover() {
         bodies.drive(id, 0.35, 0.0, 0.0, false, false);
         bodies.out.clear();
         bodies.advance(STEP);
-        for (i, foot) in the(&bodies, id).live.as_ref().unwrap().feet.iter().enumerate() {
+        for (i, foot) in the(&bodies, id)
+            .live
+            .as_ref()
+            .unwrap()
+            .feet
+            .iter()
+            .enumerate()
+        {
             if foot.relief < -0.05 {
                 hit[i] = true;
                 assert!(foot.surf < 0.5);
             }
         }
-        for r in records(&bodies.out, LIVE) { pulse = pulse.max((r[7] >> 6) & 3); }
+        for r in records(&bodies.out, LIVE) {
+            pulse = pulse.max((f32::from_bits(r[10]) * 3.0).round() as u32);
+        }
     }
     eprintln!("wet cover crossed by wheels {hit:?}, peak pulse {pulse}");
     assert_eq!(hit, [true, false, true, false]);
@@ -195,7 +212,10 @@ fn braking_on_wet_paint_takes_longer() {
     let dry = stop(0.0, &[]);
     let wet = stop(1.0, &[]);
     let paint = stop(1.0, &[[0, 101, 999, 101, 1], [0, 117, 999, 117, 1]]);
-    eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet lines {paint:.2} m");
+    let bus = stop(1.0, &[[0, 109, 999, 109, 8]]);
+    let worn = stop(1.0, &[[0, 109, 999, 109, 13 | 31 << 24]]);
+    eprintln!("18 m/s braking, dry {dry:.2} m, wet {wet:.2} m, wet transit {bus:.2} m, wet worn {worn:.2} m, wet lines {paint:.2} m");
+    assert!(wet < bus && bus < paint && wet < worn);
     assert!(dry < wet && paint > 1.1 * wet);
 }
 
@@ -314,7 +334,7 @@ fn a_roof_shelters_pavement_until_removed() {
 #[test]
 fn lane_change_feels_paint_but_stays_quieter_than_a_stud() {
     // 36 km/h with a shallow 9 degree crossing. A small change in spring
-    // travel still needs to survive quantisation in the two LIVE bits.
+    // travel still needs to survive quantisation into thirds in LIVE.
     let _street = street(0, &[[100, 93, 300, 125, 1]]);
     let mut bodies = Bodies::new();
     let id = car(&mut bodies, [100, 22, 100]);

@@ -1206,14 +1206,23 @@ export class World {
     return list
   }
 
+  // A 10 or 20 cm Bay cell can support the next sector's thin road
+  // surface, or fill the space above the previous one. Rebuild both sides
+  // of that seam using the identical one-cell reach in the maker's ask.
+  private surfaceReach(level: number) {
+    const lod = level - (this.options.fine ?? 0)
+    return this.options.surveyedWalls && this.options.bricks && (lod === 0 || lod === 1) ? 1 << lod : 0
+  }
+
   /** Every sector an edit reaches is to be made again; `keep` also lists the edit under each column it reaches. */
   private touch(e: Edit, keep: boolean, retired = false) {
     // The edit's box is in the world's cells, a sector's in the finest (#397).
     const f = this.fineScale
     for (const level of this.levels) {
       const size = SIDE << level.index
-      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor((e.box[1] * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
-      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor((e.box[4] * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
+      const pad = this.surfaceReach(level.index)
+      const lo0 = Math.floor((e.box[0] * f) / size), lo1 = Math.floor(((e.box[1] - pad) * f) / size), lo2 = Math.floor((e.box[2] * f) / size)
+      const hi0 = Math.floor((e.box[3] * f - 1) / size), hi1 = Math.floor(((e.box[4] + pad) * f - 1) / size), hi2 = Math.floor((e.box[5] * f - 1) / size)
       const columns = this.reach[level.index] ??= new Map()
       if (keep || retired) for (let sz = lo2; sz <= hi2; sz++) for (let sx = lo0; sx <= hi0; sx++) {
         const key = column(sx, sz), list = columns.get(key)
@@ -1871,7 +1880,14 @@ export class World {
         }
         // Filter edits and individual runs/boxes to this column box before transferring to workers (#544).
         const c0 = timed ? performance.now() : 0
-        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0, colY1, colZ0, colZ1, lod)
+        const pad = this.surfaceReach(ask.level)
+        const { words: edits, heights } = streamForColumn(reach, colX0, colX1, colY0 - pad, colY1 + pad, colZ0, colZ1, lod)
+        // Heights select which sectors the worker visits. Leave the
+        // actual edit words untouched so a 10 cm cut stays 10 cm deep.
+        if (pad) for (let j = 0; j < heights.length; j += 2) {
+          heights[j] = Math.max(-2147483648, heights[j] - pad)
+          heights[j + 1] = Math.min(2147483647, heights[j + 1] + pad)
+        }
         if (timed) this.sentReachMs += performance.now() - c0
         w.busy++
         const askId = this.nextId++

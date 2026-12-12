@@ -50,10 +50,12 @@ const WATER = [extra.stepWater, extra.landWater] as const
 /** Pick a surface from the contact column. World kinds store the base material in the low four bits. */
 function surface(scene: Scene, { at, kind }: FootSound) {
   const x = Math.floor(at[0]), y = Math.floor(at[1] + 0.4), z = Math.floor(at[2])
-  if (MATERIALS[scene.kind(x, y, z) & 15] === 'water') return WATER
+  const here = scene.kind(x, y, z)
+  if (MATERIALS[here & 15] === 'water') return WATER
   // The landing ray can reach 2.4 cells below the drawn feet. Include a cell for rounding.
   const reach = kind === 'land' ? 4 : 2
-  let k = 0, floor = y
+  // A smoothed road may dip just inside the top asphalt cell.
+  let k = MATERIALS[here & 15] === 'asphalt' ? here : 0, floor = y
   while (!k && y - floor < reach) k = scene.kind(x, --floor, z)
   switch (MATERIALS[k & 15]) {
     case 'asphalt': {

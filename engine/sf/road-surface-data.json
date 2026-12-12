@@ -22,8 +22,7 @@
       "url": "https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/37"
     },
     "trafficLanes": {
-      "dataset": "SFMTA CTA Traffic Lanes (DataSF/master MapServer layer 54 MTA.CTA_trafficlanes)",
-      "url": "https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/54"
+      "dataset": "Authored lane layout fitted to surveyed kerbs"
     }
   },
   "blocks": {

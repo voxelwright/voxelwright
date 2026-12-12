@@ -84,7 +84,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
             bay::make_base(s);
             let mut boundary = bay::EditBoundary::new();
             let mut any_edit = false;
-            let mut fine_applied = false;
+            let mut grades = bay::EarlyGrades::default();
             for e in edits {
                 match e {
                     Edit::Ball { centre, radius, kind: 0 } => {
@@ -114,19 +114,11 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                     }
                     // A sector that does not take them says so itself (`Scratch::refused`).
                     Edit::Fine(runs, shift) => {
-                        if !fine_applied {
-                            bay::apply_fine(s, any_edit.then_some(&boundary));
-                            fine_applied = true;
-                        }
-                        let _ = s.fine_runs(runs, *shift);
+                        grades.stroke(s, any_edit.then_some(&boundary), runs, *shift);
                     }
                 }
             }
-            if !fine_applied {
-                bay::apply_fine(s, any_edit.then_some(&boundary));
-            } else {
-                s.prune_stale_fine();
-            }
+            grades.finish(s, any_edit.then_some(&boundary));
         } else {
             city::make(s);
             for e in edits {
@@ -207,7 +199,10 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                 }
                 laid.take(runs, false);
             }
-            Edit::Fine(runs, shift) => drop(s.fine_runs(runs, *shift)),
+            Edit::Fine(runs, shift) => {
+                s.fine_runs(runs, *shift);
+                any_edit = true;
+            }
         }
     }
     s.rows(&laid.rows());
@@ -259,7 +254,7 @@ fn fill_encoded(
         }
         let mut boundary = bay::EditBoundary::new();
         let mut any_edit = false;
-        let mut fine_applied = !defer_bay_fine;
+        let mut grades = bay::EarlyGrades::default();
         let mut i = 0usize;
         while i < words.len() {
             let tag = words[i];
@@ -270,13 +265,13 @@ fn fill_encoded(
                 let kind = scratch::plain(w[4] as tree::Kind);
                 if kind == 0 {
                     let seed = lumps(&centre);
-                    if defer_bay_fine && !fine_applied {
+                    if defer_bay_fine {
                         boundary.mark_blast(s.low, 0, centre, radius, seed);
                         any_edit = true;
                     }
                     s.blast(centre, radius, seed);
                 } else {
-                    if defer_bay_fine && !fine_applied {
+                    if defer_bay_fine {
                         boundary.mark_ball(s.low, 0, centre, radius);
                         any_edit = true;
                     }
@@ -293,11 +288,11 @@ fn fill_encoded(
                         continue;
                     }
                     let box_run = scratch::BoxRun { x0: b[0], x1: b[1], y0: b[2], y1: b[3], z0: b[4], z1: b[5], kind: scratch::plain(b[6] as tree::Kind) };
-                    if defer_bay_fine && !fine_applied {
+                    if defer_bay_fine {
                         boundary.mark_box(s.low, 0, &box_run);
                     }
                     if (b[3] as i64) <= lo[1] || (b[2] as i64) >= hi[1] {
-                        if defer_bay_fine && !fine_applied && (b[3] as i64) > lo[1] - 1 && (b[2] as i64) <= hi[1] {
+                        if defer_bay_fine && (b[3] as i64) > lo[1] - 1 && (b[2] as i64) <= hi[1] {
                             any_edit = true;
                         }
                         continue;
@@ -318,10 +313,6 @@ fn fill_encoded(
                 let Some(w) = (n <= (words.len() - i - 2) / 5).then(|| &words[i + 2..i + 2 + n * 5]) else { break };
                 i += 2 + n * 5;
                 if tag == 3 || tag == 4 {
-                    if !fine_applied {
-                        bay::apply_fine(s, any_edit.then_some(&boundary));
-                        fine_applied = true;
-                    }
                     let shift = if tag == 3 { 2u32 } else { 3u32 };
                     if !s.finer {
                         let _ = s.fine_runs(&[], shift);
@@ -341,7 +332,11 @@ fn fill_encoded(
                             }
                             run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
                         }
-                        let _ = s.fine_runs(run_buf, shift);
+                        if defer_bay_fine && !run_buf.is_empty() {
+                            grades.stroke(s, any_edit.then_some(&boundary), run_buf, shift);
+                        } else {
+                            s.fine_runs(run_buf, shift);
+                        }
                         run_buf.clear();
                     }
                 } else {
@@ -351,7 +346,7 @@ fn fill_encoded(
                             continue;
                         }
                         let run = scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) };
-                        if defer_bay_fine && !fine_applied {
+                        if defer_bay_fine {
                             let ry = r[2] as i64;
                             if ry == lo[1] - 1 || (run.kind != 0 && ry == hi[1]) {
                                 boundary.mark_run(s.low, 0, &run);
@@ -375,8 +370,8 @@ fn fill_encoded(
                 }
             }
         }
-        if !fine_applied {
-            bay::apply_fine(s, any_edit.then_some(&boundary));
+        if defer_bay_fine {
+            grades.finish(s, any_edit.then_some(&boundary));
         } else {
             s.prune_stale_fine();
         }
@@ -509,7 +504,8 @@ fn fill_encoded(
                         }
                         run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
                     }
-                    let _ = s.fine_runs(run_buf, shift);
+                    s.fine_runs(run_buf, shift);
+                    any_edit |= !run_buf.is_empty();
                     run_buf.clear();
                 }
             } else {

@@ -11,65 +11,36 @@
 //   - Bits  4..5 : colour (0 white, 1 yellow, 2 rainbow; used by kinds 1..7)
 //   - Bits  8..23: reserved deck ceiling (CEILING_SHIFT = 8; preserved by underDecks)
 //   - Bits 24..31: payload (PAYLOAD_SHIFT = 24; read via style >>> 24)
-//     * kind  8 (redTransit)  : red transit strip, width 32 cells (emitted ONLY when red && active; skipped on non-red)
-//     * kind  9 (greenBike)   : green bike lane, width 17 cells
+//     * kind  8 (transitRed)  : red transit strip, width 32 cells (emitted ONLY when red && active; skipped on non-red)
+//     * kind  9 (bikeGreen)   : green bike lane, width 17 cells
 //     * kind 10 (bikeCrossing): dashed green bike crossing, width 17, period 30 on 15 cells
 //     * kind 11 (stopBar)     : white stop bar across approaching lanes, width 5 cells
 //     * kind 12 (stencil)     : white pavement stencil, A at near edge -> B at far edge directed with driver,
 //                               width 23 cells (bike icon width 11); payload:
 //                               1=BUS, 2=TAXI, 3=ONLY, 4=bicycle, 5=straight arrow, 6=left arrow, 7=right arrow
-//     * kind 13 (asphaltLane) : asphalt lane center, width 33 cells, payload PCI 0..100 (high=good) for wear & wheel paths
-//     * kind 14 (repairPatch) : utility repair rectangle, payload HALF-width in cells (1..20)
-//     * kind 15 (ironCover)   : iron cover centred at segment midpoint, payload 0=round manhole (diam 7 cells) or
+//     * kind 13 (laneWear) : asphalt lane center, width 33 cells, payload PCI 0..100 (high=good) for wear & wheel paths
+//     * kind 14 (repair) : utility repair rectangle, payload HALF-width in cells (1..20)
+//     * kind 15 (iron)   : iron cover centred at segment midpoint, payload 0=round manhole (diam 7 cells) or
 //                               1=kerbside drain (5 cells wide x segment length)
 import { readFileSync } from 'node:fs'
-import { CEILING_SHIFT } from '../page/marks.ts'
+import { CEILING_SHIFT, STYLES } from '../page/marks.ts'
+import { ROAD_WIDTHS, ROAD_STENCILS, ROAD_PAYLOAD_SHIFT, ROAD_IRON } from '../page/road-markings.ts'
 
-export const LANE_WIDTH = 33
-export const RED_TRANSIT_WIDTH = 32
-export const BIKE_LANE_WIDTH = 17
-export const STOP_BAR_WIDTH = 5
-export const STENCIL_WIDTH = 23
-export const BIKE_STENCIL_WIDTH = 11
+// One MARK contract, from the page's drawing module through the city writer.
+export const ROAD_STYLE = STYLES
+export const STENCIL = ROAD_STENCILS
+export const COVER = ROAD_IRON
+export const PAYLOAD_SHIFT = ROAD_PAYLOAD_SHIFT
+export const LANE_WIDTH = ROAD_WIDTHS.laneWear
+export const RED_TRANSIT_WIDTH = ROAD_WIDTHS.transitRed
+export const BIKE_LANE_WIDTH = ROAD_WIDTHS.bikeGreen
+export const STOP_BAR_WIDTH = ROAD_WIDTHS.stopBar
+export const STENCIL_WIDTH = ROAD_WIDTHS.stencil
+export const BIKE_STENCIL_WIDTH = ROAD_WIDTHS.bicycle
 export const REPAIR_MAX_HALF_WIDTH = 20
-export const MANHOLE_DIAMETER = 7
-export const DRAIN_WIDTH = 5
+export const MANHOLE_DIAMETER = ROAD_WIDTHS.manhole
+export const DRAIN_WIDTH = ROAD_WIDTHS.drain
 export const DRAIN_LENGTH = 10
-
-export const PAYLOAD_SHIFT = 24
-
-export const ROAD_STYLE = Object.freeze({
-  whiteLine: 1,
-  whiteDash: 2,
-  yellowDouble: 3,
-  crossBars: 4,
-  crossLines: 5,
-  railsCable: 6,
-  rails: 7,
-  redTransit: 8,
-  greenBike: 9,
-  bikeCrossing: 10,
-  stopBar: 11,
-  stencil: 12,
-  asphaltLane: 13,
-  repairPatch: 14,
-  ironCover: 15,
-})
-
-export const STENCIL = Object.freeze({
-  bus: 1,
-  taxi: 2,
-  only: 3,
-  bike: 4,
-  arrowStraight: 5,
-  arrowLeft: 6,
-  arrowRight: 7,
-})
-
-export const COVER = Object.freeze({
-  manhole: 0,
-  drain: 1,
-})
 
 /** Kinds that represent atomic glyphs, covers, bars, patches or crossings and must NEVER be split by underDecks. */
 export const NON_SPLIT_KINDS = new Set([
@@ -78,8 +49,8 @@ export const NON_SPLIT_KINDS = new Set([
   ROAD_STYLE.bikeCrossing,
   ROAD_STYLE.stopBar,
   ROAD_STYLE.stencil,
-  ROAD_STYLE.repairPatch,
-  ROAD_STYLE.ironCover,
+  ROAD_STYLE.repair,
+  ROAD_STYLE.iron,
 ])
 
 /** Default compact derived dataset shipped beside this module (tracked automatically by scripts/packages.mjs). */
@@ -668,7 +639,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       // (b) PCI-driven asphalt lane center wear (kind 13, width 33, payload PCI 0..100).
       const pciPayload = Math.max(0, Math.min(100, Math.round(block.pci)))
-      const asphaltStyle = packStyle(ROAD_STYLE.asphaltLane, { payload: pciPayload })
+      const asphaltStyle = packStyle(ROAD_STYLE.laneWear, { payload: pciPayload })
       if (layout.lane0Center !== null) emitStrip(sStart, sEndLong, layout.lane0Center, asphaltStyle, LANE_WIDTH / 2)
       if (layout.transitCenter !== null) emitStrip(sStart, sEndLong, layout.transitCenter, asphaltStyle, LANE_WIDTH / 2)
 
@@ -678,11 +649,11 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       }
       if (layout.hasRedTransit && layout.transitCenter !== null && sEndLane > sStart + 10) {
         // Strictly gated on transit.red && transit.active (non-red routes never emit kind 8!).
-        emitStrip(sStart, sEndLane, layout.transitCenter, packStyle(ROAD_STYLE.redTransit), RED_TRANSIT_WIDTH / 2)
+        emitStrip(sStart, sEndLane, layout.transitCenter, packStyle(ROAD_STYLE.transitRed), RED_TRANSIT_WIDTH / 2)
       }
       if (layout.bike && layout.bikeLineOff !== null && layout.bikeCenter !== null && sEndLane > sStart + 10) {
         emitStrip(sStart, sEndLane, layout.bikeLineOff, packStyle(ROAD_STYLE.whiteLine), 0.5)
-        emitStrip(sStart, sEndLane, layout.bikeCenter, packStyle(ROAD_STYLE.greenBike), BIKE_LANE_WIDTH / 2)
+        emitStrip(sStart, sEndLane, layout.bikeCenter, packStyle(ROAD_STYLE.bikeGreen), BIKE_LANE_WIDTH / 2)
       }
 
       // (d) White stop bar (kind 11, width 5) 30 cells before every approaching crosswalk.
@@ -734,7 +705,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
         // Right-turn arrow near approaching crosswalk in multi-lane transit lane (right turns allowed from Mission transit lane).
         if (hasStopBar && layout.lanes >= 2 && sEndLane - sStart > stackLen + STENCIL_ARROW_LEN + 110) {
-          placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.transitCenter, halfW, STENCIL.arrowRight)
+          placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.transitCenter, halfW, STENCIL.right)
         }
 
         // Place 1 or 2 BUS [TAXI] ONLY stacks cleanly along the clear midblock run.
@@ -771,7 +742,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
 
       // Motor vehicle lane straight arrows (payload 5) before approaching crosswalks.
       if (layout.lane0Center !== null && hasStopBar) {
-        placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.lane0Center, STENCIL_WIDTH / 2, STENCIL.arrowStraight)
+        placeStencil(sEndLane - 45 - STENCIL_ARROW_LEN, STENCIL_ARROW_LEN, layout.lane0Center, STENCIL_WIDTH / 2, STENCIL.straight)
       }
 
       // Class II/IV bike lane bicycle symbols (payload 4, width 11 cells).
@@ -779,12 +750,12 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
         const halfW = BIKE_STENCIL_WIDTH / 2
         const span = sEndLane - sStart
         if (hasStopBar && span >= STENCIL_BIKE_LEN + 80) {
-          placeStencil(sEndLane - 50 - STENCIL_BIKE_LEN, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bike)
+          placeStencil(sEndLane - 50 - STENCIL_BIKE_LEN, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bicycle)
         }
         if (span >= 420) {
-          placeStencil(sStart + 90, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bike)
+          placeStencil(sStart + 90, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bicycle)
         } else if (!hasStopBar && span >= STENCIL_BIKE_LEN + 60) {
-          placeStencil(sStart + (span - STENCIL_BIKE_LEN) * 0.5, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bike)
+          placeStencil(sStart + (span - STENCIL_BIKE_LEN) * 0.5, STENCIL_BIKE_LEN, layout.bikeCenter, halfW, STENCIL.bicycle)
         }
       }
 
@@ -818,7 +789,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
             const pa = [a.x + a.rx * off, a.z + a.rz * off]
             const pb = [b.x + b.rx * off, b.z + b.rz * off]
             if (!isClearOfCrosswalks(pa, pb, halfW, crosswalkSegs, 6)) continue
-            if (addSeg(pa, pb, packStyle(ROAD_STYLE.repairPatch, { payload: halfW }))) {
+            if (addSeg(pa, pb, packStyle(ROAD_STYLE.repair, { payload: halfW }))) {
               occupied.push({ s0: s0 - 6, s1: s1 + 6, offMin: off - halfW - 2, offMax: off + halfW + 2 })
             }
           }
@@ -842,7 +813,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
           const pa = [a.x + a.rx * off, a.z + a.rz * off]
           const pb = [b.x + b.rx * off, b.z + b.rz * off]
           if (!isClearOfCrosswalks(pa, pb, MANHOLE_DIAMETER / 2, crosswalkSegs, 6)) continue
-          if (addSeg(pa, pb, packStyle(ROAD_STYLE.ironCover, { payload: COVER.manhole }))) {
+          if (addSeg(pa, pb, packStyle(ROAD_STYLE.iron, { payload: COVER.manhole }))) {
             occupied.push({ s0: s0 - 6, s1: s1 + 6, offMin: off - 6, offMax: off + 6 })
           }
         }
@@ -859,7 +830,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
             const pa = [a.x + a.rx * drainOff, a.z + a.rz * drainOff]
             const pb = [b.x + b.rx * drainOff, b.z + b.rz * drainOff]
             if (isClearOfCrosswalks(pa, pb, DRAIN_WIDTH / 2, crosswalkSegs, 4)) {
-              addSeg(pa, pb, packStyle(ROAD_STYLE.ironCover, { payload: COVER.drain }))
+              addSeg(pa, pb, packStyle(ROAD_STYLE.iron, { payload: COVER.drain }))
             }
           }
         }
@@ -906,7 +877,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     const mhA = [mhCenter[0], mhCenter[1] - MANHOLE_DIAMETER / 2]
     const mhB = [mhCenter[0], mhCenter[1] + MANHOLE_DIAMETER / 2]
     if (isClearOfCrosswalks(mhA, mhB, MANHOLE_DIAMETER / 2, crosswalkSegs, 4)) {
-      addSeg(mhA, mhB, packStyle(ROAD_STYLE.ironCover, { payload: COVER.manhole }))
+      addSeg(mhA, mhB, packStyle(ROAD_STYLE.iron, { payload: COVER.manhole }))
     }
 
     intersectionReports.push({
@@ -952,22 +923,22 @@ export function validateCorridorMarks(segs, graphs = []) {
     if (kind === ROAD_STYLE.stencil && (payload < 1 || payload > 7)) {
       errors.push(`seg[${i}] stencil has invalid payload ${payload} (expected 1..7)`)
     }
-    if (kind === ROAD_STYLE.asphaltLane && payload > 100) {
-      errors.push(`seg[${i}] asphaltLane has invalid PCI payload ${payload} (expected 0..100)`)
+    if (kind === ROAD_STYLE.laneWear && payload > 100) {
+      errors.push(`seg[${i}] laneWear has invalid PCI payload ${payload} (expected 0..100)`)
     }
-    if (kind === ROAD_STYLE.repairPatch && (payload < 1 || payload > REPAIR_MAX_HALF_WIDTH)) {
-      errors.push(`seg[${i}] repairPatch has invalid half-width payload ${payload} (expected 1..${REPAIR_MAX_HALF_WIDTH})`)
+    if (kind === ROAD_STYLE.repair && (payload < 1 || payload > REPAIR_MAX_HALF_WIDTH)) {
+      errors.push(`seg[${i}] repair has invalid half-width payload ${payload} (expected 1..${REPAIR_MAX_HALF_WIDTH})`)
     }
-    if (kind === ROAD_STYLE.ironCover && payload !== COVER.manhole && payload !== COVER.drain) {
-      errors.push(`seg[${i}] ironCover has invalid payload ${payload} (expected 0 or 1)`)
+    if (kind === ROAD_STYLE.iron && payload !== COVER.manhole && payload !== COVER.drain) {
+      errors.push(`seg[${i}] iron has invalid payload ${payload} (expected 0 or 1)`)
     }
     if (kind !== ROAD_STYLE.crossBars && kind !== ROAD_STYLE.crossLines) {
-      const halfW = kind === ROAD_STYLE.redTransit ? RED_TRANSIT_WIDTH / 2
-        : kind === ROAD_STYLE.greenBike || kind === ROAD_STYLE.bikeCrossing ? BIKE_LANE_WIDTH / 2
+      const halfW = kind === ROAD_STYLE.transitRed ? RED_TRANSIT_WIDTH / 2
+        : kind === ROAD_STYLE.bikeGreen || kind === ROAD_STYLE.bikeCrossing ? BIKE_LANE_WIDTH / 2
         : kind === ROAD_STYLE.stopBar ? STOP_BAR_WIDTH / 2
-        : kind === ROAD_STYLE.stencil ? (payload === STENCIL.bike ? BIKE_STENCIL_WIDTH / 2 : STENCIL_WIDTH / 2)
-        : kind === ROAD_STYLE.repairPatch ? payload
-        : kind === ROAD_STYLE.ironCover ? (payload === COVER.drain ? DRAIN_WIDTH / 2 : MANHOLE_DIAMETER / 2)
+        : kind === ROAD_STYLE.stencil ? (payload === STENCIL.bicycle ? BIKE_STENCIL_WIDTH / 2 : STENCIL_WIDTH / 2)
+        : kind === ROAD_STYLE.repair ? payload
+        : kind === ROAD_STYLE.iron ? (payload === COVER.drain ? DRAIN_WIDTH / 2 : MANHOLE_DIAMETER / 2)
         : kind === ROAD_STYLE.yellowDouble ? 1.5
         : 0.5
       for (const [cx0, cz0, cx1, cz1] of crosswalkSegs) {

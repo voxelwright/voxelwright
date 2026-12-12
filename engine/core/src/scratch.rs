@@ -812,10 +812,12 @@ impl Scratch {
                 }
                 words += 3;
             }
-            if blocks > FINE_BLOCKS || PLAIN_WORDS + words > TREE_WORDS {
-                self.refused += 1;
-                return false;
-            }
+        }
+        // A later slab can replace a more expensive block. Judge the final
+        // size, independent of the order of disjoint replacements.
+        if blocks > FINE_BLOCKS || PLAIN_WORDS + words > TREE_WORDS {
+            self.refused += 1;
+            return false;
         }
         if new_blocks > 0 {
             let need = new_blocks.saturating_sub(self.spare.len());

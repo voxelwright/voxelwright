@@ -4645,8 +4645,9 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         }
       }
 
-      // Async pre-warm underwater vis + shade pipelines when approaching sea level (< 12 m) so splashing in never stalls.
-      if (!isReadback && !wantUnder && rawView.eye[1] < 120) {
+      // At low-lying streets give the active night/road shader priority over
+      // speculative underwater shading. Close to water, warm it immediately.
+      if (!isReadback && !wantUnder && rawView.eye[1] < 120 && (rawView.eye[1] < 40 || !wantNight || (lastShadeWanted && !shadeMaking.size))) {
         warmVis(false, false, true)
         warmShade(false, false, wantNight, true, false, undefined, targetFormat, false, false, false)
       }
@@ -4707,14 +4708,14 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         ensureReflNightPipelines()
       }
       const reflPipesReady = Boolean(reflClassifyPipe && reflDenoisePipe && (wantNight ? reflTraceNightPipe : reflTraceDayPipe))
-      const wantSplitRefl = Boolean(
+      const canSplitRefl = Boolean(
         runCompute && !behind && splitReflOn
         && !(podiumFast && tubeLights.darkBackdrop > 0.5)
         && !isReadback && !wantUnder && !only
         && w >= 16 && h >= 16
-        && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0
-        && reflPipesReady,
+        && (flags & (HEAT | COUNT | PICK | PLAIN)) === 0,
       )
+      const wantSplitRefl = canSplitRefl && reflPipesReady
       let useSplitRefl = wantSplitRefl
       if (wantsMirrors && !wantUnder) {
         const visMirrorsReady = !runCompute || visPipelines.has(visKeyOf(true, useFar, wantUnder))
@@ -4750,7 +4751,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           // Avoid compiling a throwaway intermediate mirrors variant while warmSecondary() is actively
           // bringing up GTAO / split-reflection pipelines and already warming the steady-state variant.
           const skipIntermediate = secondaryInFlight && !wantNight && !wantFog && ((gtaoWanted && !shadeUseGtao) || (splitReflOn && !wantSplitRefl))
-          if (!skipIntermediate) {
+          // Wet night boots can otherwise start two additional, short-lived
+          // inline-reflection pipelines (with and without local occlusion).
+          const waitingForSplit = canSplitRefl && !reflPipesReady && (reflLoading || (wantNight && reflNightLoading))
+          if (!skipIntermediate && !waitingForSplit) {
             warmShadeWith(true, false, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
             if (wantFog) warmShadeWith(true, true, wantNight, wantUnder, wantOcc, () => { mirrorsReady = true }, targetFormat, false, shadeUseGtao, wantClusterShade, runGi, runRestir, wantSplitRefl, wantClusterGobo, wantCaustics)
           }

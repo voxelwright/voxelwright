@@ -122,6 +122,27 @@ try {
       check(posted.length > 0 && posted.every((a) => a.edits.length > 0 && a.heights.length > 0), `the column at finest sector ${sx}, ${sz} is asked with its edits (${posted.length} asks)`)
       for (const w of hired) w.terminate()
 
+      if (!fine) {
+        // Cut just below a pending column, so only its thin asphalt cap is affected.
+        // The replacement ask must still carry the out-of-sector cut to the maker.
+        hired.length = 0
+        const road = new World(device, {
+          grid: [4, 4, 4], levels: 2, poolWords: 1 << 20, workers: 64, surveyedWalls: true, bricks: true,
+        })
+        road.update(eye)
+        for (const lod of [0, 1]) {
+          const ask = asks().find(a => a.level === lod && a.sx === (sx >> lod) && a.sz === (sz >> lod))
+          const y = ask.y0 * (SIDE << lod) - 1
+          const cut = { words: Int32Array.of(1, 1, X, X + 1, y, Z, 0), box: [X, y, Z, X + 1, y + 1, Z + 1] }
+          road.edit(cut)
+          road.update(eye)
+          const sent = asks().find(a => a.id > ask.id && a.sx === ask.sx && a.sz === ask.sz && a.level === lod && a.y0 === ask.y0 && a.edits.length)
+          check(sent && sent.heights[0] <= y - (1 << lod) && sent.heights[1] >= y + 1 + (1 << lod),
+            `L${lod} rebuild includes surface support outside its Y boundary`)
+        }
+        for (const w of hired) w.terminate()
+      }
+
       // farCovered and refreshFar: in the world's cells.
       hired.length = 0
       const far = make(1), seen = []

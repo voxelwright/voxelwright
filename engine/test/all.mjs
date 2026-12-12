@@ -256,6 +256,7 @@ let checks = [
   ['style-c-city', 'node', ['test/style-c-city.mjs'], false, here, { noCore: true }],
   ['style-c-walls', 'node', ['test/style-c-walls.mjs'], false],
   ['sill-edge-rule', 'node', ['test/sill-edge-rule.mjs'], false],
+  ['road-marks', 'node', ['--test', 'sf/road-marks-test.mjs'], false, here, { noCore: true }],
   ['kerbs', 'node', ['--test', 'test/kerbs.mjs'], false, here, { noCore: true }],
   ['env-probe', 'node', ['test/env-probe.mjs'], false],
   ['generate-car-glb', 'node', ['test/generate-car-glb.mjs'], false],

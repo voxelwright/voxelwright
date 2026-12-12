@@ -58,6 +58,9 @@ async function main() {
     fetchJson(`https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/37/query?where=CNN%20IN%20(${cnnNums})&outFields=CNN,STREETNAME,FROM_ST,TO_ST,FACILITY_T,DIRECT,DIR,SURFACE_TR,SHARROW&f=json`),
   ])
 
+  if (!Array.isArray(bikeResp.features) || bikeResp.error || bikeResp.exceededTransferLimit)
+    throw new Error('Incomplete SFMTA bikeway response')
+  if (pciRows.length >= 2000 || transitRows.length >= 500) throw new Error('Truncated DataSF response, paginate before refreshing')
   const latestPci = new Map()
   for (const row of pciRows) {
     const cnn = String(row.cnn ?? '').trim()
@@ -68,7 +71,7 @@ async function main() {
   }
 
   const bikeByCnn = new Map()
-  for (const feat of bikeResp.features ?? []) {
+  for (const feat of bikeResp.features) {
     const a = feat.attributes ?? {}
     const cnn = String(Math.round(Number(a.CNN)))
     if (!bikeByCnn.has(cnn)) bikeByCnn.set(cnn, [])
@@ -79,7 +82,9 @@ async function main() {
   for (const t of TARGETS) {
     const pciRow = latestPci.get(t.cnn)
     if (!pciRow) throw new Error(`missing DataSF 78va-8dhi PCI record for CNN ${t.cnn}`)
-    const pci = Math.max(0, Math.min(100, Math.round(Number(pciRow.pci_score))))
+    const pci = Math.round(Number(pciRow.pci_score))
+    if (!String(pciRow.pci_score ?? '').trim() || !Number.isFinite(pci) || pci < 0 || pci > 100)
+      throw new Error(`invalid pavement score for CNN ${t.cnn}`)
     let transit = null
     if (t.transitCorridor) {
       const match = transitRows.find((r) =>
@@ -89,7 +94,7 @@ async function main() {
       )
       if (!match) throw new Error(`missing DataSF u453-mbgq transit record for ${t.transitCorridor.st} ${t.transitCorridor.from} -> ${t.transitCorridor.to}`)
       const red = String(match.redlane ?? '').trim().toLowerCase() === 'red lane'
-      const taxi = String(match.taxi ?? '').trim().toLowerCase().includes('allowed')
+      const taxi = String(match.taxi ?? '').trim().toLowerCase() === 'taxi allowed'
       transit = {
         dirs: parseTransitDirs(match.direction, t.axis),
         red,
@@ -102,6 +107,7 @@ async function main() {
     }
     let bike = null
     const bikeRecs = bikeByCnn.get(t.cnn) ?? []
+    if (t.axis === 'EW' && !bikeRecs.length) throw new Error(`missing 17th Street bike record for CNN ${t.cnn}`)
     if (bikeRecs.length) {
       const dirs = [...new Set(bikeRecs.map((a) => String(a.DIR ?? '').trim().toUpperCase()).filter((d) => ['N', 'S', 'E', 'W'].includes(d)))].sort()
       const surf = bikeRecs.map((a) => String(a.SURFACE_TR ?? '').trim()).find(Boolean) ?? null
@@ -137,7 +143,7 @@ async function main() {
       transit: { dataset: 'DataSF u453-mbgq (SFMTA 24hr Transit Only Lanes)', license: 'PDDL', url: 'https://data.sf.gov/resource/u453-mbgq.json' },
       pci: { dataset: 'DataSF 78va-8dhi (SF Public Works Historical Pavement Condition Index Scores)', license: 'PDDL', url: 'https://data.sf.gov/resource/78va-8dhi.json' },
       bikeways: { dataset: 'SFMTA Bikeway Network (DataSF/master MapServer layer 37 MTA.bikewaynetwork)', url: 'https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/37' },
-      trafficLanes: { dataset: 'SFMTA CTA Traffic Lanes (DataSF/master MapServer layer 54 MTA.CTA_trafficlanes)', url: 'https://services.sfmta.com/arcgis/rest/services/DataSF/master/MapServer/54' },
+      trafficLanes: { dataset: 'Authored lane layout fitted to surveyed kerbs' },
     },
     blocks,
     intersections: [
