@@ -548,6 +548,328 @@ try {
     const diagnostics = errors.length ? errors : validationError ? [validationError] : []
     check(diagnostics.length === 0, `${label} — ${errors.length} compilation errors${diagnostics.length ? `\n    ${diagnostics.join('\n    ')}` : ''}`)
   }
+
+  // Load a fresh module graph with Style C selected before the style module runs.
+  await page.goto(harnessUrl)
+  const street = await page.evaluate(async () => {
+    history.replaceState(null, '', '?style=c')
+    const { openGpu } = await import('/probe/gpu.ts')
+    const { createStorefrontSigns } = await import('/page/storefront-signs.ts')
+    const { createNeighborhood } = await import('/page/neighborhood.ts')
+    const { createSkyShFallback, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, SHADOWS, SHADE_EXTRA_SKY_EXPOSURES_F32, VELOCITY_FORMAT } = await import('/page/march.ts')
+    const { SunMaps, setSunSide } = await import('/page/sun.ts')
+    const { device } = await openGpu()
+    try {
+      device.pushErrorScope('validation')
+      const uniform = size => device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const sky = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      // Neutral atmosphere transmits all channels and adds no scatter.
+      device.queue.writeTexture({ texture: sky }, new Uint16Array([0, 0, 0, 0x3c00]), {}, [1, 1, 1])
+      // Boot can choose the small map after the renderer modules are imported.
+      setSunSide(512)
+      const sun = new SunMaps(device, 1, [0, 0, -1])
+      // A comparison texture with zero depth shadows both cascades.
+      const casters = device.createTexture({ size: [16,16,2], format: 'depth32float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
+      const dyn = { uniform: uniform(176), view: casters.createView({ dimension: '2d-array' }),
+        sampler: device.createSampler({ compare: 'less-equal' }) }
+      const march = { dynShadowSource: () => dyn, globals: uniform(GLOBALS_BYTES), shadeExtra: uniform(1024), skySh: createSkyShFallback(device), aerialView: sky.createView(), direct: 0, fineScale: 1, sun }
+      const signs = await createStorefrontSigns(device, 'rgba8unorm', { rows: 1, slotW: 32, slotH: 16, painter: {}, march })
+      const size = [1, 1]
+      const target = format => device.createTexture({ size, format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const colour = target('rgba8unorm'), velocity = target(VELOCITY_FORMAT), depth = target('depth24plus')
+      const copy = device.createBuffer({ size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      // The second cell of a diagonal sash touches the previous one along
+      // an edge. Two parallel sheets have an intervening cell of air.
+      const { SASH_GAP_WGSL } = await import('/page/march-trace.ts')
+      const gaps = await device.createComputePipelineAsync({ layout: 'auto', compute: {
+        module: device.createShaderModule({ code: SASH_GAP_WGSL + `
+          @group(0) @binding(0) var<storage,read_write> values: vec4f;
+          @compute @workgroup_size(1) fn gaps() {
+            let pane = (248u << 8u) | 11u;
+            values = vec4f(sashGap(pane,pane,vec3i(0,0,2)), sashGap(pane,pane,vec3i(-1,0,1)),
+                          sashGap(pane,pane+256u,vec3i(1,0,1)), sashGap(pane,pane,vec3i(1,0,2)));
+          }` }), entryPoint: 'gaps',
+      } })
+      const gapBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const cmd = device.createCommandEncoder(), probe = cmd.beginComputePass()
+      probe.setPipeline(gaps)
+      probe.setBindGroup(0, device.createBindGroup({ layout: gaps.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: gapBuffer } }] }))
+      probe.dispatchWorkgroups(1)
+      probe.end()
+      cmd.copyBufferToBuffer(gapBuffer, 0, copy, 0, 16)
+      device.queue.submit([cmd.finish()])
+      await copy.mapAsync(GPUMapMode.READ)
+      const paneGaps = [...new Float32Array(copy.getMappedRange(), 0, 4)]
+      copy.unmap()
+      const globals = new Float32Array(GLOBALS_BYTES / 4)
+      globals[26] = 0.5
+      globals.set([0.20,0.22,0.26,0.85], GLOBALS_LIGHT_SUN_F32 + 4)
+      const eye = [664000.03, 0, 520000]
+      // Aim above the bottles (local y = 23). Straddle the room corner by
+      // a quarter cell to clear the vertex depth bias without crossing a shelf.
+      async function sample(material, sunZ = -1, slope = 0, wall = 0, x = 0, day = 0.5, pane = 0) {
+        const k = 1 / Math.hypot(slope, 1)
+        const view = { eye, forward: [k*slope, 0, k], right: [k, 0, -k*slope], up: [0, 1, 0], tanHalf: 0.5 }
+        const finish = material === 26 ? [40, 0.4, 0.4, 0.4] : [40, 0, 36, pane]
+        signs.sync([], { originX: 664000, originZ: 520000, data: new Float32Array([
+          0.03 + x + 100*slope, material === 1 ? -9 : 0, 100, -material, 20, 0, 0, 1, 0, 18, 0, 0, 0, 0, -1, 830, ...finish,
+        ]) })
+        device.queue.writeBuffer(march.globals, 0, globals)
+        signs.prepare({ size }, view, [0, 0, sunZ], day, 0, null, { writeVelocity: true, ndcJitter: [0, 0] })
+        const encoder = device.createCommandEncoder()
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [colour, velocity].map(t => ({ view: t.createView(), loadOp: 'clear', storeOp: 'store' })),
+          depthStencilAttachment: { view: depth.createView(), depthClearValue: wall ? 100000 / 99999 * (1 - 1 / (wall * march.fineScale)) : 1, depthLoadOp: 'clear', depthStoreOp: 'discard' },
+        })
+        signs.record(pass)
+        pass.end()
+        encoder.copyTextureToBuffer({ texture: colour }, { buffer: copy }, size)
+        encoder.copyTextureToBuffer({ texture: velocity }, { buffer: copy, offset: 256 }, size)
+        device.queue.submit([encoder.finish()])
+        await copy.mapAsync(GPUMapMode.READ)
+        const data = copy.getMappedRange()
+        const pixel = { rgb: [...new Uint8Array(data, 0, 3)], motion: [...new Uint16Array(data, 256, 2)] }
+        copy.unmap()
+        return pixel
+      }
+      const trim = await sample(15), back = await sample(15, 1), fascia = await sample(3)
+      const sashes = []
+      for (const mat of [10,11]) {
+        sashes.push([await sample(mat,-1,0,0,7), await sample(mat,-1,0,0,7,0,250),
+          await sample(mat), await sample(mat,-1,0,0,19.5)])
+      }
+      // Seed the march depth buffer with opaque walls on either side of the 10 m rail.
+      const occlusion = []
+      for (const scale of [1, 2, 4]) {
+        march.fineScale = scale
+        occlusion.push([await sample(15, -1, 0, 90), await sample(15, -1, 0, 110)])
+      }
+      march.fineScale = 1
+      const room = await sample(1, -1, 20.1 / 27.25), side = await sample(1, -1, 20.1 / 26.75)
+      // Swap in a red aerial volume after the first draw. A stale bind
+      // group or a pass that skips aerial perspective leaves the trim grey.
+      const red = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      device.queue.writeTexture({ texture: red }, new Uint16Array([0x4c00, 0, 0, 0x3c00]), {}, [1, 1, 1])
+      const extra = new Float32Array(256)
+      extra[28] = extra[37] = extra[39] = extra[SHADE_EXTRA_SKY_EXPOSURES_F32 + 3] = 1
+      device.queue.writeBuffer(march.shadeExtra, 0, extra)
+      const beforeAerial = await sample(15)
+      march.aerialView = red.createView()
+      const aerial = await sample(15)
+      march.fineScale = 2
+      const aerial2 = await sample(15)
+      march.fineScale = 4
+      const aerial4 = await sample(15)
+      march.fineScale = 1
+      device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
+      // Directional sky shading must reach trim and bay paint through
+      // the same irradiance buffer and exposure used on the voxel wall.
+      extra[28] = 1
+      const diffuse = []
+      march.skySh = uniform(144)
+      device.queue.writeBuffer(march.skySh, 0, new Float32Array([9, 9, 9, 0]))
+      for (const exposure of [0, 2]) {
+        extra[SHADE_EXTRA_SKY_EXPOSURES_F32 + 2] = exposure
+        device.queue.writeBuffer(march.shadeExtra, 0, extra)
+        diffuse.push([await sample(15), await sample(26), await sample(9)])
+      }
+      device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
+      march.direct = 1
+      const ambientPaint = await sample(26)
+      globals.set([0.8,0.74,0.64], GLOBALS_LIGHT_SUN_F32)
+      const lit = await sample(15), sunPaint = await sample(26), sunNeon = await sample(9)
+      globals.set([0.16,0.148,0.128], GLOBALS_LIGHT_SUN_F32)
+      const cloudPaint = await sample(26), cloudNeon = await sample(9)
+      globals.set([0.8,0.74,0.64], GLOBALS_LIGHT_SUN_F32)
+      // A wall at z=111, seen from z=11. Aim one sun texel through the
+      // panel centre. A blocker at 90 shades both the rail and the fascia.
+      const bits = new Uint32Array(globals.buffer), sunAt = 36 + MAX_LEVELS * 20
+      const anchor = [64,128,0], offset = [8.5,2.5,11]
+      sun.plan(anchor.map((a,i) => a+offset[i]), 1, true)
+      const tile = sun.tell(0, anchor)
+      globals.set(offset)
+      bits[15] = 1
+      globals.set(sun.s, 16)
+      bits[19] = SHADOWS
+      globals.set(sun.u, 28)
+      globals.set(sun.v, 32)
+      bits[35] = 1
+      globals[39] = 1
+      globals.set(tile.base, sunAt)
+      // The sun looks along -Z, so the map axes are -X and +Y.
+      const origin = [Math.floor(tile.base[0] - offset[0]), Math.floor(tile.base[1] + offset[1]), 0]
+      const blocker = z => device.queue.writeTexture({ texture: sun.texture, origin }, Float32Array.of(-z), {}, [1,1,1])
+      blocker(90)
+      const missing = await sample(15)
+      bits.set(tile.drawn, sunAt + 4)
+      const shade = await sample(15), shadedFascia = await sample(3), neon = await sample(9)
+      bits[19] = 0
+      const disabled = await sample(15)
+      bits[35] = 0
+      const noShadows = await sample(15)
+      bits[19] = SHADOWS
+      const traced = await sample(15)
+      bits[35] = 1
+      blocker(160)
+      const clear = await sample(15), clearFascia = await sample(3), clearNeon = await sample(9)
+      // The narrow dynamic projection contains only the unbiased receiver,
+      // after adding the rebased world origin to the march coordinates.
+      const params = new Float32Array(44)
+      params.set([1,16,1/16,0, 0,1,0,0])
+      for (const slot of [12,28]) params.set([72.5,130.5,111,4, 0,0,1,1, 0,1,0,0.005, 1,0,0,100], slot)
+      device.queue.writeBuffer(dyn.uniform, 0, params)
+      extra.set(anchor, 40)
+      extra[30] = 1
+      device.queue.writeBuffer(march.shadeExtra, 0, extra)
+      const moving = await sample(15), movingFascia = await sample(3)
+      device.queue.writeBuffer(march.shadeExtra, 0, extra.fill(0))
+      const staticOnly = await sample(15)
+      // At fine=1 the receiver is now at z=211 in march cells.
+      march.fineScale = 2
+      const fineShade = await sample(15)
+      march.fineScale = 1
+      globals.fill(0)
+      globals[26] = 0.5
+      globals.set([0.20,0.22,0.26,0.85], GLOBALS_LIGHT_SUN_F32 + 4)
+      // Dense green ground fog entirely covers this plane 10 m away.
+      globals.set([1, 2000, 2000, 0, 0, 1, 0, 0], GLOBALS_LIGHT_SUN_F32 + 40)
+      const fog = await sample(15)
+      // Horizontal ray entirely below the fog ceiling. The same 10 m of
+      // air spans 100, 200 or 400 march cells at the three resolutions.
+      march.direct = 0
+      globals[GLOBALS_LIGHT_SUN_F32 + 40] = 0.002
+      const redInFog = []
+      for (const scale of [1, 2, 4]) {
+        march.fineScale = scale
+        redInFog.push((await sample(15)).rgb[0])
+      }
+      let reads = 0
+      const world = { coreReverted: false, corePending: false }
+      const land = { memory: new WebAssembly.Memory({ initial: 1 }), bay_street_revision: () => 1n,
+        bay_street_face_count: () => 1, bay_street_faces_local() {
+          reads++
+          new Float32Array(this.memory.buffer).set([0,0,100,20,0,-1,5,0,0,10,18,0])
+          return 0
+        } }
+      const hood = await createNeighborhood({ device, format: 'rgba8unorm', land, world, shocks: [], hour: () => 12,
+        loadPayload: async () => ({ shops: [], plazas: [] }) })
+      const visible = () => hood.prepareSigns({ size }, { eye, forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
+      hood.frame({ eye })
+      await Promise.resolve()
+      hood.frame({ eye })
+      land.memory.grow(1)
+      hood.frame({ eye })
+      const before = reads
+      land.memory = new WebAssembly.Memory({ initial: 1 })
+      hood.frame({ eye })
+      const swapped = reads, fitted = visible()
+      world.coreReverted = true
+      hood.frame({ eye })
+      const reverted = visible()
+      world.coreReverted = false
+      world.corePending = true
+      land.memory = new WebAssembly.Memory({ initial: 1 })
+      hood.frame({ eye })
+      const waiting = visible()
+      world.corePending = false
+      hood.frame({ eye })
+      const restored = visible()
+
+      // Keep a real fascia while the fitted panels are suppressed. Inspect
+      // the floats sent to WebGPU on opposite sides of an absolute f32 step.
+      const shop = { n: 'Bay', c: 'books', x: 66401, z: 52000, nx: 0, nz: -1, w: 6, h: 8, p: 'none', bl: 0 }
+      const retained = await createNeighborhood({ device, format: 'rgba8unorm', world, shocks: [], hour: () => 12,
+        land: { memory: land.memory, ground_at: () => 1, top_at: () => 7, world_kind: () => 9 },
+        loadPayload: async () => ({ shops: [shop], plazas: [] }) })
+      const { signPainter } = await import('/page/sign-paint.ts')
+      const painter = signPainter(), paint = painter.paint, write = device.queue.writeBuffer
+      let signX, cameraX
+      const separation = x => {
+        retained.prepareSigns({ size }, { eye: [x,0,520000], forward: [0,0,1], right: [1,0,0], up: [0,1,0], tanHalf: 0.5 }, [0,0,-1], 1, 0)
+        return signX - cameraX
+      }
+      let fallbackMotion, fallbackOffset, phoneSigns
+      try {
+        painter.paint = async ({ w, h }) => {
+          const canvas = new OffscreenCanvas(w, h)
+          canvas.getContext('2d').fillRect(0, 0, w, h)
+          return canvas.transferToImageBitmap()
+        }
+        device.queue.writeBuffer = function (buffer, offset, data, ...args) {
+          if (buffer.usage & GPUBufferUsage.VERTEX) signX = data[0]
+          if (buffer.usage & GPUBufferUsage.UNIFORM) cameraX = data[0]
+          write.call(this, buffer, offset, data, ...args)
+        }
+        retained.frame({ eye })
+        await Promise.resolve()
+        retained.frame({ eye })
+        await Promise.resolve()
+        separation(664000.03)
+        world.coreReverted = true
+        retained.frame({ eye })
+        fallbackOffset = separation(664000.03)
+        fallbackMotion = fallbackOffset - separation(664000.04)
+        const { setBudgetTier } = await import('/page/bay.ts')
+        setBudgetTier('phone')
+        const row = Array.from({ length: 36 }, (_, i) => ({ ...shop, n: 'Shop ' + i, x: shop.x + 3 * i }))
+        const phone = await createNeighborhood({ device, format: 'rgba8unorm', world, shocks: [], hour: () => 12,
+          land: { memory: land.memory, ground_at: () => 1, top_at: () => 7, world_kind: () => 9 },
+          loadPayload: async () => ({ shops: row, plazas: [] }) })
+        for (let i = 0; i < 12; i++) {
+          phone.frame({ eye: [eye[0],0,eye[2] + 90 * (i % 2)] })
+          await Promise.resolve()
+        }
+        phoneSigns = phone.visibleSigns().map(s => s.title)
+      } finally {
+        device.queue.writeBuffer = write
+        painter.paint = paint
+      }
+      return { sashes, beforeAerial, diffuse, paneGaps, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+        moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
+        fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
+    } finally {
+      device.destroy()
+    }
+  })
+  const { trim, back, room, side, lit, fog } = street
+  check(!street.error, street.error ?? 'Style C storefront colour and velocity passes validate')
+  check(street.before === 1 && street.swapped === 2, 'A core replacement at equal revision refreshes stationary trim once')
+  check(street.fitted && !street.reverted && !street.waiting && street.restored && street.reads === 3, 'Worker fallback removes fitted trim until matching sectors are visible')
+  check(Math.abs(street.fallbackOffset - 9.97) < 1e-6 && Math.abs(street.fallbackMotion - 0.01) < 1e-6,
+    `A retained sign moves by 0.01 cells during fallback (got ${street.fallbackMotion})`)
+  check(trim.motion.every(v => v === 0) && room.motion.every(v => v === 0x4000), 'The display rejects history and the trim keeps motion with half-float (2, 2)')
+  check(street.sashes.every(([glass, lit, rail, casing]) => glass.motion.every(v => v === 0x4000)
+    && [lit,rail,casing].every(p => p.rgb.some(v => v > 0) && p.motion.every(v => v === 0))),
+    'Reflective sash glass rejects history while fixed frames, rails and fully lit rooms keep pane motion')
+  check(room.rgb.some(v => v > 0) && side.rgb.some(v => v > 0), 'Both sides of the display corner have visible colour')
+  check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
+  const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
+  check(street.paneGaps.every((v,i) => i === 1 ? v === 1.5 : v < 0.011), 'Only diagonal steps of one sash bridge the air gap between hits')
+  check(street.phoneSigns.length === 32 && street.phoneSigns.at(-1) === 'Shop 31', 'Phone fascias only use the first 32 signs in priority order')
+  check(street.traced.rgb.every(v => v === 0) && same(street.noShadows, lit), 'Traced shadows expose the voxel wall while disabled shadows keep fitted panels')
+  const [dim, bright] = street.diffuse
+  check([0,1].every(m => bright[m].rgb.every((v,i) => v > dim[m].rgb[i])) && same(dim[2], bright[2]),
+    'Sky exposure changes painted trim and bays together while the neon stays lit')
+  const directPaint = pixel => pixel.rgb.map((v,i) => v - street.ambientPaint.rgb[i])
+  const sunny = directPaint(street.sunPaint)
+  check(sunny[0] > sunny[1] && sunny[1] > sunny[2] && sunny[2] > 10 &&
+    directPaint(street.cloudPaint).every((v,i) => Math.abs(v - sunny[i] * 0.2) <= 1.5) && same(street.sunNeon,street.cloudNeon),
+    'Paint takes the colour of the sun and one fifth of its light under cloud, neon stays lit')
+  check(street.occlusion.every(([near, far]) => near.rgb.every(c => c === 0) && same(far, trim)),
+    'A 9 m wall hides a 10 m rail while an 11 m wall leaves it visible at all three scales')
+  check(same(street.shade, trim) && same(street.fineShade, trim), 'A building shades fitted trim in world and fine cells')
+  check(same(street.fascia, street.shadedFascia) && !same(street.fascia, street.clearFascia), 'A shaded shop fascia keeps only its ambient light')
+  check(street.missing.rgb.every(v => v === 0), 'Missing sun tiles expose the marched wall')
+  check([street.disabled, street.clear, street.staticOnly].every(p => same(p, lit)), 'Disabled shadows and unobstructed static tiles leave the facade lit')
+  check(same(street.moving, street.shade) && same(street.movingFascia, street.shadedFascia), 'Dynamic casters shade trim and fascia at the physical receiver')
+  check(same(street.neon, street.clearNeon), 'World shadows leave neon emission intact')
+  check(room.rgb.every((v, i) => Math.abs(v - side.rgb[i]) <= 8), 'Display pattern continues around the back corner')
+  check(street.aerial.rgb[0] > street.beforeAerial.rgb[0] + 20 && street.aerial.rgb[1] === street.beforeAerial.rgb[1], 'Trim picks up the replacement aerial volume')
+  check(fog.rgb.join() === '0,255,0', 'Ground fog covers fitted trim')
+  check(street.aerial4.rgb[0] > street.aerial2.rgb[0] && street.aerial2.rgb[0] > street.aerial.rgb[0], 'Aerial perspective uses march distance in fine modes')
+  check(street.redInFog.every((r,i) => Math.abs(r - trim.rgb[0] * Math.exp(-0.2 * (1 << i))) < 2), 'Fog attenuation uses march distance in all three modes')
 } catch (error) {
   check(false, error.stack ?? String(error))
 }

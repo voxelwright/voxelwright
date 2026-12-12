@@ -34,9 +34,9 @@ const check = async (name, fn) => {
 
 const wasmPath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const wasmBytes = readFileSync(wasmPath)
-// Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
+// Read as text for the parts of D2, D11, D12 and D14 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
-// read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
+// read between steps. The PR says which. Everything else is run, here or in the page.
 const mainPageDir = new URL('../page/main/', import.meta.url)
 const readMain = (rel) => readFileSync(new URL(rel, new URL('../page/', import.meta.url)), 'utf8')
 const mainModules = ['main.ts', ...readdirSync(mainPageDir).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)].map((rel) => ({ rel, src: readMain(rel) }))
@@ -44,7 +44,6 @@ const localUiSource = readMain('main/local-ui.ts')
 const tier2Source = readMain('main/tier2.ts')
 const physicsBridgeSource = readMain('main/physics-bridge.ts')
 const combatSpellsSource = readMain('main/combat-spells.ts')
-const toolsApiSource = readMain('main/tools-api.ts')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const makeBayPack = (x0 = 0, z0 = 0) => {
@@ -975,24 +974,552 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   assert.equal(res.memAfter, res.mem1, `opened[] must hold 1 core after recore, not leak old cores (before=${res.mem1}, after=${res.memAfter})`)
   // World bad recore URL must stop propagating after 3 consecutive failures.
   await withMockWorld({}, async ({ world, workers }) => {
-    world.update([0, 0, 0])
     world.recore('/bad/core.wasm')
     for (let i = 0; i < 3; i++) {
+      world.update([0, 0, 0])
       const cur = workers.at(-1)
-      cur.onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, y0: 0, sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 0, refused: 0, failed: '404' } })
+      const ask = cur.sent.find(m => m.id)
+      assert.ok(ask)
+      cur.onmessage({ data: { ...ask, failed: '404' } })
     }
+    assert.equal(world.coreReverted, true)
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
-  // Verify tools-api.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
-  const recoreIdx = toolsApiSource.indexOf('const recore = async')
-  assert.ok(recoreIdx >= 0, 'tools-api.ts defines recore')
-  const recoreSnippet = toolsApiSource.slice(recoreIdx, recoreIdx + 900)
-  assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
-  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
-  assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
-  assert.ok(recoreSnippet.includes('tellCore('), 'tools-api.ts recore replays world.done() via tellCore')
-  assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
+  // Hold the first candidate in tile loading while a second build finishes.
+  // Use real module instances so a stale fine-core handle or leak is observable.
+  const reload = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async url => String(url).includes('core.wasm')
+      ? new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      : new Response('', { status: 404 })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { compileCore, open, memory } = await import('./page/bay.ts')
+    const { boxes } = await import('./page/edits.ts')
+    const { getFineCore } = await import('./page/fine-core.ts')
+    const { retireCoreEdits } = await import('./page/wasm.ts')
+    const url = '/page/core.wasm?v='
+    const initial = await open(url+0, { module: await compileCore(url+0) })
+    let main = initial
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+    const candidates = [], worlds = [], shadows = [], states = [], edits = [], groups = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core) {
+        candidates.push(core)
+        if (candidates.length === 1) { entered.resolve(); return resume.promise }
+        if (candidates.length === 3) return false
+        // A transient edit arrives after the second load has started.
+        const box = boxes(new Int32Array([10,11,2000,2001,20,21,9]), [10,2000,20,11,2001,21])
+        edits.push({ ...box, transient: { id: 17 } })
+        return true
+      },
+      world: { options: { bricks: true }, done: () => edits, recore: (_, mod) => worlds.push(mod) },
+      setRecoreState: (_, mod) => states.push(mod),
+      getShadow: () => ({ postMessage(msg) {
+        if (msg.module) shadows.push(msg.module)
+        if (msg.edit) groups.push(msg.editGroup)
+      } }),
+      getShadowAge: () => 0, me: { on: false }, pose: { x: 10, z: 20 }, march: { rain: 0 },
+    }, true)
+    const first = recore(url+1).then(() => false, e => /superseded/.test(e.message))
+    await entered.promise
+    const held = main === initial
+    await recore(url+2)
+    resume.resolve(true)
+    const superseded = await first
+    const rejected = await recore(url+3).then(() => false, e => /tiles/.test(e.message))
+    const winner = await compileCore(url+2)
+    const agreed = [worlds, states, shadows].every(list => list.length === 1 && list[0] === winner)
+    const placed = main.world_kind(10,2000,20)
+    retireCoreEdits(main, Int32Array.of(17), 1)
+    const retired = main.world_kind(10,2000,20)
+    console.log(JSON.stringify({ held, superseded, rejected, agreed, placed, retired, groups, current: main === candidates[1],
+      fine: getFineCore() === main, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(reload, { held: true, superseded: true, rejected: true, agreed: true,
+    placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
+})
+
+await check('D16: old worker failures cannot reject a replacement or hold its columns', async () => {
+  await withMockWorld({ workers: 3 }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const pending = workers.map(w => [w, w.sent.find(m => m.id)])
+    assert.equal(pending.length, 3)
+    world.recore('/next.wasm')
+    for (const [w, ask] of pending) {
+      assert.ok(ask)
+      w.onmessage({ data: { ...ask, failed: 'old build' } })
+    }
+    assert.equal(world.coreReverted, false)
+    assert.equal(world.holdOff.size, 0)
+    assert.equal(world.coreFails, 0)
+    world.update([0, 0, 0])
+    assert.ok(workers.slice(3).every(w => w.sent.some(m => m.core === '/next.wasm')))
+  })
+})
+
+await check('D16: both pinned module downloads time out and the digest can be fetched again', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    const pins = [], types = { 'content-type': 'application/wasm' }
+    let stuck = true
+    globalThis.fetch = async url => {
+      if (url.endsWith('/ground')) return Response.json({ core: 'b'.repeat(64) })
+      pins.push(url.at(-1))
+      return new Response(stuck ? new ReadableStream() : readFileSync('./page/core.wasm'), { headers: types })
+    }
+    bay.setFetchTimeout(60)
+    const error = await Promise.race([bay.openPageCore('/stock').catch(e => e.message), new Promise(r => setTimeout(r, 800, 'hung'))])
+    const cleared = ['a','b'].every(k => !bay.compiledCore('/page/core.wasm?v=' + k.repeat(64)))
+    stuck = false
+    bay.setFetchTimeout(5000)
+    if (cleared) await bay.openPageCore('/stock')
+    console.log(JSON.stringify({ error, cleared, pins }))
+  `)
+  assert.deepEqual(result, { error: 'fetch timeout', cleared: true, pins: ['a','b','a'] })
+})
+
+await check('D16: a retired pin cannot hang on either the headers or body of the realm ground', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    bay.setFetchTimeout(40)
+    const outcomes = []
+    for (const phase of ['headers', 'body']) {
+      const stall = () => new Promise(() => {})
+      globalThis.fetch = async url => {
+        if (url.endsWith('/ground')) return phase === 'headers' ? stall() : { ok: true, json: stall }
+        throw new Error('pin retired')
+      }
+      outcomes.push(await Promise.race([bay.openPageCore('/stock').catch(e => e.message),
+        new Promise(r => setTimeout(r, 300, 'hung'))]))
+    }
+    console.log(JSON.stringify(outcomes))
+  `)
+  assert.deepEqual(result, ['pin retired','pin retired'])
+})
+
+await check('D16: failing pinned makers recover on stock, including after a later override', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bytes = readFileSync('./page/core.wasm'), calls = []
+    globalThis.fetch = async url => {
+      calls.push(String(url))
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const bay = await import('./page/bay.ts')
+    await bay.compileCore('/unrelated')
+    await bay.openPageCore('/stock')
+    const pin = await bay.compiledCore(bay.bootCoreURL)
+    const workers = []
+    globalThis.Worker = class {
+      constructor() { workers.push(this) }
+      postMessage(m) { if (m.tiles) m.tiles.close(); if ('wasm' in m) this.wasm = m.wasm }
+      terminate() {}
+    }
+    globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8 }
+    const { World } = await import('./page/world.ts')
+    const world = new World({ createBuffer() { return {} } }, {
+      grid: [4,4,4], levels: 1, poolWords: 16384, workers: 2, merge() {},
+    })
+    const settle = () => new Promise(r => setTimeout(r, 60))
+    await settle()
+    const boot = workers.every(w => w.wasm === pin) && !calls.includes('/stock')
+    const fail = async () => {
+      for (let i=0; i<3; i++) {
+        workers.at(-1).onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, failed: 'bad build' } })
+      }
+      await settle()
+      return world.coreReverted && world.workers.every(w => w.worker.wasm && w.worker.wasm !== pin)
+    }
+    const first = await fail()
+    world.recore('/new', new WebAssembly.Module(bytes))
+    const later = await fail()
+    workers.forEach(w => w.terminate())
+    console.log(JSON.stringify({ boot, first, later, stock: calls.filter(u => u === '/stock').length }))
+  `)
+  assert.deepEqual(result, { boot: true, first: true, later: true, stock: 1 })
+})
+
+await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async url => {
+      if (url === '/bad') throw new Error('manual failure')
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let main = await open('/initial')
+    const waiting = Promise.withResolvers(), tile = Promise.withResolvers(), published = []
+    let candidate, probes = 0
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain(core) {
+        candidate ??= core
+        if (core !== candidate) return new Promise(() => {})
+        probes++
+        waiting.resolve()
+        return tile.promise
+      },
+      world: { options: {}, done: () => [], recore(url) { published.push(url) } },
+    }, true, 180)
+    const wanted = recore('/realm', () => {}, new AbortController().signal).then(() => true, () => false)
+    await waiting.promise
+    const error = await recore('/bad').catch(e => e.message)
+    const stalled = recore('/slow').catch(e => e.message)
+    tile.resolve(true)
+    const timeout = await Promise.race([stalled, new Promise(r => setTimeout(r, 1200, 'hung').unref())])
+    if (timeout === 'hung') throw Error('Studio reload blocked the ready realm')
+    console.log(JSON.stringify({ error, timeout, resumed: await wanted, probes, published, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { error: 'manual failure', timeout: 'Studio core reload timed out', resumed: true, probes: 2, published: ['/realm'], released: true })
+})
+
+await check('D16: retries and rollback leave realms already on the target core running', async () => {
+  const { swapChangedRealms } = await import('../plugins.mjs')
+  const calls = []
+  const realms = ['west', 'east'].map(id => ({ id, world: {
+    coreVersion: 'A',
+    async swap() { calls.push(id); return id === 'east' ? { error: 'rejected' } : {} },
+    notifyCore(build) { this.coreVersion = build.core },
+  } }))
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'A' })
+  assert.deepEqual(calls, ['west', 'east', 'east', 'west'])
+  assert.deepEqual(realms.map(r => r.world.coreVersion), ['A', 'A'])
+})
+
+await check('D16: crossing an older portal remakes the traded sectors before showing current trim', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    await withMockWorld({ levels: 1 }, async ({ world: preview }) => {
+      const ready = 3, stale = 4
+      world.levels[0].state[0] = ready
+      preview.levels[0].state[1] = ready
+      world.trade(preview)
+      assert.equal(world.levels[0].state[1], ready)
+      assert.equal(world.corePending, false)
+      const replacement = new WebAssembly.Module(wasmBytes)
+      world.recore('/replacement.wasm', replacement)
+      world.trade(preview)
+      assert.ok(world.corePending, 'matching destination announcement must not expose a boot-build sector')
+      assert.equal(world.levels[0].state[0], stale)
+      world.levels[0].show(0, 0, 0)
+      assert.ok(world.corePending)
+      world.flush()
+      assert.equal(world.corePending, false)
+      preview.recore('/replacement.wasm', replacement)
+      preview.levels[0].state[1] = ready
+      preview.levels[0].show(1, 0, 0)
+      world.trade(preview)
+      assert.equal(world.corePending, false)
+      assert.equal(world.levels[0].state[1], ready, 'same-build crossing preserves uploaded slots')
+    })
+  })
+})
+
+await check('D16: only a clean step from the current replacement clears a shadow fallback', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    const { createPersonShadow } = await import('../page/main/physics-bridge.ts')
+    const player = createPersonShadow({
+      world, far: {}, folk: { from: [] }, presence: () => null, seedOf: () => 0, named: {},
+      person: () => ({ heard() {} }), read() {}, setInTheWay() {}, controls: { always() {} },
+      pose: {}, march: { rain: 0 }, report: { notes: [] }, getTelemetry() {}, isLost: () => true, rehireDelay: () => 0,
+    })
+    const w = player.shadow
+    const step = age => w.onmessage({ data: { age, step: true, words: new Uint32Array() } })
+    player.shadowCoreReverted = true
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'a healthy boot worker cannot confirm a replacement')
+    const prior = player.shadowAge
+    player.setRecoreState('/replacement.wasm', new WebAssembly.Module(wasmBytes))
+    step(prior)
+    w.onmessage({ data: { age: player.shadowAge, figure: 1, words: new Uint32Array() } })
+    assert.ok(player.shadowCoreReverted, 'an old step or a new figure is not a healthy step')
+    step(player.shadowAge)
+    assert.equal(player.shadowCoreReverted, false)
+    player.shadowLosses = 2
+    w.onmessage({ data: { age: prior, failed: 'closed on previous tick', figure: 1, words: new Uint32Array() } })
+    assert.equal(player.lastShadowReason, 'failed: closed on previous tick')
+    assert.equal(player.shadow, null)
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'the failed worker cannot undo the fallback')
+  })
+})
+
+await check('D16: a core swap keeps fitted walls hidden until the old sectors leave the GPU', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world, workers, writes }) => {
+    const eye = [0, 0, 0], worker = workers[0]
+    const answer = ask => {
+      const sizes = new Uint32Array(ask.y1 - ask.y0 + 1)
+      sizes[0] = 1
+      worker.onmessage({ data: { ...ask, sizes, words: Uint32Array.of(7), ms: 1, refused: 0 } })
+    }
+    world.update(eye)
+    const original = worker.sent.filter(m => m.level === 0)
+    assert.equal(original.length, 2)
+    original.forEach(answer)
+    world.flush()
+    world.coreReverted = true
+    world.recore('/replacement.wasm')
+    assert.equal(world.coreReverted, false)
+    assert.ok(world.corePending, 'dispatching the replacement still leaves the old sectors visible')
+    world.update(eye)
+    const replacement = worker.sent.filter(m => m.level === 0).slice(2)
+    assert.equal(replacement.length, 2)
+    answer(replacement[0])
+    world.flush()
+    assert.ok(world.corePending, 'only one column has reached the GPU')
+    // An edit to the new column must not prolong the wait for the old one.
+    const { sx, y0, sz } = replacement[0]
+    const x = sx * 64, y = y0 * 64, z = sz * 64
+    world.edit({ words: Int32Array.of(0, x+1, y+1, z+1, 2, 8), box: [x, y, z, x+64, y+64, z+64] })
+    writes.length = 0
+    answer(replacement[1])
+    assert.ok(world.corePending, 'the last answer is still on the CPU')
+    world.flush()
+    assert.ok(writes.some(w => w.buf === 'boxes'))
+    assert.ok(world.stats.stale > 0)
+    assert.equal(world.corePending, false, 'both replacement columns have reached the GPU')
+    world.recore('/another.wasm')
+    assert.ok(world.corePending)
+    world.update([4096, 0, 4096])
+    assert.equal(world.corePending, false, 'moving past the old sectors releases solid and empty slots')
+  })
+})
+
+await check('D16: a realm reload retries missing tiles and a newer reload cancels the wait', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    const initial = await open('/page/core.wasm')
+    let main = initial, ready = false
+    const pose = { x: 10, z: 20 }, samples = [], published = [], reports = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core, x) {
+        samples.push(x)
+        // A teleport while the old target finishes must move the preload too.
+        if (samples.length === 2) pose.x = 4011
+        return ready
+      },
+      world: { options: {}, done: () => [], recore: url => published.push(url.split('=')[1]) },
+      setRecoreState() {}, getShadow: () => null, pose,
+    }, true)
+    const stream = new AbortController()
+    const far = { base: '/world', streamSignal: stream.signal, async fetch(path, init) {
+      const { receipt, state } = JSON.parse(init.body)
+      reports.push([path, receipt, state])
+      return new Response()
+    } }
+    const status = plugins(far, recore)
+    const send = core => far.onplugged({ core, receipt: core })
+    const wait = async n => {
+      const until = Date.now() + 3000
+      while (reports.length < n && Date.now() < until) await new Promise(f => setTimeout(f, 10))
+      if (reports.length < n) throw new Error('missing page report ' + n + ' ' + JSON.stringify(status.errors))
+    }
+    send('aa')
+    await wait(1)
+    const held = main === initial && !published.length
+    pose.x = 11
+    ready = true
+    await wait(2)
+    ready = false
+    send('bb')
+    await wait(3)
+    ready = true
+    send('cc')
+    await wait(4)
+    ready = false
+    send('dd')
+    await wait(5)
+    stream.abort()
+    ready = true
+    await new Promise(f => setTimeout(f, 550))
+    console.log(JSON.stringify({ held, samples, published, reports, errors: status.errors,
+      released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { held: true, samples: [100,110,40110,40110,40110,40110], published: ['aa','cc'], errors: {}, released: true,
+    reports: [['/world/core','aa','retrying'], ['/world/core','aa','applied'], ['/world/core','bb','retrying'], ['/world/core','cc','applied'], ['/world/core','dd','retrying']] })
+})
+
+await check('D16: a page starting up takes only the latest notification and reports a rejected build', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const frame = (kind, core) => {
+      const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+      const header = Buffer.alloc(12)
+      header.writeUInt32LE(kind)
+      header.writeUInt32LE(data.length, 8)
+      return Buffer.concat([header, data])
+    }
+    const stream = Buffer.concat([frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
+    const reports = [], loads = []
+    let reader, lastRequest
+    globalThis.fetch = async (path, init) => {
+      if (!init.body) return new Response(new ReadableStream({ start(c) { reader = c; c.enqueue(stream) } }))
+      reports.push([path, JSON.parse(init.body)])
+      lastRequest = init.signal
+      if (reports.length !== 2 && reports.length < 5) throw new Error('lost rejection')
+      return new Response()
+    }
+    const far = link('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve))
+    const status = plugins(far, async url => { loads.push(url); throw new Error('bad module') })
+    const listener = far.onplugged
+    far.onplugged = listener
+    await new Promise(resolve => setTimeout(resolve, 900))
+    const error = status.errors['the core']
+    reader.enqueue(frame(PLUGGED, 'cc'))
+    await new Promise(resolve => setImmediate(resolve))
+    reader.close()
+    await new Promise(resolve => setTimeout(resolve, 650))
+    console.log(JSON.stringify({ loads, reports, error, aborted: lastRequest.aborted }))
+  `)
+  assert.deepEqual(result, { loads: ['/page/core.wasm?v=bb', '/page/core.wasm?v=cc'], error: 'Error: bad module', aborted: true,
+    reports: ['bb', 'bb', 'cc'].map(receipt => ['/realm/hill/world/core', { receipt, state: 'failed' }]) })
+})
+
+await check('D16: a disconnected portal cannot take the origin stream or install its buffered core', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { realms } = await import('./page/realms.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    let destination, lost = Promise.withResolvers(), early = false
+    globalThis.fetch = async path => new Response(new ReadableStream({ start(c) {
+      const away = path.includes('/realm/')
+      if (away) destination = c
+      if (away && early) { c.close(); return }
+      const frames = []
+      for (const kind of away ? [NOW, PLUGGED] : [NOW]) {
+        const data = kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
+        const h = Buffer.alloc(12)
+        h.writeUInt32LE(kind)
+        h.writeUInt32LE(data.length, 8)
+        frames.push(h, data)
+      }
+      c.enqueue(Buffer.concat(frames))
+    } }))
+    const far = link('/world'), origin = far.streamSignal
+    const calls = []
+    far.onerror = () => lost.resolve()
+    far.onplugged = m => calls.push(m.core)
+    const hill = '/realm/hill/world'
+    await far.ready(hill)
+    destination.close()
+    await lost.promise
+    const crossed = far.go(() => calls.push('leave'))
+    if (crossed) throw Error('promoted the disconnected destination')
+    const places = realms({ far, made: () => ({ sectors: 0 }), leave: () => calls.push('leave'),
+      came: () => calls.push('came'), place: () => calls.push('place'), look() {} })
+    // Disconnect between the caller's readiness check and promotion.
+    const ready = far.ready
+    lost = Promise.withResolvers()
+    far.ready = async at => {
+      const realm = await ready(at)
+      destination.close()
+      await lost.promise
+      return realm
+    }
+    const refused = await places.step('hill').then(() => false, () => true)
+    far.ready = ready
+    early = true
+    const rejected = await far.ready(hill).then(() => false, () => true)
+    const kept = far.base === '/world' && !origin.aborted && places.here === 'home'
+    early = false
+    await far.ready(hill)
+    const retry = far.go(() => calls.push('retry'))
+    console.log(JSON.stringify({ refused, rejected, kept, retry, calls }))
+  `)
+  assert.deepEqual(result, { refused: true, rejected: true, kept: true, retry: true, calls: ['retry','cc'] })
+})
+
+await check('D16: leaving and returning cannot publish the previous stream’s in-flight core', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let builds = ['aa'], reads = 0, installs = 0
+    const reports = [], loads = [], winner = Promise.withResolvers()
+    globalThis.fetch = async (path, init) => {
+      if (!init) {
+        if (path.endsWith('cc')) await new Promise(r => setTimeout(r, 310))
+        return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      }
+      if (init.body) {
+        const receipt = JSON.parse(init.body).receipt
+        reports.push(receipt)
+        if (receipt === 'cc') winner.resolve()
+        return new Response()
+      }
+      return new Response(new ReadableStream({ start(c) {
+        for (const core of [null, ...builds]) {
+          const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+          const h = Buffer.alloc(12)
+          h.writeUInt32LE(core ? PLUGGED : NOW)
+          h.writeUInt32LE(data.length, 8)
+          c.enqueue(Buffer.concat([h, data]))
+        }
+      } }))
+    }
+    let main = await open('/page/core.wasm')
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain() { waiting.resolve(); return resume.promise },
+      world: { options: {}, done() { reads++; return [] }, recore() { installs++ } },
+    }, true)
+    const far = link('/world')
+    plugins(far, (url, ...args) => { loads.push(url.split('=')[1]); return recore(url, ...args) })
+    await waiting.promise
+    builds = []
+    await far.ready('/realm/hill/world')
+    far.go(() => {})
+    await far.ready('/world')
+    far.go(() => {})
+    await new Promise(resolve => setImmediate(resolve))
+    const stale = { reads, installs, reports: reports.length, released: (await memory()).page === main.memory.buffer.byteLength }
+    resume.resolve(true)
+    builds = ['bb', 'cc']
+    await far.ready('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve)) // both notifications are buffered before the crossing
+    far.go(() => {})
+    const deadline = setTimeout(() => winner.reject(Error('no report from the winning core')), 5000)
+    try { await winner.promise } finally { clearTimeout(deadline) }
+    console.log(JSON.stringify({ stale, loads, reports, installs }))
+  `)
+  assert.deepEqual(result, { stale: { reads: 0, installs: 0, reports: 0, released: true }, loads: ['aa', 'cc'], reports: ['cc'], installs: 1 })
 })
 
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.

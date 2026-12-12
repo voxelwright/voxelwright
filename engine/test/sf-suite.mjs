@@ -81,7 +81,7 @@ if (run.includes('sf-recovery')) {
   built = true
 }
 // The look, on the folder test/sf.mjs has just built (or `--dist`), rebuilding only when test/sf.mjs did not run.
-if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', distArgs) !== 0) process.exit(1)
+if (run.includes('sf-storefronts') && node('test/sf-storefronts.mjs', [...distArgs, ...(has('style-c') ? ['--style-c'] : [])]) !== 0) process.exit(1)
 if (run.includes('sf-look') && node('test/sf-look.mjs', [...(built ? ['--no-build'] : []), ...distArgs, '--only', 'look', ...headedArgs]) !== 0) process.exit(1)
 // A street on a hill in the afternoon sun is one slope, not a stair of dark lines (#704), on the same folder.
 if (run.includes('sf-terraces') && node('test/sf-terraces.mjs', ['--no-build', ...distArgs]) !== 0) process.exit(1)

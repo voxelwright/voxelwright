@@ -70,11 +70,15 @@ export function realms(o: {
     list: () => o.far.fetch('/realms').then((r) => (r.status === 403 ? { realms: [] } : r.json())).then((all: { realms: Listed[] }) => all.realms),
     async step(id, to, trade, body) {
       const began = performance.now(), before = o.made().sectors
-      const realm = await o.far.ready(baseOf(id))
+      const destination = baseOf(id)
+      const realm = await o.far.ready(destination)
       const ready = performance.now() - began
       // From here to the first picture nothing waits on anything: the page is in the other world when this returns.
-      arrived = true
-      o.far.go(() => o.leave(trade))
+      const entered = o.far.go(() => {
+        arrived = true
+        o.leave(trade)
+      }, destination)
+      if (!entered) throw new Error('Destination stream is no longer ready')
       o.came()
       here = id
       o.place(to ?? (realm.arrive ? o.arrival(realm.arrive) : o.began), body)
@@ -163,7 +167,10 @@ async function collect(reader: ReadableStreamDefaultReader<Uint8Array>): Promise
 export async function encodeWorldSnapshot(snapshot: WorldSnapshot): Promise<string> {
   const wire = snapshot.edits.map(edit => [...edit.box, ...edit.words])
   readSnapshotEdits(wire)
-  const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire })])
+  // Optional row indices keep v1 edit words and their validation unchanged.
+  const shells: number[] = []
+  snapshot.edits.forEach((edit, i) => { if (edit.walkInShell) shells.push(i) })
+  const json = new Blob([JSON.stringify({ ...settings(snapshot), edits: wire, walkInShells: shells.length ? shells : undefined })])
   if (json.size > SNAPSHOT_BYTES) throw new Error('Snapshot too large')
   const bytes = await collect(json.stream().pipeThrough(new CompressionStream('gzip')).getReader())
   // The gzip modification time and OS header fields have no effect on the data.
@@ -179,7 +186,17 @@ export async function decodeWorldSnapshot(payload: string): Promise<WorldSnapsho
   const json = await collect(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')).getReader())
   const data = record(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json)))
   if (!Array.isArray(data.edits)) throw new Error('Missing snapshot edits')
-  return { ...settings(data), edits: readSnapshotEdits(data.edits) }
+  const edits = readSnapshotEdits(data.edits)
+  if (data.walkInShells !== undefined) {
+    if (!Array.isArray(data.walkInShells) || data.walkInShells.length > edits.length) throw new Error('Invalid snapshot shells')
+    let previous = -1
+    for (const i of data.walkInShells) {
+      if (!Number.isInteger(i) || i <= previous || i >= edits.length) throw new Error('Invalid snapshot shell index')
+      edits[i].walkInShell = true
+      previous = i
+    }
+  }
+  return { ...settings(data), edits }
 }
 export const snapshotHash = async (snapshot: WorldSnapshot) => '#world=' + await encodeWorldSnapshot(snapshot)
 export function snapshotFromHash(hash: string) {

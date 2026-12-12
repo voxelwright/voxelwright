@@ -459,6 +459,11 @@ impl RunIndex {
     }
 }
 
+// Walk-in shells change collision like any other edit, but they are expected
+// architecture. They do not invalidate the trim above the shop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditRole { Ordinary, Transient, WalkIn }
+
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
@@ -477,7 +482,7 @@ pub struct Ground {
     // Solver serials, or page retirement IDs tagged with PAGE_GROUP_BIT. Zero is neither.
     own_edits: Vec<usize>,
     own_count: usize,
-    transient_edits: Vec<bool>,
+    edit_roles: Vec<EditRole>,
     boxes: Vec<([i32; 3], [i32; 3])>,
     /// Parallel `(y, z)` run-lookup index for each entry in `self.edits`.
     run_index: Vec<RunIndex>,

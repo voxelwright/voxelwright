@@ -4,7 +4,7 @@
 // extracted from `engine/page/main.ts`.
 import { playerImpactSpeed } from '../player-health.ts'
 import { actions } from '../actions.ts'
-import { BAY, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
+import { BAY, bootCoreURL, bootCoreModule, STREAM, TIER, TIER_CODE, lists, share, silent, withGroundAt } from '../bay.ts'
 import type { Cleave } from '../cleave.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Door } from '../door.ts'
@@ -43,7 +43,7 @@ import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, retireCoreEdits, writeCoreEdits } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -240,7 +240,6 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  tellCore(words: Int32Array, group?: number): void
   change(edit: Edit, farToo?: boolean): void
   clearPutting(): void
   put(): void
@@ -505,7 +504,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
-  const tellCore = (words: Int32Array, group?: number): void => writeCoreEdits(getInner(), words, -1, group)
+  const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
     if (!adopted) world.edit(edit)
@@ -513,7 +512,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
-    tellCore(edit.words, edit.transient?.id)
+    tellCore(edit)
     staff.changed(edit, true)
     getMe().edit(edit.words)
     getRubble()?.refresh(edit.box)
@@ -1028,7 +1027,6 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     cleftWaiters,
     streaks,
     hue,
-    tellCore,
     change,
     clearPutting,
     put,
@@ -1095,8 +1093,7 @@ export interface PersonShadowController {
   shadowCoreReverted: boolean
   readonly shadowLossesTotal: number
   readonly lastShadowReason: string
-  recoreUrl: string | null
-  recoreModule: WebAssembly.Module | null
+  setRecoreState(url: string, module: WebAssembly.Module): void
   loseShadow(w: Worker | null, reason?: string): void
   readonly me: Me
   inTheWay(): readonly (readonly [number, number, number])[]
@@ -1163,7 +1160,8 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   // This page moves it: in the core that moves everything else here, or in a shared world in a core of its own that
   // is told every edit, so that the body walks on the world as it is.
   let shadow: Worker | null = null
-  let shadowAge = 0, recoreUrl: string | null = null, recoreModule: WebAssembly.Module | null = null, shadowLosses = 0, shadowCoreReverted = false
+  let shadowAge = 0, recoreUrl: string | null = bootCoreURL ?? null, recoreModule: WebAssembly.Module | null = bootCoreModule ?? null
+  let shadowLosses = 0, shadowCoreReverted = false, rejectedCore: string | undefined
   world.onCoreReverted = (info) => {
     report.notes.push(`core reverted (maker): ${info.url} after ${info.failures} failures (${info.message.slice(0, 120)})`)
     getTelemetry()?.event('core_reverted', { which: 'maker', url: info.url, failures: info.failures, message: info.message.slice(0, 200) })
@@ -1171,24 +1169,34 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
   const hireShadow = (): Worker => {
     const tier = TIER_CODE === 2 ? 'phone' : TIER_CODE === 1 ? 'tablet' : TIER === 'phone' ? 'desktop' : ''
     const tierQuery = tier ? `&tier=${tier}` : ''
-    const w = share(new Worker(new URL(`../mover.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), true)
+    const w = share(new Worker(new URL(`../mover.ts${BAY}${tierQuery}`, import.meta.url), { type: 'module' }), true, {
+      rejected: rejectedCore, url: recoreUrl, module: recoreModule,
+    })
     w.postMessage({ budget: mainBudget })
-    if (recoreUrl) w.postMessage(recoreModule ? { core: recoreUrl, module: recoreModule } : { core: recoreUrl })
+    if (recoreUrl && !recoreModule) w.postMessage({ core: recoreUrl })
     w.postMessage({ env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask)
     w.onmessage = (e: MessageEvent<Answer | { wasmOnly: number }>) => {
       if (e.data && 'wasmOnly' in e.data) return
       const ans = e.data as Answer
-      if (ans.age !== undefined && ans.age !== shadowAge) return
+      if (w !== shadow) return
+      const stale = ans.age !== undefined && ans.age !== shadowAge
       if (ans.failed) {
         report.notes.push(`shadow failed: ${ans.failed}`)
         // Every failure lets the shadow go (#398): its core trapped and it closed itself. Hired again later each time.
-        if (ans.figure !== undefined) me.heard(ans, read(ans.words))
+        if (!stale && ans.figure !== undefined) me.heard(ans, read(ans.words))
         loseShadow(w, `failed: ${ans.failed}`)
         return
       }
+      if (stale) return
       // As for the mover (#398): only a clean step resets the back-off, not the figure a new shadow makes first.
       const t0 = streamOn() ? performance.now() : 0
-      if (ans.words) { if (ans.step) shadowLosses = 0; me.heard(ans, read(ans.words)) }
+      if (ans.words) {
+        if (ans.step && ans.age === shadowAge) {
+          shadowLosses = 0
+          if (recoreUrl) shadowCoreReverted = false
+        }
+        me.heard(ans, read(ans.words))
+      }
       if (t0) streamHeld(HELD.shadow, performance.now() - t0)
     }
     w.onerror = (e) => { e.preventDefault(); report.notes.push(`shadow: ${e.message}`); loseShadow(w, `error: ${e.message || 'worker error'}`) }
@@ -1210,6 +1218,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     if (wasOn) me.walk(false)
     if (++shadowLosses >= 3 && recoreUrl) {
       const droppedUrl = recoreUrl
+      rejectedCore = droppedUrl
       recoreUrl = null
       recoreModule = null
       shadowCoreReverted = true
@@ -1364,10 +1373,13 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     set shadowCoreReverted(v: boolean) { shadowCoreReverted = v },
     get shadowLossesTotal() { return shadowLossesTotal },
     get lastShadowReason() { return lastShadowReason },
-    get recoreUrl() { return recoreUrl },
-    set recoreUrl(url: string | null) { recoreUrl = url },
-    get recoreModule() { return recoreModule },
-    set recoreModule(mod: WebAssembly.Module | null) { recoreModule = mod },
+    setRecoreState(url, module) {
+      // A reply still in flight from the previous module cannot vouch for this one.
+      shadowAge++
+      rejectedCore = undefined
+      recoreUrl = url
+      recoreModule = module
+    },
     loseShadow,
     me,
     inTheWay,

@@ -12,7 +12,7 @@ import {
   near,
   need,
   ON as BAY_ON,
-  open,
+  openPageCore,
   setBudgetTier,
   setTaken,
   setTileArrived,
@@ -124,6 +124,11 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_memory_budget: 1,
     core_mem_stat: 1,
     fine_cells: 1,
+    bay_street_revision: 0,
+    bay_street_face_count: 0,
+    bay_street_blade_edited: 4,
+    bay_street_faces_local: 2,
+    world_edit_walk_in: 0,
     bay_road_epoch: 0,
     bay_road_field: 2,
     bay_road_field_words: 0,
@@ -149,13 +154,16 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
-  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step'])
+  const optionalQueries = new Set([
+    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
+    'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
+  ])
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...roadQueries])].map((k) => {
+      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
         const raw = (inner as unknown as Record<string, unknown>)[k]
-        if (typeof raw !== 'function' && !roadQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+        if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
           fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
@@ -174,7 +182,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
                     : (...a: number[]) => fn(...a)
-        return [k, roadQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
+        return [k, optionalQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
       }),
     ),
   ) as Core
@@ -326,7 +334,7 @@ export async function openGpuAndCore(): Promise<{ gpu: Gpu; innerInit: Core }> {
   // Defer awaiting kerbs.bin + bridges.bin so GPU pipelines, worker spin-up, and initial tiles overlap survey downloads.
   const [gpu, innerInit] = await Promise.all([
     openGpu(),
-    open<Core>(new URL('../core.wasm', import.meta.url).href, { deferSurvey: true }),
+    openPageCore<Core>(new URL('../core.wasm', import.meta.url).href),
   ])
   useFineCore(innerInit)
   return { gpu, innerInit }
@@ -378,7 +386,7 @@ export interface BootWorldResult {
   readonly bootSpec: QualitySpec
   readonly MAIN_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly MOVER_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly applyMainBudget: () => void
+  readonly applyMainBudget: (cur: Core) => void
   readonly nearMain: (c: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly upright: { yaw?: number; pitch?: number; fov?: number } | undefined
   readonly directLL: boolean
@@ -596,12 +604,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const MOVER_KEEPS = BUDGET.moverKeeps
   const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
-  const applyMainBudget = () => {
-    const cur = getInner()
+  const applyMainBudget = (cur: Core) => {
     if (typeof cur.world_budget === 'function') cur.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
     else cur.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
-  applyMainBudget()
+  applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
