@@ -113,6 +113,7 @@ interface MutableHeroInstance {
   liveryOn: HeroInstance['liveryOn']
   lamps: HeroInstance['lamps']
   doorFLOpen: HeroInstance['doorFLOpen']
+  doorFLHinge: HeroInstance['doorFLHinge']
 }
 
 interface MutableHeroView {
@@ -291,6 +292,7 @@ function copyHeroInstanceOpaque(dst: MutableHeroInstance, src: HeroInstance): He
   dst.liveryOn = src.liveryOn
   dst.lamps = src.lamps
   dst.doorFLOpen = src.doorFLOpen
+  dst.doorFLHinge = src.doorFLHinge
   return dst
 }
 
@@ -690,6 +692,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         liveryOn: src.liveryOn,
         lamps: src.lamps,
         doorFLOpen: src.doorFLOpen,
+        doorFLHinge: src.doorFLHinge,
       }
       heroOpaqueOverridePool[idx] = slot
       return slot

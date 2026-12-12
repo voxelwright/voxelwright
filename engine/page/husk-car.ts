@@ -17,12 +17,20 @@ import type { Piece } from './pieces.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
+import { HERO_PART_ID } from './hero-limits.mjs'
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
 
 /** World cells per pack unit. */
 export const HUSK_UNIT = 0.25
+
+/** Animation group ids carried on optional HSK1 `animRanges` (#1409). */
+export const HUSK_ANIM_ID = Object.freeze({ BODY: 0, DOOR_FL: 1, DOOR_FR: 2 })
+export const HUSK_ANIM_BODY = HUSK_ANIM_ID.BODY
+export const HUSK_ANIM_DOOR_FL = HUSK_ANIM_ID.DOOR_FL
+/** Minimum driver door angle (radians) that activates door animation (matches `hero-mesh.ts` #1279). */
+export const HUSK_DOOR_OPEN_EPS = 0.005
 
 /** Pack variant: desktop carries L0..L4 with 2K textures; phone carries L1..L4 with 1K textures (<= 30 MB GPU). */
 export type HuskVariant = 'desktop' | 'phone'
@@ -65,12 +73,14 @@ export interface HuskCarCoarseLive {
   readonly pristineSize?: readonly [number, number, number]
 }
 
-/** One contiguous HSK1 v3 (part, pane) index range inside a draw (#1150, #1141). */
+/** One contiguous HSK1 v3 `(part, pane)` (and optional `anim`) index range inside a draw (#1150, #1141, #1409). */
 export interface HuskPartRange {
   readonly part: number
   readonly pane: number
   /** Window zone 0..3 (`front`, `rear`, `left`, `right`) for pane ranges, or -1 for non-glass ranges. */
   readonly zone: number
+  /** Attachment group, omitted on legacy packs. Only the driver door swings. */
+  readonly anim?: number
   readonly firstIndex: number
   readonly indexCount: number
 }
@@ -102,6 +112,8 @@ export interface HuskCarPose {
   readonly coarseLive?: HuskCarCoarseLive
   /** Explicit carved flag when structural carving/cleave is active even before a crop arrives. */
   readonly carved?: boolean
+  /** Front-left (driver) door swing-open angle in radians (`0` closed, matching `hero-mesh.ts` #1279, #1409). */
+  readonly doorFL?: number
 }
 
 /**
@@ -152,15 +164,24 @@ export function huskCarHasHiddenRanges(car: Pick<HuskCarPose, 'partMask' | 'shat
     || (car.shatteredGlass !== undefined && car.shatteredGlass !== 0)
 }
 
+/** True when a car has an attached driver door swung open past `HUSK_DOOR_OPEN_EPS` (#1409). */
+export function huskCarHasOpenDoor(car: Pick<HuskCarPose, 'doorFL' | 'partMask'>): boolean {
+  if (!((car.doorFL ?? 0) > HUSK_DOOR_OPEN_EPS)) return false
+  if (car.partMask !== undefined && (((car.partMask >>> 0) >>> HERO_PART_ID.DOOR_FL) & 1) === 0) return false
+  return true
+}
+
 /**
- * Coalesces contiguous visible index spans from HSK1 v3 `(part, pane)` ranges given `partMask` and `shatteredGlass`,
- * skipping detached breakaway panels and shattered window zones with zero fragment `discard` (#1141).
+ * Coalesces contiguous visible index spans from HSK1 v3 `(part, pane, anim?)` ranges given `partMask` and
+ * `shatteredGlass`, skipping detached breakaway panels and shattered window zones with zero fragment `discard` (#1141).
+ * When `animFilter >= 0`, keeps only ranges matching that animation group (`HUSK_ANIM_BODY` or `HUSK_ANIM_DOOR_FL`, #1409).
  */
 export function huskVisibleRanges(
   ranges: readonly HuskPartRange[],
   partMask: number,
   shatteredGlass: number,
   out: { firstIndex: number; indexCount: number }[] = [],
+  animFilter = -1,
 ): { firstIndex: number; indexCount: number }[] {
   out.length = 0
   const mask = partMask >>> 0
@@ -168,7 +189,15 @@ export function huskVisibleRanges(
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]
     if (r.indexCount <= 0) continue
-    if (r.part >= 0 && r.part < 32 && ((mask >>> r.part) & 1) === 0) continue
+    const anim = r.anim ?? 0
+    const moving = anim === HUSK_ANIM_DOOR_FL
+    if (animFilter >= 0 && (moving ? HUSK_ANIM_DOOR_FL : HUSK_ANIM_BODY) !== animFilter) continue
+    // The measured aperture supersedes the coarse crash box. Its fixed surround
+    // may still carry the door's damage label. Legacy ranges have no anim field.
+    const part = moving ? HERO_PART_ID.DOOR_FL
+      : anim === HUSK_ANIM_ID.DOOR_FR ? HERO_PART_ID.DOOR_FR
+      : r.anim === HUSK_ANIM_BODY && r.part === HERO_PART_ID.DOOR_FL ? HERO_PART_ID.BODY : r.part
+    if (part >= 0 && part < 32 && ((mask >>> part) & 1) === 0) continue
     if (r.pane >= 0 && r.zone >= 0 && r.zone < 4 && ((glassBits >>> r.zone) & 1) !== 0) continue
     const prev = out.length > 0 ? out[out.length - 1] : null
     if (prev && prev.firstIndex + prev.indexCount === r.firstIndex) {
@@ -217,6 +246,35 @@ export function huskModelMatrix<T extends Float32Array | Float64Array | number[]
   out[12] = pose.pos[0] - origin[0] + r00 * tx + r01 * ty + r02 * tz
   out[13] = pose.pos[1] - origin[1] + r10 * tx + r11 * ty + r12 * tz
   out[14] = pose.pos[2] - origin[2] + r20 * tx + r21 * ty + r22 * tz
+  out[15] = 1
+  return out
+}
+
+/**
+ * Column-major 4x4 model matrix for a hinged driver door swung open by `angleRad` radians about `hinge` (pack fine cells),
+ * matching `hero-mesh.ts` `doorFL` rotation (`Ry(-angleRad)` about `hinge`: left door swings outward to `-z` for `angleRad > 0`).
+ * Evaluates `carWorld * translate(hinge) * Ry(-angleRad) * translate(-hinge)` directly into `out` (aliasing-safe).
+ */
+export function huskDoorModelMatrix<T extends Float32Array | Float64Array | number[]>(
+  out: T,
+  carWorld: ArrayLike<number>,
+  hinge: V3,
+  angleRad: number,
+): T {
+  const m0 = carWorld[0], m1 = carWorld[1], m2 = carWorld[2]
+  const m4 = carWorld[4], m5 = carWorld[5], m6 = carWorld[6]
+  const m8 = carWorld[8], m9 = carWorld[9], m10 = carWorld[10]
+  const m12 = carWorld[12], m13 = carWorld[13], m14 = carWorld[14]
+  const c = Math.cos(angleRad), s = Math.sin(angleRad)
+  const hx = hinge[0], hz = hinge[2]
+  const tx = hx - (c * hx - s * hz)
+  const tz = hz - (s * hx + c * hz)
+  out[0] = m0 * c + m8 * s; out[1] = m1 * c + m9 * s; out[2] = m2 * c + m10 * s; out[3] = 0
+  out[4] = m4; out[5] = m5; out[6] = m6; out[7] = 0
+  out[8] = -m0 * s + m8 * c; out[9] = -m1 * s + m9 * c; out[10] = -m2 * s + m10 * c; out[11] = 0
+  out[12] = m0 * tx + m8 * tz + m12
+  out[13] = m1 * tx + m9 * tz + m13
+  out[14] = m2 * tx + m10 * tz + m14
   out[15] = 1
   return out
 }

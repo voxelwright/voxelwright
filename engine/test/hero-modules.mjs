@@ -1595,7 +1595,13 @@ test('a hero without a cockpit pack gets a fitted cabin, and the through-glass g
   assert.equal(built.stats.layout, 'bench')
   assert.ok(built.stats.triangles > 1000 && built.stats.triangles < 6000, `triangles ${built.stats.triangles}`)
   const cabin = decodeHms(built.sub.bytes)
-  assert.ok(cabin.part.every((p) => p === HERO_PART_ID.COCKPIT), 'every vertex is the cockpit part')
+  assert.deepEqual(new Set(cabin.part), new Set([HERO_PART_ID.COCKPIT, HERO_PART_ID.DOOR_FL, HERO_PART_ID.DOOR_FR]))
+  for (const [i, part] of cabin.triPart.entries()) {
+    for (const v of cabin.indices.subarray(i * 3, i * 3 + 3)) {
+      assert.equal(cabin.part[v], part, 'no triangle stretches across a hinge')
+      if (part !== HERO_PART_ID.COCKPIT) assert.equal(cabin.positions[v * 3 + 2] < D / 2, part === HERO_PART_ID.DOOR_FL)
+    }
+  }
   assert.ok(cabin.flags.every((f) => f === (HERO_FLAG_DOUBLE_SIDED | HERO_FLAG_ALBEDO_ATLAS)), 'double-sided, coloured from its atlas')
   // Nothing pokes out: every cabin vertex lies in the box's cabin air, inside the skin.
   for (let v = 0; v < cabin.positions.length / 3; v++) {

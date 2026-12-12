@@ -103,6 +103,7 @@
       ],
       "subchecks": [
         { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },
+        { "id": "cars-entry", "text": "All cars use one Car Factory workflow and meet the same third-person cabin standard through glass and during entry across vehicle layouts and driving roles", "done": false },
         { "id": "cars-fleet-lineup", "text": "Cold critic approves side-by-side fleet lineup (day + rainy night)", "done": false },
         { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
         { "id": "cars-furia-60", "text": "Toro Furia 6.0 (toro_furia_60 fixed-headlight nose) built; pop-up model renamed Toro Furia Classic & held post-launch", "done": false },

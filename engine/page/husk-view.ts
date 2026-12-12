@@ -17,7 +17,7 @@ import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './ma
 import { DYN_SHADOW_STRUCTS_WGSL, NIGHT_SURFACE_WGSL, SKY_IRRADIANCE_WGSL } from './march-shade-wgsl.ts'
 import { LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { Piece } from './pieces.ts'
-import type { HuskPartRange } from './husk-car.ts'
+import { HUSK_ANIM_DOOR_FL, type HuskPartRange } from './husk-car.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
@@ -45,15 +45,20 @@ interface PartMeta {
   frame: boolean
   tint: number[] | null
   ranges?: readonly [number, number, number, number][]
+  /** Optional animation sub-ranges `[part, pane, anim, firstIndex, indexCount]` (`anim`: 0 body, 1 doorFL, #1409). */
+  animRanges?: readonly [number, number, number, number, number][]
 }
 interface WheelMeta { name: string; axle: 'front' | 'rear'; centre: [number, number, number]; radius: number; width: number }
 /** Each side's head and tail lamp centre (fine cells, left then right), from the mask map; null without one. */
 export interface HuskLamps { head: ([number, number, number] | null)[] | null; tail: ([number, number, number] | null)[] | null }
 /** HSK1 v3 panel/pane bindings (#1150): lists panes and their numeric window zones (`0..3`) plus the record's body grid. */
 export interface HuskBindingsMeta { body?: readonly number[]; panes?: readonly { id: number; zone: number | string; zoneName?: string }[] }
+/** Driver/hinged door metadata emitted when the cabin GLB node carries `extras.entry` (#1409). */
+export interface HuskDoorMeta { hinge: readonly [number, number, number]; aperture?: readonly [number, number, number, number, number, number] }
+export interface HuskDoorsMeta { fl?: HuskDoorMeta }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
-export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][] }[] }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta }
+export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][]; animRanges?: readonly [number, number, number, number, number][] }[] }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta; doors?: HuskDoorsMeta }
 /** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
 export const HUSK_FLAT_FROM = 2
 
@@ -520,7 +525,12 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   const src = header.levels?.find((l) => l.level === level)?.parts ?? header.parts
   if (header.levels && !header.levels.some((l) => l.level === level)) throw new Error(`husk pack has no level ${level}`)
   const flat = level >= HUSK_FLAT_FROM
-  const order = src.map((p) => ({ ...meta.get(p.name)!, ...p })).sort((a, b) => Number(a.kind === 'glass') - Number(b.kind === 'glass'))
+  const order = src.map((p) => ({
+    ...meta.get(p.name)!,
+    ...p,
+    // Never inherit L0 `animRanges` onto coarser levels that omit them (#1409).
+    animRanges: header.levels ? p.animRanges : meta.get(p.name)?.animRanges,
+  })).sort((a, b) => Number(a.kind === 'glass') - Number(b.kind === 'glass'))
   let vertices = 0, indices = 0
   const stem = (name: string) => level === 0 ? name : `${name}.L${level}`
   const ranges = order.map((p) => {
@@ -544,11 +554,15 @@ export function huskDrawPlan(header: HuskHeader, level = 0) {
   for (const r of ranges) {
     const glass = r.part.kind === 'glass'
     const key = glass ? `glass:${JSON.stringify(r.part.tint)}|${r.part.material ?? ''}` : `part:${r.part.name}`
-    let partRanges: HuskPartRange[] = r.part.ranges && r.part.ranges.length > 0
-      ? r.part.ranges.map(([part, pane, first, count]) => ({
-        part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, firstIndex: r.firstIndex + first, indexCount: count,
+    let partRanges: HuskPartRange[] = r.part.animRanges && r.part.animRanges.length > 0
+      ? r.part.animRanges.map(([part, pane, anim, first, count]) => ({
+        part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, anim, firstIndex: r.firstIndex + first, indexCount: count,
       }))
-      : [{ part: 0, pane: -1, zone: -1, firstIndex: r.firstIndex, indexCount: r.part.indexCount }]
+      : r.part.ranges && r.part.ranges.length > 0
+        ? r.part.ranges.map(([part, pane, first, count]) => ({
+          part, pane, zone: pane >= 0 ? (paneZone.get(pane) ?? -1) : -1, firstIndex: r.firstIndex + first, indexCount: count,
+        }))
+        : [{ part: 0, pane: -1, zone: -1, firstIndex: r.firstIndex, indexCount: r.part.indexCount }]
     let indexCount = r.part.indexCount
     if (seeThrough && r.part.kind === 'paint') {
       const split = huskMaskGlassSplit(partRanges, r.firstIndex, indexCount)
@@ -628,8 +642,8 @@ export interface HuskView extends SourceDisplayPass {
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
 export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
-export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; ranges?: readonly HuskPartRange[]; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
-export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[] }
+export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; ranges?: readonly HuskPartRange[]; hasDoorFL?: boolean; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
+export interface HuskLevelGpu { level: number; triangles: number; draws: HuskDraw[]; hasDoorFL?: boolean }
 /** `draws` are level 0's (the workbench view draws only it); `levels` hold every level's; `paintRefLum` is the outside albedo's mean linear luminance for recolouring. */
 export interface HuskLoaded {
   vertex: GPUBuffer; frame: GPUBuffer; index: GPUBuffer; textures: GPUTexture[]; draws: HuskDraw[]; levels: HuskLevelGpu[]; header: HuskHeader; paintRefLum: number
@@ -970,9 +984,10 @@ export function createHuskGpu(device: GPUDevice) {
         }
         for (const j of jobs.values()) if (j.sets.has(set) && !lvJobs.includes(j)) lvJobs.push(j)
         const drawRanges = d.ranges.map((rng) => ({ ...rng, firstIndex: iBase + rng.firstIndex }))
-        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, ranges: drawRanges, groups: [null, null], groupVersion: [-1, -1] })
+        const hasDoorFL = drawRanges.some((rng) => rng.anim === HUSK_ANIM_DOOR_FL)
+        draws.push({ glass: d.glass, firstIndex: iBase + d.firstIndex, indexCount: d.indexCount, set, ranges: drawRanges, hasDoorFL, groups: [null, null], groupVersion: [-1, -1] })
       }
-      levels.push({ level: plan.level, triangles: plan.indices / 3, draws })
+      levels.push({ level: plan.level, triangles: plan.indices / 3, draws, hasDoorFL: draws.some((d) => d.hasDoorFL) })
       uploads.push({ level: plan.level, v: vBase, i: iBase, plan, chunks: [], assembled: false, geometryDone: false, jobs: lvJobs, lowOnly: plan.level >= HUSK_FLAT_FROM, done: false, bytes: 0 })
       vBase += plan.vertices; iBase += plan.indices
     }

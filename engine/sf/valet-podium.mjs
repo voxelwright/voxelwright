@@ -140,6 +140,9 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
   const hmsAsset = join(resolve(assets), `${id}.json`)
   if (existsSync(hmsAsset)) {
     const parsed = JSON.parse(readFileSync(hmsAsset, 'utf8'))
+    if (parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url)) {
+      return { kind: 'husk', binPath: join(resolve(assets), parsed.husk.desktop.url), corePath: explicitCore ? resolve(explicitCore) : hmsAsset }
+    }
     if (parsed?.heroMesh) return { kind: 'hms1', path: hmsAsset }
   }
   for (const cand of [join(resolve(assets), `${id}.bin`), join(resolve(assets), 'husk', `${id}.bin`)]) {
