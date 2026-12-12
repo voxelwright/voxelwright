@@ -462,18 +462,27 @@ export function neighborhoodPropKit(): PropKit {
 
   // Chalk on both outer faces, with a little cup above the day's specials.
   const aframe = (() => {
-    const g = makeGrid(0.60, 1.0, 0.55, 4)
-    for (let y = 0; y < g.H; y++) {
-      const z = 1 + Math.round(y * 9 / (g.H - 1))
+    // Two samples per chalk pixel let the inclined frame run on the
+    // same 1.25 cm grid as a fine curb. The feet keep their footprint.
+    const g = makeGrid(0.60, 1.0, 0.55, 8)
+    for (let row = 0; row < g.H; row++) {
+      const y = row >> 1
+      const z = 2 + Math.round(row * 18 / (g.H - 1))
       for (const sign of [-1, 1]) {
         const face = sign < 0 ? z : g.D - 1 - z
         for (let x = 0; x < g.W; x++) {
-          if (y < 6 && x >= 2 && x < 22) continue
-          const board = x >= 2 && x < 22 && y >= 8 && y < 37
-          g.set(x, y, face - sign, REDWOOD)
-          g.set(x, y, face, board ? CHALKBOARD : CEDAR)
+          const inset = x >= 4 && x < g.W - 4
+          if (y < 6 && inset) continue
+          const board = inset && y >= 8 && y < 37
+          g.set(x, row, face - 2 * sign, REDWOOD)
+          g.set(x, row, face - sign, board ? CHALKBOARD : CEDAR)
+          g.set(x, row, face, board ? CHALKBOARD : CEDAR)
         }
-        const chalk = (x: number, ink: number) => g.set(sign > 0 ? x : 23 - x, y, face, ink)
+        const chalk = (x: number, ink: number) => {
+          const col = sign > 0 ? 2 * x : g.W - 2 - 2 * x
+          g.set(col, row, face, ink)
+          g.set(col + 1, row, face, ink)
+        }
         if (y === 11 || y === 15 || y === 19) {
           for (let x = 5; x < (y === 15 ? 12 : 15); x++) chalk(x, CREAM)
           chalk(18, FLOWER_SUN)

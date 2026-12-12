@@ -33,7 +33,7 @@ try {
       { VIS_SURF_TAG_WGSL, VIS_PACK_WGSL },
       { ROAD_SURFACE, ROAD_WORDS, ROAD_SIDE, ROAD_BUFFER_WORDS, FINISH_SIDE },
       { MARK_RAIN_WGSL, MARKS, grid, STYLES: S },
-      { ASPHALT_LOOK_WGSL },
+      { ASPHALT_LOOK_WGSL, asphaltWetWgsl },
       { CATENARY_WIRES_WGSL, CATENARY_WIRE_SHADOW_CASTER_WGSL, WIRE_SHADOW_WGSL, wireShadowBindings },
       { LIT_WGSL, LIT_NO_WORLD_WGSL, LIT_INSTANCED_SHADER_WGSL },
       { HUSK_WORLD_WGSL, GLASS_WGSL, HUSK_SHADOW_WGSL },
@@ -369,7 +369,7 @@ try {
       // Real ray/depth path over a 10% grade. Use a remote and shifted
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
-      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + `
+      const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + asphaltWetWgsl(true) + `
         const SHADE_CUT = 0u;
         var<private> tally: u32;
         struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
@@ -404,7 +404,16 @@ try {
             vec2f(45.0, 9.0), vec2f(45.4, 9.0), vec2f(55.0, -3.0), vec2f(55.0, 0.0))[lane];
           let finishWalk = sidewalkLook(vec3f(0.18), vec3f(sampleXZ.x, 6.0, sampleXZ.y + 5.0), -normal, 4.0, normal, 1.0);
           result[296u + lane] = vec4f(finishWalk.colour, finishWalk.face.y);
+          let depth = select(12.0, 62.0, lane >= 4u);
+          let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
+            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6));
+          result[320u + lane] = vec4f(curb.colour, curb.face.z);
           result[304u + lane] = vec4f(walk.xy, surfaceNormal(packVis0W(0x0607u, 0u, 3u, true, false, 0u), walk.y).x, 0.0);
+          // The film must still be there on a fine cap and across the
+          // change of LOD, independent of the grade correction channel.
+          let mat = packVis0W(select(0x0607u, 0x0647u, lane % 2u == 1u), lane / 2u, 3u, true, false, 0u);
+          result[312u + lane] = vec4f(asphWetStreet(mat, 7u, 1.0, 0.0), asphWetAlbedo(mat, 1.0, 0.0),
+            asphWetStreet(mat, 7u, 0.0, 0.0), asphWetStreet(0x0807u, 7u, 1.0, 0.0));
           let n = surfaceNormal(flags, h.y);
           let p = g.eye - vec3f(0.0, h.x, 0.0);
           let ray = roadRayPoint(p, flags, h.y, ROAD_UNIT);
@@ -476,7 +485,7 @@ try {
       const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
       device.queue.writeBuffer(lines, marks.byteLength, walk)
-      const size = 312 * 16
+      const size = 328 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -494,6 +503,12 @@ try {
       const hits = new Float32Array(copy.getMappedRange())
       const errors = []
       if (!hits.every(Number.isFinite)) errors.push('non-finite road depth, slope or finish sample')
+      if (!(hits[4 * 324] < 0.6 * hits[4 * 320] && hits[4 * 320 + 3] < -0.9)) errors.push('curb loses contact shadow or exposes voxel normals')
+      for (let i = 312; i < 320; i++) {
+        const [film, diffuse, dry, other] = hits.subarray(4 * i, 4 * i + 4)
+        if (!(film > 0.5 && film < 1 && film === hits[4 * 312] && diffuse < 0.6 && dry === 0 && other === 0))
+          errors.push('soaked paving loses its film with distance or wets another material')
+      }
       const w = hits.subarray(296 * 4)
       if (!(w[0] > 0.55 && w[1] > 0.22 && w[2] < 0.06)) errors.push('missing amber landing')
       if (!(w[4] > w[5] * 4 && w[8] < w[9] * 1.4)) errors.push('curb paint absent or spread onto the walking lane')

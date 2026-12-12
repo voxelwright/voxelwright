@@ -224,6 +224,24 @@ for (const [asset, axis] of [[kit.postBox, 0], [kit.aframe, 2]]) {
   }
   assert.ok(light.every(n => n >= 10), 'plain blank face toward the sidewalk')
 }
+// Inspect the actual outside rail. The old nine treads stood out beside
+// the chalk art at arm's length. Keep the drop below a palm's width.
+{
+  const { born, cell } = kit.aframe
+  const steps = new Map()
+  for (let i = 0; i < born.faces.length; i += 2) {
+    const [p, f] = [born.faces[i], born.faces[i + 1]]
+    if ((p & 1023) !== 0 || ((f >> 8) & 7) !== 2) continue
+    const y = (p >> 10) & 1023, z = p >>> 20
+    steps.set(y, Math.min(steps.get(y) ?? Infinity, z))
+  }
+  assert.equal(steps.size, born.size[1])
+  let run = 0
+  for (let y = 0; y < born.size[1]; y++) {
+    run = steps.get(y - 1) === steps.get(y) ? run + 1 : 1
+    assert.ok(run * cell <= 0.7, 'menu frame has a step over 7 cm high')
+  }
+}
 // Festoon string lights must use 5 cm voxels (cell = 0.5 world cells, per = 2) so the sagging catenary wire never drops voxels between hanging bulbs.
 assert.equal(kit.festoon.cell, 0.5, `festoon must use 5 cm (cell=0.5 world cells) grid, got ${kit.festoon.cell}`)
 assert.ok(kit.festoon.born.cells >= 300, `festoon cable + bulbs should be continuous (>= 300 voxels), got ${kit.festoon.born.cells}`)

@@ -2396,7 +2396,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let polished = (hit.kind & 128u) != 0u;
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
-      // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.
+      // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
       let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
@@ -2422,11 +2422,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
-            own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            wetNight = asphWetNight(stuff, wp.localWet, g.day);
+            own *= asphWetAlbedo(packed, wp.localWet, wp.puddle);
+            wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);

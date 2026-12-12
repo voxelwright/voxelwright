@@ -2044,7 +2044,23 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
 }
 
 // Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
-fn rainSkyVisibility(p: vec3f, level: u32) -> f32 {
+fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
+  // At an awning, a hard 10 cm shadow cuts square holes into a continuous
+  // reflection. Interpolate four sky columns on a world-aligned splash
+  // footprint. The 40 cm spacing divides a sector, including after a rebase.
+  if (asphWetPaving(packed)) {
+    let spacing = 4.0 * ROAD_UNIT;
+    let uv = p.xz / spacing - 0.5;
+    let f = fract(uv);
+    var visibility = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+      let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+      let w = mix(1.0 - f, f, corner);
+      let d = (corner - f) * spacing;
+      visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
+    }
+    return visibility;
+  }
   let center = verticalSkyColumn(p, level);
   if (center >= 0.99) { return 1.0; }
   let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
@@ -2056,11 +2072,11 @@ fn rainSkyVisibility(p: vec3f, level: u32) -> f32 {
 struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
 
 // Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
-fn evalWetPuddle(p: vec3f, n: vec3f, stuff: u32, level: u32, wide: f32, retention: f32) -> WetPuddle {
+fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, level: u32, wide: f32, retention: f32) -> WetPuddle {
   var res = WetPuddle(0.0, 0.0, n);
   let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
-    let rainVis = rainSkyVisibility(p, level);
+    let rainVis = rainSkyVisibility(p, level, packed);
     let localWet = g.weather.y * rainVis;
     if (localWet > 0.01) {
       let pLow = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
@@ -2759,7 +2775,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
-      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level), checkRainSky);
+      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed), checkRainSky);
       if (skyVis > 0.05) {
         let localWet = g.weather.y * skyVis;
         let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32
@@ -2768,7 +2784,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(stuff, localWet, g.day));
+        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
         res = ReflClass(true, false, false, true, isRoughSpec, effR);
       } else if (isRoughSpec) {
         let m = looks.material[stuff];
@@ -2896,10 +2912,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetStreet(packed, stuff, wp.localWet, g.day));
     }
   }
 

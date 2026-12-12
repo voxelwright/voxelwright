@@ -167,7 +167,11 @@ fn roadHit(rd: vec3f, t: f32, fineCell: vec3i, face: u32, kind: u32) -> vec3f {
             // A hit on the curb face projects over the carriageway. Its
             // grade still locates the lip, but the rise must stay vertical.
             let below = roadKind(vec3i(columnXZ.x, y - 1, columnXZ.y) * i32(ROAD_UNIT));
-            return vec3f(t, select(-1.0, -8.0 + (corrected - t) / ROAD_UNIT, (below & 15u) == 6u), 0.0);
+            // A negative tag, in bands of eight. Keep the signed
+            // projection (at most three cells) and the depth below the
+            // lip in 1/64ths of the rise for the shaded gutter line.
+            let band = 1.0 + round(64.0 * clamp(error, 0.0, 1.0));
+            return vec3f(t, select(-1.0, -8.0 * band + (corrected - t) / ROAD_UNIT, (below & 15u) == 6u), 0.0);
           }
           if (!walk && (live & 15u) != 6u) { return vec3f(t, -1.0, 0.0); }
         }

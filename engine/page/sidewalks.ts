@@ -71,7 +71,7 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   let damp = smoothstep(0.18, 0.36, wash + 0.23 * grit + 0.045 * sand);
   let dirt = (1.0 - smoothstep(0.0, 1.4, abs(edge.y))) * (0.10 + 0.16 * grit);
   let tone = 1.0 + 0.21 * slab + 0.19 * wash + 0.13 * grit + 0.15 * sand - 0.13 * damp - dirt;
-  var concrete = mix(col, vec3f(0.355, 0.333, 0.302), 0.89) * tone;
+  var concrete = mix(col, vec3f(0.318, 0.306, 0.285), 0.89) * tone;
   let cap = clamp(0.5 + (1.95 - d) / (2.0 * footprint.y), 0.0, 1.0);
   var curb = vec3f(0.40, 0.384, 0.35) * (0.98 + 0.1 * slab + 0.16 * sand + 0.09 * wash);
   // Short painted returns either side of the crossing. No red band
@@ -113,11 +113,18 @@ fn sidewalkLook(col: vec3f, eye: vec3f, rd: vec3f, distanceToHit: f32, normal: v
   var face = normal;
   if (best < 2.25) {
     let outward = vec3f(axis.y, 0.0, -axis.x);
-    let shift = select(0.0, grade + 8.0, grade <= -5.0);
+    let band = round(-grade * 0.125);
+    let shift = select(0.0, grade + 8.0 * band, grade <= -5.0);
     let top = signed - dot(rd, outward) * shift;
     let fraction = select(1.0, 1.0 - smoothstep(-0.13, 0.15, top), grade > 0.0 || grade <= -5.0);
     let amount = select(fraction, 0.0, dot(outward, rd) >= 0.0 || (!vertical && grade <= 0.0));
     if (amount > 0.0) { face = normalize(mix(normal, outward, amount * weight)); }
+    // The bottom centimetres are in contact shadow and collect road
+    // grime. Measure down from the continuous grade across cell steps.
+    if (grade <= -5.0) {
+      let depth = (band - 1.0) / 64.0;
+      concrete *= 1.0 - 0.69 * amount * smoothstep(0.47, 1.0, depth + 0.09 * grit);
+    }
   }
   return WalkSurface(mix(col, concrete, weight), face);
 }
