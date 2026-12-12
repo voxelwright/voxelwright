@@ -149,7 +149,7 @@
         { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
         { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
         { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
-        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
+        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, clear turning space and continuous crosswalks at complex intersections, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
         { "id": "art-default-on", "text": "Style C enabled by default (#1435)", "done": true },
         { "id": "art-anchor-review", "text": "Style C cohesion floor independently signed off on all 7 anchor cameras", "done": false }
       ],
