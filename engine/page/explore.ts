@@ -577,8 +577,7 @@ export function explore(o: Needs): Explore {
     up?.before(walks)
     // (On its feet that key is Space as a key pressed is, not only held: the body's own mode jumps and opens the canopy by it.)
     up?.addEventListener('pointerdown', () => { if (o.me.on) dispatchEvent(new KeyboardEvent('keydown', { code: 'Space' })) })
-    const adopt = () => { if (!ui.kit) return false; ui.kit.adopt(card); ui.kit.adopt(walks); ui.kit.adopt(leave); return true }
-    if (!adopt()) { const wait = setInterval(() => { if (adopt()) clearInterval(wait) }, 200) }
+    if (ui.kit) { ui.kit.adopt(card); ui.kit.adopt(walks); ui.kit.adopt(leave) }
     requestAnimationFrame(() => requestAnimationFrame(() => card.classList.add('on')))
     const said = { up: '', walks: '' }, did = { chute: false, flies: false }
     const legend = (el: HTMLElement | null, key: 'up' | 'walks', text: string) => {

@@ -702,7 +702,7 @@ export function input(
     if (e.code === 'MetaLeft' || e.code === 'MetaRight') for (const c of down) if (/^(Key|Digit)/.test(c)) down.delete(c)
   })
   // A window that is left never hears the keys or touches come up.
-  let dragLook: { x: number; y: number; moved: boolean } | null = null
+  let dragLook: { startX: number; startY: number; x: number; y: number; moved: boolean } | null = null
   let lockFailures = 0
   let lastEscapeHandledAt = -1e9
   const clearAll = () => { down.clear(); touch.move = null; touch.turn = null; dragLook = null; cancel() }
@@ -769,7 +769,7 @@ export function input(
     pressTaken = false
     if (phone || still()) return
     if (document.pointerLockElement !== canvas) {
-      if (e.button === 0 && lockFailures > 0) dragLook = { x: e.clientX, y: e.clientY, moved: false }
+      if (e.button === 0 && lockFailures > 0) dragLook = { startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, moved: false }
       return
     }
     if (e.button === 0) press(true)
@@ -829,7 +829,7 @@ export function input(
       if (dragLook && !phone && !still()) {
         const dx = e.clientX - dragLook.x, dy = e.clientY - dragLook.y
         dragLook.x = e.clientX; dragLook.y = e.clientY
-        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) dragLook.moved = true
+        if (Math.hypot(e.clientX - dragLook.startX, e.clientY - dragLook.startY) > 3) dragLook.moved = true
         applyMouseDelta(dx, dy)
       }
       return
