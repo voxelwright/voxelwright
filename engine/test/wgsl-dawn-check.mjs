@@ -96,15 +96,15 @@ try {
     }
 
     // A street's own surfacing (#1418), drawn by the real MARKS from real records at San Francisco's coordinates. Each
-    // probe is one look straight down at a named point; what it must read is what a driver must get.
+    // probe is one look at a named point; what it must read is what a driver must get.
     async function streetReadback(device) {
       const X = 518000, Z = 664000
       const { ROAD_STYLES: S, ROAD_STENCILS: W, ROAD_IRON: I } = await import('/page/road-markings.ts')
       const style = (kind, payload = 0, ceiling = 0) => (kind | ceiling << 8 | payload << 24) | 0
       const records = [], probes = [], errors = [], names = new Map()
       const seg = (x0, z0, x1, z1, st) => records.push([X + x0, Z + z0, X + x1, Z + z1, st])
-      // A name, where, a pixel's size in cells, and railsOnly.
-      const probe = (name, x, z, { across = 0.3, rails = 0 } = {}) => { names.set(name, probes.length); probes.push([x, z, 4, across, rails, 0, 0, 0]) }
+      // A name, where, a pixel's size in cells, railsOnly, how high the eye is and how far back along +x (0: straight down).
+      const probe = (name, x, z, { across = 0.3, rails = 0, tall = 4, run = 0 } = {}) => { names.set(name, probes.length); probes.push([x, z, tall, across, rails, run, 0, 0]) }
       // Every area style runs east at its own site; the driver's right is +z.
       const sites = { red: style(S.transitRed), green: style(S.bikeGreen), dashes: style(S.bikeCrossing), stop: style(S.stopBar),
         repair: style(S.repair, 12), drain: style(S.iron, I.drain), manhole: style(S.iron, I.manhole) }
@@ -150,6 +150,8 @@ try {
         seg(ox, oz, ox + ux * 24, oz + uz * 24, style(S.stencil, code))
         if (k === 0 || code === W.only || code >= W.left) for (let v = 0; v < 24; v++) for (let h = 0; h < 24; h++)
           probe(`${w} ${k} ${h} ${v}`, ox + ux * (v + 0.5) - uz * (h - 11.5), oz + uz * (v + 0.5) + ux * (h - 11.5))
+        // The same from a driver's eye, 1.4 m up and 25 m short of it: a pixel is 5 cells long there and a quarter wide.
+        if (k === 0) for (let v = -6; v < 30; v++) for (let h = 0; h < 24; h++) probe(`${w} seat ${h} ${v}`, ox + v + 0.5, oz + h - 11.5, { across: 0.28, tall: 14, run: 250 })
         if (k === 0) { probe(`${w} beside`, ox + 12, oz + (size[w] ?? 23) / 2 + 1.2); probe(`${w} past`, ox + 25, oz); probe(`${w} far`, ox + 12, oz, { across: 30 }) }
       }
       x += 500
@@ -162,6 +164,8 @@ try {
       seg(x, 0, x + 60, 0, 1); seg(x, 40, x + 60, 40, 7)
       probe('line', x + 20, 0.1); probe('line thin', x + 20, 0.1, { across: 8 }); probe('rail', x + 20, 47.5, { across: 0.1 })
       probe('bare', x + 20, 100)
+      x += 200
+      seg(x, 0, x + 24, 0, style(S.stencil, 9)); for (let j = 0; j < 24; j++) probe(`unknown ${j}`, x + j, (j * 7) % 23 - 11)
 
       const code = `const SHADE_CUT: u32 = 0u;
         const ROAD_UNIT = 1.0;
@@ -181,10 +185,12 @@ try {
             looks.palette[2] = vec4f(0.617, 0.617, 0.603, 1.0);
             looks.palette[59] = vec4f(0.417, 0.417, 0.072, 1.0);
             g.fog.w = ${X}.0; g.fogTint.a = ${Z}.0; g.sea = 0.0;
-            let rd = vec3f(0.0, -1.0, 0.0);
-            g.pixel = p.w / p.z;
+            let look = vec3f(q.y, -p.z, 0.0);
+            let away = length(look);
+            let rd = look / away;
+            g.pixel = p.w / away;
             // The surface is 6 cells up, as the decks' ceilings above take it.
-            result[id.x * 2u] = marked(vec3f(0.13), vec3f(p.x, 6.0 + p.z, p.y), rd, p.z, q.x > 0.5);
+            result[id.x * 2u] = marked(vec3f(0.13), vec3f(p.x - q.y, 6.0 + p.z, p.y), rd, away, q.x > 0.5);
             result[id.x * 2u + 1u] = vec4f(markFinish.beads, markFinish.lift, markFinish.gloss, markFinish.water);
           }
         }`
@@ -242,6 +248,18 @@ try {
         must(isBare(`${w} past`) && isBare(`${w} beside`), `${w} runs outside its box`)
         must(far.lum > 0.135 && far.lum < 0.45, `${w} far off is ${far.lum}, not its share of the pixel`)
       }
+      for (let j = 0; j < 24; j++) must(isBare(`unknown ${j}`), 'a stencil of no known code draws one')
+      // From the seat a stencil keeps its ink, is never brighter than paint, and its upright strokes stay apart.
+      for (const w of Object.keys(W)) {
+        let seat = 0, above = 0
+        for (let h = 0; h < 24; h++) {
+          for (let v = -6; v < 30; v++) { const l = read(`${w} seat ${h} ${v}`).lum; seat += l - 0.13; must(l < 0.62, `${w} from the seat is brighter than paint`) }
+          for (let v = 0; v < 24; v++) above += read(`${w} 0 ${h} ${v}`).lum - 0.13
+        }
+        must(Math.abs(seat / above - 1) < 0.12, `${w} from the seat keeps ${(seat / above).toFixed(2)} of its ink`)
+      }
+      const upright = (h) => { let n = 0; for (let v = 10; v < 18; v++) n += read(`bus seat ${h} ${v}`).lum / 8; return n }
+      must(upright(9) > 2 * upright(11), `the U of BUS closes up from the seat: ${upright(9).toFixed(3)} against ${upright(11).toFixed(3)}`)
       const bus = picture('bus'), only = picture('only'), taxi = picture('taxi')
       must(ink(bus, 0, 2, 4, 20) > 0.6 && ink(bus, 22, 24, 13, 19) < 0.35 && ink(bus, 9, 14, 20, 24) < 0.6 * ink(bus, 9, 14, 0, 3), 'BUS is mirrored or upside down')
       must(ink(only, 12, 16, 0, 2) > 1.5 * ink(only, 12, 16, 22, 24) && ink(only, 18, 24, 22, 24) > ink(only, 18, 24, 0, 2), 'ONLY is mirrored or upside down')

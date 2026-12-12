@@ -191,8 +191,8 @@ fn markArrow(code: u32, side: f32, y: f32, l: f32, wx: f32, wy: f32) -> f32 {
 fn markStencil(code: u32, x: f32, y: f32, l: f32, wx: f32, wy: f32) -> f32 {
   var ink = 0.0;
   if (code == 4u) { ink = markBicycle(x, y, l, wx, wy); }
-  else if (code >= 5u) { ink = markArrow(code, x, y, l, wx, wy); }
-  else if (code != 0u) {
+  else if (code >= 5u && code <= 7u) { ink = markArrow(code, x, y, l, wx, wy); }
+  else if (code >= 1u && code <= 3u) {
     let n = select(4.0, 3.0, code == 1u);
     let gap = select(1.15, 1.8, code == 1u);
     let w = (${ROAD_WIDTHS.stencil}.0 - (n - 1.0) * gap) / n;
