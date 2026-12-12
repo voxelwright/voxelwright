@@ -22,7 +22,7 @@ impl Ground {
             for z in lo[2].div_euclid(s)..=hi[2].div_euclid(s) {
                 if let Some(indices) = self.col_edits.get(&[x, z]) {
                     for &index in indices {
-                        if self.edit_roles[index as usize] == EditRole::WalkIn { continue; }
+                        if matches!(self.edit_roles[index as usize], EditRole::WalkIn { .. }) { continue; }
                         let (a, b) = self.boxes[index as usize];
                         if (0..3).any(|i| a[i] > hi[i] || b[i] <= lo[i]) { continue; }
                         // The column index and union box only find candidates.
@@ -41,11 +41,20 @@ impl Ground {
                             Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().any(|r| touches(r, 0)),
                             Edit::Fine(rows, shift) => rows.iter().any(|r| touches(r, (*shift).min(31))),
                             Edit::Ball { centre, radius, kind: 0 } if trim => {
-                                let d2 = (0..3).fold(0i64, |sum, i| {
-                                    let d = centre[i].clamp(lo[i], hi[i]) as i64 - centre[i] as i64;
+                                let bounds = crate::scratch::BlastBounds::new(*centre, *radius, crate::scratch::lumps(centre));
+                                let nearest = [0, 1, 2].map(|i| centre[i].clamp(lo[i], hi[i]));
+                                let distance = |p: [i32; 3]| (0..3).fold(0i64, |sum, i| {
+                                    let d = i64::from(p[i]) - bounds.centre[i];
                                     sum.saturating_add(d.saturating_mul(d))
                                 });
-                                d2 <= crate::scratch::BlastBounds::new(*centre, *radius, 0).max_r2[WOOD as usize]
+                                let hits = |p: [i32; 3]| bounds.hits(p[0].into(), p[1].into(), p[2].into(), distance(p), WOOD.into());
+                                if distance(nearest) > bounds.max_r2[WOOD as usize] { continue; }
+                                if hits(nearest) { return true; }
+                                // At the ragged edge the nearest cell can survive while
+                                // its neighbour breaks. Clip the scan to the blast box.
+                                (lo[1].max(a[1])..=hi[1].min(b[1] - 1)).any(|y|
+                                    (lo[2].max(a[2])..=hi[2].min(b[2] - 1)).any(|z|
+                                        (lo[0].max(a[0])..=hi[0].min(b[0] - 1)).any(|x| hits([x, y, z]))))
                             }
                             Edit::Ball { .. } => true,
                         };
@@ -874,23 +883,82 @@ impl Ground {
         self.own_count
     }
 
-    /// The first retained solver edit that the author of an incoming edit had not yet heard.
+    /// The first retained solver edit the author had not yet heard.
     pub(super) fn edit_insert_at(&self, after: Option<usize>) -> usize {
-        after.and_then(|heard| self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard))
+        let Some(heard) = after else { return self.edits.len() };
+        if heard >= self.own_count { return self.edits.len(); }
+        self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard)
             .unwrap_or(self.edits.len())
     }
 
+    /// Preserve the original order of every unheard rubble edit. Only the
+    /// single-row display cuts yield their repaired cells, just as on the
+    /// page. Keep the original serial and conservative spatial index even
+    /// when the repair covers the entire cut. The middle insertion below
+    /// invalidates the cached sectors containing the changed spans.
+    fn clip_display_cuts(&mut self, first: usize, repair: &Edit, (lo, hi): ([i32; 3], [i32; 3])) {
+        for i in first..self.edits.len() {
+            if self.edit_roles[i] != EditRole::DisplayCut { continue; }
+            let (a, b) = self.boxes[i];
+            if (0..3).any(|k| a[k] >= hi[k] || b[k] <= lo[k]) { continue; }
+            let Edit::Boxes(cuts) = &mut self.edits[i] else { unreachable!() };
+            let mut laid = crate::scratch::Laid::within(a, b);
+            let rows: Vec<_> = cuts.iter().map(|c| Run { x0: c.x0, x1: c.x1, y: c.y0, z: c.z0, kind: 0 }).collect();
+            laid.take(&rows, false);
+            match repair {
+                Edit::Ball { centre, radius, kind: 0 } => laid.blast(*centre, *radius, crate::scratch::lumps(centre)),
+                Edit::Ball { centre, radius, .. } => laid.ball(*centre, *radius),
+                Edit::Boxes(boxes) => laid.boxes(boxes),
+                Edit::Runs(rows) | Edit::Rows(rows) | Edit::Fine(rows, _) => {
+                    let shift = match repair { Edit::Fine(_, shift) => (*shift).min(31), _ => 0 };
+                    for r in rows {
+                        if r.x0 >= r.x1 { continue; }
+                        let (y, z) = (r.y >> shift, r.z >> shift);
+                        if y < a[1] || y >= b[1] || z < a[2] || z >= b[2] { continue; }
+                        laid.boxes(&[BoxRun { x0: r.x0 >> shift, x1: ((r.x1 - 1) >> shift) + 1, y0: y, y1: y + 1, z0: z, z1: z + 1, kind: 0 }]);
+                    }
+                }
+            }
+            *cuts = laid.rows().into_iter().map(|r| BoxRun {
+                x0: r.x0, x1: r.x1, y0: r.y, y1: r.y + 1, z0: r.z, z1: r.z + 1, kind: 0,
+            }).collect();
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn push_walk_in(&mut self, edit: Edit, after: Option<usize>) {
+        self.push_grouped_walk_in(edit, after, 0);
+    }
+
+    pub(crate) fn push_grouped_walk_in(&mut self, edit: Edit, after: Option<usize>, group: u32) {
         let at = self.edit_insert_at(after);
+        let stocked = match &edit {
+            Edit::Ball { kind, .. } => display_glass(*kind),
+            Edit::Boxes(boxes) => boxes.iter().any(|b| display_glass(b.kind)),
+            Edit::Rows(rows) | Edit::Runs(rows) | Edit::Fine(rows, _) => rows.iter().any(|r| display_glass(r.kind)),
+        };
         self.push(edit, false, after);
-        self.edit_roles[at] = EditRole::WalkIn;
+        self.edit_roles[at] = EditRole::WalkIn { stocked };
+        if group != 0 {
+            self.own_edits[at] = PAGE_GROUP_BIT | group as usize;
+        }
     }
 
     /// Check the exact stroke at the impact, not the bounding box of a rotated room.
-    pub(super) fn walk_in_fitting(&self, [x, y, z]: [i32; 3]) -> bool {
+    pub(super) fn walk_in_kind(&self, [x, y, z]: [i32; 3]) -> Option<Kind> {
         let key = [x, y, z].map(|v| v.div_euclid(SIDE as i32));
-        let Some((Some((pos, kind)), _)) = self.eval_edits_at(x, y, z, key, false) else { return false };
-        matches!(material(kind), 0 | GLASS | WOOD) && self.edit_roles[self.sector_edits[&key][pos] as usize] == EditRole::WalkIn
+        let (pos, kind) = self.eval_edits_at(x, y, z, key, false)?.0?;
+        matches!(self.edit_roles[self.sector_edits[&key][pos] as usize], EditRole::WalkIn { .. }).then_some(kind)
+    }
+
+    pub(super) fn overlaps_display(&self, low: [i32; 3], size: [usize; 3]) -> bool {
+        self.edit_roles.iter().zip(&self.boxes).any(|(role, (lo, hi))| {
+            matches!(role, EditRole::WalkIn { stocked: true }) && (0..3).all(|i| lo[i] < low[i] + size[i] as i32 && hi[i] > low[i])
+        })
+    }
+
+    pub(super) fn walk_in_fitting(&self, at: [i32; 3]) -> bool {
+        self.walk_in_kind(at).is_some_and(|kind| matches!(material(kind), 0 | GLASS | WOOD))
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
@@ -933,6 +1001,7 @@ impl Ground {
         let at = if ours { self.edits.len() } else { self.edit_insert_at(after) };
         let b = reach(&e);
         let last = at == self.edits.len();
+        if !last { self.clip_display_cuts(at, &e, b); }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.
             (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),

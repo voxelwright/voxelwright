@@ -128,7 +128,8 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     bay_street_face_count: 0,
     bay_street_blade_edited: 4,
     bay_street_faces_local: 2,
-    world_edit_walk_in: 1,
+    world_display_cut_tag: 0,
+    world_edit_walk_in: 2,
     bay_road_epoch: 0,
     bay_road_field: 2,
     bay_road_field_words: 0,
@@ -147,6 +148,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     hero_reach: 2,
     world_kind: 3,
     world_solid: 3,
+    world_stops: 3,
     town_shop_front: 3,
     bay_bridge_y: 3,
     world_under: 4,
@@ -158,7 +160,8 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   // even if the page was first opened on a core with the opposite ABI.
   const optionalQueries = new Set([
     'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
-    'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in', 'world_trim_edited',
+    'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag',
   ])
   const core = Object.defineProperties(
     {},
@@ -184,6 +187,9 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
                     : (...a: number[]) => fn(...a)
+        // Keep the native arity visible across rollback. Older shell
+        // writers could not place a room before unacknowledged edits.
+        if (k === 'world_edit_walk_in') return [k, { get: () => fn }]
         return [k, optionalQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
       }),
     ),

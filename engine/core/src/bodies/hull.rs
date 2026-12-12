@@ -484,7 +484,7 @@ impl Bodies {
             }
             None => {
                 let probe = o.cell(add(from, [0.0, 8.0, 0.0]));
-                let in_solid = self.ground.solid(probe[0], probe[1], probe[2]);
+                let in_solid = self.ground.stops(probe[0], probe[1], probe[2]);
                 (if in_solid { 0.0 } else { 1.0 }, 0.0)
             }
         };

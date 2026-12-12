@@ -396,6 +396,8 @@ impl Bodies {
                     c[0] >= lo[0] && c[0] < hi[0] && c[1] >= lo[1] && c[1] < hi[1] && c[2] >= lo[2] && c[2] < hi[2]
                 })
             };
+            // Rubble heaps on leaves, not into them (`solid`, not `stops`, #1447): laid in a crown it cut the crown
+            // apart, whose pieces fell, were laid, and cut it again, and a tower felled into a tree never came to rest.
             let mut full = |put: &Map<[i32; 3], Kind>, c: [i32; 3]| {
                 put.contains_key(&c) || ground.solid(c[0], c[1], c[2]) || body_at(c).is_some()
             };
@@ -553,7 +555,7 @@ impl Bodies {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
                     let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    if body.solid(cell) && self.ground.solid(x, y, z) {
+                    if body.solid(cell) && self.ground.stops(x, y, z) {
                         buried += 1;
                     }
                 }
@@ -603,7 +605,7 @@ impl Bodies {
                     let bm = origin.world(b.pos);
                     let (bmx, bmz) = (bm[0].floor() as i32, bm[2].floor() as i32);
                     let y = blo[1] - 1;
-                    (-2..=2).any(|dz| (-2..=2).any(|dx| self.ground.solid(bmx + dx, y, bmz + dz)))
+                    (-2..=2).any(|dz| (-2..=2).any(|dx| self.ground.stops(bmx + dx, y, bmz + dz)))
                 }
             };
             if !settled_shape {
@@ -616,7 +618,7 @@ impl Bodies {
                     let blo = origin.out(a.min.map(|v| v.floor() as i32));
                     let bhi = origin.out(a.max.map(|v| v.ceil() as i32));
                     let y = blo[1] - 1;
-                    (blo[2]..bhi[2]).any(|z| (blo[0]..bhi[0]).any(|x| self.ground.solid(x, y, z)))
+                    (blo[2]..bhi[2]).any(|z| (blo[0]..bhi[0]).any(|x| self.ground.stops(x, y, z)))
                 } else {
                     false
                 }
@@ -659,7 +661,7 @@ impl Bodies {
                 for xi in 0..across {
                     let x = lo[0] + xi as i32;
                     let (cell, _) = body.cell_at(origin.middle([x, y, z]));
-                    curr_layer[row + xi] = body.solid(cell) && !ground.solid(x, y, z);
+                    curr_layer[row + xi] = body.solid(cell) && !ground.stops(x, y, z);
                 }
             }
             // Only count upper lateral wall contacts strictly above the foot zone (`y > min_floor_y + 1`) so neither
@@ -674,13 +676,13 @@ impl Bodies {
                         continue;
                     }
                     let x = lo[0] + xi as i32;
-                    if (y == lo[1] || !prev_layer[idx]) && (ground.solid(x, y - 1, z) || loose_solid(list, x, y - 1, z)) {
+                    if (y == lo[1] || !prev_layer[idx]) && (ground.stops(x, y - 1, z) || loose_solid(list, x, y - 1, z)) {
                         min_floor_y.get_or_insert(y);
                         expand(&mut held_under, x, z);
                     }
                     if upper_lean {
-                        let xm = (xi == 0 || !curr_layer[idx - 1]) && (ground.solid(x - 1, y, z) || loose_solid(list, x - 1, y, z));
-                        let xp = (xi + 1 == across || !curr_layer[idx + 1]) && (ground.solid(x + 1, y, z) || loose_solid(list, x + 1, y, z));
+                        let xm = (xi == 0 || !curr_layer[idx - 1]) && (ground.stops(x - 1, y, z) || loose_solid(list, x - 1, y, z));
+                        let xp = (xi + 1 == across || !curr_layer[idx + 1]) && (ground.stops(x + 1, y, z) || loose_solid(list, x + 1, y, z));
                         if xm {
                             wall_xm = true;
                             expand(&mut held_wx, x, z);
@@ -689,8 +691,8 @@ impl Bodies {
                             wall_xp = true;
                             expand(&mut held_wx, x, z);
                         }
-                        let zm = (zi == 0 || !curr_layer[idx - across]) && (ground.solid(x, y, z - 1) || loose_solid(list, x, y, z - 1));
-                        let zp = (zi + 1 == deep || !curr_layer[idx + across]) && (ground.solid(x, y, z + 1) || loose_solid(list, x, y, z + 1));
+                        let zm = (zi == 0 || !curr_layer[idx - across]) && (ground.stops(x, y, z - 1) || loose_solid(list, x, y, z - 1));
+                        let zp = (zi + 1 == deep || !curr_layer[idx + across]) && (ground.stops(x, y, z + 1) || loose_solid(list, x, y, z + 1));
                         if zm {
                             wall_zm = true;
                             expand(&mut held_wz, x, z);
@@ -756,7 +758,7 @@ impl Bodies {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
                     let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    if !body.solid(cell) || self.ground.solid(x, y, z) {
+                    if !body.solid(cell) || self.ground.stops(x, y, z) {
                         continue;
                     }
                     // The nearest of middles scattered one to a box of CHUNK cells.
@@ -789,7 +791,7 @@ impl Bodies {
                         continue;
                     }
                     under += 1;
-                    if (below != 0 && sits[below as usize - 1]) || (below == 0 && self.ground.solid(x, y - 1, z)) {
+                    if (below != 0 && sits[below as usize - 1]) || (below == 0 && self.ground.stops(x, y - 1, z)) {
                         on += 1;
                         low = [low[0].min(x), low[1].min(z)];
                         high = [high[0].max(x), high[1].max(z)];

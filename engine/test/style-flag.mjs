@@ -1,16 +1,30 @@
 // Unit proof for #1042 (`?style=c` switch, core `bay_style` flag, and sky/IBL/haze exposure decoupling).
 // Proves without relying on noisy cross-session frame diffs (#1016):
 //   1. `engine/page/style.ts` is the sole owner of `?style=c` and the five decoupled sky/IBL/haze controls.
-//   2. `core.wasm` exports `bay_style(on)` which toggles without panicking and produces byte-identical sector trees.
+//   2. `core.wasm` exports `bay_style(on)` which toggles without panicking and leaves generated town sectors unchanged.
 //   3. `Globals` (`GLOBALS_BYTES`, `GLOBALS_SKY_GAIN_F32`) and `ShadeExtra` (`SHADE_EXTRA_BYTES`,
 //      `SHADE_EXTRA_SKY_EXPOSURES_F32`) match WGSL struct layouts across both `march-shade.ts` and `march-trace.ts`.
-//   4. With the switch off (and under `?style=c` in #1042), every written uniform matches main's defaults bit-for-bit,
+//   4. In either style the low-level marcher has neutral gains when the caller omits the controls,
 //      custom knobs move each of the 4 channels independently, and substituting the default uniform identities
 //      reduces the generated WGSL back to main's exact expressions.
 //   node test/style-flag.mjs
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { once } from 'node:events'
+import { Worker, parentPort, workerData } from 'node:worker_threads'
+
+// The style and all its shader consumers are cached at import. Each launch needs a fresh module graph.
+if (parentPort) {
+  parentPort.postMessage(await captureMarcher(workerData))
+  process.exit(0)
+}
+
+async function launch(search) {
+  const worker = new Worker(new URL(import.meta.url), { workerData: search })
+  const [result] = await once(worker, 'message')
+  return result
+}
 
 const here = new URL('..', import.meta.url).pathname
 let passed = 0
@@ -19,16 +33,17 @@ const check = (name, fn) => { fn(); passed++; console.log(`  ok  ${name}`) }
 // ── 1. style.ts parsing, defaults, resolution, live overrides, and single-owner query check ──
 const styleMod = await import('../page/style.ts')
 
-check('readVisualStyle parses ?style=c only (default off)', () => {
-  assert.equal(styleMod.readVisualStyle(''), 'default')
-  assert.equal(styleMod.readVisualStyle('?bay=1&hour=12'), 'default')
-  assert.equal(styleMod.readVisualStyle('?style='), 'default')
-  assert.equal(styleMod.readVisualStyle('?style=a'), 'default')
-  assert.equal(styleMod.readVisualStyle('?style=C'), 'default')
+check('Style C is on unless the URL explicitly requests ?style=default', () => {
+  assert.equal(styleMod.readVisualStyle(''), 'c')
+  assert.equal(styleMod.readVisualStyle('?bay=1&hour=12'), 'c')
+  assert.equal(styleMod.readVisualStyle('?style='), 'c')
+  assert.equal(styleMod.readVisualStyle('?style=a'), 'c')
+  assert.equal(styleMod.readVisualStyle('?style=C'), 'c')
   assert.equal(styleMod.readVisualStyle('?style=c'), 'c')
   assert.equal(styleMod.readVisualStyle('?bay=1&style=c&hour=14'), 'c')
-  assert.equal(styleMod.STYLE, 'default')
-  assert.equal(styleMod.STYLE_C, false)
+  assert.equal(styleMod.readVisualStyle('?style=default'), 'default')
+  assert.equal(styleMod.STYLE, 'c')
+  assert.equal(styleMod.STYLE_C, true)
 })
 
 check('defaultSkyControls: the switch off is today\'s values; style=c takes the Style C sky (#1051)', () => {
@@ -77,8 +92,8 @@ check('fogBankDayAmount & fogBankWarmAmount: daytime/dawn bank only; zero with t
   assert.equal(styleMod.fogBankWarmAmount(c, 0.02, 0.78, 1), 1, 'dawn bank')
 })
 
-check('a Style C insert that is empty without the switch leaves no blank line in the default shader text (#1117)', () => {
-  // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the WGSL main draws, so the default
+check('a Style C insert that is empty with the switch off leaves no blank line in the legacy shader text (#1117)', () => {
+  // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the legacy WGSL, so the
   // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
   // not this check's to change.
   for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts', 'hero-mesh.ts']) {
@@ -91,7 +106,7 @@ check('a Style C insert that is empty without the switch leaves no blank line in
       // The insert's own closing brace (braces in the WGSL it carries balance), then: is it empty when off, and alone on its line?
       let depth = 0, end = src.indexOf('${STYLE_C', start) + 1
       for (; end < src.length; end++) { if (src[end] === '{') depth++; else if (src[end] === '}' && --depth === 0) break }
-      assert.ok(!(src.slice(end - 4, end + 1) === ": ''}" && src[end + 1] === '\n'), `${file}:${i + 1}: this Style C insert sits on its own line, so the default shader gets an empty line`)
+      assert.ok(!(src.slice(end - 4, end + 1) === ": ''}" && src[end + 1] === '\n'), `${file}:${i + 1}: this Style C insert sits on its own line, so the legacy shader gets an empty line`)
     }
   }
 })
@@ -212,9 +227,9 @@ check('setSkyControls / resetSkyControls mutate safely and reject non-finite or 
   assert.equal(next.atmoHazeFloor, 0.3)
   assert.equal(next.skyShGain, 1.0)
   assert.equal(next.aerialGain, 1.0)
-  assert.equal(next.reflectedSkyGain, 1.0)
+  assert.equal(next.reflectedSkyGain, styleMod.STYLE_C_SKY_CONTROLS.reflectedSkyGain)
   const restored = styleMod.resetSkyControls()
-  assert.deepEqual(restored, styleMod.DEFAULT_SKY_CONTROLS)
+  assert.deepEqual(restored, styleMod.STYLE_C_SKY_CONTROLS)
 })
 
 check('style.ts is the sole page module reading ?style from URL query params', () => {
@@ -240,18 +255,12 @@ check('style.ts is the sole page module reading ?style from URL query params', (
   assert.match(frameSceneSrc, /Math\.max\(\s*skyControls\.atmoHazeFloor\s*,/, 'frame-scene.ts must clamp atmoHaze with skyControls.atmoHazeFloor')
 })
 
-check('bay.ts forwards style=c into worker BAY query string and prepares bay_style(1)', () => {
-  const baySrc = readFileSync(join(here, 'page', 'bay.ts'), 'utf8')
-  assert.match(baySrc, /if\s*\(\s*STYLE_C\s*\)\s*parts\.push\(['"]style=c['"]\)/, 'bay.ts BAY forwards style=c to workers')
-  assert.match(baySrc, /if\s*\(\s*STYLE_C\s*\)\s*core\.bay_style\(1\)/, 'bay.ts prepare() sets core.bay_style(1) when STYLE_C is on')
-})
-
 // ── 2. Core WASM `bay_style` export and byte-identical sector output ──
 const wasmBytes = readFileSync(join(here, 'page', 'core.wasm'))
 const { instance } = await WebAssembly.instantiate(wasmBytes, {})
 const core = instance.exports
 
-check('core.wasm exports bay_style and produces byte-identical sector trees (no-op in #1042)', () => {
+check('core.wasm exports bay_style and leaves generated town sectors unchanged', () => {
   assert.equal(typeof core.bay_style, 'function', 'core.wasm must export bay_style')
   const readTree = () => {
     const words = core.make_sector(0, 0, 0, 0)
@@ -263,7 +272,7 @@ check('core.wasm exports bay_style and produces byte-identical sector trees (no-
   assert.ok(treeOff.length > 0, 'baseline sector should produce tree words')
   core.bay_style(1)
   const treeOn = readTree()
-  assert.deepEqual(treeOn, treeOff, 'bay_style(1) must not alter sector cells yet')
+  assert.deepEqual(treeOn, treeOff, 'bay_style(1) must not alter a generated town sector')
   core.bay_style(0)
 })
 
@@ -332,12 +341,16 @@ async function captureMarcher(search) {
   const shaders = []
   const writes = new Map()
   try {
-    const tag = encodeURIComponent(search)
+    const { BAY, prepare } = await import('../page/bay.ts')
+    const { getSkyControls } = await import('../page/style.ts')
+    const { HERO_SHADER } = await import('../page/hero-mesh.ts')
+    let coreStyle
+    await prepare({ bay_style(on) { coreStyle = on } })
     const {
       GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32,
       SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE,
       marcher, MIRRORS, SHADOWS,
-    } = await import(`../page/march.ts?style_flag_test=${tag}`)
+    } = await import('../page/march.ts')
     const buffer = (desc) => ({ label: desc?.label ?? '', size: desc?.size ?? 64, destroy() {}, mapAsync: async () => {}, getMappedRange: () => new ArrayBuffer(desc?.size ?? 64), unmap() {} })
     const device = {
       features: new Set(),
@@ -416,6 +429,7 @@ async function captureMarcher(search) {
     const reflShader = shaders.find((s) => s.code.includes('fn reflSkyBasePhys('))
     return {
       constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
+      workerStyle: new URLSearchParams(BAY).get('style'), coreStyle, sky: getSkyControls(), hero: HERO_SHADER,
       shadeCode: shadeShader?.code ?? '',
       reflCode: reflShader?.code ?? '',
       defaultDraw,
@@ -429,14 +443,19 @@ async function captureMarcher(search) {
   }
 }
 
-const offRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0')
-const styleCRun = await captureMarcher('?gtao=0&sun_compute=0&gi=0&style=c')
-const { HERO_SHADER } = await import('../page/hero-mesh.ts')
+const [plain, styleCRun, offRun] = await Promise.all(['', '?style=c', '?style=default'].map(launch))
 
-check('Style C night shading is absent from the default shaders: world, mesh car (#1117 round 4)', () => {
-  for (const [label, code] of [['LIGHT', offRun.constants.LIGHT], ['march-shade', offRun.shadeCode], ['hero', HERO_SHADER]]) {
-    assert.doesNotMatch(code, /nightLift|nightGlow|nightNoGiSky|nightAmb/, `${label}: a Style C night term leaked into the default shader`)
+check('launch and explicit Style C agree on the sky, workers, core and shaders, and the previous look opts out', () => {
+  for (const [run, on] of [[plain, true], [styleCRun, true], [offRun, false]]) {
+    assert.equal(run.workerStyle, on ? 'c' : 'default')
+    assert.equal(run.coreStyle, on ? 1 : 0)
+    assert.deepEqual(run.sky, on ? styleMod.STYLE_C_SKY_CONTROLS : styleMod.DEFAULT_SKY_CONTROLS)
+    for (const code of [run.constants.LIGHT, run.shadeCode, run.hero]) {
+      assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code), on, 'Style C night shading')
+    }
   }
+  assert.equal(plain.shadeCode, styleCRun.shadeCode)
+  assert.equal(plain.reflCode, styleCRun.reflCode)
 })
 
 check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants across march-shade and march-trace', () => {
@@ -461,7 +480,7 @@ check('Globals & ShadeExtra WGSL struct layouts match TS byte/offset constants a
   assert.deepEqual(shadeExtraRefl.offsets, shadeExtraShade.offsets, 'march-trace and march-shade ShadeExtra layouts must agree field-for-field')
 })
 
-check('switch-off and ?style=c default uniform writes match main defaults bit-for-bit', () => {
+check('omitted sky controls write neutral uniforms in both styles', () => {
   const { GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32 } = offRun.constants
   for (const [label, run] of [['default', offRun], ['style=c', styleCRun]]) {
     const { globalsF32, shadeExtraF32 } = run.defaultDraw
@@ -508,8 +527,6 @@ check('decoupled custom knobs move all 4 uniform channels independently', () => 
 
 check('generated WGSL wires each decoupled channel and reduces to main exact expressions at defaults', () => {
   const { shadeCode, reflCode, constants } = offRun
-  assert.equal(styleCRun.shadeCode, shadeCode, '?style=c shade WGSL is byte-identical to default')
-  assert.equal(styleCRun.reflCode, reflCode, '?style=c refl WGSL is byte-identical to default')
 
   // Verify each site reads its own decoupled lane.
   assert.match(constants.AIR, /fn skyBase\(rd: vec3f\) -> vec3f \{ return skyBaseRaw\(rd\) \* g\.skyGain\.x; \}/)

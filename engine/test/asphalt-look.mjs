@@ -5,7 +5,7 @@
 // (#1082) is checked the same way: the two builds differ by one constant, the WGSL is run against its CPU mirror, and
 // the step cleans the bake's per-cell speckle, settles the road inside worn asphalt's albedo, keeps paint, stays
 // monotone and darkens a soaked road. Style C's wet-night mirror (#1082 part 2, asphaltWetWgsl) is checked likewise: one
-// constant apart from the default build, an identity there, by day, dry and off asphalt; its scalar helpers run as
+// constant apart from the previous look, an identity there, by day, dry and off asphalt; its scalar helpers run as
 // JavaScript against their CPU mirrors; a reflection no brighter than the sky is dimmed and a light is not; and every
 // place the wet roughness is worked out (march-shade's mirror, march-trace's classifier and tracer) goes through it.
 // test/wgsl-dawn-check.mjs compiles the page's build in Chrome's WebGPU.
@@ -16,6 +16,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ASPHALT, ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL, asphaltCrackFade, asphaltCrackMask, asphaltLookWgsl, asphaltLum, asphaltStyleScale, asphaltWetGain, asphaltWetNight, asphaltWetWgsl } from '../page/asphalt-look.ts'
 import { palette } from '../page/palette.ts'
+import { readVisualStyle } from '../page/style.ts'
 
 // WGSL's keywords and reserved words (W3C WGSL, sections 15.1 and 15.2) and the few the skill says to avoid besides.
 const RESERVED = new Set(`alias break case const const_assert continue continuing default diagnostic discard else enable
@@ -188,8 +189,8 @@ test('march-shade does not micro-bevel asphalt carriageway terraces (prevents br
   assert.doesNotMatch(m[1], /\bstuff\s*==\s*6u\b/, `asphalt road (stuff == 6u) must not be micro-beveled: ${m[0]}`)
 })
 
-test('Style C is one constant: the default build is the same WGSL with the branch switched off', () => {
-  assert.equal(ASPHALT_LOOK_WGSL, asphaltLookWgsl(false), 'Node has no ?style=c, so the page constant is the default build')
+test('Style C is one constant: the launch shader has the branch switched on', () => {
+  assert.equal(ASPHALT_LOOK_WGSL, asphaltLookWgsl(true))
   assert.match(plainCode, /const asphStyleC: bool = false;/)
   assert.match(code, /const asphStyleC: bool = true;/)
   const a = plainCode.split('\n'), b = code.split('\n')
@@ -341,8 +342,8 @@ function wgslWet(name, styleC) {
   return new Function(...params, lib + body)
 }
 
-test('Style C wet night is one constant: the default build differs only by the switch, and the page builds the default in Node', () => {
-  assert.equal(ASPHALT_WET_WGSL, asphaltWetWgsl(false))
+test('Style C wet night is one constant: the launch shader differs from the previous look only by the switch', () => {
+  assert.equal(ASPHALT_WET_WGSL, asphaltWetWgsl(true))
   const a = wetPlain.split('\n'), b = wetCode.split('\n')
   const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y)
   assert.deepEqual(diff, [['const asphWetStyleC: bool = false;', 'const asphWetStyleC: bool = true;']], 'only the switch differs')
@@ -355,7 +356,7 @@ test('Style C wet night: the WGSL runs as its CPU mirror, and is off with the st
   const on = wgslWet('asphWetNight', true), off = wgslWet('asphWetNight', false)
   for (const stuff of [2, 6, 7]) for (const wet of [0, 0.3, 1]) for (const day of [0, 0.1, 0.25, 0.5, 1]) {
     assert.ok(Math.abs(on(stuff, wet, day) - asphaltWetNight(true, stuff, wet, day)) < 1e-9, `stuff ${stuff} wet ${wet} day ${day}`)
-    assert.equal(off(stuff, wet, day), 0, 'default build: always 0')
+    assert.equal(off(stuff, wet, day), 0, 'style off: always 0')
     assert.equal(asphaltWetNight(false, stuff, wet, day), 0)
   }
   assert.equal(asphaltWetNight(true, 6, 0, 0), 0, 'dry road (clear night): nothing changes')
@@ -388,11 +389,24 @@ test('Style C wet night: the mirror shows the lights, not the milky sky (C-01, N
   // Brightness order is kept: a brighter reflection never comes out darker.
   let last = -1
   for (let r = 0; r <= 8; r += 0.01) { const out = r * asphaltWetGain(r); assert.ok(out >= last - 1e-12, `monotone at ${r.toFixed(2)}`); last = out }
-  // The mirror is sharper and stronger than the default wet road's (0.24 roughness and 0.24 mirror between puddles).
+  // The mirror is sharper and stronger than the previous wet road's (0.24 roughness and 0.24 mirror between puddles).
   assert.ok(ASPHALT.styleWetRough < 0.14, 'sharp enough to trace unblurred (rough < 0.14)')
   assert.ok(ASPHALT.styleWetMirror > 0.24 && ASPHALT.styleWetMirror <= 0.6, 'between puddles: stronger, still not a puddle')
   // Clear night is a dry road: weather 0 means localWet 0, so the draft's clear-night road floor cannot move.
   assert.ok(ASPHALT.styleWetNightTo <= 0.5, 'by day the default wet road is kept')
+})
+
+test('the guide gives the wet-night shader values for each launch option', () => {
+  const guide = readFileSync(new URL('../../guide/engine-page.md', import.meta.url), 'utf8')
+  for (const [label, search] of [['Normal launch', ''], ['`?style=default`', '?style=default']]) {
+    const on = readVisualStyle(search) === 'c'
+    const weight = wgslWet('asphWetNight', on)(6, 1, 0) // fully wet asphalt at night
+    const rough = wgslWet('asphWetRough', on)(0.24, weight)
+    const mirror = 0.24 + wgslWet('asphWetMirrorLift', on)(1, 0, weight)
+    const row = guide.split('\n').find(line => line.trimStart().startsWith(`| ${label} |`))
+    assert.ok(row, `missing wet-road values for ${label}`)
+    assert.deepEqual(row.split('|').slice(2, 4).map(Number), [rough, mirror], label)
+  }
 })
 
 test('every place the wet mirror roughness is worked out goes through asphWetRough (one GGX lobe, one denoiser)', () => {

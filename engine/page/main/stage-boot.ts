@@ -213,6 +213,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const hasDirt = alive.chunks().length > 0 || deps.getBodies() > 0 || deps.getBurning() > 0 || moving.size > 0 || world.done().length > 0
         if (!hasDirt) return
         for (const t of [...alive.things]) alive.vanish(t)
+        // A spawn can still be waiting for its first solver ID. Forget
+        // that request before the bridge stops accepting old replies.
+        if (!far) alive.forget()
         for (const piece of moving.values()) piece.destroy()
         for (const l of deps.getLying()) l.piece.destroy()
         moving.clear()
@@ -233,7 +236,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.setBurning(0)
         deps.setRunning(false)
         deps.setFlames(new Float32Array(0))
-        deps.getMoverWorker()?.postMessage({ forget: true })
+        if (!far) mover.postMessage({ forget: true })
         for (const e of world.swap([])) spoiled.push({ box: e.box })
         core.world_forget()
         const podiumNow = deps.getPodiumActive()

@@ -12,6 +12,8 @@ use super::*;
 /// Seconds for which what a living thing was last told holds: whoever drives says so again and again, and a page
 /// that has gone leaves no car at full speed.
 pub const HOLD: f32 = 1.0;
+/// How much what gives way slows a walk for each unit it holds (`Live::brush`): wholly in leaves, half the pace.
+const WADE: f32 = 0.5;
 /// How far a foot is pressed in when the thing stands still, as a share of its reach.
 const SAG: f32 = 0.4;
 /// How quickly a foot's spring stops bouncing: 1 is at once without overshoot.
@@ -336,6 +338,9 @@ pub struct Live {
     boost_cd: f32,
     air_time: f32,
     overturned: f32,
+    /// How hard what gives way held it in the last step (kinds.rs `gives_way`, summed over its points in it and shared
+    /// over all of them, a second): set by `Bodies::step`. Legs wade through it at a pace that much slower (#1447).
+    pub brush: f32,
     /// Surface-aware grip & archetype: optional per-vehicle rain wetness override (0..1; combined with core
     /// `Bodies::rain_intensity` via max), optional explicit surface grip override (<= 0 uses live per-wheel `Ground`),
     /// mean dry base grip across grounded wheels, and wheelbase (cells) derived from feet.
@@ -387,7 +392,7 @@ impl Live {
             last_max_ellipse: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, road_pulse: 0, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
-            wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
+            wetness: 0.0, brush: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
             detached_panels: 0, carved_panels: 0, panel_health: [1.0; 6],
             detached_panel_cells: std::array::from_fn(|_| Vec::new()),
@@ -791,7 +796,7 @@ fn ray_hit(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<(
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
         let cell = o.cell(q);
-        if ground.solid(cell[0], cell[1], cell[2]) {
+        if ground.stops(cell[0], cell[1], cell[2]) {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
                 let top = (p[1] - (cell[1] + 1) as f32) / -way[1];
@@ -868,7 +873,9 @@ impl Live {
             let (ahead, right) = ([self.heading.cos(), 0.0, self.heading.sin()], [-self.heading.sin(), 0.0, self.heading.cos()]);
             let want = add(scale(ahead, go), scale(right, side));
             let long = dot(want, want).sqrt().max(1.0);
-            scale(want, self.top / long)
+            // Waded through a bush at half the pace with the whole body in it (a `brush` of 2, leaves'), a third
+            // slower knee deep.
+            scale(want, self.top / long / (1.0 + self.brush * WADE))
         };
         let mass = 1.0 / b.inv_mass;
         let up = [0.0, 1.0, 0.0];
@@ -2407,7 +2414,7 @@ impl Bodies {
         for k in 0..=steps {
             let s = (k as f32 * 0.25).min(dist);
             let cell = o.cell(add(start, scale(dir, s)));
-            if ground.solid(cell[0], cell[1], cell[2]) {
+            if ground.stops(cell[0], cell[1], cell[2]) {
                 if k == 0 {
                     return Some(0.0);
                 }
@@ -2415,7 +2422,7 @@ impl Bodies {
                 for _ in 0..5 {
                     let mid = 0.5 * (lo + hi);
                     let mc = o.cell(add(start, scale(dir, mid)));
-                    if ground.solid(mc[0], mc[1], mc[2]) {
+                    if ground.stops(mc[0], mc[1], mc[2]) {
                         hi = mid;
                     } else {
                         lo = mid;
@@ -2526,7 +2533,7 @@ impl Bodies {
                             // Ignore a bottom bumper point merely resting in <= 0.15-cell flat road contact slop.
                             if t_hit == 0.0 && a != 1 && out_w[1].abs() < 0.5 {
                                 let c = origin.cell(w_old);
-                                if !self.ground.solid(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
+                                if !self.ground.stops(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
                                     continue;
                                 }
                             }
@@ -2544,7 +2551,7 @@ impl Bodies {
                     for p in trailing {
                         let w = add(pos, turn(rot, p));
                         let c = origin.cell(w);
-                        if self.ground.solid(c[0], c[1], c[2]) {
+                        if self.ground.stops(c[0], c[1], c[2]) {
                             continue;
                         }
                         if let Some(d_back) = Self::first_solid_along(&mut self.ground, origin, w, back_w, avail + 0.05) {
@@ -2567,7 +2574,7 @@ impl Bodies {
                         for p in pts {
                             let w = add(pos_now, turn(rot, p));
                             let c = origin.cell(w);
-                            if self.ground.solid(c[0], c[1], c[2]) {
+                            if self.ground.stops(c[0], c[1], c[2]) {
                                 continue;
                             }
                             if let Some(d_up) = Self::first_solid_along(&mut self.ground, origin, w, [0.0, 1.0, 0.0], up_avail + 0.05) {
@@ -3307,7 +3314,7 @@ impl Bodies {
     /// it, for the touch has been eased out by now, and not far, for a thin wall is soon passed.
     pub(super) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
         let o = self.origin;
-        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.solid(c[0], c[1], c[2]))
+        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.stops(c[0], c[1], c[2]))
     }
 
     /// Marks the meetings of this step that a thing was in as ones that broke something.

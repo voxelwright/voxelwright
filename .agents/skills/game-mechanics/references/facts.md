@@ -147,6 +147,7 @@ Each is the page's alone unless the Authority section says otherwise. Paths are 
 
 | Pair | Where they meet | Status | Check | Decides |
 |---|---|---|---|---|
+| Body × leaves | `gives_way` in `kinds.rs`; `Ground::stops`, the step's drag and tearing | handled by property: no touch, drag by share inside, a fast car tears through | `bodies/tests/foliage.rs` | world (core) |
 | Fire × wood, leaves, grass, roofing | `burns` in `kinds.rs`; `fire.rs` | handled by property | `fire.rs` tests (`a_tree_set_alight_burns_away_and_the_fire_goes_out`) | world (core) |
 | Fire × water and rain | `fire.rs` | handled | `water_extinguishes_static_and_dynamic_fire_emitting_steam_puffs` | world |
 | Fire × support | a burnt cell is an edit; `support.rs` lets go | handled | none found by name in `fire.rs` tests; `dynamic_burning_wood_beam_spreads_chars_and_ignites_static_wall` covers spread to bodies | world |

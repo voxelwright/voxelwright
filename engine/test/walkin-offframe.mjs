@@ -174,6 +174,44 @@ const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
   manager.reset()
 }
 
+// A permanent fill can supersede every row before we return. The empty
+// recovery has no live sequence, but must finish once and allow furniture.
+{
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz) }
+  let live = true, attempts = 0
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: () => live,
+    lay(_edit, original) { attempts++; return original === undefined ? 1 : null } })
+  for (let f = 0; f < 75; f++) manager.frame(1 / 60, { ...at, onFoot: false, driving: true }, [store])
+  live = false
+  for (let f = 0; f < 90; f++) manager.frame(1 / 60, { ...at, onFoot: true, driving: false }, [store])
+  check(attempts === 2 && manager.isWalkInReady(store.id), 'a fully superseded room completes one empty recovery and stages furniture')
+  manager.reset()
+  piecesAdded = 0
+}
+
+// A covering row can have a shorter lifetime than a permanent ball.
+{
+  const store = shops[1], at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz), onFoot: false, driving: true }
+  const live = new Set([1, 2, 3])
+  let attempts = 0
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: seq => live.has(seq),
+    lay(_edit, original, covers) {
+      attempts++
+      if (original === undefined) return 1
+      if (live.has(2)) { covers?.push(2); return null }
+      return 3
+    } })
+  const drive = () => { for (let f = 0; f < 75; f++) manager.frame(1 / 60, at, [store]) }
+  drive()
+  live.delete(1)
+  drive()
+  check(attempts === 2, 'a live cover prevents redundant recovery')
+  live.delete(2)
+  drive()
+  check(attempts === 3, 'retiring the last covering row must retry room recovery once')
+  manager.reset()
+}
+
 // 1. A car driving past both shops at 15 m/s, from a standing start beside the first: no room is made.
 {
   const from = out(shops[0], 4)

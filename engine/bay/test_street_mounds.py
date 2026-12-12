@@ -43,6 +43,7 @@ class SyntheticSquare:
         self.g2 = np.repeat(np.repeat(self.ground[:-1, :-1], 2, 0), 2, 1)
         self.top = np.full((tw, tw), -32768, dtype=np.int16)
         self.cls = np.full((tw, tw), 6, dtype=np.uint8)  # YARD default
+        self.tint = np.zeros_like(self.cls)
         self.rows = []
         self.verts = []
         self.trunks = []
@@ -69,6 +70,182 @@ def make_archive(tw=200, *, trees=(), leafy=False):
         z.writestr("trees.geojson", json.dumps({"type": "FeatureCollection", "features": list(trees)}))
     buf.seek(0)
     return zipfile.ZipFile(buf)
+
+
+class PlantTests(unittest.TestCase):
+    def test_presets_on_blank_ground(self):
+        for form, (bits, height, radius, stem) in street_detail.PLANTS.items():
+            with self.subTest(form=form):
+                sq = SyntheticSquare()
+                self.assertTrue(street_detail.plant(sq, 520502, 670502, form))
+                self.assertEqual(sq.top[100, 100], 200 + round(10 * height))
+                self.assertGreater(np.count_nonzero(sq.cls & 8), 6)
+                self.assertEqual(len(sq.trunks), int(bool(stem)))
+                if stem:
+                    self.assertEqual(sq.trunks[0][3], bits | street_detail.TRUNK_SPECIES_KNOWN
+                                     | street_detail.TRUNK_PLANTED | (round(radius * 10) << 8) | stem)
+
+    def test_blocked_or_invalid_root_leaves_tile_untouched(self):
+        sq = SyntheticSquare()
+        for surface in (0, 5, 1 | street_detail.STEPS, 6 | 16):
+            sq.cls[100, 100] = surface
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, "plane"))
+        with self.assertRaises(ValueError):
+            street_detail.plant(sq, 520502, 670502, "shrub", height_m=4)
+        self.assertFalse(sq.trunks)
+        self.assertFalse((sq.cls & 8).any())
+
+    def test_palms_require_a_nearby_supporting_surface_before_writing(self):
+        for form in ("fan", "feather"):
+            sq = SyntheticSquare()
+            sq.cls.fill(7)  # ROCK
+            sq.cls[100, 104] = 6  # outside the loader's three-sample search
+            before = sq.cls.copy()
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, form))
+            np.testing.assert_array_equal(sq.cls, before)
+            self.assertTrue((sq.top == -32768).all() and not sq.tint.any() and not sq.trunks)
+            sq.cls[100, 103] = 6
+            # At the very edge of a narrow 30 m crown the only yard
+            # sample is more than 4.5 m below the peak.
+            self.assertFalse(street_detail.plant(sq, 520502, 670502, form, height_m=30, radius_m=1.5))
+            self.assertFalse(sq.trunks or (sq.cls & 8).any())
+            self.assertTrue(street_detail.plant(sq, 520502, 670502, form))
+            self.assertEqual(len(sq.trunks), 1)
+
+    def test_crown_marks_only_written_samples_and_allows_overlapping_roots(self):
+        sq = SyntheticSquare()
+        sq.cls[100, 102] = 2 | 8
+        sq.top[100, 102] = 400  # taller survey return inside the planting radius
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "plane"))
+        self.assertEqual(sq.cls[100, 102], 2 | 8)
+        self.assertEqual(sq.cls[100, 100], 6 | 8 | 16)
+        self.assertTrue(street_detail.plant(sq, 520507, 670502, "cypress"))
+
+    def test_grid_offsets_do_not_wrap_the_root_to_the_opposite_edge(self):
+        sq = SyntheticSquare()
+        sq.h[6] += 10
+        self.assertFalse(street_detail.plant(sq, 520001, 670502))
+        self.assertFalse(sq.trunks)
+
+    def test_shrub_must_have_a_connected_bed_before_any_write(self):
+        sq = SyntheticSquare()
+        sq.cls.fill(1)
+        blocked = np.ones_like(sq.cls, dtype=bool)
+        blocked[100, 98:103] = False
+        # Two extra diagonal samples make seven in total but only five connected.
+        blocked[98, 100] = blocked[102, 100] = False
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+        self.assertTrue((sq.top == -32768).all() and (sq.cls == 1).all() and not sq.tint.any())
+        blocked[99, 100] = False
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+        self.assertEqual(np.count_nonzero(sq.cls & 8), 7)
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "shrub", radius_m=1, buildings=blocked))
+
+    def test_shrub_checks_each_grass_or_pavement_patch_across_a_yard(self):
+        for root in (6, 2):
+            for fringe, height, accepted in ((2, 2.7, False), (1, 1.2, False),
+                                             (2, 1.7, True), (6, 2.7, True)):
+                with self.subTest(root=root, fringe=fringe, height=height):
+                    sq = SyntheticSquare()
+                    sq.cls[99:102, 99:102] = root
+                    # A yard strip separates the centre from five more samples.
+                    sq.cls[98:103, 103] = fringe
+                    before = sq.cls.copy()
+                    self.assertEqual(street_detail.plant(sq, 520502, 670502, "shrub",
+                                                         height_m=height, radius_m=2), accepted)
+                    if accepted:
+                        self.assertTrue((sq.cls[98:103, 103] & 8).all())
+                    else:
+                        np.testing.assert_array_equal(sq.cls, before)
+                        self.assertTrue((sq.top == -32768).all() and not sq.tint.any())
+
+    def test_tall_plane_requires_a_supported_crown_before_writing(self):
+        sq = SyntheticSquare()
+        sq.cls.fill(1)
+        blocked = np.ones_like(sq.cls, dtype=bool)
+        blocked[100, 97:104] = False
+        self.assertFalse(street_detail.plant(sq, 520502, 670502, "plane", radius_m=1.5, buildings=blocked))
+        self.assertTrue((sq.top == -32768).all() and (sq.cls == 1).all() and not sq.trunks)
+        blocked[99:102, 99:102] = False
+        self.assertTrue(street_detail.plant(sq, 520502, 670502, "plane", radius_m=1.5, buildings=blocked))
+
+    def test_minimum_shrub_follows_the_interpolated_grade(self):
+        sq = SyntheticSquare()
+        sq.ground[:] = 150 + np.arange(101)
+        sq.sync_g2()
+        self.assertTrue(street_detail.plant(sq, 520507, 670502, "shrub", height_m=0.5))
+        self.assertEqual(list(sq.top[100, 100:103]), [205, 206, 206])
+
+    def test_padding_cannot_own_a_plant(self):
+        sq = SyntheticSquare()
+        sq.h[1:4] = [520100, 670100, 800]
+        for form in ("shrub", "plane"):
+            self.assertFalse(street_detail.plant(sq, 520099, 670502, form))
+            self.assertFalse(street_detail.plant(sq, 520900, 670502, form))
+        self.assertFalse(sq.trunks or (sq.cls & 8).any())
+
+    def test_neighbour_padding_does_not_erase_the_owned_crown_or_shrub(self):
+        import struct
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import earth
+        import tiles
+
+        def square(path, x, grade=200):
+            data = bytearray(earth.pack(x, 0, 1000, 10, np.full((101, 101), grade), 5, x, 0,
+                                        np.full((200, 200), -32768), np.full((200, 200), 2),
+                                        np.zeros((200, 200))))
+            struct.pack_into("<3i", data, 4, x + 100, 100, 800)
+            path.write_bytes(data)
+            return street_detail.Square(path)
+
+        with TemporaryDirectory() as folder, patch.object(tiles, "PACKS", folder):
+            owner, neighbour = Path(folder) / "a.bay", Path(folder) / "b.bay"
+            sq = square(owner, 0)
+            other = square(neighbour, 800, grade=212)
+            for bed, x in [(sq, 897), (other, 902)]:
+                self.assertTrue(street_detail.plant(bed, x, 702, "shrub", height_m=0.5))
+            other.write(neighbour)
+            self.assertTrue(street_detail.plant(sq, 852, 402, "plane"))
+            self.assertTrue(street_detail.plant(sq, 852, 602, "shrub"))
+            sq.write(owner)
+            # Supply empty fallback terrain outside the two surveyed squares.
+            fill = (200, -32768, 2, 0, None, [], [], [], None)
+            with patch.object(earth, "parts", return_value=fill):
+                tiles.cut([owner, neighbour], wanted={(0, 0, 0)})
+            out = tiles.read(Path(folder) / "tiles/0/0_0.bay")
+            self.assertEqual(out["trunks"], [tuple(sq.trunks[0])])
+            # Both shrubs share the ground corner at x=900. Each must
+            # still rise five cells above its own interpolated final grade.
+            for x in (897, 902):
+                k = (702 - out["tz0"]) // 5, (x - out["tx0"]) // 5
+                i, u = divmod(x, 10)
+                a, b = map(int, out["ground"][70, i:i+2])
+                self.assertEqual(out["top"][k], (a*(10-u) + b*u + 5)//10 + 5)
+            for z, height in [(402, 290), (602, 213)]:
+                k = (z - out["tz0"]) // 5, (852 - out["tx0"]) // 5
+                self.assertEqual(out["top"][k], height)
+                self.assertTrue(out["class"][k] & 8)
+                self.assertTrue((out["ground"][z//10:z//10+2, 85:87] == 200).all())
+
+    def test_inventory_matching_keeps_planted_and_measured_trunks_distinct(self):
+        sq = SyntheticSquare()
+        sq.trunks = [[520502, 670502, 290, 2 | (25 << 8)], [520532, 670502, 290, 2 | (10 << 8)]]
+        self.assertTrue(street_detail.plant(sq, 520502, 670482, "plane", radius_m=1))
+        planted = sq.trunks[-1].copy()
+        with make_archive() as src:
+            street_detail.trees(sq, src, {"osmTrees": [[99, 520502, 670502, "broadleaf"]]}, Counter())
+        for tr in sq.trunks[:2]:
+            self.assertTrue(tr[3] & street_detail.TRUNK_SPECIES_KNOWN)
+            self.assertFalse(tr[3] & street_detail.TRUNK_PLANTED)
+        self.assertTrue(planted[3] & street_detail.TRUNK_PLANTED)
+        self.assertEqual(sq.trunks[-1], planted)
+
+    def test_species_names_use_the_same_presets(self):
+        for name, form in [("Ficus microcarpa", "ficus"), ("Eucalyptus globulus", "gum"),
+                           ("Hesperocyparis macrocarpa", "cypress"), ("Acer palmatum", "broadleaf")]:
+            self.assertEqual(street_detail.tree_form(name), form)
 
 
 class StreetMoundsRepairTests(unittest.TestCase):

@@ -69,7 +69,7 @@ def reference(inputs, out, label, square, id_, yaw, external=None):
             p = next(
                 p
                 for p in json.loads(archive.read("photos/cameras.json"))
-                if p["id"] == id_
+                if str(p["id"]) == id_
             )
             photo = archive.read("photos/" + id_ + ".jpg")
         x, z = cells(*p["computed_geometry"]["coordinates"])

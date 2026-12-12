@@ -13,7 +13,7 @@ import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
 import { writeCoreEdits, writeWorldEdit } from '../page/wasm.ts'
 import { decodeWorldSnapshot, encodeWorldSnapshot } from '../page/realms.ts'
-import { boxes } from '../page/edits.ts'
+import { boxes, moverEdit } from '../page/edits.ts'
 import { arg, here } from './kit.mjs'
 
 const styleC = process.argv.includes('--style-c')
@@ -61,7 +61,7 @@ function crossThreshold(core, fit, store) {
 function loadNeighborhood(key, style = false) {
   const core = new WebAssembly.Instance(module, {}).exports
   core.bay_begin()
-  if (style) core.bay_style(1)
+  core.bay_style(style ? 1 : 0)
   const loadBytes = (method, bytes) => {
     const ptr = core.bay_room(bytes.length)
     new Uint8Array(core.memory.buffer, ptr, bytes.length).set(bytes)
@@ -291,7 +291,8 @@ if (styleC) {
   assert.ok(open.every(q => q[1] - Math.abs(q[9]) >= room.floorYCells + 24), 'the open door and display glass remain visible')
   assert.deepEqual(open, before, 'building the room changed its overhead trim')
   const replacement = loadNeighborhood('208_265', true).core
-  writeWorldEdit(replacement, edit)
+  const restored = moverEdit(edit, 0)
+  writeCoreEdits(replacement, restored.edit, restored.after, undefined, restored.walkInShell)
   assert.deepEqual(nearby([room], replacement), open, 'replaying the room in a new core lost its trim')
   // Use a separate replay for the impact. The first cut through the glass
   // used to drop a whole upper storey, blocking the real doorway (#1443).
@@ -304,8 +305,16 @@ if (styleC) {
   assert.ok((stock(1.85) >> 8) >= 16 && (stock(1.85) & 15) === 11, 'coloured glass behind the window')
   for (const depth of [0.05, 0.45]) {
     const at = walkInLocalToWorld(room, room.doorLocalX + 1.85, 1.65, depth)
-    replacement.bodies_blast(...at.map(Math.floor), 1, -1, 0)
-    for (let tick = 0; tick < 90; tick++) replacement.bodies_advance(1 / 60)
+    let neck = false
+    const inspect = n => {
+      if (!n) return
+      for (const cut of read(new Uint32Array(replacement.memory.buffer, replacement.bodies_words(), n)).edits) {
+        if (cut.displayCut && cut.box[1] >= room.floorYCells + 18 && cut.box[4] > room.floorYCells + 20) neck = true
+      }
+    }
+    inspect(replacement.bodies_blast(...at.map(Math.floor), 1, -1, 0))
+    for (let tick = 0; tick < 90; tick++) inspect(replacement.bodies_advance(1 / 60))
+    assert.equal(neck, depth > 0.1, 'only the bottle hit leaves a permanent cut at the neck')
     assert.equal(stock(2.35), neighbour, 'adjacent stock changed')
     assert.equal(stock(1.85) === 0, depth > 0.1, 'only a direct hit breaks the bottle')
     assert.deepEqual(nearby([room], replacement), open, 'window hit stripped the canopy')
@@ -317,7 +326,7 @@ if (styleC) {
     [1.95, 0.85, 0.45, 11], [1.85, 2.15, 0.05, 11], [1.85, 2.25, 0.05, 11],
   ]) {
     const trial = loadNeighborhood('208_265', true).core
-    writeWorldEdit(trial, edit)
+    writeCoreEdits(trial, restored.edit, restored.after, undefined, restored.walkInShell)
     const at = walkInLocalToWorld(room, room.doorLocalX + across, height, depth).map(Math.floor)
     assert.equal(trial.world_kind(...at) & 15, material, 'unexpected material at ' + height + ' m')
     const inspect = n => {

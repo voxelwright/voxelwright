@@ -993,7 +993,11 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       if (localHeat > .20) {
         this.burst(at, .7, Math.min(10, Math.max(1, Math.round(amount*.3))), panelCrumbColour(colour,localHeat),
           .14, .75, .32, 'splinter')
-      } else if (material === 10 || material === 13) {
+      } else if (material === 13) {
+        // Leaves (#1447): small, thrown gently and long in the air, whether a blast tore them off or something pushed
+        // through the bush (`DUST` from the solver as it goes, a few at a time).
+        this.burst(at, 1.2, Math.min(24, Math.max(3, amount)), colour, 0.16, 3.2, 0.2, 'splinter')
+      } else if (material === 10) {
         this.burst(at, 1.3, Math.min(28, amount), colour, 0.24, 2.5, 0.38, 'splinter')
       } else if (material === 12 || material === 14) {
         // Metallic sheet-metal / automotive trim chips: fine dark/metallic shrapnel flakes instead of giant 8 cm square confetti!

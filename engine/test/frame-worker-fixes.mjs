@@ -245,6 +245,378 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
   }
 })
 
+await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {
+  const reset = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/?style=c&shopWindows=1&bay=10,11')
+    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.fetch = async () => new Response('', { status: 404 })
+    globalThis.engine = {}
+    globalThis.requestAnimationFrame = queueMicrotask
+    const { bootWorkbenchAndStudio } = await import('./page/main/stage-boot.ts')
+    const { createMoverBridge } = await import('./page/main/physics-bridge.ts')
+    const { instance: { exports: core } } = await WebAssembly.instantiate(readFileSync('./page/core.wasm'), {})
+    const noop = () => {}
+    const world = { done: () => [{}], swap: () => [], update: noop, setPodium: noop, editCount: 3 }
+    const deps = {
+      query: location.searchParams, stageWorkbench: true, core, getInner: () => core, world,
+      getPodiumActive: () => false, moverBudget: { tier: 2 }, shots: () => ({}),
+      report: { notes: [] }, rehireDelay: () => 0, isLost: () => true, getBodies: () => 0, setBodies: noop,
+      createToldScratch: () => ({}), getResetInProgress: () => false, setTicking: noop, setTickSentAt: noop,
+    }
+    const bridge = await createMoverBridge(deps)
+    const age = bridge.moverAge
+    bridge.waiting = 1
+    world.pendingDisplayHits.set({}, 1)
+    world.pendingDisplayHits.set({}, 2)
+    // Lose the full reply. The receipt settles one chip. Clear the
+    // stage while the other is still pending and there is no worker.
+    const worker = bridge.moverWorker
+    worker.onmessage({ data: { age, displayThrough: 2, displayCuts: [], outcome: { displayProgress: [[2, -1]] } } })
+    worker.onerror({ preventDefault: noop, message: 'lost reply' })
+    const retained = [...world.pendingDisplayHits.values()]
+    const spawns = [], cleaves = []
+    bridge.ragdollMade.push(id => spawns.push(id))
+    bridge.cleftWaiters.push(() => cleaves.push('old'))
+    const { living } = await import('./page/living.ts')
+    globalThis.matchMedia = () => ({ matches: false, addEventListener: noop })
+    globalThis.window = globalThis
+    globalThis.addEventListener = noop
+    const el = () => ({
+      firstChild: { data: '' }, append: noop, replaceChildren: noop, dataset: {}, style: { setProperty: noop },
+      classList: { add: noop, toggle: noop, remove: noop }, setAttribute: noop, addEventListener: noop,
+      querySelector: el, querySelectorAll: () => Array.from({ length: 12 }, el),
+    })
+    globalThis.document = { getElementById: el, documentElement: el(), addEventListener: noop, createElement: el, head: el(), body: el() }
+    const alive = living({
+      send: noop, piece: () => null, body: () => null, hud: { panel: el, cue: el }, kind: () => 0, ground: () => 0,
+      input: { push: () => noop, hold: noop, use: noop, always: noop },
+    })
+    const vehicle = alive.spawn({ name: 'van', cells: new Uint16Array(1), low: [0,0,0], size: [1,1,1], motor: { feet: [] } })
+    const stage = Promise.withResolvers()
+    bootWorkbenchAndStudio({
+      ...deps, mover: bridge.mover, far: bridge.far, getMoverWorker: () => bridge.moverWorker,
+      podiumHost: {
+        workbench: () => ({ createAssetWorkbench(host) { stage.resolve(host); return { registerAdapter: noop } } }),
+        vehicle: () => ({ createVehicleWorkbenchAdapter: noop }), attachCamera: noop,
+      },
+      firstPicture: new Promise(noop), march: {}, pose: { x: 0, y: 0, z: 0 },
+      alive, moving: new Map(), getLying: () => [],
+      getBodies: () => 0, getBurning: () => 0, clearLying: noop, clearPutting: noop, asked: [], shocks: [], cuts: [],
+      shotFolkSeeds: new Set(), roadTracks: new Set(), carWheels: new Set(), smoke: new Set(), debris: new Set(),
+      getCleave: noop, getRubble: noop, setLastBlast: noop, setBodies: noop, setBurning: noop, setRunning: noop,
+      setFlames: noop, spoiled: [], resetTaa: noop,
+    })
+    await (await stage.promise).clearStage()
+    const oldSpawn = await Promise.race([vehicle, Promise.resolve({ id: 'still pending' })])
+    bridge.ragdollMade.push(id => spawns.push(id))
+    bridge.mover.onmessage({ data: { age: bridge.moverAge, ragdoll: 42, bodies: 1 } })
+    const words = Uint32Array.of(17, 13, 0, 803, 0, 1, 804, 1, 0, 1, 803, 804, 0, 1, 0)
+    bridge.mover.onmessage({ data: { age, words, released: true, displayThrough: 1 } })
+    console.log(JSON.stringify({
+      retained, vehicle: oldSpawn.id, spawns, cleaves, pending: world.pendingDisplayHits.size, ageDelta: bridge.moverAge - age,
+      waiting: bridge.waiting, rejected: bridge.stale.answers,
+    }))
+  `)
+  assert.deepEqual(reset, { retained: [1], vehicle: 0, spawns: [0, 42], cleaves: ['old'], pending: 0, ageDelta: 1, waiting: 0, rejected: 1 })
+})
+
+await check('#1443: a supported chip stays complete if the full reply is lost before a support edit', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  try {
+    const glass = 11 | 128 | (109 << 8)
+    const shelf = { ...editsMod.boxes(Int32Array.of(
+      700, 701, 800, 803, 4060, 4061, glass,
+      700, 706, 803, 804, 4060, 4061, glass,
+      705, 706, 740, 803, 4060, 4061, 8,
+    ), [700, 740, 4060, 706, 804, 4061]), walkInShell: true }
+    const hit = editsMod.ball(700, 800, 4060, 1, 0)
+    const remove = editsMod.boxes(Int32Array.of(705, 706, 740, 803, 4060, 4061, 0), [705, 740, 4060, 706, 803, 4061])
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    for (const busy of [false, true]) {
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      if (busy) w.dispatch({ blast: [0, 800, 4060], radius: 12, after: -1, displayHit: 1 })
+      w.dispatch(editsMod.moverEdit(shelf, -1))
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayHit: 3 })
+      w.dispatch(editsMod.moverEdit(remove, -1))
+      w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+      assert.ok(await waitFor(() => w.posted.some(m => m.step)))
+      const answer = w.posted.find(m => m.released && m.displayThrough === 3)
+      assert.ok(answer && !read(answer.words).edits.some(e => e.displayCut), 'the prop should hold the stock')
+      const receipt = w.posted.slice(0, w.posted.indexOf(answer)).find(m => m.displayCuts && m.displayThrough === 3)
+      const pending = new editsMod.DisplayHits(48)
+      if (busy) pending.set(editsMod.ball(0, 800, 4060, 12, 0), 1)
+      pending.set(hit, 3)
+      if (receipt) pending.accept(receipt.outcome)
+      assert.equal(pending.size, Number(busy), 'lost an empty decision or retired the unrelated hit')
+      assert.ok(!pending.has(hit))
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      for (const ask of editsMod.replayEdits([shelf, hit, remove], pending)) w.dispatch(ask)
+      for (let i = 0; i < 30; i++) w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 30))
+      assert.ok(!w.posted.some(m => m.words && read(m.words).edits.some(e => e.displayCut)), 'rehire invented a new cut')
+    }
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: queued chips wait for repairs on rehire and untracked releases still send cuts', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  const glass = 11 | 128 | (109 << 8)
+  const shelf = { ...editsMod.rows([0, 1, 2, 3, 4].flatMap(d => [700, 701, 800 + d, 4060, glass]),
+    [700, 800, 4060, 701, 805, 4061]), walkInShell: true }
+  const crater = editsMod.ball(700, 800, 4060, 1, 0)
+  const prop = editsMod.boxes(Int32Array.of(700, 701, 740, 803, 4060, 4061, 8), [700, 740, 4060, 701, 803, 4061])
+  const queued = async (replay, repair) => {
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    if (replay) {
+      for (const ask of editsMod.replayEdits([shelf, crater, ...(repair ? [prop] : [])], new Map([[crater, 2]]))) {
+        w.dispatch(ask)
+      }
+    } else {
+      // An unrelated secondary collapse has no replayable page hit. Its
+      // job overlaps the shelf, so even a tiny chip has to wait for a step.
+      w.dispatch({ blast: [671, 800, 4060], radius: 2, after: -1 })
+      w.dispatch(editsMod.moverEdit(shelf, -1))
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayThrough: 2 })
+      if (repair) w.dispatch(editsMod.moverEdit(prop, -1))
+    }
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: repair ? 3 : 2 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120))
+    assert.ok(!w.posted.some(m => m.failed))
+    if (replay) assert.ok(w.posted.some(m => m.displayDone === 2), 'missing recovery acknowledgement')
+    else assert.ok(!w.posted.some(m => m.displayDone || m.displayIncomplete), 'invented a pending hit')
+    return w.posted.filter(m => m.words && read(m.words).edits.some(e => e.displayCut))
+  }
+  try {
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    assert.equal((await queued(false, true)).length, 0, 'live chip ignored the pillar')
+    const afterRepair = await queued(true, true)
+    const [step] = await queued(false, false)
+    assert.ok(step?.step, 'untracked release did not wait for a step')
+    const receipt = w.posted.find(m => m.displayCuts?.length)
+    assert.deepEqual([afterRepair.length, receipt?.displayThrough], [0, 2],
+      'replacement cut supported stock or lost the untracked cut receipt')
+    assert.ok(w.posted.indexOf(receipt) < w.posted.indexOf(step))
+    assert.deepEqual(receipt.displayCuts.flatMap(words => read(words).edits), read(step.words).edits.filter(e => e.displayCut))
+    const resumed = await queued(true, false)
+    assert.equal(resumed.length, 1, 'unsupported neck must still fall')
+    assert.ok(resumed[0].step && !read(resumed[0].words).born.length)
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: a second worker loss resumes above the last processed shelf', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  const glass = 11 | 128 | (109 << 8)
+  const rack = { ...editsMod.boxes(Int32Array.of(
+    24, 296, 800, 816, 24, 296, 10,
+    244, 248, 800, 804, 160, 164, glass,
+    244, 248, 812, 816, 160, 164, glass,
+  ), [24, 800, 24, 296, 816, 296]), walkInShell: true }
+  const hit = editsMod.ball(160, 800, 160, 12, 0)
+  const pending = new editsMod.DisplayHits(48)
+  pending.set(hit, 2)
+  const replay = async edits => {
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    for (const ask of editsMod.replayEdits(edits, pending)) w.dispatch(ask)
+    for (let i = 0; i < 180; i++) w.dispatch({ tick: 1 / 60, displayThrough: edits.length })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 180), 'recovery steps')
+    return w.posted.filter(m => m.displayCuts?.length)
+  }
+  try {
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    const cuts = await replay([rack, hit])
+    assert.ok(cuts.length >= 2, 'expected cuts on two different slabs')
+    // Only the first receipt reached the page. Refill that shelf with
+    // fresh stock before a second worker recovers the upper one.
+    for (const m of w.posted.slice(0, w.posted.indexOf(cuts[0]) + 1)) if (m.outcome) pending.accept(m.outcome)
+    const saved = cuts[0].displayCuts.map(words => {
+      const [cut] = read(words).edits
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    const refill = { ...editsMod.boxes(Int32Array.of(244, 248, 800, 804, 160, 164, glass),
+      [244, 800, 160, 248, 804, 164]), walkInShell: true }
+    const resumed = await replay([rack, hit, ...saved, refill])
+    const rows = resumed.flatMap(m => m.displayCuts.flatMap(words => read(words).edits))
+    assert.ok(rows.some(cut => cut.box[1] >= 812), 'unfinished upper shelf was missed')
+    assert.ok(rows.every(cut => cut.box[1] >= 804), 'reopened an already processed shelf')
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: a stocked solo mover keeps its live shell across an incompatible core reload', async () => {
+  // Hide just the cut protocol export. This module still understands walk-ins.
+  const legacy = Buffer.from(wasmBytes)
+  const tag = legacy.indexOf('world_display_cut_tag')
+  if (tag >= 0) legacy[tag] = 88
+  const module = await WebAssembly.compile(legacy)
+  const w = await loadWorkerModule('../page/mover.ts')
+  try {
+    const glass = 11 | 128 | (109 << 8)
+    const bottle = [0, 1, 2, 3, 4].flatMap(d => [700, 701, 800 + d, 4060, glass])
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    w.dispatch({ edit: Int32Array.of(1, 5, ...bottle), walkInShell: true, after: 0 })
+    const warn = console.warn, warnings = []
+    try {
+      console.warn = (...args) => { warnings.push(args.join(' ')) }
+      w.dispatch({ module })
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: 0, displayHit: 1 })
+      w.dispatch({ tick: 1 / 60 })
+      assert.ok(await waitFor(() => w.posted.some(m => m.step)), 'step after rollback')
+    } finally { console.warn = warn }
+    assert.ok(warnings.some(message => message.includes('replacement cannot retain display damage')),
+      'the mover did not reject the incompatible replacement')
+    const answers = w.posted.filter(m => m.words)
+    assert.ok(answers.every(m => !m.failed), 'the existing solver must keep running')
+    assert.ok(answers.flatMap(m => read(m.words).edits).some(e => e.displayCut && e.box[1] === 803),
+      'the first hit after rollback lost the durable neck cut')
+    assert.equal(answers.find(m => m.displayDone)?.displayDone, 1, 'missing chip acknowledgement')
+    const first = w.posted.find(m => m.displayCuts?.length)
+    assert.ok(first && w.posted.indexOf(first) < w.posted.indexOf(answers[0]), 'missing immediate chip receipt')
+    assert.equal(first.displayThrough, 1)
+    const saved = first.displayCuts.map(words => {
+      const [cut] = read(words).edits
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    assert.deepEqual(saved, read(answers[0].words).edits.filter(e => e.displayCut).map(e => editsMod.boxes(e.runs, e.box)))
+    // Rehire receives the saved decision even if a repair has since propped up the neck.
+    // A repeated hit on the same cell after a repair leaves no loose stock.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const shelf = { ...editsMod.rows(bottle, [700, 800, 4060, 701, 805, 4061]), walkInShell: true }
+    const crater = editsMod.ball(700, 800, 4060, 1, 0)
+    const repair = editsMod.boxes(Int32Array.of(700, 701, 775, 803, 4060, 4061, 8), [700, 775, 4060, 701, 803, 4061])
+    for (const ask of editsMod.replayEdits([shelf, crater, repair, ...saved], new Map([[crater, 2]]))) w.dispatch(ask)
+    w.dispatch({ release: [700, 800, 4060], radius: 1, displayHit: 3 })
+    for (let i = 0; i < 30; i++) w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 30), 'both support queries answered')
+    const recovered = w.posted.filter(m => m.released)
+    assert.deepEqual(w.posted.filter(m => m.displayDone).map(m => m.displayDone), [3])
+    assert.ok(!w.posted.some(m => m.words && read(m.words).edits.some(e => e.displayCut)), 'repeated an immediate cut')
+    // A phone can have a large support job pending while a disjoint
+    // shop reports its own cut immediately. Completion is a separate signal.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [0, 800, 4060], radius: 12, after: -1 })
+    const nearby = [0, 1, 2, 3, 4].flatMap(d => [0, 1, 800 + d, 4060, glass])
+    w.dispatch({ edit: Int32Array.of(1, 5, ...nearby), walkInShell: true, after: -1 })
+    w.dispatch({ blast: [0, 800, 4060], radius: 1, after: -1, displayHit: 4 })
+    w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayHit: 7 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.words).length === 3), 'three blast replies')
+    const immediate = w.posted.filter(m => m.words).at(-1)
+    assert.ok(read(immediate.words).edits.some(e => e.displayCut), 'expected a synchronous second cut')
+    assert.equal(immediate.displayDone, undefined, 'first support job must still be pending')
+    assert.equal(immediate.displayThrough, 7, 'the cut belongs to the second hit')
+    assert.deepEqual(recovered.map(m => m.displayThrough), [2, 3], 'replay must use the original edit positions')
+    for (let i = 0; i < 90; i++) w.dispatch({ tick: 1 / 60, displayThrough: 8 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 90), 'deferred steps')
+    const deferred = w.posted.find(m => m.step && read(m.words).edits.some(e => e.displayCut))
+    assert.equal(deferred?.displayThrough, 8, 'a delayed job uses the edits seen by the support step')
+    assert.equal(w.posted.find(m => m.displayDone)?.displayDone, 7, 'both chips can retire together')
+    // The last 1.8 m of this run reaches beyond the chip-sized box.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const wide = { ...editsMod.rows([700, 719, 800, 4060, glass], [700, 800, 4060, 719, 801, 4061]), walkInShell: true }
+    const larger = editsMod.ball(700, 800, 4060, 2, 0)
+    for (const ask of editsMod.replayEdits([wide, larger], new Map([[larger, 9]]))) w.dispatch(ask)
+    for (let i = 0; i < 90; i++) w.dispatch({ tick: 1 / 60, displayThrough: 9 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 90), 'wide support check acknowledged')
+    const wideCut = read(w.posted.find(m => m.displayDone === 9).words).edits
+    assert.ok(wideCut.some(e => e.displayCut && e.box[3] === 719), 'lost glass outside the chip-sized box')
+    // A radius-12 hit schedules a second, wider support pass after 0.25 s.
+    // The local queue can drain well before that pass starts.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [700, 800, 4060], radius: 12, after: -1, displayHit: 10 })
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: 10 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120), 'wide follow-up support steps')
+    const wideSteps = w.posted.filter(m => m.step)
+    const done = wideSteps.findIndex(m => m.displayDone === 10)
+    assert.ok(done >= 14, 'acknowledged before the wide support pass could start, step ' + done)
+    assert.ok(wideSteps[done].bodies === 0, 'support work remained at acknowledgement')
+    // A pillar can support an unfinished wide scan, but it cannot put
+    // glass back after a cut has been decided and only the step reply is lost.
+    const rack = { ...editsMod.boxes(Int32Array.of(
+      180, 256, 800, 808, 160, 168, 10,
+      244, 248, 804, 808, 160, 164, glass,
+    ), [180, 800, 160, 256, 808, 168]), walkInShell: true }
+    const wideHit = editsMod.ball(160, 800, 160, 12, 0)
+    const prop = editsMod.boxes(Int32Array.of(228, 236, 704, 800, 160, 168, 10), [228, 704, 160, 236, 800, 168])
+    const wideShelf = async (replay, repair, decided = []) => {
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      const later = repair ? [prop, ...decided] : []
+      if (replay) {
+        for (const ask of editsMod.replayEdits([rack, wideHit, ...later], new Map([[wideHit, 2]]))) w.dispatch(ask)
+      } else {
+        w.dispatch(editsMod.moverEdit(rack, -1))
+        w.dispatch({ blast: [160, 800, 160], radius: 12, after: -1, displayHit: 2 })
+        if (repair) w.dispatch(editsMod.moverEdit(prop, -1))
+      }
+      for (let i = 0; i < 150; i++) w.dispatch({ tick: 1 / 60, displayThrough: 2 + later.length })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 150), 'wide shelf steps')
+      assert.ok(w.posted.some(m => m.displayDone === 2), 'wide shelf never acknowledged')
+      return w.posted.filter(m => m.words && read(m.words).edits.some(e => e.displayCut))
+    }
+    assert.equal((await wideShelf(false, true)).length, 0, 'live scan ignored the pillar')
+    assert.equal((await wideShelf(true, true)).length, 0, 'replacement decided a pending cut before the repair')
+    const [lost] = await wideShelf(false, false)
+    assert.ok(lost?.step && lost.displayThrough === 2, 'expected a delayed wide cut')
+    const receipt = w.posted.find(m => m.displayCuts?.length)
+    assert.ok(receipt && w.posted.indexOf(receipt) < w.posted.indexOf(lost), 'no cut receipt before the lost reply')
+    assert.equal(receipt.displayThrough, 2)
+    const decided = receipt.displayCuts.map(words => {
+      const [cut] = read(words).edits
+      assert.ok(cut.displayCut)
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    assert.deepEqual(decided, read(lost.words).edits.filter(e => e.displayCut).map(e => editsMod.boxes(e.runs, e.box)))
+    assert.equal((await wideShelf(true, true, decided)).length, 0, 'replacement repeated the committed cut')
+    const resumed = await wideShelf(true, false)
+    assert.equal(resumed.length, 1, 'missing unrepaired cut')
+    assert.ok(resumed[0].step && resumed[0].displayThrough === 2 && !read(resumed[0].words).born.length)
+    // A concentrated burst can fill the recovery budget inside one
+    // box, even if the active phone queue has a free slot.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch({ edit: Int32Array.of(1, 1, 790, 791, 800, 4060, glass), walkInShell: true, after: -1 })
+    for (let i = 0; i < 49; i++) {
+      if (i === 48) w.dispatch({ blast: [690, 800, 4060], radius: 12, after: -1, displayThrough: 48 })
+      w.dispatch({ blast: [680 + i % 7, 800, 4060 + Math.floor(i / 7)], radius: 12, after: -1, displayHit: i + 1 })
+    }
+    // A rejected 49th hit must not invalidate admitted checks. A second
+    // untracked overflow can also happen with the accepted prefix pending.
+    const admitted = new editsMod.DisplayHits(48)
+    for (let i = 1; i <= 49; i++) admitted.set(editsMod.ball(i, 800, 4060, 12, 0), i)
+    const admittedBefore = [...admitted.keys()].slice(0, -1)
+    // A separate untracked impact can overflow the full queue too.
+    // It must not put the next tracked hit into the incomplete state.
+    w.dispatch({ blast: [691, 800, 4060], radius: 12, after: -1 })
+    w.dispatch({ release: [1000, 800, 4060], radius: 1, displayHit: 50 })
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: 50 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120), 'overloaded mover drained')
+    const bursts = w.posted.filter(m => m.released)
+    for (const reply of bursts.slice(0, 51)) admitted.accept(reply)
+    assert.deepEqual([...admitted.keys()], admittedBefore, 'a rejected impact retired earlier jobs')
+    assert.ok(!bursts[48].displayIncomplete && !bursts[50].displayIncomplete, 'untracked overflow abandoned a tracked hit')
+    assert.ok(!w.posted.some(m => m.displayDone === 49), 'overload looked like a completed release')
+    assert.ok(w.posted.some(m => m.displayIncomplete === 49), 'overload needs an explicit outcome')
+    assert.ok(!w.posted.some(m => m.displayIncomplete === 50), 'untracked overflow leaked to hit 50')
+    assert.ok(w.posted.some(m => m.displayDone === 50), 'overload must clear')
+    const { supportsDisplayCuts } = await import('../page/wasm.ts')
+    const old = new WebAssembly.Instance(module, {}).exports
+    assert.equal(typeof old.world_edit_walk_in, 'function')
+    assert.equal(supportsDisplayCuts(old), false, 'old boot cores cannot enable stocked windows')
+    const current = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
+    assert.equal(supportsDisplayCuts({ ...current, bodies_display_progress: undefined }), false)
+    assert.equal(supportsDisplayCuts(current), true)
+  } finally { w.restoreFetch() }
+})
+
 // ── D2: explicit Answer.step flag, bare { edit } returns early, shadow waiting preserved ──────
 await check('D2: non-step mover replies never masquerade as step; bare { edit } emits no reply; ignite/reset clean', async () => {
   const w = await loadWorkerModule('../page/mover.ts')
@@ -1720,6 +2092,9 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
   assert.equal(fits(15, 6, 2, 8), false, '0-box EDIT_BOXES (n=6) must be rejected')
   assert.equal(fits(15, 10, 2, 12), false, 'unaligned EDIT_BOXES (n=10) must be rejected')
   assert.equal(fits(15, 13, 2, 15), true, '1-box EDIT_BOXES (n=13) accepted')
+  assert.equal(fits(17, 6, 2, 8), false, 'empty display cut')
+  assert.equal(fits(17, 12, 2, 14), false, 'truncated display cut')
+  assert.equal(fits(17, 13, 2, 15), true, 'complete display box')
   // BORN (tag 2): 11 header + 2*k faces
   assert.equal(fits(2, 12, 2, 14), false, 'odd-word BORN faces (n=12) must be rejected')
   assert.equal(fits(2, 11, 2, 13), true, '0-face BORN (n=11) accepted')

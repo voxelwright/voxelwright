@@ -1,5 +1,5 @@
 // #1443. Columbus at the delivery deli, over the same released SF tiles.
-// node engine/test/shop-windows.mjs [--code PATH/engine] [--out DIR] [--walk] [--night]
+// node engine/test/shop-windows.mjs [--code PATH/engine] [--out DIR] [--walk | --interrupt] [--night]
 // node engine/test/shop-windows.mjs --measure [--phone]  (performance host only)
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -9,11 +9,14 @@ import { overlay } from './sf-overlay.mjs'
 import { decodePng } from './sf-towers.mjs'
 import { rawShopToMeta } from '../page/delivery.ts'
 
+const interrupt = has('interrupt')
+const measure = has('measure'), phone = measure && has('phone'), walk = has('walk'), night = has('night')
+assert.ok(!(interrupt && walk), 'Run --interrupt and --walk separately so both checks complete')
+assert.ok(!(measure && (interrupt || walk)), 'Run --measure separately from --interrupt and --walk')
 const out = resolve(arg('out', '/tmp/shop-windows'))
 const dist = resolve(arg('dist', process.env.ENGINE_SF_DIST || join(here, 'dist-sf')))
 const places = JSON.parse(readFileSync(join(dist, 'bay/places.json')))
 const shop = rawShopToMeta(places.shops.find(s => s.n === 'Molinari Delicatessen'), places)
-const measure = has('measure'), phone = measure && has('phone'), walk = has('walk'), night = has('night')
 
 // A stationary camera, 120 frame intervals before, through and after one room.
 // The tree pool is preallocated. Report occupancy separately from allocation.
@@ -260,7 +263,17 @@ async function capture(page, frames, settle) {
     assert.ok(full?.every(kind => (kind & 15) === 11 && (kind >> 8) >= 16), 'missing glass stock')
     assert.deepEqual(await stock(), full, 'the glass chip also broke a bottle')
     const start = await page.evaluate(() => engine.world.editCount)
+    if (interrupt) await page.evaluate(() => {
+      if (!globalThis.lostHit.worker) throw new Error('the test did not find the solo mover')
+      globalThis.lostHit.armed = true
+    })
     const bottle = await hit()
+    if (interrupt) {
+      await page.waitForFunction(() => globalThis.lostHit.dropped && engine.mended.movers > 0, null, { timeout: 30_000 })
+      assert.ok(await page.evaluate(() => globalThis.lostHit.received), 'lost the immediate cut before the blast reply')
+      await page.waitForFunction(() => !engine.world.pendingDisplayHits.size, null, { timeout: 45_000 })
+      await settle()
+    }
     const broken = await shot('broken')
     changedOutside(window, broken, chipped)
     assert.equal(bottle?.material, 11, 'second hit must pick the bottle')
@@ -276,7 +289,65 @@ async function capture(page, frames, settle) {
     assert.ok(removed, 'detached neck was not recorded with the permanent damage')
     checkPigment(window, chipped)
     checkFront(anchor, window, chipped, walk)
-    if (!walk) return
+    if (interrupt) {
+      assert.equal(await page.evaluate(start => engine.world.editsSince(start).filter(e => e.words[0] === 0 && e.words[5] === 0).length, start),
+        1, 'recovering a missed cut repeated the blast')
+      // Two consecutive failures leave the bridge without a worker during
+      // backoff. Hit the next bottle in that very turn, before any rehire.
+      const gap = await page.evaluate(id => {
+        const e = globalThis.engine, r = e.walkIn.placementFor(id)
+        const at = [Math.floor((r.doorX - 2.35 * r.nz - 0.45 * r.nx) * 10), r.floorYCells + 16,
+          Math.floor((r.doorZ + 2.35 * r.nx - 0.45 * r.nz) * 10)]
+        const start = e.world.editCount, movers = e.mended.movers
+        const fail = () => globalThis.lostHit.worker.dispatchEvent(new ErrorEvent('error', { message: 'test mover failure', cancelable: true }))
+        fail()
+        fail()
+        e.strike(at, 1, false)
+        const pending = [...e.world.pendingDisplayHits].map(([hit, seq]) => ({
+          at: Array.from(hit.words.subarray(1, 4)), atCrater: e.world.editsSince(seq - 1)[0] === hit,
+        }))
+        return { start, movers, at, during: e.mended.movers, pending }
+      }, shop.id)
+      assert.equal(gap.during, gap.movers + 1, 'the second failure must trigger rehire backoff')
+      assert.deepEqual(gap.pending, [{ at: gap.at, atCrater: true }], 'only the unfinished crater should prevent shell pruning')
+      await page.waitForFunction(n => engine.mended.movers > n, gap.during, { timeout: 30_000 })
+      await page.waitForFunction(() => !engine.world.pendingDisplayHits.size, null, { timeout: 45_000 })
+      await settle()
+      assert.deepEqual(await stock(), [full[0], 0, 0])
+      assert.equal(await page.evaluate(() => engine.world.pendingDisplayHits.size), 0, 'the finished chip still holds its shell')
+      assert.ok(await page.evaluate(({ start, at }) => engine.world.editsSince(start).some(e =>
+        !e.transient && e.words[0] === 5 && e.box[4] > at[1] + 2 && Math.abs(e.box[0] - at[0]) <= 2 && Math.abs(e.box[2] - at[2]) <= 2), gap),
+        'a hit during rehire backoff left a floating neck')
+      // A long shelf in empty sky needs a delayed wide scan. Lose its
+      // step reply after the worker has sent the decided rows.
+      await page.evaluate(() => {
+        const e = globalThis.engine, probe = globalThis.lostHit
+        const centre = m => Math.floor(m * 10 / 64) * 64 + 32
+        const x = centre(e.pose.x), z = centre(e.pose.z)
+        const words = Int32Array.of(5, 2,
+          x + 20, x + 96, 800, 808, z, z + 8, 10,
+          x + 84, x + 88, 804, 808, z, z + 4, 11 | 128 | (109 << 8))
+        const box = [x + 20, 800, z, x + 96, 808, z + 8]
+        e.world.edit({ words, box, walkInShell: true })
+        probe.worker.postMessage({ edit: words, walkInShell: true, after: -1 })
+        probe.wide = { start: e.world.editCount, x, z }
+        e.strike([x, 800, z], 12, false)
+      })
+      await page.waitForFunction(() => globalThis.lostHit.wide.saved !== undefined, null, { timeout: 45_000 })
+      assert.equal(await page.evaluate(() => globalThis.lostHit.wide.saved), 1, 'lost the decided glass cut before rehire')
+      await page.waitForFunction(() => !engine.world.pendingDisplayHits.size, null, { timeout: 45_000 })
+      assert.equal(await page.evaluate(() => globalThis.lostHit.wide.count()), 1, 'replayed a committed glass cut twice')
+      return
+    }
+    if (!walk) {
+      // Damage came first. Staging the fine furniture must not redraw stock.
+      assert.equal(await page.evaluate(id => engine.walkIn.isWalkInReady(id), shop.id), false)
+      await onFoot()
+      await settle()
+      assert.deepEqual(await stock(), remaining, 'first furnishing replaced the damaged display')
+      await shot('furnished')
+      return
+    }
     // Walk down the display side of the doorway and turn beyond the open leaf.
     await approach(0.25, 3.8, 26)
     await onFoot()
@@ -323,6 +394,38 @@ try {
   const page = await browser.newPage({ bypassCSP: true, ...(phone
     ? { viewport: { width: 440, height: 755 }, screen: { width: 440, height: 956 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true }
     : { viewport: measure ? { width: 1920, height: 1080 } : { width: 1280, height: 720 } }) })
+  if (interrupt) await page.addInitScript(() => {
+    const probe = globalThis.lostHit = { armed: false, dropped: false }
+    globalThis.Worker = class extends Worker {
+      postMessage(m, transfer) {
+        if (m?.budget?.shopWindows) {
+          probe.worker = this
+          this.addEventListener('message', event => {
+            const wide = probe.wide
+            if (wide && this === probe.worker && wide.saved === undefined) {
+              if (event.data?.displayCuts?.length) wide.decided = true
+              if (wide.decided && event.data?.step) {
+                event.stopImmediatePropagation()
+                wide.count = () => engine.world.editsSince(wide.start).filter(e => !e.transient && e.words[0] === 5 &&
+                  e.box[0] === wide.x + 84 && e.box[1] === 804 && e.box[2] === wide.z).length
+                this.dispatchEvent(new ErrorEvent('error', { message: 'test lost step reply', cancelable: true }))
+                wide.saved = wide.count()
+                return
+              }
+            }
+            if (probe.armed && event.data?.displayCuts?.length) probe.through = event.data.displayThrough
+            if (!probe.armed || !event.data?.released) return
+            probe.received = probe.through !== undefined && probe.through === event.data.displayThrough
+            probe.armed = false
+            probe.dropped = true
+            event.stopImmediatePropagation()
+            this.dispatchEvent(new ErrorEvent('error', { message: 'test lost blast reply', cancelable: true }))
+          })
+        }
+        return super.postMessage(m, transfer)
+      }
+    }
+  })
   const errors = []
   page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
   page.on('console', msg => {

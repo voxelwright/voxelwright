@@ -13,7 +13,7 @@
 
 use crate::broadphase::{Aabb, Broadphase, IslandSolver};
 use crate::hash::hash3;
-use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, material, rubble, weighs};
+use crate::kinds::{ASPHALT, BRICK, CONCRETE, EARTH, GLASS, GRASS, LEAVES, PLASTER, ROCK, ROOFING, SAND, WATER, WOOD, breaks_at, burns, charged, gives_way, material, rubble, weighs};
 use crate::scratch::{BoxRun, Run, Scratch};
 use crate::support::{self, Region};
 use crate::tree::{CELLS, Kind, SIDE, at, at as at_cell};
@@ -136,6 +136,13 @@ const STEPS: f32 = 3.0;
 const FEW_STEPS: f32 = 5.0;
 const MANY: usize = 48;
 /// How still, for how long, before a body is cells again.
+/// How fast a car goes (cells a second) before it tears what gives way to it (#1447): over 14 km/h it breaks through a
+/// hedge, leaving the leaves its points went through gone; slower it pushes through and the hedge stays whole.
+const TEARS: f32 = 40.0;
+/// The most cells of leaves torn in one step, by all bodies: about what one car's front takes at 100 km/h.
+const TORN: usize = 512;
+/// How often a body moving through leaves rustles and throws a few (seconds of its own time).
+const RUSTLE: f32 = 0.12;
 const STILL_SPEED: f32 = 4.0;
 const STILL_SPIN: f32 = 0.35;
 const STILL_FOR: f32 = 0.3;
@@ -153,6 +160,8 @@ const HARD: f32 = 8000.0;
 /// A blast this big or bigger is asked about again in a wide box, this many seconds on.
 const FAR_FROM: i32 = 12;
 const FAR_AFTER: f32 = 0.25;
+/// The page and mover can each retain at most one recent impact history.
+pub(crate) const DISPLAY_HIT_LIMIT: usize = 48;
 
 /// How far what is awake may be from where places are counted from (`Origin`), in cells, before they are counted
 /// from nearer: within it and a little past, a place holds a ten-thousandth of a cell.
@@ -462,7 +471,11 @@ impl RunIndex {
 // Walk-in shells change collision like any other edit, but they are expected
 // architecture. They do not invalidate the trim above the shop.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EditRole { Ordinary, Transient, WalkIn }
+enum EditRole { Ordinary, Transient, WalkIn { stocked: bool }, DisplayCut }
+
+fn display_glass(kind: Kind) -> bool {
+    material(kind) == GLASS && kind & crate::kinds::POLISHED != 0 && (16..=248).contains(&(kind >> 8))
+}
 
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
@@ -1175,6 +1188,7 @@ pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its fr
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
 pub const EDIT_BOXES: u32 = 15; // low corner (3), high corner (3), then boxes of x0, x1, y0, y1, z0, z1, kind
+pub const DISPLAY_CUT: u32 = 17; // same layout as EDIT_BOXES, permanent cuts from walk-in stock only
 pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz (3), cut_kind, p0..p7 (8 f32), then ceil(sx*sy*sz/32) packed occupancy mask words (#584)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
@@ -1671,6 +1685,13 @@ pub struct Bodies {
     pub water: crate::water::Water,
     /// Wide boxes waiting to be asked about: see `far`.
     far: Vec<Far>,
+    /// The crater fixes the scan bounds. The first step after rehire
+    /// can start gathering once the rest of the edits are in place.
+    display_locals: std::collections::VecDeque<DisplayLocal>,
+    /// Wide checks touching fitted rooms. Eviction can discard the scratch
+    /// space, but not the location or impacts needed for the display cut.
+    display_passes: Vec<DisplayPass>,
+    display_overflow: bool,
     /// Coarse 64 m skyscraper collapse boxes (`by = 8` blocks, with vertical overburden): see `tall_far_step`.
     tall_far: Vec<TallFar>,
     /// The last charges, each a place and a radius: a wide box lets go only of what one of them reached.
@@ -1788,9 +1809,30 @@ pub struct Bodies {
     test_shift: Option<(i32, i32)>,
 }
 
+struct DisplayLocal {
+    low: [i32; 3],
+    size: [usize; 3],
+    impact: ([i32; 3], i32),
+}
+
+struct DisplayPass {
+    low: [i32; 3],
+    from_y: i32,
+    impacts: Vec<([i32; 3], i32)>,
+}
+
 /// A wide box that is to be asked what stands in it (`Bodies::far`): its low corner, how many seconds it still
 /// waits, and, once it has been asked, what came loose and is being gathered.
 struct Far {
+    // An evicted or replayed pass can only cut glass. Retain the
+    // impacts and the first unprocessed layer if it loses its slot.
+    display_only: bool,
+    impacts: Vec<([i32; 3], i32)>,
+    // Recent impacts withdrawn from shared history while this ordinary
+    // scan was already waiting. Keep them across same-box restarts
+    // until this scan finishes or leaves the queue.
+    inherited: Vec<([i32; 3], i32)>,
+    from_y: i32,
     low: [i32; 3],
     wait: f32,
     blocks: Option<support::Blocks>,
@@ -1803,8 +1845,12 @@ struct Far {
 }
 
 impl Far {
-    fn new(low: [i32; 3], wait: f32) -> Self {
+    fn new(low: [i32; 3], wait: f32, display_only: bool) -> Self {
         Self {
+            display_only,
+            impacts: Vec::new(),
+            inherited: Vec::new(),
+            from_y: low[1],
             low,
             wait,
             blocks: None,
@@ -1826,7 +1872,7 @@ struct Found {
     part: Region,
     keys: Vec<[i32; 3]>,
     next: usize,
-    clamped_top: bool,
+    top: i32,
     edits_gen_at: u64,
 }
 
@@ -1883,6 +1929,9 @@ impl Bodies {
             fire: crate::fire::Fire::default(),
             water: crate::water::Water::default(),
             far: Vec::new(),
+            display_passes: Vec::new(),
+            display_locals: std::collections::VecDeque::new(),
+            display_overflow: false,
             tall_far: Vec::new(),
             scars: Vec::new(),
             fuses: Vec::new(),
@@ -2028,8 +2077,11 @@ impl Bodies {
     /// Approximate heap footprint of solver queues, output buffers, and deferred collapse jobs (#541).
     pub fn queues_heap_bytes(&self) -> usize {
         let support_jobs: usize = self.support_jobs.capacity() * std::mem::size_of::<crate::support::SupportJob>()
+            + self.display_locals.capacity() * std::mem::size_of::<DisplayLocal>()
             + self.support_jobs.iter().map(|j| j.heap_bytes()).sum::<usize>();
         let far: usize = self.far.capacity() * std::mem::size_of::<Far>()
+            + self.display_passes.capacity() * std::mem::size_of::<DisplayPass>()
+            + self.display_passes.iter().map(|p| p.impacts.capacity() * std::mem::size_of::<([i32; 3], i32)>()).sum::<usize>()
             + self
                 .far
                 .iter()
@@ -2044,7 +2096,7 @@ impl Bodies {
                             + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
                             + fd.keys.capacity() * 12
                     });
-                    gathering + found
+                    gathering + found + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
                 })
                 .sum::<usize>();
         let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()
@@ -2218,6 +2270,7 @@ impl Bodies {
             + self.tall_far.len()
             + self.fuses.len()
             + self.support_jobs.len()
+            + self.display_locals.len()
             + self.ragdolls.iter().filter(|r| !r.resting()).count()
             + self.ballistics.projectiles.len()
             + self.ballistics.shockwaves.active_waves()
