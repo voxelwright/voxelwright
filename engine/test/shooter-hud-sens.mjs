@@ -164,7 +164,7 @@ const HARNESS = `<!doctype html>
     ui,
     me,
     input: controls,
-    project: () => null,
+    project: ([x, y]) => window.__headY === undefined ? null : [innerWidth / 2 + x * 7, window.__headY + (20 - y) * 7],
     fine: 1,
     tools,
     tool: () => tool,
@@ -433,37 +433,25 @@ try {
     `circular reload ring starts as a dot around #aim, fills to a full circle, and disappears when ready (${JSON.stringify(reloadChecks)})`,
   )
 
-  // Verify regular ADS optic bezel vs AWP 2-stage sniper scope vignette (#1270)
+  // Both shoulder views keep a crosshair. Only a dedicated scope replaces it (#1427).
   const scopeChecks = await page.evaluate(() => {
     const h = window.__hud
-    h.setShooter({
-      weaponName: 'AK47',
-      active: true,
-      spreadRad: 0.002,
-      moveSpeed: 0,
-      accurateThreshold: 15.5,
-      accurate: true,
-      recoilPitchDeg: 0,
-      recoilYawDeg: 0,
-      mag: 18,
-      magSize: 30,
-      reserve: 90,
-      reloading: false,
-      hasScope: false,
-      zoomStage: 0,
-      zoomFactor: 1.5,
-      ads: true,
-      fovDeg: 50,
+    const shoulders = [1.2, 1.5].map(zoomFactor => {
+      h.setShooter({
+        weaponName: 'AK47', active: true, raised: true, ads: true, spreadRad: 0.002,
+        moveSpeed: 0, accurateThreshold: 15.5, accurate: true, recoilPitchDeg: 0, recoilYawDeg: 0,
+        mag: 18, magSize: 30, reserve: 90, reloading: false, hasScope: false, zoomStage: 0, zoomFactor,
+      })
+      window.__tick()
+      const aim = document.getElementById('aim')
+      return {
+        flyHidden: !document.querySelector('[data-cue="fly"].on'),
+        noOverlay: !document.querySelector('[data-panel="optic-scope"]') &&
+          getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display === 'none',
+        cross: h.shooterState.reticle === 'cross' && getComputedStyle(aim).visibility === 'visible' &&
+          getComputedStyle(aim.querySelector('.pip')).display === 'block',
+      }
     })
-    window.__tick()
-    const optic = {
-      flyHidden: !document.querySelector('[data-cue="fly"].on'),
-      adsOptic: document.documentElement.classList.contains('ads-optic'),
-      scoped: document.documentElement.classList.contains('scoped'),
-      opticVis: getComputedStyle(document.querySelector('[data-panel="optic-scope"]')).display,
-      awpVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
-      aimVis: getComputedStyle(document.getElementById('aim')).visibility,
-    }
     const awpBase = {
       weaponName: 'AWP',
       active: true,
@@ -487,9 +475,7 @@ try {
       centered: Math.abs(center.x + center.width / 2 - innerWidth / 2) < 0.5 && Math.abs(center.y + center.height / 2 - innerHeight / 2) < 0.5,
       softEdge: edge.backdropFilter.includes('blur') && edge.maskImage.includes('radial-gradient'),
       scoped: document.documentElement.classList.contains('scoped'),
-      adsOptic: document.documentElement.classList.contains('ads-optic'),
       scopeVis: getComputedStyle(document.querySelector('[data-panel="awp-scope"]')).display,
-      opticVis: getComputedStyle(document.querySelector('[data-panel="optic-scope"]')).display,
       aimVis: getComputedStyle(document.getElementById('aim')).visibility,
       zoomText: document.querySelector('[data-panel="awp-scope"] .scope-zoom').textContent,
       reticle: h.shooterState.reticle,
@@ -499,25 +485,19 @@ try {
     h.setShooter({ ...awpBase, zoomStage: 0, zoomFactor: 1, fovDeg: 70 })
     const s0Scoped = document.documentElement.classList.contains('scoped')
     const s0AimVis = getComputedStyle(document.getElementById('aim')).visibility
-    return { optic, s1, s2ZoomText, s0Scoped, s0AimVis }
+    return { shoulders, s1, s2ZoomText, s0Scoped, s0AimVis }
   })
   check(
-    scopeChecks.optic.flyHidden && scopeChecks.optic.adsOptic &&
-      !scopeChecks.optic.scoped &&
-      scopeChecks.optic.opticVis === 'block' &&
-      scopeChecks.optic.awpVis === 'none' &&
-      scopeChecks.optic.aimVis === 'hidden' &&
+    scopeChecks.shoulders.every(s => s.flyHidden && s.noOverlay && s.cross) &&
       scopeChecks.s1.centered && scopeChecks.s1.softEdge && scopeChecks.s1.scoped &&
-      !scopeChecks.s1.adsOptic &&
       scopeChecks.s1.scopeVis === 'block' &&
-      scopeChecks.s1.opticVis === 'none' &&
       scopeChecks.s1.aimVis === 'hidden' &&
       scopeChecks.s1.zoomText === '2.2×' &&
       scopeChecks.s1.reticle === 'scope' &&
       scopeChecks.s2ZoomText === '4.5×' &&
       !scopeChecks.s0Scoped &&
       scopeChecks.s0AimVis === 'visible',
-    `regular optic ADS bezel vs AWP 2-stage sniper vignette both work distinctly (#1270) (${JSON.stringify(scopeChecks)})`,
+    `both shoulder views keep the crosshair and only the dedicated scope has a lens (#1427) (${JSON.stringify(scopeChecks)})`,
   )
 
   // Verify opt-in hitmarkers: silent when off (default), flashes hit & distinct headshot when enabled
@@ -827,6 +807,23 @@ try {
       `mobile (${label}): touch camera pan scales proportionally with active zoom FOV (${touchZoomDelta.ratio.toFixed(4)})`,
     )
 
+    if (label === 'landscape') {
+      // Force a close obstruction through the carry dot to exercise the 300 ms
+      // suppression timer. The free camera's actual clearance is checked in sf-hud.
+      const overlap = await mPage.evaluate(() => {
+        const visible = (headY, zoomFactor) => {
+          window.__headY = innerHeight / 2 + headY
+          window.__hud.setShooter({
+            weaponName: '6.7 Pistol', active: true, raised: zoomFactor > 1, ads: zoomFactor > 1,
+            zoomStage: 0, hasScope: false, zoomFactor, spreadRad: 0.002, fovDeg: 48,
+          })
+          window.__tick()
+          return getComputedStyle(document.getElementById('aim')).visibility === 'visible'
+        }
+        return [visible(7, 1.5), visible(0, 1), visible(0, 1.2), visible(0, 1)]
+      })
+      check(overlap.join() === 'true,false,true,false', 'landscape shoulder crosshair stays visible over the body while the carry dot hides (' + overlap + ')')
+    }
     await mCtx.close()
   }
 
