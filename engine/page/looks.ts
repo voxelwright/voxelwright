@@ -842,9 +842,9 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   }
 
   // Retro 16-bit virtual pixel snapping (snaps both color and aux coords together so ink aligns to pixel blocks).
-  var sampleUv = outUv;
+  var sampleUv = lensUv(outUv);
   if (pixelGrid > 1.0) {
-    let gridPx = floor(outUv * srcSize / pixelGrid) * pixelGrid + pixelGrid * 0.5;
+    let gridPx = floor(sampleUv * srcSize / pixelGrid) * pixelGrid + pixelGrid * 0.5;
     sampleUv = clamp(gridPx / srcSize, vec2f(0.0005), vec2f(0.9995));
   }
 
@@ -854,7 +854,7 @@ fn planeInkEdge(auxPx: vec2i, auxMax: vec2i, center: SurfSample, hasVis: bool, h
   let sprLo = vec2f(0.0005);
   let sprHi = max(sprLo, u.spreadMax - vec2f(0.001));
   let picUv = clamp(sampleUv * u.uvMax, srcLo, srcHi);
-  let rawC = lookCleanRgb(sampleScene(picUv, srcLo, srcHi));
+  let rawC = lookCleanRgb(lensColor(sampleUv, sampleScene(picUv, srcLo, srcHi)));
 
   let auxPx = clamp(vec2i(floor(sampleUv * auxSize)), vec2i(0), auxMaxI);
   let surfC = loadSurfSample(auxPx, auxMaxI, hasVis, hasDepth);

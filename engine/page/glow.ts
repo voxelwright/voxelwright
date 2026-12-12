@@ -50,7 +50,7 @@ struct U {
   spreadMax: vec2f, // active sub-rect UV extent of spread (last)
   extra: vec2f,     // x = rcasEffSharp, y = exposure (byte offset 60, copied by meter)
   rain: vec4f,      // x = aspect (srcW/srcH), y = time, z = rainStrength, w = reserved
-  srcStep: vec4f,   // xy = srcW, srcH, zw = 1/allocW, 1/allocH (for RCAS cardinal taps)
+  srcStep: vec4f,   // xy = active depth size when scoped, zw = 1/allocW, 1/allocH (for RCAS cardinal taps)
 }
 @group(0) @binding(3) var<uniform> u: U;
 struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
@@ -156,6 +156,59 @@ fn displayColor(x: vec3f) -> vec3f { return ${GT7 ? 'tonemapGt7' : TONEMAP_ACES 
 const DISPLAY = TONE + (GT7 ? GT7_WGSL : '') + `
 override RCAS: bool = false;
 override RAIN: bool = false;
+override SCOPE: bool = false;
+@group(0) @binding(4) var scopeDepth: texture_depth_2d;
+
+// Bend the resolved picture, including its bloom. The HUD etching stays in screen
+// space. Radii match the eyepiece in vmin, even on a portrait or ultrawide display.
+fn lensRadius(delta: vec2f) -> f32 {
+  return length(delta * vec2f(u.rain.x, 1.0)) / min(u.rain.x, 1.0);
+}
+fn lensUv(uv: vec2f) -> vec2f {
+  if (!SCOPE) { return uv; }
+  let d = uv - 0.5;
+  let edge = smoothstep(0.19, 0.64, lensRadius(d));
+  return uv - d * (0.052 * edge * edge);
+}
+
+fn lensColor(uv: vec2f, sharp: vec3f) -> vec3f {
+  if (!SCOPE) { return sharp; }
+  let d = uv - 0.5;
+  let radius = lensRadius(d);
+  let lo = u.srcStep.zw * 0.5;
+  let hi = u.uvClamp;
+  let q = uv * u.uvMax;
+  var col = sharp;
+  // Perspective depth differences measure differences in reciprocal distance.
+  // Keep the center plane sharp. Soften objects well in front of or behind it.
+  let dims = vec2i(u.srcStep.xy);
+  let z = textureLoad(scopeDepth, clamp(vec2i(uv * u.srcStep.xy), vec2i(0), dims - 1), 0);
+  let focus = textureLoad(scopeDepth, dims / 2, 0);
+  let blur = smoothstep(0.002, 0.018, abs(z - focus)) * smoothstep(0.025, 0.12, radius);
+  if (blur > 0.01) {
+    // Scale with the active picture, down to a one-texel sampling floor.
+    let size = u.uvMax / u.srcStep.zw;
+    let step = u.srcStep.zw * max(1.0, min(size.x, size.y) / 720.0) * blur;
+    let dx = step * vec2f(1.2, 0.55);
+    let dy = step * vec2f(-0.55, 1.2);
+    let soft = textureSampleLevel(picture, smooth_, clamp(q + dx, lo, hi), 0.0).rgb
+             + textureSampleLevel(picture, smooth_, clamp(q - dx, lo, hi), 0.0).rgb
+             + textureSampleLevel(picture, smooth_, clamp(q + dy, lo, hi), 0.0).rgb
+             + textureSampleLevel(picture, smooth_, clamp(q - dy, lo, hi), 0.0).rgb;
+    col = mix(col, soft * 0.25, blur * 0.8);
+  }
+  // Dispersion increases smoothly toward the rim. Keep the center channel
+  // aligned with the geometric image, and fade all channels into the housing.
+  let edge = smoothstep(0.24, 0.58, radius);
+  if (edge > 0.001) {
+    let offset = d * u.uvMax * (0.004 * edge);
+    let red = textureSampleLevel(picture, smooth_, clamp(q + offset, lo, hi), 0.0).r;
+    let blue = textureSampleLevel(picture, smooth_, clamp(q - offset, lo, hi), 0.0).b;
+    col = mix(col, vec3f(red, col.g, blue), edge * (1.0 - 0.65 * blur));
+  }
+  return max(col, vec3f(0.0)) * (1.0 - 0.32 * edge * edge);
+}
+
 
 fn displayColor(x: vec3f) -> vec3f { return ${GT7 ? 'tonemapGt7' : TONEMAP_ACES ? 'tonemapAces' : 'tonemapAgX'}(x); }
 // Triangular interleaved gradient noise dither (±0.5/255) before 8-bit swapchain quantization.
@@ -246,14 +299,15 @@ fn lastRgb(in: Out) -> vec3f {
   let srcLo = max(vec2f(0.0005), u.srcStep.zw * 0.5);
   let srcHi = max(srcLo, u.uvClamp);
   let sprHi = max(vec2f(0.0005), u.spreadMax - vec2f(0.001));
-  let baseUv = clamp(in.uv * u.uvMax, srcLo, srcHi);
-  let c = sampleScene(baseUv, srcLo, srcHi);
+  let uv = lensUv(in.uv);
+  let baseUv = clamp(uv * u.uvMax, srcLo, srcHi);
+  let c = lensColor(uv, sampleScene(baseUv, srcLo, srcHi));
 
   // Expose scene into working HDR space, add linear HDR bloom, then gentle vignette before tonemapping.
   // Per-object & camera motion blur belongs exclusively to the depth-aware velocity-tile pass in looks.ts.
   let energy = u.pad;
   var exposed = c * u.extra.y;
-  let bloom = max(textureSampleLevel(spread, smooth_, clamp(in.uv * u.spreadMax, vec2f(0.0005), sprHi), 0.0).rgb, vec3f(0.0));
+  let bloom = max(textureSampleLevel(spread, smooth_, clamp(uv * u.spreadMax, vec2f(0.0005), sprHi), 0.0).rgb, vec3f(0.0));
   exposed += bloom * u.strength;
   // Gentle lens vignette in linear space (tightens subtly at high speed without crushing night corners).
   exposed *= max(0.0, 1.0 - dot(d, d) * (0.26 + energy * 0.10));
@@ -274,7 +328,7 @@ const PORTAL_CODE = /* wgsl */ `${HEAD}${DISPLAY}${LAST_RGB}
 @fragment fn lastPortal(in: Out) -> @location(0) vec4f {
   let rgb = lastRgb(in);
   let mLo = vec2f(0.0005);
-  let mUv = clamp(in.uv * maskU.xy, mLo, max(mLo, maskU.zw));
+  let mUv = clamp(lensUv(in.uv) * maskU.xy, mLo, max(mLo, maskU.zw));
   let a = clamp(textureSampleLevel(maskTex, smooth_, mUv, 0.0).r, 0.0, 1.0);
   return vec4f(min(vec3f(1.0), rgb * a + rainStreak(in.uv)), a);
 }
@@ -528,7 +582,7 @@ fn cutR(uv: vec2f, n: vec3f) -> Met {
 fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l); }
 
 @fragment fn lastFx(in: Out) -> @location(0) vec4f {
-  let vUv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let vUv = lensUv(vec2f(in.uv.x, 1.0 - in.uv.y));
   let asp0 = vec2f(fx.camR.w, 1.0);
   let res = fx.size.xy;
   let hasDepth = fx.camU.w > 0.5;
@@ -710,6 +764,9 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   at = clamp(at, vec2f(0.002), vec2f(0.998));
   let cLod = cEdge * cFocus * 2.4;
   var c = sceneSoft(at, cLod);
+  if (SCOPE) {
+    c = lensColor(vec2f(at.x, 1.0 - at.y), c / max(0.0001, u.extra.y)) * u.extra.y;
+  }
 
   let energy = u.pad;
 
@@ -1178,6 +1235,8 @@ type GlowDraw = (
   lowSun?: number,
   /** Optional effective perceptual RCAS sharpening strength in `[0, 1]` folded into final composite (#1182). */
   rcas?: number,
+  /** Precompile on equip. While looking through the lens, pass the active depth extent before temporal upscaling. */
+  scope?: 'warm' | readonly [number, number],
 ) => void
 /** The last pass, plus async pre-warm hooks for spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
@@ -1198,6 +1257,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} },
       { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
     ],
   })
   const portalLayout = device.createBindGroupLayout({
@@ -1209,7 +1269,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const basePipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const portalPipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout, portalLayout] })
   const small: GPUTextureFormat = 'rgba16float'
-  const compositeConstants = (mask: number) => ({ RCAS: (mask & 1) ? 1 : 0, RAIN: (mask & 2) ? 1 : 0 })
+  const variantLabel = (mask: number) => `${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}${(mask & 4) ? ' scope' : ''}`
+  const compositeConstants = (mask: number) => ({ RCAS: (mask & 1) ? 1 : 0, RAIN: (mask & 2) ? 1 : 0, SCOPE: (mask & 4) ? 1 : 0 })
   const { glowMod, bright, blur, lastPlain, lastRcas, down, add } = await withShader(device, 'glow', codeOf(gpu.canF16), async (module) => {
     const make = (entryPoint: string, format: GPUTextureFormat, constants?: Record<string, number>) =>
       device.createRenderPipelineAsync({
@@ -1232,13 +1293,13 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     if (!lastMaking[mask]) {
       lastMaking[mask] = true
       void device.createRenderPipelineAsync({
-        label: `glow last${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}`,
+        label: `glow last${variantLabel(mask)}`,
         layout: basePipeLayout,
         vertex: { module: glowMod, entryPoint: 'vs' },
         fragment: { module: glowMod, entryPoint: 'last', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { lastPipes[mask] = p }, (e) => { lastMaking[mask] = false; console.error('glow last variant failed', e) })
     }
-    return lastPipes[mask & 1] ?? lastPlain
+    return lastPipes[mask & 3] ?? lastPipes[mask & 1] ?? lastPlain
   }
   const portalBlock = device.createBuffer({ label: 'glow portal', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const portalBinds = new WeakMap<GPUTextureView, GPUBindGroup>()
@@ -1251,7 +1312,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     if (!portalMod || portalPipes[mask] || portalMaking[mask]) return
     portalMaking[mask] = true
     void device.createRenderPipelineAsync({
-      label: `glow lastPortal${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}`,
+      label: `glow lastPortal${variantLabel(mask)}`,
       layout: portalPipeLayout,
       vertex: { module: portalMod, entryPoint: 'vs' },
       fragment: { module: portalMod, entryPoint: 'lastPortal', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
@@ -1272,7 +1333,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const p = portalPipes[mask]
     if (p) return p
     warmPortal(mask)
-    return portalPipes[mask & 1] ?? portalPipes[0]
+    return portalPipes[mask & 3] ?? portalPipes[mask & 1] ?? portalPipes[0]
   }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
@@ -1351,8 +1412,11 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     bindsByTex: WeakMap<GPUTexture, GPUBindGroup[]>
   }
   let kept: Kept | null = null
-  const bind = (picture: GPUTextureView, spread: GPUTextureView, uniforms: GPUBuffer) =>
-    device.createBindGroup({ layout, entries: [{ binding: 0, resource: picture }, { binding: 1, resource: sampler }, { binding: 2, resource: spread }, { binding: 3, resource: { buffer: uniforms } }] })
+  const emptyDepth = device.createTexture({ label: 'no depth', size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const noDepth = emptyDepth.createView()
+  const scopeBinds = new WeakMap<GPUBindGroup, WeakMap<GPUTextureView, GPUBindGroup>>()
+  const bind = (picture: GPUTextureView, spread: GPUTextureView, uniforms: GPUBuffer, depth = noDepth) =>
+    device.createBindGroup({ layout, entries: [{ binding: 0, resource: picture }, { binding: 1, resource: sampler }, { binding: 2, resource: spread }, { binding: 3, resource: { buffer: uniforms } }, { binding: 4, resource: depth }] })
 
   const keep = (from: GlowSource): { k: Kept; binds: GPUBindGroup[] } => {
     const srcAlloc = from.allocSize ?? from.size
@@ -1417,13 +1481,13 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     if (!fp.making[mask]) {
       fp.making[mask] = true
       void device.createRenderPipelineAsync({
-        label: `glow lastFx${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}`,
+        label: `glow lastFx${variantLabel(mask)}`,
         layout: fp.pipeLayout,
         vertex: { module: fp.module, entryPoint: 'vs' },
         fragment: { module: fp.module, entryPoint: 'lastFx', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { fp.pipes[mask] = p }, (e) => { fp.making[mask] = false; console.error('glow lastFx variant failed', e) })
     }
-    return fp.pipes[mask & 1] ?? fp.pipes[0]!
+    return fp.pipes[mask & 3] ?? fp.pipes[mask & 1] ?? fp.pipes[0]!
   }
   const buildFx = async (): Promise<boolean> => {
     const fxModule = await shader(device, 'glow fx', `${HEAD}${DISPLAY}${FX}`)
@@ -1442,11 +1506,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const atlas = runeAtlas()
     const runeTex = device.createTexture({ label: 'runes', size: [atlas.width, atlas.height], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture: runeTex }, atlas.data, { bytesPerRow: atlas.width }, [atlas.width, atlas.height])
-    const none = device.createTexture({ label: 'no depth', size: [1, 1], format: 'depth24plus', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
     fxPass = {
       module: fxModule, pipeLayout, pipes: [pipeline, null, null, null], making: [false, false, false, false],
       layout: fxLayout, block: device.createBuffer({ label: 'glow fx', size: fxData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
-      runes: runeTex.createView(), none: none.createView(), binds: new WeakMap(),
+      runes: runeTex.createView(), none: noDepth, binds: new WeakMap(),
     }
     return true
   }
@@ -1596,13 +1659,13 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     if (!ls.lookMaking[mask]) {
       ls.lookMaking[mask] = true
       void device.createRenderPipelineAsync({
-        label: `glow lastLook${(mask & 1) ? ' rcas' : ''}${(mask & 2) ? ' rain' : ''}`,
+        label: `glow lastLook${variantLabel(mask)}`,
         layout: ls.lookPipeLayout,
         vertex: { module: ls.lookMod, entryPoint: 'vs' },
         fragment: { module: ls.lookMod, entryPoint: 'lastLook', constants: compositeConstants(mask), targets: [{ format: gpu.format }] },
       }).then((p) => { ls.lookPipes[mask] = p }, (e) => { ls.lookMaking[mask] = false; console.error('glow lastLook variant failed', e) })
     }
-    return ls.lookPipes[mask & 1] ?? ls.lookPipes[0]!
+    return ls.lookPipes[mask & 3] ?? ls.lookPipes[mask & 1] ?? ls.lookPipes[0]!
   }
 
   const makeLookResources = (
@@ -1877,8 +1940,9 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
 
   const draw: GlowDraw = (
     encoder, from, to, rain = 0, time = 0, grade = [1.25, 0.35], night = 0, tint = [1, 1, 1],
-    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0,
+    drive = 0, drift = 0, fx = null, depth = null, portal = null, look = null, skyDay = 1 - night, gameRate = 1, lowSun = 0, rcas = 0, scope,
   ) => {
+    const scopeSize = scope === 'warm' ? undefined : scope
     const wantMotion = isMotionBlurActive(look)
     const wantDof = isDofActive(look)
     const wantLookComposite = isLookCompositeActive(look)
@@ -2086,7 +2150,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     const bloomGain = 0.38 + nightBloom * 0.88
     const rcasSharp = Number.isFinite(rcas) ? Math.max(0, Math.min(1, rcas)) : 0
     const rainStr = rain > 0 ? rain * 0.4 : 0
-    const compMask = (rcasSharp > 1e-4 ? 1 : 0) | (rainStr > 0 ? 2 : 0)
+    const compMask = (rcasSharp > 1e-4 ? 1 : 0) | (rainStr > 0 ? 2 : 0) | (scopeSize && effDepth ? 4 : 0)
 
     let fastWeight = 1, lower = exposure, upper = exposure
     if (meter) {
@@ -2114,7 +2178,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       srcUvX, srcUvY, Math.max(srcStepX * 0.5, srcUvX - srcStepX * 0.5), Math.max(srcStepY * 0.5, srcUvY - srcStepY * 0.5),
       qUvX, qUvY, exposure,
       rcasSharp, srcW / Math.max(1, srcH), time, rainStr,
-      srcW, srcH, srcStepX, srcStepY,
+      scopeSize?.[0] ?? srcW, scopeSize?.[1] ?? srcH, srcStepX, srcStepY,
     )
 
     if (meter && eye) {
@@ -2189,6 +2253,20 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       pass(encoder, blur, binds[6], k.views[2], false, sActiveScratch)
       pass(encoder, add, binds[7], k.views[0], true, qActiveScratch)
     }
+    // The resolved picture can alternate between temporal history textures.
+    // Cache each scene/depth pair, keeping the ordinary bloom bindings unchanged.
+    let composite = binds[3]
+    if (scopeSize && effDepth) {
+      let byDepth = scopeBinds.get(composite)
+      if (!byDepth) { byDepth = new WeakMap(); scopeBinds.set(composite, byDepth) }
+      let group = byDepth.get(effDepth)
+      if (!group) {
+        group = bind(workSrc.color, k.views[0], blocks[3], effDepth)
+        byDepth.set(effDepth, group)
+      }
+      composite = group
+    }
+
     // The spells' pass in place of the plain one, in a frame some effect is on and once it is built.
     if (fx && !fxBuilding) void warmFx()
     if (fx && fxPass && fxLive(fx)) {
@@ -2197,8 +2275,9 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       if (!bg) { bg = device.createBindGroup({ layout: fxPass.layout, entries: [{ binding: 0, resource: { buffer: fxPass.block } }, { binding: 1, resource: view }, { binding: 2, resource: fxPass.runes }] }); fxPass.binds.set(view, bg) }
       writeFx(fxPass, fx, srcW, srcH, !!effDepth)
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      if (scope === 'warm') fxPipeFor(fxPass, compMask | 4)
       p.setPipeline(fxPipeFor(fxPass, compMask))
-      p.setBindGroup(0, binds[3])
+      p.setBindGroup(0, composite)
       p.setBindGroup(1, bg)
       p.draw(3)
       p.end()
@@ -2233,12 +2312,14 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         })
       }
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+      if (scope === 'warm') lookPipeFor(ls, compMask | 4)
       p.setPipeline(lookPipeFor(ls, compMask))
-      p.setBindGroup(0, binds[3])
+      p.setBindGroup(0, composite)
       p.setBindGroup(1, ls.lBind)
       p.draw(3)
       p.end()
     } else if (portal) {
+      if (scope === 'warm') warmPortal(compMask | 4)
       const pPipe = portalPipeFor(compMask)
       if (pPipe) {
         let bg = portalBinds.get(portal.view)
@@ -2248,15 +2329,16 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         device.queue.writeBuffer(portalBlock, 0, portalScratch)
         const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
         p.setPipeline(pPipe)
-        p.setBindGroup(0, binds[3])
+        p.setBindGroup(0, composite)
         p.setBindGroup(1, bg)
         p.draw(3)
         p.end()
       } else {
-        pass(encoder, lastPipeFor(compMask), binds[3], to)
+        pass(encoder, lastPipeFor(compMask), composite, to)
       }
     } else {
-      pass(encoder, lastPipeFor(compMask), binds[3], to)
+      if (scope === 'warm') lastPipeFor(compMask | 4)
+      pass(encoder, lastPipeFor(compMask), composite, to)
     }
   }
 
@@ -2266,6 +2348,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     for (const b of blocks) b.destroy()
     eye?.destroy()
     portalBlock.destroy()
+    emptyDepth.destroy()
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()

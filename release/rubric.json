@@ -210,6 +210,8 @@
       "gates": [
         "node engine/test/combat-tools.mjs",
         "node engine/test/combat-aim-rig.mjs",
+        "node engine/test/character-motion.mjs",
+        "node engine/test/postfx-themes.mjs",
         "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
@@ -221,7 +223,7 @@
       ],
       "subchecks": [
         { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
-        { "id": "combat-aim", "text": "Free orbit and white dot in carry, crosshair on shots and held aim, one closer view or adjustable scope on mouse and controller", "done": false },
+        { "id": "combat-aim", "text": "Natural carry with free orbit and a white dot, crosshair on shots, two shoulder zoom levels with the character visible, and adjustable dedicated scopes with clear centers and optical edge effects on mouse and controller", "done": false },
         { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
         { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
       ],

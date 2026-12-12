@@ -305,6 +305,13 @@ fn evalMode(fx: f32, fy: f32) -> Sample {
       s.face = 3u;
       s.cell = vec3i(i32(fx), 2, i32(fy));
     }
+  } else if (mode == 6u) {
+    s.valid = true;
+    let nearPatch = abs(fx - 134.0) < 12.0;
+    let stripe = select(10.0, 2.0, nearPatch || abs(fx - 192.0) < 28.0);
+    s.col = vec3f(select(0.04, 0.8, fract(fx / (2.0 * stripe)) < 0.5));
+    s.albedo = s.col;
+    s.z = select(300.0, 25.0, nearPatch);
   } else {
     // Mode 5: Cinema Photo Mode high-frequency slanted grid (~18 deg) for 32x-64x Halton supersampling proof.
     let ca = 0.9510565;
@@ -1062,6 +1069,37 @@ struct DvOut {
 
     await device.queue.onSubmittedWorkDone()
 
+    // #1427. Read actual composite pixels. The optical axis stays fixed, the
+    // outer bars bow and separate in color, and only the near patch softens.
+    renderScene(6)
+    const captureLens = async (scope) => {
+      const enc = device.createCommandEncoder()
+      blit(enc, srcA, outView, 0, 0, [1, 0], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, scope ? [W, H] : undefined)
+      device.queue.submit([enc.finish()])
+      return readRgba8(outTex)
+    }
+    const flat = await captureLens(false)
+    let glass
+    // As with rain, the first draw requests the specialised pipeline asynchronously.
+    for (let i = 0; i < 40; i++) {
+      glass = await captureLens(true)
+      if (glass.some((v, j) => Math.abs(v - flat[j]) > 5)) break
+      await new Promise(r => setTimeout(r, 10))
+    }
+    const after = await captureLens(false)
+    const pixel = (img, x, y, c = cG) => img[(y * W + x) * 4 + c]
+    const contrast = (img, x) => Math.abs(pixel(img, x, 128) - pixel(img, x + 2, 128))
+    let centerDelta = 0, bend = 0, fringe = 0
+    for (let x = 166; x < 218; x++) {
+      centerDelta = Math.max(centerDelta, Math.abs(pixel(glass, x, 128) - pixel(flat, x, 128)))
+    }
+    for (let x = 306; x < 336; x++) {
+      bend = Math.max(bend, Math.abs(pixel(glass, x, 128) - pixel(flat, x, 128)))
+      fringe = Math.max(fringe, Math.abs(pixel(glass, x, 128, cR) - pixel(glass, x, 128, cB)))
+    }
+    const lens = { centerDelta, bend, fringe, near: contrast(glass, 132), sharp: contrast(flat, 132),
+      restored: after.every((v, i) => v === flat[i]) }
+
     // Clean teardown
     photo.destroy()
     taa.destroy()
@@ -1072,7 +1110,7 @@ struct DvOut {
     genUbo.destroy(); readBufU8.destroy(); readBufF16.destroy()
 
     return {
-      defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
+      lens, defaultIsGt7, daylightDrop, nightEqual, warmedLook, sunChange, wallChange, lampRedOverGreen,
       themeLumas,
       minPairDiff,
       minPairNames,
@@ -1103,6 +1141,9 @@ struct DvOut {
     `Test 1 (7 look themes & plain compat): warmed=${report.warmedLook}, minPairDiff=${report.minPairDiff.toFixed(4)} (${report.minPairNames}), lumas=${JSON.stringify(Object.fromEntries(Object.entries(report.themeLumas).map(([k, v]) => [k, Number(v.toFixed(3))])))}`,
   )
 
+  const lens = report.lens
+  check(lens.centerDelta <= 1 && lens.bend > 40 && lens.fringe > 8 && lens.near < lens.sharp * 0.75 && lens.restored,
+    `Scope glass keeps center detail, bends and fringes outer bars, defocuses nearer objects and clears on release (${JSON.stringify(lens)})`)
   check(report.defaultIsGt7, 'Default composite matches explicit calibrated GT7 pixel for pixel')
   check(report.daylightDrop > 1 && report.nightEqual,
     `GT7 daylight calibration darkens the fixture by ${report.daylightDrop.toFixed(2)} code values and preserves midnight: ${report.nightEqual}`)

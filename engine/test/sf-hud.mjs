@@ -938,8 +938,8 @@ try {
             const aimPt = [shooterUi.aim.left + shooterUi.aim.wide / 2, shooterUi.aim.top + shooterUi.aim.tall / 2]
             await page.touchscreen.tap(aimPt[0], aimPt[1])
             await page.waitForFunction((b) => (globalThis.engine.shooter.telemetry.fovDeg ?? 999) < b - 10, fovBefore, { timeout: 2500 }).catch(() => {})
-            const adsOn = await page.evaluate(() => ({ ads: globalThis.engine.shooter.ads, scoped: document.documentElement.classList.contains('scoped'), fov: globalThis.engine.shooter.telemetry.fovDeg, zoomFactor: globalThis.engine.shooter.telemetry.zoomFactor }))
-            check(adsOn.ads && !adsOn.scoped && adsOn.zoomFactor > 1 && adsOn.fov < fovBefore - 10, `weapon Aim zooms closer without scope overlay (base ${fovBefore.toFixed(1)} -> ${JSON.stringify(adsOn)})`)
+            const adsOn = await page.evaluate(() => ({ thirdPerson: engine.me.visible && !engine.me.scoped && engine.me.back > 0, ads: globalThis.engine.shooter.ads, scoped: document.documentElement.classList.contains('scoped'), fov: globalThis.engine.shooter.telemetry.fovDeg, zoomFactor: globalThis.engine.shooter.telemetry.zoomFactor }))
+            check(adsOn.thirdPerson && adsOn.ads && !adsOn.scoped && adsOn.zoomFactor === 1.5 && adsOn.fov < fovBefore - 10, `weapon Aim keeps the player in view at 1.5× (base ${fovBefore.toFixed(1)} -> ${JSON.stringify(adsOn)})`)
             await page.touchscreen.tap(aimPt[0], aimPt[1])
             await page.waitForFunction(() => !globalThis.engine.shooter.ads, null, { timeout: 2500 }).catch(() => {})
             await page.evaluate(() => globalThis.engine.pickTool(4)) // AWP

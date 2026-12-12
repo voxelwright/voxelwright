@@ -1808,29 +1808,6 @@ export function playHud(o: {
   }
   const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
 
-  let opticEl = document.querySelector<HTMLElement>('[data-panel="optic-scope"]')
-  if (!opticEl) {
-    opticEl = document.createElement('div')
-    opticEl.dataset.panel = 'optic-scope'
-    opticEl.setAttribute('aria-hidden', 'true')
-    opticEl.hidden = true
-    opticEl.innerHTML =
-      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet">' +
-        '<rect x="468" y="256" width="64" height="34" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
-        '<rect x="700" y="468" width="32" height="64" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
-        '<path d="M396 710 L424 1000 L576 1000 L604 710 Z" fill="rgba(16, 20, 26, 0.88)" stroke="rgba(44, 52, 64, 0.9)" stroke-width="3"/>' +
-        '<circle cx="500" cy="500" r="206" fill="none" stroke="rgba(14, 17, 22, 0.94)" stroke-width="36"/>' +
-        '<circle cx="500" cy="500" r="224" fill="none" stroke="rgba(78, 90, 108, 0.68)" stroke-width="3"/>' +
-        '<circle cx="500" cy="500" r="188" fill="rgba(110, 240, 224, 0.04)" stroke="rgba(48, 56, 68, 0.95)" stroke-width="4"/>' +
-        '<line x1="390" y1="500" x2="480" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="520" y1="500" x2="610" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="500" y1="390" x2="500" y2="480" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="500" y1="520" x2="500" y2="610" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<circle cx="500" cy="500" r="4.5" fill="rgba(255, 69, 58, 0.95)" stroke="rgba(10, 14, 18, 0.85)" stroke-width="1.4"/>' +
-      '</svg>'
-    document.body.append(opticEl)
-  }
-
   let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
   if (!hitmarkerEl) {
     hitmarkerEl = document.createElement('div')
@@ -1873,7 +1850,6 @@ export function playHud(o: {
     currentZoomStage = zoomStage
     const scoped = active && hasScope && zoomStage > 0
     const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
-    const adsOptic = active && ads && !scoped
     const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
     const reloading = Boolean(active && t?.reloading)
     const rawProgress = t?.reloadProgress ?? 0
@@ -1882,10 +1858,9 @@ export function playHud(o: {
     currentReloadProgress = reloadProgress
     const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
-    html.classList.toggle('shooter-aim', active && Boolean(t?.raised) && !ads)
+    html.classList.toggle('shooter-aim', active && Boolean(t?.raised) && !scoped)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
-    html.classList.toggle('ads-optic', adsOptic)
     html.classList.toggle('unarmed', !armed)
 
     const useBtn = root.querySelector<HTMLElement>('.act .use')
@@ -1919,7 +1894,6 @@ export function playHud(o: {
       reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
     }
     scopeEl!.hidden = !scoped
-    opticEl!.hidden = !adsOptic
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
@@ -3225,7 +3199,7 @@ export function playHud(o: {
       const reticle: 'dot' | 'cross' | 'scope' | 'none' =
         currentHudMode === 'drive' || currentHudMode === 'race' || currentHudMode === 'garage'
           ? 'none'
-          : currentZoomStage > 0 || shooterTelemetry?.ads
+          : currentZoomStage > 0
             ? 'scope'
             : shooterTelemetry?.raised || currentHudMode === 'build'
               ? 'cross'

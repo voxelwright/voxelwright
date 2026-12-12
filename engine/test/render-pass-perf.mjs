@@ -159,6 +159,30 @@ console.log('1. glow.ts folded RCAS + rain & bind-group caching (#1182)')
   }
   check(dev.bindGroupCreates === 0, `6 steady-state glow frames (plain/RCAS/rain) create 0 bind groups (got ${dev.bindGroupCreates})`)
 
+  // Scope optics should change sampling in the same composite, with one
+  // cached binding for each resolved color and scene depth pair.
+  const scoped = enc => g(enc, src, swapView, 0.5, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0.65, src.size)
+  const firstScope = dev.makeEncoder()
+  scoped(firstScope)
+  check(firstScope.renderPasses.at(-1).pipelines[0] === lastPipe, 'first scope frame keeps rain and sharpening during async compilation')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  dev.resetCounters()
+  const scopeEnc = dev.makeEncoder()
+  scoped(scopeEnc)
+  const scopePass = scopeEnc.renderPasses.filter(p => p.colors.some(c => c.view === swapView))
+  check(scopePass.length === 1 && scopeEnc.renderPasses.length === encWarm.renderPasses.length &&
+    scopePass[0].pipelines[0].desc.fragment.constants.SCOPE === 1 && dev.bindGroupCreates === 0,
+    'scope with rain and sharpening reuses bindings and adds no render pass')
+
+  const equip = dev.makeEncoder()
+  g(equip, src, swapView, 0, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, null, null, null, 1, 1, 0, 0, 'warm')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const ready = dev.makeEncoder()
+  g(ready, src, swapView, 0, 2, [1, 1], 0, [1, 1, 1], 0, 0, null, depthView, null, null, 1, 1, 0, 0, src.size)
+  check(!equip.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE &&
+    ready.renderPasses.at(-1).pipelines[0].desc.fragment.constants.SCOPE === 1,
+    'equip precompiles the lens and leaves the unscoped picture alone')
+
   // Look composite + motion blur + DoF: warm once, then steady-state creates 0 bind groups and 1 swapchain pass.
   const look = {
     theme: 'comic',

@@ -13,7 +13,7 @@ import {
 import { NAMED } from './moves.ts'
 import { chance } from './residents.ts'
 import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from './sf-resident-roster.ts'
-import { weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
+import { isPistolAnimTool, stabilizeWeaponHandFrame, weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from './people.ts'
 
 /** Cross-fade duration (seconds) between locomotion / stance clips. */
 export const CLIP_BLEND_SECONDS = 0.16
@@ -258,6 +258,7 @@ export interface CharacterAnimInstance {
   /** The way the drawn body faces (radians, `Person.yaw`'s convention), turned smoothly toward `p.yaw`. */
   facing: number
   hasFacing: boolean
+  carryWeight: number
   /** How far the legs turn from the chest toward the way they go (radians), eased. */
   warp: number
   /** This loop's idle cadence (a rate factor) and how many loops of the standing clip have played (#1130). */
@@ -367,6 +368,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     grade: 0,
     facing: 0,
     hasFacing: false,
+    carryWeight: 0,
     warp: 0,
     cadence: 1,
     cycles: 0,
@@ -401,6 +403,35 @@ function pickAlias(asset: CharacterAsset, ...keys: CanonicalClipKey[]): number {
     if (idx !== undefined) return idx
   }
   return -1
+}
+
+// Only the orientation blends. The attachment position follows the animated
+// palm each frame, including through an interrupted raise or a change of heading.
+const oldGrip = new Float32Array(16), newGrip = new Float32Array(16)
+function gripRotation(h: Float64Array, out: Float32Array): void {
+  for (let k = 0; k < 3; k++) {
+    out[k] = h[k]
+    out[4 + k] = h[3 + k]
+    out[8 + k] = h[6 + k]
+  }
+}
+
+// Keep the lowered arm from the idle take, but close the gripping fingers as in
+// the recorded one-hand take. Index drives all four fingers on the player rig.
+const gripChannels = new WeakMap<CharacterClip, CharacterChannel[]>()
+function holdSidearm(inst: CharacterAnimInstance, weight: number): void {
+  const a = inst.asset
+  const clip = a.clips[pickAlias(a, 'pistolAim1h', 'pistolAim2h')]
+  if (!clip) return
+  let channels = gripChannels.get(clip)
+  if (!channels) {
+    channels = clip.channels.filter(c => c.path === 'rotation' && /RightHand(?:Index|Thumb)\d+$/i.test(a.nodes[c.node].name))
+    gripChannels.set(clip, channels)
+  }
+  for (const ch of channels) {
+    sampleChannel(ch, 0, inst.upperT, inst.upperR, inst.upperS)
+    blendRotation(inst.upperR, inst.localR, ch.node * 4, 1 - weight)
+  }
 }
 
 /** Resolves the weapon action clip (fire > swap/draw/holster > ADS aim > ready hold) for a `PersonWeaponAnim`. */
@@ -997,16 +1028,20 @@ function blendTrsInPlace(
     toS[o3 + 0] = fromS[o3 + 0] + (toS[o3 + 0] - fromS[o3 + 0]) * weight
     toS[o3 + 1] = fromS[o3 + 1] + (toS[o3 + 1] - fromS[o3 + 1]) * weight
     toS[o3 + 2] = fromS[o3 + 2] + (toS[o3 + 2] - fromS[o3 + 2]) * weight
-    const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
-    let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
-    if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
-    const rx = ax + (bx - ax) * weight
-    const ry = ay + (by - ay) * weight
-    const rz = az + (bz - az) * weight
-    const rw = aw + (bw - aw) * weight
-    const rl = Math.hypot(rx, ry, rz, rw) || 1
-    toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
+    blendRotation(fromR, toR, o4, weight)
   }
+}
+
+function blendRotation(fromR: Float32Array, toR: Float32Array, o4: number, weight: number): void {
+  const ax = fromR[o4], ay = fromR[o4 + 1], az = fromR[o4 + 2], aw = fromR[o4 + 3]
+  let bx = toR[o4], by = toR[o4 + 1], bz = toR[o4 + 2], bw = toR[o4 + 3]
+  if (ax * bx + ay * by + az * bz + aw * bw < 0) { bx = -bx; by = -by; bz = -bz; bw = -bw }
+  const rx = ax + (bx - ax) * weight
+  const ry = ay + (by - ay) * weight
+  const rz = az + (bz - az) * weight
+  const rw = aw + (bw - aw) * weight
+  const rl = Math.hypot(rx, ry, rz, rw) || 1
+  toR[o4] = rx / rl; toR[o4 + 1] = ry / rl; toR[o4 + 2] = rz / rl; toR[o4 + 3] = rw / rl
 }
 
 /** Crossfade the two real takes while the vehicle frame unwinds the entrance turn.
@@ -2118,6 +2153,14 @@ export function stepCharacterAnim(
   // The drawn body turns to its facing over a few frames (#1083). The
   // driver's pivot already has a timed turn tied to the planted shoe.
   const wa = p.weaponAnim
+  const sidearmCarry = p.own && wa && isPistolAnimTool(wa.tool) && !wa.ads && !wa.transition &&
+    !p.move?.aim && (p.down ?? 0) < 0.2 && !p.inCar && !p.ragdollPose && (plan.upper ?? plan.base).clip === asset.clipAliases.idle
+  const targetGrip = sidearmCarry ? 1 : 0
+  const remaining = targetGrip - inst.carryWeight
+  const gripStep = !remaining || snapImmediate || teleported || !p.own || !isPistolAnimTool(wa?.tool)
+    ? 1 : Math.min(1, dt / (COMBAT_BLEND_SECONDS * Math.abs(remaining)))
+  inst.carryWeight += remaining * gripStep
+  if (inst.carryWeight) holdSidearm(inst, inst.carryWeight)
   const aiming = Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
   if (!inst.hasFacing || snapImmediate || teleported || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || aiming) inst.facing = targetYaw
   else inst.facing = wrapAngle(inst.facing + wrapAngle(targetYaw - inst.facing) * (1 - Math.exp(-dt * (armed ? TURN_RATE_ARMED : TURN_RATE))))
@@ -2205,6 +2248,9 @@ export function stepCharacterAnim(
   // rig-agnostic `asset.rightHandBasis` (derived from finger/thumb bones in `character-format.ts`)
   // and two-hand `handR -> handL` barrel alignment for rifles.
   if (p.handR && asset.bones.rightHand >= 0) {
+    const h = p.handR
+    const blendGrip = gripStep < 1 && h[0] * h[0] + h[1] * h[1] + h[2] * h[2] > 0.25
+    if (blendGrip) gripRotation(h, oldGrip)
     const ho = asset.bones.rightHand * 16
     const m = inst.model
     const colWorld = (c: number): [number, number, number] => {
@@ -2268,11 +2314,38 @@ export function stepCharacterAnim(
         }
       }
     }
-    if (!usedTwoHand) {
+    if (sidearmCarry) {
+      // An open hand's thumb axis rolls the prop across the thigh. Follow the
+      // drawn body through turns, retaining the wrist's swing in its forward plane.
+      const inv = 1 / Math.hypot(m[0], m[1], m[2])
+      const swing = (hu[0] * m[8] + hu[1] * m[9] + hu[2] * m[10]) * inv
+      const forward = Math.max(0.32, Math.min(0.65, 0.44 + 0.35 * swing))
+      const down = Math.sqrt(1 - forward * forward)
+      for (let k = 0; k < 3; k++) {
+        h[k] = m[k] * inv
+        h[3 + k] = (down * m[4 + k] + forward * m[8 + k]) * inv
+        h[6 + k] = (down * m[8 + k] - forward * m[4 + k]) * inv
+      }
+      h[9] = rx; h[10] = ry; h[11] = rz
+    } else if (!usedTwoHand) {
       p.handR[0] = hr[0]; p.handR[1] = hr[1]; p.handR[2] = hr[2]
       p.handR[3] = hu[0]; p.handR[4] = hu[1]; p.handR[5] = hu[2]
       p.handR[6] = hback[0]; p.handR[7] = hback[1]; p.handR[8] = hback[2]
       p.handR[9] = rx; p.handR[10] = ry; p.handR[11] = rz
+    }
+    stabilizeWeaponHandFrame(p, h)
+    if (blendGrip) {
+      gripRotation(h, newGrip)
+      blendSimilarity(oldGrip, newGrip, gripStep, newGrip)
+      for (let k = 0; k < 3; k++) {
+        h[k] = newGrip[k]
+        h[3 + k] = newGrip[4 + k]
+        h[6 + k] = newGrip[8 + k]
+      }
+    }
+    // Seat the handle inside the curled fingers on the palm side.
+    if (inst.carryWeight) {
+      for (let k = 0; k < 3; k++) h[9 + k] += inst.carryWeight * (0.16 * h[6 + k] - 0.2 * h[k])
     }
   }
 
