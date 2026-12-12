@@ -1,6 +1,7 @@
 """Synthetic defects for the SF checkpoint. No browser or private data required."""
 import json
 from pathlib import Path
+import shutil
 import struct
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,7 +13,7 @@ from PIL import Image
 
 from building_checks import ROWS, geometry, jagged, pixels, wall_pixels, windows
 from building_evidence import WALL_BIT, count_edges
-from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs, private_paths, source_digest
+from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs, private_paths, source_digest, stage_build
 
 
 class BuildingJudge(unittest.TestCase):
@@ -224,6 +225,47 @@ class BuildingJudge(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(RuntimeError, f"HTTP {code}"):
                             photographs([row], p, p, p/str(code))
+
+    def test_linked_build(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            dist, panel, release = p/"dist", p/"panel", p/"release"
+            for folder in (dist, panel, release):
+                folder.mkdir()
+            ref = p/"ref.webp"
+            ref.write_bytes(b"private")
+            (panel/"cameras.json").write_text("[]")
+            private = private_paths(dist, p/"out", panel, p/"inputs", [ref])
+            (dist/"tiles").symlink_to(release, target_is_directory=True)
+            for target in (ref, panel/"cameras.json", panel, p):
+                alias = release/"alias"
+                alias.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "links to private data"):
+                    stage_build(dist, p/"copy", private)
+                self.assertFalse((p/"copy").exists())
+                alias.unlink()
+            (release/"data").write_bytes(b"tile")
+            frozen = stage_build(dist, p/"copy", private)
+            self.assertFalse((frozen/"tiles").is_symlink())
+            self.assertEqual((frozen/"tiles/data").read_bytes(), b"tile")
+
+    def test_rebuild_during_staging(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            dist = p/"dist"
+            dist.mkdir()
+            (dist/"marks.bin").write_bytes(b"old")
+            (dist/"current.json").write_text("{}")
+            copy = shutil.copytree
+
+            def rebuild(src, dest):
+                copy(src, dest)
+                (p/"replacement").write_bytes(b"new")
+                (p/"replacement").replace(src/"marks.bin")
+
+            with patch("building_judge.shutil.copytree", side_effect=rebuild):
+                with self.assertRaisesRegex(ValueError, "changed during staging"):
+                    stage_build(dist, p/"copy", [])
 
     def test_private_routes(self):
         with TemporaryDirectory() as tmp:

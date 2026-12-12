@@ -4,7 +4,7 @@ python engine/bay/building_judge.py --refs one.webp two.webp three.png \
     --dist engine/dist-sf --out ~/.cache/sf-judge/checkpoint-1
 
 Use a fresh output directory with enough space for a temporary copy of --dist.
-Use the current SF publication. The judge reads the recognition
+Finish the SF build before starting the judge. The judge reads the recognition
 panel's private input archives and raw photos under --panel/photos. Place-only
 JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sheet
 and measurements if any panel photos are missing. Keep the whole directory local.
@@ -14,6 +14,7 @@ from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -156,10 +157,46 @@ def sheet(out, refs, rows, report):
 
 
 def private_paths(dist, out, panel, inputs, refs):
-    if any(p.resolve().is_relative_to(dist.resolve()) for p in (out, panel, inputs, *refs)):
+    private = [p.resolve() for p in (out, panel, inputs, BAY / "keys", *refs)]
+    if any(p.is_relative_to(dist.resolve()) for p in private):
         raise ValueError("Keep private data outside the served SF build")
     if any(p.resolve().is_relative_to(ENGINE.parent) for p in (out, panel)):
         raise ValueError("Keep the private output and panel cache outside the checkout")
+    return private
+
+
+def stage_build(dist, dest, private):
+    """Keep --fast release links, but reject links into private data and concurrent rebuilds."""
+    def inventory():
+        entries = {}
+
+        def visit(path, parents):
+            info = path.lstat()
+            link = None
+            if stat.S_ISLNK(info.st_mode):
+                target = path.resolve(strict=True)
+                if any(target.is_relative_to(p) or p.is_relative_to(target) for p in private):
+                    raise ValueError("SF build links to private data")
+                link = (target, info.st_ino, info.st_ctime_ns)
+                info = target.stat()
+            key = (info.st_dev, info.st_ino)
+            entries[path] = (key, info.st_size, info.st_ctime_ns, link)
+            if stat.S_ISDIR(info.st_mode):
+                if key in parents:
+                    raise ValueError("Circular link in SF build")
+                for child in path.iterdir():
+                    visit(child, parents | {key})
+
+        visit(dist, set())
+        return entries
+
+    # Check directories too. sf/build.mjs removes and recreates its output
+    # even when the release pin and the sizes of generated files stay equal.
+    before = inventory()
+    shutil.copytree(dist, dest)
+    if inventory() != before:
+        raise ValueError("SF build changed during staging. Rerun after the build finishes.")
+    return dest
 
 
 def source_digest(code, dist):
@@ -236,7 +273,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out, dist = args.out.resolve(), args.dist.resolve()
-    private_paths(dist, out, args.panel, args.inputs, args.refs)
+    private = private_paths(dist, out, args.panel, args.inputs, args.refs)
     for ref in args.refs:
         with Image.open(ref) as img:
             img.verify()
@@ -252,7 +289,7 @@ def main():
         code = Path(tmp) / "engine"
         # Dereference links as well. The page, analysis and evidence reader
         # must all use identical bytes even if the original build changes.
-        dist = shutil.copytree(dist, Path(tmp) / "dist")
+        dist = stage_build(dist, Path(tmp) / "dist", private)
         source = snapshot(code, dist, pointer)
         manifest = dist / "sf" / pointer["manifest"]
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
