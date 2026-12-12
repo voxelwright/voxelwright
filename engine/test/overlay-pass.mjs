@@ -74,7 +74,7 @@ const onTail = [...block.matchAll(/(\w[\w.?]*)\((tail)[,)]/g)].map((m) => ({ at:
 {
   check(begin > 0 && split > begin && end > split, 'frame-overlays.ts begins the overlay pass, splits it, and ends the tail')
   check(onPass.every((c) => c.at < split) && onPass.some((c) => /falling\.record$/.test(c.call)) && onPass.some((c) => /recordOpaque$/.test(c.call)), `every draw on the cars' pass is recorded before the split (${onPass.map((c) => c.call).join(', ')})`)
-  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'recordHeroGlass', 'falling.recordGlass']), `the crumbs, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
+  check(JSON.stringify(onTail.map((c) => c.call)) === JSON.stringify(['debris.record', 'sparkling?.record', 'march.tubeLights.record', 'racing?.recordBeacons', 'sourceDisplay.recordGlass?.', 'husk.recordGlass', 'recordHeroGlass', 'falling.recordGlass']), `the crumbs, sparks, tube lights, beacons and glass on the tail, in their order (${onTail.map((c) => c.call).join(', ')})`)
   const rec = crumbs.slice(crumbs.indexOf('    record(pass) {'), crumbs.indexOf('    draw(encoder, to, view, temporal) {'))
   check(/drawIndirect\(/.test(rec), 'the crumbs\' record is the indirect draw (crumbs.ts), the reason for the split')
 }

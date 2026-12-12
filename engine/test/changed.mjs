@@ -79,7 +79,7 @@ export const RULES = [
   [/^engine\/(mind\/|alive\.mjs$)/, 'resident minds and living-city bridge', ['mind', 'said', 'able', 'ai-statetree', 'living-city-hybrid', 'witness-dispatch', 'world-living-city']],
   [/^engine\/bay\/junction_graph\.py$/, 'the junction graph races route on, folded by the SF build', ['junction-graph', 'street-macro', 'sf-junctions']],
   [/^engine\/bay\/[^/]+\.py$/, "the Bay's bake, run outside the checks", []],
-  [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
+  [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\//, 'the page, which every check that opens it runs', EVERY],
   [/^engine\/(package(-lock)?|tsconfig)\.json$/, "the engine's packages and settings", EVERY],
   [/^engine\/core\//, 'the core, under everything', EVERY],

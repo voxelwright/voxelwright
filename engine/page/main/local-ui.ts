@@ -1294,7 +1294,13 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     furniture: {
       get known() { return [...furniture.things].length },
       near: (x: number, z: number, within: number) => [...furniture.things].filter((t) => Math.hypot(t.x - x, t.z - z) < within),
-      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f) })) },
+      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, how: f.how, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f) })) },
+      /** The ends of the overhead lines within `within` cells of a point, as they were last drawn. */
+      lines(at: readonly number[], within: number) {
+        const spans = furniture.hung, out: number[][] = []
+        for (let o = 0; o < spans.length; o += 8) for (const e of [o, o + 3]) if (Math.hypot(spans[e] - at[0], spans[e + 1] - at[1], spans[e + 2] - at[2]) < within) out.push(spans.slice(e, e + 3))
+        return out
+      },
       get arcing() { return furniture.arcing },
       get glow() { return furniture.glow },
       /** Seconds of the world it has been moved on by. */

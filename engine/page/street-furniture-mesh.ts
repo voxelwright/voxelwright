@@ -155,8 +155,8 @@ const ALUMINIUM: Stuff = { colour: [0.52, 0.53, 0.54], rough: 0.42, metal: 0.7 }
 const HEAD: Stuff = { colour: [0.3, 0.315, 0.33], rough: 0.45, metal: 0.2 }
 const CONCRETE: Stuff = { colour: [0.36, 0.35, 0.33], rough: 0.95 }
 const BLACK: Stuff = { colour: [0.02, 0.02, 0.022], rough: 0.6 }
-const WOOD: Stuff = { colour: [0.115, 0.076, 0.05], rough: 0.93, matter: MATTER.wood }
-const ARM_WOOD: Stuff = { colour: [0.17, 0.125, 0.088], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
+const WOOD: Stuff = { colour: [0.215, 0.135, 0.082], rough: 0.93, matter: MATTER.wood }
+const ARM_WOOD: Stuff = { colour: [0.27, 0.185, 0.12], rough: 0.95, matter: MATTER.wood, stretch: 1, arm: true }
 const PORCELAIN: Stuff = { colour: [0.2, 0.072, 0.04], rough: 0.22, stretch: 1, arm: true }
 
 /** How tall each thing's post is as its mesh is made: an instance says its own (`high`), and what is up there goes with it. */

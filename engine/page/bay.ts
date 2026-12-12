@@ -949,11 +949,6 @@ function tryReleaseTile(e: HeldTile) {
 }
 function dropHeld(k: string, e: HeldTile) {
   bytesHeld.delete(k)
-  const tile = k.startsWith('raw:') ? k.slice(4) : k
-  if (!bytesHeld.has(tile) && !bytesHeld.has('raw:' + tile)) {
-    evictLamps(tile)
-    evictWires(tile)
-  }
   heldTotal -= e.size
   e.evicted = true
   tryReleaseTile(e)
@@ -1058,6 +1053,26 @@ function trimHeld(keep: HeldTile) {
   tally.held = heldTotal
   if (heldTotal > HOLD.bytes) schedulePack()
 }
+/**
+ * The tiles whose lamps and lines are known, the first read first. They outlive the tile's bytes: those go when the page
+ * holds too many of them, and the street they were of is still drawn, so its wires went out of the sky over it (#1450).
+ */
+const fitted = new Set<string>()
+const FITTED = 400
+function fit(name: string, body: ArrayBuffer | null) {
+  extractLamps(name, body)
+  extractWires(name, body)
+  if (!body) return
+  fitted.add(name)
+  if (fitted.size <= FITTED) return
+  for (const old of fitted) {
+    if (old === name || bytesHeld.has(old) || bytesHeld.has('raw:' + old)) continue
+    fitted.delete(old)
+    evictLamps(old)
+    evictWires(old)
+    if (fitted.size <= FITTED) break
+  }
+}
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
 const LAMP_CELL = 1250
 const lampTiles = new Map<string, string[]>()
@@ -1150,8 +1165,11 @@ const WIRE_FLOATS = 8
 const wireTiles = new Map<string, string[]>()
 const wireBuckets = new Map<string, Map<string, Float64Array>>()
 let wireRevision = 0
+// The poles as the bake has them, four numbers each (`tieWires`): the core may have stood one elsewhere.
+const wireMasts = new Map<string, number[]>()
 
 function evictWires(name: string) {
+  wireMasts.delete(name)
   const keys = wireTiles.get(name)
   if (!keys) return
   wireTiles.delete(name)
@@ -1265,7 +1283,7 @@ function extractWires(name: string, body: ArrayBuffer | null) {
   const b = new Uint8Array(body)
 
   // Check optional SFST trailer for inline cable segments (existing SF releases).
-  const raw: number[][] = []
+  const raw: number[][] = [], masts: number[] = []
   if (b[from] === 0x53 && b[from + 1] === 0x46 && b[from + 2] === 0x53 && b[from + 3] === 0x54) {
     const n = view.getUint32(from + 4, true)
     const sfstEnd = from + 8 + n * 32
@@ -1273,6 +1291,10 @@ function extractWires(name: string, body: ArrayBuffer | null) {
     for (let i = 0, o = from + 8; i < n; i++, o += 32) {
       const r = view.getInt32(o + 24, true)
       const mat = view.getInt32(o + 28, true)
+      if (r === 14 || r === 16) {
+        const x = view.getInt32(o, true), y = view.getInt32(o + 4, true), z = view.getInt32(o + 8, true), high = view.getInt32(o + 16, true) - y
+        if (high >= 40 && x === view.getInt32(o + 12, true) && z === view.getInt32(o + 20, true)) masts.push(x, y, z, high)
+      }
       if (r > WIRE_MAX_RADIUS || mat !== WIRE_DARK_KIND) continue
       const ax = view.getInt32(o, true), ay = view.getInt32(o + 4, true), az = view.getInt32(o + 8, true)
       const bx = view.getInt32(o + 12, true), by = view.getInt32(o + 16, true), bz = view.getInt32(o + 20, true)
@@ -1281,6 +1303,7 @@ function extractWires(name: string, body: ArrayBuffer | null) {
     }
     from = sfstEnd
   }
+  if (masts.length) wireMasts.set(name, masts)
 
   // Also support future tiles carrying an explicit SFWR trailer directly after SFST.
   if (raw.length === 0 && from + 12 <= body.byteLength && view.getUint32(from, true) === WIRE_MAGIC) {
@@ -1484,6 +1507,16 @@ export function overheadWires(x: number, z: number, radius: number): readonly nu
   }
   return peelCollinearWireDuplicates(wireScratch)
 }
+/** The poles within `radius` of `(x, z)` where the bake put them, four numbers each: their foot, and how high they are. */
+export function overheadMasts(x: number, z: number, radius: number): number[] {
+  const out: number[] = [], seen = new Set<string>()
+  for (const m of wireMasts.values()) for (let i = 0; i < m.length; i += 4) {
+    if (Math.abs(m[i] - x) > radius || Math.abs(m[i + 2] - z) > radius || seen.has(`${m[i]},${m[i + 2]}`)) continue
+    seen.add(`${m[i]},${m[i + 2]}`)
+    out.push(m[i], m[i + 1], m[i + 2], m[i + 3])
+  }
+  return out
+}
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
 export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
@@ -1673,7 +1706,6 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
           releaseBuffer(packed)
           heldTotal += body.byteLength - had.size
           had.size = body.byteLength
-          if (level === 0) extractLamps(tile, body)
           trimHeld(had)
         }
         return body
@@ -1700,10 +1732,7 @@ async function acquireTile(level: number, key: string, pin = false, consumer?: s
   if (!found) { tally.water++; return { body: null, release: () => {} } }
   const req = fetchTile(found).then(async (raw) => {
     if (!raw) return null
-    if (level === 0) {
-      extractLamps(tile, raw)
-      extractWires(tile, raw)
-    }
+    if (level === 0) fit(tile, raw)
     const stripWires = level === 0 && CATENARY_WIRES_ON
     const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
     return toStreamTileBuffer(cooked)
@@ -2363,8 +2392,7 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
   if (answer.status === 204 || answer.status === 404) return null
   if (!answer.ok) throw new Error(`${url}: ${answer.status}`)
   const body = await answer.arrayBuffer()
-  extractLamps(url, body)
-  extractWires(url, body)
+  fit(url, body)
   return CATENARY_WIRES_ON ? stripWireFixtures(body) : body
 }
 

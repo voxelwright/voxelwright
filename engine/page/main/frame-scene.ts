@@ -1,7 +1,8 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { overheadWires, overheadWiresRevision } from '../bay.ts'
+import { overheadMasts, overheadWires, overheadWiresRevision } from '../bay.ts'
+import { tieWires } from '../wire-ties.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
@@ -376,8 +377,9 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
   const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
   const wireAnchorScratch: [number, number, number] = [0, 0, 0]
-  /** The overhead lines as they were strung, and the `furniture.stir` they were last hung for. */
+  /** The overhead lines tied to their poles, and the `furniture.told` and `furniture.stir` they were last tied and hung for. */
   let wiresStrung: readonly number[] = []
+  let lastWireTold = -1
   let lastWireStir = -1
   const marchAnchorScratch: [number, number, number] = [0, 0, 0]
 
@@ -1078,10 +1080,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (catenaryWires) {
         if (catenaryWanted) {
           const wRev = overheadWiresRevision()
-          const strung = wRev !== state.lastWireRev || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320
+          const strung = wRev !== state.lastWireRev || furniture.told !== lastWireTold || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320
           if (strung || furniture.stir !== lastWireStir) {
             const wireRadius = phone ? 2800 : 4400
-            if (strung) wiresStrung = overheadWires(v.eye[0], v.eye[2], wireRadius).slice()
+            if (strung) wiresStrung = tieWires(overheadWires(v.eye[0], v.eye[2], wireRadius), overheadMasts(v.eye[0], v.eye[2], wireRadius + 80), furniture.poles(v.eye[0], v.eye[2], wireRadius))
+            lastWireTold = furniture.told
             // Lines tied to a pole that was knocked down go with it (#1450).
             lastWireStir = furniture.stir
             const spans = furniture.slack(wiresStrung)

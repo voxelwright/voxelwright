@@ -7,6 +7,7 @@ import { createFurniture, LAMP, POLE, STOP } from '../page/street-furniture.ts'
 import { furnitureMesh, LAMP_LIGHT, SHAPES, VERTEX_WORDS } from '../page/street-furniture-mesh.ts'
 import { bladesAt, createStreetNames, signName } from '../page/street-names.ts'
 import { read as readTold } from '../page/told.ts'
+import { tieWires } from '../page/wire-ties.ts'
 
 const LAMP_AT = [1000, 100, 2000], POLE_AT = [1200, 100, 2000]
 /** One tile's things as the core lists them: what, foot x y z, high, facing x z (thousandths), the pavement's top (tenths). */
@@ -123,6 +124,57 @@ test('a line goes down with its pole, and is never longer than it was', () => {
     assert.deepEqual(out.slice(3, 6), SPAN.slice(3, 6), 'the far pole lost it')
     if (turn === 90) assert.ok(out[1] < 106, `its end is ${out[1] - 101} cells up with the pole flat`)
   }
+})
+
+// Four poles in a row, 30 m apart, and their line in pieces of 10 m that sag 3 cells between two poles, as the bake has it.
+const ROW = [0, 300, 600, 900].map((x) => [4000 + x, 100, 2000, 96])
+const row = () => {
+  const out = [], at = (i) => { const t = (i % 3) / 3; return [4000 + i * 100, 189 - 12 * t * (1 - t), 2000] }
+  for (let i = 0; i < 9; i++) out.push(...at(i), ...at(i + 1), 0.25, 0.15)
+  return out
+}
+const trolley = [4000, 157, 1950, 4100, 157, 1950, 0.25, 0.15, 4100, 157, 1950, 4200, 157, 1950, 0.25, 0.15]
+const poleAt = ([x, y, z, high], dx = 0, dy = 0, dz = 0) => ({ x: x + dx, y: y + dy, z: z + dz, high })
+
+test('a line runs from pole to pole, one span between two, where the poles stand', () => {
+  // The second was moved 3.2 m off the road and a little down, and the third was taken away.
+  const poles = [poleAt(ROW[0]), poleAt(ROW[1], 0, -2, 32), poleAt(ROW[3])]
+  const out = tieWires([...row(), ...trolley], ROW.flat(), poles)
+  assert.deepEqual(out.slice(-16), trolley, 'a line no pole carries moved')
+  const spans = []
+  for (let o = 0; o < out.length - 16; o += 8) spans.push(out.slice(o, o + 8))
+  assert.deepEqual(spans[0].slice(0, 6), [4000, 189, 2000, 4300, 187, 2032])
+  assert.ok(Math.abs(spans[0][6] - 3) < 0.4, `it hangs ${spans[0][6]} cells deep, of the bake's 3`)
+  assert.equal(spans.length, 2, 'one from the first to the second, and one on past the pole that went')
+  for (const p of poles) assert.ok(spans.some((s) => [0, 3].some((e) => s[e] === p.x && s[e + 2] === p.z && s[e + 1] === p.y + 89)), `no line at the pole at ${p.x}, ${p.z}`)
+})
+
+test('every piece still meets the next where they are not one span', () => {
+  const bent = row()
+  // A hill between the first two: its pieces keep their own heights.
+  bent[4] += 40; bent[9] += 40
+  const out = tieWires(bent, ROW.flat(), ROW.map((m) => poleAt(m, 0, 0, 32)))
+  assert.deepEqual(out.slice(3, 6), out.slice(8, 11))
+  assert.ok(out[4] > 220 && out[5] === 2032)
+  // And where the next pole is not known, it goes back to where the line was.
+  const open = tieWires(row().slice(0, 16), ROW.slice(0, 1).flat(), [poleAt(ROW[0], 0, 0, 32)])
+  assert.equal(open[2], 2032)
+  assert.ok(Math.abs(open[5] - 2016) < 1e-6)
+  assert.deepEqual(open.slice(3, 6), open.slice(8, 11))
+  assert.equal(open[13], 2000)
+})
+
+test('a moved pole that falls takes its line down, whole', () => {
+  const f = createFurniture(), stands = [4300, 100, 2032], p = bodyAt(stands)
+  f.hear('0_0', words([POLE, stands, 96]))
+  const told = f.told
+  f.hear('1_0', words([LAMP, LAMP_AT, 83]))
+  assert.equal(f.told, told, 'a lamp has no line')
+  const tied = tieWires(row(), ROW.flat(), f.poles(4300, 2000, 900))
+  f.felled(felled(POLE, stands), p, true)
+  p.rot = [Math.sin(Math.PI / 4), 0, 0, Math.cos(Math.PI / 4)]
+  const out = f.slack(tied)
+  for (let o = 0; o < out.length; o += 8) for (const e of [o, o + 3]) assert.ok(Math.hypot(out[e] - 4300, out[e + 2] - 2032) > 12 || out[e + 1] < 110, 'a line still hangs where the pole stood')
 })
 
 test("the page hangs the lines again as the pole moves, and not while it lies still", () => {

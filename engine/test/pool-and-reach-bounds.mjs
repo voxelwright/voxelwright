@@ -1348,7 +1348,7 @@ await check('#544l: worker.ts scratch preserves all sectors across 16K and >256K
           return {
             format: 'module',
             shortCircuit: true,
-            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}',
+            source: 'export const open = async () => globalThis.__fakeCore; export const need = async () => true; export const dropped = () => {}; export const levels = () => []',
           }
         }
         return nextLoad(url, context)

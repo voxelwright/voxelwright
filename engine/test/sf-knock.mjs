@@ -23,8 +23,8 @@ const CASES = [
   { id: 'lamp', what: LAMP, at: [53620.6, 67096.3], go: [1, 0], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-8, 2.6, -8.5], to: [1.5, 2.6, 0] },
   { id: 'lamp-near', what: LAMP, at: [53628.8, 67121.1], go: [0.35, -0.94], kmh: 50, falls: true, keeps: 0.6, arcs: true, eye: [-4.6, 1.5, 4.2], to: [0.5, 1.1, 0] },
   { id: 'sign', what: STOP, at: [52652.5, 70389.4], go: [-1, 0], kmh: 50, falls: true, keeps: 0.7, arcs: false, eye: [5, 1.9, -5.5], to: [-0.6, 1.5, 0] },
-  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 35, falls: false, keeps: 0, arcs: false, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
-  { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
+  { id: 'pole-slow', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 25, falls: false, keeps: 0, arcs: false, lines: true, eye: [-9, 2.4, -7], to: [0, 2.6, 0] },
+  { id: 'pole', what: POLE, at: [52629, 70389.6], go: [0, 1], kmh: 75, falls: true, keeps: 0.2, arcs: true, lines: true, eye: [-15, 4, -10], to: [0, 4.2, 0] },
 ]
 const only = parseOnly(CASES.map((c) => c.id), has('only'), arg('only', null))
 const cases = only ? CASES.filter((c) => only.includes(c.id)) : CASES
@@ -87,6 +87,9 @@ try {
       const sees = (at, eye) => { for (let k = 0; k <= 0.92; k += 0.015) if (!air(...[0, 1, 2].map((a) => at[a] + eye[a] + (c.to[a] - eye[a]) * k))) return false; return true }
       const near = e.furniture?.near(c.at[0] * M, c.at[1] * M, 900)?.filter((t) => t.what === c.what && !t.down && Math.abs(t.x / M - c.at[0]) < 85) ?? []
       near.sort((a, b) => Math.hypot(a.x - c.at[0] * M, a.z - c.at[1] * M) - Math.hypot(b.x - c.at[0] * M, b.z - c.at[1] * M))
+      // (A pole that carries a line before one that stands alone: its line has to go down with it.)
+      const tied = (t) => e.furniture.lines?.([t.x, t.y + t.high - 7, t.z], 12).length ?? 0
+      if (c.lines && near.some(tied)) near.sort((a, b) => Number(!tied(a)) - Number(!tied(b)))
       let thing = null, go = c.go, eye = c.eye
       search: for (const t of near) for (const turned of [0, 4, 2, 6, 1, 7, 3, 5]) {
         // The way it is sent and where it is watched from turn together, so every film has the same staging.
@@ -114,7 +117,8 @@ try {
       await K.wait(1500)
       let place = [at[0] * M - go[0] * D * M, 0, at[2] * M - go[1] * D * M]
       const far = () => { const w = (place = e.alive.where(t)?.at ?? place); return (w[0] - at[0] * M) * go[0] + (w[2] - at[2] * M) * go[1] }
-      const was = { bodies: e.furniture?.fallen.length ?? 0 }
+      const top = thing ? [thing.x, thing.y + thing.high - 7, thing.z] : null, lines = () => (top ? e.furniture.lines?.(top, 12).length ?? 0 : 0)
+      const was = { bodies: e.furniture?.fallen.length ?? 0, lines: lines() }
       const frames = [], log = []
       let clock = 0, last = performance.now()
       const canvas = document.querySelector('body > canvas')
@@ -129,7 +133,7 @@ try {
           clock = e.furniture ? e.furniture.clock - from : clock + Math.min(0.05, (now - last) / 1000)
           last = now
           const f = e.furniture?.fallen.find((f) => Math.hypot(f.at[0] - foot[0], f.at[2] - foot[2]) < 3)
-          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null })
+          log.push({ t: +clock.toFixed(3), car: +far().toFixed(1), glow: +(e.furniture?.glow ?? 0).toFixed(2), extra: e.localLights?.extra ?? 0, sparks: e.furniture?.sparks?.sparks ?? 0, drawn: e.furniture?.drawn?.drawn ?? 0, how: f?.how ?? 0, foot: f ? f.foot.map((v) => +v.toFixed(1)) : null, lies: f ? f.lies.map((v) => +v.toFixed(1)) : null })
           if (keep && canvas.width) {
             const pic = new OffscreenCanvas(canvas.width, canvas.height)
             frames.push(pic)
@@ -141,7 +145,7 @@ try {
       })
       globalThis.F = frames
       const stands = e.kind(foot[0], foot[1] + 10, foot[2]) !== 0
-      return { thing, at, foot, go, stood, stands, log, was, before }
+      return { thing, at, foot, go, stood, stands, log, was, before, lines: lines() }
     }, { c, car, keep: Boolean(film) })
     if (got.lost) { check(false, `${c.id}: none of the ${got.lost} near there has a clear run at it`); continue }
     car = true
@@ -153,7 +157,7 @@ try {
     const before = pace(-80, -30), after = pace(15, 60)
     console.log(`     ${log.length} frames over ${log.at(-1)?.t} s; met it at ${log[met]?.t ?? '-'} s`)
     check(got.stood, `${c.id}: it stands where the car is sent`)
-    check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}`)
+    check(got.stands === !c.falls, `${c.id}: at ${c.kmh} km/h it ${c.falls ? 'comes down' : 'stands'}${fell >= 0 ? ` (by ${{ 1: 'the car', 2: 'a blow beside it', 4: 'a cut' }[log[fell].how]})` : ''}`)
     if (c.falls) {
       // (The car rolls free, so some of what it loses is its own: the core's knock.rs has the sign beside an empty street.)
       check(fell >= 0, `${c.id}: it goes as one body`)
@@ -163,6 +167,7 @@ try {
         check(drop > got.thing.high * 0.3, `${c.id}: its middle drops ${(drop / 10).toFixed(1)} m as it falls over`)
       }
     } else check(log.at(-1).car < 0, `${c.id}: the car is stopped by it`)
+    if (c.lines) check(got.was.lines > 0 && (c.falls ? got.lines === 0 : got.lines === got.was.lines), `${c.id}: ${c.falls ? 'its lines go down with it' : 'its lines stay up'} (${got.was.lines} tied at its top, then ${got.lines})`)
     check(log.every((l) => l.drawn > 0), `${c.id}: it is drawn in its true shape all the while`)
     const bright = log.reduce((b, l, i) => (l.glow > (log[b]?.glow ?? 0) ? i : b), 0)
     check(c.arcs ? log[bright].glow > 0.5 && log.some((l) => l.glow > 0.3 && l.extra > 0) && Math.max(...log.map((l) => l.sparks)) > 60 : log.every((l) => l.glow === 0), `${c.id}: ${c.arcs ? `its wires arc (${log[bright].glow}), throw sparks (${Math.max(...log.map((l) => l.sparks))} at once), and light the street` : 'nothing arcs'}`)

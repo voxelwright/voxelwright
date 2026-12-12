@@ -210,7 +210,7 @@ fn lit(in: Out) -> vec4f {
     let fine = grain(along * vec2f(3.7, 1.9) + vec2f(13.0, in.how.w * 57.0));
     albedo *= mix(1.0, 0.62 + 0.5 * long + 0.36 * fine, 0.35 + 0.65 * near);
     albedo *= 1.0 - 0.62 * smoothstep(0.80, 0.92, fine) * near * smoothstep(0.35, 0.6, long);
-    albedo = mix(albedo, albedo * vec3f(0.62, 0.56, 0.5), smoothstep(14.0, 2.0, in.own.y) * 0.75);
+    albedo = mix(albedo, albedo * vec3f(0.62, 0.56, 0.5), smoothstep(14.0, 2.0, in.own.y) * 0.5);
   } else if (mat == ${MATTER.lens}u) {
     // Four rows of LEDs behind a clear glass.
     let cell = in.uv * vec2f(14.0, 8.0);

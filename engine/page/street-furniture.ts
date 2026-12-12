@@ -51,6 +51,8 @@ export interface Fallen {
   /** From the body's middle to the thing's foot, as it was born. */
   readonly foot: V3
   readonly from: number
+  /** What brought it down, in the core's numbers (knock.rs): 1 a car, 2 a blast or a crash beside it, 4 a cut. */
+  readonly how: number
   /** Where it was drawn the frame before, for its motion. */
   readonly was: { pos: V3; rot: Quat; set: boolean }
   headHit: boolean
@@ -123,8 +125,9 @@ export function createFurniture() {
   const placed = new Map<string, Thing>()
   const fallen = new Map<number, Fallen>()
   let arcs: Arc[] = [], pops: Pop[] = []
-  let clock = 0, revision = 0, checkAt = Infinity, stir = 0
+  let clock = 0, revision = 0, checkAt = Infinity, stir = 0, told = 0
   const lampScratch: number[] = []
+  let hung: readonly number[] = []
 
   const make = (w: ArrayLike<number>, o: number): Thing => {
     const x = w[o + 1], z = w[o + 3], turn = Math.atan2(-w[o + 6], w[o + 5])
@@ -172,6 +175,7 @@ export function createFurniture() {
         if (known) { list.push(known); continue }
         placed.set(key, t)
         list.push(t)
+        if (t.what === POLE || t.what === STEEL_POLE) told++
       }
       tiles.set(tile, list)
       if (tiles.size > TILES) {
@@ -190,6 +194,7 @@ export function createFurniture() {
       if (!t) {
         t = make([f.what, ...f.at, f.what === LAMP ? 83 : f.what === STOP ? 27 : 96, f.toward[0] * 1000, f.toward[1] * 1000, (f.at[1] + 1) * 10], 0)
         placed.set(key, t)
+        told++
       }
       t.down = true
       t.downAt = clock
@@ -200,7 +205,7 @@ export function createFurniture() {
       const low = piece.born.low, com = piece.born.com, thing = t
       const body: Fallen = {
         id: f.id, thing, piece, foot: [f.at[0] - low[0] - com[0], thing.top - low[1] - com[1], f.at[2] - low[2] - com[2]],
-        from: clock, was: { pos: [0, 0, 0], rot: [0, 0, 0, 1], set: false }, headHit: !live, headY: Infinity, top: [0, 0, 0],
+        from: clock, how: f.how, was: { pos: [0, 0, 0], rot: [0, 0, 0, 1], set: false }, headHit: !live, headY: Infinity, top: [0, 0, 0],
       }
       fallen.set(f.id, body)
       if (!live) return
@@ -320,13 +325,14 @@ export function createFurniture() {
       for (const a of arcs) if (a.glow > 0.06) put(a.on(), a.to(a.next), a.glow, hash(a.thing.x, a.thing.z, 2000 + Math.floor(clock * 38)), a.colour, Math.min(a.thing.top, a.on()[1] - 0.5))
     },
     /**
-     * The overhead lines (`overheadWires`, eight numbers a span) as they hang once poles are down: an end that was tied
+     * The overhead lines (`tieWires`, eight numbers a span) as they hang once poles are down: an end that was tied
      * to one goes with it and hangs by its own length, and a line too short to reach has torn and lies from the far pole
      * to the ground. The same list when none is down.
      */
     slack(spans: readonly number[]): readonly number[] {
       const poles: { thing: Thing; body: Fallen | undefined }[] = []
       for (const thing of placed.values()) if (thing.down && (thing.what === POLE || thing.what === STEEL_POLE)) poles.push({ thing, body: [...fallen.values()].find((f) => f.thing === thing) })
+      hung = spans
       if (!poles.length) return spans
       const out = spans.slice()
       for (let o = 0; o + 8 <= out.length; o += 8) {
@@ -353,8 +359,16 @@ export function createFurniture() {
         // A line's length over its gap is how deep it hangs, as far as the road lets it.
         out[o + 6] = Math.min(Math.sqrt(Math.max(0, 3 * gap * (long - gap)) / 8), Math.max(out[o + 6], (out[o + 1] + out[o + 4]) / 2 - low))
       }
-      return out
+      return (hung = out)
     },
+    /** The lines as `slack` last answered: the ones that are drawn. */
+    get hung() { return hung },
+    /** The poles within `within` of there, standing or down. */
+    poles(x: number, z: number, within: number): Thing[] {
+      return [...placed.values()].filter((t) => (t.what === POLE || t.what === STEEL_POLE) && Math.abs(t.x - x) < within && Math.abs(t.z - z) < within)
+    },
+    /** A number that changes whenever there are poles not told of before: their lines are to be tied again (wire-ties.ts). */
+    get told() { return told },
     /** A number that changes whenever `slack` would answer otherwise. */
     get stir() { return stir },
     /** The pops whose sparks are still in the air. */
