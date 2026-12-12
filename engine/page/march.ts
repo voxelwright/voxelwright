@@ -22,7 +22,8 @@ import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
 import { createTubeLights, type TubeLights } from './tube-lights.ts'
 import { createWorkbenchKnobs, type WorkbenchKnobsGpu } from './workbench-knobs.ts'
-import { beamCode, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
+import { beamCode, glassClassWgsl, halfGbufCode, reflCode, restirOcclusionWgsl, sunCode, sunTraceWgsl, visCode, visPodiumCode, type ReflCodeDeps, type TraceCodeDeps } from './march-trace.ts'
 import { shadeCode, type ShadeCodeDeps } from './march-shade.ts'
 import { loadSavedLookTheme, prefersReducedMotion, saveLookTheme, type DofSettings, type GlowLookInput, type LookThemeId } from './looks.ts'
 import type { GlowPass, GlowSource, PortalMask, PostFx } from './glow.ts'
@@ -487,7 +488,7 @@ export const SUNLIT = sunlitText(false)
 
 /** Glass (#163), for the world and for bodies: transmission tint and grazing reflection strength. */
 export const GLASS = /* wgsl */ `
-fn glassTint(kind: u32, thick: f32) -> vec3f {
+${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}fn glassTint(kind: u32, thick: f32) -> vec3f {
   let ci = (kind >> 8u) & 255u;
   var base = looks.material[11].colour;
   if (ci != 0u && ci < 248u) { base = looks.palette[ci].rgb; }

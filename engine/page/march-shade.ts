@@ -1815,7 +1815,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
@@ -2074,7 +2074,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
@@ -2395,7 +2395,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let stuff = select(rawStuff, 7u, seawallWater);
       // Polished coloured glass is dense stock. Trace already stops on it,
       // so shade its pigment and specular instead of transmitting a second sky.
-      let glass = stuff == 11u && MIRRORS${STYLE_C && SHOP_WINDOWS ? ' && !((hit.kind & 128u) != 0u && (hit.kind >> 8u) >= 16u && (hit.kind >> 8u) < 248u)' : ''};
+      let glass = windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -2407,8 +2407,8 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u${STYLE_C && SHOP_WINDOWS ? ' && stuff != 11u' : ''};
-      ${STYLE_C && SHOP_WINDOWS ? 'if (stuff == 11u && !glass) { mirror = 0.0; }' : ''}
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
+      if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
       // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.

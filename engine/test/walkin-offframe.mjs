@@ -145,6 +145,31 @@ const out = (s, m) => ({ x: s.x + nx * m, z: s.z + nz * m })
   piecesAdded = 0
 }
 
+// Retiring an angled shell can detach the same words the manager cached.
+// On each return the fitted doorway is visible while the map pin is behind us.
+{
+  const store = { ...shops[1] }, at = { ...out(store, 8), y: 40.2, yaw: Math.atan2(-nx, nz), onFoot: false, driving: true }
+  const edits = []
+  let live = false
+  const manager = createWalkInManager({ ...options, shopWindows: true, shellRetained: () => live,
+    lay(edit, original) { live = true; return edits.push({ edit, original }) } })
+  const drive = () => { for (let f = 0; f < 75; f++) manager.frame(1 / 60, at, [store]) }
+  drive()
+  const first = edits[0].edit.words
+  const size = first.length
+  structuredClone(first, { transfer: [first.buffer] })
+  live = false
+  store.x = at.x + nx
+  store.z = at.z + nz
+  drive()
+  check(edits.length === 2, 'a visible measured door wins over its off-camera pin')
+  check(edits[1]?.edit.words.length === size, 'a detached shell is rebuilt before publication')
+  live = false
+  drive()
+  check(edits[1]?.original === 1 && edits[2]?.original === 1, 'successive recoveries include damage since first construction')
+  manager.reset()
+}
+
 // 1. A car driving past both shops at 15 m/s, from a standing start beside the first: no room is made.
 {
   const from = out(shops[0], 4)

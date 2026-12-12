@@ -581,26 +581,31 @@ try {
       const copy = device.createBuffer({ size: 512, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       // The second cell of a diagonal sash touches the previous one along
       // an edge. Two parallel sheets have an intervening cell of air.
-      const { SASH_GAP_WGSL } = await import('/page/march-trace.ts')
+      const { SASH_GAP_WGSL, glassClassWgsl } = await import('/page/march-trace.ts')
       const gaps = await device.createComputePipelineAsync({ layout: 'auto', compute: {
-        module: device.createShaderModule({ code: SASH_GAP_WGSL + `
-          @group(0) @binding(0) var<storage,read_write> values: vec4f;
+        module: device.createShaderModule({ code: SASH_GAP_WGSL + glassClassWgsl(true) + `
+          @group(0) @binding(0) var<storage,read_write> values: array<vec4f, 2>;
           @compute @workgroup_size(1) fn gaps() {
             let pane = (248u << 8u) | 11u;
-            values = vec4f(sashGap(pane,pane,vec3i(0,0,2)), sashGap(pane,pane,vec3i(-1,0,1)),
+            values[0] = vec4f(sashGap(pane,pane,vec3i(0,0,2)), sashGap(pane,pane,vec3i(-1,0,1)),
                           sashGap(pane,pane+256u,vec3i(1,0,1)), sashGap(pane,pane,vec3i(1,0,2)));
+            let bottle = (109u << 8u) | 128u | 11u;
+            let classified = vec4<bool>(windowGlass(bottle), windowGlass(bottle | (3u << 20u)),
+                                        windowGlass(pane), windowGlass(bottle & ~128u));
+            values[1] = select(vec4f(0), vec4f(1), classified);
           }` }), entryPoint: 'gaps',
       } })
-      const gapBuffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+      const gapBuffer = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const cmd = device.createCommandEncoder(), probe = cmd.beginComputePass()
       probe.setPipeline(gaps)
       probe.setBindGroup(0, device.createBindGroup({ layout: gaps.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: gapBuffer } }] }))
       probe.dispatchWorkgroups(1)
       probe.end()
-      cmd.copyBufferToBuffer(gapBuffer, 0, copy, 0, 16)
+      cmd.copyBufferToBuffer(gapBuffer, 0, copy, 0, 32)
       device.queue.submit([cmd.finish()])
       await copy.mapAsync(GPUMapMode.READ)
-      const paneGaps = [...new Float32Array(copy.getMappedRange(), 0, 4)]
+      const paneProbe = new Float32Array(copy.getMappedRange(), 0, 8)
+      const paneGaps = [...paneProbe.slice(0, 4)], windowGlass = [...paneProbe.slice(4)]
       copy.unmap()
       const globals = new Float32Array(GLOBALS_BYTES / 4)
       globals[26] = 0.5
@@ -826,7 +831,7 @@ try {
         device.queue.writeBuffer = write
         painter.paint = paint
       }
-      return { sashes, beforeAerial, diffuse, paneGaps, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
+      return { sashes, beforeAerial, diffuse, paneGaps, windowGlass, phoneSigns, traced, noShadows, ambientPaint, sunPaint, cloudPaint, sunNeon, cloudNeon, trim, back, room, side, occlusion, aerial, aerial2, aerial4, lit, fog, redInFog, before, swapped, reads,
         moving, movingFascia, staticOnly, shade, fineShade, fascia, shadedFascia, clearFascia, clear, disabled, missing, neon, clearNeon,
         fitted, reverted, waiting, restored, fallbackMotion, fallbackOffset, error: (await device.popErrorScope())?.message }
     } finally {
@@ -846,6 +851,7 @@ try {
   check(room.rgb.some(v => v > 0) && side.rgb.some(v => v > 0), 'Both sides of the display corner have visible colour')
   check(trim.rgb.every((v, i) => v > 0 && v === back.rgb[i] && v < lit.rgb[i]), 'Trim loses directional light at zero direct sun')
   const same = (a,b) => a.rgb.every((v,i) => Math.abs(v - b.rgb[i]) <= 1)
+  check(street.windowGlass.join() === '0,0,1,1', 'Only window panes receive room glow in direct and packed reflection hits')
   check(street.paneGaps.every((v,i) => i === 1 ? v === 1.5 : v < 0.011), 'Only diagonal steps of one sash bridge the air gap between hits')
   check(street.phoneSigns.length === 32 && street.phoneSigns.at(-1) === 'Shop 31', 'Phone fascias only use the first 32 signs in priority order')
   check(street.traced.rgb.every(v => v === 0) && same(street.noShadows, lit), 'Traced shadows expose the voxel wall while disabled shadows keep fitted panels')

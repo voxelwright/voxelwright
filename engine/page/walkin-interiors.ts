@@ -111,7 +111,7 @@ export interface WalkInManagerOptions {
   /** The finest terrain tiles covering the whole prospective room have arrived. */
   terrainReady?: (place: StorePlaceMeta) => boolean
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
-  lay: (edit: Edit) => number
+  lay: (edit: Edit, firstSequence?: number) => number
   shellRetained: (editIndex: number) => boolean
   /** Synthesizes or retrieves the blueprint for a store. */
   blueprintFor: (place: StorePlaceMeta, driverQueueCount?: number) => InteriorBlueprint
@@ -916,7 +916,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
   const moduleKit = getInteriorModuleKit()
   const hydrated = new Map<string, HydratedShop>()
   let builds = 0
-  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; editIndex: number }>()
+  const carvedMeta = new Map<string, { place: StorePlaceMeta; fit: WalkInPlacement; driverQueueCount: number; firstSequence: number; editIndex: number }>()
   const carvedFits: WalkInPlacement[] = []
   const unfitIds = new Set<string>()
   let nearbyPlaces: readonly StorePlaceMeta[] = []
@@ -1127,17 +1127,23 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     job = null
   }
   const lastWork = { cells: 0, laid: 0, furnished: 0 }
-  const shells = new Map<string, Edit>()
+  // Pruning can detach a shared buffer. Remember its original cache charge
+  // and treat detached construction as a miss, never a successful rebuild.
+  const shells = new Map<string, { edit: Edit; bytes: number }>()
+  const cachedShell = (id: string) => {
+    const entry = shells.get(id)
+    return entry?.edit.words.length ? entry.edit : null
+  }
   let shellBytes = 0
   const keepShell = (id: string, edit: Edit) => {
     const had = shells.get(id)
-    if (had) { shellBytes -= had.words.byteLength; shells.delete(id) }
-    shells.set(id, edit)
+    if (had) { shellBytes -= had.bytes; shells.delete(id) }
+    shells.set(id, { edit, bytes: edit.words.byteLength })
     shellBytes += edit.words.byteLength
     for (const [old, e] of shells) {
       if (shellBytes <= SHELL_CACHE_BYTES || old === id) break
       shells.delete(old)
-      shellBytes -= e.words.byteLength
+      shellBytes -= e.bytes
     }
   }
   const needsShell = (id: string) => {
@@ -1181,16 +1187,16 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     const fit = measure(place)
     if (!fit || !evictFor(keep, true)) return null
     const bp = fitBlueprintToWalkIn(opts.blueprintFor(place, driverQueueCount), fit)
-    const kept = needsShell(place.id) ? shells.get(place.id) ?? null : null
+    const kept = needsShell(place.id) ? cachedShell(place.id) : null
     const build = needsShell(place.id) && !kept ? startWalkInShell(bp, fit, hasDisplay(place)) : null
     return { place, driverQueueCount, fit, bp, build, edit: kept, moduleAt: 0, furnitureReady: false, furniture: [], colliders: [] }
   }
   const layShell = (j: ShopJob) => {
     if (!j.edit || !needsShell(j.place.id)) return
     const cached = carvedMeta.get(j.place.id)
-    const editIndex = opts.lay(j.edit)
+    const editIndex = opts.lay(j.edit, cached?.firstSequence)
     lastWork.laid++
-    carvedMeta.set(j.place.id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount, editIndex })
+    carvedMeta.set(j.place.id, { place: j.place, fit: j.fit, driverQueueCount: j.driverQueueCount, firstSequence: cached?.firstSequence ?? editIndex, editIndex })
     if (!cached) carvedFits.push(j.fit)
   }
   /** One shell or furniture slice, or publication of the complete room. */
@@ -1207,6 +1213,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       keepShell(j.place.id, edit)
       if (Number.isFinite(cellBudget)) return null
     }
+    if (j.edit && !j.edit.words.length && needsShell(j.place.id)) {
+      j.edit = null
+      j.build = startWalkInShell(j.bp, j.fit, hasDisplay(j.place))
+      return Number.isFinite(cellBudget) ? null : pump(cellBudget, keep)
+    }
     if (hasDisplay(j.place) && j.edit && needsShell(j.place.id)) {
       // The window and everything on its shelves go down with the shell.
       // Returning on foot stages the finer fixtures without touching damage.
@@ -1219,7 +1230,7 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     // The world can let a retained shell go while the furniture is staged: lay the kept one, or build it again.
     if (!j.edit && needsShell(j.place.id)) {
-      j.edit = shells.get(j.place.id) ?? null
+      j.edit = cachedShell(j.place.id)
       if (!j.edit) {
         j.build = startWalkInShell(j.bp, j.fit, hasDisplay(j.place))
         return Number.isFinite(cellBudget) ? null : pump(cellBudget, keep)
@@ -1385,16 +1396,16 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         }
         const consider = (place: StorePlaceMeta, radius: number, q?: number) => {
           if (place.nx === undefined || place.nz === undefined || unfitIds.has(place.id)) return
-          if (offFoot && place.id !== priorityStore?.id) {
-            if (!hasDisplay(place) || !needsShell(place.id)) return
-            const dx = place.x - player.x, dz = place.z - player.z
-            if (dx * place.nx + dz * place.nz > 0 || dx * fwdX + dz * fwdZ < 0) return
-          }
           const f = measured.get(place.id)
           const doorX = f?.doorX ?? place.x, doorZ = f?.doorZ ?? place.z
           const distance = Math.hypot(doorX - player.x, doorZ - player.z)
           if (distance > radius) return
           const nx = f?.nx ?? place.nx, nz = f?.nz ?? place.nz
+          if (offFoot && place.id !== priorityStore?.id) {
+            if (!hasDisplay(place) || !needsShell(place.id)) return
+            const dx = doorX - player.x, dz = doorZ - player.z
+            if (dx * nx + dz * nz > 0 || dx * fwdX + dz * fwdZ < 0) return
+          }
           const score = shopPriority(
             doorX, doorZ, nx, nz, player.x, player.z, fwdX, fwdZ,
             hydrated.has(place.id) || job?.place.id === place.id,

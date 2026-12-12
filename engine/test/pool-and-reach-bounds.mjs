@@ -739,6 +739,31 @@ await check('#544e: World enforces maxEditsBytes, swap([]) tombstone boxes, and 
   })
 })
 
+await check('#1443: two returns to a pruned walk-in keep the broken glass and both neighbours', async () => {
+  const core = await loadCore()
+  const glass = 11 | 128 | (109 << 8)
+  const build = () => ({ ...rows([-5, 6, 800, 0, glass], [-5, 800, 0, 6, 801, 1]), walkInShell: true })
+  await withMockWorld({ levels: 1, maxEditsBytes: 2048, merge: makeCoreMerge(core) }, async ({ world }) => {
+    world.update([0, 800, 0])
+    world.edit(build())
+    const first = world.editCount
+    world.edit(ball(0, 800, 0, 1, 0))
+    let previous = first
+    for (let visit = 0; visit < 2; visit++) {
+      world.update([5000, 800, 0])
+      world.edit(makeRunsEdit(5000, 8, 0, 150))
+      assert.ok(!world.hasLiveEdit(previous), 'construction must actually retire')
+      world.update([0, 800, 0])
+      world.edit(world.recoverWalkIn(build(), first))
+      previous = world.editCount
+      const replay = await loadCore()
+      for (const batch of replayEdits(world.done())) writeCoreEdits(replay, batch.edit)
+      assert.equal(replay.world_kind(0, 800, 0), 0, 'returning replaced the broken stock')
+      for (const x of [-5, 5]) assert.equal(replay.world_kind(x, 800, 0), glass)
+    }
+  })
+})
+
 await check('#544: out-of-range solver edits retire from rendered columns and replay as transient while active', async () => {
   await withMockWorld({ maxEditsBytes: 3 << 20, levels: 1 }, ({ world }) => {
     world.update([32, 32, 32])

@@ -1023,6 +1023,19 @@ fn shrapnel_shatters_dynamic_body_glass() {
 }
 
 #[test]
+fn an_overlapping_chip_counts_glass_across_a_cold_sector_boundary() {
+    let x = (X.div_euclid(SIDE as i32) + 1) * SIDE as i32;
+    let y = city::ground(x, Z) + 100;
+    let mut b = Bodies::new();
+    b.ground.push(Edit::Runs(vec![Run { x0: x, x1: x + 1, y, z: Z, kind: kind(GLASS, OWN) }]), false, None);
+    // A later solver edit inside the hit box puts the chip on the overlap path.
+    b.ground.push(Edit::Runs(vec![Run { x0: x - 2, x1: x - 1, y, z: Z, kind: 0 }]), true, None);
+    let mut removed = Vec::new();
+    b.ground.blast_stream_overlap([x - 2, y, Z], 1, Some(0), None, |_| {}, |at, k, _| removed.push((at, material(k))));
+    assert_eq!(removed, vec![([x, y, Z], GLASS)]);
+}
+
+#[test]
 fn a_glass_chip_only_releases_local_debris() {
     // A loose glass fragment just above the hit, plus an unrelated overhang
     // above the storey. A structural cut must still check both (#1443).

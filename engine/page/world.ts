@@ -1509,6 +1509,18 @@ export class World {
     }
     return lo < this.edits.length ? this.edits.slice(lo) : []
   }
+  /** Rebuild pruned construction after the permanent balls and boxes that now
+   * precede it. The same Wasm merger used by column compaction cuts the rows
+   * by material and leaves later fills alone. Never replay a blast in physics. */
+  recoverWalkIn(shell: Edit, firstSequence: number): Edit {
+    const [x0, y0, z0, x1, y1, z1] = shell.box
+    const later = this.editsSince(firstSequence).filter(e => {
+      if (e.words[0] !== 0 && e.words[0] !== 5) return false
+      const b = e.box
+      return b[0] < x1 && b[3] > x0 && b[1] < y1 && b[4] > y0 && b[2] < z1 && b[5] > z0
+    })
+    return later.length ? this.options.merge([shell, ...later], 0, x0, x1, z0, z1) : shell
+  }
   /** Whether the non-transient edit pushed at monotonic sequence `seq` still holds live cells (`words.length > 2`). */
   hasLiveEdit(seq: number): boolean {
     if (seq <= 0 || seq > this.editSeq) return false

@@ -2072,8 +2072,9 @@ impl Ground {
                         continue;
                     }
                     let key = [sx, sy, sz];
-                    // Skip uncached outer sectors where only glass is in blast reach (`Bodies::blast` ignores glass lumps).
-                    if d2_box > max_non_glass_r2
+                    // A one-cell chip also needs cold glass for the support decision in Bodies::blast.
+                    if radius != 1
+                        && d2_box > max_non_glass_r2
                         && d2_box > r2_charged
                         && !self.kept.contains_key(&key)
                         && !self.sectors.contains_key(&key)

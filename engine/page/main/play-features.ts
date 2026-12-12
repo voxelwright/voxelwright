@@ -72,7 +72,7 @@ export interface PlayFeaturesDeps {
   readonly sceneFormat: GPUTextureFormat
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y'>
   readonly getInner: () => object
-  readonly world: Pick<World, 'done' | 'editCount' | 'hasLiveEdit'>
+  readonly world: Pick<World, 'done' | 'editCount' | 'hasLiveEdit' | 'recoverWalkIn'>
   readonly mover: { postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly getHeard: () => number
@@ -293,7 +293,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       input: controls,
       land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
-      lay: edit => layCells({ ...edit, walkInShell: true }),
+      lay: (edit, first) => {
+        const room = first === undefined ? edit : world.recoverWalkIn(edit, first)
+        return layCells({ ...room, walkInShell: true })
+      },
       shellRetained: laidStill,
       onPlacement: deps.onStorefrontPlacement,
       blueprintFor: (place, q) => interiorSys!.blueprintFor(place, q),
