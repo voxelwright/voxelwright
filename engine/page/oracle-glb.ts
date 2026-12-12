@@ -359,7 +359,7 @@ fn litVertex(inst: u32, p: vec3f, n: vec3f, uv: vec2f, wheel: f32, t: vec3f, b: 
   // Cloth and leather reuse the unused paint varying on cabin vertices.
   var tint = carPaint(inst);
   if (wheel > 3.5) {
-    let trim = upholstery[carTrim(inst)];
+    let trim = upholstery(carTrim(inst));
     let scale = select(select(0.42, 0.68, wheel > 5.5), 1.0, wheel < 4.5);
     tint = vec4f(trim.rgb * scale, trim.w);
   }

@@ -145,6 +145,7 @@ def layout(m, floor_lo, roof_at):
     for v, t, slot, side, badge_uv in result.pop('parts'):
         if badge_uv:
             start = sum(len(p[0]) for p in parts)
+            result['hub_faces'] = sum(all(badge_uv[j] for j in face) for face in t)
             result['hub_uv'] = [(start + i, uv) for i, uv in enumerate(badge_uv) if uv]
         parts.append((np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side)))
     entry = result['entry']
@@ -313,10 +314,11 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False):
     U = np.stack(swatch(Sf), 1)
     lay['upholstery'] = [swatch(slot) for slot in lay['upholstery']]
     hub = lay.pop('hub_uv')
+    lay['wheelBadgeFaces'] = lay.pop('hub_faces') * int(branded)
     if branded:
         for i, (u, v) in hub:
             U[T.ravel() == i] = [(1 + u) / 2, v]
-        if np.count_nonzero(U[:, 0] > .5) != 18:
+        if not lay['wheelBadgeFaces'] or np.count_nonzero(U[:, 0] > .5) != 3 * lay['wheelBadgeFaces']:
             raise SystemExit('interior: the steering wheel badge face was clipped')
     Tf = np.arange(len(Vf), dtype=np.uint32).reshape(-1, 3)
     # Back to the GLB's frame; a turn by sx about y keeps handedness, so winding holds.
@@ -328,7 +330,7 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False):
 
 def palette_png(rep, emblem=None):
     im = np.zeros((4, 4, 3), np.uint8)
-    for i, colour in enumerate(rep["palette"]): im[i // 4, i % 4] = colour
+    for i, colour in enumerate(rep['palette']): im[i // 4, i % 4] = colour
     side = 128 if emblem else 16
     atlas = Image.fromarray(im).resize((side, side), Image.NEAREST)
     if emblem:
@@ -368,7 +370,7 @@ def add_cabin(J, B, P, N, U, T, rep, emblem=None):
     J['materials'].append({'name': 'cabin', 'doubleSided': True, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(J['textures']) - 1}, 'metallicFactor': 0, 'roughnessFactor': 0.8}})
     J['meshes'].append({'name': 'cabin', 'primitives': [{'attributes': {'POSITION': ap, 'NORMAL': an, 'TEXCOORD_0': au}, 'indices': ai, 'material': len(J['materials']) - 1}]})
     J['nodes'].append({'name': 'cabin', 'mesh': len(J['meshes']) - 1, 'extras': {
-        'upholstery': rep['upholstery'], 'wheelBadge': bool(emblem),
+        'upholstery': rep['upholstery'], 'wheelBadgeFaces': rep['wheelBadgeFaces'],
         'entry': rep['entry'], 'occupants': {'eye': rep['eye_mm'], 'seats': [s['hip_mm'] for s in rep['seats']]}}})
     J['scenes'][J.get('scene', 0)]['nodes'].append(len(J['nodes']) - 1)
     return J, blobs

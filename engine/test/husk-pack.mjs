@@ -768,7 +768,7 @@ const faceSet = (index) => {
     uv.push(...(face ? [(1 + face[0]) / 2, face[1]] : swatch(slot)))
   }
   const upholstery = ['seat', 'bolster', 'insert'].map(swatch)
-  nodes[1] = mesh('cabin', verts, { uvs: Float32Array.from(uv), basePng: nodes[1].basePng, extras: { wheelBadge: true, upholstery } })
+  nodes[1] = mesh('cabin', verts, { uvs: Float32Array.from(uv), basePng: nodes[1].basePng, extras: { wheelBadgeFaces: 6, upholstery } })
   const read = readGlbParts(glb(nodes))
   for (const variant of ['desktop', 'phone']) {
     for (const level of decodeHuskPack(packHusk(read, manifest, { variant })).levels) {
@@ -788,6 +788,12 @@ const faceSet = (index) => {
     }
   }
   const cabin = read.find(p => p.name === 'cabin')
+  const original = cabin.extras.upholstery
+  cabin.extras.upholstery = [original[0], original[1], [0.1, 0.1]]
+  assert.throws(() => packHusk(read, manifest), /Missing cabin upholstery swatch/)
+  cabin.extras.upholstery = [original[0], original[0], original[2]]
+  assert.throws(() => packHusk(read, manifest), /Duplicate cabin upholstery swatch/)
+  cabin.extras.upholstery = original
   cabin.uvs[cabin.uvs.findIndex((x, i) => i % 2 === 0 && x > 0.5)] = 0
   assert.throws(() => packHusk(read, manifest), /steering badge crosses/, 'mixed hub and bevel triangles fail packing')
   ok('branded wheel face and all three upholstery panels survive desktop and phone reduction')

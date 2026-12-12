@@ -30,10 +30,10 @@ export function upholsteryFor(car: { readonly key: number; readonly cabinSeed?: 
   return 1 + ((h ^ (h >>> 15)) >>> 0) % UPHOLSTERY.length
 }
 
-const upholsteryRows = UPHOLSTERY.map(({ rgb, rough }) => {
+const upholsteryCases = UPHOLSTERY.map(({ rgb, rough }, i) => {
   const linear = rgb.map(c => (((c / 255 + 0.055) / 1.055) ** 2.4).toFixed(6))
-  return `vec4f(${linear.join(', ')}, ${rough})`
-}).join(',\n  ')
+  return `case ${i + 1}u: { return vec4f(${linear.join(', ')}, ${rough}); }`
+}).join('\n    ')
 
 /** Linear RGBA8 fallback texel when a part has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
 export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
@@ -190,8 +190,12 @@ struct HuskEnv {
  */
 export const HUSK_PBR_WGSL = /* wgsl */ `
 // Indexed once per upholstered vertex. No extra draws or material textures.
-const upholstery = array(vec4f(0.0),
-  ${upholsteryRows});
+fn upholstery(trim: u32) -> vec4f {
+  switch trim {
+    ${upholsteryCases}
+    default: { return vec4f(0.0); }
+  }
+}
 struct LitEnvResult {
   fill: vec3f,
   skyBase: vec3f,

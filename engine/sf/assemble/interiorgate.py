@@ -202,7 +202,7 @@ def measure_poke(P, tri, C, CT):
     return int(bad.sum()), round(float(max(sd.max(), 0.0)), 1)
 
 
-def entry_fault(J, C, CT):
+def entry_fault(J, C, CT, uv=None):
     """Probe the serialized cabin. A through-glass pass alone also accepts a fixed wall across the doorway."""
     if C is None: return 'no cabin'
     if len(CT) > 8000: return 'cabin exceeds the near mesh budget'
@@ -228,10 +228,21 @@ def entry_fault(J, C, CT):
         # Rays across the side must meet attached trim first, then gain clear space to the seat when it swings away.
         outside = np.max(card[:, :, 2] * side) + 100
         rays = [[x + dx, y + dy, side * outside, 0, 0, -side] for dx in (0, 90, 180) for dy in (60, 120, 180)]
-        shut = distances(I.body_scene(C, panel), rays)
+        panel_scene = I.body_scene(C, panel)
+        shut = distances(panel_scene, rays)
         fixed = distances(I.body_scene(C, np.delete(CT, np.s_[start:start + count], axis=0)), rays)
         if np.count_nonzero(np.isfinite(shut) & (fixed > shut + 50)) < 6:
             return f'{name} door panel missing or fixed trim blocks entry'
+        # From inside an open door the upper trim panel must be visible.
+        # A tapered shell can push the backing right through the insert.
+        if uv is not None and 'upholstery' in extras:
+            xs = entry['rear'] + np.array([.2, .35, .5]) * (entry['front'] - entry['rear'])
+            ys = entry['bottom'] + np.array([.61, .68, .75]) * (entry['belt'] - entry['bottom'])
+            probes = [[a, b, 0, 0, 0, side] for a in xs for b in ys]
+            hits = panel_scene.cast_rays(o3d.core.Tensor(np.asarray(probes, np.float32)))['primitive_ids'].numpy()
+            visible = panel[hits[hits < len(panel)], 0]
+            if np.all(uv[visible] == extras['upholstery'][2], axis=1).sum() < 5:
+                return f'{name} upholstery insert obscured'
         # A cushion supports the hip, a backrest supports the shoulders.
         support = distances(full, [[x + 70, y + 135, z, 0, -1, 0], [x + 65, y + 235, z, -1, 0, 0]])
         if not (35 <= support[0] <= 190 and 55 <= support[1] <= 330):
@@ -253,7 +264,12 @@ def main():
     belt = beltline_y(P, tri, panes)
     views, share, upper_share, worst, qualifying = measure(P, tri, panes, CP, CT, belt, ground_mm=ground_of(wheels))
     poke_tris, max_poke_mm = measure_poke(P, tri, CP, CT)
-    fault = entry_fault(J, CP, CT)
+    cabin = next((n for n in J['nodes'] if n.get('name') == 'cabin'), None)
+    trim_uv = None
+    if cabin and 'upholstery' in cabin.get('extras', {}):
+        attrs = J['meshes'][cabin['mesh']]['primitives'][0]['attributes']
+        trim_uv = I.accessor(J, B, attrs['TEXCOORD_0'])
+    fault = entry_fault(J, CP, CT, trim_uv)
     ok = fault is None and qualifying > 0 and share >= FLOOR and worst >= WORST and upper_share >= UPPER_FLOOR and poke_tris == 0
     why = ('no cabin node: the glass shows an empty shell' if C is None else
            f'cabin pokes outside or crosses the body: {poke_tris} triangles (max {max_poke_mm} mm outside)' if poke_tris > 0 else

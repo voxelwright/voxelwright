@@ -810,7 +810,7 @@ def uncut_cabin(bad):
         tags = node['extras']['upholstery']
         if len(set(map(tuple, tags))) != 3 or not all(np.any(np.all(uv == pair, axis=1)) for pair in tags):
             bad.append(f'{kind}: missing upholstery panels'); return
-        if node['extras']['wheelBadge'] != bool(emblem) or atlas.shape[:2] != ((128, 256) if emblem else (16, 16)):
+        if node['extras']['wheelBadgeFaces'] != (6 if emblem else 0) or atlas.shape[:2] != ((128, 256) if emblem else (16, 16)):
             bad.append(f'{kind}: unexpected badge atlas'); return
         if emblem:
             face = uv[:, 0] > .5
@@ -818,9 +818,11 @@ def uncut_cabin(bad):
             if (len(xyz) != 18 or xyz[:, 2].max() >= 0 or np.corrcoef(xyz[:, 2], uv[face, 0])[0, 1] < .99
                     or np.corrcoef(xyz[:, 1], uv[face, 1])[0, 1] > -.99 or atlas[64, 180, 0] < 200 or atlas[64, 204, 2] < 200):
                 bad.append(f'{kind}: incorrect or mirrored steering emblem'); return
-        fault = IG.entry_fault(doc, frame.to(c), ct)
+        fault = IG.entry_fault(doc, frame.to(c), ct, uv)
         if fault or report['layout'] != want or IG.measure_poke(frame.to(p), t, frame.to(c), ct)[0]:
             bad.append(f"{kind}: {fault or report['layout']}, wanted {want} inside the shell"); return
+        if 'insert obscured' not in (IG.entry_fault(doc, frame.to(c), ct, np.zeros_like(uv)) or ''):
+            bad.append(f'{kind}: missing door upholstery passed'); return
         # Leaving a second copy of the card behind fails even though the closed view is identical.
         start, count = report['entry']['left']
         clipped = frame.to(c)

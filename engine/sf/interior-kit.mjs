@@ -132,9 +132,12 @@ function door(parts, side, rear, front, bottom, belt, wall, window) {
     const size = [length * w, height * h, thick * 0.68]
     const p = loft(c, size, slot, Math.min(0.037, height * h / 3), { axis: 2, bevel })
     if (tilt) for (const q of p.P) q[0] += (q[1] - c[1]) * tilt
-    // Leave the sculpted insert planar. Only the backing reaches out to the curved skin.
-    if (slot === 'card') {
-      for (const q of p.P) if ((q[2] - wall) * side > -0.03) q[2] += side * 0.035
+    // Follow the inward rake of the glass at the belt. Otherwise the shell
+    // clamp can push the top of the backing through the insert and latch.
+    const rake = Math.min(0.06, (window?.inset ?? 0) * 0.25)
+    for (const q of p.P) {
+      if (slot === 'card' && (q[2] - wall) * side > -0.03) q[2] += side * 0.035
+      else q[2] -= side * rake * (q[1] - bottom) / height
     }
     p.door = side
     parts.push(p)
