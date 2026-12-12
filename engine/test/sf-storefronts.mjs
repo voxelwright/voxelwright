@@ -7,10 +7,11 @@ import { dirname, join, resolve } from 'node:path'
 import { hasStoreInterior, rawShopToMeta } from '../page/delivery.ts'
 import { synthesizeInteriorBlueprint } from '../page/interiors.ts'
 import { buildWalkInShellEdit, fitWalkInFootprint, walkInLocalToWorld } from '../page/walkin-interiors.ts'
+import { RUN, RUN_FLOATS, shopJoinery } from '../page/shop-joinery.ts'
 import { numbers } from '../page/living.ts'
 import { BODY, ON_FOOT } from '../page/person.ts'
 import { read } from '../page/told.ts'
-import { writeCoreEdits } from '../page/wasm.ts'
+import { writeCoreEdits, writeWorldEdit } from '../page/wasm.ts'
 import { boxes } from '../page/edits.ts'
 import { arg, here } from './kit.mjs'
 
@@ -152,6 +153,135 @@ for (const style of [false, true]) {
   assert.equal(core.world_solid(525_605, 250, 662_940), 0, 'the low roof stays below the upper setback')
 }
 console.log('2 Vallejo palette modes: neutral upper setback and intact low podium')
+
+if (styleC) {
+  // The actual angled deli was a row of disconnected windows and a strip of
+  // floating trim. It must have a single pitched cover over the whole shop.
+  const { core, neighbors } = loadNeighborhood('208_265', true)
+  const deli = stores.find(s => s.name === 'Molinari Delicatessen')
+  assert.ok(deli)
+  const x = Math.round(deli.x * 10), z = Math.round(deli.z * 10)
+  const ptr = core.bay_street_faces(x, z)
+  const runs = new Float32Array(core.memory.buffer, ptr, core.bay_street_face_count() * RUN_FLOATS).slice()
+  const fronts = []
+  for (let i = 0; i < runs.length; i += RUN_FLOATS) {
+    if (runs[i + RUN.form] === 0 && Math.hypot(runs[i] - x, runs[i + RUN.z] - z) < 18) fronts.push(runs.slice(i, i + RUN_FLOATS))
+  }
+  assert.equal(fronts.length, 1)
+  const run = fronts[0], g = run[RUN.ground], rx = run[RUN.nz], rz = -run[RUN.nx]
+  assert.ok(run[RUN.width] >= 50 && run[RUN.canopy], 'the deli has a full-width canopy')
+  function nearby(doors, land = core) {
+    const panels = shopJoinery(land, x, z, [], doors)
+    const here = []
+    for (let i = 0; i < panels.length; i += 20) {
+      if (Math.hypot(panels[i] - run[0], panels[i + 2] - run[2]) < 16) here.push(panels.slice(i, i + 20))
+    }
+    return here
+  }
+  const all = shopJoinery(core, x, z, [], [])
+  const jambs = []
+  for (let k = 0; k < all.length; k += 20) {
+    if (all[k+3] === -5 && all[k+9] > 10 && Math.hypot(all[k]-run[0], all[k+2]-run[2]) < run[RUN.width]*0.55) jambs.push(all[k+1]+all[k+9])
+  }
+  const closed = nearby([])
+  const fascia = closed.find(q => q[3] === -3)
+  assert.ok(fascia && jambs.length >= 2 && jambs.every(y => y <= fascia[1]+fascia[9]), 'shop ends protrude through the cap')
+  const cover = closed.filter(q => q[3] === -6)
+  assert.equal(cover.length, 1)
+  assert.ok(Math.hypot(cover[0][4], cover[0][6]) * 2 >= run[RUN.width] - 2.01)
+  const lining = closed.find(q => q[3] === -22)
+  assert.ok(lining && Math.hypot(lining[4], lining[6]) * 2 >= run[RUN.width] - 0.01,
+    'a gap below the canopy exposes its ends from the sidewalk')
+  assert.ok(closed.some(q => q[3] === -1))
+  const room = fitWalkInFootprint(deli, core, neighbors)
+  assert.ok(room)
+  const shell = buildWalkInShellEdit(synthesizeInteriorBlueprint(deli), room)
+  const before = nearby([room])
+  const revision = core.bay_street_revision()
+  assert.equal(core.bay_street_revision(), revision, 'a static street was invalidated')
+  assert.ok(before.some(q => q[3] === -2), 'fascia missing before opening')
+  const edit = { ...shell, walkInShell: true }
+  writeWorldEdit(core, edit)
+  assert.notEqual(core.bay_street_revision(), revision, 'opening a shop did not invalidate the street')
+  const open = nearby([room])
+  assert.ok(open.some(q => q[3] === -2), 'the fascia survives when the real shop opens')
+  assert.ok(open.every(q => q[1] - Math.abs(q[9]) >= room.floorYCells + 24), 'the open door and display glass remain visible')
+  assert.deepEqual(open, before, 'building the room changed its overhead trim')
+  const replacement = loadNeighborhood('208_265', true).core
+  writeWorldEdit(replacement, edit)
+  assert.deepEqual(nearby([room], replacement), open, 'replaying the room in a new core lost its trim')
+  const px = Math.floor(run[0] + rx * 8), pz = Math.floor(run[2] + rz * 8)
+  const hole = [px, px + 2, g + 33, g + 37, pz, pz + 2, 0]
+  writeCoreEdits(core, boxes(new Int32Array(hole), [px, g + 33, pz, px + 2, g + 37, pz + 2]).words)
+  assert.ok(nearby([room]).every(p => p[3] < -9), 'a walk-in fascia covers a cut in its backing')
+  core.world_forget()
+  // A small cut between the mounting points must expose the underlying cells.
+  const a = Math.floor(run[0] + rx * 8 - run[RUN.nx] * 5), b = Math.floor(run[2] + rz * 8 - run[RUN.nz] * 5)
+  const cut = [a, a + 2, g + 10, g + 12, b, b + 2, 0]
+  writeCoreEdits(core, boxes(new Int32Array(cut), [a, g + 10, b, a + 2, g + 12, b + 2]).words)
+  assert.ok(nearby([]).every(p => p[3] < -9), 'joinery covers a hole in the display')
+  console.log('Columbus deli: one canopy, real door and windows exposed, damaged panels retired')
+
+  // At the orange hillside corner, test the ends of the rendered rails, not
+  // just the source vertices. A pair of square cuts leaves a diagonal gap.
+  const { core: homes } = loadNeighborhood('204_263', true)
+  const street = shopJoinery(homes, 510918, 659950, [], [])
+  const returns = new Map()
+  for (let i = 0; i < street.length; i += 20) {
+    if (street[i + 3] !== -15 || street[i + 16] < 60) continue
+    for (const side of [-1, 1]) {
+      const x = street[i] + side * street[i + 4], z = street[i + 2] + side * street[i + 6]
+      if (Math.hypot(x - 510786, z - 659846) > 13) continue
+      const level = Math.round(street[i + 1])
+      if (!returns.has(level)) returns.set(level, [])
+      returns.get(level).push({ x, z })
+    }
+  }
+  for (const level of [877, 908, 939, 969]) {
+    const ends = returns.get(level)
+    assert.equal(ends?.length, 2, 'missing corner rail at ' + level)
+    assert.ok(Math.hypot(ends[0].x - ends[1].x, ends[0].z - ends[1].z) < 0.5, 'open mitre at ' + level)
+  }
+  const closePanels = (data, material, px, pz, radius) => {
+    const hit = []
+    for (let i = 0; i < data.length; i += 20) {
+      if (data[i+3] === -material && Math.hypot(data[i]-px, data[i+2]-pz) < radius) hit.push(data.slice(i,i+20))
+    }
+    return hit
+  }
+  // The downhill basement used to punch a door through the base with
+  // barely two visible cells above grade. It is too short to be a doorway.
+  assert.ok(closePanels(street, 24, 510759, 659746, 40).some(q =>
+    Math.abs((q[0]-510759)*q[14] - (q[2]-659746)*q[12]) < Math.hypot(q[4],q[6])),
+    'a buried basement door splits the stone base')
+  const portico = closePanels(street, 17, 510766, 659849, 3)
+  assert.equal(portico.length, 1)
+  assert.ok(portico[0][1]-portico[0][9] >= 854, 'the door sinks into the top landing')
+  const plinth = closePanels(street, 24, 510786, 659846, 69)
+  for (const q of closePanels(street, 24, 510693, 659862, 115)) {
+    const depth = (q[0]-510693.5)*q[12] + (q[2]-659861.9)*q[14]
+    if (Math.abs(depth) > 4) continue
+    const along = (q[0]-510693.5)*q[14] - (q[2]-659861.9)*q[12]
+    assert.ok(Math.abs(along) > Math.hypot(q[4], q[6]) + 14, 'the stone base cuts across the garage')
+  }
+  assert.ok(plinth.length >= 2)
+  const endPlinths = plinth.filter(q => Math.hypot(q[0]-510786, q[2]-659846) < Math.hypot(q[4],q[6])+2)
+  assert.equal(endPlinths.length, 2, 'missing corner of the stone base')
+  assert.equal(endPlinths[0][1]+endPlinths[0][9], endPlinths[1][1]+endPlinths[1][9], 'stone base must turn the corner at the same height')
+  const tips = endPlinths.map(q => [-1, 1].map(sign => [q[0]+sign*q[4], q[2]+sign*q[6]])
+    .sort((a, b) => Math.hypot(a[0]-510786, a[1]-659846)-Math.hypot(b[0]-510786, b[1]-659846))[0])
+  assert.ok(Math.hypot(tips[0][0]-tips[1][0], tips[0][1]-tips[1][1]) < 0.5, 'wrong plinth end mitred')
+  assert.equal(closePanels(street, 25, 510693, 659862, 3).length, 1)
+  assert.equal(homes.world_kind(510693, 847, 659860) & 15, 10, 'garage panel needs a real timber backing')
+  assert.equal(homes.world_kind(510693, 867, 659860) & 15, 9, 'missing garage lintel')
+  console.log('Hillside corner: portico, plinth, garage and four mitres aligned')
+
+  const { core: grant } = loadNeighborhood('209_266', true)
+  const art = closePanels(shopJoinery(grant, 522505, 667326, [], []), 20, 522824, 667745, 5)
+  assert.equal(art.length, 1, 'Grant party wall must carry one mural across the surveyed seams')
+  assert.ok(art[0][16] > 300 && art[0][1]+art[0][9] < 521, 'bridge painting must span the wall below the coping')
+  console.log('Grant: continuous painted wall across three survey edges')
+}
 
 if (process.argv.includes('--fixtures-only')) process.exit(0)
 

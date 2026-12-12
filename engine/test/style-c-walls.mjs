@@ -9,6 +9,7 @@
 //   node engine/test/style-c-walls.mjs --tiles DIR     also the city's mix of wall hues on real tiles (a release's
 //                                                       tiles/0, BAY1): the 40 densest and hill-day-car's 204_263
 //   node engine/test/style-c-walls.mjs --front skyline-street.png   Style C desktop anchor, High (16:9)
+//   node engine/test/style-c-walls.mjs --grant grant.png   Grant Ave, midday (same pose as wet night)
 //   node engine/test/style-c-walls.mjs --night-shop grant.png   Grant Ave, wet night (pose below)
 //   node engine/test/style-c-walls.mjs --plates DIR    re-measure the artbook plates (private, not in the repo)
 //   node engine/test/style-c-walls.mjs --self-check    the classifier and the frame judge on made-up boxes
@@ -145,21 +146,56 @@ function readPng(file) {
   return { w, h, data, ch: data.length / (w * h) }
 }
 
+// Daytime Grant at 12:30. Trace the pitched row of canvas across the
+// near join. A broken return used to show the dark frame between colours.
+function checkGrant(file) {
+  const { w, h, data, ch } = readPng(file)
+  if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
+  let gap = 0, run = 0, orange = 0, blue = 0
+  for (let x = Math.round(w * 0.07); x < w * 0.129; x++) {
+    const y = Math.round(h * 0.483 + (x - w * 0.07) * 0.11)
+    const i = (y * w + x) * ch
+    const r = data[i], g = data[i + 1], b = data[i + 2]
+    run = r + g + b < 180 ? run + 1 : 0
+    gap = Math.max(gap, run)
+    if (r > b + 70) orange++
+    if (b > r + 70) blue++
+  }
+  let sky = 0, tower = 0
+  for (let y = Math.round(h * 0.22); y < h * 0.271; y++) {
+    for (let x = Math.round(w * 0.537); x < w * 0.618; x++) {
+      const i = (y * w + x) * ch
+      if (data[i+2] > data[i]+22 && data[i+1] > data[i]+13) sky++
+      if (data[i] > data[i+2]+50) tower++
+    }
+  }
+  console.log(`Grant canopy gap: ${gap}px, wall painting: ${sky} blue and ${tower} red pixels`)
+  if (gap > w / 500 || Math.min(orange, blue) < w * 0.01) throw Error('The two awning hems do not meet')
+  if (Math.min(sky, tower) < w * h * 0.00005) throw Error('Missing bridge painting above the Grant roofline')
+}
+
 // Grant at [52250.5, 23.6, 66732.6], yaw 144, pitch 11, fov 60, 22:00, rain 0.8.
-// The left shop's shelf should show several separate spines. The previous
+// The left shop should show distinct fittings across several shelf heights. The previous
 // emission covered all of them with yellow glass and horizontal blinds.
 function checkNightShop(file) {
   const { w, h, data, ch } = readPng(file)
   if (Math.abs(w / h - 16 / 9) > 0.01 || w < 1280) throw Error('Use the desktop Grant view at 16:9')
-  let edges = 0, previous = 0
-  for (let x = Math.round(w * 0.02); x < w * 0.094; x += Math.round(w / 384)) {
-    let red = 0, n = 0
-    for (let y = Math.round(h * 0.678); y < h * 0.699; y++) {
-      red += data[(y * w + x) * ch]
-      n++
+  // Thin horizontal slices across both shelves. A single row through the gap
+  // between two bottle tops used to fail even with many distinct silhouettes.
+  let rows = 0, detailed = 0
+  for (let y = Math.round(h * 0.642); y < h * 0.737; y += Math.round(h / 288)) {
+    let edges = 0, previous = 0
+    for (let x = Math.round(w * 0.02); x < w * 0.094; x += Math.round(w / 384)) {
+      let red = 0, n = 0
+      for (let j = y; j < y + Math.round(h / 173); j++) {
+        red += data[(j * w + x) * ch]
+        n++
+      }
+      if (previous && Math.abs(previous - red / n) > 24) edges++
+      previous = red / n
     }
-    if (previous && Math.abs(previous - red / n) > 24) edges++
-    previous = red / n
+    if (edges >= 3) detailed++
+    rows++
   }
   // A capture taken before the night shader is ready still has visible shelves.
   // Require warm backlighting in the gap to their right as well.
@@ -177,8 +213,39 @@ function checkNightShop(file) {
     const i = (Math.round(h * 0.477) * w + x) * ch
     if (data[i] > 200 && data[i + 1] < 45 && data[i + 2] < 45) glowing++
   }
-  console.log(`Grant display: ${edges} shelf contrast changes, ${glowing} luminous red canopy pixels`)
-  if (edges < 3 || glowing > 0.01 * w) throw Error('Expected visible shelf fittings and non-luminous fabric')
+  // Both vertical sides of the neon blade should be visible across most of
+  // its height. A warm street lamp or one coincidental blue reflection fails.
+  let neon = 0
+  for (let y = Math.round(h * 0.32); y < h * 0.44; y++) {
+    let left = Infinity, right = -Infinity
+    for (let x = Math.round(w * 0.349); x < w * 0.425; x++) {
+      const i = (y * w + x) * ch
+      if (data[i + 2] > 180 && data[i + 1] > 180 && data[i + 2] > data[i] + 36) {
+        left = Math.min(left, x)
+        right = Math.max(right, x)
+      }
+    }
+    if (right - left >= w * 0.022) neon++
+  }
+  console.log(`Grant display: ${detailed}/${rows} rows with distinct fittings, ${glowing} luminous red canopy pixels, ${neon} rows with neon edging`)
+  // Crimson paint should be darker than lit apartment panes, and pale
+  // casings on the opposite blue facade must still be readable at night.
+  let red = 0, casing = 0
+  for (let y = Math.round(h * 0.18); y < h * 0.48; y++) {
+    for (let x = Math.round(w * 0.863); x < w * 0.996; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 180 && data[i+1] < 80 && data[i+2] < 80) red++
+    }
+  }
+  for (let y = Math.round(h * 0.122); y < h * 0.353; y++) {
+    for (let x = Math.round(w * 0.24); x < w * 0.323; x++) {
+      const i = (y * w + x) * ch
+      if (data[i] > 55 && data[i + 1] > 55 && data[i + 2] > 65) casing++
+    }
+  }
+  if (red > w * h * 0.001 || casing < w * h * 0.002) throw Error('Bright red paint or lost window casings at night')
+  if (neon < 0.08 * h) throw Error('The blade sign has no continuous illuminated outline')
+  if (detailed * 2 < rows || glowing > 0.01 * w) throw Error('Expected visible shelf fittings and non-luminous fabric')
 }
 
 // Skyline-street, lower right display. The tall cyan slits in angled glass
@@ -205,6 +272,36 @@ function checkDisplay(file) {
   }
   console.log(`Columbus display: ${stripes} vertical sky stripes, ${glass}/${columns} dark glazed columns`)
   if (stripes > 0 || glass * 2 < columns) throw Error('Expected a glazed shopfront without sky slits')
+  // Follow the projected valance across the deli. The old patch of checked
+  // canvas did not reach both ends and had no alternating stripes at eye level.
+  let last = 0, bands = 0
+  for (let x = Math.round(w * 0.594); x < w * 0.765; x++) {
+    const y = Math.round(h * (0.584 + (x / w - 0.594) * 0.21))
+    const i = (y * w + x) * ch
+    const [r, g, b] = [data[i], data[i + 1], data[i + 2]]
+    const stripe = r > 135 && g > 135 && b > 98 ? 1 : g > r * 1.5 && g > 47 && b < 120 ? -1 : 0
+    if (stripe && stripe !== last) { bands++; last = stripe }
+  }
+  console.log(`Columbus deli: ${bands} alternating canvas stripes`)
+  if (bands < 10) throw Error('The striped valance does not span the deli')
+  // A wire or rail has two neighbours along its axis. The old screen-door
+  // fade of a thin window frame left isolated bright and dark pixels instead.
+  const green = (x, y) => data[(y * w + x) * ch + 1]
+  let isolated = 0, area = 0
+  for (let y = Math.round(h * 0.32); y < h * 0.49; y++) {
+    for (let x = Math.round(w * 0.171); x < w * 0.277; x++) {
+      const g = green(x, y)
+      let contrast = 0
+      for (const d of [-1, 1]) {
+        if (Math.abs(g - green(x + d, y)) > 80) contrast++
+        if (Math.abs(g - green(x, y + d)) > 80) contrast++
+      }
+      if (contrast >= 3) isolated++
+      area++
+    }
+  }
+  console.log(`Columbus upper windows: ${isolated}/${area} isolated pixels`)
+  if (isolated > area / 100) throw Error('Speckled distant window trim')
   // Across the fascia subtitle there should be only gold lettering on green.
   // A white cornice poking through the sign covers most of a column.
   for (let x = Math.round(0.747 * w); x < 0.78 * w; x++) {
@@ -556,6 +653,7 @@ async function check() {
 
 if (args.includes('--self-check')) selfCheck()
 else if (many('--front').length) checkDisplay(arg('--front'))
+else if (many('--grant').length) checkGrant(arg('--grant'))
 else if (many('--night-shop').length) checkNightShop(arg('--night-shop'))
 else if (many('--plates').length) plates(arg('--plates'))
 else if (many('--png').length) frames()

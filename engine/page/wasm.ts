@@ -14,10 +14,13 @@ export const wasmView = <T extends ArrayBufferView>(
   length: number,
 ): T => new Ctor(memory.buffer, ptr >>> 0, length)
 
+import type { Edit } from './edits.ts'
+
 export interface CoreEditSink {
   readonly memory: WebAssembly.Memory
   edits_room(words: number): number
   world_edit(after: number): void
+  world_edit_walk_in?(): void
   world_edit_transient?(after: number, group: number): void
   world_retire_edits?(groupCount: number): void
 }
@@ -27,11 +30,17 @@ export interface CoreEditSink {
  * Calls `edits_room` before reading `core.memory.buffer` (via `wasmView`) so WASM memory growth
  * cannot leave a detached `ArrayBuffer` behind (#129, #515).
  */
-export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1, group?: number): void {
+export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1, group?: number, walkInShell = false): void {
   const room = core.edits_room(words.length)
   wasmView(Int32Array, core.memory, room, words.length).set(words)
-  if (group !== undefined && core.world_edit_transient && core.world_retire_edits) core.world_edit_transient(after, group)
+  if (walkInShell && core.world_edit_walk_in) core.world_edit_walk_in()
+  else if (group !== undefined && core.world_edit_transient && core.world_retire_edits) core.world_edit_transient(after, group)
   else core.world_edit(after)
+}
+
+/** Use the same edit roles in live play and on a replacement main-thread core. */
+export function writeWorldEdit(core: CoreEditSink, edit: Edit): void {
+  writeCoreEdits(core, edit.words, -1, edit.transient?.id, edit.walkInShell)
 }
 
 /** Both slices of words are sorted, first group IDs, then original mover serials. */

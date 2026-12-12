@@ -101,7 +101,7 @@ export interface ToolsApiDeps {
   readonly swapInner: (next: Core) => void
   readonly applyMainBudget: () => void
   readonly nearMain: (core: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
-  readonly tellCore: (words: Int32Array, group?: number) => void
+  readonly tellCore: (edit: Edit) => void
   readonly world: World
   readonly getPodiumActive: () => boolean
   readonly getAhead: () => readonly [number, number, number] | null
@@ -959,7 +959,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     applyMainBudget()
     if (getPodiumActive()) inner.world_podium?.(1)
     if (world.options.bricks) inner.fine_cells(1)
-    for (const edit of world.done()) tellCore(edit.words, edit.transient?.id)
+    for (const edit of world.done()) tellCore(edit)
     if (STREAM) {
       const ahead = getAhead()
       const bx = Math.round(ahead ? ahead[0] : pose.x * M), bz = Math.round(ahead ? ahead[2] : pose.z * M)

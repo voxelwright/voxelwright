@@ -43,7 +43,7 @@ import { HELD, streamHeld, streamOn } from '../stream-probe.ts'
 import type { Street } from '../street.ts'
 import type { createToldScratch as createToldScratchFn, extrapolatePose as extrapolatePoseFn, read as readFn, readInto as readIntoFn } from '../told.ts'
 import type { Wand } from '../wand.ts'
-import { releaseBuffer, retireCoreEdits, writeCoreEdits } from '../wasm.ts'
+import { releaseBuffer, retireCoreEdits, writeWorldEdit } from '../wasm.ts'
 import type { Flowing } from '../water.ts'
 import type { rehireDelay as rehireDelayFn } from '../worker-recovery.ts'
 import type { World } from '../world.ts'
@@ -240,7 +240,7 @@ export interface MoverBridge {
   readonly cleftWaiters: (() => void)[]
   readonly streaks: ReturnType<typeof shotsFn>
   hue(kind: number): Float32Array
-  tellCore(words: Int32Array, group?: number): void
+  tellCore(edit: Edit): void
   change(edit: Edit, farToo?: boolean): void
   clearPutting(): void
   put(): void
@@ -505,7 +505,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // This thread's own core is told of every edit too: it is asked what a cell is made of at once, where the mover could
   // only answer a frame on (what is heard underfoot, and the eye behind a person, which must not be in a wall).
   // Call `edits_room` BEFORE reading `core.memory.buffer`: growing WASM linear memory detaches the previous ArrayBuffer.
-  const tellCore = (words: Int32Array, group?: number): void => writeCoreEdits(getInner(), words, -1, group)
+  const tellCore = (edit: Edit): void => writeWorldEdit(getInner(), edit)
   /** `farToo` false: the far model keeps the tile (#450, the billboards: laid in every world, they are no reason to draw their whole tiles as cells from far off). */
   const change = (edit: Edit, farToo = true): void => {
     if (!adopted) world.edit(edit)
@@ -513,7 +513,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     spoiled.push({ box: edit.box })
     markGiEditPending()
     if (farToo) farModel.edited(edit.box)
-    tellCore(edit.words, edit.transient?.id)
+    tellCore(edit)
     staff.changed(edit, true)
     getMe().edit(edit.words)
     getRubble()?.refresh(edit.box)

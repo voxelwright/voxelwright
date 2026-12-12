@@ -3,6 +3,25 @@ use super::*;
 const PAGE_GROUP_BIT: usize = 1 << (usize::BITS - 1);
 
 impl Ground {
+    /// Conservative overlay invalidation. A fitted front must yield to the
+    /// actual edited cells, even for a hole between its mounting points.
+    pub(crate) fn edited_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        if self.edits.is_empty() { return false; }
+        let s = SIDE as i32;
+        for x in lo[0].div_euclid(s)..=hi[0].div_euclid(s) {
+            for z in lo[2].div_euclid(s)..=hi[2].div_euclid(s) {
+                if let Some(indices) = self.col_edits.get(&[x, z]) {
+                    for &index in indices {
+                        if self.edit_roles[index as usize] == EditRole::WalkIn { continue; }
+                        let (a, b) = self.boxes[index as usize];
+                        if (0..3).all(|i| a[i] <= hi[i] && b[i] > lo[i]) { return true; }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn new() -> Self {
         Ground {
             edits: Vec::new(),
@@ -11,7 +30,7 @@ impl Ground {
             dropped_mutation_gen: 0,
             own_edits: Vec::new(),
             own_count: 0,
-            transient_edits: Vec::new(),
+            edit_roles: Vec::new(),
             boxes: Vec::new(),
             run_index: Vec::new(),
             sector_edits: Map::default(),
@@ -43,7 +62,7 @@ impl Ground {
             self.own_count += 1;
         }
         self.own_edits.insert(at, if ours { self.own_count } else { 0 });
-        self.transient_edits.insert(at, ours);
+        self.edit_roles.insert(at, if ours { EditRole::Transient } else { EditRole::Ordinary });
         self.boxes.insert(at, b);
         self.run_index.insert(at, idx);
         self.index_edit(at);
@@ -198,7 +217,7 @@ impl Ground {
     }
 
     pub(crate) fn edit_is_transient(&self, at: usize) -> bool {
-        self.transient_edits[at]
+        self.edit_roles[at] == EditRole::Transient
     }
 
     pub(crate) fn edit_group(&self, at: usize) -> Option<u32> {
@@ -228,7 +247,7 @@ impl Ground {
             if at != keep {
                 self.edits.swap(at, keep);
                 self.own_edits.swap(at, keep);
-                self.transient_edits.swap(at, keep);
+                self.edit_roles.swap(at, keep);
                 self.boxes.swap(at, keep);
                 self.run_index.swap(at, keep);
             }
@@ -236,7 +255,7 @@ impl Ground {
         }
         self.edits.truncate(keep);
         self.own_edits.truncate(keep);
-        self.transient_edits.truncate(keep);
+        self.edit_roles.truncate(keep);
         self.boxes.truncate(keep);
         self.run_index.truncate(keep);
         let reindex = |list: &mut Vec<u32>| {
@@ -261,7 +280,7 @@ impl Ground {
         if self.edits.capacity() > target.saturating_mul(4) {
             self.edits.shrink_to(target);
             self.own_edits.shrink_to(target);
-            self.transient_edits.shrink_to(target);
+            self.edit_roles.shrink_to(target);
             self.boxes.shrink_to(target);
             self.run_index.shrink_to(target);
         }
@@ -469,7 +488,7 @@ impl Ground {
         let sec_vecs: usize = self.sector_edits.values().map(|v| v.capacity() * 4).sum();
         let col_table = self.col_edits.capacity() * (std::mem::size_of::<([i32; 2], Vec<u32>)>() + 8);
         let col_vecs: usize = self.col_edits.values().map(|v| v.capacity() * 4).sum();
-        let ours = self.own_edits.capacity() * std::mem::size_of::<usize>() + self.transient_edits.capacity();
+        let ours = self.own_edits.capacity() * std::mem::size_of::<usize>() + self.edit_roles.capacity();
         let run_idx = self.run_index.capacity() * std::mem::size_of::<RunIndex>()
             + self.run_index.iter().map(RunIndex::heap_bytes).sum::<usize>();
         let muts = self.recent_mutations.capacity() * std::mem::size_of::<(u64, bool, [i32; 3], [i32; 3])>();
@@ -826,10 +845,15 @@ impl Ground {
             .unwrap_or(self.edits.len())
     }
 
+    pub(crate) fn push_walk_in(&mut self, edit: Edit) {
+        self.push(edit, false, None);
+        *self.edit_roles.last_mut().unwrap() = EditRole::WalkIn;
+    }
+
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
         let at = self.edit_insert_at(after);
         self.push(edit, false, after);
-        self.transient_edits[at] = true;
+        self.edit_roles[at] = EditRole::Transient;
         if group != 0 {
             self.own_edits[at] = PAGE_GROUP_BIT | group as usize;
         }
@@ -983,7 +1007,7 @@ impl Ground {
         if let (Some(_), Some(serial), Some(b), Some(_)) =
             (self.edits.pop(), self.own_edits.pop(), self.boxes.pop(), self.run_index.pop())
         {
-            self.transient_edits.pop();
+            self.edit_roles.pop();
             self.own_count -= usize::from(serial != 0 && serial & PAGE_GROUP_BIT == 0);
             self.rebuild_edit_index();
             self.forget(b);

@@ -7,6 +7,7 @@
 import type { Target } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
 import { STYLE_C } from './style.ts'
+import { shopJoinery } from './shop-joinery.ts'
 import type { OverlayTemporal, View } from './march.ts'
 import { NAMED } from './moves.ts'
 import { neighborhoodPropKit, type PropAsset, type PropKit, type PropSolid } from './neighborhood-props.ts'
@@ -107,6 +108,10 @@ export interface PlacesPayload {
 }
 
 export interface NeighborhoodLand {
+  memory?: WebAssembly.Memory
+  bay_street_faces?(x: number, z: number): number
+  bay_street_face_count?(): number
+  bay_street_revision?(): bigint
   ground_at(x: number, z: number): number
   feet_at(x: number, z: number): number
   top_at(x: number, z: number): number
@@ -319,6 +324,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
   let activePeopleCount = 0
 
   let lastSyncX = -1e9, lastSyncZ = -1e9
+  let lastStreetRevision: bigint | undefined
   let lastMarketOn = false
   let lastRefreshMs = 0
   /** Builds left over at the last refresh, and the place it builds round instead of the eye (`hold`), metres. */
@@ -548,7 +554,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
     const measure: WallMeasure = { groundM, centerY: signCenterY, outOffsetM, awningTopM, bldgH }
-    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, st, measure))
+    if (wallAnchors >= 2 && signW > 0) signs.push(fasciaSpec(s, STYLE_C ? { ...st, glow: true } : st, measure))
 
     // Projecting perpendicular double-sided blade sign (for eateries, cafés, bookshops, florists, bars, corner stores)
     const blade = bladePlace(s, measure)
@@ -564,7 +570,7 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
         // bladeBracket extends along +X; rotate +X to (nx, nz) via yaw = atan2(-nz, nx)
         bracket.rot = yawQuat(Math.atan2(-s.nz, s.nx))
         pieces.push(bracket)
-        signs.push(bladeSpec(s, st, measure, blade))
+        signs.push(bladeSpec(s, STYLE_C ? { ...st, glow: true } : st, measure, blade))
       }
     }
 
@@ -1263,7 +1269,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       }
     }
 
-    if (!dirty) return
+    const revision = STYLE_C ? o.land.bay_street_revision?.() : undefined
+    if (!dirty && revision === lastStreetRevision) return
+    lastStreetRevision = revision
 
     // 3. Collect prioritized signs (plaza title signs first, then nearest storefront fascia & blade signs up to 64!)
     const signCandidates: { spec: SignSpec; prio: number }[] = []
@@ -1280,7 +1288,9 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
     }
     signCandidates.sort((a, b) => a.prio - b.prio)
     activeSignSpecs = signCandidates.slice(0, SIGN_MAX).map((c) => c.spec)
-    signsPass.sync(activeSignSpecs)
+    const panels = STYLE_C ? shopJoinery(o.land, eyeXM * M, eyeZM * M, activeSignSpecs,
+      fittedDoors(nearShops.map(({ s }) => s)), o.keepClear) : undefined
+    signsPass.sync(activeSignSpecs, panels)
   }
 
   /** Time-of-day & rain activity scalar [0..1] for neighborhood plaza & patio crowds. */
@@ -1546,6 +1556,8 @@ export async function createNeighborhood(o: NeighborhoodOptions): Promise<Neighb
       } else if (claimed) claimed.standing = true
     },
     entranceFitted(fit) {
+      // Trigger before the shell is published, even when no sidewalk prop moved.
+      if (STYLE_C) lastSyncX = -1e9
       for (const [key, shop] of activeShops) {
         if (!shop.propFootprints.length) continue
         const clear = fittedCorridor(fit, shop.shop.sw)

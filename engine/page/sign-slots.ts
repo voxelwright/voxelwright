@@ -226,6 +226,12 @@ function conflict(a: Slot, b: Slot): string | null {
   return gap < need ? `same band ${gap.toFixed(2)} m apart along the wall` : null
 }
 
+/** Only the moved fascia can introduce a new conflict. */
+export function signFits(specs: readonly SignSpec[], at: number, proposed: SignSpec): boolean {
+  const slot = slotOf(proposed)
+  return specs.every((s, i) => i === at || !conflict(slot, slotOf(s)))
+}
+
 /**
  * Every pair of signs that share a slot: two on one wall at one height closer along it than they may be, or two
  * whose boards touch anywhere. Signs are bucketed by where they are, so all of a city's can be checked at once.

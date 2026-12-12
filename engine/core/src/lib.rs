@@ -1349,13 +1349,13 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, None);
+    tell_world_edit(after, None, false);
 }
 
 /// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_transient(after: i32, group: i32) {
-    tell_world_edit(after, Some(group.max(0) as u32));
+    tell_world_edit(after, Some(group.max(0) as u32), false);
 }
 
 /// Keeps the local mover's solver edits until they are retired by the page.
@@ -1400,7 +1400,13 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
     });
 }
 
-fn tell_world_edit(after: i32, group: Option<u32>) {
+/// Page-only marking of fitted walk-in geometry. All solvers see the same cells.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edit_walk_in() {
+    tell_world_edit(-1, None, true);
+}
+
+fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -1430,6 +1436,8 @@ fn tell_world_edit(after: i32, group: Option<u32>) {
                 b.stir_edit(&e);
                 if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
+                } else if walk_in {
+                    b.ground.push_walk_in(e);
                 } else {
                     b.ground.push(e, false, after);
                 }

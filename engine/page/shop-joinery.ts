@@ -1,0 +1,222 @@
+// Fine street-facing planes for the fitted shop bays returned by the Bay core.
+// They share the sign pass's depth, previous camera, instance buffer and fade.
+import { entranceCorridor, footprintsMeet, type Footprint } from './storefront-layout.ts'
+import { signFits } from './sign-slots.ts'
+import type { SignSpec } from './storefront-signs.ts'
+import type { NeighborhoodLand } from './neighborhood.ts'
+import type { WalkInPlacement } from './walkin-interiors.ts'
+
+export const RUN_FLOATS = 12
+export const RUN = { x: 0, ground: 1, z: 2, width: 3, nx: 4, nz: 5, seed: 6, canopy: 7, edited: 8, form: 9, height: 10, glass: 11 }
+export const MAX_PANELS = 5600
+
+export function shopJoinery(
+  land: NeighborhoodLand, eyeX: number, eyeZ: number, signs: SignSpec[], doors: readonly WalkInPlacement[],
+  keepClear?: (x: number, z: number) => boolean,
+): Float32Array<ArrayBuffer> {
+  if (!land.bay_street_faces || !land.bay_street_face_count || !land.memory) return new Float32Array()
+  const ptr = land.bay_street_faces(eyeX, eyeZ)
+  // world_kind can grow Wasm memory, invalidating a borrowed typed array.
+  const runs = new Float32Array(land.memory.buffer, ptr >>> 0, land.bay_street_face_count() * RUN_FLOATS).slice()
+  // Preserve the whole glazed frontage as well as the approach. The local
+  // room axis points left as seen from the street, opposite the sign axis.
+  const openings = doors.map(d => {
+    const along = d.doorLocalX - d.widthM / 2
+    const depth = (d.recessM ?? 0) + 1.5
+    const glazing: Footprint = { x: d.doorX + along * d.nz + d.nx * depth * 0.5,
+      z: d.doorZ - along * d.nx + d.nz * depth * 0.5, cos: d.nz, sin: d.nx,
+      halfWidth: d.widthM * 0.5, halfDepth: depth * 0.5 + 0.35 }
+    return { glazing, entry: entranceCorridor(d.doorX, d.doorZ, d.nx, d.nz, 3.3, d.recessM), floor: d.floorYCells }
+  })
+  const windows: number[] = []
+  const order: number[] = []
+  for (let i = 0; i < runs.length; i += RUN_FLOATS) {
+    order.push(i)
+    if (runs[i + RUN.form] === 10 || runs[i + RUN.form] === 11) windows.push(i)
+  }
+  const distance = (i: number) => (runs[i] - eyeX) ** 2 + (runs[i + 2] - eyeZ) ** 2
+  order.sort((a, b) => distance(a) - distance(b))
+  const panels: number[] = []
+  const used = new Set<string>()
+  for (const i of order) {
+    if (panels.length > (MAX_PANELS - 40) * 20) break
+    const x = runs[i + RUN.x], y = runs[i + RUN.ground], z = runs[i + RUN.z], width = runs[i + RUN.width]
+    const nx = runs[i + RUN.nx], nz = runs[i + RUN.nz], seed = runs[i + RUN.seed], canopy = runs[i + RUN.canopy]
+    const h = width * 0.5, rx = nz, rz = -nx
+    const wallX = (u: number, out: number) => x + rx * u + nx * out
+    const wallZ = (u: number, out: number) => z + rz * u + nz * out
+    const form = runs[i + RUN.form], height = runs[i + RUN.height]
+    if (runs[i + RUN.edited]) continue
+    const footprint = { x: x / 10, z: z / 10, cos: nz, sin: nx, halfWidth: h / 10, halfDepth: 1.4 }
+    let walkIn = false, floor = -Infinity
+    for (const opening of openings) {
+      if (y > opening.floor + 33) continue
+      if (footprintsMeet(footprint, opening.entry) || footprintsMeet(footprint, opening.glazing)) {
+        walkIn = true
+        floor = Math.max(floor, opening.floor)
+      }
+    }
+    if (form) {
+      const apron = form === 11 ? 8.05 : 1.45
+      if (walkIn && y - apron < floor + 24) continue
+      const glass = runs[i + RUN.glass]
+      const face = (mat: number, u: number, low: number, high: number, depth: number, half: number, slope = 0) => {
+        panels.push(wallX(u, depth), y + (low + high) / 2, wallZ(u, depth), -mat, rx * half, 0, rz * half, 1,
+          nx * slope, (high - low) / 2, nz * slope, 0, nx, 0, nz, 570, width, seed, height, glass)
+      }
+      if (form === 25) {
+        face(25, 0, -2.5, height, 1.23, h)
+        face(15, 0, height - 0.4, height + 1.2, 2.2, h + 0.55)
+        face(14, 0, height - 0.4, height - 0.4, 1.65, h + 0.55, 0.55)
+      } else if (form === 24) {
+        const mid = (glass - canopy) * 0.5, half = h + (glass + canopy) * 0.5 + 0.18
+        face(24, mid, 0, height, 1.12, half)
+        face(12, mid, height - 1.35, height, 1.25, half)
+      } else if (form === 20) {
+        face(20, 0, 0, height, 1.45, h)
+      } else if (form === 13 || form === 19) {
+        // The core returns the two mitre slopes in the unused canopy and
+        // glass fields of a continuous cornice or stringcourse.
+        const rail = (mat: number, lo: number, hi: number, depth: number, reach: number, slope = 0) => {
+          const l = canopy * reach, r = glass * reach
+          face(mat, (r - l) * 0.5, lo, hi, depth, h + (l + r) * 0.5 + 0.16, slope)
+        }
+        if (form === 13) {
+          rail(13, -0.7, 5.1, 6.6, 6.6)
+          rail(14, -0.7, -0.7, 3.1, 6.6, 3.5)
+          rail(15, 4.25, 7.3, 8.2, 8.2)
+          rail(14, 4.25, 4.25, 7.4, 8.2, 0.8)
+        } else {
+          rail(15, -0.35, 2.2, 3.1, 3.1)
+          rail(14, -0.35, -0.35, 1.4, 3.1, 1.7)
+        }
+      } else if (form === 17) {
+        // Fluted posts with a built-up lintel and a glazed transom.
+        face(17, 0, canopy + 0.8, height, -0.78, h - 0.75)
+        for (const s of [-1, 1]) {
+          face(18, s * (h + 0.75), 0, height + 0.5, 3.0, 1.94)
+          face(12, s * (h + 0.75), height - 3.9, height - 2.35, 4.15, 2.46)
+          if (canopy >= 8) {
+            face(18, s * (h + 1.0), 0, 11.3, 10.1, 1.8)
+            for (let step = 0; step < 4; step++) {
+              // Solid sides along both flights return into the pilasters.
+              const top = 12.5 + Math.max(0, step - 1) * 1.8
+              const offset = 8.95 - 2.55 * step
+              for (const edge of [6.85, 10.25]) {
+                panels.push(wallX(s * edge, offset), y + top * 0.5, wallZ(s * edge, offset), -21,
+                  nx * 1.32, 0, nz * 1.32, 1, 0, top * 0.5, 0, 0, s * rx, 0, s * rz, 570, width, seed, top, 0)
+              }
+              face(15, s * (h + 1.0), top, top, offset, 1.84, 1.32)
+            }
+            face(15, s * (h + 1.0), 11.3, 12.9, 10.65, 2.1)
+          }
+        }
+        face(15, 0, height - 0.6, height + 2.55, 6.6, h + 3.65)
+        face(14, 0, height - 0.6, height - 0.6, 3.1, h + 2.8, 3.6)
+      } else {
+        const bay = form === 11
+        face(form, 0, -0.6, height + 0.75, bay ? 1.25 : 1.22, h + (bay ? 0.43 : 0.3))
+        face(12, 0, -1.45, 0.04, bay ? 2.12 : 2.15, h + 0.96)
+        face(15, 0, height - 0.14, height + 1.54, bay ? 2.18 : 2.05, h + 1.0)
+        // A closed underside hides the stepped voxels behind each sill.
+        const close = distance(i) < 350 * 350
+        if (close) {
+          face(14, 0, -1.45, -1.45, 0.94, h + 0.96, 1.22)
+          face(14, 0, height - 0.14, height - 0.14, 0.94, h + 1.00, 1.22)
+        }
+        if (bay) {
+          face(16, 0, -6.2, -1.45, 1.23, h + 0.5)
+          face(15, 0, -8.05, -6.2, 1.99, h + 0.9)
+        } else if (close) {
+          // Return the two sides of the casing into the actual opening.
+          for (const s of [-1, 1]) {
+            panels.push(wallX(s * (h + 0.3), 0.51), y + height * 0.5, wallZ(s * (h + 0.3), 0.51),
+              -21, nx * 0.74, 0, nz * 0.74, 1, 0, height * 0.5 + 0.6, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
+          }
+        }
+      }
+      continue
+    }
+    // The existing room owns everything up to and including its transom.
+    // Damage releases the entire surface to the editable voxel wall.
+    const backed = (u: number) => {
+      const a = Math.floor(wallX(u, -12)), b = Math.floor(wallZ(u, -12))
+      // A fitted shell carves the space behind the lintel into air. The
+      // core checks its wall for subsequent edits independently of the room.
+      return (walkIn || land.world_kind(a, y + 34, b)) && !keepClear?.(wallX(u, 6) / 10, wallZ(u, 6) / 10)
+    }
+    if (floor > y + 6 || !backed(0) || !backed(h * 0.72) || !backed(-h * 0.72)) continue
+    // Sign centres come from the directory. Fit the fascia to the tenant below
+    // it, keeping the sign's own style and reserving the entire slope below.
+    let slot = -1, cost = Infinity
+    for (let j = 0; j < signs.length; j++) {
+      const s = signs[j]
+      if (s.kind !== 'fascia' || used.has(s.id) || s.normal[0] * nx + s.normal[2] * nz < 0.95) continue
+      const dx = s.at[0] - x, dz = s.at[2] - z
+      const along = dx * rx + dz * rz, out = dx * nx + dz * nz
+      if (Math.abs(along) > h || out < -14 || out > 24) continue
+      const score = Math.abs(along) + Math.abs(out) * 0.4
+      if (score < cost) { slot = j; cost = score }
+    }
+    if (slot >= 0) {
+      const s = signs[slot]
+      used.add(s.id)
+      const half = Math.min(h - 2.3, Math.max(11, s.title.length * 1.2))
+      const candidate: SignSpec = { ...s, at: [wallX(0, 4.3), y + 34.68, wallZ(0, 4.3)], normal: [nx, 0, nz],
+        hu: [rx * half, 0, rz * half], hv: [0, 2.28, 0], style: { ...s.style, glow: true } }
+      // Preserve a shared wall's existing sign allocation on crowded corners.
+      if (signFits(signs, slot, candidate)) signs[slot] = candidate
+    }
+    // Local coordinates are across, up and out from the wall in 10 cm cells.
+    // The negative material number distinguishes joinery from atlas lettering.
+    const quad = (material: number, u: number, v: number, d: number, w: number, height: number, slope = 0) => {
+      panels.push(wallX(u, d), y + v, wallZ(u, d), -material, rx * w, 0, rz * w, 1,
+        nx * slope, height, nz * slope, 0, nx, 0, nz, 830, width, seed, canopy, slot >= 0 ? 1 : 0)
+    }
+    if (!walkIn) quad(1, 0, 14, 1.3, h, 18) // window and panelled door, below grade at the downhill end
+    const cap = 37.5
+    quad(2, 0, (31 + cap) / 2, 3.1, h, (cap - 31) / 2)
+    quad(3, 0, cap, 3.6, h, 0.51)
+    if (!walkIn) for (const side of [-1, 1]) {
+      quad(4, side * (h - 1.1), 14, 2.7, 1.1, 18)
+      // Return the two ends into shallow surveyed recesses.
+      panels.push(wallX(side * h, -4), y + (cap - 4) / 2, wallZ(side * h, -4), -5, nx * 7.1, 0, nz * 7.1, 1,
+        0, (cap + 4) / 2, 0, 0, side * rx, 0, side * rz, 830, width, seed, canopy, 0)
+    }
+    // Short double-sided enamel blade mounted above the awning. Leave room
+    // for existing directory blades, and vary from block to block.
+    if (canopy && (seed % 7 === 4 || seed % 13 === 6) && width >= 36 && !signs.some(s =>
+      s.kind === 'blade' && Math.hypot(s.at[0] - x, s.at[2] - z) < width)) {
+      // The bracket needs masonry from the bottom fixing to the top
+      // fixing. Try both outer piers, then the spaces between sashes.
+      const pier = [h - 3.4, 3.4 - h, h / 2, -h / 2, 0].find(u => !windows.some(j => {
+        const base = runs[j + RUN.ground]
+        if (base > y + 58 || base + runs[j + RUN.height] < y + 39) return false
+        const dx = runs[j] - x, dz = runs[j + RUN.z] - z
+        const out = dx * nx + dz * nz
+        return out > -11 && out < 15 && Math.abs(dx * rx + dz * rz - u) < runs[j + RUN.width] / 2 + 2.0
+      }))
+      if (pier !== undefined) {
+        const u = pier
+        for (const v of [42, 55]) {
+          panels.push(wallX(u, -1.65), y + v, wallZ(u, -1.65), -5, nx * 7.35, 0, nz * 7.35, 1,
+            0, 0.45, 0, 0, rx, 0, rz, 830, width, seed, 0, 0)
+        }
+        panels.push(wallX(u, 10), y + 48.5, wallZ(u, 10), -9, nx * 4.5, 0, nz * 4.5, 1,
+          0, 9.5, 0, 0, rx, 0, rz, 830, width, seed, 0, 0)
+      }
+    }
+    if (canopy && floor <= y + 1) {
+      // A continuous canvas lining closes the canopy from below. End
+      // returns stop at the lining, above the scalloped hem.
+      quad(22, 0, 26.48, 7.2, h, 0, 6.55)
+      quad(6, 0, 30.85, 8.2, h, 1.5, -5.6)
+      quad(7, 0, 27.5, 13.8, h, 1.9)
+      for (const side of [-1, 1]) {
+        panels.push(wallX(side * h, 8.2), y + 29.42, wallZ(side * h, 8.2), -8,
+          nx * 5.6, 0, nz * 5.6, 1, 0, 2.94, 0, 0, side * rx, 0, side * rz, 830, width, seed, canopy, 0)
+      }
+    }
+  }
+  return new Float32Array(panels)
+}

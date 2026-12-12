@@ -17,6 +17,7 @@
 //! its wheel envelope record, through `Wheel::read`; `CrashRig` the float counts and lanes of `Field::rig`.
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
+use crate::bay::street_faces::StreetFace;
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
 use core::mem::{offset_of, size_of};
 use std::fmt::Write as _;
@@ -248,6 +249,7 @@ pub fn layout_json() -> String {
     crash_wheel_json(&mut s);
     crash_rig_json(&mut s);
     living_damage_json(&mut s);
+    layout!(s, StreetFace, x, ground, z, width, nx, nz, seed, canopy, edited, form, height, glass);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
     layout!(s, ClusterLight, pos_range, color_type, dir_inner, extra);

@@ -4,6 +4,9 @@
 // texture atlas (4 cols x 16 rows of crisp 512x128 sign slots).
 // Tested against both the raymarched world depth24plus buffer and farModel.depth, realistically
 // shaded by sun & sky in daylight, and warmly self-illuminated at dusk/night.
+import { STYLE_C } from './style.ts'
+import { MAX_PANELS } from './shop-joinery.ts'
+import { SHOP_SHADING } from './shop-shading.ts'
 import { FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { BUDGET } from './bay.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
@@ -41,7 +44,7 @@ export interface SignSpec {
 
 export interface StorefrontSigns {
   /** Updates the active set of visible nearby signs (reuses cached atlas slots, zero per-frame repainting for unchanged ids). */
-  sync(specs: readonly SignSpec[]): void
+  sync(specs: readonly SignSpec[], panels?: Float32Array<ArrayBuffer>): void
   /** Uploads sign uniforms before a render pass begins; returns true when at least one sign will draw. */
   prepare(
     to: Target,
@@ -157,18 +160,22 @@ fn signIgn(px: vec2f) -> f32 {
   return fract(52.9829189 * fract(dot(floor(px), vec2f(0.06711056, 0.00583715))));
 }
 
+${STYLE_C ? SHOP_SHADING : ''}
 fn evalFs(in: Out) -> vec4f {
   if (in.front < 0.5 && in.both < 0.5) { discard; }
   // Smooth outer distance dissolve (last 22 m before cull) and brief 0.25 s dissolve-in on freshly painted signs.
   let distFade = select(1.0, 1.0 - smoothstep(in.fade.y - 220.0, in.fade.y, in.fade.z), in.fade.y > 0.0);
   let bornFade = select(1.0, clamp((u.timeSec - in.fade.x) / 0.25, 0.0, 1.0), in.fade.x > 0.0 && u.timeSec > 0.0);
-  let vis = distFade * bornFade;
+  // Keep complete mouldings to the range boundary. Per-pixel dissolve
+  // on a one-pixel casing looks like broken white and black stitching.
+  let vis = ${STYLE_C ? 'select(distFade * bornFade, 1.0, in.glow < 0.0)' : 'distFade * bornFade'};
   if (vis < 0.999 && (vis <= 0.001 || signIgn(in.pos.xy) > vis)) { discard; }
   let fsize = textureDimensions(faced);
   if (fsize.x > 1u) {
     let behind = textureLoad(faced, min(vec2u(in.pos.xy), fsize - 1u), 0);
     if (behind > in.pos.w * 1.004) { discard; }
   }
+  ${STYLE_C ? 'if (in.glow < 0.0) { return vec4f(shopFinish(in), 1.0); }' : ''}
   // Keep text reading left-to-right on BOTH faces of double-sided blade & archway signs.
   let uCoord = select(1.0 - in.uv.x, in.uv.x, in.uFront > 0.5);
   let vCoord = 1.0 - in.uv.y;
@@ -271,8 +278,9 @@ export async function createStorefrontSigns(
   const atlasView = atlas.createView()
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
   const uniforms = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const capacity = maxSigns + (STYLE_C ? MAX_PANELS : 0)
   const instances = device.createBuffer({
-    size: maxSigns * FLOATS_PER_INST * 4,
+    size: capacity * FLOATS_PER_INST * 4,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   })
 
@@ -343,6 +351,8 @@ export async function createStorefrontSigns(
     up: [0, 1, 0] as readonly [number, number, number],
     tanHalf: 1,
   }
+  let panelCount = 0
+  let signCount = 0
   let activeCount = 0
   let preparedBind: GPUBindGroup | null = null
   let preparedCount = 0
@@ -409,16 +419,17 @@ export async function createStorefrontSigns(
       outIdx++
     }
     hasPendingPaints = pending
-    activeCount = outIdx
-    if (activeCount > 0) {
-      device.queue.writeBuffer(instances, 0, instData.subarray(0, activeCount * FLOATS_PER_INST))
+    signCount = outIdx
+    activeCount = panelCount + signCount
+    if (signCount > 0) {
+      device.queue.writeBuffer(instances, panelCount * FLOATS_PER_INST * 4, instData.subarray(0, signCount * FLOATS_PER_INST))
     }
     return paintedNow
   }
 
   const self: StorefrontSigns = {
     get count() {
-      return activeCount
+      return signCount
     },
     clear() {
       slotOf.clear()
@@ -428,6 +439,8 @@ export async function createStorefrontSigns(
       currentSpecs = []
       hasPendingPaints = false
       paintedThisFrame = 0
+      panelCount = 0
+      signCount = 0
       activeCount = 0
       preparedCount = 0
     },
@@ -440,7 +453,11 @@ export async function createStorefrontSigns(
       bound = null
       preparedBind = null
     },
-    sync(specs) {
+    sync(specs, joinery) {
+      // Place the stable geometry first so asynchronous lettering uploads
+      // never move or re-upload the entire block of window instances.
+      panelCount = (joinery?.length ?? 0) / FLOATS_PER_INST
+      if (joinery?.length) device.queue.writeBuffer(instances, 0, joinery)
       const capped = specs.length > maxSigns ? specs.slice(0, maxSigns) : specs
       wanted.clear()
       for (let i = 0; i < capped.length; i++) wanted.add(capped[i].id)

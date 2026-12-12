@@ -6,6 +6,7 @@
 // tolerance: a field added on one side without the other fails here.
 //   node test/ffi-abi.mjs      (after npm run core)
 import { readFile } from 'node:fs/promises'
+import { RUN, RUN_FLOATS } from '../page/shop-joinery.ts'
 import { ROOM_FLOATS, PATH_FLOATS } from '../page/sound/acoustics.ts'
 import {
   CRASH_IMPACT_FLOATS, CRASH_IMPACT_LANES, CRASH_RIG_GROUP_IN, CRASH_RIG_GROUPS, CRASH_RIG_IN_FLOATS,
@@ -129,5 +130,8 @@ eq('restir ClusterLight WGSL offsets vs lights-cluster', JSON.stringify(restir.o
 // Constants with no Rust mirror still have to match the text they are uploaded as.
 eq('BvhParams WGSL size vs BVH_PARAMS_BYTES', wgslStruct(VOXEL_BVH_WGSL, 'BvhParams').size, BVH_PARAMS_BYTES)
 
+const shop = S('StreetFace')
+eq('StreetFace stride', shop.floats, RUN_FLOATS)
+for (const [field, lane] of Object.entries(RUN)) eq('StreetFace.' + field, shop.offsets[field], lane * 4)
 if (failures) { console.error(`ffi-abi: ${failures} of ${checked} checks failed`); process.exit(1) }
 console.log(`ffi-abi: ${checked} of ${checked} layout checks match (${Object.keys(table).length} structs in the wasm table)`)

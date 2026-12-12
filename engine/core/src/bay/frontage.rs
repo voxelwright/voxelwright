@@ -30,6 +30,10 @@ fn wall_edge(pack: &Pack, b: &Building, p: &Probe) -> ([i32; 3], [i32; 3]) {
     (a, c)
 }
 
+pub(super) fn sections(length: f32) -> f32 {
+    (length / 50.0).round().max(1.0)
+}
+
 impl Shop {
     // One cell of backing on the far side of the pane is too thin on a
     // diagonal. Carry the fittings into a second cell so the wall stays hidden.
@@ -49,7 +53,7 @@ impl Shop {
         {
             return None;
         }
-        let count = (p.long / 50.0).round().max(1.0);
+        let count = sections(p.long);
         let width = p.long / count;
         let index = (p.along / width).floor().min(count - 1.0);
         let (a, c) = wall_edge(pack, b, p);
@@ -181,21 +185,10 @@ impl Shop {
         if p.looks >> 24 & 16 == 0 || edge < 2.0 || p.far >= 12.0 {
             return None;
         }
-        let hem = p.far >= 9.0;
-        let drop = 4 + (p.far * 0.36).min(3.0) as i32;
-        if !(drop..=drop + if hem { 2 } else { 1 }).contains(&dy) {
-            return None;
-        }
-        let (canvas, striped) = match (b.seed + self.index as u32 / 2) % 6 {
-            0 => (colour(0, 9), true),
-            1 => (colour(15, 5), true),
-            2 => (colour(9, 9), true),
-            3 => (colour(0, 8), true),
-            4 => (colour(12, 5), false),
-            _ => (colour(1, 5), true),
-        };
-        let stripe = (self.u / 3.5) as i32 & 1 == 0;
-        Some(kind(PLASTER, if striped && stripe { colour(3, 0) } else { canvas }))
+        // The voxel soffit carries the shadow and collision. Keep it level and
+        // inside the valance. A second striped surface punches through the
+        // pitched canvas on a diagonal, especially around surveyed bay returns.
+        (8..=9).contains(&dy).then_some(kind(PLASTER, grey(10)))
     }
 }
 
@@ -209,11 +202,21 @@ pub(super) fn escape_min(pack: &Pack, b: &Building, p: &Probe) -> i32 {
         return 0;
     }
     let (a, c) = wall_edge(pack, b, p);
+    let dx = (c[0] - a[0]) as f32 / p.long;
+    let dz = (c[1] - a[1]) as f32 / p.long;
+    let point = |along: f32, depth: f32| (
+        a[0] + (dx * along + dz * depth).round() as i32,
+        a[1] + (dz * along - dx * depth).round() as i32,
+    );
+    let (x, z) = point(centre, 3.0);
+    let sign = if pack.point_inside(b, x, z) { -1.0 } else { 1.0 };
     let mut lowest = 0;
     for i in -2..=2 {
         let along = centre + half * i as f32 * 0.5;
-        let at = |axis: usize| a[axis] + ((c[axis] - a[axis]) as f32 * (along / p.long)).round() as i32;
-        lowest = lowest.max(pack.ground(at(0), at(1)) - b.base + 23);
+        for depth in [0.0, 5.5, 11.0] {
+            let (x,z) = point(along, sign * depth);
+            lowest = lowest.max(pack.ground(x, z) - b.base + 23);
+        }
     }
     if let Some(shop) = p.shop {
         lowest = lowest.max(shop.belt + 1);
@@ -277,18 +280,18 @@ pub(super) fn fire_escape(b: &Building, p: &Probe, up: i32, top: i32, size: i32)
 pub(super) fn cornice(b: &Building, p: &Probe, down: i32) -> Option<Kind> {
     let rhythm = (p.long / 10.0).round().max(1.0);
     let phase = p.along * rhythm / p.long;
-    let bracket = (phase - phase.round()).abs() < 0.14;
+    let bracket = (phase - phase.round()).abs() < 0.17;
     let reach = match down {
-        -1 => 5.5,
-        0 => 5.0,
-        1 if bracket => 4.5,
-        2 if bracket => 3.5,
-        3 if bracket => 2.5,
-        1..=3 => 1.4,
-        4 => 2.0,
+        -1 | 0 => 7.5,
+        1 => 6.5,
+        2 if bracket => 6.0,
+        3 if bracket => 5.0,
+        4 if bracket => 4.0,
+        2..=4 => 1.7,
+        5 => 2.8,
         _ => return None,
     };
-    let frieze = (1..=3).contains(&down) && !bracket;
+    let frieze = (2..=4).contains(&down) && !bracket;
     (p.far < reach).then_some(if frieze { b.wall } else { b.trim })
 }
 
@@ -311,13 +314,18 @@ pub(super) fn bay_module(b: &Building, p: &Probe) -> Option<(i32, f32, f32)> {
     Some((index as i32, start + (index + 0.5) * module, module * 0.5))
 }
 
+pub(super) fn profile(half: f32) -> (f32, f32, f32) {
+    let span = bay_span(half);
+    let face = (span * 0.44).clamp(5.0, 7.0);
+    let projection = (span - face + 2.0).min(10.0);
+    (span, face, projection)
+}
+
 /// A canted bay with one sash per face. Distance from the wall is the smaller of
 /// the front and the two 45-degree cheeks. Sills and belts wrap all three planes.
 pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i32, mu: f32, half: f32) -> Option<Kind> {
     let x = mu.abs();
-    let span = bay_span(half);
-    let face = (span * 0.44).clamp(5.0, 7.0);
-    let projection = (span - face + 2.0).min(10.0);
+    let (span, face, projection) = profile(half);
     let cheek = (x - face).max(0.0);
     let reach = projection - cheek;
     if x > span || p.far > reach + 1.5 {
@@ -328,7 +336,7 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     let head = (b.storey - 5).min(top - 5 - floor * b.storey);
     let pal = VictorianPalette::from_building(b.wall, b.trim, b.seed);
     let depth = reach - p.far;
-    let base = p.shop.map_or(b.storey, |shop| shop.bay_base);
+    let base = p.shop.map_or(b.storey.max(p.house.bay_base), |shop| shop.bay_base);
     let first = up - base;
     let crown = top - up;
     let sill = 8.max(base + 3 - floor * b.storey);
@@ -368,4 +376,113 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
     let v = (fy - sill) as f32 / (head - sill) as f32;
     let room = arch::InteriorStyle::for_window(b.seed, p.side, floor, bay);
     Some(arch::window_interior(room, b.seed, floor, bay, u, v, None))
+}
+
+/// A hillside sill has one level even when the ground rises several cells
+/// across it. A projecting stair additionally needs a continuous clear walk.
+#[derive(Clone, Copy, Default)]
+pub(super) struct House {
+    pub(super) sill: i32,
+    pub(super) steps: Option<i32>,
+    pub(super) garage: Option<i32>,
+    pub(super) bay_base: i32,
+}
+
+pub(super) fn house(pack: &Pack, b: &Building, p: &Probe) -> House {
+    let mut house = House::default();
+    if !b.home || b.special != 0 || b.ground_floor != 0 || p.looks & 3 != 3 || p.long < 8.0 || b.storey > 60 {
+        return house;
+    }
+    let (a, c) = wall_edge(pack, b, p);
+    let dx = (c[0] - a[0]) as f32 / p.long;
+    let dz = (c[1] - a[1]) as f32 / p.long;
+    let at = |u: f32, out: f32| (
+        a[0] + (dx * u + dz * out).round() as i32,
+        a[1] + (dz * u - dx * out).round() as i32,
+    );
+    let ground = |u: f32| {
+        let (x, z) = at(u, 0.0);
+        pack.ground(x, z) - b.base
+    };
+    let module = (b.module as f32).min(p.long);
+    let offset = (p.long % module) * 0.5;
+    let center = offset + (((p.along - offset) / module).floor() + 0.5) * module;
+    let half = (module * 0.5 - 1.0).min(16.5);
+    let high = ground(center - half).max(ground(center + half));
+    house.sill = high + 5;
+    // Start a street bay at the next usable floor above a buried basement.
+    house.bay_base = ((high + 26 + b.storey - 1).div_euclid(b.storey) * b.storey).max(b.storey);
+    // Long residential rows can fit a carriage door in the last bay.
+    // The whole door shares one threshold and must fit under the next belt.
+    if module >= 32.0 && p.looks >> 24 & 12 == 8 && p.long >= 3.0 * module && p.far < 7.0 {
+        let last = garage_center(b, p);
+        if (p.along - last).abs() < 15.8 {
+            let g = ground(last);
+            if (ground(last - 15.0) - g).abs() <= 3 && (ground(last + 15.0) - g).abs() <= 3
+                && b.eave_med >= b.base + g + 35 && house.bay_base >= g + 25 {
+                house.garage = Some(g);
+            }
+        }
+    }
+    if p.looks >> 24 & 12 != 8 || p.long < 52.0 || p.far > 14.0 {
+        return house;
+    }
+    let Some(spec) = super::stoop_spec(b, p, b.eave_med - b.base) else { return house };
+    if (spec.center - p.along).abs() > 15.0 { return house; }
+    let (x, z) = at(spec.center, 3.0);
+    let out = if pack.point_inside(b, x, z) { -1.0 } else { 1.0 };
+    let grade = ground(spec.center);
+    // A metre of steps and at least 1.5 m of pavement left beyond their foot.
+    for u in [spec.center - 10.0, spec.center, spec.center + 10.0] {
+        for reach in [6.0, 12.0, 18.0, 25.0] {
+            let (x, z) = at(u, reach * out);
+            if !pack.cell(x,z).is_some_and(|i| matches!(pack.class[i] & 7, super::PAVEMENT | super::YARD))
+                || (pack.ground(x, z) - b.base - grade).abs() > 4 {
+                return house;
+            }
+        }
+    }
+    house.steps = Some(grade);
+    house
+}
+
+/// Stone steps, wood cheeks and a square newel with a limestone cap.
+pub(super) fn stair(b: &Building, p: &Probe, dx: f32, y: i32) -> Option<Kind> {
+    if dx > 14.5 || p.far > 10.0 || y > 19 { return None; }
+    if dx > 10.0 {
+        // Boxwood either side of the newels, planted against the wall.
+        if p.far > 6.0 { return None; }
+        if y <= 5 { return Some(if y == 5 { b.trim } else { kind(CONCRETE,grey(6)) }); }
+        let r = (dx - 12.0).powi(2) + (p.far - 3.0).powi(2) + ((y - 8) as f32 * 0.7).powi(2);
+        return (r < 10.0).then_some(kind(LEAVES, colour(8, if y > 10 { 3 } else { 6 })));
+    }
+    let tread = 2 + 2 * ((10.0 - p.far) / 2.6).floor() as i32;
+    if dx < 7.0 {
+        return (y <= tread).then_some(kind(CONCRETE, if y == tread { grey(2) } else { grey(5) }));
+    }
+    let top = if p.far > 7.0 { 12 } else { tread + 6 };
+    (y <= top).then_some(if y >= top - 1 { b.trim } else { b.wall })
+}
+
+/// On long rows over several shops, change paint between complete groups
+/// of bays. Keep both outer lots in the original colour around the corners.
+pub(super) fn paint(b: &Building, p: &Probe) -> Kind {
+    if !b.guessed_wall || !b.home || b.ground_floor != 1 || b.special != 0 || b.glass.is_some()
+        || b.storey > 60 || b.module < 20 || p.looks & 3 != 3 || super::material(b.wall) != PLASTER {
+        return b.wall;
+    }
+    let module = b.module as f32;
+    let count = (p.long / module).floor() as i32;
+    if count < 8 { return b.wall; }
+    let bay = ((p.along - 0.5 * (p.long - count as f32 * module)) / module).floor() as i32;
+    let n = (count / 3).clamp(3, 6);
+    let lot = (bay * n + n / 2).div_euclid(count);
+    if lot <= 0 || lot >= n - 1 { return b.wall; }
+    let swatch = [colour(1, 2), colour(12, 2), colour(3, 2), colour(23, 2), colour(9, 2)];
+    kind(PLASTER, swatch[(b.seed as usize + lot as usize) % swatch.len()])
+}
+
+pub(super) fn garage_center(b: &Building, p: &Probe) -> f32 {
+    let module = b.module as f32;
+    p.long - (p.long % module + module) * 0.5
 }

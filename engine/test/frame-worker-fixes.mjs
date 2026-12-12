@@ -991,7 +991,7 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
   assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
   assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
-  assert.ok(recoreSnippet.includes('tellCore('), 'tools-api.ts recore replays world.done() via tellCore')
+  assert.ok(recoreSnippet.includes('tellCore(edit)'), 'recore must replay the full edit including walk-in and transient roles')
   assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
 })
 
