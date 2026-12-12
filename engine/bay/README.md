@@ -68,7 +68,9 @@ node engine/bay/north-beach-shots.mjs --study "$out/segments" --storefronts
 
 To test another retained lidar square, repeat the `segments` command with its `--square` name and a fresh destination. Pilot squares require their verified seeds. Other squares rebuild from the same five retained inputs in temporary storage. The camera positions above are specific to North Beach.
 
-Read `comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `before-frontages.json` and `after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building. Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
+Read `$out/segments/comparison.json` for the two manifest pins, bake time, added tile bytes, match counts and lengths by evidence source. Verify the bytes of `$out/segments/before-frontages.json` and `$out/segments/after-frontages.json` against `study.before.sha256` and `study.after.sha256` before comparing entrances. Join the two lists by parent, directed endpoints and offsets. The JSON edge index is relative to the building.
+
+Each shop's `pointOffset` records the projected claim. Its `entrance` can move to the centre of a single free 2.4–5 m interval on the same wall when a lone point lands on a home entry. Competing points, ambiguous gaps and possible last-bay garages prevent this move. The bake samples the new grade there. Unknown spans retain the existing treatment.
 
 ## Run the city
 
