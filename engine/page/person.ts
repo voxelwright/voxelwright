@@ -134,7 +134,7 @@ export interface Me {
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
   carry: Extra[] | undefined
   /** Equipped combat weapon visual state (weapon-pose.ts): mesh on handR, optional upper-body move, aim-facing strafe, and skinned weapon animation state. */
-  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; anim?: PersonWeaponAnim } | null
+  weapon: { model?: WeaponMesh; move?: Doing; strafe?: boolean; shoulder?: boolean; anim?: PersonWeaponAnim } | null
   /** Whether the player's own character figure was drawn in third-person on the last prepare. */
   readonly visible: boolean
   /** World-space right-hand attachment frame (12 floats: right, up, back, handR origin) from the last figure build, or null when not visible. */
@@ -204,7 +204,7 @@ export function person(o: {
   }
   /** How fast it is going down (cells a second, eased), and when it last left its feet or opened its canopy: for what its limbs do in the air. */
   let footfall = 0, fallSpeed = 0, airSeconds = 0, feetKnown = false
-  let sinking = 0, airborne = 0, hung = 0, stoodOff = 0, standOff = 0
+  let sinking = 0, airborne = 0, hung = 0, stoodOff = 0, standOff = 0, shoulder = 0
   // Which way is up for the body as the core last said (the turn from its own upright to the world's), and the eye's, which follows it over a fifth of a second.
   let frame: Q = [0, 0, 0, 1], tilt: Q = [0, 0, 0, 1]
   const tilted = () => Math.abs(frame[3]) < 0.9999
@@ -684,7 +684,14 @@ export function person(o: {
         // (Stood off where it arrived until it walks: then in to its own place, over a second or so.)
         if (walking > 0.5) standOff = 0
         stoodOff += (standOff - stoodOff) * (1 - Math.exp(-dt * 2))
-        const near = behind(), inHead = view === 'head' || scoped || tilted(), back = inHead ? 0 : near.back + 30 * hung + STAND_OFF.back * stoodOff, over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff, aside = inHead ? 0 : near.aside + STAND_OFF.aside * stoodOff
+        const near = behind(), inHead = view === 'head' || scoped || tilted()
+        // On a sideways phone the lower crosshair mark meets the head at level pitch.
+        // Ease right on draw so the carry dot and both shoulder zooms share the same sightline.
+        if (near === BEHIND.touchWide) shoulder += ((weapon?.shoulder ? 10 : 0) - shoulder) * (1 - Math.exp(-dt / 0.035))
+        else shoulder = 0
+        const back = inHead ? 0 : near.back + 30 * hung + STAND_OFF.back * stoodOff
+        const over = inHead ? 0 : near.over + 12 * hung + STAND_OFF.over * stoodOff
+        const aside = inHead ? 0 : near.aside + shoulder + STAND_OFF.aside * stoodOff
         const eyeOffset = [up[0] * over - look[0] * back + right[0] * aside, up[1] * over - look[1] * back + right[1] * aside, up[2] * over - look[2] * back + right[2] * aside], far = Math.hypot(eyeOffset[0], eyeOffset[1], eyeOffset[2])
         // Not through a wall (`clearWay`): it comes in at once and goes out again slowly.
         // And what will be in the way where the body is going brings it in before it gets there (`roomAfter`).

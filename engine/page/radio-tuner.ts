@@ -613,9 +613,16 @@ html:has([data-panel="radio-tuner"]:not([hidden])) :is([data-panel="radio-toast"
   padding: 4px 5px;
   border-radius: 8px;
 }
-.is-mobile .rt-row { grid-template-columns: 34px minmax(0, 1fr) 34px; gap: 4px; }
-.is-mobile .rt-sources { padding: 0; gap: 2px; }
+.is-mobile .rt-row { grid-template-columns: 38px minmax(0, 1fr) 38px; gap: 4px; }
+.is-mobile .rt-sources { padding: 0; gap: 17px; margin-bottom: -11px; }
 .is-mobile .rt-src-btn { min-height: 0; height: 25px; padding: 0 2px; gap: 3px; font-size: 10px; }
+/* The source column has two contiguous thumb targets. Leave that column clear
+   when expanding the frequency track down over its non-interactive readout. */
+.is-mobile :is(.rt-src-btn, .rt-power-key, .rt-scrubber)::after {
+  content: ""; position: absolute; width: 44px; height: 44px; left: -4px; top: -4px;
+}
+.is-mobile .rt-src-btn + .rt-src-btn::after { top: -1px; }
+.is-mobile .rt-power-key::after { left: -6px; top: -2px; }
 .is-mobile .rt-carousel { height: 56px; padding: 4px; grid-template-columns: 1fr; }
 .is-mobile .rt-step-btn { display: none; }
 .is-mobile .rt-stage { gap: 5px; grid-template-columns: 1fr 1.08fr 1fr; }
@@ -629,8 +636,9 @@ html:has([data-panel="radio-tuner"]:not([hidden])) :is([data-panel="radio-toast"
 .is-mobile .rt-power-key { height: 42px; }
 .is-mobile .rt-power-label { font-size: 7px; }
 .is-mobile .rt-power-led { width: 21px; }
-.is-mobile .rt-lower { width: 100%; margin-top: 8px; }
-.is-mobile .rt-scrubber { height: 10px; }
+.is-mobile .rt-lower { width: 100%; margin-top: 8px; pointer-events: none; }
+.is-mobile .rt-scrubber { height: 10px; margin-left: 42px; pointer-events: auto; }
+.is-mobile .rt-scrubber::after { top: -7px; left: -1px; width: calc(100% + 2px); }
 .is-mobile .rt-ticks { inset: 2px 8px; }
 .is-mobile .rt-ticks::after { inset: -2px 0; }
 .is-mobile .rt-pip-lens { width: 8px; height: 8px; }

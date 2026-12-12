@@ -8,6 +8,7 @@
 // footprint is a pixel wide across the look and longer along it by how glancing the look is, as a texture's mip
 // level filters it. Near, the edge is a pixel's blur; far, a line fades into the road as its share of it.
 
+import { SIDEWALKS } from './sidewalks.ts'
 import { ROAD_STRIDE } from './road-surface.ts'
 import { ROAD_MARKINGS, ROAD_PAYLOAD_SHIFT, ROAD_RUT, ROAD_STYLES, ROAD_WIDTHS } from './road-markings.ts'
 
@@ -36,12 +37,15 @@ const REACH = 24
 export type RoadProfiles = (x: number, z: number) => Uint8Array
 
 // Reuse the GPU grid's exact segment/bin intersections before its upload
-// buffer is released. Retain only profile records and their bin references.
+// buffer is released. Retain only profiles, crossing ends and their bin references.
 function profileWindow(grid: Uint32Array): RoadProfiles {
   const [gx, gz, nx, nz, head, list, at, ns] = grid
   const index = new Uint32Array(ns)
   let n = 0
-  for (let i = 0; i < ns; i++) if ((grid[at + 5 * i + 4] & 15) >= STYLES.laneWear) index[i] = ++n
+  for (let i = 0; i < ns; i++) {
+    const style = grid[at + 5 * i + 4] & 15
+    if (style >= STYLES.laneWear || style === STYLES.crossBars || style === STYLES.crossLines) index[i] = ++n
+  }
   const records = new Uint32Array(n * 5)
   for (let i = 0; i < ns; i++) if (index[i]) {
     const start = at + i * 5
@@ -172,6 +176,7 @@ export function grid(bytes: ArrayBuffer, onFinish?: (profiles: RoadProfiles) => 
  */
 export const MARKS = /* wgsl */ `
 @group(0) @binding(6) var<storage, read> marks: array<u32>;
+${SIDEWALKS}
 ${ROAD_MARKINGS}
 var<private> markFinish: MarkFinish = MarkFinish(0.0, 1.0, 0.8, 0.0, 0.0, 0.0);
 // The share of [lo, hi] a box of half-width w round x covers.

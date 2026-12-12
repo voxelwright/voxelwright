@@ -113,3 +113,15 @@ export function plugger({ does, dir, doors, post }) {
     dropped(ruleId) { for (const l of loaded.values()) try { l.api.dropped?.(ruleId) } catch { /* its own trouble */ } },
   }
 }
+
+// Swapping drops moving bodies. On retry or rollback, leave each realm
+// already running these bytes alone, including its pending page receipts.
+export async function swapChangedRealms(realms, build) {
+  const worlds = []
+  for (const r of realms.values()) if (r.world && r.world.coreVersion !== build.core) {
+    const world = r.world, went = await world.swap(build.bytes)
+    worlds.push({ realm: r.id, ...went })
+    if (!went.error) world.notifyCore(build)
+  }
+  return worlds
+}

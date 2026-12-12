@@ -1,0 +1,223 @@
+import { STREET_TRIM } from './street-trim.ts'
+// Style C joinery. The local ray in the glass crosses the display, counter
+// and room at different depths so each moves correctly as the viewer passes.
+export const SHOP_SHADING = /* wgsl */ `
+fn shopHash(x: f32) -> f32 {
+  let a = fract(x * 0.1031);
+  let b = a * (a + 33.33);
+  return fract(b * (b + b));
+}
+
+// Reflections and displays move independently of their glass.
+var<private> rejectPaneHistory: bool = false;
+
+fn shopRoom(q: vec2f, ray: vec2f, w: f32, seed: f32, day: f32) -> vec3f {
+  let night = 1.0 - day;
+  let lamp = vec3f(1.0,0.56,0.22);
+  let bay = floor(seed) % 4.0;
+  let farX = select(-0.1, w + 0.1, ray.x > 0.0);
+  let side = abs(farX - q.x) / max(0.001, abs(ray.x));
+  let back = min(27.0, side);
+  let hit = q + ray * back;
+  // Unwrap both side walls from the point where they meet the back.
+  let around = 27.0 - back;
+  let x = hit.x + select(-around, around, ray.x > 0.0);
+  let y = hit.y;
+  let light = 0.18 + 0.95 * smoothstep(0.0, 1.0, 1.0 - abs(fract(x / 17.0) - 0.5) * 2.0);
+  let wood = vec3f(0.28,0.107,0.048);
+  var room = mix(vec3f(0.52,0.29,0.135), vec3f(0.16,0.32,0.29), select(0.0, 1.0, bay == 2.0));
+  if (y > 29.0) { room = wood * 0.4; }
+  if (y < 3.0) { room = vec3f(0.12,0.08,0.07); }
+  // Recessed shelves with distinct bottles, necks, labels and under-shelf lighting.
+  let unit = fract((x + seed) / 19.0);
+  if (y > 4.0 && y < 22.0 && unit < 0.90) {
+    let row = floor((y - 4.0) / 6.0);
+    let fy = (y - 4.0) % 6.0;
+    let bin = (x + 0.55 * row) / 1.9;
+    let fx = abs(fract(bin) - 0.5);
+    let pick = shopHash(floor(bin) + row * 41.0 + seed);
+    let top = 3.3 + pick * 2.1;
+    room *= 0.17 + 0.41 * smoothstep(0.0, 6.0, fy);
+    if (fy < 0.55 || unit < 0.035) {
+      room = wood * select(0.45, 1.5, fy < 0.14);
+    } else if (fy < top && fx < select(0.37, 0.14, fy > top - 0.9)) {
+      room = mix(vec3f(0.045,0.19,0.096), vec3f(0.59,0.14,0.04), pick);
+      if (fy > 1.4 && fy < 2.6) { room = lamp * (0.3 + pick); }
+      room *= 1.0 - fx;
+    }
+  }
+  room *= (0.45 + light) * (0.48 + night * 0.72) * mix(1.0, 0.60, smoothstep(0.0, 4.0, around));
+  // Counter top, kickboard and fluted timber front.
+  let counter = q + ray * 11.0;
+  if (side > 11.0 && counter.y < 10.5 && counter.x > 4.0) {
+    room = wood * (0.35 + 0.32 * fract(counter.x * 0.55));
+    if (counter.y > 9.7) { room = vec3f(0.78,0.50,0.30) * (0.58 + night); }
+  }
+  // Hand-blown pendants, with a local bloom that stays confined to the glass.
+  let pt = q + ray * 7.0;
+  let period = w / max(1.0, round(w / 17.5));
+  let d = vec2f((fract(pt.x / period) - 0.5) * period, pt.y - 20.7 - 1.4 * (seed % 2.0));
+  if (side > 7.0) {
+    room += lamp * (1.5 + night * 1.75) / (1.0 + dot(d,d) * 0.47);
+    if (abs(d.x) < 0.13 && d.y > 0.9) { room = vec3f(0.04,0.03,0.02); }
+    if (length(d * vec2f(0.93,1.12)) < 1.14) { room = vec3f(4.5,2.9,1.1); }
+    if (d.y > 0.3 && d.y < 2.1 && abs(d.x) < 2.35 - d.y * 0.88) {
+      room = mix(wood, vec3f(0.96,0.57,0.2), smoothstep(0.0, 1.0, 1.6 - d.y));
+    }
+  }
+  // Foreground terracotta tubs with overlapping leaves, or a fruit stand.
+  let box = q + ray * 3.5;
+  let u = box.x - w * 0.66;
+  let v = box.y - 7.0;
+  if (side > 3.5 && v >= 0.0) {
+    if (bay < 2.0) {
+      if (abs(u) < 2.0 + v * 0.19 && v < 3.3) { room = wood * select(1.0,2.2,v > 2.7); }
+      if (v > 3.3 && v < 10.4 && abs(u) < 5.5) {
+        let leaf = floor(atan2(u, v - 3.0) * 4.0);
+        let stem = shopHash(leaf + seed);
+        let shape = length(vec2f(u,(v - 3.0) * 0.72));
+        if (shape < 3.4 + stem * 2.1) {
+          room = vec3f(0.055,0.19,0.047) * (0.6 + stem * 2.0) * (0.45 + shape * 0.19);
+        }
+      }
+    } else if (abs(u) < 8.0 && v < 5.0) {
+      let cell = vec2f(u * 0.55, v * 0.55);
+      if (v < 1.4) { room = wood * 1.35; }
+      else if (length(fract(cell) - 0.5) < 0.47) {
+        room = mix(vec3f(0.75,0.035,0.01), vec3f(1.0,0.66,0.02), shopHash(floor(cell.x) + floor(cell.y) * 9.0));
+      }
+    }
+  }
+  let sky = vec3f(0.072,0.17,0.26) * (0.25 + smoothstep(6.0,26.0,q.y));
+  let reflection = sky * (0.4 + 0.6 * smoothstep(0.47,0.5,fract((q.x + ray.x * 20.0) / 27.0)));
+  return room * mix(vec3f(1.25,1.03,0.83), vec3f(0.61,0.72,0.8), day) + day * reflection + vec3f(0.012,0.015,0.024);
+}
+
+${STREET_TRIM}
+fn shopFinish(i: Out, sun: vec3f, sky: vec3f) -> vec3f {
+  let mat = -i.glow;
+  if (mat >= 10.0 && mat != 22.0) { return streetTrim(i,mat,sun,sky); }
+  let w = i.uvRect.x;
+  let seed = i.uvRect.y;
+  let pattern = u32(seed) % 6u;
+  let day = u.day;
+  let night = 1.0 - day;
+  let light = sky + sun * 0.59;
+  let paint = array<vec3f,6>(vec3f(0.027,0.16,0.118), vec3f(0.36,0.105,0.049), vec3f(0.045,0.115,0.21),
+    vec3f(0.16,0.072,0.042), vec3f(0.44,0.33,0.19), vec3f(0.035,0.17,0.155))[pattern];
+  let cream = vec3f(1.06,0.87,0.61);
+  let gold = vec3f(1.1,0.61,0.18);
+  let uv = i.uv;
+  let rim = min(uv.x,1.0 - uv.x);
+  if (mat == 9.0) {
+    let pt = (uv - 0.5) * vec2f(9.0,19.0);
+    let edge = min(4.0 - abs(pt.x),9.0 - abs(pt.y));
+    let tube = select(vec3f(0.025,0.85,1.0),vec3f(1.0,0.044,0.26),pattern < 3u);
+    let hot = 1.25 + night * 3.4;
+    var enamel = vec3f(0.022,0.043,0.086) + hot * tube / (1.0 + edge * edge * 30.0);
+    if (abs(pt.y) < 2.9 && abs(pt.x) < 2.26 && (floor(pt.y / 1.45) + floor(pt.x / 1.5 + 0.5)) % 2.0 == 0.0) {
+      enamel += vec3f(0.94,0.055,0.41) * hot;
+    }
+    let star = vec2f(pt.x, abs(pt.y) - 5.7);
+    let angle = atan2(star.x, star.y);
+    let d = abs(length(star) - (1.85 + 0.59 * cos(5.0 * angle)));
+    return enamel + vec3f(1.0,0.60,0.085) * hot / (1.0 + d * d * 27.0);
+  }
+  if (mat >= 6.0) {
+    let canvas = array<vec3f,6>(vec3f(0.78,0.032,0.062), vec3f(0.024,0.31,0.25), vec3f(0.75,0.145,0.038),
+      vec3f(0.075,0.195,0.46), vec3f(0.54,0.026,0.064), vec3f(0.035,0.30,0.16))[pattern];
+    let bands = 2.0 * round(w / 7.0);
+    let s = uv.x * bands;
+    let fold = abs(fract(s) - 0.5);
+    let striped = pattern != 1u && pattern != 4u;
+    var fabric = select(canvas, cream, striped && floor(s) % 2.0 > 0.5);
+    var factor = 1.0 - 0.24 * smoothstep(0.32,0.5,fold);
+    if (mat == 22.0) {
+      let batten = select(1.0,0.60,rim*w < 0.72 || uv.y < 0.04 || uv.y > 0.96);
+      return mix(paint,canvas,0.28) * light * batten * (0.4+0.24*uv.y);
+    }
+    if (mat == 8.0) {
+      if (uv.y > 1.0 - uv.x * (3.0 / 5.88)) { discard; }
+      fabric = canvas * 0.56;
+    } else if (mat == 7.0) {
+      // A straight piped hem for plain canvas, a scallop for stripes.
+      let bottom = select(0.035,fold * fold * 0.64,striped);
+      if (uv.y < bottom) { discard; }
+      if (uv.y - bottom < 0.075 || uv.y > 0.96) { fabric = cream * 0.78; }
+      factor *= 0.89 + 0.18 * uv.y;
+    } else {
+      factor *= select(0.38, 1.22 - uv.y * 0.32, i.uFront > 0.5);
+    }
+    return fabric * factor * (light + night * vec3f(0.19,0.105,0.045));
+  }
+  if (mat == 2.0) {
+    let rail = min(uv.y,1.0 - uv.y);
+    if (rail < 0.054) { return gold * light; }
+    if (rail < 0.13 || rim * w < 1.5) { return paint * light * 0.6; }
+    // Gilt sunbursts and paired rules on unsigned bays. Keep the directory
+    // as the sole source of words and genuine delivery addresses.
+    if (i.uvRect.w == 0.0) {
+      let p = (uv - 0.5) * vec2f(w,8.0);
+      let r = length(p);
+      let dx = abs(p.x);
+      let dy = abs(p.y);
+      let rays = abs(fract(atan2(p.y,p.x) * 1.91) - 0.5);
+      var badge = r < 0.84 || (r > 1.1 && r < 2.10 && rays < 0.17) || abs(r-2.42) < 0.105;
+      if (pattern == 2u || pattern == 5u) {
+        // Handle, bowl, saucer and three curls of steam.
+        badge = (abs(length(p - vec2f(1.19,0.0))-0.63) < 0.16)
+          || (r < 1.48 && p.y < 0.41) || (dx < 1.88 && abs(p.y+1.79)<0.13)
+          || (p.y>0.78 && p.y<2.25 && dx < 1.01 && abs(fract(p.x*1.5+0.5+0.14*sin(p.y*3.5))-0.5)<0.14);
+      } else if (pattern == 1u || pattern == 4u) {
+        let star = 1.52 + 0.64 * cos(5.0*atan2(p.x,p.y));
+        badge = r < star || abs(r-2.53)<0.1;
+      }
+      let scroll = dx > 3.35 && rim * w > 2.6 &&
+        (dy < 0.11 || (abs(dy-0.58) < 0.077 && dx > 5.5 && rim * w > 4.5));
+      let diamond = abs(dx - 4.35) + dy < 0.86 || abs(rim * w - 3.3) + dy < 0.72;
+      if (badge || scroll || diamond) { return gold * (light + night * 1.45); }
+    }
+    return paint * light * (0.95 + uv.y * 0.37 - 0.62 * smoothstep(0.61,1.0,uv.y));
+  }
+  if (mat == 3.0) { return cream * light * (0.58 + uv.y * 0.54); }
+  if (mat == 4.0) {
+    let capital = uv.y > 0.85 || uv.y < 0.31;
+    return paint * light * select(0.46 + rim * 2.2, 1.6, capital || (rim > 0.11 && rim < 0.20));
+  }
+  if (mat == 5.0) { return paint * light * 0.63; }
+  let x = uv.x * w;
+  let y = uv.y * 36.0 - 4.0;
+  let flip = seed % 2.0 == 0.0;
+  let a = select(x, w - x, flip);
+  let door = w > 30.0 && a < 14.0;
+  let start = select(2.0, 14.0, w > 30.0);
+  let span = w - 2.0 - start;
+  let panes = max(1.0,round(span / 17.0));
+  let panel = fract((a - start) * panes / span);
+  let edge = min(panel, 1.0 - panel) * span / panes;
+  let border = select(edge, min(14.0 - a, a - 2.0), door);
+  let lintel = y > 24.0 && y < 25.2;
+  let transom = y > 25.2;
+  let post = border < select(0.50,1.3,door);
+  let wash = light + night * vec3f(0.28,0.12,0.04) * clamp(y / 22.0,0.0,1.0);
+  if (door && a > 11.5 && a < 12.1 && y > 10.0 && y < 14.7) { return gold * (wash + 0.37); }
+  if (post || lintel || y > 30.2 || (transom && edge < 0.66)) {
+    return paint * wash * select(1.35,0.46,border < 0.25 || y > 30.2 || (y < 24.45 && lintel));
+  }
+  if (y < 7.0) {
+    let relief = min(border, min(y - 1.4,6.3 - y));
+    if (y > 6.5) { return cream * wash * 0.77; }
+    if (relief < 0.45) { return paint * wash; }
+    return paint * wash * select(0.43,1.8,relief < 0.78);
+  }
+  let ndc = i.curClip.xy / i.curClip.w;
+  let viewRay = u.forward + u.tanHalf * (u.right * ndc.x * u.aspect + u.up * ndc.y);
+  let ray = vec2f(dot(viewRay.xz, vec2f(i.norm.z,-i.norm.x)),viewRay.y) / max(0.15,abs(dot(viewRay,i.norm)));
+  rejectPaneHistory = true;
+  var glass = shopRoom(vec2f(x,y), ray, w, seed, day);
+  glass *= 0.50 + 0.50 * smoothstep(0.0,1.25,min(border - 0.5,abs(y - 24.5)));
+  if (transom) { glass = glass * 0.45 + night * vec3f(0.46,0.21,0.057); }
+  if (door) { glass *= 0.54; }
+  return glass;
+}
+`

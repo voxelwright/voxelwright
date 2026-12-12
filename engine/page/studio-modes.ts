@@ -1675,10 +1675,26 @@ export function createStudioModes(
             frame.title = 'Audio Studio'
             frame.style.cssText = 'display:block;width:100%;height:100%;border:0'
             bindFrameNavigation(frame, scope, path => go(shell, path))
-            root.append(frame)
-            o.doc.body.append(root)
-            host = root
-            return
+            // A separately deployed catalogue can outlive its embeddable page.
+            // Even a frame blocked by the browser may fire load.
+            const ready = await new Promise<boolean>(resolve => {
+              const waiting = new AbortController()
+              const done = (ok: boolean) => {
+                clearTimeout(timeout)
+                waiting.abort()
+                resolve(ok)
+              }
+              const timeout = setTimeout(() => done(false), 15000)
+              scope.signal.addEventListener('abort', () => done(false), { signal: waiting.signal })
+              frame.addEventListener('error', () => done(false), { signal: waiting.signal })
+              frame.addEventListener('load', () => done(!!frame.contentDocument?.querySelector('.audio03-chassis')), { signal: waiting.signal })
+              root.append(frame)
+              o.doc.body.append(root)
+              host = root
+            })
+            if (ready) return
+            frame.remove()
+            if (scope.signal.aborted) { root.remove(); return }
           }
         }
         root.innerHTML = `<div class="vx-studio-mat"><div class="vx-studio-deck"><div class="vx-studio-plate">

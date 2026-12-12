@@ -188,6 +188,8 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
 
   const loaded = (x: number, z: number, radius: number) => tiles.holds(o.inner(), x - radius, z - radius, x + radius, z + radius, 1)
   const solid = (x: number, y: number, z: number) => core.world_solid ? Boolean(core.world_solid(x, y, z)) : Boolean(core.world_kind(x, y, z))
+  /** Whether a cell holds someone in it: a wall does, a bush they wade through does not (#1447). */
+  const stops = (x: number, y: number, z: number) => core.world_stops ? Boolean(core.world_stops(x, y, z)) : solid(x, y, z)
   const available = () => o.available() && !o.racing()
   /** Where the Bay is on, the map names every destination, so an arrest or death waits for it. Elsewhere it goes on without one. */
   const mapMissing = () => BAY_ON && !mapGaveUp && !o.map()
@@ -626,7 +628,7 @@ export function createRecovery(o: RecoveryOptions, tiles = { holds, need }) {
       if (sense.sampled <= 0) {
         sense.sampled = 0.2
         if (loaded(x, z, 0)) {
-          sense.embedded = car ? solid(x, y, z) : !!feet && solid(x, y + 7, z) && solid(x, y + 12, z)
+          sense.embedded = car ? stops(x, y, z) : !!feet && stops(x, y + 7, z) && stops(x, y + 12, z)
           if (BAY_ON && !wet && !sense.embedded && !overturned && !me.aloft && Math.abs(y - core.ground_at(x, z)) < 20) sense.lastDry = { x, z }
         } else sense.embedded = false
       }

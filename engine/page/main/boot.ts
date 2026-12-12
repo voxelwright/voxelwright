@@ -12,7 +12,7 @@ import {
   near,
   need,
   ON as BAY_ON,
-  open,
+  openPageCore,
   setBudgetTier,
   setTaken,
   setTileArrived,
@@ -50,9 +50,11 @@ import {
 } from '../perf-mode.ts'
 import type { PodiumHost } from '../podium.ts'
 import { save } from '../save.ts'
+import { BAY_DAWN_HOUR, highwayTest } from '../intro/opening.ts'
 import { setSunSide } from '../sun.ts'
 import { UPSCALE_MODES, type UpscaleMode } from '../taa-config.ts'
 import { mergeRows } from '../tidy.ts'
+import { furniture } from '../street-furniture.ts'
 import { SIDE, World } from '../world.ts'
 import { FINE, M, type Core } from './types.ts'
 
@@ -124,9 +126,19 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     world_memory_budget: 1,
     core_mem_stat: 1,
     fine_cells: 1,
+    bay_street_revision: 0,
+    bay_street_face_count: 0,
+    bay_street_blade_edited: 4,
+    bay_street_faces_local: 2,
+    world_display_cut_tag: 0,
+    world_edit_walk_in: 2,
     bay_road_epoch: 0,
     bay_road_field: 2,
     bay_road_field_words: 0,
+    bay_wall_field: 2,
+    bay_wall_field_words: 0,
+    bay_sidewalks: 2,
+    bay_sidewalk_words: 0,
     bay_road_finish: 0,
     bay_marks_room: 1,
     world_road_step: 4,
@@ -140,6 +152,7 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
     hero_reach: 2,
     world_kind: 3,
     world_solid: 3,
+    world_stops: 3,
     town_shop_front: 3,
     bay_bridge_y: 3,
     world_under: 4,
@@ -149,13 +162,17 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
   }
   // A live rollback may predate the survey. Keep optional calls guarded
   // even if the page was first opened on a core with the opposite ABI.
-  const roadQueries = new Set(['bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step'])
+  const optionalQueries = new Set([
+    'bay_road_epoch', 'bay_road_field', 'bay_road_field_words', 'bay_wall_field', 'bay_wall_field_words', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_top', 'world_road_step',
+    'bay_street_revision', 'bay_street_faces_local', 'bay_street_face_count', 'bay_street_blade_edited', 'world_edit_walk_in',
+    'world_stops', 'world_trim_edited', 'world_display_cut_tag', 'surface4_at',
+  ])
   const core = Object.defineProperties(
     {},
     Object.fromEntries(
-      [...new Set([...Object.keys(inner), ...roadQueries])].map((k) => {
+      [...new Set([...Object.keys(inner), ...optionalQueries])].map((k) => {
         const raw = (inner as unknown as Record<string, unknown>)[k]
-        if (typeof raw !== 'function' && !roadQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
+        if (typeof raw !== 'function' && !optionalQueries.has(k)) return [k, { get: () => (inner as unknown as Record<string, unknown>)[k] }]
         let fn = raw as (...a: number[]) => number
         rebindCore.push(() => {
           fn = (inner as unknown as Record<string, (...a: number[]) => number>)[k]
@@ -174,7 +191,10 @@ export function createCoreHandle(innerInit: Core): CoreHandle {
                     ? (a: number, b: number, c: number, d: number) =>
                         (fn as (a: number, b: number, c: number, d: number) => number)(a, b, c, d)
                     : (...a: number[]) => fn(...a)
-        return [k, roadQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
+        // Keep the native arity visible across rollback. Older shell
+        // writers could not place a room before unacknowledged edits.
+        if (k === 'world_edit_walk_in') return [k, { get: () => fn }]
+        return [k, optionalQueries.has(k) ? { get: () => typeof fn === 'function' ? value : undefined } : { value }]
       }),
     ),
   ) as Core
@@ -222,8 +242,19 @@ export async function resolveLobbyJoin(deps: LobbyJoinDeps): Promise<LobbyJoinRe
   }
   // `?intro=1` (#712) opens on the Bay Bridge where the chase starts (intro/chase.ts `START_M`, or `?from=<metres>`).
   if (query.get('intro') === '1' && !query.has('at')) {
-    const { Route, START_M } = await import('../intro/chase.ts')
-    const p = new Route().spot(Number(query.get('from') ?? START_M) * 10)
+    const [{ Route, START_M }, { OPENING_M, downtownRoute }] = await Promise.all([import('../intro/chase.ts'), import('../intro/act-zero.ts')])
+    const roadTest = highwayTest(query)
+    const p = roadTest ? new Route().spot(Number(query.get('from') ?? START_M) * 10) : downtownRoute().spot(OPENING_M * 10)
+    if (!roadTest) {
+      if (!query.has('hour')) {
+        query.set('hour', String(BAY_DAWN_HOUR))
+        if (!query.has('haze')) query.set('haze', '0.28')
+        if (!query.has('clouds')) query.set('clouds', '0.25')
+      }
+      // SF's opening photograph has a telephoto lens. Use the chase
+      // camera's intended angle on the first playable frame.
+      if (!query.has('fov')) query.set('fov', innerHeight > innerWidth ? '80' : '58')
+    }
     query.set('at', `${(p.x / 10).toFixed(1)},70,${(p.z / 10).toFixed(1)}`)
     query.set('look', `${((Math.atan2(p.dx, -p.dz) * 180) / Math.PI).toFixed(0)},-8`)
   }
@@ -326,7 +357,7 @@ export async function openGpuAndCore(): Promise<{ gpu: Gpu; innerInit: Core }> {
   // Defer awaiting kerbs.bin + bridges.bin so GPU pipelines, worker spin-up, and initial tiles overlap survey downloads.
   const [gpu, innerInit] = await Promise.all([
     openGpu(),
-    open<Core>(new URL('../core.wasm', import.meta.url).href, { deferSurvey: true }),
+    openPageCore<Core>(new URL('../core.wasm', import.meta.url).href),
   ])
   useFineCore(innerInit)
   return { gpu, innerInit }
@@ -378,7 +409,7 @@ export interface BootWorldResult {
   readonly bootSpec: QualitySpec
   readonly MAIN_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
   readonly MOVER_BUDGET: { readonly tier: 0 | 1 | 2; readonly keeps: number; readonly maxBodies: number; readonly maxFires: number }
-  readonly applyMainBudget: () => void
+  readonly applyMainBudget: (cur: Core) => void
   readonly nearMain: (c: object, x: number, z: number, velocity?: readonly [number, number]) => Promise<boolean>
   readonly upright: { yaw?: number; pitch?: number; fov?: number } | undefined
   readonly directLL: boolean
@@ -596,12 +627,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const MOVER_KEEPS = BUDGET.moverKeeps
   const MAIN_BUDGET = { tier: TIER_CODE, keeps: MAIN_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
   const MOVER_BUDGET = { tier: TIER_CODE, keeps: MOVER_KEEPS, maxBodies: BUDGET.maxBodies, maxFires: BUDGET.maxFires }
-  const applyMainBudget = () => {
-    const cur = getInner()
+  const applyMainBudget = (cur: Core) => {
     if (typeof cur.world_budget === 'function') cur.world_budget(MAIN_BUDGET.tier, MAIN_BUDGET.keeps, MAIN_BUDGET.maxBodies, MAIN_BUDGET.maxFires)
     else cur.world_memory_budget?.(MAIN_BUDGET.keeps)
   }
-  applyMainBudget()
+  applyMainBudget(getInner())
   if (podiumActive) getInner().world_podium?.(1)
   // A Bay tile this page's core takes after it was asked about the place (#398 box 4): its paths and anything its
   // solver kept there are made again from the tile, as in the mover (mover.ts) and the world's process (world.mjs).
@@ -668,6 +698,8 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     workers: bounded(query.get('workers'), WORKERS, 1, 8, true),
     podium: podiumActive,
   })
+  world.onFurniture = (tiles) => { for (const { tile, words } of tiles) furniture.hear(tile, words) }
+  furniture.onForget = (tile) => world.forgetFurniture(tile)
   // Start sector workers immediately so tile fetches and near-sector builds overlap WebGPU shader compilation (#840 Phase 2B).
   const farAsked = query.get('far') === '' ? '' : query.has('far') ? samePath(query.get('far')) : null
   if (query.has('far') && farAsked === null) console.warn("?far= names no path of this site: the realm's own far model is drawn")

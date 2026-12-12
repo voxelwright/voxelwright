@@ -42,6 +42,7 @@ impl Bodies {
         self.steps = 0;
         self.tried = 0;
         self.paired = 0;
+        if !self.display_locals.is_empty() { self.resume_display_locals(); }
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
@@ -133,6 +134,7 @@ impl Bodies {
                 if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
                     break;
                 }
+                if self.refresh_display_gather() { continue; }
                 #[cfg(test)]
                 let phase_before = self.support_jobs[0].phase_name();
                 #[cfg(test)]
@@ -193,6 +195,7 @@ impl Bodies {
             }
             self.let_out();
         }
+        self.tend_the_fallen();
         // Wake sleeping bodies attached to an active winch, motorized joint, thruster, or cable before stepping.
         if self.joints.active_count() > 0
             || !self.joints.thrusters().is_empty()
@@ -455,7 +458,7 @@ impl Bodies {
                 near_cars(list, active, &mut near);
                 let mut solid = |c: [i32; 3]| {
                     let [x, y, z] = o.out(c);
-                    ground.solid(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
+                    ground.stops(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
                 };
                 active.ragdoll.step_substep(H, &mut solid);
                 for limb in &mut active.detached {
@@ -816,6 +819,7 @@ impl Bodies {
         });
         // What lives is moved by its motor; then what pulls and what touches.
         self.motors(h);
+        self.knock_down(h);
         self.touches.clear();
         self.parted.clear();
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
@@ -827,6 +831,9 @@ impl Bodies {
         };
         let mut found: Vec<(V, V, V, f32)> = Vec::new();
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
+        // What may still be torn this step, across every time through for what woke (`TORN`).
+        // Each body's are an edit of their own (`torn_ends`): one edit round two cars far apart woke all that slept between.
+        let (mut torn, mut torn_ends, mut tear_left): (Vec<[i32; 3]>, Vec<usize>, usize) = (Vec::new(), Vec::new(), TORN);
         let origin = self.origin;
         // Body against body via spatial broadphase (#166): eliminates O(N*M) scanning while preserving exact filters
         // (small against small, sleeping pairs, living hull checks, deterministic ordering).
@@ -942,6 +949,10 @@ impl Bodies {
             b.footing = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
             let (pos, rot) = (b.pos, b.rot);
             self.list[i].turned.clear();
+            // Its points in what gives way to it (kinds.rs `gives_way`, leaves): how much they take, where they are,
+            // and one of the cells, for the rustle's colour. A car fast enough tears what it goes through (`TEARS`).
+            let (mut give, mut brushed, mut brush_at, mut brush_kind) = (0.0f32, 0u32, [0.0f32; 3], 0);
+            let tears = self.list[i].live.as_ref().is_some_and(|live| live.rides() && !live.figure) && dot(self.list[i].vel, self.list[i].vel) > TEARS * TEARS;
             for k in 0..self.list[i].points.len() {
                 let r = turn(rot, self.list[i].points[k]);
                 self.list[i].turned.push(r);
@@ -954,6 +965,28 @@ impl Bodies {
                 if !self.ground.solid(at[0], at[1], at[2]) {
                     continue;
                 }
+                // Leaves are gone through, not touched (#1447): no push out of them, only the drag they make below.
+                let gives = self.ground.yields(at[0], at[1], at[2]);
+                if gives > 0.0 {
+                    give += gives;
+                    brushed += 1;
+                    brush_at = add(brush_at, p);
+                    if brush_kind == 0 {
+                        brush_kind = self.ground.kind(at[0], at[1], at[2]);
+                    }
+                    // Torn round the point, not at it alone: a car's points are a few cells apart, and the hedge
+                    // between them stood as a lattice of the car's shape.
+                    if tears {
+                        for d in 0..27 {
+                            let c = [at[0] + d % 3 - 1, at[1] + d / 3 % 3 - 1, at[2] + d / 9 - 1];
+                            if tear_left > 0 && self.ground.yields(c[0], c[1], c[2]) > 0.0 {
+                                torn.push(c);
+                                tear_left -= 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
                 // with its belly caught on it, and could go neither on nor back.
                 if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
@@ -963,17 +996,23 @@ impl Bodies {
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
                 let rides = self.list[i].live.as_ref().is_some_and(|live| live.rides());
-                if r[1] < 0.0 && rides && !self.ground.solid(at[0], at[1] + 1, at[2]) {
+                if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
                     found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
                     continue;
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
                 // or a deeply-buried radial `unit(-r)` wedge pinch (#364).
+                // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
+                // next riser, spun it round as it stood and kept it on the bonnet for a second.
+                if (rides || self.list[i].felled.is_some())
+                    && let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground)
+                {
+                    // (Its foot, that is: what lies rolls on its sides.)
+                    let r = if turn(rot, [0.0, 1.0, 0.0])[1] > 0.5 { self.list[i].on_its_line(r) } else { r };
+                    found.push((r, [0.0; 3], n, deep));
+                    continue;
+                }
                 if rides {
-                    if let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground) {
-                        found.push((r, [0.0; 3], n, deep));
-                        continue;
-                    }
                     // A wall beside it (a kerb's face, a walkway, a building) drawn off the grid: its own face, not
                     // a riser of its staircase, so a graze scrapes and is not a head-on stop (#704).
                     if let Some((n, deep)) = ride_wall_contact(p, cell, r, origin, &mut self.ground) {
@@ -986,8 +1025,8 @@ impl Bodies {
                 let vel = self.list[i].vel;
                 let ground = &mut self.ground;
                 let out_of = if self.list[i].live.is_some() { r } else { [0.0; 3] };
-                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) })
-                    .or_else(|| rides.then(|| way_deep(p, cell, out_of, |c| { let c = origin.out(c); ground.solid(c[0], c[1], c[2]) })).flatten())
+                let (n, deep) = way_back(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })
+                    .or_else(|| rides.then(|| way_deep(p, cell, out_of, |c| { let c = origin.out(c); ground.stops(c[0], c[1], c[2]) })).flatten())
                     .unwrap_or_else(|| {
                         let fallback = if rides && dot(vel, vel) > 100.0 && dot(r, vel) > 0.0 {
                             unit(scale(vel, -1.0))
@@ -1003,10 +1042,45 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
+            self.held_off(i, &mut found);
+            if torn.len() > torn_ends.last().copied().unwrap_or(0) {
+                torn_ends.push(torn.len());
+            }
+            let held = give / self.list[i].points.len().max(1) as f32;
+            if let Some(live) = self.list[i].live.as_mut() {
+                live.brush = held;
+            }
+            if brushed > 0 {
+                // What gives way slows a body by the share of it that is in it: a brick in a crown falls at a third
+                // of a metre a second for each unit of `gives_way`'s rate, a car with its nose in a hedge loses a little.
+                let b = &mut self.list[i];
+                let keep = (1.0 - held * h).max(0.0);
+                b.vel = scale(b.vel, keep);
+                b.spin = scale(b.spin, keep);
+                // A rustle and a few leaves thrown, every `RUSTLE` seconds of its own while it moves through them.
+                let fast = dot(b.vel, b.vel);
+                if fast > 4.0 * 4.0 && (b.age / RUSTLE).floor() != ((b.age - h) / RUSTLE).floor() {
+                    let c = origin.told(scale(brush_at, 1.0 / brushed as f32));
+                    let amount = (brushed as f32 * fast.sqrt() / 60.0).clamp(1.0, 24.0) as u32;
+                    self.record(DUST, &[c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), brush_kind as u32, amount]);
+                }
+            }
             if !found.is_empty() {
                 self.list[i].apart = 0.0;
             }
             keep(&mut found, i, NONE, rot, &mut self.touches);
+        }
+        if !torn.is_empty() {
+            let mut from = 0;
+            for &end in &torn_ends {
+                let one = &mut torn[from..end];
+                one.sort_unstable();
+                let runs: Vec<Run> = one.iter().enumerate().filter(|&(k, c)| k == 0 || one[k - 1] != *c).map(|(_, c)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
+                self.change(runs);
+                from = end;
+            }
+            torn.clear();
+            torn_ends.clear();
         }
         if !ploughed.is_empty() {
             ploughed.sort_unstable();
@@ -1070,11 +1144,19 @@ impl Bodies {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(a, ha, b, true, &mut found);
                     skip_cells = true;
+                } else if b.felled.is_some() {
+                    self.paired += b.points.len() as u32;
+                    hull::meet_post(a, ha, b, true, &mut found);
+                    skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
                     hull::meet_body(b, hb, a, false, &mut found);
+                    skip_cells = true;
+                } else if a.felled.is_some() {
+                    self.paired += a.points.len() as u32;
+                    hull::meet_post(b, hb, a, false, &mut found);
                     skip_cells = true;
                 }
             }
@@ -1518,7 +1600,7 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool, f32)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
@@ -1531,16 +1613,22 @@ impl Bodies {
                 });
                 if t.b == NONE && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances));
+                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments, glances)) = worst {
+            if let Some((at, push, id, live, fragments, glances, energy)) = worst {
                 // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
                 let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
                 let hit_k = self.ground.kind(at[0], at[1], at[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
-                if !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
+                // A fallen lamp's mast breaks a window, never the pavement it lands on.
+                let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());
+                // What had not the energy to take a lamp or a pole down leaves it standing, and what is round its foot: a
+                // blow there empties the cells about it, and the pole went with the garden wall, or fell to a car's own
+                // broken bonnet. A car itself has had its turn (`knock_down`).
+                let stands = self.by_a_thing(at, energy);
+                if !stands && !rubble(hit_k) && !matches!(material(hit_k), 0 | EARTH | ROCK | GRASS | SAND | WATER | ASPHALT) && !(glances && hard) {
                     self.since_crush = 0.0;
                     self.crushes += 1;
                     self.broke(id, met);
@@ -1574,6 +1662,8 @@ impl Bodies {
             // Living damage uses total delta-V: a chassis shares its blow across many contact points.
             // Rolling bodies spend their crumple reserve; other motors retain their original threshold.
             let (knock, takes) = match &b.live {
+                // A lamp or a pole that was knocked down bends at the worst, and stays whole.
+                None if b.felled.is_some() => (0.0, 1.0),
                 None => (b.knock, breaks_at(b.stuff) * (1.0 + b.broken as f32)),
                 // Bodywork gives against bodywork: of what another vehicle's hull took from it, `hull::YIELDS` is not counted.
                 Some(live) => {
@@ -2004,7 +2094,7 @@ impl Bodies {
                         Some(stays) => stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)],
                         None => true,
                     };
-                    let kind = if here && body.solid(cell) && !self.ground.solid(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
+                    let kind = if here && body.solid(cell) && !self.ground.stops(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
                     match &mut open {
                         Some(r) if r.kind == kind && kind != 0 => r.x1 = x + 1,
                         _ => {

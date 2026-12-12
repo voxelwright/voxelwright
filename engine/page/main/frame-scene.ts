@@ -1,7 +1,8 @@
 // Primary world-marching, atmosphere, dynamic shadows, catenary wire shadows, GI/ReSTIR, rubble, and grass passes inside `frame()` (#140, #165, #407, #584, #704).
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
-import { overheadWires, overheadWiresRevision } from '../bay.ts'
+import { overheadMasts, overheadWires, overheadWiresRevision } from '../bay.ts'
+import { tieWires } from '../wire-ties.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
@@ -16,6 +17,7 @@ import { HERO_ALL_PARTS } from '../hero-limits.mjs'
 import type { HeroRenderer, HeroShadowCaster } from '../hero-mesh.ts'
 import { hasHeroEngineBay, type HeroPosed } from '../hero-vehicle.ts'
 import { huskStreet, type HuskStreetPass } from '../husk-car.ts'
+import { furniture, furnitureView } from '../street-furniture.ts'
 import { lightBudgetFor, setLightBudget } from '../light-budget.ts'
 import {
   COUNT,
@@ -39,7 +41,7 @@ import type { QualityStep } from '../res-governor.ts'
 import type { RestirDIPass } from '../restir.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from '../shader-probe.ts'
 import { DEFAULT_ATMOSPHERE, type SkyLut } from '../sky-lut.ts'
-import { DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, type ResolvedSkyExposures } from '../style.ts'
+import { BAY_DAWN_SKY, DEFAULT_ATMO_HAZE_FLOOR, fadeSkyControls, fogBank, getSkyControls, goldenWarmAmount, horizonWhitenAmount, skyDayFade, makeSkyControlsScratch, resolveSkyExposures, STYLE_C_SKY_CONTROLS, type ResolvedSkyExposures } from '../style.ts'
 import { playClock } from '../play-clock.ts'
 import type { Space } from '../space.ts'
 import type { TaaPass } from '../taa.ts'
@@ -79,6 +81,7 @@ export interface SceneRendererDeps {
   readonly farModel: Pick<Far, 'draw' | 'depth' | 'portalMask'>
   readonly pose: Pick<Pose, 'x' | 'y' | 'z'>
   readonly shown: ShownLight
+  readonly bayDawn?: () => boolean
   readonly seen: { readonly first: number }
   readonly off: ReadonlySet<string>
   readonly started: number
@@ -375,6 +378,10 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const cloudAmbSkyScratch: [number, number, number] = [0, 0, 0]
   const cloudAmbGndScratch: [number, number, number] = [0, 0, 0]
   const wireAnchorScratch: [number, number, number] = [0, 0, 0]
+  /** The overhead lines tied to their poles, and the `furniture.told` and `furniture.stir` they were last tied and hung for. */
+  let wiresStrung: readonly number[] = []
+  let lastWireTold = -1
+  let lastWireStir = -1
   const marchAnchorScratch: [number, number, number] = [0, 0, 0]
 
   const planetTimingScratch: GPURenderPassTimestampWrites | undefined = clock
@@ -891,7 +898,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       // 2. Physically based Sky & Atmosphere LUTs (dirty-tracked; ~0.03 ms cached noop).
       // Style C's clear-day sky fades out as the sun nears the horizon (golden hour keeps today's warm sky), unless a fog bank lies on the scene (dawn keeps its clear warm sky).
       const styleFade = Math.max(skyDayFade(physSun[1]), Math.min(1, fogLvl * 2))
-      const skyControls = fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
+      const skyControls = deps.bayDawn?.() ? BAY_DAWN_SKY : fadeSkyControls(getSkyControls(), styleFade, skyControlsScratch)
       let skyExposure = DEFAULT_SKY_EXPOSURE
       let aerialStrength = 0
       if (skyLutActive && skyLut) {
@@ -930,6 +937,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         let erosion = 0.36
         // Style C (#1051): clear days keep readable white cumulus puffs instead of thin wisps; weather paths below win.
         if (airCloud > 0 && skyControls.clearCloudCover > cov) cov = skyControls.clearCloudCover
+        // Its puffs are cut harder too (#1440): at the base erosion their sides faded over a street's width of sky.
+        // By the share of the clear day sky that is left, so golden hour, the Bay's dawn, cloud, fog and rain keep their own.
+        const crisp = airCloud > 0 && skyControls !== BAY_DAWN_SKY ? Math.min(1, skyControls.clearCloudCover / STYLE_C_SKY_CONTROLS.clearCloudCover) * Math.max(0, 1 - Math.max(march.cloud, march.rain, fogSky) * 4) : 0
+        dens += 2.6 * crisp
+        erosion += 0.2 * crisp
         if (march.cloud > 0) {
           cov = Math.max(cov, 0.58 + march.cloud * 0.32)
           dens = Math.max(dens, 7.2 + march.cloud * 2.0)
@@ -1051,6 +1063,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         const huskActive = carShadowsOn && !off.has('husk') && !indoors && !input.resetInProgress ? huskStreet() : null
         const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
+        if (!indoors && !podiumActive && !off.has('furniture') && !off.has('furnitureShadows')) furnitureView()?.castShadows(dynShadows, v.eye)
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
@@ -1073,9 +1086,14 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       if (catenaryWires) {
         if (catenaryWanted) {
           const wRev = overheadWiresRevision()
-          if (wRev !== state.lastWireRev || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320) {
+          const strung = wRev !== state.lastWireRev || furniture.told !== lastWireTold || !Number.isFinite(state.lastWireX) || Math.hypot(v.eye[0] - state.lastWireX, v.eye[2] - state.lastWireZ) > 320
+          if (strung || furniture.stir !== lastWireStir) {
             const wireRadius = phone ? 2800 : 4400
-            const spans = overheadWires(v.eye[0], v.eye[2], wireRadius)
+            if (strung) wiresStrung = tieWires(overheadWires(v.eye[0], v.eye[2], wireRadius), overheadMasts(v.eye[0], v.eye[2], wireRadius + 80), furniture.poles(v.eye[0], v.eye[2], wireRadius))
+            lastWireTold = furniture.told
+            // Lines tied to a pole that was knocked down go with it (#1450).
+            lastWireStir = furniture.stir
+            const spans = furniture.slack(wiresStrung)
             wireAnchorScratch[0] = Math.floor(v.eye[0] / 64) * 64
             wireAnchorScratch[1] = Math.floor(v.eye[1] / 64) * 64
             wireAnchorScratch[2] = Math.floor(v.eye[2] / 64) * 64

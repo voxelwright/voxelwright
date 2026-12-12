@@ -16,11 +16,15 @@
 //     int32   x0, z0: first vertex in quarter-cells (2.5 cm, x east, z south of frame origin)
 //     (m - 1) × (int16 dx, int16 dz): delta from previous vertex in quarter-cells
 //
+// Optional 'SW01' followed by nVerts bytes. Each is the width in 10 cm
+// cells of the outgoing edge's sidewalk, zero when the match is unknown.
+//
 // Winding convention: every polyline is oriented so LEFT of (P_i -> P_{i+1}) in (x east, z south),
 // i.e. cross(P_{i+1} - P_i, Q - P_i) > 0, is PAVEMENT, and RIGHT (< 0) is ROAD.
 import { readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { blockWidth, widthAt } from './sidewalk-widths.mjs'
 
 export const MAGIC = 0x4252454b // 'KERB'
 const VERSION = 1
@@ -107,14 +111,14 @@ function pointInPoly(px, pz, pts) {
 /** Extract, smooth, simplify and consistently orient surveyed kerbs from street graph objects. */
 export function kerbsOf(graphs, { eps = 0.28 } = {}) {
   const roadGrid = new Map(), paveGrid = new Map()
-  const fileSeg = (grid, a, b) => {
+  const fileSeg = (grid, a, b, width) => {
     const x0 = Math.floor(Math.min(a[0], b[0]) / BUCKET), x1 = Math.floor(Math.max(a[0], b[0]) / BUCKET)
     const z0 = Math.floor(Math.min(a[1], b[1]) / BUCKET), z1 = Math.floor(Math.max(a[1], b[1]) / BUCKET)
     for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
       const k = `${gx}_${gz}`
       let list = grid.get(k)
       if (!list) grid.set(k, (list = []))
-      list.push([a[0], a[1], b[0], b[1]])
+      list.push([a[0], a[1], b[0], b[1], width])
     }
   }
   const seenRoad = new Set(), seenPave = new Set()
@@ -122,7 +126,8 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
     for (const r of g.roads ?? []) {
       if (seenRoad.has(r.id)) continue
       seenRoad.add(r.id)
-      for (let i = 0; i + 1 < r.line.length; i++) fileSeg(roadGrid, r.line[i], r.line[i + 1])
+      const width = blockWidth(r)
+      for (let i = 0; i + 1 < r.line.length; i++) fileSeg(roadGrid, r.line[i], r.line[i + 1], width)
     }
     for (const p of g.pavements ?? []) {
       if (seenPave.has(p.id)) continue
@@ -234,7 +239,18 @@ export function kerbsOf(graphs, { eps = 0.28 } = {}) {
       pts.pop()
     }
     if (pts.length < (runClosed ? 3 : 2)) return
-    polys.push({ closed: runClosed, pts })
+    const widths = new Uint8Array(pts.length)
+    for (let i = 0; i < pts.length - (runClosed ? 0 : 1); i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length]
+      const gx = Math.floor((a[0] + b[0]) / (8 * BUCKET)), gz = Math.floor((a[1] + b[1]) / (8 * BUCKET))
+      const nearby = []
+      for (let x = gx - 1; x <= gx + 1; x++) for (let z = gz - 1; z <= gz + 1; z++) {
+        const roads = roadGrid.get(`${x}_${z}`)
+        if (roads) nearby.push(...roads)
+      }
+      widths[i] = widthAt(a, b, nearby)
+    }
+    polys.push({ closed: runClosed, pts, widths })
   }
 
   for (const g of graphs) {
@@ -346,7 +362,8 @@ export function kerbsBytes(polys) {
     nVerts += p.pts.length
     totalBytes += 4 + 8 + (p.pts.length - 1) * 4
   }
-  const buf = Buffer.allocUnsafe(totalBytes)
+  const widths = polys.some(p => p.widths?.some(Boolean))
+  const buf = Buffer.allocUnsafe(totalBytes + (widths ? 4 + nVerts : 0))
   buf.writeInt32LE(MAGIC, 0)
   buf.writeInt32LE(VERSION, 4)
   buf.writeInt32LE(polys.length, 8)
@@ -363,6 +380,15 @@ export function kerbsBytes(polys) {
       buf.writeInt16LE(p.pts[i][0] - p.pts[i - 1][0], off)
       buf.writeInt16LE(p.pts[i][1] - p.pts[i - 1][1], off + 2)
       off += 4
+    }
+  }
+  if (widths) {
+    off += buf.write('SW01', off)
+    for (const p of polys) {
+      const row = p.widths ?? new Uint8Array(p.pts.length)
+      if (row.length !== p.pts.length) throw Error('Sidewalk widths do not match curb vertices')
+      buf.set(row, off)
+      off += row.length
     }
   }
   return buf

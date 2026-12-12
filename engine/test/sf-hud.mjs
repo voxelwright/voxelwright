@@ -1036,10 +1036,14 @@ try {
             // Verify Aim zooms closer without sniper scope on 6.7 Pistol, and opens 2-stage scope on AWP.
             const fovBefore = await page.evaluate(() => globalThis.engine.shooter.telemetry.fovDeg ?? globalThis.engine.fov)
             const aimPt = [shooterUi.aim.left + shooterUi.aim.wide / 2, shooterUi.aim.top + shooterUi.aim.tall / 2]
+            if (size === 'side') await page.evaluate(() => engine.input.turnBy(0, -engine.pose.pitch))
             await page.touchscreen.tap(aimPt[0], aimPt[1])
             await page.waitForFunction((b) => (globalThis.engine.shooter.telemetry.fovDeg ?? 999) < b - 10, fovBefore, { timeout: 2500 }).catch(() => {})
-            const adsOn = await page.evaluate(() => ({ ads: globalThis.engine.shooter.ads, scoped: document.documentElement.classList.contains('scoped'), fov: globalThis.engine.shooter.telemetry.fovDeg, zoomFactor: globalThis.engine.shooter.telemetry.zoomFactor }))
-            check(adsOn.ads && !adsOn.scoped && adsOn.zoomFactor > 1 && adsOn.fov < fovBefore - 10, `weapon Aim zooms closer without scope overlay (base ${fovBefore.toFixed(1)} -> ${JSON.stringify(adsOn)})`)
+            const adsOn = await page.evaluate(() => ({ thirdPerson: engine.me.visible && !engine.me.scoped && engine.me.back > 0, ads: globalThis.engine.shooter.ads, scoped: document.documentElement.classList.contains('scoped'), fov: globalThis.engine.shooter.telemetry.fovDeg, zoomFactor: globalThis.engine.shooter.telemetry.zoomFactor }))
+            check(adsOn.thirdPerson && adsOn.ads && !adsOn.scoped && adsOn.zoomFactor === 1.5 && adsOn.fov < fovBefore - 10, `weapon Aim keeps the player in view at 1.5× (base ${fovBefore.toFixed(1)} -> ${JSON.stringify(adsOn)})`)
+            const shoulder = await measure(page, safe)
+            const isPip = (box) => box.path === 'aim pip'
+            check(shoulder.body && shoulder.boxes.filter(isPip).length === 4 && !shoulder.over.some(isPip), 'all four crosshair marks are visible and clear of the character')
             await page.touchscreen.tap(aimPt[0], aimPt[1])
             await page.waitForFunction(() => !globalThis.engine.shooter.ads, null, { timeout: 2500 }).catch(() => {})
             await page.evaluate(() => globalThis.engine.pickTool(4)) // AWP
@@ -1429,6 +1433,8 @@ try {
             return {
               mask: getComputedStyle(document.querySelector('.esc-panes')).maskImage,
               case: read('#realm-sky'), tab: read('#esc-tab-world'),
+              selectedTravel: document.querySelector('#realm-sky').hasAttribute('data-vx-gpu')
+                ? getComputedStyle(document.querySelector('#esc-tab-world')).transform : null,
               mode: read('#esc-pane-world .esc-field'), time: read('.esc-field.esc-tod'),
               weather: read('#esc-pane-world .esc-field:has(.weather)'), look: read('.esc-field.esc-look'),
               capture: read('#esc-pane-world .esc-field:has(.capture-row)'),
@@ -1445,6 +1451,7 @@ try {
             const diff = layout[part].map((v, i) => Math.round(v) - box[i])
             check(diff.every(d => Math.abs(d) <= 3), 'Settings ' + part + ' follows the desktop drawing (x,y,w,h offsets ' + diff + ')')
           }
+          if (layout.selectedTravel !== null) check(layout.selectedTravel === 'none', 'latching a rendered tab leaves its socket in place')
           check(layout.mask === 'none', 'the complete World pane leaves the heading and final row at full contrast')
           check(layout.fit && layout.end === '24:00', 'world controls fit their wells and the 24-hour scale ends at 24:00')
         }

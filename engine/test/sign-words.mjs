@@ -144,6 +144,35 @@ console.log('storefront signs (storefront-signs.ts)')
   check(signs.prepare({ size: [1280, 720] }, view, [0, 1, 0], 1, 0) && signs.count === 1, 'once it came the sign is drawn')
   check(quiet(), 'nor once it came')
   signs.destroy()
+
+  let flag = -1
+  const gpu = { ...device, queue: { ...device.queue, writeBuffer(buffer, offset, words, start = 0) {
+    if (offset === 0 && words.length === 20 && words[3] === -2) flag = words[19]
+    if (offset === 19 * 4) flag = words[start]
+  } } }
+  const pending = Promise.withResolvers()
+  const fit = await createStorefrontSigns(gpu, 'rgba8unorm', { painter: {
+    paint: ({ sign }) => sign.title === 'Broken' ? Promise.reject(Error('missing font')) : pending.promise,
+  } })
+  const show = id => {
+    const data = new Float32Array(20)
+    data[3] = -2
+    fit.sync([spec(id, id)], { originX: 0, originZ: 0, data, fascias: new Map([[id,19]]) })
+    fit.prepare({ size: [1280, 720] }, view, [0, 1, 0], 1, 0)
+  }
+  show('Broken')
+  await Promise.resolve()
+  show('Broken')
+  check(flag === 0 && fit.count === 0, 'a failed sign retains its fascia ornament across a refresh')
+  show('Waiting')
+  check(flag === 0 && fit.count === 0, 'a pending sign retains its fascia ornament')
+  pending.resolve(new Bitmap({}))
+  await Promise.resolve()
+  fit.prepare({ size: [1280, 720] }, view, [0, 1, 0], 1, 0)
+  check(flag === 1 && fit.count === 1, 'only drawable lettering replaces the ornament')
+  show('Waiting')
+  check(flag === 1, 'a geometry refresh keeps the lettering on its fascia')
+  fit.destroy()
 }
 
 console.log('people\'s name and speech plates (people.ts plateSheet)')

@@ -18,6 +18,7 @@ import type { Grass } from './grass.ts'
 import { embedded, hear } from './host.ts'
 import { hud } from './hud.ts'
 import { input } from './input.ts'
+import type { GameRuntime } from './app-shell-boot.ts'
 import { createKeyGate } from './key-gate.ts'
 import type { InteriorSystem } from './interiors.ts'
 import { loading } from './loading.ts'
@@ -52,6 +53,8 @@ import { initPwa } from './pwa.ts'
 import type { Recorder } from './recorder.ts'
 import type { Rewind } from './rewind.ts'
 import { save } from './save.ts'
+import { STYLE_C } from './style.ts'
+import { BAY_DAWN_HOUR, highwayTest, startOpening } from './intro/opening.ts'
 import type { ShaderProbeBreakdown, ShaderProbeGpu } from './shader-probe.ts'
 import type { SocialController } from './social.ts'
 import type { RadioState } from './sound/radio.ts'
@@ -101,101 +104,16 @@ let explores: (() => void) | null = null
 let explored = false
 if (embedded) hear((m) => { if (m.type === 'explore') { if (explores) explores(); else explored = true } })
 
-interface GameRuntime {
-  readonly device: GPUDevice
-  setRunning(running: boolean): void
-  releaseWorldCore(): boolean
-  releaseWorldChunks(): boolean
-  resumeWorldChunks(): void
-  getMap(): MapSystem | null
-  getPhone(): PhoneOS | null
-}
-
-let activeGame: GameRuntime | null = null
-let activeGameBoot: Promise<GameRuntime> | null = null
-let appShellStarted = false
-
-async function installUnifiedShell(coldStudio: boolean): Promise<void> {
-  if (appShellStarted || stageWorkbench || embedded) return
-  let store: Storage | null = null
-  try { store = localStorage } catch { store = null }
-  const [shellMod, studioMod, { setSettingsNavigator }] = await Promise.all([
-    import('./app-shell.ts'),
-    import('./studio-modes.ts'),
-    import('./settings-console.ts'),
-  ])
-  if (!shellMod.appShellAsked(location.search, store)) return
-  if (appShellStarted) return
-  appShellStarted = true
-
-  const visuals = studioMod.createTransitionVisuals({ doc: document, win: window })
-  const ensureGame = async (progress: (f: number) => void): Promise<GameRuntime> => {
-    if (activeGame) {
-      progress(1)
-      return activeGame
-    }
-    progress(0.25)
-    activeGameBoot ??= bootGame(true)
-    const runtime = await activeGameBoot
-    progress(1)
-    return runtime
-  }
-  const loader = shellMod.createPackLoader({
-    loadWorldCore: async ({ signal, progress }) => {
-      const runtime = await ensureGame(progress)
-      if (signal.aborted) {
-        runtime.setRunning(false)
-        runtime.releaseWorldChunks()
-        runtime.releaseWorldCore()
-      }
-    },
-    loadWorldChunks: async ({ signal, progress }) => {
-      progress(0.35)
-      if (signal.aborted) return
-      activeGame?.resumeWorldChunks()
-      progress(1)
-    },
-    releaseWorldCore: () => activeGame?.releaseWorldCore() ?? true,
-    releaseWorldChunks: () => activeGame?.releaseWorldChunks() ?? true,
-  })
-  const modes = studioMod.createStudioModes({
-    doc: document,
-    win: window,
-    keys,
-    visuals,
-    getDevice: () => activeGame?.device ?? null,
-  })
-  shellMod.installAppShell({
-    win: window,
-    doc: document,
-    telemetry: shellMod.shellTelemetryOn(query),
-    setNavigator: setSettingsNavigator,
-    slow: shellMod.appShellSlow(location.search),
-    keys,
-    loader,
-    modes,
-    coldStudio,
-    onStatus: (s) => visuals.update(s),
-    game: shellMod.gamePageMode({
-      doc: document,
-      map: () => activeGame?.getMap() ?? null,
-      phone: () => activeGame?.getPhone() ?? null,
-      run(running) {
-        activeGame?.setRunning(running)
-        if (running) {
-          document.documentElement.removeAttribute('data-vx-studio-active')
-          canvas.style.removeProperty('visibility')
-        } else {
-          document.documentElement.setAttribute('data-vx-studio-active', '1')
-          canvas.style.visibility = 'hidden'
-        }
-      },
-    }),
-  })
+async function installUnifiedShell(game: GameRuntime | null) {
+  const { installGameShell } = await import('./app-shell-boot.ts')
+  await installGameShell({ game, keys, query, canvas, boot: () => bootGame(true) })
 }
 
 async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   report.env = environment()
+  if (LOCAL && !globalThis.VW_LANDING && !fromColdStudio && !embedded && startOpening(query, save.get('intro'), !!save.get('visit'), PUBLIC_RELEASE)) {
+    query.set('intro', '1')
+  }
 
   // Late-bound Tier 2 simulation slots read by Tier 1 systems before and after Tier 2 boots.
   const streetMeshFlag = query.get('streetMesh') !== '0'
@@ -448,7 +366,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   frameLoop = createFrameLoop({
     query, canvas, context, gpu, device,
     isLost: () => deviceLoss?.isLost() ?? false, getLostWhy: () => deviceLoss?.why() ?? '',
-    getPortalAlpha: shell.getPortalAlpha, core, world, march, farModel, nearLevels, askNowDefault,
+    getPortalAlpha: shell.getPortalAlpha, core, getInner, world, march, farModel, nearLevels, askNowDefault,
     getSceneRenderer: () => sceneRenderer, getOverlayRenderer: () => overlayRenderer,
     blit, getHwUi: () => hwUi, taaGlowSrc: pipelines.taaGlowSrc, getTaaPass: () => pipelines.taaPass,
     getTaaSharpness: () => graphics.taaSharpness, getUpscaleMode: () => graphics.upscaleMode,
@@ -504,7 +422,9 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     shedding: graphics.shedding,
   })
 
+  const bayDawn = camera.introAsked && !highwayTest(query) && !shell.joined && STYLE_C
   sceneRenderer = createSceneRenderer({
+    bayDawn: () => bayDawn && Math.abs((atmos.hour ?? 0) - BAY_DAWN_HOUR) < 0.001,
     gpu, canvas, march, farModel, pose: camera.pose, shown: atmos.shown, seen, off, started, phone,
     eagerAll: shell.eagerAll, spaceY: 6_000, clock: frameLoop.clock, overlayPasses: overlayRenderer.overlayPasses, folkSeen, carplay,
     shedding: graphics.shedding, updateLocalLights: localLights.updateLocalLights,
@@ -573,14 +493,13 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getMap: () => slots.getMapSys(),
     getPhone: () => slots.getPhoneOs(),
   }
-  activeGame = runtime
 
   // The unified Game ↔ Studio App Shell (#1367, app-shell.ts): active by default (disable with `?appshell=0` or
   // `vw.appShell=0`). When booting straight into the game, adopt `'game'` and connect the Escape Settings Console's
   // Studio (`S`) keycap & Finish badge (`setSettingsNavigator`). Leaving for `/studio` suspends `frameLoop`
   // independently of Graphics Auto-detect, pauses SF audio beds, and releases SF world GPU/Wasm/worker memory.
   if (!fromColdStudio && !stageWorkbench && !embedded) {
-    void installUnifiedShell(false).catch((e) => console.warn('app shell did not start', e))
+    void installUnifiedShell(runtime).catch((e) => console.warn('app shell did not start', e))
   }
 
   if (LOCAL) {
@@ -603,7 +522,14 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
       },
     })
     void pipelines.nearPicture.then(async () => {
-      if (camera.arrivalAsked) {
+      if (camera.introAsked && !highwayTest(query) && !shell.joined) {
+        // Stream the car and the pursuers behind the loader. The first
+        // mounted frame releases it, with a fallback for a failed load.
+        document.documentElement.dataset.bayRun = ''
+        pipelines.releaseBehindLoader()
+        const fallback = setTimeout(pipelines.finishLoading, 30_000)
+        void pipelines.loaderDone.then(() => clearTimeout(fallback))
+      } else if (camera.arrivalAsked) {
         // The arrival holds the loader until the game is playable (entry.ts `runArrival`): everything that waits for
         // the dissolve starts now, behind it, and every pipeline of this preset is compiled before the map is shown.
         loading.progress(0.86)
@@ -656,11 +582,10 @@ async function main() {
   if (!stageWorkbench && !embedded && !shellOff && COLD_STUDIO_PATH.test(location.pathname)) {
     document.documentElement.setAttribute('data-vx-studio-active', '1')
     canvas.style.visibility = 'hidden'
-    await installUnifiedShell(true)
+    await installUnifiedShell(null)
     return
   }
-  activeGameBoot = bootGame(false)
-  await activeGameBoot
+  await bootGame(false)
 }
 
 main().catch((e: unknown) => {

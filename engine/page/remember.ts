@@ -62,7 +62,11 @@ export function remember<T>(o: RememberOptions<T>): Remember {
 
   return {
     get held() { return [...holds] },
-    hold(reason, on) { if (on) holds.add(reason); else holds.delete(reason) },
+    hold(reason, on) {
+      if (on) holds.add(reason)
+      // A checkpoint may flush immediately after releasing the last hold.
+      else if (holds.delete(reason) && !holds.size) next = 0
+    },
     visit() {
       const t = now(), v = o.save.get('visit')
       o.save.set('visit', v ? { first: v.first, last: t, count: v.count + (t - v.last > VISIT_GAP ? 1 : 0) } : { first: t, last: t, count: 1 })
@@ -106,11 +110,10 @@ export function forgetPlace(save: Save): void {
 }
 
 /** The address that plays the intro now, from the page's own (the settings' "Play the intro"): where the player was
- * (`at`, `look`) is dropped, as the intro sets its own start. It is the chase (#712, `?intro=1`), which hands over to
- * the K3's delivery. */
+ * (`at`, `look`) is dropped, as the intro sets its own start. Act 0 (`?intro=1`) ends at Mack’s Bay 2. */
 export function introAddress(href: string): string {
   const u = new URL(href)
-  for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police']) u.searchParams.delete(k)
+  for (const k of ['at', 'look', 'garages', 'first', 'arrival', 'delivery', 'from', 'handover', 'police', 'route']) u.searchParams.delete(k)
   u.searchParams.set('intro', '1')
   return u.toString()
 }

@@ -15,7 +15,7 @@ import { conductor } from './music/conductor.ts'
 import { MODES, MOODS, PACE, moodKey, resolve } from './music/compose.ts'
 import { played } from './things.ts'
 import { createRadio } from './radio.ts'
-import { combatSound } from './combat.ts'
+import { COMBAT_PATCHES, combatSound } from './combat.ts'
 import { speak, type Way } from './voice.ts'
 import type { Things } from '../things.ts'
 import { vehicleProbe } from './vehicle-probe.ts'
@@ -524,6 +524,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       const c = cfg[kind]
       voice.play(c.patch, { at, force: c.force * (0.94 + 0.12 * Math.random()), size: 0.96 + 0.08 * Math.random(), reach: c.reach, travels: false, room: 0.18, bus: BUS.ambient })
     },
+    /** What a street lamp or a pole does as it goes down (#1450): its wires arc, and its glass breaks. Clips only. */
+    crackle(at: readonly [number, number, number], size: number, kind: 'arc' | 'glass') {
+      const how: Play = { at, travels: false, sampleOnly: true, size: 0.9 + 0.2 * Math.random() }
+      if (kind === 'glass') voice.play(BREAK.glass, { ...how, force: 0.55 * size, reach: 12 })
+      else if (size > 0.45) voice.play(COMBAT_PATCHES.saberClash, { ...how, force: Math.min(1, 0.35 + 0.6 * size), reach: 20 })
+      else voice.play(COMBAT_PATCHES.parrySparks, { ...how, force: 0.25 + size, reach: 12 })
+    },
     /** Updates the continuous spatialized emergency siren (`player` > closer of `police` / `street`; null clears that source). */
     policeSiren(incoming: { at: readonly [number, number, number]; intensity: number; yelp: boolean } | null, source: 'player' | 'police' | 'street' = 'police') {
       sirenSlots[source] = incoming && incoming.intensity > 0.02 ? incoming : null
@@ -613,11 +620,16 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       count.tellings++; count.moved += told.moves.length
       for (const b of told.bursts) blast(b.at, b.radius)
       if (told.edits.length > 0 || told.bursts.length > 0) roomDirty = true
-      let glassPlayed = 0
+      let glassPlayed = 0, leavesPlayed = 0
       for (const d of told.dust) {
         if ((d.kind & 15) === 11 && d.amount >= 1 && glassPlayed < 3) {
           glassPlayed++
           voice.play(BREAK.glass, { at: d.at, force: Math.min(1, 0.42 + d.amount / 40), reach: 8 })
+        }
+        // Something going through leaves (#1447): the solver tells it a few times a second, more for more of it in them.
+        else if ((d.kind & 15) === 13 && leavesPlayed < 2) {
+          leavesPlayed++
+          voice.play(HIT.leaves, { at: d.at, force: Math.min(0.9, 0.3 + d.amount / 16), size: 0.85 + 0.3 * Math.random(), reach: 7, travels: false })
         }
       }
       // Real impacts reported by the core for living things (people bumping into cars/walls, or cars hitting walls, kerbs, props, or each other).

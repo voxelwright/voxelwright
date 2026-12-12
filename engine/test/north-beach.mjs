@@ -1,0 +1,375 @@
+// Free-roam North Beach rules. The city drive and phone are exercised by sf-north-beach.mjs.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../page/north-beach.ts'
+import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../page/north-beach-course.ts'
+import { runTime } from '../page/north-beach-ui.ts'
+import { openSave, SAVE_KEY, save } from '../page/save.ts'
+import { createStreetRecords } from '../page/street-records.ts'
+
+const blank = () => localHistory({ getItem: () => null })
+test('a regular, a mechanic and an earned finish respond to the actual dinner', () => {
+  const h = blank()
+  assert.equal(mechanicLine(h, 0), '')
+  assert.equal(dinner(h, 'missing', 90, false).rep, 0)
+  assert.equal(dinner(h, 'soup', 0, false).reward, '')
+  assert.match(greeting(h.last), /lid/)
+  assert.match(mechanicLine(h, 0), /Fit shocks/)
+  assert.doesNotMatch(mechanicLine(h, 1), /Fit shocks/)
+  const clean = dinner(h, 'perfect', 300, false)
+  assert.match(clean.reward, /Sea Glass/)
+  assert.match(clean.review, /remembered/)
+  assert.equal(clean.rep, 4)
+  assert.equal(dinner(h, 'perfect', 0, true).reward, '')
+  assert.equal(h.deliveries, 4)
+  assert.equal(h.clean, 2)
+  assert.equal(h.rep, 8)
+  assert.match(greeting(h.last), /nailed/)
+  assert.match(dinner(h, 'pizza', 0, true).review, /olive/)
+  assert.match(dinner(h, 'late', 0, false).review, /oven/)
+})
+
+test('saved progress rejects malformed data, made-up dinners, impossible counts and unearned prizes', () => {
+  for (const s of ['[]', 'null', 'bad', '{"last":"perfect","clean":6,"bronze":true,"gap":999,"jump":1,"rep":-5}']) {
+    assert.deepEqual(localHistory({ getItem: () => s }), blank())
+  }
+  const h = localHistory({ getItem: () => '{"deliveries":3,"clean":9,"last":"unknown","drift":true,"gap":12}' })
+  assert.ok(h.clean === 3 && h.last === null && h.bronze && h.opened)
+})
+
+test('stop within the customer circle and include tenths across the minute boundary', () => {
+  assert.ok(atCustomer(FINISH.x + 6, FINISH.z - 4, -5))
+  for (const speed of [7, -8, NaN]) assert.ok(!atCustomer(FINISH.x, FINISH.z, speed))
+  assert.ok(!atCustomer(FINISH.x, FINISH.z + 10.01, 0))
+  assert.deepEqual([0, 9.12, 59.95, 600].map(runTime), ['0:00.0', '0:09.1', '1:00.0', '10:00.0'])
+})
+
+const land = { feet_at: () => 101, world_kind: () => 7 }
+test('the marked jump rises gradually, and the Union Street road stays clear', () => {
+  const edit = jumpEdit(land)
+  assert.equal(edit.words[0], 5)
+  const tops = new Set(), colours = new Set()
+  for (let i = 2; i < edit.words.length; i += 7) {
+    const [x, x1, , y, z, , k] = edit.words.subarray(i, i + 7)
+    const p = inSquare((x + x1) / 20, (z + 0.5) / 10)
+    assert.ok(Math.abs(p.right) < 3.81 && p.along >= RAMP && p.along <= RAMP + 12)
+    assert.ok(Math.abs(y - (101 + p.along - RAMP)) <= 1.01)
+    tops.add(y)
+    colours.add(k)
+  }
+  assert.equal(tops.size, 12)
+  assert.equal(colours.size, 3)
+  const p = acrossSquare(101)
+  assert.equal(landmark(p.x, p.z), JUMP)
+  assert.equal(landmark(START.x, START.z), '')
+})
+
+test('only a real breach opens boards, persists its location, and leaves both striped ends intact', () => {
+  let loaded = false, hole = false, gap = 0, calls = 0
+  const edits = []
+  const site = {
+    ready: () => loaded, lay: e => edits.push(e), retained: seq => seq <= edits.length,
+    land: { ...land, world_kind: (x, y, z) => hole && Math.abs(inSquare(x / 10, z / 10).right) < 1.2 ? 0 : 7 },
+  }
+  const square = createSquare(site, () => gap, bits => { gap = bits; calls++ })
+  const check = (s, r) => { const p = acrossSquare(s, r); square.check(p.x, p.z) }
+  check(FENCE + 3, 0)
+  assert.equal(edits.length, 0)
+  loaded = true
+  check(FENCE + 3, 0)
+  assert.equal(edits.length, 2)
+  assert.equal(gap, 0)
+  hole = true
+  check(FENCE - 1, 0)
+  check(FENCE + 1, 7)
+  assert.equal(gap, 0)
+  check(FENCE + 4, 0)
+  check(FENCE + 8, 0)
+  assert.equal(calls, 1)
+  const { data } = fenceEdit(site.land, gap)
+  const sides = new Set()
+  for (let i = 0; i < data.length; i += 7) {
+    const right = inSquare(data[i] / 10, data[i+4] / 10).right
+    assert.ok(Math.abs(right) >= 1.2)
+    assert.ok(data[i+6] & 16, 'standing rigid timber would stop the car')
+    sides.add(Math.sign(right))
+  }
+  assert.equal(sides.size, 2)
+  square.reset()
+  assert.ok(square.prepare())
+  assert.deepEqual(edits.at(-1).words.slice(2), data)
+})
+
+test('a gap received after placement removes only the affected boards once', () => {
+  let gap = 0
+  const edits = []
+  const square = createSquare({ land, ready: () => true, retained: () => true, lay: e => edits.push(e) },
+    () => gap, () => assert.fail('adopting a breach must not award it again'))
+  square.prepare()
+  gap = 16
+  square.prepare()
+  square.prepare()
+  assert.equal(edits.length, 3)
+  const cleared = edits.at(-1).words.slice(2)
+  assert.ok(cleared.length > 0)
+  for (let i = 0; i < cleared.length; i += 7) {
+    assert.equal(cleared[i+6], 0)
+    assert.ok(Math.abs(inSquare(cleared[i]/10, cleared[i+4]/10).right) <= 0.5)
+  }
+})
+
+function fixture() {
+  const car = { alive: true, state: { horizontalSpeed: 0 } }
+  let moved = { ...START }, deliveries = 0, cancelled = 0, pickups = 0, notice = '', sink
+  let release, paused = false, blocked = '', active = true, broadcasts = 0, onAir = false
+  const control = () => ({ dataset: {}, getAttribute: () => null, setAttribute() {}, querySelector: () => null })
+  const sub = control(), cargo = control()
+  const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : control(), querySelectorAll: () => [cargo, control()], remove() {} }
+  const alive = { riding: car, telemetry: { kmh: 0 }, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
+  const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
+  const run = createNorthBeach({
+    land, alive, player: () => ({ ...moved, driving: true }), phone: { closePhone() {} },
+    hud: { panel: () => panel, notice: line => { notice = line } }, sound: () => null, map: () => null,
+  }, {
+    engine, busy: () => blocked, ready: () => false, radioVolume: () => onAir ? 1 : 0,
+    bulletin() { broadcasts++; return 'Bay Drive' },
+    async prepare(live) {
+      if (paused) await new Promise(resolve => { release = resolve })
+      return live() ? { car, shop: {} } : null
+    },
+  }, {
+    available: () => active, changed() {},
+    pickup() { pickups++; return { id: 'june' } },
+    cancel() { cancelled++ },
+    deliver(orderId) { deliveries++; run.finish('perfect', { orderId, totalPay: 80, flags: [] }) },
+  })
+  return {
+    run, alive, sub, cargo, pause() { paused = true }, resume() { release() },
+    get state() { return { deliveries, cancelled, pickups, notice, broadcasts } },
+    block(reason) { blocked = reason }, available(v) { active = v },
+    radio() { onAir = true },
+    place(pos) { moved = pos },
+    award(street, kind, distance) { sink.award(street, kind, distance) },
+    bank(street, kind, distance, score) { sink.award(street, kind, distance); sink.settle(score) },
+    tick(t) {
+      moved = { x: START.x + (FINISH.x - START.x) * t, z: START.z + (FINISH.z - START.z) * t }
+      run.beforeStunts(0.1, false)
+      run.frame(0.1)
+    },
+  }
+}
+
+test('cargo damage shares the tap target and later lines can still be read', async () => {
+  const f = fixture()
+  assert.ok(await f.run.start())
+  f.tick(0)
+  assert.match(f.sub.textContent, /June/)
+  for (let i = 0; i < 44; i++) f.tick(i / 400)
+  assert.equal(f.sub.hidden, true)
+  f.run.impact(9, false)
+  assert.equal(f.cargo.textContent, 'Cargo −9%')
+  assert.equal(f.sub.hidden, true)
+  f.run.impact(20, true)
+  assert.equal(f.cargo.textContent, 'Soup spilled')
+  for (let i = 0; i < 31; i++) f.tick(0.15)
+  assert.equal(f.cargo.textContent, 'Cargo')
+  f.bank('Washington Square', 'jump', 9, 246)
+  assert.ok(!f.sub.hidden)
+  f.run.destroy()
+})
+
+test('a stale controller keeps adopted fence gaps, deliveries and independent unlocks', () => {
+  const key = 'vw.north-beach.v1', previous = save.prefs.getItem(key)
+  save.prefs.removeItem(key)
+  const a = fixture(), b = fixture(), valet = a.run.history
+  try {
+    save.prefs.setItem(key, JSON.stringify({ ...blank(), gap: 5, deliveries: 1, clean: 1, last: 'perfect', rep: 3 }))
+    b.bank(JUMP, 'air', 12, 180)
+    a.bank('Union St', 'drift', 17, 110)
+    assert.deepEqual([valet.clean, valet.jump, valet.drift, valet.bronze, valet.gap, valet.rep], [1, true, true, true, 5, 7])
+    b.run.reset(true)
+    assert.deepEqual([a.run.history.clean, valet.jump, valet.drift, valet.bronze, valet.gap, valet.rep], [0, true, true, true, 5, 4])
+  } finally {
+    a.run.destroy()
+    b.run.destroy()
+    if (previous) save.prefs.setItem(key, previous)
+    else save.prefs.removeItem(key)
+  }
+})
+
+test('two feats in one chain pay once each, even after an unnamed final spin', () => {
+  const key = 'vw.north-beach.v1', before = save.prefs.getItem(key)
+  save.prefs.removeItem(key)
+  const f = fixture()
+  try {
+    const prior = f.run.records.records.find(r => r.street === JUMP)?.bestCombo ?? 0
+    f.award('Union St', 'drift', 12)
+    f.award(JUMP, 'air', 7)
+    f.bank('', 'spin', 0, 480)
+    assert.equal(f.run.history.rep, 4)
+    assert.ok(f.run.history.bronze && f.run.history.drift && f.run.history.jump)
+    assert.equal(f.run.records.records.find(r => r.street === JUMP).bestCombo, prior)
+    f.run.reset(true)
+    assert.equal(f.run.history.rep, 4)
+  } finally {
+    f.run.destroy()
+    if (before) save.prefs.setItem(key, before)
+    else save.prefs.removeItem(key)
+  }
+})
+
+test('independent unflushed records converge in either write order, including a clock tie', () => {
+  const key = 'vw.north-beach.v1'
+  for (const reverse of [false, true]) {
+    let raw = null
+    const storage = {
+      getItem: k => k === SAVE_KEY ? raw : null,
+      setItem: (_, s) => { raw = s }, removeItem() {},
+    }
+    const open = () => {
+      const tab = openSave({ storage, now: () => 100, setTimer: () => 1, clearTimer() {} })
+      tab.prefs.reconcile(key, mergeHistory)
+      const book = createStreetRecords(undefined, tab.prefs)
+      let sink
+      book.attach({ setStreetStunts(s) { sink = s }, resetSession() { sink.settle(0) } })
+      return { tab, book, bank(street, n) { sink.award(street, 'air', n); sink.settle(n * 10) } }
+    }
+    const a = open(), b = open()
+    a.tab.prefs.setItem(key, JSON.stringify({ ...blank(), deliveries: 1, clean: 1, rep: 5, jump: true, gap: 2 }))
+    b.tab.prefs.setItem(key, JSON.stringify({ ...blank(), drift: true, rep: 2, gap: 4 }))
+    a.bank('Union St', 11)
+    b.bank('Grant Ave', 9)
+    b.bank('Union St', 7)
+    a.book.start()
+    for (let i = 0; i < 30; i++) a.book.update(0.1, 1000 + i * 6, 12, 900, 0, 'Union St')
+    a.book.finish()
+    const ghost = JSON.parse(a.tab.prefs.getItem('vw.street-records.v1')).ghost
+    assert.ok(ghost)
+    for (const {tab} of reverse ? [b, a] : [a, b]) tab.flush()
+    const c = open(), h = localHistory(c.tab.prefs)
+    assert.deepEqual([h.clean, h.gap, h.bronze, h.jump, h.drift, h.rep], [1, 6, true, true, true, 7])
+    assert.equal(c.book.records.find(r => r.street === 'Union St').biggestJump, 11)
+    assert.equal(c.book.records.find(r => r.street === 'Grant Ave').biggestJump, 9)
+    assert.deepEqual(JSON.parse(c.tab.prefs.getItem('vw.street-records.v1')).ghost, ghost)
+    c.book.forgetRun()
+    c.tab.prefs.setItem(key, JSON.stringify({ ...blank(), reset: 1 }))
+    c.tab.flush()
+    a.bank('Lombard St', 14)
+    a.tab.prefs.setItem(key, JSON.stringify({ ...h, gap: 7 }))
+    a.tab.flush()
+    const d = open(), after = localHistory(d.tab.prefs)
+    assert.deepEqual([after.clean, after.deliveries, after.rep, after.gap, d.book.bestSeconds], [0, 0, 4, 7, 0])
+    assert.equal(d.book.records.length, 3)
+    const stable = raw
+    b.tab.flush()
+    c.tab.flush()
+    assert.equal(raw, stable, 're-reading a settled record must not cause a write loop')
+  }
+})
+
+test('a full book compares an older high score before evicting its street', () => {
+  const key = 'vw.street-records.v1'
+  const records = Array.from({ length: 128 }, (_, i) => ({ street: 'Road ' + i, bestCombo: 1000, longestDrift: 0, biggestJump: 0 }))
+  let raw = null
+  const storage = { getItem: k => k === SAVE_KEY ? raw : null, setItem: (_, v) => { raw = v }, removeItem() {} }
+  const open = clock => openSave({ storage, now: () => clock, setTimer: () => 1, clearTimer() {} })
+  const a = open(1), b = open(2)
+  const book = createStreetRecords(undefined, b.prefs)
+  a.prefs.setItem(key, JSON.stringify({ records }))
+  b.prefs.setItem(key, JSON.stringify({ records: [{ ...records[0], street: 'New St' }, { ...records[0], bestCombo: 5 }] }))
+  a.flush()
+  b.flush()
+  assert.equal(book.records.length, 128)
+  assert.equal(book.records.find(r => r.street === 'Road 0').bestCombo, 1000)
+})
+
+test('the optimistic render position cannot count as a settled pickup', () => {
+  const at = [30, 24, 70], old = {}
+  const settled = pickupSettled(old, 30, 16, 70)
+  for (let i = 0; i < 50; i++) assert.equal(settled(old, at), false)
+  const inFlight = {}
+  for (let i = 0; i < 50; i++) assert.equal(settled(inFlight, at), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
+  assert.equal(settled({}, [30, -2, 70]), false)
+  for (let i = 0; i < 4; i++) assert.equal(settled({}, at), false)
+  assert.equal(settled({}, at), true)
+})
+
+test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {
+  const f = fixture()
+  f.alive.where = () => ({ at: [START.x * 10, -21, START.z * 10] })
+  assert.equal(await f.run.start(), false)
+  assert.ok(!f.run.records.running && !f.state.pickups && !f.state.deliveries)
+  f.run.destroy()
+})
+
+test('a busy driver, a cancelled load and an order arriving mid-load cannot start or pay a trip', async () => {
+  const f = fixture()
+  f.block('Lose the police first.')
+  assert.equal(await f.run.start(), false)
+  assert.equal(f.state.notice, 'Lose the police first.')
+  f.block('')
+  f.pause()
+  const late = f.run.start()
+  assert.ok(f.run.pending)
+  f.run.stop()
+  f.resume()
+  assert.equal(await late, false)
+  const interrupted = f.run.start()
+  f.available(false)
+  f.resume()
+  assert.equal(await interrupted, false)
+  assert.ok(!f.run.active && !f.run.records.running && !f.state.pickups && !f.state.deliveries)
+  f.run.destroy()
+})
+
+test('dismount, hard reset, rewind, destroyed car and a discontinuous ride each cancel exactly once', async () => {
+  for (const why of ['mount', 'reset', 'rewind', 'wreck', 'teleport']) {
+    const f = fixture()
+    assert.ok(await f.run.start())
+    f.tick(0)
+    if (why === 'mount') f.alive.riding = {}
+    if (why === 'reset') f.run.reset()
+    if (why === 'rewind') f.run.beforeStunts(0.1, true)
+    if (why === 'wreck') f.alive.riding.alive = false
+    if (why === 'teleport') f.tick(1)
+    f.run.beforeStunts(0.1, false)
+    assert.equal(f.state.cancelled, 1, why)
+    assert.equal(f.run.result, null, why)
+    assert.equal(f.run.records.bestSeconds, 0, why)
+    f.run.destroy()
+  }
+})
+
+test('only a clean bank earns wheels and one bulletin, a record needs a real stopped handoff and survives ordinary reset', async () => {
+  const f = fixture()
+  f.run.reset(true)
+  assert.ok(await f.run.start())
+  f.radio()
+  f.bank(JUMP, 'air', 12, 0)
+  assert.equal(f.run.history.bronze, false)
+  f.bank(JUMP, 'air', 9, 400)
+  f.bank(JUMP, 'air', 6, 120)
+  assert.equal(f.state.broadcasts, 1)
+  assert.ok(f.run.history.bronze)
+  assert.equal(f.run.history.rep, 2)
+  f.alive.riding.state.horizontalSpeed = 100
+  f.alive.telemetry.kmh = 0 // sideways slide at 36 km/h
+  for (let i = 0; i <= 100; i++) f.tick(i / 100)
+  assert.ok(!f.run.atDoor() && !f.state.deliveries && !f.run.records.bestSeconds)
+  f.alive.riding.state.horizontalSpeed = 11
+  f.alive.telemetry.kmh = 4
+  for (let i = 0; i < 6; i++) f.tick(1)
+  assert.equal(f.state.deliveries, 1)
+  assert.ok(f.run.result.best && f.run.atCurb)
+  assert.ok(f.run.records.bestSeconds > 10)
+  const best = f.run.records.bestSeconds
+  f.run.reset()
+  assert.equal(f.run.records.bestSeconds, best)
+  assert.equal(localHistory(save.prefs).deliveries, 1)
+  f.run.reset(true)
+  assert.equal(f.run.records.bestSeconds, 0)
+  assert.equal(localHistory(save.prefs).deliveries, 0)
+  assert.equal(f.run.history.bronze, true)
+  f.run.destroy()
+})

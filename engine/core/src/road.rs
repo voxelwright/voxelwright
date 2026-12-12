@@ -155,6 +155,9 @@ pub fn profile([x, y, z]: [i32; 3], fx: f32, fz: f32) -> Option<(f32, f32)> {
 
 #[derive(Default)]
 pub(super) struct Lines {
+    // Only the page requests the nearby crosswalk ends. They never enter
+    // the tyre contact bins or the work budget for asphalt relief.
+    pub(super) crossings: Vec<[i32; 4]>,
     segments: Vec<Segment>,
     bins: HashMap<[i32; 2], Vec<u32>>,
 }
@@ -178,7 +181,7 @@ pub fn field_words() -> usize {
 
 impl Lines {
     pub(super) fn bytes(&self) -> usize {
-        self.segments.capacity() * std::mem::size_of::<Segment>()
+        self.crossings.capacity() * 16 + self.segments.capacity() * std::mem::size_of::<Segment>()
             + self.bins.capacity() * std::mem::size_of::<([i32; 2], Vec<u32>)>()
             + self.bins.values().map(|v| v.capacity() * 4).sum::<usize>()
     }
@@ -195,9 +198,14 @@ impl Lines {
         let mut lines = Self::default();
         let mut budget = if surface_only { FINISH_REFS } else { 2_000_000usize };
         for s in words.chunks_exact(5) {
-            // The page only needs profiles, drainage and shoe sounds.
+            // The page needs crossing ends, profiles, drainage and shoe sounds.
             // Sector workers keep coverage alone. Movers take every style.
             if surface_only && (s[4] & 15) < 13 {
+                if matches!(s[4] & 15, 4 | 5) {
+                    if lines.crossings.len() >= FINISH_REFS { return Err(MarkError::Budget); }
+                    lines.crossings.try_reserve(1)?;
+                    lines.crossings.push([s[0], s[1], s[2], s[3]]);
+                }
                 continue;
             }
             let (x, z, ex, ez) = (s[0], s[1], s[2], s[3]);
@@ -241,6 +249,9 @@ impl Lines {
                 }
             }
         }
+        // A shared corner keeps the same landing when scrolling changes
+        // the order in which the profile window visits its bins.
+        lines.crossings.sort_unstable();
         Ok(lines)
     }
 

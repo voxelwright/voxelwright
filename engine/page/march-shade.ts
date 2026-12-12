@@ -8,6 +8,7 @@
 //
 // Enables WGSL shader-f16 when gpu.canF16 is supported to cut VGPR footprint on Apple Silicon Metal.
 import type { World } from './world.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { MARKS } from './marks.ts'
 import { STYLE_C, LIT_PANE_SURFACE, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { ASPHALT_LOOK_WGSL, ASPHALT_WET_WGSL } from './asphalt-look.ts'
@@ -24,6 +25,9 @@ import {
   SHADER_PROBE_FIND_WGSL,
   SHADER_PROBE_STRUCTS_WGSL,
   SKY_LUT_WGSL,
+  SHADE_EXTRA_WGSL,
+  SURFACE_AIR_WGSL,
+  SURFACE_SKY_SH_WGSL,
   STYLE_C_WATER_NORMAL_WGSL,
   STYLE_C_WATER_REFL,
   WIRE_SHADOW_WGSL,
@@ -33,6 +37,7 @@ import {
   wgslF32,
   wireShadowBindings,
 } from './march-shade-wgsl.ts'
+import { WALL_FINISH_WGSL } from './wall-surface.ts'
 import { fineCellWgsl, RAIN_PUDDLE_WGSL, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './march-trace.ts'
 import { VOLUMETRIC_CLOUDS_WGSL, volumetricCloudsBindings } from './volumetric-clouds.ts'
 
@@ -55,6 +60,17 @@ export const NEAR_PROBES = new URLSearchParams(globalThis.location?.search ?? ''
  * picture. `?lazysky=0` works it out for every mirror, as before.
  */
 export const LAZY_MIRROR_SKY = new URLSearchParams(globalThis.location?.search ?? '').get('lazysky') !== '0'
+
+// A stepped sash can cross the active image edge inside a larger allocation.
+export const DISPLAY_CUT_WGSL = /* wgsl */ `
+fn onScreenPane(p: vec2i, res: vec2i) -> bool {
+  return all(p >= vec2i(0)) && all(p < res);
+}
+fn cutGlint(light: vec3f, facet: f32) -> vec3f {
+  // Fresh facets reflect the pane's sun, sky and local light before tinting.
+  return vec3f(1.3, 1.7, 2.1) * light * smoothstep(0.34, 0.76, facet);
+}
+`
 
 export interface ShadeCodeDeps {
   GLOBALS: string
@@ -95,46 +111,7 @@ export function shadeCode(world: World, deps: ShadeCodeDeps, useF16: boolean, pr
   return /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}${deps.GLOBALS}
 struct Material { colour: vec3f, wander: f32, rough: f32, mirror: f32, glow: f32, metallic: f32 }
 struct Looks { palette: array<vec4f, 256>, material: array<Material, 16>, far: vec4f, cover: array<vec4u, 32>, wedge: vec4f, bear: vec4f, keep0: vec4f, keep1: vec4f, letters: array<vec4f, ${2 + 2 * deps.LIT_LETTERS}>, edits: array<vec4f, ${2 * deps.EDITS}> }
-struct ShadeExtra {
-  // Previous frame view-projection matrix evaluated relative to the CURRENT frame's anchor.
-  prevViewProj: mat4x4f,
-  // x: 1.0 if prevViewProj is valid (0.0 on frame 0), y: resX, z: resY, w: pad
-  info: vec4f,
-  // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
-  jitter: vec4f,
-  // xy: active GTAO texture size (aoW, aoH), z: 1.0 if halfRes else 0.0, w: moon disc/glint visibility (0..1)
-  gtaoInfo: vec4f,
-  // x: skyLutBlend (0..1), y: volCloudsActive (0/1), z: dynShadowActive (0/1), w: clusterActive (0/1)
-  atmoInfo: vec4f,
-  // xyz: physical unclamped unit sun direction, w: skyExposure
-  skySunDir: vec4f,
-  // x: overcast (0..1), y: aerialStrength (0..1), z: camAltKm, w: dayFade (0..1)
-  skyOvercast: vec4f,
-  // xyz: world anchor in cells (floor(eye / SIDE) * SIDE), w: pad
-  anchorInfo: vec4f,
-  // xy: half-res G-Buffer dims (halfW, halfH), z: giGain (0 when off), w: restirOn (1 when active)
-  moonshotInfo: vec4f,
-  // World-fixed pattern lattice phases at the march anchor, wrapped in f64 on the CPU (#407).
-  patWet: vec4f,
-  patWater0: vec4f,
-  patWater1: vec4f,
-  patGlint: vec4f,
-  patPane: vec4f,
-  patPaneS: vec4f,
-  patDeep0: vec4f,
-  patDeep1: vec4f,
-  patDeep2: vec4f,
-  patDeep3: vec4f,
-  patDeep4: vec4f,
-  patPuddle: vec4f,
-  patRipple: vec4f,
-  // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
-  hover: vec4u,
-  // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
-  skyExposures: vec4f,
-  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
-  skyReflect: vec4f,
-}
+${SHADE_EXTRA_WGSL}
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var<storage, read> pool: array<u32>;
@@ -177,6 +154,8 @@ ${clusterGoboBindings(2, 4)}
 ${DYNAMIC_SHADOW_WGSL}
 ${dynamicShadowBindings(3, 0)}
 ${SKY_LUT_WGSL}
+${SURFACE_AIR_WGSL}
+${SURFACE_SKY_SH_WGSL}
 ${skyLutBindings(3, 3)}
 ${STYLE_C_WATER_NORMAL_WGSL}
 ${ASPHALT_WET_WGSL}
@@ -543,7 +522,9 @@ fn shadeTrace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, 
 
 ${deps.LIGHT}
 ${deps.GLASS}
+${STYLE_C && SHOP_WINDOWS ? DISPLAY_CUT_WGSL : ''}
 ${deps.PAINT}
+${world.options.surveyedWalls ? WALL_FINISH_WGSL : ''}
 ${deps.AIR}
 ${deps.NOISE}
 ${RAIN_PUDDLE_WGSL}
@@ -1368,6 +1349,7 @@ fn nightPanePattern(p: vec3f, n: vec3f, fine: vec3i, dist: f32, ci: u32) -> f32 
   // Procedural building windows (ci >= 248) already have real 10 cm voxel mullions from bay.rs:
   // add room-coherent ceiling falloff, partial blinds, and soft interior depth without misaligned world mullions (#352).
   // Use exact integer cell height (fine.y, 30 cells = 3 m floor) so blinds and gradients stay world-locked across anchor steps.
+  ${STYLE_C && world.options.surveyedWalls ? '// The shops have their own fittings instead of residential blinds.\n  if (ci >= 254u) { return 1.0; }' : ''}
   if (ci >= 248u) {
     let roomH = hash3i(vec3i(fine.x >> 4u, fine.y / 30, fine.z >> 4u), 53u);
     let floorCell = f32(((fine.y % 30) + 30) % 30);
@@ -1413,8 +1395,11 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   let lvh = g.level[hit.level];
   let qc = clamp((p - lvh.boxMin) * lvh.scale - vec3f(hit.cell - lvh.cells), vec3f(0.0), vec3f(0.999));
   var face = n;
-  let ground = rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u;
-  var slope = false;
+  // Drawn on the wall's own plane (wall-surface.ts): nothing below may read a step's face, terrace or bevel into it.
+  let onWall = ${world.options.surveyedWalls ? 'refinedWall(v0Center.w, roadMeta)' : 'false'};
+  let ground = !onWall && (rawStuff == 1u || rawStuff == 3u || rawStuff == 4u || rawStuff == 6u || rawStuff == 7u);
+  var slope = onWall;
+  if (onWall) { at = p + n * (0.95 / lvh.scale); }
   var kerbFace = false;
   // A ground tread (or a riser lit as one, below) whose shade may be only the next terrace's (terraceUpSun).
   var tread = ground && faced && hit.n.y > 0.5 && hit.level <= 2u;
@@ -1491,7 +1476,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       }
     }
   }` : ''}
-  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
+  ${world.options.surveyedWalls ? `if ((SHADE_CUT & 2u) == 0u && !onWall && faced && abs(n.y) < 0.5 && (stuff == 8u || stuff == 9u || (stuff == 7u && !slope)) && hit.level <= 2u) {
     let c = hit.cell - lvh.cells;
     let ring = array<vec2i, 8>(vec2i(5,0),vec2i(4,2),vec2i(3,3),vec2i(2,4),
                                 vec2i(0,5),vec2i(-2,4),vec2i(-3,3),vec2i(-4,2));
@@ -1540,6 +1525,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     }
   }` : ''}
   var albedo = paint(paintKind, hit.cell * i32(1u << hit.level), face, select(0.0, 1.0, hit.level == 0u && faced), qc, select(0.0, 1.0 / (max(hit.t, 1.0) * g.pixel), hit.level == 0u && faced));
+  ${world.options.surveyedWalls ? `if (onWall && !FAST_SHADE) {
+    let tint = (paintKind >> 8u) & 255u;
+    let plain = select(m.colour, looks.palette[tint].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'tint')}` : ''}, tint != 0u);
+    let pixel = hit.t * g.pixel / ROAD_UNIT;
+    let lean = vec2f(abs(dot(rd, n)), sqrt(max(1.0 - rd.y * rd.y, 0.0)));
+    albedo = wallFinish(paintKind, plain, vec3f(p.x, p.y - g.sea, p.z) / ROAD_UNIT, n, vec2f(pixel) / max(lean, vec2f(0.12)));
+  }` : ''}
   // The old colour varied by whole block and re-seeded whenever the road
   // climbed a cell. Keep the material tint and get wear from continuous XZ.
   ${world.options.surveyedWalls ? `if (stuff == 6u && n.y > 0.5 && (paintKind & 16u) == 0u && !FAST_SHADE) {
@@ -1629,6 +1621,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   bwEmit = bw.emit;
   // The Broadway Tunnel's sign legend is sheeting; its own glow (bw.emit) is only the night floor under the lobe.
   if (stuff == 12u && bwSmooth && bwEmit > 0.0) { retro = 1.0; }
+  if ((paintKind & 0xff1fu) == 0x0607u && !bw.skipMarks && n.y > -0.1 &&
+      (refinedRoad(v0Center.w, roadMeta) || roadMeta <= -5.0 || kerbFace || hit.level == 1u)) {
+    let walk = sidewalkLook(albedo, ro, rd, hit.t, n, roadMeta);
+    albedo = walk.colour;
+    n = walk.face;
+    face = n;
+  }
   if (((stuff == 6u && hit.out >= 0.0 && n.y > 0.5) || (stuff == 7u && n.y > 0.5 && (hit.kind & 16u) == 0u)) && !bw.skipMarks) {
     let railsOnly = stuff == 7u;
     let markings = marked(albedo, ro, rd, hit.t, railsOnly);
@@ -1649,7 +1648,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
   // Skip asphalt roads (stuff == 6u): convex edges on a sloped carriageway are 10 cm terrain terrace steps,
   // and beveling them under satin asphalt roughness creates bright stitched glints and creases across crosswalks (#810).
   let canBevel = stuff == 2u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
-  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && hit.level == 0u && canBevel && wide > 2.0) {
+  if (!FAST_SHADE && (SHADE_CUT & 4u) == 0u && faced && !slope && !bwSmooth && !refinedRoad(v0Center.w, roadMeta) && hit.level == 0u && canBevel && wide > 2.0) {
     n = microBevelNormal(n, rd, hit.cell - lvh.cells, hit.level, qc, wide);
   }
   var asphRough = -1.0;
@@ -1711,6 +1710,13 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     sunVisOut = sunVis;
     direct *= sunVis;
   }
+  var trimAo = 1.0;
+  if (onWall) {
+    let shade = wallShade(roadMeta);
+    trimAo = shade.x;
+    sunVisOut *= shade.y;
+    direct *= shade.y;
+  }
   var directOpen = 1.0;
   var ambientAo = vec3f(1.0);
   var specAo = 1.0;
@@ -1742,10 +1748,12 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       directOpen = mix(directOpen, 1.0, farHillW);
     }
   }
+  ambientAo *= trimAo;
+  specAo *= trimAo;
   // Subtle GTAO-driven crevice grime on porous masonry/pavement joints (#601).
   var grimeRough = 0.0;
   let canGrime = stuff == 2u || stuff == 6u || stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u;
-  if (shadows == 1u && (g.flags & 32u) == 0u && !bwSmooth && canGrime && aoScalar < 0.74) {
+  if (shadows == 1u && (g.flags & 32u) == 0u && !bwSmooth && !onWall && canGrime && aoScalar < 0.74) {
     let crevice = smoothstep(0.74, 0.24, aoScalar);
     let grimeNoise = 0.65 + 0.35 * hash3i(hit.cell, 83u);
     let grimeAmt = crevice * grimeNoise * 0.24;
@@ -1763,7 +1771,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let giMix = indirectWeight(hit.t, kerbFace);
     if (giMix > 0.001) {
       let giRaw = sampleHalfBilateral(giTex, px, n, linZPrimary, v0Center);
-      let giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
+      var giIrr = max(giRaw.rgb, vec3f(0.0)) * shadeExtra.moonshotInfo.z;
+      ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { giIrr = wallLight(giIrr); }' : ''}
       giOverride = vec4f(min(giIrr, vec3f(60000.0)), giMix);
       // Soften GTAO slightly when combined with 80 cm voxel GI so fine contact creases stay crisp without double-darkening corners.
       ambientAo = mix(ambientAo, mix(vec3f(1.0), ambientAo, 0.76), giMix);
@@ -1777,19 +1786,8 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     effAmbientAo = mix(vec3f(1.0), ambientAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
     effSpecAo = mix(1.0, specAo, wbKnobs.paint1.w) * wbKnobs.lighting0.z;
   }
-  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
-    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
-    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
-    let aboveSh = 0.5 + 0.5 * n.y;
-    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
-    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
-    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
-    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
-    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
-    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
-    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
-    skyShIrr = vec4f(shToned, shMix);
-  }
+  skyShIrr = surfaceSkySH(n);
+  ${world.options.surveyedWalls && STYLE_C ? 'if (onWall) { skyShIrr = vec4f(wallLight(skyShIrr.rgb), skyShIrr.a); }' : ''}
   ${STYLE_C ? `// Style C street glow (#1117 round 4): full on the lower storeys, gone up high; the street is taken as a little below the eye.
   nightGlowW = ${nightGlowAtWgsl('p', 10 * (1 << (world.options.fine ?? 0)), 'rainSpill(hit.cell * i32(1u << hit.level))')};
   ` : ''}${useF16 ? 'var col = vec3<f16>(min(max(shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet), vec3f(0.0)), vec3f(60000.0)));' : 'var col = shadePbrAo(albedo, n, rd, g.sun, effDirect, directOpen, effAmbientAo, effSpecAo, surfRough, max(select(m.glow, 0.0, sign), bwEmit), surfMet);'}
@@ -1859,7 +1857,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= 248u);
@@ -2118,7 +2116,7 @@ fn litReflect(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
@@ -2365,7 +2363,19 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       }
       if (g.air.z > 0.0) { lamp1 = max(lamp1, screenOf(p1).a); }
     }
-    var mir1 = glassMirror(rd, n1) * (1.0 - lamp1);
+    ${STYLE_C && world.options.surveyedWalls ? `// A lit display would otherwise replace the entire view through the pane with amber.
+    // Tint the lamp light by the actual fittings just behind the glass. The charcoal
+    // plaster backboard (bay/frontage.rs) gets a diffuse wash from the pendants.
+    if (NIGHT && pCi >= 254u && lamp1 > 0.0 && hit.t > pane1T && hit.t - pane1T < 6.0 / lv1.scale) {
+      let surface = hit.kind & 15u;
+      let pigment = (hit.kind >> 8u) & 255u;
+      let tint = vec3f(0.10) + 0.85 * looks.palette[pigment].rgb;
+      let backlight = 0.26 + 0.12 * (14.0 - f32(pigment));
+      let display = select(tint, vec3f(backlight), surface == 9u && pigment >= 11u && pigment <= 14u);
+      own1 *= mix(vec3f(1.0), display, lamp1);
+    }` : ''}
+    var mir1 = sashMirror(pane1Kind, rd, n1) * (1.0 - lamp1);
+    let paneLight = own1;
     own1 *= mix(0.1, 1.0, lamp1);
     var add1 = own1;
     if (mir1 > 0.0) {
@@ -2379,6 +2389,29 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
     let side1 = min(q1, lv1.boxSize - q1);
     let edge1 = select(1e9, min(side1.x, min(side1.y, side1.z)), pane1Level == 1u);
     let fade1 = smoothstep(${deps.THROUGH}, ${deps.THROUGH} * 1.5, across1) * smoothstep(0.0, 48.0, edge1) * smoothstep(0.33, 0.26, mir1);
+    ${STYLE_C && SHOP_WINDOWS ? `// The clear, unlit shop sash has no painted sky or room of its own.
+    // Highlight exposed cut edges where the adjacent ray goes through a hole.
+    if (displayPane(pane1Kind) && pane1Level == 0u) {
+      add1 = own1 * 0.25 + vec3f(0.060, 0.085, 0.105) * mir1;
+      through1 = vec3f(0.93 * (1.0 - mir1));
+      if (across1 > 4.0) {
+        let stepPx = i32(clamp(round(across1 * 0.12), 1.0, 3.0));
+        for (var i = 0; i < 4; i++) {
+          let d = array<vec2i, 4>(vec2i(1,0), vec2i(-1,0), vec2i(0,1), vec2i(0,-1))[i];
+          let neighbour = px + d * stepPx;
+          if (!onScreenPane(neighbour, vec2i(g.res))) { continue; }
+          let other = textureLoad(vis1Tex, neighbour, 0);
+          if (other.y < 0.0 && (other.x < 0.0 || other.x > pane1T + 1.0)) {
+            // Catch the light on short facets of the cut. Anchor them to
+            // the pane so the highlights stay put as the camera moves.
+            let at = q1 + vec3f(lv1.cells & vec3i(2047));
+            let facet = noise2(vec2f(at.x + at.z, at.y) * 4.0);
+            add1 += cutGlint(paneLight, facet) * select(0.65, 1.0, d.y < 0);
+            break;
+          }
+        }
+      }
+    }` : ''}
     if (fade1 < 1.0) {
       let room1 = (g.lightFill.rgb * 0.3 + g.lightSun.rgb * g.lightSun.a * 0.12) * 0.35 * INDOORS;
       add1 += through1 * (1.0 - fade1) * room1;
@@ -2392,6 +2425,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       lights = shadows * 2u;
       roomLit = 0.0;
       skyLit = mix(INDOORS, 1.0, g.weather.w);
+      ${STYLE_C && SHOP_WINDOWS ? 'if (displayPane(pane1Kind)) { skyLit = 1.0; roomLit = 1.0; }' : ''}
     } else {
       shadeBehind = false;
       visT = pane1T;
@@ -2408,7 +2442,9 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       let rawStuff = hit.kind & 15u;
       let seawallWater = rawStuff == 5u && (abs(hit.n.y) < 0.5 || (p.y > g.sea + 0.5 && p.y < g.sea + 45.0));
       let stuff = select(rawStuff, 7u, seawallWater);
-      let glass = stuff == 11u && MIRRORS;
+      // Polished coloured glass is dense stock. Trace already stops on it,
+      // so shade its pigment and specular instead of transmitting a second sky.
+      let glass = windowGlass(hit.kind) && MIRRORS;
       let scale = g.level[hit.level].scale;
       let m = looks.material[stuff];
       let lp = litPrimary(g.eye, rd, hit, select(lights, lights * 2u, glass), px, jitUV, v0, v1.z);
@@ -2420,10 +2456,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
       var mirror = m.mirror;
       var ask = false;
       var lamp = 0.0;
-      let polished = (hit.kind & 128u) != 0u;
+      let polished = (hit.kind & 128u) != 0u && !glassStock(hit.kind);
+      if (glassStock(hit.kind)) { mirror = 0.0; }
       let isWater = !glass && stuff == 5u && hit.n.y > 0.5 && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
       var wp = WetPuddle(0.0, 0.0, n);
-      // Style C wet night on asphalt (#1082, asphaltWetWgsl): 0 with the style off, by day, dry or off the road.
+      // Style C night on wet streets. Zero by day or with the style off.
       var wetNight = 0.0;
       var effRough = lp.rough;
       let onPodiumFloor = !glass && !isWater && hit.n.y > 0.5 && (tubeLights.header.y > 0.001 || (tubeLights.header.z > 0.04 && tubeLights.header.z < 0.45));
@@ -2449,11 +2486,11 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         if (onPodiumFloor) { mirror = 0.0; }
         else if (polished) { mirror = max(mirror, 0.62); }
         if (!isWater && g.weather.y > 0.01 && hit.n.y > 0.5) {
-          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+          wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, hit.level, across, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
           if (wp.localWet > 0.01) {
             n = wp.rippleN;
-            own *= 1.0 - (0.26 + 0.16 * wp.puddle) * wp.localWet;
-            wetNight = asphWetNight(stuff, wp.localWet, g.day);
+            own *= asphWetAlbedo(packed, wp.localWet, wp.puddle);
+            wetNight = asphWetStreet(packed, stuff, wp.localWet, g.day);
             effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), wetNight);
             let wetMirror = wp.localWet * (0.24 + 0.72 * wp.puddle) + asphWetMirrorLift(wp.localWet, wp.puddle, wetNight);
             mirror = max(mirror, wetMirror);
@@ -2695,18 +2732,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         col = wallHitFs.rgb;
       }
     } else {
-      let hazed = mix(col, airColour, haze(rd, first));
-      let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
-      if (apBlend > 0.001) {
-        let ap = sampleAerialPerspective(jitUV, first * 0.0001);
-        var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
-        // Soft-compress extreme low-sun forward Mie glare in front of skyline silhouettes while preserving warm golden depth (#810, #835).
-        apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
-        let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
-        col = mix(hazed, phys, apBlend);
-      } else {
-        col = hazed;
-      }
+      col = surfaceAir(col, airColour, rd, first, jitUV);
       if (waterPaleW > 0.0) {
         let paleL = dot(col, vec3f(0.2126, 0.7152, 0.0722));
         let mistTarget = mix(vec3f(paleL), col, 0.44) * 1.05 + vec3f(0.006, 0.012, 0.018);

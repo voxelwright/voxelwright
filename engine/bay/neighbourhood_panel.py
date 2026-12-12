@@ -72,7 +72,7 @@ def external_photo(inputs, cache, row):
     folder.mkdir(exist_ok=True, parents=True)
     jpg, meta = folder / (id_ + ".jpg"), folder / "cameras.json"
     existing = json.loads(meta.read_text()) if meta.exists() else []
-    p = next((p for p in existing if p["id"] == id_), None)
+    p = next((p for p in existing if str(p["id"]) == id_), None)
     if not p or not jpg.is_file():
         token = (BAY / "keys/mapillary.token").read_text().strip()
         fields = "id,camera_type,computed_geometry,computed_rotation,thumb_2048_url"
@@ -83,7 +83,7 @@ def external_photo(inputs, cache, row):
             raise ValueError(f"no solved panorama {id_}")
         jpg.with_suffix(".part").write_bytes(fetch(p.pop("thumb_2048_url")))
         jpg.with_suffix(".part").replace(jpg)
-        save(meta, [v for v in existing if v["id"] != id_] + [p])
+        save(meta, [v for v in existing if str(v["id"]) != id_] + [p])
     return p, jpg.read_bytes()
 
 

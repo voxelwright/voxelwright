@@ -222,6 +222,11 @@ for (const spec of CAR_ENTRY_SPECS) {
 
     const lhMove = Math.hypot(lh[0] - firstLH[0], lh[1] - firstLH[1], lh[2] - firstLH[2])
     const rhMove = Math.hypot(rh[0] - firstRH[0], rh[1] - firstRH[1], rh[2] - firstRH[2])
+    // Check the source reach before contact fitting can hide a wrong-handed take.
+    if (spec.name === 'car_open' && s >= steps * 0.3 && s <= steps * 0.5) {
+      assert.ok(lh[2] < hip[2] && lhMove > 2 * rhMove,
+        `outside reach should lead with the left and leave the right relaxed (left depth ${hip[2]-lh[2]}, right travel ${rhMove})`)
+    }
     if (lhMove > maxHandMove) maxHandMove = lhMove
     if (rhMove > maxHandMove) maxHandMove = rhMove
 

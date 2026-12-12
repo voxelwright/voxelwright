@@ -1,6 +1,7 @@
 // What the solver tells whoever draws (#146), read from the words the core writes (bodies.rs):
 // cells taken out of the world or put back, bodies born, bodies come to rest, dust, and where
 // every body is now.
+import { DISPLAY_CUT } from './wasm.ts'
 import { POSE_RECORD_WORDS, POSE_TAG, unpackPoseWords, type RagdollPoseRecord } from './ragdoll-bridge.ts'
 
 export type { RagdollPoseRecord } from './ragdoll-bridge.ts'
@@ -18,7 +19,7 @@ export interface Born {
 export interface Placed { id: number; pos: [number, number, number]; rot: [number, number, number, number] }
 export interface Told {
   /** Rows (`boxes` omitted: 5 words each) or 3D boxes (`boxes: true`: 7 words each) of cells set or emptied, in the order to apply them. */
-  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true }[]
+  edits: { runs: Int32Array<ArrayBuffer>; box: [number, number, number, number, number, number]; boxes?: true; displayCut?: true }[]
   born: Born[]
   /** Bodies that are cells again, and where they lay. */
   gone: Placed[]
@@ -43,6 +44,12 @@ export interface Told {
   poses: RagdollPoseRecord[]
   /** Additive fine-skin clip / breakaway panel / wreck hulk records (`SKIN_CLIP = 16`, #584). */
   skinClips: SkinClip[]
+  /**
+   * Street lamps, stop signs and poles that came down whole (`FELLED = 18`, #1450, the core's knock.rs), each told after
+   * the body it goes as was born: what it was (bay/furniture.rs), its foot's cell, which way it faced (x, z) and what did
+   * it: 1 a car, 2 a blast, 4 a cut.
+   */
+  felled: { id: number; what: number; at: [number, number, number]; toward: [number, number]; how: number }[]
 }
 /**
  * Fine-skin clip record emitted by `bodies/mod.rs` (`SKIN_CLIP = 16`, #584):
@@ -65,23 +72,24 @@ export const SKIN_CLIP_TAG = 16
  * One thing meeting another: `a` the body that struck, `b` the body struck or 0 for the standing world; where (the
  * world's finest cells); how fast the two were closing (cells a second: 10 is 1 m/s); how hard (weight times the
  * speed lost); the kind of each at the touch (`kind & 15` is the material); and flags: 1 `a` is a living thing,
- * 2 `b` is, 4 the blow broke something, 8 `a` is a figure (person), 16 `b` is a figure. Things resting on each other are not told.
+ * 2 `b` is, 4 the blow broke something, 8 `a` is a figure (person), 16 `b` is a figure, 32 the car's underside took a normal road load. Things resting on each other are not told.
  */
 export const STRUCK_FIGURE_MASK = 24
+export const STRUCK_ROAD_LOAD = 32
 export interface Struck { a: number; b: number; at: [number, number, number]; speed: number; push: number; kindA: number; kindB: number; flags: number }
 
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG
+const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER }
-const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 10, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8 }
+const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
   const least = LEAST[tag] ?? 0
   if (n < least) return false
-  if ((tag === EDIT || tag === EDIT_BOXES) && n === least) return false
+  if ((tag === EDIT || tag === EDIT_BOXES || tag === DISPLAY_CUT) && n === least) return false
   if (tag === SKIN_CLIP) {
     if (n > SKIN_CLIP_MAX_WORDS) return false
     if (words) {
@@ -103,7 +111,7 @@ export interface ToldScratch {
 
 export function createToldScratch(): ToldScratch {
   return {
-    told: { edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], skinClips: [] },
+    told: { edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], skinClips: [], felled: [] },
     movePool: [],
   }
 }
@@ -113,7 +121,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
   const told = scratch.told, movePool = scratch.movePool
   told.edits.length = 0; told.born.length = 0; told.gone.length = 0; told.dust.length = 0; told.broke.length = 0
   told.fire = null; told.moves.length = 0; told.water = null; told.bursts.length = 0; told.struck.length = 0
-  told.live.length = 0; told.figures.length = 0; told.poses.length = 0; told.skinClips.length = 0
+  told.live.length = 0; told.figures.length = 0; told.poses.length = 0; told.skinClips.length = 0; told.felled.length = 0
   let moveCount = 0
   const placed = (at: number): Placed => ({ id: words[at], pos: [f[at + 1], f[at + 2], f[at + 3]], rot: [f[at + 4], f[at + 5], f[at + 6], f[at + 7]] })
   for (let i = 0; i + 2 <= words.length;) {
@@ -122,7 +130,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     // not one (#81): reading stops there with what was read. Words from another's server must not freeze the tab.
     if (!fits(tag, n, at, words.length, words)) break
     if (tag === EDIT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n) })
-    else if (tag === EDIT_BOXES) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true })
+    else if (tag === EDIT_BOXES || tag === DISPLAY_CUT) told.edits.push({ box: [i32[at], i32[at + 1], i32[at + 2], i32[at + 3], i32[at + 4], i32[at + 5]], runs: i32.slice(at + 6, at + n), boxes: true, ...(tag === DISPLAY_CUT ? { displayCut: true as const } : {}) })
     else if (tag === BORN) told.born.push({ id: words[at], cells: words[at + 1] & 0x7fffffff, carved: words[at + 1] >>> 31 === 1, size: [words[at + 2], words[at + 3], words[at + 4]], com: [f[at + 5], f[at + 6], f[at + 7]], low: [i32[at + 8], i32[at + 9], i32[at + 10]], faces: words.slice(at + 11, at + n) })
     else if (tag === GONE) told.gone.push(placed(at))
     else if (tag === DUST) told.dust.push({ at: [f[at], f[at + 1], f[at + 2]], kind: words[at + 3], amount: words[at + 4] })
@@ -144,6 +152,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
         frame: [f[k + 8], rolling ? 0 : f[k + 9], rolling ? 0 : f[k + 10], f[k + 11]],
       })
     }
+    else if (tag === FELLED) told.felled.push({ id: words[at], what: words[at + 1], at: [i32[at + 2], i32[at + 3], i32[at + 4]], toward: [f[at + 5], f[at + 6]], how: words[at + 7] })
     else if (tag === FIGURE) told.figures.push({ id: words[at], size: [words[at + 1], words[at + 2], words[at + 3]], com: [f[at + 4], f[at + 5], f[at + 6]] })
     else if (tag === MOVES) {
       for (let k = at; k < at + n; k += 8) {

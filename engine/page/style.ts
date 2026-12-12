@@ -1,5 +1,5 @@
 // Visual style switch (`?style=c`) and decoupled sky/IBL/haze exposure controls (#1042, tracker #1039).
-// Single owner for `?style=c` query parsing and the decoupled sky/IBL/haze control defaults:
+// Single owner for `?style` query parsing and the decoupled sky/IBL/haze control defaults:
 //   - visibleSkyGain:   gain on visible sky radiance (`skyBasePhys` + analytic `skyBase` -> water.ts, far.ts)
 //   - reflectedSkyGain: gain on reflected sky radiance (`reflSkyBasePhys` -> split reflections & hero env probe, plus PBR `envSky`)
 //   - skyShGain:        gain on diffuse sky SH irradiance exposure (`evalSkyIrradianceSH`, hero car IBL `skyExposure`)
@@ -8,15 +8,15 @@
 
 export type VisualStyle = 'default' | 'c'
 
-/** Parse `?style=c` from a URL search string. Default off (`'default'`). */
+/** Style C is the launch look. Only `?style=default` selects the previous look (#1435). */
 export function readVisualStyle(search: string): VisualStyle {
-  return new URLSearchParams(search).get('style') === 'c' ? 'c' : 'default'
+  return new URLSearchParams(search).get('style') === 'default' ? 'default' : 'c'
 }
 
-/** Active visual style for this page or worker, read once at load (`?style=c`). */
+/** Active visual style for this page or worker, read once at load. */
 export const STYLE: VisualStyle = readVisualStyle(globalThis.location?.search ?? '')
 
-/** True when `?style=c` is active. */
+/** True for a normal launch and explicit `?style=c`. */
 export const STYLE_C: boolean = STYLE === 'c'
 
 /** Default linear exposure multiplier applied to Sky-View & Aerial Perspective LUT radiance (#407). */
@@ -115,7 +115,9 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   skyShGain: 1.0,
   aerialGain: 1.0,
   atmoHazeFloor: 0.15,
-  rayleighScale: Object.freeze([0.1, 0.45, 1.4]) as readonly [number, number, number],
+  // Round 2 (#1440): [0.1, 0.45, 1.4] drew a 24,103,247 sky, the bluest end of the plates (W-01 8,98,240; C-02 35,131,234;
+  // DR-02 56,129,229), and lit every shaded wall with it. This is their middle.
+  rayleighScale: Object.freeze([0.2, 0.56, 1.3]) as readonly [number, number, number],
   horizonWhiten: 0.4,
   clearCloudCover: 0.56,
   fogLowLying: 1,
@@ -146,7 +148,22 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 1,
 })
 
-/** Default sky controls for a visual style: `'c'` takes the Style C day sky, anything else today's values. */
+// On the westbound span the rising sun is behind the driver. Keep the
+// golden light on the towers and the pearlescent paint, with a much
+// darker western sky and a cool fill in the shadows.
+export const BAY_DAWN_SKY: SkyControls = Object.freeze({
+  ...STYLE_C_SKY_CONTROLS,
+  visibleSkyGain: 0.17,
+  reflectedSkyGain: 0.46,
+  skyShGain: 1.18,
+  aerialGain: 0.48,
+  horizonWhiten: 0.04,
+  dawnHorizonWhiten: 0.06,
+  goldenHorizonWarm: 0.25,
+  rayleighScale: Object.freeze([0.03, 0.28, 1.55] as const),
+})
+
+/** Default sky controls for a visual style: `'c'` takes the Style C day sky, 'default' the previous sky. */
 export function defaultSkyControls(style: VisualStyle = STYLE): SkyControls {
   return style === 'c' ? STYLE_C_SKY_CONTROLS : DEFAULT_SKY_CONTROLS
 }

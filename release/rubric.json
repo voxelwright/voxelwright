@@ -130,15 +130,40 @@
         "engine/page/fog.ts",
         "engine/page/froxel-fog.ts",
         "engine/page/env-probe.ts",
-        "engine/core/src/bay.rs"
+        "engine/core/src/bay.rs",
+        "engine/core/src/bay/frontage.rs",
+        "engine/core/src/bay/vegetation.rs",
+        "engine/bay/street_detail.py",
+        "engine/core/src/bay/sidewalks.rs",
+        "engine/core/src/bay/park_walks.rs",
+        "engine/core/src/bay/walk_widths.rs",
+        "engine/sf/sidewalk-widths.mjs",
+        "engine/page/sidewalks.ts",
+        "engine/page/neighborhood-props.ts",
+        "engine/core/src/bay/street_faces.rs",
+        "engine/page/march-shade.ts",
+        "engine/page/march-shade-wgsl.ts",
+        "engine/page/march-trace.ts",
+        "engine/page/neighborhood.ts",
+        "engine/page/storefront-signs.ts",
+        "engine/page/shop-joinery.ts",
+        "engine/page/sign-slots.ts",
+        "engine/page/shop-shading.ts",
+        "engine/page/street-trim.ts"
       ],
       "subchecks": [
         { "id": "art-2a-day", "text": "Style C 2A cobalt day sky, low coastal fog & reflections (#1051)", "done": true },
         { "id": "art-2b-night", "text": "Style C 2B rich indigo night sky, damp roads & night IBL lift", "done": false },
         { "id": "art-2c-surfaces", "text": "Style C 2C surface value balance & far seam cleanup", "done": false },
         { "id": "art-2d-walls", "text": "Style C 2D vibrant per-building walls (#1057)", "done": true },
-        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
-        { "id": "art-default-on", "text": "Style C cohesion floor signed off on all 7 anchor cameras & enabled by default", "done": false }
+        { "id": "art-sf-buildings", "text": "Ordinary SF blocks earn at least 9/10 in independent visual review against the street references on foot and from the car in daylight and wet night (#1407)", "done": false },
+        { "id": "art-sf-frontages", "text": "With manual photo notes off, automatic period and use rules preserve neighbouring doors, stoops and garages. Both unseen streets improve in a blind day and wet-night review of five anchors and two held-out streets from main. At least 8.5/10 and no blocking regressions before the format review, distance work or city bake (#1458)", "done": false },
+        { "id": "art-sf-windows", "text": "Tenant displays on Columbus read more clearly from the road than the painted version. They contain varied voxel stock that breaks locally and stays broken as the room streams in, on entry and on return. Upper windows show the same room revealed by damage. Block streaming passes player gates and a multi-shop desktop drive has zero stalls over 150 ms (#1443)", "done": false },
+        { "id": "art-vegetation", "text": "Existing SF trees, palms and shrubs read as local planting at street level and at distance. The same forms are easy to plant elsewhere (#1433).", "done": false },
+        { "id": "art-sf-sidewalks", "text": "Ordinary SF sidewalks fit the curb, recorded city widths, slope and frontage, with legible crossings and varied street life. Compare on foot and from the car against the street references by day and wet night, with entrances clear and a continuous walking route beside steep parks (#1430).", "done": false },
+        { "id": "art-roads", "text": "Citywide continuous grades, locally fitted transit and bike markings, clear turning space and continuous crosswalks at complex intersections, condition-driven asphalt wear, and reflective paint and raised markers on destructible roads in the Style C artbook look (day and wet night)", "done": false },
+        { "id": "art-default-on", "text": "Style C enabled by default (#1435)", "done": true },
+        { "id": "art-anchor-review", "text": "Style C cohesion floor independently signed off on all 7 anchor cameras", "done": false }
       ],
       "signoffs": []
     },
@@ -181,10 +206,10 @@
       ],
       "subchecks": [
         { "id": "chars-no-voxels", "text": "Zero voxel characters at any distance/state (remove 45 m / >64-NPC voxel fallback; no voxel internals) + crowd height & phase variety (#1097)", "done": false },
-        { "id": "chars-facets", "text": "Style C planar facets look crisp on shipped character packs (#1065)", "done": false },
-        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and matte-satin materials (#1066) + flat-road shoe height (#1078)", "done": false },
-        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed, with natural weight shifts through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
-        { "id": "chars-car-motion", "text": "Hands stay on the swinging panel, bodies clear its arc and feet carry weight through car entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
+        { "id": "chars-facets", "text": "Player and crowd match the day and night concepts in facial and hair detail, garment folds, natural posture and distinct statures beside vehicles and doors (#1065, #1423)", "done": false },
+        { "id": "chars-lighting", "text": "Real cast/received shadows, AO, GI and distinct skin, hair and matte-satin cloth in sun and night lighting (#1066, #1423) + flat-road shoe height (#1078)", "done": false },
+        { "id": "chars-locomotion", "text": "Player and NPC feet plant at speed and knees bend smoothly over uneven pavement and curbs. Weight shifts naturally through turns, changes of gait, strafing and shooting on every rig (#1083, #1405)", "done": false },
+        { "id": "chars-car-motion", "text": "Face the driver’s door and pull with the left hand. Keep the handle ahead of the left shoulder, the head up and the free arm relaxed. The body clears the glass and trim and the feet carry weight through entry and exit. Both hands hold the driver during the pull. The driver falls and pushes up as the player climbs in, or stumbles clear in tight spaces (#1405)", "done": false }
       ],
       "signoffs": []
     },
@@ -197,6 +222,10 @@
       "summary": "Enjoyable, non-frustrating combat with cover, arsenal, expected hit feedback on NPCs & cars, and proper 3D weapon assets.",
       "gates": [
         "node engine/test/combat-tools.mjs",
+        "node engine/test/combat-aim-rig.mjs",
+        "node engine/test/character-motion.mjs",
+        "node engine/test/postfx-themes.mjs",
+        "node engine/test/shooter-hud-sens.mjs",
         "node engine/test/bullet-carve-decals.mjs"
       ],
       "watchedPaths": [
@@ -207,6 +236,7 @@
       ],
       "subchecks": [
         { "id": "combat-feel", "text": "Cover, aiming, self-defense & arsenal feel solid without major bugs", "done": false },
+        { "id": "combat-aim", "text": "Natural carry with free orbit and a white dot, crosshair on shots, two shoulder zoom levels with the character visible, and adjustable dedicated scopes with clear centers and optical edge effects on mouse and controller", "done": false },
         { "id": "combat-feedback", "text": "Clear hit feedback on NPCs, cars, and voxel cover", "done": false },
         { "id": "combat-3d-weapons", "text": "Proper 3D weapon models replace placeholders", "done": false }
       ],
@@ -270,7 +300,7 @@
         { "id": "ux-prompts", "text": "Flipped-car HUD prompt and stuck/Unstuck prompt + menu button work", "done": false },
         { "id": "ux-hud-scale", "text": "Desktop HUD scales with screen height (minimap a seventh to a fifth of screen height at 1080p+, readable on a TV); ultrawide 16:9 frame option", "done": false },
         { "id": "ux-v1-hardware", "text": "HUD, radial wheel, Settings, Garage and Podium share the machined smoked-glass hardware with Golden Gate Vermilion #FF4F24 as the one action accent (teal only for navigation and N2O), ~50% tighter screen-edge margins", "done": false },
-        { "id": "ux-hw-gpu", "text": "WebGPU hardware UI pass (#1360, #1404) on by default, 1:1 pixel parity with the latest approved screens and written updates, physical lighting verified in motion including refraction, absorption, shadows and LED spill, scene-lit liquid glass (Atomic Jade/Purple, Prism Poly) and grazing rim light on opaque builds verified on a GPU host, pass at most 0.6 ms a frame at 1080p, CSS fallback clean with no WebGPU and under reduced transparency", "done": false },
+        { "id": "ux-hw-gpu", "text": "WebGPU hardware UI pass (#1360, #1404) on by default, 1:1 pixel parity with the latest approved screens and written updates, keycap and socket profiles match at drawing scale, physical lighting verified in motion including refraction, absorption, shadows and LED spill through the housing onto neighbouring translucent keys, scene-lit liquid glass (Atomic Jade/Purple, Prism Poly) and grazing rim light on opaque builds verified on a GPU host, pass at most 0.6 ms a frame at 1080p, CSS fallback clean with no WebGPU and under reduced transparency", "done": false },
         { "id": "ux-contextual-hud", "text": "Contextual HUD: peaceful on-foot shows only the minimap; health only within 10 s of damage or below 50%, wanted stars only while wanted, weapon pod only while armed; speedometer in mph by default with km/h and show/hide in Settings", "done": false }
       ],
       "signoffs": []
@@ -305,6 +335,8 @@
       "currentLevel": "L1",
       "summary": "Toro Furia police chase -> escape -> garage contact dialogue, name & character picker -> 1-of-3 starter car -> exit phone text installing Valet app.",
       "gates": [
+        "node engine/test/act-zero.mjs",
+        "node engine/test/sf-act-zero.mjs",
         "node engine/test/intro-chase.mjs",
         "node engine/test/intro-route.mjs",
         "node engine/test/sf-intro-chase.mjs",
@@ -312,12 +344,16 @@
       ],
       "watchedPaths": [
         "engine/page/intro/",
+        "engine/sf/intro/",
+        "engine/test/act-zero.mjs",
+        "engine/test/sf-act-zero.mjs",
         "engine/page/features/intro.ts",
         "engine/page/features/garages.ts",
         "engine/page/phone.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
+        { "id": "intro-act-zero", "text": "The final Act 0 opens at speed on the Bay Bridge, exits downtown and ends with the Toro in Mack’s Bay 2. Radio, boost, hiding and recovery follow play (#1456).", "done": false },
         { "id": "intro-furia-chase", "text": "Chase uses Toro Furia 6.0 + Caliber Hawk cruisers with organic driving/boost/hide tutorial prompts", "done": false },
         { "id": "intro-garage-identity", "text": "Garage contact dialogue lets player enter name & pick character model", "done": false },
         { "id": "intro-starter-choice", "text": "Player picks 1 of 3 starter cars (Hoshi WRT / Valor Duelist / Marconi 3), persisted for spawn & Valet", "done": false },
@@ -337,6 +373,8 @@
         "node engine/test/garage.mjs",
         "node engine/test/garages.mjs",
         "node engine/test/sf-garage.mjs",
+        "node engine/test/north-beach.mjs",
+        "node engine/test/sf-north-beach.mjs",
         "node --test engine/test/player-recovery.mjs"
       ],
       "watchedPaths": [
@@ -346,13 +384,26 @@
         "engine/page/delivery.ts",
         "engine/page/delivery-vehicles.ts",
         "engine/page/delivery-ui.ts",
+        "engine/page/north-beach.ts",
+        "engine/page/north-beach-course.ts",
+        "engine/page/north-beach-ui.ts",
+        "engine/page/street-records.ts",
+        "engine/page/stunts.ts",
+        "engine/test/north-beach.mjs",
+        "engine/test/sf-north-beach.mjs",
         "engine/page/features/delivery.ts",
+        "engine/page/walkin-interiors.ts",
+        "engine/page/shop-joinery.ts",
+        "engine/test/sf-storefronts.mjs",
         "engine/page/player-health.ts",
         "engine/page/main/recovery.ts",
         "engine/page/police.ts",
         "engine/page/save.ts"
       ],
       "subchecks": [
+        { "id": "loop-delivery-access", "text": "Players can walk into most SF restaurants, cafés and stores for deliveries. Fitted displays leave the doorway and its approach clear (#1407).", "done": false },
+        { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": false },
+        { "id": "loop-north-beach", "text": "Drive a North Beach pizza run, open a reusable shortcut, hear from a regular and earn an upgrade inside ten minutes. Retry against a personal ghost. Street records, discoveries, local reputation and earned car finishes survive a return visit (#1455).", "done": false },
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": false },
         { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
         { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": false },

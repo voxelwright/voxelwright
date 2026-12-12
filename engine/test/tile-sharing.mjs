@@ -49,6 +49,113 @@ const manifest = JSON.stringify({
   ],
 })
 const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' }
+// A cooked BAYC may be valid in two builds while carrying different inferred
+// wall flags. The old and new consumers coexist during preload and rollback.
+{
+  const bay = await import('../page/bay.ts?tile-build')
+  const raw = new Uint8Array(96)
+  raw.set([66, 65, 89, 49]) // BAY1
+  const index = JSON.parse(manifest)
+  index.levels[0].tiles['1_2'] = { path, bytes: raw.length, sha256: sha(raw) }
+  const data = JSON.stringify(index)
+  let reads = 0, cooks = 0
+  await bay.hold({
+    pointer: 'http://localhost/current.json', heroes: [], squares: null,
+    read: async url => {
+      const name = new URL(url).pathname
+      if (name === '/current.json') return Response.json({ ...pointer, release: sha(data) })
+      if (name === '/manifest.json') return new Response(data)
+      assert.equal(name, '/' + path)
+      reads++
+      return new Response(raw)
+    },
+  })
+  bay.HOLD.bytes = 4096
+  const old = { Worker: globalThis.Worker, fetch: globalThis.fetch, instantiate: WebAssembly.instantiate }
+  const boot = 'a'.repeat(64), next = 'b'.repeat(64)
+  const url = build => '/page/core.wasm?v=' + build
+  globalThis.fetch = async () => new Response(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0), { headers: { 'Content-Type': 'application/wasm' } })
+  globalThis.Worker = class {
+    postMessage({ id, buf, style }) {
+      if (!buf) return
+      assert.equal(style, true, 'a normal launch cooks Style C tiles')
+      cooks++
+      queueMicrotask(() => this.onmessage({ data: { id, cooked: Uint8Array.of(66, 65, 89, 67).buffer } }))
+    }
+    terminate() {}
+  }
+  WebAssembly.instantiate = async () => ({ exports: {
+    memory: new WebAssembly.Memory({ initial: 1 }), bay_begin() {}, bay_style(on) { this.style = on }, bay_room: () => 0,
+    bay_load() { this.kind = new TextDecoder().decode(new Uint8Array(this.memory.buffer, 0, 4)); return 1 },
+  } })
+  const channel = Promise.withResolvers()
+  const worker = { postMessage(m) { if (m.tiles) channel.resolve(m.tiles) }, terminate() {} }
+  try {
+    const read = async build => {
+      const module = await bay.compileCore(url(build))
+      const core = await bay.open(url(build), { module })
+      assert.equal(core.style, 1, 'the active core and its replacement both use Style C')
+      assert.equal(await bay.need(core, 2600, 5100, 2620, 5120, 1), true)
+      return core.kind
+    }
+    assert.equal(await read(boot), 'BAYC')
+    assert.equal(await read(next), 'BAY1', 'replacement must infer its own wall flags')
+    bay.share(worker)
+    const port = await channel.promise
+    const ask = consumer => new Promise(resolve => {
+      port.onmessage = ({ data }) => { if (data.id) resolve(new TextDecoder().decode(new Uint8Array(data.body, 0, 4))) }
+      port.postMessage({ id: 1, level: 0, key: '1_2', consumer })
+    })
+    assert.equal(await ask(next), 'BAY1')
+    assert.equal(await ask(boot), 'BAYC')
+    assert.equal(await read(boot), 'BAYC')
+    assert.deepEqual([reads, cooks], [2, 1], 'the boot and raw entries stay independently reusable')
+    port.close()
+  } finally {
+    worker.terminate()
+    if (old.Worker) globalThis.Worker = old.Worker
+    else delete globalThis.Worker
+    globalThis.fetch = old.fetch
+    WebAssembly.instantiate = old.instantiate
+  }
+}
+// A cancelled swap gives up its own pending ingest without aborting the
+// shared request or starving the live core of the same terrain.
+{
+  const bay = await import('../page/bay.ts?cancel-tiles')
+  const started = Promise.withResolvers(), response = Promise.withResolvers()
+  let reads = 0
+  await bay.hold({
+    pointer: 'http://localhost/current.json', heroes: [], squares: null,
+    read: async url => {
+      const name = new URL(url).pathname
+      if (name === '/current.json') return Response.json(pointer)
+      if (name === '/manifest.json') return new Response(manifest)
+      assert.equal(name, '/' + path)
+      reads++
+      started.resolve()
+      return response.promise
+    },
+  })
+  const reader = () => ({
+    memory: new WebAssembly.Memory({ initial: 1 }), loads: 0,
+    bay_room: () => 0, bay_load() { return ++this.loads },
+  })
+  const discard = reader(), live = reader()
+  const read = core => bay.need(core, 2600, 5100, 2620, 5120, 1)
+  const pending = read(discard), current = read(live)
+  await started.promise
+  bay.dropped(discard)
+  response.resolve(new Response(body))
+  assert.equal(await current, true)
+  assert.equal(await pending, false)
+  assert.deepEqual(bay.holding(discard), [0, 0, 0])
+  assert.equal(await read(discard), false)
+  assert.deepEqual([reads, discard.loads, live.loads], [1, 0, 1])
+  live.bay_drop = () => { throw Error('trapped retired module') }
+  bay.dropped(live)
+  assert.deepEqual(bay.holding(live), [0, 0, 0])
+}
 // The server and replacement worlds get both files. Exercise the real
 // decoder to distinguish installed contact segments from coverage alone.
 {
@@ -89,7 +196,9 @@ const pointer = { version: 1, release: sha(manifest), manifest: 'manifest.json' 
   await bay.preloadGround(next, [])
   await assert.rejects(bay.preloadGround(next, [[2600, 5100, 2620, 5120]]), /terrain preload failed/)
   bay.dropped(next)
+  const before = (await bay.memory()).page
   await assert.rejects(start(coverage.slice(0, 8), full.subarray(0, 15)), /marks this core does not read/)
+  assert.equal((await bay.memory()).page, before, 'a rejected survey does not retain its candidate core')
 }
 let requests = 0, available = false
 const extraRequests = new Map()
@@ -358,6 +467,47 @@ assert(memAfterBurst.tiles <= HOLD.bytes, `concurrent burst + incompressible til
     globalThis.location = origLoc
     globalThis.fetch = origFetch
   }
+}
+
+// ── A tile's lamps and overhead lines outlast its bytes (#1450) ──
+// They went with the bytes when the page held too many, and the wires went out of the sky over a street still drawn.
+{
+  const bay = await import(`../page/bay.ts?fitted=${Date.now()}`)
+  const streetTile = (n) => {
+    const [x, z] = [n * 2500 + 1000, 1000], words = [0x31594142, 0, 0, 0, 2500, 2, n * 2500, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    const rods = [
+      [x, 0, z, x, 96, z, 16, 46 << 8 | 6], // a pole
+      [x, 89, z, x + 300, 89, z, 3, 14 << 8 | 12], // and its line
+      [x + 50, 85, z, x + 55, 85, z, 12, 46 << 8 | 15], // a lamp's head
+    ]
+    const ints = [...words, 0, 0, 0x54534653, rods.length, ...rods.flat()]
+    return new Uint8Array(new Int32Array(ints).buffer)
+  }
+  const COUNT = 405, tiles = {}
+  for (let n = 0; n < COUNT; n++) { const b = streetTile(n); tiles[`${n}_0`] = { path: `tiles/0/${n}_0.bay`, bytes: b.length, sha256: sha(b) } }
+  const mf = JSON.stringify({
+    version: 1, frame: '10n4250', names: {}, credits: [],
+    levels: [{ level: 0, size: 2500, gstep: 10, sea: [], tiles }, { level: 1, size: 10000, gstep: 20, sea: [], tiles: {} }, { level: 2, size: 40000, gstep: 160, sea: [], tiles: {} }],
+  })
+  await bay.hold({
+    pointer: 'http://localhost/current.json', heroes: [], squares: null,
+    read: async (url) => {
+      const p = new URL(url).pathname
+      if (p === '/current.json') return Response.json({ version: 1, release: sha(mf), manifest: 'manifest.json' })
+      if (p === '/manifest.json') return new Response(mf)
+      return new Response(streetTile(Number(p.match(/(\d+)_0/)[1])))
+    },
+  })
+  bay.HOLD.bytes = 600
+  const there = (n) => [bay.overheadWires(n * 2500 + 1000, 1000, 500).length / 8, bay.overheadMasts(n * 2500 + 1000, 1000, 500).length / 4, bay.streetLamps(n * 2500 + 1000, 1000, 500).length / 3]
+  await bay.tile(0, '0_0')
+  assert.deepEqual(there(0), [1, 1, 1])
+  for (let n = 1; n < 40; n++) await bay.tile(0, `${n}_0`)
+  assert((await bay.memory()).tiles <= bay.HOLD.bytes, 'most of their bytes are gone')
+  assert.deepEqual(there(0), [1, 1, 1], "a tile's bytes took its lamps and lines with them")
+  for (let n = 40; n < COUNT; n++) await bay.tile(0, `${n}_0`)
+  assert.deepEqual(there(0), [0, 0, 0], 'the first of more than 400 are let go')
+  assert.deepEqual(there(COUNT - 1), [1, 1, 1])
 }
 
 console.log('Eight callers shared one failed request and one retry, retaining one copy of the tile; 12 tiles compressed under HOLD.bytes served zero duplicate fetches; concurrent burst, SAB sharing, SHA-256 skip, and single-compile module sharing all verified')

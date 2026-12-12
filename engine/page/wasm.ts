@@ -67,10 +67,31 @@ export const wasmView = <T extends ArrayBufferView>(
   length: number,
 ): T => new Ctor(memory.buffer, ptr >>> 0, length)
 
+import type { Edit } from './edits.ts'
+
+// Older movers understand the walk-in edit but cannot report which cuts
+// survive phone eviction. Negotiate the actual record understood by told.ts.
+export const DISPLAY_CUT = 17
+export interface DisplayCore {
+  world_retire_edits?(groupCount: number): void
+  world_display_cut_tag?(): number
+  world_edit_walk_in?(after: number, group: number): void
+  bodies_replay_display_blast?(x: number, y: number, z: number, radius: number, progress: number): number
+  world_display_hit_limit?(): number
+  bodies_display_status?(): number
+  bodies_display_progress?(x: number, y: number, z: number, radius: number, previous: number): number
+}
+export function supportsDisplayCuts(core: DisplayCore): boolean {
+  return !!core.world_retire_edits && (core.world_edit_walk_in?.length ?? 0) >= 2 && !!core.bodies_replay_display_blast && !!core.bodies_display_status && !!core.bodies_display_progress &&
+    (core.world_display_hit_limit?.() ?? 0) > 0 &&
+    core.world_display_cut_tag?.() === DISPLAY_CUT
+}
+
 export interface CoreEditSink {
   readonly memory: WebAssembly.Memory
   edits_room(words: number): number
   world_edit(after: number): void
+  world_edit_walk_in?(after: number, group: number): void
   world_edit_transient?(after: number, group: number): void
   world_retire_edits?(groupCount: number): void
 }
@@ -80,11 +101,21 @@ export interface CoreEditSink {
  * Calls `edits_room` before reading `core.memory.buffer` (via `wasmView`) so WASM memory growth
  * cannot leave a detached `ArrayBuffer` behind (#129, #515).
  */
-export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1, group?: number): void {
+export function writeCoreEdits(core: CoreEditSink, words: Int32Array, after = -1, group?: number, walkInShell = false): void {
   const room = core.edits_room(words.length)
   wasmView(Int32Array, core.memory, room, words.length).set(words)
-  if (group !== undefined && core.world_edit_transient && core.world_retire_edits) core.world_edit_transient(after, group)
+  // The original walk-in export took no arguments and always appended.
+  // On rollback, preserve the edit order even without the shell role.
+  if (walkInShell) {
+    if (core.world_edit_walk_in?.length) core.world_edit_walk_in(after, group ?? 0)
+    else core.world_edit(after)
+  } else if (group !== undefined && core.world_edit_transient && core.world_retire_edits) core.world_edit_transient(after, group)
   else core.world_edit(after)
+}
+
+/** Use the same edit roles in live play and on a replacement main-thread core. */
+export function writeWorldEdit(core: CoreEditSink, edit: Edit): void {
+  writeCoreEdits(core, edit.words, -1, edit.walkInGroup ?? edit.transient?.id, edit.walkInShell)
 }
 
 /** Both slices of words are sorted, first group IDs, then original mover serials. */

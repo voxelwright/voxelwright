@@ -65,7 +65,7 @@ function audioPreview() {
 
 export function landingHtml(kitCss, { cueCount = 0 } = {}) {
   const bays = [
-    ['podium', 'Car Podium', 'Podium-01 · WEBGPU', 'Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.', 'Open the podium', '<img src="./richter-k3.webp" width="600" height="273" alt="Red Richter K3 under studio lights">'],
+    ['podium', 'Car Podium', 'Podium-01 · WEBGPU', 'Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.', 'Open the podium', '<img src="./adler-v8-gt.webp" width="600" height="273" alt="Red Adler V8 GT under studio lights">'],
     ['audio', 'Audio Studio', `Audio-03 · ${Number(cueCount)} CUES`, 'Browse the game’s sounds, songs and radio stations. Listen to each one and see how it was made.', 'Open the audio studio', audioPreview()],
     ['finish', 'Finish &amp; Fittings', 'FF-03 · HARDWARE KIT', 'Choose your enclosure, keycaps, case lighting and desk mat. Every studio and menu follows your build.', 'Customize hardware',
       `<div class="mini" aria-hidden="true">${signalDesk(true)}</div><div class="samples">${['walnut-bronze', 'purple-poly', 'glazed-ceramic', 'forged-carbon'].map(id => `<div><span class="socket"><i data-sample="${id}"></i></span>${enclosures[id]}</div>`).join('')}</div>`],

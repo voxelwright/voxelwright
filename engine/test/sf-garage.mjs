@@ -46,7 +46,7 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => {
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 /** The way into Avenue Body Shop from the K3's start (metres): up South Van Ness in the northbound lane, clear of the cars parked at the kerbs, then a right through the door. */
-const ROUTE = [[51284.5, 69845], [51284.5, 69792], [51285.5, 69783], [51288.5, 69777], [51292, 69774.8], [51299, 69774.4]]
+import { drive, BAY_ROUTE as ROUTE } from './lib/drive.mjs'
 /** A curated shade as the card offers it: its name, the cell colour a car wears in it, the `#rrggbb` the save keeps, and its family. */
 const shade = (family, name) => {
   const hex = PAINT_FAMILIES.find((f) => f.id === family).shades.find(([n]) => n === name)[1]
@@ -60,29 +60,6 @@ const SECOND = 'Fix Auto Folsom'
 const TEAL = shade('green', 'Teal')
 /** Whether a car's paint is mostly `colour`: a fifth or more of its coloured cells (glass, tyres and trim are the rest). */
 const wears = (paint, colour) => { const all = paint?.colours.reduce((a, [, n]) => a + n, 0) ?? 0, mine = paint?.colours.find(([c]) => c === colour)?.[1] ?? 0; return all > 0 && mine / all >= 0.2 }
-
-/** Drives the player's car along `route` (metres) as a player would, slowly at the end; stops when `until` says so. */
-async function drive(page, route, until, ms = 45_000) {
-  return page.evaluate(async ({ route, until, ms }) => {
-    const e = globalThis.engine, car = e.alive.riding, stop = new Function('e', `return (${until})(e)`)
-    let i = 0
-    const t0 = performance.now()
-    return new Promise((done) => {
-      const id = setInterval(() => {
-        const w = car && e.alive.where(car)
-        if (!w || stop(e) || performance.now() - t0 > ms) { clearInterval(id); done({ at: w ? w.at.map((v) => v / 10) : null, ms: performance.now() - t0, reached: i }); return }
-        const x = w.at[0] / 10, z = w.at[2] / 10
-        while (i < route.length - 1 && Math.hypot(route[i][0] - x, route[i][1] - z) < 3) i++
-        const [tx, tz] = route[i]
-        let d = Math.atan2(tx - x, -(tz - z)) - Math.atan2(w.front[0], -w.front[2])
-        while (d > Math.PI) d -= 2 * Math.PI
-        while (d < -Math.PI) d += 2 * Math.PI
-        const kmh = e.alive.telemetry?.kmh ?? 0, want = i >= route.length - 2 ? 7 : i >= 3 ? 10 : 22
-        e.alive.drive(car, kmh < want ? 0.55 : kmh > want + 3 ? -0.6 : 0, Math.max(-1, Math.min(1, d * 2.2)), 0)
-      }, 40)
-    })
-  }, { route, until: until.toString(), ms })
-}
 
 /** The colour byte most of a car's paint is, and whether it shines (the kinds of its finest look). */
 const paintOf = (page) => page.evaluate(() => {

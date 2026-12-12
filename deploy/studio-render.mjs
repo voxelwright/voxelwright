@@ -49,9 +49,13 @@ async function dialFits(p) {
 async function exerciseKit(p) {
   const radio = p.locator('.ui-key[data-radio]')
   const groove = '.ui-radio-led'
-  check(await p.locator('.ui-header').evaluate(head => !head.querySelector('[data-view]') &&
-    document.querySelector('.ui-bottom').getBoundingClientRect().right <= document.querySelector('.ui-main').getBoundingClientRect().left),
-  'the desktop workbench keeps view switches in the category rail')
+  const menu = p.locator('[data-workbench-view]')
+  check(await p.locator('.ui-bottom').isHidden() && await p.locator('.ui-sidebar footer select').isVisible(),
+    'the desktop workbench keeps a single view menu beside Docs')
+  await menu.selectOption('themes')
+  check(await p.locator('[data-panel="themes"]').isVisible(), 'desktop view menu opens the finish previews')
+  await menu.selectOption('components')
+  await settle(p)
   // Removing the Lite image cannot remove the rendered bay. Steering moves
   // nearby buildings more than the bridge at the horizon.
   const window = p.locator('.ui-city')
@@ -126,6 +130,17 @@ async function exerciseKit(p) {
   await p.locator('[data-gpu]').click()
   await settle(p)
   check(await p.locator(lit).count() === 0 && await radio.isVisible(), 'Lite restores the CSS controls')
+  const time = p.locator('.ui-mixer [data-kind="fader"] input')
+  for (const key of ['Home', 'End']) {
+    await time.press(key)
+    check(await time.evaluate(el => {
+      const track = el.parentElement.querySelector('.vx-craft-track').getBoundingClientRect()
+      const cap = el.parentElement.querySelector('.vx-craft-fader-thumb').getBoundingClientRect()
+      const centre = cap.top + cap.height / 2
+      const inset = el.value === el.min ? track.bottom - centre : centre - track.top
+      return Math.abs(inset - Math.min(29, track.height * .175)) < 1
+    }), 'Lite and GPU place the vertical fader at the same stop on ' + key)
+  }
 }
 
 for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
@@ -172,6 +187,11 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         await panel.getByRole('button', { name: 'Collapse the inspector' }).click()
         check(await gear.isVisible(), label + ' returns to the full stage')
         check(!missing.size, label + ' loads all showroom assets ' + [...missing].join(', '))
+        if (width === 390) {
+          await showroom.locator('#podium-back').tap()
+          await p.waitForURL(/\/studio\/?$/)
+          check(await p.locator('[data-podium-frame]').count() === 0, 'the collapsed phone back key leaves Podium in the parent shell')
+        }
         continue
       }
       const surface = name === 'audio' ? p.frameLocator('iframe[title="Audio Studio"]') : p
@@ -190,12 +210,32 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
           check(Math.abs(deck.x - 104) <= 1 && Math.abs(deck.width - 1792) <= 2 && Math.abs(deck.y - 72) <= 3 &&
             Math.abs(banner.x - 186) <= 2 && Math.abs(banner.y - 215) <= 3 && Math.abs(banner.height - 300) <= 2,
           'the wide Hub encloses its 1628 × 300 map between the walnut cheeks ' + JSON.stringify({ deck, banner }))
+          check(await p.locator('.vws-scale span:visible').count() === 9,
+            'the full-size audio preview has all nine scale markings')
           if (out) await p.screenshot({ path: join(out, 'hub2000.png') })
           await p.setViewportSize({ width, height })
           await settle(p)
           const preview = await pixels(p, '.vws-instrument')
           const brass = preview.filter((c, i) => i % 4 === 0 && c > 150 && c - preview[i + 2] > 32).length
           check(brass > 32, 'the Signal Desk preview has a visible brass dial (' + brass + ' lit pixels)')
+          await p.locator('.vws-controls [data-gpu]').evaluate(key => {
+            for (let i = 0; i < 4; i++) key.click()
+          })
+          await p.waitForFunction(() => document.querySelectorAll('[data-vx-gpu="1"]').length === 2)
+          await settle(p)
+          check(await p.locator('[data-vx-instrument] > canvas.vx-instrument-gpu').count() === 2,
+            'rapid Lite switches keep both replacement instruments attached to their housings')
+        }
+        if (width === 390) {
+          check(await p.locator('.vws-coordinates').evaluate(label => {
+            const rect = label.getBoundingClientRect(), map = label.parentElement.getBoundingClientRect()
+            return rect.height > 0 && rect.height <= 14 && rect.right <= map.right &&
+              label.scrollWidth <= label.clientWidth + 1 && label.textContent.includes('North Beach')
+          }), 'the complete phone beacon label fits on one line')
+          check(await p.locator('.vws-key').evaluateAll(list => list.every(key => {
+            const r = key.getBoundingClientRect()
+            return [-21, 21].every(dy => key.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2 + dy)))
+          })), 'every phone key accepts taps across a 44 px target')
         }
         const keys = await p.locator('[data-shortcut]').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()))
         check(keys.length === 5 && keys.every(r => r.left >= 0 && r.right <= width && r.width > 0 &&
@@ -242,6 +282,11 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
       }
       if (name === 'kit' && width === 390) {
         check(await p.locator('[data-card="tachometer"] .ui-telemetry').isVisible(), 'compact gauge includes telemetry')
+        check(await p.locator('.ui-bottom button:visible').count() === 4 &&
+          await p.locator('[data-workbench-view]').isHidden(), 'the phone rail shows the four view keys')
+        const headings = await p.locator('.ui-card h2:visible').allInnerTexts()
+        check(['CAPACITIVE TOUCH LENSES · MOBILE', 'COMPACT TACHOMETER & HUD', 'MOBILE SWITCHES & LEDS'].every(title =>
+          headings.some(text => text.trim().toUpperCase() === title)), 'phone headings describe the compact specimens')
         // The first cable car is on the left track. This patch of the
         // old desktop scene contained grey tarmac and the white crossing.
         const city = p.locator('.ui-city')
@@ -260,6 +305,14 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
           el.width === Math.round(el.getBoundingClientRect().width * devicePixelRatio) &&
           el.height === Math.round(el.getBoundingClientRect().height * devicePixelRatio)),
         'the phone hardware canvas draws at native display resolution')
+        const search = p.getByRole('searchbox', { name: 'Search components' })
+        await search.tap()
+        check(await search.evaluate(el => el.ownerDocument.activeElement === el), 'a tap focuses empty component search on a phone')
+        await search.fill('no-such-component')
+        check(await p.locator('[data-empty]').isVisible(), 'component search filters the phone gallery')
+        await search.fill('')
+        await search.blur()
+        await settle(p)
       }
       if (out) await p.screenshot({ path: join(out, name + width + '.png') })
       if (name === 'kit' && width === 1440) {
@@ -282,9 +335,11 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         if (out) await p.screenshot({ path: join(out, 'kit2000-content.png') })
         await p.setViewportSize({ width: 2000, height: 1125 })
         await settle(p)
-        const lamp = await pixels(p, '.ui-bottom [aria-pressed="true"] .ui-groove')
-        check(lamp.some((v, i) => i % 4 === 0 && v > 180 && v > lamp[i + 1] * 1.4),
-          'the selected view lights its groove inside the scaled desktop category rail')
+        for (const group of ['.ui-category-list', '.ui-desktop-modes']) {
+          const lamp = await pixels(p, group + ' [aria-pressed="true"] .ui-groove')
+          check(lamp.some((v, i) => i % 4 === 0 && v > 180 && v > lamp[i + 1] * 1.4),
+            'the selected groove remains lit through the face of ' + group)
+        }
         check(await p.locator('.ui-cards').evaluate(el => {
           const rail = document.querySelector('.ui-sidebar').getBoundingClientRect()
           const canvas = document.querySelector('[data-workbench-gpu]')
@@ -297,6 +352,14 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         await p.setViewportSize({ width, height })
         await settle(p)
         await exerciseKit(p)
+      }
+      if (name === 'audio' && width === 390) {
+        // Older deployments serve the catalogue but cannot display the framed deck.
+        await p.route('**/studio/audio/', route => route.request().frame() === p.mainFrame()
+          ? route.continue() : route.fulfill({ contentType: 'text/html', body: '<body>Not available</body>' }))
+        await p.reload({ waitUntil: 'domcontentloaded' })
+        await p.locator('[data-audio-list]').waitFor({ timeout: 15000 })
+        check(await p.locator('iframe[title="Audio Studio"]').count() === 0, 'an unavailable framed Audio page restores the inline library')
       }
     } catch (error) { check(false, label + ' ' + error.message) }
     finally { await p.context().close() }

@@ -911,7 +911,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         i.last_pruned_focus_xz = i.last_focus_xz;
     }
     let managed = |ground: &bodies::Ground, at| {
-        ground.edit_is_transient(at) && (i.page_retires_edits || ground.edit_group(at).is_some())
+        ground.edit_group(at).is_some() || (i.page_retires_edits && ground.edit_is_transient(at))
     };
     let mut payload_bytes = 0;
     let mut transient = 0;
@@ -926,6 +926,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         return;
     }
     let mut pruned = false;
+    let mut back = Vec::new();
     for at in 0..len {
         if managed(&b.ground, at) {
             continue;
@@ -953,12 +954,14 @@ fn prune_phone_ground_edits(i: &mut Instance) {
         if let Some((lo, hi)) = b.ground.clear_edit(at) {
             b.wake_in_cells(lo, hi, 2);
             i.nav.mark_dirty_box(lo, hi);
+            back.push((lo, hi));
         }
     }
     if pruned {
         b.ground.compact_edits();
         i.nav.seen_edits = b.ground.edits.len();
         b.invalidate_joint_world_anchors();
+        b.gave_back(back);
     }
     i.last_pruned_edit_gen = b.ground.edit_gen;
 }
@@ -1393,11 +1396,31 @@ pub extern "C" fn bay_landmarks(on: i32) {
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
 }
 
-/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = default, non-zero = Style C.
+/// Whether this core builds with Style C rules (bay.rs `style`, #1042): 0 = previous look, non-zero = Style C (default).
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_style(on: i32) {
     bay::style(on != 0);
     INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// Whether this core's sectors hold the cells of street lamps, stop signs and poles (bay/furniture.rs, #1450): 0 in a
+/// core that makes the drawn world, where the page draws their true shapes. What is solid always holds them.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_drawn(on: i32) {
+    bay::furniture::set_drawn(on != 0);
+    INSTANCE.with_borrow_mut(|i| i.finer_of = None);
+}
+
+/// The street lamps, stop signs and poles whose foot is in a square of columns `size` wide (#1450): how many, eight
+/// numbers each at `bay_furniture_told` (bay/furniture.rs `tell`).
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture(x: i32, z: i32, size: i32) -> usize {
+    bay::furniture::tell(x, z, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_furniture_told() -> *const i32 {
+    bay::furniture::told()
 }
 
 /// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
@@ -1655,13 +1678,13 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
 /// under zero puts them last.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit(after: i32) {
-    tell_world_edit(after, None);
+    tell_world_edit(after, None, false);
 }
 
 /// Applies a transient edit. A positive group ID makes its lifetime page-managed.
 #[unsafe(no_mangle)]
 pub extern "C" fn world_edit_transient(after: i32, group: i32) {
-    tell_world_edit(after, Some(group.max(0) as u32));
+    tell_world_edit(after, Some(group.max(0) as u32), false);
 }
 
 /// Keeps the local mover's solver edits until they are retired by the page.
@@ -1680,12 +1703,11 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
         };
         i.nav.sync_edits(&b.ground);
         let mut pruned = false;
+        let mut back = Vec::new();
         for at in 0..b.ground.edits.len() {
-            if !b.ground.edit_is_transient(at) {
-                continue;
-            }
             let matches = match b.ground.edit_group(at) {
                 Some(id) => groups.binary_search_by_key(&id, |&word| word as u32).is_ok(),
+                None if !b.ground.edit_is_transient(at) => false,
                 None => {
                     let serial = b.ground.edit_serial(at);
                     serial != 0 && serials.binary_search_by_key(&serial, |&word| word as u32).is_ok()
@@ -1694,6 +1716,7 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             if matches && let Some((lo, hi)) = b.ground.clear_edit(at) {
                 b.wake_in_cells(lo, hi, 2);
                 i.nav.mark_dirty_box(lo, hi);
+                back.push((lo, hi));
                 pruned = true;
             }
         }
@@ -1701,12 +1724,61 @@ pub extern "C" fn world_retire_edits(group_count: usize) {
             b.ground.compact_edits();
             i.nav.seen_edits = b.ground.edits.len();
             b.invalidate_joint_world_anchors();
+            b.gave_back(back);
         }
         reclaim_edits_scratch(&mut i.edits);
     });
 }
 
-fn tell_world_edit(after: i32, group: Option<u32>) {
+/// Whether an edit reaches the timber trim within these inclusive cell bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_trim_edited(x: i32, y: i32, z: i32, u: i32, v: i32, w: i32) -> u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().is_some_and(|b| b.ground.trim_edited([x, y, z], [u, v, w])) as u32)
+}
+
+/// The durable cut record a mover can emit. Earlier cores knew about
+/// walk-ins but reported all detached cells as ordinary debris.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_display_cut_tag() -> u32 {
+    bodies::DISPLAY_CUT
+}
+
+/// Number of unfinished display hits the page can keep for replay.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_display_hit_limit() -> usize {
+    bodies::DISPLAY_HIT_LIMIT
+}
+
+/// 0 complete, 1 waiting for support, 2 incomplete due to overload (consumed once).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_display_status() -> u32 {
+    INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().map_or(0, |b| b.display_status()))
+}
+
+/// Opaque replay position for an unfinished hit, or -1 when settled.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_display_progress(x: i32, y: i32, z: i32, radius: i32, previous: i32) -> i32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(-1, |b| b.display_progress([x, y, z], radius, previous)))
+}
+
+/// Close an interrupted blast after replay. Only the missing permanent
+/// display cuts are reported, with their usual solver serials.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i32, progress: i32) -> usize {
+    INSTANCE.with_borrow_mut(|i| {
+        let b = begin_out(i);
+        b.resume_display_blast([x, y, z], radius, progress);
+        b.out.len()
+    })
+}
+
+/// Fitted walk-in geometry, in the same edit order on the page and the mover.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_edit_walk_in(after: i32, group: u32) {
+    tell_world_edit(after, (group != 0).then_some(group), true);
+}
+
+fn tell_world_edit(after: i32, group: Option<u32>, walk_in: bool) {
     let after = usize::try_from(after).ok();
     INSTANCE.with_borrow_mut(|i| {
         if let Some(b) = i.bodies.as_ref() {
@@ -1734,7 +1806,10 @@ fn tell_world_edit(after: i32, group: Option<u32>) {
                 }
                 b.wake_in_cells(lo, hi, 2);
                 b.stir_edit(&e);
-                if let Some(group) = group {
+                b.was_cut(lo, hi);
+                if walk_in {
+                    b.ground.push_grouped_walk_in(e, after, group.unwrap_or(0));
+                } else if let Some(group) = group {
                     b.ground.push_transient(e, after, group);
                 } else {
                     b.ground.push(e, false, after);
@@ -1958,6 +2033,18 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
             i.last_focus_xz = Some([x, z]);
         }
         moving(i).ground.solid_no_alloc(x, y, z) as u32
+    })
+}
+
+/// Whether a cell of the world stops a body (`1`): solid, and not of what gives way (kinds.rs `gives_way`, leaves),
+/// as the solver has it (`Ground::stops`). What the page asks to tell a player shut inside a wall from one in a bush.
+#[unsafe(no_mangle)]
+pub extern "C" fn world_stops(x: i32, y: i32, z: i32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        if i.last_focus_xz.is_none() {
+            i.last_focus_xz = Some([x, z]);
+        }
+        moving(i).ground.stops(x, y, z) as u32
     })
 }
 
@@ -6531,16 +6618,17 @@ mod tests {
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
-        bay_style(0);
+        bay_style(1);
         bay_roofs(1);
         bay::clear();
         world_forget();
     }
 
     #[test]
-    fn bay_style_flag_toggles_bumps_gen_and_is_noop() {
+    fn bay_style_defaults_on_and_toggling_bumps_gen() {
+        assert!(bay::is_style_c(), "a fresh core must use Style C");
         bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style must default to false");
+        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
         let gen0 = bay::pack_gen();
         bay_style(1);
         assert!(bay::is_style_c(), "bay_style(1) must enable Style C flag");
@@ -6549,8 +6637,6 @@ mod tests {
         bay_style(-3);
         assert!(bay::is_style_c(), "any non-zero bay_style input must enable Style C");
         assert_ne!(bay::pack_gen(), gen1, "bay_style must bump pack_gen on every call");
-        bay_style(0);
-        assert!(!bay::is_style_c(), "bay_style(0) must disable Style C flag");
     }
 
     #[test]
@@ -7124,6 +7210,8 @@ mod tests {
         assert_eq!(world_kind(36, y, 32), 8);
         INSTANCE.with_borrow_mut(|i| {
             assert_eq!(i.bodies.as_ref().unwrap().ground.own(), 513);
+            // (The page's own core never moves: told of every one, it kept them all.)
+            assert!(i.bodies.as_ref().unwrap().given_back.is_empty(), "kept where nothing lies that could stand again");
             i.page_retires_edits = false;
         });
         world_forget();

@@ -4,6 +4,7 @@ import type { postFx } from '../glow.ts'
 import type { link as linkFn } from '../link.ts'
 import { FINE_ASKED, type View } from '../march.ts'
 import type { Piece } from '../pieces.ts'
+import type { DisplayCore } from '../wasm.ts'
 import type { WheelVehicle } from '../wheels.ts'
 
 /** Cells in a metre. */
@@ -35,19 +36,30 @@ export const nearestPosed = <T extends { pos: readonly number[] }>(posed: readon
 }
 
 /** Main-thread WebAssembly core exports read by `page/main.ts` and its submodules. */
-export interface Core {
+export interface Core extends DisplayCore {
   memory: WebAssembly.Memory
+  world_trim_edited?(x: number, y: number, z: number, u: number, v: number, w: number): number
+  bay_street_faces_local?(x: number, z: number): number
+  bay_street_face_count?(): number
+  bay_street_blade_edited?(index: number, pier: number, x: number, z: number): number
+  bay_street_revision?(): bigint
   town_shop_front(x: number, z: number, shop: number): number
   hero_night(sort: number, which: number): number
   hero_reach(sort: number, which: number): number
   bay_road_epoch?(): number
+  bay_wall_field?(x: number, z: number): number
+  bay_wall_field_words?(): number
   bay_road_field?(x: number, z: number): number
   bay_road_field_words?(): number
+  bay_sidewalks?(x: number, z: number): number
+  bay_sidewalk_words?(): number
   bay_road_finish?(): number
   bay_marks_room?(bytes: number): number
   world_road_step?(x: number, z: number, y: number, rain: number): number
   world_road_top?(x: number, z: number, top: number): number
   ground_at(x: number, z: number): number
+  /** Where the ground's surface is, in quarter cells (core/src/lib.rs). */
+  surface4_at?(x: number, z: number): number
   top_at(x: number, z: number): number
   feet_at(x: number, z: number): number
   bay_bridge_y?(x: number, z: number, layer: number): number
@@ -65,6 +77,7 @@ export interface Core {
   paving_at(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
   world_solid?(x: number, y: number, z: number): number
+  world_stops?(x: number, y: number, z: number): number
   world_solid_box?(ox: number, oy: number, oz: number, step: number, nx: number, ny: number, nz: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
   rubble_tile?(x0: number, z0: number, step: number, n: number, fromY: number, depth: number, up: number): number
@@ -81,6 +94,7 @@ export interface PlayHooks {
   readonly alive: ReturnType<typeof import('../living.ts').living>
   readonly me: ReturnType<typeof import('../person.ts').person>
   readonly carEntry?: { readonly active: boolean; frame(dt: number): boolean }
+  readonly beforeStunts?: (dt: number, interrupted: boolean) => void
   readonly stuntHud: ReturnType<typeof import('../stunts.ts').stunts>
   readonly gathering: ReturnType<typeof import('../gather.ts').gather>
   readonly grip: ReturnType<typeof import('../hands.ts').hands>

@@ -124,6 +124,8 @@ export interface HwTheme {
   build: HwBuild
   /** Whether any of its materials passes light (picks the TRANSLUCENT pipeline). */
   translucent: boolean
+  /** A powered guide can light other keys through a transparent enclosure. */
+  transmitsLight: boolean
   /** Beer-Lambert coefficient per reference thickness, per channel. */
   sigma: Rgb
   /** Packed uniform, `THEME_VEC4S` vec4s. */
@@ -169,7 +171,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([...led, mode], 36)
   data.set([...second, bounce], 40)
   data.set([...capSigma, build.keycapMaterial === 'glazed-ceramic' || build.enclosure === 'glazed-ceramic' ? 1 : 0], 44)
-  return { build, translucent: enc.translucency > 0 || cap.translucency > 0, sigma, data }
+  const transmitsLight = power > 0 && enc.translucency > 0 && cap.translucency > 0
+  return { build, translucent: enc.translucency > 0 || cap.translucency > 0, transmitsLight, sigma, data }
 }
 
 /** Every option the kit offers has a material here (the test walks `HARDWARE_OPTIONS` with this). */

@@ -31,6 +31,7 @@ import type { Heavens } from '../almanac.ts'
 import type { footing as footingFn } from '../arrival.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import type { GT_COUPE } from '../car-sculpt.ts'
+import { furniture, furnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Cleave } from '../cleave.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -49,6 +50,7 @@ import type { Grass } from '../grass.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
+import { highwayTest } from '../intro/opening.ts'
 import type { Link } from '../link.ts'
 import type { Living, Making, Thing } from '../living.ts'
 import type { LookThemeId } from '../looks.ts'
@@ -376,213 +378,44 @@ export interface LocalRealmUiController {
  */
 export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiController {
   const {
-    query,
-    canvas,
-    laid,
-    device,
-    core,
-    getInner,
-    world,
-    march,
-    farModel,
-    far,
-    joined,
-    over,
-    controls,
-    own,
-    pwa,
-    pacing,
-    graphics,
-    engineGraphics,
-    windowEffectSetting,
-    getWindowEffect,
-    setWindowEffect,
-    onSettingsOpenChanged,
-    shooterApi,
-    engineSounds,
-    getEngineSound,
-    setEngineSound,
-    soundEnabled,
-    getSoundVoice,
-    getEars,
-    openRadioPicker,
-    quickTuner,
-    podiumHost,
-    agreed,
-    grid,
-    nearMain,
-    first,
-    firstEye,
-    firstStill,
-    arrivalAsked,
-    boardsWanted,
-    boardsPromise,
-    directLL,
-    deliveryAsked,
-    introAsked,
-    scenarioAsked,
-    marksAsked,
-    markRoads,
-    afterNearPaint,
-    neighborhoodReady,
-    finishLoading,
-    unveil,
-    noWayIn,
-    setDeaf,
-    pose,
-    began,
-    view,
-    jumpEye,
-    jumped,
-    project,
-    getFov,
-    setFov,
-    getScale,
-    setScale,
-    getRests,
-    setRests,
-    getResting,
-    getAhead,
-    setAhead,
-    getAheadOn,
-    setAheadOn,
-    setShot,
-    getWay,
-    setWay,
-    getMeant,
-    getAskedAct,
-    setAskedAct,
-    watchers,
-    isLost,
-    seen,
-    sunRoom,
-    probePixels,
-    resetTaa,
-    getHour,
-    setHour,
-    setSky,
-    ownLight,
-    setMood,
-    realmLook,
-    realm,
-    signs,
-    getSignboards,
-    setPortal,
-    getMapSys,
-    ensureMapSystem,
-    ensureMap,
-    carplay,
-    ensureCarplay,
-    getPillars,
-    startPillars,
-    makesHere,
-    connecting,
-    ensureTelemetry,
-    getTelemetry,
-    getFeedback,
-    released,
-    me,
-    alive,
-    stuntHud,
-    staff,
-    falling,
-    smoke,
-    debris,
-    roadTracks,
-    carWheels,
-    ragdolls,
-    limp,
-    folkSeen,
-    wheelsOff,
-    ragdollMade,
-    cleftWaiters,
-    moving,
-    getLying,
-    clearLying,
-    clearPutting,
-    asked,
-    shocks,
-    cuts,
-    placedLamps,
-    shotFolkSeeds,
-    spoiled,
-    getCleave,
-    getRewind,
-    getRubble,
-    getCombat,
-    getMagic,
-    getGrass,
-    setGrassNeedsRefresh,
-    setLastBlast,
-    setHangOwed,
-    setMoverHanging,
-    setAsleepUnsupported,
-    setHeard,
-    setWaiting,
-    setBodies,
-    setBurning,
-    setRunning,
-    setTicking,
-    setTickSentAt,
-    setOwed,
-    setFlames,
-    spellsReady,
-    getSpellRate,
-    getCatenaryWires,
-    ensureCatenaryWires,
-    getCatenaryEnabled,
-    setCatenaryEnabled,
-    getCatenaryShadowsEnabled,
-    setCatenaryShadowsEnabled,
-    getLastCatenaryActive,
-    getLastCatenaryShadowActive,
-    getTools,
-    getTool,
-    pickTool,
-    getExperimentalTools,
-    setExperimentalTools,
-    experimentalNames,
-    getCombatHitmarkers,
-    setCombatHitmarkers,
-    mover,
-    getMoverWorker,
+    query, canvas, laid, device, core, getInner, world, march, farModel, far, joined,
+    over, controls, own, pwa, pacing, graphics, engineGraphics,
+    windowEffectSetting, getWindowEffect, setWindowEffect, onSettingsOpenChanged,
+    shooterApi, engineSounds, getEngineSound, setEngineSound, soundEnabled,
+    getSoundVoice, getEars, openRadioPicker, quickTuner,
+    podiumHost, agreed, grid, nearMain, first, firstEye, firstStill,
+    arrivalAsked, boardsWanted, boardsPromise, directLL, deliveryAsked,
+    introAsked, scenarioAsked, marksAsked, markRoads,
+    afterNearPaint, neighborhoodReady, finishLoading, unveil, noWayIn, setDeaf,
+    pose, began, view, jumpEye, jumped, project, getFov, setFov, getScale, setScale,
+    getRests, setRests, getResting, getAhead, setAhead, getAheadOn, setAheadOn, setShot,
+    getWay, setWay, getMeant, getAskedAct, setAskedAct,
+    watchers, isLost, seen, sunRoom, probePixels, resetTaa,
+    getHour, setHour, setSky, ownLight, setMood, realmLook, realm, signs,
+    getSignboards, setPortal, getMapSys, ensureMapSystem, ensureMap,
+    carplay, ensureCarplay, getPillars, startPillars, makesHere, connecting,
+    ensureTelemetry, getTelemetry, getFeedback, released,
+    me, alive, stuntHud, staff, falling, smoke, debris, roadTracks, carWheels,
+    ragdolls, limp, folkSeen, wheelsOff, ragdollMade, cleftWaiters, moving,
+    getLying, clearLying, clearPutting, asked, shocks, cuts, placedLamps,
+    shotFolkSeeds, spoiled, getCleave, getRewind, getRubble, getCombat, getMagic,
+    getGrass, setGrassNeedsRefresh, setLastBlast, setHangOwed, setMoverHanging,
+    setAsleepUnsupported, setHeard, setWaiting, setBodies, setBurning, setRunning,
+    setTicking, setTickSentAt, setOwed, setFlames, spellsReady, getSpellRate,
+    getCatenaryWires, ensureCatenaryWires, getCatenaryEnabled, setCatenaryEnabled,
+    getCatenaryShadowsEnabled, setCatenaryShadowsEnabled,
+    getLastCatenaryActive, getLastCatenaryShadowActive,
+    getTools, getTool, pickTool, getExperimentalTools, setExperimentalTools,
+    experimentalNames, getCombatHitmarkers, setCombatHitmarkers,
+    mover, getMoverWorker,
     bumpMoverAge,
-    setMoverPatience,
-    getShadow,
-    getShadowLossesTotal,
-    getSmootherLosses,
-    stale,
-    getSetDownGen,
-    nextSetDownGen,
-    nextFrame,
-    setDown,
-    getStreetLife,
-    streetMeshOn,
-    setStreetMesh,
-    getStreetMeshCars,
-    getHeroRenderer,
-    getHeroMeshMod,
-    getNeighborhood,
-    decodeKept,
-    askSmoother,
-    prebakeLook,
-    lookFaces,
-    carKinds,
-    onEntryCtrl,
-    gtCoupe,
-    createCarSummon,
-    carModels,
-    carColors,
-    defaultCar,
-    fleetModels,
-    meshFleet,
-    remember,
-    forgetPlace,
-    introAddress,
-    replayIntro,
-    coatOf,
-    paintName,
-    footing,
+    setMoverPatience, getShadow, getShadowLossesTotal, getSmootherLosses, stale,
+    getSetDownGen, nextSetDownGen, nextFrame, setDown,
+    getStreetLife, streetMeshOn, setStreetMesh, getStreetMeshCars,
+    getHeroRenderer, getHeroMeshMod, getNeighborhood, decodeKept,
+    askSmoother, prebakeLook, lookFaces, carKinds, onEntryCtrl,
+    gtCoupe, createCarSummon, carModels, carColors, defaultCar, fleetModels, meshFleet,
+    remember, forgetPlace, introAddress, replayIntro, coatOf, paintName, footing,
   } = deps
 
   const engineObj = (globalThis as unknown as { engine: object }).engine
@@ -650,7 +483,6 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         // Keep mover forget, moverAge bump, world swap, farModel forget, and core.world_forget in one atomic turn
         // so no strike/make/set/answer can land between them and desync mover vs world/core (#255).
         mover.postMessage({ forget: true } satisfies Ask)
-        bumpMoverAge()
         // What the spells and weapons held of the world before (#226, #166) is let go with it.
         const rewind = getRewind()
         const combat = getCombat()
@@ -687,6 +519,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         for (const piece of moving.values()) piece.destroy()
         for (const l of getLying()) l.piece.destroy()
         moving.clear()
+        furniture.clear()
         clearLying()
         clearPutting()
         asked.length = 0
@@ -775,11 +608,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     for (const piece of moving.values()) piece.destroy()
     for (const l of getLying()) l.piece.destroy()
     moving.clear()
+    furniture.bodiless()
     clearLying()
     clearPutting()
     asked.length = 0
     setHeard(0)
-    setWaiting(0)
+    setWaiting(world.pendingDisplayHits?.size ?? 0)
     setBodies(0)
     setBurning(0)
     setRunning(false)
@@ -789,7 +623,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     setFlames(new Float32Array(0))
     const ahead = getAhead()
     if (STREAM) mover.postMessage({ bay: [Math.round(ahead ? ahead[0] : pose.x * M), Math.round(ahead ? ahead[2] : pose.z * M)] } as never)
-    for (const batch of replayEdits(world.done())) mover.postMessage(batch satisfies Ask)
+    for (const batch of replayEdits(world.done(), world.pendingDisplayHits)) mover.postMessage(batch satisfies Ask)
     if (!resetInProgress) {
       if (afoot) me.walk(true)
       void setDown(getSetDownGen())
@@ -1289,6 +1123,30 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       get count() { return getCatenaryWires()?.count ?? 0 },
       stats: () => getCatenaryWires()?.stats() ?? null,
     },
+    /** The street's lamps, stop signs and poles (#1450): how many are known, which have fallen and lie as what body, how bright they arc, and what is drawn. */
+    furniture: {
+      get known() { return [...furniture.things].length },
+      near: (x: number, z: number, within: number) => [...furniture.things].filter((t) => Math.hypot(t.x - x, t.z - z) < within),
+      get fallen() { return [...furniture.fallen.values()].map((f) => ({ id: f.id, what: f.thing.what, how: f.how, unlit: f.piece.unlit === true, at: [f.thing.x, f.thing.y, f.thing.z], lies: [...f.piece.pos], rot: [...f.piece.rot], foot: furniture.foot(f), under: furniture.under(f), within: furniture.within(f) })) },
+      inCar: furniture.inCar,
+      /** How many street lamps shine within `within` cells of a column. */
+      lit: (x: number, z: number, within: number) => furniture.lamps(x, z, within).length / 3,
+      /** The ends of the overhead lines within `within` cells of a point, as they were last drawn. */
+      lines(at: readonly number[], within: number) {
+        const spans = furniture.hung, out: number[][] = []
+        for (let o = 0; o < spans.length; o += 8) for (const e of [o, o + 3]) if (Math.hypot(spans[e] - at[0], spans[e + 1] - at[1], spans[e + 2] - at[2]) < within) out.push(spans.slice(e, e + 3))
+        return out
+      },
+      /** Every line as it was last drawn, eight numbers a span (`slack`). */
+      get hung() { return furniture.hung },
+      get arcing() { return furniture.arcing },
+      get glow() { return furniture.glow },
+      /** Seconds of the world it has been moved on by. */
+      get clock() { return furniture.clock },
+      get drawn() { const view = furnitureView(); return view ? { ...view.stats } : null },
+      /** The sparks and bolts in the last picture that had any. */
+      get sparks() { const view = sparksView(); return view ? { ...view.stats } : null },
+    },
   }))
 
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
@@ -1432,6 +1290,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   })
   if (far) remembering.hold('shared', true)
   if (scenarioAsked) remembering.hold('scenario', true)
+  if (introAsked && !highwayTest(query)) remembering.hold('intro', true)
   if (globalThis.VW_LANDING) remembering.hold('landing', true)
   else remembering.visit()
   watchers.add(() => {
@@ -1448,7 +1307,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     const respray = paint ? { respray: coatOf(paint) } : {}
     if (kind.from === 'summon') {
       return Object.hasOwn(carModels, kind.model) && Object.hasOwn(carColors, kind.color)
-        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, ...respray }
+        ? { model: kind.model as keyof typeof carModels, color: kind.color as keyof typeof carColors, rims: kind.rims, ...respray }
         : null
     }
     if (kind.from === 'street') {
@@ -1481,7 +1340,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
         if (thing) carKinds.set(thing, kind)
-        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, respray: kind.respray })
+        if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, rims: ask.rims, respray: kind.respray })
         return thing
       },
       sit: (on) => {
@@ -1514,8 +1373,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   }
 
   // The settings' Saved game row: forgetting also holds what is remembered for the rest of this page.
-  // "Play the intro" (#707): marks it unseen and plays it now. Until the chase (#712) lands, the intro is its last part,
-  // the K3's delivery to the garage (`?delivery=1`).
+  // "Play the intro" replays Act 0 without losing the saved place or car.
   const savedGame: SavedGameController = {
     forget: () => {
       forgetPlace(save)

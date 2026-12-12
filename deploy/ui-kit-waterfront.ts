@@ -187,6 +187,8 @@ struct Out {
 @fragment fn fs(i: Out) -> @location(0) vec4f {
   let p = i.world;
   let eye = p - cam.position;
+  let cell = (p.xy + p.z * vec2f(.57, .81)) * 21.0;
+  let footprint = fwidth(cell);
   let haze = 1.0 - exp(-eye.z * .0026);
   let horizon = vec3f(.9, .88, .81);
   var c = i.color.rgb;
@@ -203,9 +205,10 @@ struct Out {
       c *= 1.0 - .47 * shade;
       c += vec3f(.7,.61,.32) * cam.headlights * exp(-.06 * eye.x * eye.x - .006 * (eye.z - 7.0) * (eye.z - 7.0));
     }
-    // Film grain in world space stays attached to the materials.
-    let grain = fract(52.982 * fract(dot(floor((p.xy + p.z * vec2f(.57, .81)) * 21.0), vec2f(.067, .00584))));
-    c *= .93 + .14 * grain;
+    // Beyond one cell per pixel, use the mean instead of sampling a
+    // different high-frequency grain value with each camera movement.
+    let grain = fract(52.982 * fract(dot(floor(cell), vec2f(.067, .00584))));
+    c *= mix(.93 + .14 * grain, 1.0, smoothstep(.5, 1.0, max(footprint.x, footprint.y)));
     c = mix(c, horizon, haze * .67);
   }
   return vec4f(c * cam.sun * cam.sun, 1.0);

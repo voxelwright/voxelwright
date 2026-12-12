@@ -160,9 +160,50 @@ fn evalSkyIrradianceSH(normal: vec3f) -> vec3f {
 }
 `
 
-export const SKY_LUT_WGSL = /* wgsl */ `
-${SKY_VIEW_SAMPLE_WGSL}
-${SKY_IRRADIANCE_WGSL}
+export const SHADE_EXTRA_WGSL = /* wgsl */ `
+struct ShadeExtra {
+  // Previous frame view-projection matrix evaluated relative to the CURRENT frame's anchor.
+  prevViewProj: mat4x4f,
+  // x: 1.0 if prevViewProj is valid (0.0 on frame 0), y: resX, z: resY, w: pad
+  info: vec4f,
+  // xy: Halton(2, 3) sub-pixel jitter in render-res pixels ([-0.5, 0.5]), zw: pad
+  jitter: vec4f,
+  // xy: active GTAO texture size (aoW, aoH), z: 1.0 if halfRes else 0.0, w: moon disc/glint visibility (0..1)
+  gtaoInfo: vec4f,
+  // x: skyLutBlend (0..1), y: volCloudsActive (0/1), z: dynShadowActive (0/1), w: clusterActive (0/1)
+  atmoInfo: vec4f,
+  // xyz: physical unclamped unit sun direction, w: skyExposure
+  skySunDir: vec4f,
+  // x: overcast (0..1), y: aerialStrength (0..1), z: camAltKm, w: dayFade (0..1)
+  skyOvercast: vec4f,
+  // xyz: world anchor in cells (floor(eye / SIDE) * SIDE), w: pad
+  anchorInfo: vec4f,
+  // xy: half-res G-Buffer dims (halfW, halfH), z: giGain (0 when off), w: restirOn (1 when active)
+  moonshotInfo: vec4f,
+  // World-fixed pattern lattice phases at the march anchor, wrapped in f64 on the CPU (#407).
+  patWet: vec4f,
+  patWater0: vec4f,
+  patWater1: vec4f,
+  patGlint: vec4f,
+  patPane: vec4f,
+  patPaneS: vec4f,
+  patDeep0: vec4f,
+  patDeep1: vec4f,
+  patDeep2: vec4f,
+  patDeep3: vec4f,
+  patDeep4: vec4f,
+  patPuddle: vec4f,
+  patRipple: vec4f,
+  // Hover highlight target from wand.ts hoverUniform(hit) (all zeros = disabled).
+  hover: vec4u,
+  // x: visibleSkyExposure, y: reflectedSkyExposure, z: skyShExposure, w: aerialExposure (#1042).
+  skyExposures: vec4f,
+  // x: reflected-sky whitening (0 = off), y: Style C Bay water (0 = off), z: Style C foliage clean (0 = off), w: unused (#1051, #1159).
+  skyReflect: vec4f,
+}
+`
+
+export const SKY_AERIAL_WGSL = /* wgsl */ `
 const SKY_AERIAL_SLICES: f32 = 32.0;
 const SKY_AERIAL_MAX_KM: f32 = 32.0;
 
@@ -186,6 +227,47 @@ fn sampleAerialPerspective(uv: vec2f, distKm: f32) -> vec4f {
   return sampleAerialPerspectiveRange(uv, distKm, SKY_AERIAL_MAX_KM);
 }
 
+`
+
+export const SKY_LUT_WGSL = /* wgsl */ `
+${SKY_VIEW_SAMPLE_WGSL}
+${SKY_IRRADIANCE_WGSL}
+${SKY_AERIAL_WGSL}
+`
+
+// The same directional sky fill for marched walls and fitted surfaces.
+export const SURFACE_SKY_SH_WGSL = /* wgsl */ `
+fn surfaceSkySH(n: vec3f) -> vec4f {
+  if (shadeExtra.atmoInfo.x > 0.001 && g.day > 0.02) {
+    let shRaw = evalSkyIrradianceSH(n) * (shadeExtra.skyExposures.z * 0.31830989);
+    let shLum = max(dot(shRaw, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let aboveSh = 0.5 + 0.5 * n.y;
+    let fillRef = mix(vec3f(0.12, 0.118, 0.115) * g.lightFill.a, g.lightFill.rgb, aboveSh);
+    let refLum = max(dot(fillRef, vec3f(0.2126, 0.7152, 0.0722)), 1e-4);
+    let shBalanced = shRaw * clamp(refLum / shLum, 0.35, 2.2);
+    // Keep directional sky-SH shadow tint subtle cool-slate on walls and neutral on horizontal shaded roads (#810).
+    let shToned = mix(vec3f(refLum), shBalanced, 0.20);
+    let upSoft = 1.0 - 0.85 * smoothstep(0.4, 0.85, n.y);
+    let shMix = shadeExtra.atmoInfo.x * g.day * (1.0 - shadeExtra.skyOvercast.x * 0.72) * 0.34 * upSoft;
+    return vec4f(shToned, shMix);
+  }
+  return vec4f(0.0);
+}
+`
+
+// Opaque walls and their fitted detail must use the same aerial exposure,
+// distance and low-sun glare curve before the separate volumetric composite.
+export const SURFACE_AIR_WGSL = /* wgsl */ `
+fn surfaceAir(col: vec3f, airColour: vec3f, rd: vec3f, dist: f32, uv: vec2f) -> vec3f {
+  let hazed = mix(col, airColour, haze(rd, dist));
+  let apBlend = shadeExtra.atmoInfo.x * shadeExtra.skyOvercast.y;
+  if (apBlend <= 0.001) { return hazed; }
+  let ap = sampleAerialPerspective(uv, dist * 0.0001);
+  var apScatter = ap.rgb * shadeExtra.skyExposures.w * shadeExtra.skyOvercast.w;
+  apScatter = apScatter / (vec3f(1.0) + apScatter * (0.45 + 1.35 * g.low));
+  let phys = col * clamp(ap.a, 0.0, 1.0) + apScatter;
+  return mix(hazed, phys, apBlend);
+}
 `
 
 export function dynamicShadowBindings(group: number, startBinding = 0): string {

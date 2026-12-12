@@ -45,6 +45,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   const cards = all('[data-card]')
   const categories = all('[data-category-filter]')
   const views = all('[data-view]')
+  const viewMenu = find('[data-workbench-view]')
   const panels = all('[data-panel]')
   const city = find('.ui-city')
   const throttle = find('[data-throttle]')
@@ -113,6 +114,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
 
   function showView(next) {
     view = next
+    viewMenu.value = next
     for (const button of views) setBoolean(button, 'aria-pressed', button.dataset.view === next)
     for (const panel of panels) panel.hidden = panel.dataset.panel !== next
     filter()
@@ -143,11 +145,12 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   function showMode() {
     const mobile = mobileChoice ?? preview.matches
     body.dataset.preview = mobile ? 'mobile' : 'desktop'
-    // On desktop the view lamps share the category rail's backing.
-    // The fixed phone bar needs its own opaque CSS surface over the cards.
-    const bar = find('.ui-bottom')
-    if (preview.matches) bar?.setAttribute('data-vx-surface', 'hardware')
-    else bar?.removeAttribute('data-vx-surface')
+    // The desktop tool groups sit directly on the mat. On the phone
+    // they share a second faceplate immediately under the header.
+    const toolbar = find('.ui-toolbar')
+    if (preview.matches) toolbar.removeAttribute('data-vx-hw')
+    else toolbar.setAttribute('data-vx-hw', 'none')
+    for (const plate of [find('.ui-header'), ...cards]) plate.toggleAttribute('data-vx-mounted', !preview.matches)
     for (const button of all('[data-mode]')) setBoolean(button, 'aria-pressed', button.dataset.mode === body.dataset.preview)
     for (const lamp of all('[data-mode-lamp]')) {
       const on = lamp.dataset.modeLamp === body.dataset.preview
@@ -161,6 +164,10 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     category = button.dataset.categoryFilter
     for (const peer of categories) setBoolean(peer, 'aria-pressed', peer === button)
     showView('components')
+  })
+  listen(viewMenu, 'change', () => {
+    showView(viewMenu.value)
+    win.scrollTo(0, 0)
   })
   for (const button of views) listen(button, 'click', () => {
     showView(button.dataset.view)

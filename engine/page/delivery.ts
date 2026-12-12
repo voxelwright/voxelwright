@@ -9,6 +9,8 @@
 // - Flat pay + time/condition/responsiveness/style bonuses + upfront/post tips + Stars & Death Stranding Likes
 // - Hangout spots with clusters of NPC delivery guys & parked scooters
 // - Integrated with core fleet: free Valet Delivery Scooter + delivery-specific upgrades for any vehicle + unified save.ts money
+import { FARE, createNorthBeach, type NorthBeach, type NorthBeachWorld } from './north-beach.ts'
+import { FINISH, NICO } from './north-beach-course.ts'
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
 import { offerInteraction } from './hud-enter.ts'
@@ -58,20 +60,15 @@ import type { PhoneNotification, PhoneOS } from './phone.ts'
 import type { Piece, Pieces } from './pieces.ts'
 import type { Sound } from './sound/sound.ts'
 import type { Street } from './street.ts'
-import type { Born, Struck } from './told.ts'
+import { STRUCK_ROAD_LOAD, type Born, type Struck } from './told.ts'
 import { save } from './save.ts'
-import { storefrontId } from './storefront-layout.ts'
+import { hasStoreInterior, storefrontId } from './storefront-layout.ts'
 
 const M = 10 // 10 world cells per metre
 const STORAGE_KEY = 'vw.doorsmash.v1'
 const MAX_ACTIVE_ORDERS = 4
 const MAX_OFFERS = 4
-const FOOD_CATEGORIES = new Set([
-  'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',
-  'supermarket', 'grocery', 'corner_store', 'bodega', 'convenience_store', 'market',
-])
-
-export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.has(category)
+export { hasStoreInterior } from './storefront-layout.ts'
 
 export const rawShopToMeta = (s: RawShop, payload: PlacesPayload): StorePlaceMeta => {
   const st = payload.styles[s.s]
@@ -254,6 +251,7 @@ export interface DeliveryLand {
 
 export interface DeliveryEngineOptions {
   land: DeliveryLand
+  northBeach?: NorthBeachWorld
   townFront?: (x: number, z: number, shop: number) => Pick<StorePlaceMeta, 'x' | 'z' | 'nx' | 'nz' | 'widthM' | 'lot'> | null
   alive: Living
   hud: Hud
@@ -283,6 +281,7 @@ export interface DeliveryEngineOptions {
 }
 
 export interface DeliveryController {
+  readonly northBeach?: NorthBeach | null
   readonly profile: DriverProfile
   readonly rank: string
   readonly onShift: boolean
@@ -908,6 +907,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let offers: DeliveryOrder[] = []
   let activeOrders: DeliveryOrder[] = []
   let routeStops: GpsStop[] = []
+  const withdrawnPickups = new Map<string, GpsStop>()
   let lastReceipt: DeliveryReceipt | null = null
   let orderSeq = 1
   let offerSpawnTimer = 2.0
@@ -1210,10 +1210,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const rebuildStopsForOrder = (order: DeliveryOrder) => {
     // Append pickup/shop stop then dropoff stop at the tail so user's existing stop order stays intact!
+    const door = opts.walkIn?.shopWindows ? opts.walkIn.placementFor(order.store.id) : undefined
     const pickStop: GpsStop = {
       id: `stop:pick:${order.id}`,
-      x: order.store.x,
-      z: order.store.z,
+      x: door?.doorX ?? order.store.x,
+      z: door?.doorZ ?? order.store.z,
       name: `${order.isSupermarket ? 'Shop' : 'Pickup'}: ${order.store.name}`,
       subtitle: order.store.address || (order.isSupermarket ? 'Supermarket Checklist' : 'Restaurant Counter'),
       kind: order.isSupermarket ? 'shop' : 'pickup',
@@ -1230,11 +1231,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       orderId: order.id,
       accent: '#10b981',
     }
-    routeStops.push(pickStop, dropStop)
+    if (opts.walkIn?.isDoorRejected(order.store.id) || opts.walkIn?.isResurveying(order.store.id)) withdrawnPickups.set(order.id, pickStop)
+    else routeStops.push(pickStop)
+    routeStops.push(dropStop)
     syncGpsFromStops()
   }
 
   const removeStopsForOrder = (orderId: string, kind?: 'pickup' | 'dropoff') => {
+    if (kind !== 'dropoff') withdrawnPickups.delete(orderId)
     routeStops = routeStops.filter((s) => {
       if (s.orderId !== orderId) return true
       if (!kind) return false
@@ -1244,11 +1248,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     syncGpsFromStops()
   }
 
-  const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean }): DeliveryOrder => {
+  const generateOffer = (gOpts?: { supermarket?: boolean; obnoxious?: boolean; pizza?: boolean; soup?: boolean },
+    run?: { shop: StorePlaceMeta; greeting: string }): DeliveryOrder => {
     const p = opts.player()
     const wantMarket = gOpts?.supermarket ?? (gOpts?.pizza ? false : rand() < 0.24)
-    const store = pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
-    const dropoff = pickDropoffFrom(store.x, store.z)
+    const store = run?.shop ?? pickStoreNear(p.x, p.z, wantMarket, gOpts?.pizza)
+    const dropoff = run ? { ...FINISH, curbVerified: true } : pickDropoffFrom(store.x, store.z)
     const distToStore = Math.hypot(store.x - p.x, store.z - p.z)
     const distTrip = Math.hypot(dropoff.x - store.x, dropoff.z - store.z)
     const totalDist = Math.round(distToStore + distTrip)
@@ -1319,6 +1324,23 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       stylePoints: 0,
       styleNotes: [],
     }
+    if (run) {
+      // A regular with a standing order. No remote offer, random wait, or
+      // global shift. The normal pickup and receipt paths own the transaction.
+      order.code = '#NB'
+      order.basePay = FARE
+      order.tipMode = 'after'
+      order.upfrontTip = order.delayRemaining = order.delaySeconds = 0
+      order.etaSeconds = 90
+      order.customerName = 'June'
+      order.customerTrait = 'generous'
+      order.restaurantTrait = 'fast'
+      order.followUpText = run.greeting
+      order.followUpSent = true
+      order.chat.push({ id: 'june-' + id, from: 'customer', text: run.greeting, atMs: wallNow })
+      offers.push(order)
+      return order
+    }
     orderClocks.set(id, {
       offerExpiresPlayMs: playMs + 55_000,
       acceptedPlayMs: 0,
@@ -1341,6 +1363,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
 
   const startShift = (sOpts?: { focus?: ShiftFocus }): boolean => {
+    if (northBeach?.active) return false
     const focus = sOpts?.focus ?? shift.focus ?? 'citywide'
     if (shift.active) {
       if (shift.focus !== focus) { shift = { ...shift, focus }; emit() }
@@ -1387,6 +1410,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     opts.phone.dismissNotification?.()
     if (activeOrders.length === 0) {
       routeStops = []
+      withdrawnPickups.clear()
       syncGpsFromStops()
     }
     sfx('tap')
@@ -1436,6 +1460,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     const idx = activeOrders.findIndex((o) => o.id === orderId)
     if (idx < 0) return
     const [ord] = activeOrders.splice(idx, 1)
+    if (northBeach?.orderId === orderId) northBeach.stop(false)
     ord.status = 'cancelled'
     orderClocks.delete(orderId)
     cargo.removeOrder(orderId)
@@ -1535,7 +1560,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
   const collectOrder = (orderId: string): boolean => {
     const order = activeOrders.find((o) => o.id === orderId)
-    if (!order) return false
+    if (!order || order.status === 'in_transit') return false
     if (order.isSupermarket && order.shoppingList.some((i) => !i.collected)) {
       opts.hud.notice('Finish your aisle checklist first!', 2400)
       return false
@@ -1669,6 +1694,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (idx < 0) return null
     const order = activeOrders[idx]
     if (order.status !== 'in_transit') return null
+    const featured = northBeach?.orderId === order.id ? northBeach : null
+    if (featured) {
+      if (!featured.atDoor() || cargo.itemsForOrder(order.id).length !== order.itemSpecs.length) return null
+      order.stylePoints += featured.tip
+    }
     activeOrders.splice(idx, 1)
     removeStopsForOrder(order.id)
     const b = beaconPieces.get(order.id)
@@ -1764,6 +1794,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
 
     order.status = 'delivered'
+    if (featured) {
+      const soup = items.some(i => i.isLiquid && i.integrity < 85)
+      const damaged = items.some(i => !i.isLiquid && i.integrity < 85)
+      featured.finish(anyEaten || order.middleFingerSent ? 'missing' : anyContam || soup ? 'soup' :
+        anyVertical || damaged ? 'pizza' : secEarly < 0 || avgTemp < 70 ? 'late' : 'perfect', receipt)
+    }
     profile.cash = moneyWallet.credit(totalPay)
     profile.stars = Math.round(((profile.stars * profile.ratingCount + starsEarned) / (profile.ratingCount + 1)) * 100) / 100
     profile.ratingCount++
@@ -2045,7 +2081,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       : report.spilledIds.length
       ? ' · Liquid spilled!'
       : ''
-    opts.hud.notice(`💥 ${report.zone.toUpperCase()} impact damaged cargo (-${report.totalDamage}%)${spillNote}`, 3800)
+    if (northBeach?.orderId) northBeach.impact(report.totalDamage, report.spilledIds.length > 0)
+    else opts.hud.notice(`💥 ${report.zone.toUpperCase()} impact damaged cargo (-${report.totalDamage}%)${spillNote}`, 3800)
     // Alert any customer whose food dropped below 55%
     for (const d of report.damagedItems) {
       if (d.integrity >= 55) continue
@@ -2076,15 +2113,27 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   /** A store just walked out of stays shut to the walk-in until the player has stepped clear of its door. */
   let doorLeftPlace: StorePlaceMeta | null = null
 
+  // A separate room on a mixed wall still needs a street-side pickup,
+  // walk-in trigger and return pose at the same point as the GPS stop.
+  const streetDoor = (store: StorePlaceMeta): StorePlaceMeta => {
+    const fit = opts.walkIn?.shopWindows && opts.walkIn.placementFor(store.id)
+    return fit && fit.sharedFront ? { ...store, x: fit.doorX, z: fit.doorZ, nx: fit.nx, nz: fit.nz, widthM: fit.widthM } : store
+  }
+
+  const entranceCueKey = (store: StorePlaceMeta, glyph: string, ground: number) =>
+    `enter:${store.id}:${glyph}:${store.x}:${ground}:${store.z}:${store.nx}:${store.nz}:${store.widthM}`
+
   const doorCandidates = (px: number, pz: number): StorePlaceMeta[] => {
     const out: StorePlaceMeta[] = []
     const seen = new Set<string>()
     for (const o of activeOrders) {
       if (o.status === 'in_transit') continue
-      if (Math.abs(o.store.x - px) > 4 || Math.abs(o.store.z - pz) > 4) continue
-      if (!seen.has(o.store.id)) { seen.add(o.store.id); out.push(o.store) }
+      const store = streetDoor(o.store)
+      if (Math.abs(store.x - px) > 4 || Math.abs(store.z - pz) > 4) continue
+      if (!seen.has(store.id)) { seen.add(store.id); out.push(store) }
     }
-    for (const store of walkInCandidates) {
+    for (const candidate of walkInCandidates) {
+      const store = streetDoor(candidate)
       if (Math.abs(store.x - px) <= 4 && Math.abs(store.z - pz) <= 4 && !seen.has(store.id)) out.push(store)
     }
     return out
@@ -2158,7 +2207,27 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   let scannedX = Infinity, scannedZ = Infinity
   let scannedPlaces: PlacesPayload | null = null
   let walkInCandidates: StorePlaceMeta[] = []
+  // Window-only businesses must never become delivery or entry targets.
+  let frontages: StorePlaceMeta[] = []
   let walkInSyncedOrderId = ''
+
+  const northBeach = opts.northBeach ? createNorthBeach(opts, opts.northBeach, {
+    available: () => !shift.active && !activeOrders.length,
+    pickup(shop, greeting) {
+      const model = vehicleIdOf(opts.alive.riding)
+      if (model && model !== profile.activeVehicle) {
+        profile.activeVehicle = model
+        cargo.configure(model, upgradesFor(model))
+      }
+      const order = generateOffer({ pizza: true, soup: true }, { shop, greeting })
+      if (!acceptOffer(order.id)) { declineOffer(order.id); return null }
+      if (!collectOrder(order.id)) { cancelOrder(order.id); return null }
+      return order
+    },
+    cancel: cancelOrder,
+    deliver: deliverOrder,
+    changed: emit,
+  }) : null
 
   const frame = (dt: number, seconds: number) => {
     if (!opts.engaged()) { clearWorldCue(); return }
@@ -2176,11 +2245,15 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       scannedZ = p.z
       scannedPlaces = payload
       walkInCandidates = []
+      frontages = []
       if (payload?.shops.length) {
         for (const shop of payload.shops) {
-          if (Math.abs(shop.x - p.x) <= 110 && Math.abs(shop.z - p.z) <= 110 && hasStoreInterior(shop.c)) {
-            walkInCandidates.push(rawShopToMeta(shop, payload))
-          }
+          if (Math.abs(shop.x - p.x) > 110 || Math.abs(shop.z - p.z) > 110) continue
+          const walkable = hasStoreInterior(shop.c)
+          if (!walkable && !opts.walkIn?.shopWindows) continue
+          const place = rawShopToMeta(shop, payload)
+          if (walkable) walkInCandidates.push(place)
+          if (opts.walkIn?.shopWindows) frontages.push(place)
         }
       } else if (opts.townFront) {
         walkInCandidates = fallbackStoresNear(p.x, p.z, true).filter(place => place.lot)
@@ -2333,12 +2406,19 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             localRight = (dx * rx + dz * rz) / Math.max(4, rThing.size[2] * 0.5)
             localUp = dy / Math.max(4, rThing.size[1] * 0.5)
           }
-          handleImpactReport(cargo.applyImpact({ localFwd, localRight, localUp, speedCells: s.speed }))
+          // Normal suspension travel reaches the box from below, even
+          // when it was the front corner that touched down first.
+          const road = !!(s.flags & STRUCK_ROAD_LOAD)
+          handleImpactReport(cargo.applyImpact(road
+            ? { localFwd: 0, localRight: 0, localUp: -1, speedCells: s.speed }
+            : { localFwd, localRight, localUp, speedCells: s.speed }))
           changed = true
         }
       }
       lastStruck = struck[struck.length - 1]
     }
+
+    northBeach?.frame(stepDt)
 
     // 5. Manage 3D dropoff beacons & hangout parked mopeds outside
     const activeDropIds = new Set<string>()
@@ -2390,15 +2470,42 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const d = Math.hypot(o.store.x - p.x, o.store.z - p.z)
         if (o.status !== 'in_transit' && d <= priorityM) { priorityOrd = o; priorityM = d }
       }
-      opts.walkIn.frame(dt, p, walkInCandidates, priorityOrd?.store ?? null)
+      opts.walkIn.frame(dt, p, opts.walkIn.shopWindows && payload?.shops.length ? frontages : walkInCandidates, priorityOrd?.store ?? null)
       let pickupMoved = false
-      for (const stop of routeStops) {
+      // A new Studio survey can restore a previously rejected entrance.
+      // Rejoin the order before its own dropoff, respecting other stops.
+      for (const [id, stop] of withdrawnPickups) {
+        const order = activeOrders.find(o => o.id === id)
+        if (!order || order.status === 'in_transit') { withdrawnPickups.delete(id); continue }
+        if (opts.walkIn.isDoorRejected(order.store.id)) continue
+        if (!opts.walkIn.placementFor(order.store.id) && !opts.walkIn.needsSeparateRoom(order.store)) continue
+        const drop = routeStops.findIndex(s => s.orderId === id && s.kind === 'dropoff')
+        routeStops.splice(drop < 0 ? routeStops.length : drop, 0, stop)
+        withdrawnPickups.delete(id)
+        pickupMoved = changed = true
+      }
+      for (let i = routeStops.length - 1; i >= 0; i--) {
+        const stop = routeStops[i]
         if (stop.kind !== 'pickup' && stop.kind !== 'shop') continue
         const order = activeOrders.find(o => o.id === stop.orderId)
-        const door = order && opts.walkIn.placementFor(order.store.id)
-        if (door && (stop.x !== door.doorX || stop.z !== door.doorZ)) {
-          stop.x = door.doorX
-          stop.z = door.doorZ
+        if (!order) continue
+        const store = order.store
+        // A rejected residential pin is different from an as-yet unmeasured
+        // shop. Keep the order card and dropoff, but withdraw this waypoint.
+        if (opts.walkIn.isDoorRejected(store.id)) {
+          withdrawnPickups.set(order.id, stop)
+          routeStops.splice(i, 1)
+          pickupMoved = changed = true
+          continue
+        }
+        const door = opts.walkIn.placementFor(store.id)
+        // During a Studio reload keep the last waypoint until a new fit
+        // arrives or the survey approves a separate room at the original pin.
+        if (!door && (!opts.walkIn.shopWindows || !opts.walkIn.needsSeparateRoom(store))) continue
+        const x = door?.doorX ?? store.x, z = door?.doorZ ?? store.z
+        if (stop.x !== x || stop.z !== z) {
+          stop.x = x
+          stop.z = z
           pickupMoved = true
         }
       }
@@ -2449,15 +2556,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       if (!bestKey) {
         for (const ord of activeOrders) {
           if (ord.status === 'in_transit') continue
-          const d = Math.hypot(ord.store.x - p.x, ord.store.z - p.z)
+          const store = streetDoor(ord.store)
+          const d = Math.hypot(store.x - p.x, store.z - p.z)
           if (d < 12) {
-            nearbyStore = ord.store
-            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(ord.store)) && atDoor(ord.store, p)) {
-              const gy = opts.land.ground_at(Math.round(ord.store.x * M), Math.round(ord.store.z * M))
-              bestKey = `enter:${ord.store.id}:${interactGlyph}`
-              bestText = `${interactGlyph}  Enter ${ord.store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
-              bestAt = [ord.store.x * M, gy + 22, ord.store.z * M]
-              bestAct = () => { enterStore(ord.store) }
+            nearbyStore = store
+            if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
+              const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
+              bestKey = entranceCueKey(store, interactGlyph, gy)
+              bestText = `${interactGlyph}  Enter ${store.name} (${ord.isSupermarket ? 'Shop' : 'Pickup'})`
+              bestAt = [store.x * M, gy + 22, store.z * M]
+              bestAct = () => { enterStore(store) }
             }
             break
           }
@@ -2469,15 +2577,16 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         let bestD = 7.5
         let meta: StorePlaceMeta | null = null
         for (const candidate of walkInCandidates) {
-          const d = Math.hypot(candidate.x - p.x, candidate.z - p.z)
-          if (d < bestD) { bestD = d; meta = candidate }
+          const store = streetDoor(candidate)
+          const d = Math.hypot(store.x - p.x, store.z - p.z)
+          if (d < bestD) { bestD = d; meta = store }
         }
         if (meta) {
           const store = meta
           nearbyStore = store
           if ((!opts.walkIn || opts.walkIn.needsSeparateRoom(store)) && atDoor(store, p)) {
             const gy = opts.land.ground_at(Math.round(store.x * M), Math.round(store.z * M))
-            bestKey = `enter:${store.id}:${interactGlyph}`
+            bestKey = entranceCueKey(store, interactGlyph, gy)
             bestText = `${interactGlyph}  Enter ${store.name}`
             bestAt = [store.x * M, gy + 22, store.z * M]
             bestAct = () => { enterStore(store) }
@@ -2576,6 +2685,30 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     }
     const eyeXM = view.eye[0] / M, eyeZM = view.eye[2] / M
 
+    // Nico waits on the pavement by the breakable line. June stays at
+    // the curb for the handoff instead of disappearing at the stop.
+    if (northBeach?.bySquare && Math.hypot(NICO.x - eyeXM, NICO.z - eyeZM) < 90) {
+      const { x, z } = NICO
+      folkBuf.push({
+        at: [x * M, opts.land.feet_at(Math.round(x * M), Math.round(z * M)), z * M],
+        yaw: Math.atan2(eyeXM - x, z - eyeZM), seed: 14551, time: seconds,
+        sfSpecialist: SF_SPECIALIST_SKINS.courier, name: 'Nico',
+        says: northBeach.history.jump ? 'Show me that jump again!' : 'Straight through the stripes!',
+        move: { move: NAMED.wave, t: seconds * 0.72 }, moveName: 'wave',
+      })
+    }
+    if (northBeach?.atCurb && Math.hypot(FINISH.x - eyeXM, FINISH.z - eyeZM) < 95) {
+      const { x, z, seed } = FINISH
+      folkBuf.push({
+        at: [x * M, opts.land.feet_at(Math.round(x * M), Math.round(z * M)), z * M],
+        yaw: Math.atan2(eyeXM - x, z - eyeZM), seed, time: seconds, sfResident: true,
+        // Her spoken reaction is already on the receipt. Keep the same
+        // single-line plate as on approach throughout the handoff.
+        name: 'June',
+        move: { move: NAMED.wave, t: seconds * 0.7 }, moveName: 'wave',
+      })
+    }
+
     // 1. Clusters of NPC delivery guys at SF Hangout Spots (thermal backpacks + helmets + phones!)
     for (const h of hangouts) {
       if (Math.hypot(h.x - eyeXM, h.z - eyeZM) > 125) continue
@@ -2647,7 +2780,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           move: { move: NAMED.wave, t: seconds * 0.7 },
           moveName: 'wave',
           name: ord.customerName,
-          says: ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
+          says: northBeach?.orderId === ord.id ? undefined : ord.middleFingerSent ? '😡 YOU BETTER NOT!' : ord.ateCustomerFood ? '😡 WHERE IS MY FOOD?!' : 'Over here!',
         })
       }
     }
@@ -2657,6 +2790,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   opts.phone.setStatusChip(`$${profile.cash.toFixed(0)}`)
 
   return {
+    northBeach,
     get profile() { return profile },
     get rank() { return driverRankFor(profile.likes, profile.completed) },
     get onShift() { return shift.active },
@@ -2718,6 +2852,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     lights,
     folk,
     resetProgress() {
+      northBeach?.reset(true)
       moneyWallet.reset(STARTING_MONEY)
       profile = defaultProfile(moneyWallet.balance)
       saveProfile(profile)
@@ -2726,6 +2861,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       offers = []
       activeOrders = []
       routeStops = []
+      withdrawnPickups.clear()
       cargo.items = []
       cargo.configure(profile.activeVehicle, upgradesFor(profile.activeVehicle))
       orderClocks.clear()
@@ -2738,6 +2874,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       emit()
     },
     destroy() {
+      northBeach?.destroy()
       unsubWallet()
       clearWorldCue()
       if (typeof window !== 'undefined') window.removeEventListener('voxelwright:crash', onCrashEvent)

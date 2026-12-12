@@ -1,9 +1,32 @@
 import type { RawShop } from './neighborhood.ts'
+import type { WalkInPlacement } from './walkin-interiors.ts'
 
+export const SHOP_WINDOWS = new URLSearchParams(globalThis.location?.search ?? '').get('shopWindows') === '1'
 export const DOOR_HALF_WIDTH_CELLS = 9
+
+// The ordinary unlit window code (248) is shared across the Bay. Only the
+// polished version on a display gets clear transmission and a cut edge.
+export const DISPLAY_PANE = (248 << 8) | 128 | 11
+
+const FOOD_CATEGORIES = new Set([
+  'pizza', 'burger', 'coffee', 'cafe', 'bakery', 'restaurant', 'deli', 'ice_cream', 'bar',
+  'supermarket', 'grocery', 'corner_store', 'bodega', 'convenience_store', 'market',
+])
+
+export const hasStoreInterior = (category: string): boolean => FOOD_CATEGORIES.has(category)
 
 export function storefrontId(shop: RawShop): string {
   return `shop:${shop.n}:${shop.x.toFixed(1)},${shop.z.toFixed(1)}`
+}
+
+/** Keep the directory identity for streaming. Measure signs and props
+ * from the centre of a relocated opening, even with an offset door. */
+export function fittedStorefront(shop: RawShop, fit?: WalkInPlacement): RawShop {
+  if (!fit?.sharedFront && !fit?.streetFront) return shop
+  const offset = fit.doorLocalX - fit.widthM / 2
+  return { ...shop, x: fit.doorX + fit.nz * offset, z: fit.doorZ - fit.nx * offset,
+    nx: fit.nx, nz: fit.nz, w: fit.widthM,
+    fw: Math.min(shop.fw ?? Infinity, fit.widthM - 0.4) }
 }
 
 export interface Footprint {

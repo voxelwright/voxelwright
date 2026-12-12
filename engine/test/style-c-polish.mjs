@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL } from '../page/march-shade-wgsl.ts'
+import { SHADE_EXTRA_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL } from '../page/march-shade-wgsl.ts'
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 const water = STYLE_C_WATER_NORMAL_WGSL.replace(/\/\/[^\n]*/g, '')
@@ -71,8 +71,8 @@ test('each sparkle octave is gone before it is half its wavelength a pixel (no s
 })
 
 test('every water lattice reads a phase march.ts writes at its own frequency (seamless across anchor hops)', () => {
-  // ShadeExtra's floats: a mat4x4f, then vec4s, in the struct's order (march-shade.ts).
-  const body = shadeSrc.match(/struct ShadeExtra \{([\s\S]*?)\n\}/)[1].replace(/\/\/[^\n]*/g, '')
+  // ShadeExtra's floats: a mat4x4f, then vec4s, in the shared struct's order.
+  const body = SHADE_EXTRA_WGSL.match(/struct ShadeExtra \{([\s\S]*?)\n\}/)[1].replace(/\/\/[^\n]*/g, '')
   const fields = [...body.matchAll(/(\w+): (\w+),/g)]
   let at = 0
   const index = {}

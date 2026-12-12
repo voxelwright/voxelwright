@@ -47,6 +47,17 @@ export const GARAGE_STYLE = /* css */ `
     inset 0 -2px 0 rgb(0 0 0 / 0.6),
     -10px 0 30px rgb(0 0 0 / 0.5);
 }
+#garage-card[data-handoff] {
+  top: auto;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  right: calc(env(safe-area-inset-right, 0px) + 16px);
+  left: auto;
+  inline-size: min(342px, calc(100vw - 32px));
+  block-size: auto;
+  max-block-size: 48dvh;
+  border-radius: 13px;
+  padding: 16px 20px;
+}
 #garage-card *, #garage-card *::before, #garage-card *::after { box-sizing: border-box; }
 #garage-card > * { flex: none; }
 #garage-card[hidden], #garage-badge[hidden], #garage-bay[hidden] { display: none !important; }
@@ -493,7 +504,7 @@ export interface GarageUi {
   /** The goal line (null hides it). */
   goal(g: { title: string; sub: string } | null): void
   /** The card for a step of the work at this garage (null closes it); `delivered` says it is the K3's delivery. */
-  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; paint?: Respray | null; vehicle?: Pick<Making, 'name' | 'modelId'> | null }): void
+  show(phase: Phase, at: { name: string; street: string } | null, through: number, o?: { delivered?: boolean; mack?: boolean; driverNote?: string; paint?: Respray | null; vehicle?: Pick<Making, 'name' | 'modelId'> | null }): void
   /** The tip that garages across the city do this too, with a way to see them on the map. */
   tip(seeMap: () => void): void
   readonly tipShown: boolean
@@ -716,7 +727,10 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
       const shown = phase !== 'idle' && phase !== 'leaving' && !!at
       const entering = shown && card.hidden
       doc.documentElement.classList.toggle('garage-work', shown)
-      card.hidden = badge.hidden = bayEl.hidden = !shown
+      const handoff = !!o.mack && phase !== 'paint'
+      card.toggleAttribute('data-handoff', handoff)
+      card.hidden = !shown
+      badge.hidden = bayEl.hidden = !shown || handoff
       if (entering) {
         wearBuild()
         setCollapsed(false)
@@ -737,8 +751,8 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
         const bay = GARAGES.findIndex(site => site.name === at.name && site.street === at.street)
         badgeTitle.textContent = bay < 0 ? `Bay · ${at.name}` : `Bay ${bay + 1} · ${at.name}`
         const [title, words] = LINES[phase] ?? ['', '']
-        line.textContent = phase === 'arriving' ? (o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
-        note.textContent = words
+        line.textContent = phase === 'arriving' ? (o.mack ? 'Toro delivered' : o.delivered ? 'K3 delivered, and it’s yours to keep. First, a fix and a fresh coat.' : 'Welcome in.') : title
+        note.textContent = o.mack && phase === 'arriving' ? 'Scanner’s quiet. Welcome to San Francisco.' : o.driverNote || words
         const inPaint = phase === 'paint'
         car.hidden = !inPaint || !o.vehicle?.name
         statusBox.hidden = inPaint

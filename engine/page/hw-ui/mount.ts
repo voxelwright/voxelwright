@@ -18,6 +18,7 @@ import { createHwUiRenderer, type HwSceneSource, type HwUiRenderer, type HwUiSta
 export interface HwUiMount {
   /** Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. */
   submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
+  deactivate(): void
   stats(): HwUiStats & { reason: string }
   destroy(): void
 }
@@ -54,7 +55,6 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
   let lost = false
   let failed = false
   let reason = 'starting'
-  void device.lost.then(() => { lost = true; adapter.setActive(false) })
   const query = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-transparency: reduce)') : null
   const forcedQuery = typeof matchMedia === 'function' ? matchMedia('(forced-colors: active)') : null
   let reduced = query?.matches ?? false
@@ -71,18 +71,21 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     if (on) page.setAttribute(HWUI_PAGE_ATTR, '1')
     else page.removeAttribute(HWUI_PAGE_ATTR)
   }
-  void device.lost.then(() => { overlay?.remove(); markPage(false) })
+  function deactivate() {
+    overlay?.remove()
+    adapter.setActive(false)
+    markPage(false)
+  }
+  void device.lost.then(() => { lost = true; deactivate() })
   let themeKey = ''
   let themeAt = -Infinity
   const started = performance.now()
 
   const fail = (error: unknown) => {
     if (failed || lost) return
-    overlay?.remove()
     failed = true
     reason = 'failed'
-    adapter.setActive(false)
-    markPage(false)
+    deactivate()
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
   // A modal lives above the game's other DOM layers. Use the same HDR texture
@@ -97,11 +100,13 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
     return report ?? settings ?? wheel
   }
-  function modalTarget(modal: Element | null | undefined, width: number, height: number) {
+  const acquireOverlay = () => context!.getCurrentTexture().createView()
+  let storageOverlay: boolean | undefined
+  function overlayTarget(modal: Element | null | undefined, width: number, height: number, storage: boolean) {
     const doc = canvas.ownerDocument
     const report = modal?.matches('[data-panel="feedback"]')
-    const parent = report ? modal : modal?.parentElement
-    if (!modal || !parent) { overlay?.remove(); return null }
+    const parent = modal ? (report ? modal : modal.parentElement) : storage ? canvas.parentElement : null
+    if (!parent) { overlay?.remove(); return null }
     if (!overlay) {
       overlay = doc.createElement('canvas')
       overlay.setAttribute('aria-hidden', 'true')
@@ -109,19 +114,24 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       overlay.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none'
       context = overlay.getContext('webgpu')
       if (!context) throw new Error('No modal WebGPU canvas')
-      context.configure({ device, format, alphaMode: 'premultiplied' })
+    }
+    if (storageOverlay !== storage) {
+      storageOverlay = storage
+      const usage = GPUTextureUsage.RENDER_ATTACHMENT | (storage ? GPUTextureUsage.STORAGE_BINDING : 0)
+      context!.configure({ device, format: storage ? renderer.storageFormat : format, usage, alphaMode: 'premultiplied' })
     }
     if (overlay.parentElement !== parent) {
-      overlay.style.zIndex = modal.id === 'realm-sky' ? '2' : '0'
-      parent.insertBefore(overlay, report ? parent.firstChild : modal)
+      overlay.style.zIndex = modal?.id === 'realm-sky' ? '2' : '0'
+      parent.insertBefore(overlay, report ? parent.firstChild : modal ?? canvas.nextSibling)
     }
     if (overlay.width !== width) overlay.width = width
     if (overlay.height !== height) overlay.height = height
-    return context!.getCurrentTexture().createView()
+    return acquireOverlay
   }
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }
   return {
+    deactivate,
     submit(scene, target, targetSize, exposure) {
       if (failed || lost) return
       const decision = hwGpuDecision({ switchedOn: true, webgpu: !lost && !failed, reducedTransparency: reduced || page?.getAttribute?.('data-vx-solid') === '1', forcedColors: forced, lowGpu: options.lowGpu?.() })
@@ -145,9 +155,16 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
           if (key !== themeKey) { themeKey = key; renderer.setTheme(build) }
         }
         renderer.setPrimitives(list)
-        const layer = modalTarget(modal, targetSize[0], targetSize[1])
+        // A full-screen HUD can share the transparent overlay. Embedded
+        // canvases keep their original position and render target.
+        const win = canvas.ownerDocument.defaultView
+        const rect = !modal && win && canvas.parentElement === canvas.ownerDocument.body && canvas.getBoundingClientRect()
+        const hud = rect && rect.x === 0 && rect.y === 0 && rect.width === win.innerWidth && rect.height === win.innerHeight &&
+          list.every(p => p.kind === 'panel')
+        const storage = (!!modal || !!hud) && renderer.canRetain()
+        const layer = overlayTarget(modal, targetSize[0], targetSize[1], storage)
         const drew = renderer.encode(encoder, scene, layer ?? target, targetSize, {
-          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer,
+          time: (now - started) / 1000, exposure, scale: adapter.scale(), clear: !!layer, storage: !!layer && storage,
         })
         if (drew) device.queue.submit([encoder.finish()])
         else overlay?.remove()

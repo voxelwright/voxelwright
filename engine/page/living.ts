@@ -1071,7 +1071,7 @@ export function living(o: {
   const selfSkinClipsScratch = new Map<number, SkinClip>()
   const preTickSkinsScratch = new Map<number, { kinds: Uint16Array; surface?: Uint32Array }>()
   const air: Air = { up: false, fall: 0 }
-  let gear = 1, rpm = 0.16, shiftCool = 0, shiftCut = 0, loadSmooth = 0.1, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, boostAcc = 0, wasBoosting = false, wasLaunching = false
+  let gear = 1, rpm = 0.16, shiftCool = 0, shiftCut = 0, loadSmooth = 0.1, popCool = 0, handbrakeCool = 0, wasThrottle = 0, wasDrifting = false, wasHandbraking = false, hornOn = false, sirenAudioOn = false, smokeAcc = 0, wasBoosting = false, wasLaunching = false
   const policeHornSiren = createPoliceHornSirenState()
   let lightMode: 'auto' | 'off' | 'low' | 'high' = 'auto'
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
@@ -1116,7 +1116,7 @@ export function living(o: {
     clearTimeout(camToastTimer)
     dhCam.hidden = true
     prevAt = null; velSm = [0, 0, 0]; prevFwd = 0; air.up = false; air.fall = 0
-    gear = 1; rpm = 0.16; shiftCool = 0; shiftCut = 0; loadSmooth = 0.1; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; boostAcc = 0; wasBoosting = false; wasLaunching = false
+    gear = 1; rpm = 0.16; shiftCool = 0; shiftCut = 0; loadSmooth = 0.1; popCool = 0; handbrakeCool = 0; wasThrottle = 0; wasDrifting = false; wasHandbraking = false; smokeAcc = 0; wasBoosting = false; wasLaunching = false
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
@@ -4436,8 +4436,11 @@ export function living(o: {
         const halfL = (fAxis < 2 ? ex1 - ex0 : ez1 - ez0) * 0.5
         const halfW = (fAxis < 2 ? ez1 - ez0 : ex1 - ex0) * 0.5
         const dualPipes = top >= 460 || /coupe|^car$/i.test(riding.name)
-        const pipeY = ey0 + 2.35
-        const pipeOffsets = dualPipes ? [halfW * 0.58, -halfW * 0.58] : [halfW * 0.62]
+        // The Toro has four adjacent centre pipes under its number plate.
+        // Draw one jet for each pair. Other cars keep their outboard tips.
+        const centrePipes = riding.modelId === 'furia'
+        const pipeY = ey0 + (centrePipes ? 1.9 : 2.35)
+        const pipeOffsets = centrePipes ? [-1.35, 1.35] : dualPipes ? [halfW * 0.58, -halfW * 0.58] : [halfW * 0.62]
         const rearTips: [number, number, number][] = []
         if (isCombustion) {
           for (const sideOff of pipeOffsets) {
@@ -4449,23 +4452,12 @@ export function living(o: {
           if (!isCombustion || worldRate <= 0) return
           for (const tip of rearTips) o.fx?.exhaust(tip, exhaustDir, pop, boost)
         }
-        if (boosting && !wasBoosting) {
-          o.audio?.event('pop', 0.85, pt)
-          fireExhaust(false, true)
-        }
+        if (boosting && !wasBoosting) o.audio?.event('pop', 0.85, pt)
         if (launching && !wasLaunching) {
           o.audio?.event('pop', 0.72, pt)
           fireExhaust(true, false)
         }
-        if (boosting) {
-          boostAcc += worldDt * 30
-          if (boostAcc >= 1) {
-            boostAcc -= Math.floor(boostAcc)
-            fireExhaust(false, true)
-          }
-        } else {
-          boostAcc = 0
-        }
+        if (boosting && worldDt > 0) fireExhaust(false, true)
         wasBoosting = boosting
         wasLaunching = launching
         if (!isCombustion) {

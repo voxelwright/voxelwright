@@ -74,11 +74,20 @@ export function weaponPose(
   aimDir: Vec3,
   aimTarget: Vec3,
   heldFor: number,
+  raised = true,
 ): { model: WeaponMesh; move: Doing; strafe: boolean } | null {
   const tool = action.tool
   if (!tool) return null
   const model = WEAPON_MESHES[tool]
   const t = Math.max(0.001, heldFor)
+  if (!raised && tool !== 'saber' && tool !== 'tennis' && tool !== 'grapple') {
+    // Carry follows the walking body. No world-space aim target drives the arms or the hand frame.
+    const longarm = tool === 'ak47' || tool === 'rifle' || tool === 'awp' || tool === 'rocket' || tool === 'laser'
+    const arms = longarm
+      ? { liftR: 0.45, bendR: 0.93, outR: 0.13, liftL: 0.58, bendL: 0.85, outL: -0.22, twist: -0.24 }
+      : { liftR: 0.08, bendR: 0.18, outR: 0.12 }
+    return { model, strafe: false, move: { t, move: { hold: true, keys: [{ t: 0, ...arms, crouch: action.crouching ? 0.38 : 0 }] } } }
+  }
   const { fwd, right, up } = aimBasis(aimDir)
   // Approximate right-shoulder world origin (cells) for constructing local swing arcs in front of the torso.
   const shoulder: V3 = [

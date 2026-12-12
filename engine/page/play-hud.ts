@@ -847,11 +847,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
   #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
   #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  /* Clear the centre during a sustained fall. Keep the thumb controls available. */
   html.freefall #aim { visibility: hidden; }
-  /* Leave the skydiver's outstretched arms clear in portrait. */
-  @media (orientation: portrait) {
-    html.freefall #realm[data-hud] .act :is(.shoot, .use, .reload, .aim) { visibility: hidden; pointer-events: none; }
-  }
   #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
   /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. */
   #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 152px; --y: 108px; flex-direction: column; gap: 2px; }
@@ -1271,12 +1268,12 @@ html .hud-lens { display: none; }
   @media (orientation: portrait) and (min-width: 375px) {
     html[data-hud].driving {
       --m-left: calc(env(safe-area-inset-left, 0px) + 8px);
-      --m-map-w: clamp(90px, calc(100vw - 292px), 124px);
+      --m-map-w: clamp(90px, calc(100vw / var(--hud-scale, 1) - 292px), 124px);
       --m-map-h: calc(var(--m-map-w) / 2);
     }
     html[data-hud].driving [data-panel="drive-hud"] {
       left: calc(var(--m-left) + var(--m-map-w) + 5px);
-      --dh-size: clamp(76px, calc(100vw - 314px), 86px);
+      --dh-size: clamp(76px, calc(100vw / var(--hud-scale, 1) - 314px), 86px);
     }
     html[data-hud].driving [data-panel="living"] .drive-util { top: calc(var(--m-top) + 46px); gap: 0; }
     html[data-hud].driving [data-panel="living"] .drive-util [data-act="leave"] { position: relative; top: auto; right: auto; }
@@ -1286,7 +1283,7 @@ html .hud-lens { display: none; }
     }
   }
   @media (orientation: landscape) {
-    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw, 284px); }
+    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw / var(--hud-scale, 1), 284px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
     html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
@@ -1825,48 +1822,25 @@ export function playHud(o: {
     scopeEl.dataset.panel = 'awp-scope'
     scopeEl.setAttribute('aria-hidden', 'true')
     scopeEl.hidden = true
-    scopeEl.innerHTML =
-      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid slice">' +
-        '<line x1="0" y1="500" x2="1000" y2="500" stroke="#080b0e" stroke-width="1.6"/>' +
-        '<line x1="500" y1="0" x2="500" y2="1000" stroke="#080b0e" stroke-width="1.6"/>' +
-        '<line x1="420" y1="494" x2="420" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="460" y1="495" x2="460" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="540" y1="495" x2="540" y2="505" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="580" y1="494" x2="580" y2="506" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="494" y1="420" x2="506" y2="420" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="495" y1="460" x2="505" y2="460" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="495" y1="540" x2="505" y2="540" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<line x1="494" y1="580" x2="506" y2="580" stroke="#080b0e" stroke-width="1.4"/>' +
-        '<circle cx="500" cy="500" r="2.2" fill="#e83b32"/>' +
-        '<circle cx="500" cy="500" r="265" fill="none" stroke="rgba(16,22,28,0.85)" stroke-width="3"/>' +
-      '</svg>' +
-      '<span class="scope-zoom">2.2×</span>'
+    // A clear center and tapered outer posts. Mirror the same fine graduations on both sides.
+    const ticks = Array.from({ length: 9 }, (_, i) => {
+      const x = 56 + i * 30, h = i % 4 === 0 ? 10 : 5
+      return `M${x} -${h}v${2 * h} M-${x} -${h}v${2 * h}`
+    }).join(' ')
+    scopeEl.innerHTML = `
+      <svg viewBox="-500 -500 1000 1000" fill="currentColor">
+        <path d="M-500 -5H-340L-322 0L-340 5H-500Z M500 -5H340L322 0L340 5H500Z
+                 M-4 -500V-315L0 -298L4 -315V-500Z M-4 500V315L0 298L4 315V500Z"/>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M-340 0H-56 M56 0H340 M0 -315V-52 M0 52V315 M-12 -52H12 M-12 52H12 ${ticks}"/>
+          <path stroke-width="1.1" stroke-opacity=".7" d="M-480 140H480 M-362 140Q-173 140 -70 418 M362 140Q173 140 70 418 M-179 224H179"/>
+        </g>
+        <circle r="3.1" stroke="#f5ebd6" stroke-opacity=".6" stroke-width=".8"/>
+      </svg>
+      <span class="scope-zoom">2.2×</span>`
     document.body.append(scopeEl)
   }
   const scopeZoomLbl = scopeEl.querySelector<HTMLElement>('.scope-zoom')!
-
-  let opticEl = document.querySelector<HTMLElement>('[data-panel="optic-scope"]')
-  if (!opticEl) {
-    opticEl = document.createElement('div')
-    opticEl.dataset.panel = 'optic-scope'
-    opticEl.setAttribute('aria-hidden', 'true')
-    opticEl.hidden = true
-    opticEl.innerHTML =
-      '<svg viewBox="0 0 1000 1000" preserveAspectRatio="xMidYMid meet">' +
-        '<rect x="468" y="256" width="64" height="34" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
-        '<rect x="700" y="468" width="32" height="64" rx="6" fill="#171b22" stroke="#2f3744" stroke-width="3"/>' +
-        '<path d="M396 710 L424 1000 L576 1000 L604 710 Z" fill="rgba(16, 20, 26, 0.88)" stroke="rgba(44, 52, 64, 0.9)" stroke-width="3"/>' +
-        '<circle cx="500" cy="500" r="206" fill="none" stroke="rgba(14, 17, 22, 0.94)" stroke-width="36"/>' +
-        '<circle cx="500" cy="500" r="224" fill="none" stroke="rgba(78, 90, 108, 0.68)" stroke-width="3"/>' +
-        '<circle cx="500" cy="500" r="188" fill="rgba(110, 240, 224, 0.04)" stroke="rgba(48, 56, 68, 0.95)" stroke-width="4"/>' +
-        '<line x1="390" y1="500" x2="480" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="520" y1="500" x2="610" y2="500" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="500" y1="390" x2="500" y2="480" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<line x1="500" y1="520" x2="500" y2="610" stroke="rgba(22, 28, 34, 0.78)" stroke-width="2"/>' +
-        '<circle cx="500" cy="500" r="4.5" fill="rgba(255, 69, 58, 0.95)" stroke="rgba(10, 14, 18, 0.85)" stroke-width="1.4"/>' +
-      '</svg>'
-    document.body.append(opticEl)
-  }
 
   let hitmarkerEl = document.querySelector<HTMLElement>('[data-panel="hitmarker"]')
   if (!hitmarkerEl) {
@@ -1910,7 +1884,6 @@ export function playHud(o: {
     currentZoomStage = zoomStage
     const scoped = active && hasScope && zoomStage > 0
     const ads = Boolean(active && (scoped || t?.ads || (t?.zoomFactor ?? 1) > 1.01))
-    const adsOptic = active && ads && !scoped
     const hasMag = Boolean(active && t && t.magSize !== null && t.magSize !== undefined)
     const reloading = Boolean(active && t?.reloading)
     const rawProgress = t?.reloadProgress ?? 0
@@ -1919,10 +1892,9 @@ export function playHud(o: {
     currentReloadProgress = reloadProgress
     const armed = isReticleArmed(active)
     html.classList.toggle('shooter-hud', active)
-    html.classList.toggle('shooter-aim', active)
+    html.classList.toggle('shooter-aim', active && Boolean(t?.raised) && !scoped)
     html.classList.toggle('aim-reloading', reloading)
     html.classList.toggle('scoped', scoped)
-    html.classList.toggle('ads-optic', adsOptic)
     html.classList.toggle('unarmed', !armed)
 
     const useBtn = root.querySelector<HTMLElement>('.act .use')
@@ -1956,7 +1928,6 @@ export function playHud(o: {
       reloadArcEl.setAttribute('stroke-dasharray', `${dash.toFixed(3)} ${RELOAD_RING_CIRCUMFERENCE.toFixed(3)}`)
     }
     scopeEl!.hidden = !scoped
-    opticEl!.hidden = !adsOptic
     if (scoped) {
       const zf = t?.zoomFactor ?? scopeZoomFactor(zoomStage)
       scopeZoomLbl.textContent = `${zf.toFixed(1)}×`
@@ -3046,12 +3017,12 @@ export function playHud(o: {
     // back, on a phone on its side) the middle of the picture is the body, and the body is the mark then. (The dot as
     // drawn, index.html #aim: 5 px and its 1 px ring. Standing on a phone on its side the head is 4 px under it.)
     // It comes back only once clear for 300 ms: walking, the head bobs across it (10 times a second, measured).
-    // Each arm extends 8 px beyond its gap, plus its one-pixel outline.
-    // In free fall they can reach well outside the centre element's box.
-    const aimHalf = shooterTelemetry?.active ? currentGapPx + 9 : 3.5
+    // Shoulder aim keeps the body on screen. A head inside the crosshair
+    // must never hide it, even during the carry dot's 300 ms cooldown.
+    const aimHalf = 3.5
     const dot: Box = { left: vw / 2 - aimHalf, top: vh / 2 - aimHalf, right: vw / 2 + aimHalf, bottom: vh / 2 + aimHalf }
     if (all.some((p) => meets(dot, p))) aimMetAt = now
-    html.classList.toggle('aim-body', now - aimMetAt < 300)
+    html.classList.toggle('aim-body', !shooterTelemetry?.raised && now - aimMetAt < 300)
     // The tool's name and crisp icon on its keys (and on the mobile Use button).
     const t = current()
     if (t >= 0 && recent[0] !== t) { const k = recent.indexOf(t); if (k >= 0) recent.splice(k, 1); recent.unshift(t); recent.length = Math.min(recent.length, 16) }
@@ -3098,7 +3069,7 @@ export function playHud(o: {
     // On mobile the Fly button is already visible in the thumb cluster: no redundant floating banner over the character.
     // On desktop show a brief, subtle [B] Fly cue for 12s of on-foot time on first arrival.
     if (!inInterior && !o.vehicle?.() && o.me.on && !o.me.aloft) afootMs += Math.min(gap, 100)
-    const cueFly = !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
+    const cueFly = !shooterTelemetry?.raised && !shooterTelemetry?.ads && !inInterior && !touch && !o.vehicle?.() && o.me.on && !o.me.aloft && !did.flew && afootMs < 12_000
     const cueLand = !inInterior && !touch && !o.me.on && did.landed < 2 && now - flyingSince < 5000
     // (By touch the Chute key's picture, not its name: "[Chute] Parachute" said the same thing twice, #255.)
     // (Each cue names the key of the device used last: a pad's own button, not a key it does not have. #382)
@@ -3245,7 +3216,7 @@ export function playHud(o: {
     html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
-    html.classList.toggle('freefall', off)
+    html.classList.toggle('freefall', falling)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
     const stopText = pad ? `TIME STOPPED · ${actions.glyph('rewind', 'pad')} to resume` : touch ? 'TIME STOPPED · Tap to resume' : `TIME STOPPED · ${actions.glyph('rewind', 'keyboard')} to resume`
@@ -3278,9 +3249,9 @@ export function playHud(o: {
           ? 'none'
           : currentZoomStage > 0
             ? 'scope'
-            : shooterTelemetry?.active || currentHudMode === 'build'
+            : shooterTelemetry?.raised || currentHudMode === 'build'
               ? 'cross'
-              : isReticleArmed(false)
+              : isReticleArmed()
                 ? 'dot'
                 : 'none'
       return {

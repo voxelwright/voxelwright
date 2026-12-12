@@ -113,7 +113,8 @@ function show() {
   }
   const offer = current()
   const touch = matchMedia('(pointer: coarse)').matches
-  const pad = document.documentElement.dataset.input === 'pad'
+  const input = document.documentElement.dataset.input
+  const pad = input === 'pad'
   const verb = offer ? offer.verb[0].toUpperCase() + offer.verb.slice(1) : ''
   const hand = offer === interaction
   const words = offer && hand ? offer.name : offer ? `${verb} the ${offer.name}` : ''
@@ -141,7 +142,8 @@ function show() {
     key.setAttribute('aria-label', words)
     key.hidden = false
   } else if (key) key.hidden = true
-  if (offer && !hand && (!touch || pad) && !hasEntered()) {
+  const showHint = hand ? input !== 'touch' && (!touch || !!input) : (!touch || pad) && !hasEntered()
+  if (offer && showHint) {
     if (!hint) {
       hint = document.createElement('p')
       hint.className = 'vw-enter-hint'
@@ -150,7 +152,8 @@ function show() {
     }
     const home = document.getElementById('over') ?? document.body
     if (hint.parentElement !== home) home.append(hint)
-    hint.firstElementChild!.textContent = pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')
+    hint.firstElementChild!.textContent = hand ? actions.glyph('interact', pad ? 'pad' : 'keyboard')
+      : pad ? '△ / Y' : actions.glyph('vehicle', 'keyboard')
     hint.lastElementChild!.textContent = words
     hint.hidden = false
   } else if (hint) hint.hidden = true

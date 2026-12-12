@@ -20,18 +20,59 @@ let n = 0
 const ok = (name, fn) => { fn(); n++; console.log(`ok ${n} ${name}`) }
 const frames = (hz, seconds, t = 0) => { for (let i = 0; i < hz * seconds; i++) pacing.due((t += 1000 / hz)); return t }
 
+ok('street queries and walk-in edits follow live upgrades and rollbacks', () => {
+  const old = { memory: {} }
+  const current = { memory: {}, bay_street_faces_local: (x,z) => x+z, bay_street_revision: () => 3n,
+    world_stops: (x, y, z) => x + 10 * y + 100 * z,
+    bay_street_face_count: () => 5, world_display_cut_tag: () => 17, surface4_at: (x, z) => 4 * x + z, world_edit_walk_in: after => after, world_trim_edited: (...box) => box[5] }
+  for (const first of [old, current]) {
+    const { core, swapInner } = createCoreHandle(first)
+    swapInner(old)
+    for (const key of Object.keys(current).filter(k => k !== 'memory')) assert.equal(core[key], undefined)
+    swapInner(current)
+    assert.equal(core.bay_street_revision(), 3n)
+    assert.equal(core.bay_street_faces_local(4,6), 10)
+    assert.equal(core.bay_street_face_count(), 5)
+    assert.equal(core.world_stops(1, 2, 3), 321)
+    assert.equal(core.world_display_cut_tag(), 17)
+    assert.equal(core.surface4_at(5, 3), 23)
+    assert.equal(core.world_edit_walk_in(17), 17)
+    swapInner({ ...current, world_edit_walk_in: () => -1 })
+    assert.equal(core.world_edit_walk_in.length, 0, 'do not disguise an unordered shell writer')
+    swapInner(current)
+    assert.equal(core.world_edit_walk_in.length, 1)
+    assert.equal(core.world_trim_edited(1, 2, 3, 4, 5, 6), 6)
+    const mem = core.memory
+    swapInner({ ...current, memory: {}, bay_street_face_count: () => 7 })
+    assert.notEqual(core.memory, mem)
+    assert.equal(core.bay_street_revision(), 3n)
+    assert.equal(core.bay_street_face_count(), 7)
+  }
+})
+
 ok('live core rollback disables road queries and the next upgrade restores them', () => {
   const old = { ground_at: () => 10 }
-  const current = { ...old, bay_road_epoch: () => 7, bay_road_field: () => 32, world_road_top: () => 9.8 }
+  const current = { ...old, bay_road_epoch: () => 7, bay_road_field: () => 32, world_road_top: () => 9.8,
+    bay_road_field_words: () => 12, bay_sidewalks: () => 64, bay_sidewalk_words: () => 80, bay_road_finish: () => 3, bay_marks_room: bytes => bytes + 8,
+    world_road_step: (x, z, y, rain) => [x, z, y, rain] }
   for (const first of [current, old]) {
     const { core, swapInner } = createCoreHandle(first)
     swapInner(old)
     assert.equal(core.bay_road_epoch?.(), undefined)
     assert.equal(core.bay_road_field?.(1, 2), undefined)
+    for (const key of ['bay_road_field_words', 'bay_sidewalks', 'bay_sidewalk_words', 'bay_road_finish', 'bay_marks_room', 'world_road_step']) {
+      assert.equal(core[key], undefined, key)
+    }
     assert.equal(core.world_road_top?.(1, 2, 10) ?? 10, 10)
     swapInner(current)
     assert.equal(core.bay_road_epoch(), 7)
     assert.equal(core.bay_road_field(1, 2), 32)
+    assert.equal(core.bay_road_field_words(), 12)
+    assert.equal(core.bay_sidewalks(1, 2), 64)
+    assert.equal(core.bay_sidewalk_words(), 80)
+    assert.equal(core.bay_road_finish(), 3)
+    assert.equal(core.bay_marks_room(40), 48)
+    assert.deepEqual(core.world_road_step(2, 4, 6, 8), [2, 4, 6, 8])
     assert.equal(core.world_road_top(1, 2, 10), 9.8)
   }
 })

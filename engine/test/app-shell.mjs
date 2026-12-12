@@ -967,6 +967,7 @@ await check('scope.track() on an aborted scope immediately destroys the late GPU
 
 await check('main.ts wires default-on app shell, cold Studio skip, real SF release, and serve.mjs routes /studio/*', () => {
   const main = readFileSync(new URL('../page/main.ts', import.meta.url), 'utf8')
+  const launch = readFileSync(new URL('../page/app-shell-boot.ts', import.meta.url), 'utf8')
   const serve = readFileSync(new URL('../serve.mjs', import.meta.url), 'utf8')
   const gate = main.indexOf('createKeyGate(window)'), controls = main.indexOf('= input(canvas')
   assert.ok(gate > 0 && controls > gate, 'the gate is the first keydown listener')
@@ -975,11 +976,17 @@ await check('main.ts wires default-on app shell, cold Studio skip, real SF relea
   assert.match(main, /world\.releaseForStudio\(\)/)
   assert.match(main, /farModel\.releaseHeld\(\)/)
   assert.match(main, /world\.resumeFromStudio\(\)/)
-  assert.match(main, /studioMod\.createStudioModes\(/)
-  assert.match(main, /studioMod\.createTransitionVisuals\(/)
-  assert.match(main, /slow: shellMod\.appShellSlow\(location\.search\),/)
+  assert.match(main, /import\('\.\/app-shell-boot\.ts'\)/)
+  assert.match(main, /installUnifiedShell\(null\)/)
+  assert.match(main, /installUnifiedShell\(runtime\)/)
+  assert.match(launch, /studioMod\.createStudioModes\(/)
+  assert.match(launch, /studioMod\.createTransitionVisuals\(/)
+  assert.match(launch, /slow: shellMod\.appShellSlow\(location\.search\),/)
   assert.match(serve, /isStudioSpaRoute/)
   assert.match(serve, /\/studio\/bootstrap/)
+  const assets = serve.slice(serve.indexOf('async function studioAsset('), serve.indexOf('async function file('))
+  const invalid = assets.indexOf('return send(res, 404')
+  assert.ok(invalid >= 0 && assets.indexOf('studioUi') > invalid, 'reject invalid assets before starting a shared Studio build')
 })
 
 if (failures.length) {

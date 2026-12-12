@@ -152,7 +152,7 @@ export function judgeCity(m) {
 export function farShader(styleC) {
   const far = new URL('../page/far.ts', import.meta.url).href
   const r = spawnSync(process.execPath, ['--no-warnings', '--input-type=module', '-e',
-    `globalThis.location = { search: ${JSON.stringify(styleC ? '?style=c' : '')} }; process.stdout.write((await import(${JSON.stringify(far)})).FAR_WGSL)`], { encoding: 'utf8', maxBuffer: 1 << 24 })
+    `globalThis.location = { search: ${JSON.stringify(styleC ? '?style=c' : '?style=default')} }; process.stdout.write((await import(${JSON.stringify(far)})).FAR_WGSL)`], { encoding: 'utf8', maxBuffer: 1 << 24 })
   if (r.status !== 0) throw new Error(`building the far shader failed: ${r.stderr}`)
   return r.stdout
 }

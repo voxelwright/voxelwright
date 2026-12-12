@@ -5,9 +5,11 @@
 // Metal, eliminates 2x2 fragment helper-quad waste on silhouette edges, skips empty sky/air at 1/16th pixel cost,
 // and keeps Metal shader compilation well under 1 s across every mode permutation.
 import type { World } from './world.ts'
+import { DISPLAY_PANE } from './storefront-layout.ts'
 import { STYLE_C, nightGlowAtWgsl, styleCWallWgsl, warmWindowWgsl } from './style.ts'
 import { CUBE_FACE_DIR_WGSL, ENV_PROBE_SIZE } from './env-probe.ts'
 import { ROAD_SURFACE } from './road-surface.ts'
+import { WALL_PACK_WGSL, WALL_SURFACE } from './wall-surface.ts'
 import { ASPHALT_WET_WGSL } from './asphalt-look.ts'
 import { SKY_LUT_WGSL, STYLE_C_WATER_NORMAL_WGSL, STYLE_C_WATER_REFL, skyLutBindings, wgslF32 } from './march-shade-wgsl.ts'
 
@@ -45,9 +47,10 @@ fn unpackFace(idx: u32) -> vec3f {
   }
 }
 // Shared by shading, the normal prepass and wet reflections. Panes retain
-// exclusive use of the third floating-point channel when present.
+// exclusive use of the third floating-point channel when present. A smooth
+// wall (bit 29, wall-surface.ts) uses it too and is never a road.
 fn refinedRoad(packed: u32, metaValue: f32) -> bool {
-  return (packed & 0x010f000fu) == 6u && metaValue > 0.0;
+  return metaValue > 0.0 && ((packed & 0x210f000fu) == 6u || (packed & 0x210fff1fu) == 0x0607u);
 }
 // The primary surface is continuous but secondary rays traverse full cells.
 // Start above the containing block (including a partially filled cap). A
@@ -63,7 +66,8 @@ fn roadSunPoint(p: vec3f, packed: u32, metaValue: f32, n: vec3f, top: f32, unit:
   let lift = clamp(top - p.y + 0.025 * unit, 0.8 * unit, 1.025 * unit);
   return p + vec3f(0.0, select(0.0, lift - 0.6 * n.y, refinedRoad(packed, metaValue)), 0.0);
 }
-fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+${WALL_PACK_WGSL}fn surfaceNormal(packed: u32, metaValue: f32) -> vec3f {
+  if (refinedWall(packed, metaValue)) { return wallNormal(metaValue); }
   if (refinedRoad(packed, metaValue)) {
     let code = u32(metaValue) - 1u;
     let grade = (vec2f(f32(code & 2047u), f32(code >> 11u)) - 1024.0) / 1800.0;
@@ -95,6 +99,8 @@ fn visSurfTag(v0: vec4u, marched: bool) -> u32 {
   if (!marched || ((v0.w >> 23u) & 1u) == 0u) { return 0u; }
   let face = (v0.w >> 20u) & 7u;
   if (face == 0u) { return 0u; }
+  // Every step of a wall drawn on its plane (wall-surface.ts) is one surface.
+  if ((v0.w & 0x20000000u) != 0u) { return 201u + 13u * (v0.w >> 30u); }
   let level = (v0.w >> 16u) & 15u;
   let cell = bitcast<vec3i>(v0.xyz);
   let planeCoord = select(select(cell.z, cell.y, face == 3u || face == 4u), cell.x, face == 1u || face == 2u);
@@ -110,6 +116,7 @@ fn sameVoxelPlane(a: vec4u, b: vec4u) -> f32 {
   let aHit = ((a.w >> 23u) & 1u) != 0u;
   let bHit = ((b.w >> 23u) & 1u) != 0u;
   if (aHit && bHit) {
+    if ((a.w & b.w & 0x20000000u) != 0u) { return select(0.0, 1.0, (a.w >> 30u) == (b.w >> 30u)); }
     let fA = (a.w >> 20u) & 7u;
     let fB = (b.w >> 20u) & 7u;
     let lA = (a.w >> 16u) & 15u;
@@ -1018,6 +1025,34 @@ fn trace(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
 `
 }
 
+// Used by visibility, primary and both reflection passes. Packed visibility
+// also carries face and level above the low 16 bits of the cell.
+export function glassClassWgsl(stock: boolean): string {
+  return /* wgsl */ `
+fn displayPane(kind: u32) -> bool {
+  return ${stock ? `(kind & 65535u) == ${DISPLAY_PANE}u` : 'false'};
+}
+fn glassStock(kind: u32) -> bool {
+  ${stock ? `let ci = (kind >> 8u) & 255u;
+  return (kind & 15u) == 11u && (kind & 128u) != 0u && ci >= 16u && ci < 248u;` : 'return false;'}
+}
+fn windowGlass(kind: u32) -> bool {
+  return (kind & 15u) == 11u && !glassStock(kind);
+}
+`
+}
+
+export const SASH_GAP_WGSL = /* wgsl */ `
+fn sashGap(first: u32, second: u32, delta: vec3i) -> f32 {
+  // Diagonal steps share an edge or corner. Separate parallel sheets
+  // with a cell of air between them are at least two cells apart.
+  let step = abs(delta);
+  let sameSash = ((first >> 8u) & 255u) >= 248u && second == first
+    && step.x == 1 && step.z == 1 && step.y <= 1;
+  return select(0.01, 1.5, sameSash);
+}
+`
+
 /**
  * Generates Pass 1 — Pure Primary Geometry & Glass Visibility Compute Shader WGSL.
  * Reads min of 2x2 beamDepth neighborhood as t0, runs ONLY trace() + optional glass pane discovery,
@@ -1063,7 +1098,7 @@ ${VIS_PACK_WGSL}
 ${deps.GLASS}
 ${marchTraceCoreWgsl(world, deps, true, false)}
 
-fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
+${STYLE_C ? SASH_GAP_WGSL : ''}fn leaving(ro: vec3f, rd: vec3f, hit: Hit, whole: bool) -> f32 {
   let lv = g.level[hit.level];
   let fine = (hit.kind & 64u) != 0u && !whole;
   if (fine && hit.out > hit.t) { return hit.out + 0.0003 / lv.scale; }
@@ -1081,7 +1116,7 @@ fn paneEnd(rd: vec3f, hit: Hit, leave: f32) -> f32 {
   var out = leave;
   for (var j = 0; j < 3; j++) {
     let c = vec3i(floor(q0 + rd * (out * lv.scale)));
-    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || (kindAt(c, hit.level) & 15u) != 11u) { break; }
+    if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize)) || !windowGlass(kindAt(c, hit.level))) { break; }
     let side = ((vec3f(c) + ahead) - q0) * k;
     out = max(min(side.x, min(side.y, side.z)), out) + 0.002 / lv.scale;
   }
@@ -1098,18 +1133,24 @@ fn visWVal(t: f32, rd: vec3f) -> f32 {
   return clamp(100000.0 / 99999.0 * (1.0 - 1.0 / max(depthT * dot(rd, g.forward), 1.0)), 0.0, 1.0);
 }
 
-${world.options.surveyedWalls ? ROAD_SURFACE + `
+${world.options.surveyedWalls ? ROAD_SURFACE + WALL_SURFACE + `
 fn roadKind(cell: vec3i) -> u32 {
   return kindExactAt(cell - g.level[0].cells, 0u);
 }
 ` : ''}
 fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face: u32, t: f32) {
   var hit = vec3f(t, 0.0, 0.0);
-  ${world.options.surveyedWalls ? `if (level == 0u && (kind & 15u) == 6u && t < 480.0 * ROAD_UNIT) {
+  ${world.options.surveyedWalls ? `if (level == 0u && ((kind & 15u) == 6u || (kind & 0xff1fu) == 0x0607u) && t < 480.0 * ROAD_UNIT) {
     hit = roadHit(rd, t, cell, face, kind);
   }` : ''}
   let side = select(face, 3u, hit.y > 0.0);
-  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u)));
+  var bits = 0u;
+  ${world.options.surveyedWalls ? `// A pick (flag 16) places damage and edits: it needs the cell that was met, not the plane drawn over it.
+  if (level == 0u && hit.y == 0.0 && (g.flags & 16u) == 0u) {
+    let wall = wallHit(rd, t, cell, kind, face);
+    if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
+  }` : ''}
+  textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
   // Opaque hits leave pane distance negative, carrying a signed water bias.
   textureStore(vis1Out, dest, vec4f(hit.x, hit.z - 1.0, hit.y, visWVal(hit.x, rd)));
 }
@@ -1163,13 +1204,13 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
   }
   // When MIRRORS is active and the primary ray meets face-on glass at L0..L1, walk past the pane and trace
   // the surface behind it so Pass 2 shades both layers with zero primary ray-march registers.
-  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && (hit.kind & 15u) == 11u && hit.level <= 1u) {
+  if (MIRRORS && (!UNDERWATER || (g.flags & 128u) == 0u) && (g.flags & 16u) == 0u && windowGlass(hit.kind) && hit.level <= 1u) {
     let scale = g.level[hit.level].scale;
     let across = 1.0 / (scale * max(hit.t, 1.0) * g.pixel);
     var n1 = hit.n;
     if (dot(n1, n1) < 0.5) { n1 = -rd; }
-    let polished = (hit.kind & 128u) != 0u;
-    var mir1 = glassMirror(rd, n1);
+    let polished = (hit.kind & 128u) != 0u && !displayPane(hit.kind);
+    var mir1 = sashMirror(hit.kind, rd, n1);
     if (polished) { mir1 = max(mir1, 0.62); }
     let goes = across >= ${deps.THROUGH} && ${deps.PANES}u > 1u && mir1 < 0.33;
     if (goes) {
@@ -1192,7 +1233,19 @@ fn tracePixel(px: vec2u, storeCoord: vec2i) {
         hit2 = trace(g.eye, rd, tNext, lvlNext, most2, tNext * spread2, spread2, false, false, true);
         if (hit2.t < 0.0) { break; }
         let sc2 = g.level[hit2.level].scale;
-        if ((hit2.kind & 15u) == 11u && hit2.t <= lastLeave + 0.01 / sc2 && k < 3u) {
+        ${STYLE_C ? `var gap = 0.01;
+        if (hit2.level == pane1Level && hit2.kind == pane1Kind) {
+          // Sample just inside the exit, undoing paneEnd's epsilon. The
+          // first hit may be several cells back along a thick pane.
+          let lv = g.level[pane1Level];
+          let prior = vec3i(floor((g.eye - lv.boxMin) * sc2 + rd * (lastLeave * sc2 - 0.004)));
+          // A look back through the open glass door can also cross the
+          // display beside its hinge. Trace through both within the depth
+          // of the leaf instead of shading the second pane as a mirror.
+          gap = select(sashGap(pane1Kind, hit2.kind, hit2.cell - lv.cells - prior),
+                       10.0, displayPane(pane1Kind) && hit2.t - pane1T <= 10.0 / sc2);
+        }
+        ` : ''}if (windowGlass(hit2.kind) && hit2.t <= lastLeave + ${STYLE_C ? 'gap' : '0.01'} / sc2 && k < 3u) {
           let whole2 = (hit2.kind & 64u) != 0u && hit2.t * g.pixel * max(g.detail, 2.0) * 2.0 * sc2 >= 1.0;
           var lv2 = leaving(g.eye, rd, hit2, whole2);
           if ((hit2.kind & 64u) == 0u || whole2) { lv2 = paneEnd(rd, hit2, lv2); }
@@ -2025,7 +2078,23 @@ fn verticalSkyColumn(p: vec3f, level0: u32) -> f32 {
 }
 
 // Vertical sky openness with 15 cm inward rain-splash edge feather under overhang lips (fast O(1) exit on open streets).
-fn rainSkyVisibility(p: vec3f, level: u32) -> f32 {
+fn rainSkyVisibility(p: vec3f, level: u32, packed: u32) -> f32 {
+  // At an awning, a hard 10 cm shadow cuts square holes into a continuous
+  // reflection. Interpolate four sky columns on a world-aligned splash
+  // footprint. The 40 cm spacing divides a sector, including after a rebase.
+  if (asphWetPaving(packed)) {
+    let spacing = 4.0 * ROAD_UNIT;
+    let uv = p.xz / spacing - 0.5;
+    let f = fract(uv);
+    var visibility = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+      let corner = vec2f(f32(i & 1u), f32(i >> 1u));
+      let w = mix(1.0 - f, f, corner);
+      let d = (corner - f) * spacing;
+      visibility += w.x * w.y * verticalSkyColumn(p + vec3f(d.x, 0.0, d.y), level);
+    }
+    return visibility;
+  }
   let center = verticalSkyColumn(p, level);
   if (center >= 0.99) { return 1.0; }
   let stepXZ = 1.6 / g.level[min(level, g.levels - 1u)].scale;
@@ -2037,11 +2106,11 @@ fn rainSkyVisibility(p: vec3f, level: u32) -> f32 {
 struct WetPuddle { localWet: f32, puddle: f32, rippleN: vec3f }
 
 // Evaluates physically dry rain shadows, world-locked puddles, and animated concentric raindrop ripples on faceIdx == 3.
-fn evalWetPuddle(p: vec3f, n: vec3f, stuff: u32, level: u32, wide: f32, retention: f32) -> WetPuddle {
+fn evalWetPuddle(p: vec3f, n: vec3f, packed: u32, stuff: u32, level: u32, wide: f32, retention: f32) -> WetPuddle {
   var res = WetPuddle(0.0, 0.0, n);
   let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
   if (g.weather.y > 0.01 && n.y > 0.5 && canWet) {
-    let rainVis = rainSkyVisibility(p, level);
+    let rainVis = rainSkyVisibility(p, level, packed);
     let localWet = g.weather.y * rainVis;
     if (localWet > 0.01) {
       let pLow = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy);
@@ -2686,7 +2755,7 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
     let fine = hit.cell * i32(1u << hit.level);
     let blk = reflInBlock(fine);
     let lot = (blk.x >= 140.0 && blk.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (stuff == 11u && lot) {
+    if (windowGlass(hit.kind) && lot) {
       let wg = reflWindowGlow(ci, fine);
       let paneMod = reflNightPanePattern(p, n, fine, hit.t, ci);
       col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
@@ -2729,9 +2798,9 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     let stuff = select(rawStuff, 7u, seawallWater);
     let scale = g.level[level].scale;
     let across = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
-    let polished = (packed & 128u) != 0u;
+    let polished = (packed & 128u) != 0u && !glassStock(packed);
     let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-    let isGlass = stuff == 11u;
+    let isGlass = windowGlass(packed);
     let canWet = stuff == 6u || stuff == 7u || stuff == 2u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 12u || stuff == 14u;
     let isWetTop = !isGlass && !isWater && g.weather.y > 0.01 && faceIdx == 3u && canWet && across >= 1.2 && v1.x < 3200.0;
     let isRoughSpec = !isGlass && !isWater && (polished || (stuff == 12u && v1.x < 2400.0)) && across >= 2.0;
@@ -2740,7 +2809,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
     } else if (isWater && v1.x < select(6000.0, ${wgslF32(STYLE_C_WATER_REFL.askEnd)}, shadeExtra.skyReflect.y > 0.001)) {
       res = ReflClass(true, true, false, false, false, 0.06);
     } else if (isWetTop) {
-      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level), checkRainSky);
+      let skyVis = select(1.0, rainSkyVisibility(roadRayPoint(p, packed, v1.z, ROAD_UNIT), level, packed), checkRainSky);
       if (skyVis > 0.05) {
         let localWet = g.weather.y * skyVis;
         let pField = noise2(p.xz * 0.023 + shadeExtra.patPuddle.xy) * 0.68 + noise2(p.xz * 0.071 + shadeExtra.patPuddle.zw) * 0.32
@@ -2749,7 +2818,7 @@ fn classifyPixel(fpx: vec2u, v0: vec4u, v1: vec4f, checkRainSky: bool) -> ReflCl
         let puddle = smoothstep(0.52 - 0.16 * localWet, 0.64 - 0.12 * localWet, pField) * smoothstep(0.04, 0.26, localWet) * roadScale;
         let m = looks.material[stuff];
         let baseR = select(m.rough, min(m.rough, 0.22), polished);
-        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetNight(stuff, localWet, g.day));
+        let effR = asphWetRough(mix(mix(baseR, 0.24, localWet), 0.045, puddle), asphWetStreet(packed, stuff, localWet, g.day));
         res = ReflClass(true, false, false, true, isRoughSpec, effR);
       } else if (isRoughSpec) {
         let m = looks.material[stuff];
@@ -2860,9 +2929,9 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   let wide = 1.0 / (scale * max(v1.x, 1.0) * g.pixel);
   var n = surfaceNormal(packed, v1.z);
   if (dot(n, n) < 0.5) { n = -rd; }
-  let polished = (packed & 128u) != 0u;
+  let polished = (packed & 128u) != 0u && !glassStock(packed);
   let isWater = stuff == 5u && faceIdx == 3u && (p.y <= g.sea + 0.5 || p.y >= g.sea + 45.0);
-  let isGlass = stuff == 11u;
+  let isGlass = windowGlass(packed);
 
   var effRough = looks.material[stuff].rough;
   if (polished) { effRough = min(effRough, 0.22); }
@@ -2877,10 +2946,10 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
       n = normalize(n + vec3f(ripple.x, 0.0, ripple.y) * 0.16 * clamp(600.0 / max(v1.x, 1.0), 0.0, 1.0));
     }
   } else if (g.weather.y > 0.01 && faceIdx == 3u) {
-    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
+    let wp = evalWetPuddle(roadRayPoint(p, packed, v1.z, ROAD_UNIT), n, packed, stuff, level, wide, select(0.0, 1.0 + v1.y, refinedRoad(packed, v1.z)));
     if (wp.localWet > 0.01) {
       n = wp.rippleN;
-      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetNight(stuff, wp.localWet, g.day));
+      effRough = asphWetRough(mix(mix(effRough, 0.24, wp.localWet), 0.045, wp.puddle), asphWetStreet(packed, stuff, wp.localWet, g.day));
     }
   }
 

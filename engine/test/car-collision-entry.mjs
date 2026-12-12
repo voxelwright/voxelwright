@@ -89,6 +89,8 @@ try {
     }),
   })
   await still(page)
+  // Terrain can settle before tier 2 finishes installing the avatar API.
+  await page.waitForFunction(() => globalThis.engine.avatar?.use !== undefined)
   await page.evaluate(async () => {
     const e = globalThis.engine, x = 660, z = 4074, ground = Math.round(e.ground(x / 10, z / 10) * 10)
     await e.avatar.use('/characters/style-c.chr')

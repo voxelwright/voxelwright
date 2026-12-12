@@ -144,6 +144,9 @@ export async function assembleAudio(out, { includeWaveforms = true } = {}) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // The dev server terminates its child on shutdown. Let the synchronous bank
+  // snapshot unwind its lock before honouring that signal.
+  process.once('SIGTERM', () => { process.exitCode = 143 })
   const out = resolve(repo, arg('out', 'deploy/dist-audio'))
   const { cues } = await assembleAudio(out, { includeWaveforms: !process.argv.includes('--no-waveforms') })
   console.log(`${relative(repo, out).split(sep).join('/')}: assembled Audio Studio subtree (${cues} cues)`)

@@ -680,6 +680,14 @@ try {
       const hits = obstacles.filter((o) => overlaps(rect, o.r)).map((o) => o.cls)
       const ytText = deck.querySelector('[data-rt-yt-lbl]')?.textContent?.trim()
       const kbdVisible = Array.from(deck.querySelectorAll('.rt-kbd')).some((k) => getComputedStyle(k).display !== 'none')
+      // Probe actual hit testing, including transparent extensions and clipping by the deck.
+      const targets = [...deck.querySelectorAll('[data-rt-source], [data-rt-power], [data-rt-scrubber]')]
+      const reachable = targets.every(el => {
+        const hit = getComputedStyle(el, '::after'), box = el.getBoundingClientRect()
+        const x = box.left + el.clientLeft + parseFloat(hit.left), y = box.top + el.clientTop + parseFloat(hit.top)
+        if (!Number.isFinite(x + y) || parseFloat(hit.width) < 44 || parseFloat(hit.height) < 44) return false
+        return [0.5, 22, 43.5].every(dx => [0.5, 22, 43.5].every(dy => el.contains(document.elementFromPoint(x + dx, y + dy))))
+      })
       const leds = {
         fm: getComputedStyle(deck.querySelector('[data-rt-source="fm"] .rt-led-dot')).backgroundColor,
         yt: getComputedStyle(deck.querySelector('[data-rt-source="youtube"] .rt-led-dot')).backgroundColor,
@@ -691,6 +699,7 @@ try {
         hits,
         subtitle: deck.querySelector('[data-rt-oled-sub]').textContent,
         ticks: deck.querySelector('.rt-ticks').getBoundingClientRect().height,
+        reachable: targets.length === 4 && reachable,
         compact: rect.width <= 225 && rect.height <= 115 && [...deck.querySelectorAll('.rt-step-btn')].every(key => !key.offsetWidth)
           && [...deck.querySelectorAll('.rt-tile-name')].every(name => name.scrollWidth <= name.clientWidth && name.scrollHeight <= name.clientHeight + 1),
         ytText,
@@ -701,6 +710,7 @@ try {
     })
     check(mLayout.open && mLayout.heldGlow, `${vp.name}: hold lights Radio octagon Vermilion & opens upper sky deck`)
     check(mLayout.compact, vp.name + ': touch deck fits all three sleeves with no desktop stepper bank')
+    check(mLayout.reachable, vp.name + ': each source, power and scrubber has a distinct 44px touch target')
     check(mLayout.ticks >= 2, vp.name + ': minor frequency ticks are visible between major divisions')
     check(mLayout.subtitle === 'SF NIGHT SYNTH · OUTRUN', vp.name + ': station themes show the format without repeating the name and frequency (' + mLayout.subtitle + ')')
     check(mLayout.inBounds && mLayout.hits.length === 0 && mLayout.rect.h >= 80, `${vp.name}: deck (${mLayout.rect.w}x${mLayout.rect.h} at ${mLayout.rect.l},${mLayout.rect.t}) has zero overlap with HUD/car/pads & readable height (hits=${JSON.stringify(mLayout.hits)})`)

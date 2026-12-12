@@ -1,6 +1,7 @@
 // Pre-cooks raw `BAY1` Bay tiles into flat `BAYC` binary packs off the page thread (#903):
 // runs ground/roof/canopy/sidewalk/fixture repair and CSR patch indexing once per fetched tile
 // so the main thread, mover worker, and all sector workers ingest cooked packs in < 0.5 ms.
+import { STYLE_C } from './style.ts'
 import { releaseBuffer, wasmView } from './wasm.ts'
 
 interface CookCore {
@@ -52,7 +53,7 @@ const getCore = (): Promise<CookCore> => (corePromise ??= openCore())
 let queue: Promise<void> = Promise.resolve()
 
 async function handle(ask: CookAsk): Promise<void> {
-  const { id, buf, stripWires, style } = ask
+  const { id, buf, stripWires, style = STYLE_C } = ask
   let transferredBack = false
   try {
     const core = await getCore()

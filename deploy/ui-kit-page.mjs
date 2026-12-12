@@ -20,8 +20,13 @@ const modes = [
 const views = [['components', 'Components'], ['tokens', 'Tokens'], ['themes', 'Themes'], ['lab', 'Lab']]
 const themeOptions = Object.entries(HARDWARE_PRESETS).map(([id, { name }]) => `<option value="${id}">${escape(name)}</option>`).join('')
 const themeSelector = () => `<select data-ui-theme aria-label="Hardware finish"><option value="" hidden>Workspace build</option>${themeOptions}</select>`
+const compactTitles = {
+  keycaps: 'Mobile Switches &amp; LEDs',
+  tachometer: 'Compact Tachometer &amp; HUD',
+  touch: 'Capacitive Touch Lenses · Mobile',
+}
 const card = (id, category, title, tag, anchor, content, keywords = '') => `<article class="ui-card vx-craft-plate" data-vx-depth="3" data-vx-mounted data-vx-flush data-card="${id}" data-category="${category}" data-keywords="${keywords}" ${root}>
-  ${screws}<header><h2>${title}</h2><span class="ui-tag">${tag}</span>${guide(anchor, title)}</header>
+  ${screws}<header><h2>${compactTitles[id] ? `<span class="ui-wide-title">${title}</span><span class="ui-compact-title">${compactTitles[id]}</span>` : title}</h2><span class="ui-tag">${tag}</span>${guide(anchor, title)}</header>
   <div class="ui-specimen">${content}</div></article>`
 
 function toggle(id, label, checked = false, vertical = false) {
@@ -86,18 +91,18 @@ export function uiKitHtml(kitCss) {
 <meta name="studio-entry" data-studio-entry content="${UI_KIT_PATH}/workbench.js"><script type="module" src="${STUDIO_PREFIX}/navigation.js"></script>
 </head><body class="ui-kit" data-studio-page="ui-kit" data-vx-surface="hardware">
 <canvas class="ui-gpu" data-workbench-gpu aria-hidden="true" hidden></canvas>
-<header class="ui-header vx-craft-plate" data-vx-depth="1" ${root}>${screws}
+<header class="ui-header vx-craft-plate" data-vx-flush data-vx-mounted data-vx-depth="1" ${root}>${screws}
   <div class="ui-brand"><img src="${STUDIO_PREFIX}/icons/icon-192.png" width="42" height="42" alt="">
     <h1><a href="${STUDIO_PREFIX}/">Studio</a><span aria-hidden="true"> / </span><strong>UI Kit</strong></h1></div>
   <div class="ui-header-controls">${control('WebGPU', 'gpu', false, true)}${control('Audio', 'audio', false, true)}${range('light', 'Light', 80, 'dial')}</div>
 </header>
 <div class="ui-deck">
-  <aside class="ui-sidebar vx-craft-plate" data-vx-depth="1" ${root} aria-label="Component categories">
+  <aside class="ui-sidebar vx-craft-plate" data-vx-flush data-vx-depth="1" ${root} aria-label="Component categories">
     <div class="ui-category-list">${filter('category-filter', modes, 'all')}</div>
     <nav class="ui-bottom vx-craft-plate" data-vx-hw="none" ${hardware} aria-label="Workbench views">${filter('view', views, 'components')}</nav>
-    ${guide()}</aside>
+    <footer>${guide()}<select data-workbench-view aria-label="Workbench view">${views.map(([id, label]) => `<option value="${id}">${label}</option>`).join('')}</select></footer></aside>
   <main class="ui-main">
-    <div class="ui-toolbar vx-craft-plate" data-vx-depth="1" ${root}>
+    <div class="ui-toolbar vx-craft-plate" data-vx-flush data-vx-depth="1" ${root}>
       <div class="ui-desktop-modes" role="group" aria-label="Preview mode">${filter('mode', [['desktop', 'Desktop UI'], ['mobile', 'Mobile UI']], 'desktop')}</div>
       <div class="ui-mobile-mode"><span>Desktop</span><i class="ui-mode-dot vx-craft-led" data-mode-lamp="desktop" aria-hidden="true"></i>
         ${toggle('mobile-mode', 'Mobile preview', true)}<i class="ui-mode-dot vx-craft-led" data-mode-lamp="mobile" data-on aria-hidden="true"></i><span>Mobile</span></div>
@@ -106,14 +111,13 @@ export function uiKitHtml(kitCss) {
         ${Object.entries({ 'obsidian-walnut': 'Obsidian', 'atomic-purple': 'Atomic Purple', 'atomic-jade': 'Atomic Jade', 'glossy-white-ceramic': 'Ceramic' }).map(([id, label]) => `<button type="button" data-quick-build="${id}" aria-pressed="false">${label}${groove}</button>`).join('')}
       </div>
       <div class="ui-desktop-play">${animation()}</div>
-      <a class="ui-fittings" href="${STUDIO_PREFIX}/finish/">Finish &amp; Fittings</a>
       <label class="ui-search"><kbd>⌘K</kbd><input type="search" data-search aria-label="Search components" placeholder="Search components…" aria-keyshortcuts="Meta+K Control+K"></label>
       <div class="ui-mobile-docs">${guide()}</div>
     </div>
     <p class="ui-empty" role="status" data-empty hidden>No components match this search.</p>
     <div class="ui-cards" data-panel="components">
-      ${card('keycaps', 'keys', 'Keycaps &amp; Hardware LEDs', 'Switches', 'keycaps-and-hardware-leds', keys(), 'P Esc start drive out radio monitor headlamps pushbutton toggle')}
-      ${card('tachometer', 'gauges', 'N₂O Tachometer · 0–9', 'Gauge', 'tachometer-and-telemetry', tach(), 'rpm revs gear speed tachometer boost nitrous')}
+      ${card('keycaps', 'keys', 'Keycaps &amp; Hardware LEDs', 'Keyboard', 'keycaps-and-hardware-leds', keys(), 'P Esc start drive out radio monitor headlamps pushbutton toggle')}
+      ${card('tachometer', 'gauges', 'N₂O Tachometer · 0–9', 'Analog Engine', 'tachometer-and-telemetry', tach(), 'rpm revs gear speed tachometer boost nitrous')}
       ${card('paint', 'paint', 'Curated Paint Matrix', 'Materials', 'curated-paint-matrix', paint(), FINISHES.map(([, name]) => name).join(' '))}
       ${card('faders', 'faders', 'Faders &amp; Rotaries', 'Mixer', 'faders-and-rotaries', faders(), 'light dial time of day scroll-aperture roller')}
       ${card('telemetry', 'gauges', 'HUD Telemetry Strips', 'HUD', 'tachometer-and-telemetry', telemetry(), 'health wanted stars minimap')}

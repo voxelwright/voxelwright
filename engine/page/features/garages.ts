@@ -2,7 +2,7 @@
 // are in, the work runs while the player's car is in one (repair, then respray), the eye watches it from inside the
 // bay, and the map pins every garage. The K3's delivery (`deliver`) is a goal to one of them: the intro (#712) calls
 // it on escaping, and `?delivery=1` calls it at once from just down the street.
-import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
+import { BAY_ANGLES, DELIVERY_GARAGE, GARAGES, ORBIT_MOST, bayEdit, bayEye, fitBay, inBay, mechanicAt, orbitEye, phoneBayView, service, standing, CLANK_SOUND, DOOR_SOUND, SPRAY_SOUND, WRENCH_SOUND, type Bay, type GarageSite, type Phase, type Service } from '../garages.ts'
 import { garageUi, type GarageUi } from '../garage-ui.ts'
 import type { Edit } from '../edits.ts'
 import type { Feature } from '../feature-registry.ts'
@@ -22,6 +22,7 @@ import type { Patch } from '../sound/patch.ts'
 const M = 10
 
 export interface GaragesInit {
+  driverNote?(): string
   /** Input stack to lock game controls and release pointer lock while the bay card is open (#930). */
   input?: Pick<Input, 'push'>
   /** The world's cells, for measuring a building (walkin-interiors.ts). */
@@ -70,7 +71,8 @@ export interface GaragesInit {
   /** A small, quick puff of paint in the spray gun's jet, thrown `toward` (cells a second). */
   jet(at: readonly number[], toward: readonly number[], colour: readonly [number, number, number]): void
   /** The map: a route to a place (false while the map is not in), its clearing, and opening it. */
-  route(xM: number, zM: number, name: string): Promise<boolean>
+  ensureMap(): Promise<boolean>
+  route(xM: number, zM: number, name: string): boolean
   unroute(): void
   openMap(): void
 }
@@ -80,7 +82,8 @@ export interface GaragesFeature extends Feature<'garages', GaragesInit> {
    * The K3's delivery (#711): the goal to the delivery garage, with its route on the map, for the car the player
    * drives now. The intro (#712) calls it as the chase is escaped. Done when that car is in the bay.
    */
-  deliver(): void
+  deliver(toro?: Thing): void
+  cancelDelivery(): void
   /** Where the delivery is: not asked, on its way, or done (the car brought in). */
   readonly delivery: 'none' | 'going' | 'done'
   /** The work now, and the bays cut so far. */
@@ -109,8 +112,7 @@ const EYE_IN = 0.9, EYE_OUT = 0.7
 const EYE_FOLLOW = 3
 /** The centre of the desktop bay sits left of screen centre by about a quarter of the half-field. */
 const BAY_OFFSET = 0.25
-/** The bay's lens in a tall picture (degrees up and down): wide enough across for the whole car and the mechanic beside it. */
-const TALL_FOV = 74
+
 
 const ease = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2)
 const turn = (a: number, b: number) => { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return d }
@@ -129,8 +131,9 @@ const cut = new Map<string, number>()
 let bays: Bay[] = []
 let delivery: 'none' | 'going' | 'done' = 'none'
 let deliveredNow = false
+let toro: Thing | null = null
 /** Whether the delivery's route is on the map, and when it was last asked for (seconds). */
-let routed = false, routeAsked = -Infinity
+let routed = false, routeAsked = -Infinity, deliveryId = 0
 /** The eye's way into the bay and out: where it was when it began, and since when (seconds). */
 let eyeFrom: { at: number[]; yaw: number; pitch: number } | null = null
 let eyeLast: { at: number[]; yaw: number; pitch: number } | null = null
@@ -189,7 +192,7 @@ function cutBays(o: GaragesInit, at: readonly number[] | null, seconds: number) 
     }
     if (!bay) continue
     const was = cut.get(s.id)
-    if (was === undefined || !o.retained(was)) cut.set(s.id, o.lay(bayEdit(bay)))
+    if (was === undefined || !o.retained(was)) cut.set(s.id, o.lay(bayEdit(bay, !!toro && s.id === DELIVERY_GARAGE)))
   }
   bays = sites.map((s) => fitted.get(s.id)).filter((b): b is Bay => !!b && cut.has(b.site.id))
 }
@@ -220,23 +223,15 @@ function takeEye(o: GaragesInit, on: boolean) {
       if (!bay || !w) { if (eyeLast) o.setEye(eyeLast.at, eyeLast.yaw, eyeLast.pitch); return }
       const tall = o.tall()
       const aspect = o.aspect?.() ?? (tall ? 0 : 16 / 9)
-      const corner = bayEye(bay, w.at, w.front)
-      // The upper half of a phone is nearly square. Frame the same front
-      // quarter as a desktop unless even the widest lens would crop the car.
-      const distance = Math.hypot(w.at[0] - corner.at[0], w.at[2] - corner.at[2])
-      const tanHalf = 34 / (Math.max(aspect, 0.01) * Math.max(distance, 1))
-      const narrow = tall && tanHalf > Math.tan(Math.PI / 3)
-      const to = orbitEye(bay, w.at, narrow ? bayEye(bay, w.at, w.front, true) : corner, orbit)
-      const phoneFov = Math.max(TALL_FOV, narrow ? 0 : 360 / Math.PI * Math.atan(tanHalf), fovWas ?? 0)
+      const phone = tall ? phoneBayView(bay, w.at, w.front, orbit, aspect, fovWas ?? 0) : null
+      const to = phone?.eye ?? orbitEye(bay, w.at, bayEye(bay, w.at, w.front), orbit)
       // A driving or arrival lens can be as narrow as 40 degrees. Fit a
       // 10.8 m span across the picture at the car, so a 4.4 m body takes up
       // about half the uncovered bay. Recompute as a drag moves the eye.
       const range = Math.max(1, Math.hypot(to.at[0] - w.at[0], to.at[1] - w.at[1], to.at[2] - w.at[2]))
       const half = Math.max(0.44, Math.min(1.5, 54 / (range * Math.max(1, aspect))))
-      const lens = fovWas === null ? null : tall ? phoneFov : 360 / Math.PI * Math.atan(half)
-      if (tall) {
-        to.pitch -= Math.atan(.48 * Math.tan(phoneFov * Math.PI / 360))
-      } else {
+      const lens = fovWas === null ? null : phone?.fov ?? 360 / Math.PI * Math.atan(half)
+      if (!phone) {
         to.yaw += Math.atan(BAY_OFFSET * Math.min(2, aspect) * half / Math.cos(to.pitch))
         to.pitch += Math.atan(0.1 * half)
       }
@@ -269,7 +264,7 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
     o.phase?.(phase)
     const car = o.riding(), at = car ? o.where(car)?.at ?? null : null
     if (phase === 'arriving') {
-      if (delivery === 'going' && bay?.site.id === DELIVERY_GARAGE) { delivery = 'done'; deliveredNow = true; ui?.goal(null); if (routed) o.unroute(); routed = false }
+      if (delivery === 'going' && (!toro || car === toro) && bay?.site.id === DELIVERY_GARAGE) { delivery = 'done'; deliveredNow = true; ui?.goal(null); if (routed) o.unroute(); routed = false }
       else deliveredNow = false
       takeEye(o, true)
       if (at) o.sound(DOOR_SOUND, at, 0.7)
@@ -280,6 +275,7 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
       if (shotOn && !eyeLeaving) { eyeLeaving = true; eyeT = 0 }
       if (phase === 'leaving' && deliveredNow) {
         deliveredNow = false
+        toro = null
         ui?.tip(() => o.openMap())
       }
     }
@@ -287,8 +283,11 @@ function step(o: GaragesInit, phase: Phase, bay: Bay | null, through: number) {
     const car = o.riding(), at = car ? o.where(car)?.at : null
     if (at) o.sound(CLANK_SOUND, at, 0.7)
   }
-  ui?.show(phase, bay ? { name: bay.site.name, street: bay.site.street } : null, through, {
-    delivered: deliveredNow,
+  const mack = !!toro && bay?.site.id === DELIVERY_GARAGE
+  ui?.show(phase, bay ? { name: mack ? 'Mack’s Bay 2' : bay.site.name, street: bay.site.street } : null, through, {
+    delivered: deliveredNow && !mack,
+    mack: deliveredNow && mack,
+    driverNote: !deliveredNow && phase === 'repair' ? o.driverNote?.() : undefined,
     paint: phase === 'paint' ? paintShown : undefined,
     vehicle: phase === 'paint' ? o.riding() : undefined,
   })
@@ -314,6 +313,7 @@ export const garagesFeature: GaragesFeature = {
       riding: () => o.riding(),
       where: (car) => { const w = o.where(car); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },
       bays: () => bays,
+      deliveryCar: () => delivery === 'going' ? toro : null,
       hold: (on) => o.hold(on),
       repair: (car) => o.repair(car),
       remake: (car, bay, paint, out) => {
@@ -328,13 +328,22 @@ export const garagesFeature: GaragesFeature = {
       done: (car, _bay, paint) => o.done(car, paint),
     })
   },
-  deliver() {
+  deliver(car) {
     const o = init, s = site(DELIVERY_GARAGE)
     if (!o || !s || delivery === 'going') return
+    deliveryId++
     delivery = 'going'
+    toro = car ?? null
+    if (toro) cut.delete(DELIVERY_GARAGE)
     routed = false
     routeAsked = -Infinity
-    ui?.goal({ title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
+    ui?.goal(toro ? null : { title: 'Deliver the K3', sub: `${s.name}, ${s.street}` })
+  },
+  cancelDelivery() {
+    if (delivery !== 'going') return
+    if (routed) init?.unroute()
+    ui?.goal(null)
+    delivery = 'none'; toro = null; routed = false
   },
   markers: () => markers,
   folk(seconds) {
@@ -366,7 +375,13 @@ export const garagesFeature: GaragesFeature = {
     if (delivery === 'going' && !routed && frame.seconds - routeAsked > 3) {
       routeAsked = frame.seconds
       const s = site(DELIVERY_GARAGE)
-      if (s) void o.route(s.x, s.z, s.name).then((ok) => { if (ok && delivery === 'going') routed = true })
+      const id = deliveryId
+      if (s) void o.ensureMap().then(ok => {
+        // A later delivery may already be underway when the old map loads.
+        if (ok && id === deliveryId && delivery === 'going' && !routed) {
+          routed = o.route(s.x, s.z, toro ? 'Mack’s Bay 2' : s.name)
+        }
+      })
     }
     const car = o.riding(), seen = car ? o.where(car) : null, w = seen && (!work.bay || inBay(work.bay, seen.at, 0)) ? seen : null
     cutBays(o, w?.at ?? o.eye().at, frame.seconds)
@@ -414,6 +429,6 @@ export const garagesFeature: GaragesFeature = {
     if (shotOn && init) { lensBack(init); init.shot(null) }
     ui = null; work = null; init = null; shotOn = false
     fitted.clear(); cut.clear(); bays = []; sites = []; markers = []; walkIns = null; placesAsked = -Infinity
-    delivery = 'none'; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
+    delivery = 'none'; toro = null; deliveredNow = false; routed = false; lastPhase = 'idle'; mechanic = null
   },
 }

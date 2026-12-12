@@ -14,6 +14,8 @@ export interface LimbRig {
   readonly hips: number
   /** Spine, Spine1, Spine2 (whichever the rig has), pelvis to chest. */
   readonly spine: readonly number[]
+  readonly shoulderL: number
+  readonly shoulderR: number
   readonly neck: number
   readonly head: number
   /** [upper arm, forearm, hand] per side, or null. */
@@ -74,6 +76,8 @@ export function limbRigFor(asset: CharacterAsset): LimbRig {
   const rig: LimbRig = {
     hips: asset.bones.hips >= 0 ? asset.bones.hips : get('hips'),
     spine,
+    shoulderL: get('leftshoulder'),
+    shoulderR: get('rightshoulder'),
     neck: get('neck'),
     head: asset.bones.head >= 0 ? asset.bones.head : get('head'),
     armL: chain('leftarm', 'leftforearm', 'lefthand'),
@@ -135,9 +139,13 @@ export function mulMat4Into(a: Float32Array, aOff: number, b: Float32Array, bOff
 
 const LOCAL_MAT = new Float32Array(16)
 
-/** World (model-space) matrices of every node for a local pose, pre-multiplying `rootNorm` at the roots. */
-export function forwardKinematics(asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array): void {
-  const nodes = asset.nodes, order = asset.evalOrder
+/** Model-space matrices for a local pose. To refresh just one chain, pass
+ * its nodes in parent-first order with the parent's matrix already current. */
+export function forwardKinematics(
+  asset: CharacterAsset, t: Float32Array, r: Float32Array, s: Float32Array, wm: Float32Array,
+  order: ArrayLike<number> = asset.evalOrder,
+): void {
+  const nodes = asset.nodes
   for (let k = 0; k < order.length; k++) {
     const i = order[k]
     const parent = nodes[i].parent

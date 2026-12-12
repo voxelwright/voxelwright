@@ -3,6 +3,25 @@ import { HW_FLAG } from '../engine/page/hw-ui/primitives.ts'
 import { makeWaterfront } from './ui-kit-waterfront.ts'
 import { createHwUiRenderer } from '../engine/page/hw-ui/gpu.ts'
 
+// A shared device can outlive many visits to an instrument. Keep one listener
+// on its loss promise and drop each instrument's callback as soon as it closes.
+const lossListeners = new WeakMap<GPUDevice, Set<() => void>>()
+function onDeviceLost(device: GPUDevice, listener: () => void) {
+  let listeners = lossListeners.get(device)
+  if (!listeners) {
+    const active = new Set<() => void>()
+    listeners = active
+    lossListeners.set(device, active)
+    void device.lost.then(() => {
+      lossListeners.delete(device)
+      for (const notify of active) notify()
+      active.clear()
+    })
+  }
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
 // The bench and its street window are the scene source of the shared hardware pass.
 // The DOM keeps the original picture for CSS Lite and owns all labels and inputs.
 export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => void, instrument?: HTMLElement, shared?: GPUDevice) {
@@ -66,7 +85,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
     const transform = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform)
     const headlights = city?.hasAttribute('data-headlamps-on') ?? false
     const hillside = !!city?.closest('[data-preview="mobile"]')
-    const bounds = [width, height, card.left, card.top, card.width, card.height, hillside].join('/')
+    const bounds = city ? [width, height, card.left, card.top, card.width, card.height, hillside].join('/') : 'instrument'
     const key = [bounds, style.transform,
       style.getPropertyValue('--scene-light'), headlights].join('/')
     const surface = context.getCurrentTexture().createView()
@@ -116,7 +135,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
   picture?.addEventListener('load', draw)
   const onError = () => { if (!disposed) failed() }
   device.addEventListener('uncapturederror', onError)
-  void device.lost.then(() => { if (!disposed) failed() })
+  const stopWatchingLoss = onDeviceLost(device, onError)
   return {
     draw,
     setTheme(build: unknown) {
@@ -131,6 +150,7 @@ export async function openWorkbenchGpu(canvas: HTMLCanvasElement, failed: () => 
       forced.removeEventListener('change', draw)
       picture?.removeEventListener('load', draw)
       device.removeEventListener('uncapturederror', onError)
+      stopWatchingLoss()
       chrome.destroy()
       street?.destroy()
       scene.destroy()
@@ -158,12 +178,15 @@ export async function lightInstrument(root: HTMLElement, buildRoot: HTMLElement,
   const observer = new MutationObserver(() => redraw())
   const size = new ResizeObserver(() => redraw())
   const stop = () => {
+    // An open can settle after cancellation. Dispose that instance without
+    // unmarking the replacement that now owns the root.
+    instance?.destroy()
+    instance = null
+    if (events.signal.aborted) return
     cancelAnimationFrame(frame)
     observer.disconnect()
     size.disconnect()
     events.abort()
-    instance?.destroy()
-    instance = null
     canvas.remove()
     root.removeAttribute('data-vx-instrument')
     signal.removeEventListener('abort', stop)

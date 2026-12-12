@@ -34,9 +34,9 @@ const check = async (name, fn) => {
 
 const wasmPath = fileURLToPath(new URL('../page/core.wasm', import.meta.url))
 const wasmBytes = readFileSync(wasmPath)
-// Read as text for the parts of D2, D11, D12, D14 and D16 that live in main.ts and are not yet driven in a page (#330): a
+// Read as text for the parts of D2, D11, D12 and D14 that live in main.ts and are not yet driven in a page (#330): a
 // ragdoll pending as the mover is lost needs people struck, the shadow a shared world, the rewind's pose a moving body
-// read between steps, and recore a second core. The PR says which. Everything else is run, here or in the page.
+// read between steps. The PR says which. Everything else is run, here or in the page.
 const mainPageDir = new URL('../page/main/', import.meta.url)
 const readMain = (rel) => readFileSync(new URL(rel, new URL('../page/', import.meta.url)), 'utf8')
 const mainModules = ['main.ts', ...readdirSync(mainPageDir).filter((f) => f.endsWith('.ts')).sort().map((f) => `main/${f}`)].map((rel) => ({ rel, src: readMain(rel) }))
@@ -44,7 +44,6 @@ const localUiSource = readMain('main/local-ui.ts')
 const tier2Source = readMain('main/tier2.ts')
 const physicsBridgeSource = readMain('main/physics-bridge.ts')
 const combatSpellsSource = readMain('main/combat-spells.ts')
-const toolsApiSource = readMain('main/tools-api.ts')
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
 const makeBayPack = (x0 = 0, z0 = 0) => {
@@ -244,6 +243,382 @@ await check('D1: ask.figure uses separate Answer.figure field and never swaps ID
     globalThis.matchMedia = origMatch
     globalThis.addEventListener = origAdd
   }
+})
+
+await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {
+  const reset = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/?style=c&shopWindows=1&bay=10,11')
+    globalThis.Worker = class { postMessage() {} terminate() {} }
+    globalThis.fetch = async () => new Response('', { status: 404 })
+    globalThis.engine = {}
+    globalThis.requestAnimationFrame = queueMicrotask
+    const { bootWorkbenchAndStudio } = await import('./page/main/stage-boot.ts')
+    const { createMoverBridge } = await import('./page/main/physics-bridge.ts')
+    const { instance: { exports: core } } = await WebAssembly.instantiate(readFileSync('./page/core.wasm'), {})
+    const noop = () => {}
+    const world = { done: () => [{}], swap: () => [], update: noop, setPodium: noop, editCount: 3 }
+    const deps = {
+      query: location.searchParams, stageWorkbench: true, core, getInner: () => core, world,
+      getPodiumActive: () => false, moverBudget: { tier: 2 }, shots: () => ({}),
+      report: { notes: [] }, rehireDelay: () => 0, isLost: () => true, getBodies: () => 0, setBodies: noop,
+      createToldScratch: () => ({}), getResetInProgress: () => false, setTicking: noop, setTickSentAt: noop,
+    }
+    const bridge = await createMoverBridge(deps)
+    const age = bridge.moverAge
+    bridge.waiting = 1
+    world.pendingDisplayHits.set({}, 1)
+    world.pendingDisplayHits.set({}, 2)
+    // Lose the full reply. The receipt settles one chip. Clear the
+    // stage while the other is still pending and there is no worker.
+    const worker = bridge.moverWorker
+    worker.onmessage({ data: { age, displayThrough: 2, displayCuts: [], outcome: { displayProgress: [[2, -1]] } } })
+    worker.onerror({ preventDefault: noop, message: 'lost reply' })
+    const retained = [...world.pendingDisplayHits.values()]
+    const spawns = [], cleaves = []
+    bridge.ragdollMade.push(id => spawns.push(id))
+    bridge.cleftWaiters.push(() => cleaves.push('old'))
+    const { living } = await import('./page/living.ts')
+    globalThis.matchMedia = () => ({ matches: false, addEventListener: noop })
+    globalThis.window = globalThis
+    globalThis.addEventListener = noop
+    const el = () => ({
+      firstChild: { data: '' }, append: noop, replaceChildren: noop, dataset: {}, style: { setProperty: noop },
+      classList: { add: noop, toggle: noop, remove: noop }, setAttribute: noop, addEventListener: noop,
+      querySelector: el, querySelectorAll: () => Array.from({ length: 12 }, el),
+    })
+    globalThis.document = { getElementById: el, documentElement: el(), addEventListener: noop, createElement: el, head: el(), body: el() }
+    const alive = living({
+      send: noop, piece: () => null, body: () => null, hud: { panel: el, cue: el }, kind: () => 0, ground: () => 0,
+      input: { push: () => noop, hold: noop, use: noop, always: noop },
+    })
+    const vehicle = alive.spawn({ name: 'van', cells: new Uint16Array(1), low: [0,0,0], size: [1,1,1], motor: { feet: [] } })
+    const stage = Promise.withResolvers()
+    bootWorkbenchAndStudio({
+      ...deps, mover: bridge.mover, far: bridge.far, getMoverWorker: () => bridge.moverWorker,
+      podiumHost: {
+        workbench: () => ({ createAssetWorkbench(host) { stage.resolve(host); return { registerAdapter: noop } } }),
+        vehicle: () => ({ createVehicleWorkbenchAdapter: noop }), attachCamera: noop,
+      },
+      firstPicture: new Promise(noop), march: {}, pose: { x: 0, y: 0, z: 0 },
+      alive, moving: new Map(), getLying: () => [],
+      getBodies: () => 0, getBurning: () => 0, clearLying: noop, clearPutting: noop, asked: [], shocks: [], cuts: [],
+      shotFolkSeeds: new Set(), roadTracks: new Set(), carWheels: new Set(), smoke: new Set(), debris: new Set(),
+      getCleave: noop, getRubble: noop, setLastBlast: noop, setBodies: noop, setBurning: noop, setRunning: noop,
+      setFlames: noop, spoiled: [], resetTaa: noop,
+    })
+    await (await stage.promise).clearStage()
+    const oldSpawn = await Promise.race([vehicle, Promise.resolve({ id: 'still pending' })])
+    bridge.ragdollMade.push(id => spawns.push(id))
+    bridge.mover.onmessage({ data: { age: bridge.moverAge, ragdoll: 42, bodies: 1 } })
+    const words = Uint32Array.of(17, 13, 0, 803, 0, 1, 804, 1, 0, 1, 803, 804, 0, 1, 0)
+    bridge.mover.onmessage({ data: { age, words, released: true, displayThrough: 1 } })
+    console.log(JSON.stringify({
+      retained, vehicle: oldSpawn.id, spawns, cleaves, pending: world.pendingDisplayHits.size, ageDelta: bridge.moverAge - age,
+      waiting: bridge.waiting, rejected: bridge.stale.answers,
+    }))
+  `)
+  assert.deepEqual(reset, { retained: [1], vehicle: 0, spawns: [0, 42], cleaves: ['old'], pending: 0, ageDelta: 1, waiting: 0, rejected: 1 })
+})
+
+await check('#1443: a supported chip stays complete if the full reply is lost before a support edit', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  try {
+    const glass = 11 | 128 | (109 << 8)
+    const shelf = { ...editsMod.boxes(Int32Array.of(
+      700, 701, 800, 803, 4060, 4061, glass,
+      700, 706, 803, 804, 4060, 4061, glass,
+      705, 706, 740, 803, 4060, 4061, 8,
+    ), [700, 740, 4060, 706, 804, 4061]), walkInShell: true }
+    const hit = editsMod.ball(700, 800, 4060, 1, 0)
+    const remove = editsMod.boxes(Int32Array.of(705, 706, 740, 803, 4060, 4061, 0), [705, 740, 4060, 706, 803, 4061])
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    for (const busy of [false, true]) {
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      if (busy) w.dispatch({ blast: [0, 800, 4060], radius: 12, after: -1, displayHit: 1 })
+      w.dispatch(editsMod.moverEdit(shelf, -1))
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayHit: 3 })
+      w.dispatch(editsMod.moverEdit(remove, -1))
+      w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+      assert.ok(await waitFor(() => w.posted.some(m => m.step)))
+      const answer = w.posted.find(m => m.released && m.displayThrough === 3)
+      assert.ok(answer && !read(answer.words).edits.some(e => e.displayCut), 'the prop should hold the stock')
+      const receipt = w.posted.slice(0, w.posted.indexOf(answer)).find(m => m.displayCuts && m.displayThrough === 3)
+      const pending = new editsMod.DisplayHits(48)
+      if (busy) pending.set(editsMod.ball(0, 800, 4060, 12, 0), 1)
+      pending.set(hit, 3)
+      if (receipt) pending.accept(receipt.outcome)
+      assert.equal(pending.size, Number(busy), 'lost an empty decision or retired the unrelated hit')
+      assert.ok(!pending.has(hit))
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      for (const ask of editsMod.replayEdits([shelf, hit, remove], pending)) w.dispatch(ask)
+      for (let i = 0; i < 30; i++) w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 30))
+      assert.ok(!w.posted.some(m => m.words && read(m.words).edits.some(e => e.displayCut)), 'rehire invented a new cut')
+    }
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: queued chips wait for repairs on rehire and untracked releases still send cuts', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  const glass = 11 | 128 | (109 << 8)
+  const shelf = { ...editsMod.rows([0, 1, 2, 3, 4].flatMap(d => [700, 701, 800 + d, 4060, glass]),
+    [700, 800, 4060, 701, 805, 4061]), walkInShell: true }
+  const crater = editsMod.ball(700, 800, 4060, 1, 0)
+  const prop = editsMod.boxes(Int32Array.of(700, 701, 740, 803, 4060, 4061, 8), [700, 740, 4060, 701, 803, 4061])
+  const queued = async (replay, repair) => {
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    if (replay) {
+      for (const ask of editsMod.replayEdits([shelf, crater, ...(repair ? [prop] : [])], new Map([[crater, 2]]))) {
+        w.dispatch(ask)
+      }
+    } else {
+      // An unrelated secondary collapse has no replayable page hit. Its
+      // job overlaps the shelf, so even a tiny chip has to wait for a step.
+      w.dispatch({ blast: [671, 800, 4060], radius: 2, after: -1 })
+      w.dispatch(editsMod.moverEdit(shelf, -1))
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayThrough: 2 })
+      if (repair) w.dispatch(editsMod.moverEdit(prop, -1))
+    }
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: repair ? 3 : 2 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120))
+    assert.ok(!w.posted.some(m => m.failed))
+    if (replay) assert.ok(w.posted.some(m => m.displayDone === 2), 'missing recovery acknowledgement')
+    else assert.ok(!w.posted.some(m => m.displayDone || m.displayIncomplete), 'invented a pending hit')
+    return w.posted.filter(m => m.words && read(m.words).edits.some(e => e.displayCut))
+  }
+  try {
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    assert.equal((await queued(false, true)).length, 0, 'live chip ignored the pillar')
+    const afterRepair = await queued(true, true)
+    const [step] = await queued(false, false)
+    assert.ok(step?.step, 'untracked release did not wait for a step')
+    const receipt = w.posted.find(m => m.displayCuts?.length)
+    assert.deepEqual([afterRepair.length, receipt?.displayThrough], [0, 2],
+      'replacement cut supported stock or lost the untracked cut receipt')
+    assert.ok(w.posted.indexOf(receipt) < w.posted.indexOf(step))
+    assert.deepEqual(receipt.displayCuts.flatMap(words => read(words).edits), read(step.words).edits.filter(e => e.displayCut))
+    const resumed = await queued(true, false)
+    assert.equal(resumed.length, 1, 'unsupported neck must still fall')
+    assert.ok(resumed[0].step && !read(resumed[0].words).born.length)
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: a second worker loss resumes above the last processed shelf', async () => {
+  const w = await loadWorkerModule('../page/mover.ts')
+  const glass = 11 | 128 | (109 << 8)
+  const rack = { ...editsMod.boxes(Int32Array.of(
+    24, 296, 800, 816, 24, 296, 10,
+    244, 248, 800, 804, 160, 164, glass,
+    244, 248, 812, 816, 160, 164, glass,
+  ), [24, 800, 24, 296, 816, 296]), walkInShell: true }
+  const hit = editsMod.ball(160, 800, 160, 12, 0)
+  const pending = new editsMod.DisplayHits(48)
+  pending.set(hit, 2)
+  const replay = async edits => {
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    for (const ask of editsMod.replayEdits(edits, pending)) w.dispatch(ask)
+    for (let i = 0; i < 180; i++) w.dispatch({ tick: 1 / 60, displayThrough: edits.length })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 180), 'recovery steps')
+    return w.posted.filter(m => m.displayCuts?.length)
+  }
+  try {
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    const cuts = await replay([rack, hit])
+    assert.ok(cuts.length >= 2, 'expected cuts on two different slabs')
+    // Only the first receipt reached the page. Refill that shelf with
+    // fresh stock before a second worker recovers the upper one.
+    for (const m of w.posted.slice(0, w.posted.indexOf(cuts[0]) + 1)) if (m.outcome) pending.accept(m.outcome)
+    const saved = cuts[0].displayCuts.map(words => {
+      const [cut] = read(words).edits
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    const refill = { ...editsMod.boxes(Int32Array.of(244, 248, 800, 804, 160, 164, glass),
+      [244, 800, 160, 248, 804, 164]), walkInShell: true }
+    const resumed = await replay([rack, hit, ...saved, refill])
+    const rows = resumed.flatMap(m => m.displayCuts.flatMap(words => read(words).edits))
+    assert.ok(rows.some(cut => cut.box[1] >= 812), 'unfinished upper shelf was missed')
+    assert.ok(rows.every(cut => cut.box[1] >= 804), 'reopened an already processed shelf')
+  } finally { w.restoreFetch() }
+})
+
+await check('#1443: a stocked solo mover keeps its live shell across an incompatible core reload', async () => {
+  // Hide just the cut protocol export. This module still understands walk-ins.
+  const legacy = Buffer.from(wasmBytes)
+  const tag = legacy.indexOf('world_display_cut_tag')
+  if (tag >= 0) legacy[tag] = 88
+  const module = await WebAssembly.compile(legacy)
+  const w = await loadWorkerModule('../page/mover.ts')
+  try {
+    const glass = 11 | 128 | (109 << 8)
+    const bottle = [0, 1, 2, 3, 4].flatMap(d => [700, 701, 800 + d, 4060, glass])
+    w.dispatch({ budget: { tier: 2, keeps: 8, maxBodies: 32, maxFires: 8, pageRetiresEdits: true, shopWindows: true } })
+    w.dispatch({ edit: Int32Array.of(1, 5, ...bottle), walkInShell: true, after: 0 })
+    const warn = console.warn, warnings = []
+    try {
+      console.warn = (...args) => { warnings.push(args.join(' ')) }
+      w.dispatch({ module })
+      w.dispatch({ blast: [700, 800, 4060], radius: 1, after: 0, displayHit: 1 })
+      w.dispatch({ tick: 1 / 60 })
+      assert.ok(await waitFor(() => w.posted.some(m => m.step)), 'step after rollback')
+    } finally { console.warn = warn }
+    assert.ok(warnings.some(message => message.includes('replacement cannot retain display damage')),
+      'the mover did not reject the incompatible replacement')
+    const answers = w.posted.filter(m => m.words)
+    assert.ok(answers.every(m => !m.failed), 'the existing solver must keep running')
+    assert.ok(answers.flatMap(m => read(m.words).edits).some(e => e.displayCut && e.box[1] === 803),
+      'the first hit after rollback lost the durable neck cut')
+    assert.equal(answers.find(m => m.displayDone)?.displayDone, 1, 'missing chip acknowledgement')
+    const first = w.posted.find(m => m.displayCuts?.length)
+    assert.ok(first && w.posted.indexOf(first) < w.posted.indexOf(answers[0]), 'missing immediate chip receipt')
+    assert.equal(first.displayThrough, 1)
+    const saved = first.displayCuts.map(words => {
+      const [cut] = read(words).edits
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    assert.deepEqual(saved, read(answers[0].words).edits.filter(e => e.displayCut).map(e => editsMod.boxes(e.runs, e.box)))
+    // Rehire receives the saved decision even if a repair has since propped up the neck.
+    // A repeated hit on the same cell after a repair leaves no loose stock.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const shelf = { ...editsMod.rows(bottle, [700, 800, 4060, 701, 805, 4061]), walkInShell: true }
+    const crater = editsMod.ball(700, 800, 4060, 1, 0)
+    const repair = editsMod.boxes(Int32Array.of(700, 701, 775, 803, 4060, 4061, 8), [700, 775, 4060, 701, 803, 4061])
+    for (const ask of editsMod.replayEdits([shelf, crater, repair, ...saved], new Map([[crater, 2]]))) w.dispatch(ask)
+    w.dispatch({ release: [700, 800, 4060], radius: 1, displayHit: 3 })
+    for (let i = 0; i < 30; i++) w.dispatch({ tick: 1 / 60, displayThrough: 4 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 30), 'both support queries answered')
+    const recovered = w.posted.filter(m => m.released)
+    assert.deepEqual(w.posted.filter(m => m.displayDone).map(m => m.displayDone), [3])
+    assert.ok(!w.posted.some(m => m.words && read(m.words).edits.some(e => e.displayCut)), 'repeated an immediate cut')
+    // A phone can have a large support job pending while a disjoint
+    // shop reports its own cut immediately. Completion is a separate signal.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [0, 800, 4060], radius: 12, after: -1 })
+    const nearby = [0, 1, 2, 3, 4].flatMap(d => [0, 1, 800 + d, 4060, glass])
+    w.dispatch({ edit: Int32Array.of(1, 5, ...nearby), walkInShell: true, after: -1 })
+    w.dispatch({ blast: [0, 800, 4060], radius: 1, after: -1, displayHit: 4 })
+    w.dispatch({ blast: [700, 800, 4060], radius: 1, after: -1, displayHit: 7 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.words).length === 3), 'three blast replies')
+    const immediate = w.posted.filter(m => m.words).at(-1)
+    assert.ok(read(immediate.words).edits.some(e => e.displayCut), 'expected a synchronous second cut')
+    assert.equal(immediate.displayDone, undefined, 'first support job must still be pending')
+    assert.equal(immediate.displayThrough, 7, 'the cut belongs to the second hit')
+    assert.deepEqual(recovered.map(m => m.displayThrough), [2, 3], 'replay must use the original edit positions')
+    for (let i = 0; i < 90; i++) w.dispatch({ tick: 1 / 60, displayThrough: 8 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 90), 'deferred steps')
+    const deferred = w.posted.find(m => m.step && read(m.words).edits.some(e => e.displayCut))
+    assert.equal(deferred?.displayThrough, 8, 'a delayed job uses the edits seen by the support step')
+    assert.equal(w.posted.find(m => m.displayDone)?.displayDone, 7, 'both chips can retire together')
+    // The last 1.8 m of this run reaches beyond the chip-sized box.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    const wide = { ...editsMod.rows([700, 719, 800, 4060, glass], [700, 800, 4060, 719, 801, 4061]), walkInShell: true }
+    const larger = editsMod.ball(700, 800, 4060, 2, 0)
+    for (const ask of editsMod.replayEdits([wide, larger], new Map([[larger, 9]]))) w.dispatch(ask)
+    for (let i = 0; i < 90; i++) w.dispatch({ tick: 1 / 60, displayThrough: 9 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 90), 'wide support check acknowledged')
+    const wideCut = read(w.posted.find(m => m.displayDone === 9).words).edits
+    assert.ok(wideCut.some(e => e.displayCut && e.box[3] === 719), 'lost glass outside the chip-sized box')
+    // A radius-12 hit schedules a second, wider support pass after 0.25 s.
+    // The local queue can drain well before that pass starts.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch(editsMod.moverEdit(shelf, -1))
+    w.dispatch({ blast: [700, 800, 4060], radius: 12, after: -1, displayHit: 10 })
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: 10 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120), 'wide follow-up support steps')
+    const wideSteps = w.posted.filter(m => m.step)
+    const done = wideSteps.findIndex(m => m.displayDone === 10)
+    assert.ok(done >= 14, 'acknowledged before the wide support pass could start, step ' + done)
+    assert.ok(wideSteps[done].bodies === 0, 'support work remained at acknowledgement')
+    // A pillar can support an unfinished wide scan, but it cannot put
+    // glass back after a cut has been decided and only the step reply is lost.
+    const rack = { ...editsMod.boxes(Int32Array.of(
+      180, 256, 800, 808, 160, 168, 10,
+      244, 248, 804, 808, 160, 164, glass,
+    ), [180, 800, 160, 256, 808, 168]), walkInShell: true }
+    const wideHit = editsMod.ball(160, 800, 160, 12, 0)
+    const prop = editsMod.boxes(Int32Array.of(228, 236, 704, 800, 160, 168, 10), [228, 704, 160, 236, 800, 168])
+    const wideShelf = async (replay, repair, decided = []) => {
+      w.posted.length = 0
+      w.dispatch({ forget: true })
+      const later = repair ? [prop, ...decided] : []
+      if (replay) {
+        for (const ask of editsMod.replayEdits([rack, wideHit, ...later], new Map([[wideHit, 2]]))) w.dispatch(ask)
+      } else {
+        w.dispatch(editsMod.moverEdit(rack, -1))
+        w.dispatch({ blast: [160, 800, 160], radius: 12, after: -1, displayHit: 2 })
+        if (repair) w.dispatch(editsMod.moverEdit(prop, -1))
+      }
+      for (let i = 0; i < 150; i++) w.dispatch({ tick: 1 / 60, displayThrough: 2 + later.length })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 150), 'wide shelf steps')
+      assert.ok(w.posted.some(m => m.displayDone === 2), 'wide shelf never acknowledged')
+      return w.posted.filter(m => m.words && read(m.words).edits.some(e => e.displayCut))
+    }
+    assert.equal((await wideShelf(false, true)).length, 0, 'live scan ignored the pillar')
+    assert.equal((await wideShelf(true, true)).length, 0, 'replacement decided a pending cut before the repair')
+    const [lost] = await wideShelf(false, false)
+    assert.ok(lost?.step && lost.displayThrough === 2, 'expected a delayed wide cut')
+    const receipt = w.posted.find(m => m.displayCuts?.length)
+    assert.ok(receipt && w.posted.indexOf(receipt) < w.posted.indexOf(lost), 'no cut receipt before the lost reply')
+    assert.equal(receipt.displayThrough, 2)
+    const decided = receipt.displayCuts.map(words => {
+      const [cut] = read(words).edits
+      assert.ok(cut.displayCut)
+      return editsMod.boxes(cut.runs, cut.box)
+    })
+    assert.deepEqual(decided, read(lost.words).edits.filter(e => e.displayCut).map(e => editsMod.boxes(e.runs, e.box)))
+    assert.equal((await wideShelf(true, true, decided)).length, 0, 'replacement repeated the committed cut')
+    const resumed = await wideShelf(true, false)
+    assert.equal(resumed.length, 1, 'missing unrepaired cut')
+    assert.ok(resumed[0].step && resumed[0].displayThrough === 2 && !read(resumed[0].words).born.length)
+    // A concentrated burst can fill the recovery budget inside one
+    // box, even if the active phone queue has a free slot.
+    w.posted.length = 0
+    w.dispatch({ forget: true })
+    w.dispatch({ edit: Int32Array.of(1, 1, 790, 791, 800, 4060, glass), walkInShell: true, after: -1 })
+    for (let i = 0; i < 49; i++) {
+      if (i === 48) w.dispatch({ blast: [690, 800, 4060], radius: 12, after: -1, displayThrough: 48 })
+      w.dispatch({ blast: [680 + i % 7, 800, 4060 + Math.floor(i / 7)], radius: 12, after: -1, displayHit: i + 1 })
+    }
+    // A rejected 49th hit must not invalidate admitted checks. A second
+    // untracked overflow can also happen with the accepted prefix pending.
+    const admitted = new editsMod.DisplayHits(48)
+    for (let i = 1; i <= 49; i++) admitted.set(editsMod.ball(i, 800, 4060, 12, 0), i)
+    const admittedBefore = [...admitted.keys()].slice(0, -1)
+    // A separate untracked impact can overflow the full queue too.
+    // It must not put the next tracked hit into the incomplete state.
+    w.dispatch({ blast: [691, 800, 4060], radius: 12, after: -1 })
+    w.dispatch({ release: [1000, 800, 4060], radius: 1, displayHit: 50 })
+    for (let i = 0; i < 120; i++) w.dispatch({ tick: 1 / 60, displayThrough: 50 })
+    assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === 120), 'overloaded mover drained')
+    const bursts = w.posted.filter(m => m.released)
+    for (const reply of bursts.slice(0, 51)) admitted.accept(reply)
+    assert.deepEqual([...admitted.keys()], admittedBefore, 'a rejected impact retired earlier jobs')
+    assert.equal(admitted.liveWindow?.from, 1, 'an admitted hit lost support protection on page overflow')
+    for (const reply of w.posted.filter(m => m.step)) admitted.accept(reply)
+    assert.equal(admitted.liveWindow, undefined, 'a drained mover still holds an expired hit')
+    assert.ok(!bursts[48].displayIncomplete && !bursts[50].displayIncomplete, 'untracked overflow abandoned a tracked hit')
+    assert.ok(!w.posted.some(m => m.displayDone === 49), 'overload looked like a completed release')
+    assert.ok(w.posted.some(m => m.displayIncomplete === 49), 'overload needs an explicit outcome')
+    assert.ok(!w.posted.some(m => m.displayIncomplete === 50), 'untracked overflow leaked to hit 50')
+    assert.ok(w.posted.some(m => m.displayDone === 50), 'overload must clear')
+    const { supportsDisplayCuts } = await import('../page/wasm.ts')
+    const old = new WebAssembly.Instance(module, {}).exports
+    assert.equal(typeof old.world_edit_walk_in, 'function')
+    assert.equal(supportsDisplayCuts(old), false, 'old boot cores cannot enable stocked windows')
+    const current = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
+    assert.equal(supportsDisplayCuts({ ...current, bodies_display_progress: undefined }), false)
+    assert.equal(supportsDisplayCuts({ ...current, world_retire_edits: undefined }), false, 'boot requires grouped retirement')
+    assert.equal(supportsDisplayCuts(current), true)
+  } finally { w.restoreFetch() }
 })
 
 // ── D2: explicit Answer.step flag, bare { edit } returns early, shadow waiting preserved ──────
@@ -975,24 +1350,556 @@ await check('D16: worker.ts recore calls dropped(prevCore) and World clears bad 
   assert.equal(res.memAfter, res.mem1, `opened[] must hold 1 core after recore, not leak old cores (before=${res.mem1}, after=${res.memAfter})`)
   // World bad recore URL must stop propagating after 3 consecutive failures.
   await withMockWorld({}, async ({ world, workers }) => {
-    world.update([0, 0, 0])
     world.recore('/bad/core.wasm')
     for (let i = 0; i < 3; i++) {
+      world.update([0, 0, 0])
       const cur = workers.at(-1)
-      cur.onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, y0: 0, sizes: new Uint32Array(0), words: new Uint32Array(0), ms: 0, refused: 0, failed: '404' } })
+      const ask = cur.sent.find(m => m.id)
+      assert.ok(ask)
+      cur.onmessage({ data: { ...ask, failed: '404' } })
     }
+    assert.equal(world.coreReverted, true)
     const latest = workers.at(-1)
     assert.equal(latest.sent.some((m) => m.core === '/bad/core.wasm'), false, 'World clears failing recore URL after 3 failures')
   })
-  // Verify tools-api.ts recore calls dropped, useFineCore, fine_cells, tellCore, and nearMain.
-  const recoreIdx = toolsApiSource.indexOf('const recore = async')
-  assert.ok(recoreIdx >= 0, 'tools-api.ts defines recore')
-  const recoreSnippet = toolsApiSource.slice(recoreIdx, recoreIdx + 900)
-  assert.ok(recoreSnippet.includes('dropped(prev)'), 'tools-api.ts recore calls dropped(prev)')
-  assert.ok(recoreSnippet.includes('useFineCore(inner)'), 'tools-api.ts recore calls useFineCore(inner)')
-  assert.ok(recoreSnippet.includes('fine_cells'), 'tools-api.ts recore reapplies fine_cells')
-  assert.ok(recoreSnippet.includes('tellCore('), 'tools-api.ts recore replays world.done() via tellCore')
-  assert.ok(recoreSnippet.includes('nearMain('), 'tools-api.ts recore reloads Bay tiles')
+  // Hold the first candidate in tile loading while a second build finishes.
+  // Use real module instances so a stale fine-core handle or leak is observable.
+  const reload = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    const legacy = Buffer.from(bytes)
+    legacy.write('world_retire_other', legacy.indexOf('world_retire_edits'))
+    globalThis.fetch = async url => String(url).includes('core.wasm')
+      ? new Response(String(url).endsWith('v=4') ? legacy : bytes, { headers: { 'content-type': 'application/wasm' } })
+      : new Response('', { status: 404 })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { compileCore, open, memory } = await import('./page/bay.ts')
+    const { boxes } = await import('./page/edits.ts')
+    const { getFineCore } = await import('./page/fine-core.ts')
+    const { retireCoreEdits } = await import('./page/wasm.ts')
+    const url = '/page/core.wasm?v='
+    const initial = await open(url+0, { module: await compileCore(url+0) })
+    let main = initial
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+    const candidates = [], worlds = [], shadows = [], states = [], edits = [], groups = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core) {
+        candidates.push(core)
+        if (candidates.length === 1) { entered.resolve(); return resume.promise }
+        if (candidates.length === 3) return false
+        // A transient edit arrives after the second load has started.
+        const box = boxes(new Int32Array([10,11,2000,2001,20,21,9]), [10,2000,20,11,2001,21])
+        edits.push({ ...box, transient: { id: 17 } })
+        return true
+      },
+      world: { options: { bricks: true }, onRetireWalkIns() {}, done: () => edits, recore: (_, mod) => worlds.push(mod) },
+      setRecoreState: (_, mod) => states.push(mod),
+      getShadow: () => ({ postMessage(msg) {
+        if (msg.module) shadows.push(msg.module)
+        if (msg.edit) groups.push(msg.editGroup)
+      } }),
+      getShadowAge: () => 0, me: { on: false }, pose: { x: 10, z: 20 }, march: { rain: 0 },
+    }, true)
+    const first = recore(url+1).then(() => false, e => /superseded/.test(e.message))
+    await entered.promise
+    const held = main === initial
+    await recore(url+2)
+    resume.resolve(true)
+    const superseded = await first
+    const rejected = await recore(url+3).then(() => false, e => /tiles/.test(e.message))
+    const incompatible = await recore(url+4).then(() => false, e => /retire/.test(e.message))
+    if (!incompatible) throw new Error('accepted a page core without group retirement')
+    const winner = await compileCore(url+2)
+    const agreed = [worlds, states, shadows].every(list => list.length === 1 && list[0] === winner)
+    const placed = main.world_kind(10,2000,20)
+    retireCoreEdits(main, Int32Array.of(17), 1)
+    const retired = main.world_kind(10,2000,20)
+    console.log(JSON.stringify({ held, superseded, rejected, agreed, placed, retired, groups, current: main === candidates[1],
+      fine: getFineCore() === main, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(reload, { held: true, superseded: true, rejected: true, agreed: true,
+    placed: 9, retired: 0, groups: [17], current: true, fine: true, released: true })
+})
+
+await check('D16: old worker failures cannot reject a replacement or hold its columns', async () => {
+  await withMockWorld({ workers: 3 }, async ({ world, workers }) => {
+    world.update([0, 0, 0])
+    const pending = workers.map(w => [w, w.sent.find(m => m.id)])
+    assert.equal(pending.length, 3)
+    world.recore('/next.wasm')
+    for (const [w, ask] of pending) {
+      assert.ok(ask)
+      w.onmessage({ data: { ...ask, failed: 'old build' } })
+    }
+    assert.equal(world.coreReverted, false)
+    assert.equal(world.holdOff.size, 0)
+    assert.equal(world.coreFails, 0)
+    world.update([0, 0, 0])
+    assert.ok(workers.slice(3).every(w => w.sent.some(m => m.core === '/next.wasm')))
+  })
+})
+
+await check('D16: both pinned module downloads time out and the digest can be fetched again', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    const pins = [], types = { 'content-type': 'application/wasm' }
+    let stuck = true
+    globalThis.fetch = async url => {
+      if (url.endsWith('/ground')) return Response.json({ core: 'b'.repeat(64) })
+      pins.push(url.at(-1))
+      return new Response(stuck ? new ReadableStream() : readFileSync('./page/core.wasm'), { headers: types })
+    }
+    bay.setFetchTimeout(60)
+    const error = await Promise.race([bay.openPageCore('/stock').catch(e => e.message), new Promise(r => setTimeout(r, 800, 'hung'))])
+    const cleared = ['a','b'].every(k => !bay.compiledCore('/page/core.wasm?v=' + k.repeat(64)))
+    stuck = false
+    bay.setFetchTimeout(5000)
+    if (cleared) await bay.openPageCore('/stock')
+    console.log(JSON.stringify({ error, cleared, pins }))
+  `)
+  assert.deepEqual(result, { error: 'fetch timeout', cleared: true, pins: ['a','b','a'] })
+})
+
+await check('D16: a retired pin cannot hang on either the headers or body of the realm ground', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bay = await import('./page/bay.ts')
+    bay.setFetchTimeout(40)
+    const outcomes = []
+    for (const phase of ['headers', 'body']) {
+      const stall = () => new Promise(() => {})
+      globalThis.fetch = async url => {
+        if (url.endsWith('/ground')) return phase === 'headers' ? stall() : { ok: true, json: stall }
+        throw new Error('pin retired')
+      }
+      outcomes.push(await Promise.race([bay.openPageCore('/stock').catch(e => e.message),
+        new Promise(r => setTimeout(r, 300, 'hung'))]))
+    }
+    console.log(JSON.stringify(outcomes))
+  `)
+  assert.deepEqual(result, ['pin retired','pin retired'])
+})
+
+await check('D16: failing pinned makers recover on stock, including after a later override', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?shared')
+    globalThis.document = { getElementById: () => ({ textContent: JSON.stringify({ core: 'a'.repeat(64) }) }) }
+    const bytes = readFileSync('./page/core.wasm'), calls = []
+    globalThis.fetch = async url => {
+      calls.push(String(url))
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const bay = await import('./page/bay.ts')
+    await bay.compileCore('/unrelated')
+    await bay.openPageCore('/stock')
+    const pin = await bay.compiledCore(bay.bootCoreURL)
+    const workers = []
+    globalThis.Worker = class {
+      constructor() { workers.push(this) }
+      postMessage(m) { if (m.tiles) m.tiles.close(); if ('wasm' in m) this.wasm = m.wasm }
+      terminate() {}
+    }
+    globalThis.GPUBufferUsage = { STORAGE: 128, COPY_DST: 8 }
+    const { World } = await import('./page/world.ts')
+    const world = new World({ createBuffer() { return {} } }, {
+      grid: [4,4,4], levels: 1, poolWords: 16384, workers: 2, merge() {},
+    })
+    const settle = () => new Promise(r => setTimeout(r, 60))
+    await settle()
+    const boot = workers.every(w => w.wasm === pin) && !calls.includes('/stock')
+    const fail = async () => {
+      for (let i=0; i<3; i++) {
+        workers.at(-1).onmessage({ data: { id: 1, level: 0, sx: i, sz: 0, failed: 'bad build' } })
+      }
+      await settle()
+      return world.coreReverted && world.workers.every(w => w.worker.wasm && w.worker.wasm !== pin)
+    }
+    const first = await fail()
+    world.recore('/new', new WebAssembly.Module(bytes))
+    const later = await fail()
+    workers.forEach(w => w.terminate())
+    console.log(JSON.stringify({ boot, first, later, stock: calls.filter(u => u === '/stock').length }))
+  `)
+  assert.deepEqual(result, { boot: true, first: true, later: true, stock: 1 })
+})
+
+await check('D16: a failed manual replacement leaves the realm candidate pending', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async url => {
+      if (url === '/bad') throw new Error('manual failure')
+      return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    }
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let main = await open('/initial')
+    const waiting = Promise.withResolvers(), tile = Promise.withResolvers(), published = []
+    let candidate, probes = 0
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain(core) {
+        candidate ??= core
+        if (core !== candidate) return new Promise(() => {})
+        probes++
+        waiting.resolve()
+        return tile.promise
+      },
+      world: { options: {}, done: () => [], recore(url) { published.push(url) } },
+    }, true, 180)
+    const wanted = recore('/realm', () => {}, new AbortController().signal).then(() => true, () => false)
+    await waiting.promise
+    const error = await recore('/bad').catch(e => e.message)
+    const stalled = recore('/slow').catch(e => e.message)
+    tile.resolve(true)
+    const timeout = await Promise.race([stalled, new Promise(r => setTimeout(r, 1200, 'hung').unref())])
+    if (timeout === 'hung') throw Error('Studio reload blocked the ready realm')
+    console.log(JSON.stringify({ error, timeout, resumed: await wanted, probes, published, released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { error: 'manual failure', timeout: 'Studio core reload timed out', resumed: true, probes: 2, published: ['/realm'], released: true })
+})
+
+await check('D16: retries and rollback leave realms already on the target core running', async () => {
+  const { swapChangedRealms } = await import('../plugins.mjs')
+  const calls = []
+  const realms = ['west', 'east'].map(id => ({ id, world: {
+    coreVersion: 'A',
+    async swap() { calls.push(id); return id === 'east' ? { error: 'rejected' } : {} },
+    notifyCore(build) { this.coreVersion = build.core },
+  } }))
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'B' })
+  await swapChangedRealms(realms, { core: 'A' })
+  assert.deepEqual(calls, ['west', 'east', 'east', 'west'])
+  assert.deepEqual(realms.map(r => r.world.coreVersion), ['A', 'A'])
+})
+
+await check('D16: crossing an older portal remakes the traded sectors before showing current trim', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    await withMockWorld({ levels: 1 }, async ({ world: preview }) => {
+      const ready = 3, stale = 4
+      world.levels[0].state[0] = ready
+      preview.levels[0].state[1] = ready
+      world.trade(preview)
+      assert.equal(world.levels[0].state[1], ready)
+      assert.equal(world.corePending, false)
+      const replacement = new WebAssembly.Module(wasmBytes)
+      world.recore('/replacement.wasm', replacement)
+      world.trade(preview)
+      assert.ok(world.corePending, 'matching destination announcement must not expose a boot-build sector')
+      assert.equal(world.levels[0].state[0], stale)
+      world.levels[0].show(0, 0, 0)
+      assert.ok(world.corePending)
+      world.flush()
+      assert.equal(world.corePending, false)
+      preview.recore('/replacement.wasm', replacement)
+      preview.levels[0].state[1] = ready
+      preview.levels[0].show(1, 0, 0)
+      world.trade(preview)
+      assert.equal(world.corePending, false)
+      assert.equal(world.levels[0].state[1], ready, 'same-build crossing preserves uploaded slots')
+    })
+  })
+})
+
+await check('D16: only a clean step from the current replacement clears a shadow fallback', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world }) => {
+    const { createPersonShadow } = await import('../page/main/physics-bridge.ts')
+    const player = createPersonShadow({
+      world, far: {}, folk: { from: [] }, presence: () => null, seedOf: () => 0, named: {},
+      person: () => ({ heard() {} }), read() {}, setInTheWay() {}, controls: { always() {} },
+      pose: {}, march: { rain: 0 }, report: { notes: [] }, getTelemetry() {}, isLost: () => true, rehireDelay: () => 0,
+    })
+    const w = player.shadow
+    const step = age => w.onmessage({ data: { age, step: true, words: new Uint32Array() } })
+    player.shadowCoreReverted = true
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'a healthy boot worker cannot confirm a replacement')
+    const prior = player.shadowAge
+    player.setRecoreState('/replacement.wasm', new WebAssembly.Module(wasmBytes))
+    step(prior)
+    w.onmessage({ data: { age: player.shadowAge, figure: 1, words: new Uint32Array() } })
+    assert.ok(player.shadowCoreReverted, 'an old step or a new figure is not a healthy step')
+    step(player.shadowAge)
+    assert.equal(player.shadowCoreReverted, false)
+    player.shadowLosses = 2
+    w.onmessage({ data: { age: prior, failed: 'closed on previous tick', figure: 1, words: new Uint32Array() } })
+    assert.equal(player.lastShadowReason, 'failed: closed on previous tick')
+    assert.equal(player.shadow, null)
+    step(player.shadowAge)
+    assert.ok(player.shadowCoreReverted, 'the failed worker cannot undo the fallback')
+  })
+})
+
+await check('D16: a core swap keeps fitted walls hidden until the old sectors leave the GPU', async () => {
+  await withMockWorld({ levels: 1 }, async ({ world, workers, writes }) => {
+    const eye = [0, 0, 0], worker = workers[0]
+    const answer = ask => {
+      const sizes = new Uint32Array(ask.y1 - ask.y0 + 1)
+      sizes[0] = 1
+      worker.onmessage({ data: { ...ask, sizes, words: Uint32Array.of(7), ms: 1, refused: 0 } })
+    }
+    world.update(eye)
+    const original = worker.sent.filter(m => m.level === 0)
+    assert.equal(original.length, 2)
+    original.forEach(answer)
+    world.flush()
+    world.coreReverted = true
+    world.recore('/replacement.wasm')
+    assert.equal(world.coreReverted, false)
+    assert.ok(world.corePending, 'dispatching the replacement still leaves the old sectors visible')
+    world.update(eye)
+    const replacement = worker.sent.filter(m => m.level === 0).slice(2)
+    assert.equal(replacement.length, 2)
+    answer(replacement[0])
+    world.flush()
+    assert.ok(world.corePending, 'only one column has reached the GPU')
+    // An edit to the new column must not prolong the wait for the old one.
+    const { sx, y0, sz } = replacement[0]
+    const x = sx * 64, y = y0 * 64, z = sz * 64
+    world.edit({ words: Int32Array.of(0, x+1, y+1, z+1, 2, 8), box: [x, y, z, x+64, y+64, z+64] })
+    writes.length = 0
+    answer(replacement[1])
+    assert.ok(world.corePending, 'the last answer is still on the CPU')
+    world.flush()
+    assert.ok(writes.some(w => w.buf === 'boxes'))
+    assert.ok(world.stats.stale > 0)
+    assert.equal(world.corePending, false, 'both replacement columns have reached the GPU')
+    world.recore('/another.wasm')
+    assert.ok(world.corePending)
+    world.update([4096, 0, 4096])
+    assert.equal(world.corePending, false, 'moving past the old sectors releases solid and empty slots')
+  })
+})
+
+await check('D16: a realm reload retries missing tiles and a newer reload cancels the wait', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    globalThis.fetch = async () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    const initial = await open('/page/core.wasm')
+    let main = initial, ready = false
+    const pose = { x: 10, z: 20 }, samples = [], published = [], reports = []
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next },
+      applyMainBudget() {}, getPodiumActive: () => false, getAhead: () => null,
+      async nearMain(core, x) {
+        samples.push(x)
+        // A teleport while the old target finishes must move the preload too.
+        if (samples.length === 2) pose.x = 4011
+        return ready
+      },
+      world: { options: {}, done: () => [], recore: url => published.push(url.split('=')[1]) },
+      setRecoreState() {}, getShadow: () => null, pose,
+    }, true)
+    const stream = new AbortController()
+    const far = { base: '/world', streamSignal: stream.signal, async fetch(path, init) {
+      const { receipt, state } = JSON.parse(init.body)
+      reports.push([path, receipt, state])
+      return new Response()
+    } }
+    const status = plugins(far, recore)
+    const send = core => far.onplugged({ core, receipt: core })
+    const wait = async n => {
+      const until = Date.now() + 3000
+      while (reports.length < n && Date.now() < until) await new Promise(f => setTimeout(f, 10))
+      if (reports.length < n) throw new Error('missing page report ' + n + ' ' + JSON.stringify(status.errors))
+    }
+    send('aa')
+    await wait(1)
+    const held = main === initial && !published.length
+    pose.x = 11
+    ready = true
+    await wait(2)
+    ready = false
+    send('bb')
+    await wait(3)
+    ready = true
+    send('cc')
+    await wait(4)
+    ready = false
+    send('dd')
+    await wait(5)
+    stream.abort()
+    ready = true
+    await new Promise(f => setTimeout(f, 550))
+    console.log(JSON.stringify({ held, samples, published, reports, errors: status.errors,
+      released: (await memory()).page === main.memory.buffer.byteLength }))
+  `)
+  assert.deepEqual(result, { held: true, samples: [100,110,40110,40110,40110,40110], published: ['aa','cc'], errors: {}, released: true,
+    reports: [['/world/core','aa','retrying'], ['/world/core','aa','applied'], ['/world/core','bb','retrying'], ['/world/core','cc','applied'], ['/world/core','dd','retrying']] })
+})
+
+await check('D16: a page starting up takes only the latest notification and reports a rejected build', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const frame = (kind, core) => {
+      const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+      const header = Buffer.alloc(12)
+      header.writeUInt32LE(kind)
+      header.writeUInt32LE(data.length, 8)
+      return Buffer.concat([header, data])
+    }
+    const stream = Buffer.concat([frame(NOW), frame(PLUGGED, 'aa'), frame(PLUGGED, 'bb')])
+    const reports = [], loads = []
+    let reader, lastRequest
+    globalThis.fetch = async (path, init) => {
+      if (!init.body) return new Response(new ReadableStream({ start(c) { reader = c; c.enqueue(stream) } }))
+      reports.push([path, JSON.parse(init.body)])
+      lastRequest = init.signal
+      if (reports.length !== 2 && reports.length < 5) throw new Error('lost rejection')
+      return new Response()
+    }
+    const far = link('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve))
+    const status = plugins(far, async url => { loads.push(url); throw new Error('bad module') })
+    const listener = far.onplugged
+    far.onplugged = listener
+    await new Promise(resolve => setTimeout(resolve, 900))
+    const error = status.errors['the core']
+    reader.enqueue(frame(PLUGGED, 'cc'))
+    await new Promise(resolve => setImmediate(resolve))
+    reader.close()
+    await new Promise(resolve => setTimeout(resolve, 650))
+    console.log(JSON.stringify({ loads, reports, error, aborted: lastRequest.aborted }))
+  `)
+  assert.deepEqual(result, { loads: ['/page/core.wasm?v=bb', '/page/core.wasm?v=cc'], error: 'Error: bad module', aborted: true,
+    reports: ['bb', 'bb', 'cc'].map(receipt => ['/realm/hill/world/core', { receipt, state: 'failed' }]) })
+})
+
+await check('D16: a disconnected portal cannot take the origin stream or install its buffered core', async () => {
+  const result = runFreshWorkerProbe(`
+    globalThis.location = new URL('http://localhost/page/?bay=0')
+    const { link } = await import('./page/link.ts')
+    const { realms } = await import('./page/realms.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    let destination, lost = Promise.withResolvers(), early = false
+    globalThis.fetch = async path => new Response(new ReadableStream({ start(c) {
+      const away = path.includes('/realm/')
+      if (away) destination = c
+      if (away && early) { c.close(); return }
+      const frames = []
+      for (const kind of away ? [NOW, PLUGGED] : [NOW]) {
+        const data = kind === NOW ? Buffer.alloc(0) : Buffer.from(JSON.stringify({ core: 'cc', receipt: 'cc' }))
+        const h = Buffer.alloc(12)
+        h.writeUInt32LE(kind)
+        h.writeUInt32LE(data.length, 8)
+        frames.push(h, data)
+      }
+      c.enqueue(Buffer.concat(frames))
+    } }))
+    const far = link('/world'), origin = far.streamSignal
+    const calls = []
+    far.onerror = () => lost.resolve()
+    far.onplugged = m => calls.push(m.core)
+    const hill = '/realm/hill/world'
+    await far.ready(hill)
+    destination.close()
+    await lost.promise
+    const crossed = far.go(() => calls.push('leave'))
+    if (crossed) throw Error('promoted the disconnected destination')
+    const places = realms({ far, made: () => ({ sectors: 0 }), leave: () => calls.push('leave'),
+      came: () => calls.push('came'), place: () => calls.push('place'), look() {} })
+    // Disconnect between the caller's readiness check and promotion.
+    const ready = far.ready
+    lost = Promise.withResolvers()
+    far.ready = async at => {
+      const realm = await ready(at)
+      destination.close()
+      await lost.promise
+      return realm
+    }
+    const refused = await places.step('hill').then(() => false, () => true)
+    far.ready = ready
+    early = true
+    const rejected = await far.ready(hill).then(() => false, () => true)
+    const kept = far.base === '/world' && !origin.aborted && places.here === 'home'
+    early = false
+    await far.ready(hill)
+    const retry = far.go(() => calls.push('retry'))
+    console.log(JSON.stringify({ refused, rejected, kept, retry, calls }))
+  `)
+  assert.deepEqual(result, { refused: true, rejected: true, kept: true, retry: true, calls: ['retry','cc'] })
+})
+
+await check('D16: leaving and returning cannot publish the previous stream’s in-flight core', async () => {
+  const result = runFreshWorkerProbe(`
+    import { readFileSync } from 'node:fs'
+    globalThis.location = new URL('http://localhost/page/tools-api.ts?bay=0')
+    const bytes = readFileSync('./page/core.wasm')
+    const { createRecore } = await import('./page/main/tools-api.ts')
+    const { link } = await import('./page/link.ts')
+    const { NOW, PLUGGED } = await import('./page/frames.ts')
+    const { plugins } = await import('./page/plugins.ts')
+    const { open, memory } = await import('./page/bay.ts')
+    let builds = ['aa'], reads = 0, installs = 0
+    const reports = [], loads = [], winner = Promise.withResolvers()
+    globalThis.fetch = async (path, init) => {
+      if (!init) {
+        if (path.endsWith('cc')) await new Promise(r => setTimeout(r, 310))
+        return new Response(bytes, { headers: { 'content-type': 'application/wasm' } })
+      }
+      if (init.body) {
+        const receipt = JSON.parse(init.body).receipt
+        reports.push(receipt)
+        if (receipt === 'cc') winner.resolve()
+        return new Response()
+      }
+      return new Response(new ReadableStream({ start(c) {
+        for (const core of [null, ...builds]) {
+          const data = core ? Buffer.from(JSON.stringify({ core, receipt: core })) : Buffer.alloc(0)
+          const h = Buffer.alloc(12)
+          h.writeUInt32LE(core ? PLUGGED : NOW)
+          h.writeUInt32LE(data.length, 8)
+          c.enqueue(Buffer.concat([h, data]))
+        }
+      } }))
+    }
+    let main = await open('/page/core.wasm')
+    const waiting = Promise.withResolvers(), resume = Promise.withResolvers()
+    const recore = createRecore({
+      getInner: () => main, swapInner: next => { main = next }, applyMainBudget() {}, getPodiumActive: () => false,
+      pose: { x: 10, z: 20 }, getAhead: () => null, setRecoreState() {}, getShadow: () => null,
+      nearMain() { waiting.resolve(); return resume.promise },
+      world: { options: {}, done() { reads++; return [] }, recore() { installs++ } },
+    }, true)
+    const far = link('/world')
+    plugins(far, (url, ...args) => { loads.push(url.split('=')[1]); return recore(url, ...args) })
+    await waiting.promise
+    builds = []
+    await far.ready('/realm/hill/world')
+    far.go(() => {})
+    await far.ready('/world')
+    far.go(() => {})
+    await new Promise(resolve => setImmediate(resolve))
+    const stale = { reads, installs, reports: reports.length, released: (await memory()).page === main.memory.buffer.byteLength }
+    resume.resolve(true)
+    builds = ['bb', 'cc']
+    await far.ready('/realm/hill/world')
+    await new Promise(resolve => setImmediate(resolve)) // both notifications are buffered before the crossing
+    far.go(() => {})
+    const deadline = setTimeout(() => winner.reject(Error('no report from the winning core')), 5000)
+    try { await winner.promise } finally { clearTimeout(deadline) }
+    console.log(JSON.stringify({ stale, loads, reports, installs }))
+  `)
+  assert.deepEqual(result, { stale: { reads: 0, installs: 0, reports: 0, released: true }, loads: ['aa', 'cc'], reports: ['cc'], installs: 1 })
 })
 
 // D17 (the frame loop survives a frame that throws) is run in the page: frame-worker-page.mjs case 4.
@@ -1193,6 +2100,9 @@ await check('D21: told.ts fits() enforces trailing strides for EDIT/EDIT_BOXES/B
   assert.equal(fits(15, 6, 2, 8), false, '0-box EDIT_BOXES (n=6) must be rejected')
   assert.equal(fits(15, 10, 2, 12), false, 'unaligned EDIT_BOXES (n=10) must be rejected')
   assert.equal(fits(15, 13, 2, 15), true, '1-box EDIT_BOXES (n=13) accepted')
+  assert.equal(fits(17, 6, 2, 8), false, 'empty display cut')
+  assert.equal(fits(17, 12, 2, 14), false, 'truncated display cut')
+  assert.equal(fits(17, 13, 2, 15), true, 'complete display box')
   // BORN (tag 2): 11 header + 2*k faces
   assert.equal(fits(2, 12, 2, 14), false, 'odd-word BORN faces (n=12) must be rejected')
   assert.equal(fits(2, 11, 2, 13), true, '0-face BORN (n=11) accepted')

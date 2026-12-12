@@ -43,6 +43,7 @@ import {
   cacheSupportSkin,
   chooseClipPlanForPerson,
   createAnimInstance,
+  crowdVariety,
   stepCharacterAnim,
   writeCharacterModelMatrix,
 } from '../page/character-anim.ts'
@@ -169,8 +170,8 @@ function makeMockTarget(opts = {}) {
 
 // Inspect the final posed joints, after blending, placement, scale and IK.
 const distance = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
-function actor(asset) {
-  const inst = createAnimInstance(asset)
+function actor(asset, variety = null) {
+  const inst = createAnimInstance(asset, variety)
   const rig = limbRigFor(asset)
   const basisL = detectRightHandBasis(asset.nodes, { ...asset.bones, rightHand: rig.armL[2] }, asset.bounds).basis
   const anchor = [93, 11, 175]
@@ -504,7 +505,7 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
         if (angle < 0.001 || angle > DOOR_OPEN_MAX_RAD - 0.001) continue
         const outside = ctrl.phase === 'open' || ctrl.phase === 'close'
         const vertex = outside ? [22, 10.25, 2] : [26, 10.5, 3]
-        gap = Math.max(gap, distance(a.palm(outside), swing(vertex)))
+        gap = Math.max(gap, distance(a.palm(false), swing(vertex)))
         frames++
       }
       assert.equal(ctrl.active, false)
@@ -527,6 +528,135 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   const door = { hinge: [31.8, 5.1, 0.6], length: 12.35, top: 7.7, outer: [11.8, 1.55, 0.65], inner: [6.9, 2.4, 0.4] }
   const target = makeMockTarget({ occupied: true, spec: { size: [46, 13, 24], front: 0, kind: 'car', door,
     seats: [seat], cabin: { enclosed: true, seat, floorY: 2.6, ceilY: 12, halfW: 3.4 } } })
+  // The painted skin alone misses the glass sweeping into the player's
+  // jacket. Include the full depth of the trim up to the roof. Follow
+  // both directions, including the release after the panel stops moving.
+  const donor = loadPack('style-c.chr')
+  let waist = Infinity, shoulder = Infinity, headSpeed = 0, handGap = 0
+  let knee = Infinity, freeArm = Infinity, lead = Infinity, forward = Infinity
+  let elbow = Infinity, headRoom = Infinity, hipRatio = Infinity, armSwing = 0, footSpacing = Infinity
+  let widest = 0, drift = 0, minLift = Infinity
+  const shoeTravel = { open: 0, pull: 0 }
+  for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
+    const asset = borrowClips(loadPack(file), [donor])
+    // Hold a frame on each contact ramp and vary only the weight. A high
+    // step can send the ankle outside the horizontal limit mid-blend even
+    // when the fully planted foot lands exactly on the capped target.
+    for (const [phase, duration] of [['open', CAR_ENTRY_OPEN_DUR_S], ['pull', CAR_ENTRY_PULL_DUR_S]]) {
+      const a = actor(asset), raw = actor(asset)
+      const { legL, legR, ankleLY, ankleRY } = a.rig
+      for (const fraction of [0.1, 0.95]) {
+        const carEntry = { phase, duration, t: fraction * duration }
+        const p = { at: [93, 11, 175], seed: 1, yaw: 0, carEntry }
+        raw.pose(p, 1 + fraction)
+        const left = raw.world(legL[2]), right = raw.world(legR[2])
+        const ground = p.at[1] + 3
+        for (let i = 0; i <= 40; i++) {
+          const steps = {
+            weight: i / 40,
+            left: [left[0] + 4, ground, left[2], 0],
+            right: [right[0] - 3.5, ground, right[2] + 2, 0],
+          }
+          a.pose({ ...p, carEntry: { ...carEntry, steps } }, 1 + fraction)
+          for (const [leg, start, height] of [[legL, left, ankleLY], [legR, right, ankleRY]]) {
+            const end = a.world(leg[2])
+            const moved = Math.hypot(end[0] - start[0], end[2] - start[2])
+            shoeTravel[phase] = Math.max(shoeTravel[phase], moved)
+            if (i === 40) assert.ok(Math.abs(end[1] - ground - height) < 0.01, file + ' missed the raised step')
+          }
+        }
+      }
+    }
+    // Exercise both the normalized rig and each playable skin at its street height.
+    for (const variety of [null, crowdVariety(1, asset.name, true)]) for (const fps of [20, 60]) {
+      const car = makeMockTarget({ spec: target.spec })
+      const ctrl = createCarEntryController(), sample = car.sample()
+      const hinge = sample.placeLocal(door.hinge)
+      const a = actor(asset, variety), { hips, armL, armR, head, legL, legR } = a.rig
+      let time = 0, lastHead
+      for (const exit of [false, true]) {
+        if (exit) assert.ok(ctrl.startExit(car, () => 40))
+        else assert.ok(ctrl.start(car, sample.placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal), Math.PI))
+        let contacts = 0, support, lift = 0
+        for (let f = 0; ctrl.active && f < fps * 4; f++) {
+          ctrl.step({ dt: 1 / fps, groundAt: () => 40 })
+          if (!ctrl.pose) break
+          a.pose({ ...ctrl.pose, seed: 1 }, time += 1 / fps)
+          const ce = ctrl.pose.carEntry
+          if (ce.phase !== 'open') { lastHead = undefined; continue }
+          const clip = asset.clips[asset.clipAliases.carOpen]
+          assert.ok(Math.abs(a.inst.activeTime - ce.t / ce.duration * clip.duration) < 1e-5,
+            `${file}: door clip lost sync during ${exit ? 'close' : 'open'} at ${ce.t}s`)
+          const left = a.world(legL[2]), right = a.world(legR[2])
+          widest = Math.max(widest, Math.hypot(left[0]-right[0], left[2]-right[2]))
+          if (ce.t / ce.duration <= 0.27) {
+            support ??= left
+            drift = Math.max(drift, Math.hypot(left[0]-support[0], left[2]-support[2]))
+            lift = Math.max(lift, right[1] - left[1])
+          }
+          const c = Math.cos(car.state.doorAngle), s = Math.sin(car.state.doorAngle)
+          const gap = (node, depth = door.inner[1]) => {
+            const [x, y, z] = (Array.isArray(node) ? node : a.world(node)).map((v, k) => v - hinge[k])
+            const along = -c*x - s*z, across = c*z - s*x
+            return Math.hypot(Math.max(0, -along, along - door.length),
+              Math.max(0, -across, across - depth), Math.max(0, y + door.hinge[1] - car.spec.cabin.ceilY))
+          }
+          waist = Math.min(waist, gap(hips))
+          shoulder = Math.min(shoulder, gap(armL[0]), gap(armR[0]))
+          knee = Math.min(knee, gap(legL[1]), gap(legR[1]))
+          const wrist = a.world(armR[2])
+          freeArm = Math.min(freeArm, gap(armR[1]), gap(wrist), gap(a.palm(true)))
+          // The reaching arm goes up to the painted surface at the grip.
+          elbow = Math.min(elbow, gap(armL[1], door.outer[1]))
+          const pos = a.world(head), l = a.world(armL[0]), r = a.world(armR[0])
+          const dx = r[0] - l[0], dz = r[2] - l[2], width = Math.hypot(dx, dz)
+          headRoom = Math.min(headRoom, pos[1] - (l[1] + r[1]) / 2)
+          hipRatio = Math.min(hipRatio, (a.world(hips)[1] - 40) / (asset.bounds.standHipYCells * a.inst.variety.heightScale))
+          armSwing = Math.max(armSwing, Math.hypot(wrist[0] - r[0], wrist[2] - r[2]))
+          // Signed spacing in the chest frame also catches crossed feet.
+          footSpacing = Math.min(footSpacing, (dx*(right[0] - left[0]) + dz*(right[2] - left[2])) / width)
+          if (lastHead) headSpeed = Math.max(headSpeed, distance(pos, lastHead) * fps)
+          lastHead = pos
+          const grip = ce.grip
+          if (grip?.weight === 1) {
+            // An accurate palm alone allowed a sideways reach with the
+            // wrong arm. Measure the handle in the posed chest's frame.
+            assert.equal(grip.hand, 'left')
+            const x = grip.at[0] - (l[0] + r[0]) / 2, z = grip.at[2] - (l[2] + r[2]) / 2
+            lead = Math.min(lead, -(dx*x + dz*z) / width)
+            forward = Math.min(forward, (dz*x - dx*z) / width)
+            handGap = Math.max(handGap, distance(a.palm(false), grip.at))
+            contacts++
+          }
+        }
+        minLift = Math.min(minLift, lift)
+        assert.ok(!ctrl.active && contacts > fps * 0.4, `${file}: missing low door contact`)
+      }
+    }
+  }
+  // Leave room for a jacket and keep the head below a run's 3.6 m/s
+  // during the step around the door, even while releasing the grip.
+  const result = `low door clearance ${(10*waist).toFixed(1)} cm at hips, ${(10*shoulder).toFixed(1)} cm at shoulder, peak head speed ${(headSpeed/10).toFixed(2)} m/s, palm gap ${(10*handGap).toFixed(1)} cm`
+  assert.ok(waist > 2.4 && shoulder > 1.2 && headSpeed < 36 && handGap < 0.5, result)
+  ok(`#1405 ${result} at 20 and 60 fps`)
+  const reachSide = `handle ${(10*lead).toFixed(1)} cm left and ${(10*forward).toFixed(1)} cm forward of chest, free arm ${(10*freeArm).toFixed(1)} cm and knee ${(10*knee).toFixed(1)} cm clear`
+  assert.ok(lead > 1 && forward > 1 && freeArm > 1 && knee > 0.9, reachSide)
+  assert.ok(elbow > 0.4, `left elbow only ${10 * elbow} cm from panel`)
+  ok(`#1405 left hand leads the turn (${reachSide})`)
+  // For a low pull keep the head above the collar and the hips well
+  // above sitting height. The free wrist should hang close to its shoulder.
+  const posture = `head ${(10*headRoom).toFixed(1)} cm above shoulders, hips at least ${Math.floor(100*hipRatio)}% of standing, free wrist within ${(10*armSwing).toFixed(1)} cm horizontally`
+  assert.ok(headRoom > 1 && hipRatio > 0.8 && armSwing < 3, posture)
+  ok(`#1405 upright door reach (${posture})`)
+  assert.ok(footSpacing > 1.2, `feet crossed or came within one shoe width (${10*footSpacing} cm)`)
+  // Take a short step into the turn, without sliding the supporting
+  // shoe or spreading the feet farther than a normal walking step.
+  const step = `support drift ${(drift*10).toFixed(1)} cm, step lift ${(minLift*10).toFixed(1)} cm, widest stance ${(widest*10).toFixed(1)} cm`
+  assert.ok(drift < 0.5 && minLift > 0.4 && widest < 6, step)
+  ok(`#1405 the turn to the door keeps one foot planted (${step})`)
+  const travel = `maximum horizontal correction on a raised step, open ${shoeTravel.open.toFixed(5)} cells, pull ${shoeTravel.pull.toFixed(5)} cells`
+  assert.ok(Object.values(shoeTravel).every(d => d > 2.39 && d <= 2.4), travel)
+  ok(`#1405 ${travel}`)
   const ctrl = createCarEntryController(), sample = target.sample(), anc = computeCarEntryAnchors(target.spec)
   const pack = borrowClips(loadPack('resident-12-streetwear-sneakerhead.chr'), [loadPack('style-c.chr')])
   const player = actor(pack), raw = actor(pack), driver = actor(pack)
@@ -1035,12 +1165,17 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
 
     // Replay the same street turn on every rig and independently sample
     // its recorded stride, without contact fitting or a prior seat blend.
-    let samples = 0, maxFit = 0, worstSlide = 0
+    let samples = 0, maxFit = 0, worstSlide = 0, blockedFit = 0, blockedSamples = 0
+    const ankle = (actor, node) => actor.inst.worldMats.subarray(node * 16 + 12, node * 16 + 15)
     for (const file of readdirSync(CHAR_DIR).filter(f => f.endsWith('.chr'))) {
       const asset = borrowClips(loadPack(file), [donor], ['walk', 'briskWalk'])
       const a = actor(asset), raw = actor(asset)
       const walk = asset.clipAliases.briskWalk ?? asset.clipAliases.walk
       assert.notEqual(walk, undefined, file)
+      // A wall diverts the body from the planted foot. Keep the original
+      // pivot through the turn, including the fades into and out of contact.
+      const blocked = [[5, 0, 0], [-5, 0, 0], [0, 0, 5], [0, 0, -5], [2, -1, 2], [-2, 1, -2]]
+        .map(offset => ({ driver: actor(asset), offset }))
       let plant
       for (const p of recovery) {
         const t = p.struck.t
@@ -1050,6 +1185,12 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
         const l = a.rig.legL[2], r = a.rig.legR[2]
         const foot = a.world(l)
         maxFit = Math.max(maxFit, distance(foot, raw.world(l)))
+        for (const { driver, offset } of blocked) {
+          driver.pose({ ...p, at: p.at.map((v, i) => v + offset[i]) }, 1 + t)
+          blockedFit = Math.max(blockedFit, distance(ankle(driver, l), ankle(raw, l)))
+          assert.ok(distance(ankle(driver, r), ankle(raw, r)) < 0.001, file + ' diverted swing')
+          blockedSamples++
+        }
         assert.ok(distance(a.world(r), raw.world(r)) < 0.001, `${file} swing foot left its take at ${t}`)
         if (t >= 0.21 && t <= 0.43) {
           plant ??= foot
@@ -1061,15 +1202,8 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
     assert.ok(maxFit <= 1.501 && worstSlide < 0.5, `catch fit ${10*maxFit} cm, slide ${10*worstSlide} cm`)
     ok(`#1405 ${samples} catch poses keep the swing intact, support correction ${(10*maxFit).toFixed(1)} cm, slide ${(10*worstSlide).toFixed(1)} cm`)
 
-    // Deflect the body away from the original contact, as at a wall.
-    const mid = recovery.find(p => p.struck.t >= 0.3)
-    const diverted = { ...mid, at: [mid.at[0]+5, mid.at[1], mid.at[2]] }
-    const fitted = actor(donor), raw = actor(donor)
-    fitted.pose(diverted, 1)
-    raw.pose(diverted, 1, { clip: donor.clips[donor.clipAliases.walk].name, time: fitted.inst.activeTime })
-    const ankle = fitted.rig.legL[2]
-    assert.ok(distance(fitted.world(ankle), raw.world(ankle)) <= 1.501, 'a wall stretched the step past 15 cm')
-    ok('#1405 a blocked driver limits the reach toward an unreachable foot contact')
+    assert.ok(blockedFit > 1.49 && blockedFit <= 1.5, `blocked catch moved the ankle by ${blockedFit} model cells`)
+    ok(`#1405 ${blockedSamples} blocked catches keep the swing intact and the supporting ankle within ${(10*blockedFit).toFixed(2)} cm`)
 
   } finally {
     globalThis.document = origDoc
@@ -1653,8 +1787,11 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
       stepCharacterAnim(inst, { ...p, seed: 1 }, [0, 0, 0], f / 60)
       const joints = Array.from(asset.jointNodes, world)
       if (res.doorOpenedNow) {
-        const hand = world(asset.bones.rightHand)
+        const hand = world(asset.bones.leftHand)
         const right = rotateQuat(sample.rot, anchors.rightLocal)
+        // Within 30° of facing the panel at first contact, on every car axis.
+        assert.ok(Math.sin(p.yaw) * right[0] - Math.cos(p.yaw) * right[2] > Math.cos(Math.PI / 6),
+          'turned sideways before opening the door')
         const inward = right.reduce((sum, v, j) => sum + v * (hand[j] - outside[j]), 0)
         reachGap = Math.max(reachGap, anchors.doorStandoff - inward)
       }

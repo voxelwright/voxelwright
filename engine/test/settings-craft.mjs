@@ -58,7 +58,7 @@ const textEl = () => {
 /** A stand-in for #realm-sky: attributes, inline custom properties and the badge's three parts. */
 function craftRoot({ software = false } = {}) {
   const attrs = new Map(), props = new Map()
-  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()] }
+  const parts = { '.esc-badge-long': [textEl()], '.esc-badge-short': [textEl()], '.esc-badge': [textEl()], '.esc-pane > .esc-field': [textEl()] }
   return {
     attrs, props, parts,
     getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -128,13 +128,17 @@ check('the build follows storage (its own key only), focus, visibilitychange and
   const b = bindHardwareBuild({ root, storage, win, doc })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'nothing saved is Obsidian & Walnut')
   const swap = (id) => storage.setItem(HARDWARE_BUILD_KEY, JSON.stringify(HARDWARE_PRESETS[id].build))
+  const bay = root.parts['.esc-pane > .esc-field'][0]
   swap('atomic-jade')
   win.fire('storage', { key: 'vw.other' })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'graphite-walnut', 'another key is not ours')
   win.fire('storage', { key: HARDWARE_BUILD_KEY })
   assert.equal(root.attrs.get('data-vx-enclosure'), 'jade-poly')
   assert.equal(root.props.get('--vx-craft-led'), '#FF7A2F', 'Atomic Jade lights tangerine-amber')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'cavity', 'the clear build draws frost below the switches')
+  assert.ok(bay.attrs.has('data-vx-flush'))
   swap('glossy-white-ceramic'); win.fire('focus')
+  assert.equal(bay.attrs.get('data-vx-hw'), 'none', 'the opaque finish recovers its own well')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'glazed-ceramic')
   swap('carbon-low-pro'); doc.fire('visibilitychange')
   assert.equal(root.attrs.get('data-vx-enclosure'), 'forged-carbon')
@@ -201,6 +205,16 @@ check('every tab key has a groove; it is dark at rest and lit only by aria-selec
   assert.match(lit, /0 0 [1-4]px var\(--esc-lit-glow\)/, 'the glow stays at the groove')
 })
 
+check('GPU rail sockets stay fixed before first paint, through selection and press, at every console size', () => {
+  const selector = 'html[data-vx-hwui="1"] #realm-sky[data-vx-gpu-ready] .esc-rail .esc-tab'
+  const rule = rules(/\.esc-tab$/).find(r => r.sel === selector)
+  assert.ok(rule, 'all tab states must be stable before data-vx-gpu lands')
+  assert.match(rule.body, /transform:\s*none;/)
+  assert.match(rule.body, /transition-property:\s*opacity;/)
+  const before = css.slice(0, css.indexOf(selector))
+  assert.equal(before.split('{').length, before.split('}').length, 'keep the rule outside size queries')
+})
+
 check('every option key of every bank has a groove (one rule for all banks), lit only by its checked input', () => {
   const rest = one(/^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label::after$/)
   assert.match(rest, /content:\s*""/)
@@ -221,6 +235,7 @@ check('only a chosen key lights: no hover, focus or press rule uses the lit colo
 })
 
 check('a chosen tab or option rebounds and inks up, so builds with their lights off still show it', () => {
+  assert.match(css, /data-vx-lighting-mode="off"\] \.esc-rail \.esc-tab:not\(\[aria-selected="true"\]\),\s*[^{}]*data-vx-lighting-mode="off"\][^{}]*label:not\(:has\(input:checked\)\)\s*\{\s*color: var\(--esc-cap-ink-dim\)/)
   for (const sel of [/^#realm-sky\[data-vx-surface="hardware"\] \.esc-tab\[aria-selected="true"\]$/, /^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label:has\(input:checked\)$/]) {
     const body = one(sel)
     assert.doesNotMatch(body, /transform:\s*translateY/)
@@ -233,7 +248,13 @@ check('a chosen tab or option rebounds and inks up, so builds with their lights 
 check('wide TIME OF DAY uses the same rounded diffusers under the fill and a faceted metal centre', () => {
   const lights = one(/\.world \.esc-tod \.esc-fader-track::before,\s*#realm-sky \.world \.esc-tod \.esc-fader-fill$/)
   assert.equal(lights.match(/radial-gradient\(circle/g)?.length, 2)
-  assert.match(lights, /background-size:\s*28px 100%/)
+  // The first diffuser sits partly behind the stop. In the full-size
+  // drawing the second starts at 1131 and the sixth at 1306.
+  const pitch = Number(/background-size:\s*([\d.]+)px 100%/.exec(lights)?.[1]) * 2000 / 1300
+  const offset = Number(/background-position:\s*(-?[\d.]+)px 0/.exec(lights)?.[1]) * 2000 / 1300
+  for (const [i, x] of [1131, 1175, 1218, 1262, 1306].entries()) {
+    assert.ok(Math.abs(1098 + offset + (i + 1) * pitch - x) < 1.5, 'diffuser at ' + x)
+  }
   assert.match(one(/\.world \.esc-tod \.esc-fader-thumb$/), /var\(--vx-craft-carriage/)
   assert.match(one(/\.world \.esc-tod \.esc-fader-thumb::after$/), /content: none/)
 })
@@ -263,6 +284,7 @@ check('the OLED lights seven distinct segments and the scale ends at 24:00', () 
 
 check('TIME OF DAY reads on a recessed amber OLED (and the world pane\'s first output is still that clock)', () => {
   const oled = one(/^#realm-sky output\.esc-tod-oled$/)
+  assert.match(css, /prefers-contrast: more\)[\s\S]*?\.esc-tod-oled\[data-time\] \{ color: #ffac3d; \}\s*#realm-sky\[data-vx-gpu\] \.esc-tod-oled\[data-time\]::before,\s*#realm-sky \.esc-tod-oled\[data-time\]::after \{ content: none; \}/)
   assert.match(oled, /color:\s*#ffac3d/)
   assert.match(oled, /var\(--vx-mono\)/)
   assert.match(oled, /box-shadow:\s*inset 0 2px 5px #000/)

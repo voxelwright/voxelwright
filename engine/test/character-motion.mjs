@@ -13,7 +13,7 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CHR_STATIC_FLOATS, parseCharacterPack } from '../page/character-format.ts'
-import { createAnimInstance, crowdVariety, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
+import { createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../page/character-anim.ts'
 import { borrowClips } from '../page/character-borrow.ts'
 import { forwardKinematics, limbRigFor, solveTwoBone, translateNodeModel } from '../page/character-ik.ts'
 import { footGroundAt } from '../page/foot-ground.ts'
@@ -61,6 +61,64 @@ const norm = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / 
 /** The drawn facing (Person.yaw convention) from the model matrix: forward is -(column 2). */
 const drawnYaw = (inst) => Math.atan2(-inst.model[8], inst.model[10])
 const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+
+// #1427. A loose wrist's thumb axis used to roll the whole prop across the thigh.
+// Measure the actual grip and finger joints through the idle and a moving carry.
+check(() => {
+  const tip = player.nodes.findIndex(n => /RightHandIndex4$/i.test(n.name))
+  assert.ok(tip >= 0)
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player)
+    const h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    for (let i = 0; i < 180; i++) {
+      // The knockdown blend approaches zero asymptotically after getting up.
+      if (i === 90) p.down = 1e-6
+      if (i > 60) {
+        p.walking = 1
+        p.pace = 14
+        p.yaw += 0.035
+        p.at[0] += Math.sin(p.yaw) * p.pace * DT
+        p.at[2] -= Math.cos(p.yaw) * p.pace * DT
+      }
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      const right = norm(inst.model.subarray(0, 3)), back = norm(inst.model.subarray(8, 11))
+      const grip = h.subarray(9), along = h.subarray(3, 6)
+      assert.ok(dot(right, h) > 0.93, tool + ' stays side-on to the thigh')
+      assert.ok(h[4] > 0.65 && dot(back, along) > 0.25, tool + ' hangs down and forward')
+      assert.ok(dot(right, sub(grip, p.at)) > 1.9, tool + ' clears the leg')
+      assert.ok(Math.hypot(...sub(grip, world(inst, player.bones.rightHand))) < 1, tool + ' stays in the palm')
+      assert.ok(Math.hypot(...sub(grip, world(inst, tip))) < 0.83, tool + ' fingers wrap the grip')
+    }
+  }
+  ok('sidearms hang beside the leg with a closed grip while standing, walking and turning')
+})
+
+// Include quick reversals as well as a full raise and release. Follow the
+// final displayed basis, since stabilization can override the raw wrist.
+check(() => {
+  for (const tool of ['sixSeven', 'deagle', 'mac10']) {
+    const inst = createAnimInstance(player), h = new Float64Array(12)
+    const p = { at: [0, 0, 0], yaw: 0, seed: 1, own: true, handR: h, weaponAnim: { tool, ads: false, fireAge: Infinity } }
+    let prev
+    for (let i = 0; i < 70; i++) {
+      const raised = (i >= 12 && i < 30) || (i >= 46 && i < 49)
+      p.weaponAnim.ads = raised
+      p.move = raised ? { aim: [0, 15, -80] } : undefined
+      stepCharacterAnim(inst, p, [0, 0, 0], i * DT)
+      const along = h.slice(3, 6)
+      if (prev) {
+        const angle = deg(Math.acos(Math.min(1, dot(prev, along))))
+        assert.ok(angle < 24, tool + ' jumps ' + angle.toFixed(1) + '° on frame ' + i)
+      }
+      assert.ok(Math.abs(Math.hypot(...along) - 1) < 1e-5 && Math.abs(dot(h, along)) < 1e-5, 'orthonormal grip')
+      if (i === 28) assert.ok(h[5] > 0.95, 'fully raised')
+      if (i === 44 || i === 69) assert.ok(h[4] > 0.65, 'lowered')
+      prev = along
+    }
+  }
+  ok('sidearm rotation follows the arm through raise, lower and interrupted aim')
+})
 
 /** The joint palette of the pack at rest: every node's own transform, no clip over it. */
 function bindJoints(asset) {
@@ -124,6 +182,100 @@ function wholeLoop(inst, person, look) {
   }
   assert.ok(gone >= duration, `${inst.asset.name}: the standing loop was seen round once (${gone.toFixed(1)} of ${duration.toFixed(1)} s)`)
 }
+
+// Compare moving shoulders and skinned hands with each rig's own rest pose.
+// The knuckle pivot can be off centre, especially on the commuter, so check
+// the change in the visible hand's angle and each finger's local turn.
+check(() => {
+  let samples = 0, worst = 0, min = 1
+  for (const asset of packs) {
+    const rig = limbRigFor(asset), inst = createAnimInstance(asset)
+    asset.nodes.forEach((node, i) => {
+      inst.localT.set(node.translation, i * 3)
+      inst.localR.set(node.rotation, i * 4)
+      inst.localS.set(node.scale, i * 3)
+    })
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, inst.worldMats)
+    const span = () => Math.hypot(...sub(local(inst, rig.armL[0]), local(inst, rig.armR[0])))
+    const rest = span(), joints = bindJoints(asset)
+    const hands = [rig.armL, rig.armR].map(([, elbow, hand]) => {
+      const index = asset.nodes.findIndex(node => node.parent === hand && /handindex1$/i.test(node.name))
+      const knuckles = skinOf(asset, asset.jointNodes.indexOf(index))
+      assert.ok(knuckles.length, asset.name + ' has skinned knuckles')
+      const angle = palette => {
+        const wrist = local(inst, hand)
+        const forearm = norm(sub(wrist, local(inst, elbow)))
+        const palm = norm(sub(skinnedMiddle(asset, palette, knuckles), wrist))
+        return deg(Math.acos(Math.min(1, Math.max(-1, dot(forearm, palm)))))
+      }
+      return { angle, neutral: angle(joints), elbow, hand }
+    })
+    const digits = asset.nodes.flatMap((node, i) => /hand(index|thumb)/i.test(node.name) ? [i] : [])
+    for (const slot of ['idle', 'walk', 'briskWalk', 'run']) {
+      const clip = asset.clips[asset.clipAliases[slot]]
+      if (!clip) continue
+      for (let i = 0; i < 32; i++) {
+        stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], samples++ / 60,
+          { clip: slot, paused: true, time: clip.duration * i / 32 })
+        const at = asset.name + ' ' + slot
+        // The elder deliberately reaches forward in a separate, stooped take.
+        if (clip.name !== 'Old Man Idle') {
+          const ratio = span() / rest
+          min = Math.min(min, ratio)
+          assert.ok(ratio > 0.90 && ratio < 1.10, `${at} shoulders ${(100 * ratio).toFixed(1)}% of rest`)
+        }
+        for (const { angle, neutral, elbow, hand } of hands) {
+          if (slot === 'idle') {
+            const drop = local(inst, elbow)[1] - local(inst, hand)[1]
+            assert.ok(drop > 0.5, at + ' empty wrist should hang below the elbow')
+          }
+          const bend = Math.abs(angle(inst.currJoints) - neutral)
+          assert.ok(bend < 20, `${at} wrist changed by ${bend.toFixed(1)} degrees at the cuff`)
+          worst = Math.max(worst, bend)
+        }
+        for (const j of digits) {
+          const q = asset.nodes[j].rotation
+          const cosHalf = Math.abs(q.reduce((sum, x, k) => sum + x * inst.localR[4 * j + k], 0))
+          assert.ok(cosHalf > Math.cos(Math.PI / 12), `${at} ${asset.nodes[j].name} curls more than 30 degrees past rest`)
+        }
+      }
+    }
+  }
+  ok(`#1423 across ${samples} poses, shoulder width ≥ ${(100 * min).toFixed(1)}% of rest, wrist bend within ${worst.toFixed(1)}°`)
+})
+
+// Check actual posed heights rather than the normalized bind boxes. A few
+// centimetres of random variation alone still gave the cast one eye line.
+check(() => {
+  const heights = []
+  for (const a of raw) {
+    const variety = crowdVariety(1, a.name, true)
+    const inst = createAnimInstance(a, variety)
+    stepCharacterAnim(inst, { seed: 1, own: true, at: [0, 0, 0], yaw: 0 }, [0, 0, 0], 0)
+    let top = -Infinity, bottom = Infinity
+    for (let v = 0; v < a.vertexCount; v++) {
+      const y = skinnedMiddle(a, inst.currJoints, [v])[1] * inst.model[5]
+      top = Math.max(top, y)
+      bottom = Math.min(bottom, y)
+    }
+    const cm = (top - bottom) * 10
+    assert.ok(cm > 155 && cm < 195, `${a.name} stands ${cm.toFixed(1)} cm`)
+    heights.push(cm)
+    if (a.name === SF_PLAYER_SKIN) {
+      assert.ok(cm >= 180 && cm <= 184, `player stands ${cm.toFixed(1)} cm`)
+      const remote = crowdVariety(23, a.name)
+      assert.equal(remote.heightScale, variety.heightScale)
+      assert.notEqual(remote.phase, variety.phase)
+    }
+    const repeat = crowdVariety(21, a.name)
+    assert.deepEqual(crowdVariety(21, a.name), repeat)
+    assert.ok(Math.abs(repeat.heightScale / variety.heightScale - 1) <= 0.04)
+  }
+  heights.sort((a, b) => a - b)
+  const spread = heights[Math.floor(heights.length * 0.75)] - heights[Math.floor(heights.length * 0.25)]
+  assert.ok(spread >= 10, `middle half of the cast differs by only ${spread.toFixed(1)} cm`)
+  ok(`#1423 distinct standing silhouettes across ${heights.length} rigs, middle half spans ${spread.toFixed(1)} cm`)
+})
 
 // ── #1078: soles on the ground ──
 check(() => {
@@ -256,12 +408,19 @@ check(() => {
   // ankle, midfoot and ball of the right shoe sit on 0 while only the outermost toe bumper extends past x = 100 onto 1
   // — the right shoe must stay grounded on 0 (not hike +10 cm up).
   const founder = byName.get('resident-01-tech-founder')
-  const plazaInst = createAnimInstance(founder, crowdVariety(91001, founder.name))
-  const plazaPerson = { at: [98.0, 0, 100.5], yaw: 0, seed: 91001, footGround: stepGround }
-  stepCharacterAnim(plazaInst, plazaPerson, [0, 0, 0], 0)
-  const plazaRes = measureFeet(founder, plazaInst, plazaPerson, stepGround)
-  assert.equal(plazaInst.footOffR, 0, `outer-toe-graze stance must not hike right shoe up, got footOffR=${plazaInst.footOffR.toFixed(3)}`)
-  assert.ok(plazaRes.maxFloat <= MAX_ERR, `outer-toe-graze stance floated ${plazaRes.maxFloat.toFixed(2)} cells above ground`)
+  // Keep the exact original stance and repeat at the new stature, moving the
+  // step with the shoe. At a fixed 20 cm the taller rig's ball crosses it.
+  const variety = crowdVariety(91001, founder.name)
+  const originalScale = 0.9903966924285691
+  for (const heightScale of [originalScale, variety.heightScale]) {
+    const plazaInst = createAnimInstance(founder, { ...variety, heightScale })
+    const plazaPerson = { at: [100 - 2 * heightScale / originalScale, 0, 100.5], yaw: 0, seed: 91001, footGround: stepGround }
+    stepCharacterAnim(plazaInst, plazaPerson, [0, 0, 0], 0)
+    const plazaRes = measureFeet(founder, plazaInst, plazaPerson, stepGround)
+    assert.ok(plazaRes.ptsR.every(p => p[0] < 100), 'only the outside of the shoe may graze the step')
+    assert.equal(plazaInst.footOffR, 0, `outer-toe-graze stance must not hike right shoe up, got footOffR=${plazaInst.footOffR.toFixed(3)}`)
+    assert.ok(plazaRes.maxFloat <= MAX_ERR, `outer-toe-graze stance floated ${plazaRes.maxFloat.toFixed(2)} cells above ground`)
+  }
 
   let worstSinkAll = 0, worstFloatAll = 0, worstSampleErr = 0
   for (const asset of packs) {
@@ -770,7 +929,8 @@ check(() => {
       // The ground under the feet as the core has it: whole cells, a step up every few cells of the climb (north up).
       const ground = (zz) => grade * (-zz)
       const y = Math.floor(ground(z))
-      const p = { at: [0, y, z], yaw: dirZ < 0 ? 0 : Math.PI, seed: 1, walking: 1, running: 1, pace, aloft: i % 17 === 5, handR, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }
+      // Test the player's free carry. NPCs stabilize to their heading after the hand solve.
+      const p = { own: true, at: [0, y, z], yaw: dirZ < 0 ? 0 : Math.PI, seed: 1, walking: 1, running: 1, pace, aloft: i % 17 === 5, handR, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }
       const pose = stepCharacterAnim(inst, p, [0, 0, 0], t)
       t += DT
       if (pose.activeClipIndex === player.clipAliases.jump) jumped++
@@ -843,6 +1003,122 @@ check(() => {
   ok('#1405 the elder keeps the original shuffle at low speed and takes longer steps to keep up')
 })
 
+// A running shoe points backwards as the heel comes up. Even a 2 mm change
+// of pavement used to swing the knee behind the thigh on that frame.
+check(() => {
+  let worst = 0, who = ''
+  for (const asset of packs) {
+    const { legL, legR, ankleLY, ankleRY } = limbRigFor(asset)
+    for (const pace of [14.5, 32, 45]) {
+      const level = createAnimInstance(asset), street = createAnimInstance(asset)
+      const curbs = [createAnimInstance(asset), createAnimInstance(asset)]
+      for (let f = 0; f < 100; f++) {
+        const p = { at: [0, 0, -pace * f * DT], yaw: 0, seed: 1, walking: 1, pace }
+        stepCharacterAnim(level, p, [0, 0, 0], f * DT)
+        stepCharacterAnim(street, { ...p, footGround: () => 0.02 }, [0, 0, 0], f * DT)
+        for (const [side, leg] of [legL, legR].entries()) {
+          const [, knee, ankle] = leg
+          const error = Math.hypot(...sub(world(street, knee), world(level, knee)))
+          if (error > worst) { worst = error; who = `${asset.name} at ${pace} cells/s, frame ${f}` }
+          // Raise just this foot by one 10 cm cell. When the shoe is
+          // bearing weight the knee must stay ahead of the hip-ankle line.
+          const curb = curbs[side]
+          stepCharacterAnim(curb, { ...p, footGroundL: 1 - side, footGroundR: side }, [0, 0, 0], f * DT)
+          if (local(level, ankle)[1] <= (side ? ankleRY : ankleLY) + 0.6) {
+            const [h, k, a] = leg.map(n => local(curb, n))
+            const axis = norm(sub(a, h)), thigh = sub(k, h)
+            assert.ok(thigh[2] < dot(thigh, axis) * axis[2],
+              `${asset.name}: knee reversed on the curb at ${pace} cells/s, side ${side}, frame ${f}`)
+          }
+        }
+      }
+    }
+  }
+  // Even a fully extended 90 cm leg bends only 3 cm for a 2 mm lift.
+  const result = `${who}, worst knee deviation ${(10 * worst).toFixed(1)} cm`
+  assert.ok(worst < 0.35, result)
+  ok(`#1405 both knees follow the recorded stride on raised pavement and bend forward on a curb across ${packs.length} rigs (${result})`)
+})
+
+// Place an almost straight leg at a measured bend and bearing, then
+// observe the actual joints after the contact pass, including its fade.
+function kneeProbe(leg) {
+  const inst = createAnimInstance(player)
+  const { localT, localR, localS, worldMats } = inst
+  const update = () => forwardKinematics(player, localT, localR, localS, worldMats)
+  stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 1 }, [0, 0, 0], 0)
+  const [hip, knee, foot] = leg.map(n => local(inst, n))
+  const thigh = Math.hypot(...sub(knee, hip)), shin = Math.hypot(...sub(foot, knee))
+  const rest = localR.slice()
+  return (bend, bearing, lift, weight) => {
+    const y = hip[1] - Math.sqrt(thigh ** 2 - bend ** 2) - Math.sqrt(shin ** 2 - bend ** 2)
+    localR.set(rest)
+    update()
+    solveTwoBone(player, worldMats, localR, leg, hip[0], y, hip[2], Math.sin(bearing), 0, -Math.cos(bearing), 1)
+    update()
+    fitLeg(inst, leg, hip[0], y + lift, hip[2], weight)
+    update()
+    const target = [hip[0], y + lift, hip[2]]
+    if (weight === 1) assert.ok(Math.hypot(...sub(local(inst, leg[2]), target)) < 0.01, 'supporting foot missed target')
+    return sub(local(inst, leg[1]), hip)
+  }
+}
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    let last = probe(0.2, Math.PI, 1, 1)
+    for (let i = 1; i <= 160; i++) {
+      const bend = 0.2 + 0.002 * i
+      const at = probe(bend, Math.PI, 1, 1)
+      assert.ok(Math.hypot(...sub(at, last)) < 0.15, `knee flipped at bend ${bend}`)
+      last = at
+    }
+  }
+  ok('#1405 a shallow backward bend changes continuously as the foot takes weight on a curb')
+})
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  let worst = 0
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    // The old unwrap flipped at +/-135 degrees. Sweep the full circle
+    // in quarter degrees so moving the seam elsewhere cannot pass.
+    let last = probe(0.375, 0, 1, 1)
+    for (let i = 1; i <= 1440; i++) {
+      const at = probe(0.375, i * Math.PI / 720, 1, 1)
+      worst = Math.max(worst, Math.hypot(...sub(at, last)))
+      last = at
+    }
+  }
+  const result = `largest knee step over a full circle on a curb ${(10 * worst).toFixed(2)} cm`
+  assert.ok(worst < 0.1, result)
+  ok(`#1405 ${result}`)
+})
+
+check(() => {
+  const { legL, legR } = limbRigFor(player)
+  let worst = 0
+  for (const leg of [legL, legR]) {
+    const probe = kneeProbe(leg)
+    let last = probe(0.25, Math.PI, 0, 0)
+    // Exercise the old solver cutoff on both contact and release.
+    const fade = [0, 0.0002, ...Array.from({ length: 100 }, (_, i) => (i + 1) / 100)]
+    for (const weight of [...fade, ...fade.slice().reverse()]) {
+      const at = probe(0.25, Math.PI, 0, weight)
+      worst = Math.max(worst, Math.hypot(...sub(at, last)))
+      if (weight === 1) assert.ok(at[2] < -0.24, 'a planted, hyperextended knee should bend forward')
+      last = at
+    }
+    assert.ok(last[2] > 0.24, 'release should restore the recorded knee')
+  }
+  const result = `largest knee step as contact fades over a fixed ankle ${(10 * worst).toFixed(2)} cm`
+  assert.ok(worst < 0.02, result)
+  ok(`#1405 ${result}`)
+})
+
 // #1405: a sideways stride can still run the wrong way. Measure how fast a planted toe
 // actually travels over the road, signed along the direction of travel, through several strides.
 for (const [label, pace, lateral, armed] of [
@@ -851,7 +1127,7 @@ for (const [label, pace, lateral, armed] of [
 ]) check(() => {
   let worst = 0
   for (const asset of packs) {
-    const inst = createAnimInstance(asset, asset === player ? null : crowdVariety(1405, asset.name))
+    const inst = createAnimInstance(asset, crowdVariety(1405, asset.name, asset === player))
     const rig = limbRigFor(asset)
     const tracks = [[], []]
     const dx = lateral, dz = lateral ? 0 : -1

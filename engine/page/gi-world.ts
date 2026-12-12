@@ -9,7 +9,9 @@
 // refresh on camera anchor shifts or world edits/blasts.
 import { shader } from '../probe/gpu.ts'
 import { GI_CASCADE_COUNT, GI_DEFAULT_CASCADE_SIZE, GI_DEFAULT_VOXEL_CELLS, type Vec3, type VoxelGridSource } from './gi.ts'
-import { treeCommonWgsl } from './march-trace.ts'
+import { glassClassWgsl, treeCommonWgsl } from './march-trace.ts'
+import { SHOP_WINDOWS } from './storefront-layout.ts'
+import { STYLE_C } from './style.ts'
 import type { World } from './world.ts'
 import { giStride } from './light-budget.ts'
 import {
@@ -190,6 +192,7 @@ struct VoxParams {
 @group(1) @binding(3) var<storage, read> giEmitters: array<GiEmitter>;
 
 ${treeCommonWgsl(world)}
+${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}
 ${deps.sunlitText(false)}
 
 fn voxHash3i(c: vec3i, seed: u32) -> f32 {
@@ -344,7 +347,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
             let sm = looks.material[st];
             let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= 248u));
             if (st == 11u) {
-              if (dark > 0.08) {
+              if (dark > 0.08 && windowGlass(sk)) {
                 let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
                 let vwg = voxWindowGlow(sci, sfine);
                 if (vwg.power > 0.05) {
@@ -397,7 +400,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
     albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
     if (stuff == 11u) {
       // Glass: transparent in daytime so sunlit windows pass daylight indoors; warm emissive on lit panes at night.
-      if (dark > 0.08) {
+      if (dark > 0.08 && windowGlass(kind)) {
         let fine = w * casVoxel;
         let vwg = voxWindowGlow(ci, fine);
         if (vwg.power > 0.05) {

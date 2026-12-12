@@ -108,7 +108,16 @@ export interface MapSystemOptions {
    * checkpoints and rivals, features/racing.ts). `project` puts a world place (metres) on the canvas in CSS pixels, or
    * null behind the camera.
    */
-  layer?: (ctx: CanvasRenderingContext2D, map: { project(x: number, z: number): readonly [number, number, ...number[]] | null; pxPerMetre: number; bounds: null }) => void
+  layer?: (ctx: CanvasRenderingContext2D, map: {
+    project(x: number, z: number): readonly [number, number, ...number[]] | null
+    pxPerMetre: number; bounds: null
+    /** The clipped map in CSS pixels, and its heading for off-map bearings. */
+    width: number; height: number; yaw: number
+    /** Compass centre so a layer can keep rim markers clear of it. */
+    northX: number; northY: number
+    /** A short, centred badge legend on the layer, using the compass sprite cache. */
+    label(text: string, x: number, y: number): void
+  }) => void
   /**
    * Places of a kind the player can use, pinned on both maps (#711: the garages, features/garages.ts): a round badge
    * with a glyph, kept at the corner map's edge when off it, named on the full map.
@@ -229,6 +238,18 @@ function drawMarkers(
 
 export type MapWaypoint = GpsStop
 
+type DestMeta = {
+  categoryId?: string
+  categoryLabel?: string
+  address?: string
+  neighborhood?: string
+  kind?: string
+  isGarage?: boolean
+  /** A drop-off with its own physical trigger keeps guiding past the curb. */
+  manualArrival?: boolean
+  isDoorSmash?: boolean
+}
+
 export interface MapSystem {
   readonly open: boolean
   /** True when the fullscreen map is open in pre-entry starting-location picker mode. */
@@ -271,7 +292,7 @@ export interface MapSystem {
   closeEntry(): void
   toggle(open?: boolean): void
   setMode(mode: '2d' | '3d'): void
-  setDestination(x: number, z: number, name?: string): GpsRoute | null
+  setDestination(x: number, z: number, name?: string, meta?: DestMeta): GpsRoute | null
   clearDestination(): void
   /** Sets an ordered multi-stop GPS route (Apple Maps / Google Maps style) with numbered pins & reorder UI. */
   setWaypoints(stops: readonly MapWaypoint[], opts?: { onReorder?: (stops: MapWaypoint[]) => void }): MultiStopRoute | null
@@ -349,9 +370,11 @@ html[data-hud="quiet"].away #minimap { opacity: 0 !important; pointer-events: no
 }
 #minimap:has(> .mm-housing[data-vx-gpu]),
 #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head {
-  background: transparent !important; box-shadow: none !important;
+  background: transparent !important;
   backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
 }
+#minimap:has(> .mm-housing[data-vx-gpu]):not(.police-wanted, .police-searching),
+#minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { box-shadow: none !important; }
 #minimap:has(> .mm-housing[data-vx-gpu])::before { content: none !important; }
 html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]) .mm-head { color: #2a2824; }
 
@@ -457,10 +480,10 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
   position: absolute;
   inset: 3px;
   border-radius: 4px;
-  overflow: hidden;
   background: var(--vx-hw-well, #101519);
   box-shadow: 0 1.5px 5px rgb(0 0 0 / 0.78) inset;
 }
+#minimap .mm-gpu { border-radius: inherit; }
 #minimap .mm-rim {
   position: absolute;
   inset: 0;
@@ -548,7 +571,7 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
 html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
-html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on) #hood-toast { visibility: hidden; }
+html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }
 @media (prefers-reduced-transparency: reduce) { #hood-toast { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgb(22 27 33); } }
@@ -566,12 +589,17 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
   }
   html.mm-headed:not(.first):not(.map-open):not(.carplay-docked) #minimap .mm-clip { top: var(--mm-head-h); }
   #minimap .mm-turn { width: 11px; height: 11px; }
-  html.mm-headed:not(.first):not(.map-open):not(.carplay-docked):has(#minimap:not([hidden])) #where > :first-child { visibility: hidden; }
-  html.drawer #minimap,
-  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) #minimap {
-    opacity: 0 !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
+  html:where(.mm-headed:not(.first):not(.map-open):not(.carplay-docked):not([data-hud="quiet"].away):has(#minimap:not([hidden]))) #where > :first-child {
+    visibility: hidden;
+  }
+  html.drawer,
+  html:has(#realm.choosing, #realm .egg-line:not([hidden]), #ask.open, #choice:not([hidden]), #ai-line:not([hidden])) {
+    & #where > :first-child { visibility: inherit; }
+    & #minimap {
+      opacity: 0 !important;
+      visibility: hidden !important;
+      pointer-events: none !important;
+    }
   }
 }
 @media (pointer: coarse) and (orientation: portrait) {
@@ -622,7 +650,7 @@ html[data-vx-solid="1"] #hood-toast { backdrop-filter: none; -webkit-backdrop-fi
 }
 
 /* Global modal HUD suppression (#1338, #1340): cleanly hides #minimap and live HUD chrome while full-screen World Map is open. */
-html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="optic-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
+html[data-vx-modal-open="1"] :is(#minimap, #hud, #aim, #tools, #boom, #where, #lobby-tag, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="living"], [data-panel="summon"], [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="radio-toast"], [data-panel="radio-yt"], [data-panel="phone-toast"], [data-panel="ammo-vitals"], [data-panel="wand-take"], [data-panel="awp-scope"], [data-panel="hitmarker"], #card, #ask, #notices, #said, #cues) {
   opacity: 0 !important;
   visibility: hidden !important;
   pointer-events: none !important;
@@ -2308,12 +2336,14 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     <div class="mm-clip">
       <canvas class="mm-gpu"></canvas>
       <div class="mm-rim"></div>
+      <canvas class="mm-ov"></canvas>
     </div>
-    <canvas class="mm-ov"></canvas>
     <span class="mm-key" aria-hidden="true">M</span>
     <div class="mm-head" aria-hidden="true"><b class="mm-turn"><svg viewBox="0 0 12 12" fill="currentColor"><path class="tr" d="M2 11V6.5Q2 4 4.5 4H8V1.5L11 5 8 8.5V6H4.5Q4 6 4 6.5V11Z"/><path class="tu" d="M3 11V5a3 3 0 0 1 6 0v2h2l-3 4-3-4h2V5a1 1 0 0 0-2 0v6Z"/></svg></b><span class="mm-words"></span><span class="mm-dist"></span></div>
   `
   document.body.append(mmRoot)
+  // The map and its indicators use the same inner rectangle, below the street header on touch.
+  const mmClip = mmRoot.querySelector<HTMLElement>('.mm-clip')!
   const mmGpu = mmRoot.querySelector<HTMLCanvasElement>('.mm-gpu')!
   const mmOv = mmRoot.querySelector<HTMLCanvasElement>('.mm-ov')!
   const mmKey = mmRoot.querySelector<HTMLElement>('.mm-key')!
@@ -2389,15 +2419,15 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
       mmCssH = Math.round(e.contentRect.height)
       mmLayoutAt = -1e9
     })
-    ro.observe(mmRoot)
+    ro.observe(mmClip)
   }
   if (typeof addEventListener === 'function') addEventListener('resize', invalidateMmLayout, { passive: true })
   const readMmLayout = (docked: boolean, nowMs: number): { w: number; h: number; visible: boolean } => {
     const refreshMs = hasResizeObserver && mmCssW >= 10 && mmCssH >= 10 ? 2000 : 120
     if (nowMs - mmLayoutAt >= refreshMs || (mmCssW < 10 && !mmRoot.hidden)) {
       mmLayoutAt = nowMs
-      mmCssW = mmRoot.clientWidth
-      mmCssH = mmRoot.clientHeight
+      mmCssW = mmClip.clientWidth
+      mmCssH = mmClip.clientHeight
       if (docked) {
         mmVisOk = true
       } else if (mmCssW >= 10 && mmCssH >= 10) {
@@ -2580,15 +2610,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   let lastRenderedShift = false
   let sheetState: SheetSnap = 'dismissed'
   let baseViewportH = typeof innerHeight === 'number' ? innerHeight : 0
-  type DestMeta = {
-    categoryId?: string
-    categoryLabel?: string
-    address?: string
-    neighborhood?: string
-    kind?: string
-    isGarage?: boolean
-    isDoorSmash?: boolean
-  }
   let destMeta: DestMeta | null = null
 
   const isMobileLayout = () => (typeof innerWidth === 'number' && innerWidth <= 680) || (typeof innerHeight === 'number' && innerHeight <= 460)
@@ -4669,8 +4690,8 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
   }
   const glyphs = glyphSprites()
   const drawMinimapOverlay = (vp: Float32Array, cam: MapCamera, playerYaw: number, speedGlow: number, driftGlow: number, cssWArg?: number, cssHArg?: number) => {
-    const cssW = cssWArg ?? (mmRoot.clientWidth || (carPlayDocked ? 244 : 0))
-    const cssH = cssHArg ?? (mmRoot.clientHeight || (carPlayDocked ? 150 : 0))
+    const cssW = cssWArg ?? (mmClip.clientWidth || (carPlayDocked ? 244 : 0))
+    const cssH = cssHArg ?? (mmClip.clientHeight || (carPlayDocked ? 150 : 0))
     if (cssW < 10 || cssH < 10) return
     const pad = cssW < 130 ? 5 : 6
     const ovW = cssW + pad * 2, ovH = cssH + pad * 2
@@ -4685,17 +4706,36 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
     const radius = cssW < 130 ? 6 : 7
+    const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, -Math.sin(cam.yaw), -Math.cos(cam.yaw), cssW, cssH, radius)
+    const nr = cssW < 130 ? 5.8 : 6.8
+    const inset = nr + 1.5
+    const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
     if (opts.layer) {
       const a = projectMapPoint(vp, cam.playerX, 0, cam.playerZ, cssW, cssH), b = projectMapPoint(vp, cam.playerX + 10, 0, cam.playerZ, cssW, cssH)
       const pxPerMetre = a && b ? Math.hypot(b[0] - a[0], b[1] - a[1]) / 10 : 1
-      const clipInset = cssW < 130 ? 2.5 : 3
       const clipR = cssW < 130 ? 3.5 : 4
       ctx.save()
       ctx.translate(pad, pad)
       ctx.beginPath()
-      ctx.roundRect(clipInset, clipInset, cssW - clipInset * 2, cssH - clipInset * 2, clipR)
+      ctx.roundRect(0, 0, cssW, cssH, clipR)
       ctx.clip()
-      try { opts.layer(ctx, { project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null }) } catch (e) { console.warn('minimap layer failed', e) }
+      try {
+        opts.layer(ctx, {
+          project: (x, z) => projectMapPoint(vp, x, 1, z, cssW, cssH), pxPerMetre, bounds: null,
+          width: cssW, height: cssH, yaw: cam.yaw,
+          northX: nx, northY: ny,
+          label(text, x, y) {
+            const font = 'bold 10px system-ui, sans-serif'
+            if (!glyphs.draw(ctx, text, font, '#f4f1ea', x + pad, y + pad, dpr)) {
+              ctx.font = font
+              ctx.fillStyle = '#f4f1ea'
+              ctx.textAlign = 'center'
+              ctx.textBaseline = 'middle'
+              ctx.fillText(text, x, y)
+            }
+          },
+        })
+      } catch (e) { console.warn('minimap layer failed', e) }
       ctx.restore()
     }
     const marked = opts.markers?.()
@@ -4800,12 +4840,6 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
 
     // 2. Clean recessed 'N' North compass pip gliding along the slim machined bezel.
     {
-      const northRel = -cam.yaw
-      const ndx = Math.sin(northRel), ndy = -Math.cos(northRel)
-      const [nx0, ny0] = rayOnRoundedRect(cssW * 0.5, cssH * 0.5, ndx, ndy, cssW, cssH, radius)
-      const nr = cssW < 130 ? 5.8 : 6.8
-      const inset = nr + 1.5
-      const nx = clamp(nx0, inset, cssW - inset), ny = clamp(ny0, inset, cssH - inset)
       ctx.save()
       ctx.shadowColor = 'rgba(0, 0, 0, 0.72)'
       ctx.shadowBlur = 4
@@ -5574,7 +5608,7 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
     if (engaged && destination && route) {
       const activeLeg = multiRoute?.legs[0] ?? route
       progress = trackRoute(map, activeLeg, p.x, p.z)
-      if (progress.arrived && waypoints.length === 0) {
+      if (progress.arrived && waypoints.length === 0 && !destMeta?.manualArrival) {
         const reached = destination.name
         clearDestination()
         opts.hud.notice(`Arrived at ${reached}`, 3500)

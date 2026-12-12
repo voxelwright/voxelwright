@@ -12,6 +12,8 @@ use super::*;
 /// Seconds for which what a living thing was last told holds: whoever drives says so again and again, and a page
 /// that has gone leaves no car at full speed.
 pub const HOLD: f32 = 1.0;
+/// How much what gives way slows a walk for each unit it holds (`Live::brush`): wholly in leaves, half the pace.
+const WADE: f32 = 0.5;
 /// How far a foot is pressed in when the thing stands still, as a share of its reach.
 const SAG: f32 = 0.4;
 /// How quickly a foot's spring stops bouncing: 1 is at once without overshoot.
@@ -336,6 +338,9 @@ pub struct Live {
     boost_cd: f32,
     air_time: f32,
     overturned: f32,
+    /// How hard what gives way held it in the last step (kinds.rs `gives_way`, summed over its points in it and shared
+    /// over all of them, a second): set by `Bodies::step`. Legs wade through it at a pace that much slower (#1447).
+    pub brush: f32,
     /// Surface-aware grip & archetype: optional per-vehicle rain wetness override (0..1; combined with core
     /// `Bodies::rain_intensity` via max), optional explicit surface grip override (<= 0 uses live per-wheel `Ground`),
     /// mean dry base grip across grounded wheels, and wheelbase (cells) derived from feet.
@@ -387,7 +392,7 @@ impl Live {
             last_max_ellipse: 0.0,
             burnout_charge: 0.0, launch_timer: 0.0, launch_power: 0.0,
             boost_ask: false, boost_fuel: 1.0, boost_on: false, road_pulse: 0, boost_cd: 0.0, air_time: 0.0, overturned: 0.0,
-            wetness: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
+            wetness: 0.0, brush: 0.0, surface_grip: 0.0, surf_base: 1.0, wheelbase: 28.0, road_grade: 0.0, road_cross: 0.0, hull: None, given: [0.0; 3],
             detached_wheels: 0, carved_wheels: 0, wheel_health: [1.0; 4],
             detached_panels: 0, carved_panels: 0, panel_health: [1.0; 6],
             detached_panel_cells: std::array::from_fn(|_| Vec::new()),
@@ -791,7 +796,7 @@ fn ray_hit(ground: &mut Ground, o: Origin, p: V, way: V, reach: f32) -> Option<(
         let s = (k as f32 * 0.25).min(reach);
         let q = add(p, scale(way, s));
         let cell = o.cell(q);
-        if ground.solid(cell[0], cell[1], cell[2]) {
+        if ground.stops(cell[0], cell[1], cell[2]) {
             // Going mostly down, it is the top of that cell that was met, wherever between two tries.
             if way[1] < -0.5 && k > 0 {
                 let top = (p[1] - (cell[1] + 1) as f32) / -way[1];
@@ -868,7 +873,9 @@ impl Live {
             let (ahead, right) = ([self.heading.cos(), 0.0, self.heading.sin()], [-self.heading.sin(), 0.0, self.heading.cos()]);
             let want = add(scale(ahead, go), scale(right, side));
             let long = dot(want, want).sqrt().max(1.0);
-            scale(want, self.top / long)
+            // Waded through a bush at half the pace with the whole body in it (a `brush` of 2, leaves'), a third
+            // slower knee deep.
+            scale(want, self.top / long / (1.0 + self.brush * WADE))
         };
         let mass = 1.0 / b.inv_mass;
         let up = [0.0, 1.0, 0.0];
@@ -2037,6 +2044,14 @@ const CRUSH_FROM: f32 = 35.0;
 /// Normal upright road landings and driveable ramp entries (world surface pushing upward onto the car's underside)
 /// only crush below this speed if it is a genuinely violent slam (e.g. a multi-storey drop).
 const BELLY_CRUSH_FROM: f32 = 120.0;
+/// STRUCK bit 5 tells the stunt scorer and loose cargo about wheel-side
+/// ground loads. A ramp entry or landing can jolt a box without being a crash.
+const STRUCK_ROAD_LOAD: u32 = 32;
+
+#[inline]
+fn road_load(rot: Q, inward: V, speed: f32) -> bool {
+    speed < BELLY_CRUSH_FROM && inward[1] > 0.7 && back(rot, inward)[1] > 0.7
+}
 pub const STRUCK_MOST: usize = 8;
 
 /// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151).
@@ -2407,7 +2422,7 @@ impl Bodies {
         for k in 0..=steps {
             let s = (k as f32 * 0.25).min(dist);
             let cell = o.cell(add(start, scale(dir, s)));
-            if ground.solid(cell[0], cell[1], cell[2]) {
+            if ground.stops(cell[0], cell[1], cell[2]) {
                 if k == 0 {
                     return Some(0.0);
                 }
@@ -2415,7 +2430,7 @@ impl Bodies {
                 for _ in 0..5 {
                     let mid = 0.5 * (lo + hi);
                     let mc = o.cell(add(start, scale(dir, mid)));
-                    if ground.solid(mc[0], mc[1], mc[2]) {
+                    if ground.stops(mc[0], mc[1], mc[2]) {
                         hi = mid;
                     } else {
                         lo = mid;
@@ -2526,7 +2541,7 @@ impl Bodies {
                             // Ignore a bottom bumper point merely resting in <= 0.15-cell flat road contact slop.
                             if t_hit == 0.0 && a != 1 && out_w[1].abs() < 0.5 {
                                 let c = origin.cell(w_old);
-                                if !self.ground.solid(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
+                                if !self.ground.stops(c[0], c[1] + 1, c[2]) && w_old[1] > (c[1] + 1) as f32 - 0.15 {
                                     continue;
                                 }
                             }
@@ -2544,7 +2559,7 @@ impl Bodies {
                     for p in trailing {
                         let w = add(pos, turn(rot, p));
                         let c = origin.cell(w);
-                        if self.ground.solid(c[0], c[1], c[2]) {
+                        if self.ground.stops(c[0], c[1], c[2]) {
                             continue;
                         }
                         if let Some(d_back) = Self::first_solid_along(&mut self.ground, origin, w, back_w, avail + 0.05) {
@@ -2567,7 +2582,7 @@ impl Bodies {
                         for p in pts {
                             let w = add(pos_now, turn(rot, p));
                             let c = origin.cell(w);
-                            if self.ground.solid(c[0], c[1], c[2]) {
+                            if self.ground.stops(c[0], c[1], c[2]) {
                                 continue;
                             }
                             if let Some(d_up) = Self::first_solid_along(&mut self.ground, origin, w, [0.0, 1.0, 0.0], up_avail + 0.05) {
@@ -3187,11 +3202,27 @@ impl Bodies {
             let body = &self.list[a];
             let fig_a = body.live.as_ref().is_some_and(|l| l.figure);
             let fig_b = b != NONE && self.list[b].live.as_ref().is_some_and(|l| l.figure);
+            // The strongest contact might be a landing while a second one
+            // struck a wall. Never mask a simultaneous crushing contact.
+            let road = b == NONE && body.live.as_ref().is_some_and(|l| l.rides())
+                && road_load(body.rot, touch.n, closing_speed)
+                && self.touches[start..end].iter().all(|t| t.pushed <= 0.0 || -t.closing < CRUSH_FROM || road_load(body.rot, t.n, -t.closing));
             let flags = body.live.is_some() as u32
+                | if road { STRUCK_ROAD_LOAD } else { 0 }
                 | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
-            found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: closing_speed, push, kinds: [0, 0], flags }, hardest));
+            // A sign that was knocked down bounces on the bonnet: told as the wall that would have cost the car as much, as
+            // the blow that felled it was (knock.rs), and not as a crash at that speed.
+            let told = if b != NONE && flags & 24 == 0 && (body.felled.is_some() && flags & 2 != 0 || self.list[b].felled.is_some() && flags & 1 != 0) {
+                let (one, two) = (body.inv_mass, self.list[b].inv_mass);
+                closing_speed * (one.min(two) / (one + two)).sqrt()
+            } else {
+                closing_speed
+            };
+            if told >= STRUCK_FROM {
+                found.push((Struck { a: body.id, b: if b == NONE { 0 } else { self.list[b].id }, at: add(body.pos, touch.ra), speed: told, push, kinds: [0, 0], flags }, hardest));
+            }
             // Arm post-impact assist cooldown before `found.truncate(STRUCK_MOST)` so busy steps cannot drop it (#307).
             // Skip low-speed ground contacts while rollover recovery is already active so the recovery hop/roll does
             // not self-abort via `impact_cool`; body-vs-body collisions and high-speed impacts still arm it.
@@ -3227,11 +3258,8 @@ impl Bodies {
                         // the vehicle's underside) must not crush the bottom hull face or clip the nose on a ramp.
                         if other == NONE {
                             let inward = if idx == a { t.n } else { scale(t.n, -1.0) };
-                            if inward[1] > 0.7 {
-                                let local_out = back(rot, scale(inward, -1.0));
-                                if local_out[1] < -0.7 && -t.closing < BELLY_CRUSH_FROM {
-                                    return false;
-                                }
+                            if road_load(rot, inward, -t.closing) {
+                                return false;
                             }
                         }
                         true
@@ -3307,7 +3335,7 @@ impl Bodies {
     /// it, for the touch has been eased out by now, and not far, for a thin wall is soon passed.
     pub(super) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
         let o = self.origin;
-        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.solid(c[0], c[1], c[2]))
+        [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| o.cell(sub(p, scale(n, deep)))).find(|c| self.ground.stops(c[0], c[1], c[2]))
     }
 
     /// Marks the meetings of this step that a thing was in as ones that broke something.
@@ -5002,28 +5030,40 @@ pub mod tests {
 
     #[test]
     fn normal_jump_landing_and_ramp_entry_do_not_crush_hull() {
-        // Case A: dropping car() upright onto flat road from 25 cells (2.5 m).
+        let upright = [0., 0., 0., 1.];
+        assert!(!road_load(upright, [1., 0., 0.], 50.), "wall");
+        assert!(!road_load(upright, [0., 1., 0.], BELLY_CRUSH_FROM), "violent slam");
+        assert!(!road_load(about(0, std::f32::consts::PI), [0., 1., 0.], 50.), "roof");
+        // Case A: dropping car() upright onto flat road from 30 cells (3 m).
         {
             let mut bodies = Bodies::new();
             let low = level(&mut bodies);
-            let id = car(&mut bodies, [low[0], low[1] + 25, low[2]]);
+            let id = car(&mut bodies, [low[0], low[1] + 30, low[2]]);
             let (before_lo, before_hi) = the(&bodies, id).live.as_ref().unwrap().hull_bounds().unwrap();
+            let mut landed = false;
             for _ in 0..180 {
                 bodies.out.clear();
                 bodies.advance(STEP);
+                for s in records(&bodies.out, STRUCK) {
+                    if s[0] == id && s[1] == 0 && f32::from_bits(s[5]) > 45.0 {
+                        assert_ne!(s[9] & STRUCK_ROAD_LOAD, 0, "the scorer must see this as a landing");
+                        landed = true;
+                    }
+                }
             }
+            assert!(landed, "exercise the actual STRUCK event above the stunt bust speed");
             let body = the(&bodies, id);
             let live = body.live.as_ref().unwrap();
             let (lo, hi) = live.hull_bounds().unwrap();
             assert_eq!(live.on, 4, "car must land upright on all 4 feet");
             assert!(
                 !live.hull.as_ref().unwrap().is_crushed() && (lo[1] - before_lo[1]).abs() < 1e-6,
-                "2.5 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
+                "3 m upright drop must not crush bottom face: crushed={}, dlo_y={:.4}, before=({before_lo:?},{before_hi:?}), after=({lo:?},{hi:?})",
                 live.hull.as_ref().unwrap().is_crushed(),
                 lo[1] - before_lo[1],
             );
             let live_flags = records(&bodies.out, LIVE).iter().flat_map(|r| r.chunks_exact(12)).find(|c| c[0] == id).map(|c| c[7]).unwrap_or(0);
-            assert_eq!(live_flags & 8, 0, "2.5 m upright drop must not trip LIVE needsRepair bit");
+            assert_eq!(live_flags & 8, 0, "3 m upright drop must not trip LIVE needsRepair bit");
         }
 
         // Case B: driving car() onto a 1:2 (26.5 deg) ramp at 160 cells/s (58 km/h).

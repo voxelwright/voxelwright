@@ -6,7 +6,7 @@
 //
 //   node test/storefront-slots.mjs
 import { buildPlaces } from '../sf/places.mjs'
-import { bladePlace, bladeSpec, fasciaSize, fasciaSpec, signConflicts } from '../page/sign-slots.ts'
+import { bladePlace, bladeSpec, fasciaSize, fasciaSpec, signFits, signConflicts } from '../page/sign-slots.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -35,6 +35,16 @@ const m0 = { groundM: 0, centerY: 3.35, outOffsetM: 0.24, awningTopM: 0, bldgH: 
 check(signConflicts([fasciaSpec(shop, style, m0), fasciaSpec({ ...shop, n: 'Other', x: 101 }, style, m0)]).length === 1, 'two fascias on one wall overlapping are caught')
 const beside = { ...bladeSpec(shop, style, m0, { along: fasciaSize(shop).w / 2 + 0.13, y: 3.23 }) }
 check(signConflicts([fasciaSpec(shop, style, m0), beside]).length === 1, 'a blade at a fascia\'s end and height is caught')
+
+const first = fasciaSpec(shop, style, m0)
+check(!signFits([first, beside], 0, first), 'a refitted fascia cannot move across a blade')
+check(signFits([first, beside], 0, { ...first, at: [first.at[0], 63, first.at[2]] }), 'a separate sign band remains usable')
+
+const angle = Math.PI / 9, c = Math.cos(angle), s = Math.sin(angle)
+const fixed = { ...first, at: [0,0,0], normal: [1,0,0], hu: [0,0,-11] }
+const moved = { ...first, id: 'turn', at: [17.9,0,15], normal: [c,0,s], hu: [11*s,0,-11*c] }
+check(signConflicts([fixed, moved]).length === 1 && !signFits([fixed, first], 1, moved),
+  'refitting the later sign agrees with the same-wall check at a bend')
 
 if (failures.length) { console.log(`\n${failures.length} failed`); process.exit(1) }
 console.log('\nstorefront signs: every slot holds one sign')

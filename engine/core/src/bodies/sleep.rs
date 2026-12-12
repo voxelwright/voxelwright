@@ -1093,7 +1093,10 @@ impl Bodies {
             }
             // Old and still on its way (a chimney going over takes its time) is left to it, up to a point.
             let stuck = b.age >= OLD && dot(b.vel, b.vel) < 400.0 && dot(b.spin, b.spin) < 0.25;
-            let (rested, old) = (b.still >= STILL_FOR || stuck, b.age >= OLD * 3.0);
+            // Leaves torn loose (#1447) fall through other leaves and can catch in a crown's forks, where nothing is under
+            // them to lie on: what gives way is shed as falling leaves once it is old, not left about for three times that.
+            let shed = if crate::kinds::gives_way(b.stuff) > 0.0 { OLD } else { OLD * 3.0 };
+            let (rested, old) = (b.still >= STILL_FOR || stuck, b.age >= shed);
             // (what passes leaves nothing where it stops, whatever it stops on)
             if b.passing || lies(&self.list, &self.id_to_idx, b, &ties, &mut scratch) {
                 if rested || old {
@@ -1522,14 +1525,14 @@ impl Bodies {
             // grazing a vertical wall with air underneath never counts as ground support.
             let q1 = [p[0] + ix * 0.08, p[1] - 0.75, p[2] + iz * 0.08];
             let c1 = origin.cell(q1);
-            if ground.solid(c1[0], c1[1], c1[2]) && !ground.solid(c1[0], c1[1] + 1, c1[2]) {
+            if ground.stops(c1[0], c1[1], c1[2]) && !ground.stops(c1[0], c1[1] + 1, c1[2]) {
                 return true;
             }
             // Buried sleeper fallback: solid world directly beneath the corner stepped well inside the body's own
             // footprint (0.35 cells inward horizontally), so a vertical wall grazed from outside cannot match.
             let q2 = [p[0] + ix * 0.35, p[1] - 0.75, p[2] + iz * 0.35];
             let c2 = origin.cell(q2);
-            ground.solid(c2[0], c2[1], c2[2])
+            ground.stops(c2[0], c2[1], c2[2])
         }) {
             return true;
         }
@@ -1722,7 +1725,7 @@ impl Bodies {
             let py = p[1] + iy * 0.25;
             let c_near = origin.cell([p[0] + ux * 0.15, py, p[2] + uz * 0.15]);
             let c_far = origin.cell([p[0] + ux * 0.75, py, p[2] + uz * 0.75]);
-            ground.solid(c_near[0], c_near[1], c_near[2]) || ground.solid(c_far[0], c_far[1], c_far[2])
+            ground.stops(c_near[0], c_near[1], c_near[2]) || ground.stops(c_far[0], c_far[1], c_far[2])
         })
     }
 }

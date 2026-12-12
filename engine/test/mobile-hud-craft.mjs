@@ -43,6 +43,7 @@ const moduleCss = (name) => {
   return Function(`return \`${body}\``)()
 }
 const entryCss = ['entry', 'minimap', 'phone'].map(moduleCss).join('\n')
+const mapMarkup = /mmRoot\.innerHTML = \/\* html \*\/ `([\s\S]*?)`/.exec(readFileSync(here + 'page/minimap.ts', 'utf8'))[1]
 const radioTunerCss = /style\.textContent = `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/radio-tuner.ts`, 'utf8'))[1]
 
 const HARNESS = `<!doctype html>
@@ -61,7 +62,7 @@ const HARNESS = `<!doctype html>
   /* (The minimap's frame is minimap.ts's own; the map in it is not drawn here.) */
 </style></head>
 <body><canvas id="c"></canvas>
-<div id="minimap"></div>
+<div id="minimap">${mapMarkup}</div>
 <div id="over">
   <div data-panel="phone-trigger"><button class="vx-button ph-trig" type="button" aria-label="Open phone"><svg class="ph-ic" viewBox="0 0 20 20" width="18" height="18"><rect x="6" y="2" width="8" height="16" rx="2" fill="none" stroke="currentColor"/></svg><span class="ph-trig-badge">3</span></button></div>
   <div data-panel="radio-trigger"><button class="vx-button rt-trig" type="button" aria-label="Open Radio" data-radio-waveform="1"></button></div>
@@ -325,7 +326,47 @@ try {
       return [first, taps, wheel, hand, key.hidden, key.querySelectorAll('.hud-lens').length]
     })
     check(contextKey.join() === 'hand,1,wheel,hand,true,1', 'one lens follows the nearby interaction, yields to a car and clears on departure')
+    const prompts = await page.evaluate(async () => {
+      const remove = window.__offer('Enter shop', () => {})
+      const result = []
+      for (const input of ['keys', 'pad', 'touch']) {
+        document.documentElement.dataset.input = input
+        await window.__tick()
+        result.push(document.querySelector('.vw-enter-hint:not([hidden]) kbd')?.textContent ?? '')
+      }
+      remove()
+      return result
+    })
+    check(prompts.join() === 'E,Y,', 'the interaction hint follows keyboard, gamepad and touch on the same phone')
     const leanNames = lean.map((k) => k.name)
+    const mapState = await page.evaluate(() => {
+      const html = document.documentElement, map = document.getElementById('minimap')
+      const housing = map.querySelector('.mm-housing'), realm = document.getElementById('realm')
+      html.classList.add('mm-headed')
+      housing.dataset.vxGpu = '1'
+      const terrain = map.querySelector('.mm-gpu').getBoundingClientRect()
+      const overlay = map.querySelector('.mm-ov').getBoundingClientRect()
+      const head = map.querySelector('.mm-head').getBoundingClientRect()
+      const aligned = terrain.top >= head.bottom - 1 &&
+        Math.abs(terrain.top + terrain.bottom - overlay.top - overlay.bottom) < 1
+      const ring = ['police-wanted', 'police-searching'].every(state => {
+        const saved = map.className
+        map.classList.remove('police-wanted', 'police-searching')
+        map.classList.add(state)
+        const visible = getComputedStyle(map).boxShadow !== 'none'
+        map.className = saved
+        return visible
+      })
+      realm.classList.add('choosing')
+      const street = getComputedStyle(document.querySelector('#where > :first-child')).visibility === 'visible'
+      realm.classList.remove('choosing')
+      html.classList.remove('mm-headed')
+      delete housing.dataset.vxGpu
+      return { aligned, ring, street }
+    })
+    check(mapState.aligned, 'touch map and indicators share a viewport below the header')
+    check(mapState.ring, 'both minimap status rings survive GPU handoff')
+    check(mapState.street, 'the street line remains available when choosing hides the map')
     check(!leanNames.some((n) => ['.aim', '.reload', '.held', '.drive'].includes(n)), `holstered and away from cars: no Aim, Reload, weapon strip or get-in lens (${leanNames.join(' ')})`)
 
     // ── Driving ──

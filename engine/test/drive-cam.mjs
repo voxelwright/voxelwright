@@ -286,6 +286,25 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   globalThis.innerHeight = 720
 }
 
+// The North Beach jump lasts about 0.6 s. The landing needs a wider
+// view by the start of descent, while a kerb hop should leave it alone.
+{
+  const arc = (frames, reducedMotion = false) => {
+    const { cam, pose } = makeHarness()
+    for (let i = 0; i < 60; i++) cam.frame(baseCtx({ reducedMotion, vel: [0, 0, -153], horizSpeed: 153, fwdSpeed: 153 }))
+    const before = pose.z
+    for (let i = 1; i <= frames; i++) {
+      const t = i / 60
+      cam.frame(baseCtx({ at: [1000, 20 + 21 * t - 49 * t * t, 1000], vel: [0, 21 - 98 * t, -153],
+        horizSpeed: 153, fwdSpeed: 153, feet: 0, touches: 0, reducedMotion }))
+    }
+    return pose.z - before
+  }
+  const short = arc(25), kerb = arc(4), calm = arc(25, true)
+  check(short > 0.6 && Math.abs(kerb) < 0.12 && Math.abs(calm) < 0.12,
+    `ramp opens the view before landing, kerbs and reduced motion stay still (jump +${short.toFixed(2)}m, kerb +${kerb.toFixed(2)}m, reduced +${calm.toFixed(2)}m)`)
+}
+
 // 10. Airborne downward descent (after >0.5s air-cam activation): tilts down to show landing road instead of tilting up at sky
 {
   const { cam, pose } = makeHarness(() => 0)

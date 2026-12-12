@@ -1255,9 +1255,10 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     return true
   }
   // A raised back keycap to the Studio, shown on phones while the inspector is collapsed (ref 38).
+  const studioHref = window.self === window.top ? '/' : '/studio/'
   const back = document.createElement('a')
   back.id = 'podium-back'
-  back.href = '/'
+  back.href = studioHref
   back.className = 'vx-machined sm'
   back.title = 'Back to the Studio'
   back.setAttribute('aria-label', 'Back to the Studio')
@@ -1406,7 +1407,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
             <label class="fld-group"><span class="note">Resolution preset</span><span class="sel-wrap"><select class="scale-preset podium-select">${graphics.upscaler.presets.filter((p) => !p.auto).map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}<option value="auto" disabled>Dynamic</option><option value="custom" disabled>Custom</option></select></span></label>
           </div>
           <footer class="pod-footer">
-            <span class="pod-links"><a href="/">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></span>
+            <span class="pod-links"><a href="${studioHref}">Studio</a><a href="https://audio.voxelwright.world/">Audio Studio</a></span>
             ${buildLabel ? `<span class="pod-build" title="${esc(record.subject || '')}">${esc(buildLabel)}</span>` : ''}
           </footer>
         </section>

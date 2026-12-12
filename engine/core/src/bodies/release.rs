@@ -1,5 +1,10 @@
 use super::*;
 
+enum ReleaseSource {
+    Support(u32), // crush group, or zero for an ordinary support check
+    Cleave,
+}
+
 impl Bodies {
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
         self.out.push(tag);
@@ -33,6 +38,7 @@ impl Bodies {
         self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Runs(runs), true, None);
+        self.was_cut(lo, hi);
         if emptied && self.joints.active_count() > 0 {
             self.invalidate_joint_world_anchors();
         }
@@ -40,6 +46,10 @@ impl Bodies {
 
     /// Compact 3D box-clearing/fill edit (`EDIT_BOXES = 15`, wire tag `5`): 64-500x smaller than 1-cell `Run`s.
     pub(crate) fn change_boxes(&mut self, boxes: Vec<BoxRun>) {
+        self.record_boxes(boxes, EDIT_BOXES);
+    }
+
+    fn record_boxes(&mut self, boxes: Vec<BoxRun>, tag: u32) {
         if boxes.is_empty() {
             return;
         }
@@ -54,10 +64,16 @@ impl Bodies {
             words.extend_from_slice(&[b.x0 as u32, b.x1 as u32, b.y0 as u32, b.y1 as u32, b.z0 as u32, b.z1 as u32, b.kind as u32]);
         }
         let emptied = boxes.iter().any(|b| b.kind == 0);
-        self.record(EDIT_BOXES, &words);
+        self.record(tag, &words);
         self.wake_in_cells(lo, hi, 2);
         self.stir(lo, hi);
         self.ground.push(Edit::Boxes(boxes), true, None);
+        self.was_cut(lo, hi);
+        if tag == DISPLAY_CUT {
+            // Keep a solver serial for ordering, but never retire these
+            // cells with a transient group on the page or in this solver.
+            *self.ground.edit_roles.last_mut().unwrap() = EditRole::DisplayCut;
+        }
         if emptied && self.joints.active_count() > 0 {
             self.invalidate_joint_world_anchors();
         }
@@ -564,7 +580,7 @@ impl Bodies {
         let t2 = std::time::Instant::now();
         #[cfg(test)]
         if std::env::var("TIMES").is_ok() { eprintln!("    release in {size:?}: gathered in {:.0} ms, asked in {:.0} ms, {} pieces", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, pieces.len()) }
-        let made = self.take_with_tag(pieces, dust, Some((at, radius)), max_bodies, crush_tag);
+        let made = self.take_release(pieces, dust, Some((at, radius)), max_bodies, ReleaseSource::Support(crush_tag));
         #[cfg(test)]
         {
             let gms = (t1 - t0).as_secs_f64() * 1e3;
@@ -598,7 +614,7 @@ impl Bodies {
             .far
             .iter()
             .filter(|f| f.blocks.is_some() || f.found.is_some())
-            .map(|f| f.found.as_ref().map_or(f.edit_gen, |fd| fd.edits_gen_at))
+            .map(|f| if f.display_only { f.edit_gen } else { f.found.as_ref().map_or(f.edit_gen, |fd| fd.edits_gen_at) })
             .min();
         let min_gen = match (support_min, far_min) {
             (Some(a), Some(b)) => a.min(b),
@@ -700,6 +716,7 @@ impl Bodies {
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
     /// and hands the pieces to `take()`.
     pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) {
+        let display_only = job.display_only;
         let shove = job.shove();
         let max_bodies = job.max_bodies();
         let edits_gen_at = job.edits_gen_at();
@@ -780,7 +797,11 @@ impl Bodies {
         #[cfg(test)]
         let t_take = std::time::Instant::now();
         if !pieces.is_empty() || !dust.is_empty() {
-            self.take_with_tag(pieces, dust, shove, max_bodies, crush_tag);
+            if display_only {
+                self.recover_display_cuts(&pieces, &dust);
+            } else {
+                self.take_release(pieces, dust, shove, max_bodies, ReleaseSource::Support(crush_tag));
+            }
         }
         self.prune_crush_groups();
         self.prune_ground_mutations();
@@ -807,6 +828,7 @@ impl Bodies {
         }
         #[cfg(test)]
         let tf = std::time::Instant::now();
+        self.refresh_display_gather();
         let mut job = self.support_jobs.remove(0);
         while job.needs_gather() {
             Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
@@ -819,6 +841,24 @@ impl Bodies {
             p.forced_flushes += 1;
             p.forced_flush_ms += tf.elapsed().as_secs_f64() * 1e3;
         });
+    }
+
+    fn support_job_size(&self, size: [usize; 3]) -> [usize; 3] {
+        // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
+        // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
+        if self.tier == Tier::Phone {
+            const PHONE_JOB_MAX: usize = 64 * 96 * 64;
+            let sy = size[1].min(360);
+            if size[0] * sy * size[2] > PHONE_JOB_MAX {
+                let cap_xz = ((PHONE_JOB_MAX / sy.max(1)) as f64).sqrt().floor() as usize;
+                let s_xz = cap_xz.max(32);
+                [size[0].min(s_xz), sy, size[2].min(s_xz)]
+            } else {
+                [size[0].min(64), sy, size[2].min(64)]
+            }
+        } else {
+            size
+        }
     }
 
     /// Like `release_box`, with an explicit downward margin (`below` cells under `at[1]`) so street-level vehicle
@@ -837,21 +877,7 @@ impl Bodies {
         if tests::SYNC_RELEASE_FOR_BENCH.with(|c| c.get()) {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
-        // Phone tier: keep total SupportJob volume <= 64*96*64 (393_216 cells, <= ~4 MB in-flight #255, #544),
-        // shrinking horizontal width to preserve tall narrow tree heights up to 36 m (#930).
-        let size = if self.tier == Tier::Phone {
-            const PHONE_JOB_MAX: usize = 64 * 96 * 64;
-            let sy = size[1].min(360);
-            if size[0] * sy * size[2] > PHONE_JOB_MAX {
-                let cap_xz = ((PHONE_JOB_MAX / sy.max(1)) as f64).sqrt().floor() as usize;
-                let s_xz = cap_xz.max(32);
-                [size[0].min(s_xz), sy, size[2].min(s_xz)]
-            } else {
-                [size[0].min(64), sy, size[2].min(64)]
-            }
-        } else {
-            size
-        };
+        let size = self.support_job_size(size);
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
@@ -884,8 +910,7 @@ impl Bodies {
         }) {
             return 0;
         }
-        let max_jobs = if self.tier == Tier::Phone { 4 } else { 8 };
-        if self.support_jobs.len() >= max_jobs {
+        if self.support_jobs.len() >= self.support_job_limit() {
             self.finish_front_support_job();
         }
         let mut job = crate::support::SupportJob::new_deferred(
@@ -953,24 +978,189 @@ impl Bodies {
         }
     }
 
-    /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
-    pub(super) fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
-        self.take_with_tag(pieces, dust, thrown, max_bodies, 0)
+    pub(super) const DISPLAY_SUPPORT: [usize; 3] = [20, 32, 20];
+
+    fn support_job_limit(&self) -> usize {
+        if self.tier == Tier::Phone { 4 } else { 8 }
     }
 
-    pub(super) fn take_with_tag(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize, crush_tag: u32) -> usize {
+    /// A cold gather and its solve can land in different ticks. Rechecking
+    /// only the loose cells misses a new connection through a neighbouring prop.
+    pub(super) fn refresh_display_gather(&mut self) -> bool {
+        let job = &mut self.support_jobs[0];
+        if job.is_unstarted() || self.ground.edit_gen == job.gather_fill_gen() { return false; }
+        let low = job.low();
+        let size = job.size();
+        if !self.ground.changed_since(job.gather_fill_gen(), low, [0, 1, 2].map(|a| low[a] + size[a] as i32)) { return false; }
+        if !job.display_only && !self.ground.overlaps_display(low, size) { return false; }
+        let mut fresh = support::SupportJob::new_deferred(low, size, job.shove(), job.max_bodies(), self.ground.edit_gen);
+        fresh.set_phone(self.tier == Tier::Phone);
+        fresh.set_crush_tag(job.crush_tag());
+        fresh.display_only = job.display_only;
+        *job = fresh;
+        true
+    }
+
+    /// Worker messages are FIFO. No step interleaves the replay batches.
+    /// Use the live gather budget, even if the old worker lost a whole burst.
+    pub(super) fn resume_display_locals(&mut self) {
+        while self.support_jobs.len() < self.support_job_limit() {
+            let Some(check) = self.display_locals.pop_front() else { break };
+            let mut job = support::SupportJob::new_deferred(
+                check.low, check.size, Some(check.impact), 0, self.ground.edit_gen,
+            );
+            job.set_phone(self.tier == Tier::Phone);
+            job.display_only = true;
+            self.support_jobs.push(job);
+        }
+    }
+
+    // TallFar clears whole slabs as transient debris, without producing display cuts.
+    pub(crate) fn display_support_pending(&self) -> bool {
+        !self.display_locals.is_empty() || !self.support_jobs.is_empty() || !self.far.is_empty() || !self.display_passes.is_empty()
+    }
+
+    // The page only stores this token. Zero starts a fresh check. The
+    // low two bits retire each pass separately and the rest count the
+    // layers already checked in the original wide box. -1 retires both.
+    const LOCAL_DONE: i32 = 1;
+    const WIDE_DONE: i32 = 2;
+    pub(crate) fn display_progress(&self, at: [i32; 3], radius: i32, previous: i32) -> i32 {
+        let impact = (at, radius);
+        let local = previous & Self::LOCAL_DONE == 0 && (
+            self.display_locals.iter().any(|job| job.impact == impact)
+            || self.support_jobs.iter().any(|job| {
+                // Even a merged support box contains the original hit.
+                let low = job.low();
+                let size = job.size();
+                (0..3).all(|a| at[a] >= low[a] && at[a].abs_diff(low[a]) < size[a] as u32)
+            })
+        );
+        let wide = if radius < FAR_FROM || previous & Self::WIDE_DONE != 0 {
+            None
+        } else {
+            self.far.iter().filter(|job| job.impacts.contains(&impact)).map(|job| job.from_y - job.low[1])
+                .chain(self.display_passes.iter().filter(|job| job.impacts.contains(&impact)).map(|job| job.from_y - job.low[1]))
+                .min()
+        };
+        match wide {
+            Some(layers) => (layers.max(previous >> 2) << 2) | if local { 0 } else { Self::LOCAL_DONE },
+            None if local => Self::WIDE_DONE,
+            None => -1,
+        }
+    }
+
+    /// Report saturation once, separately from a completed burst.
+    pub(crate) fn display_status(&mut self) -> u32 {
+        if std::mem::take(&mut self.display_overflow) { 2 } else { self.display_support_pending() as u32 }
+    }
+
+    /// Replay the one crater omitted from the edit batch. Use the live
+    /// material scan while the original cells are still present, without
+    /// impulses, fire or a second batch of rubble.
+    #[cfg(test)]
+    pub(crate) fn replay_display_blast(&mut self, at: [i32; 3], radius: i32) {
+        self.resume_display_blast(at, radius, 0);
+    }
+
+    pub(crate) fn resume_display_blast(&mut self, at: [i32; 3], radius: i32, progress: i32) {
+        let crater = Edit::Ball { centre: at, radius, kind: 0 };
+        if self.ground.is_duplicate_blast(at, radius, reach(&crater)) {
+            self.ground.push(crater, false, None);
+            return;
+        }
+        let in_shop = radius == 1 && self.ground.walk_in_fitting(at);
+        let mut hit_materials = 0u16;
+        if in_shop {
+            self.ground.blast_stream(at, radius, Some(self.ground.edits.len()), None, false,
+                |_| {}, |_, kind, _| hit_materials |= 1u16 << material(kind));
+        } else {
+            self.ground.push(crater, false, None);
+        }
+        let tall = radius >= FAR_FROM && radius >= 20 && Self::tall_far_center(at).is_some();
+        let size = if Self::fitting_chip(in_shop, hit_materials) {
+            Self::DISPLAY_SUPPORT
+        } else {
+            self.support_job_size(self.blast_support_size(radius, tall))
+        };
+        let low = [at[0] - size[0] as i32 / 2, at[1] - 48.min(size[1] as i32 / 2), at[2] - size[2] as i32 / 2];
+        // Even a small chip can be queued behind an overlapping job.
+        // Decide support after replaying later props and already saved cuts.
+        if progress & Self::LOCAL_DONE == 0 && self.ground.overlaps_display(low, size) {
+            if self.display_locals.len() < DISPLAY_HIT_LIMIT {
+                self.display_locals.push_back(DisplayLocal { low, size, impact: (at, radius) });
+            } else {
+                self.display_overflow = true;
+            }
+        }
+        if progress & Self::WIDE_DONE == 0 && radius >= FAR_FROM && !tall {
+            self.replay_display_far(at, radius, progress >> 2);
+        }
+    }
+
+    pub(super) fn recover_display_cuts(&mut self, pieces: &[support::Loose], dust: &[Run]) {
+        let (_, display) = self.release_cuts(pieces, dust);
+        self.record_boxes(display, DISPLAY_CUT);
+    }
+
+    fn release_cuts(&self, pieces: &[support::Loose], dust: &[Run]) -> (Vec<Run>, Vec<BoxRun>) {
+        let mut taken: Vec<Run> = Vec::new();
+        let mut display = Vec::new();
+        for r in dust.iter().chain(pieces.iter().flat_map(|p| p.runs.iter())) {
+            // Only inspect potential stock, while we still know its original
+            // material. Even one continuous row can cross an ordinary edit.
+            if !display_glass(r.kind) {
+                taken.push(Run { kind: 0, ..*r });
+                continue;
+            }
+            let stock = |x| self.ground.walk_in_kind([x, r.y, r.z]) == Some(r.kind);
+            let mut x0 = r.x0;
+            while x0 < r.x1 {
+                let keep = stock(x0);
+                let mut x1 = x0 + 1;
+                while x1 < r.x1 && stock(x1) == keep { x1 += 1; }
+                if keep {
+                    display.push(BoxRun { x0, x1, y0: r.y, y1: r.y + 1, z0: r.z, z1: r.z + 1, kind: 0 });
+                } else {
+                    taken.push(Run { x0, x1, kind: 0, ..*r });
+                }
+                x0 = x1;
+            }
+        }
+        (taken, display)
+    }
+
+    /// Pieces that have come loose leave the world and are bodies; crumbs of them are dust. A blast throws them.
+    pub(super) fn take(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize) -> usize {
+        self.take_release(pieces, dust, thrown, max_bodies, ReleaseSource::Support(0))
+    }
+
+    pub(super) fn take_cleave(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>) -> usize {
+        self.take_release(pieces, dust, None, usize::MAX, ReleaseSource::Cleave)
+    }
+
+    fn take_release(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize, source: ReleaseSource) -> usize {
         if let Some(p) = pieces.first() {
             self.aim(p.low);
         }
-        let mut taken: Vec<Run> = Vec::new();
-        for r in dust.iter().chain(pieces.iter().flat_map(|p| p.runs.iter())) {
-            taken.push(Run { kind: 0, ..*r });
-        }
+        let (taken, display, crush_tag) = match source {
+            ReleaseSource::Support(tag) => {
+                let (taken, display) = self.release_cuts(&pieces, &dust);
+                (taken, display, tag)
+            }
+            // Cleave's kerf and lift have no replayable crater. Keep the
+            // whole operation in the same transient history on phones.
+            ReleaseSource::Cleave => {
+                let runs = dust.iter().chain(pieces.iter().flat_map(|p| &p.runs));
+                (runs.map(|r| Run { kind: 0, ..*r }).collect(), Vec::new(), 0)
+            }
+        };
         for r in &dust {
             let words = [(r.x0 as f32 + 0.5).to_bits(), (r.y as f32 + 0.5).to_bits(), (r.z as f32 + 0.5).to_bits(), r.kind as u32, (r.x1 - r.x0) as u32];
             self.record(DUST, &words);
         }
         self.change(taken);
+        self.record_boxes(display, DISPLAY_CUT);
         // What nothing threw (a fire ate what held it, a wide box let it go) and is small comes down as rubble at
         // once, and is told as dust. As bodies, a burning street's crumbs were 500 new ones a second for as long as it
         // burnt (asked once a second, where the fire last ate), and the solver never caught up.

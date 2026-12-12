@@ -8,7 +8,8 @@ import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import type { RoadProfiles } from '../marks.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
-import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { wallFieldUpdater } from '../wall-surface.ts'
+import { ON as BAY_ON, FURNITURE_ON, holds, marks as roadMarks, names as streetsNear, trackEye } from '../bay.ts'
 import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
@@ -24,6 +25,7 @@ import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cos
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
+import { weaponHasScope } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { loading } from '../loading.ts'
@@ -47,6 +49,8 @@ import { createFrameClock, stepFrameClock, type FrameClock } from '../steer.ts'
 import { streamProbe } from '../stream-probe.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
 import type { Street } from '../street.ts'
+import { furniture, furnitureView, type Crackle } from '../street-furniture.ts'
+import { createStreetNames } from '../street-names.ts'
 import type { TaaInput, TaaPass } from '../taa.ts'
 import type { UpscaleMode } from '../taa-config.ts'
 import type { Tracks } from '../tracks.ts'
@@ -186,7 +190,7 @@ export interface FrameLoopDeps {
   readonly isLost: () => boolean
   readonly getLostWhy: () => string
   readonly getPortalAlpha: () => boolean
-  readonly core: Pick<Core, 'ground_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_marks_room' | 'bay_road_finish'>
+  readonly core: Pick<Core, 'ground_at' | 'surface4_at' | 'world_kind' | 'memory' | 'bay_road_epoch' | 'bay_road_field' | 'bay_road_field_words' | 'bay_sidewalks' | 'bay_sidewalk_words' | 'bay_marks_room' | 'bay_road_finish'>
   readonly world: World
   readonly march: Marcher
   readonly farModel: Far
@@ -265,6 +269,8 @@ export interface FrameLoopDeps {
   readonly getRewind: () => Rewind | null
   readonly getSmoke: () => Puffs | null
   readonly getDebris: () => Crumbs | null
+  /** The core as it is now: what holds the ground (bay.ts `holds`). */
+  readonly getInner: () => object
   readonly getRoadTracks: () => Tracks | null
   readonly getCarWheels: () => Wheels | null
   readonly getStaff: () => Wand | null
@@ -539,6 +545,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   let nearbyProfiles: Uint8Array | null = null
   const installRoadFinish = roadFinishInstaller(() => nearbyProfiles)
   const updateRoadField = roadFieldUpdater()
+  const updateWallField = wallFieldUpdater()
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
@@ -559,7 +566,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     right: readonly [number, number, number]
     tanHalfX: number
   } = { eye: [0, 0, 0], forward: [0, 0, -1], right: [1, 0, 0], tanHalfX: 1 }
+  const kindAt = (x: number, y: number, z: number) => core.world_kind(x, y, z)
+  const heldAt = (x: number, z: number) => holds(deps.getInner(), x, z, x + 1, z + 1, 1)
+  const streetNames = createStreetNames(furniture, streetsNear)
+  const crackle: Crackle = (at, size, kind) => getEars()?.crackle(at, size, kind)
   const groundAtFloor = (x: number, z: number) => core.ground_at(Math.floor(x), Math.floor(z))
+  /** Where the ground's surface is, which is what a thing lies on: its top cell is a cell lower, or more where a road is graded. */
+  const surfaceAt = (x: number, z: number) => core.surface4_at ? core.surface4_at(Math.floor(x), Math.floor(z)) / 4 : core.ground_at(Math.floor(x), Math.floor(z)) + 1
   const clockWordsScratch = new BigUint64Array(18)
   const canvasSizeScratch: [number, number] = [1, 1]
   const sunTendTimingScratch: { querySet: GPUQuerySet; begin: number; end: number } | undefined = clock
@@ -820,7 +833,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // is stamped (gpu-frame-cost.ts) unless the clock times this frame.
       clockFrame = Boolean(clock && !clock.busy) && !(frameCost?.on && sinceClockFrame < 2)
       sinceClockFrame = clockFrame ? 0 : sinceClockFrame + 1
-      frameCost?.begin(clockFrame || off.has('frameCost'))
+      const samplingCost = frameCost?.begin(clockFrame || off.has('frameCost'))
       const { gap, dt, discontinuity } = stepFrameClock(frameClock, now, nowResting, wasResting)
       if (discontinuity) pacing.resetClock()
       pacing.advance(gap, engineFrame)
@@ -844,6 +857,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         shot?.before?.()
         ph?.drawAhead(now)
         if (!resetInProgress && !interiorSys?.frame(dt) && !(ph?.alive.frame(dt) ?? false) && !(ph?.carEntry?.frame(dt) ?? false) && !(ph?.me.frame(dt) ?? false)) walk(dt)
+        ph?.beforeStunts?.(dt, resetInProgress)
         ph?.stuntHud.frame(dt)
         getPhoneOs()?.frame(dt)
         shot?.after(dt)
@@ -994,6 +1008,10 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const carWheelsRef = getCarWheels()
       if (!indoors) {
         getDebris()?.step(dt * worldRate, groundAtFloor)
+        if (bayOn && FURNITURE_ON) {
+          furniture.step(dt * worldRate, v.eye, kindAt, heldAt, surfaceAt, crackle)
+          if (furnitureView()) streetNames.step(v.eye[0], v.eye[2])
+        }
         ph?.gathering.step(dt * worldRate)
         smokeRef?.step(dt * worldRate)
         if (rewind && smokeRef) smokeRef.setClock(rewind.clock)
@@ -1009,6 +1027,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         installRoadFinish(core, now)
       }
       updateRoadField(core, march, v.eye[0], v.eye[2], now, surveyActive)
+      updateWallField(core, march, v.eye[0], v.eye[2], surveyActive)
       for (const level of world.moved) march.sun.age(level)
       // (Moving: more than a metre a second.)
       const moving = eyeSpeed > 1
@@ -1209,7 +1228,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           encoder,
           blitSrc,
           backbufferView,
-          indoors || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
+          // Walk-ins stay in the street world. Shelter the player from the
+          // screen-space streaks without switching off rain on the street.
+          indoors || getWalkInSys()?.inside || march.under || pose.y > spaceY ? 0 : march.rain * (0.35 + 0.65 * march.day) * (ph?.alive.inside ? 0.45 : 1),
           rainTime,
           march.under ? UNDER_GRADE : realmLook.grade ?? getGrade(),
           march.under || pose.y > spaceY ? 0 : 1 - march.day,
@@ -1217,29 +1238,41 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           getDriveEnergy(),
           getDriveDrift(),
           fxNow,
-          fxNow ? to.depth : null,
+          fxNow || ph?.me.scoped ? to.depth : null,
           portalMask,
           glowLook,
           march.day,
           worldRate,
           shown.low,
           glowRcasSharp,
+          ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
         )
       }
       if (timed && clock) {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
         encoder.copyBufferToBuffer(clock.resolved, 0, clock.read, 0, 144)
       }
-      frameCost?.resolve(encoder, getScale())
+      const hwUi = getHwUi?.()
+      const drawUi = hwUi && !off.has('glow') && !off.has('hwui')
+      if (!drawUi) frameCost?.resolve(encoder, getScale())
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
-      frameCost?.submitted()
       // Submit the scene first. A failed UI pass must never invalidate the player's picture.
-      const hwUi = getHwUi?.()
-      if (hwUi && !off.has('glow') && !off.has('hwui')) {
+      const uiBegan = performance.now()
+      if (drawUi) {
         hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
         hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+      } else hwUi?.deactivate()
+      // DOM measurement and encoding are CPU work, even after the scene submit.
+      const uiWorkMs = performance.now() - uiBegan
+      if (drawUi && samplingCost && frameCost) {
+        // Include the separately submitted UI passes. Keep the readback independent
+        // of a rejected or empty UI command buffer. Only in-order GPUs sample here.
+        const readback = device.createCommandEncoder({ label: 'frame-cost-readback' })
+        frameCost.resolve(readback, getScale())
+        device.queue.submit([readback.finish()])
       }
+      frameCost?.submitted()
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
         gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1
@@ -1285,7 +1318,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         void shaderProbeGpu.readback(doneProbe.uvs.length, srgbSamples).then(doneProbe.resolve, doneProbe.reject)
       }
       if (pose.y <= spaceY && !indoors) pillars?.afterSubmit(now, v, flags, (now - started) / 1000)
-      const presentMs = texMs + (performance.now() - subBegan)
+      const presentMs = texMs + (performance.now() - subBegan - uiWorkMs)
       laps.present = presentMs
       spent.present = (spent.present ?? 0) * 0.95 + presentMs * 0.05
       telemetry?.onPresented(canvas)

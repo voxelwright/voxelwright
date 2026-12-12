@@ -8,7 +8,8 @@
 //
 // Each record has one owner (the file named beside it in `Records` and `PREFS`) and carries the time it was last
 // written. Two tabs merge record by record, newer `at` wins (a cleared record is a `gone` stub with its own time), so
-// one tab never overwrites another's whole blob. Writes are batched in memory and flushed every `flushMs`, on
+// one tab never overwrites another's whole blob. Street bests and North Beach progress opt into per-field merging.
+// Writes are batched in memory and flushed every `flushMs`, on
 // `pagehide` and when the page is hidden.
 //
 // What is never lost:
@@ -62,7 +63,7 @@ export interface PlaceRecord extends Pose, Pinned {}
  * `respray` is the paint a garage sprayed it (#711, paint.ts `Respray`): the colour and finish it is made again in.
  */
 export type CarKind =
-  | { from: 'summon'; model: string; color: string; respray?: Respray }
+  | { from: 'summon'; model: string; color: string; rims?: 'bronze'; respray?: Respray }
   | { from: 'street'; model: string; paint: number; name: string; coat?: number; respray?: Respray }
   | { from: 'other'; name: string }
 
@@ -134,6 +135,8 @@ export const PREFS = {
   'vw.perfmode': 'perf-mode.ts',
   'vw.tier': 'perf-mode.ts',
   'vw.doorsmash.v1': 'delivery.ts',
+  'vw.street-records.v1': 'street-records.ts',
+  'vw.north-beach.v1': 'north-beach.ts',
   'vw.raceTune': 'features/race-tuner.ts',
   'vw.motionblur': 'features/pacing.ts',
   'vw.toolPins.v1': 'play-hud.ts',
@@ -159,7 +162,11 @@ const LEGACY_LOADER = 'voxelwright.loader'
 /** What the store reads and writes: localStorage, or a stand-in in a check. */
 export interface StorageLike { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
 /** A Storage-shaped view of the prefs, for modules that already take a `storage` (getItem/setItem/removeItem). Keys outside PREFS throw: a typo is found at once. */
-export type PrefStorage = StorageLike
+export interface PrefStorage extends StorageLike {
+  /** Opt in to combining independent progress from two tabs before either
+   * overwrites the other. The owner supplies a bounded, idempotent merge. */
+  reconcile?(key: PrefKey, merge: (older: string, newer: string) => string): void
+}
 interface Listens { addEventListener(type: string, fn: (e: Event) => void): void; removeEventListener(type: string, fn: (e: Event) => void): void }
 
 /**
@@ -216,7 +223,7 @@ const isPinned = (p: Record<string, unknown>) => strOrNull(p.realm) && strOrNull
 const isCarKind = (c: unknown): c is CarKind => {
   if (!obj(c)) return false
   switch (c.from) {
-    case 'summon': return str(c.model, 64) && str(c.color, 64) && (c.respray === undefined || isRespray(c.respray))
+    case 'summon': return str(c.model, 64) && str(c.color, 64) && (c.rims === undefined || c.rims === 'bronze') && (c.respray === undefined || isRespray(c.respray))
     case 'street': return str(c.model, 64) && Number.isInteger(c.paint) && (c.paint as number) >= -1 && str(c.name, 128) && (c.coat === undefined || (Number.isInteger(c.coat) && (c.coat as number) >= 0 && (c.coat as number) < 2 ** 31)) && (c.respray === undefined || isRespray(c.respray))
     case 'other': return str(c.name, 128)
     default: return false
@@ -310,6 +317,7 @@ export function openSave(o: SaveOptions): Save {
   const mem = new Map<string, Stored>()
   /** Records written here and not yet flushed. */
   const dirty = new Set<string>()
+  const mergers = new Map<string, (older: string, newer: string) => string>()
   const watchers = new Map<string, Set<(v: unknown) => void>>()
   let timer: unknown = null
 
@@ -332,7 +340,17 @@ export function openSave(o: SaveOptions): Save {
   const adopt = (records: Record<string, Stored>, tell: boolean) => {
     for (const [name, e] of Object.entries(records)) {
       const mine = mem.get(name)
-      if (mine && mine.at >= e.at) continue
+      const merge = mergers.get(name)
+      if (merge && mine && 'value' in mine && 'value' in e && mine.value !== e.value) {
+        const a = mine.value as string, b = e.value as string
+        const value = mine.at < e.at || (mine.at === e.at && a < b) ? merge(a, b) : merge(b, a)
+        if (value === a && mine.at > e.at) continue
+        if (value !== b || mine.at > e.at) {
+          mem.set(name, { at: Math.max(mine.at, e.at) + 1, value })
+          dirty.add(name)
+          continue
+        }
+      } else if (mine && mine.at >= e.at) continue
       mem.set(name, e)
       dirty.delete(name)
       if (tell) for (const fn of watchers.get(name) ?? []) fn('gone' in e ? null : mapResprays(name, e.value, readRespray))
@@ -430,6 +448,7 @@ export function openSave(o: SaveOptions): Save {
   }
 
   const prefs: PrefStorage = {
+    reconcile(k, merge) { mergers.set(PREF + k, merge) },
     getItem(k) {
       if (!isPref(k)) throw new Error(`save.prefs: "${k}" is not a kept setting (add it to PREFS in save.ts)`)
       const e = mem.get(PREF + k)

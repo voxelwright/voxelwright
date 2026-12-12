@@ -10,7 +10,7 @@ import { PACKS_ENABLED, readPackedJson, setPackBudget, squarePackName } from './
 import { installMarks, MAX_MARK_BYTES, releaseBuffer, wasmView } from './wasm.ts'
 import { HELD, streamHeld } from './stream-probe.ts'
 import { save } from './save.ts'
-import { STYLE_C } from './style.ts'
+import { STYLE, STYLE_C } from './style.ts'
 import { setBrotliIdleMs } from './brotli.ts'
 import { fetchStored, WIRE_HEADER } from './stored.ts'
 import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
@@ -19,13 +19,15 @@ import { PHONE_MAX_WHEEL_PACKS, setWheelPackCacheCap } from './wheel-pack.ts'
 const query = new URLSearchParams(globalThis.location?.search ?? '')
 /** Analytic overhead catenary wires (#836): enabled by default; `?catenary=0` restores legacy voxel wire rods for A/B. */
 export const CATENARY_WIRES_ON = query.get('catenary') !== '0'
+/** Street lamps, stop signs and poles in their true shapes (#1450, street-furniture.ts): `?furniture=0` leaves them cells. */
+export const FURNITURE_ON = query.get('furniture') !== '0'
 
 /**
  * What a world the page server keeps says of its ground (#526, serve.mjs `--release`): the release it holds (its
  * digest, sf/release.md), where the page reads its pointer, and where one arrives; or `release: null`, the generated
  * town. Its process (world.mjs) holds the same tiles as every core of a page in it, from the same pin.
  */
-export interface Ground { release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
+export interface Ground { core?: string; release: string | null; pointer: string | null; arrive: { at: [number, number, number]; yaw: number; pitch: number } | null }
 /**
  * The ground of the world this page is a view of (`?shared=1`, `?realm=`): written into the page by the server that
  * keeps it, read before anything is made, so that the page draws the world its process walks in. Null where the
@@ -141,7 +143,7 @@ export const BAY = (() => {
     parts.push(`bay=${SQUARES.map(encodeURIComponent).join(',')}`)
   }
   if (ON && query.get('heroes') === '0') parts.push('heroes=0')
-  if (STYLE_C) parts.push('style=c')
+  parts.push(`style=${STYLE}`)
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
@@ -247,12 +249,12 @@ const digest = async (b: ArrayBuffer): Promise<string | null> => (globalThis.cry
  * A fetch and the read of its body under one time limit (#330): `fetchTimed`'s ends when the headers come, and a body
  * that then stalls held whatever waited on it for good (`share`'s metadata, so a worker never got its tiles' port).
  */
-async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout): Promise<T> {
-  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await fetchStored(url))
+async function readTimed<T>(url: string | URL, read: (r: Response) => Promise<T> | T, ms = fetchTimeout, request = fetchStored): Promise<T> {
+  if (!(ms > 0 && Number.isFinite(ms)) || typeof AbortController !== 'function') return read(await request(url))
   const ac = new AbortController()
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => { const err = new Error('fetch timeout'); ac.abort(err); reject(err) }, ms)
-    fetchStored(url, { signal: ac.signal }).then(read).then(
+    request(url, { signal: ac.signal }).then(read).then(
       (v) => { clearTimeout(timer); resolve(v) },
       (e) => { clearTimeout(timer); reject(e) },
     )
@@ -947,8 +949,6 @@ function tryReleaseTile(e: HeldTile) {
 }
 function dropHeld(k: string, e: HeldTile) {
   bytesHeld.delete(k)
-  evictLamps(k)
-  evictWires(k)
   heldTotal -= e.size
   e.evicted = true
   tryReleaseTile(e)
@@ -1053,6 +1053,26 @@ function trimHeld(keep: HeldTile) {
   tally.held = heldTotal
   if (heldTotal > HOLD.bytes) schedulePack()
 }
+/**
+ * The tiles whose lamps and lines are known, the first read first. They outlive the tile's bytes: those go when the page
+ * holds too many of them, and the street they were of is still drawn, so its wires went out of the sky over it (#1450).
+ */
+const fitted = new Set<string>()
+const FITTED = 400
+function fit(name: string, body: ArrayBuffer | null) {
+  extractLamps(name, body)
+  extractWires(name, body)
+  if (!body) return
+  fitted.add(name)
+  if (fitted.size <= FITTED) return
+  for (const old of fitted) {
+    if (old === name || bytesHeld.has(old) || bytesHeld.has('raw:' + old)) continue
+    fitted.delete(old)
+    evictLamps(old)
+    evictWires(old)
+    if (fitted.size <= FITTED) break
+  }
+}
 /** Street-lamp head positions `[x, y, z, ...]` (world cells) bucketed into 125 m spatial cells for O(9) lookup. */
 const LAMP_CELL = 1250
 const lampTiles = new Map<string, string[]>()
@@ -1145,8 +1165,11 @@ const WIRE_FLOATS = 8
 const wireTiles = new Map<string, string[]>()
 const wireBuckets = new Map<string, Map<string, Float64Array>>()
 let wireRevision = 0
+// The poles as the bake has them, four numbers each (`tieWires`): the core may have stood one elsewhere.
+const wireMasts = new Map<string, number[]>()
 
 function evictWires(name: string) {
+  wireMasts.delete(name)
   const keys = wireTiles.get(name)
   if (!keys) return
   wireTiles.delete(name)
@@ -1260,7 +1283,7 @@ function extractWires(name: string, body: ArrayBuffer | null) {
   const b = new Uint8Array(body)
 
   // Check optional SFST trailer for inline cable segments (existing SF releases).
-  const raw: number[][] = []
+  const raw: number[][] = [], masts: number[] = []
   if (b[from] === 0x53 && b[from + 1] === 0x46 && b[from + 2] === 0x53 && b[from + 3] === 0x54) {
     const n = view.getUint32(from + 4, true)
     const sfstEnd = from + 8 + n * 32
@@ -1268,6 +1291,10 @@ function extractWires(name: string, body: ArrayBuffer | null) {
     for (let i = 0, o = from + 8; i < n; i++, o += 32) {
       const r = view.getInt32(o + 24, true)
       const mat = view.getInt32(o + 28, true)
+      if (r === 14 || r === 16) {
+        const x = view.getInt32(o, true), y = view.getInt32(o + 4, true), z = view.getInt32(o + 8, true), high = view.getInt32(o + 16, true) - y
+        if (high >= 40 && x === view.getInt32(o + 12, true) && z === view.getInt32(o + 20, true)) masts.push(x, y, z, high)
+      }
       if (r > WIRE_MAX_RADIUS || mat !== WIRE_DARK_KIND) continue
       const ax = view.getInt32(o, true), ay = view.getInt32(o + 4, true), az = view.getInt32(o + 8, true)
       const bx = view.getInt32(o + 12, true), by = view.getInt32(o + 16, true), bz = view.getInt32(o + 20, true)
@@ -1276,6 +1303,7 @@ function extractWires(name: string, body: ArrayBuffer | null) {
     }
     from = sfstEnd
   }
+  if (masts.length) wireMasts.set(name, masts)
 
   // Also support future tiles carrying an explicit SFWR trailer directly after SFST.
   if (raw.length === 0 && from + 12 <= body.byteLength && view.getUint32(from, true) === WIRE_MAGIC) {
@@ -1479,6 +1507,16 @@ export function overheadWires(x: number, z: number, radius: number): readonly nu
   }
   return peelCollinearWireDuplicates(wireScratch)
 }
+/** The poles within `radius` of `(x, z)` where the bake put them, four numbers each: their foot, and how high they are. */
+export function overheadMasts(x: number, z: number, radius: number): number[] {
+  const out: number[] = [], seen = new Set<string>()
+  for (const m of wireMasts.values()) for (let i = 0; i < m.length; i += 4) {
+    if (Math.abs(m[i] - x) > radius || Math.abs(m[i + 2] - z) > radius || seen.has(`${m[i]},${m[i + 2]}`)) continue
+    seen.add(`${m[i]},${m[i + 2]}`)
+    out.push(m[i], m[i + 1], m[i + 2], m[i + 3])
+  }
+  return out
+}
 /** What the page has done for its tiles, for the checks: requests, failures, retries, timeouts, and how many asks were answered from what it held. */
 export const tally = { fetched: 0, failed: 0, retried: 0, timedOut: 0, shared: 0, water: 0, held: 0, bytes: 0, digests: 0, verifiedHits: 0, lastError: '' }
 const MAX_VERIFIED_KEYS = 4096
@@ -1623,10 +1661,15 @@ async function cookTile(raw: ArrayBuffer, stripWires: boolean): Promise<ArrayBuf
  * Internal refcounted tile lookup for `share()` and `ground()`: keeps the cached `ArrayBuffer` alive while
  * any caller is cloning or ingesting it, and detaches evicted tile buffers immediately once readers finish (#544).
  */
-async function acquireTile(level: number, key: string, pin = false): Promise<{ body: TileBuffer | null; release: () => void }> {
+async function acquireTile(level: number, key: string, pin = false, consumer?: string): Promise<{ body: TileBuffer | null; release: () => void }> {
   const source = await where()
   // Publish the in-flight request in the same turn as the lookup, even when several workers arrive together.
-  const name = `${level}/${key}`, had = bytesHeld.get(name)
+  // The cook worker always uses the first compiled module. Even when the
+  // BAYC version matches, other builds must infer their own wall flags from
+  // BAY1. Both forms share the byte budget and street fixture index.
+  const rawOnly = !cookBuild || (consumer !== undefined && consumer !== cookBuild)
+  const tile = `${level}/${key}`
+  const name = rawOnly ? 'raw:' + tile : tile, had = bytesHeld.get(name)
   const makeRelease = (e: HeldTile) => {
     let released = false
     return () => {
@@ -1663,7 +1706,6 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
           releaseBuffer(packed)
           heldTotal += body.byteLength - had.size
           had.size = body.byteLength
-          if (level === 0) extractLamps(name, body)
           trimHeld(had)
         }
         return body
@@ -1690,12 +1732,9 @@ async function acquireTile(level: number, key: string, pin = false): Promise<{ b
   if (!found) { tally.water++; return { body: null, release: () => {} } }
   const req = fetchTile(found).then(async (raw) => {
     if (!raw) return null
-    if (level === 0) {
-      extractLamps(name, raw)
-      extractWires(name, raw)
-    }
+    if (level === 0) fit(tile, raw)
     const stripWires = level === 0 && CATENARY_WIRES_ON
-    const cooked = await cookTile(raw, stripWires)
+    const cooked = rawOnly ? (stripWires ? stripWireFixtures(raw) : raw) : await cookTile(raw, stripWires)
     return toStreamTileBuffer(cooked)
   })
   const entry: HeldTile = { pending: req, raw: null, packed: null, size: 0, used: ++heldClock, hits: 1, readers: 1, evicted: false, pinned: pin }
@@ -1809,9 +1848,11 @@ let port: MessagePort | null = null, portCame: (p: MessagePort) => void = () => 
 const portReady = new Promise<MessagePort>((r) => (portCame = r))
 let wasmCame: (m: WebAssembly.Module | null) => void = () => {}
 const wasmReady = new Promise<WebAssembly.Module | null>((r) => (wasmCame = r))
-let wasmResolved = false
+let wasmResolved = false, initialBuild = 'stock', openGeneration = 0
 const deliverWasm = (m: WebAssembly.Module | null) => { if (!wasmResolved) { wasmResolved = true; wasmCame(m) } }
 let toldLevels: Level[] = LEVELS, toldKeep = HOLD.keep
+/** The sizes of tile this world is cut in, the finest first. */
+export const levels = (): readonly Level[] => toldLevels
 let toldHeroes: Landmark[] | undefined, toldSquares: TileBuffer | null | undefined, toldKerbs: TileBuffer | null | undefined, toldBridges: TileBuffer | null | undefined
 const waiting = new Map<number, (s: Said) => void>()
 let asks = 0
@@ -1822,10 +1863,11 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
   // These belong to this module alone: the worker's own handler (worker.ts, mover.ts) never sees them,
   // since this listener was added first, when this module was evaluated.
   self.addEventListener('message', (e: MessageEvent) => {
-    const told = e.data as { wasm?: WebAssembly.Module | null; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null } | null
+    const told = e.data as { wasm?: WebAssembly.Module | null; build?: string; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null } | null
     if (!told) return
     if ('wasm' in told && !told.tiles) {
       e.stopImmediatePropagation()
+      initialBuild = told.build ?? 'stock'
       deliverWasm(told.wasm ?? null)
       return
     }
@@ -1845,9 +1887,9 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
   })
 }
 /** A tile's bytes in a worker: asked of the page. */
-async function fromPage(level: number, key: string): Promise<TileBuffer | null> {
+async function fromPage(level: number, key: string, consumer?: string): Promise<TileBuffer | null> {
   const p = await portReady, id = ++asks
-  const s = await new Promise<Said>((r) => { waiting.set(id, r); p.postMessage({ id, level, key }) })
+  const s = await new Promise<Said>((r) => { waiting.set(id, r); p.postMessage({ id, level, key, consumer }) })
   if (s.error) throw new Error(s.error)
   return s.body ?? null
 }
@@ -1855,8 +1897,19 @@ async function fromPage(level: number, key: string): Promise<TileBuffer | null> 
 // ── Compiled WebAssembly.Module cache on the page (compile once, instantiate in every worker) ──
 const compiledModules = new Map<string, Promise<WebAssembly.Module>>()
 let defaultCoreModule: Promise<WebAssembly.Module> | null = null
+let cookModule: WebAssembly.Module | undefined, cookBuild: string | undefined
+const tileBuild = new WeakMap<object, string>()
 
 async function fetchAndCompile(url: string): Promise<WebAssembly.Module> {
+  // Bound both the original realm pin and a retry on a refreshed pin.
+  // compileCore evicts the rejected promise so the same digest can retry.
+  if (buildOf(url) !== 'other') return readTimed(url, async response => {
+    if (!response.ok) throw new Error(`${url}: ${response.status}`)
+    if (typeof WebAssembly.compileStreaming === 'function' && response.headers.get('content-type') === 'application/wasm') {
+      return WebAssembly.compileStreaming(response)
+    }
+    return WebAssembly.compile(await response.arrayBuffer())
+  }, fetchTimeout, fetch)
   const req = fetch(url)
   if (typeof WebAssembly.compileStreaming === 'function') {
     try {
@@ -1888,8 +1941,66 @@ export function compileCore(url: string): Promise<WebAssembly.Module> {
       if (defaultCoreModule === p) defaultCoreModule = null
     })
   }
-  if (!defaultCoreModule) defaultCoreModule = p
+  if (!defaultCoreModule) {
+    defaultCoreModule = p
+    void p.then(module => {
+      cookModule = module
+      const build = buildOf(url)
+      cookBuild = build === 'other' ? 'stock' : build
+    }, () => {})
+  }
   return p
+}
+
+/** The exact module used for a shared page and its initial workers. The stream
+ * confirms this snapshot on join, or advertises a newer one if a swap raced boot. */
+export let bootCoreURL: string | undefined
+export let bootCoreModule: WebAssembly.Module | undefined
+let stockURL: string | undefined
+type WorkerModule = { wasm: WebAssembly.Module; build: string }
+let stockModule: Promise<WorkerModule> | undefined
+const buildOf = (url: string) => /^\/page\/core\.wasm\?v=([a-f0-9]{64})$/.exec(url)?.[1] ?? 'other'
+
+// Load the independent stock URL only on recovery. The file can contain the
+// very same failing bytes. In that case leave the worker on its retry backoff.
+function recoveryModule(failed: string): Promise<WorkerModule> {
+  stockModule ??= readTimed(stockURL!, async r => {
+    if (!r.ok) throw new Error('Stock core unavailable')
+    const bytes = await r.arrayBuffer()
+    return { wasm: await WebAssembly.compile(bytes), build: await digest(bytes) ?? 'stock' }
+  })
+  const loading = stockModule
+  return loading.then(result => {
+    if (result.build === buildOf(failed)) throw new Error('Stock core matches the rejected build')
+    return result
+  }).catch(err => {
+    if (stockModule === loading) stockModule = undefined
+    throw err
+  })
+}
+
+export async function openPageCore<T>(stock: string): Promise<T> {
+  if (!WORLD?.core) return open<T>(stock, { deferSurvey: true })
+  let url = `/page/core.wasm?v=${WORLD.core}`
+  try {
+    await compileCore(url)
+  } catch (err) {
+    // The server can retire the build between serving the HTML and the Wasm.
+    // Refresh the pin once, never falling through to the next file on disk.
+    const realm = query.get('realm')
+    const base = realm === null ? '/world' : `/realm/${encodeURIComponent(realm)}/world`
+    const { core } = await readTimed(`${base}/ground`, async response => {
+      if (!response.ok) throw err
+      return await response.json() as Ground
+    }).catch(() => { throw err })
+    if (!core || core === WORLD.core || !/^[0-9a-f]{64}$/.test(core)) throw err
+    url = `/page/core.wasm?v=${core}`
+  }
+  const instance = await open<T>(url, { deferSurvey: true })
+  stockURL = stock
+  bootCoreModule = await compileCore(url)
+  bootCoreURL = url
+  return instance
 }
 
 /** Returns the cached compiled `WebAssembly.Module` promise for `url` (or the default core), if any. */
@@ -1915,33 +2026,45 @@ export function shareCore(worker: Worker): Worker {
  * streams the Bay), answers it, and asks it every second whether it is there: a worker ended without a word (a tab
  * out of memory) is known by its silence.
  */
-export function share(worker: Worker, roadContacts = false): Worker {
+export function share(worker: Worker, roadContacts = false, source?: {
+  rejected?: string; url: string | null; module: WebAssembly.Module | null
+}): Worker {
   if (roadContacts) {
     movers.add(worker)
     if (contactMarks) worker.postMessage({ roadMarks: contactMarks })
   }
   const { port1, port2 } = new MessageChannel()
-  const entry = { port: port1, memory: { bytes: 0 }, owed: false, missed: 0 }
+  const entry = { port: port1, build: 'pending', memory: { bytes: 0 }, owed: false, missed: 0 }
   let ping: ReturnType<typeof setInterval> | null = null
   let terminated = false
   // Hand down the page's compiled WebAssembly.Module right away when available so workers instantiate immediately
   // with zero re-fetch and zero re-compile, without waiting for kerbs.bin / bridges.bin / manifest.json.
   let sentWasm = false
-  const modPromise = defaultCoreModule
-  if (modPromise) {
+  const rejected = source?.rejected
+  const active = source?.module ?? bootCoreModule
+  const activeURL = source?.module ? source.url : bootCoreURL
+  const modPromise = active ? Promise.resolve(active) : defaultCoreModule
+  if (rejected && stockURL) {
+    sentWasm = true
+    void recoveryModule(rejected).then(
+      result => { if (!terminated) worker.postMessage(result) },
+      err => { if (!terminated) worker.dispatchEvent(new ErrorEvent('error', { message: String(err) })) },
+    )
+  } else if (modPromise) {
     sentWasm = true
     void modPromise.then(
-      (wasm) => { if (!terminated) worker.postMessage({ wasm }) },
+      (wasm) => { if (!terminated) worker.postMessage({ wasm, build: activeURL ? buildOf(activeURL) : 'stock' }) },
       () => { if (!terminated) worker.postMessage({ wasm: null }) },
     )
   }
-  port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string } | { memory: number } | { pong: number }>) => {
+  port1.onmessage = async (m: MessageEvent<{ id: number; level: number; key: string; consumer?: string } | { build: string } | { memory: number } | { pong: number }>) => {
     entry.owed = false; entry.missed = 0
+    if ('build' in m.data) { entry.build = m.data.build; workersChanged(); return }
     if ('pong' in m.data) return
     if ('memory' in m.data) { entry.memory.bytes = m.data.memory; return }
     const { id, level, key } = m.data
     try {
-      const { body, release } = await acquireTile(level, key)
+      const { body, release } = await acquireTile(level, key, false, m.data.consumer)
       try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
     } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
@@ -1963,16 +2086,27 @@ export function share(worker: Worker, roadContacts = false): Worker {
     ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
   })
   sharing.set(worker, entry)
+  workersChanged()
   // Let go of with the worker.
   const end = worker.terminate.bind(worker)
   ending.set(worker, end)
-  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); movers.delete(worker); port1.close(); end() }
+  worker.terminate = () => { terminated = true; if (ping !== null) { clearInterval(ping); ping = null } sharing.delete(worker); movers.delete(worker); port1.close(); end(); workersChanged() }
   return worker
 }
 const ending = new WeakMap<Worker, () => void>()
 /** For the checks: ends a worker as a tab out of memory would, without a word and still watched, so the page must find it gone. */
 export const end = (worker: Worker | null | undefined) => { if (worker) ending.get(worker)?.() }
-const sharing = new Map<Worker, { port: MessagePort; memory: { bytes: number }; owed: boolean; missed: number }>()
+const sharing = new Map<Worker, { port: MessagePort; build: string; memory: { bytes: number }; owed: boolean; missed: number }>()
+// Defer until the caller has installed or removed the worker in its pool.
+export const workerBuilds = new EventTarget()
+let queuedBuildNotice = false
+function workersChanged() {
+  if (queuedBuildNotice || !WORLD) return
+  queuedBuildNotice = true
+  queueMicrotask(() => { queuedBuildNotice = false; workerBuilds.dispatchEvent(new Event('change')) })
+}
+export const workerBuild = (worker: Worker | null) => worker ? sharing.get(worker)?.build ?? 'pending' : 'idle'
+
 /** How long a worker given a port (`share`) has said nothing, ms: a second for each ping it has let pass. */
 export const silent = (worker: Worker | null): number => { const e = worker && sharing.get(worker); return e ? e.missed * 1000 : 0 }
 /** What every core holds, in bytes of its memory (#450): the page's own and each worker's, as each last said. */
@@ -1983,7 +2117,19 @@ export async function memory(): Promise<{ page: number; workers: number[]; tiles
   return { page: opened.reduce((n, c) => n + c.memory.buffer.byteLength, 0), workers: [...sharing.values()].map((s) => s.memory.bytes), tiles: heldTotal }
 }
 
+/** Detach just this caller, leaving a shared compile or tile fetch alive. */
+export function untilCancelled<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason)
+    signal.addEventListener('abort', stop, { once: true })
+    if (signal.aborted) stop()
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}
+
 export interface OpenOptions {
+  signal?: AbortSignal
   /** Pre-compiled module to instantiate directly (zero fetch, zero compile). */
   module?: WebAssembly.Module
   /** On the page, skip awaiting `kerbs.bin` and `bridges.bin` during `open()`; overlap them with GPU/worker boot and await `surveyReady(core)` before ground queries. */
@@ -2016,6 +2162,21 @@ async function instantiateFromUrl(url: string): Promise<Core> {
 
 /** A core from its address (or pre-compiled module), holding the Bay's packs where the page asked for the Bay. */
 export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
+  if (owns || !SHARED_WASM) return openInstance<T>(url, opts)
+  // A receipt from the page only confirms dispatch. Report the module the
+  // worker actually prepared, and ignore any superseded open still in flight.
+  const generation = ++openGeneration
+  let build = 'failed'
+  try {
+    const instance = await openInstance<T>(url, opts)
+    build = opts?.module || opts?.fresh ? buildOf(url) : initialBuild
+    return instance
+  } finally {
+    void portReady.then(p => { if (generation === openGeneration) p.postMessage({ build }) })
+  }
+}
+
+async function openInstance<T>(url: string, opts?: OpenOptions): Promise<T> {
   let core: Core
   if (opts?.module) {
     core = (await WebAssembly.instantiate(opts.module, {})).exports as unknown as Core
@@ -2027,6 +2188,14 @@ export async function open<T>(url: string, opts?: OpenOptions): Promise<T> {
   } else {
     core = await instantiateFromUrl(url)
   }
+  // Workers report the build of the specific instance requesting a tile,
+  // since a candidate and the live core can both be reading the same port.
+  let consumer = buildOf(url)
+  if (!owns && SHARED_WASM && !opts?.module && !opts?.fresh) consumer = initialBuild
+  else if (owns && cookBuild && (opts?.module
+    ? opts.module === cookModule
+    : compiledModules.get(url) === defaultCoreModule)) consumer = cookBuild
+  tileBuild.set(core, consumer)
   return prepare<T>(core, opts)
 }
 
@@ -2063,19 +2232,32 @@ function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer |
 }
 
 /** Has a core just made hold what every core of this world holds before it is asked anything: the Bay begun, its landmarks, the squares its road's marks cover, any squares held whole. */
-export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolean; roadMarks?: Uint8Array }): Promise<T> {
+export async function prepare<T>(instance: object, opts?: PrepareOptions): Promise<T> {
   const core = instance as Core
+  opts?.signal?.throwIfAborted()
   opened.push(core)
+  try {
+    await prepareRegistered(core, opts)
+    return instance as T
+  } catch (err) {
+    dropped(core)
+    throw err
+  }
+}
+
+type PrepareOptions = { signal?: AbortSignal; deferSurvey?: boolean; roadMarks?: Uint8Array }
+
+async function prepareRegistered(core: Core, opts?: PrepareOptions) {
   if (STREAM) core.bay_begin()
   // Landmarks by rule (#450, core/src/heroes.rs): every core is told where each stands before it makes a sector.
   // `?heroes=0` leaves them out (as the tiles have the place), for what they cost.
   if (query.get('heroes') === '0') core.bay_landmarks(0)
   // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
-  if (STYLE_C) core.bay_style(1)
+  core.bay_style(STYLE_C ? 1 : 0)
   // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
   const kerbsP = surveyedKerbs()
   const bridgesP = surveyedBridges()
-  const [hList, lines] = await Promise.all([heroes(), markedSquares()])
+  const [hList, lines] = await untilCancelled(Promise.all([heroes(), markedSquares()]), opts?.signal)
   for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // A server has the full graph up front. If it is damaged, keep the
   // independent coverage file so the world can still start and swap cores.
@@ -2096,11 +2278,10 @@ export async function prepare<T>(instance: object, opts?: { deferSurvey?: boolea
     bridgesWait.set(core, bDone)
     surveyWait.set(core, pending)
   } else {
-    const [kerbs, bridges] = await Promise.all([kerbsP, bridgesP])
+    const [kerbs, bridges] = await untilCancelled(Promise.all([kerbsP, bridgesP]), opts?.signal)
     applySurvey(core, kerbs, bridges)
   }
-  for (const name of SQUARES) await take(core, await whole(`${BASE}${name}.bay`))
-  return core as unknown as T
+  for (const name of SQUARES) await take(core, await untilCancelled(whole(`${BASE}${name}.bay`), opts?.signal))
 }
 
 const fromBase64 = (b64: string): ArrayBuffer => {
@@ -2211,8 +2392,7 @@ async function whole(url: string): Promise<ArrayBuffer | null> {
   if (answer.status === 204 || answer.status === 404) return null
   if (!answer.ok) throw new Error(`${url}: ${answer.status}`)
   const body = await answer.arrayBuffer()
-  extractLamps(url, body)
-  extractWires(url, body)
+  fit(url, body)
   return CATENARY_WIRES_ON ? stripWireFixtures(body) : body
 }
 
@@ -2289,6 +2469,7 @@ const keysOf = (x0: number, z0: number, x1: number, z1: number, level: number, s
 export async function ground(core: object, x0: number, z0: number, x1: number, z1: number, cell: number, within?: number, pins?: object[], mode?: 'staged'): Promise<Unheld | null> {
   if (!STREAM) return null
   const levels = owns ? (await where()).levels : toldLevels, keep = owns ? HOLD.pageKeep : toldKeep
+  if (retired.has(core)) return 'failed'
   const level = cell <= 8 ? 0 : cell <= 16 ? 1 : 2, { size, gstep } = levels[level]
   let mine = held.get(core)
   if (!mine) held.set(core, (mine = new Map()))
@@ -2325,7 +2506,9 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     // nobody's own makes room, or nothing is asked for.
     if (!t && !own.get(core)?.has(key) && spare(core, mine) >= most && !roomIn(core, mine, stamp)) { why ??= 'full'; continue }
     if (!t) {
-      const got = owns ? acquireTile(level, `${tx}_${tz}`) : fromPage(level, `${tx}_${tz}`).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
+      const consumer = tileBuild.get(core)
+      const got = owns ? acquireTile(level, `${tx}_${tz}`, false, consumer)
+        : fromPage(level, `${tx}_${tz}`, consumer).then((b) => ({ body: b, release: () => releaseBuffer(b) }))
       const entry: Held = { level, x0: tx * size, z0: tz * size, gstep, used: stamp, seen: 0, came: Promise.resolve(false), waiters: 0 }
       // Failed, it is let go of (the next ask tries again), and every ask that waited on it hears so: each column made
       // meanwhile is made again (world.ts `lacking`), not only the one that first asked.
@@ -2350,7 +2533,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
           const took = await scheduleMainTake(core as Core, b, pace, () => mine!.get(key) === entry, mode)
           if (mine!.get(key) !== entry) {
             if (!mine!.has(key) && resting.get(key) === Infinity) resting.delete(key)
-            if (took && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
+            if (took && !retired.has(core) && !mine!.has(key)) (core as Core).bay_drop(entry.x0, entry.z0, gstep)
             return false
           }
           entry.took = took
@@ -2389,6 +2572,7 @@ export async function ground(core: object, x0: number, z0: number, x1: number, z
     clearTimeout(timer)
     if (pins) pins.push(...wanted); else unpin(wanted)
   }
+  if (retired.has(core)) return 'failed'
   if (late) for (const { key } of keysOf(x0, z0, x1, z1, level, size)) { const t = mine.get(key); if (t && !t.ready && rest) resting.set(key, Infinity) }
   why ??= wanted.some((t) => t.failed) ? 'failed' : late && wanted.some((t) => !t.ready) ? 'slow' : null
   trimCoreTiles(core, mine, level, keep[level], stamp)
@@ -2452,7 +2636,7 @@ const evict = (core: object, mine: Map<string, Held>, key: string, t: Held) => {
   mine.delete(key)
   if (resting.get(key) === Infinity) resting.delete(key)
   if (t.ready) { if (t.took) (core as Core).bay_drop(t.x0, t.z0, t.gstep) }
-  else void t.came.then((took) => { if (took && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, t.gstep) })
+  else void t.came.then((took) => { if (took && !retired.has(core) && !mine.has(key)) (core as Core).bay_drop(t.x0, t.z0, t.gstep) })
 }
 /** Makes room for one more tile in a core that holds `most` beyond its own: lets go of the least lately wanted that has come, may be let go, and nobody wanted in the last two seconds. */
 function roomIn(core: object, mine: Map<string, Held>, stamp: number): boolean {
@@ -2506,7 +2690,22 @@ export const shares = (core: object): { own: number; spare: number } => ({ own: 
 /** How many tiles a core holds (or is waiting for) at each level. */
 export const holding = (core: object): number[] => { const n = [0, 0, 0]; for (const t of held.get(core)?.values() ?? []) n[t.level]++; return n }
 /** A core that is no more (one swapped for another build): what it held is not counted again. */
-export const dropped = (core: object) => { const at = opened.indexOf(core as Core); if (at >= 0) opened.splice(at, 1) }
+const retired = new WeakSet<object>()
+export function dropped(core: object) {
+  const at = opened.indexOf(core as Core)
+  if (at >= 0) opened.splice(at, 1)
+  // Invalidate every queued ingest before the shared fetch can settle.
+  // A late manifest must not create a fresh map for this instance.
+  retired.add(core)
+  const mine = held.get(core)
+  if (mine) {
+    // The module and all of its packs retire together. Calling bay_drop
+    // on a trapped instance could interrupt publication of its replacement.
+    for (const key of mine.keys()) if (resting.get(key) === Infinity) resting.delete(key)
+    mine.clear()
+    held.delete(core)
+  }
+}
 
 /**
  * The world's process holds San Francisco (#526): from here on this context reads the release at `pointer` itself,

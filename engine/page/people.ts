@@ -192,7 +192,9 @@ export function createWeaponAnimTracker() {
 
 /** Shared town block & street-lamp evaluation helpers (single owner for `people.ts` and `characters.ts`). */
 export const PEOPLE_LAMPLIGHT_WGSL = /* wgsl */ `
-fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
+// xyz is the direction moment of the same lamps, for grazing highlights on cloth and hair.
+fn lampField(at: vec3f, n: vec3f, feet: f32) -> vec4f {
+  var moment = vec3f(0.0);
   let block = u.block + at.xz;
   var pool = 0.0;
   for (var k = 0; k < 9; k++) {
@@ -200,9 +202,16 @@ fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
     var to = lamp - block;
     to -= round(to / vec2f(1280.0, 800.0)) * vec2f(1280.0, 800.0);
     let line = vec3f(to.x, 68.0 - (at.y - feet), to.y);
-    pool += (0.25 + 0.75 * max(dot(n, normalize(line)), 0.0)) / (1.0 + dot(to, to) / 6400.0);
+    let dir = normalize(line);
+    let weight = 1.0 / (1.0 + dot(to, to) / 6400.0);
+    pool += (0.25 + 0.75 * max(dot(n, dir), 0.0)) * weight;
+    moment += dir * weight * weight;
   }
-  return pool;
+  return vec4f(moment, pool);
+}
+
+fn lamplight(at: vec3f, n: vec3f, feet: f32) -> f32 {
+  return lampField(at, n, feet).w;
 }
 `
 
@@ -1572,6 +1581,8 @@ export function stabilizeWeaponHandFrame(p: Person, h: Float64Array): boolean {
   if (!(rLenSq > 0.25)) return false
   const tool = p.weaponAnim?.tool ?? null
   if (weaponAnimFamilyOf(tool) === 'other') return false
+  // Let a lowered sidearm follow the wrist and a carried rifle follow both palms.
+  if (p.own && !p.move?.aim && !p.weaponAnim?.ads) return false
   const tr = p.weaponAnim?.transition
   if (tr && tr.t < tr.duration) {
     const frac = tr.t / Math.max(0.05, tr.duration)
@@ -2227,7 +2238,6 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
           n = figure(p, packed, n, anchor, off > 450 ? 3 : off > 220 ? 2 : off > 60 ? 1 : 0)
           drawn.figures++
         } else {
-          if (p.handR) stabilizeWeaponHandFrame(p, p.handR)
           n = drawHandCarry(p, packed, n, anchor)
         }
         if (p.weaponMesh) prepareWeapon(p, anchor)

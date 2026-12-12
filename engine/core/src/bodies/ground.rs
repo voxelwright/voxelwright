@@ -3,6 +3,69 @@ use super::*;
 const PAGE_GROUP_BIT: usize = 1 << (usize::BITS - 1);
 
 impl Ground {
+    /// Conservative overlay invalidation. A fitted front must yield to the
+    /// actual edited cells, even for a hole between its mounting points.
+    pub(crate) fn edited_box(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.edits_touch(lo, hi, false)
+    }
+
+    /// Glazing can break further from the impact than its timber surround.
+    /// Keep the broad conservative test for other street panels.
+    pub(crate) fn trim_edited(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.edits_touch(lo, hi, true)
+    }
+
+    fn edits_touch(&self, lo: [i32; 3], hi: [i32; 3], trim: bool) -> bool {
+        if self.edits.is_empty() || (0..3).any(|i| lo[i] > hi[i]) { return false; }
+        let s = SIDE as i32;
+        for x in lo[0].div_euclid(s)..=hi[0].div_euclid(s) {
+            for z in lo[2].div_euclid(s)..=hi[2].div_euclid(s) {
+                if let Some(indices) = self.col_edits.get(&[x, z]) {
+                    for &index in indices {
+                        if matches!(self.edit_roles[index as usize], EditRole::WalkIn { .. }) { continue; }
+                        let (a, b) = self.boxes[index as usize];
+                        if (0..3).any(|i| a[i] > hi[i] || b[i] <= lo[i]) { continue; }
+                        // The column index and union box only find candidates.
+                        // Empty space between rows in a stroke is not damage.
+                        let touches = |r: &Run, shift: u32| {
+                            r.x0 < r.x1 && (r.x0 >> shift) <= hi[0] && ((r.x1 - 1) >> shift) >= lo[0]
+                                && (lo[1]..=hi[1]).contains(&(r.y >> shift))
+                                && (lo[2]..=hi[2]).contains(&(r.z >> shift))
+                        };
+                        let hit = match &self.edits[index as usize] {
+                            Edit::Boxes(boxes) => boxes.iter().any(|r| {
+                                r.x0 < r.x1 && r.y0 < r.y1 && r.z0 < r.z1
+                                    && r.x0 <= hi[0] && r.x1 > lo[0] && r.y0 <= hi[1] && r.y1 > lo[1]
+                                    && r.z0 <= hi[2] && r.z1 > lo[2]
+                            }),
+                            Edit::Runs(rows) | Edit::Rows(rows) => rows.iter().any(|r| touches(r, 0)),
+                            Edit::Fine(rows, shift) => rows.iter().any(|r| touches(r, (*shift).min(31))),
+                            Edit::Ball { centre, radius, kind: 0 } if trim => {
+                                let bounds = crate::scratch::BlastBounds::new(*centre, *radius, crate::scratch::lumps(centre));
+                                let nearest = [0, 1, 2].map(|i| centre[i].clamp(lo[i], hi[i]));
+                                let distance = |p: [i32; 3]| (0..3).fold(0i64, |sum, i| {
+                                    let d = i64::from(p[i]) - bounds.centre[i];
+                                    sum.saturating_add(d.saturating_mul(d))
+                                });
+                                let hits = |p: [i32; 3]| bounds.hits(p[0].into(), p[1].into(), p[2].into(), distance(p), WOOD.into());
+                                if distance(nearest) > bounds.max_r2[WOOD as usize] { continue; }
+                                if hits(nearest) { return true; }
+                                // At the ragged edge the nearest cell can survive while
+                                // its neighbour breaks. Clip the scan to the blast box.
+                                (lo[1].max(a[1])..=hi[1].min(b[1] - 1)).any(|y|
+                                    (lo[2].max(a[2])..=hi[2].min(b[2] - 1)).any(|z|
+                                        (lo[0].max(a[0])..=hi[0].min(b[0] - 1)).any(|x| hits([x, y, z]))))
+                            }
+                            Edit::Ball { .. } => true,
+                        };
+                        if hit { return true; }
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn new() -> Self {
         Ground {
             edits: Vec::new(),
@@ -11,7 +74,7 @@ impl Ground {
             dropped_mutation_gen: 0,
             own_edits: Vec::new(),
             own_count: 0,
-            transient_edits: Vec::new(),
+            edit_roles: Vec::new(),
             boxes: Vec::new(),
             run_index: Vec::new(),
             sector_edits: Map::default(),
@@ -43,7 +106,7 @@ impl Ground {
             self.own_count += 1;
         }
         self.own_edits.insert(at, if ours { self.own_count } else { 0 });
-        self.transient_edits.insert(at, ours);
+        self.edit_roles.insert(at, if ours { EditRole::Transient } else { EditRole::Ordinary });
         self.boxes.insert(at, b);
         self.run_index.insert(at, idx);
         self.index_edit(at);
@@ -198,7 +261,7 @@ impl Ground {
     }
 
     pub(crate) fn edit_is_transient(&self, at: usize) -> bool {
-        self.transient_edits[at]
+        self.edit_roles[at] == EditRole::Transient
     }
 
     pub(crate) fn edit_group(&self, at: usize) -> Option<u32> {
@@ -228,7 +291,7 @@ impl Ground {
             if at != keep {
                 self.edits.swap(at, keep);
                 self.own_edits.swap(at, keep);
-                self.transient_edits.swap(at, keep);
+                self.edit_roles.swap(at, keep);
                 self.boxes.swap(at, keep);
                 self.run_index.swap(at, keep);
             }
@@ -236,7 +299,7 @@ impl Ground {
         }
         self.edits.truncate(keep);
         self.own_edits.truncate(keep);
-        self.transient_edits.truncate(keep);
+        self.edit_roles.truncate(keep);
         self.boxes.truncate(keep);
         self.run_index.truncate(keep);
         let reindex = |list: &mut Vec<u32>| {
@@ -261,7 +324,7 @@ impl Ground {
         if self.edits.capacity() > target.saturating_mul(4) {
             self.edits.shrink_to(target);
             self.own_edits.shrink_to(target);
-            self.transient_edits.shrink_to(target);
+            self.edit_roles.shrink_to(target);
             self.boxes.shrink_to(target);
             self.run_index.shrink_to(target);
         }
@@ -469,7 +532,7 @@ impl Ground {
         let sec_vecs: usize = self.sector_edits.values().map(|v| v.capacity() * 4).sum();
         let col_table = self.col_edits.capacity() * (std::mem::size_of::<([i32; 2], Vec<u32>)>() + 8);
         let col_vecs: usize = self.col_edits.values().map(|v| v.capacity() * 4).sum();
-        let ours = self.own_edits.capacity() * std::mem::size_of::<usize>() + self.transient_edits.capacity();
+        let ours = self.own_edits.capacity() * std::mem::size_of::<usize>() + self.edit_roles.capacity();
         let run_idx = self.run_index.capacity() * std::mem::size_of::<RunIndex>()
             + self.run_index.iter().map(RunIndex::heap_bytes).sum::<usize>();
         let muts = self.recent_mutations.capacity() * std::mem::size_of::<(u64, bool, [i32; 3], [i32; 3])>();
@@ -820,16 +883,88 @@ impl Ground {
         self.own_count
     }
 
-    /// The first retained solver edit that the author of an incoming edit had not yet heard.
+    /// The first retained solver edit the author had not yet heard.
     pub(super) fn edit_insert_at(&self, after: Option<usize>) -> usize {
-        after.and_then(|heard| self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard))
+        let Some(heard) = after else { return self.edits.len() };
+        if heard >= self.own_count { return self.edits.len(); }
+        self.own_edits.iter().position(|&order| order & PAGE_GROUP_BIT == 0 && order > heard)
             .unwrap_or(self.edits.len())
+    }
+
+    /// Preserve the original order of every unheard rubble edit. Only the
+    /// single-row display cuts yield their repaired cells, just as on the
+    /// page. Keep the original serial and conservative spatial index even
+    /// when the repair covers the entire cut. The middle insertion below
+    /// invalidates the cached sectors containing the changed spans.
+    fn clip_display_cuts(&mut self, first: usize, repair: &Edit, (lo, hi): ([i32; 3], [i32; 3])) {
+        for i in first..self.edits.len() {
+            if self.edit_roles[i] != EditRole::DisplayCut { continue; }
+            let (a, b) = self.boxes[i];
+            if (0..3).any(|k| a[k] >= hi[k] || b[k] <= lo[k]) { continue; }
+            let Edit::Boxes(cuts) = &mut self.edits[i] else { unreachable!() };
+            let mut laid = crate::scratch::Laid::within(a, b);
+            let rows: Vec<_> = cuts.iter().map(|c| Run { x0: c.x0, x1: c.x1, y: c.y0, z: c.z0, kind: 0 }).collect();
+            laid.take(&rows, false);
+            match repair {
+                Edit::Ball { centre, radius, kind: 0 } => laid.blast(*centre, *radius, crate::scratch::lumps(centre)),
+                Edit::Ball { centre, radius, .. } => laid.ball(*centre, *radius),
+                Edit::Boxes(boxes) => laid.boxes(boxes),
+                Edit::Runs(rows) | Edit::Rows(rows) | Edit::Fine(rows, _) => {
+                    let shift = match repair { Edit::Fine(_, shift) => (*shift).min(31), _ => 0 };
+                    for r in rows {
+                        if r.x0 >= r.x1 { continue; }
+                        let (y, z) = (r.y >> shift, r.z >> shift);
+                        if y < a[1] || y >= b[1] || z < a[2] || z >= b[2] { continue; }
+                        laid.boxes(&[BoxRun { x0: r.x0 >> shift, x1: ((r.x1 - 1) >> shift) + 1, y0: y, y1: y + 1, z0: z, z1: z + 1, kind: 0 }]);
+                    }
+                }
+            }
+            *cuts = laid.rows().into_iter().map(|r| BoxRun {
+                x0: r.x0, x1: r.x1, y0: r.y, y1: r.y + 1, z0: r.z, z1: r.z + 1, kind: 0,
+            }).collect();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_walk_in(&mut self, edit: Edit, after: Option<usize>) {
+        self.push_grouped_walk_in(edit, after, 0);
+    }
+
+    pub(crate) fn push_grouped_walk_in(&mut self, edit: Edit, after: Option<usize>, group: u32) {
+        let at = self.edit_insert_at(after);
+        let stocked = match &edit {
+            Edit::Ball { kind, .. } => display_glass(*kind),
+            Edit::Boxes(boxes) => boxes.iter().any(|b| display_glass(b.kind)),
+            Edit::Rows(rows) | Edit::Runs(rows) | Edit::Fine(rows, _) => rows.iter().any(|r| display_glass(r.kind)),
+        };
+        self.push(edit, false, after);
+        self.edit_roles[at] = EditRole::WalkIn { stocked };
+        if group != 0 {
+            self.own_edits[at] = PAGE_GROUP_BIT | group as usize;
+        }
+    }
+
+    /// Check the exact stroke at the impact, not the bounding box of a rotated room.
+    pub(super) fn walk_in_kind(&self, [x, y, z]: [i32; 3]) -> Option<Kind> {
+        let key = [x, y, z].map(|v| v.div_euclid(SIDE as i32));
+        let (pos, kind) = self.eval_edits_at(x, y, z, key, false)?.0?;
+        matches!(self.edit_roles[self.sector_edits[&key][pos] as usize], EditRole::WalkIn { .. }).then_some(kind)
+    }
+
+    pub(super) fn overlaps_display(&self, low: [i32; 3], size: [usize; 3]) -> bool {
+        self.edit_roles.iter().zip(&self.boxes).any(|(role, (lo, hi))| {
+            matches!(role, EditRole::WalkIn { stocked: true }) && (0..3).all(|i| lo[i] < low[i] + size[i] as i32 && hi[i] > low[i])
+        })
+    }
+
+    pub(super) fn walk_in_fitting(&self, at: [i32; 3]) -> bool {
+        self.walk_in_kind(at).is_some_and(|kind| matches!(material(kind), 0 | GLASS | WOOD))
     }
 
     pub(crate) fn push_transient(&mut self, edit: Edit, after: Option<usize>, group: u32) {
         let at = self.edit_insert_at(after);
         self.push(edit, false, after);
-        self.transient_edits[at] = true;
+        self.edit_roles[at] = EditRole::Transient;
         if group != 0 {
             self.own_edits[at] = PAGE_GROUP_BIT | group as usize;
         }
@@ -866,6 +1001,7 @@ impl Ground {
         let at = if ours { self.edits.len() } else { self.edit_insert_at(after) };
         let b = reach(&e);
         let last = at == self.edits.len();
+        if !last { self.clip_display_cuts(at, &e, b); }
         match (&e, last) {
             // Rows and boxes put last change the sectors already made in place.
             (Edit::Runs(runs) | Edit::Rows(runs), true) => self.rows(runs),
@@ -983,7 +1119,7 @@ impl Ground {
         if let (Some(_), Some(serial), Some(b), Some(_)) =
             (self.edits.pop(), self.own_edits.pop(), self.boxes.pop(), self.run_index.pop())
         {
-            self.transient_edits.pop();
+            self.edit_roles.pop();
             self.own_count -= usize::from(serial != 0 && serial & PAGE_GROUP_BIT == 0);
             self.rebuild_edit_index();
             self.forget(b);
@@ -2029,8 +2165,9 @@ impl Ground {
                         continue;
                     }
                     let key = [sx, sy, sz];
-                    // Skip uncached outer sectors where only glass is in blast reach (`Bodies::blast` ignores glass lumps).
-                    if d2_box > max_non_glass_r2
+                    // A one-cell chip also needs cold glass for the support decision in Bodies::blast.
+                    if radius != 1
+                        && d2_box > max_non_glass_r2
                         && d2_box > r2_charged
                         && !self.kept.contains_key(&key)
                         && !self.sectors.contains_key(&key)
@@ -2165,5 +2302,24 @@ impl Ground {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn fitted_faces_ignore_gaps_in_compound_edits() {
+    let mut ground = Ground::new();
+    let valid = BoxRun { x0: 9, x1: 10, y0: 0, y1: 1, z0: 0, z1: 1, kind: 0 };
+    for empty in [BoxRun { x0: 0, x1: 0, ..valid }, BoxRun { x0: 0, x1: 1, y1: 0, ..valid },
+                      BoxRun { x0: 0, x1: 1, z1: 0, ..valid }] {
+        ground.push(Edit::Boxes(vec![empty, valid]), false, None);
+        assert!(!ground.edited_box([-1; 3], [1; 3]));
+        assert!(ground.edited_box([9, 0, 0], [9, 0, 0]));
+    }
+    for shift in [0, 2, 3] {
+        let rows = [-5, 5].map(|x| Run { x0: x << shift, x1: (x << shift) + 1, y: 0, z: 0, kind: 0 });
+        let edit = if shift == 0 { Edit::Runs(rows.to_vec()) } else { Edit::Fine(rows.to_vec(), shift) };
+        ground.push(edit, false, None);
+        assert!(!ground.edited_box([-4, 0, 0], [4, 0, 0]));
+        assert!(ground.edited_box([-5, 0, 0], [-5, 0, 0]));
     }
 }

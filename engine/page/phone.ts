@@ -947,7 +947,7 @@ html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
 }
 /* Open, it sits at its own top: the stowed offset would clip its upper keys. */
 [data-panel="phone"].form-strip.open { translate: 0 0; }
-html.driving [data-panel="phone"].form-strip { top: calc(env(safe-area-inset-top, 0px) + 104px); }
+html.driving [data-panel="phone"].form-strip { top: calc(env(safe-area-inset-top, 0px) + 100px); }
 .form-strip .ph-chassis {
   width: auto;
   /* (Centred, and 12 px clear of the minimap's 124 on either side.) */
@@ -980,7 +980,7 @@ html.phone-open[data-phone-form="strip"] :is(#garage-goal, #garage-tip, #where) 
   visibility: hidden !important;
   pointer-events: none !important;
 }
-html.phone-open[data-phone-form="strip"] #notices { top: calc(env(safe-area-inset-top, 0px) + 148px) !important; bottom: auto !important; }
+html.phone-open[data-phone-form="strip"] #notices { top: calc(env(safe-area-inset-top, 0px) + 168px) !important; bottom: auto !important; }
 html.phone-open[data-phone-form="strip"] [data-panel="drive-hud"] :is(.dh-cam, .dh-note) { display: none !important; }
 
 /* While the sheet or drawer is out, the on-foot combat keys (Shoot, Aim, Jump, Reload, Weapon: the right arc) fade
