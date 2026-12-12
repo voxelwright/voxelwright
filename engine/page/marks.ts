@@ -36,18 +36,38 @@ const REACH = 24
  * in the list (one more than there are squares), the list of segments by square, and the segments (x0, z0, x1, z1,
  * style, cells). Null where the bytes are not marks.
  */
-export function grid(bytes: ArrayBuffer): Uint32Array<ArrayBuffer> | null {
+export function grid(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void): Uint32Array<ArrayBuffer> | null {
+  if (bytes.byteLength % 4) return null
   const w = new Int32Array(bytes)
   if (w.length < 3 || w[0] !== 0x4b52414d) return null
   const nc = w[1], ns = w[2]
-  if (w.length !== 3 + nc * 4 + ns * 5) return null
+  if (nc < 0 || ns < 0 || w.length !== 3 + nc * 4 + ns * 5) return null
   const segs = w.subarray(3 + nc * 4)
-  if (!ns) return new Uint32Array(8)
+  // Pick the profile records up during the existing bounds pass. The page
+  // already has the coverage file. It never needs to stage all the city's
+  // paint in Wasm during a frame. Keep the GPU and mover graphs complete.
+  const limit = 4096
+  const finish = onFinish ? new Int32Array(3 + Math.min(ns, limit) * 5) : null
+  let profiles = 0
   let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
   for (let i = 0; i < ns; i++) {
+    if (finish && (segs[i * 5 + 4] & 15) >= STYLES.laneWear) {
+      if (profiles < limit) finish.set(segs.subarray(i * 5, i * 5 + 5), 3 + profiles * 5)
+      profiles++
+    }
     const s = segs.subarray(i * 5, i * 5 + 4)
     x0 = Math.min(x0, s[0], s[2]); x1 = Math.max(x1, s[0], s[2]); z0 = Math.min(z0, s[1], s[3]); z1 = Math.max(z1, s[1], s[3])
   }
+  if (finish && onFinish) {
+    // Never publish an order-dependent prefix of an over-budget graph.
+    if (profiles > limit) {
+      console.warn('Road profile limit exceeded, using base survey')
+      profiles = 0
+    }
+    finish.set([w[0], 0, profiles])
+    onFinish(new Uint8Array(finish.buffer, 0, (3 + profiles * 5) * 4))
+  }
+  if (!ns) return new Uint32Array(8)
   const gx0 = (x0 - REACH) >> SHIFT, gz0 = (z0 - REACH) >> SHIFT, nx = ((x1 + REACH) >> SHIFT) - gx0 + 1, nz = ((z1 + REACH) >> SHIFT) - gz0 + 1
   const count = new Uint32Array(nx * nz + 1)
   const each = (i: number, f: (k: number) => void) => {

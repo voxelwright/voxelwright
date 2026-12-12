@@ -1223,7 +1223,7 @@ export interface Marcher {
   /** The world's buffers on the GPU are others than they were (world.ts `trade`): they are bound again. */
   rebind(): void
   /** The road's paint and rails (#450, marks.ts `grid`), drawn by a Bay world's march from now on. */
-  marks(bytes: ArrayBuffer): number
+  marks(bytes: ArrayBuffer, onFinish?: (packet: Uint8Array) => void): number
   roadField(knots: Float32Array<ArrayBuffer>): void
   /** Where the far model (far.ts) takes over from the cells. */
   farCover(corner: readonly [number, number], size: number, reach: number, held: Uint32Array<ArrayBuffer>, wedge?: readonly number[] | null, keep?: readonly number[] | null, edits?: readonly (readonly number[])[]): void
@@ -4465,8 +4465,8 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (knots.length === ROAD_WORDS) device.queue.writeBuffer(roadBuffer, ROAD_WORDS * 4, new Uint32Array(1))
       }
     },
-    marks(bytes) {
-      const words = marksGrid(bytes)
+    marks(bytes, onFinish) {
+      const words = marksGrid(bytes, onFinish)
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
       marksBuffer.destroy()

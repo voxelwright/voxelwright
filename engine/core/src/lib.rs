@@ -84,9 +84,7 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
             bay::make_base(s);
             let mut boundary = bay::EditBoundary::new();
             let mut any_edit = false;
-            let mut grades = bay::EarlyGrades::default();
             for e in edits {
-                if !matches!(e, Edit::Fine(..)) { grades.before_coarse(s, &boundary); }
                 match e {
                     Edit::Ball { centre, radius, kind: 0 } => {
                         let seed = lumps(centre);
@@ -112,11 +110,11 @@ pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: 
                     }
                     // A sector that does not take them says so itself (`Scratch::refused`).
                     Edit::Fine(runs, shift) => {
-                        grades.stroke(s, &mut boundary, runs, *shift);
+                        any_edit |= boundary.fine_stroke(s, runs, *shift);
                     }
                 }
             }
-            grades.finish(s, any_edit.then_some(&boundary));
+            bay::apply_fine(s, any_edit.then_some(&boundary));
         } else {
             city::make(s);
             for e in edits {
@@ -255,11 +253,9 @@ fn fill_encoded(
         }
         let mut boundary = bay::EditBoundary::new();
         let mut any_edit = false;
-        let mut grades = bay::EarlyGrades::default();
         let mut i = 0usize;
         while i < words.len() {
             let tag = words[i];
-            if tag != 3 && tag != 4 { grades.before_coarse(s, &boundary); }
             if tag == 0 {
                 let Some(w) = words.get(i + 1..i + 6) else { break };
                 let centre = [w[0], w[1], w[2]];
@@ -312,8 +308,12 @@ fn fill_encoded(
                     if !s.finer {
                         let _ = s.fine_runs(&[], shift);
                     } else {
-                        let flo = lo.map(|v| v << shift);
-                        let fhi = hi.map(|v| v << shift);
+                        let mut flo = lo.map(|v| v << shift);
+                        let mut fhi = hi.map(|v| v << shift);
+                        if defer_bay_fine {
+                            flo[1] -= 2 << shift;
+                            fhi[1] += 1 << shift;
+                        }
                         run_buf.clear();
                         for r in w.chunks_exact(5) {
                             if (r[2] as i64) < flo[1]
@@ -328,7 +328,7 @@ fn fill_encoded(
                             run_buf.push(scratch::Run { x0: r[0], x1: r[1], y: r[2], z: r[3], kind: scratch::plain(r[4] as tree::Kind) });
                         }
                         if defer_bay_fine && !run_buf.is_empty() {
-                            grades.stroke(s, &mut boundary, run_buf, shift);
+                            any_edit |= boundary.fine_stroke(s, run_buf, shift);
                         } else {
                             s.fine_runs(run_buf, shift);
                         }
@@ -366,7 +366,7 @@ fn fill_encoded(
             }
         }
         if defer_bay_fine {
-            grades.finish(s, any_edit.then_some(&boundary));
+            bay::apply_fine(s, any_edit.then_some(&boundary));
         } else {
             s.prune_stale_fine();
         }
@@ -1196,7 +1196,8 @@ pub extern "C" fn bay_road_field(x: i32, z: i32) -> *const f32 {
 pub extern "C" fn bay_road_field_words() -> usize { bay::road::field_words() }
 
 /// Install the compact subset used for render relief and foot placement.
-/// Return a segment count, -1 for invalid data, or -2 to retry after memory pressure.
+/// Return a segment count, -1 for invalid data, -2 to retry after memory
+/// pressure, or -3 when page indexing would exceed the work budget.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_road_finish() -> i32 { bay::load_marks(true) }
 

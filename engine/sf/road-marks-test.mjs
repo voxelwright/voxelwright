@@ -12,6 +12,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { covering } from '../test/changed.mjs'
+import { grid } from '../page/marks.ts'
 import { ROAD_WORDS, roadFieldUpdater } from '../page/road-surface.ts'
 import { roadFinishInstaller } from '../page/wasm.ts'
 import {
@@ -192,6 +193,30 @@ test('underDecks preserves upper payload byte and never splits glyphs, covers, c
   assert.equal(ceilingOf(stencils[0][4]), 250)
   assert.equal(payloadOf(stencils[1][4]), 200)
   assert.equal(ceilingOf(stencils[1][4]), 250)
+})
+
+test('only bounded profile records reach the frame loop while the GPU gets every mark', () => {
+  const paint = [0, 5, 20, 5, STYLE.whiteLine]
+  const details = [
+    [2, 1, 150, 1, packStyle(STYLE.laneWear, { payload: 31, ceiling: 245 })],
+    [20, 10, 30, 10, packStyle(STYLE.repair, { payload: 14 })],
+    [18, 10, 18, 17, packStyle(STYLE.iron, { payload: 1 })],
+  ]
+  for (const [segs, expected] of [
+    [[paint, ...details, paint], details],
+    [Array(4097).fill(paint), []],
+    [Array(4097).fill(details[0]), []],
+    [[], []],
+  ]) {
+    const packet = marksBytes({ covers: [[-20, -20, 300, 300]], segs })
+    let finish
+    const bytes = Uint8Array.from(packet).buffer
+    const gpu = grid(bytes, subset => { finish = subset })
+    assert.deepEqual(gpu, grid(bytes))
+    assert.equal(gpu[7], segs.length)
+    structuredClone(bytes, { transfer: [bytes] })
+    assert.deepEqual(Buffer.from(finish), marksBytes({ covers: [], segs: expected }))
+  }
 })
 
 test('road relief retries an allocation refusal on a stationary camera and reloads once per replacement', () => {

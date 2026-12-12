@@ -220,6 +220,33 @@ pub const fn plain(kind: Kind) -> Kind {
     kind & !crate::kinds::FINE
 }
 
+/// Both the sector and the adjacent grade guard use the same 8³ block.
+#[inline]
+pub(crate) fn paint_fine_row(b: &mut [Kind; 512], from: usize, to: usize, ly: usize, lz: usize, wide: usize, kind: Kind) {
+    for dy in 0..wide {
+        for dz in 0..wide {
+            let line = 8 * (lz + dz) + 64 * (ly + dy);
+            b[line + from..line + to].fill(kind);
+        }
+    }
+}
+
+pub(crate) fn fine_kind(b: &[Kind; 512], counts: &mut Vec<(Kind, u32)>) -> Kind {
+    use crate::kinds::FINE;
+    counts.clear();
+    for &k in b.iter().filter(|&&k| k != 0) {
+        match counts.iter_mut().find(|c| c.0 == k) {
+            Some(c) => c.1 += 1,
+            None => counts.push((k, 1)),
+        }
+    }
+    match counts.iter().max_by_key(|c| c.1) {
+        None => 0,
+        Some(&(k, 512)) => k,
+        Some(&(k, _)) => k | FINE,
+    }
+}
+
 impl Scratch {
     pub fn new() -> Self {
         Scratch { cells: vec![0; CELLS], low: [0; 3], lod: 0, finer: false, fine_detail: true, refused: 0, fine_of: Default::default(), fine: Vec::new(), spare: Vec::new(), words: Vec::new(), reached: Vec::new(), tried: Vec::new(), emptied_sparse: Default::default(), track_occ: false, occ: Vec::new() }
@@ -698,30 +725,14 @@ impl Scratch {
                     slot
                 };
                 let (from, to) = ((x0.max(x * per) - x * per) as usize * wide, (x1.min((x + 1) * per) - x * per) as usize * wide);
-                for dy in 0..wide {
-                    for dz in 0..wide {
-                        let line = 8 * (lz + dz) + 64 * (ly + dy);
-                        self.fine[slot as usize][line + from..line + to].fill(kind);
-                    }
-                }
+                paint_fine_row(&mut self.fine[slot as usize], from, to, ly, lz, wide, kind);
             }
         }
         // What each block came to: air, a plain cell, or a cell of fine cells whose own kind is what most of them are.
         let mut counts: Vec<(Kind, u32)> = Vec::new();
         for &(i, _, _, slot) in &self.tried {
             let b = &self.fine[slot as usize];
-            counts.clear();
-            for &k in b.iter().filter(|&&k| k != 0) {
-                match counts.iter_mut().find(|c| c.0 == k) {
-                    Some(c) => c.1 += 1,
-                    None => counts.push((k, 1)),
-                }
-            }
-            self.cells[i as usize] = match counts.iter().max_by_key(|c| c.1) {
-                None => 0,
-                Some(&(k, 512)) => k,
-                Some(&(k, _)) => k | FINE,
-            };
+            self.cells[i as usize] = fine_kind(b, &mut counts);
             self.words[slot as usize] = crate::tree::block_words(b) as u32;
         }
         // How many blocks the sector now has, and what they and a table for each leaf that has one are in its tree.

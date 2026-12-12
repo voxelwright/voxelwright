@@ -7,8 +7,8 @@ import type { Report } from '../../probe/tell.ts'
 import type { AutoSettlerSample } from '../auto-detect.ts'
 import type { AutoDetectController } from '../auto-detect-runtime.ts'
 import { roadFieldUpdater } from '../road-surface.ts'
-import { ON as BAY_ON, installRoadFinish, marks as roadMarks, trackEye } from '../bay.ts'
-import { releaseBuffer } from '../wasm.ts'
+import { ON as BAY_ON, marks as roadMarks, trackEye } from '../bay.ts'
+import { releaseBuffer, roadFinishInstaller } from '../wasm.ts'
 import type { Crumbs } from '../crumbs.ts'
 import type { Edit } from '../edits.ts'
 import type { Far } from '../far.ts'
@@ -534,6 +534,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const seen: SeenTimestamps = deps.seen ?? { first: 0, near: 0, whole: 0 }
   let lastCoveredDraw = 0
   let marksAsked = false
+  let roadProfiles: Uint8Array | null = null
+  const installRoadFinish = roadFinishInstaller(() => roadProfiles)
   const updateRoadField = roadFieldUpdater()
 
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
@@ -1442,8 +1444,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     marksAsked = true
     void roadMarks().then((bytes) => {
       if (bytes) {
-        try { if (march.marks(bytes) < 0) console.error('marks.bin is not marks') }
-        finally { releaseBuffer(bytes) }
+        try {
+          if (march.marks(bytes, packet => { roadProfiles = packet }) < 0) console.error('marks.bin is not marks')
+        } finally { releaseBuffer(bytes) }
       } else if (tries > 1) setTimeout(() => markRoads(tries - 1), 15_000)
     })
   }

@@ -135,6 +135,7 @@ pub fn marks() -> i32 {
 enum MarkError {
     Invalid,
     Memory,
+    Budget,
 }
 
 impl From<std::collections::TryReserveError> for MarkError {
@@ -146,6 +147,12 @@ pub fn load_marks(surface_only: bool) -> i32 {
         Ok(n) => n,
         // Retain the original bay_marks ABI for legacy workers.
         Err(MarkError::Memory) if surface_only => -2,
+        Err(MarkError::Budget) if surface_only => {
+            // Do not retain a previous graph's relief on a live replacement.
+            MARKS.with_borrow_mut(|held| held.lines = road::Lines::default());
+            bump_gen();
+            -3
+        }
         Err(_) => -1,
     }
 }
@@ -166,7 +173,12 @@ fn decode_marks(bytes: Vec<u8>, surface_only: bool) -> Result<i32, MarkError> {
     covers.try_reserve_exact(nc)?;
     covers.extend(w[3..end].chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]));
     let lines = road::Lines::index(&w[end..], surface_only)?;
-    MARKS.with_borrow_mut(|held| *held = Marks { covers, lines });
+    MARKS.with_borrow_mut(|held| {
+        // The page already has the coverage from marks-squares.bin. A
+        // compact profile packet must not discard it.
+        if !surface_only || !covers.is_empty() { held.covers = covers; }
+        held.lines = lines;
+    });
     bump_gen();
     Ok(ns as i32)
 }
@@ -11044,6 +11056,9 @@ pub struct EditBoundary {
     // Explicit air can suppress an otherwise invisible, still-pending cap.
     // Authored fine strokes own their cells even if their kind did not change.
     authored: Vec<u64>,
+    // Only explicit L0 fine strokes spanning a seam need subcells on the
+    // other side. Coarse destruction and intact terrain never allocate any.
+    fine_edges: std::collections::BTreeMap<(i64, usize), Box<[Kind; 512]>>,
     // A raised surface occupies air in the coarse pass. Keep only the
     // parameters needed to test surviving slabs without allocating them.
     blasts: Vec<([i64; 3], i64, u32)>,
@@ -11051,7 +11066,7 @@ pub struct EditBoundary {
 
 impl EditBoundary {
     pub const fn new() -> Self {
-        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), blasts: Vec::new() }
+        Self { below: Vec::new(), deeper: Vec::new(), above: Vec::new(), authored: Vec::new(), fine_edges: std::collections::BTreeMap::new(), blasts: Vec::new() }
     }
 
     fn owns(&self, i: usize) -> bool {
@@ -11109,6 +11124,9 @@ impl EditBoundary {
         };
         if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
         plane[z * SIDE + x0..z * SIDE + x1].fill(kind);
+        if !self.fine_edges.is_empty() {
+            for x in x0..x1 { self.fine_edges.remove(&(y, z * SIDE + x)); }
+        }
     }
 
     pub fn boxes(&mut self, s: &mut Scratch, boxes: &[crate::scratch::BoxRun]) {
@@ -11131,6 +11149,12 @@ impl EditBoundary {
     fn cap_hit(&self, x: i32, y: i32, z: i32, kind: Kind) -> bool {
         let pos = [x as i64, y as i64, z as i64];
         self.blasts.iter().any(|&(centre, r, seed)| crate::scratch::blown(pos, kind, centre, r, seed))
+    }
+
+    fn original_neighbour(oc: &OwnedColumn, packs: &[Pack], x: i32, y: i32, z: i32, size: i32) -> Kind {
+        let mut c = oc.as_column(packs);
+        c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
+        kind_at(&c, x, y, z, size)
     }
 
     // Visit only the three neighbouring planes. Use the same centre, distance
@@ -11173,15 +11197,13 @@ impl EditBoundary {
                                 // The ceiling guard only needs to undo a previous
                                 // fill. The generator already tests native headroom.
                                 if y >= 0 { continue; }
-                                let oc = &cache.cols[i];
-                                let mut c = oc.as_column(packs);
-                                c.fixtures.extend(oc.fixtures.iter().copied().filter(|f| f.rod[6] > 3));
-                                was = kind_at(&c, wx as i32, (wy - half) as i32, wz as i32, size);
+                                was = Self::original_neighbour(&cache.cols[i], packs, wx as i32, (wy - half) as i32, wz as i32, size);
                             }
                             if was == 0 || !bb.hits(wx, wy, wz, d2, was) { continue; }
                         }
                         if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
                         plane[i] = crate::scratch::plain(kind);
+                        self.fine_edges.remove(&(y, i));
                     }
                 }
             }
@@ -11625,49 +11647,104 @@ pub fn make_base(s: &mut Scratch) {
     if !cables.is_empty() { s.sector_fine_runs(&cables, if k == 0 { 2 } else { 3 }); }
 }
 
-/// Fine strokes need a surface to cut into. Remember the ungraded kind
-/// underneath each provisional slab, never its recyclable storage slot.
-#[derive(Default)]
-pub struct EarlyGrades(Option<Vec<(u32, Kind)>>);
+impl EditBoundary {
+    // Retain partially written neighbours until a later stroke completes
+    // or repairs them. Only the three planes touching the grade matter.
+    fn fine_neighbours(&mut self, low: [i32; 3], runs: &[Run], shift: u32) -> bool {
+        let [x, y, z] = low.map(i64::from);
+        let per = 1i64 << shift;
+        let wide = 8 >> shift;
+        let mut changed = [0u64; SIDE * 3];
+        let mut touched = false;
+        for r in runs {
+            let ly = (r.y as i64 >> shift) - y;
+            let (layer, plane) = match ly {
+                -2 => (0, &mut self.deeper),
+                -1 => (1, &mut self.below),
+                n if n == SIDE as i64 => (2, &mut self.above),
+                _ => continue,
+            };
+            let cz = (r.z as i64 >> shift) - z;
+            if !(0..SIDE as i64).contains(&cz) { continue; }
+            let x0 = (r.x0 as i64 - x * per).max(0);
+            let x1 = (r.x1 as i64 - x * per).min(SIDE as i64 * per);
+            if x0 >= x1 { continue; }
+            if plane.is_empty() { plane.resize(SIDE * SIDE, FINE); }
+            for cx in (x0 >> shift)..=((x1 - 1) >> shift) {
+                let i = cz as usize * SIDE + cx as usize;
+                let b = self.fine_edges.entry((ly, i)).or_insert_with(|| {
+                    let was = if plane[i] != FINE { plane[i] } else {
+                        PACKS.with_borrow(|packs| SECTOR_COLS.with_borrow(|cache| {
+                            Self::original_neighbour(&cache.cols[i], packs, (x + cx) as i32, (y + ly) as i32, (z + cz) as i32, 1)
+                        }))
+                    };
+                    Box::new([was; 512])
+                });
+                let from = (x0 - cx * per).max(0) as usize * wide;
+                let to = (x1 - cx * per).min(per) as usize * wide;
+                let offset = |v: i32| (v as i64 & (per - 1)) as usize * wide;
+                crate::scratch::paint_fine_row(b, from, to, offset(r.y), offset(r.z), wide, crate::scratch::plain(r.kind));
+                changed[layer * SIDE + cz as usize] |= 1 << cx;
+                touched = true;
+            }
+        }
+        if !touched { return false; }
+        let mut counts = Vec::new();
+        for (layer, (ly, plane)) in [(-2, &mut self.deeper), (-1, &mut self.below), (SIDE as i64, &mut self.above)].into_iter().enumerate() {
+            for cz in 0..SIDE {
+                let mut bits = changed[layer * SIDE + cz];
+                while bits != 0 {
+                    let i = cz * SIDE + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let key = (ly, i);
+                    plane[i] = crate::scratch::fine_kind(&self.fine_edges[&key], &mut counts);
+                    if plane[i] & FINE == 0 { self.fine_edges.remove(&key); }
+                }
+            }
+        }
+        true
+    }
 
-impl EarlyGrades {
-    pub fn stroke(&mut self, s: &mut Scratch, edge: &mut EditBoundary, runs: &[Run], shift: u32) {
+    /// A fine stroke cuts into the current surface. Grade only its columns,
+    /// then undo every provisional layer the stroke did not take ownership
+    /// of. The next edit and the final grade both see the new live support.
+    pub fn fine_stroke(&mut self, s: &mut Scratch, runs: &[Run], shift: u32) -> bool {
+        debug_assert_eq!(s.lod, 0);
         if !(2..=3).contains(&shift) {
             s.fine_runs(runs, shift);
-            return;
+            return false;
         }
-        let [x, y, z] = s.low.map(|v| (v as i64) << shift);
-        let span = (SIDE as i64) << shift;
-        if !runs.iter().any(|r| r.x0 < r.x1 && (r.x1 as i64) > x && (r.x0 as i64) < x + span
-            && (y..y + span).contains(&(r.y as i64)) && (z..z + span).contains(&(r.z as i64))) {
-            return;
+        let [x, y, z] = s.low.map(i64::from);
+        let mut columns = [0u64; SIDE];
+        for r in runs {
+            let ly = (r.y as i64 >> shift) - y;
+            let lz = (r.z as i64 >> shift) - z;
+            if r.x0 >= r.x1 || !(0..SIDE as i64).contains(&ly) || !(0..SIDE as i64).contains(&lz) {
+                continue;
+            }
+            let lo = ((r.x0 as i64 >> shift) - x).max(0);
+            let hi = (((r.x1 as i64 - 1) >> shift) + 1 - x).min(SIDE as i64);
+            if lo < hi { columns[lz as usize] |= (u64::MAX >> (SIDE as i64 - (hi - lo))) << lo; }
         }
-        self.0.get_or_insert_with(|| {
-            // Only sectors with an overlapping L0 fine stroke need a snapshot.
-            let base = s.cells.clone();
-            apply_fine(s, Some(edge));
-            s.fine_of.keys().filter_map(|&cell| {
-                let was = base[cell as usize];
-                (was & FINE == 0).then_some((cell, was))
-            }).collect()
-        });
-        s.fine_runs_with(runs, shift, |x, _, y, z, _| edge.claim(at(x, y as usize, z), 1, true));
-    }
+        let changed_edge = self.fine_neighbours(s.low, runs, shift);
+        if columns.iter().all(|&row| row == 0) { return changed_edge; }
 
-    // Consecutive strokes share a graded base. Before any coarse edit,
-    // remove provisional layers so the next stroke always sees the new
-    // clearance and support. Never roll back a committed stroke.
-    pub fn before_coarse(&mut self, s: &mut Scratch, edge: &EditBoundary) {
-        let Some(provisional) = self.0.take() else { return };
-        for (cell, was) in provisional {
-            let i = cell as usize;
-            if !edge.owns(i) { s.cells[i] = was; }
+        // Save the original kind, never a recyclable fine-block slot.
+        // An existing authored block is already excluded from grading.
+        let cells = || columns.iter().enumerate().flat_map(|(cz, &row)| {
+            (0..SIDE).filter(move |&cx| row & (1 << cx) != 0)
+                .flat_map(move |cx| (0..SIDE).map(move |cy| at(cx, cy, cz)))
+        });
+        let count = columns.iter().map(|row| row.count_ones() as usize).sum::<usize>();
+        let mut base = Vec::with_capacity(count * SIDE);
+        base.extend(cells().map(|i| s.cells[i]));
+        grade_columns(s, Some(self), Some(&columns));
+        s.fine_runs_with(runs, shift, |cx, _, cy, cz, _| self.claim(at(cx, cy as usize, cz), 1, true));
+        for (i, was) in cells().zip(base) {
+            if !self.owns(i) && was & FINE == 0 { s.cells[i] = was; }
         }
         s.prune_stale_fine();
-    }
-
-    pub fn finish(self, s: &mut Scratch, edge: Option<&EditBoundary>) {
-        if self.0.is_none() { apply_fine(s, edge); }
+        true
     }
 }
 
@@ -11676,6 +11753,10 @@ impl EarlyGrades {
 /// `Some` (an edited sector), checks live `s.cells` and `boundary` so destroyed or overlaid road/kerb/deck columns
 /// never allocate fine blocks or leave floating sub-cell caps over 10 cm cuts (#1418).
 pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
+    grade_columns(s, boundary, None);
+}
+
+fn grade_columns(s: &mut Scratch, boundary: Option<&EditBoundary>, columns: Option<&[u64; SIDE]>) {
     let (k, size) = (s.lod, 1i32 << s.lod);
     let fine_l0 = s.finer && s.fine_detail && k == 0;
     let graded_lod = s.finer && s.fine_detail && k > 0 && size <= GRADED_MOST;
@@ -11703,10 +11784,13 @@ pub fn apply_fine(s: &mut Scratch, boundary: Option<&EditBoundary>) {
             }
             let sector_tunnel = fine_l0 && sector_near_broadway_tunnel(x_min, z_min, x_max, z_max);
             for cz in 0..side {
+                let row = columns.map_or(u64::MAX, |c| c[cz as usize]);
+                if row == 0 { continue; }
                 let z = ((s.low[2] + cz) << k) + half;
                 let row_base = (cz as usize) * SIDE;
                 let ucz = cz as usize;
                 for cx in 0..side {
+                    if row & (1 << cx) == 0 { continue; }
                     let x = ((s.low[0] + cx) << k) + half;
                     let ucx = cx as usize;
                     let oc = &cache.cols[row_base + ucx];
@@ -13875,6 +13959,61 @@ mod tests {
             assert_ne!(intact & FINE, 0);
             assert_ne!(replay_road(0, [137, 127, z], &blast), 0);
             assert_eq!(replay_road(0, cap, &blast), if hit { 0 } else { intact });
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_fine_support_across_the_floor() {
+        sloped_road();
+        let cap = [137, 128, 20];
+        let support = [137, 127, 20];
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        let asphalt = replay_road(0, support, &[]) as i32;
+        for shift in [2, 3] {
+            let n = 1 << shift;
+            let mut words = Vec::new();
+            for material in [0, asphalt] {
+                for y in 127 * n..128 * n {
+                    words.extend([shift + 1, n]);
+                    for z in 20 * n..21 * n {
+                        words.extend([137 * n, 138 * n, y, z, material]);
+                    }
+                }
+                assert_eq!(replay_road(0, support, &words), material as Kind);
+                assert_eq!(replay_road_block(0, cap, &words), if material == 0 { (0, None) } else { intact });
+            }
+        }
+        clear();
+    }
+
+    #[test]
+    fn road_replay_last_fine_stroke_can_remove_support() {
+        sloped_road();
+        let cap = [142, 129, 20];
+        let support = [142, 128, 20];
+        let intact = replay_road_block(0, cap, &[]);
+        assert_ne!(intact.0 & FINE, 0);
+        for shift in [2, 3] {
+            let n = 1 << shift;
+            for mut words in [vec![], vec![1, 1, 160, 161, 150, 20, 0]] {
+                words.extend([shift + 1, n * n]);
+                for y in 128 * n..129 * n {
+                    for z in 20 * n..21 * n {
+                        words.extend([142 * n, 143 * n, y, z, 0]);
+                    }
+                }
+                assert_eq!(replay_road_block(0, support, &words), (0, None));
+                assert_eq!(replay_road_block(0, cap, &words), (0, None), "floating cap at shift {shift}");
+                // Another stroke must start from the cleared column. Only
+                // the explicitly painted subcells should survive.
+                let wood = kind(crate::kinds::WOOD, OWN);
+                words.extend([shift + 1, 1, 142 * n, 142 * n + 1, 129 * n, 20 * n, wood as i32]);
+                let block = replay_road_block(0, cap, &words).1.unwrap();
+                assert_eq!(block[0], wood);
+                assert_eq!(block.iter().filter(|&&k| k != 0).count(), (8 / n).pow(3) as usize);
+            }
         }
         clear();
     }
@@ -16948,6 +17087,22 @@ mod header_limits {
         });
         assert_eq!(marks(), 0);
         assert!(marked_place(42, 42));
+        MARKS.with_borrow_mut(|m| *m = Marks::default());
+    }
+
+    #[test]
+    fn compact_finish_keeps_coverage_and_drops_stale_profiles_over_budget() {
+        let install = |words: &[i32], surface_only| {
+            ROOM.with_borrow_mut(|r| *r = words.iter().copied().flat_map(i32::to_le_bytes).collect());
+            load_marks(surface_only)
+        };
+        assert_eq!(install(&[0x4b52_414d, 1, 0, 0, 0, 100, 100], false), 0);
+        assert_eq!(install(&[0x4b52_414d, 0, 1, 20, 20, 40, 20, 13], true), 1);
+        assert!(marked_place(42, 42));
+        assert!(MARKS.with_borrow(|m| m.lines.bytes() > 0));
+        assert_eq!(install(&[0x4b52_414d, 0, 1, 32, 32, 17000, 17000, 13], true), -3);
+        assert!(marked_place(42, 42));
+        assert_eq!(MARKS.with_borrow(|m| m.lines.bytes()), 0);
         MARKS.with_borrow_mut(|m| *m = Marks::default());
     }
 

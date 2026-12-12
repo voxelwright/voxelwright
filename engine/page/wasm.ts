@@ -54,7 +54,8 @@ export function roadFinishInstaller(graph: () => Uint8Array | null) {
     if (result === -2) {
       state.due = now + state.delay
       state.delay = Math.min(15000, state.delay * 2)
-    } else if (result < 0) console.warn('Could not decode road relief')
+    } else if (result === -3) console.warn('Road profile index limit exceeded, using base survey')
+    else if (result < 0) console.warn('Could not decode road relief')
   }
 }
 

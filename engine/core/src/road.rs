@@ -9,6 +9,11 @@ const SIDE: usize = 128;
 // A single additional word advertises an empty area outside detailed blocks.
 const DETAIL: usize = 320;
 const START: usize = 2 + 2 * SIDE * SIDE;
+// Bound work on the drawing thread separately from the full worker graph.
+// References include every bin a long segment reaches. Raster work counts
+// both repeated strip clipping and the samples inside the clipped spans.
+const FINISH_REFS: usize = 4096;
+const FINISH_WORK: usize = 65536;
 const STEP: i32 = 10; // one metre, the spacing of the bare-earth survey
 const MISSING: f32 = -32768.0;
 
@@ -188,7 +193,7 @@ impl Lines {
     pub(super) fn index(words: &[i32], surface_only: bool) -> Result<Self, MarkError> {
         use MarkError::Invalid;
         let mut lines = Self::default();
-        let mut budget = 2_000_000usize;
+        let mut budget = if surface_only { FINISH_REFS } else { 2_000_000usize };
         for s in words.chunks_exact(5) {
             // The page only needs profiles, drainage and shoe sounds.
             // Sector workers keep coverage alone. Movers take every style.
@@ -212,7 +217,11 @@ impl Lines {
             let bins = ((x1 - x0 + 1) as usize)
                 .checked_mul((z1 - z0 + 1) as usize)
                 .ok_or(Invalid)?;
-            budget = budget.checked_sub(bins).ok_or(Invalid)?;
+            budget = budget.checked_sub(bins).ok_or(if surface_only {
+                MarkError::Budget
+            } else {
+                Invalid
+            })?;
             let id = lines.segments.len() as u32;
             lines.segments.try_reserve(1)?;
             lines.segments.push(Segment {
@@ -241,11 +250,26 @@ impl Lines {
         if self.bins.is_empty() {
             return;
         }
+        // A budget miss is final for this survey. Discard every partial
+        // row so moving the camera can never reveal a half-painted patch.
+        let mut remaining = FINISH_WORK;
+        let mut charge = |work: usize, out: &mut Vec<f32>| {
+            if work > remaining {
+                out.truncate(START + 1);
+                out[START] = 0.0;
+                return false;
+            }
+            remaining -= work;
+            true
+        };
         for bz in (z0 >> 8)..=((z0 + 799) >> 8) {
             for bx in (x0 >> 8)..=((x0 + 799) >> 8) {
                 let Some(ids) = self.bins.get(&[bx, bz]) else {
                     continue;
                 };
+                if !charge(ids.len(), out) {
+                    return;
+                }
                 if !ids
                     .iter()
                     .any(|&id| self.segments[id as usize].style & 15 >= 13)
@@ -272,7 +296,11 @@ impl Lines {
                 // Rasterise only the span of each feature on this row.
                 // A 25.6 m bin contains at most 103 quarter-metre samples.
                 let columns = range(bx, x0);
-                for j in range(bz, z0) {
+                let rows = range(bz, z0);
+                if !charge(ids.len() * rows.len(), out) {
+                    return;
+                }
+                for j in rows {
                     let mut row = [Finish::default(); 103];
                     let (mut first, mut end) = (columns.end, columns.start);
                     for &id in ids {
@@ -312,6 +340,9 @@ impl Lines {
                         }
                         let start = columns.start.max((lo * 0.4).floor() as usize);
                         let stop = columns.end.min((hi * 0.4).ceil() as usize + 1);
+                        if !charge(stop.saturating_sub(start), out) {
+                            return;
+                        }
                         first = first.min(start);
                         end = end.max(stop);
                         for i in start..stop {
@@ -662,6 +693,36 @@ mod tests {
         super::super::clear();
         assert!(end.paint > 0.0 && end.grip(1.0) < 1.0);
         assert!(across.paint > 0.0);
+    }
+
+    #[test]
+    fn page_limits_bin_expansion_independently_of_the_full_worker_graph() {
+        // A single diagonal, small on the wire, occupies over 4,096 bins.
+        let records = [32, 32, 17000, 17000, 13];
+        assert!(matches!(Lines::index(&records, true), Err(MarkError::Budget)));
+        assert_eq!(Lines::read(&records).unwrap().segments.len(), 1);
+    }
+
+    #[test]
+    fn dense_finish_uses_the_base_survey_and_recovers_away_from_the_overlap() {
+        // Repeated repairs fit the index but would sample the same pixels
+        // hundreds of times. Include a normal area in the same release.
+        let mut records = [-300, 50, 300, 50, 14 | (20 << 24)].repeat(500);
+        records.extend([2900, 50, 3100, 50, 13 | (31 << 24)]);
+        let lines = Lines::index(&records, true).unwrap();
+        MARKS.with_borrow_mut(|m| m.lines = lines);
+        field(0, 0);
+        FIELD.with_borrow(|out| {
+            assert_eq!(out.len(), START + 1);
+            assert_eq!(out[START], 0.0);
+            assert_eq!(out[0], -640.0);
+        });
+        field(3000, 0);
+        FIELD.with_borrow(|out| {
+            assert_eq!(out[START], DETAIL as f32);
+            assert!(out[START + 1..].iter().any(|&v| v != 0.0));
+        });
+        super::super::clear();
     }
 
     #[test]
