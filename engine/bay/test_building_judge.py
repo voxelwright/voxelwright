@@ -17,7 +17,8 @@ from PIL import Image
 
 from building_checks import ROWS, geometry, jagged, pixels, wall_pixels, windows
 from building_evidence import WALL_BIT, count_edges
-from building_judge import ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs, private_paths, source_digest, stage_build
+from building_judge import (ANCHORS, EYES, HERE, ROAD_EYES, cameras, capture, photographs,
+                            private_paths, source_digest, stage_build, stage_renderer_assets, staging_directory)
 
 
 class BuildingJudge(unittest.TestCase):
@@ -170,6 +171,48 @@ with staging_directory(Path(sys.argv[1])) as tmp:
             stdout, stderr = judge.communicate(timeout=12)
             self.assertEqual(stdout.strip(), "stopped", stderr)
             self.assertEqual(list(Path(out).iterdir()), [])
+
+    def test_shutdown_during_staging(self):
+        spawn = subprocess.Popen
+        helpers = []
+
+        def start(*args, **kwargs):
+            helpers.append(spawn(*args, **kwargs))
+            return helpers[-1]
+
+        with TemporaryDirectory() as out, patch("building_judge.subprocess.Popen", side_effect=start):
+            with staging_directory(Path(out)) as tmp:
+                (tmp/"asset").write_bytes(b"private")
+                helpers[0].terminate()  # Host shutdown signals the helper too.
+            self.assertFalse(tmp.exists())
+
+    def test_street_assets_in_both_builds(self):
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            engine = p/"engine"
+            (engine/"page").mkdir(parents=True)
+            (engine/"page/brotli.wasm").write_bytes(b"decoder")
+            (engine/"kit").mkdir()
+            (engine/"kit/voxelmorphism.css").write_text("sheet")
+            for name in ("sf-walks.mjs", "text.mjs"):
+                shutil.copyfile(HERE.parent/name, engine/name)
+            for mode in ("bundled", "unbundled"):
+                dist = p/mode
+                dist.mkdir()
+                if mode == "unbundled":
+                    (dist/"sf-walks.js").write_text("throw Error('stale module')")
+                    (dist/"sf-walks.js.br").write_bytes(b"stale")
+                staged = stage_build(dist, p/(mode+"-copy"), [])
+                with patch("building_judge.ENGINE", engine):
+                    stage_renderer_assets(staged)
+                self.assertFalse((staged/"sf-walks.js.br").exists())
+                self.assertEqual((staged/"page/brotli.wasm").read_bytes(), b"decoder")
+                self.assertEqual((staged/"kit/voxelmorphism.css").read_text(), "sheet")
+                subprocess.run(["node", "--input-type=module", "-e", """
+import { createWalkGraph } from './sf-walks.js'
+import { text } from './text.js'
+if (!createWalkGraph() || text('walk', 4) !== 'walk') process.exit(1)
+"""], cwd=staged, check=True)
 
     def test_serial_capture(self):
         rows = json.loads((HERE / "neighbourhoods.json").read_text())

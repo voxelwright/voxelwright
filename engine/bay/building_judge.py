@@ -8,6 +8,8 @@ Finish the SF build before starting the judge. The judge reads the recognition
 panel's private input archives and raw photos under --panel/photos. Place-only
 JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sheet
 and measurements if any panel photos are missing. Keep the whole directory local.
+After a power loss or forced shutdown of all processes, a .building-judge-*
+temporary copy may remain inside that run's output directory.
 """
 import argparse
 from contextlib import contextmanager
@@ -212,6 +214,17 @@ def source_digest(code, dist):
     return digest.hexdigest()
 
 
+def stage_renderer_assets(dist):
+    # The overlay rewrites street.ts and maker.mjs imports to root .js URLs.
+    # A bundled build has only chunks and hashed assets. Provide the same
+    # standalone files in both layouts, including uncompressed replacements.
+    for path in ("sf-walks.mjs", "text.mjs", "page/brotli.wasm", "kit/voxelmorphism.css"):
+        dest = dist / path.replace(".mjs", ".js")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.with_name(dest.name + ".br").unlink(missing_ok=True)
+        shutil.copyfile(ENGINE / path, dest)
+
+
 def snapshot(code, dist, pointer):
     # Match sf-overlay.mjs and run both Node readers from this private copy.
     # Live source edits or a rebuild of core.wasm cannot split a checkpoint.
@@ -237,9 +250,14 @@ def staging_directory(out):
     # the judge. EOF arrives on normal close and on loss of the parent.
     owner = """
 from pathlib import Path
+import signal
 import sys
 from tempfile import TemporaryDirectory
-with TemporaryDirectory(dir=".") as tmp:
+# Host shutdown may signal both processes. Let the parent's pipe closing
+# trigger cleanup, and keep a second termination signal from interrupting it.
+for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(sig, signal.SIG_IGN)
+with TemporaryDirectory(dir=".", prefix=".building-judge-") as tmp:
     print(Path(tmp).name, flush=True)
     sys.stdin.buffer.read()
 """
@@ -321,6 +339,7 @@ def main():
         # Dereference links as well. The page, analysis and evidence reader
         # must all use identical bytes even if the original build changes.
         dist = stage_build(dist, tmp / "dist", private)
+        stage_renderer_assets(dist)
         source = snapshot(code, dist, pointer)
         manifest = dist / "sf" / pointer["manifest"]
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
