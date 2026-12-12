@@ -626,6 +626,33 @@ test('an unmarked arm stops at the fitted side of a one-way street', () => {
   }
 })
 
+test('a same-name fork uses the continuing carriageway in either survey order', () => {
+  const g = syntheticIntersectionGraph({ nsKerbW: 103, nsKerbE: 50, crossOffset: 125 })
+  g.crossings = g.crossings.filter(c => !c.nodes.includes(6))
+  g.roads = g.roads.filter(r => r.name !== 'Mission Street' || (r.cnn === '9001' && r.line[0][1] < r.line[1][1]))
+  const through = g.roads.find(r => r.id === '1/1/2')
+  for (const r of g.roads) if (r.name === 'Mission Street') r.lanes = 3
+  const turn = { ...through, id: '9/99/2', nodes: [99, 2], line: [[500, -125], [0, -125]], cnn: '9003', lanes: 1 }
+  const surfaceData = { pavement: { 9001: ['mission street', 70], 9003: ['mission street', 70] }, bikes: {}, transit: [] }
+  const setback = roads => {
+    const graphs = [{ ...g, roads }]
+    const result = corridorMarksOf(graphs, { surfaceData, paintPlanResult: paintPlan(graphs) })
+    return -result.trimmed.get('3/6/10')[1][0]
+  }
+  assert.equal(setback([...g.roads, turn]), 79)
+  assert.equal(setback([turn, ...g.roads]), 79)
+  const reverse = r => r.name === 'Mission Street' ? { ...r, nodes: [...r.nodes].reverse(), line: [...r.line].reverse() } : r
+  assert.equal(setback([turn, ...g.roads].map(reverse)), 79)
+  // The way ID can change at a crossing. Equally aligned candidates
+  // need clearance for the wider branch whichever one is listed first.
+  through.id = '8/1/2'
+  const narrow = { ...turn, line: [[0, -625], [0, -125]] }
+  assert.equal(setback([narrow, ...g.roads]), 79)
+  assert.equal(setback([...g.roads, narrow]), 79)
+  // Without a continuation, retain the nominal three-lane setback.
+  assert.equal(setback([turn, ...g.roads.filter(r => r !== through)]), 52.5)
+})
+
 test('a zebra remains continuous across short rail splits and clears its perpendicular neighbour', () => {
   const crossing = (id, a, b) => ({ id: String(id), nodes: [id, id + 1], line: [a, b], markings: 'ladder' })
   const g = { square: '550.7_4179.5', roads: [], crossings: [

@@ -77,6 +77,7 @@ const CROSSWALK_GAP = 3 // clean asphalt buffer between crosswalk edge and longi
 const CROSSWALK_CLEAR = CROSSWALK_HALF + CROSSWALK_GAP // 18 cells from crossing centreline
 const STOP_BAR_SETBACK = 30 // 3.0 m back from crossing centreline (1.25 m clear of crosswalk edge)
 const KERB_GUTTER = 2 // 20 cm minimum clearance from surveyed kerb face
+const MIN_STREET_ALIGNMENT = 0.65 // cosine between a road and its continuation or block axis
 const MAX_APPROACH = 250 // longest path inside a junction between crosswalk and centre
 const KERB_BUCKET = 200 // 20 m spatial bucket for kerb ray queries
 const KERB_MAX_REACH = 160 // 16 m max ray reach from centreline to kerb
@@ -785,7 +786,7 @@ function junctionLimits(roads, paint, crossings, junctions, handled, transverseL
         for (const r of traffic) {
           const lanes = r.lanesInferred ? 1 : r.lanes
           const outgoing = r.nodes[0] === node, right = outgoing === (sine > 0)
-          const layout = traffic.length === 1 && other.mouth && transverseLayout(other.end, r, outgoing)
+          const layout = traffic.length === 1 && other.mouth && transverseLayout(other.steps.at(-1), outgoing)
           const width = lanes * LANE_WIDTH
           // Keep a lane clear around the mapped path as well. At a
           // divided road the fit can shift an entire lane off its axis.
@@ -878,7 +879,7 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
     const name = normalizeStreetName(r.name)
     if (block?.name === name) {
       const along = dx * block.ux + dz * block.uz
-      if (Math.abs(along) >= 0.65 * len)
+      if (Math.abs(along) >= MIN_STREET_ALIGNMENT * len)
         dir = block.axis === 'NS' ? (along * block.uz > 0 ? 'S' : 'N') : (along * block.ux > 0 ? 'E' : 'W')
     } else if (block && !block.name && r.name === block.streetName) {
       dir = edgeDirection(a, b, block.axis)
@@ -942,12 +943,37 @@ export function corridorMarksOf(graphs, { surfaceData = null, paintPlanResult = 
       }
     }
   }
-  const transverseLayout = (node, road, outgoing) => {
-    const match = oneWayEnds.get(node)?.find(e => e.outgoing === outgoing &&
-      normalizeStreetName(e.block.streetName) === normalizeStreetName(road.name))
-    if (!match) return null
-    const { layout } = fitChain(match.chain, match.block, match.dir, false)
-    return layout.fitsKerb ? layout : null
+  const transverseLayout = ({ v, roads }, outgoing) => {
+    // Match the tangent immediately inside the crossing, even when
+    // survey points split the approach. A same-name turn can share
+    // the crossing and direction flag with the continuing carriageway.
+    const inside = roads.filter(r => (r.nodes[1] === v) === outgoing)
+    if (inside.length !== 1) return null
+    const [road] = inside
+    const name = normalizeStreetName(road.name), way = road.id.split('/')[0]
+    const heading = samplePolyline(road.line, 0)
+    if (!heading) return null
+    let best = 0, bounds = null
+    for (const { chain, block, dir, outgoing: leaves } of oneWayEnds.get(v) ?? []) {
+      if (leaves !== outgoing || normalizeStreetName(block.streetName) !== name) continue
+      const edge = outgoing ? chain.edges[0] : chain.edges.at(-1)
+      const tangent = samplePolyline(edge.line, 0)
+      const alignment = heading.ux * tangent.ux + heading.uz * tangent.uz
+      if (alignment < MIN_STREET_ALIGNMENT) continue
+      // Prefer the same mapped way, then the straightest continuation.
+      // Equally aligned branches must both fit inside the setback.
+      const score = Number(edge.id.split('/')[0] === way) + alignment
+      if (score < best) continue
+      const layout = fitChain(chain, block, dir, false).layout
+      if (!layout.fitsKerb) continue
+      if (score > best) bounds = layout
+      else {
+        bounds.start = Math.min(bounds.start, layout.start)
+        bounds.outerTravelEdge = Math.max(bounds.outerTravelEdge, layout.outerTravelEdge)
+      }
+      best = score
+    }
+    return bounds
   }
   const trimmed = junctionLimits(roads, paint, crossingNodes, junctionNodes, handledRoadIds, transverseLayout)
   // Keep directed runs for pairing fitted bicycle lanes.
