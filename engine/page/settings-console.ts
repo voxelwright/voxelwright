@@ -12,7 +12,7 @@
 //     its header badge and Studio key (and the `S` shortcut) lead to `/studio/finish` and `/studio`, every tab and option
 //     key has a milled LED groove that is dark at rest and lit only when chosen, and on a phone the panes scroll in a
 //     recessed aperture with a milled fader scrollbar. Its CSS is {@link SETTINGS_CRAFT_CSS}.
-import { HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
 import { HUD_PREFS_EVENT, loadShowSpeedo, loadSpeedUnit, saveShowSpeedo, saveSpeedUnit, speedUnitLabel, type SpeedUnit } from './hud-shell.ts'
 import type { StorageLike } from './save.ts'
 
@@ -138,7 +138,7 @@ export function createTabRail<Id extends string>(o: {
  * `aria-selected="true"` (set by {@link createTabRail}), so the lit groove is always the one selected tab.
  */
 export function tabKeyMarkup(t: (typeof SETTINGS_TABS)[number], selected: boolean): string {
-  return `<button class="vx-hw-key vx-rail-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><i class="esc-groove" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`
+  return `<button class="vx-hw-key vx-rail-key esc-tab" id="esc-tab-${t.id}" type="button" role="tab" data-tab="${t.id}" aria-controls="esc-pane-${t.id}" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"><i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"></i><span class="tab-long">${t.label}</span><span class="tab-short">${t.shortLabel}</span></button>`
 }
 
 // ── Machined controls ──
@@ -318,7 +318,7 @@ export interface CraftEvents {
   removeEventListener(type: string, listener: (e: { key?: string | null }) => void): void
 }
 /** Announced on `window` by whatever edits the build in this tab (a theme picker): `storage` only reaches other tabs. */
-export const HARDWARE_BUILD_EVENT = 'vw:hw-build'
+export { HARDWARE_BUILD_EVENT }
 
 /**
  * Puts the console on the hardware surface and keeps it in the build the player chose: on mount, on `storage` (another
@@ -332,6 +332,7 @@ export function bindHardwareBuild(o: {
   doc?: CraftEvents | null
 }): { sync(): string; dispose(): void } {
   o.root.setAttribute('data-vx-surface', 'hardware')
+  o.root.setAttribute('data-vx-gpu-ready', '')
   const sync = (): string => {
     const build = applyHardwareBuild(o.root, loadHardwareBuild(o.storage ?? undefined)) ?? loadHardwareBuild(o.storage ?? undefined)
     const enclosure = String(build.enclosure)
@@ -620,14 +621,19 @@ html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
 }
 @media (min-width: 641px) and (min-height: 521px) {
   html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
-    inline-size: min(880px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
-    block-size: min(600px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
+    inline-size: min(1120px, calc(calc(100vw / var(--hud-scale, 1)) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+    block-size: min(584px, calc(calc(100dvh / var(--hud-scale, 1)) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px));
   }
   /* The rail is wide enough for the longest legend (AUDIO & SYS) beside its groove. */
-  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 176px minmax(0, 1fr); gap: 14px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 24% minmax(0, 1fr); gap: 22px; }
 }
 /* Short landscape (a phone on its side): a narrower rail and smaller legends, still clear of the groove. */
 @media (orientation: landscape) and (max-height: 520px) {
+  html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
+    inline-size: min(810px, calc(100vw / var(--hud-scale, 1) - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 24px));
+  }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .part.acts .foot { gap: 5px; }
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .part.acts .foot > :is(.vx-hw-key, .vx-button) { min-inline-size: 48px; padding-inline: 7px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-body { grid-template-columns: 136px minmax(0, 1fr); gap: 10px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-rail { gap: 5px; padding: 6px; }
   html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-tab { min-block-size: 26px; padding: 4px 8px; gap: 7px; font-size: 10px; }
@@ -635,6 +641,11 @@ html:not(.first) #realm > #realm-sky.sky[data-vx-surface="hardware"] {
 }
 
 /* ── Translucent builds (Prism Poly, Atomic Jade, Atomic Purple): the board inside shows through the plate ── */
+#realm-sky[data-vx-gpu] .esc-plate::before { display: none; }
+#realm-sky[data-vx-gpu][data-esc-translucent] .esc-pane > .esc-field {
+  background: rgb(255 255 255 / .035);
+  box-shadow: inset 0 0 0 1px #ffffff26, 0 1px 2px #0005;
+}
 #realm-sky[data-esc-translucent] { --esc-stem: #ffffff17; --esc-copper: color-mix(in srgb, #d0813f 42%, transparent); }
 #realm-sky[data-esc-translucent] .esc-plate::before {
   content: "";
@@ -820,7 +831,6 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
 }
 #realm-sky[data-vx-surface="hardware"] .esc-tab[aria-selected="true"] {
   color: var(--esc-cap-ink);
-  transform: translateY(2px);
   box-shadow: inset 0 2px 4px #0009, inset 0 -1px #ffffff12, 0 0 0 2px #000a, 0 1px 0 var(--vx-craft-skirt, #101014);
 }
 #realm-sky .esc-groove {
@@ -857,6 +867,18 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
   text-transform: none;
   box-shadow: inset 0 1px #ffffff26, inset 0 -2px #0007, 0 0 0 2px #000a, 0 3px 0 var(--vx-craft-skirt, #101014);
 }
+#realm-sky .esc-option-led {
+  position: absolute;
+  inset-inline-start: 7px;
+  top: 50%;
+  translate: 0 -50%;
+  width: 4px;
+  height: 14px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+#realm-sky[data-vx-gpu] .vx-toggle-group { background: transparent; box-shadow: none; }
+#realm-sky[data-vx-gpu] .vx-toggle-group > label::after { content: none; }
 #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after {
   content: "";
   position: absolute;
@@ -873,7 +895,6 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
 #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label:has(input:checked) {
   background: var(--vx-craft-cap);
   color: var(--esc-cap-ink);
-  transform: translateY(2px);
   box-shadow: inset 0 2px 4px #0009, inset 0 -1px #ffffff12, 0 0 0 2px #000a, 0 1px 0 var(--vx-craft-skirt, #101014);
 }
 #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label:has(input:checked)::after {
@@ -897,6 +918,23 @@ html[data-vx-solid="1"] #realm-sky[data-esc-translucent] .esc-plate { background
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-tod { flex: 2 1 360px; }
 #realm-sky[data-vx-surface="hardware"] .esc-pane.world > .esc-look { flex-basis: 100%; }
 
+@media (min-width: 1000px) and (min-height: 620px) and (pointer: fine) {
+  html:not(.first) #realm-sky[data-vx-surface="hardware"] .esc-pane.world {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.42fr);
+    gap: 14px 16px;
+  }
+  html:not(.first) #realm-sky .esc-pane.world > .esc-field:has(.weather, .themes) { grid-column: 1 / -1; }
+  html:not(.first) #realm-sky .esc-pane.world .esc-field:has(.weather) { width: max(392px, 50%); max-width: 100%; }
+  html:not(.first) #realm-sky .esc-pane.world .weather { align-self: start; }
+  html:not(.first) #realm-sky .esc-pane.world .themes { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  html:not(.first) #realm-sky .esc-pane.world .themes > label { font-size: 10px; padding-inline: 12px 4px; }
+  html:not(.first) #realm-sky .esc-pane.world::before {
+    content: "World & sky"; text-transform: uppercase; font-size: 15px; font-weight: 600;
+    grid-column: 1 / -1; letter-spacing: .03em; padding: 5px 2px 0;
+  }
+  html:not(.first) #realm-sky .esc-pane.world[hidden] { display: none; }
+  html:not(.first) #realm-sky .esc-rail .esc-tab { font-size: 15px; padding-inline: 14px; }
+}
 /* ── TIME OF DAY: a chamfered metal cap riding a milled slot over a frosted segmented LED strip ── */
 #realm-sky .esc-tod .esc-slider { block-size: 40px; }
 #realm-sky .esc-tod .esc-slider::before,
@@ -1074,6 +1112,7 @@ html.first #realm-sky .esc-kbd-hints { display: none; }
   }
   #realm-sky .esc-tab .esc-groove { position: relative; top: auto; right: auto; inline-size: 52%; block-size: 4px; }
   #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding: 7px 6px 12px; text-align: center; justify-content: center; min-block-size: 40px; }
+  #realm-sky .esc-option-led { top: auto; bottom: 4px; inset-inline-start: 50%; width: 44%; height: 3px; translate: -50% 0; }
   #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after {
     top: auto;
     bottom: 4px;
@@ -1190,9 +1229,9 @@ html.first #realm-sky[data-vx-surface="hardware"] .esc-close { grid-area: close;
 /* TIME OF DAY: the clock goes over the fader, which then has the whole width for its hour labels. */
 html.first #realm-sky .esc-tod .esc-fader-row { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
 html.first #realm-sky output.esc-tod-oled { align-self: flex-end; padding: 5px 9px; font-size: 16px; }
-/* The phone's dock (first.ts, 228px) leaves its panes about 150px, whatever the screen: these go by the pane's width. */
+/* The usable width excludes enclosure rails, the aperture and the scroll cylinder. */
 html.first #realm-sky .esc-panes { container: esc-first-panes / inline-size; }
-@container esc-first-panes (max-width: 200px) {
+@container esc-first-panes (max-width: 250px) {
   html.first #realm-sky .esc-tod .esc-fader-scale > span:nth-child(even) { display: none; }
   html.first #realm-sky .aim-ctl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   html.first #realm-sky .aim-ctl .esc-num { justify-self: end; }
@@ -1206,6 +1245,7 @@ html.first #realm-sky .esc-panes { container: esc-first-panes / inline-size; }
   html.first #realm-sky[data-vx-surface="hardware"] .esc-pane > .esc-field { padding-inline: 6px; }
   html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group { gap: 4px; padding: 4px; }
   html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label { padding: 7px 1px 12px; justify-content: center; text-align: center; letter-spacing: 0; white-space: normal; }
+  html.first #realm-sky .esc-option-led { top: auto; bottom: 4px; inset-inline-start: 50%; width: 44%; height: 3px; translate: -50% 0; }
   html.first #realm-sky[data-vx-surface="hardware"] .vx-toggle-group > label::after { top: auto; bottom: 4px; left: 50%; inline-size: 44%; block-size: 3px; translate: -50% 0; }
 }
 

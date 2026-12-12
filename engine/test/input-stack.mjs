@@ -90,6 +90,12 @@ try {
   const log = () => page.evaluate(() => ({ ...window.__log }))
   const held = (code) => page.evaluate((c) => window.__controls.held(c), code)
 
+  await page.evaluate(() => {
+    const pop = window.__controls.push({ name: 'tuner', solid: true, cancel: () => pop() })
+    window.dispatchEvent(new Event('blur'))
+  })
+  check(await page.evaluate(() => window.__controls.top === 'moving') && !errors.length, 'a tuner can remove itself during cancellation')
+
   // Walking past a pickup or vehicle changes the available action mid-stride.
   for (const shift of ['ShiftLeft', 'ShiftRight']) {
     await page.keyboard.down('KeyW')

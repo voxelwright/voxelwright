@@ -34,7 +34,7 @@ const sfMapPath = '/bay/map.bin?featured=1&police=1'
 const finishes = [
   ['walnut-bronze', 'Walnut'], ['purple-poly', 'Atomic Purple'], ['glazed-ceramic', 'Ceramic'], ['forged-carbon', 'Carbon'],
 ]
-const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vx-button vws-key" data-shortcut="${shortcut}" href="${href}" aria-keyshortcuts="${shortcut.toUpperCase()}"${shortcut === 'p' ? ' data-vx-kind="main"' : ''}>
+const hubKey = (href, shortcut, label, touchLabel = label) => `<a class="vws-key" data-vx-hw="keycap" data-shortcut="${shortcut}" href="${href}" aria-keyshortcuts="${shortcut.toUpperCase()}"${shortcut === 'p' ? ' data-vx-kind="main"' : ''}>
   <kbd aria-hidden="true">${shortcut.toUpperCase()}</kbd><span class="vx-label"><span>${label}</span>${touchLabel === label ? '' : `<span>${touchLabel}</span>`}</span></a>`
 
 function audioPreview() {
@@ -49,7 +49,7 @@ function audioPreview() {
 function finishPreview() {
   const traces = scopePaths(1, 46, 0).map(d => `<path d="${d}"/>`).join('')
   const samples = finishes.map(([id, label]) => `<div><span class="socket"><i data-sample="${id}"></i></span><span>${label}</span></div>`).join('')
-  return `<div class="vws-signal" aria-hidden="true"><strong>Signal Desk</strong><div class="vws-instrument">
+  return `<div class="vws-signal" data-vx-surface="software" aria-hidden="true"><strong>Signal Desk</strong><div class="vws-instrument">
     <svg class="vx-craft-display" viewBox="0 9 300 49" preserveAspectRatio="none">${traces}</svg><span class="vx-craft-knob"></span></div>
     <div class="vx-craft-range"><span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></div>
     <div class="vws-samples">${samples}</div></div>`
@@ -102,24 +102,27 @@ export function landingHtml(kitCss) {
 export const hubStyle = `
 .vws { --vws-vermilion: #ff4726; --vws-gutter: clamp(12px, 2.1vw, 33px); }
 .vws .vws-mat {
-  display: grid; align-items: center; padding: clamp(12px, 3.4vh, 48px) clamp(14px, 3.3vw, 65px); border-radius: 0;
+  display: grid; align-items: center; padding: clamp(12px, 3.4vh, 48px) clamp(14px, 5vw, 98px); border-radius: 0;
   min-height: calc(100svh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   outline: 1px dashed var(--vx-craft-stitch); outline-offset: -9px;
 }
 .vws-deck {
   width: min(100%, 108rem); margin-inline: auto; min-width: 0; padding-inline: clamp(9px, 2vw, 30px);
-  border-radius: 9px; background: linear-gradient(90deg,#1b100dbb,transparent 1.5% 98.5%,#170c09bd), var(--vx-craft-walnut);
+  border-radius: 9px; background: linear-gradient(90deg,#1b100dbb,transparent 1.5% 98.5%,#170c09bd), var(--vx-craft-case);
   box-shadow: inset 0 2px 2px #ffe4ca7a, inset 0 -3px 4px #090503a6, 0 8px 21px #000a;
 }
 .vws .vws-face {
-  border-radius: 3px; border: 1px solid #000b; border-block-end: 2px solid var(--vx-craft-light);
+  border-radius: 3px; border: 1px solid #000b; border-block-end: 2px solid #0009;
   background: var(--vx-craft-plate, linear-gradient(#333337,#18191b));
-  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -10px 17px -14px var(--vx-craft-light), 0 2px 4px #000a;
+  box-shadow: inset 0 1px var(--vx-craft-bevel), inset 0 -5px 10px -6px #0009, 0 2px 4px #000a;
 }
+.vws-face[data-vx-gpu] :is(.vws-cavity, .vws-bay) { background: transparent; }
+.vws-face[data-vx-gpu] .vws-bay { box-shadow: inset 0 1px #ffffff25, 0 1px #000a; }
+.vws-face[data-vx-gpu] .vws-key:active > * { transform: translateY(2px); }
 .vws-head, .vws-brand, .vws-controls { display: flex; align-items: center; }
 .vws-head { justify-content: space-between; gap: 8px; padding: 7px var(--vws-gutter); border-bottom: 1px solid #000b; box-shadow: 0 1px var(--vx-craft-bevel); }
 .vws-brand { gap: clamp(6px, 1vw, 15px); }
-.vws-brand h1 { font: 720 clamp(1.12rem, 2.25vw, 2rem)/1.1 system-ui, sans-serif; }
+.vws-brand h1 { font: 600 clamp(1.12rem, 1.9vw, 2rem)/1.1 system-ui, sans-serif; }
 .vws-oled {
   display: grid; place-items: center; width: clamp(35px, 4.2vw, 58px); aspect-ratio: 1; border-radius: 8px;
   background: radial-gradient(ellipse at 50% 66%, #1b272a, #080a0a 75%); box-shadow: inset 0 2px 4px #000, 0 1px var(--vx-craft-bevel);
@@ -158,16 +161,15 @@ export const hubStyle = `
 }
 .vws-map {
   height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y;
-  background: repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px), #0c171d;
+  background: repeating-linear-gradient(90deg,#638d9a54 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a54 0 1px,transparent 1px 32px), #0c171d;
 }
 .vws-map:active { cursor: grabbing; }
 .vws-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.vws-map [data-map-gpu] { filter: grayscale(.75) sepia(.32) hue-rotate(150deg) saturate(1.6) brightness(.7); }
 .vws-map::after, .vws-window::after {
   content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
   background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); box-shadow: inset 0 0 0 1px #afc3c34d, inset 0 0 18px #0008;
 }
-.vws-map::after { background: linear-gradient(160deg,#d7edff18, #a8cbe205 33%, transparent 33.2%), linear-gradient(transparent 48%,#0a1119bb),
+.vws-map::after { background: linear-gradient(160deg,#d7edff18, #a8cbe205 33%, transparent 33.2%), linear-gradient(transparent 58%,#0a111978),
   repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
 .vws-beacon, .vws-coordinates { position: absolute; pointer-events: none; z-index: 2; }
 .vws-beacon { width: 10px; height: 10px; border-radius: 50%; translate: -50% -50%; background: #ffba8a; box-shadow: 0 0 0 2px var(--vws-vermilion), 0 0 12px 5px #ff472690; }
@@ -179,9 +181,9 @@ export const hubStyle = `
 .vws-map-status:not(:empty) { position: absolute; inset: 10% 10% auto; text-align: center; color: #dfebef; }
 .vws-hero-controls { position: absolute; inset: auto 0 0; z-index: 3; pointer-events: none; display: grid; align-items: end;
   grid-template-columns: minmax(0, 1fr) minmax(140px, 15%); gap: 12px; padding: 13px 16px; }
-.vws-hero-controls .vws-cavity { pointer-events: auto; }
+.vws-hero-controls .vws-cavity { pointer-events: auto; position: relative; isolation: isolate; }
 .vws-world img { display: block; width: min(100%, 350px); height: auto; }
-.vws-world p { color: #f0f2f3; font: 500 clamp(.8rem, 1.15vw, 1rem)/1.28 system-ui, sans-serif; }
+.vws-world p { color: #f0f2f3; font: 400 clamp(.8rem, 1vw, 1rem)/1.28 system-ui, sans-serif; }
 .vws-bays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(9px, 1.6vw, 25px); }
 .vws-bay {
   position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: clamp(6px, .8vw, 12px); min-width: 0;
@@ -209,29 +211,35 @@ export const hubStyle = `
 .vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
 .vws .vws-samples .socket { height: clamp(14px, 2.15vw, 29px); padding: 2px; border-radius: 4px; }
 .vws-samples span + span { display: none; margin-top: 3px; }
-.vws-bay h2 { font: 690 clamp(.96rem,1.7vw,1.45rem)/1.18 system-ui,sans-serif; letter-spacing: -.028em; }
-.vws-bay p { margin-top: 3px; font: 450 clamp(.72rem,1.12vw,.96rem)/1.25 system-ui,sans-serif; }
+.vws-bay h2 { font: 600 clamp(.95rem,1.35vw,1.4rem)/1.18 system-ui,sans-serif; letter-spacing: -.028em; }
+.vws-bay p { margin-top: 3px; font: 400 clamp(.72rem,1vw,.96rem)/1.25 system-ui,sans-serif; }
 .vws-bay p + p, .vws-key .vx-label > span + span, .vws-key kbd { display: none; }
 .vws-cavity { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 6px; padding: 2px;
   background: #0d0e10; border: 1px solid #060709; border-radius: 6px; box-shadow: inset 0 3px 4px #000c, 0 1px #ffffff3a; }
 .vws-finish .vws-cavity { grid-template-columns: minmax(0, 1.2fr) minmax(0, .8fr); }
-.vws .vws-key { --vx: 3px; --_on: #fff7ef; --vws-key-face: linear-gradient(165deg,#55575b,#303137 57%,#242428); --vws-key-skirt: #131416;
+.vws .vws-key { --vx: 3px; --_on: #fff7ef; --vws-key-face: var(--vx-craft-cap); --vws-key-skirt: #131416;
+  display: grid; place-items: center; position: relative; text-decoration: none; cursor: pointer;
   width: 100%; min-inline-size: 0; min-block-size: 44px; padding: 3px 7px 5px; border-radius: 4px; font: 640 clamp(.73rem, 1.2vw, 1rem)/1.08 system-ui,sans-serif;
-  white-space: normal; text-align: center; color: #fff7ef; }
-.vws .vws-key[data-vx-kind="main"] { --vws-key-face: linear-gradient(164deg,#ff8268,var(--vws-vermilion) 32%,#c72d14 98%); --vws-key-skirt: #741b0d; font-size: 1.06rem; }
+  white-space: normal; text-align: center; color: var(--vx-craft-cap-ink); }
+.vws .vws-key[data-vx-kind="main"] { --vws-key-face: linear-gradient(164deg,#ff8268,var(--vws-vermilion) 32%,#c72d14 98%); --vws-key-skirt: #741b0d; color: #fff7ef; font-size: 1.06rem; }
 .vws .vws-key:not([data-vx-live]) { background: var(--vws-key-face); box-shadow: inset 0 1px #ffffff58, inset 1px 0 #fff2, inset -2px -5px var(--vws-key-skirt); transform: none; }
 .vws .vws-key:not([data-vx-live])::before { content: none; }
 .vws .vws-key:not([data-vx-live]):active { transform: translateY(2px); }
 .vws .vws-key .vx-label { margin: 0; max-width: 100%; }
 .vws-key kbd { position: absolute; z-index: 2; inset: 5px auto auto 6px; font: 600 .65rem/1 ui-monospace, monospace; color: #fff7efaa; text-shadow: 0 1px #000b; pointer-events: none; }
 .vws-bezel { display: flex; justify-content: end; padding: 8px var(--vws-gutter) 16px; }
-.vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 22%, #333339); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 800 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
+.vws-bezel span { color: color-mix(in srgb, var(--vx-craft-ink) 8%, #080809); opacity: .88; text-shadow: 0 -1px #000, 0 1px var(--vx-craft-bevel); font: 650 clamp(.76rem,1.6vw,1.33rem)/1 system-ui,sans-serif; }
 .vws-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (hover: hover) and (pointer: fine) and (min-width: 601px) { .vws-key kbd { display: block; } .vws .vws-key { padding-inline: 16px 7px; } }
 @media (max-width: 900px) and (orientation: landscape) {
-  .vws .vws-mat { padding: 6px; } .vws-window { aspect-ratio: 3.2; }
+  .vws .vws-mat { padding: 6px; } .vws-window { aspect-ratio: 4.4; }
   .vws-head { padding-block: 3px; }
-  .vws-map { height: clamp(112px, 31svh, 178px); }
+  .vws-map { height: clamp(100px, 29svh, 178px); }
+  .vws-content { gap: 6px; padding-top: 5px; }
+  .vws .vws-bay { padding: 6px; gap: 4px; }
+  .vws .vws-bezel { padding-block: 3px 5px; }
+  .vws .vws-world p, .vws .vws-bay p { display: none; }
+  .vws .vws-bay h2 { font-size: .8rem; }
   .vws-coordinates, .vws-coordinates[data-left] { inset: 5px 5px auto auto !important; translate: none; }
   .vws-world img { max-width: 240px; }
   .vws-bay { padding: 8px; }
@@ -242,14 +250,23 @@ export const hubStyle = `
   .vws { --vws-gutter: clamp(6px, 2.4vw, 14px); }
   .vws .vws-mat { padding: 0; outline: 0; align-items: start; }
   .vws .vws-deck { padding-inline: clamp(6px, 2.4vw, 13px); }
-  .vws-content { gap: 8px; }
+  .vws-content { gap: 8px; padding-top: 8px; }
+  .vws-head { padding-block: 2px; }
+  .vws .vws-bay { gap: 5px; padding: 7px 9px; }
+  .vws .vws-bay p { margin-top: 2px; font-size: .7rem; }
+  .vws .vws-bay h2 { font-size: .89rem; }
+  .vws .vws-bay .screws { display: none; }
+  .vws .vws-window { aspect-ratio: 2.45; }
+  .vws .vws-finish .vws-window { aspect-ratio: auto; }
+  .vws .vws-key { padding: 2px 4px 4px; }
+  .vws .vws-bezel { padding-top: 4px; }
   .vws-hero { padding: clamp(7px, 2.2vw, 14px); border: 1px solid #0d0e10; border-radius: 8px; box-shadow: inset 0 1px var(--vx-craft-bevel), 0 1px #0009; }
-  .vws-map { height: clamp(128px, 37vw, 220px); }
+  .vws-map { height: clamp(92px, calc(30svh - 107px), 182px); }
   .vws-map::after { background: linear-gradient(160deg,#d7edff20, transparent 40%),
     repeating-linear-gradient(90deg,#638d9a24 0 1px,transparent 1px 32px), repeating-linear-gradient(#638d9a24 0 1px,transparent 1px 32px); }
   .vws-coordinates, .vws-coordinates[data-left] { inset: auto 5px 4px auto !important; max-width: calc(100% - 10px) !important; translate: none; }
-  .vws-hero-controls { position: static; grid-template-columns: minmax(0, 1fr); gap: 9px; pointer-events: auto; padding: 10px 0 0; text-align: center; }
-  .vws-world img { width: min(100%, 255px); margin: 0 auto 5px; }
+  .vws-hero-controls { position: static; grid-template-columns: minmax(0, 1fr); gap: 6px; pointer-events: auto; padding: 5px 0 0; text-align: center; }
+  .vws-world img { width: min(100%, 226px); margin: 0 auto 3px; }
   .vws[data-vx-enclosure="glazed-ceramic"] .vws-world img { padding: 4px 8px; border-radius: 4px; background: #242629; }
   .vws-world p { color: var(--vx-craft-ink); font-size: clamp(.76rem, 2.8vw, .95rem); }
   .vws-bays { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -260,7 +277,7 @@ export const hubStyle = `
   .vws-finish .vws-window { aspect-ratio: auto; }
   .vws-finish .vws-signal { display: contents; }
   .vws-signal > :not(.vws-samples) { display: none; }
-  .vws-samples { width: 100%; padding: 5px; }
+  .vws-samples { width: 100%; padding: 2px; }
   .vws-samples span + span { display: block; }
   .vws .vws-samples .socket { height: clamp(25px, 7vw, 40px); }
   .vws-bay p:first-of-type, .vws-key .vx-label:has(>span + span) > span:first-child { display: none; }
@@ -424,12 +441,13 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
   let map, anchor, paint, native, observed, gpu, device, drawRequest, unobserve, zoom = 1, cx, cz
   const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
   const pointers = new Map()
-  const span = () => zoom * Math.max(1550, 4000 * viewport.clientHeight / viewport.clientWidth)
+  const span = () => zoom * (viewport.classList?.contains('ui-minimap') ? 380 :
+    Math.max(1730, 6600 * viewport.clientHeight / viewport.clientWidth))
   function queueDraw() { if (!signal?.aborted) drawRequest ??= win.requestAnimationFrame(draw) }
   function recenter() {
     zoom = 1
-    cx = anchor.x - Math.min(900, span() * viewport.clientWidth / viewport.clientHeight * .22)
-    cz = anchor.z - span() * .12
+    cx = anchor.x - span() * viewport.clientWidth / viewport.clientHeight * (viewport.classList?.contains('ui-minimap') ? 0 : .24)
+    cz = anchor.z - span() * .24
     queueDraw()
   }
   function readPosition() {
@@ -470,9 +488,9 @@ export function mountHubMap(doc, win, { mapUrl, parseMap, MapGpu, projectMapPoin
     drawRequest = undefined
     const w = viewport.clientWidth, h = viewport.clientHeight
     if (!map || !w || !h) return
-    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
+    const cam = { cx, cz, yaw: 0, tilt: 0, span: span(), style: 0, studio: !viewport.classList?.contains('ui-minimap'), extrude: 0, targetOffsetY: 0, playerX: anchor.x, playerZ: anchor.z,
       routeAlong: 0, routeFadeLen: 0, time: 0, destActive: false, destX: 0, destZ: 0, night: 1 }
-    const dpr = Math.min(win.devicePixelRatio || 1, 2), pw = Math.round(w * dpr), ph = Math.round(h * dpr)
+    const dpr = Math.min(Math.max(1.5, win.devicePixelRatio || 1), 2), pw = Math.round(w * dpr), ph = Math.round(h * dpr)
     let vp = null
     if (native && gpu) {
       try { vp = gpu.render(canvas, pw, ph, cam) }
@@ -590,6 +608,7 @@ async function writeHub(studio, kitCss, build) {
     import { adopt, release, use, LOOKS, theme, cue, sound, bindHardwareRange } from '../engine/kit/src/index.js'
     import * as hardware from '../engine/kit/src/core/hardware-theme.js'
     import { renderer } from '../engine/kit/src/engine.js'
+    import { lightInstrument } from './ui-kit-gpu.ts'
     import { latLon, place } from '../engine/page/bay.ts'
     import { MapGpu, projectMapPoint } from '../engine/page/map-gpu.ts'
     import { parseMap } from '../engine/page/nav-data.ts'
@@ -610,9 +629,20 @@ async function writeHub(studio, kitCss, build) {
     const useOnce = given => (acceptedStage ??= use(given))
     export function mount(document, window, { signal, navigate }) {
       const map = mountMap(document, window, signal)
+      let light
+      signal.addEventListener('abort', () => light?.abort(), { once: true })
+      function onRenderer(native) {
+        map.setRenderer(native)
+        light?.abort()
+        if (!native) return
+        light = new AbortController()
+        for (const root of document.querySelectorAll('.vws-face, .vws-hero-controls .vws-cavity')) {
+          void lightInstrument(root, document.body, light.signal, native.stage.device)
+        }
+      }
       void (${mountHubControls})(document, window, {
         hardware: { ...hardware, bindHardwareRange }, kit: { adopt, release, use: useOnce, cue, sound }, renderer: reuseRenderer,
-        shortcut: ${studioShortcut}, onRenderer: map.setRenderer, signal, navigate,
+        shortcut: ${studioShortcut}, onRenderer, signal, navigate,
       })
     }
   ` }, outfile: join(hub, 'deck.js'), bundle: true, format: 'esm', minify: true })
@@ -627,7 +657,7 @@ async function writeWorkbench(studio, kitCss, build) {
   const css = readFileSync(join(kit, 'hardware-gpu.css'), 'utf8')
     + paintPickerCss('.ui-kit') + paintBayCss('.ui-kit') + readFileSync(join(here, 'ui-kit.css'), 'utf8')
   writeFileSync(join(dir, 'workbench.css'), css)
-  copyFileSync(join(repo, 'engine/sf/loaders/card-ladies.webp'), join(dir, 'sf.webp'))
+  copyFileSync(join(repo, 'deploy/ui-kit-street.webp'), join(dir, 'sf.webp'))
   await build({ stdin: { resolveDir: here, sourcefile: 'studio-workbench-entry.mjs', contents: `
     import { mountWorkbench } from './ui-kit-controls.mjs'
     import { openWorkbenchGpu } from './ui-kit-gpu.ts'
@@ -734,6 +764,30 @@ export function checkBuild(dir, commit) {
   return built
 }
 
+// Shared with the engine's dev server. Podium keeps its pinned kit inside its own
+// directory. All other instruments use the kit that shipped with their controls.
+export async function writeStudioUi(studio) {
+  mkdirSync(studio, { recursive: true })
+  copyRadioIcons(studio)
+  const kit = join(repo, 'engine/kit')
+  const css = readFileSync(join(kit, 'voxelmorphism.css'))
+  const kitCss = `voxelmorphism-${createHash('sha256').update(css).digest('hex').slice(0, 8)}.css`
+  cpSync(join(kit, 'fonts'), join(studio, 'kit/fonts'), { recursive: true })
+  writeFileSync(join(studio, 'kit', kitCss), css)
+  // Build the UI with the current hardware kit even when the latest Podium archive predates it.
+  const require = createRequire(import.meta.url)
+  const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'site')] }))
+  await build({ entryPoints: [join(here, 'finish-controls.mjs')], outfile: join(studio, 'hardware.js'), bundle: true, format: 'esm', minify: true })
+  const craft = readFileSync(join(repo, 'engine/kit/css/hardware-craft.css'), 'utf8')
+  const gpuCss = readFileSync(join(repo, 'engine/kit/css/hardware-gpu.css'), 'utf8')
+  writeFileSync(join(studio, 'hardware.css'), craft + gpuCss + studioStyle)
+  mkdirSync(join(studio, 'finish'))
+  writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
+  await writeHub(studio, kitCss, build)
+  await writeWorkbench(studio, kitCss, build)
+  writeFileSync(join(studio, 'navigation.js'), readFileSync(join(here, 'studio-navigation.mjs'), 'utf8') + '\nmountStudioNavigation(document, window)\n')
+}
+
 /** Install only the most recently published showroom. Old build bookmarks open it too. */
 export async function writeSite(out, builds, audioOptions) {
   const latest = builds.toSorted((a, b) => b.time - a.time)[0]
@@ -750,22 +804,8 @@ export async function writeSite(out, builds, audioOptions) {
     const text = readFileSync(file, 'utf8')
     if (text.includes(oldLinks)) writeFileSync(file, text.replaceAll(oldLinks, links))
   }
-  copyRadioIcons(studio)
-  cpSync(join(newest, 'kit'), join(studio, 'kit'), { recursive: true })
-  const kitCss = readdirSync(join(studio, 'kit')).find((f) => /^voxelmorphism-[0-9a-f]{8}\.css$/.test(f))
-  if (!kitCss) throw new Error('the newest build has no kit stylesheet')
+  await writeStudioUi(studio)
   const audio = await assembleAudio(join(out, AUDIO_PREFIX.slice(1)), audioOptions)
-  // Build the UI with the current hardware kit even when the latest Podium archive predates it.
-  const require = createRequire(import.meta.url)
-  const { build } = require(require.resolve('esbuild', { paths: [here, join(repo, 'engine'), join(repo, 'site')] }))
-  await build({ entryPoints: [join(here, 'finish-controls.mjs')], outfile: join(studio, 'hardware.js'), bundle: true, format: 'esm', minify: true })
-  const craft = readFileSync(join(repo, 'engine/kit/css/hardware-craft.css'), 'utf8')
-  writeFileSync(join(studio, 'hardware.css'), craft + studioStyle)
-  mkdirSync(join(studio, 'finish'))
-  writeFileSync(join(studio, 'finish/index.html'), finishHtml(`../kit/${kitCss}`))
-  await writeHub(studio, kitCss, build)
-  await writeWorkbench(studio, kitCss, build)
-  writeFileSync(join(studio, 'navigation.js'), readFileSync(join(here, 'studio-navigation.mjs'), 'utf8') + '\nmountStudioNavigation(document, window)\n')
   writeFileSync(join(out, '_headers'), studioHeaders() + audio.headers)
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.

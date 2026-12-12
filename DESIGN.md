@@ -130,6 +130,10 @@ second route. Read it before changing `engine/page/realm-ui.ts`, `play-hud.ts`, 
   build a surface that only looks right with the pass. A root is drawn only once it sets
   `data-vx-gpu-ready`, which says its own chrome steps aside under the strip rules. The DOM sits over the
   canvas, so a root that keeps an opaque plate of its own would hide everything the pass draws.
+  Compare the rendered pixels to the latest approved screen for that surface and viewport, including
+  any later written changes. The target is a 1:1 match. Check the light in motion as well as at rest.
+  A translucent edge must refract the actual picture behind it. Changing the HUD scale must never
+  separate a painted key from its label.
 
 - **One accent: Golden Gate Vermilion `#FF4F24`.** Primary keys (Resume, Spray), active LEDs and tabs,
   fader fills, the redline, wanted stars and mission headlines use `--vx-vermilion`. Mint-teal and ice-cyan

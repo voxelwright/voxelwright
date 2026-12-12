@@ -466,7 +466,14 @@ export function input(
   }
   const top = () => stack[stack.length - 1]
   /** From the top down, until one takes it or a solid one has been asked. */
-  const each = (ask: (mode: Mode) => boolean | void) => { for (let i = stack.length - 1; i >= 0; i--) { if (ask(stack[i]) === true || stack[i].solid) return } }
+  const each = (ask: (mode: Mode) => boolean | void) => {
+    // Escape can dismiss a modal synchronously. The mode that received
+    // the event still decides whether it may propagate to the world.
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const mode = stack[i]
+      if (!mode || ask(mode) === true || mode.solid) return
+    }
+  }
   const use = () => each((m) => m.use?.())
   /** The head turned by so much: a live mode may take it for itself (`move`), else the view turns. */
   const turned = (dx: number, dy: number) => {
@@ -496,7 +503,7 @@ export function input(
   /** A right click: whether a mode took it. */
   const secondary = () => { let took = false; each((m) => { if (m.rightClick?.() === true) took = true; return took }); return took }
   /** Every live mode that was in the middle of something calls it off, and a press that is down ends. */
-  const cancel = () => { release(); for (let i = stack.length - 1; i >= 0; i--) { stack[i].cancel?.(); if (stack[i].solid) return } }
+  const cancel = () => { release(); each(mode => { mode.cancel?.() }) }
   const live = (name: string) => {
     for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].name === name) return true; if (stack[i].solid) return false }
     return false

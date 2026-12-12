@@ -4,7 +4,7 @@
 // Immediately freeze-captures the WebGPU canvas (canvas only — never HTML DOM/API keys), crosshair pick,
 // and the last 30 s black-box trace before the user even finishes typing.
 // Inherits all 7 Finish & Fittings hardware craft builds (`vw.hwBuild`, #1351) via `data-vx-surface="hardware"`.
-import { applyHardwareBuild, HARDWARE_BUILD_KEY } from '../kit/src/core/hardware-theme.js'
+import { applyHardwareBuild, HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY } from '../kit/src/core/hardware-theme.js'
 import { actions } from './actions.ts'
 import type { Hud } from './hud.ts'
 import type { Input } from './input.ts'
@@ -898,6 +898,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const panel = o.hud.panel('feedback')
   panel.hidden = true
   panel.setAttribute('data-vx-surface', 'hardware')
+  panel.setAttribute('data-vx-gpu-ready', '')
   if (typeof document !== 'undefined' && !document.querySelector('link[href$="voxelmorphism.css"]')) {
     const sheet = document.createElement('link')
     sheet.rel = 'stylesheet'
@@ -922,12 +923,14 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   const POINT_AT = () => `${touch?.matches ? 'Tap' : 'Click'} image to point at a spot`
 
   const card = el('div', 'fb-card vx-craft-deck')
+  card.setAttribute('data-vx-hw', 'panel')
   card.tabIndex = -1
   card.setAttribute('role', 'dialog')
   card.setAttribute('aria-modal', 'true')
   card.setAttribute('aria-label', 'Report what looks off')
 
   const plate = el('div', 'fb-plate vx-craft-plate')
+  plate.setAttribute('data-vx-hw', 'none')
 
   const head = el('div', 'fb-head')
   const titleEl = el('h2', '', 'Report what looks off')
@@ -1510,7 +1513,7 @@ export function feedbackUi(o: { hud: Hud; input: Input; recorder: Recorder }): F
   addEventListener('storage', (e) => {
     if (!e.key || e.key === HARDWARE_BUILD_KEY) syncHardwareBuild()
   })
-  addEventListener('vx-hw-build', syncHardwareBuild)
+  addEventListener(HARDWARE_BUILD_EVENT, syncHardwareBuild)
 
   // One-line `/bug <message>` or `/feedback <message>` right in the existing ask bar!
   const BUG_CMD = /^\/(?:bug|feedback|report)\b(.*)$/i

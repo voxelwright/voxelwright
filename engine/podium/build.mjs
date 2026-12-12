@@ -103,6 +103,7 @@ async function main() {
   if (!page.includes(script)) fail('page/index.html no longer loads /page/main.ts as its one script: change the build')
   const record = { commit, branch, subject, date, ...cars[0], cars }
   cpSync(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'), { recursive: true })
+  cpSync(join(root, 'page/wheels'), join(out, 'assets/wheels'), { recursive: true })
   cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
   const loader = readFileSync(join(root, 'podium/loading.html'), 'utf8')
   const html = page

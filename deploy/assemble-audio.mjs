@@ -60,7 +60,18 @@ export async function assembleAudio(out, { includeWaveforms = true } = {}) {
 
   const appBuilt = await esbuild.build({
     absWorkingDir: engineDir,
-    entryPoints: [join(workbenchPublic, 'app.js')],
+    stdin: { resolveDir: here, sourcefile: 'audio-instrument.mjs', contents: `
+      import '../engine/sound/workbench/public/app.js'
+      import { lightInstrument } from './ui-kit-gpu.ts'
+      const plate = document.querySelector('.console-plate')
+      let lite = false
+      try { lite = localStorage.getItem('vw.studioLite') === '1' } catch {}
+      if (plate && !lite && navigator.gpu) {
+        const session = new AbortController()
+        addEventListener('pagehide', e => { if (!e.persisted) session.abort() }, { once: true })
+        void lightInstrument(plate, document.documentElement, session.signal)
+      }
+    ` },
     bundle: true,
     format: 'esm',
     minify: true,
@@ -114,7 +125,7 @@ export async function assembleAudio(out, { includeWaveforms = true } = {}) {
   const headers = [
     `${AUDIO_PREFIX}/*`,
     '  ! Content-Security-Policy',
-    `  Content-Security-Policy: ${audioCsp(hashes)}`,
+    `  Content-Security-Policy: ${audioCsp(hashes, true)}`,
     `${AUDIO_PREFIX}/assets/*.js`,
     '  Cache-Control: public, max-age=31536000, immutable',
     `${AUDIO_PREFIX}/assets/*.css`,

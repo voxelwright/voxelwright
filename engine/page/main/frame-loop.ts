@@ -1211,12 +1211,6 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           shown.low,
           glowRcasSharp,
         )
-        // The hardware UI reads this frame's HDR picture and draws over the tone-mapped one, after the DOM is measured.
-        const hwUi = getHwUi?.()
-        if (hwUi && !off.has('hwui')) {
-          hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
-          hwUi.encode(encoder, blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
-        }
       }
       if (timed && clock) {
         encoder.resolveQuerySet(clock.set, 0, 18, clock.resolved, 0)
@@ -1226,6 +1220,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       const subBegan = performance.now()
       device.queue.submit([encoder.finish()])
       frameCost?.submitted()
+      // Submit the scene first. A failed UI pass must never invalidate the player's picture.
+      const hwUi = getHwUi?.()
+      if (hwUi && !off.has('glow') && !off.has('hwui')) {
+        hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
+        hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
+      }
       if (clock) {
         // Piggyback on the existing timestamp-readback `mapAsync` fence with zero extra `onSubmittedWorkDone` IPC overhead.
         gpuInFlight = clock.busy ? Math.min(4, gpuInFlight + 1) : 1

@@ -365,7 +365,7 @@ html[data-hud][data-vx-solid="1"].choosing :is(#minimap, #where, .police-hud .ph
 /* A thing's cue in the world ("E Take the van", hud.ts) is not drawn over the open Settings drawer or radial wheel. */
 html[data-hud]:is(.drawer, .choosing) #over > #cues { visibility: hidden; }
 /* The street's name steps aside while the line to say something on is open (on a phone on its side they share the top). */
-html[data-hud]:has(#realm .egg-line:not([hidden])) #where { visibility: hidden; }
+html[data-hud]:has(#realm .egg-line:not([hidden])) :is(#where, #realm .held) { visibility: hidden; }
 
 /* ── Shared crisp typography & surface polish for slim voxel buttons ── */
 html[data-hud] #realm .fold,
@@ -852,6 +852,11 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud] .act .toolkey { --w: 48px; --h: 48px; --x: 24px; --y: 24px; padding: 0; }
   #realm[data-hud] .act .up { --w: 48px; --h: 48px; --x: 24px; --y: 104px; }
   #realm[data-hud] .act .aim { --w: 48px; --h: 48px; --x: 82px; --y: 140px; }
+  html.freefall #aim { visibility: hidden; }
+  /* Leave the skydiver's outstretched arms clear in portrait. */
+  @media (orientation: portrait) {
+    html.freefall #realm[data-hud] .act :is(.shoot, .use, .reload, .aim) { visibility: hidden; pointer-events: none; }
+  }
   #realm[data-hud] .act .reload { --w: 48px; --h: 48px; --x: 150px; --y: 40px; }
   /* Get in (#1277, hud-enter.ts): the steering wheel, there only beside a vehicle that is looked at. */
   #realm[data-hud] .act .drive { --w: 56px; --h: 56px; --x: 152px; --y: 108px; flex-direction: column; gap: 2px; }
@@ -904,7 +909,8 @@ html[data-hud] [data-panel="wand"] { bottom: auto; top: max(68px, calc(env(safe-
   #realm[data-hud="wheel"].rest .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive) { opacity: 0.93; }
   html[data-hud="wheel"].away #realm .fold { opacity: 0.86 !important; pointer-events: auto !important; }
   html[data-hud="wheel"].away #ask:not(.open),
-  html[data-hud="wheel"].away [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud="wheel"].away:not(.riding) [data-panel="summon"] .vx-button { opacity: 0.72 !important; pointer-events: auto !important; }
+  html[data-hud].riding [data-panel="summon"] .vx-button { pointer-events: none !important; }
 
   /* The Settings gear alone in the top right, matching the minimap top-left. (Back to the view is in its panel, #75.) */
   html[data-hud] #realm .fold {
@@ -1263,6 +1269,7 @@ html .hud-lens { display: none; }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { position: fixed; top: calc(var(--m-top) + 104px); right: var(--m-right); }
   html[data-hud].driving [data-panel="living"] .drive-util [data-act="repair"] { --lens-accent: rgb(255 79 36 / 0.32); color: #ffb4a2; }
   @media (orientation: landscape) {
+    html[data-hud]:not(.driving):not(.in-interior) #notices { max-width: min(35vw, 284px); }
     /* (A notice and a phone message at the wheel start just right of the tachometer, under the rail: centred, they met
        the dial docked beside the minimap. test/hud-popups.mjs.) */
     html[data-hud].driving:not(.in-interior) #notices { left: calc(var(--m-left) + 232px); transform: none; align-items: flex-start; }
@@ -1713,6 +1720,9 @@ export function playHud(o: {
   held.title = `${initialWheelKey} (hold) · Choose tool   ${initialWheelKey} (tap) · Swap back   ${initialRewindKey} · Rewind time`
   held.setAttribute('aria-haspopup', 'dialog')
   held.dataset.playKey = ''
+  held.setAttribute('data-vx-surface', 'hardware')
+  held.setAttribute('data-vx-gpu-ready', '')
+  held.setAttribute('data-vx-depth', '1')
   for (const bolt of held.querySelectorAll('.vx-bolt')) bolt.setAttribute('aria-hidden', 'true')
   const wpMag = held.querySelector<HTMLElement>('.wp-mag')!, wpRes = held.querySelector<HTMLElement>('.wp-res')!
   // (Kept text nodes: written every shot, a replaced node would restyle other panels, #974.)
@@ -2057,9 +2067,18 @@ export function playHud(o: {
         lens.className = 'hud-lens'
         lens.setAttribute('aria-hidden', 'true')
       }
+      if (!lens.hasAttribute('data-vx-gpu-ready')) {
+        lens.setAttribute('data-vx-surface', 'hardware')
+        lens.setAttribute('data-vx-hw', 'touch-glass')
+        lens.setAttribute('data-vx-chamfer', '10')
+        lens.setAttribute('data-vx-gpu-ready', '')
+        if (el.classList.contains('shoot')) lens.setAttribute('data-vx-color', '#ff4726')
+      }
       if (el.firstElementChild !== lens) el.prepend(lens)
     }
   }
+  // Landing has a settings key before the first on-foot frame.
+  if (coarse.matches) lensUp()
   let lensAt = -1e9
   // A key under a thumb is marked `.hud-down` while the thumb stays, so its lens sinks and blooms: the keys' own handlers
   // take the pointer (preventDefault on pointerdown), so :active never comes by touch, and the kit, which drew the press
@@ -3195,6 +3214,7 @@ export function playHud(o: {
     html.classList.toggle('unarmed', !isReticleArmed())
     // Under the canopy the middle of the picture is the cloth: the aim's dot is put away until the feet are down.
     html.classList.toggle('hung', o.me.canopy)
+    html.classList.toggle('freefall', off)
     const frozen = getGlobalEngine()?.rewind?.state === 'frozen'
     if (timeStopPill.hidden === frozen) timeStopPill.hidden = !frozen
     const stopText = pad ? `TIME STOPPED · ${actions.glyph('rewind', 'pad')} to resume` : touch ? 'TIME STOPPED · Tap to resume' : `TIME STOPPED · ${actions.glyph('rewind', 'keyboard')} to resume`

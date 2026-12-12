@@ -434,7 +434,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
   // Create `frameLoop` first so `sceneRenderer` receives the live GPU timestamp `clock` for its pre-allocated
   // pass timestamp descriptors; call `frameLoop.start()` only after `overlayRenderer` and `sceneRenderer` exist.
   let overlayRenderer!: ReturnType<typeof createOverlayRenderer>
-  // The hardware UI pass (#1360), behind its switch (`?hwui=1` or `vw.hwui`) until it is proven on players' GPUs.
+  // The hardware UI pass (#1360), with the same Lite preference as Studio.
   let hwUi: HwUiMount | null = null
   let hwUiStore: Storage | null = null
   try { hwUiStore = localStorage } catch { hwUiStore = null }

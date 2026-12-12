@@ -58,7 +58,7 @@ export interface EnclosureSpec {
 
 /** Enclosures, keyed as `HARDWARE_OPTIONS.enclosure`. Hex values are hardware-craft.css tokens. */
 export const ENCLOSURES: Readonly<Record<string, EnclosureSpec>> = Object.freeze({
-  'graphite-walnut': { plate: '#17171a', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.42 },
+  'graphite-walnut': { plate: '#313338', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.42 },
   'smoke-poly': { plate: '#495865', deep: '#141d29', trace: '#aeccdf', cheek: '#141d29', translucency: 1, ior: 1.52, roughness: 0.06 },
   'walnut-bronze': { plate: '#30271f', cheek: '#71482e', translucency: 0, ior: 1.5, roughness: 0.4 },
   'forged-carbon': { plate: '#1e2023', cheek: '#bac1c5', translucency: 0, ior: 1.5, roughness: 0.3 },

@@ -8,6 +8,7 @@ import { hexToLinearRgb, linearRgbToHex, type AssetWorkbench, type StudioLightPr
 import { STUDIO_LIGHT_PRESETS } from './workbench-lights.ts'
 import { WORKBENCH_KNOB_SPECS } from './workbench-knobs.ts'
 import type { UpscaleMode, UpscalePreset } from './taa.ts'
+import { podiumInsets } from './podium-frame.ts'
 import type { PodiumCamera } from './podium-camera.ts'
 import type { PodiumGraphics, PodiumRecord } from './podium.ts'
 import { brandForBake, setBrandMark } from './brands.ts'
@@ -96,9 +97,13 @@ body:has(#podium-panel) > canvas:first-of-type { view-transition-name: podium-st
 }
 /* #1360: while the WebGPU hardware pass draws (data-vx-hwui on <html>, engine/page/hw-ui/mount.ts), a desktop canvas
    keeps the whole viewport under the rail, so the pass draws #podium-panel over the picture it refracts, like the
-   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. A phone keeps its shelf. */
+   header and the camera rail, instead of leaving it to the CSS beside a narrower canvas. The phone shelf samples the same full-height stage. */
 @media (min-width: 641px) {
   html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { width: 100vw; }
+}
+
+@media (max-width: 640px) {
+  html[data-vx-hwui="1"] body:has(#podium-panel:not([hidden])) > canvas:first-of-type { height: 100dvh; }
 }
 
 /* ── Top-left non-overlapping header strip (#podium-header) ──
@@ -1411,6 +1416,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
 
   // ── Stage sizing (uses layout offsetWidth/offsetHeight so CSS entrance transforms never skew the rail/shelf) ──
   const fitStage = () => {
+    podiumInsets.right = podiumInsets.bottom = 0
     if (root.hidden) {
       document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
       document.documentElement.style.setProperty('--podium-rail', '0px')
@@ -1422,6 +1428,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
     const cs = getComputedStyle(root)
     const rightInset = Number.parseFloat(cs.right) || 12
     const bottomInset = Number.parseFloat(cs.bottom) || 8
+    if (matchMedia('(max-width: 640px)').matches) podiumInsets.bottom = h + bottomInset + 6
+    else podiumInsets.right = w + rightInset + 8
     document.documentElement.style.setProperty('--podium-cams-h', `${Math.ceil(camRail.offsetHeight || 46)}px`)
     document.documentElement.style.setProperty('--podium-rail', `${Math.ceil(w + rightInset + 8)}px`)
     document.documentElement.style.setProperty('--podium-shelf', `${Math.ceil(h + bottomInset + 6)}px`)

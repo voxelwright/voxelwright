@@ -51,6 +51,8 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-hw-key', 'keycap'],
   ['.paint-key', 'keycap'],
   ['.vx-key-socket', 'cavity'],
+  ['.vx-key-bank', 'cavity'],
+  ['.vx-hw-key > .led', 'groove-led'],
   ['.vx-craft-led', 'led'],
   ['.vx-groove', 'groove-led'],
   ['.vx-led-pip', 'pinhole-led'],
@@ -68,7 +70,7 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
 ] as const)
 
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
-const STATE_HOLDER = '.vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
+const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
  * Scrollers and wells whose box cuts what they hold. The shared paint selector scrolls its swatch grid
  * (`.paint-chips`, marked `data-paint-grid`) and its family keys (`.paint-families`) sideways inside the podium's
@@ -147,14 +149,13 @@ export function hwGpuDecision(env: HwGpuEnv): { gpu: boolean; reason: string } {
 }
 
 /**
- * The switch while the pass is unproven on players' GPUs: `?hwui=1` turns it on, `?hwui=0` off, otherwise the
- * stored `vw.hwui` ('1' on). Off by default.
+ * Explicit preview overrides the player's Lite preference and older per-device switch.
  */
 export function hwUiSwitch(search: string, storage?: Pick<Storage, 'getItem'> | null): boolean {
   const asked = new URLSearchParams(search).get('hwui')
   if (asked === '1') return true
   if (asked === '0') return false
-  try { return storage?.getItem('vw.hwui') === '1' } catch { return false }
+  try { return storage?.getItem('vw.studioLite') !== '1' && storage?.getItem('vw.hwui') !== '0' } catch { return false }
 }
 
 /** `#rrggbb` or `rgb(r, g, b)` to linear light; null when it is neither. */
@@ -209,6 +210,7 @@ interface Part {
   /** Every ancestor up to the root that cuts the part, the nearest first. */
   clips: Element[]
   radius: number
+  ring: boolean
   chamfer: number
   depth: number | undefined
   color: [number, number, number] | null
@@ -259,6 +261,7 @@ function valueOf(part: Part): number {
 
 function ledOf(part: Part): number {
   const own = part.el.getAttribute('data-vx-led')
+  if (own === null && part.kind === 'cavity') return 0
   if (own === 'on') return 1
   if (own === 'off') return 0
   if (own !== null) return Math.min(1, Math.max(0, num(own)))
@@ -266,17 +269,16 @@ function ledOf(part: Part): number {
 }
 
 function pressOf(part: Part): number {
-  if (part.kind === 'touchGlass') return part.el.matches(':active') || part.el.getAttribute('data-vx-press') === '1' ? 1 : 0
+  if (part.kind === 'touchGlass') return part.el.matches(':active') || part.el.parentElement?.matches('.hud-down, :active') || part.el.getAttribute('data-vx-press') === '1' ? 1 : 0
   if (part.kind !== 'keycap') return 0
   const el = part.el
   if (el.matches(':active')) return 1
-  // A latched key (pressed, selected) rests part of the way down.
-  return isOn(el) ? 0.35 : 0
+  return 0
 }
 
 export interface HwAdapter {
   /** Measures every part and returns this frame's list (reused between calls). */
-  sync(): HwPrimitive[]
+  sync(overlayRoot?: Element | null): HwPrimitive[]
   /** The build of the first drawn root. */
   build(): HwBuild
   /** Marks (or unmarks) the drawn roots with `data-vx-gpu="1"`; off on every root otherwise. */
@@ -290,9 +292,11 @@ export interface HwAdapterOptions {
   /** The canvas the pass draws into; rects are mapped through its box and its drawing-buffer size. */
   canvas: HTMLCanvasElement
   doc?: Document
+  /** An isolated Studio instrument owns only its own fittings, even when hosted inside the game. */
+  instrument?: HTMLElement
 }
 
-export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdapterOptions): HwAdapter {
+export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrument }: HwAdapterOptions): HwAdapter {
   let parts: Part[] = []
   let roots: Element[] = []
   let dirty = true
@@ -319,7 +323,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
     }
     stale = true
   })
-  observer?.observe(doc.body ?? doc.documentElement, {
+  observer?.observe(instrument ?? doc.body ?? doc.documentElement, {
     subtree: true, childList: true, attributes: true,
     attributeFilter: ['data-vx-hw', 'data-vx-surface', 'class', 'hidden', 'data-vx-color', 'data-vx-kind', 'data-vx-chamfer', 'data-vx-depth', 'data-vx-paint-finish'],
   })
@@ -336,14 +340,15 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
     collectedAt = performance.now()
     const seen = new Set<Element>()
     parts = []
-    roots = [...doc.querySelectorAll('[data-vx-surface="hardware"]')].filter(r => r.hasAttribute(GPU_READY_ATTR) && !inSoftware(r))
+    roots = instrument ? [instrument] : [...doc.querySelectorAll('[data-vx-surface="hardware"]')].filter(r => r.hasAttribute(GPU_READY_ATTR) && !inSoftware(r))
     for (const root of roots) {
       const candidates = [root, ...root.querySelectorAll(PART_SELECTOR)]
       for (const el of candidates) {
         if (seen.has(el) || inSoftware(el)) continue
+        if (instrument && el.closest('[data-vx-instrument]') !== instrument) continue
         if (!el.matches(PART_SELECTOR)) continue
         // A part belongs to its nearest hardware root.
-        if (el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
+        if (!instrument && el.closest('[data-vx-surface="hardware"]') !== root && el !== root) continue
         const r = el.getBoundingClientRect()
         const kind = roleOf(el, r.height > 0 ? r.width / r.height : 1)
         if (!kind) continue
@@ -357,8 +362,9 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
           clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
           clips,
           radius: num(style?.borderTopLeftRadius),
+          ring: el.hasAttribute('data-vx-ring'),
           // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
-          chamfer: num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue('--_c')),
+          chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue('--_c')),
           depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
           color: colorOf(el, kind, style),
           finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
@@ -374,19 +380,28 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
     [(r.left - box.left) * sx, (r.top - box.top) * sy, r.width * sx, r.height * sy] as const
 
   return {
-    sync() {
+    sync(overlayRoot) {
       if (dirty || (stale && performance.now() - collectedAt > STALE_MS)) collect()
       out.length = 0
       const box = canvas.getBoundingClientRect()
       if (!(box.width > 0 && box.height > 0)) return out
       const sx = canvas.width / box.width, sy = canvas.height / box.height
-      lastScale = (sx + sy) * 0.5
+      // Rects already include CSS zoom. Corner radii, bevel depths and LED
+      // falloff are in local CSS pixels and have to follow that same zoom.
+      lastScale = (sx + sy) * 0.5 * (overlayRoot?.currentCSSZoom || 1)
       // A root is drawn only when the canvas holds all of its box: a rail beside the canvas (the podium's, on a
       // desktop) or one cut by its edge keeps its CSS whole rather than half of each.
       drawnRoots.clear(); partialRoots.clear()
       for (const root of roots) {
+        // A raised modal is above the HUD legends. Leave the obscured HUD
+        // to CSS so its empty plates cannot float over the modal's backdrop.
+        if ((overlayRoot && !overlayRoot.contains(root)) ||
+            (root.checkVisibility && !root.checkVisibility({ visibilityProperty: true, opacityProperty: true }))) {
+          partialRoots.add(root)
+          continue
+        }
         const r = root.getBoundingClientRect()
-        if (r.width > 0 && r.height > 0 && (r.left < box.left - 0.5 || r.top < box.top - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5)) partialRoots.add(root)
+        if (!instrument && r.width > 0 && r.height > 0 && (r.left < box.left - 0.5 || r.top < box.top - 0.5 || r.right > box.right + 0.5 || r.bottom > box.bottom + 0.5)) partialRoots.add(root)
       }
       let i = 0
       for (const part of parts) {
@@ -414,7 +429,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         i++
         p.kind = part.kind; p.x = x; p.y = y; p.w = w; p.h = h
         p.radius = part.radius * lastScale
-        p.chamfer = part.chamfer * lastScale
+        // A regular octagon's apothem is half the responsive box.
+        p.chamfer = part.chamfer < 0 ? Math.min(w, h) * (1 - Math.SQRT1_2) : part.chamfer * lastScale
         p.depth = part.depth
         p.press = pressOf(part)
         p.value = valueOf(part)
@@ -423,13 +439,14 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument }: HwAdap
         p.finish = part.finish
         const on = isOn(part.stateEl ?? part.el)
         p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
+          | (part.ring ? HW_FLAG.ring : 0)
           | (part.el.matches(':focus-visible') ? HW_FLAG.focus : 0)
         p.clip = clip
         out.push(p)
       }
       return out
     },
-    build: () => buildOf(parts[0]?.root ?? roots[0] ?? null),
+    build: () => buildOf(drawnRoots.values().next().value ?? roots[0] ?? null),
     setActive(on) {
       const want = on ? drawnRoots : EMPTY
       let same = want.size === markedRoots.size

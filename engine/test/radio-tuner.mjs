@@ -423,7 +423,7 @@ try {
     return presets.map(([id, rawPreset]) => {
       const choices = rawPreset?.build ?? rawPreset?.choices ?? rawPreset
       window.__T.saveHardwareBuild(choices)
-      window.dispatchEvent(new Event('vx:hw-build'))
+      window.dispatchEvent(new Event('vw:hw-build'))
       const cs = getComputedStyle(deck)
       const tileName = deck.querySelector('.rt-tile-name')
       const tileFreq = deck.querySelector('.rt-tile-freq')
@@ -573,7 +573,7 @@ try {
 <html>
 <head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>
   html,body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#121a26; }
-  [data-panel="minimap"] { position:fixed; left:14px; top:14px; width:${vp.width > vp.height ? 110 : 104}px; height:${vp.width > vp.height ? 66 : 64}px; background:#222; }
+  #minimap { position:fixed; left:14px; top:14px; width:${vp.width > vp.height ? 110 : 104}px; height:${vp.width > vp.height ? 66 : 64}px; background:#222; }
   ${vp.width > vp.height
     ? '[data-panel="drive-hud"] { position:fixed; left:132px; top:14px; width:112px; height:62px; background:#222; }'
     : '[data-panel="drive-hud"] { position:fixed; right:14px; top:14px; width:102px; height:64px; background:#222; } #where { position:fixed; left:14px; top:84px; width:96px; height:18px; }'}
@@ -587,7 +587,7 @@ try {
 </style></head>
 <body>
   <div id="over">
-    <div data-panel="minimap"></div>
+    <div id="minimap"></div>
     ${vp.width <= vp.height ? '<div id="where">Lower Nob Hill</div>' : ''}
     <div data-panel="drive-hud"></div>
     <div id="realm"><div class="fold" aria-label="Gear"></div></div>
@@ -660,7 +660,7 @@ try {
       const deck = document.querySelector('[data-panel="radio-tuner"]')
       const rect = deck.getBoundingClientRect()
       const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-      const obstacles = Array.from(document.querySelectorAll('[data-panel="minimap"], [data-panel="drive-hud"], #where, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
+      const obstacles = Array.from(document.querySelectorAll('#minimap, [data-panel="drive-hud"], #where, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], #realm .fold, .dt-cluster, .car-focus'))
         .map((el) => ({ cls: el.getAttribute('data-act') || el.className || el.id || el.getAttribute('data-panel'), r: el.getBoundingClientRect() }))
       const hits = obstacles.filter((o) => overlaps(rect, o.r)).map((o) => o.cls)
       const ytText = deck.querySelector('[data-rt-yt-lbl]')?.textContent?.trim()

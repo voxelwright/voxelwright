@@ -77,7 +77,8 @@ const HARNESS = `<!doctype html>
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
   import { playHud } from '/page/play-hud.ts'
-  import { offerEnter } from '/page/hud-enter.ts'
+  import { offerEnter, offerInteraction } from '/page/hud-enter.ts'
+  window.__offer = offerInteraction
   import { driveTouch } from '/page/drive-touch.ts'
   import { driveReadout } from '/page/living.ts'
   import { createPoliceHud } from '/page/police-ui.ts'
@@ -309,6 +310,21 @@ try {
     const lean = await look(page, `${ARC}, ${TOP}, ${PODS}`)
     await shot('on-foot-holstered')
     layout(lean, 'on foot, holstered')
+    const contextKey = await page.evaluate(async () => {
+      let taps = 0
+      const remove = window.__offer('Enter shop', () => taps++)
+      await window.__tick()
+      const key = document.querySelector('.vw-enter-key')
+      const first = key.dataset.icon
+      key.click()
+      window.__beside(true)
+      const wheel = key.dataset.icon
+      window.__beside(false)
+      const hand = key.dataset.icon
+      remove()
+      return [first, taps, wheel, hand, key.hidden, key.querySelectorAll('.hud-lens').length]
+    })
+    check(contextKey.join() === 'hand,1,wheel,hand,true,1', 'one lens follows the nearby interaction, yields to a car and clears on departure')
     const leanNames = lean.map((k) => k.name)
     check(!leanNames.some((n) => ['.aim', '.reload', '.held', '.drive'].includes(n)), `holstered and away from cars: no Aim, Reload, weapon strip or get-in lens (${leanNames.join(' ')})`)
 

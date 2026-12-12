@@ -71,6 +71,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   function showBuild() {
     for (const root of buildRoots) hardware.applyHardwareBuild(root, build)
     for (const select of selectors) select.value = preset
+    for (const button of all('[data-quick-build]')) setBoolean(button, 'aria-pressed', button.dataset.quickBuild === preset)
     for (const token of all('[data-token]')) token.textContent = String(build[token.dataset.token])
     light.value = String(Math.round(build.lightingBrightness * 100))
     light.setAttribute('aria-valuetext', light.value + '%')
@@ -78,15 +79,17 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     activeGpu?.setTheme(build)
     schedule()
   }
-  for (const select of selectors) listen(select, 'change', () => {
-    const choice = hardware.HARDWARE_PRESETS[select.value]
+  for (const select of selectors) listen(select, 'change', () => previewBuild(select.value))
+  for (const button of all('[data-quick-build]')) listen(button, 'click', () => previewBuild(button.dataset.quickBuild))
+  function previewBuild(id) {
+    const choice = hardware.HARDWARE_PRESETS[id]
     if (!choice) return
-    preset = select.value
+    preset = id
     previewing = true
     build = hardware.resolveHardwareBuild(choice.build)
     showBuild()
     cue()
-  })
+  }
   listen(light, 'input', () => {
     previewing = true
     build = hardware.resolveHardwareBuild({ ...build, lightingBrightness: light.valueAsNumber / 100 })
@@ -105,14 +108,25 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     for (const panel of panels) panel.hidden = panel.dataset.panel !== next
     filter()
   }
+  // Keep the live instruments and their bindings when the compact view
+  // combines the dial and strips. Search can still show either separately.
+  const dial = find('[data-card="tachometer"] .ui-specimen')
+  const strips = find('[data-card="telemetry"] .ui-specimen')
+  const telemetry = find('.ui-telemetry')
   function filter() {
     const query = search.value
+    if (telemetry && telemetry.parentElement !== strips) strips.append(telemetry)
     let visible = 0
     for (const card of cards) {
       const section = card.dataset.category
       const inCategory = category === section || (category === 'all' && (section !== 'overlays' || query.trim()))
       card.hidden = !inCategory || !matchesComponent(card.textContent + ' ' + card.dataset.keywords, query)
       if (!card.hidden) visible++
+    }
+    if (body.dataset.preview === 'mobile' && dial && strips && telemetry &&
+        !dial.closest('article').hidden && !strips.closest('article').hidden) {
+      dial.append(telemetry)
+      strips.closest('article').hidden = true
     }
     find('[data-empty]').hidden = view !== 'components' || visible !== 0
     schedule()
@@ -127,7 +141,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
       lamp.setAttribute('data-vx-led', on ? 'on' : 'off')
     }
     setBoolean(find('[data-mobile-mode]'), 'aria-checked', mobile)
-    schedule()
+    filter()
   }
   for (const button of categories) listen(button, 'click', () => {
     category = button.dataset.categoryFilter
@@ -365,7 +379,7 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
     if (speed.textContent !== String(kmh)) speed.textContent = String(kmh)
     if (gear.textContent !== String(gearAt)) gear.textContent = String(gearAt)
     activeGpu?.draw()
-    if (now < refreshUntil || demoStart !== null || held) frame = win.requestAnimationFrame(draw)
+    if (now < refreshUntil || demoStart !== null || held || (activeGpu && build.lightingMode === 'spectrum' && !motion.matches)) frame = win.requestAnimationFrame(draw)
     else last = 0
   }
 

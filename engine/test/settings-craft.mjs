@@ -12,7 +12,7 @@
 //   - on a phone: a 3×2 tab bank, a 3×2 footer bank, a recessed aperture between them whose milled scrollbar follows the
 //     scroll both ways, and side cheeks inside the safe area;
 //   - #1331's rail still lights exactly one tab, the focused one, however the focus moves;
-//   - by arithmetic on the sheets' own sizes: in the first view's 228px and 312px docks the header's rows fit, the faders
+//   - by arithmetic on the sheets' own sizes: in the first view's phone and desktop docks the header's rows fit, the faders
 //     keep 100px, no hour labels touch and "SF now" fits; on a phone "Hold to reset world" fits its footer key.
 //
 //   node test/settings-craft.mjs
@@ -192,7 +192,7 @@ check('see-through builds show traces, copper bus lines, brass standoffs and key
 
 check('every tab key has a groove; it is dark at rest and lit only by aria-selected', () => {
   const m = SETTINGS_TABS.map((t, i) => tabKeyMarkup(t, i === 0)).join('')
-  assert.equal((m.match(/<i class="esc-groove" aria-hidden="true"><\/i>/g) ?? []).length, 6)
+  assert.equal((m.match(/<i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"><\/i>/g) ?? []).length, 6)
   assert.match(one(/^#realm-sky \.esc-groove$/), /background:\s*var\(--esc-groove-dark\)/)
   assert.match(one(/^#realm-sky\[data-vx-surface="hardware"\] \{?$|^#realm-sky\[data-vx-surface="hardware"\]$/), /--esc-groove-dark:\s*linear-gradient\(#0[0-9a-f]{5}, #1[0-9a-f]{5}\)/)
   const lit = one(/^#realm-sky \.esc-tab\[aria-selected="true"\] \.esc-groove$/)
@@ -219,10 +219,10 @@ check('only a chosen key lights: no hover, focus or press rule uses the lit colo
   for (const r of states) assert.doesNotMatch(r.body, /--esc-lit|--vx-craft-light|vermilion/i, `${r.sel} lights a key`)
 })
 
-check('a chosen tab or option also presses down and inks up, so builds with their lights off still show it', () => {
+check('a chosen tab or option rebounds and inks up, so builds with their lights off still show it', () => {
   for (const sel of [/^#realm-sky\[data-vx-surface="hardware"\] \.esc-tab\[aria-selected="true"\]$/, /^#realm-sky\[data-vx-surface="hardware"\] \.vx-toggle-group > label:has\(input:checked\)$/]) {
     const body = one(sel)
-    assert.match(body, /transform:\s*translateY\(2px\)/)
+    assert.doesNotMatch(body, /transform:\s*translateY/)
     assert.match(body, /color:\s*var\(--esc-cap-ink\)/)
   }
 })
@@ -391,7 +391,7 @@ check('phone aperture: recessed window with machined lips over the scroll, nativ
   assert.match(phone, /\[data-scrollable="false"\] \.esc-scroll-thumb\s*\{\s*display:\s*none/)
   assert.match(one(/^#realm-sky \.esc-scrollbar$/), /display:\s*none/, 'desktop keeps its own scrollbar')
   const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
-  assert.match(rui, /<div class="vx-craft-aperture esc-aperture">\s*<div class="esc-panes vx-fade-y">/)
+  assert.match(rui, /<div class="vx-craft-aperture esc-aperture" data-vx-hw="none">\s*<div class="esc-panes vx-fade-y">/)
   assert.match(rui, /<div class="esc-scrollbar" aria-hidden="true"><span class="esc-scroll-thumb"><\/span><\/div>\s*<\/div>\s*<\/div>/)
 })
 
@@ -516,8 +516,11 @@ check('#1331 still holds under the craft: walking the rail by d-pad, arrows and 
 const sheet = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
 const kitCraft = readFileSync(join(here, 'kit/css/hardware-craft.css'), 'utf8')
 const num = (text, re, what) => { const m = text.match(re); assert.ok(m, `cannot read ${what}`); return Number(m[1]) }
-/** The first view's two docks: 228px on an upright phone (first.ts, 76 cells of 3px), 312px on a desktop (realm-ui.ts). */
-const PHONE_DOCK = num(readFileSync(join(here, 'page/first.ts'), 'utf8'), /inline-size: min\([^;]*calc\(var\(--vx\) \* (\d+)\)\)/, 'the phone dock\'s width') * 3
+/** A 320px portrait screen with no notch still needs both clearance margins. */
+const firstSheet = readFileSync(join(here, 'page/first.ts'), 'utf8')
+const margins = firstSheet.match(/orientation: portrait\) \{\s*html\.first #realm\.folds \.sky \{[^}]*left: max\((\d+)px,[^;]*; right: max\((\d+)px,[^;]*;\s*inline-size: auto;/)
+assert.ok(margins, 'the landing dock fills the space between its safe-area margins')
+const PHONE_DOCK = 320 - Number(margins[1]) - Number(margins[2])
 const DESK_DOCK = num(sheet, /html\.first #realm-sky\.sky \{[^}]*inline-size: min\((\d+)px/, 'the desktop dock\'s width')
 /** What is left for the header and the panes inside the case's cheeks (the widest build's) and the plate's padding. */
 const inside = (dock) => dock - 2 * Math.max(...[...kitCraft.matchAll(/--vx-craft-rail:\s*(\d+)px/g)].map((m) => Number(m[1])))
@@ -537,7 +540,7 @@ const narrowRules = (pane) => {
   return css.slice(start, i - 1)
 }
 
-check('first view, TIME OF DAY: the fader keeps its width and no two hour labels touch, at 228px and 312px', () => {
+check('first view, TIME OF DAY: the fader keeps its width and no two hour labels touch, on phone and desktop', () => {
   const stacked = /html\.first #realm-sky \.esc-tod \.esc-fader-row\s*\{[^}]*flex-direction:\s*column/.test(css)
   const oled = num(css, /output\.esc-tod-oled\s*\{[^}]*min-inline-size:\s*(\d+)px/, 'the clock\'s width')
   for (const [name, pane] of DOCKS) {

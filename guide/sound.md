@@ -453,6 +453,8 @@ It serves a local studio web app at `http://127.0.0.1:5750` (`engine/sound/workb
 - **MCP access (`voxelwright-audio`)**: `engine/sound/workbench/mcp.mjs` (wired in `.mcp.json`, `.claude/settings.json`, `.codex/config.toml`, and `.agents/plugins/voxelwright-audio/`, and mounted at `POST /mcp` on the workbench server) exposes 17 tools so AI agents can inspect, regenerate, import, save drafts, and manage radio stations with live SSE updates in the browser UI.
 - **Public hosting ([Audio Studio](https://voxels.world/studio/audio/))**. `deploy/assemble-audio.mjs` and `deploy/audio-worker.mjs` serve the bundled UI, kit, and fallback audio directly from Cloudflare Workers Static Assets for public read-only listening, while locking all edits, drafts, staging audio, and remote MCP behind Cloudflare Zero Trust Access and forwarding live API/`ffmpeg` operations to `engine/sound/workbench/server.mjs --mode hosted` (`deploy/audio-server/`). Remote clients send Streamable HTTP requests to `https://voxels.world/studio/audio/mcp`. The local workbench still exposes `POST /mcp` at its own origin.
 
+The Audio Studio scope draws the peak envelope of the selected cue. When analysis is unavailable, the scope shows its grid until peaks are available. The public studio can open in a same-origin frame inside the game. Local preview uses the public catalogue and has no authoring credentials.
+
 ## The racing mix
 
 While you race, `mixer.ts` ducks the mix by priority, in the manner of RAGE's. There are four tiers, highest first:

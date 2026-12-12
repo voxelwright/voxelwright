@@ -904,7 +904,7 @@ function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
   }
   const ctx = canvas.getContext('2d')
   ctx.clearRect(0, 0, w, h)
-  const bars = peaks.length ? peaks : [0.05]
+  const bars = peaks
   const progress = state.playingUrl === url && state.audio.duration > 0
     ? clamp01(state.audio.currentTime / state.audio.duration)
     : -1
@@ -919,39 +919,24 @@ function drawWaveformCanvas(canvas, { peaks = [], url = '', tone = 'saved' }) {
   ctx.fillStyle = 'rgb(255 79 36 / 0.42)'
   ctx.fillRect(0, midY, w, gap)
 
-  // Dual emerald (harmonic envelope) + Vermilion (core transient) oscilloscope traces.
-  const samples = Math.max(120, Math.min(320, Math.floor(w / (2 * dpr))))
-  const sampleAt = (t) => {
-    const pos = t * (bars.length - 1)
-    const i0 = Math.floor(pos)
-    const i1 = Math.min(bars.length - 1, i0 + 1)
-    const frac = pos - i0
-    const raw = (Number(bars[i0]) || 0) * (1 - frac) + (Number(bars[i1]) || 0) * frac
-    return Math.sqrt(clamp01(raw))
-  }
-
-  const drawTrace = (strokeStyle, glow, ampScale, freq, phase, lineW) => {
-    ctx.save()
-    ctx.lineWidth = lineW * dpr
-    ctx.strokeStyle = strokeStyle
-    ctx.shadowBlur = 5 * dpr
-    ctx.shadowColor = glow
-    ctx.beginPath()
-    for (let i = 0; i <= samples; i++) {
-      const t = i / samples
-      const x = t * w
-      const env = sampleAt(t)
-      const osc = Math.sin(t * Math.PI * freq + phase) * 0.65 + Math.cos(t * Math.PI * (freq * 1.47) + phase * 1.7) * 0.35
-      const y = midY + env * ampScale * (h * 0.44) * osc
-      if (i === 0) ctx.moveTo(x, y)
-      else ctx.lineTo(x, y)
+  // Draw the measured peak envelope. With no analysis the empty scope
+  // shows only the graticule until the clip is ready.
+  if (peaks.length) {
+    const step = w / bars.length
+    ctx.shadowBlur = 3 * dpr
+    for (let i = 0; i < bars.length; i++) {
+      const x = step * (i + 0.5)
+      const amp = Math.sqrt(clamp01(Number(bars[i]) || 0)) * h * 0.44
+      const played = x <= progress * w
+      ctx.shadowColor = colors.secondaryGlow
+      ctx.fillStyle = played ? colors.secondaryLit : colors.secondary
+      ctx.fillRect(x - step * 0.34, midY - amp, step * 0.68, amp)
+      ctx.shadowColor = colors.primaryGlow
+      ctx.fillStyle = played ? colors.primaryLit : colors.primary
+      ctx.fillRect(x - step * 0.34, midY, step * 0.68, amp)
     }
-    ctx.stroke()
-    ctx.restore()
+    ctx.shadowBlur = 0
   }
-
-  drawTrace(progress >= 0 ? colors.secondaryLit : colors.secondary, colors.secondaryGlow, 0.96, 46, 0.4, 1.35)
-  drawTrace(progress >= 0 ? colors.primaryLit : colors.primary, colors.primaryGlow, 0.74, 34, 1.9, 1.6)
 
   if (progress >= 0) {
     const px = Math.round(progress * w)
@@ -1583,8 +1568,7 @@ function buildAiRegenForm(item) {
       el('div', { class: 'rack-col rack-source' },
         selectKey(modelEl, 'Provider and model'),
         fader(durEl, 'Duration', (v) => `${Number(v).toFixed(2)} s`),
-        sfx ? varsBank : null,
-        sfx ? slotBank : null,
+        sfx ? el('div', { class: 'variation-slots' }, varsBank, slotBank) : null,
         (item.kind === 'music' || item.kind === 'radio') ? well(bpmEl, { label: 'BPM', cls: 'bpm-field' }) : null,
       ),
       el('div', { class: 'rack-col rack-dials' },

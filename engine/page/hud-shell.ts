@@ -1,7 +1,7 @@
 // Five-region non-overlapping HUD shell, declarative ModeDescriptor registry, popLayout notice exit,
 // comfort/accessibility preferences, and shared `?data=worst` stress fixture (#812).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
-import { HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
 import { save, type StorageLike } from './save.ts'
 
 /** The 5 mutually non-overlapping HUD regions over the live picture. */
@@ -778,6 +778,7 @@ export function applyHudEnclosure(root: HTMLElement, search = typeof location ==
     else root.removeAttribute('data-vx-enclosure')
     return enclosure
   }
+  events?.addEventListener(HARDWARE_BUILD_EVENT, set)
   events?.addEventListener('storage', (e) => { const key = (e as StorageEvent).key; if (key === null || key === HARDWARE_BUILD_KEY) set() })
   return set()
 }

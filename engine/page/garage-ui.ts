@@ -10,7 +10,7 @@ import { brandForVehicle, setBrandMark } from './brands.ts'
 import type { Making } from './living.ts'
 import { paintBayCss, paintPicker, paintPickerCss, paintPickerHtml, type Respray } from './paint.ts'
 import { BAY_ANGLES, type Phase } from './garages.ts'
-import { HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
+import { HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY, applyHardwareBuild, loadHardwareBuild } from '../kit/src/core/hardware-theme.js'
 
 export const GARAGE_STYLE = /* css */ `
 #garage-card {
@@ -424,10 +424,10 @@ export const GARAGE_CARD_HTML = /* html */ `
       <div class="work"><div class="bar"><i></i></div></div>
       <p class="note"></p>
     </div>
-    <div class="paint-box" hidden>${paintPickerHtml({ name: 'garage', swatches: true, bay: true })}</div>
+    <div class="paint-box" hidden>${paintPickerHtml({ name: 'garage', swatches: true, bay: true, gpu: true })}</div>
     <div class="keys" hidden>
-      <div class="key-well"><button class="vx-hw-key spray" type="button" data-vx-kind="main"><kbd class="legend">Enter</kbd><span>Spray</span></button></div>
-      <div class="key-well"><button class="vx-hw-key out" type="button"><kbd class="legend">Esc</kbd><span>Drive out</span></button></div>
+      <div class="key-well" data-vx-hw="cavity"><button class="vx-hw-key spray" type="button" data-vx-kind="main"><kbd class="legend">Enter</kbd><span>Spray</span></button></div>
+      <div class="key-well" data-vx-hw="cavity"><button class="vx-hw-key out" type="button"><kbd class="legend">Esc</kbd><span>Drive out</span></button></div>
     </div>`
 
 /** Top-left of a wide picture: the bay and its camera angle, and the two keys that are not on the card. */
@@ -492,6 +492,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   const card = doc.createElement('aside')
   card.id = 'garage-card'
   card.className = 'vx-machined'
+  card.setAttribute('data-vx-gpu-ready', '')
   card.hidden = true
   card.setAttribute('aria-live', 'polite')
   card.innerHTML = GARAGE_CARD_HTML
@@ -529,6 +530,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
   }
   const onStorage = (event: StorageEvent) => { if (event.key === HARDWARE_BUILD_KEY) wearBuild() }
   doc.defaultView?.addEventListener('storage', onStorage)
+  doc.defaultView?.addEventListener(HARDWARE_BUILD_EVENT, wearBuild)
   const $ = <T extends Element>(sel: string) => card.querySelector(sel) as T
   const h2 = $<HTMLHeadingElement>('h2'), where = $<HTMLParagraphElement>('.where')
   const car = $<HTMLParagraphElement>('.garage-car'), carIcon = $<HTMLImageElement>('.garage-car img')
@@ -745,6 +747,7 @@ export function garageUi(n: GarageUiNeeds, doc: Document = document): GarageUi {
     destroy() {
       doc.removeEventListener('keydown', onKey, true)
       doc.defaultView?.removeEventListener('storage', onStorage)
+      doc.defaultView?.removeEventListener(HARDWARE_BUILD_EVENT, wearBuild)
       doc.documentElement.classList.remove('garage-work')
       card.remove(); badge.remove(); bayEl.remove(); goalEl.remove(); tipEl.remove(); style.remove()
     },

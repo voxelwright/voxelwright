@@ -221,15 +221,17 @@ ${FINISH_CSS}
 .radial { position: absolute; inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); display: grid; place-items: center; pointer-events: none; visibility: hidden; }
 .radial.on { visibility: visible; }
 /* The whole picture behind the wheel, blurred so the bays read over a sunlit street (#1330, #1376). Instant, as the wheel is. */
-.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.26); backdrop-filter: blur(8px) saturate(1.08); -webkit-backdrop-filter: blur(8px) saturate(1.08); }
+.radial .veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; background: rgb(6 9 13 / 0.15); backdrop-filter: blur(2.5px) saturate(1.04); -webkit-backdrop-filter: blur(2.5px) saturate(1.04); }
 .radial.on .veil { opacity: 1; }
 /* 0 ms open and close (data-vx-instant): the wheel is a tool, not a show. */
-.radial .pie { --d: min(500px, max(290px, 62vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.radial .pie { --d: min(760px, max(290px, 70vmin)); position: relative; inline-size: var(--d); block-size: var(--d); container-type: size; pointer-events: none; opacity: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .radial.on .pie { opacity: 1; pointer-events: auto; }
 @media (pointer: coarse) { .radial .pie { --d: min(392px, 92vw, calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 16px)); } }
 .radial svg.disc { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; filter: drop-shadow(0 14px 26px rgb(0 0 0 / 0.5)); }
 /* The chassis: one machined octagon of the enclosure's material, a milled rim round its edge, standoffs at its corners. */
 .radial .chassis { fill: var(--rw-chassis); stroke: rgb(0 0 0 / 0.55); stroke-width: 0.9; stroke-linejoin: round; }
+.radial .pie[data-vx-gpu] .chassis { fill: none; }
+.radial .pie[data-vx-gpu] .wedge { fill-opacity: .45; }
 .radial .chassis-rim { fill: none; stroke: var(--rw-rim); stroke-width: 0.7; stroke-linejoin: round; }
 .radial .standoff { fill: var(--rw-bolt); stroke: rgb(0 0 0 / 0.6); stroke-width: 0.5; }
 .radial .standoff-cut { fill: none; stroke: rgb(0 0 0 / 0.55); stroke-width: 0.55; stroke-linecap: round; }
@@ -251,11 +253,11 @@ ${FINISH_CSS}
 .radial .led { fill: none; stroke: color-mix(in srgb, var(--rw-led) 10%, rgb(16 18 22)); stroke-width: 1.5; stroke-linecap: round; transition: stroke 55ms linear; }
 .radial .led.on { stroke: var(--rw-led); filter: drop-shadow(0 0 1.6px var(--rw-led)) drop-shadow(0 0 4.5px color-mix(in srgb, var(--rw-led) 55%, transparent)); }
 .radial .slot { position: absolute; left: 0; top: 0; inline-size: max-content; max-inline-size: 24cqi; translate: -50% -50%; display: grid; justify-items: center; gap: 0.7cqi; padding: 0; margin: 0; border: 0; background: none; color: #eef1f4; font: 700 clamp(10px, 2.7cqi, 13.5px)/1.12 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.03em; text-transform: uppercase; text-shadow: 0 1px 2px rgb(0 0 0 / 0.72); cursor: pointer; pointer-events: none; opacity: 0.84; -webkit-tap-highlight-color: transparent; }
-.radial .slot .tag { display: flex; gap: 0.3em; align-items: baseline; white-space: nowrap; font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.06em; color: rgb(214 226 236 / 0.74); }
+.radial .slot .tag { order: 1; display: flex; gap: 0.3em; align-items: baseline; white-space: nowrap; font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-font, "IBM Plex Sans", system-ui), system-ui, sans-serif; letter-spacing: 0.06em; color: rgb(214 226 236 / 0.74); }
 .radial .slot .n { font: 700 1em/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
 .radial .slot svg { inline-size: 15cqi; block-size: 7.5cqi; fill: #f2f4f6; filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.6)); }
 .radial .slot .glyph { display: grid; place-items: center; inline-size: 7cqi; block-size: 7cqi; border: 1.5px solid rgb(214 226 236 / 0.38); font-size: 3.2cqi; color: rgb(214 226 236 / 0.6); }
-.radial .slot .label { display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; max-inline-size: 24cqi; padding-block-end: 0.4em; }
+.radial .slot .label { order: 2; display: flex; align-items: baseline; gap: 0.35em; white-space: nowrap; max-inline-size: 24cqi; padding-block-end: 0.4em; }
 .radial .slot .name { overflow: hidden; text-overflow: ellipsis; }
 .radial .slot .of { font: 600 clamp(9px, 2.15cqi, 11px)/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; color: rgb(226 234 240 / 0.72); text-transform: none; }
 .radial .slot.at { opacity: 1; color: #ffffff; }
@@ -399,6 +401,12 @@ export function radial(names: readonly string[], label = 'Choose', opts: RadialO
   veil.setAttribute('aria-hidden', 'true')
   const pie = document.createElement('div')
   pie.className = n > 9 ? 'pie dense' : 'pie'
+  if (n === 8) {
+    pie.setAttribute('data-vx-surface', 'hardware')
+    pie.setAttribute('data-vx-hw', 'panel')
+    pie.setAttribute('data-vx-chamfer', 'octagon')
+    pie.setAttribute('data-vx-gpu-ready', '')
+  }
   el.append(veil, pie)
 
   // The machined chassis in a box of 208: an octagon of the enclosure's material out to an apothem of CHASSIS, the bays

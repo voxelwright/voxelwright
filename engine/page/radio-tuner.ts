@@ -7,7 +7,7 @@ import type { GamepadRadioHooks } from './gamepad.ts'
 import type { Input, Mode } from './input.ts'
 import {
   applyHardwareBuild,
-  HARDWARE_BUILD_KEY,
+  HARDWARE_BUILD_EVENT, HARDWARE_BUILD_KEY,
   hardwareSwitchSound,
   loadHardwareBuild,
 } from '../kit/src/core/hardware-theme.js'
@@ -843,6 +843,9 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   root.className = 'rt-deck'
   root.setAttribute('data-panel', 'radio-tuner')
   root.setAttribute('data-vx-surface', 'hardware')
+  root.setAttribute('data-vx-hw', 'panel')
+  root.setAttribute('data-vx-depth', '1')
+  root.setAttribute('data-vx-gpu-ready', '')
   root.setAttribute('role', 'region')
   root.setAttribute('aria-label', 'Quick Radio Tuner')
   root.hidden = true
@@ -850,30 +853,30 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   root.innerHTML = `
     <div class="rt-row">
       <div class="rt-sources">
-        <button type="button" class="rt-key rt-src-btn" data-rt-source="fm" aria-pressed="true">
-          <span class="rt-led-dot" aria-hidden="true"></span>
+        <button type="button" data-vx-hw="keycap" class="rt-key rt-src-btn" data-rt-source="fm" aria-pressed="true">
+          <span class="rt-led-dot" data-vx-hw="pinhole-led" aria-hidden="true"></span>
           <span class="rt-src-lbl">FM</span>
           <span class="rt-kbd" data-rt-kbd="fm">↑</span>
         </button>
-        <button type="button" class="rt-key rt-src-btn" data-rt-source="youtube" aria-pressed="false">
-          <span class="rt-led-dot" aria-hidden="true"></span>
+        <button type="button" data-vx-hw="keycap" class="rt-key rt-src-btn" data-rt-source="youtube" aria-pressed="false">
+          <span class="rt-led-dot" data-vx-hw="pinhole-led" aria-hidden="true"></span>
           <span class="rt-src-lbl" data-rt-yt-lbl>YOUTUBE</span>
           <span class="rt-kbd" data-rt-kbd="youtube">↓</span>
         </button>
       </div>
       <div class="rt-carousel">
-        <button type="button" class="rt-key rt-step-btn" data-rt-step="-1" aria-label="Previous station">
+        <button type="button" data-vx-hw="keycap" class="rt-key rt-step-btn" data-rt-step="-1" aria-label="Previous station">
           <span class="rt-kbd" data-rt-kbd="prev">,</span>
           <span aria-hidden="true">&lt;</span>
         </button>
         <div class="rt-stage" data-rt-stage></div>
-        <button type="button" class="rt-key rt-step-btn" data-rt-step="1" aria-label="Next station">
+        <button type="button" data-vx-hw="keycap" class="rt-key rt-step-btn" data-rt-step="1" aria-label="Next station">
           <span class="rt-kbd" data-rt-kbd="next">.</span>
           <span aria-hidden="true">&gt;</span>
         </button>
       </div>
       <div class="rt-power-col">
-        <button type="button" class="rt-key rt-power-key" data-rt-power aria-pressed="false" aria-label="Toggle Radio Power">
+        <button type="button" data-vx-hw="keycap" class="rt-key rt-power-key" data-rt-power aria-pressed="false" aria-label="Toggle Radio Power">
           <span class="rt-kbd" data-rt-kbd="power">Q</span>
           <span class="rt-power-glyph" aria-hidden="true">⏻</span>
           <span class="rt-power-label">RADIO</span>
@@ -1194,8 +1197,8 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
     root.style.setProperty('--rt-scale', '1')
     root.style.maxWidth = ''
 
-    const leftSelectors = '[data-panel="minimap"], [data-panel="drive-hud"], #where'
-    const rightSelectors = '.drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], #realm .fold'
+    const leftSelectors = '#minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"], #where'
+    const rightSelectors = '#realm .held, .drive-util, .drive-util .vx-button, [data-panel="phone-trigger"], [data-panel="radio-trigger"], #realm .fold'
 
     const measureBoxes = (sel: string): DOMRect[] => {
       const out: DOMRect[] = []
@@ -1795,7 +1798,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('resize', onResize)
   window.addEventListener('storage', onStorage)
-  window.addEventListener('vx:hw-build', onHwBuildEvent)
+  window.addEventListener(HARDWARE_BUILD_EVENT, onHwBuildEvent)
   document.addEventListener('visibilitychange', onVisibilityChange)
   document.addEventListener('pointerdown', onDocPointerDown)
 
@@ -1890,7 +1893,7 @@ export function createQuickRadioTuner(options: QuickRadioTunerOptions): QuickRad
       window.removeEventListener('blur', onWindowBlur)
       window.removeEventListener('resize', onResize)
       window.removeEventListener('storage', onStorage)
-      window.removeEventListener('vx:hw-build', onHwBuildEvent)
+      window.removeEventListener(HARDWARE_BUILD_EVENT, onHwBuildEvent)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       document.removeEventListener('pointerdown', onDocPointerDown)
       for (const entry of Array.from(boundOctagons)) {

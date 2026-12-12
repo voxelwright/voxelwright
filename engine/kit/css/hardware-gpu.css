@@ -5,9 +5,9 @@
    focus outlines and layout stay in the DOM, so nothing moves. The adapter never sets the attribute under
    prefers-reduced-transparency or forced colours, and removes it whenever the pass stops (a lost device, a failed
    pipeline), so the CSS comes back. A software surface (BayOS, the World Map) is outside the scope. */
-@scope ([data-vx-surface="hardware"][data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
+@scope ([data-vx-gpu="1"]) to ([data-vx-surface="software"]) {
   :scope:is(.vx-craft-plate, .vx-machined, .vx-plate, [data-vx-hw]:not([data-vx-hw="none"])),
-  :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .paint-key, .vx-key-socket,
+  :is(.vx-craft-plate, .vx-machined, .vx-plate, .vx-craft-key, .vx-craft-cap, .vx-hw-key, .vx-hw-key > .led, .paint-key, .vx-key-socket, .vx-key-bank,
       .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
       .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
       .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,

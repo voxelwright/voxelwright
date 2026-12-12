@@ -32,6 +32,8 @@ export const HW_FLAG = Object.freeze({
   focus: 8,
   /** Spectrum lighting cycles this primitive's LED hue. */
   spectrum: 16,
+  /** Annular metal bezel of a round gauge. */
+  ring: 32,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */

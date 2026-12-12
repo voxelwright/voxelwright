@@ -871,7 +871,7 @@ export async function film(page, seconds, act = async () => {}) {
 export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   // Headless Vulkan can omit the swap chain from a browser screenshot. Chrome paints
   // an ordinary image/2D copy from the same canvas in the right stacking order, including on mobile.
-  // Live WebGPU canvases (`body > canvas`, `.mm-gpu`) are blitted right after their render turn;
+  // Live WebGPU canvases (`body > canvas`) are blitted right after their render turn;
   // 2D overlays (`.mm-ov`, `.wm-ov`) and retained on-demand kit WebGPU canvases (`.vx-canvas`) are composited directly by Chrome.
   // Declare a harness hold around the capture so synchronous canvas.toDataURL and headless page.screenshot pauses
   // are never counted as player-facing frame_stall anomalies (#255).
@@ -900,7 +900,9 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         // composited directly by Chrome (reading a retained WebGPU swap chain outside its draw turn returns blank
         // pixels); never probe via getContext('2d') on source canvases because that permanently locks an
         // uninitialized WebGPU canvas (such as .mm-gpu before map.bin loads) into a 2D context (#304).
-        if (canvas.matches('.mm-ov, .wm-ov, .vx-canvas')) continue
+        // These retained surfaces can be between submissions. Copying their
+        // current texture then hides the last presented image behind a blank.
+        if (canvas.matches('.mm-ov, .wm-ov, .mm-gpu, .vx-canvas, [data-hw-overlay]')) continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
         const style = getComputedStyle(canvas)

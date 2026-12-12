@@ -127,7 +127,11 @@ Some parts are CSS only, with a sheet in `engine/kit/css/` and no script: badge,
 
 ## The WebGPU hardware pass
 
-Hardware surfaces can be drawn by the engine's own WebGPU pass (`engine/page/hw-ui/`, #1360) instead of painted by CSS. In the game and Car Podium it is **off by default** while it is unproven on players' GPUs. `?hwui=1` turns it on for a visit and `?hwui=0` turns it off. `?hw=<preset>` (a `HARDWARE_PRESETS` id, such as `?hwui=1&hw=atomic-jade`) previews that build for the visit without saving it. `localStorage['vw.hwui'] = '1'` turns it on for a browser in the engine. The workbench starts with the shared pass where available and uses the Studio Hub’s `vw.studioLite` preference. The Car Podium and the workbench opt their hardware roots in with `data-vx-gpu-ready`. The settings console (#1372) and the bug report console (#1380) are hardware roots but have not opted in, because their own case and plate paint opaque fills that the strip rules leave alone. The DOM sits over the canvas, so those fills would hide the keys the pass draws while the CSS strips the keys' own paint. In the game the pass therefore draws nothing yet.
+WebGPU draws the hardware by default on supported devices. Use `?hwui=0` in the game for CSS or `?hwui=1` for WebGPU. Add `?hw=atomic-jade` to preview a build for one visit. Studio saves its Lite setting in `vw.studioLite`. The game also reads that preference at startup.
+
+The GPU draws key banks as recessed sockets, with separate raised caps and light grooves. Unlit meter lenses still reflect the key light. The tachometer has a hollow metal rim, leaving the needle and scale visible through the centre. In translucent builds, the edge lighting follows the selected brightness and mode.
+
+Settings, the report console and the radial wheel use a transparent canvas above the game. The plate samples the same scene light as the other hardware. A report captures the scene before the report console is drawn. The Studio instruments share this renderer. The UI Kit uses the street image under its touch controls as the source for refraction. A Studio instrument without a street scene uses a fixed light field.
 
 It has two layers:
 

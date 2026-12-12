@@ -44,7 +44,7 @@ function signalDesk(mini = false) {
     ${mini ? '<span class="dummy-dial vx-craft-knob"></span>' : dial()}</div>
     <div class="fader"><span>CONTOUR</span><span class="vx-craft-range">${mini ? '' : '<input id="contour" type="range" min="0" max="100" value="46" aria-label="Contour">'}
     <span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span></div>
-    <div class="lamp-bank">${lamps.map((l, i) => control(l, `data-lamp="${i}" aria-pressed="${i === 0}"`)).join('')}</div>
+    <div class="lamp-bank">${lamps.map((l, i) => control(l, `data-vx-color="${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'][i]}" data-lamp="${i}" aria-pressed="${i === 0}"`)).join('')}</div>
     </div></div>`
 }
 function swatches(field, items) {
@@ -94,7 +94,7 @@ export function finishHtml(kitCss) {
   <div class="hints">${kbd('←')} ${kbd('→')} turn dial　·　${kbd('Space')} scan</div></section>
   <aside class="rail" aria-label="Hardware inspector">${bolts}
     <section><h2>ENCLOSURE <output data-read="enclosure"></output></h2>
-    <div class="sockets">${swatches('enclosure', enclosures)}</div></section>
+    <div class="sockets">${swatches('enclosure', enclosures)}<span class="empty socket" aria-hidden="true"></span></div></section>
     <section><h2>KEYCAPS <output data-read="keycapMaterial"></output></h2><div class="sockets">${swatches('keycapMaterial', caps)}</div></section>
     <section><h2>CASE LIGHTING <output data-read="lightingMode"></output></h2>
     <div class="mode-bank">${['Off', 'Steady', 'Spectrum'].map(mode => key(mode, `data-field="lightingMode" value="${mode.toLowerCase()}" aria-pressed="false"`)).join('')}</div>

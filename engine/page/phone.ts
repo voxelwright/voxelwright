@@ -947,6 +947,7 @@ html.riding.driving [data-panel="phone"].form-desk .ph-chassis {
 }
 /* Open, it sits at its own top: the stowed offset would clip its upper keys. */
 [data-panel="phone"].form-strip.open { translate: 0 0; }
+html.driving [data-panel="phone"].form-strip { top: calc(env(safe-area-inset-top, 0px) + 104px); }
 .form-strip .ph-chassis {
   width: auto;
   /* (Centred, and 12 px clear of the minimap's 124 on either side.) */

@@ -296,6 +296,11 @@ html.first #realm .esc-backdrop { display: none !important; }
   }
 }
 
+/* The modal may hand off to Report or the map. Tie this suppression to the actual
+   Settings panel so closing another dialog cannot reveal the underlying HUD. */
+html:not(.first):has(#realm.open > #realm-sky:not([hidden])) :is(#minimap, #aim, #realm .cues, #where, #hood-toast, .police-hud, [data-panel="drive-hud"], #realm .held, #realm .act) {
+  visibility: hidden !important; pointer-events: none !important;
+}
 /* ── Slim centered bolted Voxelmorphism 2.0 Settings Console (#realm-sky) ── */
 html:not(.first) #realm.open > .fold {
   opacity: 0 !important;
@@ -1576,12 +1581,12 @@ export function realmControls(page: RealmPage) {
     ${page.servers ? '<button class="vx-button lobbies" type="button" aria-haspopup="dialog" title="Other players’ servers: join one, or host your own">Servers</button>' : ''}
     <button class="vx-button fold" type="button" aria-expanded="false" aria-controls="realm-sky" aria-label="Weather, time of day and graphics" title="Weather, time of day and graphics" data-vx-icon="gear" data-vx-icon-only></button>
     <div class="esc-backdrop" aria-hidden="true" hidden></div>
-    <section class="vx-deck sky" id="realm-sky" role="dialog" aria-modal="false" aria-label="Settings console">
+    <section class="vx-deck sky" id="realm-sky" data-vx-hw="panel" role="dialog" aria-modal="false" aria-label="Settings console">
       <i class="vx-screw tl" aria-hidden="true"></i>
       <i class="vx-screw tr" aria-hidden="true"></i>
       <i class="vx-screw bl" aria-hidden="true"></i>
       <i class="vx-screw br" aria-hidden="true"></i>
-      <div class="vx-plate esc-plate">
+      <div class="vx-plate esc-plate" data-vx-hw="none">
         ${craftHeaderMarkup(savedEnclosure())}
 
         <div class="esc-applying" role="status" aria-live="polite" hidden>
@@ -1590,11 +1595,11 @@ export function realmControls(page: RealmPage) {
         </div>
 
         <div class="esc-body">
-          <div class="esc-rail" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          <div class="esc-rail" data-vx-hw="cavity" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
             ${TABS.map((t, idx) => tabKeyMarkup(t, idx === 0)).join('')}
           </div>
 
-          <div class="vx-craft-aperture esc-aperture">
+          <div class="vx-craft-aperture esc-aperture" data-vx-hw="none">
           <div class="esc-panes vx-fade-y">
             <!-- 1. WORLD & SKY -->
             <div class="esc-pane part world" id="esc-pane-world" role="tabpanel" aria-labelledby="esc-tab-world">
@@ -1876,7 +1881,7 @@ export function realmControls(page: RealmPage) {
               <button class="vx-hw-key esc-util sky-credits-link" type="button" popovertarget="first-credits" title="Whose data this place is made from">Credits</button>
               ${page.recovery ? '<button class="vx-hw-key esc-util esc-unstuck" type="button" hidden title="Free yourself when stuck">Unstuck</button>' : ''}
               <button class="vx-hw-key vx-hold esc-hold reset" type="button" data-vx-kind="danger" title="Hold to put the world back as it was (Backspace)"><span class="reset-lbl">Hold to reset world</span><span class="esc-hold-bar" aria-hidden="true"><span class="vx-hold-fill"></span></span></button>
-              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" aria-keyshortcuts="Escape" title="Resume play (Esc)">Resume</button>
+              <button class="vx-hw-key esc-resume" type="button" data-vx-kind="main" data-vx-color="#ff4f24" aria-keyshortcuts="Escape" title="Resume play (Esc)">Resume</button>
             </div>
           </div>
         </div>
@@ -1946,6 +1951,15 @@ export function realmControls(page: RealmPage) {
 
   const $ = <T extends Element>(s: string) => root.querySelector<T>(s)!
   const panel = $<HTMLElement>('#realm-sky')
+  // A physical groove needs a measured box even when its emitter is dark.
+  for (const label of panel.querySelectorAll('.vx-toggle-group > label')) {
+    label.setAttribute('data-vx-hw', 'keycap')
+    const led = document.createElement('i')
+    led.className = 'esc-option-led'
+    led.setAttribute('data-vx-hw', 'groove-led')
+    led.setAttribute('aria-hidden', 'true')
+    label.append(led)
+  }
   const backdrop = $<HTMLElement>('.esc-backdrop')
   const fold = $<HTMLButtonElement>('.fold')
   const panesScroll = $<HTMLElement>('.esc-panes')

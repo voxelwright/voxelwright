@@ -122,6 +122,8 @@ The three lower bays open Car Podium (`1`), Audio Studio (`2`), and Finish & Fit
 
 Each quick build highlights its case light and desk mat. Atomic Jade uses Tangerine lighting and Forest Weave. Use **Hardware Finish** to change the metal on the dial and fader. Turn off **Match enclosure** to pick a mat independently, then use **Apply to workspace** to save your choices.
 
+For local development, install the engine and deploy packages with `npm ci --prefix engine` and `npm ci --prefix deploy`. The page server builds the Hub, Finish & Fittings and UI Kit on first use. Audio Studio uses a read-only public snapshot. Restart the server to rebuild those assets after an edit. On a WebGPU host, run `node deploy/studio-render.mjs --shots /tmp/studio` to capture the four pages in desktop, portrait and landscape layouts. The check exercises the seven finishes, key travel and the Lite switch. Compare captures with the latest approved screenshots separately.
+
 ## Hardware UI Kit Workbench
 
 Open **UI Kit** from Studio Bay 3 or Finish & Fittings. **Studio** takes you back to the Hub, and the browser’s back and forward buttons move between all three pages in the same document. Leaving a page releases its drawing surfaces and map buffers. [UI Kit](https://voxels.world/studio/ui-kit)
@@ -133,6 +135,8 @@ The seven hardware finishes preview on every fitting without writing to the save
 Use **Play All Animations** for a gauge sweep, LED sequence and moving street preview. Drag the time fader, turn the offset dial or move the roller. The touch rig uses a San Francisco game capture for its street scene. Steering pans the view, the time fader changes the light and the pedals drive the tachometer. [Workbench specimens](/kit#workbench-specimens)
 
 ## The hosted Car Podium
+
+Opening the inspector reframes the shot around the space beside the rail or above the phone shelf. WebGPU keeps drawing the showroom behind the controls so translucent builds can bend the light from the car and its surroundings. Lite resizes the stage to the available space. The packaged showroom includes the wheel meshes used by the fleet.
 
 - **One commit, one folder.** `node engine/podium/build.mjs --car <baked car json>` bundles this checkout's page (`engine/sf/bundle.mjs`, shared with the realm's build) with `engine/page/podium.ts` in front of `main.ts`, and copies each selected car's JSON and the content-named sidecars it names into the folder's car directory, each checked against its hash. Repeat `--car` to include another model. The first opens by default. The podium prepares the full lineup on the opening screen so the Model selector can switch cars in place. The page carries a `#podium` record (commit, branch, cars) and no realm record, so `main.ts` runs the workbench stage, loads the car, and never boots the workshop's Studio. The realm's build never starts at `podium.ts`, so the workbench stays out of voxels.world.
 - The opening screen fades after the GPU draws the selected car under Palm Split. The Interceptor’s red and blue strobes light nearby paint in time with their lenses. The floor mirror shows the same flash. The Scene menu uses the Studio IDE’s lighting presets, with the same rig, sun and backdrop controls. The game’s FM radio starts on Bay Drive FM when the browser permits audio. The Radio button opens its station, playback and volume controls.
