@@ -16,7 +16,7 @@ from shapely.strtree import STRtree
 
 from street_furniture import bake as furniture, decode, encode
 from street_detail_sources import palm_kind
-from earth import style
+from earth import BUILT, CANOPY, metre_ground, style
 from street_sources import UTM
 from mapped_water import for_square as square_water, level_of, levelled, mask as water_mask
 from street_graph import cells
@@ -1596,6 +1596,158 @@ def inland_water(sq, detail, stats):
 TRUNK_PALM = 1 << 16  # species bit: palm tree (0 = broadleaf/untagged, core bay.rs `TRUNK_PALM`)
 TRUNK_SPECIES_KNOWN = 1 << 17  # DataSF/OSM species matched; suppresses legacy fallback on confirmed broadleaf
 TRUNK_PALM_FAN = 1 << 18  # fan palm (Washingtonia / Trachycarpus) vs feather/date palm
+# At full resolution buildings use outlines. Bit 16 paired with CANOPY
+# marks a tree sample written by plant(). Coarse tiles rebuild this byte.
+PLANTED_CROWN = CANOPY | BUILT
+TRUNK_PLANTED = 1 << 22  # authored by plant(), never inferred by an inventory match
+
+
+# Species bits 19..21 share the existing BAY1 trunk word with the two palm flags.
+# Presets are (form bits, height in metres, crown radius in metres, stem radius in cells).
+SHRUB_TINT = 16 + 7 * 10 + 5  # engine palette, leaf green hue 7, tone 5
+PLANTS = {
+    "broadleaf": (0, 6.5, 2.5, 1),
+    "plane": (1 << 19, 9, 3.6, 2),
+    "ficus": (2 << 19, 8, 4, 2),
+    "gum": (3 << 19, 17, 4.5, 3),
+    "cypress": (4 << 19, 12, 5.8, 3),
+    "fan": (TRUNK_PALM | TRUNK_PALM_FAN, 14, 2.6, 1),
+    "feather": (TRUNK_PALM, 11, 3.8, 2),
+    "shrub": (0, 1.3, 1.4, 0),
+}
+
+
+def tree_form(species):
+    palm = palm_kind(species)
+    if palm:
+        return palm
+    name = (species or "").strip().lower()
+    if "monterey cypress" in name or name.startswith(("cupressus macrocarpa", "hesperocyparis macrocarpa")):
+        return "cypress"
+    genus = name.partition(" ")[0]
+    return {"platanus": "plane", "ficus": "ficus", "eucalyptus": "gum"}.get(genus, "broadleaf")
+
+
+def planting_obstacles(sq):
+    ground = sq.g2 if hasattr(sq, "g2") else np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1)
+    buildings = (sq.top > ground + 18) & ((sq.cls & 8) == 0)
+    for row in getattr(sq, "rows", ()):
+        part = sq.window(sq.polygon(row))
+        if part:
+            window, mask = part
+            buildings[window] |= mask
+    return buildings
+
+
+def _plant_patch(samples, root):
+    """Only write the four-connected patch containing the root."""
+    if root not in samples:
+        return []
+    patch = [root]
+    seen = {root}
+    for i, j in patch:
+        for point in ((i-1, j), (i+1, j), (i, j-1), (i, j+1)):
+            if point in samples and point not in seen:
+                seen.add(point)
+                patch.append(point)
+    return patch
+
+
+def plant(sq, x, z, form="broadleaf", *, height_m=None, radius_m=None, buildings=None):
+    """Plant at world cell (x,z) on a full-resolution Square. Return False without changing the square if the plant cannot take root.
+    Call after trees(), before Square.write(). Pass a precomputed building mask for batches.
+    The half-metre samples bound the foliage. Rust grows the actual tree at every detail level.
+    """
+    bits, height, radius, stem = PLANTS[form]
+    tall = round(10 * (height if height_m is None else height_m))
+    reach = round(10 * (radius if radius_m is None else radius_m))
+    if not (10 <= reach <= 64 and (5 <= tall < 28 if not stem else 40 <= tall <= 300)):
+        raise ValueError("radius must be 1–6.4 m, height 0.5–2.7 m for shrubs or 4–30 m for trees")
+    h = sq.h
+    # Neighbouring squares carry duplicate samples in their margins.
+    if not (h[1] <= x < h[1] + h[3] and h[2] <= z < h[2] + h[3]):
+        return False
+    i, j = (x - h[10]) // 5, (z - h[11]) // 5
+    if not (0 <= i < h[9] and 0 <= j < h[9]):
+        return False
+    if buildings is None:
+        buildings = planting_obstacles(sq)
+    surface = int(sq.cls[j, i])
+    if buildings[j, i] or (surface & 7) in (0, 5) or (surface & PLANTED_CROWN) == BUILT or (surface & 7 == 1 and surface & STEPS):
+        return False
+    base = metre_ground(sq.ground, x - h[6], z - h[7])
+    if base is None or base <= -20:
+        return False
+    r = reach // 5
+    samples = {}
+    for v in range(max(0, j-r), min(h[9], j+r+1)):
+        for u in range(max(0, i-r), min(h[9], i+r+1)):
+            d2 = ((u-i)**2 + (v-j)**2) * 25
+            if d2 > reach**2 or buildings[v, u]:
+                continue
+            cx, cz = h[10] + 5*u + 2, h[11] + 5*v + 2
+            if not (h[1] <= cx < h[1] + h[3] and h[2] <= cz < h[2] + h[3]):
+                continue
+            if stem:
+                # A shorter tree can share the taller tree's survey envelope.
+                top = base + round(tall * (1 - 0.24 * d2 / reach**2))
+            else:
+                cls = int(sq.cls[v, u])
+                if cls & 7 in (0, 5) or cls & (16 | STEPS):
+                    continue
+                grade = metre_ground(sq.ground, cx - h[6], cz - h[7])
+                if grade is None or grade <= -20:
+                    continue
+                top = grade + tall
+                if top <= sq.top[v, u]:
+                    continue
+            samples[u, v] = top
+    patch = _plant_patch(samples, (i, j))
+    # clean_canopy discards isolated street or tall returns of six samples
+    # or fewer. Yard returns do not join the street component.
+    if not patch:
+        return False
+    if bits & TRUNK_PALM:
+        # A palm needs one nearby sample that survives cleanup, no more
+        # than 4.5 m below its peak. A taller survey spike may disappear.
+        if not any(
+            abs(u-i) <= 3 and abs(v-j) <= 3 and sq.cls[v, u] & 7 in (0, 1, 2, 6)
+            and samples[u, v] >= base + tall - 45
+            and (samples[u, v] > sq.top[v, u] or sq.cls[v, u] & PLANTED_CROWN == PLANTED_CROWN)
+            for u, v in patch
+        ):
+            return False
+    else:
+        # A tall tree needs a cluster around its leader, not just a long
+        # one-sample strip. Match the six peers in clean_canopy's 5x5 window.
+        if stem and tall > 60 and sum(
+            abs(u-i) <= 2 and abs(v-j) <= 2 and samples[u, v] >= base + tall - 45
+            for u, v in patch
+        ) < 6:
+            return False
+        if not stem or surface & 7 in (1, 2):
+            street = {(u, v) for u, v in patch if sq.cls[v, u] & 7 in (0, 1, 2)}
+            # A planted trunk protects its crown fringe. Shrubs have no
+            # trunk, so each component separated by yard must survive alone.
+            for point in ([(i, j)] if stem else patch):
+                if point not in street:
+                    continue
+                connected = _plant_patch(street, point)
+                if len(connected) <= 6 and (tall >= 18 or any(sq.cls[v, u] & 7 == 1 for u, v in connected)):
+                    return False
+                street.difference_update(connected)
+        elif stem and sum(sq.cls[v, u] & 7 == 6 for u, v in patch if abs(u-i) <= 3 and abs(v-j) <= 3) < 4:
+            return False
+    for u, v in patch:
+        if samples[u, v] > sq.top[v, u]:
+            sq.cls[v, u] |= PLANTED_CROWN if stem else CANOPY
+            sq.top[v, u] = samples[u, v]
+            if not stem:
+                sq.tint[v, u] = SHRUB_TINT
+    if stem:
+        flags = stem | (reach << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PLANTED | bits
+        sq.trunks.append([int(x), int(z), base + tall, flags])
+    return True
 
 
 def trees(sq, src, detail, stats, *, replace_missing=False):
@@ -1610,20 +1762,27 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
             if str(p.get("planttype", "")).lower() != "tree" or not p.get("longitude") or not p.get("latitude"):
                 continue
             x, z = cells(float(p["longitude"]), float(p["latitude"]))
-            pk = palm_kind(p.get("species"))
+            pk = tree_form(p.get("species"))
             bins[x // 40, z // 40].append((x, z, pk, 0))
             datasf_trees.append((x, z, pk))
     for entry in detail.get("osmTrees", ()):
         if len(entry) < 4:
             continue
         x, z, tag = int(entry[1]), int(entry[2]), entry[3]
-        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else None)
+        pk = tag if tag in ("fan", "feather") else ("feather" if tag is True or tag == "palm" else "broadleaf")
         bins[x // 40, z // 40].append((x, z, pk, 1))
     if not bins:
         return
-    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN
+    mask = TRUNK_PALM | TRUNK_SPECIES_KNOWN | TRUNK_PALM_FAN | (7 << 19)
     palm_count, broad_count = 0, 0
     for tr in sq.trunks:
+        if tr[3] & TRUNK_PLANTED:
+            # A later inventory pass must preserve the chosen form.
+            if tr[3] & TRUNK_PALM:
+                palm_count += 1
+            else:
+                broad_count += 1
+            continue
         tx, tz = tr[0], tr[1]
         bx, bz = tx // 40, tz // 40
         best_ds, best_any = None, None
@@ -1642,11 +1801,8 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
         flags = int(tr[3]) & ~mask
         if match is not None:
             pk = match[2]
-            flags |= TRUNK_SPECIES_KNOWN
-            if pk is not None:
-                flags |= TRUNK_PALM
-                if pk == "fan":
-                    flags |= TRUNK_PALM_FAN
+            flags |= TRUNK_SPECIES_KNOWN | PLANTS[pk][0]
+            if flags & TRUNK_PALM:
                 palm_count += 1
             else:
                 broad_count += 1
@@ -1656,17 +1812,10 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
         h = sq.h
         tw = h[9]
         gh, gw = sq.ground.shape
-        g2 = getattr(sq, "g2", np.repeat(np.repeat(sq.ground[:-1, :-1], 2, 0), 2, 1))
         trunk_bins = defaultdict(list)
         for tr in sq.trunks:
             trunk_bins[tr[0] // 40, tr[1] // 40].append((tr[0], tr[1]))
-        bldg_px = (sq.top > g2 + 18) & ((sq.cls & 8) == 0)
-        if getattr(sq, "rows", None):
-            for row in sq.rows:
-                part = sq.window(sq.polygon(row))
-                if part:
-                    w_sl, m_arr = part
-                    bldg_px[w_sl] |= m_arr
+        bldg_px = planting_obstacles(sq)
         flat_g = getattr(sq, "flattened_mounds", None)
         flat_delta = getattr(sq, "flattened_delta", None)
         inserted = 0
@@ -1728,34 +1877,14 @@ def trees(sq, src, detail, stats, *, replace_missing=False):
                     mound_boost = float(flat_delta[max(0, gj - 4) : min(gh, gj + 5), max(0, gi - 4) : min(gw, gi + 5)].max())
             if not near_flat and not (has_canopy and s_here in (1, 2)):
                 continue
-            g_cell = int(sq.ground[gj, gi])
-            if pk is not None:
-                tall = 95  # 9.5 m street palm
-                trunk_r, crown_r = 2, 18
-                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN | TRUNK_PALM | (TRUNK_PALM_FAN if pk == "fan" else 0)
+            palm = pk in ("fan", "feather")
+            height = min(8.5, 5.6 + mound_boost * 0.05) if pk == "broadleaf" else None
+            if not plant(sq, tx, tz, pk, height_m=height, buildings=bldg_px):
+                continue
+            if palm:
                 palm_count += 1
             else:
-                tall = int(round(max(48.0, min(85.0, 56.0 + mound_boost * 0.5))))
-                trunk_r, crown_r = 1, 22
-                flags = trunk_r | (crown_r << 8) | TRUNK_SPECIES_KNOWN
                 broad_count += 1
-            # Stamp a clean rounded canopy dome on open half-metre pixels so core bay.rs retains both replacement
-            # broadleaf crowns and replacement palms through `clean_canopy`.
-            r_px = crown_r // 5
-            for dj in range(-r_px, r_px + 1):
-                for di in range(-r_px, r_px + 1):
-                    ni, nj = pi + di, pj + dj
-                    if not (0 <= ni < tw and 0 <= nj < tw) or bldg_px[nj, ni]:
-                        continue
-                    r_cells = math.hypot(di * 5.0, dj * 5.0)
-                    if r_cells > crown_r:
-                        continue
-                    dome = int(round(g_cell + tall * math.sqrt(max(0.0, 1.0 - (r_cells / (crown_r + 4.0)) ** 2))))
-                    if dome > g_cell + 28:
-                        sq.cls[nj, ni] |= 8
-                        if sq.top[nj, ni] < dome:
-                            sq.top[nj, ni] = dome
-            sq.trunks.append([int(tx), int(tz), int(g_cell + tall), int(flags)])
             trunk_bins[tx // 40, tz // 40].append((tx, tz))
             inserted += 1
         stats["replacedMoundTrees"] = inserted
