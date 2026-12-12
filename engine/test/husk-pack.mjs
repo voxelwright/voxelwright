@@ -13,6 +13,7 @@ import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { furnish, leather } from '../sf/interior-kit.mjs'
 import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, packHusk, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
@@ -747,6 +748,55 @@ const faceSet = (index) => {
   assert.match(view, /function prepare\(input: SourceDisplayInput\): boolean \{\n\s+if \(!displayOn \|\| !loaded\) return false/, 'prepare draws nothing while the switch is off')
   assert.match(view, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   ok('off by default: the husk view is imported only by the switch, and adds no draw until it is on')
+}
+
+// Use the actual steering hub, including the bevel coincident with its face.
+{
+  const { nodes, manifest } = syntheticCar()
+  const { parts } = furnish({
+    eye: [0, 1.15, -0.41], sy: 0.47, before: 0, fronts: [[0, 0.47, -0.41], [0, 0.47, 0.41]], rears: [],
+    floorY: 0.14, belt: 0.86, middle: 0, sides: [0.85, 0.85], xBack: -0.92, foot: [1, 0.89], xf: 0.8, top0: 0.83,
+  })
+  const swatch = name => {
+    const i = Object.keys(leather).indexOf(name)
+    return [(i % 4 + 0.5) / 8, (Math.floor(i / 4) + 0.5) / 4]
+  }
+  const verts = [], uv = []
+  for (const { P, T, slot, badgeUV } of parts) for (const tri of T) for (const i of tri) {
+    verts.push(...P[i])
+    const face = badgeUV?.[i]
+    uv.push(...(face ? [(1 + face[0]) / 2, face[1]] : swatch(slot)))
+  }
+  const upholstery = ['seat', 'bolster', 'insert'].map(swatch)
+  nodes[1] = mesh('cabin', verts, { uvs: Float32Array.from(uv), basePng: nodes[1].basePng, extras: { wheelBadgeFaces: 6, upholstery } })
+  const read = readGlbParts(glb(nodes))
+  for (const variant of ['desktop', 'phone']) {
+    for (const level of decodeHuskPack(packHusk(read, manifest, { variant })).levels) {
+      const cabin = level.parts.find(p => p.name === 'cabin')
+      if (level.level >= 2) { assert.ok(!cabin); continue }
+      const { index, vertex } = cabin
+      const tags = new Set()
+      let face = 0
+      for (let i = 0; i < index.length; i += 3) {
+        const kinds = Array.from(index.subarray(i, i + 3), j => vertex[j * 9 + 6] > 0.5 ? 'hub' : vertex[j * 9 + 8])
+        assert.equal(new Set(kinds).size, 1, 'no triangle smears the badge or mixes swatches')
+        if (kinds[0] === 'hub') face++
+        else tags.add(kinds[0])
+      }
+      assert.equal(face, 6, variant + ' keeps the six triangles of the badge face')
+      assert.deepEqual(tags, new Set([2, 4, 5, 6]))
+    }
+  }
+  const cabin = read.find(p => p.name === 'cabin')
+  const original = cabin.extras.upholstery
+  cabin.extras.upholstery = [original[0], original[1], [0.1, 0.1]]
+  assert.throws(() => packHusk(read, manifest), /Missing cabin upholstery swatch/)
+  cabin.extras.upholstery = [original[0], original[0], original[2]]
+  assert.throws(() => packHusk(read, manifest), /Duplicate cabin upholstery swatch/)
+  cabin.extras.upholstery = original
+  cabin.uvs[cabin.uvs.findIndex((x, i) => i % 2 === 0 && x > 0.5)] = 0
+  assert.throws(() => packHusk(read, manifest), /steering badge crosses/, 'mixed hub and bevel triangles fail packing')
+  ok('branded wheel face and all three upholstery panels survive desktop and phone reduction')
 }
 
 // ── Driver door animation ranges from cabin node.extras.entry (#1409) ──
