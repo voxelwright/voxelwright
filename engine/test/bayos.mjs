@@ -366,7 +366,7 @@ const num = (src, re) => Number(re.exec(src ?? '')?.[1] ?? assert.fail(`no match
 const SPEED = { width: 134, height: 56 }, STRIP_CONTENT = 381
 const indexHtml = read('page/index.html'), minimapSrc = read('page/minimap.ts'), playHudSrc = read('page/play-hud.ts'), realmSrc = read('page/realm-ui.ts')
 const stripBox = (vw, safe) => {
-  const pos = rule(phoneCss, '[data-panel="phone"].form-strip'), chassis = rule(phoneCss, '.form-strip .ph-chassis')
+  const pos = rule(phoneCss, 'html.driving [data-panel="phone"].form-strip'), chassis = rule(phoneCss, '.form-strip .ph-chassis')
   const top = safe.top + num(pos, /top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\)/)
   const insets = /- env\(safe-area-inset-left, 0px\) - env\(safe-area-inset-right, 0px\)/.test(chassis) ? safe.left + safe.right : 0
   // At its widest (the Live pill showing) it takes its whole max-width.

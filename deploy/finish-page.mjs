@@ -44,7 +44,7 @@ function signalDesk(mini = false) {
     ${mini ? '<span class="dummy-dial vx-craft-knob"></span>' : dial()}</div>
     <div class="fader"><span>CONTOUR</span><span class="vx-craft-range">${mini ? '' : '<input id="contour" type="range" min="0" max="100" value="46" aria-label="Contour">'}
     <span class="vx-craft-track"><span class="vx-craft-fader-thumb"></span></span></span></div>
-    <div class="lamp-bank">${lamps.map((l, i) => control(l, `data-lamp="${i}" aria-pressed="${i === 0}"`)).join('')}</div>
+    <div class="lamp-bank">${lamps.map((l, i) => control(l, `data-vx-color="${['#c47c3c', '#3a95ac', '#aa86c9', '#da5b35'][i]}" data-lamp="${i}" aria-pressed="${i === 0}"`)).join('')}</div>
     </div></div>`
 }
 function swatches(field, items) {
@@ -65,7 +65,7 @@ function audioPreview() {
 
 export function landingHtml(kitCss, { cueCount = 0 } = {}) {
   const bays = [
-    ['podium', 'Car Podium', 'Podium-01 · WEBGPU', 'Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.', 'Open the podium', '<img src="./richter-k3.webp" width="600" height="273" alt="Red Richter K3 under studio lights">'],
+    ['podium', 'Car Podium', 'Podium-01 · WEBGPU', 'Explore the latest cars on a lit stage. Pick a model, turn around it, repaint it, or change the lights.', 'Open the podium', '<img src="./adler-v8-gt.webp" width="600" height="273" alt="Red Adler V8 GT under studio lights">'],
     ['audio', 'Audio Studio', `Audio-03 · ${Number(cueCount)} CUES`, 'Browse the game’s sounds, songs and radio stations. Listen to each one and see how it was made.', 'Open the audio studio', audioPreview()],
     ['finish', 'Finish &amp; Fittings', 'FF-03 · HARDWARE KIT', 'Choose your enclosure, keycaps, case lighting and desk mat. Every studio and menu follows your build.', 'Customize hardware',
       `<div class="mini" aria-hidden="true">${signalDesk(true)}</div><div class="samples">${['walnut-bronze', 'purple-poly', 'glazed-ceramic', 'forged-carbon'].map(id => `<div><span class="socket"><i data-sample="${id}"></i></span>${enclosures[id]}</div>`).join('')}</div>`],
@@ -94,7 +94,7 @@ export function finishHtml(kitCss) {
   <div class="hints">${kbd('←')} ${kbd('→')} turn dial　·　${kbd('Space')} scan</div></section>
   <aside class="rail" aria-label="Hardware inspector">${bolts}
     <section><h2>ENCLOSURE <output data-read="enclosure"></output></h2>
-    <div class="sockets">${swatches('enclosure', enclosures)}</div></section>
+    <div class="sockets">${swatches('enclosure', enclosures)}<span class="empty socket" aria-hidden="true"></span></div></section>
     <section><h2>KEYCAPS <output data-read="keycapMaterial"></output></h2><div class="sockets">${swatches('keycapMaterial', caps)}</div></section>
     <section><h2>CASE LIGHTING <output data-read="lightingMode"></output></h2>
     <div class="mode-bank">${['Off', 'Steady', 'Spectrum'].map(mode => key(mode, `data-field="lightingMode" value="${mode.toLowerCase()}" aria-pressed="false"`)).join('')}</div>

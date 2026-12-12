@@ -13,6 +13,7 @@ import { FARE, createNorthBeach, type NorthBeach, type NorthBeachWorld } from '.
 import { FINISH, NICO } from './north-beach-course.ts'
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from './delivery-cargo.ts'
 import { actions } from './actions.ts'
+import { offerInteraction } from './hud-enter.ts'
 import {
   isCoffeeVenueCategory,
   SF_SPECIALIST_SKINS,
@@ -2613,8 +2614,11 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         if (bestKey && bestAct) {
           const pos = bestAt
           const act = bestAct
-          const cue = opts.hud.cue(bestText, () => pos, act)
-          worldCue = { key: bestKey, remove: cue.remove, act }
+          const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+          const remove = touch
+            ? offerInteraction(bestText.slice(interactGlyph.length).trim(), act)
+            : opts.hud.cue(bestText, () => pos, act).remove
+          worldCue = { key: bestKey, remove, act }
           // Pushed now, so it is over the tools' mode: interact key does what the cue says and nothing under it.
           cueKeys = opts.input?.push({
             name: 'door',

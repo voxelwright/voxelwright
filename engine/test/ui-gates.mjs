@@ -101,8 +101,8 @@ check('primary text inputs declare >= 16px font size unconditionally', () => {
   assert.ok(linePx >= 16, `#line font is ${linePx}px (< 16px triggers iOS zoom)`)
 
   const fbTs = read('page/feedback.ts')
-  const fbPx = ruleFontPx(fbTs, /input\.fb-text\s*\{([^}]+)\}/)
-  assert.ok(fbPx >= 16, `input.fb-text font is ${fbPx}px`)
+  const fbPx = ruleFontPx(fbTs, /textarea\.fb-text\s*\{([^}]+)\}/)
+  assert.ok(fbPx >= 16, `textarea.fb-text font is ${fbPx}px`)
 
   const dsTs = read('page/delivery-ui.ts')
   const dsPx = ruleFontPx(dsTs, /\.ds-chat-input\s*\{([^}]+)\}/)

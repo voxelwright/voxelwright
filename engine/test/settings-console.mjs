@@ -318,7 +318,7 @@ check('tab keys: six rail keys with a milled LED groove (#1372), ids and panes p
   assert.deepEqual(SETTINGS_TABS.map((t) => t.label), ['World & Sky', 'Graphics', 'Screen', 'Controls', 'Comfort', 'Audio & Sys'])
   for (const t of SETTINGS_TABS) assert.match(m, new RegExp(`id="esc-tab-${t.id}"[^>]*data-tab="${t.id}" aria-controls="esc-pane-${t.id}"`))
   assert.equal((m.match(/aria-selected="true"/g) ?? []).length, 1)
-  assert.equal((m.match(/<i class="esc-groove" aria-hidden="true"><\/i>/g) ?? []).length, 6)
+  assert.equal((m.match(/<i class="esc-groove" data-vx-hw="groove-led" aria-hidden="true"><\/i>/g) ?? []).length, 6)
 })
 
 check('the typed FPS limit field is wide enough for its placeholder ("20 to 360" was cut to "20 to 3")', () => {

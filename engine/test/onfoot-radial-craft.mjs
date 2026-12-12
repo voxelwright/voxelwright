@@ -351,8 +351,8 @@ check('the hub\'s foot stays inside the octagon of the OLED well at 1280×720 an
   const foot = decl(wheelCss, '.radial .middle .foot'), arrow = decl(wheelCss, '.radial .middle .hub-arrow'), vary = decl(wheelCss, '.radial .middle .var')
   const stacked = foot.display === 'grid' || foot['flex-direction'] === 'column'
   const cat = stacked ? decl(wheelCss, '.radial .middle .cat') : {}
-  // The wheel is min(500px, max(290px, 62vmin)) across: 446 px at 720p, 500 px at 1080p.
-  for (const d of [446.4, 500]) {
+  // The wheel is min(760px, max(290px, 70vmin)) across: 504 px at 720p, 756 px at 1080p.
+  for (const d of [504, 756]) {
     const cqi = d / 100, f = fontPx(foot.font, cqi), u = { cqi, em: f }
     const aw = Math.max(px(arrow['inline-size'], u), px(arrow['min-inline-size'], u)), ah = Math.max(px(arrow['block-size'], u), px(arrow['min-block-size'], u))
     // Advances: ~0.68 em for the sans capitals, 0.6 em for the mono, plus the foot's tracking.

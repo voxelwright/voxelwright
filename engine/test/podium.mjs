@@ -11,6 +11,7 @@ import { all, carSidecars, copyCar } from '../podium/build.mjs'
 import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
 import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
+import { podiumFrame } from '../page/podium-frame.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { here } from './kit.mjs'
 
@@ -74,6 +75,17 @@ try {
     assert.ok(Math.abs(wrap.sample(1).yaw - wrap.sample(0).yaw) < 0.2, 'crossing ±180° travels the short way')
   })
 
+  check('the projected car centre clears the inspector and the mobile camera strip', () => {
+    for (const [w, h, right, bottom] of [[1440, 810, 328, 0], [390, 844, 0, 456]]) {
+      const { tanHalf, pan, tilt } = podiumFrame(w, h, 0.38, { right, bottom })
+      const x = (w - h * Math.tan(pan) / tanHalf) / 2
+      const y = h * (1 - Math.tan(tilt) / tanHalf) / 2
+      assert.ok(Math.abs(x - (w - right) / 2) < 0.08 * w)
+      assert.ok(Math.abs(y - (h - bottom) / 2) < 1)
+      assert.ok((w - right) * tanHalf / h >= 0.68)
+    }
+  })
+
   check('the podium offers the same lights in the same order as the IDE', () => {
     assert.deepEqual([...podiumSceneOptions().matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)].map((m) => m.slice(1)), STUDIO_LIGHT_PRESETS.map((p) => [p.id, p.label]))
     for (const p of STUDIO_LIGHT_PRESETS) assert.doesNotMatch(`${p.label} ${p.description}`, /nfs|need for speed/i, p.id)
@@ -114,6 +126,10 @@ try {
     assert.ok(podium > 0 && main > podium, 'the podium entry runs before main')
     assert.doesNotMatch(html, /src="\/page\/main\.ts"/)
     assert.deepEqual(readdirSync(join(out, 'page/brands')).sort(), readdirSync(join(here, 'page/brands')).sort())
+    assert.deepEqual(readdirSync(join(out, 'assets/wheels')).sort(), readdirSync(join(here, 'page/wheels')).sort())
+    for (const stroke of ['press', 'release']) {
+      assert.ok(existsSync(join(out, 'assets/audio', stroke + '.wav')))
+    }
     const assets = readdirSync(join(out, 'assets'))
     for (const chunk of [/^c-workbench-[0-9a-f]{8}\.js$/, /^c-workbench-vehicle-[0-9a-f]{8}\.js$/, /^c-podium-ui-[0-9a-f]{8}\.js$/, /^core-[0-9a-f]{8}\.wasm$/]) {
       assert.ok(assets.some((f) => chunk.test(f)), `assets/ has ${chunk}`)
