@@ -429,7 +429,7 @@ function runSelfCheck() {
   const cameras = buildingCameras({ Test: { street: [1, 2, 3, 90, 0] } })
   const state = { pose: { x: 1, y: 2, z: 3, yaw: Math.PI / 2, pitch: 0, fov: 70, canvas: [1920, 1080] },
     hour: 15, rain: 0, scale: 1, giActive: true, preset: 'high', traffic: false }
-  assert.equal(cameras.length, 6)
+  assert.equal(cameras.length, 10)
   assert.throws(() => checkBuildingRelease('rendered', 'pinned'), /SF page rendered/)
   checkBuildingRelease('pinned', 'pinned')
   checkBuildingPose(cameras[5], state)
@@ -517,6 +517,10 @@ export function buildingCameras(poses) {
   const hill = ANCHORS.find(a => a.name === 'hill-day-car')
   const grant = { ...day, name: 'grant', description: 'Grant day',
     at: ANCHORS.find(a => a.name === 'night-clear-car').at, yaw: 144, pitch: 11, fov: 60 }
+  // The North Beach training view and two distances along the park panel
+  // sightline. Neither changes the original panel or the five anchor poses.
+  const union = { ...day, name: 'union', description: 'Union day',
+    at: [52164.5, 36.6, 66135.9], yaw: 34, pitch: 0, fov: 70, hour: 15 }
   return [
     { ...day, name: 'columbus' }, grant,
     { ...grant, name: 'rain', description: 'Grant wet night', hour: 22, weather: { sky: 'rain', rain: 0.8, fog: 0 } },
@@ -525,6 +529,13 @@ export function buildingCameras(poses) {
     ...Object.entries(poses).map(([name, { street: [x, y, z, yaw, pitch] }]) => ({
       ...day, name, description: name, at: [x, y, z], yaw, pitch, fov: 70, hour: 15,
     })),
+    { ...union, diagnostic: true },
+    { ...union, diagnostic: true, name: 'union-rain', description: 'Union wet night',
+      hour: 22, weather: { sky: 'rain', rain: 0.8, fog: 0 } },
+    { ...day, diagnostic: true, name: 'park-near', description: 'Park row near',
+      at: [49913.4, 67.5, 68852], yaw: 87, pitch: 0, fov: 70, hour: 15 },
+    { ...day, diagnostic: true, name: 'park-far', description: 'Park row far',
+      at: [49835.4, 78, 68856], yaw: 87, pitch: 0, fov: 70, hour: 15 },
   ]
 }
 
@@ -538,6 +549,16 @@ async function wallSamples(page, cam) {
       throw Error(`Expected 1920x1080 packed visibility, got ${frame?.width}x${frame?.height} ${frame?.vis0?.kind}`)
     }
     const hits = frame.vis0.values, samples = new Uint8Array(480 * 270 * 4)
+    // Keep foreground hits too. Testing only upright masonry misses
+    // silhouettes against cars, trees, pavement and sky. Zero means unknown.
+    const depth = new Uint16Array(960 * 540)
+    for (let j = 1; j < frame.height; j += 2) for (let i = 1; i < frame.width; i += 2) {
+      const p = (j * frame.width + i) * 4, meta = hits[p + 3]
+      if (!(meta & (1 << 23))) continue
+      const size = (1 << ((meta >>> 16) & 15)) / 10
+      const distance = Math.hypot((hits[p] + 0.5)*size-x, (hits[p+1] + 0.5)*size-y, (hits[p+2] + 0.5)*size-z)
+      depth[(j >> 1)*960 + (i >> 1)] = Math.min(65535, Math.round(10 * distance))
+    }
     let at = 0
     for (let j = 2; j < frame.height; j += 4) for (let i = 2; i < frame.width; i += 4, at += 4) {
       const p = (j * frame.width + i) * 4, meta = hits[p + 3], face = (meta >>> 20) & 7
@@ -549,11 +570,13 @@ async function wallSamples(page, cam) {
       samples[at + 2] = Math.min(255, Math.round(metres / 2))
       samples[at + 3] = (meta >>> 24) & 1
     }
-    let bytes = ''
-    for (let i = 0; i < samples.length; i += 8192) bytes += String.fromCharCode(...samples.subarray(i, i + 8192))
-    return btoa(bytes)
+    return [samples, new Uint8Array(depth.buffer)].map(data => {
+      let bytes = ''
+      for (let i = 0; i < data.length; i += 8192) bytes += String.fromCharCode(...data.subarray(i, i + 8192))
+      return btoa(bytes)
+    })
   }, cam.at)
-  return Buffer.from(encoded, 'base64')
+  return encoded.map(bytes => Buffer.from(bytes, 'base64'))
 }
 
 function checkBuildingRelease(actual, expected) {
@@ -608,7 +631,9 @@ async function runCli() {
   const { commit, snapshot, release } = poses ? JSON.parse(arg('building-source', '{}')) : {}
   if (poses && !(commit && snapshot && release)) throw Error('Run building_judge.py to provide the capture snapshot')
   const source = poses ? { commit, snapshot, release } : {}
-  const queryStr = poses ? ((await import('../page/style.ts')).readVisualStyle('') === 'c' ? '' : 'style=c') : arg('query', '')
+  const shopWindows = poses && has('shop-windows')
+  const style = poses && (await import('../page/style.ts')).readVisualStyle('') !== 'c' ? 'style=c' : ''
+  const queryStr = poses ? [style, shopWindows && 'shopWindows=1'].filter(Boolean).join('&') : arg('query', '')
   // `--sky '{"horizonWhiten":0.4}'`: live `engine.style.setSky` overrides on every camera, for sweeping a knob without a rebuild.
   const skyPatch = arg('sky', '') ? JSON.parse(arg('sky', '')) : null
   // `--sweep '[{...},{...}]'`: after each camera's own frame, draws one more frame per `setSky` patch in the same session and prints its patch numbers (no files).
@@ -752,6 +777,13 @@ async function runCli() {
         // The normal arrival takes control of the camera until the player lands.
         await page.waitForFunction(() => globalThis.engine.homecoming?.landed && globalThis.engine.explore?.state === 'in' && !!globalThis.engine.street,
           null, { timeout: 120_000 })
+        if (shopWindows) {
+          await page.evaluate(async () => {
+            const e = globalThis.engine
+            await e.ensurePlayFeatures()
+            if (!e.walkIn || !e.world.pendingDisplayHits) throw Error('Shop window switch did not activate')
+          })
+        }
       }
       // With `?first=0&boards=0` on desktop, Tier 2 mounts `#realm .sky` (Settings) open by default, which sets
       // `engine.menuPaused = true` and pauses `alive.frame()` / `follow()` (leaving HMS1 hero cars hidden behind
@@ -1068,8 +1100,10 @@ async function runCli() {
         const stem = repeat > 1 ? `${cam.name}-r${r}` : cam.name
         const pngPath = join(outDir, `${stem}.png`)
         const jsonPath = join(outDir, `${stem}.json`)
-        if (poses && ['columbus', 'grant', 'homes', 'hill-day-car'].includes(cam.name)) {
-          writeFileSync(join(outDir, `${stem}.walls`), await wallSamples(page, cam))
+        if (poses) {
+          const [walls, depth] = await wallSamples(page, cam)
+          writeFileSync(join(outDir, `${stem}.walls`), walls)
+          writeFileSync(join(outDir, `${stem}.depth`), depth)
         }
         writeFileSync(pngPath, pngBuf)
 
@@ -1154,6 +1188,7 @@ async function runCli() {
         }
       }
 
+      if (poses && session.pageErrors.length) throw Error('Building capture page error: ' + session.pageErrors[0])
       if (session.pageErrors.length) console.error(`  session ${r} had ${session.pageErrors.length} page error(s): ${session.pageErrors[0]}`)
       await session.context.close()
     }

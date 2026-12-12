@@ -6,8 +6,10 @@ python engine/bay/building_judge.py --refs one.webp two.webp three.png \
 Use a fresh output directory with enough space for a temporary copy of --dist.
 Finish the SF build before starting the judge. The judge reads the recognition
 panel's private input archives and raw photos under --panel/photos. Place-only
-JPEG projections cannot verify a panorama or yaw. Exit 2 leaves an incomplete sheet
-and measurements if any panel photos are missing. Keep the whole directory local.
+JPEG projections cannot verify a panorama or yaw. Use --no-refs in place of
+--refs on a host without the three owner references. Exit 2 leaves an incomplete
+sheet and measurements for missing evidence. Exit 1 reports defects. Keep the
+whole directory local.
 After a power loss or forced shutdown of all processes, a .building-judge-*
 temporary copy may remain inside that run's output directory.
 """
@@ -16,6 +18,7 @@ from contextlib import contextmanager
 from hashlib import file_digest, sha256
 import json
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -23,7 +26,7 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from building_checks import geometry, pixels
+from building_checks import facade_checks, geometry, pixels
 from building_evidence import coverage
 from neighbourhood_panel import BAY, CITY, PANEL, external_photo
 from recognition import reference
@@ -61,6 +64,7 @@ ROAD_EYES = {
 }
 ANCHORS = {"columbus": "Columbus day", "grant": "Grant day", "rain": "Grant wet night",
            "homes": "Hillside homes", "hill-day-car": "Hill day with car"}
+DIAGNOSTICS = ["union", "union-rain", "park-near", "park-far"]
 
 
 def cameras(rows):
@@ -106,17 +110,24 @@ def photographs(rows, inputs, panel, out):
     return missing
 
 
-def captions(c):
+def captions(c, report):
+    pairs = report["rows"]["pairs"]
+    def summary(kind):
+        results = [p["match"] for p in pairs if p["match"] and p["kind"] in kind]
+        return f'{sum(p["repeated"] for p in results)}/{len(results)}' if results else "missing"
+    s = report["structure"]
+    faces = report["distance"]
+    usable = sum(r["reference"] >= 25 for r in faces)
     return [
-        "Separate houses    longest identical run {longestRun} / {pairs} pairs".format(**c["Separate houses"]),
-        "Hill stepping    median {medianStepM:.2f} m    plain base up to {maxPlainBaseM:.2f} m".format(**c["Hill stepping"]),
+        f'Separate houses    repeated upper layouts across lots {summary(["neighbours"])}',
+        f'Hill stepping    {s["continuous"]} continuous bands    {s["reversed"]} reversed',
         "Walls    grain RMS {grainRms:.2f}    angled edge {edgeResidualPx:.2f} px".format(**c["Walls"]),
-        "Distance    edges at 30 m {nearShare:.1%}    at 100-300 m {farShare:.1%}".format(**c["Distance"]),
-        "Windows    row variance {meanVariance:.1f}    estimated lit {lit}/{windows}".format(**c["Windows"]),
-        "Shops    repeated tenant type or room {repeated}/{pairs}".format(**c["Shops"]),
+        f'Distance    {usable} matched faces    {sum(r["retained"] for r in faces)}/{sum(r["reference"] for r in faces)} changes retained',
+        f'Windows    other upper repeats {summary(["upper"])}    estimated lit {c["Windows"]["lit"]}/{c["Windows"]["windows"]}',
+        f'Shops    repeats {summary(["shop"])}    Union day {summary(["union"])}    wet {summary(["union-rain"])}    Union/Grant {summary(["crossStreet"])}',
         "Colour    S/V {wallSV[0]:.0%}/{wallSV[1]:.0%}    palette {paletteSV[0]:.0%}/{paletteSV[1]:.0%}    shade {corniceDrop:.1f}".format(**c["Colour"]),
-        "Rooflines    {cornicesPer100m:.2f} caps / 100 m    blank {blank}/{largeWalls}".format(**c["Rooflines"]),
-        "Entrances    raised on sloping lots {raised}/{slopedLots}".format(**c["Entrances"]),
+        f'Rooflines    blank spans on {s["blank"]}/{len(s["walls"])} large walls',
+        f'Entrances    approach offsets over 20 cm    {s["offsets"]}/{len(s["hill"]["approaches"])}',
         "Ironwork    dark area {darkShare:.1%}".format(**c["Ironwork"]),
     ]
 
@@ -130,10 +141,10 @@ def sheet(out, refs, rows, report):
     def label(x, y, text, colour="#eaf0f5", size=17):
         draw.text((x, y), text, font=ImageFont.load_default(size=size), fill=colour)
 
-    missing = report["missingPhotos"]
-    status = f"INCOMPLETE    {len(missing)} missing photos" if missing else "All photos present"
+    status = "INCOMPLETE" if report["missing"] else "FAIL" if report["failures"] else "Measured"
+    status += f'    {len(report["failures"])} findings    {len(report["missingPhotos"])} missing photos'
     label(12, 10, f'SF buildings    /    {report["commit"]}    /    High 1920 x 1080    /    {status}', "#f5be71", 24)
-    for i, line in enumerate(captions(report["checks"])):
+    for i, line in enumerate(captions(report["checks"], report)):
         label(14+(i//5)*850, 54+(i%5)*26, f"{i+1:02}    {line}")
     label(12, 192, "Private comparisons    /    Street photos by Mapillary contributors, CC BY-SA 4.0    /    Image IDs below", "#8ac8df")
 
@@ -149,8 +160,8 @@ def sheet(out, refs, rows, report):
 
     for r, (name, title) in enumerate(ANCHORS.items()):
         tile(r, 0, title, out / (name+".png"))
-        for i, ref in enumerate(refs, 1):
-            tile(r, i, f"Reference {i}", ref)
+        for i in range(1, 4):
+            tile(r, i, f"Reference {i}", refs[i-1] if refs else None, None if refs else "Reference missing")
     for i, row in enumerate(rows):
         name = row["place"]
         r, col = len(ANCHORS)+i//2, 2*(i%2)
@@ -279,20 +290,23 @@ def run_session(args):
             raise subprocess.CalledProcessError(child.returncode, args)
 
 
-def capture(out, dist, poses, rows, code, source):
+def capture(out, dist, poses, rows, code, source, shop_windows=False):
     # The handheld can lose the browser to memory pressure as it crosses the
     # city. Close it between batches. Never reuse files from an earlier run.
-    groups = [list(ANCHORS)] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
+    groups = [list(ANCHORS), DIAGNOSTICS] + [[r["place"] for r in rows[i:i+8]] for i in range(0, len(rows), 8)]
     queries = set()
     for i, names in enumerate(groups):
         run_session(["node", code / "test/style-c-anchors.mjs", "--building-poses", poses,
                      "--building-source", json.dumps(source),
+                     *(["--shop-windows"] if shop_windows else []),
                      "--settle-frames", "12", "--profile", "desktop", "--prefs", "high",
                      "--code", code, "--dist", dist, "--out", out, "--only", ",".join(names)])
         file = (out / "summary.json").rename(out / f"session-{i+1}.json")
         summary = json.loads(file.read_text())
         if any(summary[k] != v for k, v in source.items()) or source_digest(code, dist) != source["snapshot"]:
             raise ValueError("Source or SF publication changed between camera sessions")
+        if set(summary["cameras"]) != set(names) or ("shopWindows=1" in summary["query"].split("&")) != shop_windows:
+            raise ValueError("Missing camera or wrong shop window switch")
         queries.add(summary["query"])
     if len(queries) != 1:
         raise ValueError("Source or page query changed between camera sessions")
@@ -304,18 +318,27 @@ def report_run(out, dist, pointer, refs, rows, data, missing):
     report = dict(commit=state["commit"], query=state["query"], release=pointer["release"],
                   snapshot=state["snapshot"], roadEyes=ROAD_EYES,
                   checks=checks, evidence=coverage(dist / "sf" / pointer["manifest"]),
-                  missingPhotos=list(missing), photoErrors=missing)
+                  missingPhotos=list(missing), photoErrors=missing, **facade_checks(out, data))
+    if missing:
+        report["missing"].append(f"Missing {len(missing)} panel photographs")
+    if not refs:
+        report["missing"].append("Missing three owner references")
     if (pointer != json.loads((dist / "sf/current.json").read_text()) or
             sha256((dist / "sf" / pointer["manifest"]).read_bytes()).hexdigest() != pointer["release"]):
         raise ValueError("SF publication changed during capture")
     sheet(out, refs, rows, report)
     (out / "checks.json").write_text(json.dumps(report, indent=2, allow_nan=False)+"\n")
     print(out / "sheet.jpg", out / "checks.json", sep="\n")
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--refs", type=Path, nargs=3, required=True)
+    references = parser.add_mutually_exclusive_group(required=True)
+    references.add_argument("--refs", type=Path, nargs=3, default=[])
+    references.add_argument("--no-refs", action="store_true", help="Record missing owner references")
+    parser.add_argument("--shop-windows", action="store_true", help="Capture the opt-in display path")
+    parser.add_argument("--trial-release", help="Expected full manifest digest for a local notes-off trial")
     parser.add_argument("--inputs", type=Path, default=CITY / "inputs")
     parser.add_argument("--panel", type=Path, default=PANEL)
     parser.add_argument("--dist", type=Path, default=ENGINE / "dist-sf")
@@ -327,8 +350,7 @@ def main():
         with Image.open(ref) as img:
             img.verify()
     pointer = json.loads((dist / "sf/current.json").read_text())
-    if pointer != json.loads((ENGINE / "sf/pilot/current.json").read_text()):
-        parser.error("Stale SF publication. Rebuild --dist from this checkout.")
+    check_pointer(pointer, args.trial_release)
     out.mkdir(parents=True, mode=0o700)
     rows = json.loads((HERE / "neighbourhoods.json").read_text())
     poses = out / "poses.json"
@@ -345,12 +367,25 @@ def main():
         if sha256(manifest.read_bytes()).hexdigest() != pointer["release"]:
             raise ValueError("SF manifest differs from the pinned release")
         data = json.loads(subprocess.check_output(["node", code / "bay/building_faces.mjs", dist, poses, manifest]))
-        capture(out, dist, poses, rows, code, source)
-        report_run(out, dist, pointer, args.refs, rows, data, missing)
+        (out / "faces.json").write_text(json.dumps(data, allow_nan=False))
+        capture(out, dist, poses, rows, code, source, args.shop_windows)
+        report = report_run(out, dist, pointer, args.refs, rows, data, missing)
     if missing:
         reasons = [reason + " for " + ", ".join(k for k, v in missing.items() if v == reason)
                    for reason in sorted(set(missing.values()))]
-        parser.error("Incomplete comparisons. " + ". ".join(reasons))
+        print("Incomplete comparisons. " + ". ".join(reasons), file=sys.stderr)
+    for problem in report["failures"] + report["missing"]:
+        print(problem, file=sys.stderr)
+    sys.exit(2 if report["missing"] else int(bool(report["failures"])))
+
+
+def check_pointer(pointer, trial):
+    if trial is None:
+        if pointer != json.loads((ENGINE / "sf/pilot/current.json").read_text()):
+            raise ValueError("Stale SF publication. Rebuild --dist from this checkout.")
+    elif (not re.fullmatch("[0-9a-f]{64}", trial) or
+          pointer != dict(version=1, release=trial, manifest=f"releases/{trial}/manifest.json")):
+        raise ValueError("Trial must match the supplied release digest and manifest path")
 
 
 if __name__ == "__main__":

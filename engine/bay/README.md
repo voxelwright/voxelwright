@@ -120,6 +120,25 @@ $PY engine/bay/panel_gate.py --shots FOLDER     # the pixel gate on any folder o
 
 Start the engine's page server with `VILLAGE_BAY_ROOT=DEST` between `stage` and `capture`. `panel_gate.py` reads each picture before any score counts: thin uprights in the sky beyond the photograph's, shade on the street bluer than red by more than 22 (`SHADE_BLUE`), and a vision judge (`JUDGE_MODEL` in `render_checks.py`) that fails a defect two readings both name.
 
+## Check rendered buildings
+
+From the checkout root, use a fresh private build and an unused output directory. Set `REF1`, `REF2` and `REF3` to the three local reference paths. The judge uses the original recognition panel and its cached panoramas. Use `--no-refs` in place of `--refs` and the three paths on a machine missing the references.
+
+```sh
+PY=~/.village/engine/bay/venv/bin/python
+RUN=$(mktemp -d)
+npm --prefix engine run core -- --release
+node engine/sf/build.mjs --fast --out "$RUN/dist"
+ENGINE_TURNS=1 "$PY" engine/bay/building_judge.py --dist "$RUN/dist" \
+  --refs "$REF1" "$REF2" "$REF3" --out "$RUN/default"
+"```
+
+The default uses the checkout's release pin. To check an automatic trial with manual notes off, point `--dist` at the completed trial build, add `--trial-release` with its full manifest SHA-256 and use a new `--out`. The digest binds the build. Check the bake inputs separately. For a matched second run on the same build, add `--shop-windows` and use another new directory. This requests `shopWindows=1` and checks activation. Keep the default capture too. Run the physical entrance comparison separately on the matched bakes.
+
+Exit 2 with a report means incomplete coverage. Exit 1 with a report means the judge found defects. A capture error without a report needs a fresh run. Read both lists even on an incomplete run. The [city pipeline](../../guide/city-pipeline.md#check-the-buildings-at-street-level) explains the evidence. Keep the entire run private.
+
+Run `"$PY" engine/bay/test_building_judge.py` for the controls without a GPU. To replay the known faults in the original default captures on pin `97b6418b9d4b`, run `"$PY" engine/bay/test_building_judge.py --baseline "$RUN/default"`. It reads the frames, first-hit ranges and fitted geometry again, independently of the saved report. Use this last command only for the faulty baseline.
+
 ## Facade paint and evidence
 
 Wall paint from street photographs is a separate, slower job:

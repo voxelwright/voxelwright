@@ -113,6 +113,14 @@ Run `npm --prefix engine run sf -- --only sf-recovery --dist DIRECTORY` to build
 
 A bake machine that already has the pinned bundle can restore its street graphs, vehicles and other shared inputs with `node deploy/data.mjs fetch /path/to/data.tar`. An explicit archive is verified even when a previous restore is available.
 
+## Check the buildings at street level
+
+Run the [private building comparison](https://github.com/voxelwright/voxelwright/blob/main/engine/bay/README.md#check-rendered-buildings) on a completed SF build. It keeps the five anchors and the 16 neighbourhoods on one sheet. Four additional cameras cover Union in daylight and wet weather, and the same row of houses at two distances. Keep the captures, source photos and sheet outside the checkout.
+
+Start with `missing` and `failures` in the generated **checks.json** file. For a repeated display or window, open the two named crops in the **examples** folder beside the native frames. Black margins mark excluded samples. `rows` gives the screen corners, visible fraction, alignment and agreement in each band. The two Union shop windows must be visible together in each light. The same café across both lights checks registration. A matching shop on Grant is separate evidence.
+
+`structure` measures the largest opening-free rectangle at least 4 m wide and 3 m tall on each large surveyed front. It compares fitted sills, cornices, bases and entrances against local grade. The survey includes walls outside the picture. Check the visibility and bounds in `rows.views` before attributing a finding to a particular view. `distance` compares signed changes in brightness at the same points on each wall after filtering both images to a common 20 cm grid. A raw increase in distant edges can come from aliasing. The older counts and edge ratios under `checks` are diagnostics only.
+
 ## Promotion
 
 A release with new tiles must pass a visual panel before its pointer moves. `release.py` stages a candidate and prints its digest. A person or agent scores the 16 fixed cameras in `engine/bay/neighbourhoods.json` against reference photographs, at street level and at 100 m. `--panel RECEIPT` moves the pointer only when no score falls below the previous pin or the floors in `engine/bay/panel-floors.json` (`check` in `engine/bay/panel_gate.py`). A restock that changes only street life, vehicles or the far model keeps the tiles, so it needs no panel. [Cut a new release](/sf-release#cut-a-new-release) lists the steps.
