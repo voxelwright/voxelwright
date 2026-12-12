@@ -79,12 +79,15 @@ export function shopJoinery(
         // The intersections of adjacent offsets advance by tan(22.5°).
         // Extend the outside ends of the two cheeks into the main wall.
         const wrap = (mat: number, lo: number, hi: number, depth: number, slope = 0) => {
-          const lip = (depth + slope) * (Math.SQRT2 - 1) + 0.10
+          const lip = Math.abs(depth + slope) * (Math.SQRT2 - 1) + 0.10
           const tail = mat === 26 ? 4.25 : 0.2
           const l = canopy < 0 ? tail : lip, r = canopy > 0 ? tail : lip
           face(mat, (r - l) * 0.5, lo, hi, depth, h + (l + r) * 0.5, slope)
         }
-        wrap(26, 0.45, height - 4, 2.16)
+
+        // The backing sits inside the painted piers. Only a gap at the
+        // edge of a recessed sash should expose this layer.
+        wrap(26, 0.45, height - 4, -0.76)
         wrap(15, 0, 1.65, 2.95)
         wrap(14, 0, 0, 1.22, 1.73)
         wrap(13, height - 5.7, height + 0.1, 4.25)
@@ -142,17 +145,25 @@ export function shopJoinery(
         face(14, 0, height - 0.6, height - 0.6, 3.1, h + 2.8, 3.6)
       } else if (form === 11) {
         const frame = 0.79 * h
-        face(11, 0, -0.42, height + 0.21, 2.43, frame)
-        face(12, 0, -1.31, 0.02, 3.13, frame + 0.4)
-        face(15, 0, height - 0.13, height + 0.96, 2.89, frame + 0.36)
+        face(11, 0, -0.42, height + 0.21, 0.84, frame)
+        face(12, 0, -1.45, 0.02, 2.16, frame + 0.4)
+        face(15, 0, height - 0.13, height + 0.96, 1.4, frame + 0.36)
+        if (distance(i) < 350 * 350) {
+          face(14, 0, -1.45, -1.45, 0.78, frame + 0.4, 1.38)
+          face(14, 0, height - 0.13, height - 0.13, 0.5, frame + 0.36, 0.9)
+        }
+        for (const s of [-1, 1]) {
+          panels.push(wallX(s * frame, 0), y + height * 0.5, wallZ(s * frame, 0),
+            -21, nx * 0.85, 0, nz * 0.85, 1, 0, height * 0.5 + 0.3, 0, 0, s * rx, 0, s * rz, 570, width, seed, height, glass)
+        }
         if (canopy >= 7) {
-          face(16, 0, -6.28, -1.72, 2.39, frame)
+          face(16, 0, -6.28, -1.72, 1.05, frame)
           face(15, 0, -8.3, -5.87, 3.15, h + 1.4)
-          face(14, 0, -8.3, -8.3, 2.52, h + 1.4, 0.63)
+          face(14, 0, -8.3, -8.3, 1.22, h + 1.4, 1.93)
           if (canopy > 18) {
             // Above a high shop head the first full sash may be a storey
             // away. Break up the blind apron with recessed wood panels.
-            face(16, 0, 3.0 - canopy, -10.2, 2.39, frame)
+            face(16, 0, 3.0 - canopy, -10.2, 1.05, frame)
           }
         }
       } else {

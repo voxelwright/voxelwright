@@ -345,23 +345,18 @@ pub(super) fn bay(b: &Building, p: &Probe, up: i32, top: i32, size: i32, bay: i3
         // Spread the supports out from the wall into the first continuous belt.
         return (p.far < reach * (first + 1) as f32 / 3.0).then_some(if first == 0 { pal.accent } else { pal.trim });
     }
-    if first == 2 || crown <= 4 || fy == 0 || (glazed && (fy == sill - 1 || fy == head)) {
-        let lip = if crown == 3 || fy == 0 || fy == head { 1.5 } else { 1.0 };
+    if first == 2 || crown <= 4 || fy == 0 || (glazed && fy == sill - 1) {
+        let lip = if crown == 3 || fy == 0 { 1.5 } else { 1.0 };
         return (depth >= -lip).then_some(pal.trim);
     }
     if depth < 0.0 {
         return None;
     }
-    if !glazed || fy < sill || fy > head {
-        if (3..=5).contains(&fy) && x < face - 1.0 && depth < 1.0 {
-            return Some(0);
-        }
+    // The jambs and spandrels are painted masonry. Let the same material
+    // as the rest of the house receive shadows, street lights and rain.
+    let post = (x - face).abs() < 1.9 || x >= span - 1.9;
+    if !glazed || post || fy < sill || fy >= head {
         return Some(b.wall);
-    }
-    // A diagonal pane needs a slightly thicker layer so that neighbouring voxels
-    // join along a face instead of a single edge.
-    if (x - face).abs() < 0.8 || x >= span - 1.1 {
-        return Some(pal.trim);
     }
     if size == 1 && depth < 0.9 {
         return Some(0);

@@ -14951,6 +14951,11 @@ mod tests {
         let (centre, mat) = face(0.5, 45).expect("central sash");
         assert_eq!(mat, GLASS, "one tall, undivided sash");
         assert!(centre >= 6, "bay needs room to turn the corners");
+        for offset in [-7.0, 7.0] {
+            for y in [37, 45, 57, 74, 83] {
+                assert_eq!(at(offset, 9.5, y), b.wall, "house paint must continue up the corner posts");
+            }
+        }
         for sign in [-1., 1.] {
             let (cheek, mat) = face(sign * 10.5, 45).expect("side light");
             assert!(cheek < centre && mat == GLASS, "angled cheek must have a glazed return");

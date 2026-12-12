@@ -269,7 +269,11 @@ if (styleC) {
     assert.ok(panel[1]-panel[9] <= 879 && panel[1]+panel[9] >= 963, 'paint stops between storeys')
     const sashes = lights.filter(q => q[12]*panel[12]+q[14]*panel[14] > 0.99)
     assert.equal(sashes.length, 3)
+    // The old cosmetic siding was almost flush with the outer sash.
+    // Leave the actual lit voxel posts exposed between opening and liner.
     for (const q of sashes) {
+      const reveal = (q[0]-panel[0])*panel[12] + (q[2]-panel[2])*panel[14]
+      assert.ok(reveal >= 1.5 && reveal <= 2, 'the liner occludes the painted voxel posts')
       assert.ok(Math.hypot(q[4], q[6]) + 1.4 < Math.hypot(panel[4], panel[6]), 'painted posts lost beside glass')
     }
   }
