@@ -194,8 +194,13 @@ async function readStrippedTs(fullPath) {
 }
 
 async function streamFile(res, fullPath, contentType, { empty204 = false, onMissing } = {}) {
+  if (res.destroyed || res.writableEnded) return
   let st
-  try { st = await stat(fullPath) } catch (err) { return onMissing ? onMissing(err) : send(res, 404, 'not here') }
+  try { st = await stat(fullPath) } catch (err) {
+    if (res.destroyed || res.writableEnded) return
+    return onMissing ? onMissing(err) : send(res, 404, 'not here')
+  }
+  if (res.destroyed || res.writableEnded) return
   if (empty204 && st.size === 0) return send(res, 204, '')
   res.writeHead(200, { ...HEADERS, 'Content-Type': contentType, 'Content-Length': String(st.size) })
   await new Promise((resolveDone) => {
