@@ -3379,13 +3379,19 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
   (`roofs`), so no roof or empty-mask skip steps over it. `globals.ts` `reachWord` tells the march how far the box's
   own corner lies behind `whole`'s, in the `Level` struct's spare word (`reach`), against the origin `top` was last
   uploaded with (`Level.topOrigin`). The march (`march-trace/core.ts`) and the beam that gives it a head start
-  (`march-trace/vis.ts`) walk that whole box (`reachOf`) and, meeting `UNREADY`, go on in the next coarser box from
-  where the ray is. A ray still never goes back to a finer box: a look that crosses an unmade sector is coarser
-  from there on.
+  (`march-trace/vis.ts`) walk that whole box (`reachOf`). The march, meeting `UNREADY` (it has the uniform bit, so
+  the test sits in the uniform-sector branch), ends the box at that t and goes on in the next coarser box from where
+  the ray is; the beam stops there, as at any uniform sector. A ray still never goes back to a finer box: a look that
+  crosses an unmade sector is coarser from there on.
 - **Everything else keeps to `whole`.** Reflections, the G-buffer's trace, the sky's, sun tiles' plan
   (`wholeFrom`), GI, particles and smoke read `boxMin` and `boxSize`, which are `whole` as before, so none of them
-  can meet the word. Shading's neighbour probes (`sectorOf`) are counted from `whole`'s corner but take the whole
-  box's bounds and read `UNREADY` as air, so a face the march met past `whole` still has its corners and trims.
+  can meet the word. Shading's neighbour probes (`sectorOf`) keep to `whole` too, so a face the march met past
+  `whole` reads its neighbours as air (no corner darkening, no finer cells) until `whole` takes it in. Giving them
+  the whole box's bounds, unmade slots as air, cost the views from 58 and 130 m up 1 ms of 16 to 17 on every frame,
+  settled (M1 Pro, quality med, paired against main). The brick-surface bake reads the whole L0 box and does read
+  `UNREADY` as air (`brick-surface.ts` `l0SectorEntry`).
+- **Measure settled.** `still()` can pass the frame after a pose is set, before the boxes have moved: wait, then
+  ask again, and check every slot is made, or a branch that draws more while streaming reads as dearer code.
 - **Roofs**: a column with an unmade sector has its roof at the box's top, so no ray steps over it (in every
   reader: those inside `whole` lose that column's skip until it is made). The box's own roofs (`Level.roof`,
   `roofs`) stay those of what is made: a ray rising over them goes on in the next coarser box, which holds whatever

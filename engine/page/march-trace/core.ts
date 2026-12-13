@@ -369,8 +369,8 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
         entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
         if ((entry & UNIFORM) != 0u) {
           // Not made yet (#1616): this sector is the next coarser box's to draw, from where the ray is now. It is air
-          // here and the box ends at t, so the step below holds t and the box's own exit (above) takes the ray on. No
-          // branch of its own: a \`continue\` here made the march dearer even with every slot made.
+          // here and the box ends at t, so the step below holds t and the box's own exit (above) takes the ray on: the
+          // loop gets no new path out.
           let unmade = entry == UNREADY;
           leaveAt = select(leaveAt, t, unmade);
           kind = select((entry & 0xffffu) | 0x10000u, 0u, unmade);

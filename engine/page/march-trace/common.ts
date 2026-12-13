@@ -198,8 +198,7 @@ fn cascadeDither(px: vec2f) -> f32 {
   return (f32(((a & 1u) << 3u) | ((p.y & 1u) << 2u) | (a & 2u) | ((p.y & 2u) >> 1u)) + 0.5) * (1.0 / 16.0);
 }
 struct Reach { boxMin: vec3f, boxSize: vec3f, wrap: vec3u, cells: vec3i }
-// No branch: with the reach not told the offset is 0 and the size is whole's (an early return here, inlined three
-// times in the march, cost the view from 130 m up 2 ms).
+// With the reach not told the offset is 0 and the size is whole's (selects, so each inlined copy has no branch).
 fn reachOf(L: u32) -> Reach {
   let lv = g.level[L];
   let told = (lv.reach & 0x80000000u) != 0u;
@@ -207,22 +206,19 @@ fn reachOf(L: u32) -> Reach {
   let back = vec3i(off) * 64;
   return Reach(lv.boxMin - vec3f(back) / lv.scale, select(lv.boxSize, vec3f(GRID) * 64.0, told), (lv.wrap + GRID - off) & (GRID - 1u), lv.cells - back);
 }
-// \`c\` is counted from \`whole\`'s corner. A hit the march found past \`whole\` (#1616) is asked about in the whole box:
-// the slot is the same either way (the box's wrap is \`whole\`'s less the same offset), only the bounds differ, and an
-// unmade sector reads as air.
+// \`c\` is counted from \`whole\`'s corner, and only \`whole\` is asked, where every slot is made (#1616). A hit the march
+// found past \`whole\` while a sector beside the eye is still being made reads its neighbours as air here (no corner
+// darkening, no finer cells) until \`whole\` takes it in. Asking the whole box instead, its unmade slots as air, cost
+// the views from 58 and 130 m up 1 ms of 16 to 17 on every frame, settled (M1 Pro, quality med).
 fn sectorOf(c: vec3i, L: u32) -> u32 {
   let lv = g.level[L];
-  let told = (lv.reach & 0x80000000u) != 0u;
-  let back = select(vec3i(0), vec3i((vec3u(lv.reach) >> vec3u(0u, 8u, 16u)) & vec3u(255u)) * 64, told);
-  let size = select(vec3i(lv.boxSize), vec3i(GRID) * 64, told);
-  if (any(c < -back) || any(c >= size - back)) { return 0u; }
+  if (any(c < vec3i(0)) || any(c >= vec3i(lv.boxSize))) { return 0u; }
   let w = (vec3u(c >> vec3u(6u)) + lv.wrap) & (GRID - 1u);
   let base = L * STRIDE;
   let sup = w >> vec3u(2u);
   let at = base + SLOTS + 2u * (sup.x + (GRID.x >> 2u) * (sup.z + (GRID.z >> 2u) * sup.y));
   if (!has(top[at], top[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
-  let entry = top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
-  return select(entry, 0u, entry == UNREADY);
+  return top[base + w.x + GRID.x * (w.z + GRID.z * w.y)];
 }
 fn midOf(entry: u32, rootLo: u32, rootHi: u32, rootChild: u32, c: vec3i) -> u32 {
   let cm = vec3u(c >> vec3u(4u)) & vec3u(3u);
