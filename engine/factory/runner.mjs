@@ -370,12 +370,17 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }).catch((e) => {
       if (!mine()) return
       if (e?.over && st.remote) st.remote.over = true
+      // A daemon shutdown leaves non-unsure interrupted work in `running` so recover() resumes it on restart.
+      if (track.shutdown && !st.unsure && !e?.over) return
       if (job.status === 'cancelled' && !st.unsure) Object.assign(st, { status: 'pending', ended: iso(), error: 'stopped' })
       else Object.assign(st, { status: 'failed', ended: iso(), error: String(e?.message ?? e).slice(0, 2000) })
       log(job, `${node.id}: ${st.status === 'failed' ? `failed: ${st.error.split('\n')[0]}` : 'stopped'}`)
     }).finally(() => {
       busy[slot]--
-      if (mine()) { running.delete(`${job.id}/${node.id}`); settle(job); save(job) }
+      if (mine()) {
+        running.delete(`${job.id}/${node.id}`)
+        if (!track.shutdown || st.unsure || st.status !== 'running') { settle(job); save(job) }
+      }
       tick()
     })
   }
@@ -820,6 +825,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     }
     const children = []
     for (const track of running.values()) {
+      track.shutdown = true
       track.abort.abort()
       if (track.child && track.child.exitCode === null && track.child.signalCode === null) {
         children.push(track.child)

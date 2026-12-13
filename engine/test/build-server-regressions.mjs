@@ -284,7 +284,7 @@ setInterval(() => {}, 1000)
         },
       ],
     }))
-    runner.createJob({ workflow: 'shutdown-test', inputs: { photos: [photo] }, by: 'test' })
+    const shutdownJob = runner.createJob({ workflow: 'shutdown-test', inputs: { photos: [photo] }, by: 'test' })
     const startDeadline = Date.now() + 5000
     while (Date.now() < startDeadline && !existsSync(pidFile2)) {
       await new Promise((r) => setTimeout(r, 30))
@@ -297,6 +297,8 @@ setInterval(() => {}, 1000)
     let gc2Alive = false
     try { process.kill(gc2, 0); gc2Alive = true } catch {}
     assert.equal(gc2Alive, false, `grandchild process ${gc2} survived runner.shutdown()`)
+    // Shutdown-interrupted work must remain `running` on disk so recover() resumes it on next start
+    assert.equal(store.readJob(shutdownJob.id).nodes.hang.status, 'running', 'shutdown-interrupted node must stay running for recover()')
   } finally {
     if (grandchildPid) { try { process.kill(grandchildPid, 'SIGKILL') } catch {} }
     rmSync(dir, { recursive: true, force: true })
