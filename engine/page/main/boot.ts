@@ -506,7 +506,8 @@ export interface BootWorldResult {
   readonly earlyYaw: number
   readonly earlyPitch: number
   readonly earlyEye: readonly [number, number, number]
-  readonly applyOpeningFrustum: (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => void
+  readonly introRunwayDir: readonly [number, number] | null
+  readonly applyOpeningFrustum: (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only?: boolean) => void
   activeMaxCanvasPixels: number
   readonly initMax: [number, number]
   readonly initRenderScale: number
@@ -832,7 +833,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const earlyYaw = (earlyLook[0] * Math.PI) / 180
   const earlyPitch = (Math.max(-90, Math.min(90, earlyLook[1])) * Math.PI) / 180
   const earlyEye: readonly [number, number, number] = [earlyAt[0] * M * FINE, earlyAt[1] * M * FINE, earlyAt[2] * M * FINE]
-  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number) => {
+  const applyOpeningFrustum = (eye: readonly [number, number, number], yaw: number, pitch: number, fovDeg: number, only = Boolean(globalThis.VW_LANDING)) => {
     if (podiumActive) return
     const cp = Math.cos(pitch)
     const aspect = (laid.w || innerWidth || 1280) / Math.max(1, laid.h || innerHeight || 720)
@@ -843,18 +844,22 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
         right: [Math.cos(yaw), 0, Math.sin(yaw)],
         tanHalfX: Math.tan((fovDeg * Math.PI) / 360) * Math.max(0.25, aspect),
       },
-      true,
+      only,
     )
   }
+  const introRunwayDir: readonly [number, number] | null =
+    query.get('intro') === '1' && !globalThis.VW_LANDING
+      ? [Math.sin(earlyYaw), -Math.cos(earlyYaw)]
+      : null
   if (!globalThis.VW_LANDING) {
-    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+    applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, false)
     world.update(earlyEye)
   } else {
     // Landing ships only the 24 wedge tiles: wait for `manifest.json`'s wedge before dispatching worker fetches.
     void releasedPromise.then((r) => {
       const w = (r?.farListing as { wedge?: Parameters<typeof unseen>[0] } | undefined)?.wedge
       if (w && !world.unseen) world.unseen = (x0, z0, x1, z1) => unseen(w, x0, z0, x1, z1)
-      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov)
+      applyOpeningFrustum(earlyEye, earlyYaw, earlyPitch, earlyFov, true)
       world.update(earlyEye)
     })
   }
@@ -1001,6 +1006,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
     earlyYaw,
     earlyPitch,
     earlyEye,
+    introRunwayDir,
     applyOpeningFrustum,
     activeMaxCanvasPixels,
     initMax,

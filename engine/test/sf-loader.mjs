@@ -39,8 +39,13 @@ const runUnitChecks = async () => {
   const stagesMatch = /const STAGES = (\[[\s\S]*?\])\n/.exec(rawHtml)
   const stages = stagesMatch ? JSON.parse(stagesMatch[1].replaceAll("'", '"')) : []
   const sum = stages.reduce((n, s) => n + s[2], 0)
-  check(stages.length === 6 && stages[5]?.[0] === 'shaders' && stages[5]?.[1] === 'Warming graphics',
-    `loading.html declares 6 stages ending with shaders ("Warming graphics")`)
+  check(
+    stages.length === 6
+      && stages[3]?.[0] === 'world' && stages[3]?.[1] === 'World & collision'
+      && stages[4]?.[0] === 'fleet' && stages[4]?.[1] === 'Fleet meshes'
+      && stages[5]?.[0] === 'shaders' && stages[5]?.[1] === 'Shaders & warmup',
+    `loading.html declares 6 honest staged-boot steps ending with World & collision -> Fleet meshes -> Shaders & warmup`,
+  )
   check(Math.abs(sum - 1.0) < 1e-9, `loading.html stage weights sum to 1.0 (sum=${sum})`)
   check(/aria-valuemax="6"/.test(rawHtml), 'loading.html sets aria-valuemax="6"')
   const pipsMatch = /<ol[^>]*>([\s\S]*?)<\/ol>/.exec(rawHtml)

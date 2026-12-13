@@ -44,6 +44,7 @@ import type { World } from '../world.ts'
 import type { Gpu } from '../../probe/gpu.ts'
 import type { Report } from '../../probe/tell.ts'
 import type { Atmosphere } from './atmosphere.ts'
+import type { BootGateController } from './boot-gate.ts'
 import type { BootShell } from './boot.ts'
 import type { CameraAndEntryController } from './camera.ts'
 import type { CompatHarness } from './compat-global.ts'
@@ -142,6 +143,7 @@ export interface GameGpuServices {
   sceneRenderer: SceneRenderer | null
   overlayRenderer: OverlayRenderer | null
   frameLoop: FrameLoopController | null
+  bootGate: BootGateController | null
   hwUi: HwUiMount | null
   readonly sharedAudio: SharedAudioOwner
   probePixels: ((uvs: readonly (readonly [number, number])[]) => Promise<ShaderProbeBreakdown[]>) | null
@@ -238,6 +240,7 @@ export function createGameServices(init: {
     sceneRenderer: null,
     overlayRenderer: null,
     frameLoop: null,
+    bootGate: null,
     hwUi: null,
     sharedAudio: { ears: null, soundVoice: null, soundPromise: null, silenceAudioFn: null },
     probePixels: null,

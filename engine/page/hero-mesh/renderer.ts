@@ -315,6 +315,8 @@ export interface HeroRenderer {
   shadowStats(): HeroShadowStats
   /** Prewarms active-mode beauty/aux/mirrored/detailAtlas pipelines (including damage/glass) sequentially when display mode changes (tier, TAA, or Podium toggle, #1573). */
   warmMode?(opts: Pick<HeroWarmOptions, 'velocityMode' | 'aux' | 'mirrored' | 'detailAtlas'>): Promise<void>
+  /** Resolves once all queued core, secondary, and `warmMode` hero pipelines have finished compiling (#1611). */
+  whenWarm?(): Promise<void>
   destroy(): void
 }
 
@@ -1948,6 +1950,9 @@ export async function createHeroRenderer(
         extra.push(...mirroredVariants(warmFormat, withDetail))
       }
       return runWarmList(extra)
+    },
+    whenWarm() {
+      return warmReady.then(() => warmChain)
     },
     destroy,
   }

@@ -2,7 +2,7 @@
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
 // (#255, #385, #450, #524, #526, #709, #711, #715).
-import { behindNames, behindSettled, headway } from './behind-loader.ts'
+import { behind, behindNames, behindSettled, headway } from './behind-loader.ts'
 import type { PlaceManifest, WeatherAdapter } from '../../runtime/place-manifest.ts'
 import type { CompatHarness } from './compat-global.ts'
 import type { EggsServiceHandle } from './services.ts'
@@ -368,6 +368,9 @@ export interface LocalRealmUiDeps {
   readonly onSyncRadioTriggersReady?: (fn: (st: RadioState) => void) => void
   readonly getPhone?: () => { toggle(): void } | null
   readonly ensurePlayFeatures?: () => Promise<void>
+  readonly isBootGateReady?: () => boolean
+  readonly awaitBootGate?: () => Promise<void>
+  readonly onArrivalGoal?: (atCells: readonly [number, number, number]) => void
 }
 
 export interface LocalRealmUiController {
@@ -384,6 +387,7 @@ export interface LocalRealmUiController {
   readonly entryCtrl: EntryController | null
   readonly realmUiRef: RealmControls | null
   readonly playedHud: PlayHud | null
+  readonly uiReady: Promise<{ readonly realmUi: boolean; readonly playHud: boolean }>
   readonly carSummon: CarSummon
   readonly garageChoice: CarChoice
   summonCarNow(): Promise<Thing | null>
@@ -447,6 +451,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
   let realmUiRef: RealmControls | null = null
   let playedHud: PlayHud | null = null
   let syncRadioTriggers: ((st: RadioState) => void) | null = null
+  let uiReady: Promise<{ readonly realmUi: boolean; readonly playHud: boolean }> = Promise.resolve({ realmUi: false, playHud: false })
 
   let resetInProgress = false
   let resetWarmFrames = 0
@@ -787,7 +792,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     // go. If the arrival is not run after all (asked in some other way first), let it go once what it waited for is in.
     const arrivalDropped = () => {
       if (!arrivalAsked) return
-      void afterNearPaint.then(() => Promise.race([behindSettled(), new Promise<void>((r) => setTimeout(r, 45_000))]))
+      setAhead(null)
+      void (deps.awaitBootGate ? deps.awaitBootGate() : afterNearPaint.then(() => Promise.race([behindSettled(), new Promise<void>((r) => setTimeout(r, 45_000))])))
         .then(() => { finishLoading(); unveil?.() })
     }
 
@@ -861,19 +867,21 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         Object.assign(engineObj, { explore: nextWay, entry: entryCtrl })
         if (getMeant()) { arrivalDropped(); void nextWay.go() }
         else if (getAskedAct()) { arrivalDropped(); setAskedAct(false); nextWay.act() }
-        else if (arrivalAsked) { loading.progress(0.92); arriveHome(entryCtrl, within) }
+        else if (arrivalAsked) { arriveHome(entryCtrl, within) }
       }).catch((e) => {
         console.error('entry init failed:', e)
+        setAhead(null)
         finishLoading()
         unveil?.()
         noWayIn()
       })
     }
 
-    // Load realm-ui.ts, play-hud.ts (and the Voxelmorphism kit CSS/JS they adopt) right after `nearPicture` so the
-    // loader reveals the city immediately without pulling ~155 KB JS + 157 KB kit ahead of the first picture.
+    // Load realm-ui.ts and play-hud.ts eagerly for playable SF so the Boot P0 gate (#1611) finishes mounting
+    // them behind the opaque loading cover; keep landing deferred past `afterNearPaint`.
     const engineSoundSetting = { modes: engineSounds, get: () => getEngineSound(), set: (m: EngineSound) => setEngineSound(m) }
-    void afterNearPaint.then(() => Promise.all([
+    const uiTrigger = globalThis.VW_LANDING ? afterNearPaint : Promise.resolve()
+    uiReady = behind('ui', uiTrigger.then(() => Promise.all([
       import('../realm-ui.ts'),
       import('../play-hud.ts'),
     ])).then(([{ realmControls }, { playHud }]) => {
@@ -1125,10 +1133,12 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         deps.onEggsReady?.(said)
         Object.assign(engineObj, { signs, eggs: said })
       }).catch((e: unknown) => { console.warn('eggs init failed:', e) })
+      return { realmUi: true, playHud: true }
     }).catch((e: unknown) => {
       console.warn('realm UI init failed:', e)
       if (!arrivalAsked) noWayIn()
-    })
+      return { realmUi: Boolean(realmUiRef), playHud: Boolean(playedHud) }
+    }))
   }
 
   Object.defineProperties(engineObj, Object.getOwnPropertyDescriptors({
@@ -1373,7 +1383,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       claim: (at) => getNeighborhood()?.claim(at),
       hold: (at) => getNeighborhood()?.hold(at),
       settled: () => getNeighborhood()?.built ?? true,
-      playable: () => loaderWaits().length === 0,
+      playable: () => (deps.isBootGateReady ? deps.isBootGateReady() : true) && loaderWaits().length === 0,
       restore: async ({ kind, left }, by) => {
         const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null
@@ -1407,6 +1417,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
       },
     })
     Object.assign(engineObj, { homecoming: home.arrived, carSummon, behind: () => loaderWaits(true) })
+    deps.onArrivalGoal?.([Math.round(home.arrived.goal.x * M), 0, Math.round(home.arrived.goal.z * M)])
     remembering.hold('arrival', true)
     void ctrl.arrive(home.arrival).finally(() => remembering.hold('arrival', false))
   }
@@ -1538,6 +1549,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     get entryCtrl() { return entryCtrl },
     get realmUiRef() { return realmUiRef },
     get playedHud() { return playedHud },
+    uiReady,
     carSummon,
     garageChoice,
     summonCarNow,

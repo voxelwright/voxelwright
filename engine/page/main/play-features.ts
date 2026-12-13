@@ -133,6 +133,7 @@ export interface PlayFeaturesDeps {
   readonly deliveryAsked: boolean
   readonly introAsked: boolean
   readonly finishLoading: () => void
+  readonly awaitBootGate?: () => Promise<void>
   readonly laid: { readonly w: number; readonly h: number }
   readonly jumpEye: (to: Partial<Pose>) => void
   readonly getFov: () => number
@@ -843,7 +844,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     intro = features.registerAndStart(introFeature, {
       opening: act ? {
         hud: openingHud(over, () => controls.device === 'pad' || controls.device === 'touch' ? controls.device : 'keyboard', () => deps.getEars()?.voice ?? null, () => intro?.skip()),
-        reveal: deps.finishLoading,
+        reveal: () => {
+          if (deps.awaitBootGate) void deps.awaitBootGate().then(() => deps.finishLoading())
+          else deps.finishLoading()
+        },
         boosted: () => !!alive.telemetry?.boosting,
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
@@ -921,8 +925,11 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     deps.onIntroReady?.(intro)
     deps.compat?.attach({ intro })
   }
-  // Once the place round the start is drawn and the loader is told so (`loading.done`): not under the loader.
-  if (garagesAllowed && !far && introAsked && hasSupportedIntroScript(placeManifest)) void nearPicture.then(() => { void startIntro() })
+  // Start the intro sequence right away behind the held loader (its `opening.reveal` awaits `BootGate` before dismissing).
+  if (garagesAllowed && !far && introAsked && hasSupportedIntroScript(placeManifest)) {
+    if (deps.awaitBootGate) void startIntro()
+    else void nearPicture.then(() => { void startIntro() })
+  }
   if (!far) {
     const onSoloPhoneKey = (e: KeyboardEvent) => {
       if (deps.getResetInProgress()) return true

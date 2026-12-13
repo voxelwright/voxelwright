@@ -2142,6 +2142,59 @@ export class World {
     return { ready, total, share: total > 0 ? ready / total : 0, done: total > 0 && ready === total }
   }
 
+  /**
+   * Readiness of all L0/L1/L2 (and optional L3 `< farFrom`) sectors within `radiusCells` of `center` (finest cells),
+   * plus an optional forward runway corridor (e.g. Bay Bridge intro deck), for the honest boot gate (#1611).
+   * Counts every in-box column overlapping the spawn radius or corridor; a column is ready only when every vertical
+   * slot in the box is uploaded (`READY`, not `STALE`/`MISSING`/`FLYING`).
+   */
+  spawnRadiusProgress(
+    center: readonly [number, number, number],
+    radiusCells: number,
+    levels?: readonly Level[],
+    corridor?: { readonly to: readonly [number, number]; readonly halfWidthCells: number } | null,
+  ): { readonly ready: number; readonly total: number; readonly share: number; readonly done: boolean } {
+    const targetLevels = levels ?? this.levels.filter((l) => l.index <= 2 || (l.index === 3 && l.index < this.farFrom))
+    if (targetLevels.length === 0) return { ready: 0, total: 0, share: 1, done: true }
+    const cx0 = center[0], cz0 = center[2]
+    const segDx = corridor ? corridor.to[0] - cx0 : 0
+    const segDz = corridor ? corridor.to[1] - cz0 : 0
+    const segLenSq = segDx * segDx + segDz * segDz
+    let ready = 0, total = 0
+    for (let li = 0; li < targetLevels.length; li++) {
+      const l = targetLevels[li], g = l.grid, o = l.origin
+      if (Number.isNaN(o[0]) || Number.isNaN(o[1]) || Number.isNaN(o[2])) {
+        return { ready: 0, total: 1, share: 0, done: false }
+      }
+      const size = SIDE << l.index
+      const halfDiag = size * 0.75
+      const maxDistSq = (radiusCells + halfDiag) * (radiusCells + halfDiag)
+      const corrHalfSq = corridor ? (corridor.halfWidthCells + halfDiag) * (corridor.halfWidthCells + halfDiag) : 0
+      const y0 = o[1], y1 = o[1] + g[1]
+      for (let sz = o[2]; sz < o[2] + g[2]; sz++) {
+        const colZ = (sz + 0.5) * size
+        for (let sx = o[0]; sx < o[0] + g[0]; sx++) {
+          const colX = (sx + 0.5) * size
+          const dx = colX - cx0, dz = colZ - cz0
+          let inside = dx * dx + dz * dz <= maxDistSq
+          if (!inside && corridor && segLenSq > 1e-3) {
+            const t = Math.max(0, Math.min(1, (dx * segDx + dz * segDz) / segLenSq))
+            const px = dx - segDx * t, pz = dz - segDz * t
+            inside = px * px + pz * pz <= corrHalfSq
+          }
+          if (!inside) continue
+          total++
+          let colReady = true
+          for (let sy = y0; sy < y1; sy++) {
+            if (l.state[l.slot(sx, sy, sz)] !== READY) { colReady = false; break }
+          }
+          if (colReady) ready++
+        }
+      }
+    }
+    return { ready, total, share: total > 0 ? ready / total : 1, done: total > 0 && ready === total }
+  }
+
   /** Lists what to ask for, nearest first within each box, the changed before the new. */
   private replan(eye: readonly [number, number, number]) {
     this.plan = false

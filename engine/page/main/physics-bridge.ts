@@ -265,6 +265,8 @@ export interface MoverBridge {
     breachAt(wx: number, wy: number, wz: number, radius?: number): boolean
     reset(): void
   }
+  /** Awaits mover collision tile readiness around `(x, z)` cells (and optional forward velocity), returning true when loaded (#1611). */
+  waitMoverCollision(x: number, z: number, vel?: readonly [number, number], timeoutMs?: number): Promise<boolean>
   setMoverLost(fn: () => void): void
   /** Buffers incoming mover edits while GPU teardown/reacquisition is in flight so live physics never diverges from terrain (#1495). */
   pauseForRecovery(): void
@@ -451,13 +453,27 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // The worker posts each receipt immediately before its matching reply
   // on the same FIFO channel. Only worker loss uses this copy.
   let receipt: DisplayReceipt | undefined
+  let nextBayReadyId = 1
+  const bayReadyWaiters = new Map<number, (ok: boolean) => void>()
+  const settleBayReadyWaiters = (ok: boolean) => {
+    for (const resolve of bayReadyWaiters.values()) resolve(ok)
+    bayReadyWaiters.clear()
+  }
   const hireMover = (): Worker => {
     const w = share(new Worker(new URL(`../mover.ts${BAY}${moverTierQuery()}`, import.meta.url), { type: 'module' }), true)
     w.postMessage({ budget: { ...moverBudget, pageRetiresEdits: manageTransient, shopWindows } })
     if (getPodiumActive()) w.postMessage({ podium: true })
-    w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { wasmOnly: number }>) => {
+    w.onmessage = (e: MessageEvent<Answer | DisplayReceipt | { wasmOnly: number } | { bayReady: number; ok: boolean }>) => {
       if (w !== moverWorker) return
       if (e.data && 'wasmOnly' in e.data) { moverWasmBytes = e.data.wasmOnly; return }
+      if (e.data && 'bayReady' in e.data) {
+        const resolve = bayReadyWaiters.get(e.data.bayReady)
+        if (resolve) {
+          bayReadyWaiters.delete(e.data.bayReady)
+          resolve(Boolean(e.data.ok))
+        }
+        return
+      }
       if ('displayCuts' in e.data) {
         if (shopWindows && e.data.age === moverAge && !getResetInProgress()) receipt = e.data
         return
@@ -474,6 +490,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     if (!w || w !== moverWorker) return
     if (failure) lastMoverFailure = failure
     moverWasmBytes = 0
+    settleBayReadyWaiters(false)
     w.terminate()
     moverWorker = null
     const committed = receipt
@@ -538,7 +555,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // Moving fast, the tiles ahead are asked for too (#651, bay.ts `near`): the eye's velocity goes with it (not while
   // flying to a place: `ahead` is already where it is going).
   if (STREAM) {
-    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL
+    // Load mover + main-core Bay tiles immediately for playable SF boots (#1611) instead of waiting for afterDissolve.
+    const eagerNear = deliveryAsked || scenarioAsked || query.has('at') || directLL || (Boolean(LOCAL) && !globalThis.VW_LANDING)
     const tell = () => {
       if (!getDissolved() && !eagerNear) return
       const ahead = getAhead()
@@ -551,6 +569,34 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     tell()
     if (!eagerNear) void afterDissolve.then(tell)
     setInterval(tell, 500)
+  }
+  const waitMoverCollision = (x: number, z: number, vel?: readonly [number, number], timeoutMs = 15_000): Promise<boolean> => {
+    if (!STREAM || far || getPodiumActive() || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (!moverWorker) return Promise.resolve(false)
+    const id = nextBayReadyId++
+    const gx = Math.round(x), gz = Math.round(z)
+    const clampedTimeout = Math.max(1000, timeoutMs)
+    return new Promise<boolean>((resolve) => {
+      let settled = false
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        bayReadyWaiters.delete(id)
+        resolve(ok)
+      }
+      const timer = setTimeout(() => finish(false), clampedTimeout + 500)
+      bayReadyWaiters.set(id, finish)
+      moverWorker!.postMessage({
+        bayReady: {
+          id,
+          x: gx,
+          z: gz,
+          ...(vel ? { vel: [vel[0], vel[1]] as [number, number] } : {}),
+          timeoutMs: clampedTimeout,
+        },
+      })
+    })
   }
   const moving = new Map<number, Piece>()
   // ── Where a moving thing is drawn (#73) ──
@@ -1209,6 +1255,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     struck,
     breachUpperWindow,
     upperWindows,
+    waitMoverCollision,
     setMoverLost: (fn: () => void) => { moverLost = fn },
     pauseForRecovery() {
       recoveringEdits = true

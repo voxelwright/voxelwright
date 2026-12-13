@@ -139,6 +139,8 @@ export interface WalkInManagerOptions {
 
 export interface WalkInManager {
   readonly shopWindows: boolean
+  /** Prewarms the storefront signs GPU pipeline behind the boot loader on desktop (#1611). */
+  warm?(): Promise<void>
   /** Store the player is currently standing inside on foot, or null outdoors. */
   readonly currentPlace: StorePlaceMeta | null
   readonly currentPlacement: WalkInPlacement | null
@@ -2440,6 +2442,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (!signsPass) { ensureSignsPass(); return false }
       feedSigns()
       return signsPass.prepare(to, view, sun, day, dull, null, temporal)
+    },
+    warm() {
+      if (DEVICE === 'phone' || signsPass) return Promise.resolve()
+      ensureSignsPass()
+      return signsOpening ?? Promise.resolve()
     },
     recordSigns(pass) {
       if (hydrated.size === 0 || !signsPass) return

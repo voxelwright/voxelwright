@@ -1,6 +1,6 @@
 // Local realm kept-car spawning, street life (traffic, robotaxis, junctions),
 // neighborhood places/signs, and billboards/signboards extracted from `engine/page/main.ts` (#450, #584, #711).
-import { behind } from './behind-loader.ts'
+import { behind, headway } from './behind-loader.ts'
 import { offscreen, pace, type Gpu } from '../../probe/gpu.ts'
 import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, names as streets, WASM_SHARED_QUERY } from '../bay.ts'
 import { boardsHere, planesHere } from '../boards-gate.ts'
@@ -182,6 +182,10 @@ export interface StreetKeptController {
   kerbSpotOf(k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   nextFrame(): Promise<void>
   setDown(gen?: number): Promise<(Thing | null)[]>
+  /** Awaits street-life init, prewarms shared traffic assets + spawn-area roads/cars, and waits for `life.ready` (#1611). */
+  ensureStreetReady(x: number, z: number): Promise<boolean>
+  /** Ensures initial kept cars are placed behind the loader without duplicating the post-`nearPicture` timer (#1611). */
+  ensureKeptReady(): Promise<boolean>
   loadSignboards(): Promise<Signboards | null>
   signPasses(rounds?: number): Promise<SignPassesResult>
   /** Recreates the neighborhood storefront/sign/plaza renderer on a replacement GPUDevice after `device.lost` recovery (#1495). */
@@ -418,6 +422,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }
 
   // Defer kept-car spawn (`setDown`) until after `seen.near` so `fine.ts` `thing()` never stalls boot or first control (#83).
+  let streetInitPromise: Promise<Street | null> | null = null
   if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
@@ -427,7 +432,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
     // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
-    void behind('street life', afterDissolve.then(() => Promise.all([deps.loadStreet(), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
+    streetInitPromise = behind('street life', afterDissolve.then(() => Promise.all([deps.loadStreet(), import('../robotaxi.ts'), import('../street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
       streetMeshMod = sm
       sm.setStreetMesh(streetMeshFlag)
       // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
@@ -504,9 +509,10 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         },
       })
       streetLife = life
-      life.enabled = !((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive())
+      life.enabled = !((deps.isLanding() && !arrivalAsked && first && !first.engaged) || deps.isPodiumActive())
       if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk((view) => life.folk(view, deps.getSoloSimTime()), true))
-    }).catch((e: unknown) => { console.warn('street life init failed:', e) }))
+      return life
+    }).catch((e: unknown) => { console.warn('street life init failed:', e); return null }))
   }
 
   let neighborhoodReady: Promise<void> = Promise.resolve()
@@ -527,7 +533,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     keepClear: garagesWanted ? (x, z) => isBeforeGarageDoor(x, z) : undefined,
   })).then((n) => {
     neighborhood = n
-    if ((deps.isLanding() && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
+    if ((deps.isLanding() && !arrivalAsked && first && !first.engaged) || deps.isPodiumActive()) n.enabled = false
     if (next.folk && !stageWorkbench && query.get('people') !== '0') {
       if (neighborhoodFolkProvider) {
         const idx = next.folk.from.indexOf(neighborhoodFolkProvider)
@@ -543,8 +549,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   })
   if (BAY_ON && !far && query.get('neighborhood') !== '0' && !globalThis.VW_LANDING) {
     neighborhoodWanted = true
-    // (after the near picture, #412: places.json is not part of the first view's load, as bay.ts fetches it lazily)
-    neighborhoodReady = (arrivalAsked ? nearPicture : afterNearPaint)
+    // On playable SF, start neighborhood + storefront-sign pipeline compilation immediately behind the held loader (#1611).
+    const startNeighbor = LOCAL && !stageWorkbench ? Promise.resolve() : (arrivalAsked ? nearPicture : afterNearPaint)
+    neighborhoodReady = startNeighbor
       .then(() => openNeighborhoodOn({ device, format: gpu.sceneFormat, pieces: falling, march, world, folk }))
       .then(() => undefined)
   }
@@ -597,12 +604,36 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }
   // `loading.done()` already fired immediately on `nearPicture` before Tier 2 loaded; notify an embedding host with
   // the full board/sign manifest once `boardsPromise` settles, and start board planes + kept-car spawn.
+  let keptBootStarted = false
+  let keptBootPromise: Promise<boolean> | null = null
+  const ensureKeptReady = (): Promise<boolean> => {
+    if (!LOCAL?.kept?.length || far || globalThis.VW_LANDING) return Promise.resolve(true)
+    if (keptBootPromise) return keptBootPromise
+    keptBootStarted = true
+    const bootGen = deps.getSetDownGen()
+    keptBootPromise = setDown(bootGen).then(() => true, () => false)
+    return keptBootPromise
+  }
+  const ensureStreetReady = async (x: number, z: number): Promise<boolean> => {
+    if (!streetInitPromise) return true
+    const life = await streetInitPromise
+    if (!life) return false
+    life.prewarm()
+    life.warmAt(Math.round(x), Math.round(z))
+    const lifeProgress = headway(false)
+    const deadline = performance.now() + 20_000
+    while (!life.ready && performance.now() < deadline) {
+      if (!lifeProgress(life.progress, performance.now())) return false
+      await new Promise<void>((r) => setTimeout(r, 40))
+    }
+    return life.ready
+  }
   if (LOCAL) void Promise.all([nearPicture, boardsPromise]).then(([, b]) => {
     for (const p of b?.planes ?? []) p.begin()
     tell('ready', { boards: b?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
-    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING) {
+    if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING && !keptBootStarted) {
       const bootGen = deps.getSetDownGen()
-      setTimeout(() => { if (deps.getSetDownGen() === bootGen && !deps.isResetting()) void setDown(bootGen) }, 0)
+      setTimeout(() => { if (!keptBootStarted && deps.getSetDownGen() === bootGen && !deps.isResetting()) void ensureKeptReady() }, 0)
     }
   })
 
@@ -640,6 +671,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     kerbSpotOf,
     nextFrame,
     setDown,
+    ensureStreetReady,
+    ensureKeptReady,
     loadSignboards,
     signPasses,
     recreateNeighborhood(next) {

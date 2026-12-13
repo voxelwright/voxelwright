@@ -735,6 +735,10 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       afterDissolve: pipelines.afterDissolve,
       firstPictured: pipelines.firstPictured,
       nearPictured: pipelines.nearPictured,
+      isLoaderDismissed: Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+        ? () => gpuSvc.pipelines?.loaderDismissed ?? true
+        : undefined,
+      fullBootFrustum: Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive),
     })
     gpuSvc.frameLoop = frameLoop
 
@@ -1024,6 +1028,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
           if (savedFarExcl) stagedPipelines.farModel.restoreExclusions?.(savedFarExcl)
           stagedPipelines.firstPictured()
           stagedPipelines.nearPictured()
+          gpuSvc.bootGate?.markDismissed()
           stagedPipelines.finishLoading()
           if (env.stageWorkbench || globalThis.VW_LANDING || env.query.get('shader_warm') === '0') {
             setPipelineRegistryMode(nextGpu.device, 'play')
@@ -1229,26 +1234,42 @@ function buildAppShellPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameServi
       }
 
       if (LOCAL) {
-        void pipelines.nearPicture.then(async () => {
-          if (ctx.signal.aborted) return
-          if (camera.introAsked && !highwayTest(env.query) && !shell.joined) {
+        const honestBoot = Boolean(!globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+        if (honestBoot) {
+          if (camera.introAsked && !highwayTest(env.query) && !shell.joined && hasSupportedIntroScript(ctx.place)) {
             document.documentElement.dataset.bayRun = ''
-            pipelines.releaseBehindLoader()
-            void behind('hidden-warmup', pipelines.runHiddenWarmup())
-            const fallback = setTimeout(pipelines.finishLoading, 30_000)
-            void pipelines.loaderDone.then(() => clearTimeout(fallback))
-          } else if (camera.arrivalAsked) {
-            loading.progress(0.86)
-            pipelines.releaseBehindLoader()
-            void behind('shaders', pipelines.warmActiveShadersBehindLoader({ maxMs: env.phone ? 30_000 : 20_000 }))
-            void behind('hidden-warmup', pipelines.runHiddenWarmup())
-          } else {
-            await pipelines.warmActiveShadersBehindLoader()
-            await pipelines.runHiddenWarmup()
-            pipelines.finishLoading()
           }
+          // Unlock behind-loader subsystems immediately so `BootGate` (driven from `tier2.ts`) can overlap world tiles,
+          // street-life cars, HUD, audio, and shaders while keeping the loading cover opaque until all 4 pillars pass (#1611).
+          pipelines.releaseBehindLoader()
+          const fallback = setTimeout(() => {
+            gpuSvc.bootGate?.markDismissed()
+            pipelines.finishLoading()
+          }, env.phone ? 160_000 : 120_000)
+          void pipelines.loaderDone.then(() => clearTimeout(fallback))
           void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => env.pwa.registerSw())
-        })
+        } else {
+          void pipelines.nearPicture.then(async () => {
+            if (ctx.signal.aborted) return
+            if (camera.introAsked && !highwayTest(env.query) && !shell.joined) {
+              document.documentElement.dataset.bayRun = ''
+              pipelines.releaseBehindLoader()
+              void behind('hidden-warmup', pipelines.runHiddenWarmup())
+              const fallback = setTimeout(pipelines.finishLoading, 30_000)
+              void pipelines.loaderDone.then(() => clearTimeout(fallback))
+            } else if (camera.arrivalAsked) {
+              loading.progress(0.86)
+              pipelines.releaseBehindLoader()
+              void behind('shaders', pipelines.warmActiveShadersBehindLoader({ maxMs: env.phone ? 30_000 : 20_000 }))
+              void behind('hidden-warmup', pipelines.runHiddenWarmup())
+            } else {
+              await pipelines.warmActiveShadersBehindLoader()
+              await pipelines.runHiddenWarmup()
+              pipelines.finishLoading()
+            }
+            void pipelines.loaderDone.then(() => new Promise((r) => setTimeout(r, 1000))).then(() => env.pwa.registerSw())
+          })
+        }
       } else if (!env.stageWorkbench && !globalThis.VW_LANDING) {
         void pipelines.firstPicture.then(async () => {
           if (ctx.signal.aborted) return
@@ -1279,8 +1300,10 @@ function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameSer
       const pipelines = gpuSvc.pipelines!
       const camera = camSvc.controller!
 
-      // Tier 2 post-picture split (#840): defer non-Frame-1 bundles past `nearPicture` / `afterNearPaint`.
-      const deferTier2 = Boolean(
+      // Tier 2 post-picture split (#840): keep landing/workbench deferred past `nearPicture`, but launch Tier 2
+      // immediately for playable SF so the Boot P0 gate (#1611) overlaps fleet/UI/collision/shader readiness behind the cover.
+      const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !env.stageWorkbench && !env.podiumActive)
+      const deferTier2 = !honestBoot && Boolean(
         LOCAL && !shell.eagerAll && !camera.deliveryAsked && !camera.introAsked && !camera.scenarioAsked
         && env.query.get('boards') !== 'edit' && !shell.joined && !env.query.has('realm') && !env.query.has('shared'),
       )
