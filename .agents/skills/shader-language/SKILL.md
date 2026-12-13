@@ -100,3 +100,5 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - Run `node scripts/shader-weather.mjs` and the packaged road test. Compare wet and dry poses with matching light. Measure pipeline setup separately from repeated draws.
 
 For matched editing trials run `node engine/test/shader-trials.mjs`. Preserve v1 inputs and full answers, including whitespace. Compare each replay with the handwritten oracle and untreated pixels. See the shader language guide for the reserved trial protocol and timing limits.
+
+For a one-line offline proposal use `shaderSelection(input)` from `engine/shader/selection.ts`. Give the author only `prompt` and call `candidate(currentSource, answer)` with literal replacement text. Keep the original source for a retry. This works before parsing and cannot enforce Studio locks. Compare raw captures in `replacements.json` against the unchanged v1 scorer. Run `npm --prefix engine run check -- --only shader-authoring` and `node engine/test/shader-trials.mjs`. The relative WGSL edit dropped the amount multiplier and only failed at half strength. Keep both readbacks.
