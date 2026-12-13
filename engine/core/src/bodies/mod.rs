@@ -1736,6 +1736,8 @@ pub struct Bodies {
     watch: sleep::Watch,
     /// Reusable scratch buffers for `sleep.rs` (wake queues, `lies`, and O(V+E) `asleep_unsupported` search).
     sleep_scratch: sleep::SleepScratch,
+    /// Reusable per-substep scratch buffers for `solver_step.rs` (`step()` at 120 Hz and `step_ragdolls()` at 240 Hz, #1489).
+    step_scratch: StepScratch,
     next_island: u32,
     /// Opt-in hybrid rest policy: when true, newly released/shattered bodies qualifying under
     /// `Body::qualifies_for_persist_sleep` sleep in place as oriented rigid bodies while brittle rubble pours.
@@ -1815,6 +1817,29 @@ pub struct Bodies {
     /// few tests that set and assert the origin itself, or any other to sweep origins in one process (#350).
     #[cfg(test)]
     test_shift: Option<(i32, i32)>,
+}
+
+/// Reusable per-substep scratch buffers owned by `Bodies` so 120 Hz `step()` and 240 Hz `step_ragdolls()`
+/// avoid heap allocations on active substeps (#1489).
+#[derive(Default)]
+pub(super) struct StepScratch {
+    pub(super) found: Vec<(V, V, V, f32)>,
+    pub(super) turn_of: Vec<bool>,
+    pub(super) tried_pair: Vec<bool>,
+    pub(super) slept: Vec<bool>,
+    pub(super) vehicles: Vec<bool>,
+    pub(super) hulls: Vec<bool>,
+    pub(super) rubs: Vec<f32>,
+    pub(super) rebounds: Vec<f32>,
+    pub(super) ways: Vec<Way>,
+    pub(super) manifold_keys: Vec<Option<crate::solver::ManifoldKey>>,
+    pub(super) of: Vec<u8>,
+    pub(super) ragdoll_cars: Vec<usize>,
+    pub(super) ragdoll_near: Vec<usize>,
+    pub(super) ragdoll_touching: Vec<(usize, usize)>,
+    pub(super) ragdoll_group: Vec<usize>,
+    pub(super) ragdoll_tops: Vec<usize>,
+    pub(super) ragdoll_unready: Vec<bool>,
 }
 
 struct DisplayLocal {
@@ -1962,6 +1987,7 @@ impl Bodies {
             unjudged: 0,
             watch: sleep::Watch::default(),
             sleep_scratch: sleep::SleepScratch::default(),
+            step_scratch: StepScratch::default(),
             next_island: 1,
             persist_debris: false,
             joints: crate::joints::JointSet::new(),

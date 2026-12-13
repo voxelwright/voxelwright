@@ -513,21 +513,36 @@ pub extern "C" fn melee_pose_room() -> *mut f32 {
     ARENA.with_borrow_mut(|a| a.pose.as_mut_ptr())
 }
 
-/// Writes `[px, py, pz, rx, ry, rz, rw, extend, tipSpeed]` for a weapon at `out_ptr` (null: the
-/// arena's own room, `melee_pose_room`). Returns 1 if the weapon is there.
+/// Writes `[px, py, pz, rx, ry, rz, rw, extend, tipSpeed]` for a weapon at `out_ptr` (null or
+/// `melee_pose_room()`: the arena's own room). Returns 1 if the weapon is there, or 0 if it is
+/// missing or `out_ptr` partially overlaps `melee_pose_room()`.
 ///
 /// # Safety
-/// `out_ptr` is null or points at 9 writable `f32` in this instance's memory.
+/// `out_ptr` is null, `melee_pose_room()`, or points at 9 writable `f32` in this instance's memory
+/// that do not partially overlap `melee_pose_room()`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn melee_pose(id: u32, out_ptr: *mut f32) -> i32 {
     ARENA.with_borrow_mut(|a| {
+        let room = a.pose.as_mut_ptr();
+        let needs_copy = !out_ptr.is_null() && out_ptr != room;
+        if needs_copy {
+            let bytes = 9 * core::mem::size_of::<f32>();
+            let src = room as usize;
+            let dst = out_ptr as usize;
+            let (Some(src_end), Some(dst_end)) = (src.checked_add(bytes), dst.checked_add(bytes)) else {
+                return 0;
+            };
+            if dst < src_end && src < dst_end {
+                return 0;
+            }
+        }
         if !write_pose(a, id) {
             return 0;
         }
-        let room = a.pose.as_mut_ptr();
-        if !out_ptr.is_null() && out_ptr != room {
-            // SAFETY: the caller promises 9 writable floats at `out_ptr`, distinct from the arena's room.
-            unsafe { core::ptr::copy_nonoverlapping(room, out_ptr, 9) };
+        if needs_copy {
+            // SAFETY: the caller promises 9 writable floats at `out_ptr`; the range check above
+            // verified that `[out_ptr, out_ptr + 9)` does not overlap `a.pose[..9]`.
+            unsafe { core::ptr::copy_nonoverlapping(a.pose.as_ptr(), out_ptr, 9) };
         }
         1
     })
@@ -812,5 +827,21 @@ mod tests {
         melee_step(1.0 / 60.0);
         let p = pose(id);
         assert!(p.iter().all(|v| v.is_finite()), "weapon pose must remain finite, got {p:?}");
+    }
+
+    #[test]
+    fn melee_pose_rejects_partial_overlap_with_room() {
+        melee_reset();
+        melee_set_ground(0, 0);
+        let id = melee_spawn(6, 1.0, 10.0, 2.0, 0.0, 0.0, 0.0, 1.0);
+        let room = melee_pose_room();
+        // Same pointer (room) and disjoint buffer succeed.
+        assert_eq!(unsafe { melee_pose(id, room) }, 1);
+        let mut out = [0.0f32; 9];
+        assert_eq!(unsafe { melee_pose(id, out.as_mut_ptr()) }, 1);
+        assert_eq!(out[0], 1.0);
+        // Partially overlapping pointer inside the 16-float room must be rejected cleanly (no UB).
+        let overlap = unsafe { room.add(2) };
+        assert_eq!(unsafe { melee_pose(id, overlap) }, 0);
     }
 }

@@ -7,19 +7,30 @@
 // Two profiles (Cargo.toml): `--fast` (`fast-wasm`: opt-level 2, no LTO, 16 codegen units, incremental) is the default
 // for local work and rebuilds in a fraction of the time; `--release` (LTO, one codegen unit) is what a production
 // deploy ships. With neither flag, CI (the `CI` environment variable) builds release and everything else builds fast.
+// `--browser` builds the slim browser wasm (`--no-default-features`, omitting offline-tools and test-ffi, #1489).
+// `--out <path>` writes `core.wasm` to an explicit path instead of `page/core.wasm`.
 //
-//   npm run core                     (node core/build.mjs [--fast | --release] [--no-cache])
+//   npm run core                     (node core/build.mjs [--fast | --release] [--browser] [--out <path>] [--no-cache])
 //   npm --prefix engine run core -- --release
+//   npm --prefix engine run core:browser
 import { execFileSync } from 'node:child_process'
 import { constants, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
-const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core'), out = join(engine, 'page', 'core.wasm')
+const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
 const args = process.argv.slice(2)
 if (args.includes('--fast') && args.includes('--release')) { console.error('core: pass --fast or --release, not both'); process.exit(2) }
 const profile = args.includes('--release') ? 'release' : args.includes('--fast') ? 'fast-wasm' : process.env.CI ? 'release' : 'fast-wasm'
-const built = join(core, 'target', 'wasm32-unknown-unknown', profile, 'village_core.wasm')
+const browser = args.includes('--browser')
+const outIdx = args.indexOf('--out')
+if (outIdx !== -1 && !args[outIdx + 1]) { console.error('core: --out requires a file path'); process.exit(2) }
+const out = outIdx !== -1 ? resolve(process.cwd(), args[outIdx + 1]) : join(engine, 'page', 'core.wasm')
+const featureTag = browser ? 'browser' : 'full'
+const cargoFeatureArgs = browser ? ['--no-default-features'] : []
+const targetDir = browser ? join(core, 'target', 'browser') : join(core, 'target')
+const cargoTargetDirArgs = browser ? ['--target-dir', targetDir] : []
+const built = join(targetDir, 'wasm32-unknown-unknown', profile, 'village_core.wasm')
 const cache = join(homedir(), '.village', 'engine', 'core-cache')
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
 
@@ -31,6 +42,7 @@ const optVersion = profile === 'release' ? wasmOptVersion() : null
 
 /** A clone where the disk can (APFS), a copy elsewhere, written beside and renamed so a reader never sees half. */
 const place = (from, to) => {
+  mkdirSync(dirname(to), { recursive: true })
   const part = `${to}.${process.pid}.part`
   copyFileSync(from, part, constants.COPYFILE_FICLONE)
   renameSync(part, to)
@@ -54,16 +66,16 @@ const key = () => {
     const tree = run('git', ['rev-parse', 'HEAD:./'])
     const rustc = run('rustc', ['-V']).replace(/[^\w.-]+/g, '_')
     const optTag = profile === 'release' ? (optVersion ? `-${optVersion.replace(/[^\w.-]+/g, '_')}` : '-noopt') : ''
-    return `${tree}-${rustc}-${REMAPPED}-${profile}${optTag}`
+    return `${tree}-${rustc}-${REMAPPED}-${profile}-${featureTag}${optTag}`
   } catch { return null }
 }
 
 const k = key(), kept = k && join(cache, `${k}.wasm`)
 if (kept && existsSync(kept)) {
   place(kept, out)
-  console.log(`core: kept ${profile} build ${k.slice(0, 12)}`)
+  console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}`)
 } else {
-  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...remap()], { cwd: core, stdio: 'inherit' })
+  execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoTargetDirArgs, ...cargoFeatureArgs, ...remap()], { cwd: core, stdio: 'inherit' })
   let source = built
   let tempOpt = null
   if (profile === 'release') {

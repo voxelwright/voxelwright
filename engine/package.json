@@ -10,6 +10,7 @@
   "description": "Issue #140: Voxelwright's own engine. A world of cells drawn with raw WebGPU. Synthetic data. Its servers listen on this machine; strangers reach a world only through a dedicated server's door (#526).",
   "scripts": {
     "core": "node core/build.mjs",
+    "core:browser": "node core/build.mjs --release --browser",
     "serve": "node serve.mjs",
     "dev": "node serve.mjs --studio",
     "audio": "node sound/workbench/server.mjs",

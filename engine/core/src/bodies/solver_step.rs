@@ -403,18 +403,25 @@ impl Bodies {
         // Vehicles are solid to a ragdoll's bones (#704): someone a car strikes is thrown off it or lies on it, never
         // across its boot inside it. Each ragdoll reads only the cars near its box, as they stand after this step's
         // bodies moved, and one lying on a car that moves off wakes, as it would if the ground under it went.
-        let cars: Vec<usize> = (0..self.list.len()).filter(|&i| { let b = &self.list[i]; b.count > 0 && b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) }).collect();
+        let mut sc = std::mem::take(&mut self.step_scratch);
+        sc.ragdoll_cars.clear();
+        sc.ragdoll_cars.extend((0..self.list.len()).filter(|&i| {
+            let b = &self.list[i];
+            b.count > 0 && b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost)
+        }));
+        let cars = &sc.ragdoll_cars;
         let near_cars = |list: &[Body], r: &ActiveRagdoll, out: &mut Vec<usize>| {
             out.clear();
             let (lo, hi) = r.bounds();
-            for &i in &cars {
+            for &i in cars {
                 let a = list[i].aabb();
                 if (0..3).all(|k| a.min[k] <= hi[k] + RAGDOLL_CAR_REACH && a.max[k] >= lo[k] - RAGDOLL_CAR_REACH) { out.push(i) }
             }
         };
-        let mut near: Vec<usize> = Vec::new();
+        let near = &mut sc.ragdoll_near;
+        near.clear();
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            near_cars(&self.list, r, &mut near);
+            near_cars(&self.list, r, near);
             let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
             let now: Vec<(u32, V)> = near.iter().map(|&i| (self.list[i].id, sub(self.list[i].pos, pelvis))).collect();
             let moving = near.iter().any(|&i| { let b = &self.list[i]; dot(b.vel, b.vel) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS || dot(b.spin, b.spin) > 0.0025 });
@@ -434,12 +441,12 @@ impl Bodies {
             for (lo, hi) in gone {
                 self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
             }
+            self.step_scratch = sc;
             return;
         }
         // Ceil-accumulator at fixed 240 Hz (`H`): keep `ragdoll_owed` in `(-H, 0.0]` so `emit_poses` interpolates
         // smoothly between `prev` and `curr` at `alpha = 1 + ragdoll_owed / H`. Eliminates 144 Hz 2:1 judder,
         // eliminates the 67 ms startup freeze in 0.05x slow-mo, collides on every substep, and caps at 24 substeps.
-        let mut touching: Vec<(usize, usize)> = Vec::new();
         self.ragdoll_owed = (self.ragdoll_owed + step_dt).min(STEP * FEW_STEPS);
         let mut substeps = 0usize;
         while self.ragdoll_owed > 1e-6 && substeps < MAX_SUBSTEPS {
@@ -455,7 +462,7 @@ impl Bodies {
                     continue;
                 }
                 active.snapshot_prev();
-                near_cars(list, active, &mut near);
+                near_cars(list, active, near);
                 let mut solid = |c: [i32; 3]| {
                     let [x, y, z] = o.out(c);
                     ground.stops(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
@@ -466,7 +473,7 @@ impl Bodies {
                 }
                 active.watch(H);
             }
-            touching.clear();
+            sc.ragdoll_touching.clear();
             for i in 0..self.ragdolls.len() {
                 let (left, right) = self.ragdolls.split_at_mut(i + 1);
                 for (k, other) in right.iter_mut().enumerate() {
@@ -478,25 +485,28 @@ impl Bodies {
                         // One at rest that is pushed wakes (its bones were moved), and the two rest together.
                         if a.asleep { a.stir() }
                         if other.asleep { other.stir() }
-                        touching.push((i, i + 1 + k));
+                        sc.ragdoll_touching.push((i, i + 1 + k));
                     }
                 }
             }
             // Ragdolls that touched rest when every one of them may: one by one, a heap would wake itself forever.
             let n = self.ragdolls.len();
-            let mut group: Vec<usize> = (0..n).collect();
-            let top = |g: &mut Vec<usize>, mut i: usize| { while g[i] != i { i = g[i] } i };
-            for &(a, b) in &touching {
-                let (ta, tb) = (top(&mut group, a), top(&mut group, b));
-                group[ta] = tb;
+            sc.ragdoll_group.clear();
+            sc.ragdoll_group.extend(0..n);
+            let top = |g: &[usize], mut i: usize| { while g[i] != i { i = g[i] } i };
+            for &(a, b) in &sc.ragdoll_touching {
+                let (ta, tb) = (top(&sc.ragdoll_group, a), top(&sc.ragdoll_group, b));
+                sc.ragdoll_group[ta] = tb;
             }
-            let tops: Vec<usize> = (0..n).map(|i| top(&mut group, i)).collect();
-            let mut unready = vec![false; n];
+            sc.ragdoll_tops.clear();
+            sc.ragdoll_tops.extend((0..n).map(|i| top(&sc.ragdoll_group, i)));
+            sc.ragdoll_unready.clear();
+            sc.ragdoll_unready.resize(n, false);
             for (i, r) in self.ragdolls.iter().enumerate() {
-                unready[tops[i]] |= !r.asleep && !r.ready();
+                sc.ragdoll_unready[sc.ragdoll_tops[i]] |= !r.asleep && !r.ready();
             }
             for (i, r) in self.ragdolls.iter_mut().enumerate() {
-                if !unready[tops[i]] && !r.asleep {
+                if !sc.ragdoll_unready[sc.ragdoll_tops[i]] && !r.asleep {
                     r.asleep = true;
                     for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
                         (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
@@ -519,6 +529,7 @@ impl Bodies {
         if substeps == MAX_SUBSTEPS && self.ragdoll_owed > 0.0 {
             self.ragdoll_owed = 0.0;
         }
+        self.step_scratch = sc;
     }
 
     pub(super) fn step_ballistics(&mut self, dt: f32) {
@@ -829,7 +840,9 @@ impl Bodies {
         } else {
             Vec::new()
         };
-        let mut found: Vec<(V, V, V, f32)> = Vec::new();
+        let mut sc = std::mem::take(&mut self.step_scratch);
+        sc.found.clear();
+        let found = &mut sc.found;
         let mut ploughed: Vec<[i32; 3]> = Vec::new();
         // What may still be torn this step, across every time through for what woke (`TORN`).
         // Each body's are an edit of their own (`torn_ends`): one edit round two cars far apart woke all that slept between.
@@ -846,12 +859,18 @@ impl Bodies {
         // the two that follow are gone through again for whatever the last time through woke (`turn`), until
         // nothing more wakes. Woken with no turn, a crate struck from above had nothing under it for that step and
         // was driven into the road, and the one on its roof into it (#335, #370).
-        let mut turn_of: Vec<bool> = self.list.iter().map(|b| !b.asleep).collect();
-        let mut tried_pair = vec![false; pairs.len()];
+        sc.turn_of.clear();
+        sc.turn_of.extend(self.list.iter().map(|b| !b.asleep));
+        let turn_of = &mut sc.turn_of;
+        sc.tried_pair.clear();
+        sc.tried_pair.resize(pairs.len(), false);
+        let tried_pair = &mut sc.tried_pair;
+        let slept = &mut sc.slept;
         const MAX_WAKE_PASSES: usize = 3;
         for wake_pass in 0..MAX_WAKE_PASSES {
         // (who sleeps as this time through begins: whoever of them is awake at its end was woken in it)
-        let slept: Vec<bool> = self.list.iter().map(|b| b.asleep && !b.ghostly()).collect();
+        slept.clear();
+        slept.extend(self.list.iter().map(|b| b.asleep && !b.ghostly()));
         for i in 0..self.list.len() {
             let b = &mut self.list[i];
             // What sleeps is not stepped; and a ghost (living.rs) is where it is put, and meets bodies only.
@@ -1042,7 +1061,7 @@ impl Bodies {
                     });
                 found.push((r, [0.0; 3], n, deep));
             }
-            self.held_off(i, &mut found);
+            self.held_off(i, found);
             if torn.len() > torn_ends.last().copied().unwrap_or(0) {
                 torn_ends.push(torn.len());
             }
@@ -1068,7 +1087,7 @@ impl Bodies {
             if !found.is_empty() {
                 self.list[i].apart = 0.0;
             }
-            keep(&mut found, i, NONE, rot, &mut self.touches);
+            keep(found, i, NONE, rot, &mut self.touches);
         }
         if !torn.is_empty() {
             let mut from = 0;
@@ -1135,28 +1154,28 @@ impl Bodies {
             let mut skip_cells = false;
             if let (Some(ha), Some(hb)) = (hull_a, hull_b) {
                 self.paired += (a.points.len() + b.points.len()) as u32;
-                if let Some((n, deep)) = hull::meet(a, ha, b, hb, &mut found) {
+                if let Some((n, deep)) = hull::meet(a, ha, b, hb, found) {
                     self.parted.push((i, j, n, deep));
                 }
                 skip_cells = true;
             } else if let Some(ha) = hull_a {
                 if b.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
-                    hull::meet_body(a, ha, b, true, &mut found);
+                    hull::meet_body(a, ha, b, true, found);
                     skip_cells = true;
                 } else if b.felled.is_some() {
                     self.paired += b.points.len() as u32;
-                    hull::meet_post(a, ha, b, true, &mut found);
+                    hull::meet_post(a, ha, b, true, found);
                     skip_cells = true;
                 }
             } else if let Some(hb) = hull_b {
                 if a.live.is_some() {
                     self.paired += (a.points.len() + b.points.len()) as u32;
-                    hull::meet_body(b, hb, a, false, &mut found);
+                    hull::meet_body(b, hb, a, false, found);
                     skip_cells = true;
                 } else if a.felled.is_some() {
                     self.paired += a.points.len() as u32;
-                    hull::meet_post(b, hb, a, false, &mut found);
+                    hull::meet_post(b, hb, a, false, found);
                     skip_cells = true;
                 }
             }
@@ -1220,7 +1239,7 @@ impl Bodies {
                     }
                 }
             }
-            keep(&mut found, i, j, self.list[i].rot, &mut self.touches);
+            keep(found, i, j, self.list[i].rot, &mut self.touches);
         }
         // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
         // Bounded to `MAX_WAKE_PASSES` so a cascaded crash never stalls a substep; on the final pass, sync `live.was`
@@ -1276,12 +1295,18 @@ impl Bodies {
         }
         let person = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.figure);
         let rides = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.rides());
-        let vehicles: Vec<bool> = self.touches.iter().map(|t| rides(t.a) || rides(t.b)).collect();
+        sc.vehicles.clear();
+        sc.vehicles.extend(self.touches.iter().map(|t| rides(t.a) || rides(t.b)));
+        let vehicles = &sc.vehicles;
         // Hull against hull (hull.rs): what each of the two loses to the other is kept, for what breaks it below.
         let hulled = |i: usize| i != NONE && self.list[i].live.as_ref().is_some_and(|live| live.hull.is_some());
-        let hulls: Vec<bool> = self.touches.iter().map(|t| hulled(t.a) && hulled(t.b)).collect();
-        let rubs: Vec<f32> = self.touches.iter().enumerate().map(|(i, t)|
-            if person(t.a) || person(t.b) { 0.03 } else if vehicles[i] { 0.24 } else { 0.7 }).collect();
+        sc.hulls.clear();
+        sc.hulls.extend(self.touches.iter().map(|t| hulled(t.a) && hulled(t.b)));
+        let hulls = &sc.hulls;
+        sc.rubs.clear();
+        sc.rubs.extend(self.touches.iter().enumerate().map(|(i, t)|
+            if person(t.a) || person(t.b) { 0.03 } else if vehicles[i] { 0.24 } else { 0.7 }));
+        let rubs = &sc.rubs;
         // Store approach speeds before any contact is solved. Otherwise earlier points hide the hit from later ones.
         for t in &mut self.touches {
             let va = self.list[t.a].speed_at(t.ra);
@@ -1294,9 +1319,12 @@ impl Bodies {
         // touch of someone's body or anything else on legs: their legs take a landing up, and with an eighth
         // of it given back as well one who fell ten metres left the ground half as fast again.
         let lives = |i: usize| i != NONE && self.list[i].live.is_some();
-        let rebounds: Vec<f32> = self.touches.iter().zip(&vehicles).map(|(t, &vehicle)|
-            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }).collect();
-        let ways: Vec<Way> = self.touches.iter().map(|t| {
+        sc.rebounds.clear();
+        sc.rebounds.extend(self.touches.iter().zip(vehicles).map(|(t, &vehicle)|
+            if vehicle { if t.closing < -50.0 { -t.closing * 0.1 } else { 0.0 } } else if lives(t.a) || lives(t.b) { 0.0 } else if t.closing < -40.0 { -t.closing * 0.12 } else { 0.0 }));
+        let rebounds = &sc.rebounds;
+        sc.ways.clear();
+        sc.ways.extend(self.touches.iter().map(|t| {
             let across = if t.n[1].abs() < 0.9 { unit(cross(t.n, [0.0, 1.0, 0.0])) } else { unit(cross(t.n, [1.0, 0.0, 0.0])) };
             let ds = [t.n, across, cross(t.n, across)];
             let spins_a = ds.map(|d| self.list[t.a].turn_resist(cross(t.ra, d)));
@@ -1309,11 +1337,13 @@ impl Bodies {
                 w
             });
             (ds, weights, spins_a, spins_b)
-        }).collect();
+        }));
+        let ways = &sc.ways;
         // Warm-start persistent resting rigid contacts from `solver::ManifoldCache` (#166). A key is loaded once a
         // step: where a corner of each of a pair's two bodies is at one place, both touches have the one key, and
         // loaded for each the push of the step before went in twice over.
-        let mut manifold_keys: Vec<Option<crate::solver::ManifoldKey>> = Vec::with_capacity(self.touches.len());
+        sc.manifold_keys.clear();
+        let manifold_keys = &mut sc.manifold_keys;
         let has_cache = !self.manifold_cache.is_empty();
         for (t_idx, t) in self.touches.iter_mut().enumerate() {
             let live_a = self.list[t.a].live.as_ref();
@@ -1375,7 +1405,7 @@ impl Bodies {
             let (mut piled, mut again) = (std::mem::take(&mut self.piled), std::mem::take(&mut self.again));
             piled.clear();
             piled.resize(self.list.len(), false);
-            for (t, _) in self.touches.iter().zip(&hulls).filter(|(_, h)| **h) {
+            for (t, _) in self.touches.iter().zip(hulls).filter(|(_, h)| **h) {
                 (piled[t.a], piled[t.b]) = (true, true);
             }
             // Asked again while another body is found to be of a pile: what touches a body of one is of it.
@@ -1421,7 +1451,7 @@ impl Bodies {
             }
         }
         // Persist solved contact impulses into `solver::ManifoldCache` and evict stale contacts.
-        for (t_idx, key_opt) in manifold_keys.into_iter().enumerate() {
+        for (t_idx, &key_opt) in manifold_keys.iter().enumerate() {
             if let Some(key) = key_opt {
                 let t = &self.touches[t_idx];
                 if t.pushed > 0.0 {
@@ -1458,7 +1488,8 @@ impl Bodies {
         //   shared that push out and took back a bounce that was not kept: more than the blow. And shared among
         //   however many touches the face had kept, sixteen of them, a block that landed flat never broke.)
         let mut from = 0;
-        let mut of: Vec<u8> = Vec::new();
+        let of = &mut sc.of;
+        of.clear();
         while from < self.touches.len() {
             let (a, b) = (self.touches[from].a, self.touches[from].b);
             // For each face: its way (that of its deepest touch), how far it is eased, its push in all, and how deep
@@ -1493,7 +1524,7 @@ impl Bodies {
                 // along the faces either side of it too. And one that lay on the road and was struck down on one
                 // corner has the rest of its touches there yet, pushing nothing: counted, they made a blow on a
                 // corner one spread over the whole face, and brick knocked at 52 cells a second was whole.)
-                let struck = self.touches[from..to].iter().zip(&of).filter(|(t, f)| **f == k as u8 && t.pushed > 0.0 && t.depth >= deepest * 0.5);
+                let struck = self.touches[from..to].iter().zip(of.iter()).filter(|(t, f)| **f == k as u8 && t.pushed > 0.0 && t.depth >= deepest * 0.5);
                 for (who, second) in [(a, false), (b, true)] {
                     // Only what does not live breaks by its knock (what lives, by the speed it lost), and nothing
                     // by less than the weakest stuff takes.
@@ -1522,8 +1553,13 @@ impl Bodies {
             }
             from = to;
         }
+        self.step_scratch = sc;
+        let still = |b: &Body| b.live.as_ref().is_some_and(|live| live.ghost);
         for &(a, b, n, deep) in &self.parted {
-            let (ma, mb) = (self.list[a].inv_mass, self.list[b].inv_mass);
+            let (ma, mb) = (if still(&self.list[a]) { 0.0 } else { self.list[a].inv_mass }, if still(&self.list[b]) { 0.0 } else { self.list[b].inv_mass });
+            if ma + mb <= 0.0 {
+                continue;
+            }
             let ease = hull::ease(deep);
             self.list[a].pos = add(self.list[a].pos, scale(n, ease * ma / (ma + mb)));
             self.list[b].pos = sub(self.list[b].pos, scale(n, ease * mb / (ma + mb)));
@@ -1968,7 +2004,7 @@ impl Bodies {
         };
         let closing = dot(rel(list), t.n);
         let was = t.pushed;
-        let now = (was - (closing - rebound) / weights[0]).max(0.0);
+        let now = if weights[0] > 0.0 { (was - (closing - rebound) / weights[0]).max(0.0) } else { was };
         t.pushed = now;
         push(list, 0, now - was);
         if hull {
@@ -1983,7 +2019,10 @@ impl Bodies {
         let sliding = rel(list);
         let most = rub * now;
         let rubbed = t.rubbed;
-        let mut next = [rubbed[0] - dot(sliding, ds[1]) / weights[1], rubbed[1] - dot(sliding, ds[2]) / weights[2]];
+        let mut next = [
+            if weights[1] > 0.0 { rubbed[0] - dot(sliding, ds[1]) / weights[1] } else { rubbed[0] },
+            if weights[2] > 0.0 { rubbed[1] - dot(sliding, ds[2]) / weights[2] } else { rubbed[1] },
+        ];
         let long = (next[0] * next[0] + next[1] * next[1]).sqrt();
         if long > most {
             let k = if long > 0.0 { most / long } else { 0.0 };
@@ -2122,5 +2161,85 @@ impl Bodies {
         // Where it lies is told once more, so that it is drawn there until the cells are in the picture.
         let words = self.origin.placed(&body);
         self.record(GONE, &words);
+    }
+}
+
+#[cfg(test)]
+mod step_guard_tests {
+    use super::*;
+    use crate::kinds::{CONCRETE, OWN, kind};
+
+    #[test]
+    fn parted_guards_zero_mass_and_ghost_bodies() {
+        let mut bodies = Bodies::new();
+        let y = crate::city::ground(700, 4070) + 120;
+        let cells = vec![kind(CONCRETE, OWN); 6 * 6 * 6];
+        let id_a = bodies.spawn(cells.clone(), [6, 6, 6], [700, y, 4070], false);
+        let id_b = bodies.spawn(cells, [6, 6, 6], [702, y, 4070], false);
+        assert!(id_a > 0 && id_b > 0);
+        for b in &mut bodies.list {
+            let mut live = Live::new();
+            live.hull = Some(Box::new(hull::Hull::of(b)));
+            b.live = Some(Box::new(live));
+            b.asleep = false;
+        }
+
+        // Case 1: both bodies have zero inv_mass -> parted separation must not divide by 0 -> NaN.
+        bodies.list[0].inv_mass = 0.0;
+        bodies.list[1].inv_mass = 0.0;
+        let mut budget = 0usize;
+        bodies.step(STEP, &mut budget);
+        assert!(!bodies.parted.is_empty(), "overlapping hulls must produce a parted pair");
+        for b in &bodies.list {
+            assert!(b.pos.iter().all(|v| v.is_finite()), "zero-mass parted body poisoned pos: {:?}", b.pos);
+        }
+
+        // Case 2: one body is a ghost -> parted separation must not move the ghost and must ease the other body out.
+        bodies.list[0].inv_mass = 0.01;
+        bodies.list[1].inv_mass = 0.01;
+        bodies.list[1].live.as_mut().unwrap().ghost = true;
+        bodies.list[0].pos = [0.0, 20.0, 0.0];
+        bodies.list[1].pos = [2.0, 20.0, 0.0];
+        bodies.list[0].vel = [0.0; 3];
+        bodies.list[1].vel = [0.0; 3];
+        let ghost_before = bodies.list[1].pos;
+        bodies.step(STEP, &mut budget);
+        assert!(!bodies.parted.is_empty(), "overlapping body + ghost hull must produce a parted pair");
+        let ghost = bodies.list.iter().find(|b| b.id == id_b).unwrap();
+        let dyn_body = bodies.list.iter().find(|b| b.id == id_a).unwrap();
+        assert_eq!(ghost.pos, ghost_before, "ghost body must stay put during hull separation");
+        assert!(dyn_body.pos[0] < 0.0, "dynamic body must be eased away from ghost, got {:?}", dyn_body.pos);
+        assert!(dyn_body.pos.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn push_touch_guards_zero_weights() {
+        let mut bodies = Bodies::new();
+        let cells = vec![kind(CONCRETE, OWN); 4 * 4 * 4];
+        bodies.spawn(cells, [4, 4, 4], [700, 120, 4070], false);
+        bodies.list[0].inv_mass = 0.0;
+        bodies.list[0].vel = [5.0, -10.0, 3.0];
+        let mut t = Touch {
+            a: 0,
+            b: NONE,
+            ra: [0.0; 3],
+            rb: [0.0; 3],
+            n: [0.0, 1.0, 0.0],
+            depth: 0.5,
+            pushed: 0.0,
+            rubbed: [0.0, 0.0],
+            closing: -10.0,
+        };
+        let way: Way = (
+            [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [0.0, 0.0, 0.0],
+            [[0.0; 3]; 3],
+            [[0.0; 3]; 3],
+        );
+        let delta = Bodies::push_touch(&mut bodies.list, &mut t, &way, 0.7, 0.0, false);
+        assert!(delta.is_finite(), "push_touch delta must be finite on zero weights, got {delta}");
+        assert!(t.pushed.is_finite(), "t.pushed must be finite, got {}", t.pushed);
+        assert!(t.rubbed.iter().all(|v| v.is_finite()), "t.rubbed must be finite, got {:?}", t.rubbed);
+        assert!(bodies.list[0].vel.iter().all(|v| v.is_finite()), "vel must be finite, got {:?}", bodies.list[0].vel);
     }
 }

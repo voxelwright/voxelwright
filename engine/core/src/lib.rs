@@ -5,20 +5,28 @@
 //! What the outside calls is at the bottom: plain functions over the instance's own memory,
 //! no generated glue. An instance does one thing at a time; a page runs one in each worker.
 
+#[cfg(feature = "test-ffi")]
 pub mod abi_check;
 pub mod acoustics;
 pub mod arch;
+#[cfg(feature = "offline-tools")]
 pub mod bake;
 pub mod ballistics;
 pub mod bay;
 pub mod beams;
 pub mod bridges;
 pub mod heroes;
+#[cfg(feature = "offline-tools")]
 mod hero_topology;
+#[cfg(feature = "offline-tools")]
 mod hero_preqem;
+#[cfg(feature = "offline-tools")]
 mod hero_qem;
+#[cfg(feature = "offline-tools")]
 mod hero_surface;
+#[cfg(feature = "offline-tools")]
 mod hero_format;
+#[cfg(feature = "offline-tools")]
 mod hero_cut;
 pub mod bodies;
 pub mod broadphase;
@@ -40,11 +48,13 @@ pub mod ragdoll;
 mod roofs;
 pub mod scratch;
 pub mod solver;
+#[cfg(feature = "offline-tools")]
 mod source_gate;
 pub mod sports;
 pub mod support;
 pub mod tree;
 pub mod water;
+#[cfg(feature = "test-ffi")]
 mod water_ffi;
 
 use scratch::Scratch;
@@ -802,6 +812,7 @@ struct Instance {
     /// Reusable scratch for fine-voxel meshing, RLE, coarsening and procedural vehicle sculpts (#139).
     fine_buf: fine::FineBuf,
     /// Reusable scratch for true-surface mesh baking and 5-view rasterization (#262).
+    #[cfg(feature = "offline-tools")]
     bake_buf: bake::BakeBuf,
     /// Precision 480 Hz sports/tennis physics & deterministic rollback state (#166).
     sports: Option<Box<sports::SportsWorld>>,
@@ -834,7 +845,34 @@ struct Instance {
 }
 
 thread_local! {
-    static INSTANCE: RefCell<Instance> = RefCell::new(Instance { scratch: Scratch::new(), tree: Vec::new(), edits: Vec::new(), out: [0; 6], merged: Vec::new(), bodies: None, finer: Vec::new(), finer_of: None, fine_buf: fine::FineBuf::new(), bake_buf: bake::BakeBuf::new(), sports: None, nav: nav::NavWorld::new(), keep_limit: None, budget: None, rubble_heights: Vec::new(), rubble_cols: Vec::new(), solid_box: Vec::new(), out_pending: false, run_buf: Vec::new(), box_buf: Vec::new(), last_focus_xz: None, explicit_focus: false, last_pruned_edit_gen: 0, last_pruned_focus_xz: None, page_retires_edits: false });
+    static INSTANCE: RefCell<Instance> = RefCell::new(Instance {
+        scratch: Scratch::new(),
+        tree: Vec::new(),
+        edits: Vec::new(),
+        out: [0; 6],
+        merged: Vec::new(),
+        bodies: None,
+        finer: Vec::new(),
+        finer_of: None,
+        fine_buf: fine::FineBuf::new(),
+        #[cfg(feature = "offline-tools")]
+        bake_buf: bake::BakeBuf::new(),
+        sports: None,
+        nav: nav::NavWorld::new(),
+        keep_limit: None,
+        budget: None,
+        rubble_heights: Vec::new(),
+        rubble_cols: Vec::new(),
+        solid_box: Vec::new(),
+        out_pending: false,
+        run_buf: Vec::new(),
+        box_buf: Vec::new(),
+        last_focus_xz: None,
+        explicit_focus: false,
+        last_pruned_edit_gen: 0,
+        last_pruned_focus_xz: None,
+        page_retires_edits: false,
+    });
 }
 
 /// Phone-tier `Ground::edits` heap payload caps (#544): keeps `wasmPage` and `wasmMover` bounded during multi-km
@@ -967,6 +1005,7 @@ fn prune_phone_ground_edits(i: &mut Instance) {
 }
 
 /// Current material weight without changing the world table.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn material_weight(material: u32) -> f32 {
     kinds::weighs((material & 255) as u8)
@@ -974,6 +1013,7 @@ pub extern "C" fn material_weight(material: u32) -> f32 {
 
 /// What a cell of a material weighs against water, set from outside while the core runs (#264: a kernel table as
 /// data). 0 or less puts back the engine's own. Returns what it weighs now.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn material_weighs(material: u32, value: f32) -> f32 {
     kinds::set_weighs((material & 255) as u8, value)
@@ -1130,6 +1170,7 @@ pub extern "C" fn make_sector(sx: i32, sy: i32, sz: i32, lod: u32) -> usize {
 /// eighths of the sector's cells from its floor, plus one, in the high 16 bits, and that cell's kind in the low 16, or
 /// 0 where the column is all air. Only cells under `below` (in the sector's cells) are read, so what hangs over a road
 /// (a crown, a wire) is not its top. For checks that read what each level of detail draws (sf/check-streets.mjs, #1114).
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sector_top8(cx: u32, cz: u32, sub: u32, below: u32) -> u32 {
     use tree::{at, SIDE};
@@ -1425,6 +1466,7 @@ pub extern "C" fn bay_furniture_told() -> *const i32 {
 
 /// Whether this core fits clean parametric roofs (planes, parapets, rooftop boxes) on Bay tiles (bay.rs `roofs`, #1108).
 /// Default on (`1`); set `0` to keep the legacy cleaned lidar roof scan for A/B checks.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_roofs(on: i32) {
     bay::roofs(on != 0);
@@ -1433,18 +1475,21 @@ pub extern "C" fn bay_roofs(on: i32) {
 
 /// Diagnostic: fitted roof kind for building `bldg_idx` in loaded pack `pack_idx` (#1108).
 /// Returns `0=Scan`, `1=Flat`, `2=Shed`, `3=Gable`, `4=Hip`, or `-1` if out of bounds.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_roof_kind(pack_idx: i32, bldg_idx: i32) -> i32 {
     bay::roof_kind(pack_idx, bldg_idx)
 }
 
 /// Diagnostic: cells the parapet of a fitted flat roof rises (`0` = no ring, #1108), or `-1` for any other building.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_roof_parapet(pack_idx: i32, bldg_idx: i32) -> i32 {
     bay::roof_parapet(pack_idx, bldg_idx)
 }
 
 /// Diagnostic: number of kept clean rooftop boxes in loaded pack `pack_idx` (#1108), or `-1` if out of bounds.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {
     bay::roof_boxes_count(pack_idx)
@@ -1452,10 +1497,12 @@ pub extern "C" fn bay_roof_boxes(pack_idx: i32) -> i32 {
 
 /// Maximum padded cell volume for bake-time `hero_faces` calls (64M cells: safely above City Hall's ~23.5M far-bake
 /// block at step 4, while blocking the ~1.08B / 2.15 GiB `1025^3` allocation).
+#[cfg(feature = "offline-tools")]
 const MAX_HERO_FACE_CELLS: usize = 1 << 26;
 
 /// The outside faces of a block of a landmark (#423, heroes.rs `faces`) in cells `step` wide, for its far model:
 /// returns how many words, which are at `hero_faces_at`.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_faces(sort: u32, step: i32, u: i32, y: i32, w: i32, nu: i32, ny: i32, nw: i32) -> usize {
     if nu <= 0 || ny <= 0 || nw <= 0 || step <= 0 {
@@ -1473,6 +1520,7 @@ pub extern "C" fn hero_faces(sort: u32, step: i32, u: i32, y: i32, w: i32, nu: i
     heroes::faces(sort, step, [u, y, w], [nu, ny, nw])
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_faces_at() -> *const u32 {
     heroes::faces_at()
@@ -1492,6 +1540,7 @@ pub extern "C" fn hero_night(sort: u32, which: usize) -> f32 {
 }
 
 /// Whether a landmark's rule is all there is at (u, w) in its frame, metres (heroes.rs `owns`): 1, or 0.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
     heroes::owns(sort, u, 0.0, w) as i32
@@ -1499,12 +1548,14 @@ pub extern "C" fn hero_owns(sort: u32, u: f32, w: f32) -> i32 {
 
 /// The Golden Gate's own geometry for its drive check (heroes.rs `gg_probe`, test/golden-gate.mjs, #1120): what
 /// `which` names, at (u, w) in its frame, metres.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_gg(which: u32, u: f32, w: f32) -> f32 {
     heroes::gg_probe(which, u, w)
 }
 
 /// Only tree faces inside a measured Conservatory palm crown are replaced by its fronds.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn hero_owns_tree(sort: u32, u: f32, w: f32) -> i32 {
     (sort == heroes::CONSERVATORY && heroes::valley_palm_return(u, w)) as i32
@@ -1573,6 +1624,7 @@ pub extern "C" fn paving_at(x: i32, z: i32) -> i32 {
 /// What stands on one column of the Bay for the street-mound check (bay.rs `street_probe`, #1115): eight numbers
 /// (raw class, drawn class, ground cell, what stands, its top, trunk here, surveyed trunk near, ground kind), or null
 /// off the Bay.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_street_probe(x: i32, z: i32) -> *const i32 {
     if !bay::on() {
@@ -1582,6 +1634,7 @@ pub extern "C" fn bay_street_probe(x: i32, z: i32) -> *const i32 {
     STREET_PROBE.with_borrow_mut(|o| { *o = v; o.as_ptr() })
 }
 
+#[cfg(feature = "offline-tools")]
 thread_local! {
     static STREET_PROBE: std::cell::RefCell<[i32; 8]> = const { std::cell::RefCell::new([0; 8]) };
 }
@@ -1841,6 +1894,7 @@ pub extern "C" fn world_regrow(x0: i32, z0: i32, x1: i32, z1: i32) {
 /// from `Ground::kept` instead of making it in its own call. No page caller yet (for warming a predicted impact box
 /// ahead of a rocket in flight). Keeping it obeys the sector cache's limit (`world_budget`). Returns how many mixed
 /// sectors are kept (`core_mem_stat(5)`); one all of a kind is kept too, without adding to that count.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn world_warm_sector(sx: i32, sy: i32, sz: i32) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -2893,12 +2947,6 @@ pub extern "C" fn joints_add_fixed(
     })
 }
 
-/// How far weld `id` has bent for good (radians), or `-1` if it is gone, broken, or not a weld.
-#[unsafe(no_mangle)]
-pub extern "C" fn joints_bend(id: u32) -> f32 {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(-1.0, |b| b.joint_bend(id)))
-}
-
 /// The Cleave: cuts everything in the wedge of the sheet through the eye `(ex, ey, ez)` with normal `(nx, ny, nz)`,
 /// from the way `e1` turned `theta` radians toward `e2`, within `reach` cells; what it lifts off the cut hangs, then
 /// slides along `(sx, sy, sz)` and tips (move it on with `bodies_hang_tick`). Returns how many words tell it, at
@@ -3010,6 +3058,7 @@ pub extern "C" fn bodies_capture_fling(dx: f32, dy: f32, dz: f32, speed: f32) ->
 }
 
 /// Returns the number of currently active (unbroken) joints.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn joints_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()))
@@ -3026,12 +3075,6 @@ pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ragdoll_hit(id: u32, bone: u32, ix: f32, iy: f32, iz: f32, cut_energy: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_hit(id, bone, [ix, iy, iz], cut_energy) as u32)
-}
-
-/// Returns the number of active ragdolls.
-#[unsafe(no_mangle)]
-pub extern "C" fn ragdoll_count() -> usize {
-    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ragdolls.len()))
 }
 
 /// Fires a ballistic projectile of `caliber` (`0` = 9mm, `1` = 5.56mm, `2` = .50 cal, `3` = Shrapnel,
@@ -3261,6 +3304,7 @@ pub extern "C" fn fine_encode_surface_b64() -> usize {
 
 // ── True-surface mesh baker (bake.rs, #262) ──────────────────────────────────
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_verts_room(floats: usize) -> *mut f32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3269,6 +3313,7 @@ pub extern "C" fn bake_verts_room(floats: usize) -> *mut f32 {
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_indices_room(count: usize) -> *mut u32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3277,6 +3322,7 @@ pub extern "C" fn bake_indices_room(count: usize) -> *mut u32 {
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_tri_kinds_room(count: usize) -> *mut u16 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3289,6 +3335,7 @@ pub extern "C" fn bake_tri_kinds_room(count: usize) -> *mut u16 {
 /// without rasterizing 2.5 cm fine voxels (#1213).
 /// `flags`: bit 0 = flip_front, bit 1 = symmetrize, bit 2 = largest_component_only.
 /// Writes `posed_verts`, `normal_axes`, `size`, and `metrics`. Returns `1` on success, `0` on failure.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_pose(
     long: usize,
@@ -3353,6 +3400,7 @@ pub extern "C" fn bake_pose(
 /// `flags`: bit 0 = symmetrize across Z, bit 1 = keep single largest 6-connected component.
 /// Writes cells into `fine_buf.out_cells`, `fine_buf.out_size`, and coarse metrics into `bake_buf.metrics[0..8]`.
 /// Returns `1` on success, `0` on invalid input.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_coarse_core(
     cw: usize,
@@ -3401,6 +3449,7 @@ pub extern "C" fn bake_coarse_core(
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_uvs_room(floats: usize) -> *mut f32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3409,6 +3458,7 @@ pub extern "C" fn bake_uvs_room(floats: usize) -> *mut f32 {
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_tex_room(bytes: usize) -> *mut u8 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3417,6 +3467,7 @@ pub extern "C" fn bake_tex_room(bytes: usize) -> *mut u8 {
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_mr_room(bytes: usize) -> *mut u8 {
     INSTANCE.with_borrow_mut(|i| {
@@ -3430,6 +3481,7 @@ pub extern "C" fn bake_mr_room(bytes: usize) -> *mut u8 {
 /// Writes cells into `fine_buf.out_cells`, surface `[idx, word]` pairs into `fine_buf.surface`,
 /// posed vertices into `bake_buf.posed_verts`, and metrics into `bake_buf.metrics`.
 /// Returns `1` on success or `0` on invalid input.
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_mesh(
     long: usize,
@@ -3496,42 +3548,50 @@ pub extern "C" fn bake_mesh(
 }
 
 /// UTF-8 bytes of why the last `bake_mesh` returned 0 (`bake_error_len` long; 0 when the bake gave no reason).
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_error_ptr() -> *const u8 {
     INSTANCE.with_borrow(|i| i.bake_buf.error.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_error_len() -> usize {
     INSTANCE.with_borrow(|i| i.bake_buf.error.len())
 }
 
 /// The largest source mesh `bake_mesh` and `hero_topology_room` take (vertices, then triangles below).
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn source_max_vertices() -> usize {
     bake::MAX_SOURCE_VERTS
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn source_max_triangles() -> usize {
     bake::MAX_SOURCE_TRIS
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_posed_verts_ptr() -> *const f32 {
     INSTANCE.with_borrow(|i| i.bake_buf.posed_verts.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_normal_axes_ptr() -> *const [f32; 3] {
     INSTANCE.with_borrow(|i| i.bake_buf.normal_axes.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_metrics_ptr() -> *const f64 {
     INSTANCE.with_borrow(|i| i.bake_buf.metrics.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_raster_views(tex_w: usize, tex_h: usize, mr_w: usize, mr_h: usize, scale: usize) -> usize {
     INSTANCE.with_borrow_mut(|i| {
@@ -3557,21 +3617,25 @@ pub extern "C" fn bake_raster_views(tex_w: usize, tex_h: usize, mr_w: usize, mr_
     })
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_views_rgba_ptr() -> *const u8 {
     INSTANCE.with_borrow(|i| i.bake_buf.views_rgba.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_views_mr_ptr() -> *const u8 {
     INSTANCE.with_borrow(|i| i.bake_buf.views_mr.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_views_norm_ptr() -> *const u8 {
     INSTANCE.with_borrow(|i| i.bake_buf.views_norm.as_ptr())
 }
 
+#[cfg(feature = "offline-tools")]
 #[unsafe(no_mangle)]
 pub extern "C" fn bake_view_dims_ptr() -> *const usize {
     INSTANCE.with_borrow(|i| i.bake_buf.view_dims.as_ptr())
@@ -3963,12 +4027,14 @@ pub extern "C" fn sports_rollback(id: u32, use_world: u32) -> i32 {
 // ── Destructible tiled navmesh, HPA* portals, panic flow fields & ORCA/RVO2 crowd avoidance (nav/, #164) ──
 
 /// Clears all cached nav tiles, portals, dirty queue, panic flow field, path output and crowd slots.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_reset() {
     INSTANCE.with_borrow_mut(|i| i.nav.reset())
 }
 
 /// Marks nav tiles intersecting `[x0..x1) × [z0..z1)` (fine cells, plus a 1-tile portal margin) dirty.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_mark_dirty(x0: i32, z0: i32, x1: i32, z1: i32) {
     INSTANCE.with_borrow_mut(|i| i.nav.mark_dirty_box([x0, i32::MIN / 2, z0], [x1, i32::MAX / 2, z1]))
@@ -3986,18 +4052,21 @@ pub extern "C" fn nav_dirty_count() -> usize {
 }
 
 /// Number of nav tiles currently held in the tile cache.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_tile_count() -> usize {
     INSTANCE.with_borrow(|i| i.nav.cache.tile_count())
 }
 
 /// Number of walkable spans inside cached nav tile `(tx, tz)`, or `0` if not baked.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_tile_spans(tx: i32, tz: i32) -> usize {
     INSTANCE.with_borrow(|i| i.nav.cache.get((tx, tz)).map_or(0, |t| t.spans.len()))
 }
 
 /// Number of cross-tile portals attached to cached nav tile `(tx, tz)`, or `0` if not baked.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn nav_tile_portals(tx: i32, tz: i32) -> usize {
     INSTANCE.with_borrow(|i| i.nav.cache.get((tx, tz)).map_or(0, |t| t.portals.len()))
@@ -4151,6 +4220,7 @@ pub extern "C" fn crowd_capacity() -> usize {
 }
 
 /// Writes one agent slot in the SoA crowd buffer.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn crowd_set_agent(
     idx: usize,
@@ -4205,6 +4275,7 @@ pub extern "C" fn eqs_results_ptr() -> *const f32 {
 }
 
 /// Number of ranked candidates produced by the last `eqs_find_*` query (`0..=32`).
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn eqs_results_len() -> usize {
     eqs::results_len()
@@ -4212,6 +4283,7 @@ pub extern "C" fn eqs_results_len() -> usize {
 
 /// Finds up to 32 scored cover positions within `radius` cells of `(ox, oy, oz)` occluded from
 /// threat `(tx, ty, tz)`. Returns the number of results written to `eqs_results_ptr()`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn eqs_find_cover(
     ox: f32,
@@ -4232,6 +4304,7 @@ pub extern "C" fn eqs_find_cover(
 
 /// Finds up to 32 scored rain-shelter positions within `radius` cells of `(ox, oy, oz)` with a
 /// solid overhead roof/awning `18..=60` cells above the floor. Returns result count at `eqs_results_ptr()`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn eqs_find_shelter(ox: f32, oy: f32, oz: f32, radius: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
@@ -4244,6 +4317,7 @@ pub extern "C" fn eqs_find_shelter(ox: f32, oy: f32, oz: f32, radius: f32) -> us
 
 /// Finds up to 32 scored vantage positions within `[min_range, max_range]` cells of `(tx, ty, tz)`
 /// with clear eye-to-head/chest LOS. Returns result count at `eqs_results_ptr()`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn eqs_find_vantage(
@@ -4277,6 +4351,7 @@ pub extern "C" fn eqs_find_vantage(
 
 /// Fast 3D Amanatides-Woo DDA voxel line-of-sight check between `(ax, ay, az)` and `(bx, by, bz)`.
 /// Treats air (`0`), water (`5`), and glass (`11`) as transparent (`kind & 15`). Returns `1` if clear, `0` if blocked.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> i32 {
     INSTANCE.with_borrow_mut(|i| {
@@ -4286,6 +4361,7 @@ pub extern "C" fn perception_los(ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz
 
 /// Acoustic attenuation (`0.0..=1.0` remaining salience) from `(ax, ay, az)` to `(bx, by, bz)`
 /// within `max_radius` cells, combining `(1 - d/R)^1.5` falloff and per-material voxel absorption.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_acoustic_attenuation(
     ax: f32,
@@ -4302,24 +4378,28 @@ pub extern "C" fn perception_acoustic_attenuation(
 }
 
 /// Resets the batch spatial vision SoA agent slots and pair output buffer.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_reset() {
     perception::vision_reset();
 }
 
 /// Maximum number of agents supported by batch spatial vision (`256`).
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_capacity() -> usize {
     perception::VISION_MAX_AGENTS
 }
 
 /// Pointer to the contiguous SoA batch vision input buffer (`6 * 256` f32s: `x, y, z, yaw, lod_ring, flags`).
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_agents_ptr() -> *mut f32 {
     perception::vision_agents_ptr()
 }
 
 /// Writes one agent slot in the batch spatial vision SoA buffer.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_set_agent(
     idx: usize,
@@ -4335,18 +4415,21 @@ pub extern "C" fn perception_vision_set_agent(
 
 /// Executes one batch spatial vision pass over `0..count.min(256)` agents within `range` cells.
 /// Writes directed `(observer_idx, target_idx)` `u32` pairs to `perception_vision_pairs_ptr()` and returns pair count.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_step(count: usize, range: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| perception::vision_step(&mut moving(i).ground, count, range))
 }
 
 /// Pointer to the `[obs_0, tgt_0, ...]` `u32` pair buffer produced by the last `perception_vision_step`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_pairs_ptr() -> *const u32 {
     perception::vision_pairs_ptr()
 }
 
 /// Number of directed visibility pairs produced by the last `perception_vision_step`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn perception_vision_pairs_len() -> usize {
     perception::vision_pairs_len()
@@ -4713,6 +4796,7 @@ pub extern "C" fn water_live_wire_remove(id: u32) -> u32 {
     })
 }
 
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn water_live_wire_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.water.live_wires().len()))
@@ -4743,6 +4827,7 @@ pub extern "C" fn water_electricity_at(x: f32, y: f32, z: f32) -> f32 {
     intensity
 }
 
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn water_electricity_sample_ptr() -> *const f32 {
     PILLARS_BUF.with_borrow(|p| p.elec_sample.as_ptr())
@@ -4940,6 +5025,7 @@ pub extern "C" fn cable_span_remove(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().map_or(0, |b| b.joints.remove_cable(id) as u32))
 }
 
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn cable_span_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.cables().len()))
@@ -5061,6 +5147,7 @@ pub extern "C" fn thruster_remove(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().map_or(0, |b| b.joints.remove_thruster(id) as u32))
 }
 
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn thruster_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.thrusters().len()))
@@ -5281,6 +5368,7 @@ pub extern "C" fn joints_set_motor(joint_id: u32, mode: u32, target: f32, max_ef
 }
 
 /// Instantaneous normalized load ratio (`>= 1.0` at break/yield) for joint `joint_id`.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn joints_stress_ratio(joint_id: u32, dt: f32) -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.joints.stress_ratio(joint_id, dt)))
@@ -5445,6 +5533,7 @@ pub extern "C" fn sensor_remove(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().map_or(0, |b| b.joints.remove_sensor(id) as u32))
 }
 
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn sensor_count() -> usize {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.sensors().len()))
@@ -5582,6 +5671,7 @@ pub extern "C" fn ragdoll_active_reflex(id: u32) -> u32 {
 }
 
 /// Writes world-space `[x, y, z]` of hand bone `hand_bone`'s distal tip on ragdoll `id` and returns its 3-float pointer.
+#[cfg(feature = "test-ffi")]
 #[unsafe(no_mangle)]
 pub extern "C" fn ragdoll_hand_tip(id: u32, hand_bone: u32) -> *const f32 {
     let tip = ragdoll::BoneId::from_index(hand_bone as usize)
@@ -5632,11 +5722,6 @@ pub extern "C" fn perception_media_add(
         }
         p.perception_media.len()
     })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn perception_media_count() -> usize {
-    PILLARS_BUF.with_borrow(|p| p.perception_media.len())
 }
 
 /// Samples visibility (`0..=1`) and optional glass reflection glimpse from `(ax, ay, az)` to `(bx, by, bz)`
@@ -6237,7 +6322,8 @@ mod tests {
         let rope = joints_add_rope(0, 1, 700.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
         let other = joints_add_rope(0, 1, 704.0, y0 + 10.0, 4070.0, 700.0, y0, 4070.0, 12.0, 50_000.0);
         assert!(rope != 0 && other != 0 && rope != other);
-        assert_eq!(joints_count(), 2);
+        let active_joints = || INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()));
+        assert_eq!(active_joints(), 2);
         let asleep = |set: Option<bool>| {
             INSTANCE.with_borrow_mut(|i| {
                 let b = i.bodies.as_mut().unwrap().list.iter_mut().find(|b| b.id == 1).unwrap();
@@ -6249,7 +6335,7 @@ mod tests {
         };
         asleep(Some(true));
         assert_eq!(joints_remove(rope), 1, "a live rope is removed");
-        assert_eq!(joints_count(), 1, "the count drops by one, the other rope kept");
+        assert_eq!(active_joints(), 1, "the count drops by one, the other rope kept");
         assert!(!asleep(None), "the body the rope held is woken");
         assert_eq!(joints_remove(rope), 0, "a rope already removed is not removed again");
         assert_eq!(joints_remove(9_999), 0, "a joint never made is not removed");
@@ -6279,12 +6365,13 @@ mod tests {
         let weld = joints_add_fixed(0, 1, anchor[0], anchor[1], anchor[2], -5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0);
         assert!(weld > 0);
         assert_eq!(joints_add_fixed(0, 999, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), 0, "a missing body makes no weld");
-        assert_eq!(joints_bend(weld), 0.0);
+        let joint_bend = |id| INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(-1.0, |b| b.joint_bend(id)));
+        assert_eq!(joint_bend(weld), 0.0);
         for _ in 0..20 {
             bodies_advance(1.0 / 60.0);
         }
-        assert!(joints_bend(weld) > 0.01, "the live solver must bend a plastic weld past its yield: {}", joints_bend(weld));
-        assert_eq!(joints_bend(9999), -1.0);
+        assert!(joint_bend(weld) > 0.01, "the live solver must bend a plastic weld past its yield: {}", joint_bend(weld));
+        assert_eq!(joint_bend(9999), -1.0);
 
         // Body 2 is taken and flung; the jointed one is left alone.
         assert_eq!(bodies_capture_orbit(730.0, y0, 4070.0, 100.0, 10), 1);
@@ -6346,7 +6433,8 @@ mod tests {
         let j_rope = joints_add_rope(0, 1, 700.0, (y0 + 10) as f32, 4070.0, 700.0, y0 as f32, 4070.0, 12.0, 50_000.0);
         assert_ne!(j_hinge, 0);
         assert_ne!(j_rope, 0);
-        assert_eq!(joints_count(), 2);
+        let active_joints = || INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.active_count()));
+        assert_eq!(active_joints(), 2);
         assert_eq!(joints_set_winch(j_rope, 5.0), 1);
         assert_eq!(joints_set_winch(j_hinge, 5.0), 0, "winch only applies to distance/rope joints");
 
@@ -6357,12 +6445,12 @@ mod tests {
             std::ptr::copy_nonoverlapping(clear_words.as_ptr(), ptr, clear_words.len());
         }
         world_edit(-1);
-        assert_eq!(joints_count(), 1, "world_edit removing anchor cell must snap hinge");
+        assert_eq!(active_joints(), 1, "world_edit removing anchor cell must snap hinge");
 
         // 4. Ragdoll spawn, hit, count, and POSE record emitted by `bodies_advance`.
         let rid = ragdoll_spawn(720.0, y0 as f32, 4070.0);
         assert_ne!(rid, 0);
-        assert_eq!(ragdoll_count(), 1);
+        assert_eq!(INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ragdolls.len())), 1);
         assert_eq!(ragdoll_hit(rid, ragdoll::BoneId::Chest as u32, 120.0, 0.0, 0.0, 0.0), 1);
 
         // 5. Ballistics, shockwave, and thermal beam exports.
@@ -6537,27 +6625,31 @@ mod tests {
         let _ = sports_rollback(1, 1);
         check_budget("sports_rollback");
 
-        // 4. eqs_find_cover
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_cover(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 40.0);
-        check_budget("eqs_find_cover");
+        #[cfg(feature = "test-ffi")]
+        {
+            // 4. eqs_find_cover
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_cover(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 40.0);
+            check_budget("eqs_find_cover");
 
-        // 5. eqs_find_shelter
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_shelter(60.0, 10.0, 1820.0, 40.0);
-        check_budget("eqs_find_shelter");
+            // 5. eqs_find_shelter
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_shelter(60.0, 10.0, 1820.0, 40.0);
+            check_budget("eqs_find_shelter");
 
-        // 6. eqs_find_vantage
-        reset_budget();
-        world_budget(2, 12, 37, 9);
-        let _ = eqs_find_vantage(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 10.0, 40.0);
-        check_budget("eqs_find_vantage");
+            // 6. eqs_find_vantage
+            reset_budget();
+            world_budget(2, 12, 37, 9);
+            let _ = eqs_find_vantage(60.0, 10.0, 1820.0, 100.0, 10.0, 1820.0, 10.0, 40.0);
+            check_budget("eqs_find_vantage");
+        }
 
         reset_budget();
     }
 
+    #[cfg(feature = "offline-tools")]
     #[test]
     fn hero_faces_rejects_nonpositive_and_oversized_volumes() {
         // Non-positive dimensions or step must return 0 cleanly.
@@ -6615,10 +6707,12 @@ mod tests {
         check_invalidation("bay_hero", &|| { let _ = bay_hero(0, 0, 0, 0, 0); });
         check_invalidation("bay_landmarks", &|| { bay_landmarks(0); });
         check_invalidation("bay_style", &|| { bay_style(1); });
+        #[cfg(feature = "offline-tools")]
         check_invalidation("bay_roofs", &|| { bay_roofs(0); });
 
         bay_landmarks(1);
         bay_style(1);
+        #[cfg(feature = "offline-tools")]
         bay_roofs(1);
         bay::clear();
         world_forget();
@@ -6834,7 +6928,13 @@ mod tests {
         assert!(INSTANCE.with_borrow(|i| i.bodies.is_none()), "a regrow with no solver made one");
         let g = ground_at(700, 4070);
         let (sx, sy, sz) = (700_i32.div_euclid(SIDE as i32), g.div_euclid(SIDE as i32), 4070_i32.div_euclid(SIDE as i32));
-        assert!(world_warm_sector(sx, sy, sz) > 0, "the sector the ground's top crosses is kept, of mixed cells");
+        let warmed = INSTANCE.with_borrow_mut(|i| {
+            let b = moving(i);
+            let s = tree::SIDE as i32;
+            let _ = b.ground.region([sx.saturating_mul(s), sy.saturating_mul(s), sz.saturating_mul(s)], [1, 1, 1]);
+            b.ground.kept_cells_count()
+        });
+        assert!(warmed > 0, "the sector the ground's top crosses is kept, of mixed cells");
         let wood = kinds::kind(kinds::WOOD, kinds::OWN) as u32;
         assert!(bodies_throw(700.0, (g + 40) as f32, 4070.0, 0.0, 0.0, 0.0, 3, wood) > 0);
         let asleep = |set: Option<bool>| {
@@ -6857,6 +6957,7 @@ mod tests {
 
     /// Sector pre-warm (#259, `world_warm_sector`): a sector warmed is kept, so a second warm of it makes
     /// nothing new and is quicker than the first, and the keep limit still holds.
+    #[cfg(feature = "test-ffi")]
     #[test]
     fn world_warm_sector_keeps_a_sector_and_hits_it_again() {
         world_forget();
@@ -7052,18 +7153,19 @@ mod tests {
         });
 
         // 3b. Phone nav_bake_area across a multi-tile drive stays bounded <= PHONE_NAV_TILES_CAP (112 vs 512 desktop).
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         // A crater by the origin, whose tile the drive leaves far behind.
         push_words(&[0, 32, 160, 32, 8, 0]);
         for step in 0..16 {
             let fx = (step * 400) as f32;
             let _ = nav_bake_area(fx, 0.0, 2, 25);
         }
+        let tile_count = INSTANCE.with_borrow(|i| i.nav.cache.tile_count());
         assert!(
-            nav_tile_count() <= PHONE_NAV_TILES_CAP,
+            tile_count <= PHONE_NAV_TILES_CAP,
             "phone nav_tile_count must stay <= {} (got {})",
             PHONE_NAV_TILES_CAP,
-            nav_tile_count()
+            tile_count
         );
         let origin = (nav::heightfield::world_to_tile(32), nav::heightfield::world_to_tile(32));
         INSTANCE.with_borrow(|i| {
@@ -7478,12 +7580,14 @@ mod tests {
 
         // Happy-path cable span + sever + snap drain + live wire registration.
         let cid = cable_span_add(60.0, 100.0, 1820.0, 100.0, 100.0, 1820.0, 8, 0);
-        assert!(cid > 0 && cable_span_count() == 1);
+        let cable_count = INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.joints.cables().len()));
+        assert!(cid > 0 && cable_count == 1);
         let severed = cable_sever_at(80.0, 100.0, 1820.0, 10.0);
         assert!(severed >= 1, "expected at least one cable segment severed");
         let snaps = cable_snaps_drain();
         assert_eq!(snaps, severed);
-        assert!(water_live_wire_count() >= 1, "snapped trolley wire should register live wire source");
+        let live_wires = INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.water.live_wires().len()));
+        assert!(live_wires >= 1, "snapped trolley wire should register live wire source");
         assert_eq!(cable_snaps_drain(), 0, "second drain must be empty");
 
         // Happy-path ragdoll survival reflex triggers.
@@ -7493,7 +7597,11 @@ mod tests {
         assert_eq!(ragdoll_enable_reflexes(rid), 1);
         assert_eq!(ragdoll_blast_cover(rid, 80.0, gy + 5.0, 1820.0, 0.9), 1);
         assert_eq!(ragdoll_active_reflex(rid), ragdoll::SurvivalReflex::BlastCover as u32);
-        let tip = unsafe { *std::slice::from_raw_parts(ragdoll_hand_tip(rid, ragdoll::BoneId::ForearmL as u32), 3).as_ptr().cast::<[f32; 3]>() };
+        let tip = INSTANCE.with_borrow(|i| {
+            let b = i.bodies.as_ref().unwrap();
+            let r = b.ragdolls.iter().find(|r| r.id == rid).unwrap();
+            b.origin.told(r.ragdoll.hand_tip_world(ragdoll::BoneId::ForearmL))
+        });
         assert_eq!(ragdoll_try_grab(rid, ragdoll::BoneId::ForearmL as u32, tip[0], tip[1], tip[2]), 1);
         assert_eq!(ragdoll_active_reflex(rid), ragdoll::SurvivalReflex::GrabCling as u32);
         assert_eq!(ragdoll_release_grab(rid, ragdoll::BoneId::ForearmL as u32), 1);
@@ -7627,7 +7735,7 @@ mod tests {
     fn phone_nav_cap_40_and_sector_bits_limit_tiers() {
         world_forget();
         world_budget(2, 4, 48, 1200);
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         let _ = nav_bake_area(0.0, 0.0, 1, 5);
         INSTANCE.with_borrow(|i| {
             let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
@@ -7639,7 +7747,7 @@ mod tests {
             assert_eq!(b.ground.sector_bits_limit(), 16, "keep_limit=8 must allocate 16 Sector::Bits slots");
         });
         world_budget(2, 10, 48, 1200);
-        nav_reset();
+        INSTANCE.with_borrow_mut(|i| i.nav.reset());
         for step in 0..20 {
             let fx = (step * 384) as f32;
             let _ = nav_bake_area(fx, 0.0, 2, 25);
@@ -7648,7 +7756,7 @@ mod tests {
             let b = i.bodies.as_ref().expect("bodies initialized by nav_bake_area");
             assert_eq!(b.ground.sector_bits_limit(), 24, "keep_limit=10 must allocate 24 Sector::Bits slots");
         });
-        let tiles = nav_tile_count();
+        let tiles = INSTANCE.with_borrow(|i| i.nav.cache.tile_count());
         let nav_bytes = core_mem_stat(20);
         assert!(tiles <= 40, "phone nav_tile_count must stay <= 40 (got {tiles})");
         assert!(nav_bytes > 0 && nav_bytes <= 4 * 1024 * 1024, "core_mem_stat(20) nav heap bounded (got {nav_bytes} bytes)");
