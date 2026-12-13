@@ -184,6 +184,7 @@ fn carRefLum(i: u32) -> f32 { return 0.0; }
 fn carHasOcc(i: u32) -> f32 { return 0.0; }
 fn carPaint(i: u32) -> vec4f { return vec4f(0.0); }
 fn carFinish(i: u32) -> vec4f { return vec4f(0.0); }
+fn carSurface(i: u32) -> vec4f { return vec4f(0.0); }
 fn carDamage(i: u32) -> vec4f { return vec4f(0.0); }
 fn carBoxOffset(i: u32) -> vec4f { return vec4f(0.0); }
 fn carPlane(i: u32, k: i32) -> vec4f { return vec4f(0.0); }
@@ -205,6 +206,7 @@ struct CarRec {
   planes: array<vec4f, 4>,
   occOrigin: vec4f,
   crashInfo: vec4f, // texel, enabled, detail, upholstery index
+  surface: vec4f, // exhaust heat, speed / 120 km/h, grime, rain
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
@@ -236,6 +238,7 @@ fn carHasOcc(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.w; }
 fn carPaint(i: u32) -> vec4f { return cars[resolveCarIdx(i)].paint; }
 fn carFinish(i: u32) -> vec4f { return cars[resolveCarIdx(i)].finish; }
 fn carDamage(i: u32) -> vec4f { return cars[resolveCarIdx(i)].damage; }
+fn carSurface(i: u32) -> vec4f { return cars[resolveCarIdx(i)].surface; }
 fn carBoxOffset(i: u32) -> vec4f { return cars[resolveCarIdx(i)].boxOffset; }
 fn carPlane(i: u32, k: i32) -> vec4f { return cars[resolveCarIdx(i)].planes[k]; }
 fn carOccOrigin(i: u32) -> vec4f { return cars[resolveCarIdx(i)].occOrigin; }
@@ -263,8 +266,9 @@ fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult {
   return DeformResult(p + here.xyz, norm, strain, strain);
 }
 `
-/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, and crashInfo (#1141, #1147). */
-export const CAR_REC_WORDS = 76
+/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, crashInfo and surface (#1564). */
+export const CAR_REC_SURFACE_OFFSET = 76
+export const CAR_REC_WORDS = CAR_REC_SURFACE_OFFSET + 4
 export const CAR_REC_DAMAGE_OFFSET = 44
 export const CAR_REC_BOX_OFFSET = 48
 export const CAR_REC_PLANES_OFFSET = 52
@@ -462,7 +466,7 @@ fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
 fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let mask = litMask(in.uv);
   let mat = litMaterial(in.uv);
-  let localFw = length(fwidth(in.localPos));
+  let localFw = max(length(dpdx(in.restPos)),length(dpdy(in.restPos)));
   let smooth_ = max(mask.r, max(max(mask.g, mask.b), mask.a));
   // The vertex's ninth float: 1 an ORC1 wheel; 2 a multi-part pack's cabin (#961: its own colour, rougher, no coat).
   let wheel = in.wheelScuff.x;
@@ -500,7 +504,12 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let rawRough = select(${preview ? 'surface.roughness' : 'mat.g'}, in.paintFinish.x, finishOn);
   let rawMetal = select(mat.b, in.paintFinish.y, finishOn);
   let rawCoat = select(mat.a, in.paintFinish.z, finishOn);
-  let flakeGain = select(0.0, clamp(in.paintFinish.w - 1.0, 0.0, 1.0), finishOn);
+  let pearl = finishOn && in.paintFinish.w >= 3.0;
+  let flakeGain = select(0.0, clamp(in.paintFinish.w - select(1.0,3.0,pearl), 0.0, 1.0), finishOn);
+  let motion = carSurface(in.instIdx);
+  let model = carWorld(in.instIdx);
+  let panelN = (vec4f(nRaw,0) * model).xyz;
+  let panel = panelUV(in.restPos, panelN);
 
   var rough = mix(select(select(clamp(rawRough * knobs.paint0.x + knobs.paint0.y, HUSK_MIN_ROUGH, 0.98), 0.92, isWheel), 0.62, isCabin), 0.05, smooth_);
   if (wheel > 3.5 && in.paintTint.w > 0.0) { rough = in.paintTint.w; }
@@ -527,8 +536,30 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     rough = clamp(rough + dp.roughBoost * paintMask, HUSK_MIN_ROUGH, 0.98);
     coat *= mix(1.0, dp.clearcoatKeep, paintMask);
   }
+  if (front && localFw < .5 && (paintMask > .5 || mask.r > .5)) {
+    var slope = lacquerSlope(panel,localFw) * paintMask * coat;
+    if (motion.w > .001) { slope += rainSlope(panel,localFw,motion.y,motion.w); }
+    n = panelTilt(n,panelN,model,slope);
+  }
+  if (front && motion.z > .001 && paintMask > .5) {
+    let dirt = roadDirt(in.restPos,carBoxOffset(in.instIdx).xyz*2.0,motion.z);
+    baseCol0 = mix(baseCol0,vec3f(.12,.092,.062),dirt);
+    rough = mix(rough,.86,dirt);
+    coat *= 1.0 - dirt;
+  }
+  // Pack coordinates run from the rear toward +X. Restrict heat tint to low, unpainted metal.
+  if (motion.x > .001 && metal > .5 && paintMask < .1 && smooth_ < .1 && in.restPos.y < 20.0) {
+    let rear = in.restPos.x / max(2.0 * carBoxOffset(in.instIdx).x,1.0);
+    if (rear < .085) { baseCol0 *= fn_temper(motion.x * (1.0 - 5.0 * rear)); }
+  }
+  if (max(mask.g,mask.b) > .01 && localFw < 2.0) {
+    let ray = (vec4f(v,0) * model).zy / max(length(model[0].xyz) * abs(dot(n,v)),.08);
+    let reflector = lampReturn(panel * .28,ray,localFw * .28);
+    baseCol0 += reflector * (mask.g * vec3f(.24,.26,.28) + mask.b * vec3f(.18,.005,.008));
+  }
   if (mask.r > 0.5 && dmg.z > 0.01) {
-    let crack = deformGlass(dmg.z, max(scuffAmt, dmg.z), in.localPos * 0.25);
+    let crack = deformGlass(dmg.z, max(scuffAmt, dmg.z), in.restPos * 0.25);
+    n = panelTilt(n,panelN,model,fractureSlope(panel,crack));
     baseCol0 = mix(baseCol0, vec3f(0.78, 0.82, 0.86), crack * 0.85);
     rough = clamp(rough + crack * 0.52, HUSK_MIN_ROUGH, 0.92);
     coat *= (1.0 - crack * 0.75);
@@ -558,7 +589,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
       let soot = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
       let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
       baseCol0 = mix(baseCol0, soot, clamp(charW + haloW * 0.32, 0.0, 1.0));
-      baseCol0 = mix(baseCol0, lipCol, lipW);
+      baseCol0 = peeledEdge(baseCol0,lipCol,d,lipW);
       rough = mix(mix(rough, mix(0.76, 0.90, 1.0 - nCoarse), clamp(charW + haloW * 0.40, 0.0, 1.0)), mix(0.36, 0.50, nCoarse), lipW);
       metal = mix(mix(metal, mix(0.18, 0.44, nFine), charW), 0.82, lipW);
       coat *= (1.0 - coatKill);
@@ -581,9 +612,9 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let vh = max(dot(v, h), 0.0);
 
   // Calibrated automotive metallic view-angle flop + true metallic Fresnel F0 = mix(0.04, baseCol, metal).
-  let baseCol = huskMetallicFlop(baseCol0, nv, metal, ${preview ? 'select(paintMask, 0.0, surface.recoloured)' : 'paintMask'}, flakeGain);
+  var baseCol = huskMetallicFlop(baseCol0, nv, metal, ${preview ? 'select(paintMask, 0.0, surface.recoloured)' : 'paintMask'}, flakeGain);
+  if (pearl && !openedBack${preview ? ' && !surface.recoloured' : ''}) { baseCol = fn_pearl(baseCol,min(nv,1.0),coat); }
   let f0 = mix(dielectricCoat, baseCol, metal);
-  let flakeGlint = huskMetallicFlakeSparkle(in.localPos, localFw, nh, metal, paintMask, flakeGain);
 
   let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.90;
   let anchorP = in.world;
@@ -607,7 +638,8 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     let baseGgx = ggxSpec(rough, nv, nl, nh);
     let coatGgx = ggxSpec(coatR, nv, nl, nh);
     directDiff = tDir * (1.0 - sunF) * (1.0 - metal) * baseCol * (nl / PI) * sunIrrad;
-    directBaseSpec = tDir * (sunF * baseGgx + baseCol * flakeGlint) * nl * sunIrrad;
+    let flakeGlint = flakeSun(panel,localFw,nh,max(metal*.55,flakeGain) * step(.5,paintMask) * coat);
+    directBaseSpec = tDir * (sunF * baseGgx + mix(baseCol,vec3f(1.0),.48) * flakeGlint) * nl * sunIrrad;
     directCoat = coat * schlickF(vh, dielectricCoat) * coatGgx * nl * sunIrrad;
   }
 
@@ -707,7 +739,7 @@ fn litCarvedRimAlbedo(in: LitV, baseCol: vec3f, rimStatus: u32, isGlass: bool) -
   let soot = mix(vec3f(0.032, 0.034, 0.038), vec3f(0.115, 0.120, 0.130), nCoarse * 0.65 + nFine * 0.35);
   let lipCol = mix(vec3f(0.30, 0.32, 0.35), vec3f(0.50, 0.53, 0.57), nFine);
   var col = mix(baseCol, soot, clamp(charW + haloW * 0.32, 0.0, 1.0));
-  col = mix(col, lipCol, lipW);
+  col = peeledEdge(col,lipCol,d,lipW);
   return col;
 }
 

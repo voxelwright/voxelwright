@@ -14,7 +14,7 @@
 //   `fs_glass`, `fs_aux_carved`) with analytic Cleave planes and optional coarse 10 cm `r8uint` occupancy.
 import {
   CAR_REC_BOX_OFFSET, CAR_REC_CRASH_OFFSET, CAR_REC_DAMAGE_OFFSET, CAR_REC_OCC_OFFSET, CAR_REC_PLANES_OFFSET,
-  CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput,
+  CAR_REC_SURFACE_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitViewProj, type SourceDisplayInput,
 } from './oracle-glb.ts'
 import {
   buildCrashField, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
@@ -31,6 +31,8 @@ import {
   type HuskCamera, type HuskCarCoarseLive, type HuskCarPose, type HuskModelStats, type HuskPlanGroup, type HuskPlanned,
   type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
+import { STREET_WHEEL_ID, surfaceUnit, writeVehicleSurface } from './vehicle-surface.ts'
+import type { Wheels } from './wheels.ts'
 import type { VehicleLampAt } from './lights.ts'
 import type { Piece } from './pieces.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
@@ -42,7 +44,7 @@ import {
 import { FAR, NEAR } from '../probe/gpu.ts'
 
 type V3 = readonly [number, number, number]
-export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld }
+export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number }
 
 export interface HuskLoadResult {
   name: string
@@ -1156,9 +1158,11 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const planes = car.planes
         const planeCount = planes ? Math.min(4, planes.length) : 0
         const planeStart = planes ? planes.length - planeCount : 0
-        recs[o + CAR_REC_DAMAGE_OFFSET] = charred
-        recs[o + CAR_REC_DAMAGE_OFFSET + 1] = scuff
-        recs[o + CAR_REC_DAMAGE_OFFSET + 2] = glassCrack
+        const wheelId = car.key < 0 ? STREET_WHEEL_ID - 1 - car.key : car.key
+        writeVehicleSurface(recs, o + CAR_REC_SURFACE_OFFSET, input.wheels?.get(wheelId)?.surface, input.rain)
+        recs[o + CAR_REC_DAMAGE_OFFSET] = surfaceUnit(charred)
+        recs[o + CAR_REC_DAMAGE_OFFSET + 1] = surfaceUnit(scuff)
+        recs[o + CAR_REC_DAMAGE_OFFSET + 2] = surfaceUnit(glassCrack)
         recs[o + CAR_REC_DAMAGE_OFFSET + 3] = planeCount
         recs[o + CAR_REC_BOX_OFFSET] = car.size[0] * 2
         recs[o + CAR_REC_BOX_OFFSET + 1] = 0

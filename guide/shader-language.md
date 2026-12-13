@@ -120,6 +120,32 @@ if (result.ok) {
 - Function nodes carry declaration spans. Each call edge has a `callSite` span on the caller's identifier. Use `span.file` and the half-open offsets in that file, or its one-based line and column.
 - Use `result.standalone` for single-document editing and saving. This snapshot includes the selected functions and has no remaining imports. It stays fixed until you build a new snapshot. `loadExampleShader` supplies this form to the example tools. Existing single-file sources still use `compileShader(source)`.
 
+## Vehicle finishes
+
+The hero and traffic shaders share the pure curves in `engine/shader/vehicle/finishes.vxshader`. The importing `swatch.vxshader` declares their inputs and outputs. The fragment shaders supply the pixel footprint and the panel coordinates, plus the nearest flake site, light direction and car state. The player uses the generated functions without loading the compiler.
+
+After editing the curves, rebuild them and run the GPU and Workbench checks from the repository root.
+
+```sh
+node engine/shader/vehicle/build.mjs
+node engine/test/shader-gpu-parity.mjs
+node engine/test/shader-preview.mjs
+```
+
+The parity check recompiles the bundle, verifies the checked-in WGSL and samples clearcoat and sparkle twice at 4,096 positions. The preview checks that the same pearl finish repeats exactly and leaves glass, trim and the neighbouring car alone.
+
+With a hero vehicle loaded in Workbench, hold the camera still and compare a wet panel at rest and at speed.
+
+```js
+const bench = engine.workbench
+await bench.action('setPaint', { material: 1, colour: [0.035, 0.19, 0.48] })
+await bench.action('setSurface', { rain: 1, speedKmh: 0 })
+await bench.action('setSurface', { rain: 1, speedKmh: 120 })
+await bench.action('setSurface', { reset: true })
+```
+
+Use material 0 for fine metallic flake and 1 for tinted pearl. A fleet paint override can select `HUSK_PAINT_FINISHES.pearlFlake`. The optional `heat`, `grime` and `rain` controls take values from 0 to 1. Omit rain to follow the weather. Reset returns the car to live motion and weather.
+
 ## Sample a colour map through a mask
 
 In `printed-tile.vxshader`, the ink blends between texels and the stencil keeps a sharp edge. A zero stencil leaves the incoming colour and roughness untouched.

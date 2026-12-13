@@ -96,7 +96,7 @@ test('the wheel profile, the foot reach and the spec agree', () => {
     assert.ok(Math.abs(3.38 - (start - 5.5 * (1 - SUSPENSION_SAG)) - axleCells(spec, axle).radius) < 0.002, axle)
   }
   // One SAG: the core's.
-  const core = readFileSync(new URL('../core/src/bodies/living.rs', import.meta.url), 'utf8')
+  const core = readFileSync(new URL('../core/src/bodies/living/mod.rs', import.meta.url), 'utf8')
   assert.equal(Number(/const SAG: f32 = ([\d.]+);/.exec(core)[1]), SUSPENSION_SAG)
 })
 

@@ -96,6 +96,14 @@ try {
     const preview = (e = edit()) => car.previewMaterial(e)
     const before = await draw()
     const roles = await draw('role')
+    const { HUSK_PAINT_FINISHES } = await import('/page/husk-materials.ts')
+    const finish = HUSK_PAINT_FINISHES.pearlFlake
+    const pigment = [.035,.19,.48]
+    car.setPaint({ color: pigment, finish: { ...finish, pearl: false } })
+    const metal = await draw()
+    car.setPaint({ color: pigment, finish })
+    const pearl = await draw(), repeated = await draw()
+    car.setPaint(null)
     const counts = {}
     let outstanding = 0, compileStart = 0
     const methods = ['createBuffer','createTexture','createSampler','createBindGroup','createBindGroupLayout','createPipelineLayout','createShaderModule','createRenderPipelineAsync','createRenderPipeline']
@@ -202,7 +210,7 @@ try {
       return canvas.toDataURL().split(',')[1]
     })
     const equal = (a,b) => a.data.every((x,i) => x === b.data[i])
-    const result = { hidden, vendor, architecture, description, isFallbackAdapter, cold, warm: querySet ? warm : null, base, sweep, bad, badGpu, budget,
+    const result = { stable: equal(pearl,repeated), tilt: !equal(metal,pearl), pearl: pixels(pearl), hidden, vendor, architecture, description, isFallbackAdapter, cold, warm: querySet ? warm : null, base, sweep, bad, badGpu, budget,
       noInk: noInk.status === 'applied' && equal(before,masked), revision, swept: !equal(untinted,after), newer, stale, cancelled, retained: equal(after,retained), texture, printed: pixels(printed), reused, cached, broken,
       pixels: pixels(after), control: pixels(control), cleared: equal(before,cleared), outstanding, faults: faults.length, captures }
     for (const h of cars) h.unload()
@@ -216,6 +224,8 @@ try {
     mkdirSync(frames, { recursive: true })
     captures.forEach((frame,i) => writeFileSync(join(frames,['before.png','after.png','broken.png'][i]),Buffer.from(frame,'base64')))
   }
+  check(result.stable && result.tilt, 'pearl shifts the metallic finish and repeats byte-for-byte')
+  check(!result.pearl.drift && !result.pearl.other, 'pearlescence stays off trim, glass and adjacent cars')
   check(result.pixels.target > 10000 && result.pixels.changed === result.pixels.target, 'all masked paint changed')
   check(result.pixels.trim > 5000 && !result.pixels.drift && !result.pixels.other, 'trim and second car byte-identical')
   check(result.broken.status === 'applied' && result.control.drift > 5000, 'unguarded control fails protection')

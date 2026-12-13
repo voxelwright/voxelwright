@@ -42,7 +42,7 @@ import { DEFAULT_HERO_GLB } from '../sf/workbench-suites.mjs'
 import { unrun } from '../page/runs.ts'
 import { readPng, writePng } from '../sf/detail.mjs'
 import { fairLensNormals, fairPaintNormals, fairRearLenses, roleOf } from '../sf/hero-atlas.mjs'
-import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
+import { GLASS_BLEND, HERO_INSTANCE_BYTES, HERO_SHADER, HERO_SHADOW_WGSL, PHONE_SURFACE_MASK_SIDE, createHeroRenderer, decodeSurfaceMask, heroBaselineOccupancy, heroBaselineTextureCount, heroLampSources, heroWindscreenFrit, patrolPulseMask, heroCrashRig, crashRigLocal, crashRigLocalOf, crashRigInput, crashGridStale, heroCrashRigsFound, setHeroSurfaceMaskTier, CRASH_FIELD_GAP } from '../page/hero-mesh.ts'
 import { CRASH_IMPACT_FLOATS, CRASH_RIG_IN_FLOATS, CRASH_RIG_OUT_FLOATS, ENGINE_FIRE, VehicleDeformation } from '../page/crash-field.ts'
 import { createPoliceHornSirenState, living, POLICE_HONK_HOLD_S, shouldEmitPatrolFlashers, stepPoliceHornSiren } from '../page/living.ts'
 import { bentMeshStale, pieces as createPieces } from '../page/pieces.ts'
@@ -358,6 +358,24 @@ const mesh = {
   indices: Uint16Array.of(0, 1, 2),
   atlas: new Uint8Array(128 * 128 * 4),
 }
+
+test('the legacy exhaust tint needs a curved bore, never a flat insert under the plate', async () => {
+  const { decodeMesh, hasCentrePipes } = await import('../page/hero-mesh/format.ts')
+  function bumper(curved) {
+    const vertices = [], tags = []
+    for (const [y,z] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+      const normal = curved ? [0,y * Math.SQRT1_2,z * Math.SQRT1_2] : [-1,0,0]
+      vertices.push(2,13+y,48+z,...normal,0,0)
+      tags.push(HERO_LAYER.TRIM_MATTE,0,0,HERO_PART_ID.REAR_BUMPER)
+    }
+    return decodeMesh(packHeroMesh({ atlas: mesh.atlas, vertices: Float32Array.from(vertices), tags: Uint8Array.from(tags),
+      indices: Uint16Array.of(0,1,2,0,2,3), ranges: Uint32Array.of(0,6,HERO_LAYER.TRIM_MATTE,0) }).buffer)
+  }
+  const size = [182,49,96], pipes = bumper(true)
+  assert.equal(hasCentrePipes(bumper(false),size,false,false),false)
+  assert.equal(hasCentrePipes(pipes,size,false,false),true)
+  assert.equal(hasCentrePipes(pipes,size,false,true),false, 'a front insert stays cool')
+})
 
 test('HMS1 packing is deterministic and rejects corrupt length, index, and detailed chart', () => {
   const bytes = packHeroMesh(mesh)
@@ -1404,7 +1422,8 @@ test('the crash rig finds each kidney, each headlamp, the hood hinge and the fen
 test('the hero shader moves rigid parts, the hood and the seams with one function for both frames', () => {
   const src = HERO_SHADER
   assert.match(src, /rig: array<vec4f, 24>/)
-  assert.equal(HERO_INSTANCE_BYTES, 464 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform, windscreen frit bounds, and driver door swing hinge (zero legacy Deform structs)')
+  assert.doesNotMatch(HERO_SHADOW_WGSL, /surface: vec4f/, 'surface state belongs only to the colour instance')
+  assert.equal(HERO_INSTANCE_BYTES, 480 + CRASH_RIG_OUT_FLOATS * 4, 'the instance carries the whole rig, carved dirty AABB, restSize, coarse occupancy transform, windscreen frit bounds, driver door swing hinge and surface state (zero legacy Deform structs)')
   // #1137: ceramic frit frames each car's own measured windscreen with smooth normal gating, never Richter's hardcoded .614/.874 box or a hard forwardN > .3 cliff.
   assert.match(src, /windscreen0: vec4f, windscreen1: vec4f/)
   assert.match(src, /smoothstep\(\.04, \.14, forwardN\)/)
@@ -1479,7 +1498,7 @@ test('a cold crash leaves no soot, and debug views draw no smoke', () => {
   assert.match(living.slice(gate, deposit), /engineLevel\(state\.hoodDamage, chassisOf\(thing\), state\.health\) >= ENGINE_FIRE/)
   const overlays = readFileSync(new URL('../page/main/frame-overlays.ts', import.meta.url), 'utf8')
   assert.match(overlays, /if \(!indoors && !off\.has\('puffs'\) && \(falling\?\.debugView \?\? 'beauty'\) === 'beauty'\) \{\s*drawPuffs = smoke\.prepare\(/)
-  assert.match(overlays, /if \(drawPuffs && smoke\) smoke\.record\(/)
+  assert.match(overlays, /if \(drawPuffs && smoke\) \{[^]*?name: 'post-puffs'[^]*?=> smoke\.record\(pass, useReact\)/)
   const puffs = readFileSync(new URL('../page/puffs.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(puffs, /if \(level < 0\.78\)|\(level - 0\.78\)/, 'puffs read the fire stage from ENGINE_FIRE')
 })
@@ -1988,9 +2007,18 @@ test('hero-r8uint baseline texture & occupancy are shared across sub-meshes, war
     // drawn in its rest pose, as the CPU reads it, never bent by the old grid.
     const stride = Math.ceil(HERO_INSTANCE_BYTES / mockDevice.limits.minUniformBufferOffsetAlignment) * mockDevice.limits.minUniformBufferOffsetAlignment / 4
     let crashFlags = []
+    let uniform
     mockDevice.queue.writeBuffer = (_buffer, _offset, data, _from, count) => {
+      if (count === stride) uniform = data.slice(0, stride)
       if (count === stride * 2) crashFlags = [data[81], data[stride + 81]]
     }
+    renderer.prepare(view, target, temporal, [{
+      skin: skinFar, worldMat: matAt(100), glassCrack: NaN, heatGain: Infinity, crackCenter: [NaN, 5, Infinity, 1],
+      surface: { heat: .5, speedKmh: 120, grime: -2 }, rain: NaN,
+    }]).discard()
+    assert.deepEqual([...uniform.slice(57,59)], [0,1])
+    assert.deepEqual([...uniform.slice(68,72)], [0,5,0,1])
+    assert.deepEqual([...uniform.slice(212,216)], [.5,1,0,0])
     const frameFlags = () => {
       renderer.prepare(view, target, temporal, [
         { skin: skinFar, worldMat: matAt(100), deform: deformFar },
@@ -2917,7 +2945,7 @@ test('decodeKept applies exact custom pink tint + brushed/OEM paintMaterialId in
 
 test('a cockpit sub-mesh front door card swings on the exterior hinge and leaves with its panel (#1409)', async () => {
   const { heroDoorFLPivot } = await import('../page/hero-mesh.ts')
-  const { heroSubMeshInstances, invertAffine4 } = await import('../page/hero-vehicle.ts')
+  const { heroInstance, heroSubMeshInstances, invertAffine4 } = await import('../page/hero-vehicle.ts')
   const P = HERO_PART_ID
   const meshOf = (...parts) => {
     const vertices = new Uint8Array(20 * 8 * parts.length)
@@ -2951,7 +2979,12 @@ test('a cockpit sub-mesh front door card swings on the exterior hinge and leaves
   const at = (p) => heroSubMeshInstances(p, [0, 0, 0], { eye: [100, 10, 101] })
   const byId = (list, id) => list.find((i) => i.skin.id === id)
 
-  const open = at(piece({ doorFL: 0.8 }))
+  const body = piece({ doorFL: 0.8 })
+  const surface = { heat: .8, speedKmh: 120, grime: .35 }
+  const parent = heroInstance(body, [0, 0, 0], { surface, rain: .9 })
+  const open = heroSubMeshInstances(body, [0, 0, 0], { parent })
+  assert.equal(byId(open, 'boltOn').surface, surface, 'bolt-ons share the live body motion sample')
+  assert.equal(byId(open, 'boltOn').rain, .9, 'bolt-ons inherit rain')
   assert.deepEqual(byId(open, 'cockpit').doorFLHinge, [100.5, 20, 6], 'the exterior hinge, through the inverse of the sub transform, in cockpit rest cells')
   assert.equal(byId(open, 'cockpit').doorFLOpen, 0.8, 'the cockpit turns by the exterior angle')
   assert.equal(byId(open, 'boltOn').doorFLHinge, undefined, 'an independent accessory keeps its own behaviour')

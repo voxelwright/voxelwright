@@ -481,7 +481,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
     // routes crumpled/detached cars to Early-Z solid pipelines (binding a crash_field.rs 3D texture, #1147),
     // and routes cleaved/carved cars to the carved pipeline (#1141).
-    assert.equal(CAR_REC_WORDS, 76, 'CarRec shrinks from 124 to 76 floats once legacy 6-dent Deform is replaced by crashInfo (#1147)')
+    assert.equal(CAR_REC_WORDS, 80, 'CarRec appends four surface floats after crashInfo (#1564)')
     const pRoveOk = { meshDrawn: false }
     const hitTracker = new VehicleDeformation()
     const hitDeform = hitTracker.recordImpact(42, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 0.25, born: { com: [0, 0, 0], size: [176, 56, 80] }, front: 0 }, [40, 5, 10], [1, 0, 0], 110, 9000, { min: [56, 18, 16], max: [124, 52, 64] })
