@@ -15,7 +15,7 @@ export const DEFAULT_FEEDBACK_D1_ID = '3b394a2f-5733-4822-bc01-3be5bfc7e57d'
 export const DEFAULT_ADMIN_API_URL = 'https://voxels.world/api/admin/hotspots'
 
 const DEPLOY_DIR = dirname(fileURLToPath(import.meta.url))
-const REPO_ROOT = resolve(DEPLOY_DIR, '..')
+const REPO_ROOT = resolve(DEPLOY_DIR, '../..')
 
 function cleanSlug(raw, max = 48) {
   return String(raw ?? '')

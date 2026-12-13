@@ -84,9 +84,9 @@ export function extractSpecifiers(relPath, sourceText) {
     found.push({ specifier, line: pos.line + 1, kind })
   }
 
-  const isImportMetaUrl = (expr) =>
+  const isImportMetaProp = (expr, propName) =>
     ts.isPropertyAccessExpression(expr) &&
-    expr.name.text === 'url' &&
+    expr.name.text === propName &&
     ts.isMetaProperty(expr.expression) &&
     expr.expression.keywordToken === ts.SyntaxKind.ImportKeyword &&
     expr.expression.name.text === 'meta'
@@ -96,6 +96,19 @@ export function extractSpecifiers(relPath, sourceText) {
       record(node.moduleSpecifier, node.moduleSpecifier.text, 'import')
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       record(node.moduleSpecifier, node.moduleSpecifier.text, 'export-from')
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference) &&
+      node.moduleReference.expression &&
+      ts.isStringLiteralLike(node.moduleReference.expression)
+    ) {
+      record(node.moduleReference.expression, node.moduleReference.expression.text, 'import-equals')
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      record(node.argument.literal, node.argument.literal.text, 'import-type')
     } else if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments.length >= 1) {
         const arg0 = node.arguments[0]
@@ -103,6 +116,21 @@ export function extractSpecifiers(relPath, sourceText) {
       } else if (ts.isIdentifier(node.expression) && node.expression.text === 'require' && node.arguments.length >= 1) {
         const arg0 = node.arguments[0]
         if (ts.isStringLiteralLike(arg0)) record(arg0, arg0.text, 'require')
+      } else if (
+        ts.isPropertyAccessExpression(node.expression) &&
+        ts.isIdentifier(node.expression.expression) &&
+        node.expression.expression.text === 'require' &&
+        node.expression.name.text === 'resolve' &&
+        node.arguments.length >= 1 &&
+        ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        record(node.arguments[0], node.arguments[0].text, 'require-resolve')
+      } else if (
+        isImportMetaProp(node.expression, 'resolve') &&
+        node.arguments.length >= 1 &&
+        ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        record(node.arguments[0], node.arguments[0].text, 'import-meta-resolve')
       }
     } else if (
       ts.isNewExpression(node) &&
@@ -111,7 +139,7 @@ export function extractSpecifiers(relPath, sourceText) {
       node.arguments &&
       node.arguments.length >= 2 &&
       ts.isStringLiteralLike(node.arguments[0]) &&
-      isImportMetaUrl(node.arguments[1])
+      isImportMetaProp(node.arguments[1], 'url')
     ) {
       record(node.arguments[0], node.arguments[0].text, 'new-url')
     }

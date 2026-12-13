@@ -40,6 +40,10 @@ export async function bundleStandaloneGame({
   if (!existsSync(absEntry)) {
     throw new Error(`bundleStandaloneGame: entry point does not exist: ${entryPoint}`)
   }
+  const relOutToRepo = relative(absOut, absRepo)
+  if (absOut === absRepo || absOut === dirname(absOut) || (!relOutToRepo.startsWith('..') && relOutToRepo !== '')) {
+    throw new Error(`bundleStandaloneGame: refusing unsafe outDir "${outDir}" (cannot be repo root or an ancestor of it)`)
+  }
 
   rmSync(absOut, { recursive: true, force: true })
   mkdirSync(join(absOut, 'assets'), { recursive: true })

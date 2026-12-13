@@ -53,6 +53,7 @@ const inboxDir = arg('inbox', DEFAULT_INBOX)
  */
 const OPEN = ['probe', 'page', 'kit', 'runtime', 'render', 'shader']
 const OPEN_REPO = ['kits', 'games']
+const OPEN_REPO_EXTS = new Set(['.ts', '.html', '.json', '.css'])
 const TYPES = MIME_TYPES
 /** A page that is its own origin's only reader may share memory with its workers and read a fine clock. */
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
@@ -231,10 +232,26 @@ function anchorsFor(wf) {
 // ── Static page & kit serving ────────────────────────────────────────────
 async function file(res, path, host = '', allowRecorded = false, realmId = null) {
   const rel = normalize(path).replace(/^[/\\]+/, '')
-  const top = rel.split(sep)[0]
+  const parts = rel.split(sep)
+  const top = parts[0]
+  const isEnginePrefixed = top === 'engine' && parts.length > 1 && OPEN.includes(parts[1])
   const isRepoLayer = OPEN_REPO.includes(top)
-  if (rel.startsWith('..') || !(OPEN.includes(top) || isRepoLayer || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) || !(extname(rel) in TYPES)) return send(res, 404, 'not here')
-  const fullPath = rel.startsWith('plugins') ? join(pluginsDir, rel.slice(8)) : isRepoLayer ? join(root, '..', rel) : join(root, rel)
+  const repoFileOk =
+    isRepoLayer &&
+    OPEN_REPO_EXTS.has(extname(rel)) &&
+    !/(?:^|[/\\])(?:build\.mjs|[^/\\]+\.test\.[cm]?[jt]s)$/.test(rel)
+  if (
+    rel.startsWith('..') ||
+    !(OPEN.includes(top) || isEnginePrefixed || repoFileOk || /^blocks[/\\][a-z-]+\.ts$/.test(rel) || rel === 'sf-walks.mjs' || /^plugins[/\\][a-z0-9-]+[/\\]page\.ts$/.test(rel)) ||
+    !(extname(rel) in TYPES)
+  ) return send(res, 404, 'not here')
+  const fullPath = rel.startsWith('plugins')
+    ? join(pluginsDir, rel.slice(8))
+    : isEnginePrefixed
+      ? join(root, rel.slice(7))
+      : isRepoLayer
+        ? join(root, '..', rel)
+        : join(root, rel)
   if (extname(rel) === '.ts') {
     let code
     try { code = await readStrippedTs(fullPath) } catch (e) {
@@ -606,9 +623,13 @@ const server = createServer((req, res) => {
       (!isStudioSpaRoute || studioFrame || req.headers['x-vw-studio-page'] === '1')) {
     return void done(studioAsset(res, url))
   }
+  if (url.pathname === '/games/sandbox') {
+    res.writeHead(302, { ...HEADERS, Location: `/games/sandbox/${url.search}` })
+    return res.end()
+  }
   const path = url.pathname === '/' || url.pathname === '/city' || isStudioSpaRoute
     ? 'page/index.html'
-    : (url.pathname === '/games/sandbox' || url.pathname === '/games/sandbox/')
+    : url.pathname === '/games/sandbox/'
       ? 'games/sandbox/index.html'
       : url.pathname
   done(file(res, path, String(req.headers.host ?? '').replace(/:\d+$/, ''), allowRecorded, url.searchParams.get('realm')))

@@ -31,8 +31,13 @@ const unpackKey = (key: number): readonly [number, number, number] => [
   ((key >>> 18) & 0x3ff) - 512,
 ]
 
-/** Creates a 24 m × 24 m courtyard with 10 cm destructible masonry pillars and perimeter walls. */
+const MAX_HALF_EXTENT_M = 48
+
+/** Creates a 24 m × 24 m courtyard with 10 cm destructible masonry pillars and a clamped perimeter boundary. */
 export function createVoxelCourtyard(halfExtentM = COURTYARD_HALF_M): VoxelCourtyard {
+  if (!Number.isFinite(halfExtentM) || halfExtentM <= 0 || halfExtentM > MAX_HALF_EXTENT_M) {
+    throw new Error(`createVoxelCourtyard: halfExtentM must be in (0, ${MAX_HALF_EXTENT_M}] (got ${String(halfExtentM)})`)
+  }
   const solid = new Set<number>()
 
   const addBoxM = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): void => {

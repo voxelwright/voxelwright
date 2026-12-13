@@ -1906,7 +1906,7 @@ export async function runQaSweep(options = {}) {
       baseUrl = server.url
       targetPath = '/city?fly=0&scale=0.65'
     } else {
-      const defaultDist = target === 'world' ? resolve(here, '..', 'deploy', 'dist-world') : join(here, 'dist-sf')
+      const defaultDist = target === 'world' ? resolve(here, '..', 'services', 'deploy', 'dist-world') : join(here, 'dist-sf')
       const distDir = resolve(options.dist || defaultDist)
       if (!existsSync(distDir)) {
         throw new Error(`Prebuilt dist directory not found at ${distDir} (pass --dist <dir> or build target first)`)

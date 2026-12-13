@@ -114,6 +114,31 @@ test('negative: games/sandbox/ importing from games/voxels-world/ or kits/open-w
   assert.match(cli.stderr, /games\/sandbox\/bad\.ts:2: \[sandbox-decoupled\]/)
 })
 
+test('negative: import() type nodes, import = require, require.resolve, and import.meta.resolve are all caught', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'vw-arch-advanced-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  writeFixture(root, 'kits/vehicles/index.ts', 'export interface Car { id: string }\n')
+  writeFixture(
+    root,
+    'engine/runtime/sneaky.ts',
+    [
+      "export type SneakyCar = import('../../kits/vehicles/index.ts').Car",
+      "import eq = require('../../kits/vehicles/index.ts')",
+      "export const a = require.resolve('../../kits/vehicles/index.ts')",
+      "export const b = import.meta.resolve('../../kits/vehicles/index.ts')",
+      'export const c = eq',
+    ].join('\n'),
+  )
+
+  const cli = runLintCli(root)
+  assert.notEqual(cli.status, 0, 'CLI must exit non-zero on advanced import/resolve forms')
+  assert.match(cli.stderr, /engine\/runtime\/sneaky\.ts:1: \[engine-no-kits-or-games\] forbidden import-type/)
+  assert.match(cli.stderr, /engine\/runtime\/sneaky\.ts:2: \[engine-no-kits-or-games\] forbidden import-equals/)
+  assert.match(cli.stderr, /engine\/runtime\/sneaky\.ts:3: \[engine-no-kits-or-games\] forbidden require-resolve/)
+  assert.match(cli.stderr, /engine\/runtime\/sneaky\.ts:4: \[engine-no-kits-or-games\] forbidden import-meta-resolve/)
+})
+
 test('valid one-way imports pass and comments/strings mentioning other layers do not false-positive', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'vw-arch-valid-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
