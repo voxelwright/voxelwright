@@ -2,7 +2,7 @@
 
 The hosted Car Podium for [voxels.world/studio](https://voxels.world/studio/): the engine's page from this
 checkout on the workbench stage, with the selected car bakes beside it and the visitor's controls (`page/podium-ui.ts`) in place
-of the workshop's Studio.
+of the workshop's Studio. The build loads the podium settings before the Voxels.World client, which supplies the same gameplay kits as the realm.
 
 ```sh
 cd engine

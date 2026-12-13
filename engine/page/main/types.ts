@@ -56,7 +56,7 @@ export type Core = DisplayCore & CoreSubset<
 
 /** Live Tier 2 simulation hooks wired into `frame()`, `updateLocalLights()`, and `startSound()` once loaded. */
 export interface PlayHooks {
-  readonly alive: ReturnType<typeof import('../living.ts').living>
+  readonly alive: import('../living.ts').Living
   readonly me: ReturnType<typeof import('../person.ts').person>
   readonly carEntry?: { readonly active: boolean; frame(dt: number): boolean }
   readonly beforeStunts?: (dt: number, interrupted: boolean) => void

@@ -35,10 +35,11 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
 
 - **Two different `npm run check`s.** At the root: `scripts/check.mjs`, the docs gate plus 60 checks of the paused
   `home/`, `host/` and `street/` (18 run in CI on pushes to `main` or PRs touching `home/`/`host/`; PRs outside them run only the active root gates). In `engine/`: `test/all.mjs`, `cargo test`, `tsc` and about 150
-  check scripts, about 100 of which open the real page in Chrome. CI runs none of those scripts (nor `npm run sf`
-  or `npm run lobby`); for the engine it compiles the core once in `engine-core-build` (with cached Cargo target artifacts), runs the core's lib tests across twelve shards (as is and shifted, skipped
-  when `engine/core` is untouched on a PR or matches a run that passed), `tsc`, and the one `runners.test` case that fails an `engine/test`
-  script no runner runs (two landed on main unseen in a day, #783 and #801).
+  check scripts, about 100 of which open the real page in Chrome. CI skips drawing, `npm run sf` and `npm run lobby`.
+  It compiles the core once in `engine-core-build` and runs the core's lib tests across twelve shards (as is and shifted, skipped
+  when `engine/core` is untouched on a PR or matches a run that passed). It also checks types, architecture and pipeline rules,
+  the game canaries and `kits/test/place-boot.mjs`. The runner check catches orphaned scripts under `engine/test` and
+  `kits/test` and missing test paths in the workflow (#783, #801, #1604).
 - **Worktrees: scope the run, share the build, borrow a GPU.** `node scripts/check.mjs --profile=fast|car|render|ai|audio`
   runs one slice (`fast`: the root's static checks, about 3 s; the others hand `engine/test/all.mjs` a fixed `--only`
   list, and `profileProblems` in `scripts/checks.mjs` fails a list naming a check `all.mjs` lacks or `city`, `blast`

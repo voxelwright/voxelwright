@@ -1,0 +1,242 @@
+// Shared types, constants, PlaceManifest config resolution, and generational entity handle
+// primitives for the data-oriented street simulation (#1497 Unit 2).
+import {
+  ACTIVITY_PRESETS,
+  drivingSideSign,
+  speedFromMps,
+  type DrivingSide,
+  type GameplayLoopId,
+  type PlaceActivityProfile,
+  type PlaceManifest,
+  type SpeedUnit,
+} from '../../../engine/runtime/place-manifest.ts'
+import { DEVICE } from '../../../engine/page/bay.ts'
+import { STREET_MESH_DIST, type StreetMeshCar } from '../../../engine/page/street-mesh.ts'
+import type { VehicleHandle, PedHandle, StreetPlaceConfig, StreetPlaceInput, VehicleLifecycleKind, Ring, Model } from '../../../engine/page/street-api.ts'
+export type * from '../../../engine/page/street-api.ts'
+
+export const INVALID_VEHICLE_HANDLE = 0 as VehicleHandle
+export const INVALID_PED_HANDLE = 0 as PedHandle
+
+export const HANDLE_INDEX_MASK = 0xffff
+export const HANDLE_GEN_SHIFT = 16
+export const HANDLE_MAX_GEN = 0xffff
+
+export function makeVehicleHandle(index: number, gen: number): VehicleHandle {
+  return (((gen & HANDLE_MAX_GEN) << HANDLE_GEN_SHIFT) | (index & HANDLE_INDEX_MASK)) as VehicleHandle
+}
+
+export function vehicleHandleIndex(handle: VehicleHandle): number {
+  return handle & HANDLE_INDEX_MASK
+}
+
+export function vehicleHandleGen(handle: VehicleHandle): number {
+  return (handle >>> HANDLE_GEN_SHIFT) & HANDLE_MAX_GEN
+}
+
+export function makePedHandle(index: number, gen: number): PedHandle {
+  return (((gen & HANDLE_MAX_GEN) << HANDLE_GEN_SHIFT) | (index & HANDLE_INDEX_MASK)) as PedHandle
+}
+
+export function pedHandleIndex(handle: PedHandle): number {
+  return handle & HANDLE_INDEX_MASK
+}
+
+export function pedHandleGen(handle: PedHandle): number {
+  return (handle >>> HANDLE_GEN_SHIFT) & HANDLE_MAX_GEN
+}
+
+const clampDensity = (v: number | undefined, fallback: number): number => {
+  if (v === undefined || !Number.isFinite(v)) return fallback
+  return v < 0 ? 0 : v > 2 ? 2 : v
+}
+
+export const DEFAULT_STREET_PLACE_CONFIG: StreetPlaceConfig = Object.freeze({
+  placeId: 'default',
+  drivingSide: 'right',
+  drivingSign: 1,
+  speedUnit: 'mph',
+  cellSizeM: 0.1,
+  activityPreset: ACTIVITY_PRESETS.metropolis.preset,
+  trafficDensity: 1.0,
+  pedestrianDensity: 1.0,
+  policePresence: 1.0,
+  parkedVehicleDensity: 1.0,
+  loops: ACTIVITY_PRESETS.metropolis.loops,
+})
+
+function isPlaceManifest(input: StreetPlaceInput): input is PlaceManifest {
+  return 'schemaVersion' in input && 'origin' in input && 'activityProfile' in input
+}
+
+/**
+ * Resolves a validated `PlaceManifest` (or partial override) into a normalized `StreetPlaceConfig`
+ * with zero hardcoded place assumptions.
+ */
+export function resolveStreetPlaceConfig(input?: StreetPlaceInput | null): StreetPlaceConfig {
+  if (!input) return DEFAULT_STREET_PLACE_CONFIG
+  if (isPlaceManifest(input)) {
+    const ap = input.activityProfile
+    const trafficDensity = clampDensity(ap.trafficDensity, 1)
+    return {
+      placeId: input.id,
+      drivingSide: input.drivingSide,
+      drivingSign: drivingSideSign(input.drivingSide),
+      speedUnit: input.speedUnit,
+      cellSizeM: Number.isFinite(input.origin.cellSizeM) && input.origin.cellSizeM > 0 ? input.origin.cellSizeM : 0.1,
+      activityPreset: ap.preset,
+      trafficDensity,
+      pedestrianDensity: clampDensity(ap.pedestrianDensity, 1),
+      policePresence: clampDensity(ap.policePresence, 1),
+      parkedVehicleDensity: clampDensity(ap.parkedVehicleDensity, trafficDensity),
+      loops: ap.loops,
+    }
+  }
+  const ap = input.activityProfile
+  const basePreset = ap?.preset && ap.preset !== 'custom' ? ACTIVITY_PRESETS[ap.preset] : ACTIVITY_PRESETS.metropolis
+  const drivingSide: DrivingSide = input.drivingSide ?? DEFAULT_STREET_PLACE_CONFIG.drivingSide
+  const trafficDensity = clampDensity(ap?.trafficDensity, basePreset.trafficDensity)
+  const cellSizeM = input.cellSizeM !== undefined && Number.isFinite(input.cellSizeM) && input.cellSizeM > 0
+    ? input.cellSizeM
+    : DEFAULT_STREET_PLACE_CONFIG.cellSizeM
+  return {
+    placeId: input.placeId ?? DEFAULT_STREET_PLACE_CONFIG.placeId,
+    drivingSide,
+    drivingSign: drivingSideSign(drivingSide),
+    speedUnit: input.speedUnit ?? DEFAULT_STREET_PLACE_CONFIG.speedUnit,
+    cellSizeM,
+    activityPreset: ap?.preset ?? basePreset.preset,
+    trafficDensity,
+    pedestrianDensity: clampDensity(ap?.pedestrianDensity, basePreset.pedestrianDensity),
+    policePresence: clampDensity(ap?.policePresence, basePreset.policePresence),
+    parkedVehicleDensity: clampDensity(ap?.parkedVehicleDensity, basePreset.parkedVehicleDensity ?? trafficDensity),
+    loops: ap?.loops ?? basePreset.loops,
+  }
+}
+
+/** Converts speed in simulation cells/second into the Place's configured display unit (`mph` or `kmh`). */
+export function speedInPlaceUnit(cellsPerSecond: number, config: Pick<StreetPlaceConfig, 'cellSizeM' | 'speedUnit'>): number {
+  if (!Number.isFinite(cellsPerSecond)) return 0
+  return speedFromMps(cellsPerSecond * config.cellSizeM, config.speedUnit)
+}
+
+/** Converts speed in simulation cells/second into km/h using `config.cellSizeM`. */
+export function speedKmhFromCells(cellsPerSecond: number, cellSizeM = 0.1): number {
+  if (!Number.isFinite(cellsPerSecond)) return 0
+  return speedFromMps(cellsPerSecond * cellSizeM, 'kmh')
+}
+
+/** Scales Three-Ring pedestrian LOD caps proportionally to `pedestrianDensity` (`0..2`). */
+export function scaledRingCaps(
+  baseCaps: Readonly<{ 1: number; 2: number; 3: number }>,
+  pedestrianDensity: number,
+): { 1: number; 2: number; 3: number } {
+  const d = clampDensity(pedestrianDensity, 1)
+  if (d <= 0) return { 1: 0, 2: 0, 3: 0 }
+  return {
+    1: Math.max(1, Math.round(baseCaps[1] * d)),
+    2: Math.max(1, Math.round(baseCaps[2] * d)),
+    3: Math.max(1, Math.round(baseCaps[3] * d)),
+  }
+}
+
+export const VEHICLE_LIFECYCLE_TAG: Readonly<Record<VehicleLifecycleKind, number>> = {
+  parked: 0,
+  depot: 1,
+  driving: 2,
+  uturn: 3,
+  robotaxi_stuck: 4,
+  entry_hold: 5,
+  retiring: 6,
+  waking: 7,
+  landing: 8,
+  living_idle: 9,
+  thrown: 10,
+  driven: 11,
+  rail: 12,
+  showcase: 13,
+  evicted: 14,
+} as const
+
+// ── Shared Simulation Constants ──────────────────────────────────────────────
+
+export const TRAFFIC = [0.15, 0.1, 0.07, 0.07, 0.1, 0.25, 0.55, 0.9, 1, 0.85, 0.75, 0.8, 0.85, 0.8, 0.8, 0.85, 0.95, 1, 1, 0.85, 0.65, 0.5, 0.35, 0.22] as const
+export const DRAWN = 3600
+export const DRIVEN = 2600
+export const PARKED = DEVICE === 'phone' ? 2200 : 2800
+export const CURVE = 60
+export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : STREET_MESH_DIST
+export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
+export const BROADWAY_BORE_WAY = 8921175
+export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1450 : DRIVEN
+export const HOLD_SEEN = 4000
+export const LINE_LAYER = 120
+export const TRAFFIC_DRAWN = DEVICE === 'phone' ? 1500 : DRAWN
+export const TRAFFIC_RETIRE = DEVICE === 'phone' ? 1750 : DRIVEN * 1.25
+export const CYCLE = 60
+export const GREEN = 26
+export const AMBER = 3
+export const WALK = 16
+export const SLOW = 70
+export const ORDINARY = 110
+export const FAST = 130
+export const GATHER = 18
+export const BRAKE = 30
+export const CABLE_SPEED = 42
+export const CABLE_EVERY = CYCLE * 2
+export const LANE_CELLS = 33
+export const TRAM_TRACK_HALF = 16
+export const CABLE_TRACK_HALF = 15
+export const GRID_ROW = 90
+export const GRID_END = 60
+export const GRID_HALF_L = 26
+export const GRID_HALF_W = 12.5
+export const ASPHALT_TOP = 6
+export const RACE_ROAD_REACH = 50
+export const RACE_MARSHAL_REACH = 1500
+export const RACE_WRECK_LINE = 45
+export const RACE_WRECK_REST = 1
+export const RACE_WRECK_CLEAR = 2.5
+export const RACE_GRIDLOCK_S = 20
+export const RACE_MARSHAL_WAIT_S = 15
+export const RACE_WRECK_SHOVE = 80
+export const SKY = 3000
+export const FOOT_PARKED_WAKE_RADIUS = 160
+export const FOOT_PARKED_WAKE_Y = 60
+export const FOOT_PARKED_CAP = 4
+export const FOOT_PARKED_EVICT_MIN_DIST = 50
+export const FOOT_PARKED_EVICT_MARGIN = 15
+export const MAX_CRASH_LIVING = 6
+export const CRASH_SCAN = 120
+export const HORN_CAR_REACH = 260
+export const NEAR_MISS_MIN_KMH = 65
+export const NEAR_MISS_MAX_GAP = 20
+export const NEAR_MISS_COOL = 3.0
+export const ROLLS = 60
+export const PED_RVO_RADIUS = 3.05
+export const SETTLED_APART = PED_RVO_RADIUS * 2
+export const CROWD_FLAG_STATIC = 1 << 0
+export const CROWD_FLAG_IGNORE_WORLD = 1 << 2
+export const CROWD_POS_X = 0
+export const CROWD_POS_Z = 1
+export const CROWD_POS_Y = 2
+export const CROWD_VEL_X = 3
+export const CROWD_VEL_Z = 4
+export const CROWD_PREF_VX = 5
+export const CROWD_PREF_VZ = 6
+export const CROWD_RADIUS = 7
+export const CROWD_MAX_SPEED = 8
+export const CROWD_FLAGS = 9
+export const GRID = 1000
+export const cellKeyOf = (gx: number, gz: number): number => gx * 100003 + gz
+export const ease = (v: number): number => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c) }
+export const mix = (a: number, b: number): number => (Math.imul(a | 0, 73856093) ^ Math.imul(b | 0, 19349663)) | 0
+export const idSeed = (n: number): number => mix(n % 2147483647, Math.floor(n / 2147483647))
+export const COLOUR_PREFIX = /^(grey|gray|blue|red|white|black|silver|green|beige|navy|yellow|orange|brown|gold|tan)\s+/i
+export const carName = (m: Model, paint: number): string => {
+  if (paint < 0 || paint >= m.variants.length) return m.name
+  const v = m.variants[paint].name
+  if (v === 'taxi') return 'yellow taxi'
+  if (COLOUR_PREFIX.test(m.name)) return m.name.replace(COLOUR_PREFIX, `${v} `)
+  return `${v} ${m.name}`
+}

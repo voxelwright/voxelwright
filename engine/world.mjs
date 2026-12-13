@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
 import { controlsOf, numbers } from './page/living.ts'
-import { blastReach } from './page/player-health.ts'
+import { blastReach } from './page/damage-events.ts'
 import {
   accumulateGlassCrack,
   coarsePlaneFromSkinClip,

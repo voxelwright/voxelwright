@@ -14,7 +14,7 @@ test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m 
   const mainSrc = read('../page/main.ts')
   assert.match(
     mainSrc,
-    /streetMeshFlag\s*=\s*query\.get\('streetMesh'\)\s*!==\s*'0'/,
+    /initialStreetMeshOn:\s*query\.get\('streetMesh'\)\s*!==\s*'0'/,
     'streetMesh defaults on for all devices (including constrained iOS/iPadOS/mobile) so sleeping hero cars match awake hero cars',
   )
   assert.match(
@@ -46,11 +46,12 @@ test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m 
 })
 
 test('non-mesh sleeping cars carve wheel wells on their finest exterior LOD on all devices and always feed 3D wheels', () => {
-  const streetSrc = read('../page/street/models-render.ts')
+  const streetSrc = read('../../kits/open-world/street/models-render.ts')
   const streetfacesSrc = read('../page/streetfaces.ts')
   const livingWiringSrc = read('../page/main/living-wiring.ts')
   assert.match(streetSrc, /carveSleeping\s*=\s*!m\.heroMesh\s*&&\s*ext\.length > 0/, 'street.ts carves finest sleeping non-mesh LOD on all devices')
-  assert.match(streetSrc, /carvedProfiles\.get\(/, 'street.ts feeds carved sleeping non-mesh cars into 3D wheels')
+  assert.match(streetSrc, /carvedProfiles\.set\(e.data.key, e.data.wheelProfile\)/, 'retain the carved profile')
+  assert.match(read('../../kits/open-world/street/traffic-wake.ts'), /got\.wheelProfile && carvedProfiles\.has\(/, 'waking a car respects the carved profile')
   assert.match(streetSrc, /meshMaxDist\s*=\s*DEVICE === 'phone' \? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST/, 'street.ts uses 100 m constrained / 160 m unconstrained mesh reach')
   assert.match(streetfacesSrc, /if\s*\(data\.carve\)/, 'streetfaces.ts supports wheel-well carving during face meshing')
   assert.match(livingWiringSrc, /for\s*\(const w of streetLife \? streetLife\.meshWheels\(\) : \[\]\)/, 'living-wiring.ts feeds streetLife.meshWheels() even when no hero mesh cars are active')
@@ -123,9 +124,9 @@ test('finer-level lacking columns stay MISSING (never hiding coarser buildings b
 test('frustum priority, velocity lead, and off-thread askOnAnswer stay active after boot for building streaming', () => {
   const bootSrc = read('../page/main/boot.ts')
   const frameLoopSrc = read('../page/main/frame-loop.ts')
-  assert.match(bootSrc, /world\.leadAsks\s*=\s*query\.get\('nearlead'\)\s*!==\s*'0'/, 'near velocity lead defaults on')
-  assert.match(bootSrc, /askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*world\.tidyOnMakers/, 'askOnAnswer stays on when tidy runs off-thread')
-  assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => world\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')
+  assert.match(bootSrc, /w\.leadAsks\s*=\s*query\.get\('nearlead'\)\s*!==\s*'0'/, 'near velocity lead defaults on')
+  assert.match(bootSrc, /askNowDefault\s*=\s*query\.has\('asknow'\)\s*\?\s*query\.get\('asknow'\)\s*===\s*'1'\s*:\s*tidyOnMakers/, 'askOnAnswer stays on when tidy runs off-thread')
+  assert.match(bootSrc, /setTileArrived\(\(_lvl, x0, z0, size\) => w\.wakeLacking\(/, 'bay tile arrivals wake lacking columns immediately')
   assert.match(
     frameLoopSrc,
     /const frustumScratch:\s*\{[\s\S]*?\}\s*=\s*\{[\s\S]*?\}/,

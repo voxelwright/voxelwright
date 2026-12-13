@@ -2,7 +2,7 @@
 // and Three-Ring Multi-Tier AI LOD evaluator (#164).
 //
 // Pure ESM with zero Node-only or browser-only imports so both the authoritative world process
-// (engine/world.mjs) and the browser page (engine/page/street.ts) compute bit-for-bit identical
+// (engine/world.mjs) and the browser page (kits/open-world/street/index.ts) compute bit-for-bit identical
 // pedestrian positions, headings, speeds, strides, routines, and LOD tiers for any
 // (squares, t, hour, rain).
 //
@@ -317,7 +317,7 @@ export function lightFor(j, dx, dz, t) {
 
 /**
  * Creates a deterministic SF pedestrian walk-graph evaluator.
- * Both `engine/world.mjs` (Node) and `engine/page/street.ts` (browser) instantiate this
+ * Both `engine/world.mjs` (Node) and `kits/open-world/street/index.ts` (browser) instantiate this
  * and feed it the same `life/*.json` squares via `addSquare(name, data)`.
  */
 export function createWalkGraph() {

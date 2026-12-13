@@ -1,0 +1,685 @@
+// Automated unit & regression checks for the declarative character animation graph, quintic/Hermite inertializer,
+// foot-phase synchronization, continuous damped slope/curb IK, skeletal mesh LODs, and graceful crowd scaling (#1497).
+//
+// Pure Node (no GPU required). Exercises shipped `.chr` packs directly.
+import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { CHR_STATIC_FLOATS, parseCharacterPack } from '../../engine/page/character-format.ts'
+import { borrowClips } from '../characters/character-borrow.ts'
+import {
+  CLIP_BLEND_SECONDS,
+  chooseClipPlanForPerson,
+  createAnimInstance,
+  crowdVariety,
+  gaitPhase,
+  hasGroundChangedForLod,
+  hasPendingTeleport,
+  stepCharacterAnim,
+  stepCharacterRootOnly,
+} from '../characters/character-anim.ts'
+import {
+  commitPoseInertializer,
+  createPoseInertializer,
+  quatExpPreMul,
+  quatLogDelta,
+  recordPoseVelocity,
+  requestPoseInertialize,
+  stepDampedFootOffsets,
+  stepPoseInertializer,
+} from '../characters/character-graph.ts'
+import { limbRigFor } from '../characters/character-ik.ts'
+import {
+  CHAR_LOD1_DIST,
+  CHAR_LOD2_DIST,
+  CHAR_LOD_HYST,
+  MAX_NPC_SLOTS,
+  MAX_SKINNED_NPC_DIST,
+  NPC_DRAW_BUDGET,
+  buildSkeletalLodIndices,
+  selectCharacterLod,
+  stepCrowdDrawRadius,
+} from '../characters/characters.ts'
+import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS } from '../../engine/page/sf-resident-roster.ts'
+
+const DIR = fileURLToPath(new URL('../../engine/sf/characters/', import.meta.url))
+const raw = readdirSync(DIR)
+  .filter((f) => f.endsWith('.chr'))
+  .sort()
+  .map((f) => {
+    const b = readFileSync(join(DIR, f))
+    return parseCharacterPack(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
+  })
+assert.ok(raw.length >= 20, `expected shipped roster, found ${raw.length} packs`)
+const donors = [SF_PLAYER_SKIN, SF_SPECIALIST_SKINS.courier, 'resident-01-tech-founder'].map((name) =>
+  raw.find((a) => a.name === name),
+)
+const packs = raw.map((a) => borrowClips(a, donors))
+const byName = new Map(packs.map((a) => [a.name, a]))
+const player = byName.get('style-c')
+assert.ok(player, 'style-c pack ships')
+
+const DT = 1 / 60
+let passed = 0
+const ok = (msg) => {
+  passed++
+  console.log(`  ok  ${msg}`)
+}
+
+const worldPos = (inst, node) => {
+  const m = inst.model
+  const w = inst.worldMats
+  const o = node * 16
+  const x = w[o + 12], y = w[o + 13], z = w[o + 14]
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ]
+}
+
+// ── (a) Zero 1-frame foot/hip IK snap on walk -> stop transitions on slopes & curbs ──
+{
+  // Direct unit check on stepDampedFootOffsets: stopping on a step/slope must damp smoothly, never jump to raw in 1 frame.
+  const fState = { footOffL: 0, footOffR: -0.15, hipOff: -0.15, lastGroundY: 10, hasFootGround: true }
+  stepDampedFootOffsets(fState, 0, -1.0, -1.0, 0, -1.0, 0, 0, 10, 1, DT, 3, false, false)
+  assert.ok(Math.abs(fState.hipOff - -0.15) < 0.25, `hip damped smoothly on stop (step=${Math.abs(fState.hipOff - -0.15).toFixed(3)})`)
+  assert.ok(Math.abs(fState.footOffR - -0.15) < 0.30, `foot damped smoothly on stop (step=${Math.abs(fState.footOffR - -0.15).toFixed(3)})`)
+
+  // Full-rig simulation across multiple packs: walk on a 25% sloped ramp & across a 1-voxel curb, then stop abruptly
+  // at 12 different stride phases. Measure worst single-frame hip & knee displacement on the stop frame and after.
+  let worstStopHip = 0
+  let worstStopKnee = 0
+  let sawCurbStepUp = false
+  const slopeGround = (_x, z) => 0.25 * (-z)
+  const curbBeside = (x, _z) => (Math.floor(x) >= 100 ? 1 : 0)
+  const curbAcrossZ = (_x, z) => (z <= 93.0 ? 1 : 0)
+
+  for (const slug of ['style-c', 'resident-01-tech-founder', 'npc-s01-sfpd-patrol']) {
+    const asset = byName.get(slug)
+    const rig = limbRigFor(asset)
+    for (const [label, startX, ground] of [
+      ['25% slope', 0, slopeGround],
+      ['beside-curb', 99.6, curbBeside],
+      ['step-up curb', 0, curbAcrossZ],
+    ]) {
+      for (let stopFrame = 25; stopFrame < 73; stopFrame += 4) {
+        const inst = createAnimInstance(asset)
+        let z = 100.5
+        let minPy = Infinity
+        let maxPy = -Infinity
+        let prevHip = null
+        let prevKneeL = null
+        let prevKneeR = null
+        for (let f = 0; f < stopFrame + 25; f++) {
+          const walking = f < stopFrame ? 1 : 0
+          if (walking) z -= 14.5 * DT
+          const py = ground(startX, z)
+          if (py < minPy) minPy = py
+          if (py > maxPy) maxPy = py
+          stepCharacterAnim(
+            inst,
+            { at: [startX, py, z], yaw: 0, seed: 1, walking, pace: walking ? 14.5 : 0, footGround: ground },
+            [0, 0, 0],
+            f * DT,
+          )
+          const hip = worldPos(inst, rig.hips)
+          const kneeL = worldPos(inst, rig.legL[1])
+          const kneeR = worldPos(inst, rig.legR[1])
+          if (f >= stopFrame && prevHip && prevKneeL && prevKneeR) {
+            const dh = Math.hypot(hip[0] - prevHip[0], hip[1] - prevHip[1], hip[2] - prevHip[2])
+            const dkl = Math.hypot(kneeL[0] - prevKneeL[0], kneeL[1] - prevKneeL[1], kneeL[2] - prevKneeL[2])
+            const dkr = Math.hypot(kneeR[0] - prevKneeR[0], kneeR[1] - prevKneeR[1], kneeR[2] - prevKneeR[2])
+            if (dh > worstStopHip) worstStopHip = dh
+            if (dkl > worstStopKnee) worstStopKnee = dkl
+            if (dkr > worstStopKnee) worstStopKnee = dkr
+          }
+          prevHip = hip
+          prevKneeL = kneeL
+          prevKneeR = kneeR
+          for (const v of inst.worldMats) assert.ok(Number.isFinite(v), `${slug} ${label}: finite worldMats`)
+        }
+        if (label === 'step-up curb' && maxPy - minPy >= 0.9) sawCurbStepUp = true
+      }
+    }
+  }
+  assert.ok(sawCurbStepUp, 'step-up curb fixture actually crosses the 1-voxel Z rise (py 0 -> 1)')
+  // Old 1-frame snap jumped hips by ~0.7–1.2 cells and knees by >1.1 cells on stopFrame.
+  assert.ok(worstStopHip < 0.45, `walk->stop hip jump on slopes/curbs too large (${worstStopHip.toFixed(3)} cells >= 0.45)`)
+  assert.ok(worstStopKnee < 0.65, `walk->stop knee jump on slopes/curbs too large (${worstStopKnee.toFixed(3)} cells >= 0.65)`)
+  ok(`walk->stop on slopes & curbs has zero 1-frame hip/knee IK snap (worst hip ${(worstStopHip * 10).toFixed(1)} cm, knee ${(worstStopKnee * 10).toFixed(1)} cm)`)
+}
+
+// ── (b) Foot-phase continuity across walk -> run -> sprint -> run -> walk & strafe transitions ──
+{
+  const phaseDist = (a, b) => {
+    const d = Math.abs(a - b)
+    return Math.min(d, 1 - d)
+  }
+  let worstPhaseJump = 0
+  let transitions = 0
+
+  for (const slug of ['style-c', 'resident-03-marina-runner', 'npc-s01-sfpd-patrol']) {
+    const asset = byName.get(slug)
+    const inst = createAnimInstance(asset)
+    let z = 0
+    let x = 0
+    let t = 0
+    let lastClip = -1
+    let lastPhase = 0
+    const segments = [
+      { frames: 45, pace: 14.5, running: 0, lateral: 0, armed: false }, // walk
+      { frames: 45, pace: 32, running: 1, lateral: 0, armed: false },   // walk -> run
+      { frames: 45, pace: 52, running: 1, lateral: 0, armed: true },    // run -> armed sprint
+      { frames: 12, pace: 32, running: 1, lateral: 1, armed: true },    // sprint -> strafe run (interrupting!)
+      { frames: 45, pace: 14.5, running: 0, lateral: 0, armed: true },  // strafe run -> walk
+      { frames: 5, pace: 32, running: 1, lateral: 0, armed: true },     // rapid mid-blend walk -> run
+      { frames: 40, pace: 52, running: 1, lateral: 0, armed: true },    // rapid mid-blend run -> sprint
+    ]
+    for (const seg of segments) {
+      for (let i = 0; i < seg.frames; i++) {
+        if (seg.lateral) x += seg.lateral * seg.pace * DT
+        else z -= seg.pace * DT
+        const pose = stepCharacterAnim(
+          inst,
+          {
+            at: [x, 0, z],
+            yaw: 0,
+            seed: 1,
+            walking: 1,
+            running: seg.running,
+            pace: seg.pace,
+            weaponAnim: seg.armed ? { tool: 'ak47', ads: false, fireAge: Infinity } : undefined,
+          },
+          [0, 0, 0],
+          t,
+        )
+        const ph = gaitPhase(asset, pose.activeClipIndex, pose.activeTime)
+        if (lastClip >= 0 && pose.activeClipIndex !== lastClip) {
+          // One 60 fps frame of stride advances at most ~0.04 of a cycle; phase must stay continuous across gait switch.
+          const dp = phaseDist(ph, lastPhase)
+          worstPhaseJump = Math.max(worstPhaseJump, dp)
+          transitions++
+          assert.ok(dp < 0.08, `${slug}: stride phase jumped ${(dp * 100).toFixed(1)}% on clip ${lastClip} -> ${pose.activeClipIndex}`)
+        }
+        assert.ok(Number.isFinite(inst.loco.stridePhase), 'tracked loco.stridePhase is finite')
+        lastClip = pose.activeClipIndex
+        lastPhase = ph
+        t += DT
+      }
+    }
+  }
+  assert.ok(transitions >= 12, `exercised >= 12 gait transitions (got ${transitions})`)
+  ok(`foot-phase synchronization holds across ${transitions} walk/run/sprint/strafe transitions (worst jump ${(worstPhaseJump * 100).toFixed(1)}% of stride)`)
+}
+
+// ── (c) Inertialized transition continuity without quaternion flips or NaNs ──
+{
+  // 1. Direct mathematical check of quaternion log/exp & antipodal hemisphere safety (q vs -q).
+  const a = new Float32Array([0, 0, 0, 1])
+  const bPos = new Float32Array([0, Math.sin(0.6), 0, Math.cos(0.6)])
+  const bNeg = new Float32Array([0, -Math.sin(0.6), 0, -Math.cos(0.6)]) // same rotation, opposite hemisphere!
+  const logPos = new Float32Array(3)
+  const logNeg = new Float32Array(3)
+  quatLogDelta(bPos, a, 0, logPos, 0)
+  quatLogDelta(bNeg, a, 0, logNeg, 0)
+  for (let k = 0; k < 3; k++) {
+    assert.ok(Math.abs(logPos[k] - logNeg[k]) < 1e-5, `antipodal quaternion log agrees on axis ${k}`)
+  }
+  const recon = new Float32Array(a)
+  quatExpPreMul(logNeg[0], logNeg[1], logNeg[2], recon, 0)
+  const dotRecon = Math.abs(recon[0] * bPos[0] + recon[1] * bPos[1] + recon[2] * bPos[2] + recon[3] * bPos[3])
+  assert.ok(dotRecon > 0.99999, `quatExpPreMul(quatLogDelta) reconstructs rotation (dot=${dotRecon.toFixed(6)})`)
+
+  // 2. Direct C0 position + C1 velocity continuity & finite-time settle of PoseInertializer.
+  const inert = createPoseInertializer(2)
+  const prevT = new Float32Array([0, 0, 0, 0, 1, 0])
+  const currT = new Float32Array([0.1, 0, 0, 0, 1.05, 0])
+  const prevR = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1])
+  const currR = new Float32Array([0, Math.sin(0.05), 0, Math.cos(0.05), 0, 0, 0, 1])
+  const oneS = new Float32Array([1, 1, 1, 1, 1, 1])
+  recordPoseVelocity(inert, prevT, prevR, oneS, currT, currR, oneS, DT)
+  requestPoseInertialize(inert, currT, currR, oneS, CLIP_BLEND_SECONDS, null, false)
+  const targetT = new Float32Array([1.0, 0, 0, 0, 2.0, 0])
+  const targetR = new Float32Array([0, -Math.sin(0.9), 0, -Math.cos(0.9), 0, 0, 0, 1]) // intentionally negative w!
+  commitPoseInertializer(inert, targetT, targetR, oneS)
+
+  const evalT = new Float32Array(targetT)
+  const evalR = new Float32Array(targetR)
+  const evalS = new Float32Array(oneS)
+  // At dt = 0: exact C0 match to departure pose `currT/currR`!
+  stepPoseInertializer(inert, 0, evalT, evalR, evalS)
+  assert.ok(Math.abs(evalT[0] - currT[0]) < 1e-5, `C0 position match at t=0 (got ${evalT[0]} vs ${currT[0]})`)
+  const dot0 = Math.abs(evalR[0] * currR[0] + evalR[1] * currR[1] + evalR[2] * currR[2] + evalR[3] * currR[3])
+  assert.ok(dot0 > 0.99999, `C0 rotation match at t=0 despite opposite hemisphere target (dot=${dot0.toFixed(6)})`)
+
+  // Sweep through full duration: unit quaternions, finite numbers, bounded frame-to-frame angular step, exact settle.
+  let lastQ = evalR.slice(0, 4)
+  let maxAngStep = 0
+  for (let i = 1; i <= 12; i++) {
+    evalT.set(targetT)
+    evalR.set(targetR)
+    evalS.set(oneS)
+    stepPoseInertializer(inert, DT, evalT, evalR, evalS)
+    for (let k = 0; k < evalT.length; k++) assert.ok(Number.isFinite(evalT[k]), 'finite inertial T')
+    for (let k = 0; k < evalR.length; k++) assert.ok(Number.isFinite(evalR[k]), 'finite inertial R')
+    const len = Math.hypot(evalR[0], evalR[1], evalR[2], evalR[3])
+    assert.ok(Math.abs(len - 1) < 1e-4, `unit quaternion length preserved (len=${len.toFixed(6)})`)
+    const d = Math.min(1, Math.abs(lastQ[0] * evalR[0] + lastQ[1] * evalR[1] + lastQ[2] * evalR[2] + lastQ[3] * evalR[3]))
+    const ang = 2 * Math.acos(d)
+    if (ang > maxAngStep) maxAngStep = ang
+    lastQ = evalR.slice(0, 4)
+  }
+  assert.equal(inert.active, false, 'inertializer deactivates cleanly after duration')
+  assert.ok(maxAngStep < 0.45, `no quaternion flip during inertialized arc (max step ${(maxAngStep * 180 / Math.PI).toFixed(1)} deg)`)
+
+  // 2b. Moving-target C1 continuity: departure velocity `v_src` into a target moving at `v_tgt` (linear + exact SO(3) angular).
+  {
+    const mInert = createPoseInertializer(1)
+    const pT = new Float32Array([0, 0, 0])
+    const cT = new Float32Array([0.05, 0, 0]) // srcVelT = +3.0 cells/s along X
+    const pR = new Float32Array([0, 0, 0, 1])
+    const cR = new Float32Array([0, Math.sin(0.005), 0, Math.cos(0.005)]) // srcVelR = +0.6 rad/s about Y (inside anti-spin clamp)
+    const sOne = new Float32Array([1, 1, 1])
+    recordPoseVelocity(mInert, pT, pR, sOne, cT, cR, sOne, DT)
+    requestPoseInertialize(mInert, cT, cR, sOne, 0.2, null, false)
+
+    // Target starts at x=1.0 moving at -1.0 cells/s and rotated around X by +0.8 rad spinning around Z at +0.7 rad/s.
+    const tgtT0 = new Float32Array([1.0, 0, 0])
+    const tgtVelT = new Float32Array([-1.0, 0, 0])
+    const tgtR0 = new Float32Array([Math.sin(0.4), 0, 0, Math.cos(0.4)])
+    const tgtVelR = new Float32Array([0, 0, 0.7])
+    const zeroS = new Float32Array([0, 0, 0])
+    commitPoseInertializer(mInert, tgtT0, tgtR0, sOne, tgtVelT, tgtVelR, zeroS)
+
+    // After tiny step eps: displayed(eps) must match exact departure velocity on both translation and all 3 SO(3) axes!
+    const eps = 1e-4
+    const tEps = new Float32Array([tgtT0[0] + tgtVelT[0] * eps, 0, 0])
+    const rEps = new Float32Array(tgtR0)
+    quatExpPreMul(tgtVelR[0] * eps, tgtVelR[1] * eps, tgtVelR[2] * eps, rEps, 0)
+    const sEps = new Float32Array(sOne)
+    stepPoseInertializer(mInert, eps, tEps, rEps, sEps)
+    const measuredVelX = (tEps[0] - cT[0]) / eps
+    assert.ok(Math.abs(measuredVelX - 3.0) < 0.05, `moving-target linear C1 velocity matches srcVel (${measuredVelX.toFixed(3)} vs 3.000)`)
+    const angDelta = new Float32Array(3)
+    quatLogDelta(rEps, cR, 0, angDelta, 0)
+    const wx = angDelta[0] / eps, wy = angDelta[1] / eps, wz = angDelta[2] / eps
+    assert.ok(
+      Math.hypot(wx - 0, wy - 0.6, wz - 0) < 0.03,
+      `moving-target SO(3) C1 angular velocity matches srcVel ([${wx.toFixed(3)}, ${wy.toFixed(3)}, ${wz.toFixed(3)}] vs [0, 0.600, 0])`,
+    )
+  }
+
+  // 3. Full-character rapid stress torture: interrupt locomotion -> aim -> vault -> carEntry -> stop -> backwards -> jump every 4 frames!
+  const inst = createAnimInstance(player)
+  const states = [
+    { pace: 48, make: () => ({ walking: 1, running: 1, pace: 48, weaponAnim: { tool: 'ak47', ads: false, fireAge: Infinity } }) },
+    { pace: 14, make: () => ({ walking: 1, pace: 14, weaponAnim: { tool: 'ak47', ads: true, fireAge: Infinity } }) },
+    { pace: 10, make: (f) => ({ vaulting: { t: f * DT, duration: 1.1 } }) },
+    { pace: 0, make: (f) => ({ carEntry: { phase: 'open', t: f * DT, duration: 1.37 } }) },
+    { pace: 0, make: () => ({ walking: 0, pace: 0 }) },
+    { pace: -16, frames: 4, make: () => ({ walking: 1, pace: 16, weaponAnim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }) },
+    // Stay aloft past ALOFT_GRACE_SECONDS (0.14 s = 9 frames at 60 Hz) so the graph actually enters `airborne` before interruption.
+    { pace: 14, frames: 11, expectAirborne: true, make: () => ({ aloft: true }) },
+  ]
+  let t = 0
+  let zPos = 0
+  let prevJoints = null
+  let worstJointStep = 0
+  let sawAirborne = false
+  for (let round = 0; round < 2; round++) {
+    for (const s of states) {
+      const nFrames = s.frames ?? 4
+      for (let f = 0; f < nFrames; f++) {
+        zPos -= s.pace * DT
+        const res = stepCharacterAnim(inst, { at: [0, 0, zPos], yaw: 0, seed: 1, ...s.make(f) }, [0, 0, 0], t)
+        if (s.expectAirborne && res.activeState === 'airborne') sawAirborne = true
+        t += DT
+        for (let i = 0; i < inst.localR.length; i += 4) {
+          const l = Math.hypot(inst.localR[i], inst.localR[i + 1], inst.localR[i + 2], inst.localR[i + 3])
+          assert.ok(Number.isFinite(l) && Math.abs(l - 1) < 1e-3, `every bone quaternion finite & unit (len=${l})`)
+        }
+        for (const v of inst.currJoints) assert.ok(Number.isFinite(v), 'finite currJoints under rapid interruptions')
+        const pts = Array.from(player.jointNodes, (n) => worldPos(inst, n))
+        if (prevJoints) {
+          for (let j = 0; j < pts.length; j++) {
+            const d = Math.hypot(pts[j][0] - prevJoints[j][0], pts[j][1] - prevJoints[j][1], pts[j][2] - prevJoints[j][2])
+            assert.ok(Number.isFinite(d), 'joint step delta is finite')
+            if (d > worstJointStep) worstJointStep = d
+          }
+        }
+        prevJoints = pts
+      }
+    }
+  }
+  assert.ok(sawAirborne, 'interruption stress test reached airborne state past aloft grace period')
+  assert.ok(worstJointStep > 0.01 && worstJointStep < 2.7, `interrupted transitions stay continuous (worst step ${worstJointStep.toFixed(2)} cells < 2.7)`)
+
+  // Verify authored negative scale (e.g. mirrored GLB X-scale = -1) is preserved through inertialization.
+  {
+    const inertS = createPoseInertializer(1)
+    const srcT = new Float32Array([0, 0, 0]), srcR = new Float32Array([0, 0, 0, 1]), srcS = new Float32Array([-1, 1, 1])
+    const tgtT = new Float32Array([1, 0, 0]), tgtR = new Float32Array([0, 0, 0, 1]), tgtS = new Float32Array([-1, 1, 1])
+    requestPoseInertialize(inertS, srcT, srcR, srcS, 0.16, null, false)
+    commitPoseInertializer(inertS, tgtT, tgtR, tgtS)
+    stepPoseInertializer(inertS, 0.04, tgtT, tgtR, tgtS)
+    assert.ok(Math.abs(tgtS[0] - (-1)) < 1e-5, `negative authored scale (-1) preserved during inertialization (got ${tgtS[0]})`)
+  }
+  // Also interrupt with live rifle gunfire recoil and verify finite, unit quaternions and bounded recoil velocity.
+  let worstRecoilStep = 0
+  for (let f = 0; f < 6; f++) {
+    zPos -= 14 * DT
+    stepCharacterAnim(inst, { at: [0, 0, zPos], yaw: 0, seed: 1, walking: 1, pace: 14, weaponAnim: { tool: 'ak47', ads: true, fireAge: f * DT, fireSeq: 1 } }, [0, 0, 0], t)
+    t += DT
+    for (const v of inst.currJoints) assert.ok(Number.isFinite(v), 'finite currJoints during rifle recoil interruption')
+    const pts = Array.from(player.jointNodes, (n) => worldPos(inst, n))
+    for (let j = 0; j < pts.length; j++) {
+      const d = Math.hypot(pts[j][0] - prevJoints[j][0], pts[j][1] - prevJoints[j][1], pts[j][2] - prevJoints[j][2])
+      if (d > worstRecoilStep) worstRecoilStep = d
+    }
+    prevJoints = pts
+  }
+  assert.ok(worstRecoilStep < 3.0, `gunfire recoil interruption stays bounded (worst step ${worstRecoilStep.toFixed(2)} cells < 3.0)`)
+  ok(`inertializer guarantees C0/C1 continuity, hemisphere safety, unit quaternions, and zero NaNs under rapid interruptions (worst step ${worstJointStep.toFixed(2)} cells)`)
+}
+
+// ── (d) Knockdown sub-graph never scrubs `getUpProne` backwards during a fall ──
+{
+  const loco = { gait: 0, aloftFor: 0, backwards: false, prevDown: 0, downPhase: 'none' }
+  const gp = player.clipAliases.getUpProne
+  assert.notEqual(gp, undefined, 'style-c has getUpProne')
+
+  // Falling phase: `down` rises 0 -> 0.8 (must NOT play `getUpProne` backwards!)
+  for (const down of [0.15, 0.35, 0.55, 0.75]) {
+    const plan = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down }, null, loco)
+    assert.equal(plan.state, 'knockdownFall', `down=${down} rising enters knockdownFall`)
+    assert.notEqual(plan.base.clip, gp, `falling (down=${down}) must NOT scrub getUpProne backwards`)
+    assert.ok(plan.base.rate > 0, `falling clip plays forward (rate=${plan.base.rate})`)
+  }
+
+  // Fully prone hold (`down >= 0.85`): holds frame 0 of `getUpProne`
+  const prone = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.95 }, null, loco)
+  assert.equal(prone.state, 'knockdownProne')
+  assert.equal(prone.base.clip, gp)
+  assert.equal(prone.base.drivenTime, 0)
+
+  // Rising phase: `down` falls 0.8 -> 0.1 -> `getUpProne` scrubs strictly FORWARD (`drivenTime` monotonically increasing)
+  let prevDriven = -1
+  for (const down of [0.75, 0.55, 0.35, 0.15]) {
+    const rise = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down }, null, loco)
+    assert.equal(rise.state, 'knockdownRise', `down=${down} falling enters knockdownRise`)
+    assert.equal(rise.base.clip, gp)
+    assert.ok((rise.base.drivenTime ?? -1) > prevDriven, `getUpProne scrubs strictly forward on recovery (${rise.base.drivenTime} > ${prevDriven})`)
+    prevDriven = rise.base.drivenTime
+  }
+
+  // Second knockdown mid-recovery (`down` jumps UP from 0.15 -> 0.55 while rising): MUST re-enter `knockdownFall`, never reversing `getUpProne`!
+  const reFall = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.55 }, null, loco)
+  assert.equal(reFall.state, 'knockdownFall', 'second knockdown mid-recovery re-enters knockdownFall')
+  assert.notEqual(reFall.base.clip, gp, 'second knockdown mid-recovery must NOT scrub getUpProne backwards')
+  assert.ok(reFall.base.rate > 0, 'second knockdown plays fall/hit clip forward')
+
+  // Recovered while an override is active: knockdown history must still clear so a later fall enters `knockdownFall`.
+  chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.95 }, null, loco)
+  chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, { clip: 'idle' }, loco)
+  const freshFall = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.2 }, null, loco)
+  assert.equal(freshFall.state, 'knockdownFall', 'recovery during clip override clears knockdown history')
+  assert.notEqual(freshFall.base.clip, gp, 'fresh fall after override recovery must NOT play getUpProne')
+
+  // Verify full animator (`stepCharacterAnim`) ALSO clears knockdown history when recovery happens under a clip override.
+  {
+    const animInst = createAnimInstance(player)
+    stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.95 }, [0, 0, 0], 0)
+    stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, [0, 0, 0], DT, { clip: 'idle' })
+    const res = stepCharacterAnim(animInst, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0.2 }, [0, 0, 0], 2 * DT)
+    assert.equal(res.activeState, 'knockdownFall', 'stepCharacterAnim recovery under override clears knockdown history')
+    assert.notEqual(res.activeClipIndex, gp, 'stepCharacterAnim fresh fall after override recovery does not play getUpProne')
+  }
+
+  // Recovered: returns to locomotion
+  const stand = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 1, down: 0 }, null, loco)
+  assert.equal(stand.state, 'locomotion')
+  ok('knockdown sub-graph plays fall/hit forward while falling (including mid-recovery re-knockdown & override recovery), holds prone frame 0, and scrubs getUpProne strictly forward on recovery')
+}
+
+// ── (e) Graceful crowd distance scaling (no 1-frame pop-out when NPC_DRAW_BUDGET tightens) ──
+{
+  const wanted = new Float32Array(256)
+  // 92 NPCs spread from 100 to 1010 cells (exceeds NPC_DRAW_BUDGET=86, inside MAX_NPC_SLOTS=94)
+  for (let i = 0; i < 92; i++) wanted[i] = 100 + i * 10
+  let radius = MAX_SKINNED_NPC_DIST
+  const radiusHistory = [radius]
+  const outerDist = wanted[90] // 1000 cells: would have popped out in 1 frame under old instant-shrink!
+  const fadeSamples = []
+  for (let f = 0; f < 90; f++) {
+    radius = stepCrowdDrawRadius(radius, wanted, 92, 0.5774, DT)
+    radiusHistory.push(radius)
+    if (outerDist < radius) {
+      fadeSamples.push(Math.max(0, Math.min(1, (radius - outerDist) / (0.15 * radius))))
+    }
+  }
+  // Must NOT collapse in a single frame: frame-1 shrink must be bounded.
+  const firstStep = radiusHistory[0] - radiusHistory[1]
+  assert.ok(firstStep > 0 && firstStep < 60, `drawRadius shrinks smoothly on frame 1 (${firstStep.toFixed(1)} cells, not an instant collapse)`)
+  // The outer NPC at 1000 cells must glide through intermediate fade values (0 < fade < 1) before being culled.
+  const midFades = fadeSamples.filter((f) => f > 0.05 && f < 0.95)
+  assert.ok(midFades.length >= 3, `outer NPC dithers across >= 3 frames before culling (got ${midFades.length} intermediate fade frames)`)
+  // Converges smoothly within the 1.5% hysteresis deadband of the 86th+1 budget distance (~960 cells).
+  assert.ok(
+    Math.abs(radius - wanted[NPC_DRAW_BUDGET]) <= wanted[NPC_DRAW_BUDGET] * 0.02,
+    `converges within hysteresis deadband of soft budget distance (got ${radius.toFixed(1)} vs ${wanted[NPC_DRAW_BUDGET]})`,
+  )
+
+  // Sudden large burst (180 NPCs): hardCap at MAX_NPC_SLOTS prevents slot overflow immediately, then eases to NPC_DRAW_BUDGET.
+  for (let i = 0; i < 180; i++) wanted[i] = 80 + i * 5
+  const afterBurst1 = stepCrowdDrawRadius(MAX_SKINNED_NPC_DIST, wanted, 180, 0.5774, DT)
+  assert.ok(afterBurst1 <= wanted[MAX_NPC_SLOTS] + 1e-4, `burst caps at MAX_NPC_SLOTS (${afterBurst1} <= ${wanted[MAX_NPC_SLOTS]})`)
+  assert.ok(afterBurst1 > wanted[NPC_DRAW_BUDGET], `burst retains spare headroom above NPC_DRAW_BUDGET for smooth fade-out (${afterBurst1} > ${wanted[NPC_DRAW_BUDGET]})`)
+
+  // Distance tie straddling MAX_NPC_SLOTS: hard cutoff must exclude the tied distance (500) so nearer NPCs keep slots.
+  const tiedWanted = new Float32Array(256)
+  for (let i = 0; i < 85; i++) tiedWanted[i] = 300 + i
+  for (let i = 0; i < 9; i++) tiedWanted[85 + i] = 500
+  tiedWanted[94] = 150
+  const tiedR = stepCrowdDrawRadius(1200, tiedWanted, 95, 0.55, DT)
+  assert.ok(tiedR <= 500, `hard cutoff excludes tied distance straddling MAX_NPC_SLOTS (r=${tiedR.toFixed(1)} <= 500)`)
+
+  // Narrowing projection cutoff (e.g. slight FOV widen inside 1.5% deadband) must take effect immediately.
+  const fovR0 = stepCrowdDrawRadius(1200, wanted, 0, Math.tan((45 * Math.PI) / 180), DT)
+  const fovR1 = stepCrowdDrawRadius(fovR0, wanted, 0, Math.tan((45.25 * Math.PI) / 180), DT)
+  assert.ok(fovR1 < fovR0, `tighter projection cutoff bypasses crowd deadband (${fovR1.toFixed(2)} < ${fovR0.toFixed(2)})`)
+  ok(`graceful crowd radius scaling shrinks smoothly (${firstStep.toFixed(1)} cells/frame, ${midFades.length} fade frames) and enforces MAX_NPC_SLOTS on bursts`)
+}
+
+// ── (f) Real skeletal mesh LOD builder, LOD tier hysteresis, and 60 Hz root-only stepping ──
+{
+  // Hysteresis check: player always LOD 0; NPCs never flicker at boundary.
+  assert.equal(selectCharacterLod(900, 0, true), 0, 'player stays LOD 0 at any distance')
+  assert.equal(selectCharacterLod(CHAR_LOD1_DIST, 0, false), 0, 'LOD 0 holds across nominal LOD1 threshold inside hysteresis')
+  assert.equal(selectCharacterLod(CHAR_LOD1_DIST + CHAR_LOD_HYST + 1, 0, false), 1, 'steps up to LOD 1 past hysteresis')
+  assert.equal(selectCharacterLod(CHAR_LOD1_DIST, 1, false), 1, 'LOD 1 holds back across nominal LOD1 threshold')
+  assert.equal(selectCharacterLod(CHAR_LOD1_DIST - CHAR_LOD_HYST - 1, 1, false), 0, 'returns to LOD 0 below hysteresis')
+  assert.equal(selectCharacterLod(CHAR_LOD2_DIST + CHAR_LOD_HYST + 1, 1, false), 2, 'steps up to LOD 2 past hysteresis')
+  assert.equal(selectCharacterLod(CHAR_LOD2_DIST, 2, false), 2, 'LOD 2 holds across nominal LOD2 threshold')
+  assert.equal(selectCharacterLod(CHAR_LOD2_DIST - CHAR_LOD_HYST - 1, 2, false), 1, 'returns to LOD 1 below hysteresis')
+
+  // Build skeletal LOD 2 indices across all 22 shipped packs and verify geometry integrity, reduction, and speed.
+  let totalFull = 0
+  let totalLod = 0
+  let worstMs = 0
+  for (const asset of raw) {
+    const t0 = performance.now()
+    const lod = buildSkeletalLodIndices(asset)
+    const ms = performance.now() - t0
+    if (ms > worstMs) worstMs = ms
+    assert.ok(lod !== null, `${asset.name}: built skeletal LOD (${asset.triangleCount} tris)`)
+    assert.equal(lod.indices.length % 3, 0, `${asset.name}: LOD index count divisible by 3`)
+    assert.equal(lod.triangleCount, lod.indices.length / 3)
+    assert.ok(
+      lod.triangleCount < asset.triangleCount * 0.88 && lod.triangleCount >= asset.triangleCount * 0.2,
+      `${asset.name}: LOD reduced ${asset.triangleCount} -> ${lod.triangleCount} tris`,
+    )
+    let minY = Infinity, maxY = -Infinity
+    for (let i = 0; i < lod.indices.length; i += 3) {
+      const a = lod.indices[i], b = lod.indices[i + 1], c = lod.indices[i + 2]
+      assert.ok(a < asset.vertexCount && b < asset.vertexCount && c < asset.vertexCount, `${asset.name}: valid vertex index`)
+      assert.ok(a !== b && b !== c && a !== c, `${asset.name}: non-degenerate LOD triangle`)
+      for (const v of [a, b, c]) {
+        const y = asset.staticVertices[v * CHR_STATIC_FLOATS + 1]
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    assert.ok(maxY > minY, `${asset.name}: LOD preserves silhouette height`)
+    let primSum = 0
+    for (const pr of lod.primitives) primSum += pr.indexCount
+    assert.equal(primSum, lod.indices.length, `${asset.name}: LOD primitives cover all indices`)
+    totalFull += asset.triangleCount
+    totalLod += lod.triangleCount
+  }
+  const reductionPct = ((1 - totalLod / totalFull) * 100).toFixed(1)
+
+  // Verify stepCharacterRootOnly updates root model & TAA prevModel smoothly, rebuilds p.handR, shares ADS facing,
+  // integrates slope grade, advances BOTH base & upper clip clocks, and does NOT inflate recorded pose velocity.
+  const inst = createAnimInstance(player, crowdVariety(42, player.name))
+  const handR = new Float32Array(12)
+  const armedWalk = (z, y = 0, yaw = 0) => ({
+    at: [0, y, z],
+    yaw,
+    seed: 42,
+    walking: 1,
+    pace: 14.5,
+    handR,
+    weaponAnim: { tool: 'ak47', ads: true, fireAge: Infinity },
+  })
+  stepCharacterAnim(inst, armedWalk(0, 0, 0), [0, 0, 0], 0, null, 2)
+  const hand0 = [handR[9], handR[10], handR[11]]
+  const time0 = inst.activeTime
+  const upperTime0 = inst.upperTime
+  for (let f = 1; f <= 3; f++) {
+    stepCharacterRootOnly(inst, armedWalk(-f * 0.5, f * 0.2, 0.4), [0, 0, 0], f * DT)
+  }
+  assert.equal(inst.prevModel[14], -1.0, 'root-only step preserves prevModel Z for TAA')
+  assert.equal(inst.model[14], -1.5, 'root-only step updates model Z at 60 Hz')
+  assert.ok(Math.abs(inst.facing - 0.4) < 1e-6, 'root-only step shares ADS snap facing rule')
+  assert.ok(inst.grade > 0.01, `root-only step integrates uphill grade across skipped frames (grade=${inst.grade})`)
+  const handMove = Math.hypot(handR[9] - hand0[0], handR[10] - hand0[1], handR[11] - hand0[2])
+  assert.ok(handMove > 1.2, `root-only step rebuilds p.handR world origin with root motion (${handMove.toFixed(2)} cells)`)
+  assert.notEqual(inst.activeTime, time0, 'root-only step advances activeTime smoothly')
+  assert.notEqual(inst.upperTime, upperTime0, 'root-only step advances upperTime smoothly')
+  // Verify standing-loop wrap on a root-only frame increments cycles and updates cadence.
+  {
+    const standInst = createAnimInstance(player, crowdVariety(77, player.name))
+    stepCharacterAnim(standInst, { at: [0, 0, 0], yaw: 0, seed: 77 }, [0, 0, 0], 0, null, 1)
+    const idleClip = player.clips[standInst.activeClip]
+    standInst.activeTime = idleClip.duration - 0.005
+    const cyclesBefore = standInst.cycles
+    stepCharacterRootOnly(standInst, { at: [0, 0, 0], yaw: 0, seed: 77 }, [0, 0, 0], DT)
+    assert.equal(standInst.cycles, cyclesBefore + 1, 'root-only wrap increments standing loop cycles')
+  }
+  // Verify hasGroundChangedForLod detects a dynamic ground step beneath a standing tier-1 character,
+  // and hasPendingTeleport flags >30-cell teleports before a hold frame can swallow them.
+  {
+    const gInst = createAnimInstance(player, crowdVariety(78, player.name))
+    stepCharacterAnim(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 0, footGroundR: 0 }, [0, 0, 0], 0, null, 1)
+    assert.equal(hasGroundChangedForLod(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 0, footGroundR: 0 }), false)
+    assert.equal(hasGroundChangedForLod(gInst, { at: [0, 0, 0], yaw: 0, seed: 78, footGroundL: 1.0, footGroundR: 0 }), true)
+    assert.equal(hasPendingTeleport(gInst, { at: [0, 0, 1], yaw: 0, seed: 78 }), false)
+    assert.equal(hasPendingTeleport(gInst, { at: [0, 0, 40], yaw: 0, seed: 78 }), true)
+  }
+  // Next full eval after 3 hold frames (total elapsed = 4 * DT): compare recorded velocity magnitude against a 60 Hz baseline.
+  stepCharacterAnim(inst, armedWalk(-2.0, 0.8, 0.4), [0, 0, 0], 4 * DT, null, 2)
+  const refInst = createAnimInstance(player, crowdVariety(42, player.name))
+  for (let f = 0; f <= 4; f++) stepCharacterAnim(refInst, armedWalk(-f * 0.5, f * 0.2, f === 0 ? 0 : 0.4), [0, 0, 0], f * DT, null, 2)
+  let maxLodVel = 0, maxRefVel = 0
+  for (let i = 0; i < inst.inertializer.lastVelR.length; i++) {
+    maxLodVel = Math.max(maxLodVel, Math.abs(inst.inertializer.lastVelR[i]))
+    maxRefVel = Math.max(maxRefVel, Math.abs(refInst.inertializer.lastVelR[i]))
+  }
+  assert.ok(maxLodVel <= Math.max(maxRefVel * 1.6, 0.5), `LOD hold frames do not inflate pose velocity (${maxLodVel.toFixed(2)} vs 60Hz ref ${maxRefVel.toFixed(2)})`)
+
+  // Verify UV seam (u=0 vs u=1 vs u=1.999 vs u=2), material boundary (mat 0 vs mat 128), and overlapping-primitive range safety in buildSkeletalLodIndices.
+  {
+    const W = 24, H = 24
+    const nVerts = 5 + W * H
+    const uvVerts = new Float32Array(nVerts * CHR_STATIC_FLOATS)
+    const uvJoints = new Uint16Array(nVerts * 4)
+    const uvWeights = new Uint16Array(nVerts * 4)
+    for (let v = 0; v < nVerts; v++) uvWeights[v * 4] = 65535
+    // Coincident vertices at (0,0,0): v0 (u=0, mat 0), v1 (u=1, mat 0), v2 (u=2, mat 0), v3 (u=0, mat 128), v4 (u=1.999, mat 0).
+    const setVert = (v, u) => {
+      const o = v * CHR_STATIC_FLOATS
+      uvVerts[o] = 0; uvVerts[o + 1] = 0; uvVerts[o + 2] = 0
+      uvVerts[o + 10] = u; uvVerts[o + 11] = 0.5
+    }
+    setVert(0, 0.0)
+    setVert(1, 1.0)
+    setVert(2, 2.0)
+    setVert(3, 0.0)
+    setVert(4, 1.999)
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const v = 5 + y * W + x
+        const o = v * CHR_STATIC_FLOATS
+        uvVerts[o] = (x / (W - 1)) * 6
+        uvVerts[o + 1] = (y / (H - 1)) * 17.6
+        uvVerts[o + 2] = 0
+        uvVerts[o + 10] = 0.1 + 0.8 * (x / (W - 1))
+        uvVerts[o + 11] = 0.1 + 0.8 * (y / (H - 1))
+      }
+    }
+    const idxMat0 = [0, 1, 2, 2, 4, 5 + W + 1]
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W - 1; x++) {
+        const a = 5 + y * W + x
+        const b = a + 1
+        const c = a + W
+        const d = c + 1
+        idxMat0.push(a, b, c, b, d, c)
+      }
+    }
+    const idxMat128 = [3, 5 + W + 2, 5 + W + 3]
+    const fullIdx = Uint32Array.from([...idxMat0, ...idxMat128])
+    const seamAsset = {
+      ...raw[0],
+      vertexCount: nVerts,
+      triangleCount: fullIdx.length / 3,
+      staticVertices: uvVerts,
+      skinJoints: uvJoints,
+      skinWeights: uvWeights,
+      indices: fullIdx,
+      primitives: [
+        { firstIndex: 0, indexCount: idxMat0.length, materialIndex: 0 },
+        { firstIndex: idxMat0.length, indexCount: idxMat128.length, materialIndex: 128 },
+      ],
+    }
+    const seamLod = buildSkeletalLodIndices(seamAsset)
+    assert.ok(seamLod !== null, 'built LOD on synthetic seam/material mesh')
+    assert.equal(seamLod.indices[0], 0, 'u=0 seam vertex preserved')
+    assert.equal(seamLod.indices[1], 1, 'u=1 seam vertex not welded onto u=0')
+    assert.equal(seamLod.indices[2], 2, 'u=2 tile seam vertex not welded onto u=0')
+    assert.equal(seamLod.indices[3], 2, 'u=2 preserved in tile-boundary triangle')
+    assert.equal(seamLod.indices[4], 4, 'u=1.999 not welded onto u=2.0 across tile boundary')
+    const prim128 = seamLod.primitives.find((p) => p.materialIndex === 128)
+    assert.ok(prim128, 'material 128 primitive preserved')
+    assert.equal(seamLod.indices[prim128.firstIndex], 3, 'material 128 vertex not welded onto material 0')
+    // Overlapping primitive ranges must never exceed the emitted index buffer length.
+    const overlapAsset = {
+      ...seamAsset,
+      primitives: [
+        { firstIndex: 0, indexCount: idxMat0.length, materialIndex: 0 },
+        { firstIndex: 0, indexCount: idxMat0.length, materialIndex: 1 },
+      ],
+    }
+    const overlapLod = buildSkeletalLodIndices(overlapAsset)
+    if (overlapLod) {
+      for (const p of overlapLod.primitives) {
+        assert.ok(p.firstIndex + p.indexCount <= overlapLod.indices.length, 'overlapping primitive ranges stay within LOD buffer')
+      }
+    }
+  }
+  ok(`skeletal mesh LODs built for all ${raw.length} packs (${reductionPct}% triangle reduction, worst ${worstMs.toFixed(1)} ms), UV/material seams, LOD hysteresis & 60 Hz root-only stepping verified`)
+}
+
+console.log(`character-graph: ${passed} checks passed`)

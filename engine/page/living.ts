@@ -12,4 +12,4 @@ export {
 export { clearEye, fitCabin, landed, rollingOn, AMBIENT_PROTECT_CELLS, pickAmbientVictim, type Air } from "./living/cabin.ts"
 export { driveReadout } from "./living/readout.ts"
 export { FINE_CAR_SPEC, adoptFineCarLook, setFineCarLoader, car, fineCar } from "./living/car-preset.ts"
-export { living } from "./living/controller.ts"
+export type { LivingOptions } from "./living/options.ts"

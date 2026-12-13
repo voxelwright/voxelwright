@@ -1,7 +1,7 @@
 // Built-in T3 Studio extension for frictionless Animated Character management (Just Add Z -> Voxelwright).
 // Provides a Studio rail panel (1-click Import from Just Add Z, Equip on Player, Apply to NPCs, Clip Preview)
 // and a dynamic `game_ext_character` MCP tool so agents can inspect, import, equip, and preview clips directly.
-import type { AvatarController } from '../avatar-ctrl.ts'
+import type { AvatarController } from '../avatar-api.ts'
 import type { StudioCtx, StudioExtension } from './types.ts'
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {

@@ -53,6 +53,7 @@ import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../pag
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
+import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createFreshSfOutput } from './build-output.mjs'
@@ -256,7 +257,7 @@ if (browserCore) {
 }
 
 const sheet = assembleGameCss(join(root, 'kit'))
-let mainScriptHref = '../page/main.js'
+let mainScriptHref = '../games/voxels-world/src/client.js'
 let coreAssetHref = '../page/core.wasm'
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */
 let landingScript = null
@@ -281,11 +282,16 @@ if (esbuild) {
 } else {
   const modules = new Set(), todo = []
   const reachOf = (from, text) => { for (const [, , , path, ext] of text.matchAll(NAMED)) { const to = relative(root, resolve(root, dirname(from), `${path}.${ext}`)); if (!modules.has(to)) { modules.add(to); todo.push(to) } } }
-  modules.add('page/main.ts'); todo.push('page/main.ts')
+  const entry = '../games/voxels-world/src/client.ts'
+  modules.add(entry); todo.push(entry)
   while (todo.length) {
     const path = todo.pop(), source = readFileSync(join(root, path), 'utf8'), text = path.endsWith('.ts') ? stripTypeScriptTypes(source) : source
     reachOf(path, text)
-    put(path.replace(/\.(ts|mjs)$/, '.js'), js(text))
+    // Never write an engine-relative ../kits or ../games source outside the output tree.
+    const repoModule = path.startsWith('..' + sep)
+    const target = repoModule ? relative(dirname(root), join(root, path)) : path
+    if (repoModule && !/^(kits|games)[/\\]/.test(target)) fail('Unexpected module outside engine: ' + path)
+    put(target.replace(/\.(ts|mjs)$/, '.js'), js(repoModule ? pageImports(text) : text))
   }
   // The maker in the page (page/maker.ts) must reach nothing of Node: a module that imports it would not load there.
   for (const path of modules) if (path.endsWith('.mjs') && /\bfrom\s*['"]node:|\bimport\s*['"]node:/.test(readFileSync(join(root, path), 'utf8'))) fail(`${path} imports Node at its top, and the page reaches it`)
@@ -333,7 +339,7 @@ if (esbuild) {
 }
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
-if (!page.includes('src="/page/main.ts"')) fail('page/index.html no longer loads /page/main.ts: change the build')
+if (!page.includes('src="/games/voxels-world/src/client.ts"')) fail('page/index.html no longer loads /games/voxels-world/src/client.ts: change the build')
 
 copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))
 // Copy shipped animated characters (`sf/characters/`) when present so static builds serve them at `/characters/`.
@@ -668,7 +674,7 @@ if (existsSync(placeManifestPath)) {
   placeManifestTag = `<script type="application/json" id="place-manifest">${serializedPlace.replace(/</g, '\\u003c')}</script>\n`
 }
 if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/page/main.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/src/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []

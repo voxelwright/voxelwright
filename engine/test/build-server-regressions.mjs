@@ -71,7 +71,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
         if (opts.entryPoints.landing) {
           writeChunk('l-leaf-AAAAAAAA.js', 'export const w="__VW_ASSET_worker__";')
           writeChunk('l-mid-BBBBBBBB.js', 'import{w}from"./l-leaf-AAAAAAAA.js";export const m=w;')
-          writeChunk('landing-CCCCCCCC.js', 'import{m}from"./l-mid-BBBBBBBB.js";console.log(m);', 'page/landing.ts', [
+          writeChunk('landing-CCCCCCCC.js', 'import{m}from"./l-mid-BBBBBBBB.js";console.log(m);', opts.entryPoints.landing, [
             { kind: 'import-statement', path: join(opts.outdir, 'l-mid-BBBBBBBB.js') },
           ])
           return { metafile: { outputs } }
@@ -81,7 +81,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
         writeChunk('c-mid-33333333.js', 'import{w}from"./c-leaf-22222222.js";export const m=w;')
         writeChunk('c-cyca-44444444.js', 'import{b}from"./c-cycb-55555555.js";export const a=()=>b;')
         writeChunk('c-cycb-55555555.js', 'import{a}from"./c-cyca-44444444.js";import{w}from"./c-leaf-22222222.js";export const b=()=>a+w;')
-        writeChunk('main-66666666.js', 'import{m}from"./c-mid-33333333.js";import{a}from"./c-cyca-44444444.js";console.log(m,a);', 'page/main.ts', [
+        writeChunk('main-66666666.js', 'import{m}from"./c-mid-33333333.js";import{a}from"./c-cyca-44444444.js";console.log(m,a);', opts.entryPoints.main, [
           { kind: 'import-statement', path: join(opts.outdir, 'c-mid-33333333.js') },
           { kind: 'import-statement', path: join(opts.outdir, 'c-cyca-44444444.js') },
         ])
@@ -125,6 +125,34 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
   }
 })
 
+test('SF loads all four kits after the initial client imports', async t => {
+  const out = mkdtempSync(join(tmpdir(), 'vw-sf-kits-'))
+  t.after(() => rmSync(out, { recursive: true, force: true }))
+  const esbuild = require('esbuild')
+  let graph
+  const result = await bundlePage({
+    root: engineRoot, out, landing: true, fail: assert.fail,
+    esbuild: { ...esbuild, async build(options) {
+      const build = await esbuild.build(options)
+      if (options.entryPoints.main) graph = build.metafile
+      return build
+    } },
+  })
+  assert.ok(existsSync(join(out, 'assets', result.landingScript)))
+  const outputs = graph.outputs
+  const main = Object.keys(outputs).find(file => outputs[file].entryPoint === '../games/voxels-world/src/client.ts')
+  assert.ok(main)
+  const initial = new Set([main])
+  for (const file of initial) {
+    const chunk = outputs[file]
+    for (const dep of chunk.imports) if (dep.kind === 'import-statement') initial.add(dep.path)
+    for (const input of Object.keys(chunk.inputs)) assert.ok(!input.startsWith('../kits/'), input)
+  }
+  for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
+    assert.ok(Object.keys(graph.inputs).some(path => path.startsWith(`../kits/${kit}/`)), kit)
+  }
+})
+
 // 2. engine/serve.mjs: serve /kit/*.css and /kit/*.woff2 with 200 and remove hardcoded personal VPS hostname from CSP
 test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname from CSP', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-serve-mime-'))
@@ -139,6 +167,18 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
     assert.equal(font.headers.get('content-type'), 'font/woff2')
 
     const home = await fetch(`${server.url}/`)
+    const entry = (await home.text()).match(/<script type="module" src="([^"]+)"/)?.[1]
+    assert.equal(entry, '/games/voxels-world/src/client.ts')
+    const client = await fetch(new URL(entry, server.url))
+    assert.equal(client.status, 200)
+    const main = (await client.text()).match(/from '([^']+main.ts)'/)?.[1]
+    assert.equal(new URL(main, client.url).pathname, '/page/main.ts')
+    for (const path of ['games/voxels-world/src/gameplay.ts', 'kits/characters/avatar-ctrl.ts',
+      'kits/combat/combat-tools.ts', 'kits/vehicles/living/controller.ts', 'kits/open-world/street/models-render.ts']) {
+      const response = await fetch(new URL(path, server.url))
+      assert.equal(response.status, 200, path)
+      assert.doesNotMatch(await response.text(), /\.\.\/engine\/page\//, path)
+    }
     const csp = home.headers.get('content-security-policy') ?? ''
     assert.ok(csp.includes("connect-src 'self'"), 'expected connect-src in CSP')
     assert.ok(!csp.includes('vps-4ac3c2b9.vps.ovh.us'), `CSP still contains hardcoded personal VPS hostname: ${csp}`)

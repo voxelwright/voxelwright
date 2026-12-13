@@ -40,7 +40,7 @@
 // Strictly erasable TypeScript: Node tests it with stand-ins for the DOM, the GPU and the street (test/racing-feature.mjs).
 import type { EngineFrame, Feature } from '../feature-registry.ts'
 import type { LocalLightSink } from '../lights.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { Mixer } from '../sound/mixer.ts'
 import { ROAR, createAbilities, type Abilities } from '../racing/abilities.ts'
 import { beaconLooks, bindFlares, createFlares, type CheckpointBeacons, type GroundAt } from '../racing/checkpoints.ts'
@@ -51,7 +51,7 @@ import { PURSUIT_BUSTED, PURSUIT_CHASE, PURSUIT_COOLDOWN, PURSUIT_EVADE, Pursuit
 import { createRace, gridSlots, restartKey, type Race, type RacePhase, type RaceStorage } from '../racing/race-core.ts'
 import { J_ALLEY, J_ONEWAY, J_PASSAGE, J_PLAZA, J_SHORTCUT, J_TUNNEL, type JunctionRouter } from '../junction-graph.ts'
 import { LANE_WIDTH_CELLS } from '../traffic-ai.ts'
-import type { GridSlot } from '../street.ts'
+import type { GridSlot } from '../street-api.ts'
 import { routeGuide, type RouteGuide } from '../racing/race-route.ts'
 import { NITRO_PIPS, raceHud, type FinishAction, type RaceHud, type RaceHudState } from '../racing/race-hud.ts'
 import { MENU_KEY, menuCourses, raceMenu, type RaceConfig, type RaceMenu } from '../racing/race-menu.ts'

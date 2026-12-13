@@ -1,5 +1,5 @@
 // Realms, making, wishes, kept ghost, portal window, realm wheel, and measurement flight extracted from `engine/page/main.ts` (#140, #220, #243, #244, #264, #526).
-import type { DamageOrigin, PlayerDamage } from '../player-health.ts'
+import type { DamageOrigin, PlayerDamage } from '../damage-events.ts'
 import { getActiveSimClock } from '../../runtime/sim-clock.ts'
 import { actions } from '../actions.ts'
 import type { Gpu, Offscreen } from '../../probe/gpu.ts'

@@ -10,7 +10,7 @@ import { rubbleBurstColor, sampleStruckKind, type AvbdRubble } from '../avbd-rub
 import { ON as BAY_ON } from '../bay.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { Cleave, CleaveCut } from '../cleave.ts'
-import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from '../combat-tools.ts'
+import type { CableAnchor, CombatTools, RayHit, ToolName, WeaponHolder } from '../combat-api.ts'
 import {
   extractHeroHeatEmitters,
   gateHitPulseTrigger,
@@ -85,7 +85,7 @@ import type { Shock } from '../residents.ts'
 import type { Rewind } from '../rewind.ts'
 import type { CombatSound } from '../sound/combat.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { WalkInManager } from '../walkin-interiors.ts'
 import type { Wand } from '../wand.ts'
 import { wasmView } from '../wasm.ts'
@@ -165,6 +165,7 @@ export interface ShooterApi {
 }
 
 export interface CombatSpellsDeps {
+  loadCombat(): Promise<import('../combat-api.ts').CombatModule>
   readonly gpu: Gpu
   readonly world: World
   readonly march: Marcher
@@ -1080,7 +1081,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         made.light(s.sun, s.day)
       }))
 
-  const openCombatToolsPass = () => Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }]) => {
+  const openCombatToolsPass = () => Promise.all([deps.loadCombat(), import('../weapon-pose.ts'), import('../weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }]) => {
     weaponPoseFn = weaponPose
     weaponMeshes = WEAPON_MESHES
     return createCombatTools(device, gpu.sceneFormat, {

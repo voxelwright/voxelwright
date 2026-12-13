@@ -3,7 +3,7 @@
 // existing 16 textures and eight storage buffers in the shade pipeline.
 import { ROAD_SIDE } from './road-surface.ts'
 import type { World } from './world.ts'
-import type { Car } from './street/types.ts'
+import type { Car } from './street-api.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
 
 const SIDE = 96

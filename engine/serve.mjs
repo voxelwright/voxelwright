@@ -7,6 +7,7 @@
 //                  [--anchor-regen-ttl seconds] [--anchor-regen-cells 256] [--anchor-compact-interval 60]
 //
 // It listens on this machine only. A phone reaches it through `tailscale serve`.
+import { pageImports } from './build/page-paths.mjs'
 import { MAX_MARK_BYTES } from './page/wasm.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { gzip } from 'node:zlib'
@@ -258,7 +259,7 @@ async function file(res, path, host = '', allowRecorded = false, realmId = null)
       if (e?.code === 'ENOENT' || e?.code === 'EISDIR' || e?.code === 'ENOTDIR') return send(res, 404, 'not here')
       return send(res, 500, `${rel}: ${e.message}`)
     }
-    return send(res, 200, code, TYPES['.ts'])
+    return send(res, 200, isRepoLayer ? pageImports(code) : code, TYPES['.ts'])
   }
   let body
   try { body = await readFile(fullPath) } catch { return send(res, 404, 'not here') }

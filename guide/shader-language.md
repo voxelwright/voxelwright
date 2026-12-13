@@ -126,15 +126,15 @@ The character shader imports dye, Charlie cloth sheen and a strand highlight fro
 
 ```sh
 node engine/shader/character/build.mjs
-node engine/test/character-skin.mjs
-node engine/test/character-gpu.mjs
+node kits/test/character-skin.mjs
+node kits/test/character-gpu.mjs
 ```
 
 The renderer supplies the pixel footprint for the weave and a position on the undeformed mesh so stripes and dust follow a moving sleeve or leg. Joint weights and measured cuff heights protect exposed skin on the painted packs. The material keeps each pack's painted eye centres in the same coordinates. Check those landmarks when replacing a pack. Closed eyes, opaque glasses and unrecognised faces skip the cornea highlight. Authored materials with their own roughness maps keep those maps.
 
 One shared 64-sample lookup integrates the red, green and blue skin response across the edge of a shadow. A resident's seed sets dye and wear in the instance buffer. Player choices and work uniforms keep their original palette. Umbrellas, street shelter flags and car cabins block wetting. With character GI enabled, the upward probe also estimates cover above untagged people, including the player. With GI off, only the explicit flags apply.
 
-To compare against an earlier renderer, run `CHARACTER_BASE=<revision> node engine/test/character-gpu.mjs` with a local commit that predates the change. The GPU must support timestamp queries. The test rotates the order of three passes on the same 96 animated bodies, discards four warm-up cycles and checks the median paired cost across twenty cycles. It includes the dispatch in the compute path. Separate pixel checks cover motion, dry fabric, the quality switch, LOD transitions and eight seed variations.
+To compare against an earlier renderer, run `CHARACTER_BASE=<revision> node kits/test/character-gpu.mjs` with a local commit that predates the change. The GPU must support timestamp queries. The test rotates the order of three passes on the same 96 animated bodies, discards four warm-up cycles and checks the median paired cost across twenty cycles. It includes the dispatch in the compute path. Separate pixel checks cover motion, dry fabric, the quality switch, LOD transitions and eight seed variations.
 
 ## Vehicle finishes
 

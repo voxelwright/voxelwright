@@ -33,7 +33,7 @@ export {
   type DriveCamDeps,
   type DriveCamInput,
   type DriveCamMode,
-} from '../../engine/page/drive-cam.ts'
+} from './drive-cam.ts'
 
 export {
   LIVING_DAMAGE_LANES,

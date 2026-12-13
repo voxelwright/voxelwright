@@ -1,10 +1,10 @@
 // The site's night under the city's "SF now" sky (#524): the inline sun in every page's head (generator/pages.mjs
-// SF_NIGHT) says night exactly when the realm's own (engine/page/almanac.ts) has the sun under the horizon, every
+// SF_NIGHT) says night exactly when the realm's own (kits/open-world/almanac.ts) has the sun under the horizon, every
 // twenty minutes for a year; and a night chosen on the site leaves "SF now".
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SF_NIGHT } from '../generator/pages.mjs'
-import { heavens } from '../../../engine/page/almanac.ts'
+import { heavens } from '../../../kits/open-world/almanac.ts'
 
 test("the head's sun agrees with the realm's for a year", () => {
   const night = (ms) => new Function('Date', `return ${SF_NIGHT}`)({ now: () => ms })

@@ -168,15 +168,22 @@ def snapshot(dist, output, *, renderer_engine=None):
     if not (sf / "CREDITS.txt").is_file():
         raise ValueError("incomplete SF build")
     folders = ("bay", "kit", "page", "sf")
-    # An unbundled --fast build loads page/main.js directly.
-    optional = ("assets", "characters", "blocks", "make", "probe")
+    # Unbundled builds load the game client and its kits directly.
+    optional = ("assets", "characters", "blocks", "make", "probe", "games", "kits", "render", "runtime")
     modules = ("sf-walks.js", "text.js")
     roots = ("page", "make", "kit/src", "blocks", "probe")
     engine = (renderer_engine or HERE.parent).resolve()
     if renderer_engine and not (engine / "page/core.wasm").is_file():
         raise ValueError("build the selected renderer core before staging")
     sources = [dist / folder for folder in folders + optional + modules]
-    sources.extend(engine / folder for folder in roots)
+    renderer_sources = {folder: engine / folder for folder in roots}
+    for folder in ("runtime", "render", "sf-walks.mjs", "text.mjs"):
+        if (engine / folder).exists():
+            renderer_sources[folder] = engine / folder
+    for folder in ("games/voxels-world/src", "kits/characters", "kits/combat", "kits/vehicles", "kits/open-world"):
+        if (engine.parent / folder).is_dir():
+            renderer_sources[folder] = engine.parent / folder
+    sources.extend(renderer_sources.values())
     before = source_state(sources)
     pointer = json.loads((sf / "current.json").read_text())
     old = pointer["release"]
@@ -189,7 +196,7 @@ def snapshot(dist, output, *, renderer_engine=None):
         raise ValueError("expected a single release pin for the page and street libraries")
     baseline = output.parent / "baseline"
     renderer = output.parent / "renderer"
-    if any(renderer.resolve().is_relative_to(engine / folder) for folder in roots):
+    if any(renderer.resolve().is_relative_to(source) for source in renderer_sources.values()):
         raise ValueError("stage outside the renderer source folders")
     baseline.mkdir(parents=True)
     renderer.mkdir()
@@ -204,8 +211,11 @@ def snapshot(dist, output, *, renderer_engine=None):
         )
     release = Path("sf/releases") / old
     shutil.copytree(dist / release, baseline / release, ignore=shutil.ignore_patterns("*.br"))
-    for folder in roots:
-        shutil.copytree(engine / folder, renderer / folder)
+    for folder, source in renderer_sources.items():
+        if source.is_dir():
+            shutil.copytree(source, renderer / folder)
+        else:
+            shutil.copyfile(source, renderer / folder)
     if not (baseline / "sf/CREDITS.txt").is_file() or source_state(sources) != before:
         raise ValueError("source build or renderer changed during copy")
     for path in (sf, baseline / "sf"):

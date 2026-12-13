@@ -12,10 +12,12 @@ test('every module the page imports is served', async (t) => {
   const dist = mkdtempSync(join(tmpdir(), 'overlay-'))
   t.after(() => rmSync(dist, { recursive: true, force: true }))
   mkdirSync(join(dist, 'sf'))
-  writeFileSync(join(dist, 'sf', 'index.html'), '<!doctype html><body></body>')
+  writeFileSync(join(dist, 'sf', 'index.html'), '<!doctype html><body><script type="module" src="../assets/main-12345678.js"></script></body>')
   const site = await overlay(dist, new URL('..', import.meta.url).pathname, { allowMissingWasm: true })
   t.after(() => site.stop())
-  const seen = new Set(), missing = [], next = [['page/main.js', '']]
+  const html = await fetch(site.url + '/sf/index.html')
+  const src = (await html.text()).match(/type="module" src="([^"]+)"/)[1]
+  const seen = new Set(), missing = [], next = [[new URL(src, html.url).pathname.slice(1), 'sf/index.html']]
   for (let at = next.shift(); at; at = next.shift()) {
     const [path, by] = at, url = new URL(path, site.url + '/').href
     if (seen.has(url)) continue
@@ -27,4 +29,7 @@ test('every module the page imports is served', async (t) => {
   }
   assert.ok(seen.size > 200, `only ${seen.size} modules were walked`)
   assert.deepEqual(missing, [])
+  for (const kit of ['vehicles', 'characters', 'combat', 'open-world']) {
+    assert.ok([...seen].some(url => new URL(url).pathname.startsWith(`/kits/${kit}/`)), kit)
+  }
 })

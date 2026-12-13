@@ -102,9 +102,9 @@ if (embedded) {
   })
 }
 
-async function installUnifiedShell(game: GameRuntime | null) {
+async function installUnifiedShell(game: GameRuntime | null, loadGameplay: LoadGameplay) {
   const { installGameShell } = await import('./app-shell-boot.ts')
-  await installGameShell({ game, keys, query, canvas, boot: () => bootGame(true) })
+  await installGameShell({ game, keys, query, canvas, boot: () => bootGame(true, loadGameplay) })
 }
 
 function buildCoreGpuShellPlugin(): EnginePlugin<GameServices> {
@@ -1170,7 +1170,7 @@ function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
   }
 }
 
-function buildAppShellPlugin(): EnginePlugin<GameServices> {
+function buildAppShellPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameServices> {
   return {
     id: 'app-shell',
     order: 70,
@@ -1225,7 +1225,7 @@ function buildAppShellPlugin(): EnginePlugin<GameServices> {
 
       // The unified Game <-> Studio App Shell (#1367, app-shell.ts).
       if (!env.fromColdStudio && !env.stageWorkbench && !embedded) {
-        void installUnifiedShell(runtime).catch((e) => console.warn('app shell did not start', e))
+        void installUnifiedShell(runtime, loadGameplay).catch((e) => console.warn('app shell did not start', e))
       }
 
       if (LOCAL) {
@@ -1268,7 +1268,7 @@ function buildAppShellPlugin(): EnginePlugin<GameServices> {
   }
 }
 
-function buildTier2WorldPlugin(): EnginePlugin<GameServices> {
+function buildTier2WorldPlugin(loadGameplay: LoadGameplay): EnginePlugin<GameServices> {
   return {
     id: 'tier2-world',
     order: 80,
@@ -1290,8 +1290,9 @@ function buildTier2WorldPlugin(): EnginePlugin<GameServices> {
       void (async () => {
         if (deferTier2) await (camera.arrivalAsked ? pipelines.nearPicture : pipelines.afterNearPaint)
         if (ctx.signal.aborted) { pipelines.setTier2OverlaysWarm(Promise.resolve()); return }
-        const { bootTier2 } = await import('./main/tier2.ts')
-        await bootTier2(ctx)
+        const [{ bootTier2 }, gameplay] = await Promise.all([import('./main/tier2.ts'), loadGameplay()])
+        if (ctx.signal.aborted) { pipelines.setTier2OverlaysWarm(Promise.resolve()); return }
+        await bootTier2(ctx, gameplay)
       })().catch((e: unknown) => {
         pipelines.setTier2OverlaysWarm(Promise.resolve())
         if (!gpuSvc.deviceLoss?.isLost() && !ctx.signal.aborted) {
@@ -1308,7 +1309,7 @@ function buildTier2WorldPlugin(): EnginePlugin<GameServices> {
   }
 }
 
-async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
+async function bootGame(fromColdStudio: boolean, loadGameplay: LoadGameplay): Promise<GameRuntime> {
   report.env = environment()
   const place = await loadPlaceManifest({
     query,
@@ -1404,8 +1405,8 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     .use(buildRenderStackPlugin())
     .use(buildPlaceRuntimePlugin())
     .use(buildCompatHarnessPlugin())
-    .use(buildAppShellPlugin())
-    .use(buildTier2WorldPlugin())
+    .use(buildAppShellPlugin(loadGameplay))
+    .use(buildTier2WorldPlugin(loadGameplay))
 
   await engine.boot()
   engine.start()
@@ -1414,7 +1415,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
 
 const COLD_STUDIO_PATH = /^\/studio(?:\/(?:podium|audio|finish|ui-kit))?\/?$/
 
-async function main() {
+async function main(loadGameplay: LoadGameplay) {
   if (!PUBLIC_RELEASE && query.get('brickmap') === '1') {
     const { runBrickmapSpike } = await import('./brickmap-spike.ts')
     await runBrickmapSpike({ canvas, query })
@@ -1427,14 +1428,19 @@ async function main() {
   if (!stageWorkbench && !embedded && !shellOff && COLD_STUDIO_PATH.test(location.pathname)) {
     document.documentElement.setAttribute('data-vx-studio-active', '1')
     canvas.style.visibility = 'hidden'
-    await installUnifiedShell(null)
+    await installUnifiedShell(null, loadGameplay)
     return
   }
-  await bootGame(false)
+  await bootGame(false, loadGameplay)
 }
 
-main().catch((e: unknown) => {
-  if (!activeServices?.gpu.deviceLoss?.isLost()) return handleBootFailure(e, { over, report, post, podiumHost })
-})
+type LoadGameplay = () => Promise<import('./main/tier2.ts').Gameplay>
+
+/** The host supplies its gameplay modules. Keep them off the first-frame path, including on cold Studio boot. */
+export function startGame(load: LoadGameplay) {
+  main(load).catch((e: unknown) => {
+    if (!activeServices?.gpu.deviceLoss?.isLost()) return handleBootFailure(e, { over, report, post, podiumHost })
+  })
+}
 
 export { activeEngine }

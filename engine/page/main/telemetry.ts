@@ -28,7 +28,7 @@ import type { GovernorFacts, Recorder, ResolutionFacts, WorkerFailureInfo } from
 import type { ScenarioEngine, ScenariosApi, ScenarioState } from '../scenarios.ts'
 import type { shots as shotsFn } from '../shots.ts'
 import type { SocialController } from '../social.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { Stunts } from '../stunts.ts'
 import type { Born } from '../told.ts'
 import type { Wheels } from '../wheels.ts'

@@ -1,7 +1,7 @@
 // Entity-aware raycast geometry and material classification in 10 cm world cells (#858).
 // Shared by `engine/page/main.ts` (`rayHit`), `engine/page/street.ts` (`raycast`), and headless checks.
 
-import type { RayHit } from './combat-tools.ts'
+import type { RayHit } from './combat-api.ts'
 import { BONE, type RagdollRenderPose } from './ragdoll-bridge.ts'
 import { raycastFolkBones, type ShootablePerson } from './ragdoll-live.ts'
 

@@ -41,12 +41,12 @@ check('street-kept.ts loads the planes by `planesHere` and hands the rooftop boa
 check('the gate reads the landing flag spelled in full, so the bundles can fold it (sf/bundle.mjs: false in the game, true in the landing)', () => {
   assert.match(read('page/boards-gate.ts'), /globalThis\.VW_LANDING === true/)
   const bundle = read('sf/bundle.mjs')
-  assert.match(bundle, /define: \{ 'globalThis\.VW_LANDING': 'false' \}/)
-  assert.match(bundle, /define: \{ 'globalThis\.VW_LANDING': 'true' \}/)
+  assert.match(bundle, /define: \{ 'globalThis\.VW_LANDING': 'false', 'globalThis\.VW_SPORTS': 'false' \}/)
+  assert.match(bundle, /define: \{ 'globalThis\.VW_LANDING': 'true', 'globalThis\.VW_SPORTS': 'false' \}/)
 })
 check('no other page module reads `?boards=` to show or hide them (only `edit`, which turns the first view off)', () => {
   const hits = []
-  for (const rel of ['page/main.ts', 'page/main/camera.ts', 'page/main/local-ui.ts', 'page/main/tier2.ts', 'page/main/street-kept.ts', 'page/landing.ts', 'page/eggs.ts', 'page/boards.ts']) {
+  for (const rel of ['page/main.ts', 'page/main/camera.ts', 'page/main/local-ui.ts', 'page/main/tier2.ts', 'page/main/street-kept.ts', '../games/voxels-world/src/landing.ts', 'page/eggs.ts', 'page/boards.ts']) {
     for (const line of read(rel).split('\n')) if (/query\.get\('boards'\)/.test(line) && !/=== 'edit'|!== 'edit'/.test(line)) hits.push(`${rel}: ${line.trim().slice(0, 100)}`)
   }
   assert.deepEqual(hits, [])

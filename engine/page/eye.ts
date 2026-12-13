@@ -71,3 +71,6 @@ export function roomAfter(room: number, free: number, ahead: number, dt: number)
 }
 /** How far ahead the eye looks for what will be in its way (seconds). */
 export const AHEAD = 0.33
+
+/** Wraps an angle in radians to [-π, π] in O(1); returns 0 for non-finite inputs so NaN/±Infinity never hang or poison yaw. */
+export const wrap = (a: number): number => (Number.isFinite(a) ? a - 2 * Math.PI * Math.round(a / (2 * Math.PI)) : 0)

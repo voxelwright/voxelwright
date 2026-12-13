@@ -73,7 +73,7 @@ The router allocates nothing once it is warm: no objects, no strings and no boxe
 
 `macroHandoff` in [traffic-ai.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/traffic-ai.ts) gives local driving the road to take at each junction on the route. Inside an edge it returns nothing, because there is only one way on. When the route's next road is cratered or congested, it hands the junction to the existing local detour planner and marks the route for a replan from wherever the detour leads. `macroEdgeOfRoad` finds the edge a car is on, so a replan can start from it.
 
-Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/engine/page/street.ts)). The page passes `street({ junctions })`, a loader that resolves with the router for the options the street gives it (`loadJunctionRouter` on the realm's `junctions.bin` beside the road's marks). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
+Street traffic takes routes through `macro` on the street ([street.ts](https://github.com/voxelwright/voxelwright/blob/main/kits/open-world/street/index.ts)). The page passes `street({ junctions })`, a loader that resolves with the router for the options the street gives it (`loadJunctionRouter` on the realm's `junctions.bin` beside the road's marks). The street does not call it as street life wakes: only `macro.load()` does, which a race calls as it starts. `load` builds the router once and resolves `ready`, `off` (the realm has no graph) or `failed` (logged as a warning; asking again tries again). Calls made while it loads share that load.
 
 ```ts
 await street.macro.load()                      // 'ready' | 'off' | 'failed'
@@ -160,10 +160,10 @@ In a race, `features/racing.ts` puts the breakers near its course into the world
 ```sh
 uvx pytest engine/bay/test_junction_graph.py
 node engine/test/junction-graph.mjs
-node engine/test/street-macro.mjs
+node kits/test/street-macro.mjs
 node engine/test/racing-ai.mjs
 node engine/test/racing-breakers.mjs
-node engine/test/junction-release.mjs [--dist <a built realm>]
+node kits/test/junction-release.mjs [--dist <a built realm>]
 ```
 
 `racing-ai.mjs` needs no SF release: it builds a ten-by-ten grid of streets with shortcuts and alleys, and runs races and chases on it.

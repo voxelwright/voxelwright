@@ -20,9 +20,9 @@ import {
   type StreetPlaceConfig,
   type StreetPlaceInput,
   type StreetPlaceOverrides,
-} from '../../engine/page/street/types.ts'
+} from './street/types.ts'
 import { setDefaultSpeedUnit } from '../../engine/page/hud-shell.ts'
-import { heavens, localHour, type Heavens } from '../../engine/page/almanac.ts'
+import { heavens, localHour, type Heavens } from './almanac.ts'
 
 export {
   DEFAULT_STREET_PLACE_CONFIG,

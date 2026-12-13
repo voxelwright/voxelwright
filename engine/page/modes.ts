@@ -12,8 +12,8 @@
 // The choice is kept beside the blog's own (site/static/site.js): `vx-sky` holds it, and Light and Dark are also told
 // to `vx-theme`, the blog's night, so the blog follows. With nothing kept, the blog's night says; with none, a dark
 // system has Dark, and a light one the realm's own light (no key pressed) until a choice is made.
-import { fresh, heavens, localHour, SF, weatherOf } from './almanac.ts'
-import type { Heavens, Observed } from './almanac.ts'
+import type { Heavens, Almanac } from './sky-api.ts'
+import type { MetarObservation as Observed } from '../runtime/place-loader.ts'
 import type { PlaceManifest, WeatherAdapter, WeatherCondition } from '../runtime/place-manifest.ts'
 import { OWN_HOUR } from './weather.ts'
 import type { Skies, Weather } from './weather.ts'
@@ -31,6 +31,7 @@ export const HOURS: Record<Exclude<Mode, 'sf'>, number> = { light: 17.25, dark: 
 const WEATHER_EVERY = 600, SKY_EVERY = 60
 
 export interface ModesPage {
+  almanac: Almanac
   sky: Skies
   hour(): number | null
   setHour(h: number | null): void
@@ -85,6 +86,7 @@ export function keptMode(): Mode | null {
 }
 
 export function modes(page: ModesPage) {
+  const { fresh, heavens, localHour, SF, weatherOf } = page.almanac
   const now = page.now ?? Date.now
   const place = page.place ?? null
   const weatherAdapter = page.weatherAdapter ?? null

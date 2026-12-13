@@ -2,7 +2,7 @@
 import { isWornLook } from "../hero-limits.mjs"
 import { damageOf, heroControlsOf, huskControlsOf, type SharedHuskRef, type VehicleDamageSnapshot } from "../vehicle-damage.ts"
 import type { VehicleHero } from "../hero-vehicle.ts"
-import type { DriveCamMode } from "../drive-cam.ts"
+
 import type { Piece } from "../pieces.ts"
 import type { Struck, Told } from "../told.ts"
 import type { LocalLightSink } from "../lights.ts"
@@ -18,6 +18,9 @@ import type { CockpitState } from "../cockpit.ts"
 import type { DriveTouch } from "../drive-touch.ts"
 import type { HeroPlane, HeroRenderer } from "../hero-mesh.ts"
 import type { WheelProfile } from "../wheel-carve.ts"
+
+export const DRIVE_CAM_MODES = ['close', 'far', 'hood', 'bumper', 'seat', 'cinema'] as const
+export type DriveCamMode = (typeof DRIVE_CAM_MODES)[number]
 
 /** A foot: where its ray starts (cells from the thing's own low corner), how far down it reaches, whether it steers and drives. */
 export interface Foot { at: [number, number, number]; reach: number; steers?: boolean; drives?: boolean }

@@ -26,7 +26,7 @@ on.
 | Build | Brick (`place` in `main.ts`), a rule's `world.build`; `build-tools.ts` has no caller yet | cells | yes (`edit`) | support; a rule's own builds answer `built`. |
 | Wand spells | `engine/page/wand.ts`, `engine/page/spells.ts`: point, area, thing; colour, material, shiny, size, fireball | any cell or a thing's cells | yes (`edit`, `blast`, `ignite`) | the material table: a material spell changes weight, strength and burning at once. The most systemic verb we have. |
 | Hold, throw | `engine/rules/holding.mjs`, `hands.ts` (G, T) | made things | shared worlds only | `held`, `thrown`, `landed`, `struck` for rules. |
-| Weapons | `engine/page/combat-tools.ts` | cells, bodies, people | visuals only, except the Rocket's crater (`fight`, `knock` return on `far`) | ragdolls on a page alone. |
+| Weapons | `kits/combat/combat-tools.ts` | cells, bodies, people | visuals only, except the Rocket's crater (`fight`, `knock` return on `far`) | ragdolls on a page alone. |
 | Make by talking | the ask bar; `engine/make/maker.mjs` | a new thing in the world | yes (one edit), within the door's `LIMITS` | the shelf keeps it; a made car can be driven. Nothing asks the player to make more. |
 | Write a rule | `write` in `engine/make/rules.mjs`; admins only in a lobby | the world's game | yes: rules are the one shared game logic | everything above that a rule hears, and its own `offer`, `show`, score and meters. |
 

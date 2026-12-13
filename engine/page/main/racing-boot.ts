@@ -23,7 +23,7 @@ import type { Me } from '../person.ts'
 import type { PillarsLoop } from '../pillars-loop.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { Mixer } from '../sound/mixer.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { StudioExtension } from '../studio/types.ts'
 
 /** Cells in a metre. */

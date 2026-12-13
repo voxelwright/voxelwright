@@ -25,7 +25,7 @@ node scripts/mint.mjs               # the Mintlify build and its links
 
 ## Bind a claim
 
-Add a page to [bindings.json](https://github.com/voxelwright/voxelwright/blob/main/guide/bindings.json). Each key below the page names a source path from the repository root. Pick the smallest surface that would change the answer a reader gets.
+Add a page to [bindings.json](https://github.com/voxelwright/voxelwright/blob/main/guide/bindings.json). Each key below the page names a source path from the repository root. The gate rejects duplicate keys. To track several declarations in one source, combine their patterns with `|` in a single `lines:` selector. Pick the smallest surface that would change the answer a reader gets.
 
 | Selector | What the gate reads |
 | --- | --- |

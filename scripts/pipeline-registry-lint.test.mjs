@@ -1,5 +1,8 @@
 // Unit & negative tests for scripts/pipeline-registry-lint.mjs (#1610).
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { lintSource, lintWorkspace } from './pipeline-registry-lint.mjs'
 
@@ -12,6 +15,18 @@ test('workspace passes pipeline-registry-lint in < 1000 ms with 0 violations', (
   // Shared 2-vCPU CI runners run 4 check.mjs jobs concurrently; enforce <1000 ms locally and <5000 ms under CI contention.
   const ceilingMs = process.env.CI === 'true' ? 5000 : 1000
   assert.ok(ms < ceilingMs, `expected lintWorkspace() < ${ceilingMs} ms, took ${ms.toFixed(1)} ms`)
+})
+
+test('checks kit sources once even when the generated browser package is present', t => {
+  const root = mkdtempSync(join(tmpdir(), 'registry-kit-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const dir of ['engine/kit/browser/page', 'kits/characters']) {
+    mkdirSync(join(root, dir), { recursive: true })
+    writeFileSync(join(root, dir, 'pipeline-registry.js'), 'device.createRenderPipeline(desc)')
+  }
+  const result = lintWorkspace(root)
+  assert.equal(result.scannedFiles, 1)
+  assert.equal(result.violations.length, 1)
 })
 
 test('bans raw device.createRenderPipeline* and device.createComputePipeline* outside registry', () => {

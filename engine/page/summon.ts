@@ -9,7 +9,7 @@ import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing, WheelLook } from './living.ts'
 import type { Hud } from './hud.ts'
-import type { Street } from './street.ts'
+import type { Street } from './street-api.ts'
 
 export interface BakedCar {
   cells: Uint16Array

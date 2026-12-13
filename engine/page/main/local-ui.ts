@@ -30,14 +30,14 @@ import { carsPackFetch } from '../pack.ts'
 import { fetchStored } from '../stored.ts'
 import { save, type CarKind } from '../save.ts'
 import { SIDE, type World } from '../world.ts'
-import type { Heavens } from '../almanac.ts'
+import type { Heavens, Almanac } from '../sky-api.ts'
 import type { footing as footingFn } from '../arrival.ts'
 import type { AvbdRubble } from '../avbd-rubble.ts'
 import type { GT_COUPE } from '../car-sculpt.ts'
 import { furniture, furnitureView, sparksView } from '../street-furniture.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
 import type { Cleave } from '../cleave.ts'
-import type { CombatTools } from '../combat-tools.ts'
+import type { CombatTools } from '../combat-api.ts'
 import type { Connect } from '../connect.ts'
 import type { Crumbs } from '../crumbs.ts'
 import { replayEdits, type Edit } from '../edits.ts'
@@ -94,7 +94,7 @@ import type { Sound } from '../sound/sound.ts'
 import type { AudioPrefs, AudioPrefsPatch } from '../sound/audio-prefs.ts'
 import type { hearing as rawHearingFn } from '../sound/world.ts'
 import type { StreetMeshCar } from '../street-mesh.ts'
-import type { Street } from '../street.ts'
+import type { Street } from '../street-api.ts'
 import type { Stunts } from '../stunts.ts'
 import type {
   CarChoice,
@@ -138,6 +138,7 @@ export interface SavedGameController {
 }
 
 export interface LocalRealmUiDeps {
+  readonly almanac: Almanac
   readonly query: URLSearchParams
   readonly canvas: HTMLCanvasElement
   readonly laid: { readonly w: number; readonly h: number }
@@ -955,6 +956,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         } : {}),
         // Light, Dark or Place live sky (#524, #1506): timezone, geo, and weather adapter come from `PlaceManifest`.
         modes: localCfg.air?.sun ? {
+          almanac: deps.almanac,
           setSky,
           claim: () => deps.getEggs?.()?.letSkyGo?.(),
           weather: deps.place?.weather.kind === 'http-observation'

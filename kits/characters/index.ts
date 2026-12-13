@@ -23,7 +23,7 @@ export {
   type LayeredClipPlan,
   type LocoState,
   type TransitionMode,
-} from '../../engine/page/character-graph.ts'
+} from './character-graph.ts'
 
 export {
   CADENCE_MIN,
@@ -38,13 +38,13 @@ export {
   type CharacterAnimInstance,
   type CharacterPoseResult,
   type CrowdVariety,
-} from '../../engine/page/character-anim.ts'
+} from './character-anim.ts'
 
 export {
   forwardKinematics,
   limbRigFor,
   type LimbRig,
-} from '../../engine/page/character-ik.ts'
+} from './character-ik.ts'
 
 export interface CharacterKitServices extends Record<string, unknown> {
   charactersReady?: boolean

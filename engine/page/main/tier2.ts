@@ -1,14 +1,14 @@
 // Tier 2 post-picture composition root (#840): loaded dynamically after initial world frame / paint
 // so gameplay, vehicles, spells, combat, UI panels, streaming residents, telemetry, racing, Studio,
 // and portal/flight modules stay completely off the Frame 1 bundle & critical path.
-import { PlayerHealth } from '../player-health.ts'
+import type { PlayerHealth, PlayerDeath } from '../damage-events.ts'
 import type { EngineContext } from '../../runtime/create-engine.ts'
 import { behind } from './behind-loader.ts'
 import {
   fleetLod2Info, fleetLod2Ready, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
   setHuskStreet, whenFleetLod2Ready,
 } from '../husk-car.ts'
-import { createAvatarController } from '../avatar-ctrl.ts'
+import type { AvatarController, AvatarControllerDeps } from '../avatar-api.ts'
 import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
 import { ON as BAY_ON, STREAM, WORLD } from '../bay.ts'
@@ -47,8 +47,18 @@ declare global {
   var VW_LANDING: boolean | undefined
 }
 
+export interface Gameplay {
+  PlayerHealth: new (onDeath: (death: PlayerDeath) => void, blocked: () => boolean) => PlayerHealth
+  createAvatarController(options: AvatarControllerDeps): AvatarController
+  living: import('./living-wiring.ts').LivingWiringDeps['living']
+  loadStreet: import('./street-kept.ts').StreetKeptDeps['loadStreet']
+  loadCombat: import('./combat-spells.ts').CombatSpellsDeps['loadCombat']
+  almanac: import('../sky-api.ts').Almanac
+}
+
 /** Boots Tier 2 deferred imports, physics/mover workers, living things, tools, local UI, racing, Studio, portal, and flight via `EngineContext<GameServices>` (#840, #1506). */
-export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void> {
+export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Gameplay): Promise<void> {
+  const { PlayerHealth, createAvatarController, living } = gameplay
   const { env, gpu: gpuSvc, camera: camSvc, sim, worldUi, compat } = ctx.services
   await gpuSvc.recoverReadyPromise
   if (ctx.signal.aborted) return
@@ -211,7 +221,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     { detailImage, pieces }, { fog }, { people, townsfolk }, { wand }, { rollsOnCarWheels, wheels },
     { RagdollLiveController, raycastFolkBones, resolveShotImpact }, { BONE, RAGDOLL_MODE },
     { traceWorldRay }, { strikePedestrians }, { realms },
-    { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, living, setFineCarLoader, wornLooks }, { stunts },
+    { adoptFineCarLook, car, FINE_CAR_SPEC, fineCar, setFineCarLoader, wornLooks }, { stunts },
     { behindAt, person, jumpSpeedOf }, { shots }, { ball, boxes: boxEdit, clusterBoxes, fineRows, rows, splitWideRemovals, stream },
     { NAMED }, { restedRows, rowsOf, thing }, { lent, sharedLent }, { presence, seedOf }, { rehireDelay },
     { createToldScratch, extrapolatePose, read, readInto }, { hands }, { before: beforeEye, block, inHand: carried },
@@ -231,7 +241,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
   ])
   if (gpuSvc.gpuGeneration !== bootGen) {
     await gpuSvc.recoverReadyPromise
-    return bootTier2(ctx)
+    return bootTier2(ctx, gameplay)
   }
 
   // 2. Instantiate deferred overlay GPU passes & push them back onto `pipelines` refs.
@@ -252,7 +262,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       try { (p as { destroy?: () => void })?.destroy?.() } catch { /* old device already lost */ }
     }
     await gpuSvc.recoverReadyPromise
-    return bootTier2(ctx)
+    return bootTier2(ctx, gameplay)
   }
   Object.assign(pipelines, { debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels })
   if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
@@ -634,6 +644,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
 
   // 9. Small Magic, cleave, rewind, grass, AVBD rubble, firearms, ragdolls & shooter HUD.
   combatSpells = createCombatAndSpells({
+    loadCombat: gameplay.loadCombat,
     gpu, world, march, core, over, staff, alive, me, moving, went, smoke, debris, water, ragdolls,
     folkSeen, shotFolkSeeds, shocks, cuts, pose, tempo, query, canvas, controls, phone, far, first,
     stageWorkbench, eagerAll, hasCompute, afterDissolve: pipelines.afterDissolve, firstPicture: pipelines.firstPicture,
@@ -901,6 +912,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
   // 11. Street life, neighborhood, kept library placement & storefront signboards.
   let setDownGen = 0
   streetKept = createStreetAndKept({
+    loadStreet: gameplay.loadStreet,
     query, far, core, getInner, device, gpu, canvas, world, march, farModel, pluginDraws, controls, over, pose, began,
     view: () => camera.view(), eyeFine: camera.eyeFine, first, firstEye: camera.firstEye, enter: camera.enter,
     seen, arrivalAsked, stageWorkbench, garagesWanted, localRagdolls: cs.localRagdolls,
@@ -935,6 +947,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
 
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
   localUi = createLocalRealmUi({
+    almanac: gameplay.almanac,
     query, canvas, laid, device, core, getInner, world, march, farModel, far, joined, over, controls, own, pwa, pacing,
     graphics: graphics.graphics, engineGraphics: graphics.engineGraphics, windowEffectSetting: graphics.windowEffectSetting,
     getWindowEffect: () => graphics.windowEffect, setWindowEffect: (m, keep) => graphics.setWindowEffect(m, keep),
