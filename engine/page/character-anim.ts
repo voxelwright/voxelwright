@@ -2345,6 +2345,16 @@ export function stepCharacterAnim(
     }
   }
 
+  const rag = p.ragdollPose
+  const rig = rag?.limbs?.length ? ragdollRigFor(asset) : null
+  const ragOn = Boolean(rag && rig)
+  // Arm ragdoll entry/exit transitions before target-velocity sampling so same-clip ragdoll exits
+  // still compute incoming target velocities at the clean pre-IK clip stage.
+  if (ragOn !== inst.ragdollOn) {
+    if (!snapImmediate) snapshotPose(inst, ragOn ? RAGDOLL_IN_SECONDS : RAGDOLL_OUT_SECONDS, null, true)
+    inst.ragdollOn = ragOn
+  }
+
   // Sample the incoming target pose one 60 Hz step ahead at the exact same clip-layer stage (before procedural
   // `holdSidearm`/`adjustPose` edits) so C1 inertialization subtracts real target clip velocity without mistaking
   // procedural ground/hip offsets for motion (#1497).
@@ -2353,10 +2363,10 @@ export function stepCharacterAnim(
     !snapImmediate &&
     inst.inertializer.pending &&
     activeClipObj &&
-    !p.ragdollPose?.limbs?.length &&
+    !ragOn &&
     !override?.paused &&
     inst.prevClip < 0 &&
-    !(inst.upperPrevClip >= 0 && upperAlpha < 1) &&
+    upperAlpha === 1 &&
     want.drivenTime === undefined &&
     inst.activeRate !== 0
   ) {
@@ -2426,13 +2436,6 @@ export function stepCharacterAnim(
 
   // Placement, then the ragdoll (which is relative to it), then the quintic inertializer over both (#1497).
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
-  const rag = p.ragdollPose
-  const rig = rag?.limbs?.length ? ragdollRigFor(asset) : null
-  const ragOn = Boolean(rag && rig)
-  if (ragOn !== inst.ragdollOn) {
-    if (!snapImmediate) snapshotPose(inst, ragOn ? RAGDOLL_IN_SECONDS : RAGDOLL_OUT_SECONDS, null, true)
-    inst.ragdollOn = ragOn
-  }
   if (rag && rig) applyRagdollPose(asset, rig, rag, inst.model, anchor, inst.localT, inst.localR, inst.localS)
   if (snapImmediate) {
     resetPoseInertializer(inst.inertializer)

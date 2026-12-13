@@ -171,7 +171,7 @@ export function stepCrowdDrawRadius(
     const damped = Math.max(softTarget, currentRadius - step)
     return Math.min(damped, hardCap, projCap)
   }
-  return Math.min(softTarget, projCap, currentRadius + RADIUS_GROWTH * safeDt)
+  return Math.min(softTarget, hardCap, projCap, currentRadius + RADIUS_GROWTH * safeDt)
 }
 
 /** Work budgets for upload-time LOD clustering so malformed/overlapping packs decline cleanly without stalling. */
