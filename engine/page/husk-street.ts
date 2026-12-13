@@ -25,12 +25,13 @@ import { VIS_NORMAL_FORMAT } from './march.ts'
 import { createHuskGpu, type HuskDraw, type HuskLoaded, type HuskSlices, type HuskTextureSet, type HuskWorld } from './husk-view.ts'
 import { mipChainBytes } from './normal-oct.ts'
 import {
-  HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES, huskCarHasDamage,
-  huskCarHasHiddenRanges, huskCarHasOpenDoor, huskCarNeedsCarved, huskDoorModelMatrix, huskLampAt, huskModelMatrix,
-  huskVisibleRanges, planHuskLevelsMulti,
-  type HuskCamera, type HuskCarCoarseLive, type HuskCarPose, type HuskModelStats, type HuskPlanGroup, type HuskPlanned,
-  type HuskStreetPass, type HuskStreetStats, type HuskVariant,
+  fleetLod2SlotName, HUSK_ANIM_BODY, HUSK_ANIM_DOOR_FL, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES,
+  huskCarHasDamage, huskCarHasHiddenRanges, huskCarHasOpenDoor, huskCarNeedsCarved, huskDoorModelMatrix, huskLampAt,
+  huskModelMatrix, huskVisibleRanges, isFleetLod2SlotName, markFleetLod2Ready, planHuskLevelsMulti, resetFleetLod2Ready,
+  type FleetArchetypeId, type FleetLod2ReadyInfo, type HuskCamera, type HuskCarCoarseLive, type HuskCarPose,
+  type HuskModelStats, type HuskPlanGroup, type HuskPlanned, type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
+import { FLEET_ARCHETYPES, uploadFleetLod2 } from './fleet-lod2.ts'
 import { STREET_WHEEL_ID, surfaceUnit, writeVehicleSurface } from './vehicle-surface.ts'
 import type { Wheels } from './wheels.ts'
 import type { VehicleLampAt } from './lights.ts'
@@ -62,6 +63,16 @@ export interface HuskStreet extends HuskStreetPass {
   load(url: string): Promise<HuskLoadResult>
   /** Loads a named model from the first succeeding candidate URL (e.g. `.phone.bin` then `.bin`). */
   loadModel(name: string, urls: string | readonly string[]): Promise<HuskLoadResult>
+  /** Preloads the lightweight LOD2/LOD3 polygon fleet for all vehicle archetypes at boot (~1.5 MB GPU, #1612). */
+  preloadFleetLod2(archetypes?: readonly FleetArchetypeId[]): FleetLod2ReadyInfo
+  /** True once the preloaded LOD2/LOD3 polygon fleet is uploaded to GPU memory (#1612). */
+  readonly fleetLod2Ready: boolean
+  /** Total GPU bytes held by the preloaded LOD2/LOD3 polygon fleet (#1612). */
+  readonly fleetLod2Bytes: number
+  /** True when `name` has a full HSK1 `.bin` pack with at least one level uploaded on GPU. */
+  hasFullPackReady(name: string): boolean
+  /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
+  demoteToLod2(name: string): boolean
   /** Resolves once every level of every loaded model is on the GPU. */
   whenReady(): Promise<void>
   /** Resolves once every level of one named model is on the GPU. */
@@ -289,6 +300,12 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let unloaded = false
   let gpuIndirectEnabled = true
   let indirectDispatched = false
+  let fleetLod2InfoNow: FleetLod2ReadyInfo | null = null
+  let fleetSharedTextures: GPUTexture[] = []
+  let cachedNames: string[] = []
+  const rebuildCachedNames = () => {
+    cachedNames = models.filter((m) => m.loaded !== null && !isFleetLod2SlotName(m.name)).map((m) => m.name)
+  }
   let active: {
     litSolid: GPURenderPipeline
     litSolidIndirect: GPURenderPipeline
@@ -626,16 +643,25 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     return entry
   }
 
+  /** True when level `l` of `m` is uploaded and ready on GPU (either sliced HSK1 pack or preloaded fleet LOD2/LOD3). */
+  const isLevelReady = (m: ModelSlot, level: number): boolean => {
+    if (m.slice) return m.slice.ready(level)
+    return Boolean(m.loaded && hasLevelNo(m.loaded.levels, level))
+  }
   /** The best level on the GPU at or below (coarser than) the one asked for; -1 while none is. */
   const readyFrom = (m: ModelSlot, level: number) => {
-    for (let l = level; l < HUSK_LEVEL_COUNT; l++) if (m.slice?.ready(l)) return l
+    for (let l = level; l < HUSK_LEVEL_COUNT; l++) if (isLevelReady(m, l)) return l
+    // Preloaded fleet LOD2/LOD3 slots carry [2, 3] synchronously; when distant planning asks for L4, keep L3 instead of vanishing.
+    if (!m.slice && m.loaded) {
+      for (let l = level - 1; l >= 0; l--) if (hasLevelNo(m.loaded.levels, l)) return l
+    }
     return -1
   }
   /** Shadow LOD picker: prefers LOD2 (Cascade 0) or LOD3 (Cascade 1), falling back coarser then finer if absent. */
   const shadowLevelFor = (m: ModelSlot, preferred: number) => {
     const coarse = readyFrom(m, preferred)
     if (coarse >= 0) return coarse
-    for (let l = preferred - 1; l >= 0; l--) if (m.slice?.ready(l)) return l
+    for (let l = preferred - 1; l >= 0; l--) if (isLevelReady(m, l)) return l
     return -1
   }
   const shadowGroupFor = (m: ModelSlot, occView: GPUTextureView | null, crashView: GPUTextureView | null = null) => {
@@ -1376,7 +1402,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       if (!m.loaded || !m.shown.length) continue
       let readyMask = 0
       for (let l = 0; l < HUSK_LEVEL_COUNT; l++) {
-        if (m.slice?.ready(l)) readyMask |= 1 << l
+        if (isLevelReady(m, l)) readyMask |= 1 << l
       }
       const alloc = megaSlabs.syncModel(
         encoder,
@@ -1696,6 +1722,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     slot.gpuBytes = gpuBytes
     slot.queueBytes = next.queueBytes()
     slot.groups.clear()
+    rebuildCachedNames()
     queueBytes = models.reduce((a, m) => a + m.queueBytes, 0)
     const top = next.loaded.levels.find((l) => l.level === 0) ?? next.loaded.levels[0]
     return {
@@ -1708,6 +1735,75 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       levelTriangles: next.loaded.levels.map((l) => l.triangles),
       uploadMs: 0,
     }
+  }
+
+  function preloadFleetLod2(archetypes: readonly FleetArchetypeId[] = FLEET_ARCHETYPES): FleetLod2ReadyInfo {
+    if (fleetLod2InfoNow) return fleetLod2InfoNow
+    const pack = uploadFleetLod2(device, gpu, archetypes)
+    fleetSharedTextures = pack.sharedTextures
+    for (const [arch, entry] of pack.slots) {
+      const slotName = fleetLod2SlotName(arch)
+      const slot = byName.get(slotName) ?? makeSlot(slotName)
+      if (slot.loaded) gpu.destroy(slot.loaded)
+      slot.slice = null
+      slot.loaded = entry.loaded
+      slot.lampAt = huskLampAt(entry.loaded.header.lamps)
+      slot.url = `fleet-lod2://${arch}`
+      slot.packVariant = variant
+      slot.gpuBytes = entry.gpuBytes
+      slot.queueBytes = 0
+      slot.groups.clear()
+    }
+    const info: FleetLod2ReadyInfo = {
+      archetypes: pack.slots.size,
+      gpuBytes: pack.totalGpuBytes,
+      triangles: pack.totalTriangles,
+      uploadMs: pack.uploadMs,
+    }
+    fleetLod2InfoNow = info
+    markFleetLod2Ready(info)
+    return info
+  }
+
+  function hasFullPackReady(modelName: string): boolean {
+    if (isFleetLod2SlotName(modelName)) return false
+    const m = byName.get(modelName)
+    if (!m || !m.loaded) return false
+    for (let l = HUSK_LEVEL_COUNT - 1; l >= 0; l--) if (isLevelReady(m, l)) return true
+    return false
+  }
+
+  function demoteToLod2(modelName: string): boolean {
+    if (isFleetLod2SlotName(modelName)) return false
+    const slot = byName.get(modelName)
+    if (!slot || !slot.loaded) return false
+    gpu.destroy(slot.loaded)
+    megaOpaqueGroups.clear()
+    megaSlabs.releaseModel(modelName)
+    slot.loaded = null
+    slot.slice = null
+    slot.lampAt = null
+    slot.url = null
+    slot.gpuBytes = 0
+    slot.queueBytes = 0
+    slot.shown.length = 0
+    slot.activeCars.length = 0
+    slot.planned.length = 0
+    slot.solidRangeDraws.length = 0
+    slot.carvedDrawsList.length = 0
+    slot.levelOf.clear()
+    slot.last.clear()
+    for (const e of slot.occ.values()) e.texture.destroy()
+    slot.occ.clear()
+    for (const [st, e] of slot.crash) { e.texture?.destroy(); hideCrashGrid(st, e.cpu) }
+    slot.crash.clear()
+    slot.groups.clear()
+    slot.specialGroups = new WeakMap()
+    slot.shadowSpecialGroups = new WeakMap()
+    slot.shadowSolidGroup = null
+    rebuildCachedNames()
+    queueBytes = models.reduce((a, m) => a + m.queueBytes, 0)
+    return true
   }
 
   function unload() {
@@ -1742,6 +1838,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       m.queueBytes = 0
       m.gpuBytes = 0
     }
+    for (const t of fleetSharedTextures) t.destroy()
+    fleetSharedTextures = []
+    cachedNames = []
+    if (fleetLod2InfoNow) {
+      fleetLod2InfoNow = null
+      resetFleetLod2Ready()
+    }
     gpu.destroyShadow()
     megaSlabs.destroy()
     culler.destroy()
@@ -1756,8 +1859,13 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   return {
-    get name() { return (models.find((m) => m.loaded !== null) ?? models[0])?.name ?? '' },
-    get names() { return models.filter((m) => m.loaded !== null).map((m) => m.name) },
+    get name() { return models.find((m) => m.loaded !== null && !isFleetLod2SlotName(m.name))?.name ?? '' },
+    get names() { return cachedNames },
+    get fleetLod2Ready() { return fleetLod2InfoNow !== null },
+    get fleetLod2Bytes() { return fleetLod2InfoNow?.gpuBytes ?? 0 },
+    preloadFleetLod2,
+    hasFullPackReady,
+    demoteToLod2,
     get hasVisible() { return totalVisible > 0 },
     ownsPiece(piece) { return hidden.has(piece) },
     clear() {
@@ -1852,7 +1960,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       const levels: number[][] = []
       const modelStats: Record<string, HuskModelStats> = {}
       let uploadError: string | null = null
-      let totalGpuBytes = 0
+      let totalGpuBytes = fleetSharedTextures.reduce((a, t) => a + t.width * t.height * 4, 0)
       for (const m of models) {
         totalGpuBytes += m.gpuBytes
         const err = m.slice?.failed() ?? null
@@ -1870,7 +1978,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
           carvedDraws: m.carvedDrawsNow,
           triangles: m.trianglesNow,
           uploadQueueBytes: m.queueBytes,
-          levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => m.slice?.ready(l) ?? false),
+          levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => isLevelReady(m, l)),
           uploadError: err,
           gpuBytes: m.gpuBytes,
           variant: m.packVariant,
@@ -1879,7 +1987,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       }
       const levelsReady = Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => {
         const withLevel = loadedModels.filter((m) => m.loaded!.levels.some((L) => L.level === l))
-        return withLevel.length > 0 && withLevel.every((m) => m.slice?.ready(l) ?? false)
+        return withLevel.length > 0 && withLevel.every((m) => isLevelReady(m, l))
       })
       return {
         cars: carsSeen,
@@ -1909,6 +2017,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         levelsReady,
         uploadError,
         gpuBytes: totalGpuBytes,
+        fleetLod2Ready: fleetLod2InfoNow !== null,
+        fleetLod2Bytes: fleetLod2InfoNow?.gpuBytes ?? 0,
+        fleetLod2Archetypes: fleetLod2InfoNow?.archetypes ?? 0,
         variant,
         models: modelStats,
       }

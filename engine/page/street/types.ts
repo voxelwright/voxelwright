@@ -628,9 +628,12 @@ export interface Car {
   track?: TramLine
   trip?: number
 
-  // Render piece
+  // Render state (polygon-only: HSK1, HMS1 streetMesh, or preloaded LOD2/LOD3 fleet — never voxel pieces, #1612)
   piece: Piece | null
   shown: string
+  rot?: [number, number, number, number]
+  lamps?: [number, number, number, number]
+  meshDrawn?: boolean
 
   // Road navigation
   road?: Road

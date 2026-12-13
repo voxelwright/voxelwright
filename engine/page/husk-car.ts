@@ -18,7 +18,15 @@ import type { VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { HiZSnapshot } from './hiz-cull.ts'
+import type { FleetArchetypeId, FleetLod2ReadyInfo } from './fleet-lod2.ts'
 import { HERO_PART_ID } from './hero-limits.mjs'
+
+export type { FleetArchetypeId, FleetLod2ReadyInfo }
+
+/** Canonical `HuskStreet` slot name for a preloaded LOD2/LOD3 fleet archetype (`fleet:<archetype>`). */
+export const FLEET_LOD2_SLOT_PREFIX = 'fleet:'
+export const fleetLod2SlotName = (archetype: FleetArchetypeId): string => `${FLEET_LOD2_SLOT_PREFIX}${archetype}`
+export const isFleetLod2SlotName = (name: string): boolean => name.startsWith(FLEET_LOD2_SLOT_PREFIX)
 
 type V3 = readonly [number, number, number]
 type Q = readonly [number, number, number, number]
@@ -434,6 +442,10 @@ export interface HuskStreetStats {
   uploadError: string | null
   /** Sum of allocated GPU bytes across all loaded models. */
   gpuBytes: number
+  /** Preloaded LOD2/LOD3 polygon fleet readiness & GPU footprint (#1612). */
+  fleetLod2Ready?: boolean
+  fleetLod2Bytes?: number
+  fleetLod2Archetypes?: number
   variant: HuskVariant
   models: Record<string, HuskModelStats>
 }
@@ -469,6 +481,14 @@ export interface HuskStreetPass {
   dispatchCull?(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
   /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */
   gpuIndirectEnabled?: boolean
+  /** True once the preloaded LOD2/LOD3 polygon fleet is uploaded to GPU memory (#1612). */
+  readonly fleetLod2Ready?: boolean
+  /** Total GPU bytes held by the preloaded LOD2/LOD3 polygon fleet (#1612). */
+  readonly fleetLod2Bytes?: number
+  /** True when `name` has a full HSK1 `.bin` pack with at least one level uploaded on GPU (distinct from preloaded LOD2 fleet). */
+  hasFullPackReady?(name: string): boolean
+  /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
+  demoteToLod2?(name: string): boolean
   /** Releases GPU resources for all loaded models (#1495). */
   unload?(): void
 }
@@ -477,6 +497,38 @@ let current: HuskStreetPass | null = null
 /** The pass, or null while no husk model is loaded (nothing is imported, fetched or made while off). */
 export const huskStreet = () => current
 export function setHuskStreet(pass: HuskStreetPass | null) { current = pass }
+
+// ── Boot readiness gate for #1611 (Boot P0) & #1612 (Zero Voxel Cars) ────────
+let fleetReadyInfo: FleetLod2ReadyInfo | null = null
+let fleetReadyResolve: ((info: FleetLod2ReadyInfo) => void) | null = null
+let fleetReadyPromise: Promise<FleetLod2ReadyInfo> | null = null
+
+/** True once the preloaded LOD2/LOD3 polygon fleet is uploaded to GPU memory. */
+export const fleetLod2Ready = (): boolean => fleetReadyInfo !== null
+/** Latest preloaded LOD2/LOD3 polygon fleet upload summary, or null before upload completes. */
+export const fleetLod2Info = (): FleetLod2ReadyInfo | null => fleetReadyInfo
+/** Resolves as soon as the preloaded LOD2/LOD3 polygon fleet meshes are uploaded to GPU memory (used by #1611 loader gate). */
+export function whenFleetLod2Ready(): Promise<FleetLod2ReadyInfo> {
+  if (fleetReadyInfo) return Promise.resolve(fleetReadyInfo)
+  if (!fleetReadyPromise) {
+    fleetReadyPromise = new Promise<FleetLod2ReadyInfo>((resolve) => { fleetReadyResolve = resolve })
+  }
+  return fleetReadyPromise
+}
+/** Marks the preloaded LOD2/LOD3 polygon fleet as uploaded to GPU memory and resolves any awaiting loader gate. */
+export function markFleetLod2Ready(info: FleetLod2ReadyInfo): void {
+  fleetReadyInfo = info
+  if (fleetReadyResolve) {
+    const fn = fleetReadyResolve
+    fleetReadyResolve = null
+    fn(info)
+  }
+}
+/** Resets fleet LOD2 readiness (called on `unload()` or GPU `device.lost` recovery). Preserves any pending waiter so #1611 never hangs across recovery. */
+export function resetFleetLod2Ready(): void {
+  fleetReadyInfo = null
+  if (!fleetReadyResolve) fleetReadyPromise = null
+}
 
 const VALID_MODEL_NAME = /^[a-z0-9_-]{1,80}$/i
 const isValidName = (name: string) => VALID_MODEL_NAME.test(name) && name !== '0' && name !== 'false'

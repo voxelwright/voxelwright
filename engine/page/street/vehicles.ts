@@ -430,6 +430,9 @@ export class VehicleTable {
       v,
       piece: null,
       shown: '',
+      rot: [0, 0, 0, 1],
+      lamps: [0, 0, 0, 1],
+      meshDrawn: false,
     }
     this.records[slot] = car
     this.idToSlot.set(init.id, slot)

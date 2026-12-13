@@ -4,7 +4,10 @@
 import { PlayerHealth } from '../player-health.ts'
 import type { EngineContext } from '../../runtime/create-engine.ts'
 import { behind } from './behind-loader.ts'
-import { huskPackUrls, huskStreet, huskStreetModels, huskVariantFor, setHuskStreet } from '../husk-car.ts'
+import {
+  fleetLod2Info, fleetLod2Ready, huskPackUrls, huskStreet, huskStreetModels, huskVariantFor,
+  setHuskStreet, whenFleetLod2Ready,
+} from '../husk-car.ts'
 import { createAvatarController } from '../avatar-ctrl.ts'
 import { SF_PLAYER_SKIN } from '../sf-resident-roster.ts'
 import { createWalkBack } from '../ragdoll-bridge.ts'
@@ -263,19 +266,38 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
   water.light(sunNow, atmos.shown.day)
   carWheels.light(sunNow, atmos.shown.day, atmos.shown.direct)
 
-  // Generated cars drawn as their HSK1 meshes on the street (#961): `?huskCar=<name>`, `?huskCars=a,b,c`,
-  // `HUSK_STREET_MODELS`, or `LOCAL.husk` (packs shipped by `sf/build.mjs --husk` / `--husk-dir`) loads
-  // `husk/<name>.bin` (or `husk/<name>.phone.bin` on phone/constrained tiers, <= 30 MB) and draws street cars of each
-  // model as its instanced mesh. Off when no models are active: nothing is imported, fetched or made until then.
+  // Preloaded LOD2/LOD3 polygon fleet + optional HSK1 full-pack streaming (#961, #1612):
+  // Every car archetype gets a lightweight (~1.5 MB total) LOD2/LOD3 polygon mesh uploaded at boot so
+  // zero voxel cars ever render from frame 0, during HSK1/HMS1 loading, or under phone memory pressure.
+  // Any configured HSK1 packs (`?huskCar=`, `?huskCars=`, `HUSK_STREET_MODELS`, or `LOCAL.husk`) stream
+  // on top and upgrade seamlessly to LOD0/LOD1 up close.
   const huskVariant = huskVariantFor(query, phone, budgetTier)
   const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
-  if (huskModels.length) {
+  compat.attach({
+    fleetLod2Ready,
+    fleetLod2Info,
+    whenFleetLod2Ready,
+  })
+  {
     // A lazy chunk of its own in the SF bundle: fetched only here.
     void import('../husk-street.ts').then(async (m) => {
+      if (gpuSvc.gpuGeneration !== bootGen) return
       const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), { variant: huskVariant })
+      // Preload the tiny LOD2/LOD3 polygon fleet immediately (~1.5 MB GPU, <5 ms upload) so frame 0 renders
+      // clean shaded polygon cars and `#1611` can gate loader dismiss on `whenFleetLod2Ready()`.
+      const fleetInfo = hs.preloadFleetLod2()
+      setHuskStreet(hs)
       // Pre-warm husk render pipelines one per turn during Tier-2 boot (before `?huskHold=1` / gameplay) so
       // neither boot nor the first visible mesh car stalls synchronously mid-frame (#961).
       await hs.warm(gpu.sceneFormat)
+      if (gpuSvc.gpuGeneration !== bootGen) {
+        if (huskStreet() === hs) setHuskStreet(null)
+        hs.unload()
+        return
+      }
+      const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
+      compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0]?.id ?? ''] ?? Object.values(loads)[0] ?? null, loads, fleetLod2: fleetInfo }) })
+      if (!huskModels.length) return
       // `huskLoad` says when loading began and when every loaded model's last level was ready (the play gate's
       // load-window check, #961). `?huskHold=1` holds the load until `engine.huskGo()`, for a quiet, warm scene.
       // `damaged` is exposed as an enumerable getter so `{ ...engine.huskLoad }` forwards it to `judgeHuskLoad`.
@@ -294,7 +316,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       compat.attach({ huskLoad: stamps })
       if (query.get('huskHold') === '1') await new Promise<void>((go) => { compat.attach({ huskGo: () => go() }) })
       stamps.startedAt = performance.now()
-      const loads: Record<string, Awaited<ReturnType<typeof hs.loadModel>>> = {}
       const readyWaiters: Promise<void>[] = []
       let loadedCount = 0
       // Yield one animation frame between model container loads (with a 50 ms timeout fallback for backgrounded tabs).
@@ -307,6 +328,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       for (let i = 0; i < huskModels.length; i++) {
         const cfg = huskModels[i]
         if (i > 0) await nextTurn()
+        if (gpuSvc.gpuGeneration !== bootGen) return
         const packName = cfg.pack ?? cfg.id
         const urls = huskPackUrls(packName, huskVariant, location.href)
         const mStarted = performance.now()
@@ -316,10 +338,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
           const rec = { startedAt: mStarted, readyAt: null as number | null, error: null as string | null, bytes: load.bytes, gpuBytes: load.gpuBytes, variant: load.variant, url: load.url }
           stamps.models[cfg.id] = rec
           loadedCount++
-          if (loadedCount === 1) {
-            setHuskStreet(hs)
-            compat.attach({ huskStreet: () => ({ ...hs.stats(), load: loads[huskModels[0].id] ?? Object.values(loads)[0] ?? null, loads }) })
-          }
           readyWaiters.push(hs.whenModelReady(cfg.id).then(
             () => { rec.readyAt = performance.now() },
             (e) => {

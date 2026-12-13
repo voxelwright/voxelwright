@@ -5,7 +5,15 @@ import { LOCAL } from '../local.ts'
 import { fetchStored } from '../stored.ts'
 import { carsPackUrlFor, PACKS_ENABLED, readPackedJson } from '../pack.ts'
 import { parseHeroWheels } from '../hero-vehicle.ts'
-import { huskStreet, type HuskCarPose } from '../husk-car.ts'
+import {
+  FLEET_LOD2_SLOT_PREFIX,
+  huskStreet,
+  isFleetLod2SlotName,
+  type HuskCarPose,
+} from '../husk-car.ts'
+import { archetypeForModel, carPaintOverrideFor, type FleetArchetypeId } from '../fleet-lod2.ts'
+import type { HuskPaintOverride } from '../husk-materials.ts'
+import type { Piece } from '../pieces.ts'
 import {
   createStreetMesh,
   STREET_MESH_CONSTRAINED_DIST,
@@ -275,19 +283,8 @@ export function createModelsRender(
             if (`${c.model.id}/${c.paint}/${c.shown}` === k) { pinnedByPending = true; break }
           }
           if (pinnedByPending) continue
-          for (const c of [...drawn]) {
-            if (`${c.model.id}/${c.paint}/${c.shown}` !== k) continue
-            const lod = lods(c.model)
-            const coarse = lod.length ? faces.get(`${c.model.id}/${c.paint}/${lod[0].i}`) : undefined
-            if (coarse && coarse !== 'asked') {
-              c.piece?.destroy()
-              c.piece = o.pieces.add(coarse, true)
-              c.shown = `${lod[0].i}`
-              vehicles.setFlag(c, VF_PLACED, false)
-            } else {
-              hide(c)
-            }
-          }
+          // Zero voxel cars ever (#1612): evicting heavy face cache entries never falls back to `pieces.add(coarse, true)`.
+          // Street cars stay on their preloaded LOD2/LOD3 polygon fleet meshes regardless of phone memory pressure.
           faces.delete(k)
           noteFaceEvicted(k, now)
           heavyCount--
@@ -488,17 +485,8 @@ export function createModelsRender(
   const enqueueModelWarm = (m: Model) => {
     const huskHandles = isHuskModel(m.id)
     if (!huskHandles && streetMeshOn() && DEVICE !== 'phone' && m.heroMesh && m.motor) streetMesh?.warm(m, -1)
-    const ext = lods(m)
-    if (!ext.length) return
-    const indices = (DEVICE === 'phone' || huskHandles || (m.heroMesh && streetMeshOn())) ? [ext[0].i] : ext.length > 1 ? [ext[ext.length - 1].i, ext[0].i] : [ext[0].i]
-    const paints = m.variants.length > 0 ? (DEVICE === 'phone' ? [0] : [0, ...(m.variants.length > 1 ? [1] : [])]) : [-1]
-    for (const i of indices) for (const paint of paints) {
-      const key = `${m.id}/${paint}/${i}`
-      if (faces.has(key) || warmQueued.has(key)) continue
-      warmQueued.add(key)
-      warmQueue.push({ m, paint, i })
-    }
-    drainWarm()
+    // Street cars render exclusively via polygon meshes (HSK1 / HMS1 / preloaded LOD2/LOD3 fleet, #1612),
+    // so never prewarm voxel face buffers into `streetfaces.ts`.
   }
 
   const prewarm = () => {
@@ -897,9 +885,9 @@ export function createModelsRender(
   }
 
   const hide = (c: Car) => {
-    if (c.piece && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN)
+    if ((c.shown || c.piece) && (c.racer !== undefined || c.emergency)) mark(BODY_SPAWN)
     streetMesh?.release(c.id)
-    c.piece?.destroy(); c.piece = null; c.shown = ''
+    c.piece?.destroy(); c.piece = null; c.shown = ''; c.meshDrawn = false
     vehicles.setFlag(c, VF_PLACED, false)
     c.dome?.destroy(); c.dome = null; c.domeMode = ''
     drawn.delete(c)
@@ -920,73 +908,67 @@ export function createModelsRender(
     if (!huskHandles && streetMesh && c.model.heroMesh && streetMeshOn() && c.model.motor && d < meshMaxDist * 1.4 && (!thing || landing)) {
       streetMesh.warm(c.model, c.paint)
     }
-    const heroHorizon = !huskHandles && c.model.heroMesh && streetMeshOn()
-      ? meshMaxDist * (c.piece?.meshDrawn ? STREET_MESH_HYSTERESIS : 1)
-      : CAR_DRAWN
-    const classMax = isTransit ? TRANSIT_DRAWN : heroHorizon
+    const classMax = isTransit ? TRANSIT_DRAWN : CAR_DRAWN
     const maxDraw = Math.min(isMoving ? TRAFFIC_DRAWN : DRAWN, classMax)
-    const lod = lods(c.model)
-    let wantIdx = -1
+    let visible = false
     if (d < maxDraw && (!isMoving || (dFlat <= TRAFFIC_DRAWN && hasGroundOk(c))) && (!thing || landing)) {
       const dx = c.x - view.eye[0], dy = c.y - view.eye[1], dz = c.z - view.eye[2]
       const ahead = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
       const side = Math.hypot(dx - view.forward[0] * ahead, dy - view.forward[1] * ahead, dz - view.forward[2] * ahead)
-      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long && lod.length) {
-        const fineDist = DEVICE === 'phone' ? 200 : 450
-        const medDist = DEVICE === 'phone' ? 360 : 700
-        const curIdx = c.shown ? lod.findIndex((x) => `${x.i}` === c.shown) : -1
-        const fineExit = curIdx === lod.length - 1 ? fineDist + 50 : fineDist
-        const medExit = curIdx >= 1 ? medDist + 100 : medDist
-        wantIdx = d < fineExit ? lod.length - 1 : d < medExit ? Math.min(lod.length - 1, 1) : 0
-        const polyMesh = huskHandles || Boolean(c.model.heroMesh && streetMeshOn())
-        if (polyMesh) wantIdx = 0
-        if (wantIdx < lod.length - 1 && !polyMesh) {
-          const prefetchAt = wantIdx === 0 && lod.length > 2 ? medDist + 200 : fineDist + 160
-          if (d < prefetchAt) bornOf(c.model, c.paint, lod[wantIdx + 1].i)
-        }
+      if (ahead > -c.model.long && side < (ahead + c.model.long) * view.tanHalf * 1.9 + c.model.long) {
+        visible = true
       }
     }
-    let born: Born | null = null, key = ''
-    for (let k = wantIdx; k >= 0 && !born; k--) {
-      const idx = lod[k].i
-      born = bornOf(c.model, c.paint, idx)
-      key = `${idx}`
+    if (!visible) { hide(c); return }
+    if (c.kind === 'parked' && !landing && c.shown === 'mesh' && vehicles.hasFlag(c, VF_PLACED) && c.model.kind !== 'robotaxi' && !c.beamFlash) return
+    // Zero voxel cars ever (#1612): never create voxel `pieces.add(...)` car bodies; record pose & lamp state
+    // directly on `Car` so `huskStreet` (full HSK1 or preloaded LOD2/LOD3 fleet) and `streetMesh` draw clean polygon meshes.
+    if (c.shown !== 'mesh') {
+      c.piece?.destroy(); c.piece = null
+      c.shown = 'mesh'
+      drawn.add(c)
     }
-    if (!born) { hide(c); return }
-    if (c.kind === 'parked' && !landing && c.shown === key && c.piece && vehicles.hasFlag(c, VF_PLACED) && c.model.kind !== 'robotaxi' && !c.beamFlash) return
-    if (c.shown !== key || !c.piece) { c.piece?.destroy(); c.piece = o.pieces.add(born, true); c.shown = key; drawn.add(c) }
-    const look = c.model.looks[Number(key)], q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
-    const off = rotate(q, [look.low[0] - c.model.size[0] / 2, look.low[1], look.low[2] - c.model.size[2] / 2])
-    c.piece.born.com = [0, 0, 0]
-    c.piece.pos = [c.x + off[0], c.y + off[1], c.z + off[2]]
-    c.piece.rot = q
-    c.piece.cell = 1 / look.per
-    c.piece.detail = c.model.detailId ? c.model.detailId + Math.round(16 / look.per) : 0
-    vehicles.setFlag(c, VF_PLACED, true)
+    const q = turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
+    if (c.rot) { c.rot[0] = q[0]; c.rot[1] = q[1]; c.rot[2] = q[2]; c.rot[3] = q[3] } else { c.rot = q }
     const ls = carLampState(c, nowShow)
-    if (c.model.kind === 'robotaxi') {
-      c.piece.lamps = [ls.brake, -ls.hazard, ls.head, c.model.front + 1]
-      if (d < 1400 && c.model.domeOffset) {
-        const stuck = Boolean(vehicleRtStuckOf(c.lifecycle))
-        const wantMode = stuck ? 'stuck' : 'normal'
-        if (!c.dome || c.domeMode !== wantMode) {
-          c.dome?.destroy()
-          c.dome = o.pieces.add(lidarBorn(serviceOf(c), stuck), true)
-          c.domeMode = wantMode
-        }
-        const spin = c.lidarAngle ?? (c.seed * 0.7)
-        const domeOff = rotate(q, c.model.domeOffset)
-        c.dome.pos = [c.x + domeOff[0], c.y + domeOff[1], c.z + domeOff[2]]
-        c.dome.rot = mulQ(q, [0, Math.sin(spin / 2), 0, Math.cos(spin / 2)])
-        c.dome.cell = 0.25
-      } else if (c.dome) {
-        c.dome.destroy(); c.dome = null; c.domeMode = ''
-      }
+    const revOrHazard = c.model.kind === 'robotaxi' ? -ls.hazard : 0
+    if (c.lamps) {
+      c.lamps[0] = ls.brake; c.lamps[1] = revOrHazard; c.lamps[2] = ls.head; c.lamps[3] = c.model.front + 1
     } else {
-      c.piece.lamps = [ls.brake, 0, ls.head, c.model.front + 1]
+      c.lamps = [ls.brake, revOrHazard, ls.head, c.model.front + 1]
     }
+    vehicles.setFlag(c, VF_PLACED, true)
     if (c.beamFlash && nowShow >= c.beamFlash) c.beamFlash = undefined
   }
+
+  const EMPTY_HIDE: readonly Piece[] = Object.freeze([])
+  const FLEET_FRONT_ZERO = { front: 0 as const }
+  const archetypeCache = new WeakMap<Model, FleetArchetypeId>()
+  const archetypeOf = (m: Model): FleetArchetypeId => {
+    let arch = archetypeCache.get(m)
+    if (!arch) {
+      arch = archetypeForModel(m.id, m.kind)
+      archetypeCache.set(m, arch)
+    }
+    return arch
+  }
+  const paintOverrideCache = new Map<string, HuskPaintOverride | null>()
+  const paintOverrideOf = (m: Model, paint: number): HuskPaintOverride | null => {
+    const key = `${m.id}/${paint}`
+    let hit = paintOverrideCache.get(key)
+    if (hit !== undefined) return hit
+    hit = carPaintOverrideFor(m, paint)
+    paintOverrideCache.set(key, hit)
+    return hit
+  }
+  // Precomputed front-axis yaw quaternion (`+x`-forward -> model's `front`) and its inverse for living fleet cars with `front !== 0`.
+  const FRONT_Q: readonly (readonly [number, number, number, number])[] = [
+    turnOf({ front: 0 }, 0, 0, 0),
+    turnOf({ front: 1 }, 0, 0, 0),
+    turnOf({ front: 2 }, 0, 0, 0),
+    turnOf({ front: 3 }, 0, 0, 0),
+  ]
+  const FRONT_Q_INV: readonly (readonly [number, number, number, number])[] = FRONT_Q.map(([x, y, z, w]) => [-x, -y, -z, w])
 
   const meshShown: StreetMeshCar[] = []
   const meshWheelList: WheelVehicle[] = []
@@ -1010,35 +992,37 @@ export function createModelsRender(
     const husk = huskStreet()
     const meshMaxDist = DEVICE === 'phone' ? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST
     for (const c of drawn) {
-      const p = c.piece, m = c.model, motor = m.motor
-      if (!p) continue
+      const m = c.model, motor = m.motor
+      const rot = c.rot ?? turnOf(m, c.heading, c.pitch, c.roll ?? 0)
       if (husk && husk.names.includes(m.id)) {
         if (mesh) mesh.release(c.id)
-        if (motor && (husk.ownsPiece ? husk.ownsPiece(p) : p.meshDrawn)) {
+        c.meshDrawn = false
+        const fullReady = husk.hasFullPackReady ? husk.hasFullPackReady(m.id) : true
+        if (motor && (fullReady || husk.fleetLod2Ready)) {
           const profile = huskWheelsOf(m)
           meshWheelList.push({
-            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
             bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-            look: streetHuskWheelLook(m, motor, husk), hasFine: true, ...(profile ? { profile } : {}),
+            look: fullReady ? streetHuskWheelLook(m, motor, husk) : motor.wheels, hasFine: true, ...(profile ? { profile } : {}),
           })
         }
         continue
       }
       const d = Math.hypot(c.x - view.eye[0], c.y - view.eye[1], c.z - view.eye[2])
       if (mesh && meshOn && motor && m.heroMesh) {
-        const wantMesh = streetMeshWanted(true, d, meshMaxDist, !!p.meshDrawn)
+        const wantMesh = streetMeshWanted(true, d, meshMaxDist, !!c.meshDrawn)
         if (!wantMesh && d < meshMaxDist * 1.4) mesh.warm(m, c.paint)
         const type = wantMesh ? mesh.type(m, c.paint) : undefined
         const isParked = c.kind === 'parked' && !isDriven(c.lifecycle) && c.racer === undefined
         const sirenOn = vehicles.hasFlag(c, VF_SIREN_ACTIVE)
         const pose = type && wantMesh
-          ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], p.rot, p.lamps, { parked: isParked, strobes: !!(c.emergency && sirenOn), doorFL: c.doorFL })
+          ? mesh.pose(c.id, m, c.paint, [c.x, c.y, c.z], rot, c.lamps, { parked: isParked, strobes: !!(c.emergency && sirenOn), doorFL: c.doorFL })
           : undefined
-        p.meshDrawn = !!pose
+        c.meshDrawn = !!pose
         if (pose && type) {
           meshShown.push(pose)
           meshWheelList.push({
-            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
             bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
             look: motor.wheels, hasFine: true, ...(type.wheels ? { profile: type.wheels } : {}),
           })
@@ -1046,25 +1030,100 @@ export function createModelsRender(
         }
         if ((!wantMesh && DEVICE === 'phone') || d > meshMaxDist * 1.35) mesh.release(c.id)
       } else {
-        if (p.meshDrawn) p.meshDrawn = false
+        if (c.meshDrawn) c.meshDrawn = false
         if (mesh && !meshOn) mesh.release(c.id)
       }
-      if (motor && c.shown) {
-        const carvedProfile = carvedProfiles.get(`${m.id}/${c.paint}/${c.shown}`)
-        if (carvedProfile) {
-          meshWheelList.push({
-            id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot: p.rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
-            bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
-            look: motor.wheels, hasFine: true, profile: carvedProfile,
-          })
-        }
+      // Preloaded LOD2/LOD3 polygon fleet cars keep real 3D wheels for every motorized vehicle (#1612).
+      if (motor && husk?.fleetLod2Ready) {
+        const profile = huskWheelsOf(m)
+        meshWheelList.push({
+          id: STREET_WHEEL_ID + c.id, pos: [c.x, c.y, c.z], rot, size: m.size, low: [0, 0, 0], bornLow: [0, 0, 0],
+          bornCom: [m.size[0] / 2, 0, m.size[2] / 2], front: motor.front, steerLimit: motor.steer, topSpeed: motor.top, feet: motor.feet,
+          look: motor.wheels, hasFine: true, ...(profile ? { profile } : {}),
+        })
       }
     }
     return meshShown
   }
 
+  // Per-frame fleet LOD2 bucket cache: populated in ONE scan of `living` + `drawn` on the first `fleet:*` call
+  // per `collectAll` pass (invalidated on `fleet:saloon` or when the bucket map is cleared), avoiding 12x scans.
+  const fleetBuckets = new Map<string, HuskCarPose[]>()
+  let fleetBucketsEpoch = -1
+  let fleetBucketsSeen = new Set<string>()
+  const fillFleetBuckets = (husk: ReturnType<typeof huskStreet>) => {
+    for (const list of fleetBuckets.values()) list.length = 0
+    fleetBucketsSeen.clear()
+    const bucketFor = (arch: string): HuskCarPose[] => {
+      let b = fleetBuckets.get(arch)
+      if (!b) { b = []; fleetBuckets.set(arch, b) }
+      return b
+    }
+    for (const c of hooks.getLivingCars()) {
+      const t = vehicleThingOf(c.lifecycle)
+      if (!t?.alive) continue
+      if (husk?.hasFullPackReady?.(c.model.id)) continue
+      const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
+      if (!body || body.hero) continue
+      if (carved && !coarseLive && !(planes?.length)) continue
+      const b = body.born
+      const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
+      const doorFL = t.doorFL ?? c.doorFL ?? 0
+      const fIdx = c.model.front & 3
+      const rawOff: [number, number, number] = [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]]
+      let rot = body.rot
+      let off: [number, number, number] = rawOff
+      if (fIdx !== 0) {
+        // Fleet LOD2 meshes always face +x (`front === 0`): strip model front yaw from `body.rot` and remap `off` into +x frame.
+        rot = mulQ(body.rot, FRONT_Q_INV[fIdx])
+        const delta = rotate(FRONT_Q[fIdx], [c.model.size[0] / 2 - rawOff[0], -rawOff[1], c.model.size[2] / 2 - rawOff[2]])
+        off = [c.model.size[0] / 2 - delta[0], -delta[1], c.model.size[2] / 2 - delta[2]]
+      }
+      bucketFor(archetypeOf(c.model)).push({
+        key: t.id, cabinSeed: c.seed, pos: body.pos, rot, size: c.model.size, hide: hideList, lamps: body.lamps,
+        off,
+        paint: paintOverrideOf(c.model, c.paint),
+        ...(partMask !== undefined ? { partMask } : {}),
+        ...(shatteredGlass ? { shatteredGlass } : {}),
+        ...(planes?.length ? { planes } : {}),
+        ...(coarseLive ? { coarseLive } : {}),
+        ...(carved ? { carved } : {}),
+        ...(doorFL > 0 ? { doorFL } : {}),
+      })
+    }
+    for (const c of drawn) {
+      const thing = vehicleThingOf(c.lifecycle)
+      if (thing?.alive || c.meshDrawn) continue
+      if (husk?.hasFullPackReady?.(c.model.id)) continue
+      // Preloaded fleet LOD2/LOD3 meshes always face +x (`front === 0`).
+      const rot = c.model.front === 0
+        ? (c.rot ?? turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0))
+        : turnOf(FLEET_FRONT_ZERO, c.heading, c.pitch, c.roll ?? 0)
+      bucketFor(archetypeOf(c.model)).push({
+        key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
+        off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
+        paint: paintOverrideOf(c.model, c.paint),
+        ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
+      })
+    }
+  }
+
   const huskCars = (id: string, out: HuskCarPose[]): HuskCarPose[] => {
     out.length = 0
+    const husk = huskStreet()
+    if (isFleetLod2SlotName(id)) {
+      const arch = id.slice(FLEET_LOD2_SLOT_PREFIX.length)
+      // Rebuild buckets once per collectAll pass (whenever the first/repeated archetype is queried).
+      if (fleetBucketsEpoch < 0 || fleetBucketsSeen.has(arch)) {
+        fleetBucketsEpoch++
+        fillFleetBuckets(husk)
+      }
+      fleetBucketsSeen.add(arch)
+      const list = fleetBuckets.get(arch)
+      if (list) for (let i = 0; i < list.length; i++) out.push(list[i])
+      return out
+    }
+    if (husk?.hasFullPackReady && !husk.hasFullPackReady(id)) return out
     for (const c of hooks.getLivingCars()) {
       const t = vehicleThingOf(c.lifecycle)
       if (c.model.id !== id || !t?.alive) continue
@@ -1086,11 +1145,11 @@ export function createModelsRender(
       })
     }
     for (const c of drawn) {
-      const p = c.piece
       const thing = vehicleThingOf(c.lifecycle)
-      if (c.model.id !== id || !p || thing?.alive) continue
+      if (c.model.id !== id || thing?.alive) continue
+      const rot = c.rot ?? turnOf(c.model, c.heading, c.pitch, c.roll ?? 0)
       out.push({
-        key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot: p.rot, size: c.model.size, hide: [p], lamps: p.lamps,
+        key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
         off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
       })
