@@ -301,10 +301,10 @@ mod tests {
             assert!(steer.is_finite(), "steer must stay finite for vel={vel:?}, got {steer}");
             assert!(go.is_finite() && (-1.0..=1.0).contains(&go), "go must stay finite in [-1,1] for vel={vel:?}, got {go}");
         }
-        // Curvature crossing +-PI heading (heading west along -X) must wrap smoothly.
+        // Curvature crossing +-PI tangent heading (at a = PI/2, tangent is (-sin a, cos a) = (-1, 0), heading crosses +-PI).
         let west: Vec<f32> = (0..=90)
             .flat_map(|i| {
-                let a = std::f32::consts::PI - 0.9 + i as f32 * 0.02;
+                let a = std::f32::consts::FRAC_PI_2 - 0.9 + i as f32 * 0.02;
                 [r * a.cos(), r * a.sin()]
             })
             .collect();

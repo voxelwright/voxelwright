@@ -180,20 +180,58 @@ if (missingPortraits.missingFiles.length) {
 cpSync(join(root, 'page/valet'), join(out, 'page/valet'), { recursive: true })
 if (existsSync(join(root, 'page/brands'))) cpSync(join(root, 'page/brands'), join(out, 'page/brands'), { recursive: true })
 const pageCorePath = join(root, 'page/core.wasm')
+const coreSwapLockDir = join(root, 'page/.core-browser.lock')
+let holdsCoreSwapLock = false
 let savedCoreBackup = null
 let installedTempBrowserCore = false
 let slimPath = null
 let restoredCore = false
+const acquireCoreSwapLock = () => {
+  const deadline = Date.now() + 60_000
+  while (true) {
+    try {
+      mkdirSync(coreSwapLockDir)
+      writeFileSync(join(coreSwapLockDir, 'pid'), String(process.pid))
+      holdsCoreSwapLock = true
+      return
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err
+      try {
+        const ownerPid = Number(readFileSync(join(coreSwapLockDir, 'pid'), 'utf8').trim())
+        if (Number.isInteger(ownerPid) && ownerPid > 0) {
+          try { process.kill(ownerPid, 0) } catch (pidErr) {
+            if (pidErr?.code === 'ESRCH') {
+              rmSync(coreSwapLockDir, { recursive: true, force: true })
+              continue
+            }
+          }
+        }
+      } catch {}
+      if (Date.now() > deadline) fail(`timed out waiting for ${coreSwapLockDir}`)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    }
+  }
+}
 const restoreCore = () => {
   if (restoredCore) return
   restoredCore = true
-  if (savedCoreBackup && existsSync(savedCoreBackup)) {
-    renameSync(savedCoreBackup, pageCorePath)
-  } else if (installedTempBrowserCore) {
-    rmSync(pageCorePath, { force: true })
+  try {
+    if (savedCoreBackup && existsSync(savedCoreBackup)) {
+      renameSync(savedCoreBackup, pageCorePath)
+    } else if (installedTempBrowserCore) {
+      rmSync(pageCorePath, { force: true })
+    }
+    if (slimPath) rmSync(slimPath, { force: true })
+  } finally {
+    if (holdsCoreSwapLock) {
+      holdsCoreSwapLock = false
+      rmSync(coreSwapLockDir, { recursive: true, force: true })
+    }
   }
-  if (slimPath) rmSync(slimPath, { force: true })
 }
+const onSigInt = () => { restoreCore(); process.exit(130) }
+const onSigTerm = () => { restoreCore(); process.exit(143) }
+let coreWasmBytes = null
 if (browserCore) {
   slimPath = join(root, `page/.core-browser.${process.pid}.wasm`)
   const built = spawnSync(process.execPath, [join(root, 'core/build.mjs'), '--release', '--browser', '--out', slimPath], { cwd: root, stdio: 'inherit' })
@@ -201,7 +239,11 @@ if (browserCore) {
     rmSync(slimPath, { force: true })
     fail('core/build.mjs --release --browser failed')
   }
+  coreWasmBytes = readFileSync(slimPath)
+  acquireCoreSwapLock()
   process.once('exit', restoreCore)
+  process.once('SIGINT', onSigInt)
+  process.once('SIGTERM', onSigTerm)
   if (existsSync(pageCorePath)) {
     savedCoreBackup = join(root, `page/.core-full.${process.pid}.bak`)
     renameSync(pageCorePath, savedCoreBackup)
@@ -220,6 +262,7 @@ let bundleCount = 0
 try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
+if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
   // revalidations to ~20 immutable ES module chunks while keeping page/serve.mjs unbundled for local development.
@@ -227,9 +270,13 @@ if (esbuild) {
   let coreAsset = ''
   const failClean = (why) => { restoreCore(); fail(why) }
   ;({ mainScriptHref, coreAsset, bundleCount, landingScript } = await bundlePage({ root, out, esbuild, fail: failClean, landing: true }))
+  if (browserCore) {
+    const wantHash = createHash('sha256').update(coreWasmBytes).digest('hex').slice(0, 8)
+    if (coreAsset !== `core-${wantHash}.wasm`) failClean(`expected bundled core-${wantHash}.wasm, got ${coreAsset} (page/core.wasm changed mid-build)`)
+  }
   coreAssetHref = `../assets/${coreAsset}`
 } else {
-  cpSync(pageCorePath, join(out, 'page/core.wasm'))
+  put('page/core.wasm', coreWasmBytes)
   cpSync(join(root, 'page/brotli.wasm'), join(out, 'page/brotli.wasm'))
   // ── The realm's controls (page/realm-ui.ts): the Voxelmorphism kit beside the page ──
   // The page asks for the kit by address, not by import, so the walk above does not reach it: its modules (the .js as
@@ -262,6 +309,9 @@ if (esbuild) {
   }
 }
 } finally {
+  process.off('SIGINT', onSigInt)
+  process.off('SIGTERM', onSigTerm)
+  process.off('exit', restoreCore)
   restoreCore()
 }
 // The engine's page with the realm's record in it, and its script beside it.
@@ -375,7 +425,7 @@ const GRAPHS = arg('graphs', join(VILLAGE, 'bay', 'sf-450-city', 'packs', 'graph
 if (!existsSync(GRAPHS)) fail(`no street graphs for the road's marks at ${GRAPHS} (--graphs <the city run's packs/graph>)`)
 const bridges = bridgesBin()
 // Each mark under a deck carries that deck's height, so the march does not paint the street on the deck (#712).
-const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: readFileSync(join(root, 'page/core.wasm')), bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
+const marksMade = underDecks(marksIn(GRAPHS), await coreDecks({ wasm: coreWasmBytes, bridges, heroes: JSON.parse(heroesRaw) })), marks = marksBytes(marksMade)
 writeFileSync(join(out, 'bay/marks.bin'), marks)
 // The squares they cover alone, embedded in the page record (page/bay.ts) and written beside tiles; marks come later.
 const squaresBin = squaresBytes(marksMade)
