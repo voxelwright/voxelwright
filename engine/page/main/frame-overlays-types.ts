@@ -174,7 +174,7 @@ export interface OverlayRendererDeps {
   readonly ensureRacingRibbon?: () => void
   readonly getRoosterParticles?: () => GpuParticles | null
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
-  readonly ensureShallowWaterWakes?: () => void
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getDebrisParticles?: () => GpuParticles | null
   readonly getGpuSmokeGrid?: () => GpuSmokeGrid | null
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null

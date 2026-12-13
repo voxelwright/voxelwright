@@ -859,7 +859,7 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       getClothBanners: () => gpuSvc.pipelines?.clothBanners ?? null,
       ensureClothBanners: () => { if (gpuSvc.pipelines?.shaders.ready) void gpuSvc.pipelines.ensureClothBanners() },
       getShallowWaterWakes: () => gpuSvc.pipelines?.shallowWaterWakes ?? null,
-      ensureShallowWaterWakes: () => { if (gpuSvc.pipelines?.shaders.ready) void gpuSvc.pipelines.ensureShallowWaterWakes() },
+      ensureShallowWaterWakes: () => (gpuSvc.pipelines?.shaders.ready ? gpuSvc.pipelines.ensureShallowWaterWakes() : undefined),
       getFolk: () => gpuSvc.pipelines!.folk,
       getFalling: () => gpuSvc.pipelines!.falling,
       getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer,

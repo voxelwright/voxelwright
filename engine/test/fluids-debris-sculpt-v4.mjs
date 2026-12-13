@@ -13,17 +13,18 @@
 //        precision, dynamic-resolution sub-rect screenBounce (`size < allocSize`), zero NaN/Inf.
 //   4. Pillar 3 — GPU compute 32^3 fire/smoke advection & coastal atmosphere polish (`smoke-grid.ts`,
 //      `volumetric-clouds.ts`, `froxel-fog.ts`, `atmosphere-optics.ts`):
-//      - 32^3 Eulerian buoyant fire/smoke + vorticity confinement + 4x Jacobi pressure + wall-safe CFL advection
+//      - 32^3 Eulerian buoyant fire/smoke + vorticity confinement + warm-started damped Jacobi pressure + wall-safe CFL advection
 //        pooling under a ceiling and venting cleanly out a broken window opening (zero smoke inside solid wall,
 //        zero NaN/Inf under dt=0.20 s stress).
-//      - Rolling volumetric cloud shadow map (strictly 1.0 in clear `#1407` daylight, real spatial shadows when
+//      - Rolling volumetric cloud shadow map (strictly 1.0 in clear `#1407` & Style C daylight, real spatial shadows when
 //        cloudy), advected coastal marine drift, coloured neon/taillight fog bleed, night urban light-pollution
 //        dome, distant rain curtains, and pre-bloom depth-validated hot-asphalt heat mirage.
 //   5. Pillar 4 — 120 fps GPU compute SDF sculpting (`sdf-sculpt.ts`):
 //      - 64^3 direct 4x4x4 brickmap sculpting (`BrickTopo` 64-bit masks + 16-bit `BrickKind`) + hardware-trilinear
-//        brush preview with bit-exact GPU↔CPU voxel storage parity against `bakeSdfToCellRuns`.
+//        brush preview with bit-exact GPU↔CPU voxel storage parity against `bakeSdfToCellRuns` (including SF coords
+//        and `commitSubBoxToEdit` carve commits).
 //   6. Paced active GPU compute budget <= 0.9 ms across all four compute subsystems combined on Desktop High.
-//   7. Optional `--shots <dir>` full-size 1280x720 GT7 tone-mapped PNG captures of all 5 scenes.
+//   7. Optional `--shots <dir>` full-size 1280x720 tone-mapped PNG captures of all 5 scenes.
 //
 //   node engine/test/fluids-debris-sculpt-v4.mjs
 //   node engine/test/fluids-debris-sculpt-v4.mjs --shots /tmp/v4-fluids-shots
@@ -310,6 +311,16 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
       col = brick * (0.30 + 0.95 * max(sunDir.z, 0.25)) * (0.25 + 0.75 * day);
     }
   } else if (mode == 2) {
+    // Darkened interior room behind the broken window (back wall, side walls, ceiling) so the room interior reads
+    // realistically behind the fire instead of exposing bright sky through the top of the window.
+    let roomBox = rayBox(ro, rd, vec3f(-64.0, 16.0, -64.0), vec3f(64.0, 120.0, 28.0));
+    if (roomBox.y > max(roomBox.x, 1.0)) {
+      let tBack = roomBox.y;
+      if (tBack > 1.0 && tBack < bestT) {
+        bestT = tBack;
+        col = vec3f(0.05, 0.045, 0.04) * (0.3 + 0.7 * day);
+      }
+    }
     // Building front wall with a real broken window aperture (x in [-24..24], y in [72..112]) at z in [28..42].
     let hb = rayBox(ro, rd, vec3f(-104.0, 0.0, 28.0), vec3f(104.0, 152.0, 42.0));
     if (hb.y > max(hb.x, 1.0) && hb.x < bestT) {
@@ -323,17 +334,23 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
       }
     }
   } else if (mode == 3) {
-    // Twin SF avenue blocks flanking the street for coastal fog / cloud shadow / neon bleed showcase.
+    // Twin SF avenue blocks flanking the street for coastal clouds, rolling cloud shadows, neon fog bleed & rain curtains.
     for (var side = -1; side <= 1; side += 2) {
       let x0 = select(85.0, -240.0, side < 0);
       let x1 = select(240.0, -85.0, side < 0);
-      let hb = rayBox(ro, rd, vec3f(x0, 0.0, -1200.0), vec3f(x1, 320.0, -60.0));
+      let hb = rayBox(ro, rd, vec3f(x0, 0.0, -1200.0), vec3f(x1, 210.0, -60.0));
       if (hb.y > max(hb.x, 1.0) && hb.x < bestT) {
         bestT = max(hb.x, 1.0);
         let p = ro + rd * bestT;
-        let winGrid = step(0.35, fract(p.z * 0.04)) * step(0.30, fract(p.y * 0.045));
-        let facade = vec3f(0.34, 0.36, 0.40) * (0.22 + 0.82 * day);
-        let winGlow = vec3f(1.2, 0.85, 0.45) * winGrid * (1.0 - day) * 0.55;
+        let wx = floor(p.z * 0.04);
+        let wy = floor(p.y * 0.045);
+        let winHash = sHash(vec2f(wx + f32(side) * 19.0, wy * 3.7));
+        let winRect = step(0.32, fract(p.z * 0.04)) * step(0.28, fract(p.y * 0.045));
+        let litWin = winRect * step(0.58, winHash);
+        let cShad = select(1.0, 1.0 - smoothstep(0.36, 0.68, sNoise(p.xz * 0.0022 + vec2f(u.upTime.w * 0.12, 0.4))) * u.extra.x, u.extra.x > 0.01);
+        let facade = vec3f(0.26, 0.28, 0.33) * (0.18 + 0.82 * day * cShad);
+        let winTint = mix(vec3f(1.25, 0.82, 0.36), vec3f(0.45, 0.85, 1.25), step(0.84, winHash));
+        let winGlow = winTint * litWin * (0.25 + 0.95 * (1.0 - day));
         col = facade + winGlow;
       }
     }
@@ -760,13 +777,13 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
     }
 
     // ── 5. Pillar 3B: Rolling Cloud Shadows, Coastal Marine Fog, Neon Bleed, Night Dome, Rain Curtains & Heat Mirage ──
-    const streetView = makeView([0, 26, 120], [0, 32, -400], 56)
-    // 5a. Clear daylight (#1407) => rolling cloud shadows strictly 1.0!
+    const streetView = makeView([0, 26, 120], [0, 56, -400], 58)
+    // 5a. Clear & Style C daylight (#1407, coverage <= 0.56) => rolling cloud shadows strictly 1.0!
     {
       const enc = device.createCommandEncoder()
       volClouds.update(enc, {
         renderSize: [W, H], cameraPosKm: [0, 0.05, 0], cameraForward: streetView.forward, cameraRight: streetView.right, cameraUp: streetView.up,
-        tanHalfFovY: streetView.tanHalf, aspect: ASPECT, sunDir: sunDay, coverage: 0.02, time: 2.0, reset: true,
+        tanHalfFovY: streetView.tanHalf, aspect: ASPECT, sunDir: sunDay, coverage: 0.50, time: 2.0, reset: true,
       })
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
@@ -775,12 +792,13 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
       for (let i = 0; i < clearShadow.length; i += 4) if (clearShadow[i] < minClear) minClear = clearShadow[i]
       wgslChecks.cloudShadowClear = { minTrans: minClear, active: volClouds.cloudShadowActive }
     }
-    // 5b. Partly cloudy / coastal overcast => spatially varying rolling cloud ground shadows (< 0.88).
+    // 5b. Coastal overcast (coverage = 0.78) => spatially varying rolling cloud ground shadows (< 0.85).
+    const duskSun = [0.42, 0.24, -0.87]
     {
       const enc = device.createCommandEncoder()
       volClouds.update(enc, {
         renderSize: [W, H], cameraPosKm: [0, 0.05, 0], cameraForward: streetView.forward, cameraRight: streetView.right, cameraUp: streetView.up,
-        tanHalfFovY: streetView.tanHalf, aspect: ASPECT, sunDir: sunDay, coverage: 0.65, time: 14.0, reset: true,
+        tanHalfFovY: streetView.tanHalf, aspect: ASPECT, sunDir: duskSun, coverage: 0.78, time: 14.0, reset: true,
       })
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
@@ -792,24 +810,29 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
       }
       wgslChecks.cloudShadowOvercast = { minTrans: minCloud, maxTrans: maxCloud, active: volClouds.cloudShadowActive }
     }
-    // 5c. Froxel fog with coastal marine drift + cloud shadow map + distant rain curtains + neon taillight bleed + night dome.
+    // 5c. Twilight coastal avenue: overhead volumetric clouds + rolling cloud shadows + neon/taillight fog bleed + urban horizon dome + distant rain curtains.
     {
       froxel.beginLights()
       froxel.addPoint(-42, 22, -45, 7.5, 0.45, 0.30, 170, 42, 0.52, 1.4)   // vivid crimson taillight / neon sign fog bleed
       froxel.addPoint(42, 30, -115, 0.30, 4.2, 7.5, 190, 48, 0.52, 1.4)    // vivid cyan neon sign fog bleed
       froxel.addPoint(0, 24, -240, 6.2, 3.1, 0.55, 240, 60, 0.52, 1.2)     // warm amber streetlamp fog cone
       const enc = device.createCommandEncoder()
-      drawBackdrop(enc, streetView, 3, sunDay, 0.12, 6.0, 0.45, 0.65)
+      drawBackdrop(enc, streetView, 3, duskSun, 0.24, 6.0, 0.58, 0.85)
+      volClouds.compositeSky(enc, {
+        target: hdrView, format: 'rgba16float', depth: depthView, viewportSize: [W, H],
+        cameraForward: streetView.forward, cameraRight: streetView.right, cameraUp: streetView.up,
+        tanHalfFovY: streetView.tanHalf, aspect: ASPECT, camAltKm: 0.05,
+      })
       froxel.update(enc, {
         view: streetView, aspect: ASPECT, time: 6.0, nearDist: 35, maxDist: 4200,
-        baseDensity: 0.0028, heightDensity: 0.016, heightBase: 0, heightTop: 900, heightFalloff: 280,
-        wind: [14, 0, 5], sunDir: sunDay, sunColor: [0.35, 0.44, 0.62], sunVisibility: 0.65,
-        ambientSky: [0.09, 0.14, 0.24], ambientGround: [0.11, 0.08, 0.05],
+        baseDensity: 0.0024, heightDensity: 0.014, heightBase: 0, heightTop: 900, heightFalloff: 280,
+        wind: [14, 0, 5], sunDir: duskSun, sunColor: [0.55, 0.48, 0.58], sunVisibility: 0.72,
+        ambientSky: [0.10, 0.15, 0.26], ambientGround: [0.11, 0.08, 0.05],
         cloudShadowMap: volClouds.cloudShadowView, cloudShadowStrength: 1.0,
-        rainCurtains: 0.85, nightUrbanDome: 0.92, neonBleedGain: 1.45, coastalDrift: 0.80,
+        rainCurtains: 0.95, nightUrbanDome: 0.92, neonBleedGain: 1.45, coastalDrift: 0.80,
         reset: true,
       })
-      froxel.apply(enc, { target: hdrView, format: 'rgba16float', depth: depthView, viewportSize: [W, H], strength: 1.0, skyWeight: 0.9 })
+      froxel.apply(enc, { target: hdrView, format: 'rgba16float', depth: depthView, viewportSize: [W, H], strength: 1.0, skyWeight: 0.65 })
       device.queue.submit([enc.finish()])
       await device.queue.onSubmittedWorkDone()
       const fogHdr = await readRgba16fTex(hdrTex, W, H)
@@ -818,7 +841,7 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
         if (!Number.isFinite(fogHdr[i]) || !Number.isFinite(fogHdr[i + 1]) || !Number.isFinite(fogHdr[i + 2])) fogNan++
       }
       wgslChecks.coastalFroxel = { nanCount: fogNan }
-      if (wantShots) shots['04-coastal-clouds-fog-night.png'] = await toneMapToPng(0.75, 0.15, 0.45)
+      if (wantShots) shots['04-coastal-clouds-fog-night.png'] = await toneMapToPng(0.55, 0.24, 0.45)
     }
     // 5d. Hot-asphalt heat mirage pre-bloom Render Graph pass on sunlit dry street.
     {
@@ -923,6 +946,15 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
         }
       }
     }
+    // Verify `commitSubBoxToEdit` matches `bakeSdfToCellRuns` RLE runs AND preserves subBox bounds for carved air cells!
+    const committed = await gpuSdf.commitSubBoxToEdit(parityBox)
+    const commitMatchesRuns =
+      committed.runs.length === cpuBaked.runs.length &&
+      committed.runs.every((v, idx) => v === cpuBaked.runs[idx]) &&
+      committed.edit.box[0] === parityBox[0] && committed.edit.box[3] === parityBox[3]
+    const recOrig = gpuSdf.recommendedOrigin()
+    const recommendedBrickAligned = Boolean(recOrig && recOrig[0] % 4 === 0 && recOrig[1] % 4 === 0 && recOrig[2] % 4 === 0)
+
     // Render real-time hardware-trilinear SDF brush preview with active hover brush ring.
     const sdfView = makeView([38, 44, 54], [2, 24, 0], 50)
     gpuSdf.setPreviewBrush({ center: [10, 32, 10], shape: { type: 'sphere', radius: 6.5 }, operation: 'carve', smooth: 2.0 })
@@ -937,11 +969,34 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
       await device.queue.onSubmittedWorkDone()
       if (wantShots) shots['05-sdf-sculpt-preview.png'] = await toneMapToPng(0, 1.0, 0)
     }
+    // Verify bit-exact parity at San Francisco world coordinates (~516k, ~664k) using f64->f32 volume-local precision!
+    const sfSdfBase = [516032, 0, 664000]
+    const sfStrokes = [
+      { center: [sfSdfBase[0] + 32, 24, sfSdfBase[2] + 32], shape: { type: 'sphere', radius: 11 }, operation: 'union', smooth: 0 },
+      { center: [sfSdfBase[0] + 38, 26, sfSdfBase[2] + 36], shape: { type: 'sphere', radius: 6 }, operation: 'carve', smooth: 1.5 },
+    ]
+    const sfSdf = await createGpuSdfSculpt(device, { colorFormat: 'rgba16float', enabled: true })
+    for (let i = 0; i < sfStrokes.length; i++) sfSdf.setStroke(i, sfStrokes[i])
+    {
+      const enc = device.createCommandEncoder()
+      sfSdf.step(enc, { origin: sfSdfBase, clayKind: CLAY_KIND, voxelWorld: null })
+      device.queue.submit([enc.finish()])
+      await device.queue.onSubmittedWorkDone()
+    }
+    const sfParityBox = [sfSdfBase[0] + 16, 8, sfSdfBase[2] + 16, sfSdfBase[0] + 48, 40, sfSdfBase[2] + 48]
+    const sfCommitted = await sfSdf.commitSubBoxToEdit(sfParityBox)
+    const sfCpuBaked = bakeSdfToCellRuns(sfStrokes, sfParityBox, CLAY_KIND)
+    const sfParityOk = sfCommitted.runs.length === sfCpuBaked.runs.length && sfCommitted.runs.every((v, idx) => v === sfCpuBaked.runs[idx])
+    sfSdf.destroy()
+
     wgslChecks.sdfParity = {
       cpuSolids,
       gpuSolidsInBox,
       parityMismatches,
       topoBitMismatches,
+      commitMatchesRuns,
+      recommendedBrickAligned,
+      sfParityOk,
       totalBricks: SDF_TOTAL_BRICKS,
       dirtyBricks: rb.dirtyBricks,
       changedVoxels: rb.changedVoxels,
@@ -1082,8 +1137,11 @@ fn rayBox(ro: vec3f, rd: vec3f, bMin: vec3f, bMax: vec3f) -> vec2f {
     c.sdfParity.cpuSolids > 4000 &&
     c.sdfParity.parityMismatches === 0 &&
     c.sdfParity.topoBitMismatches === 0 &&
+    c.sdfParity.commitMatchesRuns &&
+    c.sdfParity.recommendedBrickAligned &&
+    c.sdfParity.sfParityOk &&
     c.sdfParity.dirtyBricks > 50,
-    `Pillar 4: 120 fps GPU SDF brickmap sculpt self-idles when clean and matches CPU voxel storage bit-exact (${JSON.stringify(c.sdfParity)})`,
+    `Pillar 4: 120 fps GPU SDF brickmap sculpt self-idles when clean and matches CPU voxel storage & SF coords bit-exact (${JSON.stringify(c.sdfParity)})`,
   )
 
   console.log(

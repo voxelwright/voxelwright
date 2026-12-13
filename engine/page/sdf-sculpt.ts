@@ -237,6 +237,8 @@ export interface GpuSdfSculpt {
   setPreviewBrush(stroke: ClayStroke | null): void
   /** Force a re-seed of base world voxels from `voxelWorld` on the next `step()`. */
   markWorldDirty(): void
+  /** Returns a brick-snapped 64^3 volume origin anchored to the active clay bounds (never moves with the camera). */
+  recommendedOrigin(): readonly [number, number, number] | null
   /** Runs the dirty-only 64^3 GPU compute SDF + direct brickmap sculpting pass (0 ms when clean/idle). */
   step(encoder: GPUCommandEncoder, params: GpuSdfStepParams): boolean
   /** Records the O(1)/step hardware-trilinear brush preview into the active merged render pass. */
@@ -315,7 +317,7 @@ fn sdfWorldKind(worldCell: vec3i) -> u32 {
   let grid = u.voxGrid.xyz;
   let wrap = u.voxWrap.xyz;
   let slots = u32(u.voxOrigin.w);
-  let w = (vec3u(c >> vec3u(6u)) + wrap) & (grid - vec3u(1u));
+  let w = (vec3u(c >> vec3u(6u)) + wrap) % max(grid, vec3u(1u));
   let sup = w >> vec3u(2u);
   let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
   if (!sdfHasBit64(voxTop[at], voxTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return 0u; }
@@ -415,8 +417,9 @@ fn cs_sdf_sculpt_brickmap(
   let inBounds = gid.x < u32(VOL_DIM) && gid.y < u32(VOL_DIM) && gid.z < u32(VOL_DIM);
   let idx = select(0u, cellLinear(gid.x, gid.y, gid.z), inBounds);
   var outKind = 0u;
+  // Evaluate in volume-local coordinates (0..64) so SF coordinates (~664k) keep full sub-millimeter f32 precision.
   if (inBounds) {
-    let wc = vec3f(u.volOriginKind.xyz + vec3i(gid)) + vec3f(0.5);
+    let wc = vec3f(gid) + vec3f(0.5);
     let hasBase = (u.voxBoxFlags.w & 1u) != 0u;
     let hasPreview = (u.voxBoxFlags.w & 2u) != 0u;
     let baseSdf = select(1e20, baseSdfBuf[idx], hasBase);
@@ -481,13 +484,15 @@ fn cs_sdf_sculpt_brickmap(
       brickTopo[brickIdx * 2u] = lo;
       brickTopo[brickIdx * 2u + 1u] = hi;
       let solidCnt = countOneBits(lo) + countOneBits(hi);
-      if (solidCnt > 0u) {
-        atomicAdd(&editStats[1], solidCnt);
-      }
-      let chgCnt = atomicLoad(&wgChangedCount);
-      if (chgCnt > 0u) {
-        atomicAdd(&editStats[0], chgCnt);
-        atomicAdd(&editStats[2], 1u);
+      if (u.brickOffset.w == 1u) {
+        if (solidCnt > 0u) {
+          atomicAdd(&editStats[1], solidCnt);
+        }
+        let chgCnt = atomicLoad(&wgChangedCount);
+        if (chgCnt > 0u) {
+          atomicAdd(&editStats[0], chgCnt);
+          atomicAdd(&editStats[2], 1u);
+        }
       }
     }
   }
@@ -571,16 +576,25 @@ fn evalSdfPreview(in: VsOut) -> vec4f {
   let tLimit = min(tExit, sceneRayT + 0.5);
 
   var t = tEnter;
+  var prevT = tEnter;
   var hitT = -1.0;
   var hitCarve = false;
-  // O(1)-per-step sphere trace through hardware-trilinear 64^3 SDF volume (120+ fps even with 128 strokes).
+  // O(1)-per-step sphere trace through hardware-trilinear 64^3 SDF volume + 4-step binary surface refinement
+  // so carved cavity rims and clay silhouettes stay razor-smooth at 120+ fps.
   for (var i = 0; i < 64; i++) {
     if (t > tLimit) { break; }
     let p = ro + rd * t;
     let s = sampleSdf(p);
     let d = s.x;
-    if (d <= 0.12 && s.z > 0.15) {
-      hitT = t;
+    if (d <= 0.08 && s.z > 0.15) {
+      var lo = prevT;
+      var hi = t;
+      for (var b = 0; b < 4; b++) {
+        let mid = 0.5 * (lo + hi);
+        let sm = sampleSdf(ro + rd * mid);
+        if (sm.x <= 0.0 && sm.z > 0.05) { hi = mid; } else { lo = mid; }
+      }
+      hitT = hi;
       break;
     }
     if (s.z < -0.25 && s.y <= 0.25 && d > 0.0) {
@@ -588,7 +602,8 @@ fn evalSdfPreview(in: VsOut) -> vec4f {
       hitCarve = true;
       break;
     }
-    t += clamp(abs(d) * 0.82, 0.28, 3.8);
+    prevT = t;
+    t += clamp(abs(d) * 0.72, 0.22, 3.2);
   }
 
   var outRgb = vec3f(0.0);
@@ -606,14 +621,34 @@ fn evalSdfPreview(in: VsOut) -> vec4f {
       outRgb = carveCol * alpha;
       outA = alpha;
     } else {
-      // Warm sunlit terracotta clay with crisp studio rim.
+      // Natural warm sunlit terracotta clay with 2-tap SDF cavity AO and soft ground bounce (no artificial cyan halo).
+      let ao0 = clamp((sampleSdf(p + n * 1.4).x + 0.15) / 1.55, 0.0, 1.0);
+      let ao1 = clamp((sampleSdf(p + n * 3.6).x + 0.25) / 3.85, 0.0, 1.0);
+      let cavAo = 0.42 + 0.58 * (ao0 * 0.6 + ao1 * 0.4);
       let clayAlbedo = vec3f(0.84, 0.65, 0.49);
-      let skyFill = vec3f(0.24, 0.34, 0.48) * (0.45 + 0.55 * max(n.y, 0.0)) * (0.25 + 0.75 * day);
-      let rimCol = vec3f(0.32, 0.78, 0.98) * fres * 0.42;
-      let lit = clayAlbedo * (skyFill + u.sunColor.rgb * ndl * 0.92) + rimCol;
-      let alpha = 0.86;
+      let skyFill = vec3f(0.24, 0.32, 0.44) * (0.42 + 0.58 * max(n.y, 0.0)) * (0.25 + 0.75 * day) * cavAo;
+      let groundBounce = vec3f(0.20, 0.16, 0.12) * max(-n.y, 0.0) * (0.25 + 0.75 * day) * cavAo;
+      let specH = normalize(u.sunNear.xyz - rd);
+      let claySpec = pow(max(dot(n, specH), 0.0), 22.0) * 0.12 * cavAo * day;
+      let lit = clayAlbedo * (skyFill + groundBounce + u.sunColor.rgb * ndl * (0.85 * cavAo + 0.15)) + u.sunColor.rgb * claySpec;
+      let alpha = 0.96;
       outRgb = max(lit, vec3f(0.0)) * alpha;
       outA = alpha;
+    }
+  } else if (sceneRayT < tExit + 24.0 && sceneRayT > tEnter - 24.0) {
+    // Soft grounded contact & directional cast shadow on the plinth/floor immediately beneath sculpted clay.
+    let sp = ro + rd * sceneRayT;
+    let inPad = all(sp >= u.boxMin.xyz - vec3f(6.0)) && all(sp <= u.boxMax.xyz + vec3f(6.0));
+    if (inPad) {
+      let dNear = sampleSdf(sp + vec3f(0.0, 1.8, 0.0)).x;
+      let dSun = sampleSdf(sp + u.sunNear.xyz * 6.5).x;
+      let contactSh = (1.0 - smoothstep(-0.5, 8.5, dNear)) * 0.36;
+      let castSh = (1.0 - smoothstep(-0.5, 4.5, dSun)) * 0.28;
+      let shA = clamp(max(contactSh, castSh) * (0.35 + 0.65 * day), 0.0, 0.46);
+      if (shA > 0.005) {
+        outRgb = vec3f(0.0);
+        outA = shA;
+      }
     }
   }
 
@@ -758,6 +793,16 @@ export async function createGpuSdfSculpt(
   ])
 
   const list = new SdfSculpt(device)
+  // Volume-local stroke mirror (f64-shifted by -origin on CPU so SF coordinates ~664k keep full f32 precision).
+  const localStrokeRaw = new ArrayBuffer(16 + CAPACITY * 48)
+  const localStrokeU32 = new Uint32Array(localStrokeRaw)
+  const localStrokeF32 = new Float32Array(localStrokeRaw)
+  const localStrokeBuf = device.createBuffer({
+    label: 'gpu-sdf-local-strokes',
+    size: localStrokeRaw.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+  const worldStrokes: (ClayStroke | null)[] = new Array(CAPACITY).fill(null)
   const bufUsage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   const kindBytes = (SDF_TOTAL_CELLS / 2) * 4
   const baseKindBuf = device.createBuffer({ label: 'gpu-sdf-base-kind', size: kindBytes, usage: bufUsage })
@@ -800,7 +845,7 @@ export async function createGpuSdfSculpt(
     layout: sculptBgl0,
     entries: [
       { binding: 0, resource: { buffer: compUniformBuf } },
-      { binding: 1, resource: { buffer: list.buffer } },
+      { binding: 1, resource: { buffer: localStrokeBuf } },
       { binding: 2, resource: { buffer: baseKindBuf } },
       { binding: 3, resource: { buffer: baseSdfBuf } },
       { binding: 4, resource: { buffer: brickTopoBuf } },
@@ -862,6 +907,7 @@ export async function createGpuSdfSculpt(
   let fullDirty = true
   let worldDirty = true
   let hasBaseWorld = false
+  let previewStrokeWorld: ClayStroke | null = null
   let previewStroke: Float32Array<ArrayBuffer> | null = null
   let prevPreviewBox: [number, number, number, number, number, number] | null = null
   let originX = 0
@@ -872,8 +918,17 @@ export async function createGpuSdfSculpt(
   let draws = 0
   const originOut: [number, number, number] = [0, 0, 0]
 
-  const isActiveNow = () => enabled && !destroyed && (list.count > 0 || previewStroke !== null)
-  const strokeBrickBox = (packed: Float32Array): [number, number, number, number, number, number] => {
+  const isActiveNow = () => enabled && !destroyed && (list.count > 0 || previewStrokeWorld !== null)
+  const packLocal = (stroke: ClayStroke, ox: number, oy: number, oz: number): Float32Array<ArrayBuffer> => {
+    const p = pack(stroke)
+    // Subtract integer volume origin in f64 before storing to f32 for sub-mm precision at SF coordinates (~664k).
+    p[0] = stroke.center[0] - ox
+    p[1] = stroke.center[1] - oy
+    p[2] = stroke.center[2] - oz
+    return p
+  }
+  const strokeBrickBox = (stroke: ClayStroke): [number, number, number, number, number, number] => {
+    const packed = packLocal(stroke, originX, originY, originZ)
     const cx = packed[0], cy = packed[1], cz = packed[2]
     const shape = packed[3]
     const reach =
@@ -884,12 +939,12 @@ export async function createGpuSdfSculpt(
           : packed[4]
     const pad = Math.max(2, Math.abs(packed[8]) + Math.abs(packed[11]) + 2.5)
     const r = reach + pad
-    const minBx = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cx - r - originX) / SDF_BRICK_DIM)))
-    const minBy = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cy - r - originY) / SDF_BRICK_DIM)))
-    const minBz = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cz - r - originZ) / SDF_BRICK_DIM)))
-    const maxBx = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cx + r - originX) / SDF_BRICK_DIM)))
-    const maxBy = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cy + r - originY) / SDF_BRICK_DIM)))
-    const maxBz = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cz + r - originZ) / SDF_BRICK_DIM)))
+    const minBx = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cx - r) / SDF_BRICK_DIM)))
+    const minBy = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cy - r) / SDF_BRICK_DIM)))
+    const minBz = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cz - r) / SDF_BRICK_DIM)))
+    const maxBx = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cx + r) / SDF_BRICK_DIM)))
+    const maxBy = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cy + r) / SDF_BRICK_DIM)))
+    const maxBz = Math.max(0, Math.min(SDF_BRICKS_PER_AXIS - 1, Math.floor((cz + r) / SDF_BRICK_DIM)))
     return [minBx, minBy, minBz, maxBx, maxBy, maxBz]
   }
 
@@ -932,15 +987,18 @@ export async function createGpuSdfSculpt(
     list,
     setStroke(index, stroke) {
       list.set(index, stroke)
+      if (index >= 0 && index < CAPACITY) worldStrokes[index] = stroke
       dirty = true
       fullDirty = true
     },
     truncate(count) {
       list.truncate(count)
-      dirty = count > 0 || previewStroke !== null
+      for (let i = Math.max(0, count); i < CAPACITY; i++) worldStrokes[i] = null
+      dirty = count > 0 || previewStrokeWorld !== null
       fullDirty = true
     },
     setPreviewBrush(stroke) {
+      previewStrokeWorld = stroke
       previewStroke = stroke ? pack(stroke) : null
       dirty = isActiveNow()
     },
@@ -948,6 +1006,14 @@ export async function createGpuSdfSculpt(
       worldDirty = true
       fullDirty = true
       if (isActiveNow()) dirty = true
+    },
+    recommendedOrigin() {
+      const anchorStroke = (list.count > 0 ? worldStrokes[0] : null) ?? previewStrokeWorld
+      if (!anchorStroke) return null
+      originOut[0] = Math.floor((anchorStroke.center[0] - SDF_VOLUME_DIM * 0.5) / SDF_BRICK_DIM) * SDF_BRICK_DIM
+      originOut[1] = Math.floor((anchorStroke.center[1] - SDF_VOLUME_DIM * 0.5) / SDF_BRICK_DIM) * SDF_BRICK_DIM
+      originOut[2] = Math.floor((anchorStroke.center[2] - SDF_VOLUME_DIM * 0.5) / SDF_BRICK_DIM) * SDF_BRICK_DIM
+      return originOut
     },
     get active() { return isActiveNow() },
     get enabled() { return enabled },
@@ -961,6 +1027,7 @@ export async function createGpuSdfSculpt(
     step(encoder, params) {
       if (!isActiveNow()) return false
       if (params.previewStroke !== undefined) {
+        previewStrokeWorld = params.previewStroke
         previewStroke = params.previewStroke ? pack(params.previewStroke) : null
         dirty = true
       }
@@ -985,11 +1052,25 @@ export async function createGpuSdfSculpt(
       }
       if (!dirty && !worldDirty) return false
 
+      // Upload volume-local f64-shifted stroke array whenever strokes or origin changed.
+      const doFull = fullDirty || worldDirty
+      if (doFull) {
+        const cnt = list.count
+        localStrokeU32[0] = cnt
+        localStrokeU32[1] = 0; localStrokeU32[2] = 0; localStrokeU32[3] = 0
+        for (let i = 0; i < cnt; i++) {
+          const st = worldStrokes[i]
+          if (!st) continue
+          const p = packLocal(st, originX, originY, originZ)
+          localStrokeF32.set(p, 4 + i * 12)
+        }
+        device.queue.writeBuffer(localStrokeBuf, 0, localStrokeRaw, 0, 16 + cnt * 48)
+      }
+
       // Restrict preview-only updates to the tight union brick AABB of old + new preview brush for 120+ fps sculpting.
       let minBx = 0, minBy = 0, minBz = 0
       let maxBx = SDF_BRICKS_PER_AXIS - 1, maxBy = SDF_BRICKS_PER_AXIS - 1, maxBz = SDF_BRICKS_PER_AXIS - 1
-      const nextPreviewBox = previewStroke ? strokeBrickBox(previewStroke) : null
-      const doFull = fullDirty || worldDirty
+      const nextPreviewBox = previewStrokeWorld ? strokeBrickBox(previewStrokeWorld) : null
       if (!doFull) {
         if (prevPreviewBox && nextPreviewBox) {
           minBx = Math.min(prevPreviewBox[0], nextPreviewBox[0])
@@ -1019,7 +1100,7 @@ export async function createGpuSdfSculpt(
         compU32[8] = vox.grid[0] * 64
         compU32[9] = vox.grid[1] * 64
         compU32[10] = vox.grid[2] * 64
-        compU32[11] = 1 | (previewStroke ? 2 : 0)
+        compU32[11] = 1 | (previewStrokeWorld ? 2 : 0)
         compU32[12] = vox.wrap[0]
         compU32[13] = vox.wrap[1]
         compU32[14] = vox.wrap[2]
@@ -1030,17 +1111,18 @@ export async function createGpuSdfSculpt(
         compU32[19] = 0
       } else {
         for (let k = 4; k < 20; k++) compU32[k] = 0
-        compU32[11] = previewStroke ? 2 : 0
+        compU32[11] = previewStrokeWorld ? 2 : 0
       }
-      if (previewStroke) {
-        for (let k = 0; k < 12; k++) compF32[20 + k] = previewStroke[k]
+      if (previewStrokeWorld) {
+        const lp = packLocal(previewStrokeWorld, originX, originY, originZ)
+        for (let k = 0; k < 12; k++) compF32[20 + k] = lp[k]
       } else {
         for (let k = 0; k < 12; k++) compF32[20 + k] = 0
       }
       compU32[32] = minBx
       compU32[33] = minBy
       compU32[34] = minBz
-      compU32[35] = 0
+      compU32[35] = doFull ? 1 : 0
       device.queue.writeBuffer(compUniformBuf, 0, compRaw)
       if (doFull) encoder.clearBuffer(statsBuf, 0, 16)
 
@@ -1154,7 +1236,9 @@ export async function createGpuSdfSculpt(
         }
       }
       const runs = Int32Array.from(out)
-      return { runs, edit: rows(runs, boxOf(runs)) }
+      // Use the clamped commit subBox (not boxOf(runs)) so carved air cells on sub-box boundaries are committed cleanly.
+      const commitBox: Box = [x0, y0, z0, x1, y1, z1]
+      return { runs, edit: rows(runs, commitBox) }
     },
     stats() {
       originOut[0] = originX
@@ -1175,6 +1259,7 @@ export async function createGpuSdfSculpt(
       if (destroyed) return
       destroyed = true
       list.destroy()
+      localStrokeBuf.destroy()
       baseKindBuf.destroy()
       baseSdfBuf.destroy()
       brickTopoBuf.destroy()

@@ -1588,7 +1588,7 @@ export const SHALLOW_WATER_CELL = 5
 export const SHALLOW_WATER_SPAN = SHALLOW_WATER_GRID * SHALLOW_WATER_CELL
 export const MAX_WATER_IMPULSES = 32
 const SW_STEP_UNIFORM_BYTES = 80
-const SW_SURFACE_UNIFORM_BYTES = 176
+const SW_SURFACE_UNIFORM_BYTES = 192
 const SW_IMPULSE_STRIDE = 8 // 2 x vec4f = 32 bytes
 
 export const WATER_IMPULSE_WAKE = 0
@@ -1788,6 +1788,9 @@ fn cs_shallow_water_step(@builtin(global_invocation_id) gid: vec3u) {
   foam = min(1.0, foam + smoothstep(0.18, 0.72, slopeSq) * dt * 0.55);
 
   // Inject interactive impulses (boat/car Kelvin wakes, tire puddle splashes, blast rings).
+  // Scale continuous per-frame wake/puddle impulses by dt*60 so 144 Hz and 60 Hz produce identical amplitudes;
+  // single-frame blast rings (kind == 2) stay frame-rate independent at 1.0.
+  let contScale = clamp(dt * 60.0, 0.25, 2.0);
   let pf = vec2f(f32(p.x) + 0.5, f32(p.y) + 0.5);
   let impCount = u.shiftCount.z;
   for (var i = 0; i < impCount; i++) {
@@ -1799,9 +1802,10 @@ fn cs_shallow_water_step(@builtin(global_invocation_id) gid: vec3u) {
     if (dist2 < maxR * maxR) {
       let dist = sqrt(dist2);
       let rn = dist / rad;
-      let str = imp.posRadStr.w;
+      let rawStr = imp.posRadStr.w;
       let packed = imp.dirFoamKind.w;
       let kind = i32(floor(packed * 0.25 + 0.001));
+      let str = rawStr * select(contScale, 1.0, kind == 2);
       let splAmt = clamp(packed - f32(kind) * 4.0, 0.0, 1.0);
       if (kind == 0) {
         // Kelvin V-wake: bow depression ahead, twin flanking crests + trailing stern foam.
@@ -1820,7 +1824,7 @@ fn cs_shallow_water_step(@builtin(global_invocation_id) gid: vec3u) {
         let centerDip = exp(-rn * rn * 3.0);
         let ring = exp(-((rn - 1.05) * (rn - 1.05)) * 4.5);
         vel += (-centerDip * 1.9 + ring * 1.45) * str;
-        foam = max(foam, clamp(ring * imp.dirFoamKind.z, 0.0, 1.0));
+        foam = max(foam, clamp(ring * imp.dirFoamKind.z * 0.35, 0.0, 0.45));
         splash = max(splash, clamp((centerDip * 0.8 + ring * 0.9) * splAmt, 0.0, 1.0));
       } else {
         // Blast / impact ring: deep displacement crater + tall expanding whitewater crest.
@@ -1864,8 +1868,10 @@ struct SwSurfaceU {
   viewRain: vec4f,
   // xy: windXZ (m/s), z: wakeActive (0..1), w: shorelineActive (0..1)
   windFlags: vec4f,
-  // xy: f64-wrapped world origin XZ mod 256 for foam noise, z: nearPlane, w: pad
+  // xy: f64-wrapped anchor phase for coarse foam (scale 0.36 mod 256), z: nearPlane, w: pad
   phaseNear: vec4f,
+  // xy: f64-wrapped anchor phase for fine foam (scale 0.88 mod 256), zw: f64-wrapped surf phase (scale 0.14 mod 256)
+  phaseFine: vec4f,
   // rgb: linear sky tint, w: pad
   skyTint: vec4f,
   // rgb: linear sun tint, w: pad
@@ -1891,20 +1897,21 @@ fn vs(@builtin(vertex_index) vid: u32) -> VsOut {
   return out;
 }
 
-fn swHash21(p: vec2f) -> f32 {
-  let q = fract(p * vec2f(0.1031, 0.1030));
-  let r = q + dot(q, q.yx + 33.33);
-  return fract((r.x + r.y) * r.x);
+fn swHash21(cell: vec2i) -> f32 {
+  let w = vec2u(cell & vec2i(255));
+  var h = (w.x * 73856093u) ^ (w.y * 83492791u) ^ 0x9e3779b9u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  return f32((h ^ (h >> 13u)) >> 8u) * (1.0 / 16777216.0);
 }
 
 fn swNoise2(p: vec2f) -> f32 {
-  let i = floor(p);
+  let i = vec2i(floor(p));
   let f = fract(p);
   let s = f * f * (3.0 - 2.0 * f);
   let a = swHash21(i);
-  let b = swHash21(i + vec2f(1.0, 0.0));
-  let c = swHash21(i + vec2f(0.0, 1.0));
-  let d = swHash21(i + vec2f(1.0, 1.0));
+  let b = swHash21(i + vec2i(1, 0));
+  let c = swHash21(i + vec2i(0, 1));
+  let d = swHash21(i + vec2i(1, 1));
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
@@ -1959,8 +1966,10 @@ fn evalShallowWater(in: VsOut) -> vec4f {
 
   // 1. Active shallow-water wave heightfield wakes & puddle splashes.
   if (u.windFlags.z > 0.5 && inWin) {
-    let isSea = abs(dySea) < 2.2 && surfUp > 0.55;
-    let isPuddle = u.viewRain.z > 0.04 && abs(worldPos.y - u.viewRain.w) < 6.5 && surfUp > 0.72 && !isSea;
+    // Strict water-plane classification: sea sits flush on seaY (<= 0.85 cells) with flat upward normal;
+    // puddles require rain and elevated horizontal road/deck surfaces well above seaY, and never draw ocean surf foam.
+    let isSea = abs(dySea) < 0.85 && surfUp > 0.85;
+    let isPuddle = u.viewRain.z > 0.04 && dySea > 2.5 && abs(worldPos.y - u.viewRain.w) < 3.5 && surfUp > 0.88 && !isSea;
     if (isSea || isPuddle) {
       let texel = 1.0 / f32(${SHALLOW_WATER_GRID});
       let sC = textureSampleLevel(wakeTex, linSamp, winUV, 0.0);
@@ -1969,9 +1978,10 @@ fn evalShallowWater(in: VsOut) -> vec4f {
       let sD = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(0.0, -texel), 0.0).x;
       let sU = textureSampleLevel(wakeTex, linSamp, winUV + vec2f(0.0, texel), 0.0).x;
 
-      let gradX = (sR - sL) * 1.45;
-      let gradZ = (sU - sD) * 1.45;
-      let waveMag = abs(sC.x) + length(vec2f(gradX, gradZ)) * 0.55;
+      let gradX = (sR - sL) * 1.15;
+      let gradZ = (sU - sD) * 1.15;
+      let slopeLen = length(vec2f(gradX, gradZ));
+      let waveMag = abs(sC.x) * 0.45 + slopeLen * 0.65;
       let wakeEnergy = max(waveMag, max(sC.z, sC.w));
 
       if (wakeEnergy > 0.015) {
@@ -1982,72 +1992,80 @@ fn evalShallowWater(in: VsOut) -> vec4f {
         let ndh = max(dot(n, hDir), 0.0);
         let ndv = max(dot(n, viewDir), 0.05);
         let fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-        let spec = pow(ndh, select(64.0, 96.0, isPuddle)) * (0.65 + 1.35 * day) * clamp(waveMag * 1.6, 0.0, 1.0);
-        let crestTint = mix(u.skyTint.rgb * fresnel * 0.55, u.sunTint.rgb * 1.15, clamp(spec, 0.0, 1.0));
-        let rippleAlpha = clamp(waveMag * select(0.42, 0.34, isPuddle), 0.0, 0.55) * edgeFade;
+        let spec = pow(ndh, select(96.0, 128.0, isPuddle)) * (0.45 + 1.05 * day) * clamp(slopeLen * 1.35, 0.0, 0.85);
+        let crestTint = mix(u.skyTint.rgb * fresnel * 0.42, u.sunTint.rgb * 0.92, clamp(spec, 0.0, 1.0));
+        let rippleAlpha = clamp(slopeLen * select(0.32, 0.22, isPuddle), 0.0, select(0.38, 0.24, isPuddle)) * edgeFade;
 
-        let fNoise = swNoise2((worldPos.xz * 0.22) + u.phaseNear.xy + vec2f(u.upTime.w * 0.35, -u.upTime.w * 0.22));
-        let laceNoise = swNoise2((worldPos.xz * 0.52) + u.phaseNear.xy * 1.7 - vec2f(u.upTime.w * 0.45, u.upTime.w * 0.28));
-        let foamMask = smoothstep(0.24, 0.78, sC.z * (0.58 + 0.55 * fNoise) * (0.65 + 0.50 * laceNoise)) * edgeFade;
-        let splashMask = smoothstep(0.18, 0.72, sC.w * (0.55 + 0.65 * laceNoise)) * edgeFade;
+        // Multi-octave 256-periodic lacy foam (f64 anchor-wrapped so 64-cell anchor hops never jump).
+        let fCoarse = swNoise2((worldPos.xz * 0.36) + u.phaseNear.xy + vec2f(u.upTime.w * 0.28, -u.upTime.w * 0.18));
+        let fFine = swNoise2((worldPos.xz * 0.88) + u.phaseFine.xy - vec2f(u.upTime.w * 0.42, u.upTime.w * 0.24));
+        let fMicro = swNoise2((worldPos.xz * 1.76) + u.phaseFine.xy * 2.0 + vec2f(-u.upTime.w * 0.55, u.upTime.w * 0.35));
+        let lacy = fCoarse * 0.42 + fFine * 0.38 + fMicro * 0.20;
+        let seaFoam = smoothstep(0.16, 0.84, sC.z * (0.48 + 0.82 * lacy)) * smoothstep(0.34, 0.72, lacy + sC.z * 0.38) * edgeFade;
+        let foamMask = select(0.0, seaFoam, isSea);
+        let splashMask = select(
+          smoothstep(0.35, 0.90, sC.w * (0.45 + 0.65 * fFine)) * 0.24 * edgeFade,
+          smoothstep(0.22, 0.82, sC.w * (0.45 + 0.70 * fFine)) * 0.42 * edgeFade,
+          isSea,
+        );
 
-        let litFoam = foamCol * (0.45 + 0.65 * max(sunDir.y, 0.15) * day);
-        addRgb += crestTint * rippleAlpha + litFoam * foamMask * 0.76 + mistCol * splashMask * 0.36;
-        outAlpha = clamp(outAlpha + rippleAlpha * 0.45 + foamMask * 0.70 + splashMask * 0.28, 0.0, 0.84);
+        let litFoam = foamCol * (0.48 + 0.58 * max(sunDir.y, 0.15) * day);
+        addRgb += crestTint * rippleAlpha + litFoam * foamMask * 0.72 + mistCol * splashMask * 0.34;
+        outAlpha = clamp(outAlpha + rippleAlpha * 0.42 + foamMask * 0.64 + splashMask * 0.24, 0.0, 0.78);
       }
     }
   }
 
-  // 2. Shoreline breaking-wave foam & coastal sea-spray mist (strictly zero on calm open Bay).
-  if (u.windFlags.w > 0.5 && abs(dySea) < 18.0 && rayT < 1400.0) {
-    let shoreDistFade = 1.0 - smoothstep(650.0, 1400.0, rayT);
-    // Probe 4 neighbor pixels to detect an adjacent above-water shore/seawall/pier boundary.
-    let stridePx = clamp(i32(round(280.0 / max(rayT, 25.0))), 2, 10);
-    var nearShore = 0.0;
-    let offs = array<vec2i, 4>(
-      vec2i(stridePx, 0),
-      vec2i(-stridePx, 0),
-      vec2i(0, stridePx),
-      vec2i(0, -stridePx),
-    );
-    for (var k = 0; k < 4; k++) {
-      let nPx = clamp(px + offs[k], vec2i(0), maxPx);
-      let nUv = (vec2f(nPx) + vec2f(0.5)) / max(u.viewRain.xy, vec2f(1.0));
-      let nRd = swRayDir(nUv);
-      let nFwd = swLinearDist(nPx, maxPx);
-      let nT = nFwd / max(dot(nRd, u.fwdDay.xyz), 0.15);
-      let nPos = u.eyeTan.xyz + nRd * nT;
-      let horizDist = length(nPos.xz - worldPos.xz);
-      let nDy = nPos.y - seaY;
-      // Water pixel next to raised shore/pier/seawall within 3.2 m horizontally.
-      if (abs(dySea) < 1.6 && nDy > 1.2 && nDy < 95.0 && horizDist < 32.0) {
-        nearShore = max(nearShore, 1.0 - smoothstep(4.0, 32.0, horizDist));
+  // 2. Shoreline breaking-wave foam & coastal sea-spray mist (strictly zero on calm open Bay and flat decks).
+  if (u.windFlags.w > 0.5 && dySea > -1.0 && dySea < 12.0 && rayT < 1200.0) {
+    let shoreDistFade = 1.0 - smoothstep(550.0, 1200.0, rayT);
+    let isWaterSurf = abs(dySea) < 0.85 && surfUp > 0.85;
+    let isVerticalWall = dySea >= 0.85 && dySea < 11.0 && surfUp < 0.55;
+    if (isWaterSurf || isVerticalWall) {
+      // Probe 4 neighbor pixels to detect an adjacent above-water shore/seawall/pier boundary.
+      let stridePx = clamp(i32(round(280.0 / max(rayT, 25.0))), 2, 10);
+      var nearShore = 0.0;
+      let offs = array<vec2i, 4>(
+        vec2i(stridePx, 0),
+        vec2i(-stridePx, 0),
+        vec2i(0, stridePx),
+        vec2i(0, -stridePx),
+      );
+      for (var k = 0; k < 4; k++) {
+        let nPx = clamp(px + offs[k], vec2i(0), maxPx);
+        let nUv = (vec2f(nPx) + vec2f(0.5)) / max(u.viewRain.xy, vec2f(1.0));
+        let nRd = swRayDir(nUv);
+        let nFwd = swLinearDist(nPx, maxPx);
+        let nT = nFwd / max(dot(nRd, u.fwdDay.xyz), 0.15);
+        let nPos = u.eyeTan.xyz + nRd * nT;
+        let horizDist = length(nPos.xz - worldPos.xz);
+        let nDy = nPos.y - seaY;
+        if (isWaterSurf && nDy > 1.2 && nDy < 95.0 && horizDist < 28.0) {
+          nearShore = max(nearShore, 1.0 - smoothstep(3.0, 28.0, horizDist));
+        }
+        if (isVerticalWall && abs(nDy) < 0.9 && horizDist < 24.0) {
+          nearShore = max(nearShore, (1.0 - smoothstep(0.85, 11.0, dySea)) * 0.65);
+        }
       }
-      // Lower seawall / pier base immediately above breaking Bay water (spray mist rises 0..15 cells).
-      if (dySea >= 0.8 && dySea < 15.0 && abs(nDy) < 1.6 && horizDist < 28.0) {
-        nearShore = max(nearShore, (1.0 - smoothstep(1.0, 15.0, dySea)) * 0.72);
-      }
-    }
 
-    if (nearShore > 0.02) {
-      let t = u.upTime.w;
-      let windOff = u.windFlags.xy * t * 0.35;
-      let surfNoise = swNoise2(worldPos.xz * 0.11 + u.phaseNear.xy + vec2f(t * 0.42, -t * 0.28));
-      let fineNoise = swNoise2(worldPos.xz * 0.29 + u.phaseNear.xy - windOff * 0.5);
-      let wavePhase = 0.5 + 0.5 * sin(t * 2.15 + surfNoise * 5.2);
+      if (nearShore > 0.02) {
+        let t = u.upTime.w;
+        let windOff = u.windFlags.xy * t * 0.35;
+        let surfNoise = swNoise2(worldPos.xz * 0.14 + u.phaseFine.zw + vec2f(t * 0.36, -t * 0.24));
+        let fineNoise = swNoise2(worldPos.xz * 0.88 + u.phaseFine.xy - windOff * 0.5);
+        let wavePhase = 0.5 + 0.5 * sin(t * 2.15 + surfNoise * 5.2);
 
-      if (abs(dySea) < 1.6) {
-        // Animated breaking surf lace along the shoreline contact.
-        let surfBand = smoothstep(0.18, 0.85, nearShore * (0.55 + 0.45 * wavePhase) * (0.55 + 0.65 * fineNoise));
-        let foamA = surfBand * 0.62 * shoreDistFade;
-        addRgb += foamCol * (0.48 + 0.62 * day) * foamA;
-        outAlpha = clamp(outAlpha + foamA, 0.0, 0.85);
-      } else {
-        // Wind-drifted sea-spray mist veil curling up from breaking waves against seawalls/piers.
-        let mistNoise = swNoise2(worldPos.xz * 0.065 + vec2f(worldPos.y * 0.08) + u.phaseNear.xy - windOff);
-        let sprayA = nearShore * smoothstep(0.28, 0.82, mistNoise) * 0.24 * shoreDistFade;
-        addRgb += mistCol * (0.55 + 0.55 * day) * sprayA;
-        outAlpha = clamp(outAlpha + sprayA, 0.0, 0.65);
+        if (isWaterSurf) {
+          let surfBand = smoothstep(0.22, 0.86, nearShore * (0.55 + 0.45 * wavePhase) * (0.48 + 0.72 * fineNoise));
+          let foamA = surfBand * 0.58 * shoreDistFade;
+          addRgb += foamCol * (0.48 + 0.62 * day) * foamA;
+          outAlpha = clamp(outAlpha + foamA, 0.0, 0.82);
+        } else {
+          let mistNoise = swNoise2(worldPos.xz * 0.14 + vec2f(worldPos.y * 0.12) + u.phaseFine.zw - windOff);
+          let sprayA = nearShore * smoothstep(0.32, 0.84, mistNoise) * 0.22 * shoreDistFade;
+          addRgb += mistCol * (0.55 + 0.55 * day) * sprayA;
+          outAlpha = clamp(outAlpha + sprayA, 0.0, 0.55);
+        }
       }
     }
   }
@@ -2253,25 +2271,36 @@ export async function createShallowWaterWakes(
   let pendingImpulses = 0
   const impUpload = new Float32Array(new ArrayBuffer(MAX_WATER_IMPULSES * SW_IMPULSE_STRIDE * 4))
 
-  let surfBgCache: { depth: GPUTextureView; wake: GPUTextureView; group: GPUBindGroup } | null = null
-  const surfBgFor = (depthView: GPUTextureView, wakeView: GPUTextureView) => {
-    if (!surfBgCache || surfBgCache.depth !== depthView || surfBgCache.wake !== wakeView) {
+  let surfBgCache: { depth: GPUTextureView; groups: [GPUBindGroup, GPUBindGroup] } | null = null
+  const surfBgFor = (depthView: GPUTextureView, pingIdx: number) => {
+    if (!surfBgCache || surfBgCache.depth !== depthView) {
       surfBgCache = {
         depth: depthView,
-        wake: wakeView,
-        group: device.createBindGroup({
-          label: 'shallow-water-surf-bg',
-          layout: surfBgl,
-          entries: [
-            { binding: 0, resource: { buffer: surfUniformBuf } },
-            { binding: 1, resource: depthView },
-            { binding: 2, resource: wakeView },
-            { binding: 3, resource: linSamp },
-          ],
-        }),
+        groups: [
+          device.createBindGroup({
+            label: 'shallow-water-surf-bg-0',
+            layout: surfBgl,
+            entries: [
+              { binding: 0, resource: { buffer: surfUniformBuf } },
+              { binding: 1, resource: depthView },
+              { binding: 2, resource: fieldViews[0] },
+              { binding: 3, resource: linSamp },
+            ],
+          }),
+          device.createBindGroup({
+            label: 'shallow-water-surf-bg-1',
+            layout: surfBgl,
+            entries: [
+              { binding: 0, resource: { buffer: surfUniformBuf } },
+              { binding: 1, resource: depthView },
+              { binding: 2, resource: fieldViews[1] },
+              { binding: 3, resource: linSamp },
+            ],
+          }),
+        ],
       }
     }
-    return surfBgCache.group
+    return surfBgCache.groups[pingIdx]
   }
 
   const pushImpulse = (
@@ -2536,23 +2565,27 @@ export async function createShallowWaterWakes(
       surfF32[29] = windZ
       surfF32[30] = wakeLive ? 1 : 0
       surfF32[31] = shorelineActive ? 1 : 0
-      surfF32[32] = wrapPositiveMod(ax * 0.14, 256)
-      surfF32[33] = wrapPositiveMod(az * 0.14, 256)
+      surfF32[32] = wrapPositiveMod(ax * 0.36, 256)
+      surfF32[33] = wrapPositiveMod(az * 0.36, 256)
       surfF32[34] = NEAR
       surfF32[35] = 0
+      surfF32[36] = wrapPositiveMod(ax * 0.88, 256)
+      surfF32[37] = wrapPositiveMod(az * 0.88, 256)
+      surfF32[38] = wrapPositiveMod(ax * 0.14, 256)
+      surfF32[39] = wrapPositiveMod(az * 0.14, 256)
       // Linear sky & sun tints aligned with `#1407` SF daylight / night palette.
-      surfF32[36] = 0.08 + 0.34 * day
-      surfF32[37] = 0.12 + 0.46 * day
-      surfF32[38] = 0.22 + 0.64 * day
-      surfF32[39] = 0
-      surfF32[40] = 0.25 + 1.55 * day
-      surfF32[41] = 0.28 + 1.42 * day
-      surfF32[42] = 0.38 + 1.15 * day
+      surfF32[40] = 0.08 + 0.34 * day
+      surfF32[41] = 0.12 + 0.46 * day
+      surfF32[42] = 0.22 + 0.64 * day
       surfF32[43] = 0
+      surfF32[44] = 0.25 + 1.55 * day
+      surfF32[45] = 0.28 + 1.42 * day
+      surfF32[46] = 0.38 + 1.15 * day
+      surfF32[47] = 0
 
       device.queue.writeBuffer(surfUniformBuf, 0, surfRaw)
       pass.setPipeline(params.withReactive ? surfReactPipeline : surfPipeline)
-      pass.setBindGroup(0, surfBgFor(params.depthView, fieldViews[ping]))
+      pass.setBindGroup(0, surfBgFor(params.depthView, ping))
       pass.draw(3)
       draws++
       return true

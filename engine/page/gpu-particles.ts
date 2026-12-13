@@ -481,7 +481,7 @@ fn voxIsSolid(relPos: vec3f) -> bool {
   let grid = u.voxelGrid.xyz;
   let wrap = u.voxelWrap.xyz;
   let slots = u32(u.voxelOrigin.w);
-  let w = (vec3u(c >> vec3u(6u)) + wrap) & (grid - vec3u(1u));
+  let w = (vec3u(c >> vec3u(6u)) + wrap) % max(grid, vec3u(1u));
   let sup = w >> vec3u(2u);
   let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
   if (!voxHasBit64(voxelTop[at], voxelTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return false; }
@@ -827,9 +827,18 @@ fn vs(
     let ang = seed * 0.2454 + spinRate * age;
     let ca = cos(ang);
     let sa = sin(ang);
-    let aspectShard = select(select(1.35, 1.65, shardType > 0.5 && shardType < 1.5), 1.15, shardType > 2.5 && shardType < 3.5);
-    let rot = vec2f(corner.x * ca - corner.y * sa, corner.x * sa + corner.y * ca);
-    world = centerWorld + (u.rightAspect.xyz * rot.x * aspectShard + u.upTanHalf.xyz * rot.y) * effSize;
+    let aspectShard = select(select(1.38, 1.85, shardType > 0.5 && shardType < 1.5), 1.18, shardType > 2.5 && shardType < 3.5);
+    // True 3D tumbling orientation (yaw, pitch, roll) so shards foreshorten and flip in 3D space instead of spinning flat in screen space.
+    let ay = seed * 0.37 + age * spinRate * 0.78;
+    let ap = seed * 0.61 + age * spinRate * 0.61;
+    let cy = cos(ay); let sy = sin(ay);
+    let cp = cos(ap); let sp = sin(ap);
+    let bU = vec3f(cy * ca - sy * sp * sa, cp * sa, sy * ca + cy * sp * sa);
+    let bV = vec3f(-cy * sa - sy * sp * ca, cp * ca, -sy * sa + cy * sp * ca);
+    // Slight minimum face tilt floor so edge-on slivers never collapse to 0 px sub-pixel flicker.
+    let edgeGuard = 0.24 + 0.76 * abs(dot(cross(bU, bV), u.forwardNear.xyz));
+    let worldOff = (bU * (corner.x * aspectShard) + bV * corner.y) * effSize;
+    world = centerWorld + mix((u.rightAspect.xyz * corner.x + u.upTanHalf.xyz * corner.y) * (effSize * 0.38), worldOff, edgeGuard);
   }
   let d = dot(world, u.forwardNear.xyz);
   let clipZ = clipNear;
@@ -927,37 +936,49 @@ fn evalParticleFs(in: VOut) -> vec4f {
     let dayScale = mix(0.14, 1.0, u.sunDay.w);
 
     if (shardType == 1u) {
-      // Jagged glass shard: beveled triangular/diamond silhouette + bright Fresnel sky/sun glint.
-      let slant = 0.28 * (f32(seed & 7u) - 3.5) * 0.2;
-      let poly = abs(in.uv.x + in.uv.y * slant) * 1.18 + abs(in.uv.y) * 0.86;
-      if (poly > 0.94 || in.uv.y < -0.78) { discard; }
-      let tumbleTilt = sin(in.extra.y * 7.0 + f32(seed) * 0.4);
-      let n = normalize(vec3f(in.uv.x * 0.55 + tumbleTilt * 0.35, in.uv.y * 0.45, 0.82));
+      // Jagged translucent refractive glass splinter: asymmetric shard polygon + sky Fresnel & sharp sun glint.
+      let slant = 0.42 * (f32(seed & 7u) - 3.5) * 0.25;
+      let skew = 0.35 * (f32((seed >> 3u) & 7u) - 3.5) * 0.22;
+      let p0 = abs(in.uv.x + in.uv.y * slant) * 1.28 + abs(in.uv.y - in.uv.x * skew) * 0.72;
+      let cut = in.uv.x * 0.55 - in.uv.y * 0.82;
+      if (p0 > 0.92 || cut > 0.58 || in.uv.y < -0.76) { discard; }
+      let tumbleTilt = sin(in.extra.y * 7.5 + f32(seed) * 0.4);
+      let n = normalize(vec3f(in.uv.x * 0.48 + tumbleTilt * 0.42, in.uv.y * 0.38, 0.80));
       let ndl = max(dot(n, sunView), 0.0);
       let hVec = normalize(sunView + vec3f(0.0, 0.0, 1.0));
-      let spec = pow(max(dot(n, hVec), 0.0), 48.0) * 2.4;
-      let edgeBevel = smoothstep(0.68, 0.92, poly);
-      let skyRefl = vec3f(0.55, 0.76, 0.95) * (0.35 + 0.45 * edgeBevel);
-      let lit = (in.color.rgb * (0.28 + ndl * 0.85) + skyRefl + vec3f(1.25, 1.22, 1.18) * spec) * dayScale;
-      let cov = clamp(in.color.a * (0.58 + 0.38 * edgeBevel) * softFade, 0.0, 0.95);
-      return vec4f(lit * cov, cov);
+      let spec = pow(max(dot(n, hVec), 0.0), 72.0) * 3.4;
+      let edgeBevel = smoothstep(0.62, 0.90, p0);
+      let fresnel = 0.18 + 0.82 * pow(1.0 - max(n.z, 0.1), 2.5);
+      // Translucent cyan-tinted architectural glass interior with crisp refractive rim & specular flash.
+      let glassTint = vec3f(0.46, 0.74, 0.92) * (0.28 + 0.45 * ndl + 0.55 * fresnel);
+      let rimGlint = vec3f(0.75, 0.90, 1.0) * edgeBevel * 0.85 + vec3f(1.4, 1.38, 1.32) * spec;
+      let lit = (glassTint + rimGlint) * dayScale;
+      let cov = clamp(in.color.a * (0.28 + 0.44 * edgeBevel + 0.28 * clamp(spec, 0.0, 1.0)) * softFade, 0.0, 0.78);
+      return vec4f(lit * cov + vec3f(1.35, 1.38, 1.42) * spec * 0.45 * dayScale * softFade, cov);
     }
 
     if (shardType >= 2u) {
-      // Angular brick (2), concrete (3), or metal splinter (4) with faceted 3D bevel shading.
-      let bevel = select(0.90, 0.82, shardType == 3u);
-      let chip = abs(in.uv.x) * 0.88 + abs(in.uv.y) * 0.32;
-      if (abs(in.uv.x) > bevel || abs(in.uv.y) > 0.88 || chip > 1.08) { discard; }
-      let facet = select(vec3f(0.0, 0.0, 1.0), vec3f(sign(in.uv.x) * 0.45, sign(in.uv.y) * 0.45, 0.78), abs(in.uv.x) > 0.52 || abs(in.uv.y) > 0.52);
-      let n = normalize(facet + vec3f(in.uv.x * 0.25, in.uv.y * 0.25, 0.0));
+      // Angular chipped brick (2), concrete (3), or metal splinter (4) with per-seed irregular 3D bevel facets.
+      let s0 = (f32(seed & 7u) - 3.5) * 0.11;
+      let s1 = (f32((seed >> 3u) & 7u) - 3.5) * 0.11;
+      let bevel = select(0.88, 0.80, shardType == 3u);
+      let chipA = (in.uv.x * 0.82 + in.uv.y * (0.45 + s0));
+      let chipB = (in.uv.x * (-0.38 + s1) + in.uv.y * 0.88);
+      if (abs(in.uv.x) > bevel || abs(in.uv.y) > 0.84 || abs(chipA) > 0.96 || abs(chipB) > 0.94) { discard; }
+      let facet = select(
+        vec3f(s0 * 0.5, s1 * 0.5, 0.96),
+        vec3f(sign(in.uv.x) * 0.55, sign(in.uv.y) * 0.55, 0.68),
+        abs(chipA) > 0.62 || abs(chipB) > 0.62,
+      );
+      let n = normalize(facet + vec3f(in.uv.x * 0.30, in.uv.y * 0.30, 0.0));
       let ndl = max(dot(n, sunView), 0.0);
-      let grain = 0.86 + 0.26 * hash21(vec2i(floor((in.uv + vec2f(2.0)) * 5.0)), seed);
+      let grain = 0.84 + 0.28 * hash21(vec2i(floor((in.uv + vec2f(2.0)) * 5.0)), seed);
       var spec = 0.0;
       if (shardType == 4u) {
         let hVec = normalize(sunView + vec3f(0.0, 0.0, 1.0));
-        spec = pow(max(dot(n, hVec), 0.0), 28.0) * 1.65;
+        spec = pow(max(dot(n, hVec), 0.0), 32.0) * 1.85;
       }
-      let lit = (in.color.rgb * grain * (0.26 + ndl * 1.42) + vec3f(1.0) * spec) * dayScale;
+      let lit = (in.color.rgb * grain * (0.24 + ndl * 1.48) + vec3f(1.0) * spec) * dayScale;
       let cov = in.color.a * softFade;
       return vec4f(lit * cov, cov);
     }
@@ -1328,6 +1349,18 @@ export async function createGpuParticles(
   }
 
   function setAnchor(anchor: Vec3): void {
+    const dx = anchorX - anchor[0]
+    const dy = anchorY - anchor[1]
+    const dz = anchorZ - anchor[2]
+    if (pendingSpawns > 0 && (dx !== 0 || dy !== 0 || dz !== 0)) {
+      // Keep any spawns already staged this frame aligned to the new anchor before upload.
+      for (let i = 0; i < pendingSpawns; i++) {
+        const o = i * PARTICLE_STRIDE_FLOATS
+        spawnStagingF32[o + 0] += dx
+        spawnStagingF32[o + 1] += dy
+        spawnStagingF32[o + 2] += dz
+      }
+    }
     anchorX = anchor[0]
     anchorY = anchor[1]
     anchorZ = anchor[2]
@@ -1390,18 +1423,19 @@ export async function createGpuParticles(
       const spd = baseSpeed * (0.42 + 1.08 * u2)
       const seedByte = (debrisSeed >>> 8) & 255
       if (pick === 'spark') {
-        const sSpd = spd * (1.25 + 0.55 * u0)
-        const life = 0.42 + 0.68 * u1
-        const size = 0.55 + 0.45 * u2
-        if (emitRaw(px, py, pz, dx * sSpd, dy * sSpd + 16, dz * sSpd, life, 1.0, 0.62, 0.18, size, 3.8, 0, 0.45, PARTICLE_EMBER, 0.95, 0.62, seedByte)) {
+        // Sparks burst fast at ignition then decelerate rapidly via air drag so trails stay cohesive around the blast cloud.
+        const sSpd = spd * (0.85 + 0.45 * u0)
+        const life = 0.36 + 0.54 * u1
+        const size = 0.50 + 0.40 * u2
+        if (emitRaw(px, py, pz, dx * sSpd, dy * sSpd + 14, dz * sSpd, life, 1.0, 0.62, 0.18, size, 3.8, 0, 1.45, PARTICLE_EMBER, 0.95, 0.55, seedByte)) {
           emitted++
         }
       } else if (pick === 'glass') {
         const life = 1.6 + 1.8 * u1
-        const size = 0.75 + 0.85 * u2
+        const size = 0.68 + 0.72 * u2
         const spin = (u0 > 0.5 ? 1 : -1) * (6.5 + 9.0 * u1)
-        const tint = 0.74 + 0.22 * u0
-        if (emitRaw(px, py, pz, dx * spd * 1.15, dy * spd + 10, dz * spd * 1.15, life, tint * 0.88, tint * 0.96, tint, size, spin, SHARD_GLASS, 0.32, PARTICLE_CRUMB, 0.82, 0.48, seedByte)) {
+        const tint = 0.72 + 0.22 * u0
+        if (emitRaw(px, py, pz, dx * spd * 1.05, dy * spd + 10, dz * spd * 1.05, life, tint * 0.76, tint * 0.92, tint, size, spin, SHARD_GLASS, 0.38, PARTICLE_CRUMB, 0.68, 0.48, seedByte)) {
           emitted++
         }
       } else if (pick === 'brick') {

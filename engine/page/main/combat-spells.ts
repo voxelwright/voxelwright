@@ -219,13 +219,13 @@ export interface CombatSpellsDeps {
   readonly getWindField?: () => WindFieldPass | null
   readonly getCatenaryWires?: () => CatenaryWires | null
   readonly getDebrisParticles?: () => GpuParticles | null
-  readonly ensureDebrisParticles?: () => void
+  readonly ensureDebrisParticles?: () => Promise<void> | void
   readonly getGpuSmokeGrid?: () => GpuSmokeGrid | null
-  readonly ensureGpuSmokeGrid?: () => void
+  readonly ensureGpuSmokeGrid?: () => Promise<void> | void
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
-  readonly ensureShallowWaterWakes?: () => void
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
-  readonly ensureGpuSdfSculpt?: () => void
+  readonly ensureGpuSdfSculpt?: () => Promise<void> | void
   readonly getCarWheels?: () => Wheels | null
   readonly breachUpperWindow?: (wx: number, wy: number, wz: number, radius?: number) => boolean
   readonly resetUpperWindows?: () => void
@@ -804,31 +804,46 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     smoke.refreshSmokeSolids({ minX: at[0] - r, minY: at[1] - r, minZ: at[2] - r, maxX: at[0] + r, maxY: at[1] + r, maxZ: at[2] + r })
     // #1568: GPU visual debris shards (thousands of tumbling glass/brick/concrete/spark shards, zero Wasm overhead).
     if (!off.has('debrisGpu')) {
-      const dp = getDebrisParticles?.() ?? null
-      if (!dp) {
-        ensureDebrisParticles?.()
-      } else {
+      const bx = at[0], by = at[1], bz = at[2]
+      const shardCount = phone ? Math.min(320, Math.round(radius * 14)) : Math.min(2800, Math.round(radius * 95))
+      const emitShards = (dp: GpuParticles) => {
         const vEye = view().eye
         dp.setAnchor([Math.floor(vEye[0] / 64) * 64, Math.floor(vEye[1] / 64) * 64, Math.floor(vEye[2] / 64) * 64])
-        const shardCount = phone ? Math.min(320, Math.round(radius * 14)) : Math.min(2800, Math.round(radius * 95))
-        dp.emitDebrisBurst({ center: at, radius, count: shardCount, material: 'mixed' })
+        dp.emitDebrisBurst({ center: [bx, by, bz], radius, count: shardCount, material: 'mixed' })
+      }
+      const dp = getDebrisParticles?.() ?? null
+      if (dp) {
+        emitShards(dp)
+      } else {
+        const p = ensureDebrisParticles?.()
+        if (p) void p.then(() => { const ready = getDebrisParticles?.() ?? null; if (ready) emitShards(ready) })
       }
     }
     // #1568: GPU compute 32^3 fire/smoke advection plume + solid obstacle refresh so smoke vents out newly blasted openings.
     if (!phone && !off.has('smokeGrid') && !off.has('fire') && query.get('fire') !== '0') {
-      const sg = getGpuSmokeGrid?.() ?? null
-      if (!sg) {
-        ensureGpuSmokeGrid?.()
-      } else {
+      const bx = at[0], by = at[1], bz = at[2]
+      const applyPlume = (sg: GpuSmokeGrid) => {
         sg.markSolidsDirty()
-        if (radius >= 8) sg.addBlastPlume(at[0], at[1], at[2], radius)
+        if (radius >= 8) sg.addBlastPlume(bx, by, bz, radius)
+      }
+      const sg = getGpuSmokeGrid?.() ?? null
+      if (sg) {
+        applyPlume(sg)
+      } else {
+        const p = ensureGpuSmokeGrid?.()
+        if (p) void p.then(() => { const ready = getGpuSmokeGrid?.() ?? null; if (ready) applyPlume(ready) })
       }
     }
     // #1568: Shallow-water blast ring when explosion strikes near Bay water or wet ground.
     if (!phone && !off.has('wakes') && at[1] <= 42) {
+      const bx = at[0], by = at[1], bz = at[2]
       const sw = getShallowWaterWakes?.() ?? null
-      if (!sw) ensureShallowWaterWakes?.()
-      else sw.addBlastRing(at[0], at[1], at[2], radius)
+      if (sw) {
+        sw.addBlastRing(bx, by, bz, radius)
+      } else {
+        const p = ensureShallowWaterWakes?.()
+        if (p) void p.then(() => { getShallowWaterWakes?.()?.addBlastRing(bx, by, bz, radius) })
+      }
     }
     if (radius >= 10) {
       lastBlast = { at: [at[0], at[1], at[2]], radius, t: 0, ink: false }

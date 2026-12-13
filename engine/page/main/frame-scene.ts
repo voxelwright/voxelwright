@@ -147,7 +147,7 @@ export interface SceneRendererDeps {
   readonly getClothBanners?: () => ClothBanners | null
   readonly ensureClothBanners?: () => void
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
-  readonly ensureShallowWaterWakes?: () => void
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -1414,14 +1414,21 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
           windParamsScratch.reset = cameraCut || Boolean(input.resetInProgress)
           windParamsScratch.vehicleCount = vehCount
           windField.update(encoder, windParamsScratch)
-          // #1568: Moving vehicles/boats near Bay sea level emit interactive shallow-water Kelvin wakes.
+          // #1568: Only vehicles/boats actually in Bay water (y <= 4 cells above sea level) emit Kelvin wakes;
+          // dry street traffic above sea level never wakes up shallow-water compute.
           if (vehCount > 0 && !phone && !activeFeatures.fastShade && !off.has('wakes')) {
             const sw = getShallowWaterWakes?.() ?? null
             for (let vi = 0; vi < vehCount; vi++) {
               const slot = windVehScratch[vi]
-              if (slot.y <= 30 && slot.y >= -20) {
-                if (!sw) { ensureShallowWaterWakes?.(); break }
-                sw.addBoatWake(slot.x, slot.y, slot.z, slot.vx, slot.vz, 16, 1.35)
+              if (slot.y <= 4 && slot.y >= -20) {
+                if (sw) {
+                  sw.addBoatWake(slot.x, slot.y, slot.z, slot.vx, slot.vz, 16, 1.35)
+                } else {
+                  const sx = slot.x, sy = slot.y, sz = slot.z, svx = slot.vx, svz = slot.vz
+                  const p = ensureShallowWaterWakes?.()
+                  if (p) void p.then(() => { getShallowWaterWakes?.()?.addBoatWake(sx, sy, sz, svx, svz, 16, 1.35) })
+                  break
+                }
               }
             }
           }

@@ -16,6 +16,7 @@ import type { Crumbs } from '../crumbs.ts'
 import type { Far } from '../far.ts'
 import type { RacingFeature } from '../features/racing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass, FroxelFogUpdateParams, FroxelOrographicParams } from '../froxel-fog.ts'
+import type { VoxelCollisionWorld } from '../gpu-particles.ts'
 import type {
   HeroFrame,
   HeroInstance,
@@ -773,6 +774,69 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   }
   const piecesMainRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
   const piecesReflRingScratch = { append: false, tubeLights: march.tubeLights.buffer }
+  // Pre-allocated mutable V4 compute/draw parameter structs (zero per-frame heap allocations, #1568).
+  const v4SwStepScratch = { eye: ZERO_V3 as readonly [number, number, number], dt: 0, time: 0, seaLevel: 0, rain: 0, reset: false }
+  const v4SwDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    seaLevel: 0,
+    rain: 0,
+    puddleY: 0,
+    windXZ: [4.5, 2.8] as readonly [number, number],
+    bayOn: false,
+    withReactive: false,
+  }
+  const v4DebrisStepScratch = {
+    dt: 0,
+    camera: null as unknown as View,
+    viewport: [1, 1] as readonly [number, number],
+    anchor: ZERO_V3 as readonly [number, number, number],
+    groundY: 0,
+    groundBounce: false,
+    collisionDepth: undefined as GPUTextureView | undefined,
+    screenBounce: true,
+    voxelWorld: null as VoxelCollisionWorld | null,
+    wind: ZERO_V3 as readonly [number, number, number],
+    sun: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    softDepthRange: 2.5,
+    turbulence: 8,
+  }
+  const v4DebrisDrawScratch = { depth: null as unknown as GPUTextureView, withReactive: false }
+  const v4SmokeStepScratch = {
+    eye: ZERO_V3 as readonly [number, number, number],
+    dt: 0,
+    time: 0,
+    windXZ: [45, 28] as readonly [number, number],
+    voxelWorld: null as VoxelCollisionWorld | null,
+    reset: false,
+  }
+  const v4SmokeDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    withReactive: false,
+  }
+  const v4SdfStepScratch = {
+    origin: ZERO_V3 as readonly [number, number, number],
+    voxelWorld: null as VoxelCollisionWorld | null,
+  }
+  const v4SdfDrawScratch = {
+    view: null as unknown as View,
+    size: [1, 1] as readonly [number, number],
+    depthView: null as unknown as GPUTextureView,
+    time: 0,
+    sunDir: ZERO_V3 as readonly [number, number, number],
+    day: 1,
+    withReactive: false,
+  }
 
   const acquireEntry = (instance: HeroInstance, depth: number, dist: number, parent: HeroInstance | null = null): HeroEntry => {
     const idx = heroEntriesScratch.length
@@ -1797,8 +1861,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.cloudShadowStrength = useCloudShadow ? 1.0 : 0.0
           froxelUpdateParamsScratch.rainCurtains = march.rain > 0.05 ? Math.min(1, march.rain) : 0
           froxelUpdateParamsScratch.nightUrbanDome = march.day < 0.30 ? Math.max(0, Math.min(1, (0.30 - march.day) / 0.25)) : 0
-          froxelUpdateParamsScratch.neonBleedGain = 0.85
-          froxelUpdateParamsScratch.coastalDrift = (!phone && qualityTier !== 'min' && heightDens > 0) ? 0.65 : 0
+          // Strictly zero in bright clear #1407 daylight so calibrated daytime height fog stays untouched.
+          froxelUpdateParamsScratch.neonBleedGain = march.day < 0.55 ? Math.max(0, Math.min(1, (0.55 - march.day) / 0.45)) * 0.95 : 0
+          froxelUpdateParamsScratch.coastalDrift = (!phone && qualityTier !== 'min' && heightDens > 0 && (fogLvl > 0.08 || march.cloud > 0.45)) ? 0.65 : 0
           if ((timedBase || timedPace) && clock) {
             froxelInjectTsScratch.querySet = clock.set
             froxelIntegrateTsScratch.querySet = clock.set
@@ -2021,9 +2086,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       v4AnchorScratch[2] = Math.floor(v.eye[2] / 64) * 64
       const v4WorldDt = worldRate > 0 ? Math.min(0.05, dt * worldRate) : 0
 
-      // 1. 2D Shallow-water compute wakes & shoreline sea-spray (Desktop/Deck High; 0 ms when idle or Mobile/Low, #1568).
+      // 1. 2D Shallow-water compute wakes & shoreline sea-spray (Desktop/Deck High; 0 ms when idle/inland or Mobile/Low, #1568).
+      // Only activate shoreline pass when the player is near Bay waterfront elevation (ground <= 2.4 m above sea) or has active wakes/puddles.
+      const nearWaterfront = BAY_ON && groundY !== undefined && groundY <= 24 && v.eye[1] > -30 && v.eye[1] < 180
       const shallowWater = getShallowWaterWakes?.() ?? null
-      if (!shallowWater && !lowTierV4 && !indoors && !podiumActive && !off.has('wakes') && (march.rain > 0.05 || (BAY_ON && v.eye[1] < 240))) {
+      if (!shallowWater && !lowTierV4 && !indoors && !podiumActive && !off.has('wakes') && nearWaterfront) {
         ensureShallowWaterWakes?.()
       }
       let drawShallowWater = false
@@ -2031,16 +2098,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         shallowWater.setEnabled(!lowTierV4)
         if (!lowTierV4) {
           if (shallowWater.active) {
-            shallowWater.step(encoder, {
-              eye: v.eye,
-              dt: v4WorldDt,
-              time: seconds,
-              seaLevel: 0,
-              rain: march.rain,
-              reset: cameraCut,
-            })
+            v4SwStepScratch.eye = v.eye
+            v4SwStepScratch.dt = v4WorldDt
+            v4SwStepScratch.time = seconds
+            v4SwStepScratch.seaLevel = 0
+            v4SwStepScratch.rain = march.rain
+            v4SwStepScratch.reset = cameraCut
+            shallowWater.step(encoder, v4SwStepScratch)
           }
-          drawShallowWater = shallowWater.active || (BAY_ON && v.eye[1] > -30 && v.eye[1] < 420)
+          drawShallowWater = shallowWater.active || nearWaterfront
         }
       }
 
@@ -2048,22 +2114,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const debrisGpu = getDebrisParticles?.() ?? null
       let drawDebrisGpu = false
       if (debrisGpu && debrisGpu.active && !podiumActive && !off.has('debrisGpu')) {
-        debrisGpu.step(encoder, {
-          dt: v4WorldDt,
-          camera: v,
-          viewport: to.size,
-          anchor: v4AnchorScratch,
-          groundY: groundY ?? 0,
-          groundBounce: groundY !== undefined,
-          collisionDepth: to.depth,
-          screenBounce: true,
-          voxelWorld: lowTierV4 ? null : voxWorldNow,
-          wind: v4Wind3Scratch,
-          sun: march.sun.s,
-          day: march.day,
-          softDepthRange: 2.5,
-          turbulence: 8,
-        })
+        v4DebrisStepScratch.dt = v4WorldDt
+        v4DebrisStepScratch.camera = v
+        v4DebrisStepScratch.viewport = to.size
+        v4DebrisStepScratch.anchor = v4AnchorScratch
+        v4DebrisStepScratch.groundY = groundY ?? 0
+        v4DebrisStepScratch.groundBounce = groundY !== undefined
+        v4DebrisStepScratch.collisionDepth = to.depth
+        v4DebrisStepScratch.screenBounce = true
+        v4DebrisStepScratch.voxelWorld = lowTierV4 ? null : voxWorldNow
+        v4DebrisStepScratch.wind = v4Wind3Scratch
+        v4DebrisStepScratch.sun = march.sun.s
+        v4DebrisStepScratch.day = march.day
+        debrisGpu.step(encoder, v4DebrisStepScratch)
         drawDebrisGpu = true
       }
 
@@ -2073,29 +2136,31 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (gpuSmoke && !podiumActive && !march.under && !off.has('smokeGrid')) {
         gpuSmoke.setEnabled(!lowTierV4)
         if (!lowTierV4 && gpuSmoke.active) {
-          gpuSmoke.step(encoder, {
-            eye: v.eye,
-            dt: v4WorldDt,
-            time: seconds,
-            windXZ: v4WindCellsXZScratch,
-            voxelWorld: voxWorldNow,
-            reset: cameraCut,
-          })
+          v4SmokeStepScratch.eye = v.eye
+          v4SmokeStepScratch.dt = v4WorldDt
+          v4SmokeStepScratch.time = seconds
+          v4SmokeStepScratch.windXZ = v4WindCellsXZScratch
+          v4SmokeStepScratch.voxelWorld = voxWorldNow
+          v4SmokeStepScratch.reset = cameraCut
+          gpuSmoke.step(encoder, v4SmokeStepScratch)
           drawGpuSmoke = true
         }
       }
 
       // 4. 120 fps GPU compute SDF brickmap sculpting & hardware-trilinear brush preview (0 ms when idle, #1568).
+      // Anchor the 64^3 volume to the clay bounds (brick-snapped) rather than the camera so moving the camera never re-seeds!
       const gpuSdf = getGpuSdfSculpt?.() ?? null
       let drawGpuSdf = false
       if (gpuSdf && gpuSdf.active && !podiumActive && !off.has('sdfSculpt')) {
-        v4SdfOriginScratch[0] = Math.floor(v.eye[0] + v.forward[0] * 40 - 32)
-        v4SdfOriginScratch[1] = Math.floor(v.eye[1] + v.forward[1] * 40 - 32)
-        v4SdfOriginScratch[2] = Math.floor(v.eye[2] + v.forward[2] * 40 - 32)
-        gpuSdf.step(encoder, {
-          origin: v4SdfOriginScratch,
-          voxelWorld: voxWorldNow,
-        })
+        const clayOrigin = gpuSdf.recommendedOrigin()
+        if (clayOrigin) {
+          v4SdfOriginScratch[0] = clayOrigin[0]
+          v4SdfOriginScratch[1] = clayOrigin[1]
+          v4SdfOriginScratch[2] = clayOrigin[2]
+        }
+        v4SdfStepScratch.origin = v4SdfOriginScratch
+        v4SdfStepScratch.voxelWorld = voxWorldNow
+        gpuSdf.step(encoder, v4SdfStepScratch)
         drawGpuSdf = true
       }
 
@@ -2135,6 +2200,18 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (drawShallowWater && shallowWater) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SwDrawScratch.view = v
+          v4SwDrawScratch.size = to.size
+          v4SwDrawScratch.depthView = to.depth
+          v4SwDrawScratch.time = seconds
+          v4SwDrawScratch.sunDir = march.sun.s
+          v4SwDrawScratch.day = march.day
+          v4SwDrawScratch.seaLevel = 0
+          v4SwDrawScratch.rain = march.rain
+          v4SwDrawScratch.puddleY = groundY ?? 0
+          v4SwDrawScratch.windXZ = v4WindScratch
+          v4SwDrawScratch.bayOn = nearWaterfront
+          v4SwDrawScratch.withReactive = useReact
           overlayGraph.addPass({
             name: 'post-shallow-water',
             kind: 'render',
@@ -2146,20 +2223,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
             sideEffect: true,
-            execute: ({ pass }) => shallowWater.record(pass, {
-              view: v,
-              size: to.size,
-              depthView: to.depth,
-              time: seconds,
-              sunDir: march.sun.s,
-              day: march.day,
-              seaLevel: 0,
-              rain: march.rain,
-              puddleY: groundY ?? 0,
-              windXZ: v4WindScratch,
-              bayOn: BAY_ON,
-              withReactive: useReact,
-            }),
+            execute: ({ pass }) => shallowWater.record(pass, v4SwDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }
@@ -2182,6 +2246,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (drawDebrisGpu && debrisGpu) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4DebrisDrawScratch.depth = to.depth
+          v4DebrisDrawScratch.withReactive = useReact
           overlayGraph.addPass({
             name: 'post-debris-shards',
             kind: 'render',
@@ -2193,12 +2259,19 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
             sideEffect: true,
-            execute: ({ pass }) => debrisGpu.draw(pass, { depth: to.depth, withReactive: useReact }),
+            execute: ({ pass }) => debrisGpu.draw(pass, v4DebrisDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }
         if (drawGpuSmoke && gpuSmoke) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SmokeDrawScratch.view = v
+          v4SmokeDrawScratch.size = to.size
+          v4SmokeDrawScratch.depthView = to.depth
+          v4SmokeDrawScratch.time = seconds
+          v4SmokeDrawScratch.sunDir = march.sun.s
+          v4SmokeDrawScratch.day = march.day
+          v4SmokeDrawScratch.withReactive = useReact
           overlayGraph.addPass({
             name: 'post-gpu-smoke',
             kind: 'render',
@@ -2210,15 +2283,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
             sideEffect: true,
-            execute: ({ pass }) => gpuSmoke.record(pass, {
-              view: v,
-              size: to.size,
-              depthView: to.depth,
-              time: seconds,
-              sunDir: march.sun.s,
-              day: march.day,
-              withReactive: useReact,
-            }),
+            execute: ({ pass }) => gpuSmoke.record(pass, v4SmokeDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }
@@ -2292,6 +2357,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
         if (drawGpuSdf && gpuSdf) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          v4SdfDrawScratch.view = v
+          v4SdfDrawScratch.size = to.size
+          v4SdfDrawScratch.depthView = to.depth
+          v4SdfDrawScratch.time = seconds
+          v4SdfDrawScratch.sunDir = march.sun.s
+          v4SdfDrawScratch.day = march.day
+          v4SdfDrawScratch.withReactive = useReact
           overlayGraph.addPass({
             name: 'post-sdf-preview',
             kind: 'render',
@@ -2303,15 +2375,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
               : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
             viewport: to.size,
             sideEffect: true,
-            execute: ({ pass }) => gpuSdf.recordPreview(pass, {
-              view: v,
-              size: to.size,
-              depthView: to.depth,
-              time: seconds,
-              sunDir: march.sun.s,
-              day: march.day,
-              withReactive: useReact,
-            }),
+            execute: ({ pass }) => gpuSdf.recordPreview(pass, v4SdfDrawScratch),
           })
           if (useReact) reactiveWritten = true
         }

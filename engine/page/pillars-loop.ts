@@ -165,7 +165,7 @@ export interface PillarsLoopDeps {
   readonly getFlames: () => Float32Array
   readonly getPortalToggle: () => (() => void) | null
   readonly getGpuSdfSculpt?: () => GpuSdfSculpt | null
-  readonly ensureGpuSdfSculpt?: () => void
+  readonly ensureGpuSdfSculpt?: () => Promise<void> | void
   readonly jumpEye: (to: Partial<{ x: number; y: number; z: number; yaw: number; pitch: number }>) => void
   readonly make: (edit: Edit, at: [number, number, number]) => void
   readonly applySnapshotEdits: (edits: readonly Edit[]) => void
@@ -970,13 +970,25 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       const stroke = buildClayStroke(settings, clayAnchorPoint())
       latestClayStroke = stroke
       sculpt.set(0, stroke)
-      march.setSdfSculpt(sculpt)
       // Mirror live stroke into 120 fps GPU compute SDF brickmap sculptor (#1568).
       const gSdf = deps.getGpuSdfSculpt?.() ?? null
-      if (!gSdf) deps.ensureGpuSdfSculpt?.()
-      else {
-        gSdf.setStroke(0, stroke)
-        gSdf.setPreviewBrush(stroke)
+      const applyLive = (s: GpuSdfSculpt) => {
+        // Pass live hover stroke strictly as previewBrush (not duplicated into stroke 0) and disable legacy march clay
+        // while the GPU brickmap preview is active so the clay is never double-drawn or k/4-inflated (#1568).
+        s.setPreviewBrush(stroke)
+        march.setSdfSculpt(null)
+      }
+      if (gSdf) {
+        applyLive(gSdf)
+      } else {
+        march.setSdfSculpt(sculpt)
+        const p = deps.ensureGpuSdfSculpt?.()
+        if (p) {
+          void p.then(() => {
+            const ready = deps.getGpuSdfSculpt?.() ?? null
+            if (ready && latestClayStroke === stroke) applyLive(ready)
+          })
+        }
       }
     },
     bake(settings) {

@@ -833,7 +833,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const ensureShallowWaterWakes = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('wakes') === '0' || ctrl.shallowWaterWakes) return Promise.resolve()
+    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('wakes') === '0' || ctrl.shallowWaterWakes) return Promise.resolve()
     if (shallowWaterOpening) return shallowWaterOpening
     return (shallowWaterOpening = import('../water.ts')
       .then(({ createShallowWaterWakes }) => createShallowWaterWakes(device, {
@@ -865,7 +865,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   }
 
   const ensureGpuSmokeGrid = (): Promise<void> => {
-    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('smokegrid') === '0' || ctrl.gpuSmokeGrid) return Promise.resolve()
+    if (destroyed || stageWorkbench || !hasCompute || phone || query.get('quality') === 'min' || query.get('smokegrid') === '0' || ctrl.gpuSmokeGrid) return Promise.resolve()
     if (gpuSmokeOpening) return gpuSmokeOpening
     return (gpuSmokeOpening = import('../smoke-grid.ts')
       .then(({ createGpuSmokeGrid }) => createGpuSmokeGrid(device, {

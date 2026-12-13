@@ -1522,16 +1522,21 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           drivingOpticsScratch.lowTier = lowTierNow
           drivingOpticsNow = drivingOpticsScratch
         }
-        // Hot-asphalt heat mirage (#1568): sunny dry daylight over street asphalt on Desktop/High only (0 ms when idle/wet/night/Low/reducedMotion).
+        // Hot-asphalt heat mirage (#1568): activates on hot dry sun-baked roads while driving (or `?mirage=1`),
+        // keeping default standing `#1407` SF daylight frames and Mobile/Low/reducedMotion at strictly 0 ms.
         let atmosphereOpticsNow: AtmosphereOpticsInput | null = null
         const reducedMotionAtmo = isReducedMotion()
+        const forceMirage = query.get('mirage') === '1'
+        const fastRoadHeat = dvNow && dvNow.kmh > 35 && march.day > 0.85 && shown.direct > 0.65 && march.rain < 0.01 && march.cloud < 0.15
         const mirageAllowed = !indoors && !podiumActive && !march.under && !lowTierNow && !reducedMotionAtmo && !off.has('mirage')
-          && march.day > 0.65 && shown.direct > 0.35 && march.rain < 0.05 && march.cloud < 0.55 && pose.y <= spaceY
+          && pose.y <= spaceY && (forceMirage || fastRoadHeat)
         if (mirageAllowed) {
           const groundHere = core.ground_at(Math.round(v.eye[0]), Math.round(v.eye[2]))
           const aboveGnd = Math.max(0, v.eye[1] - groundHere)
-          if (aboveGnd < 130) {
-            const sunHeat = Math.max(0, Math.min(1, (march.day - 0.65) / 0.35)) * Math.max(0, Math.min(1, (shown.direct - 0.35) / 0.65)) * (1 - march.cloud * 1.4)
+          if (aboveGnd < 95) {
+            const sunHeat = forceMirage
+              ? 0.85
+              : Math.max(0, Math.min(1, (march.day - 0.80) / 0.20)) * Math.max(0, Math.min(1, (shown.direct - 0.55) / 0.45)) * (1 - march.cloud * 2.0)
             atmosphereOpticsScratch.heatMirage = Math.max(0, Math.min(0.85, sunHeat * 0.78))
             atmosphereOpticsScratch.time = rainTime
             atmosphereOpticsScratch.depthView = to.depth

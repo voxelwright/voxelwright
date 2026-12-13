@@ -755,6 +755,26 @@ ${RUNTIME_UNIFORMS_WGSL}
 @group(0) @binding(2) var repeatSamp: sampler;
 @group(0) @binding(3) var shadowOut: texture_storage_2d<rgba16float, write>;
 
+// Exact 256-periodic cloud shadow pattern shared with evalRollingCloudGroundShadow() in march-shade-wgsl.ts
+// so ground shadows and froxel volumetric light shafts stay 100% synchronized.
+fn csHash21(cell: vec2i) -> f32 {
+  let w = vec2u(cell & vec2i(255));
+  var h = (w.x * 73856093u) ^ (w.y * 83492791u) ^ 0x9e3779b9u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  return f32((h ^ (h >> 13u)) >> 8u) * (1.0 / 16777216.0);
+}
+
+fn csNoise2(p: vec2f) -> f32 {
+  let i = vec2i(floor(p));
+  let f = fract(p);
+  let s = f * f * (3.0 - 2.0 * f);
+  let a = csHash21(i);
+  let b = csHash21(i + vec2i(1, 0));
+  let c = csHash21(i + vec2i(0, 1));
+  let d = csHash21(i + vec2i(1, 1));
+  return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_cloud_shadow(@builtin(global_invocation_id) gid: vec3u) {
   if (gid.x >= ${CLOUD_SHADOW_DIM}u || gid.y >= ${CLOUD_SHADOW_DIM}u) {
@@ -762,7 +782,8 @@ fn cs_cloud_shadow(@builtin(global_invocation_id) gid: vec3u) {
   }
   let coverage = u.weather.x;
   let dayT = u.sunDirInfo.w;
-  if (coverage <= 0.08 || dayT <= 0.08) {
+  // Strictly 1.0 in clear & Style C daylight (coverage <= 0.56) or at night so #1407 daylight never darkens.
+  if (coverage <= 0.56 || dayT <= 0.08) {
     textureStore(shadowOut, vec2i(gid.xy), vec4f(1.0, 0.0, 0.0, 1.0));
     return;
   }
@@ -774,17 +795,19 @@ fn cs_cloud_shadow(@builtin(global_invocation_id) gid: vec3u) {
   let sunY = max(sunDir.y, 0.22);
   let projKm = offsetKm + sunDir.xz * (cloudAltKm / sunY);
   let windDrift = u.windTime.xz * u.windTime.w;
-  let sampleKm = u.camPosTan.xz + projKm + windDrift;
-  let wUv = sampleKm * u.scales.x;
+  let patchScaleKm = 2.8;
+  let sampleUv = (u.camPosTan.xz + projKm + windDrift) / patchScaleKm;
 
-  let wSample = textureSampleLevel(weatherTex, repeatSamp, wUv, 0.0);
-  let wFine = textureSampleLevel(weatherTex, repeatSamp, wUv * 2.15 + vec2f(0.31, -0.19), 0.0).r;
-  let cov = clamp(wSample.r * 0.72 + wFine * 0.28, 0.0, 1.0);
-  let thresh = mix(0.86, 0.22, coverage);
-  let mask = smoothstep(thresh - 0.14, thresh + 0.22, cov);
-  let maxDark = clamp(smoothstep(0.08, 0.65, coverage) * 0.62 * smoothstep(0.08, 0.35, dayT), 0.0, 0.62);
-  let trans = clamp(1.0 - mask * maxDark, 0.28, 1.0);
-  textureStore(shadowOut, vec2i(gid.xy), vec4f(trans, mask, cov, 1.0));
+  let n0 = csNoise2(sampleUv * 2.4);
+  let n1 = csNoise2(sampleUv * 5.2 + vec2f(11.3, 7.7));
+  let n = n0 * 0.68 + n1 * 0.32;
+  let thresh = mix(0.84, 0.24, coverage);
+  let mask = smoothstep(thresh - 0.14, thresh + 0.22, n);
+  let maxDark = clamp(((coverage - 0.56) / 0.34) * 0.56 * smoothstep(0.08, 0.35, dayT), 0.0, 0.56);
+  let trans = clamp(1.0 - mask * maxDark, 0.35, 1.0);
+  // Keep weatherTex referenced in layout without breaking bindings.
+  let _wKeep = textureSampleLevel(weatherTex, repeatSamp, sampleUv * 0.05, 0.0).r;
+  textureStore(shadowOut, vec2i(gid.xy), vec4f(trans, mask, n + _wKeep * 0.0, 1.0));
 }
 `
 const MACRO_WGSL = /* wgsl */ `
@@ -2253,14 +2276,14 @@ export async function createVolumetricClouds(
       macro.dispatchWorkgroups(Math.ceil(MACRO_DIM / 8), Math.ceil(MACRO_DIM / 8))
       macro.end()
 
-      // Rolling volumetric cloud ground-shadow map (#1568): runs only when overcast/partly-cloudy in daylight (0 ms when clear/night).
-      const wantCloudShadow = coverage > 0.08 && dayT > 0.08 && strength > 0.05
+      // Rolling volumetric cloud ground-shadow map (#1568): strictly off (1.0, 0 ms) on clear & Style C daylight (coverage <= 0.56) or at night.
+      const wantCloudShadow = coverage > 0.56 && dayT > 0.08 && strength > 0.05
       cloudShadowActive = wantCloudShadow
       const patchScaleKm = 2.8
       const invPatchCells = 1 / (patchScaleKm * 10000)
       const sunYClamped = Math.max(sunDir[1], 0.22)
       const shadowStr = wantCloudShadow
-        ? clamp(((coverage - 0.08) / 0.58) * 0.56 * clamp((dayT - 0.08) / 0.28, 0, 1) * strength, 0, 0.56)
+        ? clamp(((coverage - 0.56) / 0.34) * 0.56 * clamp((dayT - 0.08) / 0.28, 0, 1) * strength, 0, 0.56)
         : 0
       const driftX = ((wind[0] * time) / patchScaleKm) % 256
       const driftZ = ((wind[2] * time) / patchScaleKm) % 256

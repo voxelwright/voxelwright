@@ -1495,7 +1495,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
   let grid = u.voxGrid.xyz;
   let wrap = u.voxWrap.xyz;
   let slots = u32(u.voxOrigin.w);
-  let w = (vec3u(c >> vec3u(6u)) + wrap) & (grid - vec3u(1u));
+  let w = (vec3u(c >> vec3u(6u)) + wrap) % max(grid, vec3u(1u));
   let sup = w >> vec3u(2u);
   let at = slots + 2u * (sup.x + (grid.x >> 2u) * (sup.z + (grid.z >> 2u) * sup.y));
   if (!sHasBit64(voxTop[at], voxTop[at + 1u], (w.x & 3u) + 4u * (w.z & 3u) + 16u * (w.y & 3u))) { return false; }
@@ -1540,7 +1540,7 @@ fn sVoxSolid(worldCell: vec3i) -> bool {
 }
 
 // Pass 0 (dirty-only): builds 1024-word bit-packed solid mask directly from L0 voxel octree.
-// Each thread computes 1 u32 word (32 consecutive X cells for one (y, z) row) with zero atomics.
+// Probes center + 8 interior octant points per 8x8x8 smoke cell so thin 20-40 cm walls & window frames are never missed.
 @compute @workgroup_size(64, 1, 1)
 fn cs_smoke_solids(@builtin(global_invocation_id) gid: vec3u) {
   let wordIdx = gid.x;
@@ -1552,12 +1552,28 @@ fn cs_smoke_solids(@builtin(global_invocation_id) gid: vec3u) {
   let z = i32(wordIdx & 31u);
   let y = i32(wordIdx >> 5u);
   let step = u.gridOrigin.w;
-  let wy = u.gridOrigin.y + y * step + (step >> 1);
-  let wz = u.gridOrigin.z + z * step + (step >> 1);
+  let wy0 = u.gridOrigin.y + y * step;
+  let wz0 = u.gridOrigin.z + z * step;
+  let mid = step >> 1;
+  let lo = max(step >> 3, 1);
+  let hi = max(step - lo - 1, mid);
   var mask = 0u;
   for (var x = 0; x < 32; x++) {
-    let wx = u.gridOrigin.x + x * step + (step >> 1);
-    if (sVoxSolid(vec3i(wx, wy, wz))) {
+    let wx0 = u.gridOrigin.x + x * step;
+    var anySolid = sVoxSolid(vec3i(wx0 + mid, wy0 + mid, wz0 + mid));
+    if (!anySolid) {
+      // Check 8 octant sub-samples inside the 80 cm cell so thin walls block smoke cleanly while open windows stay open.
+      anySolid =
+        sVoxSolid(vec3i(wx0 + lo, wy0 + lo, wz0 + lo)) ||
+        sVoxSolid(vec3i(wx0 + hi, wy0 + lo, wz0 + lo)) ||
+        sVoxSolid(vec3i(wx0 + lo, wy0 + hi, wz0 + lo)) ||
+        sVoxSolid(vec3i(wx0 + hi, wy0 + hi, wz0 + lo)) ||
+        sVoxSolid(vec3i(wx0 + lo, wy0 + lo, wz0 + hi)) ||
+        sVoxSolid(vec3i(wx0 + hi, wy0 + lo, wz0 + hi)) ||
+        sVoxSolid(vec3i(wx0 + lo, wy0 + hi, wz0 + hi)) ||
+        sVoxSolid(vec3i(wx0 + hi, wy0 + hi, wz0 + hi));
+    }
+    if (anySolid) {
       mask |= (1u << u32(x));
     }
   }
@@ -1601,8 +1617,8 @@ fn sCurlAt(x: i32, y: i32, z: i32) -> vec3f {
 //   1) Projects previous frame's forced velocity against warm-started pressure (pressIn),
 //   2) CFL-clamped solid-safe hardware-trilinear advection of scalars + velocity (with collocated ceiling/wall inflow),
 //   3) Decay, emitter injection, thermal buoyancy, ceiling lateral deflection, wind entrainment & vorticity swirl.
-// Grouping (Project+Advect+Forces) + (Div+Press) is mathematically equivalent to the 3-pass Stam loop
-// while halving 3D texture bandwidth and cutting GPU compute dispatches from 5 -> 2 per frame.
+// Paired with Pass 2 (1 warm-started damped Jacobi pressure iteration per frame), this runs in 2 compute dispatches
+// over L2-resident rgba16float 3D textures.
 @compute @workgroup_size(8, 4, 4)
 fn cs_smoke_step_advect_forces(@builtin(global_invocation_id) gid: vec3u) {
   let x = i32(gid.x);
@@ -1798,15 +1814,19 @@ fn cs_smoke_div_press(@builtin(global_invocation_id) gid: vec3u) {
   let div = clamp(sFinite(0.5 * ((vR - vL) + (vU - vD) + (vF - vB))), -48.0, 48.0);
 
   let warmDamp = 0.78;
-  let pC = sFinite(pressIn[idx]) * warmDamp;
+  let sx = x + u.shiftCount.x;
+  let sy = y + u.shiftCount.y;
+  let sz = z + u.shiftCount.z;
+  let inPrev = sx >= 0 && sy >= 0 && sz >= 0 && sx < SN && sy < SN && sz < SN;
+  let pC = select(0.0, sFinite(pressIn[sIdx(sx, sy, sz)]) * warmDamp, inPrev);
   var sumP = 0.0;
   var openN = 0.0;
-  if (x + 1 < SN && !solR) { sumP += sFinite(pressIn[sIdx(x + 1, y, z)]) * warmDamp; openN += 1.0; }
-  if (x - 1 >= 0 && !solL) { sumP += sFinite(pressIn[sIdx(x - 1, y, z)]) * warmDamp; openN += 1.0; }
-  if (y + 1 < SN && !solU) { sumP += sFinite(pressIn[sIdx(x, y + 1, z)]) * warmDamp; openN += 1.0; }
-  if (y - 1 >= 0 && !solD) { sumP += sFinite(pressIn[sIdx(x, y - 1, z)]) * warmDamp; openN += 1.0; }
-  if (z + 1 < SN && !solF) { sumP += sFinite(pressIn[sIdx(x, y, z + 1)]) * warmDamp; openN += 1.0; }
-  if (z - 1 >= 0 && !solB) { sumP += sFinite(pressIn[sIdx(x, y, z - 1)]) * warmDamp; openN += 1.0; }
+  if (x + 1 < SN && !solR) { sumP += select(0.0, sFinite(pressIn[sIdx(sx + 1, sy, sz)]) * warmDamp, inPrev && sx + 1 < SN); openN += 1.0; }
+  if (x - 1 >= 0 && !solL) { sumP += select(0.0, sFinite(pressIn[sIdx(sx - 1, sy, sz)]) * warmDamp, inPrev && sx - 1 >= 0); openN += 1.0; }
+  if (y + 1 < SN && !solU) { sumP += select(0.0, sFinite(pressIn[sIdx(sx, sy + 1, sz)]) * warmDamp, inPrev && sy + 1 < SN); openN += 1.0; }
+  if (y - 1 >= 0 && !solD) { sumP += select(0.0, sFinite(pressIn[sIdx(sx, sy - 1, sz)]) * warmDamp, inPrev && sy - 1 >= 0); openN += 1.0; }
+  if (z + 1 < SN && !solF) { sumP += select(0.0, sFinite(pressIn[sIdx(sx, sy, sz + 1)]) * warmDamp, inPrev && sz + 1 < SN); openN += 1.0; }
+  if (z - 1 >= 0 && !solB) { sumP += select(0.0, sFinite(pressIn[sIdx(sx, sy, sz - 1)]) * warmDamp, inPrev && sz - 1 >= 0); openN += 1.0; }
   if (openN <= 0.5) {
     pressOut[idx] = 0.0;
     return;
@@ -1912,29 +1932,29 @@ fn evalSmokeVolume(in: VsOut) -> vec4f {
     let dens = v.x + v.z * 0.72;
     let temp = v.y;
     if (dens > 0.015 || temp > 0.25) {
-      let softScene = smoothstep(0.0, 7.5, sceneRayT - t);
-      let sigma = (dens * 0.075 + max(temp - 0.3, 0.0) * 0.04) * softScene;
+      let softScene = smoothstep(0.0, 6.0, sceneRayT - t);
+      let sigma = (dens * 0.145 + max(temp - 0.3, 0.0) * 0.055) * softScene;
       let sampleAlpha = 1.0 - exp(-sigma * stepLen);
 
       // Cheap directional self-shadow step toward the sun for billowing volume depth.
       let sunUvw = clamp(uvw + sunDir * 0.09, vec3f(0.01), vec3f(0.99));
       let sunOcc = textureSampleLevel(volumeTex, linSamp, sunUvw, 0.0).x;
-      let sunTrans = exp(-sunOcc * 1.15);
+      let sunTrans = exp(-sunOcc * 1.45);
 
       let steamFrac = clamp(v.z / max(dens, 0.01), 0.0, 1.0);
-      let sootFrac = clamp(v.w * 0.4, 0.0, 0.65);
-      let smokeBase = mix(vec3f(0.22, 0.23, 0.26) * (1.0 - sootFrac * 0.45), vec3f(0.84, 0.88, 0.94), steamFrac);
-      let litSmoke = smokeBase * (u.skyColor.rgb * (0.45 + 0.55 * uvw.y) + u.sunColor.rgb * sunTrans * phase);
+      let sootFrac = clamp(v.w * 0.4 + smoothstep(0.15, 1.4, dens) * 0.35, 0.0, 0.78);
+      let smokeBase = mix(vec3f(0.16, 0.17, 0.20) * (1.0 - sootFrac * 0.52), vec3f(0.84, 0.88, 0.94), steamFrac);
+      let litSmoke = smokeBase * (u.skyColor.rgb * (0.42 + 0.58 * uvw.y) + u.sunColor.rgb * sunTrans * phase);
 
       // Linear HDR blackbody fire emission inside hot core (exceeds bloom threshold cleanly).
-      let hot = clamp((temp - 0.32) * 0.42, 0.0, 1.0);
+      let hot = clamp((temp - 0.28) * 0.44, 0.0, 1.0);
       let fireRgb = mix(
-        mix(vec3f(1.4, 0.24, 0.02), vec3f(3.8, 1.45, 0.14), smoothstep(0.0, 0.55, hot)),
-        vec3f(6.8, 5.2, 2.4),
+        mix(vec3f(1.5, 0.26, 0.02), vec3f(4.2, 1.55, 0.14), smoothstep(0.0, 0.55, hot)),
+        vec3f(7.2, 5.4, 2.5),
         smoothstep(0.55, 1.0, hot),
       ) * (hot * hot) * softScene;
 
-      accRgb += trans * (litSmoke * sampleAlpha + fireRgb * (stepLen * 0.065));
+      accRgb += trans * (litSmoke * sampleAlpha + fireRgb * (stepLen * 0.075));
       trans *= (1.0 - sampleAlpha);
     }
   }
@@ -2222,8 +2242,12 @@ export async function createGpuSmokeGrid(
   let originX = 0
   let originY = 0
   let originZ = 0
+  let anchorCenterX = 0
+  let anchorCenterY = 0
+  let anchorCenterZ = 0
+  let hasAnchoredPlume = false
   let initialized = false
-  let solidsDirty = false
+  let solidsDirtyFrames = 0
   let hasCustomSolids = false
   let pendingReset = false
   let simTime = 0
@@ -2235,6 +2259,13 @@ export async function createGpuSmokeGrid(
   const pushEmitter = (em: GpuSmokeEmitter) => {
     if (!enabled || destroyed) return
     const ttl = Math.max(0.1, em.ttl ?? 5.5)
+    // Lock volume anchor to the first active plume so expiring emitters never cause mid-fade volume jumps/wipes.
+    if (!hasAnchoredPlume || activeUntil <= simTime) {
+      anchorCenterX = em.x
+      anchorCenterY = em.y + 48
+      anchorCenterZ = em.z
+      hasAnchoredPlume = true
+    }
     // Refresh nearby matching emitter in place to avoid flooding the 24-slot cap.
     for (let i = 0; i < liveEmitters.length; i++) {
       const e = liveEmitters[i]
@@ -2278,7 +2309,8 @@ export async function createGpuSmokeGrid(
       })
     },
     markSolidsDirty() {
-      if (!hasCustomSolids) solidsDirty = true
+      // Refresh over 3 frames so newly blasted openings are captured after world.flush() uploads to poolBuffer.
+      if (!hasCustomSolids) solidsDirtyFrames = Math.max(solidsDirtyFrames, 3)
     },
     uploadSolidMask(solidBytes) {
       solidUpload.fill(0)
@@ -2288,7 +2320,7 @@ export async function createGpuSmokeGrid(
       }
       device.queue.writeBuffer(solidBuf, 0, solidUpload)
       hasCustomSolids = true
-      solidsDirty = false
+      solidsDirtyFrames = 0
     },
     get active() {
       return enabled && !destroyed && (liveEmitters.length > 0 || activeUntil > simTime)
@@ -2371,13 +2403,17 @@ export async function createGpuSmokeGrid(
       const dt = Math.max(1 / 240, Math.min(rawDt > 0 ? rawDt : 1 / 60, 0.05))
       simTime += rawDt
 
-      // Center volume around first active emitter (if within 480 cells of eye and no fixed custom solid mask) else camera eye.
+      // Hold the anchored plume volume steady throughout its entire linger lifetime (`activeUntil`) so
+      // expiring emitters never snap the volume back to the camera and wipe/clip lingering smoke.
       let cx = params.eye[0], cy = params.eye[1], cz = params.eye[2]
-      if (!hasCustomSolids && liveEmitters.length > 0) {
-        const e0 = liveEmitters[0]
-        if (Math.hypot(e0.x - cx, e0.y - cy, e0.z - cz) < 480) {
-          cx = e0.x; cy = e0.y + 48; cz = e0.z
+      if (!hasCustomSolids && hasAnchoredPlume && activeUntil > simTime) {
+        if (Math.hypot(anchorCenterX - cx, anchorCenterY - cy, anchorCenterZ - cz) < 520) {
+          cx = anchorCenterX; cy = anchorCenterY; cz = anchorCenterZ
+        } else {
+          hasAnchoredPlume = false
         }
+      } else if (activeUntil <= simTime) {
+        hasAnchoredPlume = false
       }
       const snappedX = Math.floor((cx - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
       const snappedY = Math.floor((cy - HALF_SPAN) / SMOKE_CELL_SIZE) * SMOKE_CELL_SIZE
@@ -2386,14 +2422,14 @@ export async function createGpuSmokeGrid(
       if (!initialized || pendingReset) {
         originX = snappedX; originY = snappedY; originZ = snappedZ
         initialized = true
-        if (!hasCustomSolids) solidsDirty = true
+        if (!hasCustomSolids) solidsDirtyFrames = Math.max(solidsDirtyFrames, 1)
       } else {
         shiftX = Math.round((snappedX - originX) / SMOKE_CELL_SIZE)
         shiftY = Math.round((snappedY - originY) / SMOKE_CELL_SIZE)
         shiftZ = Math.round((snappedZ - originZ) / SMOKE_CELL_SIZE)
         if (shiftX !== 0 || shiftY !== 0 || shiftZ !== 0) {
           originX = snappedX; originY = snappedY; originZ = snappedZ
-          if (!hasCustomSolids) solidsDirty = true
+          if (!hasCustomSolids) solidsDirtyFrames = Math.max(solidsDirtyFrames, 1)
           if (Math.abs(shiftX) >= N || Math.abs(shiftY) >= N || Math.abs(shiftZ) >= N) {
             pendingReset = true
             shiftX = 0; shiftY = 0; shiftZ = 0
@@ -2484,12 +2520,12 @@ export async function createGpuSmokeGrid(
       )
 
       // 0. Dirty-only solid obstacle rebuild from L0 voxel octree.
-      if (solidsDirty && vox && !hasCustomSolids) {
+      if (solidsDirtyFrames > 0 && vox && !hasCustomSolids) {
         cp.setPipeline(solidsPipe)
         cp.setBindGroup(0, solidsBg0)
         cp.setBindGroup(1, solidsBg1For(vox.poolBuffer, vox.topBuffer))
         cp.dispatchWorkgroups(GPU_SMOKE_SOLID_WORDS / 64)
-        solidsDirty = false
+        solidsDirtyFrames--
       }
 
       // 1. Fused Project + Hardware-Trilinear Advect + Forces/Emitters/Buoyancy/Ceiling-Jet/Vorticity (reads sPing, vPing, pPing -> writes 1-sPing, 1-vPing).

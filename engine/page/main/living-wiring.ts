@@ -127,9 +127,9 @@ export interface LivingWiringDeps {
   readonly getRoosterParticles?: () => GpuParticles | null
   readonly ensureRoosterParticles?: () => void
   readonly getShallowWaterWakes?: () => ShallowWaterWakes | null
-  readonly ensureShallowWaterWakes?: () => void
+  readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getDebrisParticles?: () => GpuParticles | null
-  readonly ensureDebrisParticles?: () => void
+  readonly ensureDebrisParticles?: () => Promise<void> | void
   readonly getFroxelFog?: () => FroxelFogPass | null
 }
 
@@ -310,10 +310,17 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         const rp = getRoosterParticles?.()
         if (!rp) { ensureRoosterParticles?.() }
         else { rp.emitRoosterTail(at, carVel, rightAxis, speedKmh, rainWet, Math.max(0, 1 - march.day)) }
-        // #1568: Emit interactive shallow-water tire puddle splash wave & mist energy on wet roads.
-        const sw = getShallowWaterWakes?.()
-        if (!sw) ensureShallowWaterWakes?.()
-        else sw.addTirePuddleSplash(at[0], at[1], at[2], carVel[0], carVel[2], rainWet)
+        // #1568: Emit interactive shallow-water tire puddle splash wave & mist energy on wet roads (Desktop/High only; pipelines gates phone/min/off).
+        if (rainWet > 0.05) {
+          const sw = getShallowWaterWakes?.()
+          if (sw) {
+            sw.addTirePuddleSplash(at[0], at[1], at[2], carVel[0], carVel[2], rainWet)
+          } else {
+            const ax = at[0], ay = at[1], az = at[2], vx = carVel[0], vz = carVel[2]
+            const p = ensureShallowWaterWakes?.()
+            if (p) void p.then(() => { getShallowWaterWakes?.()?.addTirePuddleSplash(ax, ay, az, vx, vz, rainWet) })
+          }
+        }
       },
       driftWake: (at, vel, intensity) => {
         getFroxelFog?.()?.pushDriftSmokeWake(at, vel, 22, intensity)
@@ -337,8 +344,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       shatterGlass: (at, strength) => {
         debris.burst(at, 1.4, Math.round(14 + strength * 18), [0.16, 0.21, 0.24], 0.11, 2.2, 0.48 + strength * 0.25, true)
         const dp = getDebrisParticles?.()
-        if (!dp) ensureDebrisParticles?.()
-        else dp.emitDebrisBurst({ center: at, radius: 5, count: Math.round(32 + strength * 48), material: 'glass', speed: 44 })
+        const gx = at[0], gy = at[1], gz = at[2]
+        const cnt = Math.round(32 + strength * 48)
+        if (dp) {
+          dp.emitDebrisBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 })
+        } else {
+          const p = ensureDebrisParticles?.()
+          if (p) void p.then(() => { getDebrisParticles?.()?.emitDebrisBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }) })
+        }
       },
       engine: (at, level, dt, source) => {
         if (!Number.isFinite(at[0]) || !Number.isFinite(at[1]) || !Number.isFinite(at[2]) || !Number.isFinite(level) || level < 0.25 || !(dt > 0)) return

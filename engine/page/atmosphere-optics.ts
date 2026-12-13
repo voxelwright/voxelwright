@@ -121,8 +121,8 @@ fn cs_heat_mirage(@builtin(global_invocation_id) gid: vec3u) {
     u.upStr.xyz * (ndc.y * u.fwdTan.w)
   );
 
-  // Restrict mirage strictly to low grazing angles near the street horizon (-0.18 .. +0.09).
-  let horizonMask = (1.0 - smoothstep(0.02, 0.11, rd.y)) * smoothstep(-0.22, -0.02, rd.y);
+  // Restrict mirage strictly to low grazing angles right above distant road asphalt (-0.18 .. +0.025).
+  let horizonMask = (1.0 - smoothstep(-0.005, 0.032, rd.y)) * smoothstep(-0.22, -0.02, rd.y);
   if (horizonMask <= 0.005) {
     textureStore(dstTex, px, baseCol);
     return;
@@ -133,10 +133,19 @@ fn cs_heat_mirage(@builtin(global_invocation_id) gid: vec3u) {
   let rawD = textureLoad(depthTex, dPx, 0);
   let fwdDist = select(1e6, u.depthTime.z / rawD, rawD > 1e-6);
 
+  // Check vertical depth gradient to confirm a receding horizontal road/asphalt plane (not a vertical building facade).
+  let rawDUp = textureLoad(depthTex, clamp(dPx + vec2i(0, -2), vec2i(0), dMax), 0);
+  let rawDDown = textureLoad(depthTex, clamp(dPx + vec2i(0, 2), vec2i(0), dMax), 0);
+  let distUp = select(1e6, u.depthTime.z / rawDUp, rawDUp > 1e-6);
+  let distDown = select(1e6, u.depthTime.z / rawDDown, rawDDown > 1e-6);
+  // On horizontal receding asphalt, higher screen pixels (dPx.y - 2) are farther away than lower pixels (dPx.y + 2).
+  let roadSlope = (distUp - distDown) / max(fwdDist, 50.0);
+  let roadMask = smoothstep(0.008, 0.045, roadSlope);
+
   // Mirage builds past 18 m (180 cells) over sun-baked asphalt and peaks along distant road stretches (45-240 m).
   let distMask = smoothstep(180.0, 520.0, fwdDist) * (1.0 - smoothstep(2600.0, 4800.0, fwdDist));
-  let altFade = 1.0 - smoothstep(35.0, 130.0, u.envInfo.z);
-  let weight = strength * horizonMask * distMask * altFade;
+  let altFade = 1.0 - smoothstep(35.0, 110.0, u.envInfo.z);
+  let weight = strength * horizonMask * distMask * altFade * roadMask;
   if (weight <= 0.005) {
     textureStore(dstTex, px, baseCol);
     return;
