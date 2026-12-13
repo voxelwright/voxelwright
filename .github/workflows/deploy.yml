@@ -145,6 +145,7 @@ jobs:
           track() { local name=$1; shift; names+=("$name"); ("$@") >"$logs/$name.log" 2>&1 & pids+=($!); }
           track site bash -c 'cd site && npm ci && npm test && npm run build'
           track deploy bash -c 'cd deploy && npm ci && npm test'
+          track engine bash -c 'cd engine && npm ci --ignore-scripts'
           track data node deploy/data.mjs fetch
           if [[ "$CORE_HIT" != "true" ]]; then track core bash -c 'cd engine && npm run core -- --release'; fi
           rc=0

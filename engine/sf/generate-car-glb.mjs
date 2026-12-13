@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describeCoreFailure, wasmBakeMesh, wasmBakeRasterViews } from '../page/fine-core.ts'
-import { readGlb } from './bake-mesh.mjs'
+import { readGlb } from './glb-read.mjs'
 import { readPng, writePng } from './detail.mjs'
 import { inspectHeroTopology } from './hero-mesh.mjs'
 

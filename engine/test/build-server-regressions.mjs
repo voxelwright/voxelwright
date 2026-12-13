@@ -22,7 +22,8 @@ import { Worker } from 'node:worker_threads'
 import { createRunner } from '../factory/runner.mjs'
 import { createFactory, takeLock } from '../factory/server.mjs'
 import { openStore } from '../factory/store.mjs'
-import { bundlePage } from '../sf/bundle.mjs'
+import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
+import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.mjs'
 import { serve } from './kit.mjs'
 
@@ -58,7 +59,7 @@ test('bundlePage rehashes importer chunks to match final bytes when a leaf asset
     // - worker holds the core.wasm asset reference, which changes between builds
     const makeEsbuild = (workerBody) => ({
       async build(opts) {
-        if (opts.write === false) {
+        if (opts.splitting === false) {
           return { outputFiles: [{ contents: Buffer.from('export const dsp=1;') }] }
         }
         mkdirSync(opts.outdir, { recursive: true })
@@ -422,4 +423,86 @@ test('engine/page/robotaxi-maker.ts contains no real-world vehicle brand name', 
   const src = readFileSync(join(engineRoot, 'page', 'robotaxi-maker.ts'), 'utf8')
   const forbidden = Buffer.from('d2F5bW8=', 'base64').toString('utf8')
   assert.equal(new RegExp(`\\b${forbidden}\\b`, 'i').test(src), false, 'real-world vehicle brand name found in engine/page/robotaxi-maker.ts')
+})
+
+// 8. #1494: unified esbuild asset plugin guards static node:* imports in .mjs and rewrites new URL(..., import.meta.url)
+test('createAssetPlugin flags static node:* imports in browser .mjs and rewrites asset URLs', async () => {
+  const esbuild = await import('esbuild')
+  const work = mkdtempSync(join(tmpdir(), 'vw-asset-plugin-'))
+  try {
+    mkdirSync(join(work, 'page'), { recursive: true })
+    mkdirSync(join(work, 'make'), { recursive: true })
+    writeFileSync(join(work, 'make', 'bad.mjs'), 'import { readFileSync } from "node:fs"; export const x = typeof readFileSync;\n')
+    writeFileSync(join(work, 'make', 'ok.mjs'), 'export const load = () => (typeof process !== "undefined" ? import("node:fs/promises") : null);\n')
+    writeFileSync(join(work, 'page', 'worker.ts'), 'export const w: number = 1;\n')
+    writeFileSync(join(work, 'page', 'main.ts'), 'import { x } from "../make/bad.mjs"; import { load } from "../make/ok.mjs"; export const u = new URL("./worker.ts", import.meta.url).href; console.log(x, load, u);\n')
+
+    const unmapped = new Set()
+    const nodeImports = new Set()
+    const built = await esbuild.build({
+      absWorkingDir: work,
+      entryPoints: { main: 'page/main.ts' },
+      outdir: join(work, 'out'),
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      write: false,
+      plugins: [createAssetPlugin({ root: work, tokenForPath: { 'page/worker.ts': '__VW_ASSET_worker__' }, unmapped, nodeImports })],
+    })
+    assert.equal(unmapped.size, 0)
+    assert.ok([...nodeImports].some((s) => s.includes('make/bad.mjs -> node:fs')), `expected static node:fs import flagged, got ${[...nodeImports].join(', ')}`)
+    assert.ok(![...nodeImports].some((s) => s.includes('make/ok.mjs')), 'dynamic import("node:fs/promises") should not be flagged')
+    const outText = built.outputFiles[0].text
+    assert.ok(outText.includes('__VW_ASSET_worker__'), 'new URL("./worker.ts", import.meta.url) should be rewritten to token')
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})
+
+// 9. #1494: dist-sf game CSS subset omits unused SaaS CSS while keeping hardware-v2 & fonts
+test('assembleGameCss is much smaller than full voxelmorphism.css and keeps hardware-v2 and font rules', async () => {
+  const esbuild = await import('esbuild')
+  const full = readFileSync(join(engineRoot, 'kit', 'voxelmorphism.css'), 'utf8')
+  const gameRaw = assembleGameCss(join(engineRoot, 'kit'))
+  const gameMin = (await esbuild.transform(gameRaw, { loader: 'css', minify: true })).code
+  assert.ok(gameMin.length < full.length * 0.45, `expected minified game CSS (${gameMin.length}) < 45% of full (${full.length})`)
+  assert.ok(gameMin.includes('.vx-deck') && gameMin.includes('.vx-hw-key'), 'game CSS must keep hardware-v2 classes')
+  assert.ok(gameMin.includes('@font-face'), 'game CSS must keep @font-face declarations')
+  assert.ok(!gameMin.includes('.vx-calendar'), 'game CSS must omit unused SaaS calendar styles')
+})
+
+// 10. #1494: serve.mjs streams /bay/*.bay asynchronously with Content-Length and serves cached TS cleanly
+test('serve.mjs streams /bay/*.bay tiles asynchronously and caches stripped TS', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-serve-bay-'))
+  const bayRoot = join(dir, 'bay')
+  mkdirSync(join(bayRoot, 'packs', 'tiles', '0'), { recursive: true })
+  const payload = Buffer.alloc(64 * 1024, 0x5a)
+  writeFileSync(join(bayRoot, 'packs', 'tiles', '0', '12_-34.bay'), payload)
+  const prevBayRoot = process.env.VILLAGE_BAY_ROOT
+  process.env.VILLAGE_BAY_ROOT = bayRoot
+  const server = await serve('/dev/null', ['--world', join(dir, 'world.log')])
+  try {
+    const bayRes = await fetch(`${server.url}/bay/tiles/0/12_-34.bay`)
+    assert.equal(bayRes.status, 200)
+    assert.equal(Number(bayRes.headers.get('content-length')), payload.length)
+    const got = Buffer.from(await bayRes.arrayBuffer())
+    assert.equal(got.equals(payload), true)
+
+    const missing = await fetch(`${server.url}/bay/tiles/0/99_99.bay`)
+    assert.equal(missing.status, 404)
+
+    // Repeat fetch of a TS module exercises the mtime+size stripTypeScriptTypes cache.
+    const ts1 = await fetch(`${server.url}/page/keys.ts`)
+    assert.equal(ts1.status, 200)
+    const body1 = await ts1.text()
+    const ts2 = await fetch(`${server.url}/page/keys.ts`)
+    assert.equal(ts2.status, 200)
+    const body2 = await ts2.text()
+    assert.equal(body2, body1)
+  } finally {
+    if (prevBayRoot === undefined) delete process.env.VILLAGE_BAY_ROOT
+    else process.env.VILLAGE_BAY_ROOT = prevBayRoot
+    server.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

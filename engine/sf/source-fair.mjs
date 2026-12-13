@@ -476,7 +476,7 @@ export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront 
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
 export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, log = () => {} }) {
   const { json, bin } = parseGlb(glbBytes)
-  const { readGlb } = await import('./bake-mesh.mjs')
+  const { readGlb } = await import('./glb-read.mjs')
   const { describeCoreFailure, wasmBakeMesh } = await import('../page/fine-core.ts')
   const { readPng, writePng } = await import('./detail.mjs')
   for (const node of json.nodes ?? []) if (node.matrix || node.translation || node.rotation || node.scale) throw new Error('source fairing expects identity node transforms')

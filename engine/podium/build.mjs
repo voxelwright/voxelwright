@@ -8,7 +8,6 @@
 // other files stay behind: they are the workshop's. deploy/studio.mjs publishes the folder for one commit.
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -76,13 +75,7 @@ async function main() {
   const carFiles = all('--car')
   if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core -- --release')
   if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core -- --release')
-  const esbuild = (() => {
-    for (const dir of [root, join(dirname(root), 'site'), join(dirname(root), 'deploy')]) {
-      const pkg = join(dir, 'node_modules/esbuild/package.json')
-      if (existsSync(pkg)) return createRequire(join(dir, 'package.json'))('esbuild')
-    }
-    return fail('esbuild not found: the engine bundles with the esbuild in site/ or deploy/, so run npm ci --prefix site')
-  })()
+  const esbuild = await import('esbuild')
   const commit = arg('commit', null) ?? git('rev-parse', 'HEAD')
   const branch = arg('branch', null) ?? git('rev-parse', '--abbrev-ref', 'HEAD')
   const subject = git('log', '-1', '--format=%s', commit)

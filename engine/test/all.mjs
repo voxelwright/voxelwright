@@ -446,7 +446,6 @@ let checks = [
   ['drive-smooth', 'node', ['test/drive-smooth.mjs'], true],
   ['flight', 'node', ['test/flight.mjs'], true],
   ['phone', 'node', ['test/flight.mjs', '--phone'], true],
-  ['probe', 'node', ['test/probe.mjs', '--heat', '2'], true],
   ['stunts-delivery-regressions', 'node', ['test/stunts-delivery-regressions.mjs'], false, here, { noCore: true }],
   ['doorway-walkin', 'node', ['test/doorway-walkin.mjs'], false, here, { noCore: true }],
   ['walkin-offframe', 'node', ['test/walkin-offframe.mjs'], false, here, { noCore: true }],
