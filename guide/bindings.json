@@ -1578,6 +1578,7 @@
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
     "engine/shader/compile.ts": "lines:^export function compileShader",
     "engine/shader/edit.ts": "lines:^export |readonly kind:|^  (apply|undo)[(]",
+    "engine/shader/material.ts": "lines:^export |^  readonly |^      (get |async |draft|undo|redo|fork)|^    (create|import|reopen)[(]",
     "engine/shader/index.ts": "lines:^export function formatDiagnostic",
     "engine/shader/examples/index.ts": "lines:^export const EXAMPLE_FILES|^export function loadExampleShader",
     "engine/shader/examples/regressions.ts": "lines:^export const NEGATIVE_CASES"
@@ -1592,6 +1593,7 @@
     "engine/shader/emit-wgsl.ts": "lines:^export function (emitWgsl|emitComputeHarness|packParams|packInputs|unpackOutputs)",
     "engine/shader/compile.ts": "lines:^export function compileShader",
     "engine/shader/edit.ts": "lines:^export |readonly kind:|^  (apply|undo)[(]",
+    "engine/shader/material.ts": "lines:^export |^  readonly |^      (get |async |draft|undo|redo|fork)|^    (create|import|reopen)[(]",
     "engine/shader/index.ts": "lines:^export function formatDiagnostic"
   },
   "release/v1-vision.md": {

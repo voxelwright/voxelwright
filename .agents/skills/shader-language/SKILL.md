@@ -17,6 +17,7 @@ Version 1, 2026-12-13 (#1527, vision #1525). Zero-dependency strict TypeScript c
 - `engine/shader/compile.ts` — one compilation path for all views. `engine/shader/edit.ts` exposes `openShaderEditor(source, protectedTargets)`. Capture `editor.current` at selection time as the base for `apply({ base, target, replacement })` or `undo(base)`. Target a param default, named layer, guard or unique layer expression. Keep embedded comments in order and report failed edits against the unchanged source. See the shader language guide for examples.
 - `engine/shader/index.ts` — public API (`compileShader`, `formatDiagnostic`, packing & emission exports).
 - `engine/shader/examples/` — `body-coat.vxshader` (automotive paint tint + metallic flop), `wet-surface.vxshader` (non-car wet darkening + sheen preserving markings), `printed-tile.vxshader` (sampled ink and stencil), and `regressions.ts` (`NEGATIVE_CASES` replay corpus).
+- `engine/shader/material.ts` — `materialLibrary(storage, assets)` stores a versioned seed, scoped edits and history cursor per material. Replay checks protected targets through `openShaderEditor` and controls through `packParams`. Run `npm --prefix engine run check -- --only shader-material` for offline reload, competing writers and interrupted saves.
 
 ## Load-bearing language & WGSL rules
 
