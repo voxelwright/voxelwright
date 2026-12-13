@@ -4,6 +4,9 @@ import type { AvbdRubble } from '../avbd-rubble.ts'
 import { overheadMasts, overheadWires, overheadWiresRevision } from '../bay.ts'
 import { tieWires } from '../wire-ties.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
+import type { ClothBanners } from '../cloth-banners.ts'
+import type { WindFieldPass, WindVehicleInput } from '../wind-field.ts'
+import { LAMP, POLE, STEEL_POLE } from '../street-furniture.ts'
 import type { DynamicShadows } from '../dynamic-shadows.ts'
 import type { EggSky } from '../eggs-sky.ts'
 import type { Far } from '../far.ts'
@@ -139,6 +142,10 @@ export interface SceneRendererDeps {
   readonly ensureGroundTrails?: () => void
   readonly getBrickSurface?: () => BrickSurfacePass | null
   readonly ensureBrickSurface?: () => void
+  readonly getWindField?: () => WindFieldPass | null
+  readonly ensureWindField?: () => void
+  readonly getClothBanners?: () => ClothBanners | null
+  readonly ensureClothBanners?: () => void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -340,7 +347,8 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getFroxelFog, getGiOverride, getGiPass, getRestirOverride, getRestirPass,
     getCatenaryWires, getCatenaryEnabled, getCatenaryShadowsEnabled,
     getLampPhaseOverride, getFlames, getPlanet, getSkyEggs, getMarine, getWater,
-    getRubble, getGrass, getGroundTrails, ensureGroundTrails, getBrickSurface, ensureBrickSurface, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
+    getRubble, getGrass, getGroundTrails, ensureGroundTrails, getBrickSurface, ensureBrickSurface,
+    getWindField, ensureWindField, getClothBanners, ensureClothBanners, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
 
@@ -392,6 +400,152 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   let lastWireTold = -1
   let lastWireStir = -1
   const marchAnchorScratch: [number, number, number] = [0, 0, 0]
+  const windVehScratch: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; radius: number }> = Array.from(
+    { length: 16 },
+    () => ({ x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, radius: 26 }),
+  )
+  const prevWindVehPos = new Map<number, [number, number, number]>()
+  const prevWindVehSeen = new Set<number>()
+  const prevStreetCarCount = { n: 0 }
+  const prevStreetCarPos = new Float64Array(48) // 16 x (x, y, z)
+  const curStreetCarPos = new Float64Array(48)
+  const windParamsScratch: {
+    eye: readonly [number, number, number]
+    marchAnchor: readonly [number, number, number]
+    dt: number
+    time: number
+    windDirX: number
+    windDirZ: number
+    windSpeedMs: number
+    gustAmp: number
+    groundY: number
+    rain: number
+    storm: number
+    foliageWarpScale: number
+    reset: boolean
+    vehicles: readonly WindVehicleInput[]
+    vehicleCount: number
+  } = {
+    eye: [0, 0, 0],
+    marchAnchor: marchAnchorScratch,
+    dt: 0,
+    time: 0,
+    windDirX: 0.84,
+    windDirZ: 0.54,
+    windSpeedMs: 5.4,
+    gustAmp: 0.72,
+    groundY: 0,
+    rain: 0,
+    storm: 0,
+    foliageWarpScale: 1,
+    reset: false,
+    vehicles: windVehScratch,
+    vehicleCount: 0,
+  }
+  const bannerScratch: Array<{
+    x: number; y: number; z: number; dirX: number; dirZ: number
+    width: number; height: number; palette: number; downed: boolean
+  }> = Array.from({ length: 128 }, () => ({
+    x: 0, y: 0, z: 0, dirX: 1, dirZ: 0, width: 7.5, height: 18.0, palette: 0, downed: false,
+  }))
+  const bannerAnchorScratch: [number, number, number] = [0, 0, 0]
+  let lastBannerRev = -1
+  let lastBannerTold = -1
+  let lastBannerStir = -1
+  let lastBannerWireRev = -1
+  let lastBannerX = NaN
+  let lastBannerZ = NaN
+  let windGrassBound: Grass | null = null
+  let windGrassFieldBound: WindFieldPass | null = null
+  const prevWindVehPool: [number, number, number][] = []
+  const collectWindVehicles = (
+    eye: readonly [number, number, number],
+    dtSec: number,
+    wheelVehicles: () => readonly import('../wheels.ts').WheelVehicle[],
+    streetCars: readonly HeroPosed[] | undefined,
+  ): number => {
+    const invDt = dtSec > 1e-4 ? 1 / Math.max(dtSec, 1 / 240) : 0
+    prevWindVehSeen.clear()
+    let count = 0
+    const livingVehs = wheelVehicles()
+    for (let i = 0; i < livingVehs.length; i++) {
+      const veh = livingVehs[i]
+      const x = veh.pos[0], y = veh.pos[1], z = veh.pos[2]
+      const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2]
+      if (dx * dx + dz * dz > 420 * 420 || Math.abs(dy) > 180) continue
+      prevWindVehSeen.add(veh.id)
+      let prev = prevWindVehPos.get(veh.id)
+      if (!prev) {
+        prev = prevWindVehPool.pop() ?? [0, 0, 0]
+        prev[0] = x; prev[1] = y; prev[2] = z
+        prevWindVehPos.set(veh.id, prev)
+        continue
+      }
+      if (invDt <= 0) {
+        prev[0] = x; prev[1] = y; prev[2] = z
+        continue
+      }
+      const vx = (x - prev[0]) * invDt
+      const vy = (y - prev[1]) * invDt
+      const vz = (z - prev[2]) * invDt
+      prev[0] = x; prev[1] = y; prev[2] = z
+      const speedSq = vx * vx + vy * vy + vz * vz
+      if (speedSq < 15 * 15 || speedSq > 800 * 800 || count >= windVehScratch.length) continue
+      const slot = windVehScratch[count++]
+      slot.x = x; slot.y = y + 9; slot.z = z
+      slot.vx = vx; slot.vy = vy; slot.vz = vz
+      slot.radius = 28
+    }
+    if (streetCars) {
+      let curN = 0
+      for (let i = 0; i < streetCars.length && curN < 16; i++) {
+        const sc = streetCars[i]
+        if (sc.parked) continue
+        const x = sc.pos[0], y = sc.pos[1], z = sc.pos[2]
+        const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2]
+        if (dx * dx + dz * dz > 420 * 420 || Math.abs(dy) > 180) continue
+        curStreetCarPos[curN * 3] = x
+        curStreetCarPos[curN * 3 + 1] = y
+        curStreetCarPos[curN * 3 + 2] = z
+        curN++
+        // Nearest-neighbor match against previous frame's moving street cars (max 8 m/frame).
+        if (invDt > 0 && count < windVehScratch.length) {
+          let bestIdx = -1
+          let bestD2 = 80 * 80
+          for (let j = 0; j < prevStreetCarCount.n; j++) {
+            const px = prevStreetCarPos[j * 3], py = prevStreetCarPos[j * 3 + 1], pz = prevStreetCarPos[j * 3 + 2]
+            const d2 = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz)
+            if (d2 < bestD2) { bestD2 = d2; bestIdx = j }
+          }
+          if (bestIdx >= 0) {
+            const vx = (x - prevStreetCarPos[bestIdx * 3]) * invDt
+            const vy = (y - prevStreetCarPos[bestIdx * 3 + 1]) * invDt
+            const vz = (z - prevStreetCarPos[bestIdx * 3 + 2]) * invDt
+            const speedSq = vx * vx + vy * vy + vz * vz
+            if (speedSq >= 15 * 15 && speedSq <= 800 * 800) {
+              const slot = windVehScratch[count++]
+              slot.x = x; slot.y = y + 9; slot.z = z
+              slot.vx = vx; slot.vy = vy; slot.vz = vz
+              slot.radius = 25
+            }
+          }
+        }
+      }
+      prevStreetCarPos.set(curStreetCarPos.subarray(0, curN * 3))
+      prevStreetCarCount.n = curN
+    } else {
+      prevStreetCarCount.n = 0
+    }
+    if (prevWindVehPos.size > 96) {
+      for (const [k, tup] of prevWindVehPos) {
+        if (!prevWindVehSeen.has(k)) {
+          prevWindVehPos.delete(k)
+          if (prevWindVehPool.length < 96) prevWindVehPool.push(tup)
+        }
+      }
+    }
+    return count
+  }
   const npcHalfStride = new Map<number, number>()
   const wheelContactScratch: [number, number, number] = [0, 0, 0]
   const groundSampleScratch = { y: 0, kind: 0 }
@@ -1216,6 +1370,55 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         marchAnchorScratch[0] = Math.floor(extView.eye[0] / 64) * 64
         marchAnchorScratch[1] = Math.floor(extView.eye[1] / 64) * 64
         marchAnchorScratch[2] = Math.floor(extView.eye[2] / 64) * 64
+      } else {
+        marchAnchorScratch[0] = Math.floor(extView.eye[0] / 64) * 64
+        marchAnchorScratch[1] = Math.floor(extView.eye[1] / 64) * 64
+        marchAnchorScratch[2] = Math.floor(extView.eye[2] / 64) * 64
+        state.lastCatenaryShadowActive = false
+      }
+
+      // 5c. Shared 32x16x32 GPU 3D wind & shockwave compute field (#1561): updates before catenary shadows,
+      //     voxel foliage ray-warp (march.draw), grass, and dynamic cloth street banners.
+      const windField = getWindField?.() ?? null
+      const suppressWind = podiumActive || indoors || isDebugOrPlain || off.has('wind')
+      if (!windField && !podiumActive && !off.has('wind')) ensureWindField?.()
+      const simDt = Math.min(dt * worldRate, 1 / 20)
+      if (windField) {
+        windField.setSuppressed(suppressWind)
+        if (!suppressWind) {
+          const vehCount = ph && worldRate > 0
+            ? collectWindVehicles(extView.eye, dt * worldRate, ph.wheelVehicles, input.streetMeshCars)
+            : 0
+          const groundY = ph ? ph.groundSample(extView.eye[0], extView.eye[2], groundSampleScratch).y : extView.eye[1] - 18
+          // Mobile/Low reduces tree ray-warp to trunk-rigid gentle shimmer (`foliageWarpScale = 0`).
+          const foliageWarpScale = (phone || activeFeatures.fastShade || off.has('foliageWarp')) ? 0.0 : 1.0
+          windParamsScratch.eye = extView.eye
+          windParamsScratch.marchAnchor = marchAnchorScratch
+          windParamsScratch.dt = simDt
+          windParamsScratch.time = seconds
+          // Onshore San Francisco Bay WNW breeze that rotates subtly with overcast/fog/rain.
+          const breezeAngle = 0.56 + 0.14 * Math.sin(seconds * 0.03)
+          windParamsScratch.windDirX = Math.cos(breezeAngle)
+          windParamsScratch.windDirZ = Math.sin(breezeAngle)
+          windParamsScratch.windSpeedMs = 5.4 + march.rain * 5.2 + fogLvl * 2.1
+          windParamsScratch.gustAmp = 0.72 + march.rain * 0.65
+          windParamsScratch.groundY = groundY
+          windParamsScratch.rain = march.rain
+          windParamsScratch.storm = Math.max(march.rain, fogLvl * 0.45)
+          windParamsScratch.foliageWarpScale = foliageWarpScale
+          windParamsScratch.reset = cameraCut || Boolean(input.resetInProgress)
+          windParamsScratch.vehicleCount = vehCount
+          windField.update(encoder, windParamsScratch)
+        }
+      }
+
+      // 5d. GPU spring-mass overhead wire dynamics & shadow map (#1561): skipped on Mobile/Low (`0 ms`).
+      if (catenaryWires) {
+        const wirePhysicsOn = catenaryWanted && !phone && !activeFeatures.fastShade && !off.has('wind')
+        catenaryWires.setPhysicsEnabled(wirePhysicsOn)
+        if (wirePhysicsOn && catenaryWires.count > 0) {
+          catenaryWires.stepPhysics(encoder, simDt, seconds, windField)
+        }
         const wireShadowStrength =
           catenaryWanted &&
           getCatenaryShadowsEnabled() &&
@@ -1228,8 +1431,116 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
             ? Math.max(0, Math.min(1, shown.direct * march.day * (1 - overcast * 0.85)))
             : 0
         state.lastCatenaryShadowActive = catenaryWires.renderShadows(encoder, extView.eye, march.sun.s, marchAnchorScratch, wireShadowStrength)
-      } else {
-        state.lastCatenaryShadowActive = false
+      }
+
+      // 5e. GPU spring-mass dynamic cloth street banners (#1561): mounted on SF street lamps/steel poles,
+      //     completely skipped (`0 ms`) on Mobile/Low or when `?wind=0` / `?banners=0`.
+      const clothBanners = getClothBanners?.() ?? null
+      const bannersWanted = Boolean(
+        !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !isDebugOrPlain
+        && march.tubeLights.darkBackdrop <= 0.01 && !off.has('wind') && !off.has('banners'),
+      )
+      if (!clothBanners && bannersWanted) ensureClothBanners?.()
+      if (clothBanners) {
+        clothBanners.setEnabled(bannersWanted)
+        if (bannersWanted) {
+          const curBannerWireRev = overheadWiresRevision()
+          const needBannerSync =
+            furniture.revision !== lastBannerRev ||
+            furniture.told !== lastBannerTold ||
+            furniture.stir !== lastBannerStir ||
+            curBannerWireRev !== lastBannerWireRev ||
+            !Number.isFinite(lastBannerX) ||
+            Math.hypot(extView.eye[0] - lastBannerX, extView.eye[2] - lastBannerZ) > 320
+          if (needBannerSync) {
+            bannerAnchorScratch[0] = marchAnchorScratch[0]
+            bannerAnchorScratch[1] = marchAnchorScratch[1]
+            bannerAnchorScratch[2] = marchAnchorScratch[2]
+            let bCount = 0
+            for (const t of furniture.things) {
+              if (bCount >= bannerScratch.length) break
+              if (t.what !== LAMP && t.what !== POLE && t.what !== STEEL_POLE) continue
+              // Deterministic ~32% pole coverage so avenues read as vibrant SF districts without visual clutter.
+              if (t.own > 0.32) continue
+              const dx = t.x - extView.eye[0], dz = t.z - extView.eye[2]
+              if (dx * dx + dz * dz > 2400 * 2400) continue
+              const angle = 2 * Math.atan2(t.turnY, t.turnW) + Math.PI * 0.5
+              const slot = bannerScratch[bCount++]
+              slot.x = t.x + Math.cos(angle) * 2.2
+              slot.y = t.top + Math.max(32, t.high * 0.64)
+              slot.z = t.z + Math.sin(angle) * 2.2
+              slot.dirX = Math.cos(angle)
+              slot.dirZ = Math.sin(angle)
+              slot.width = 7.4
+              slot.height = 17.5
+              slot.palette = Math.floor(t.own * 13.3) & 3
+              slot.downed = t.down
+            }
+            if (bCount === 0) {
+              // Fallback to SF avenue overhead wire masts when furniture.things has not populated street poles yet.
+              const masts = overheadMasts(extView.eye[0], extView.eye[2], 2400)
+              for (let mi = 0; mi < masts.length && bCount < bannerScratch.length; mi += 4) {
+                const mx = masts[mi], my = masts[mi + 1], mz = masts[mi + 2]
+                // Deterministic ~35% mast selection + street-axis bracket orientation.
+                const h = Math.abs(Math.sin(mx * 0.0173 + mz * 0.0291) * 43758.5453) % 1
+                if (h > 0.35) continue
+                const angle = ((Math.floor(h * 16) & 3) * Math.PI * 0.5) + 0.35
+                const slot = bannerScratch[bCount++]
+                slot.x = mx + Math.cos(angle) * 2.4
+                slot.y = my - 14.0
+                slot.z = mz + Math.sin(angle) * 2.4
+                slot.dirX = Math.cos(angle)
+                slot.dirZ = Math.sin(angle)
+                slot.width = 7.4
+                slot.height = 17.5
+                slot.palette = Math.floor(h * 11.4) & 3
+                slot.downed = false
+              }
+            }
+            if (bCount === 0 && wiresStrung.length >= 8) {
+              // Secondary fallback: mount civic street banners on deduplicated avenue trolley-span pole endpoints.
+              for (let wi = 0; wi + 7 < wiresStrung.length && bCount < bannerScratch.length; wi += 8) {
+                const ax = wiresStrung[wi], ay = wiresStrung[wi + 1], az = wiresStrung[wi + 2]
+                const bx = wiresStrung[wi + 3], bz = wiresStrung[wi + 5]
+                const dx = ax - extView.eye[0], dz = az - extView.eye[2]
+                if (dx * dx + dz * dz > 2200 * 2200) continue
+                const h = Math.abs(Math.sin(ax * 0.0173 + az * 0.0291) * 43758.5453) % 1
+                if (h > 0.14) continue
+                // Skip endpoints within 8 m of an already-placed banner so multi-wire poles get one clean banner.
+                let dup = false
+                for (let j = 0; j < bCount; j++) {
+                  const ex = bannerScratch[j].x - ax, ez = bannerScratch[j].z - az
+                  if (ex * ex + ez * ez < 80 * 80) { dup = true; break }
+                }
+                if (dup) continue
+                const sdx = bx - ax, sdz = bz - az
+                const sLen = Math.hypot(sdx, sdz) || 1
+                const perpX = -sdz / sLen, perpZ = sdx / sLen
+                const slot = bannerScratch[bCount++]
+                slot.x = ax + perpX * 2.2
+                slot.y = ay - 14.0
+                slot.z = az + perpZ * 2.2
+                slot.dirX = perpX
+                slot.dirZ = perpZ
+                slot.width = 7.4
+                slot.height = 17.5
+                slot.palette = Math.floor(h * 29.0) & 3
+                slot.downed = false
+              }
+            }
+            const slice = bCount === bannerScratch.length ? bannerScratch : bannerScratch.slice(0, bCount)
+            clothBanners.setBanners(slice, bannerAnchorScratch)
+            lastBannerRev = furniture.revision
+            lastBannerTold = furniture.told
+            lastBannerStir = furniture.stir
+            lastBannerWireRev = curBannerWireRev
+            lastBannerX = extView.eye[0]
+            lastBannerZ = extView.eye[2]
+          }
+          if (clothBanners.count > 0) {
+            clothBanners.stepPhysics(encoder, simDt, seconds, windField)
+          }
+        }
       }
 
       // GI's clipmap is world-space and both SVGF and ReSTIR reproject across dynamic render-scale steps via prevRenderInfo (#407).
@@ -1354,6 +1665,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       // Grass over the ground (#226): depth-tested into the picture with per-blade wind velocity and Halton jitter.
       // Skipped on `min` (`fastShade`) to save 400K blade vertices + a full target load/store pass on integrated GPUs (#941).
       if (grass && ph && !activeFeatures.fastShade && !podiumActive && !indoors && !off.has('grass')) {
+        const activeWind = suppressWind ? null : windField
+        if (windGrassBound !== grass || windGrassFieldBound !== activeWind) {
+          grass.setWindField(activeWind)
+          windGrassBound = grass
+          windGrassFieldBound = activeWind
+        }
         grassUpdateScratch.dt = dt * worldRate
         grassUpdateScratch.pushPos = ph.me.feet?.at ?? null
         grassUpdateScratch.forceRefresh = state.grassNeedsRefresh

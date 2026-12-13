@@ -6,9 +6,11 @@
 // attenuation, and exact camera motion vectors for ghost-free TSR/TAA accumulation.
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
+import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
 
 /** Subdivisions along each pole-to-pole / hanger-to-hanger catenary span (`2 * (N + 1)` strip verts/span). */
 export const CATENARY_SEGMENTS = 12
+export const WIRE_SIM_NODES = CATENARY_SEGMENTS + 1 // 13 nodes per span (0 and 12 pinned)
 export const CATENARY_STRIP_VERTS = 2 * (CATENARY_SEGMENTS + 1)
 /** Maximum instanced wire spans rendered in one frame (32 bytes/span -> 128 KB GPU buffer). */
 export const MAX_CATENARY_SPANS = 4096
@@ -20,7 +22,10 @@ export const WIRE_SHADOW_CASCADE_RADII: readonly [number, number] = [280, 1024]
 /** Half-depth span along the sun ray for each wire shadow cascade in 10 cm cells. */
 export const WIRE_SHADOW_DEPTH_HALVES: readonly [number, number] = [2400, 3600]
 const INSTANCE_FLOATS = 8 // 2 x vec4f (32 bytes)
-const UNIFORM_FLOATS = 56 // 224 bytes (16-byte aligned)
+const UNIFORM_FLOATS = 60 // 240 bytes (16-byte aligned; adds simFlags vec4f)
+const WIRE_SIM_UNIFORM_BYTES = 64 // 4 x vec4f
+const WIRE_SIM_MAX_VEL = 240.0 // cells/s (24 m/s hard stability cap)
+const WIRE_SIM_MAX_DISP_CAP = 22.0 // cells (2.2 m hard displacement cap)
 import { WIRE_SHADOW_STRUCTS_WGSL, WIRE_SHADOW_UNIFORM_BYTES } from './march-shade-wgsl.ts'
 export { WIRE_SHADOW_UNIFORM_BYTES, WIRE_SHADOW_WGSL, wireShadowBindings } from './march-shade-wgsl.ts'
 
@@ -110,6 +115,8 @@ export interface CatenaryWiresStats {
   readonly shadowActive: boolean
   readonly shadowResolution: number
   readonly shadowRenders: number
+  readonly physicsEnabled: boolean
+  readonly physicsSteps: number
 }
 
 export interface CatenaryWires {
@@ -117,8 +124,29 @@ export interface CatenaryWires {
    * Updates the anchored GPU instance buffer from a flat stride-8 span array
    * `[ax, ay, az, bx, by, bz, sagCells, radiusCells, ...]` in world cells (10 cm).
    * Subtracts `anchor` in f64 before writing f32 GPU instances so SF coordinates never jitter.
+   * Detects rapid endpoint movement / pole-knockdown snaps (#1450) to inject GPU whip impulses.
    */
   setSpans(spans: readonly number[], anchor: readonly [number, number, number]): number
+  /** Enables or disables the GPU spring-mass compute pass (false on Mobile/Low for 0 ms physics cost, #1561). */
+  setPhysicsEnabled(enabled: boolean): void
+  /** Injects a localized snap-whip impulse (world 10 cm cells) into all wire spans near a knocked-down pole or blast. */
+  triggerPoleSnap(
+    worldPos: readonly [number, number, number],
+    impulseDir: readonly [number, number, number],
+    strengthCellsPerSec?: number,
+    radiusCells?: number,
+  ): void
+  /**
+   * Advances the GPU spring-mass compute solver (`cs_wire_step`, 2 substeps/frame) sampling the shared 3D
+   * wind/shockwave field for wind sway, vehicle draft sag, and pole-snap whip (#1561).
+   */
+  stepPhysics(
+    encoder: GPUCommandEncoder,
+    dt: number,
+    time: number,
+    windField?: WindFieldPass | null,
+    timestampWrites?: GPUComputePassTimestampWrites,
+  ): boolean
   /**
    * Updates and renders the 2-cascade texel-snapped light-space analytic wire shadow map (`rg16float`)
    * storing coverage (`R`) and coverage-weighted signed sun-axis offset (`G`) for `march-shade.ts`.
@@ -157,7 +185,10 @@ export interface CatenaryWires {
   readonly shadowTextureView: GPUTextureView
   /** Linear clamp-to-edge sampler for `sampleCatenaryWireShadow`. */
   readonly shadowSampler: GPUSampler
+  /** GPU storage buffer of per-node current displacements (`vec4f` x `WIRE_SIM_NODES` per span) for diagnostics/tests. */
+  readonly simDispBuffer: GPUBuffer
   readonly shadowActive: boolean
+  readonly physicsActive: boolean
   readonly count: number
   stats(): CatenaryWiresStats
   clear(): void
@@ -172,19 +203,203 @@ export interface CatenaryWires {
  */
 
 
+/**
+ * GPU spring-mass compute solver (`cs_wire_step`, `@workgroup_size(16, 1, 1)`) for overhead trolley/utility wires (#1561).
+ * 1 workgroup per active span (`13` nodes: endpoints `0` and `12` pinned, `1..11` dynamic).
+ * Integrates aerodynamic cross-wind drag from the shared 3D wind/shockwave field, vehicle draft sag,
+ * neighbor tension springs, pendulum restoring stiffness, exponential damping, and pole-snap whip impulses.
+ */
+export const CATENARY_WIRE_SIM_WGSL = /* wgsl */ `
+struct WireSpan {
+  aSag: vec4f,
+  bRad: vec4f,
+}
+
+struct WireSimU {
+  // xyz: windGridOrigin - spanAnchor (cells), w: hasWindField (0 or 1)
+  windOffset: vec4f,
+  // x: dt (s, clamped <= 1/30), y: time (s), z: spanCount, w: resetAll (0 or 1)
+  stepInfo: vec4f,
+  // x: stretchK, y: lateralRestoreK, z: vertRestoreK, w: damping (1/s)
+  springParams: vec4f,
+  // x: maxVel (cells/s), y: maxDispCap (cells), z: aeroDrag, w: draftGain
+  limits: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> simU: WireSimU;
+@group(0) @binding(1) var<storage, read> spans: array<WireSpan>;
+@group(0) @binding(2) var<storage, read_write> wireDisp: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> wirePrevDisp: array<vec4f>;
+@group(0) @binding(4) var<storage, read_write> wireVel: array<vec4f>;
+@group(0) @binding(5) var<storage, read_write> wireSnap: array<vec4f>;
+${windFieldBindings(1, 0)}
+${WIND_SAMPLE_WGSL}
+
+const NODES: u32 = ${WIRE_SIM_NODES}u;
+const SEGS: u32 = ${CATENARY_SEGMENTS}u;
+
+var<workgroup> shD: array<vec3f, 16>;
+
+@compute @workgroup_size(16, 1, 1)
+fn cs_wire_step(
+  @builtin(workgroup_id) wid: vec3u,
+  @builtin(local_invocation_id) lid: vec3u,
+) {
+  let spanIdx = wid.x;
+  let k = lid.x;
+  let totalSpans = u32(simU.stepInfo.z);
+  let activeSpan = spanIdx < totalSpans;
+  let activeNode = activeSpan && k < NODES;
+  let base = spanIdx * NODES;
+  let nodeIdx = base + k;
+
+  var d = vec3f(0.0);
+  var v = vec3f(0.0);
+  var snap = vec4f(0.0);
+  var aPos = vec3f(0.0);
+  var bPos = vec3f(0.0);
+  var sag = 0.5;
+  var spanLen = 40.0;
+  var t = 0.0;
+
+  if (activeNode) {
+    let sp = spans[spanIdx];
+    aPos = sp.aSag.xyz;
+    bPos = sp.bRad.xyz;
+    sag = max(sp.aSag.w, 0.0);
+    spanLen = max(length(bPos - aPos), 4.0);
+    t = f32(k) / f32(SEGS);
+    snap = wireSnap[spanIdx];
+    // snap.w < -1.5 signals a clean per-span reset when slots shift during a restring (zero inherited state or phantom whip).
+    let resetSpan = simU.stepInfo.w >= 0.5 || snap.w < -1.5;
+    if (!resetSpan) {
+      d = wireDisp[nodeIdx].xyz;
+      v = wireVel[nodeIdx].xyz;
+      // Guard against non-finite values from corrupted or uninitialized state.
+      if (!(dot(d, d) >= 0.0 && dot(d, d) < 1e8)) { d = vec3f(0.0); }
+      if (!(dot(v, v) >= 0.0 && dot(v, v) < 1e8)) { v = vec3f(0.0); }
+    }
+    // Preserve previous-frame displacement for exact TAA velocity vectors before stepping.
+    wirePrevDisp[nodeIdx] = vec4f(d, 0.0);
+  }
+  shD[k] = d;
+  workgroupBarrier();
+
+  let fullDt = clamp(simU.stepInfo.x, 0.0, 0.0333333);
+  let h = fullDt * 0.5;
+  let isInterior = activeNode && k > 0u && k < SEGS;
+  let maxDisp = clamp(spanLen * 0.14, 2.0, simU.limits.y);
+  let maxVel = simU.limits.x;
+
+  // Inject one-shot pole-snap whip impulse once per trigger, weighted toward the snapped pole.
+  // snap.w < -1.5 resets slot state first; snap.w < -2.5 resets AND still applies a symmetric blast impulse.
+  if (isInterior && (snap.w >= -1.5 || snap.w < -2.5) && dot(snap.xyz, snap.xyz) > 1e-4) {
+    let arch = sin(3.14159265 * t);
+    // snap.w in [-1.5, -0.25) => end A snapped; snap.w > 0.25 => end B snapped; ~0 or < -2.5 => symmetric blast/both.
+    var endWeight = arch;
+    if (snap.w >= -1.5 && snap.w < -0.25) {
+      endWeight = arch * (1.45 - 0.95 * t);
+    } else if (snap.w > 0.25) {
+      endWeight = arch * (0.50 + 0.95 * t);
+    }
+    // Add transverse whip oscillation mode (sin 2*pi*t) so snapping lines visibly lash back & forth.
+    let whipMode = sin(6.2831853 * t) * 0.32 * select(1.0, -1.0, snap.w > 0.25);
+    v += snap.xyz * endWeight + vec3f(snap.z * whipMode, -abs(snap.y) * 0.18 * arch, -snap.x * whipMode);
+  }
+  if (activeSpan && k == 0u && (snap.w < -1.5 || dot(snap.xyz, snap.xyz) > 1e-4)) {
+    wireSnap[spanIdx] = vec4f(0.0);
+  }
+
+  // Two symplectic substeps per frame: read-then-barrier-then-write prevents any shared-memory data race across backends.
+  for (var sub = 0u; sub < 2u; sub++) {
+    let dL = select(vec3f(0.0), shD[k - 1u], isInterior);
+    let dR = select(vec3f(0.0), shD[k + 1u], isInterior);
+    workgroupBarrier();
+    if (isInterior && h > 1e-5) {
+      let pRest = mix(aPos, bPos, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
+      let tanRaw = (bPos - aPos) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+      let tanLen = length(tanRaw);
+      let tanW = select(vec3f(1.0, 0.0, 0.0), tanRaw / tanLen, tanLen > 1e-4);
+
+      // Sample shared 3D wind/shockwave velocity (m/s -> cells/s via * 10).
+      var windCells = vec3f(0.0);
+      var gustE = 0.0;
+      if (simU.windOffset.w > 0.5) {
+        let wf = sampleWindFieldAt(pRest + d, simU.windOffset.xyz);
+        windCells = wf.xyz * 10.0;
+        gustE = wf.a;
+      }
+      // Aerodynamic cross-wind drag acts perpendicular to the cable tangent.
+      let relAir = windCells - v;
+      let perpAir = relAir - tanW * dot(relAir, tanW);
+      let perpSpd = min(length(perpAir), 350.0);
+      let aeroForce = perpAir * (simU.limits.z * (0.45 + 0.008 * perpSpd));
+
+      // Vehicle draft sag: downward air velocity pulls overhead cables into a smooth dynamic dip.
+      let downDraft = min(windCells.y, 0.0) * simU.limits.w;
+      // Subtle high-frequency Aeolian vortex flutter in strong gusts.
+      let flutterPhase = simU.stepInfo.y * 5.2 + f32(spanIdx) * 1.7 + t * 9.42;
+      let aeroFlutter = vec3f(0.0, sin(flutterPhase) * gustE * 6.5, 0.0);
+
+      // Neighbor stretch coupling + geometric catenary pendulum restoring force.
+      let fSpring = (dL + dR - 2.0 * d) * simU.springParams.x;
+      let sagStiff = clamp(2.2 / max(sag, 0.8), 0.55, 2.2);
+      let fRestore = -vec3f(
+        d.x * simU.springParams.y * sagStiff,
+        d.y * simU.springParams.z * sagStiff,
+        d.z * simU.springParams.y * sagStiff,
+      );
+
+      let acc = fSpring + fRestore + aeroForce + vec3f(0.0, downDraft, 0.0) + aeroFlutter;
+      let damp = exp(-simU.springParams.w * h);
+      v = (v + acc * h) * damp;
+
+      // Hard physical velocity & displacement clamps + finite guard.
+      let v2 = dot(v, v);
+      if (!(v2 >= 0.0 && v2 < 1e9)) {
+        v = vec3f(0.0);
+      } else if (v2 > maxVel * maxVel) {
+        v *= maxVel * inverseSqrt(v2);
+      }
+      d += v * h;
+      let d2 = dot(d, d);
+      if (!(d2 >= 0.0 && d2 < 1e9)) {
+        d = vec3f(0.0);
+        v = vec3f(0.0);
+      } else if (d2 > maxDisp * maxDisp) {
+        d *= maxDisp * inverseSqrt(d2);
+        v *= 0.65;
+      }
+    }
+    if (activeNode) {
+      shD[k] = select(vec3f(0.0), d, isInterior);
+    }
+    workgroupBarrier();
+  }
+
+  if (activeNode) {
+    let finalD = select(vec3f(0.0), d, isInterior);
+    let finalV = select(vec3f(0.0), v, isInterior);
+    wireDisp[nodeIdx] = vec4f(finalD, length(finalV));
+    wireVel[nodeIdx] = vec4f(finalV, 0.0);
+  }
+}
+`
+
 /** Light-space orthographic analytic catenary wire shadow caster shader (`rg16float`, additive coverage + weighted sun-offset). */
 export const CATENARY_WIRE_SHADOW_CASTER_WGSL = /* wgsl */ `
 ${WIRE_SHADOW_STRUCTS_WGSL}
 
 struct WireCascadeSelect {
   index: u32,
-  pad0: u32,
+  simEnabled: u32,
   pad1: u32,
   pad2: u32,
 }
 
 @group(0) @binding(0) var<uniform> wireShadow: WireShadowUniforms;
 @group(0) @binding(1) var<uniform> wireCascadeSel: WireCascadeSelect;
+@group(0) @binding(2) var<storage, read> wireDispShadow: array<vec4f>;
 
 struct ShadowOut {
   @builtin(position) pos: vec4f,
@@ -196,9 +411,11 @@ struct ShadowOut {
 }
 
 const SHADOW_SEGMENTS = ${CATENARY_SEGMENTS}u;
+const SHADOW_NODES = ${WIRE_SIM_NODES}u;
 
 @vertex fn vs_shadow(
   @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) inst: u32,
   @location(0) aSag: vec4f,
   @location(1) bRad: vec4f,
 ) -> ShadowOut {
@@ -208,8 +425,16 @@ const SHADOW_SEGMENTS = ${CATENARY_SEGMENTS}u;
   let t = f32(segIdx) / f32(SHADOW_SEGMENTS);
 
   let sag = aSag.w;
-  let p = mix(aSag.xyz, bRad.xyz, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
-  let tanRaw = (bRad.xyz - aSag.xyz) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+  var p = mix(aSag.xyz, bRad.xyz, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
+  var tanRaw = (bRad.xyz - aSag.xyz) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+  if (wireCascadeSel.simEnabled != 0u) {
+    let base = inst * SHADOW_NODES;
+    p += wireDispShadow[base + segIdx].xyz;
+    let prevIdx = select(segIdx - 1u, 0u, segIdx == 0u);
+    let nextIdx = min(segIdx + 1u, SHADOW_SEGMENTS);
+    let dDiff = wireDispShadow[base + nextIdx].xyz - wireDispShadow[base + prevIdx].xyz;
+    tanRaw += dDiff * (f32(SHADOW_SEGMENTS) / f32(max(nextIdx - prevIdx, 1u)));
+  }
   let tanLen = length(tanRaw);
   let tanW = select(vec3f(1.0, 0.0, 0.0), tanRaw / tanLen, tanLen > 1e-4);
 
@@ -265,8 +490,11 @@ struct CatenaryU {
   viewport: vec2f, jitter: vec2f,
   minHalfPx: f32, aaPadPx: f32, fadeStart: f32, fogMax: f32,
   prevViewProj: mat4x4f,
+  simFlags: vec4f, // x: simEnabled (0 or 1), yzw: pad
 }
 @group(0) @binding(0) var<uniform> u: CatenaryU;
+@group(0) @binding(1) var<storage, read> wireDisp: array<vec4f>;
+@group(0) @binding(2) var<storage, read> wirePrevDisp: array<vec4f>;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -284,9 +512,11 @@ struct Out {
 const NEAR_Z = ${NEAR}.0;
 const FAR_Z = ${FAR}.0;
 const SEGMENTS = ${CATENARY_SEGMENTS}u;
+const WIRE_NODES = ${WIRE_SIM_NODES}u;
 
 @vertex fn vs(
   @builtin(vertex_index) vid: u32,
+  @builtin(instance_index) inst: u32,
   @location(0) aSag: vec4f,
   @location(1) bRad: vec4f,
 ) -> Out {
@@ -295,8 +525,20 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   let t = f32(segIdx) / f32(SEGMENTS);
 
   let sag = aSag.w;
-  let p = mix(aSag.xyz, bRad.xyz, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
-  let tanRaw = (bRad.xyz - aSag.xyz) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+  let pRest = mix(aSag.xyz, bRad.xyz, t) - vec3f(0.0, 4.0 * t * (1.0 - t) * sag, 0.0);
+  var curDisp = vec3f(0.0);
+  var prevDisp = vec3f(0.0);
+  var tanRaw = (bRad.xyz - aSag.xyz) - vec3f(0.0, 4.0 * (1.0 - 2.0 * t) * sag, 0.0);
+  if (u.simFlags.x > 0.5) {
+    let base = inst * WIRE_NODES;
+    curDisp = wireDisp[base + segIdx].xyz;
+    prevDisp = wirePrevDisp[base + segIdx].xyz;
+    let prevIdx = select(segIdx - 1u, 0u, segIdx == 0u);
+    let nextIdx = min(segIdx + 1u, SEGMENTS);
+    let dDiff = wireDisp[base + nextIdx].xyz - wireDisp[base + prevIdx].xyz;
+    tanRaw += dDiff * (f32(SEGMENTS) / f32(max(nextIdx - prevIdx, 1u)));
+  }
+  let p = pRest + curDisp;
   let tanLen = length(tanRaw);
   let tanW = select(vec3f(1.0, 0.0, 0.0), tanRaw / tanLen, tanLen > 1e-4);
 
@@ -330,6 +572,7 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   let coverage = distFade;
 
   let pCorner = p + sideDir * (side * worldHalf);
+  let prevCorner = (pRest + prevDisp) + sideDir * (side * worldHalf);
   let relCorner = pCorner - u.eyeRel;
   let d = dot(relCorner, u.forward);
   let clip = vec4f(
@@ -343,7 +586,7 @@ const SEGMENTS = ${CATENARY_SEGMENTS}u;
   out.curClip = clip;
   out.pos = vec4f(clip.x - u.jitter.x * clip.w, clip.y - u.jitter.y * clip.w, clip.z, clip.w);
   // A line that moved since the last picture (its radius is told negative) has no place in it to keep from ("fs_vel").
-  out.prevClip = select(u.prevViewProj * vec4f(pCorner, 1.0), vec4f(0.0), bRad.w < 0.0);
+  out.prevClip = select(u.prevViewProj * vec4f(prevCorner, 1.0), vec4f(0.0), bRad.w < 0.0);
   out.edgePx = side * drawHalfPx;
   out.coreHalfPx = coreHalfPx;
   out.coverage = coverage;
@@ -423,14 +666,18 @@ export async function createCatenaryWires(
   options: CatenaryWiresOptions = {},
 ): Promise<CatenaryWires> {
   const shadowRes = Math.max(64, Math.floor(options.shadowResolution ?? DEFAULT_WIRE_SHADOW_RESOLUTION))
-  const [module, shadowModule] = await Promise.all([
+  const hasCompute = typeof device.createComputePipelineAsync === 'function'
+  const [module, shadowModule, simModule] = await Promise.all([
     shader(device, 'catenary-wires', CATENARY_WIRES_WGSL),
     shader(device, 'catenary-wire-shadows', CATENARY_WIRE_SHADOW_CASTER_WGSL),
+    hasCompute ? shader(device, 'catenary-wire-sim', CATENARY_WIRE_SIM_WGSL) : Promise.resolve(null),
   ])
   const bgl = device.createBindGroupLayout({
     label: 'catenary-wires-bgl',
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
     ],
   })
   const pipelineLayout = device.createPipelineLayout({ label: 'catenary-wires-layout', bindGroupLayouts: [bgl] })
@@ -465,8 +712,35 @@ export async function createCatenaryWires(
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
     ],
   })
+  const simBgl0 = hasCompute
+    ? device.createBindGroupLayout({
+        label: 'catenary-wire-sim-bgl0',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: WIRE_SIM_UNIFORM_BYTES } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        ],
+      })
+    : null
+  const simBgl1 = hasCompute
+    ? device.createBindGroupLayout({
+        label: 'catenary-wire-sim-bgl1',
+        entries: [
+          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform', minBindingSize: WIND_SAMPLE_UNIFORM_BYTES } },
+          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+          { binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+        ],
+      })
+    : null
+  const simPipelineLayout = simBgl0 && simBgl1
+    ? device.createPipelineLayout({ label: 'catenary-wire-sim-layout', bindGroupLayouts: [simBgl0, simBgl1] })
+    : null
   const shadowPipelineLayout = device.createPipelineLayout({
     label: 'catenary-wire-shadows-layout',
     bindGroupLayouts: [shadowBgl],
@@ -479,7 +753,7 @@ export async function createCatenaryWires(
     },
   }
 
-  const [pipeline, pipelineVel, shadowPipeline] = await Promise.all([
+  const [pipeline, pipelineVel, shadowPipeline, simPipeline] = await Promise.all([
     device.createRenderPipelineAsync({
       label: 'catenary-wires',
       layout: pipelineLayout,
@@ -503,6 +777,13 @@ export async function createCatenaryWires(
       fragment: { module: shadowModule, entryPoint: 'fs_shadow', targets: [shadowColorTarget] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     }),
+    simModule && simPipelineLayout
+      ? device.createComputePipelineAsync({
+          label: 'catenary-wire-sim',
+          layout: simPipelineLayout,
+          compute: { module: simModule, entryPoint: 'cs_wire_step' },
+        })
+      : Promise.resolve(null),
   ])
 
   const uniformBuf = device.createBuffer({
@@ -513,8 +794,85 @@ export async function createCatenaryWires(
   const instanceBuf = device.createBuffer({
     label: 'catenary-wires-inst',
     size: MAX_CATENARY_SPANS * INSTANCE_FLOATS * 4,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
   })
+  const nodeBufBytes = MAX_CATENARY_SPANS * WIRE_SIM_NODES * 16
+  const wireDispBuf = device.createBuffer({
+    label: 'catenary-wires-sim-disp',
+    size: nodeBufBytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  })
+  const wirePrevDispBuf = device.createBuffer({
+    label: 'catenary-wires-sim-prev',
+    size: nodeBufBytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  })
+  const wireVelBuf = device.createBuffer({
+    label: 'catenary-wires-sim-vel',
+    size: nodeBufBytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+  })
+  const wireSnapBuf = device.createBuffer({
+    label: 'catenary-wires-sim-snap',
+    size: MAX_CATENARY_SPANS * 16,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  })
+  const simUniformBuf = device.createBuffer({
+    label: 'catenary-wires-sim-u',
+    size: WIRE_SIM_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  const windFallbackU = device.createBuffer({
+    label: 'catenary-wires-wind-fallback-u',
+    size: WIND_SAMPLE_UNIFORM_BYTES,
+    usage: GPUBufferUsage.UNIFORM,
+  })
+  const windFallbackTex = device.createTexture({
+    label: 'catenary-wires-wind-fallback-3d',
+    dimension: '3d',
+    size: [1, 1, 1],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const windFallbackView = windFallbackTex.createView({ dimension: '3d' })
+  const windFallbackSamp = device.createSampler({
+    label: 'catenary-wires-wind-fallback-samp',
+    magFilter: 'linear',
+    minFilter: 'linear',
+  })
+  const simBg0 = simBgl0
+    ? device.createBindGroup({
+        label: 'catenary-wire-sim-bg0',
+        layout: simBgl0,
+        entries: [
+          { binding: 0, resource: { buffer: simUniformBuf } },
+          { binding: 1, resource: { buffer: instanceBuf } },
+          { binding: 2, resource: { buffer: wireDispBuf } },
+          { binding: 3, resource: { buffer: wirePrevDispBuf } },
+          { binding: 4, resource: { buffer: wireVelBuf } },
+          { binding: 5, resource: { buffer: wireSnapBuf } },
+        ],
+      })
+    : null
+  let simBg1Cache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const resolveSimBg1 = (windField?: WindFieldPass | null): GPUBindGroup | null => {
+    if (!simBgl1) return null
+    const wView = windField?.textureView ?? windFallbackView
+    let bg = simBg1Cache.get(wView)
+    if (!bg) {
+      bg = device.createBindGroup({
+        label: 'catenary-wire-sim-bg1',
+        layout: simBgl1,
+        entries: [
+          { binding: 0, resource: { buffer: windField?.sampleUniformBuffer ?? windFallbackU } },
+          { binding: 1, resource: wView },
+          { binding: 2, resource: windField?.sampler ?? windFallbackSamp },
+        ],
+      })
+      simBg1Cache.set(wView, bg)
+    }
+    return bg
+  }
   // 2-cascade light-space analytic wire shadow map (`rg16float`: R = cov, G = cov * wireSunOffsetCells).
   const shadowTex = device.createTexture({
     label: 'catenary-wire-shadows-tex',
@@ -562,6 +920,7 @@ export async function createCatenaryWires(
       entries: [
         { binding: 0, resource: { buffer: shadowCasterUniformBuf } },
         { binding: 1, resource: { buffer: shadowCascadeSelBufs[0] } },
+        { binding: 2, resource: { buffer: wireDispBuf } },
       ],
     }),
     device.createBindGroup({
@@ -570,6 +929,7 @@ export async function createCatenaryWires(
       entries: [
         { binding: 0, resource: { buffer: shadowCasterUniformBuf } },
         { binding: 1, resource: { buffer: shadowCascadeSelBufs[1] } },
+        { binding: 2, resource: { buffer: wireDispBuf } },
       ],
     }),
   ]
@@ -611,8 +971,20 @@ export async function createCatenaryWires(
     layout: bgl,
     entries: [
       { binding: 0, resource: { buffer: uniformBuf } },
+      { binding: 1, resource: { buffer: wireDispBuf } },
+      { binding: 2, resource: { buffer: wirePrevDispBuf } },
     ],
   })
+
+  const simUData = new Float32Array(new ArrayBuffer(WIRE_SIM_UNIFORM_BYTES))
+  const snapData = new Float32Array(MAX_CATENARY_SPANS * 4)
+  const shadowSelU32 = new Uint32Array(4)
+  let snapDirty = false
+  let physicsEnabled = Boolean(simPipeline)
+  let physicsStepped = false
+  let physicsSteps = 0
+  let simNeedsReset = true
+  let lastShadowSimFlag = 0
 
   let spanAnchor: [number, number, number] = [0, 0, 0]
   let spanCount = 0
@@ -730,6 +1102,14 @@ export async function createCatenaryWires(
     }
 
     if (dirtyMask !== 0) {
+      const simFlag = physicsEnabled && physicsStepped ? 1 : 0
+      if (simFlag !== lastShadowSimFlag) {
+        shadowSelU32[0] = 0; shadowSelU32[1] = simFlag; shadowSelU32[2] = 0; shadowSelU32[3] = 0
+        device.queue.writeBuffer(shadowCascadeSelBufs[0], 0, shadowSelU32)
+        shadowSelU32[0] = 1
+        device.queue.writeBuffer(shadowCascadeSelBufs[1], 0, shadowSelU32)
+        lastShadowSimFlag = simFlag
+      }
       renderedSun[0] = sx; renderedSun[1] = sy; renderedSun[2] = sz
       shadowCasterData[0] = clampedStrength
       shadowCasterData[4] = sx; shadowCasterData[5] = sy; shadowCasterData[6] = sz
@@ -813,6 +1193,8 @@ export async function createCatenaryWires(
     } else {
       uData.fill(0, 40, 56)
     }
+    uData[56] = physicsEnabled && physicsStepped ? 1 : 0
+    uData[57] = 0; uData[58] = 0; uData[59] = 0
 
     device.queue.writeBuffer(uniformBuf, 0, uData)
     preparedWriteVel = Boolean(temporal?.writeVelocity)
@@ -829,29 +1211,260 @@ export async function createCatenaryWires(
     pass.draw(CATENARY_STRIP_VERTS, spanCount)
   }
 
+  let pausedSynced = true
+  const remapFrom = new Int32Array(MAX_CATENARY_SPANS).fill(-1)
+  const remapTmp = new Int32Array(MAX_CATENARY_SPANS).fill(-1)
+  let remapDirty = false
+  let remapPrevCount = 0
+  let remapScratchBuf: GPUBuffer | null = null
+  const endKeyOf = (x: number, y: number, z: number) => `${Math.round(x)},${Math.round(y)},${Math.round(z)}`
+  interface PrevSpanRec {
+    ax: number; ay: number; az: number
+    bx: number; by: number; bz: number
+    sag: number; idx: number
+  }
+  const prevByEnd = new Map<string, PrevSpanRec[]>()
+  const prevByExact = new Map<string, PrevSpanRec>()
+
+  const stepPhysics: CatenaryWires['stepPhysics'] = (encoder, dt, time, windField = null, timestampWrites) => {
+    if (!physicsEnabled || !simPipeline || !simBg0 || spanCount <= 0) return false
+    const bg1 = resolveSimBg1(windField)
+    if (!bg1) return false
+    const safeDt = Math.max(0, Math.min(1 / 30, Number.isFinite(dt) ? dt : 0))
+    // On transition to pause (dt == 0), run one zero-dt pass so wirePrevDisp == wireDisp (exact zero TAA velocity).
+    if (safeDt <= 1e-6 && pausedSynced && !simNeedsReset && !snapDirty && !remapDirty) return physicsStepped
+
+    if (remapDirty && !simNeedsReset && remapPrevCount > 0) {
+      if (!remapScratchBuf) {
+        remapScratchBuf = device.createBuffer({
+          label: 'catenary-wires-sim-remap-scratch',
+          size: nodeBufBytes,
+          usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+        })
+      }
+      const stride = WIRE_SIM_NODES * 16
+      const copyBytes = Math.min(remapPrevCount, MAX_CATENARY_SPANS) * stride
+      const bufs = [wireDispBuf, wirePrevDispBuf, wireVelBuf]
+      for (let b = 0; b < bufs.length; b++) {
+        const buf = bufs[b]
+        encoder.copyBufferToBuffer(buf, 0, remapScratchBuf, 0, copyBytes)
+        for (let i = 0; i < spanCount; i++) {
+          const src = remapFrom[i]
+          if (src >= 0 && src < remapPrevCount) {
+            encoder.copyBufferToBuffer(remapScratchBuf, src * stride, buf, i * stride, stride)
+          }
+        }
+      }
+      remapDirty = false
+      remapPrevCount = spanCount
+    } else if (remapDirty) {
+      remapDirty = false
+      remapPrevCount = spanCount
+    }
+
+    if (snapDirty) {
+      device.queue.writeBuffer(wireSnapBuf, 0, snapData.subarray(0, spanCount * 4))
+      snapData.fill(0, 0, spanCount * 4)
+      snapDirty = false
+    }
+
+    const hasWind = Boolean(windField && windField.enabled)
+    const wOrig = windField?.gridOrigin
+    simUData[0] = hasWind && wOrig ? wOrig[0] - spanAnchor[0] : 0
+    simUData[1] = hasWind && wOrig ? wOrig[1] - spanAnchor[1] : 0
+    simUData[2] = hasWind && wOrig ? wOrig[2] - spanAnchor[2] : 0
+    simUData[3] = hasWind ? 1 : 0
+    simUData[4] = safeDt
+    simUData[5] = Number.isFinite(time) ? time % 3600 : 0
+    simUData[6] = spanCount
+    simUData[7] = simNeedsReset ? 1 : 0
+    // Tuned CFL-safe spring-mass constants: stretchK=95, latRestoreK=18, vertRestoreK=32, damp=2.6 (1/s).
+    simUData[8] = 95.0
+    simUData[9] = 18.0
+    simUData[10] = 32.0
+    simUData[11] = 2.6
+    simUData[12] = WIRE_SIM_MAX_VEL
+    simUData[13] = WIRE_SIM_MAX_DISP_CAP
+    simUData[14] = 1.65 // aerodynamic drag gain
+    simUData[15] = 0.85 // vehicle downwash sag gain
+    device.queue.writeBuffer(simUniformBuf, 0, simUData)
+
+    const cpass = encoder.beginComputePass(
+      timestampWrites ? { label: 'catenary-wire-sim', timestampWrites } : { label: 'catenary-wire-sim' },
+    )
+    cpass.setPipeline(simPipeline)
+    cpass.setBindGroup(0, simBg0)
+    cpass.setBindGroup(1, bg1)
+    cpass.dispatchWorkgroups(spanCount, 1, 1)
+    cpass.end()
+
+    simNeedsReset = false
+    pausedSynced = safeDt <= 1e-6
+    physicsStepped = true
+    physicsSteps++
+    return true
+  }
+
+  const triggerPoleSnap: CatenaryWires['triggerPoleSnap'] = (worldPos, impulseDir, strengthCellsPerSec = 145, radiusCells = 36) => {
+    if (spanCount <= 0) return
+    const px = worldPos[0] - spanAnchor[0]
+    const py = worldPos[1] - spanAnchor[1]
+    const pz = worldPos[2] - spanAnchor[2]
+    const dLen = Math.hypot(impulseDir[0], impulseDir[1], impulseDir[2])
+    const radialBlast = dLen < 1e-4
+    const r2 = radiusCells * radiusCells
+    for (let i = 0; i < spanCount; i++) {
+      const s = i * INSTANCE_FLOATS
+      const dAx = instData[s] - px, dAy = instData[s + 1] - py, dAz = instData[s + 2] - pz
+      const dBx = instData[s + 4] - px, dBy = instData[s + 5] - py, dBz = instData[s + 6] - pz
+      const distA2 = dAx * dAx + dAy * dAy + dAz * dAz
+      const distB2 = dBx * dBx + dBy * dBy + dBz * dBz
+      const minD2 = Math.min(distA2, distB2)
+      if (minD2 > r2) continue
+      const falloff = Math.max(0.25, 1 - Math.sqrt(minD2) / Math.max(radiusCells, 1))
+      let ux: number, uy: number, uz: number
+      if (radialBlast) {
+        const mx = 0.5 * (dAx + dBx), my = 0.5 * (dAy + dBy) - 6, mz = 0.5 * (dAz + dBz)
+        const mLen = Math.hypot(mx, my, mz) || 1
+        ux = mx / mLen; uy = my / mLen - 0.25; uz = mz / mLen
+      } else {
+        ux = impulseDir[0] / dLen; uy = impulseDir[1] / dLen; uz = impulseDir[2] / dLen
+      }
+      const o = i * 4
+      const wasPendingReset = snapData[o + 3] < -1.5
+      snapData[o] += ux * strengthCellsPerSec * falloff
+      snapData[o + 1] += uy * strengthCellsPerSec * falloff
+      snapData[o + 2] += uz * strengthCellsPerSec * falloff
+      snapData[o + 3] = wasPendingReset ? -3 : (radialBlast ? 0 : (distA2 <= distB2 ? -1 : 1))
+      snapDirty = true
+    }
+  }
+
   return {
     setSpans(spans, anchor) {
       const ax0 = anchor[0], ay0 = anchor[1], az0 = anchor[2]
       spanAnchor = [ax0, ay0, az0]
       const n = Math.min(MAX_CATENARY_SPANS, Math.floor(spans.length / INSTANCE_FLOATS))
+      const prevCount = spanCount
+      // Index previous spans by stable quantized world endpoints so camera-walk restrings never fire phantom whips.
+      prevByEnd.clear()
+      prevByExact.clear()
+      for (let i = 0; i < prevCount; i++) {
+        const p = i * 7
+        const rec: PrevSpanRec = {
+          ax: toldAt[p], ay: toldAt[p + 1], az: toldAt[p + 2],
+          bx: toldAt[p + 3], by: toldAt[p + 4], bz: toldAt[p + 5],
+          sag: toldAt[p + 6], idx: i,
+        }
+        const kA = endKeyOf(rec.ax, rec.ay, rec.az)
+        const kB = endKeyOf(rec.bx, rec.by, rec.bz)
+        prevByExact.set(`${kA}|${kB}`, rec)
+        let listA = prevByEnd.get(kA)
+        if (!listA) { listA = []; prevByEnd.set(kA, listA) }
+        listA.push(rec)
+        if (kB !== kA) {
+          let listB = prevByEnd.get(kB)
+          if (!listB) { listB = []; prevByEnd.set(kB, listB) }
+          listB.push(rec)
+        }
+      }
+      let needRemap = false
       for (let i = 0; i < n; i++) {
         const s = i * INSTANCE_FLOATS
-        instData[s] = spans[s] - ax0
-        instData[s + 1] = spans[s + 1] - ay0
-        instData[s + 2] = spans[s + 2] - az0
-        instData[s + 3] = spans[s + 6] // sagCells
-        instData[s + 4] = spans[s + 3] - ax0
-        instData[s + 5] = spans[s + 4] - ay0
-        instData[s + 6] = spans[s + 5] - az0
+        const ax = spans[s], ay = spans[s + 1], az = spans[s + 2]
+        const bx = spans[s + 3], by = spans[s + 4], bz = spans[s + 5]
+        const sagVal = spans[s + 6]
+        instData[s] = ax - ax0
+        instData[s + 1] = ay - ay0
+        instData[s + 2] = az - az0
+        instData[s + 3] = sagVal // sagCells
+        instData[s + 4] = bx - ax0
+        instData[s + 5] = by - ay0
+        instData[s + 6] = bz - az0
+        const kA = endKeyOf(ax, ay, az)
+        const kB = endKeyOf(bx, by, bz)
+        const exactPrev = prevByExact.get(`${kA}|${kB}`) ?? prevByExact.get(`${kB}|${kA}`)
         let gone = false
-        for (let k = 0; k < 7; k++) {
-          if (i < spanCount && Math.abs(toldAt[i * 7 + k] - spans[s + k]) > 0.02) gone = true
-          toldAt[i * 7 + k] = spans[s + k]
+        let snappedEnd: -1 | 0 | 1 = 0
+        let snappedPrevIdx = -1
+        let jx = 0, jy = 0, jz = 0, bigJump = 0
+        if (exactPrev) {
+          if (Math.abs(exactPrev.sag - sagVal) > 0.02) gone = true
+          const origIdx = remapDirty ? remapFrom[exactPrev.idx] : exactPrev.idx
+          remapTmp[i] = origIdx
+          if (origIdx >= 0 && origIdx !== i) needRemap = true
+          if (origIdx < 0 && prevCount > 0) {
+            const o = i * 4
+            snapData[o] = 0; snapData[o + 1] = 0; snapData[o + 2] = 0; snapData[o + 3] = -2
+            snapDirty = true
+          }
+        } else {
+          // Check whether exactly one endpoint matches a previous span's intact pole while the other dropped (#1450).
+          const candA = prevByEnd.get(kA)
+          const candB = prevByEnd.get(kB)
+          let bestJump = 450
+          if (candA) {
+            for (let c = 0; c < candA.length; c++) {
+              const r = candA[c]
+              // Endpoint A matched r.A -> check jump on B; or A matched r.B -> check jump on A-vs-r.A.
+              const aIsA = Math.hypot(ax - r.ax, ay - r.ay, az - r.az) < 0.5
+              const ox = aIsA ? bx - r.bx : bx - r.ax
+              const oy = aIsA ? by - r.by : by - r.ay
+              const oz = aIsA ? bz - r.bz : bz - r.az
+              const j = Math.hypot(ox, oy, oz)
+              if (j > 0.6 && j < bestJump) {
+                bestJump = j; bigJump = j; jx = ox; jy = oy; jz = oz; snappedEnd = 1; snappedPrevIdx = r.idx
+              }
+            }
+          }
+          if (candB) {
+            for (let c = 0; c < candB.length; c++) {
+              const r = candB[c]
+              const bIsB = Math.hypot(bx - r.bx, by - r.by, bz - r.bz) < 0.5
+              const ox = bIsB ? ax - r.ax : ax - r.bx
+              const oy = bIsB ? ay - r.ay : ay - r.by
+              const oz = bIsB ? az - r.az : az - r.bz
+              const j = Math.hypot(ox, oy, oz)
+              if (j > 0.6 && j < bestJump) {
+                bestJump = j; bigJump = j; jx = ox; jy = oy; jz = oz; snappedEnd = -1; snappedPrevIdx = r.idx
+              }
+            }
+          }
+          if (snappedEnd !== 0) {
+            gone = true
+            const origIdx = remapDirty ? remapFrom[snappedPrevIdx] : snappedPrevIdx
+            remapTmp[i] = origIdx
+            if (origIdx >= 0 && origIdx !== i) needRemap = true
+            const gain = Math.min(180, bigJump * 16) / Math.max(bigJump, 1e-4)
+            const o = i * 4
+            snapData[o] = jx * gain
+            snapData[o + 1] = jy * gain - Math.min(45, bigJump * 4)
+            snapData[o + 2] = jz * gain
+            snapData[o + 3] = snappedEnd
+            snapDirty = true
+          } else if (prevCount > 0) {
+            // Both endpoints moved or a new span appeared at slot i: reject TAA history for 1 frame and clean zero-reset (zero phantom whip).
+            gone = true
+            remapTmp[i] = -1
+            const o = i * 4
+            snapData[o] = 0; snapData[o + 1] = 0; snapData[o + 2] = 0; snapData[o + 3] = -2
+            snapDirty = true
+          } else {
+            remapTmp[i] = -1
+          }
         }
         // Drawn as if it had stood still, a falling line was dashes: each pixel it came to kept some of the sky there.
         instData[s + 7] = gone ? -spans[s + 7] : spans[s + 7] // radiusCells
         if (gone) moving = true
       }
+      if (!remapDirty) remapPrevCount = prevCount
+      for (let i = 0; i < n; i++) remapFrom[i] = remapTmp[i]
+      if (needRemap && prevCount > 0) remapDirty = true
+      for (let i = 0; i < n; i++) {
+        const s = i * INSTANCE_FLOATS
+        for (let k = 0; k < 7; k++) toldAt[i * 7 + k] = spans[s + k]
+      }
+      if (prevCount === 0 && n > 0) simNeedsReset = true
       spanCount = n
       told = true
       if (n > 0) {
@@ -861,9 +1474,20 @@ export async function createCatenaryWires(
         renderedGen[0] = -1
         renderedGen[1] = -1
         shadowRecvDirty = true
+        simNeedsReset = true
       }
       return n
     },
+    setPhysicsEnabled(enabled) {
+      const next = Boolean(enabled && simPipeline)
+      if (next !== physicsEnabled) {
+        physicsEnabled = next
+        if (!next) physicsStepped = false
+        else simNeedsReset = true
+      }
+    },
+    triggerPoleSnap,
+    stepPhysics,
     renderShadows,
     prepare,
     record,
@@ -887,7 +1511,9 @@ export async function createCatenaryWires(
     shadowUniformBuffer: shadowRecvUniformBuf,
     shadowTextureView,
     shadowSampler,
+    simDispBuffer: wireDispBuf,
     get shadowActive() { return shadowActive },
+    get physicsActive() { return physicsEnabled && physicsStepped },
     get count() { return spanCount },
     stats() {
       return {
@@ -898,11 +1524,21 @@ export async function createCatenaryWires(
         shadowActive,
         shadowResolution: shadowRes,
         shadowRenders,
+        physicsEnabled,
+        physicsSteps,
       }
     },
     clear() {
       spanCount = 0
+      prevByEnd.clear()
+      prevByExact.clear()
       prepared = false
+      physicsStepped = false
+      simNeedsReset = true
+      pausedSynced = true
+      remapDirty = false
+      remapPrevCount = 0
+      snapDirty = false
       renderedGen[0] = -1
       renderedGen[1] = -1
       shadowRecvDirty = true
@@ -916,6 +1552,14 @@ export async function createCatenaryWires(
     destroy() {
       uniformBuf.destroy()
       instanceBuf.destroy()
+      wireDispBuf.destroy()
+      wirePrevDispBuf.destroy()
+      wireVelBuf.destroy()
+      wireSnapBuf.destroy()
+      remapScratchBuf?.destroy()
+      simUniformBuf.destroy()
+      windFallbackU.destroy()
+      windFallbackTex.destroy()
       shadowTex.destroy()
       shadowCasterUniformBuf.destroy()
       shadowRecvUniformBuf.destroy()

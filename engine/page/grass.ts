@@ -17,6 +17,7 @@
 import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { STYLE_C } from './style.ts'
+import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -107,11 +108,14 @@ struct GrassU {
   patchInfo: vec4f,    // originRelX (cells), originRelZ (cells), anchorModX (texels), anchorModZ (texels)
   patchTex: vec4f,     // originTx (i32 as f32), originTz (i32 as f32), anchorY (cells), pad
   ndcJitter: vec2f, prevClock: f32, hasPrevCam: f32,
+  windOffset: vec4f,   // xyz: windGridOrigin - grassAnchor (cells), w: hasWindField (0 or 1)
   prevViewProj: mat4x4f,
 }
 @group(0) @binding(0) var<uniform> u: GrassU;
 @group(0) @binding(1) var heightTex: texture_2d<f32>;
 @group(0) @binding(2) var maskTex: texture_2d<f32>;
+${windFieldBindings(0, 3)}
+${WIND_SAMPLE_WGSL}
 ${GLOBALS}
 @group(1) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(1) var sunMap: texture_2d_array<f32>;
@@ -215,16 +219,27 @@ struct LeanResult {
   ownSide: vec2f,
 }
 
-fn evalLean(gW: vec2f, wmXZ: vec2f, seed: vec4f, flattened: f32, tClock: f32) -> LeanResult {
+fn evalLean(gW: vec2f, groundY: f32, wmXZ: vec2f, seed: vec4f, flattened: f32, tClock: f32) -> LeanResult {
   let ang = seed.z * 18.85;
   let face = vec2f(cos(ang), sin(ang));
   let own = vec2f(-face.y, face.x);
 
-  // Rolling wind gusts across the meadow.
+  // Rolling wind gusts across the meadow — driven by the shared 3D wind & shockwave volume when bound (#1561).
   let gustRaw = gNoise2(wmXZ * 0.055 - u.wind.xy * (tClock * 0.85));
-  let gust = gustRaw * gustRaw;
+  var gust = gustRaw * gustRaw;
   let flutter = sin(tClock * (2.3 + seed.w * 1.7) + seed.z * 40.0 + wmXZ.x * 0.7);
-  var lean = face * (0.16 + 0.26 * seed.w) + u.wind.xy * (u.wind.z * (0.24 + 0.95 * gust)) + own * (flutter * 0.06 * u.wind.z);
+  var lean = face * (0.16 + 0.26 * seed.w);
+  if (u.windOffset.w > 0.5) {
+    let wf = sampleWindFieldAt(vec3f(gW.x, groundY + 1.5, gW.y), u.windOffset.xyz);
+    let wfSpd = length(wf.xz);
+    gust = clamp(max(gust, wf.a * 0.65), 0.0, 2.0);
+    // Vehicle slipstream wakes, coastal gusts, and blast pressure waves bend blades proportionally in 3D wind space.
+    let windPush = wf.xz * (0.062 + 0.032 * gust);
+    let flutterAmp = (0.05 + 0.045 * wf.a) * clamp(wfSpd * 0.14, 0.25, 2.0);
+    lean += windPush + own * (flutter * flutterAmp);
+  } else {
+    lean += u.wind.xy * (u.wind.z * (0.24 + 0.95 * gust)) + own * (flutter * 0.06 * u.wind.z);
+  }
 
   // Player / entity push bending blades outward.
   if (u.pushPos.w > 0.001) {
@@ -344,8 +359,8 @@ struct BladeOut {
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, flattened, u.clock);
-  let prevLeanInfo = evalLean(gW, wmXZ, seed, flattened, u.prevClock);
+  let leanInfo = evalLean(gW, tap.heightY, wmXZ, seed, flattened, u.clock);
+  let prevLeanInfo = evalLean(gW, tap.heightY, wmXZ, seed, flattened, u.prevClock);
   let gWd = 0.24 * (0.7 + 0.6 * seed.z) * (1.0 + gDist * 0.0045);
   let gT = localPos.y;
 
@@ -471,8 +486,8 @@ struct StemOut {
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.clock);
-  let prevLeanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.prevClock);
+  let leanInfo = evalLean(gW, tap.heightY, wmXZ, seed, tap.mask.a, u.clock);
+  let prevLeanInfo = evalLean(gW, tap.heightY, wmXZ, seed, tap.mask.a, u.prevClock);
   let toEyeXZ = normalize(u.eye.xz - gW + vec2f(1e-4, 0.0));
   let sq = vec2f(-toEyeXZ.y, toEyeXZ.x);
   let fT = localPos.y;
@@ -583,8 +598,8 @@ fn petalPalette(k: u32) -> vec3f {
     return out;
   }
 
-  let leanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.clock);
-  let prevLeanInfo = evalLean(gW, wmXZ, seed, tap.mask.a, u.prevClock);
+  let leanInfo = evalLean(gW, tap.heightY, wmXZ, seed, tap.mask.a, u.clock);
+  let prevLeanInfo = evalLean(gW, tap.heightY, wmXZ, seed, tap.mask.a, u.prevClock);
   var fTop = vec3f(gW.x, tap.heightY, gW.y);
   fTop.x += leanInfo.lean.x * 0.42 * fTall;
   fTop.z += leanInfo.lean.y * 0.42 * fTall;
@@ -730,6 +745,8 @@ export interface Grass {
   clear(): void
   /** Sets ambient wind direction and strength. */
   setWind(dirX: number, dirZ: number, strength: number): void
+  /** Attaches (or clears) the shared 3D wind & shockwave compute field (#1561). */
+  setWindField(windField: WindFieldPass | null): void
   /** Updates sun direction and daylight factor (0 night .. 1 day) for fallback lighting. */
   light(sun: readonly number[], day: number): void
   /** Draws depth-tested instanced grass blades and wildflowers into `(to.color, to.depth)` (and optional `velocityView`). */
@@ -753,6 +770,9 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       { binding: 0, visibility: both, buffer: {} },
       { binding: 1, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'unfilterable-float' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: WIND_SAMPLE_UNIFORM_BYTES } },
+      { binding: 4, visibility: GPUShaderStage.VERTEX, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 5, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
     ],
   })
   const sunLayout = device.createBindGroupLayout({
@@ -837,7 +857,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
   const heightCpu = new Float32Array(new ArrayBuffer(PATCH_TEXELS * PATCH_TEXELS * 4))
   const maskCpu = new Uint8Array(new ArrayBuffer(PATCH_TEXELS * PATCH_TEXELS * 4))
 
-  const uniformBytes = 240 // 15 x vec4f
+  const uniformBytes = 256 // 16 x vec4f
   const uniformBuf = device.createBuffer({ label: 'grass-u', size: uniformBytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const uF32 = new Float32Array(new ArrayBuffer(uniformBytes))
   const prevCamEye: [number, number, number] = [0, 0, 0]
@@ -849,14 +869,33 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
     tanHalf: 1,
   }
 
-  const ownBind = device.createBindGroup({
-    layout: ownLayout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuf } },
-      { binding: 1, resource: heightTex.createView() },
-      { binding: 2, resource: maskTex.createView() },
-    ],
-  })
+  const heightView = heightTex.createView()
+  const maskView = maskTex.createView()
+  const windFallbackU = device.createBuffer({ label: 'grass-wind-fallback-u', size: WIND_SAMPLE_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const windFallbackTex = device.createTexture({ label: 'grass-wind-fallback-3d', dimension: '3d', size: [1, 1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const windFallbackView = windFallbackTex.createView({ dimension: '3d' })
+  const windFallbackSamp = device.createSampler({ label: 'grass-wind-fallback-samp', magFilter: 'linear', minFilter: 'linear' })
+  let extWindField: WindFieldPass | null = null
+  let ownBindCache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  const resolveOwnBind = (): GPUBindGroup => {
+    const wView = extWindField?.textureView ?? windFallbackView
+    let bg = ownBindCache.get(wView)
+    if (!bg) {
+      bg = device.createBindGroup({
+        layout: ownLayout,
+        entries: [
+          { binding: 0, resource: { buffer: uniformBuf } },
+          { binding: 1, resource: heightView },
+          { binding: 2, resource: maskView },
+          { binding: 3, resource: { buffer: extWindField?.sampleUniformBuffer ?? windFallbackU } },
+          { binding: 4, resource: wView },
+          { binding: 5, resource: extWindField?.sampler ?? windFallbackSamp },
+        ],
+      })
+      ownBindCache.set(wView, bg)
+    }
+    return bg
+  }
 
   // Fallback sun bind group for standalone usage without a bound Marcher.
   const dummyGlobals = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM })
@@ -1220,6 +1259,12 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       windZ = dirZ / len
       windStr = Math.max(0, strength)
     },
+    setWindField(wf) {
+      if (wf !== extWindField) {
+        extWindField = wf
+        ownBindCache = new WeakMap<GPUTextureView, GPUBindGroup>()
+      }
+    },
     light(sun, day) {
       const len = Math.hypot(sun[0], sun[1], sun[2]) || 1
       sunDir = [sun[0] / len, sun[1] / len, sun[2] / len]
@@ -1245,6 +1290,8 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       const pClock = hasPrevClock ? prevClock : clock
       const writeVel = Boolean(velocityView && temporal?.writeVelocity)
 
+      const hasWind = Boolean(extWindField && extWindField.enabled)
+      const wOrig = extWindField?.gridOrigin
       uF32.set([
         view.eye[0] - anchorX, view.eye[1] - anchorY, view.eye[2] - anchorZ, view.tanHalf,
         view.right[0], view.right[1], view.right[2], to.size[0] / to.size[1],
@@ -1257,6 +1304,10 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         originWorldX - anchorX, originWorldZ - anchorZ, (anchorX / CELLS_PER_TEXEL) % 1024, (anchorZ / CELLS_PER_TEXEL) % 1024,
         originTx, originTz, anchorY, 0,
         jx, jy, pClock, hasPrevCam ? 1 : 0,
+        hasWind && wOrig ? wOrig[0] - anchorX : 0,
+        hasWind && wOrig ? wOrig[1] - anchorY : 0,
+        hasWind && wOrig ? wOrig[2] - anchorZ : 0,
+        hasWind ? 1 : 0,
       ], 0)
       if (hasPrevCam) {
         prevCamEye[0] = prevView.eye[0] - anchorX
@@ -1266,9 +1317,9 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
         prevCamWrap.right = prevView.right
         prevCamWrap.up = prevView.up
         prevCamWrap.tanHalf = prevView.tanHalf
-        uF32.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 44)
+        uF32.set(viewProjection(prevCamWrap, temporal!.prevAspect, NEAR, FAR), 48)
       } else {
-        uF32.fill(0, 44, 60)
+        uF32.fill(0, 48, 64)
       }
       device.queue.writeBuffer(uniformBuf, 0, uF32)
 
@@ -1281,7 +1332,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
-      pass.setBindGroup(0, ownBind)
+      pass.setBindGroup(0, resolveOwnBind())
       pass.setBindGroup(1, sunGroup)
 
       // 1. Instanced 3-segment tapered grass blades (24,000).
@@ -1315,6 +1366,7 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
       quadVB.destroy(); quadIB.destroy(); flowerSeeds.destroy()
       heightTex.destroy(); maskTex.destroy()
       uniformBuf.destroy()
+      windFallbackU.destroy(); windFallbackTex.destroy()
       dummyGlobals.destroy(); dummySun.destroy()
     },
   }

@@ -19,6 +19,8 @@ import type { BlastFlashState } from '../glow.ts'
 import type { Grass } from '../grass.ts'
 import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
+import type { WindFieldPass } from '../wind-field.ts'
+import type { ClothBanners } from '../cloth-banners.ts'
 import type { Hud } from '../hud.ts'
 import type { Input } from '../input.ts'
 import type { Kept, kept as keptFn } from '../kept.ts'
@@ -122,6 +124,8 @@ export interface RealmsMakingDeps {
   readonly getGrass: () => Pick<Grass, 'clear'> | null
   readonly getGroundTrails?: () => Pick<GroundTrails, 'clear'> | null
   readonly getBrickSurface?: () => Pick<BrickSurfacePass, 'reset'> | null
+  readonly getWindField?: () => Pick<WindFieldPass, 'reset'> | null
+  readonly getClothBanners?: () => Pick<ClothBanners, 'clear'> | null
   readonly setGrassNeedsRefresh: (refresh: boolean) => void
   readonly setLastBlast: (blast: BlastFlashState | null) => void
   readonly getHeard: () => number
@@ -166,7 +170,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
     carWheels, moving, asked, shocks, cuts, placedLamps, spoiled, ownLook, realmLook, setHour,
     jumpEye, resetTaa, mover, force, make, put, taken, change, struck, settle, blockIfShielded,
     getResetInProgress, getMoverAge, getTelemetry, getShadow, getLying, clearLying,
-    clearPutting, getCleave, getRewind, getRubble, getGrass, getGroundTrails, getBrickSurface, setGrassNeedsRefresh,
+    clearPutting, getCleave, getRewind, getRubble, getGrass, getGroundTrails, getBrickSurface, getWindField, getClothBanners, setGrassNeedsRefresh,
     setLastBlast, getHeard, setHeard, incrementWaiting, setWaiting, setBodies, setBurning,
     setRunning, setFlames, setAdopted, later, asker, made, making, gather, kept, realms,
   } = deps
@@ -271,7 +275,7 @@ export function createRealmsAndMaking(deps: RealmsMakingDeps): RealmsMakingContr
       for (const piece of moving.values()) piece.destroy()
       for (const l of getLying()) l.piece.destroy()
       moving.clear(); furniture.clear(); clearLying(); clearPutting(); asked.length = 0; shocks.length = 0; cuts.length = 0; placedLamps.length = 0
-      roadTracks.clear(); carWheels.clear(); getCleave()?.clear(); getRewind()?.end(); getRewind()?.forget(); getRubble()?.clear(); smoke.clear(); debris.clear(); getGrass()?.clear(); getGroundTrails?.()?.clear(); getBrickSurface?.()?.reset(); setGrassNeedsRefresh(true); setLastBlast(null)
+      roadTracks.clear(); carWheels.clear(); getCleave()?.clear(); getRewind()?.end(); getRewind()?.forget(); getRubble()?.clear(); smoke.clear(); debris.clear(); getGrass()?.clear(); getGroundTrails?.()?.clear(); getBrickSurface?.()?.reset(); getWindField?.()?.reset(); getClothBanners?.()?.clear(); setGrassNeedsRefresh(true); setLastBlast(null)
       setHeard(0); setWaiting(0); setBodies(0); setBurning(0); setRunning(false); setFlames(new Float32Array(0))
       for (const id of [...made.all.keys()]) made.heard({ by: '', gone: id }, false)
       // The sun's maps are drawn again where the old world's edits were, once those sectors have been made again.

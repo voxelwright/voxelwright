@@ -17,6 +17,8 @@ import type { VoxelGIPass } from '../gi.ts'
 import { glow, type GlowPass } from '../glow.ts'
 import type { GroundTrails } from '../ground-trails.ts'
 import type { BrickSurfacePass } from '../brick-surface.ts'
+import type { WindFieldPass } from '../wind-field.ts'
+import type { ClothBanners } from '../cloth-banners.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM } from '../ground-trails.ts'
 import type { HeroRenderer } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
@@ -210,6 +212,8 @@ export interface PipelinesController {
   catenaryWires: CatenaryWires | null
   groundTrails: GroundTrails | null
   brickSurface: BrickSurfacePass | null
+  windField: WindFieldPass | null
+  clothBanners: ClothBanners | null
   ambientAir: AmbientAir | null
   planet: Space | null
   skyEggs: EggSky | null
@@ -291,6 +295,8 @@ export interface PipelinesController {
   ensureCatenaryWires(): void
   ensureGroundTrails(): void
   ensureBrickSurface(): void
+  ensureWindField(): void
+  ensureClothBanners(): void
   ensureAmbientAir(): void
   ensureSkyLut(): void
   ensureClusterLights(): void
@@ -541,6 +547,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   let catenaryOpening: Promise<void> | null = null
   let groundTrailsOpening: Promise<void> | null = null
   let brickSurfaceOpening: Promise<void> | null = null
+  let windFieldOpening: Promise<void> | null = null
+  let clothBannersOpening: Promise<void> | null = null
   let ambientAirOpening: Promise<void> | null = null
   let furnitureOpening: Promise<void> | null = null
   let skyLutOpening: Promise<void> | null = null
@@ -698,6 +706,41 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
         (e: unknown) => { brickSurfaceFailed = true; console.warn('brickSurface lazy init failed:', e) },
       )
       .finally(() => { brickSurfaceOpening = null }))
+  }
+
+  const windFieldWanted = query.get('wind') !== '0' && hasCompute
+  let windFieldFailed = false
+  const ensureWindField = (): Promise<void> => {
+    if (destroyed || !windFieldWanted || windFieldFailed || ctrl.windField) return Promise.resolve()
+    if (windFieldOpening) return windFieldOpening
+    return (windFieldOpening = import('../wind-field.ts')
+      .then(({ createWindField }) => createWindField(device))
+      .then(
+        (pass) => {
+          if (destroyed) { pass.destroy(); return }
+          ctrl.windField = pass
+          march.setExternalPasses({ windField: pass })
+        },
+        (e: unknown) => { windFieldFailed = true; console.warn('windField lazy init failed:', e) },
+      )
+      .finally(() => { windFieldOpening = null }))
+  }
+
+  const clothBannersWanted = query.get('wind') !== '0' && query.get('banners') !== '0' && hasCompute && !phone
+  let clothBannersFailed = false
+  const ensureClothBanners = (): Promise<void> => {
+    if (destroyed || !clothBannersWanted || clothBannersFailed || ctrl.clothBanners) return Promise.resolve()
+    if (clothBannersOpening) return clothBannersOpening
+    return (clothBannersOpening = import('../cloth-banners.ts')
+      .then(({ createClothBanners }) => createClothBanners(device, gpu.sceneFormat))
+      .then(
+        (pass) => {
+          if (destroyed) { pass.destroy(); return }
+          ctrl.clothBanners = pass
+        },
+        (e: unknown) => { clothBannersFailed = true; console.warn('clothBanners lazy init failed:', e) },
+      )
+      .finally(() => { clothBannersOpening = null }))
   }
 
   const ensureAmbientAir = (): Promise<void> => {
@@ -1416,6 +1459,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     catenaryWires: initCatenaryWires,
     groundTrails: null,
     brickSurface: null,
+    windField: null,
+    clothBanners: null,
     ambientAir: initAmbientAir,
     planet: initPlanet,
     skyEggs: null,
@@ -1503,6 +1548,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     ensureCatenaryWires,
     ensureGroundTrails,
     ensureBrickSurface,
+    ensureWindField,
+    ensureClothBanners,
     ensureAmbientAir,
     ensureSkyLut,
     ensureClusterLights,
@@ -1523,7 +1570,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     resetTaa,
     pendingOpenings: () => {
       const list: Promise<void>[] = []
-      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, brickSurfaceOpening, ambientAirOpening]) {
+      for (const p of [dynShadowsOpening, volCloudsGrowing, froxelFogOpening, giOpening, restirOpening, taaOpening, skyLutOpening, clusterOpening, groundTrailsOpening, brickSurfaceOpening, windFieldOpening, clothBannersOpening, ambientAirOpening]) {
         if (p) list.push(p)
       }
       return list
@@ -1569,6 +1616,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
       safe(() => ctrl.groundTrails?.destroy()); ctrl.groundTrails = null
       world.onSectorReady = null
       safe(() => ctrl.brickSurface?.destroy()); ctrl.brickSurface = null
+      safe(() => ctrl.windField?.destroy()); ctrl.windField = null
+      safe(() => ctrl.clothBanners?.destroy()); ctrl.clothBanners = null
       safe(() => ctrl.ambientAir?.destroy()); ctrl.ambientAir = null
       safe(() => ctrl.planet?.destroy?.()); ctrl.planet = null
       safe(() => ctrl.skyEggs?.destroy?.()); ctrl.skyEggs = null
@@ -1610,6 +1659,8 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
   else if (!stageWorkbench) {
     if (groundTrailsWanted) void ensureGroundTrails()
     if (brickSurfaceWanted) void ensureBrickSurface()
+    if (windFieldWanted) void ensureWindField()
+    if (clothBannersWanted) void ensureClothBanners()
   }
 
   // Show the place once its near boxes and skyline are ready. Coarser fallback cells have lower fetch priority.

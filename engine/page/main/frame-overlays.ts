@@ -311,6 +311,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getSkyLut,
     getFroxelFog,
     getCatenaryWires,
+    getWindField,
+    getClothBanners,
     getNeighborhood,
     getWalkInSys,
     getInteriorSys,
@@ -857,6 +859,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const skyLut = getSkyLut()
       const froxelFog = getFroxelFog()
       const catenaryWires = getCatenaryWires()
+      const windField = getWindField?.() ?? null
+      const clothBanners = getClothBanners?.() ?? null
+      if (debris && windField && windField.enabled) {
+        const wh = windField.windHeader
+        debris.setWind(wh[0], wh[1], wh[2])
+      }
       const neighborhood = getNeighborhood()
       const walkInSys = getWalkInSys()
       const interiorSys = getInteriorSys()
@@ -1381,9 +1389,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const furnishing = furnitureView()
       const drawFurniture = Boolean(furnishing && !indoors && !podiumActive && !off.has('furniture') && furnishing.prepare(to, v, { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }, { lit: march.lights, tint: streetLampTint(nightWeight(march.day)) }, farModel.depth, overlayTemporal))
       const sparkling = sparksView(), drawSparks = Boolean(sparkling && drawFurniture && !off.has('sparks') && sparkling.prepare(to, v, march.day, overlayTemporal))
-      // Analytic overhead catenary wires (#836): thin screen-space AA ribbons in linear HDR before froxel fog & TAA.
+      // Analytic overhead catenary wires (#836) + dynamic GPU spring-mass cloth street banners (#1561).
       let drawWires = false
-      if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
+      let drawBanners = false
+      const bannersWanted = Boolean(
+        !podiumActive && !indoors && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain
+        && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners'),
+      )
+      if ((catenaryWanted && catenaryWires && catenaryWires.count > 0) || bannersWanted) {
         const sunC = march.overlaySun
         const ambC = march.overlayAmbient
         const horC = march.overlayHorizon
@@ -1407,12 +1420,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         catenaryLightingScratch.goldenLow = shownLow * march.day * shownDirect * (1 - fogMix * 0.85)
         catenaryLightingScratch.fadeStart = phone ? 1100 : 1500
         catenaryLightingScratch.maxDist = phone ? 1900 : 2750
-        drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
+        if (catenaryWanted && catenaryWires && catenaryWires.count > 0) {
+          drawWires = catenaryWires.prepare(to, v, catenaryLightingScratch as CatenaryLighting, farModel.depth, overlayTemporal)
+        }
+        if (bannersWanted && clothBanners) {
+          drawBanners = clothBanners.prepare(to, v, catenaryLightingScratch as CatenaryLighting, overlayTemporal)
+        }
       }
       lastCatenaryActive = drawWires
-      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0)
+      const overlayMask = (drawShade ? 1 : 0) | (drawTracks ? 2 : 0) | (drawWheels ? 4 : 0) | (drawPieces ? 8 : 0) | ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 16 : 0) | (drawPeople ? 32 : 0) | (drawCrumbs ? 64 : 0) | (drawTubes ? 128 : 0) | (drawPodiumRefl ? 256 : 0) | (mainHero ? 512 : 0) | (drawBeacons ? 1024 : 0) | (drawWires ? 2048 : 0) | (drawSource ? 4096 : 0) | (drawHusk ? 8192 : 0) | (drawFurniture ? 16384 : 0) | (drawBanners ? 32768 : 0)
       overlayPasses.mask = overlayMask
-      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0)
+      overlayPasses.merged = (drawShade ? 1 : 0) + (drawTracks ? 1 : 0) + (drawWheels ? 1 : 0) + (drawPieces ? 1 : 0) + ((drawSigns || drawWalkInSigns || drawInteriorSigns) ? 1 : 0) + (drawPeople ? 1 : 0) + (drawCrumbs ? 1 : 0) + (drawTubes ? 1 : 0) + (drawPodiumRefl ? 1 : 0) + (drawBeacons ? 1 : 0) + (drawWires ? 1 : 0) + (drawSource ? 1 : 0) + (drawHusk ? 1 : 0) + (drawFurniture ? 1 : 0) + (drawBanners ? 1 : 0)
       // TSR (`taa.ts`) and albedo-preserving bloom (`looks.ts` `brightAlbedo`) only read `surfaceAux` on marched
       // world pixels (`isMarchedDepth` / `lookIsMarched`), never overlays; skip the extra overlay aux geometry passes
       // unless a stylized look theme or DoF actually reads overlay `surfaceAux` (#957).
@@ -1500,6 +1518,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawInteriorSigns && interiorSys) interiorSys.recordSigns(pass)
         if (drawPeople && folk) folk.record(pass)
         if (drawWires && catenaryWires) catenaryWires.record(pass)
+        if (drawBanners && clothBanners) clothBanners.record(pass)
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
         const tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)
@@ -1798,6 +1817,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         ambientAirParamsScratch.coastalWeight = elev < 260 ? 1.0 : Math.max(0.55, 1.0 - (elev - 260) / 900)
         ambientAirParamsScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
         ambientAirParamsScratch.march = march
+        ambientAirParamsScratch.windHeader = windField && windField.enabled ? windField.windHeader : undefined
+        ambientAirParamsScratch.windBurst = windField && windField.enabled ? windField.windState[2] : 0
         drawAmbientAir = ambientAir.prepare(ambientAirParamsScratch)
       }
       if (drawContact || drawPuffs || drawAmbientAir || drawCombat || drawFroxel) {
