@@ -481,7 +481,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
   }
 
-  let gpuMs = 0, marchMs = 0, totalGpuMs = 0, windowMs = 0, frames = 0
+  let gpuMs = 0, marchMs = 0, windowMs = 0, frames = 0
   // The frame's whole GPU cost (gpu-frame-cost.ts, #941): every pass stamped, on a GPU that draws them in order and
   // whose clock the governor believes (`clocked`: not a phone's). `?framecost=0` leaves it out.
   const frameCost: FrameCost | null = clocked && query.get('framecost') !== '0' && passesInOrder((gpu.adapter as { info?: { vendor?: string } }).info)
@@ -489,10 +489,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         device, isLost, faults: gpu.faults,
         // The governor's whole-cost sample: the frame's passes added up, of which the march's share (its last reading,
         // by the pixels) grows with the scale and the rest is taken as fixed.
-        onCost: (at, sumMs) => {
-          totalGpuMs = totalGpuMs > 0 ? totalGpuMs + (sumMs - totalGpuMs) * 0.2 : sumMs
-          if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) }
-        },
+        onCost: (at, sumMs) => { if (marchPerScale2 > 0) { pacing.governor.sample(at, marchPerScale2 * at * at, 0, sumMs); pacing.feed.sample(at, marchPerScale2 * at * at, 0, sumMs) } },
         onOff: (why) => { report.notes.push(`frame cost off: ${why}`) },
       })
     : null
@@ -1849,15 +1846,16 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   const r3NonNeg = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.round(v * 1000) / 1000 : 0)
   const computeTotalGpuMs = (): number => {
     if (!gpu.canTime) return 0
-    if (frameCost?.on && frameCost.hasReading) return Math.max(totalGpuMs, gpuMs)
+    if (frameCost?.on && frameCost.hasReading) return r3NonNeg(Math.max(frameCost.smoothSumMs, gpuMs))
     if (!clock) return 0
-    const nonMarch = (taaMs > 0 ? taaMs : 0)
-      + (froxelFogMs > 0 ? froxelFogMs : 0)
-      + (volCloudsMs > 0 ? volCloudsMs : 0)
-      + (dynShadowsMs > 0 ? dynShadowsMs : 0)
-      + (clusterLightsMs > 0 ? clusterLightsMs : 0)
-      + (windowMs > 0 ? windowMs : 0)
-    return Math.max(gpuMs, gpuMs + nonMarch)
+    const marchVal = r3NonNeg(gpuMs)
+    const taaVal = r3NonNeg(taaMs)
+    const froxelVal = r3NonNeg(froxelFogMs)
+    const cloudsVal = r3NonNeg(volCloudsMs)
+    const dynShVal = r3NonNeg(dynShadowsMs)
+    const clusterVal = r3NonNeg(clusterLightsMs)
+    const portalVal = r3NonNeg(windowMs)
+    return r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
   }
   const snapshotGpuPassMs = (): GpuPassBreakdown => {
     if (!gpu.canTime) return createGpuPassBreakdown(false, 'none')

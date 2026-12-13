@@ -116,6 +116,7 @@ export interface GpuPassBreakdown {
   froxelFog: number
   volClouds: number
   water: number
+  /** Standalone hero/husk passes (`husk-gpu-cull`, `gpu-indirect-cull`, `hero-aux`, `husk-aux`, `podium-refl-scene`, `hero-shader-probe`); opaque body draws inside TBDR-merged `overlay-tbdr` are accounted under `overlays`. */
   heroMesh: number
   glow: number
   taa: number
@@ -181,6 +182,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       return B_OTHER
     case 98: // 'b'
       if (label.startsWith('brick-surface-')) return B_BRICK_SURFACE
+      if (label.startsWith('billows-')) return B_OVERLAYS
       return B_OTHER
     case 99: // 'c'
       if (label.startsWith('combat-ads-') || label.startsWith('combat-optics-')) return B_OPTICS
@@ -191,6 +193,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
         || label.startsWith('combat-tools')
         || label.startsWith('cleave')
         || label.startsWith('clear-world-panes')
+        || label.startsWith('crumbs-')
         || label.startsWith('catenary-')
         || label.startsWith('cloth-banners-')
       ) return B_OVERLAYS
@@ -201,7 +204,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       return B_OTHER
     case 101: // 'e'
       if (label.startsWith('env-probe-')) return B_MARCH_SHADE
-      if (label.startsWith('eggs-sky')) return B_OVERLAYS
+      if (label.startsWith('egg-sky')) return B_OVERLAYS
       return B_OTHER
     case 102: // 'f'
       if (label.startsWith('froxel-')) return B_FROXEL_FOG
@@ -228,6 +231,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label.startsWith('march-vis') || label === 'march-beam') return B_MARCH_VIS
       if (label.startsWith('march-sun')) return B_SUN
       if (label.startsWith('march-')) return B_MARCH_SHADE
+      if (label === 'map-pass') return B_OVERLAYS
       return B_OTHER
     case 111: // 'o'
       if (label.startsWith('overlay-')) return B_OVERLAYS
@@ -247,7 +251,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       return B_OTHER
     case 114: // 'r'
       if (label.startsWith('restir-')) return B_RESTIR
-      if (label.startsWith('road-runoff') || label.startsWith('racing-')) return B_OVERLAYS
+      if (label.startsWith('road-runoff') || label.startsWith('racing-') || label.startsWith('rewind')) return B_OVERLAYS
       return B_OTHER
     case 115: // 's'
       if (label.startsWith('shallow-water-')) return B_WATER
@@ -255,6 +259,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label.startsWith('sun-')) return B_SUN
       if (
         label.startsWith('screens-')
+        || label.startsWith('skyline-')
         || label.startsWith('source-aux')
         || label.startsWith('space')
         || label.startsWith('smoke-grid')
@@ -273,6 +278,7 @@ export function classifyGpuPassLabel(label: string | undefined): number {
     case 119: // 'w'
       if (label.startsWith('water-')) return B_WATER
       if (label.startsWith('wind-field-')) return B_WIND_FIELD
+      if (label.startsWith('world-decals')) return B_MARCH_SHADE
       if (label === 'wheels' || label === 'wand') return B_OVERLAYS
       return B_OTHER
     default:
@@ -308,6 +314,8 @@ export interface FrameCost {
   readonly hasReading: boolean
   /** Latest frame's summed GPU pass time, ms. */
   readonly sumMs: number
+  /** EMA-smoothed total GPU pass time, ms (exact sum of smoothed pass buckets). */
+  readonly smoothSumMs: number
   /** Latest frame's GPU span (first pass begin to last pass end), ms. */
   readonly spanMs: number
   /** Count of passes stamped in the latest completed frame. */
@@ -360,13 +368,12 @@ export function createFrameCost(opts: {
   const words = new BigUint64Array(PASSES * 2), u32 = new Uint32Array(words.buffer)
   const ring: Entry[] = []
   let open: Entry | null = null, sent: Entry | null = null
-  let frame = 0, read = 0, missed = 0, overlapped = 0, lastSpan = 0, lastSum = 0, lastPasses = 0
+  let frame = 0, read = 0, missed = 0, overlapped = 0, lastSpan = 0, lastSum = 0, smoothSumMs = 0, lastPasses = 0
   /** The latest end stamp read, ns (as a double: good to the microsecond for a century): an older start is a stale slot. */
   let latestEnd = 0, staleRun = 0
   const sums = new Float32Array(KEPT)
   const tGap = new Float32Array(TRACE), tWork = new Float32Array(TRACE), tPresent = new Float32Array(TRACE), tSum = new Float32Array(TRACE).fill(-1)
   const passNs = new Float64Array(BUCKET_COUNT)
-  const passActive = new Uint8Array(BUCKET_COUNT)
   const passSmoothMs = new Float64Array(BUCKET_COUNT)
 
   const turnOff = (why: string) => {
@@ -379,7 +386,6 @@ export function createFrameCost(opts: {
     // Each stamp is two 32-bit halves: differences of halves are exact, where a 64-bit count as one double is not.
     let sum = 0, first = 0, last = 0, refLo = 0, refHi = 0, got = 0, newest = latestEnd
     passNs.fill(0)
-    passActive.fill(0)
     for (let i = 0; i < e.n; i++) {
       const bLo = u32[i * 4], bHi = u32[i * 4 + 1], eLo = u32[i * 4 + 2], eHi = u32[i * 4 + 3]
       if ((bLo | bHi) === 0 || (eLo | eHi) === 0) continue
@@ -392,9 +398,7 @@ export function createFrameCost(opts: {
       if (got === 0 || end > last) last = end
       newest = Math.max(newest, eHi * 4294967296 + eLo)
       sum += took
-      const bucket = e.buckets[i]
-      passNs[bucket] += took
-      passActive[bucket] = 1
+      passNs[e.buckets[i]] += took
       got++
     }
     latestEnd = newest
@@ -404,24 +408,29 @@ export function createFrameCost(opts: {
     staleRun = 0
     const spanMs = (last - first) / 1e6, sumMs = sum / 1e6
     lastSpan = spanMs; lastSum = sumMs; lastPasses = got
+    const firstReading = read === 0
     sums[read % KEPT] = sumMs
     read++
     if (frame - e.frame < TRACE) tSum[e.frame % TRACE] = sumMs
     // In order, passes cannot add up to more than the stretch they lie in (half a ms and 5% for the stamps' rounding).
     if (sumMs > spanMs * 1.05 + 0.5 && ++overlapped >= 8 && overlapped * 4 > read) { turnOff('pass times overlap: this GPU does not draw passes in order'); return }
-    for (let k = 0; k < BUCKET_COUNT; k++) {
-      const ms = passNs[k] / 1e6
-      if (passActive[k]) {
-        const prev = passSmoothMs[k]
-        passSmoothMs[k] = prev > 0 ? prev + (ms - prev) * 0.2 : ms
-      } else {
-        const prev = passSmoothMs[k]
-        passSmoothMs[k] = prev > 0.005 ? prev * 0.5 : 0
+    // Linear 0.2 EMA across every bucket (ms = 0 when a pass skipped this frame) so `sum(passSmoothMs) === smoothSumMs`
+    // holds identically even for amortized/intermittent passes (sun tiles, sky LUT, GI cascades, env probe).
+    if (firstReading) {
+      smoothSumMs = sumMs
+      for (let k = 0; k < BUCKET_COUNT; k++) passSmoothMs[k] = passNs[k] / 1e6
+    } else {
+      smoothSumMs += (sumMs - smoothSumMs) * 0.2
+      for (let k = 0; k < BUCKET_COUNT; k++) {
+        const ms = passNs[k] / 1e6
+        passSmoothMs[k] += (ms - passSmoothMs[k]) * 0.2
       }
     }
     if (on) onCost(e.scale, sumMs, spanMs)
   }
 
+  let destroyed = false
+  const isLostOrDestroyed = () => destroyed || isLost()
   for (let i = 0; i < RING; i++) {
     const e: Entry = {
       set: device.createQuerySet({ label: 'frame-cost', type: 'timestamp', count: PASSES * 2 }),
@@ -430,7 +439,7 @@ export function createFrameCost(opts: {
       buckets: new Uint8Array(PASSES),
       busy: false, n: 0, frame: 0, scale: 1, opts: null,
     }
-    e.opts = { buffer: e.read, device, isLost, faults, into: words, onDone: () => { e.busy = false }, onWords: () => take(e) }
+    e.opts = { buffer: e.read, device, isLost: isLostOrDestroyed, faults, into: words, onDone: () => { e.busy = false }, onWords: () => take(e) }
     ring.push(e)
   }
 
@@ -463,13 +472,14 @@ export function createFrameCost(opts: {
     try { return beginCompute.call(this, d) } finally { d.timestampWrites = undefined }
   }
   // Every encoder this device makes while a window is open begins its passes through the two above.
+  const hadOwnMake = Object.prototype.hasOwnProperty.call(device, 'createCommandEncoder')
   const make = device.createCommandEncoder
-  let destroyed = false
-  device.createCommandEncoder = function (this: GPUDevice, d?: GPUCommandEncoderDescriptor): GPUCommandEncoder {
+  const wrappedCreateEncoder = function (this: GPUDevice, d?: GPUCommandEncoderDescriptor): GPUCommandEncoder {
     const encoder = make.call(this, d)
     if (open) { encoder.beginRenderPass = stampedRenderPass; encoder.beginComputePass = stampedComputePass }
     return encoder
   }
+  device.createCommandEncoder = wrappedCreateEncoder
 
   const r3 = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.round(v * 1000) / 1000 : 0)
 
@@ -477,6 +487,7 @@ export function createFrameCost(opts: {
     get on() { return on },
     get hasReading() { return read > 0 },
     get sumMs() { return lastSum },
+    get smoothSumMs() { return smoothSumMs },
     get spanMs() { return lastSpan },
     get passes() { return lastPasses },
     begin(skip: boolean): boolean {
@@ -598,7 +609,10 @@ export function createFrameCost(opts: {
       on = false
       open = null
       sent = null
-      device.createCommandEncoder = make
+      if (device.createCommandEncoder === wrappedCreateEncoder) {
+        if (hadOwnMake) device.createCommandEncoder = make
+        else delete (device as { createCommandEncoder?: unknown }).createCommandEncoder
+      }
       for (let i = 0; i < ring.length; i++) {
         const e = ring[i]
         try { e.set.destroy() } catch { /* ignore */ }

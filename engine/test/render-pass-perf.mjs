@@ -11,7 +11,9 @@
 //      and frame-scene.ts / realms-making.ts wire sceneVelocity into portalDraw (#1181).
 //
 //   node engine/test/render-pass-perf.mjs
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
 
 // Polyfill WebGPU flag globals and browser location for Node headless mock-device runs.
@@ -584,12 +586,42 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
     ['lights-cluster-cull', 'clusterLights'],
     ['sky-view', 'skyLut'],
     ['march-sun-compute-pass', 'sun'],
+    ['egg-sky', 'overlays'],
+    ['billows-and-tongues', 'overlays'],
+    ['map-pass', 'overlays'],
+    ['rewind time bubbles', 'overlays'],
+    ['world-decals-apply', 'marchShade'],
     ['unmapped-custom-tool', 'other'],
   ]
   const badLabels = labelCases.filter(([lbl, expected]) => GPU_PASS_KEYS[classifyGpuPassLabel(lbl)] !== expected)
   check(
     badLabels.length === 0,
     `classifyGpuPassLabel maps all ${labelCases.length} pass labels accurately${badLabels.length ? ` (mismatches: ${JSON.stringify(badLabels)})` : ''}`,
+  )
+
+  // Automated label drift guard: every literal GPU pass label in engine/page/**/*.ts must classify outside 'other'
+  // unless it is an explicit tool/probe/spike pass on the allowlist.
+  const OTHER_ALLOWLIST = new Set([
+    'brickmap-blit', 'buffer-qa-pack', 'cs-edit-bricks', 'cs-rebuild-brick-mips',
+    'cs-rebuild-mid-mips', 'cs-rebuild-sector-mips', 'oracle-raw', 'oracle-tags',
+    'shader-probe-copy-world', 'shader-probe-hdr',
+  ])
+  const pageDir = fileURLToPath(new URL('../page', import.meta.url))
+  const walkTs = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((ent) =>
+    ent.isDirectory() ? walkTs(join(dir, ent.name)) : ent.name.endsWith('.ts') ? [join(dir, ent.name)] : [])
+  const unmappedProdLabels = []
+  for (const file of walkTs(pageDir)) {
+    const src = readFileSync(file, 'utf8')
+    for (const m of src.matchAll(/begin(?:Render|Compute)Pass\(\s*\{[\s\S]{0,220}?label:\s*['"]([^'"]+)['"]/g)) {
+      const lbl = m[1]
+      if (!OTHER_ALLOWLIST.has(lbl) && GPU_PASS_KEYS[classifyGpuPassLabel(lbl)] === 'other') {
+        unmappedProdLabels.push(lbl)
+      }
+    }
+  }
+  check(
+    unmappedProdLabels.length === 0,
+    `every literal engine/page pass label classifies outside 'other'${unmappedProdLabels.length ? ` (unmapped: ${[...new Set(unmappedProdLabels)].join(', ')})` : ''}`,
   )
 
   // Graceful fallback when timestamp-query is unavailable: zeroed, finite, non-negative, totalGpuMs >= marchMs.
@@ -618,26 +650,42 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
   try {
     const stamps = new Map()
     const origCreateEncoder = () => new MockEncoder()
+    const tsFaults = []
+    let rejectPendingMap = null
+    let nextMapShouldHang = false
     const tsDevice = {
       lost: new Promise(() => {}),
       createQuerySet: (d) => ({ ...d, destroy() { destroyedCount++ } }),
       createBuffer: (d) => ({
         ...d,
-        mapAsync: () => Promise.resolve(),
+        mapAsync() {
+          if (nextMapShouldHang) {
+            nextMapShouldHang = false
+            return new Promise((_res, rej) => { rejectPendingMap = rej })
+          }
+          return Promise.resolve()
+        },
         getMappedRange() {
           const out = new BigUint64Array(d.size / 8)
           out.set((stamps.get(this.from) ?? []).slice(0, out.length))
           return out.buffer
         },
         unmap() {},
-        destroy() { destroyedCount++ },
+        destroy() {
+          destroyedCount++
+          if (rejectPendingMap) {
+            const rej = rejectPendingMap
+            rejectPendingMap = null
+            rej(new Error('Buffer destroyed while mapAsync pending'))
+          }
+        },
       }),
       createCommandEncoder: origCreateEncoder,
     }
     const cost = createFrameCost({
       device: tsDevice,
       isLost: () => false,
-      faults: [],
+      faults: tsFaults,
       onCost: () => {},
       onOff: () => {},
     })
@@ -707,6 +755,33 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
       `multi-pass buckets sum accurately (marchVis=${bd.marchVis}, froxelFog=${bd.froxelFog}, water=${bd.water}, heroMesh=${bd.heroMesh}, glow=${bd.glow})`,
     )
 
+    // Second reading with one intermittent pass (`optics`) absent: linear 0.2 EMA keeps Σbuckets === smoothSumMs
+    // and decays the absent pass by exactly 0.8x (0.28 * 0.8 = 0.224).
+    const words2 = []
+    check(cost.begin(false) === true, 'second reading opens timestamp window')
+    const enc2 = tsDevice.createCommandEncoder()
+    let activeSet2 = null
+    for (const [label, kind, durMs] of framePasses) {
+      if (label === 'driving-optics-composite') continue
+      const desc = { label }
+      const p = kind === 'compute' ? enc2.beginComputePass(desc) : enc2.beginRenderPass(desc)
+      if (!activeSet2 && p.ts) activeSet2 = p.ts.querySet
+      words2.push(cursor, cursor + ns(durMs))
+      cursor += ns(durMs + 0.02)
+    }
+    stamps.set(activeSet2, words2)
+    cost.resolve(enc2, 1.0)
+    cost.submitted()
+    await new Promise((r) => setTimeout(r, 10))
+    const bd2 = cost.passBreakdown()
+    const bucketSum2 = GPU_PASS_KEYS.reduce((acc, k) => acc + bd2[k], 0)
+    check(
+      Math.abs(bd2.optics - 0.28 * 0.8) < 0.002
+      && Math.abs(bucketSum2 - cost.smoothSumMs) < 0.01
+      && Math.abs(bd2.totalGpuMs - cost.smoothSumMs) < 0.01,
+      `intermittent pass linear EMA preserves conservation (optics=${bd2.optics}, Σbuckets=${bucketSum2.toFixed(3)}, smoothSumMs=${cost.smoothSumMs.toFixed(3)})`,
+    )
+
     // Verify < 0.05 ms per-frame CPU overhead when enabled (50 passes/frame, warmed up).
     const benchDescs = Array.from({ length: 50 }, (_, i) => ({ label: framePasses[i % framePasses.length][0] }))
     const WARM = 400
@@ -737,10 +812,18 @@ console.log('\n8. per-pass GPU timestamp profiling, fallback & overhead (#1596)'
       `per-frame timestamp wrapper overhead is ${overheadMs.toFixed(4)} ms (< 0.05 ms budget for 50 passes)`,
     )
 
+    // Destroy while a readback mapAsync is in flight: must not emit a spurious fault into gpu.faults.
+    nextMapShouldHang = true
+    cost.begin(false)
+    const encPending = tsDevice.createCommandEncoder()
+    encPending.beginRenderPass({ label: 'march-shade' })
+    cost.resolve(encPending, 1.0)
+    cost.submitted()
     cost.destroy()
+    await new Promise((r) => setTimeout(r, 20))
     check(
-      tsDevice.createCommandEncoder === origCreateEncoder && destroyedCount === 12,
-      `destroy() restores createCommandEncoder and frees all 12 ring GPU objects (destroyed=${destroyedCount})`,
+      tsDevice.createCommandEncoder === origCreateEncoder && destroyedCount === 12 && tsFaults.length === 0,
+      `destroy() with in-flight readback restores createCommandEncoder, frees all 12 ring GPU objects, and emits 0 faults (destroyed=${destroyedCount}, faults=${tsFaults.length})`,
     )
     stampedBySet.clear()
   } finally {
