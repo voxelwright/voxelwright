@@ -9,11 +9,11 @@ use std::cell::RefCell;
 /// (`wall-surface.ts`); `engine/test/style-c-finish.mjs` holds the two together.
 pub const BIN: i32 = 16;
 pub const SIDE: i32 = 80;
-pub const PLANE: usize = 8;
+pub const PLANE: usize = 10;
 const HEAD: usize = 4;
 /// A bin's list is packed as `offset * SLOTS + count`, exact in an f32.
 const SLOTS: usize = 64;
-pub const CAPACITY: usize = 65536;
+pub const CAPACITY: usize = 81920;
 const REACH: i32 = BIN * SIDE / 2;
 
 /// One wall. `x` and `z` are its middle from the field's corner, `n` faces out.
@@ -27,6 +27,10 @@ struct Plane {
     eave: i32,
     /// Storey height | first floor line that carries a belt << 8 | has a cornice << 16.
     trim: i32,
+    /// Low 23 bits of building seed for deterministic `(buildingId, floor, bay)` upper-window parallax (#1562).
+    seed: u32,
+    /// `module (0..255) | (flip_tangent << 8)` so `cs_vis` matches `bay_window_layout` bay indexing exactly (#1562).
+    mod_flip: i32,
 }
 
 thread_local! {
@@ -68,9 +72,12 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                     let clear = (uphill + if b.ground_floor == 1 { 42 } else { 24 }).max(shop.unwrap_or(i32::MIN));
                     let first = if street && family.belted() { ((clear - b.base + storey - 1).div_euclid(storey)).clamp(1, 255) } else { 255 };
                     let cornice = street && family.bracketed() && long >= 10.0 && a[2] & 131 == 131;
+                    let main_upper_host = long >= b.module as f32;
                     planes.push(Plane {
                         x: mid[0] - corner[0] as f32, z: mid[1] - corner[1] as f32, half: long * 0.5, n,
                         base: b.base, eave, trim: storey | first << 8 | (cornice as i32) << 16,
+                        seed: if main_upper_host { b.seed & 0x007f_ffff } else { 0 },
+                        mod_flip: b.module.clamp(1, 255) | ((!inside as i32) << 8) | (((!main_upper_host) as i32) << 9),
                     });
                 }
                 if b.home || b.ground_floor == 1 {
@@ -84,6 +91,8 @@ fn gather(x: i32, z: i32) -> Vec<Plane> {
                             x: f.x + REACH as f32, z: f.z + REACH as f32, half: f.width * 0.5, n: [f.nx, f.nz],
                             base: b.base, eave: base + f.height as i32,
                             trim: b.storey.clamp(1, 255) | floor.clamp(1, 255) << 8 | 1 << 16,
+                            seed: 0,
+                            mod_flip: b.module.clamp(1, 255) | (1 << 9),
                         }
                     }));
                 }
@@ -145,7 +154,7 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
     }
     out.extend(lists.iter().flatten().map(|&i| i as f32));
     for p in &kept {
-        out.extend([p.x, p.z, p.half, p.n[0], p.n[1], p.base as f32, p.eave as f32, p.trim as f32]);
+        out.extend([p.x, p.z, p.half, p.n[0], p.n[1], p.base as f32, p.eave as f32, p.trim as f32, p.seed as f32, p.mod_flip as f32]);
     }
 }
 
@@ -169,7 +178,7 @@ mod tests {
 
     fn wall(x: f32, z: f32, half: f32, degrees: f32) -> Plane {
         let (s, c) = degrees.to_radians().sin_cos();
-        Plane { x, z, half, n: [s, c], base: 0, eave: 90, trim: 30 | 1 << 8 }
+        Plane { x, z, half, n: [s, c], base: 0, eave: 90, trim: 30 | 1 << 8, seed: 7, mod_flip: 30 }
     }
 
     fn at(field: &[f32], x: f32, z: f32) -> Vec<f32> {

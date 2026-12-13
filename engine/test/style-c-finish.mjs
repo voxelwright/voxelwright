@@ -103,7 +103,7 @@ function scene(degrees, mid = [48.3, 48.7]) {
   const field = new Float32Array(WALL_AT + WALL_WORDS), bins = WALL_SIDE * WALL_SIDE, planes = 4 + bins + 1
   field.set([0, 0, WALL_SIDE, planes], WALL_AT)
   for (let i = 0; i < bins; i++) field[WALL_AT + 4 + i] = (4 + bins) * WALL_SLOTS + 1
-  field.set([mid[0], mid[1], half, n[0], n[1], BASE, EAVE, STOREY | (1 << 8) | (1 << 16)], WALL_AT + planes)
+  field.set([mid[0], mid[1], half, n[0], n[1], BASE, EAVE, STOREY | (1 << 8) | (1 << 16), 7, 30], WALL_AT + planes)
   return { degrees, n, mid, half, cells, field, eye: [mid[0] + n[0] * 45 + n[1] * 9, 14, mid[1] + n[1] * 45 - n[0] * 9] }
 }
 /** Two walls that meet before the eye: a bay's front and cheek (`bend` > 0), or a cheek and the wall it stands on (< 0). */
@@ -123,7 +123,7 @@ function corner(degrees, bend, aside = 4) {
   field.set([0, 0, WALL_SIDE, planes], WALL_AT)
   for (let i = 0; i < bins; i++) field[WALL_AT + 4 + i] = (4 + bins) * WALL_SLOTS + 2
   field[WALL_AT + 5 + bins] = 1
-  walls.forEach((n, i) => field.set([at[0] + ends[i][0] * long / 2, at[1] + ends[i][1] * long / 2, long / 2, n[0], n[1], BASE, EAVE, STOREY | (255 << 8)], WALL_AT + planes + i * WALL_PLANE))
+  walls.forEach((n, i) => field.set([at[0] + ends[i][0] * long / 2, at[1] + ends[i][1] * long / 2, long / 2, n[0], n[1], BASE, EAVE, STOREY | (255 << 8), 7, 30], WALL_AT + planes + i * WALL_PLANE))
   const n = face(degrees + bend / 2)
   return { degrees, bend, n, walls, mid: at, cells, field, planes: 2, aside, eye: [at[0] + n[0] * 45 + n[1] * aside, 14, at[1] + n[1] * 45 - n[0] * aside] }
 }

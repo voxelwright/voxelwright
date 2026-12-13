@@ -21,6 +21,7 @@ import type { Car } from './street/types.ts'
 import { ROAD_BASIS, ROAD_BUFFER_WORDS, ROAD_WORDS } from './road-surface.ts'
 import { SIDEWALK_WORDS } from './sidewalks.ts'
 import { WALL_AT, WALL_WORDS } from './wall-surface.ts'
+import { UPPER_WINDOW_CI_MIN, UPPER_WINDOW_SEED_WGSL } from './upper-window.ts'
 import { grid as marksGrid, type RoadProfiles } from './marks.ts'
 import { createLocalLights, type LocalLights } from './lights.ts'
 import { createEnvProbe, ENV_PROBE_LIFT_CELLS, ENV_PROBE_PARAMS_BYTES, isEnvProbeSize, type EnvProbe, type EnvProbeSize, type EnvProbeStats } from './env-probe.ts'
@@ -507,10 +508,10 @@ export const SUNLIT = sunlitText(false)
 
 /** Glass (#163), for the world and for bodies: transmission tint and grazing reflection strength. */
 export const GLASS = /* wgsl */ `
-${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}fn glassTint(kind: u32, thick: f32) -> vec3f {
+${glassClassWgsl(STYLE_C && SHOP_WINDOWS)}${UPPER_WINDOW_SEED_WGSL}fn glassTint(kind: u32, thick: f32) -> vec3f {
   let ci = (kind >> 8u) & 255u;
   var base = looks.material[11].colour;
-  if (ci != 0u && ci < 248u) { base = looks.palette[ci].rgb; }
+  if (ci != 0u && ci < ${UPPER_WINDOW_CI_MIN}u) { base = looks.palette[ci].rgb; }
   let hue = base / max(max(base.r, base.g), max(base.b, 0.001));
   return pow(mix(vec3f(1.0), hue, 0.25), vec3f(thick));
 }
@@ -782,7 +783,7 @@ fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> v
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
-  if (ci != 0u && !(stuff == 11u && ci >= 248u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
   let own = hash3i(cell, 1u);
   let blot = hash3i(cell >> vec3u(2u), 2u);
   var v = 1.0 + ((own - 0.5) * 0.4 * fine + (blot - 0.5) * 0.16) * m.wander;
@@ -2882,7 +2883,7 @@ fn neonFace(idx: u32) -> vec3f {
   if (t < 0.0) { return vec4f(0.0); }
   if (dot(n, n) < 0.5) { n = -rd; }
   let m = looks.material[stuff];
-  let albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
+  let albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u));
   var add = neonLight(g.eye + rd * t, n, rd, albedo, m.rough) * dark;
   if (add.r + add.g + add.b <= 0.0) { return vec4f(0.0); }
   add *= 1.0 - haze(rd, t);

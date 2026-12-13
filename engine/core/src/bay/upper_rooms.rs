@@ -1,0 +1,319 @@
+//! Deterministic upper-story window metadata query for #1562 (#1443-compliant seeded lazy materialization).
+//!
+//! When a bullet, explosion, or player interaction breaches a sealed upper-story glass cell
+//! (`GLASS` with colour index `242..=247`), the page calls `bay_upper_window_at(wx, wy, wz)` to
+//! recover the exact `(buildingId, side, floor, bay, litStyle, frame)` matching `bay_window_layout`
+//! and `wall_planes.rs` so the materialized breakable voxel room matches the GPU parallax ray-box
+//! shader with zero swap mismatch.
+use super::*;
+use std::cell::RefCell;
+
+/// Number of `f32` words written into `UPPER_WINDOW_OUT` on a hit.
+pub const UPPER_WINDOW_WORDS: usize = 16;
+
+/// Shared `#[repr(C)]` FFI layout for `bay_upper_window_ptr()`, locked in `abi_check.rs` & `ffi-abi.mjs`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UpperWindowInfo {
+    pub building_id: f32,
+    pub side: f32,
+    pub floor: f32,
+    pub bay: f32,
+    pub lit_style: f32,
+    pub storey: f32,
+    pub module: f32,
+    pub bay_width: f32,
+    pub bay_height: f32,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub origin_z: f32,
+    pub nx: f32,
+    pub nz: f32,
+    pub max_depth: f32,
+    pub floor_y: f32,
+}
+
+const _: () = assert!(core::mem::size_of::<UpperWindowInfo>() == UPPER_WINDOW_WORDS * 4);
+
+thread_local! {
+    static UPPER_WINDOW_OUT: RefCell<[f32; UPPER_WINDOW_WORDS]> = const { RefCell::new([0.0; UPPER_WINDOW_WORDS]) };
+}
+
+fn edge_ring_start(p: &Pack, b: &Building, edge: usize) -> usize {
+    let mut i = edge;
+    while i > b.first {
+        if p.verts[i - 1][2] & 4 != 0 {
+            break;
+        }
+        i -= 1;
+    }
+    i
+}
+
+/// Queries the active Bay packs for an eligible sealed upper-story window at local world cell `(wx, wy, wz)`.
+/// Returns `Some([f32; 16])` ONLY when the cell passes the strict `#1443` `is_upper_parallax_eligible` gate.
+pub fn upper_window_at(wx: i32, wy: i32, wz: i32) -> Option<[f32; UPPER_WINDOW_WORDS]> {
+    let origin = crate::world_source::origin();
+    let [px, py, pz] = origin.local_to_pack(wx, wy, wz);
+    STATE.with(|st| {
+        state_with_ref(&st.packs, |packs| {
+            let p = pick(packs, px, pz, 1)?;
+            let (bi, mut probe) = p.building_idx(px, pz)?;
+            let b = &p.buildings[bi];
+            if b.special != 0 {
+                return None;
+            }
+            let g = p.ground(px, pz);
+            let roof = if let Some(ev) = p.eval_fitted_roof(bi, px, pz, probe.far, 1) {
+                ev.roof
+            } else {
+                let mut r = p.roof_raster(b, px, pz);
+                if probe.looks & 128 != 0 && probe.far < 15.0 {
+                    let eave = (probe.looks >> 8) as i16 as i32;
+                    r = r.max(eave + 3);
+                }
+                r
+            };
+            let up = py - b.base;
+            let top = roof - b.base;
+            let raw_over_ground = py - g;
+            probe.house = frontage::house(p, b, &probe);
+            probe.shop = frontage::Shop::layout(p, b, &probe);
+            if probe.shop.is_some_and(|shop| up <= shop.belt + 4) {
+                return None;
+            }
+            let over_ground = probe.house.threshold.map_or(raw_over_ground, |grade| up - grade);
+            let wb = bay_window_layout(b, &probe, up, top, over_ground)?;
+            if !wb.has_opening {
+                return None;
+            }
+            let storefront = wb.floor == 0
+                && probe.looks & 2 != 0
+                && over_ground < b.storey
+                && (b.ground_floor == 1 || b.ground_floor == 4 || !b.home);
+            if !is_upper_parallax_eligible(b, &probe, wb.floor, up, over_ground, wb.door, storefront) {
+                return None;
+            }
+            let edge = probe.side as usize;
+            if edge < b.first || edge >= b.first + b.count {
+                return None;
+            }
+            let long = p.edge_len[edge];
+            let module = b.module.max(1) as f32;
+            if long < module {
+                return None;
+            }
+            let a = p.verts[edge];
+            let last = a[2] & 4 != 0 || edge + 1 == b.first + b.count;
+            let c = p.verts[if last { edge_ring_start(p, b, edge) } else { edge + 1 }];
+            let (dx, dz) = ((c[0] - a[0]) as f32 / long, (c[1] - a[1]) as f32 / long);
+            let mid = [(a[0] + c[0]) as f32 * 0.5, (a[1] + c[1]) as f32 * 0.5];
+            let inside = p.point_inside(b, (mid[0] + dz * 3.0).floor() as i32, (mid[1] - dx * 3.0).floor() as i32);
+            let (nx, nz) = if inside { (-dz, dx) } else { (dz, -dx) };
+
+            // Exact same bay center, module width, and vertical room frame as `wall-surface.ts::upperWindowPlane`:
+            // `u` spans [0..1] across `module` centered at bay center; `v` spans [0..1] from `floor_y + 7` across `max(storey - 13, 10)`.
+            let count = (long / module).floor().max(1.0);
+            let along_center = ((long - count * module) * 0.5 + (wb.bay as f32 + 0.5) * module).clamp(1.0, (long - 1.0).max(1.0));
+            let cx_pack = a[0] as f32 + dx * along_center;
+            let cz_pack = a[1] as f32 + dz * along_center;
+            let bay_width = b.module.clamp(12, 48) as f32;
+            let bay_height = (b.storey - 13).max(10) as f32;
+            let half_check = (bay_width * 0.45).max(4.0);
+
+            // Measure safe inward depth staying strictly inside the building with >= 3 cells margin.
+            let mut max_depth = 0i32;
+            for d in 4..=56 {
+                let test_d = d as f32 + 3.0;
+                let tx = cx_pack - nx * test_d;
+                let tz = cz_pack - nz * test_d;
+                let lx = tx - dx * half_check;
+                let lz = tz - dz * half_check;
+                let rx = tx + dx * half_check;
+                let rz = tz + dz * half_check;
+                if p.point_inside(b, tx.floor() as i32, tz.floor() as i32)
+                    && p.point_inside(b, lx.floor() as i32, lz.floor() as i32)
+                    && p.point_inside(b, rx.floor() as i32, rz.floor() as i32)
+                {
+                    max_depth = d;
+                } else {
+                    break;
+                }
+            }
+            if max_depth < 14 {
+                return None;
+            }
+
+            let lit_style = window_glass_style(b.seed, wb.window_side, wb.floor, wb.bay, false).min(5);
+            let floor_y_pack = b.base + wb.floor * b.storey;
+            let sill_y_pack = floor_y_pack + 7;
+            let ox = origin.origin_cells[0] as f32;
+            let oy = origin.origin_cells[1] as f32;
+            let oz = origin.origin_cells[2] as f32;
+
+            Some([
+                (b.seed & 0x007f_ffff) as f32,
+                (wb.window_side & 0x7fff) as f32,
+                wb.floor as f32,
+                wb.bay as f32,
+                lit_style as f32,
+                b.storey as f32,
+                b.module as f32,
+                bay_width,
+                bay_height,
+                cx_pack - ox,
+                sill_y_pack as f32 - oy,
+                cz_pack - oz,
+                nx,
+                nz,
+                max_depth as f32,
+                floor_y_pack as f32 - oy,
+            ])
+        })
+    })
+}
+
+/// Queries whether `(wx, wy, wz)` lies on an eligible sealed upper-story window pane.
+/// Writes 16 floats into `bay_upper_window_ptr()` and returns `1` on hit, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_upper_window_at(wx: i32, wy: i32, wz: i32) -> i32 {
+    if let Some(info) = upper_window_at(wx, wy, wz) {
+        UPPER_WINDOW_OUT.with_borrow_mut(|out| *out = info);
+        1
+    } else {
+        0
+    }
+}
+
+/// Pointer to the 16-float `UpperWindowInfo` buffer populated by `bay_upper_window_at`.
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_upper_window_ptr() -> *const f32 {
+    UPPER_WINDOW_OUT.with_borrow(|out| out.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_tower() -> Building {
+        Building {
+            first: 0,
+            count: 4,
+            wall: kind(CONCRETE, grey(5)),
+            trim: kind(PLASTER, WHITE),
+            glass: None,
+            storey: 35,
+            module: 40,
+            home: false,
+            special: 0,
+            ground_floor: 1,
+            seed: 4242,
+            base: 100,
+            has_surveyed_bays: false,
+            guessed_wall: false,
+            eave_med: 450,
+            low: [0, 0],
+            high: [200, 200],
+        }
+    }
+
+    #[test]
+    fn eligibility_strictly_excludes_ground_floor_and_storefronts() {
+        let b = test_tower();
+        let long = 200.0;
+        let top = 350;
+        // Ground floor (floor 0) must NEVER emit sealed upper-story glass (242..=247).
+        for bay in 0..4 {
+            let along = (bay as f32 + 0.5) * 40.0 + 20.0;
+            let p_street = Probe {
+                shop: Some(frontage::Shop::test_shop(bay, 50.0, 25.0, 6, 38, 40)),
+                escape_min: 0,
+                house: Default::default(),
+                inside: true,
+                far: 1.5,
+                side: 0,
+                along,
+                long,
+                round: along,
+                looks: 3,
+                on: [0.0, 0.0],
+            };
+            for up in 0..=42 {
+                let k = front(&b, &p_street, up, top, up, 1.5, 1, false);
+                if material(k) == GLASS {
+                    let ci = (k >> 8) as u8;
+                    assert!(
+                        ci >= WINDOW_UNLIT,
+                        "#1443 violation: street-level shop/belt up={up} emitted upper parallax glass ci={ci}"
+                    );
+                }
+            }
+            // Floor 0 without shop struct (e.g. commercial ground floor) also NEVER emits 242..=247.
+            let p_ground = Probe { shop: None, ..p_street };
+            for up in 0..35 {
+                let k = front(&b, &p_ground, up, top, up, 1.5, 1, false);
+                if material(k) == GLASS {
+                    let ci = (k >> 8) as u8;
+                    assert!(
+                        ci >= WINDOW_UNLIT,
+                        "#1443 violation: floor 0 up={up} emitted upper parallax glass ci={ci}"
+                    );
+                }
+            }
+            // Hillside window where floor >= 1 but over_ground < 36 must ALSO be excluded.
+            let k_hill = front(&b, &p_ground, 50, top, 25, 1.5, 1, false);
+            if material(k_hill) == GLASS {
+                let ci = (k_hill >> 8) as u8;
+                assert!(
+                    ci >= WINDOW_UNLIT,
+                    "#1443 violation: low-over-ground window emitted upper parallax glass ci={ci}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn upper_story_tower_windows_emit_sealed_parallax_palette_242_to_247() {
+        let b = test_tower();
+        let long = 200.0;
+        let top = 350;
+        let mut upper_glass = 0;
+        let mut lit_upper = 0;
+        let mut unlit_upper = 0;
+        for floor in 1..7 {
+            for bay in 0..4 {
+                let along = (bay as f32 + 0.5) * 40.0 + 3.0;
+                let p = Probe {
+                    shop: None,
+                    escape_min: 0,
+                    house: Default::default(),
+                    inside: true,
+                    far: 1.5,
+                    side: 0,
+                    along,
+                    long,
+                    round: along,
+                    looks: 3 | 128,
+                    on: [0.0, 0.0],
+                };
+                let up = floor * 35 + 14;
+                let k = front(&b, &p, up, top, up, 1.5, 1, false);
+                if material(k) == GLASS {
+                    let ci = (k >> 8) as u8;
+                    assert!(
+                        (WINDOW_UPPER_UNLIT..WINDOW_UNLIT).contains(&ci),
+                        "eligible upper-story glass (floor={floor}, bay={bay}) must use 242..=247, got {ci}"
+                    );
+                    upper_glass += 1;
+                    if ci == WINDOW_UPPER_UNLIT {
+                        unlit_upper += 1;
+                    } else {
+                        lit_upper += 1;
+                    }
+                }
+            }
+        }
+        assert!(upper_glass >= 16, "expected upper-story glass cells, got {upper_glass}");
+        assert!(lit_upper > 0 && unlit_upper > 0, "expected mix of lit ({lit_upper}) and unlit ({unlit_upper}) upper windows");
+    }
+}

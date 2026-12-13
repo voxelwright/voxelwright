@@ -19,6 +19,13 @@ pub(super) struct Shop {
     pub(super) bay_base: i32,
 }
 
+#[cfg(test)]
+impl Shop {
+    pub(super) fn test_shop(index: i32, width: f32, u: f32, sill: i32, belt: i32, bay_base: i32) -> Self {
+        Self { index, entrance: None, width, u, sill, belt, bay_base }
+    }
+}
+
 pub(super) fn wall_edge(pack: &Pack, b: &Building, p: &Probe) -> ([i32; 3], [i32; 3]) {
     let side = p.side as usize;
     let a = pack.verts[side];

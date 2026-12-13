@@ -3618,7 +3618,12 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
                     let k = front(&b, &p, up, top, up, 1.5, 1, false);
                     if material(k) == GLASS {
                         let ci = (k >> 8) as u8;
-                        assert!((248..=255).contains(&ci), "procedural window glass must use coherent ci 248..=255, got {ci}");
+                        assert!((WINDOW_UPPER_UNLIT..=255).contains(&ci), "procedural window glass must use coherent ci 242..=255, got {ci}");
+                        if floor == 0 {
+                            assert!(ci >= WINDOW_UNLIT, "ground-floor window must not use upper parallax palette: {ci}");
+                        } else {
+                            assert!(ci < WINDOW_UNLIT, "upper-story window must use sealed upper parallax palette: {ci}");
+                        }
                         match seen {
                             None => seen = Some(k),
                             Some(prev) => assert_eq!(k, prev, "window ({floor},{bay}) split across cells: {prev} vs {k}"),
@@ -3627,7 +3632,8 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
                 }
             }
             let k = seen.expect("expected glass cells in window");
-            if (k >> 8) as u8 == WINDOW_UNLIT { unlit_windows += 1; } else { lit_windows += 1; }
+            let ci = (k >> 8) as u8;
+            if ci == WINDOW_UNLIT || ci == WINDOW_UPPER_UNLIT { unlit_windows += 1; } else { lit_windows += 1; }
         }
     }
     assert!(lit_windows > 0 && unlit_windows > 0, "expected mix of lit ({lit_windows}) and unlit ({unlit_windows}) windows");
@@ -5216,7 +5222,7 @@ fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing(
     assert_eq!(synthetic_bay_at(&b, &probe_at(pane_along, 3.5, looks_bay), 47, top, 47, 1), Some(0), "outer bay cell should carve 1-cell recessed air reveal");
     let glass_k = synthetic_bay_at(&b, &probe_at(pane_along, 2.5, looks_bay), 47, top, 47, 1).expect("glass pane");
     assert_eq!(material(glass_k), GLASS);
-    assert!((248..=255).contains(&((glass_k >> 8) as u8)), "coherent night window palette");
+    assert!((WINDOW_UNLIT..=255).contains(&((glass_k >> 8) as u8)), "projecting synthetic bay keeps coherent 248..=255 palette");
     let backing = synthetic_bay_at(&b, &probe_at(pane_along, 1.5, looks_bay), 47, top, 47, 1).expect("interior backing");
     assert_eq!(material(backing), PLASTER, "recessed bay glass must have interior backing, not air");
     assert_ne!(backing, b.wall, "recessed bay glass must have interior backing, not wall stucco");

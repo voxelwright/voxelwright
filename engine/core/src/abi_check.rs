@@ -18,6 +18,7 @@
 //! HeroInstance and TubeLights are not here: this tree has no such struct on either side, so there is nothing to lock.
 
 use crate::bay::street_faces::StreetFace;
+use crate::bay::upper_rooms::UpperWindowInfo;
 use crate::brickmap::{Bmd1Record, BrickTopo, MidNode};
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
 use core::mem::{offset_of, size_of};
@@ -317,6 +318,7 @@ pub fn layout_json() -> String {
     crash_rig_json(&mut s);
     living_damage_json(&mut s);
     layout!(s, StreetFace, x, ground, z, width, nx, nz, seed, canopy, edited, form, height, glass);
+    layout!(s, UpperWindowInfo, building_id, side, floor, bay, lit_style, storey, module, bay_width, bay_height, origin_x, origin_y, origin_z, nx, nz, max_depth, floor_y);
     layout!(s, BvhTlasNode, bmin, miss_next, bmax, leaf_word);
     layout!(s, BvhInstance, pos_scale, rot, prev_pos_has, prev_rot, com_inv_scale, instance_info);
     layout!(s, ClusterLight, pos_range, color_type, dir_inner, extra);

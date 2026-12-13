@@ -10,6 +10,7 @@
 import { shader } from '../probe/gpu.ts'
 import { GI_CASCADE_COUNT, GI_DEFAULT_CASCADE_SIZE, GI_DEFAULT_VOXEL_CELLS, type Vec3, type VoxelGridSource } from './gi.ts'
 import { glassClassWgsl, treeCommonWgsl } from './march-trace.ts'
+import { UPPER_WINDOW_CI_MIN } from './upper-window.ts'
 import { SHOP_WINDOWS } from './storefront-layout.ts'
 import { STYLE_C } from './style.ts'
 import type { World } from './world.ts'
@@ -208,14 +209,15 @@ fn voxLitWindow(fine: vec3i) -> f32 {
   return smoothstep(0.7, 0.72, w) * (0.35 + 0.65 * fract(w * 17.0));
 }
 fn voxWindowGlow(ci: u32, fine: vec3i) -> VoxWindowGlow {
-  if (ci >= 248u) {
-    if (ci == 248u) { return VoxWindowGlow(0.0, vec3f(0.0)); }
-    if (ci == 249u) { return VoxWindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
-    if (ci == 250u) { return VoxWindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
-    if (ci == 251u) { return VoxWindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
-    if (ci == 252u) { return VoxWindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
-    if (ci == 253u) { return VoxWindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
-    if (ci == 254u) { return VoxWindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
+  let wci = select(ci, ci + 6u, ci >= ${UPPER_WINDOW_CI_MIN}u && ci < 248u);
+  if (wci >= 248u) {
+    if (wci == 248u) { return VoxWindowGlow(0.0, vec3f(0.0)); }
+    if (wci == 249u) { return VoxWindowGlow(0.45, vec3f(1.0, 0.64, 0.30)); }
+    if (wci == 250u) { return VoxWindowGlow(0.68, vec3f(1.0, 0.68, 0.36)); }
+    if (wci == 251u) { return VoxWindowGlow(0.90, vec3f(1.0, 0.74, 0.42)); }
+    if (wci == 252u) { return VoxWindowGlow(0.78, vec3f(1.0, 0.82, 0.56)); }
+    if (wci == 253u) { return VoxWindowGlow(0.72, vec3f(0.64, 0.80, 1.0)); }
+    if (wci == 254u) { return VoxWindowGlow(0.84, vec3f(1.0, 0.76, 0.46)); }
     return VoxWindowGlow(1.00, vec3f(1.0, 0.84, 0.58));
   }
   let win = max(voxLitWindow(fine), select(0.0, 0.8, ci == 146u));
@@ -345,7 +347,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
             if (st == 0u) { continue; }
             let sci = (sk >> 8u) & 255u;
             let sm = looks.material[st];
-            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= 248u));
+            let sAlb = select(sm.colour, looks.palette[sci].rgb, sci != 0u && !(st == 11u && sci >= ${UPPER_WINDOW_CI_MIN}u));
             if (st == 11u) {
               if (dark > 0.08 && windowGlass(sk)) {
                 let sfine = (w * 8) + vec3i(sx * 4 + 2, sy * 4 + 2, sz * 4 + 2);
@@ -397,7 +399,7 @@ fn cs_voxelize_world(@builtin(global_invocation_id) gid: vec3u) {
   if (!handledSub && stuff != 0u) {
     let ci = (kind >> 8u) & 255u;
     let m = looks.material[stuff];
-    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= 248u));
+    albedo = select(m.colour, looks.palette[ci].rgb, ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u));
     if (stuff == 11u) {
       // Glass: transparent in daytime so sunlit windows pass daylight indoors; warm emissive on lit panes at night.
       if (dark > 0.08 && windowGlass(kind)) {
