@@ -897,7 +897,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
 
   // 3. Street pass, street.ts, and living.ts wiring verification.
   const read = (p) => readFileSync(join(here, p), 'utf8')
-  const passSrc = read('page/husk-street.ts'), streetSrc = read('page/street.ts'), livingSrc = read('page/living.ts')
+  const passSrc = read('page/husk-street.ts'), streetSrc = read('page/street.ts'), livingSrc = read('page/living/controller.ts')
   assert.match(passSrc, /if \(!huskCarNeedsCarved\(p\.car\) && !huskCarHasHiddenRanges\(p\.car\) && !ce && !dh\) m\.batchedByLevel\[p\.level\]\+\+/, 'closed intact cars keep 1-call instanced batching')
   assert.match(passSrc, /huskDoorModelMatrix\(doorWorld, world, doorHinge, curDoorFL\)\n\s+huskDoorModelMatrix\(doorPrevWorld, prevWorld, doorHinge, prevDoorFL\)/, 'open door writes both world and prevWorld for TAA velocity')
   assert.match(passSrc, /huskVisibleRanges\(d\.ranges, item\.partMask, item\.shatteredGlass, rangeScratch, HUSK_ANIM_DOOR_FL\)/, 'drawSpecial renders door ranges with extra doorInstance')

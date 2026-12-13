@@ -39,11 +39,12 @@ const kitCss = readFileSync(`${here}kit/voxelmorphism.css`, 'utf8')
 // The styles of the modules whose panels stand in the HUD and are not built here (the arrival's title, the minimap's
 // frame, the phone's key): each module's STYLE template, which has no interpolation, evaluated as the module does.
 const moduleCss = (name) => {
+  if (name === 'minimap') return readFileSync(`${here}page/minimap/minimap.css`, 'utf8')
   const body = /const STYLE = \/\* css \*\/ `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/${name}.ts`, 'utf8'))[1]
   return Function(`return \`${body}\``)()
 }
 const entryCss = ['entry', 'minimap', 'phone'].map(moduleCss).join('\n')
-const mapMarkup = /mmRoot\.innerHTML = \/\* html \*\/ `([\s\S]*?)`/.exec(readFileSync(here + 'page/minimap.ts', 'utf8'))[1]
+const mapMarkup = /mmRoot\.innerHTML = \/\* html \*\/ `([\s\S]*?)`/.exec(readFileSync(here + 'page/minimap/system.ts', 'utf8'))[1]
 const radioTunerCss = /style\.textContent = `([\s\S]*?)\n`/.exec(readFileSync(`${here}page/radio-tuner.ts`, 'utf8'))[1]
 
 const HARNESS = `<!doctype html>

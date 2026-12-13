@@ -133,7 +133,7 @@ check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off
   assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain \* nightRed\) \+ nightGlowW\.y \* rain \* nightRed\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount and kept to red-dominant paint')
   assert.match(march, /nightRed = smoothstep\(0\.35, 0\.6, \(albedo\.r - max\(albedo\.g, albedo\.b\)\) \/ max\(albedo\.r, 1e-4\)\)/, 'grey walls (concrete, stone, steel) take none of the rain terms')
   for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL', 'HERO_NIGHT_NO_GI']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
-  const hero = readFileSync(join(here, 'page/hero-mesh.ts'), 'utf8')
+  const hero = readFileSync(join(here, 'page/hero-mesh/format.ts'), 'utf8') + readFileSync(join(here, 'page/hero-mesh/shaders.ts'), 'utf8') + readFileSync(join(here, 'page/hero-mesh/renderer.ts'), 'utf8')
   assert.match(hero, /export const HERO_VIEW_BYTES = STYLE_C \? 288 : 272/, 'the view grows by exactly the Style C `night` vec4f')
   assert.match(hero, /localLampFrame: vec4f,\$\{STYLE_C \? ' night: vec4f,' : ''\}/, 'the `night` vec4f is the view\'s last field, under Style C only')
   assert.match(hero, /viewWords\[68\] = view\.giActive === false \? 0 : 1/, 'GI counts as on unless a caller says it is off (workbench and podium keep today\'s car)')

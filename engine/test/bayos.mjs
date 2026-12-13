@@ -364,7 +364,7 @@ check('one accent: the phone, DoorSmash, Fixer and Radio take Golden Gate Vermil
 // speed's 134×56 and the strip's 381 of content) taken from that live look.
 const num = (src, re) => Number(re.exec(src ?? '')?.[1] ?? assert.fail(`no match for ${re}`))
 const SPEED = { width: 134, height: 56 }, STRIP_CONTENT = 381
-const indexHtml = read('page/index.html'), minimapSrc = read('page/minimap.ts'), playHudSrc = read('page/play-hud.ts'), realmSrc = read('page/realm-ui.ts')
+const indexHtml = read('page/index.html'), minimapSrc = read('page/minimap/minimap.css') + read('page/minimap/system.ts'), playHudSrc = read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'), realmSrc = read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts')
 const stripBox = (vw, safe) => {
   const pos = rule(phoneCss, 'html.driving [data-panel="phone"].form-strip'), chassis = rule(phoneCss, '.form-strip .ph-chassis')
   const top = safe.top + num(pos, /top:\s*calc\(env\(safe-area-inset-top, 0px\) \+ (\d+)px\)/)

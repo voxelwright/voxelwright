@@ -1,0 +1,117 @@
+// Studio instrument asset builder & router extracted from engine/serve.mjs (#1500).
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, extname, join } from 'node:path'
+import { MIME_TYPES } from '../http-util.mjs'
+
+/**
+ * Resolve the active SF pilot release directory containing `component`, falling back to `dist-sf`.
+ * @param {string} root
+ * @param {string} component
+ */
+export function pilotDirectory(root, component) {
+  const pin = JSON.parse(readFileSync(join(root, 'sf', 'pilot', 'current.json'), 'utf8'))
+  const release = dirname(pin.manifest)
+  const staged = join(homedir(), '.village', 'engine', 'bay', '450-city-paint', 'sf', release)
+  return existsSync(join(staged, component)) ? staged : join(root, 'dist-sf', 'sf', release)
+}
+
+// Snapshotting all the waveforms uses synchronous decoders. Keep them off the
+// dev server's event loop so leaving Audio never stalls another route.
+function buildInstrument(script, out, args = []) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [script, ...args, '--out', out], { stdio: 'inherit' })
+    const stop = () => child.kill()
+    process.once('exit', stop)
+    child.once('error', reject)
+    child.once('close', code => {
+      process.off('exit', stop)
+      if (code === 0) resolve()
+      else reject(new Error('Studio build failed'))
+    })
+  })
+}
+
+async function buildStudioUi() {
+  const { writeStudioUi } = await import('../../deploy/studio.mjs')
+  const dir = mkdtempSync(join(tmpdir(), 'vw-studio-'))
+  const cleanup = () => rmSync(dir, { recursive: true, force: true })
+  process.once('exit', cleanup)
+  try {
+    await writeStudioUi(dir)
+    return dir
+  } catch (error) {
+    process.off('exit', cleanup)
+    cleanup()
+    throw error
+  }
+}
+
+/**
+ * Create the `/studio/*` dev asset handler.
+ * @param {{ root: string, send: (res: any, code: number, body: any, type?: string) => void }} opts
+ */
+export function createStudioHandler({ root, send }) {
+  let studioUi, studioAudio, studioPodium
+
+  // Keep the dev inspector on the current checkout, even when a previous
+  // packaged showroom is still on disk. Prefer the pilot's full-detail bakes.
+  function buildShowroom(dir) {
+    const cars = join(pilotDirectory(root, 'cars'), 'cars')
+    const args = ['suv', 'furia', 'adler'].flatMap(id => {
+      const file = id + '.json'
+      const source = existsSync(join(cars, file)) ? cars : join(root, 'page/valet')
+      return ['--car', join(source, file)]
+    })
+    return buildInstrument(join(root, 'podium/build.mjs'), join(dir, 'podium'), args)
+  }
+
+  async function studioAsset(res, url) {
+    const path = url.pathname.slice('/studio/'.length)
+    const file = path === 'ui-kit' ? 'ui-kit.html' : !path || path.endsWith('/') ? path + 'index.html' : path
+    const api = path.startsWith('audio/api/')
+    const type = MIME_TYPES[extname(file)]
+    if ((!type && !api) || file.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(file)) return send(res, 404, 'not here')
+    let dir
+    try { dir = await (studioUi ??= buildStudioUi()) } catch (error) {
+      studioUi = undefined
+      console.warn('Studio asset build failed. Check the deploy dependencies.', error.message)
+      return send(res, 503, 'Studio assets unavailable')
+    }
+    if (path.startsWith('podium/')) {
+      try { await (studioPodium ??= buildShowroom(dir)) }
+      catch (error) {
+        studioPodium = undefined
+        console.warn(error.message)
+        return send(res, 503, 'Showroom unavailable')
+      }
+    }
+    if (path.startsWith('audio/')) {
+      // Only the public snapshot, with no credentials, draft storage or upstream origin.
+      try {
+        studioAudio ??= buildInstrument(join(root, '../deploy/assemble-audio.mjs'), join(dir, 'audio'))
+        await studioAudio
+      } catch (error) {
+        studioAudio = undefined
+        console.warn('Studio audio build failed.', error.message)
+        return send(res, 503, 'Audio unavailable')
+      }
+      if (api) {
+        const { default: worker } = await import('../../deploy/audio-worker.mjs')
+        const request = new Request('https://voxels.world' + url.pathname + url.search)
+        const assets = {
+          fetch: async req => new URL(req.url).pathname === '/studio/audio/_static/catalog.json'
+            ? new Response(await readFile(join(dir, 'audio/_static/catalog.json'))) : new Response(null, { status: 404 }),
+        }
+        const reply = await worker.fetch(request, { ASSETS: assets })
+        return send(res, reply.status, await reply.text(), reply.headers.get('content-type') ?? 'application/json')
+      }
+    }
+    try { send(res, 200, await readFile(join(dir, file)), type) }
+    catch { send(res, 404, 'not here') }
+  }
+
+  return { studioAsset }
+}

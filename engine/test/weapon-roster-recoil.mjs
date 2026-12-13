@@ -120,7 +120,7 @@ console.log('1. Extensible WEAPONS registry & distinct firearm meshes')
   )
   // The wheel's picture, the shared wedge, the shooter HUD and the tool table all find a weapon by its shown name, so a
   // rename that misses one leaves the weapon half there (#1302).
-  const byName = ['radial.ts', 'play-hud.ts', 'hud-shell.ts', 'main/tools-api.ts']
+  const byName = ['radial.ts', 'play-hud/weapons.ts', 'hud-shell.ts', 'main/tools-api.ts']
   const tables = byName.map((f) => readFileSync(new URL(`../page/${f}`, import.meta.url), 'utf8'))
   for (const [id] of expected) {
     const key = new RegExp(`(^|[\\s{[(:])'?${WEAPONS[id].name.replace(/[.]/g, '\\.')}'?\\s*[:,}]`, 'm')
