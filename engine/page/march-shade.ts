@@ -2401,10 +2401,12 @@ fn motionVectorSway(rd: vec3f, visT: f32, jitUV: vec2f, swayDeltaXZ: vec2f) -> v
   if (shadeExtra.info.x < 0.5) { return vec2f(0.0); }
   let prevWorld = g.eye + rd * visT - vec3f(swayDeltaXZ.x, 0.0, swayDeltaXZ.y);
   let prevClip = select(shadeExtra.prevViewProj * vec4f(rd, 0.0), shadeExtra.prevViewProj * vec4f(prevWorld, 1.0), visT >= 0.0);
-  if (prevClip.w <= 1e-4) { return vec2f(2.0, 2.0); }
+  if (prevClip.w <= 1e-3) { return vec2f(2.0, 2.0); }
   let prevNdc = prevClip.xy / prevClip.w;
   let prevUV = vec2f(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-  return prevUV - jitUV;
+  let v = prevUV - jitUV;
+  let ok = abs(v.x) < 1.45 && abs(v.y) < 1.45;
+  return select(vec2f(2.0, 2.0), v, ok);
 }
 fn motionVector(rd: vec3f, visT: f32, jitUV: vec2f) -> vec2f {
   return motionVectorSway(rd, visT, jitUV, vec2f(0.0));

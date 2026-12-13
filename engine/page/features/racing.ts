@@ -192,6 +192,8 @@ export interface RacingFeature extends Feature<'racing', RacingInit> {
   readonly cops: number
   /** The racer's route through every gate of the race's course (`racingLine`), x, z cells, or null with no router. */
   racingLine(): Float64Array | null
+  /** Cached course line for the active race (zero per-frame routing/allocation), x, z cells, or null when idle. */
+  readonly courseLine: Float64Array | null
   /** Wrecks the player's car has had in this run, and times it was put back on the course (a wreck's or R's). */
   readonly wrecks: number
   readonly resets: number
@@ -760,6 +762,7 @@ export const racingFeature: RacingFeature = {
   get rivalsOnStreet() { let n = 0; for (let i = 0; i < rivalCount; i++) if (rivalIds[i] >= 0) n++; return n },
   get cops() { return countCops() },
   racingLine() { const router = o?.street()?.macro.router; return router && course ? racingLine(router, course) : null },
+  get courseLine() { return courseLine },
   get wrecks() { return wrecks },
   get resets() { return resets },
   get wrecked() { return wreckUntil >= 0 || resetting },

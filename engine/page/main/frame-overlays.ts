@@ -5,6 +5,9 @@ import { furnitureView, sparksView } from '../street-furniture.ts'
 import type { HuskStreet, HuskStreetInput } from '../husk-street.ts'
 import { FAR, NEAR, type Offscreen } from '../../probe/gpu.ts'
 import type { AmbientAirFrameParams } from '../ambient-air.ts'
+import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } from '../driving-vfx.ts'
+import { isReducedMotion } from '../hud-shell.ts'
+import type { RacingRibbonInput } from '../racing/racing-line.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryLighting, CatenaryWires } from '../catenary-wires.ts'
 import type { CombatTools } from '../combat-tools.ts'
@@ -305,6 +308,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     getDebris,
     getSmoke,
     getAmbientAir,
+    getDrivingVfx,
+    ensureDrivingVfx,
+    getRacingRibbon,
+    ensureRacingRibbon,
+    getRoosterParticles,
+    groundAtM,
     getCombat,
     getStaff,
     getPodiumRefl,
@@ -360,6 +369,33 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const heroGlassSkinSet = new Set<object>()
   /** Exteriors this frame drew with opaque glass over `HERO_GLASS_MAX`: their cabins are hidden behind it. */
   const heroOpaqueParents = new Set<HeroInstance>()
+  const ZERO3: readonly [number, number, number] = [0, 0, 0]
+  type MutableExhaust = { pos: readonly [number, number, number]; dir: readonly [number, number, number]; boost: boolean; strength: number; phase: number }
+  const drivingExhaustPool: MutableExhaust[] = Array.from({ length: 4 }, () => ({ pos: ZERO3, dir: ZERO3, boost: true, strength: 0, phase: 0 }))
+  const drivingExhaustScratch: DrivingVfxExhaust[] = []
+  const drivingVfxInputScratch: {
+    view: View | null; target: Offscreen | null; dt: number; worldRate: number; time: number
+    day: number; rain: number; fog: number; speedKmh: number
+    aeroAnchors: readonly (readonly [number, number, number])[] | null
+    carForward: readonly [number, number, number] | null
+    cornerLoad: number; exhausts: DrivingVfxExhaust[]
+    lowTier: boolean; reducedMotion: boolean; ndcJitter: readonly [number, number]
+  } = {
+    view: null, target: null, dt: 0, worldRate: 1, time: 0,
+    day: 1, rain: 0, fog: 0, speedKmh: 0,
+    aeroAnchors: null, carForward: null, cornerLoad: 0, exhausts: drivingExhaustScratch,
+    lowTier: false, reducedMotion: false, ndcJitter: NDC_ZERO,
+  }
+  const racingRibbonInputScratch: {
+    view: View | null; target: Offscreen | null
+    lineCells: Float64Array | null; carPosCells: readonly [number, number, number] | null
+    speedMps: number; ground: (xM: number, zM: number) => number | null
+    time: number; day: number; rain: number; ndcJitter: readonly [number, number]
+  } = {
+    view: null, target: null, lineCells: null, carPosCells: null,
+    speedMps: 0, ground: groundAtM ?? (() => null),
+    time: 0, day: 1, rain: 0, ndcJitter: NDC_ZERO,
+  }
   /** Exteriors whose cabin shows past the glass anyway: ridden, a door off, cleaved or wrecked (#1214). */
   const heroOpenCabins = new Set<HeroInstance>()
   const heroEntryPool: HeroEntry[] = []
@@ -1821,8 +1857,95 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         ambientAirParamsScratch.windBurst = windField && windField.enabled ? windField.windState[2] : 0
         drawAmbientAir = ambientAir.prepare(ambientAirParamsScratch)
       }
-      if (drawContact || drawPuffs || drawAmbientAir || drawCombat || drawFroxel) {
-        // Declarative Render Graph preserves contact -> puffs -> ambient-air -> combat -> froxel order while auto-merging adjacent passes sharing attachments (#1182, #1492, #1495, #1557, #1558).
+
+      // Post-v1 asphalt-conforming dynamic braking-zone racing ribbon (0 GPU work when no race is active, #1567).
+      const lowTier = phone || qualityTier === 'min'
+      const reducedMotionNow = isReducedMotion()
+      const dv = ph?.alive.drivingVisuals ?? null
+      let drawRacingRibbon = false
+      const racingRibbon = getRacingRibbon?.() ?? null
+      const raceLine = (racing?.state === 'racing' || racing?.state === 'countdown') && !indoors && !podiumActive && !off.has('racingRibbon')
+        ? racing.courseLine
+        : null
+      if (raceLine && raceLine.length >= 4 && dv && groundAtM) {
+        if (!racingRibbon) {
+          ensureRacingRibbon?.()
+        } else {
+          racingRibbonInputScratch.view = v
+          racingRibbonInputScratch.target = to
+          racingRibbonInputScratch.lineCells = raceLine
+          racingRibbonInputScratch.carPosCells = dv.center
+          racingRibbonInputScratch.speedMps = dv.kmh / 3.6
+          racingRibbonInputScratch.ground = groundAtM
+          racingRibbonInputScratch.time = seconds
+          racingRibbonInputScratch.day = march.day
+          racingRibbonInputScratch.rain = march.rain
+          racingRibbonInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
+          drawRacingRibbon = racingRibbon.prepare(racingRibbonInputScratch as RacingRibbonInput)
+        }
+      }
+
+      // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567).
+      let drawDrivingVfx = false
+      const drivingVfx = getDrivingVfx?.() ?? null
+      if (!indoors && !podiumActive && !march.under && !off.has('drivingVfx')) {
+        const wantVfxBoot = Boolean(dv && ((!lowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
+        if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
+        if (drivingVfx) {
+          drivingExhaustScratch.length = 0
+          if (dv && dv.boosting && dv.exhaustTips.length > 0) {
+            const nTips = Math.min(dv.exhaustTips.length, drivingExhaustPool.length)
+            for (let ti = 0; ti < nTips; ti++) {
+              const slot = drivingExhaustPool[ti]
+              slot.pos = dv.exhaustTips[ti]
+              slot.dir = dv.exhaustDir
+              slot.boost = true
+              slot.strength = Math.max(0.75, dv.boostEnergy)
+              slot.phase = seconds + ti * 0.43
+              drivingExhaustScratch.push(slot)
+            }
+          }
+          drivingVfxInputScratch.view = v
+          drivingVfxInputScratch.target = to
+          drivingVfxInputScratch.dt = dt
+          drivingVfxInputScratch.worldRate = worldRate
+          drivingVfxInputScratch.time = seconds
+          drivingVfxInputScratch.day = march.day
+          drivingVfxInputScratch.rain = march.rain
+          drivingVfxInputScratch.fog = fogLvl
+          drivingVfxInputScratch.speedKmh = dv?.kmh ?? 0
+          drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? null
+          drivingVfxInputScratch.carForward = dv?.forward ?? null
+          drivingVfxInputScratch.cornerLoad = dv?.slip ?? 0
+          drivingVfxInputScratch.lowTier = lowTier
+          drivingVfxInputScratch.reducedMotion = reducedMotionNow
+          drivingVfxInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
+          drawDrivingVfx = drivingVfx.prepare(drivingVfxInputScratch as DrivingVfxInput)
+        }
+      }
+
+      // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle, #1567).
+      const roosterParticles = getRoosterParticles?.() ?? null
+      let drawRooster = false
+      if (roosterParticles && roosterParticles.active && !indoors && !podiumActive && !march.under && !off.has('roosterTails')) {
+        roosterParticles.step(encoder, {
+          dt: worldRate > 0 ? Math.min(0.1, dt * worldRate) : 0,
+          camera: v,
+          viewport: to.size,
+          groundY: groundY ?? 0,
+          groundBounce: groundY !== undefined,
+          sun: march.sun.s,
+          day: march.day,
+          softDepthRange: 5.5,
+          smokeGrowRate: 3.4,
+          turbulence: 14,
+        })
+        drawRooster = true
+      }
+
+      if (drawContact || drawRacingRibbon || drawPuffs || drawRooster || drawDrivingVfx || drawAmbientAir || drawCombat || drawFroxel) {
+        // Declarative Render Graph preserves contact -> racing-line -> puffs -> rooster-tails -> driving-vfx -> ambient-air -> combat -> froxel
+        // while auto-merging adjacent passes sharing `(scene-color, taa-reactive)` into ONE TBDR render pass (#1182, #1492, #1495, #1557, #1558, #1567).
         overlayGraph.beginFrame()
         const colH = overlayGraph.importTexture('scene-color', null, to.color)
         const reactH = reactiveView ? overlayGraph.importTexture('taa-reactive', null, reactiveView) : null
@@ -1836,6 +1959,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             sideEffect: true,
             execute: ({ pass }) => contactShadows.record(pass),
           })
+        }
+        if (drawRacingRibbon && racingRibbon) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-racing-line',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => racingRibbon.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
         }
         if (drawPuffs && smoke) {
           const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
@@ -1851,6 +1991,40 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
             viewport: to.size,
             sideEffect: true,
             execute: ({ pass }) => smoke.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawRooster && roosterParticles) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-rooster-tails',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => roosterParticles.draw(pass, { depth: to.depth, withReactive: useReact }),
+          })
+          if (useReact) reactiveWritten = true
+        }
+        if (drawDrivingVfx && drivingVfx) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-driving-vfx',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            sideEffect: true,
+            execute: ({ pass }) => drivingVfx.record(pass, useReact),
           })
           if (useReact) reactiveWritten = true
         }

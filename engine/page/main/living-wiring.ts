@@ -1,6 +1,9 @@
 // Living vehicles/creatures setup, ground contact shades, 3D wheel vehicle feed,
 // ground height queries, and loose body count extracted from `engine/page/main.ts`.
 import type { Crumbs } from '../crumbs.ts'
+import type { DrivingVfxPass } from '../driving-vfx.ts'
+import type { FroxelFogPass } from '../froxel-fog.ts'
+import type { GpuParticles } from '../gpu-particles.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import type { PoliceFeature } from '../features/police.ts'
 import type { RacingMixFeature } from '../features/racing-mix.ts'
@@ -117,6 +120,12 @@ export interface LivingWiringDeps {
   readonly suppressEnter?: () => boolean
   /** Live intro state reader used to silence stunt popups during the opening chase. */
   readonly getIntro?: () => { readonly state?: string; readonly scene?: string | null } | null
+  /** Optional lazy V4 driving VFX & rooster-tail emitters (#1567). */
+  readonly getDrivingVfx?: () => DrivingVfxPass | null
+  readonly ensureDrivingVfx?: () => void
+  readonly getRoosterParticles?: () => GpuParticles | null
+  readonly ensureRoosterParticles?: () => void
+  readonly getFroxelFog?: () => FroxelFogPass | null
 }
 
 export interface LivingWiringController {
@@ -178,6 +187,11 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     introPlant,
     onEnterThing,
     suppressEnter,
+    getDrivingVfx,
+    ensureDrivingVfx,
+    getRoosterParticles,
+    ensureRoosterParticles,
+    getFroxelFog,
   } = deps
 
   /** Whether the person was on foot when they got on what they ride: they are set down on foot again. */
@@ -275,7 +289,22 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     rate: worldPace,
     fx: {
       smoke: (at, vel, intensity, colour) => smoke.tireSmoke(at, vel, intensity, colour),
-      exhaust: (at, dir, pop, boost) => smoke.exhaust(at, dir, pop, boost),
+      exhaust: (at, dir, pop, boost) => {
+        smoke.exhaust(at, dir, pop, boost)
+        if (pop || boost) {
+          const dvfx = getDrivingVfx?.()
+          if (!dvfx) ensureDrivingVfx?.()
+          else if (pop) dvfx.triggerBackfire(at, dir, 1.0)
+        }
+      },
+      roosterTail: (at, carVel, rightAxis, speedKmh, rainWet) => {
+        const rp = getRoosterParticles?.()
+        if (!rp) { ensureRoosterParticles?.(); return }
+        rp.emitRoosterTail(at, carVel, rightAxis, speedKmh, rainWet, Math.max(0, 1 - march.day))
+      },
+      driftWake: (at, vel, intensity) => {
+        getFroxelFog?.()?.pushDriftSmokeWake(at, vel, 22, intensity)
+      },
       track: (wheel, at, strength, colour) => roadTracks.mark(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], strength, colour),
       lift: (wheel) => roadTracks.lift(wheel),
       rubber: (wheel, at, slip) => tireRubber.lay(wheel, [at[0], groundUnder(at[0], at[1] + 6, at[2]), at[2]], slip),

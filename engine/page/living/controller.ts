@@ -103,6 +103,10 @@ export function living(o: {
   fx?: {
     smoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
     exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
+    /** Velocity-scaled rain tire rooster-tail spray off a grounded tire on wet asphalt (#1567). */
+    roosterTail?(at: readonly [number, number, number], carVel: readonly [number, number, number], rightAxis: readonly [number, number, number], speedKmh: number, rainWet: number): void
+    /** Volumetric 3D froxel drift-smoke wake lit from inside by red taillights & streetlamps (#1567). */
+    driftWake?(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number): void
     track(wheel: number, at: readonly [number, number, number], strength: number, colour?: readonly [number, number, number]): void
     lift(wheel?: number): void
     /** Rubber that lasts lap after lap (decals.ts `tireSkid`), laid by a wheel sliding sideways past `RUBBER_SLIP` on a paved road; `slip` is its lateral slip 0..1. */
@@ -185,6 +189,21 @@ export function living(o: {
   const lampState: [number, number, number, number] = [0, 0, 0, 0]
   let telemetryNow: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null = null
   let wheelDriveNow: Living['wheelDrive'] = null
+  let drivingVisualsNow: Living['drivingVisuals'] = null
+  const dvCenter: [number, number, number] = [0, 0, 0]
+  const dvRight: [number, number, number] = [1, 0, 0]
+  const dvUp: [number, number, number] = [0, 1, 0]
+  const dvFwd: [number, number, number] = [0, 0, -1]
+  const dvHalf: [number, number, number] = [10, 7, 22]
+  const dvWheels: [number, number, number, number][] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+  const dvAero: [number, number, number][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+  const dvExhaustTips: [number, number, number][] = []
+  const dvExhaustDir: [number, number, number] = [0, 0, 1]
+  const dvScratch = {
+    center: dvCenter, right: dvRight, up: dvUp, forward: dvFwd, halfExtents: dvHalf,
+    wheels: dvWheels, aeroAnchors: dvAero, exhaustTips: dvExhaustTips, exhaustDir: dvExhaustDir,
+    kmh: 0, slip: 0, drifting: false, boosting: false, boostEnergy: 0, rainWet: 0,
+  }
   // What was last said to the thing ridden and when, where the thing faced, and what is asked once (a roll, a jump, getting off).
   let saidGo = NaN, saidTurn = NaN, saidRise = NaN, saidBoost = -1, since = 0, facing = 0, once: 'roll' | 'jump' | 'leave' | undefined
   let reached: Thing | null = null, leave: (() => void) | null = null
@@ -228,6 +247,7 @@ export function living(o: {
     lightMode = 'auto'; lampState[0] = lampState[1] = lampState[2] = lampState[3] = 0
     telemetryNow = null
     wheelDriveNow = null
+    drivingVisualsNow = null
     if (hornOn) { hornOn = false; o.audio?.horn(false) }
     if (sirenAudioOn) { sirenAudioOn = false; o.audio?.siren?.(null) }
     Object.assign(policeHornSiren, createPoliceHornSirenState())
@@ -379,6 +399,31 @@ export function living(o: {
     if (!piece) return null
     const f = turned(piece.rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
     return { at: piece.pos, rot: piece.rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
+  }
+  /** Zero-GC quaternion vector rotation into `out`. */
+  const rotVecQuat = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): void => {
+    const tx = 2 * (q[1] * vz - q[2] * vy)
+    const ty = 2 * (q[2] * vx - q[0] * vz)
+    const tz = 2 * (q[0] * vy - q[1] * vx)
+    out[0] = vx + q[3] * tx + (q[1] * tz - q[2] * ty)
+    out[1] = vy + q[3] * ty + (q[2] * tx - q[0] * tz)
+    out[2] = vz + q[3] * tz + (q[0] * ty - q[1] * tx)
+  }
+  /** Zero-GC variant of `placeOf`: writes world-cell coordinates into `out` and returns whether the body exists. */
+  const placeOfInto = (thing: Thing, px: number, py: number, pz: number, out: [number, number, number] | [number, number, number, number]): boolean => {
+    const body = o.piece(thing.id)
+    if (!body) return false
+    const b = body.born, q = body.rot
+    const vx = px - (b.low[0] - thing.low[0]) - b.com[0]
+    const vy = py - (b.low[1] - thing.low[1]) - b.com[1]
+    const vz = pz - (b.low[2] - thing.low[2]) - b.com[2]
+    const tx = 2 * (q[1] * vz - q[2] * vy)
+    const ty = 2 * (q[2] * vx - q[0] * vz)
+    const tz = 2 * (q[0] * vy - q[1] * vx)
+    out[0] = body.pos[0] + vx + q[3] * tx + (q[1] * tz - q[2] * ty)
+    out[1] = body.pos[1] + vy + q[3] * ty + (q[2] * tx - q[0] * tz)
+    out[2] = body.pos[2] + vz + q[3] * tz + (q[0] * ty - q[1] * tx)
+    return true
   }
   /** Where a place in a thing's own cells (from its low corner) is in the world now (cells), or null. */
   const placeOf = (thing: Thing, p: readonly number[]): [number, number, number] | null => {
@@ -2429,6 +2474,7 @@ export function living(o: {
     tune,
     race,
     get telemetry() { return telemetryNow },
+    get drivingVisuals() { return drivingVisualsNow },
     get cockpit() { return cabin.state },
     get wheelDrive() { return wheelDriveNow },
     touch,
@@ -3617,6 +3663,12 @@ export function living(o: {
           } else if (gear > 1 && want < 0.32 && shiftCool <= 0) {
             gear--
             shiftCool = 0.24
+            // Crisp downshift exhaust backfire pop on high-speed braking / deceleration (#1567).
+            if (top >= 180 && horizSpeed > 32 && popCool <= 0) {
+              popCool = 0.42
+              o.audio?.event('pop', 0.72, pt)
+              fireExhaust(true, false)
+            }
           }
           // Recompute target RPM for the active gear so shifts ramp smoothly over ~140 ms instead of teleporting in one frame.
           const curHi = top * RATIOS[gear], curLo = gear === 1 ? 0 : top * RATIOS[gear - 1] * 0.62
@@ -3663,6 +3715,48 @@ export function living(o: {
         updateDriveHud(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         telemetryNow = { kmh, gear, rpm, slip: slipAmt, drifting, cam: cam.mode, fovAdd: cam.fovAdd + boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
         wheelDriveNow = { id: riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
+        // Populate zero-GC hero chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips (#1567).
+        {
+          const ey1 = ey0 + riding.size[1]
+          const halfH = Math.max(4, (ey1 - ey0) * 0.5)
+          const cyBody = ey0 + halfH
+          if (!placeOfInto(riding, cx, cyBody, cz, dvCenter)) {
+            dvCenter[0] = at.at[0]; dvCenter[1] = at.at[1]; dvCenter[2] = at.at[2]
+          }
+          const q = at.rot
+          rotVecQuat(q, lr[0], lr[1], lr[2], dvRight)
+          rotVecQuat(q, 0, 1, 0, dvUp)
+          rotVecQuat(q, lf[0], lf[1], lf[2], dvFwd)
+          dvHalf[0] = halfW; dvHalf[1] = halfH; dvHalf[2] = halfL
+          for (let wi = 0; wi < 4; wi++) {
+            const ft = riding.motor.feet[wi]
+            if (ft && placeOfInto(riding, ft.at[0], ft.at[1] - ft.reach * 0.45, ft.at[2], dvWheels[wi])) {
+              dvWheels[wi][3] = Math.max(3.6, ft.reach * 0.65)
+            } else {
+              dvWheels[wi][3] = 0
+            }
+          }
+          const mirrorY = ey0 + (ey1 - ey0) * 0.66
+          const mirrorFwd = halfL * 0.22
+          const mirrorLat = halfW + 1.05
+          const spoilerY = ey0 + (ey1 - ey0) * 0.74
+          const spoilerFwd = -halfL * 0.94
+          const spoilerLat = halfW * 0.88
+          placeOfInto(riding, cx + lf[0] * mirrorFwd - lr[0] * mirrorLat, mirrorY, cz + lf[2] * mirrorFwd - lr[2] * mirrorLat, dvAero[0])
+          placeOfInto(riding, cx + lf[0] * mirrorFwd + lr[0] * mirrorLat, mirrorY, cz + lf[2] * mirrorFwd + lr[2] * mirrorLat, dvAero[1])
+          placeOfInto(riding, cx + lf[0] * spoilerFwd - lr[0] * spoilerLat, spoilerY, cz + lf[2] * spoilerFwd - lr[2] * spoilerLat, dvAero[2])
+          placeOfInto(riding, cx + lf[0] * spoilerFwd + lr[0] * spoilerLat, spoilerY, cz + lf[2] * spoilerFwd + lr[2] * spoilerLat, dvAero[3])
+          dvExhaustTips.length = 0
+          for (let ti = 0; ti < rearTips.length; ti++) dvExhaustTips.push(rearTips[ti])
+          dvExhaustDir[0] = exhaustDir[0]; dvExhaustDir[1] = exhaustDir[1]; dvExhaustDir[2] = exhaustDir[2]
+          dvScratch.kmh = kmh
+          dvScratch.slip = slipAmt
+          dvScratch.drifting = drifting
+          dvScratch.boosting = boosting
+          dvScratch.boostEnergy = Math.max(boosting ? 1 : 0, boostEnergyPunch / 0.35)
+          dvScratch.rainWet = rainWet
+          drivingVisualsNow = dvScratch
+        }
         // Sync dynamic vehicle lamp emissives (brake, reverse, headlights) on the vehicle body & fine look pieces.
         const dark = o.fx ? Math.max(0, Math.min(1, 1 - o.fx.day() * 1.15)) : 0
         const headLevel = headlightLevel(dark)
@@ -3699,6 +3793,14 @@ export function living(o: {
             // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
             if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
             if (emitSmoke && puffLevel > 0.13) o.fx.smoke(p, [-velSm[0] * 0.16, 4.2 + puffLevel * 9, -velSm[2] * 0.16], puffLevel, smokeCol)
+            // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
+            if (emitSmoke && drifting && wheelSlip > 0.22 && i === 0) {
+              o.fx.driftWake?.(p, [-velSm[0] * 0.16, 4.0, -velSm[2] * 0.16], Math.min(1, wheelSlip))
+            }
+            // Velocity-scaled GPU rain tire rooster-tails behind grounded wheels on wet asphalt (#1567).
+            if (wet && rainWet > 0.06 && kmh > 28 && worldRate > 0) {
+              o.fx.roosterTail?.(p, velSm, [rightX, 0, rightZ], kmh, rainWet)
+            }
           }
           if (detached !== 0 && grounded && horizSpeed > 8 && worldRate > 0 && !reducedMotion.matches) {
             rimSparkAcc += worldDt * (10 + Math.min(28, horizSpeed * 0.22))
@@ -3716,9 +3818,10 @@ export function living(o: {
             rimSparkAcc = 0
           }
         }
-      } else if (telemetryNow || wheelDriveNow) {
+      } else if (telemetryNow || wheelDriveNow || drivingVisualsNow) {
         telemetryNow = null
         wheelDriveNow = null
+        drivingVisualsNow = null
         o.audio?.drive(null)
         o.input.rumble?.(null)
       }

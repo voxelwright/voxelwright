@@ -18,14 +18,15 @@ import type { DrivingFrame, EngineFrame } from '../feature-registry.ts'
 import type { CarPlayFeature } from '../features/carplay.ts'
 import type { PacingFeature } from '../features/pacing.ts'
 import type { FroxelFogApplyParams, FroxelFogPass } from '../froxel-fog.ts'
-import { isDofActive, isLookCompositeActive } from '../looks.ts'
-import type { GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import { isDofActive, isLookCompositeActive, type GlowLookInput, type HeroChassisMask } from '../looks.ts'
+import type { DrivingOpticsInput, GlowPass, GlowSource, PortalMask } from '../glow.ts'
+import type { SpeedOpticsLevel } from '../hud-shell.ts'
 import type { HwUiMount } from '../hw-ui/mount.ts'
 import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
-import { weaponHasScope } from '../hud-shell.ts'
+import { isReducedMotion, weaponHasScope } from '../hud-shell.ts'
 import type { Input } from '../input.ts'
 import type { InteriorSystem } from '../interiors.ts'
 import { loading } from '../loading.ts'
@@ -593,6 +594,44 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
   // Reusable per-frame scratch containers to keep `frame()` allocation-free.
   const eyeTrack = trackEye()
   const drivingNow: DrivingFrame = { kmh: 0, slip: 0, drifting: false }
+  const heroMaskScratch: {
+    center: readonly [number, number, number]
+    right: readonly [number, number, number]
+    up: readonly [number, number, number]
+    forward: readonly [number, number, number]
+    halfExtents: readonly [number, number, number]
+    wheels: readonly (readonly [number, number, number, number])[]
+  } = {
+    center: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], halfExtents: [10, 7, 22], wheels: [],
+  }
+  const glowLookScratch: {
+    theme?: GlowLookInput['theme']
+    buffers?: GlowLookInput['buffers']
+    view?: View | null
+    aspect?: number
+    worldAnchor?: GlowLookInput['worldAnchor']
+    motionBlur?: number
+    motionBlurMaxPx?: number
+    heroMask?: HeroChassisMask | null
+    reducedMotion?: boolean
+    cameraCut?: boolean
+    dof?: GlowLookInput['dof']
+    inkScale?: number
+    exposureEv?: number
+    albedoPreserveBloom?: boolean
+    letterbox?: number
+    time?: number
+    cityLamps?: boolean
+  } = {}
+  const drivingOpticsScratch: {
+    night: number; rain: number; speedKmh: number; boost: number
+    chromaticLevel: SpeedOpticsLevel; reducedMotion: boolean
+    surfaceAux: GPUTextureView | null; lowTier: boolean
+  } = {
+    night: 0, rain: 0, speedKmh: 0, boost: 0,
+    chromaticLevel: 'high', reducedMotion: false,
+    surfaceAux: null, lowTier: false,
+  }
   const eyeWasScratch: [number, number, number] = [0, 0, 0]
   let eyeWasValid = false
   const taaPrevEyeScratch: [number, number, number] = [0, 0, 0]
@@ -1230,7 +1269,46 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
 
       const upscaleMode = getUpscaleMode()
       const pillars = getPillars()
-      const glowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
+      const activeTierNow = getActiveTier()
+      const lowTierNow = pacing.tier === 'phone' || activeTierNow === 'min'
+      const rawGlowLook = pillars?.glowLookForFrame((now - started) / 1000) ?? null
+      // Attach tracked hero vehicle chassis OBB so velocity blur keeps the player car razor-crisp while wheels & world streak (#1567).
+      // Mobile / Low skips velocity blur cleanly.
+      const dvNow = ph?.alive.drivingVisuals ?? null
+      let glowLook = rawGlowLook
+      if (rawGlowLook && ((lowTierNow && (rawGlowLook.motionBlur ?? 0) > 0) || (dvNow && !ph?.alive.inside && (rawGlowLook.motionBlur ?? 0) > 0.001))) {
+        glowLookScratch.theme = rawGlowLook.theme
+        glowLookScratch.buffers = rawGlowLook.buffers
+        glowLookScratch.worldAnchor = rawGlowLook.worldAnchor
+        glowLookScratch.motionBlurMaxPx = rawGlowLook.motionBlurMaxPx
+        glowLookScratch.reducedMotion = rawGlowLook.reducedMotion
+        glowLookScratch.cameraCut = rawGlowLook.cameraCut
+        glowLookScratch.dof = rawGlowLook.dof
+        glowLookScratch.inkScale = rawGlowLook.inkScale
+        glowLookScratch.exposureEv = rawGlowLook.exposureEv
+        glowLookScratch.albedoPreserveBloom = rawGlowLook.albedoPreserveBloom
+        glowLookScratch.letterbox = rawGlowLook.letterbox
+        glowLookScratch.time = rawGlowLook.time
+        glowLookScratch.cityLamps = rawGlowLook.cityLamps
+        if (lowTierNow) {
+          glowLookScratch.motionBlur = 0
+          glowLookScratch.view = rawGlowLook.view
+          glowLookScratch.aspect = rawGlowLook.aspect
+          glowLookScratch.heroMask = null
+        } else {
+          heroMaskScratch.center = dvNow!.center
+          heroMaskScratch.right = dvNow!.right
+          heroMaskScratch.up = dvNow!.up
+          heroMaskScratch.forward = dvNow!.forward
+          heroMaskScratch.halfExtents = dvNow!.halfExtents
+          heroMaskScratch.wheels = dvNow!.wheels
+          glowLookScratch.motionBlur = rawGlowLook.motionBlur
+          glowLookScratch.view = v
+          glowLookScratch.aspect = sceneOut.aspect
+          glowLookScratch.heroMask = heroMaskScratch as HeroChassisMask
+        }
+        glowLook = glowLookScratch
+      }
       const overlayAuxNeeded = Boolean(isLookCompositeActive(glowLook) || isDofActive(glowLook))
       let heroFrame: HeroFrame | undefined
       let reflectedHeroFrame: HeroFrame | undefined
@@ -1405,6 +1483,22 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         const combatOpticsNow = ph?.combatOptics && !off.has('combatOptics')
           ? ph.combatOptics(to, v, rainTime, glowNight)
           : null
+        let drivingOpticsNow: DrivingOpticsInput | null = null
+        if (dvNow && !indoors && !podiumActive && !march.under && pose.y <= spaceY && !off.has('drivingOptics')) {
+          const ds = typeof document !== 'undefined' ? document.documentElement.dataset : null
+          const chromaRaw = ds?.vxChromatic
+          const chromaticLevel: SpeedOpticsLevel = chromaRaw === 'off' || chromaRaw === 'low' || chromaRaw === 'high' ? chromaRaw : 'high'
+          const reducedMotion = isReducedMotion()
+          drivingOpticsScratch.night = glowNight
+          drivingOpticsScratch.rain = march.rain
+          drivingOpticsScratch.speedKmh = dvNow.kmh
+          drivingOpticsScratch.boost = Math.max(dvNow.boostEnergy, getDriveEnergy() * 0.65)
+          drivingOpticsScratch.chromaticLevel = chromaticLevel
+          drivingOpticsScratch.reducedMotion = reducedMotion
+          drivingOpticsScratch.surfaceAux = march.surfaceAuxView
+          drivingOpticsScratch.lowTier = lowTierNow
+          drivingOpticsNow = drivingOpticsScratch
+        }
         const underCover = march.rain > 0 && rainSheltered()
         blit(
           encoder,
@@ -1430,6 +1524,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
           ph?.me.scoped ? to.size : weaponHasScope(ph?.me.weapon?.anim?.tool) ? 'warm' : undefined,
           combatOpticsNow,
           underCover ? to.size : undefined,
+          drivingOpticsNow,
         )
       }
       if (timed && clock) {

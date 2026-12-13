@@ -158,11 +158,15 @@ export const KIND_SMOKE = 1
 export const KIND_RING = 2
 export const KIND_CHEVRON = 3
 export const KIND_BURST = 4
+/** Volumetric translucent checkpoint light-gate energy curtain spanning the street width (#1567). */
+export const KIND_GATE_CURTAIN = 5
+/** Twin glowing side portal pylons framing a volumetric checkpoint light gate (#1567). */
+export const KIND_GATE_PYLON = 6
 
 /** Floats a vertex: x, y, z (cells from the eye), u, v, r, g, b, a, kind. */
 export const VERTEX_FLOATS = 10
-/** Quads drawn at most: four a gate (light, smoke, ring, chevron) for eight gates, and two a burst for six. */
-export const MAX_QUADS = 64
+/** Quads drawn at most: seven a gate (light, smoke, ring, chevron, volumetric curtain, twin pylons) for eight gates, and two a burst for six. */
+export const MAX_QUADS = 96
 
 /** Street height (metres) under [x, z] metres, or null where the world is not there yet. */
 export type GroundAt = (xM: number, zM: number) => number | null
@@ -222,6 +226,41 @@ export function buildBeaconMesh(out: Float32Array, looks: readonly BeaconLook[],
     column(g, base, look.heightM, covered ? Math.min(width, BEACON.glowWidthM * 0.6) : width, look.colour, look.strength * (covered ? 1 : near), KIND_COLUMN)
     if (!covered) column(g, base, look.heightM * BEACON.smokeHeightShare, Math.max(BEACON.smokeWidthM, width * 1.6), look.colour, look.strength * near * 0.8, KIND_SMOKE)
     quad(g.at[0], base + 0.3, g.at[1], g.radiusM, 0, 0, 0, 0, g.radiusM, look.colour, look.strength * (look.role === 'next' ? 0.9 : 0.5), KIND_RING)
+    // Volumetric translucent checkpoint light gate (#1567): oriented across the street width with twin glowing side
+    // pylons and a soft volumetric energy curtain + scrolling directional chevrons, fading smoothly as the car passes through.
+    const gateHeightM = covered ? Math.min(4.2, look.heightM) : 9.5
+    let gateSideX = 1, gateSideZ = 0
+    if (look.chevron) {
+      gateSideX = -look.chevron[1]
+      gateSideZ = look.chevron[0]
+    } else {
+      const dx = exM - g.at[0], dz = ezM - g.at[1], dl = Math.hypot(dx, dz)
+      if (dl > 1e-3) { gateSideX = -dz / dl; gateSideZ = dx / dl }
+    }
+    const gateHalfW = Math.max(4.5, Math.min(14, g.radiusM * 0.88))
+    const gateAlpha = look.strength * (look.role === 'next' ? 0.85 : 0.38) * smoothstep(3.5, 16, d)
+    if (gateAlpha > 0.01) {
+      quad(
+        g.at[0], base + gateHeightM * 0.5, g.at[1],
+        gateSideX * gateHalfW, 0, gateSideZ * gateHalfW,
+        0, gateHeightM * 0.5, 0,
+        look.colour, gateAlpha, KIND_GATE_CURTAIN,
+      )
+      const pylonHalfW = 1.15
+      for (let sideSign = -1; sideSign <= 1; sideSign += 2) {
+        const px = g.at[0] + gateSideX * gateHalfW * sideSign
+        const pz = g.at[1] + gateSideZ * gateHalfW * sideSign
+        const pdx = exM - px, pdz = ezM - pz, pd = Math.hypot(pdx, pdz)
+        const psx = pd > 1e-3 ? -pdz / pd : gateSideX
+        const psz = pd > 1e-3 ? pdx / pd : gateSideZ
+        quad(
+          px, base + gateHeightM * 0.55, pz,
+          psx * pylonHalfW, 0, psz * pylonHalfW,
+          0, gateHeightM * 0.55, 0,
+          look.colour, look.strength * (look.role === 'next' ? 0.95 : 0.48), KIND_GATE_PYLON,
+        )
+      }
+    }
     if (look.chevron) {
       // Turned about the way it points to face the eye, so it reads as an arrow from anywhere but dead behind it.
       const [fx, fz] = look.chevron
@@ -286,12 +325,15 @@ fn evalFs(in: Out) -> vec4f {
   var rgb = pow(max(in.col.rgb, vec3f(0.0)), vec3f(2.2));
   if (k == 0u) {
     // Light: a white-hot core in a coloured glow, nearly as bright at the top as at the street (the top is what shows
-    // over a hill), fading out over the last fifth, pulsing upward.
+    // over a hill), fading out over the last fifth, pulsing upward. Softens gently in the lower archway opening so
+    // the volumetric checkpoint portal reads clearly without an overbright center cross (#1567).
     let core = exp(-x * x * 50.0);
     let glow = exp(-x * x * 5.0) * 0.4;
     let fall = (1.0 - 0.3 * h) * (1.0 - smoothstep(0.8, 1.0, h)) * smoothstep(0.0, 0.03, h);
+    // Keep the lower portal archway clear and soften the upper beam so the volumetric gate arch reads cleanly (#1567).
+    let portalClear = smoothstep(0.22, 0.34, h) * 0.42;
     let pulse = 0.82 + 0.18 * sin(u.time * 4.0 - h * 14.0);
-    a = (core * 1.6 + glow) * fall * pulse;
+    a = (core * 1.35 + glow) * fall * portalClear * pulse;
     rgb = mix(rgb, vec3f(1.0), core * 0.55);
   } else if (k == 1u) {
     // Smoke: two rising bands of wisps, lit by the colour.
@@ -309,10 +351,30 @@ fn evalFs(in: Out) -> vec4f {
     let d2 = abs(in.uv.y + ax * 0.9 + 0.15);
     let band = max(smoothstep(0.2, 0.1, d1), smoothstep(0.2, 0.1, d2) * 0.6);
     a = band * (1.0 - smoothstep(0.75, 0.95, ax)) * 1.4;
-  } else {
+  } else if (k == 4u) {
     // A ring of light spreading from a taken gate.
     let r = length(in.uv);
     a = exp(-pow((r - 0.86) * 9.0, 2.0)) * (1.0 - step(1.0, r));
+  } else if (k == 5u) {
+    // Volumetric translucent checkpoint light-gate energy curtain (#1567):
+    // Fresnel-bright side rails + arched header light bar + upward-scrolling volumetric scan bands & chevron veil.
+    let ax = abs(x);
+    let edgeGlow = exp(-pow((ax - 0.94) / 0.08, 2.0)) * 1.15;
+    let topArch = exp(-pow((h - 0.92) / 0.065, 2.0)) * (1.0 - smoothstep(0.88, 1.0, ax)) * 1.35;
+    let scanWave = 0.5 + 0.5 * sin(h * 18.0 - u.time * 5.2 + ax * 4.5);
+    let chevField = 0.5 + 0.5 * sin((h * 4.5 + ax * 2.2 - u.time * 1.8) * 6.2831853);
+    let veil = (0.12 + 0.14 * scanWave + 0.12 * pow(chevField, 3.0)) * (1.0 - smoothstep(0.86, 1.0, ax));
+    let groundSoft = smoothstep(0.0, 0.09, h) * (1.0 - smoothstep(0.95, 1.0, h));
+    a = (edgeGlow + topArch + veil) * groundSoft;
+    rgb = mix(rgb, vec3f(1.0), clamp(topArch * 0.45 + edgeGlow * 0.35, 0.0, 0.65));
+  } else {
+    // Twin glowing portal pylons framing the volumetric checkpoint light gate (#1567).
+    let core = exp(-x * x * 18.0);
+    let halo = exp(-x * x * 3.8) * 0.45;
+    let bands = 0.78 + 0.22 * sin(h * 26.0 - u.time * 7.5);
+    let fall = smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(0.82, 1.0, h));
+    a = (core * 1.55 + halo) * bands * fall;
+    rgb = mix(rgb, vec3f(1.0), core * 0.52);
   }
   a = a * in.col.a;
   if (a < 0.002) { discard; }

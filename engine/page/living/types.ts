@@ -461,6 +461,25 @@ export function driftRise(rise: number, turn: number, go: number, kmh: number, b
 /** Lateral slip at which a tyre lays rubber that lasts (decals.ts `tireSkid`): the slide's own slip, not burnout or lock-up. */
 export const RUBBER_SLIP = 0.18
 
+/** Zero-GC per-frame visual snapshot of the driven hero car for speed optics, aero vortices, and Mach-diamond exhausts (#1567). */
+export interface DrivingVisuals {
+  readonly center: readonly [number, number, number]
+  readonly right: readonly [number, number, number]
+  readonly up: readonly [number, number, number]
+  readonly forward: readonly [number, number, number]
+  readonly halfExtents: readonly [number, number, number]
+  readonly wheels: readonly (readonly [number, number, number, number])[]
+  readonly aeroAnchors: readonly (readonly [number, number, number])[]
+  readonly exhaustTips: readonly (readonly [number, number, number])[]
+  readonly exhaustDir: readonly [number, number, number]
+  readonly kmh: number
+  readonly slip: number
+  readonly drifting: boolean
+  readonly boosting: boolean
+  readonly boostEnergy: number
+  readonly rainWet: number
+}
+
 export interface Living {
   /** Brings a thing to life. Resolves when the solver has made it; its id is 0 if it could not. */
   spawn(making: Making): Promise<Thing>
@@ -544,6 +563,8 @@ export interface Living {
   readonly race: { hold: boolean; boost: boolean | null; keep: boolean }
   /** Live driving telemetry while driving a wheeled vehicle, or null. */
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
+  /** Live hero-vehicle chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips while driving (#1567). */
+  readonly drivingVisuals?: DrivingVisuals | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */
   readonly cockpit: CockpitState
   /** How a vehicle's look is dented (#37, #1147, crash-field.ts): the damage state of its first part, or null if never struck hard. */

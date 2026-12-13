@@ -1,5 +1,8 @@
 import type { Offscreen } from '../../probe/gpu.ts'
 import type { AmbientAir } from '../ambient-air.ts'
+import type { DrivingVfxPass } from '../driving-vfx.ts'
+import type { GpuParticles } from '../gpu-particles.ts'
+import type { RacingRibbonPass } from '../racing/racing-line.ts'
 import type { QualityTier } from '../perf-mode.ts'
 import type { CarPlay } from '../carplay.ts'
 import type { CatenaryWires } from '../catenary-wires.ts'
@@ -160,6 +163,12 @@ export interface OverlayRendererDeps {
   readonly getDebris: () => Crumbs | null
   readonly getSmoke: () => Puffs | null
   readonly getAmbientAir?: () => AmbientAir | null
+  readonly getDrivingVfx?: () => DrivingVfxPass | null
+  readonly ensureDrivingVfx?: () => void
+  readonly getRacingRibbon?: () => RacingRibbonPass | null
+  readonly ensureRacingRibbon?: () => void
+  readonly getRoosterParticles?: () => GpuParticles | null
+  readonly groundAtM?: (xM: number, zM: number) => number | null
   readonly getCombat: () => CombatTools | null
   readonly getStaff: () => Wand | null
   readonly getPodiumRefl: () => PodiumReflection | null

@@ -277,6 +277,28 @@ export interface DofSettings {
   readonly bokehBoost?: number
 }
 
+/**
+ * World-space OBB + spinning-wheel exclusions for the tracked player vehicle chassis (#1567).
+ * Used by `MOTION_BLUR_WGSL` so the tracked player car stays razor-crisp while spinning wheels,
+ * guardrails, road surface, and buildings streak along their screen-space velocity vectors.
+ */
+export interface HeroChassisMask {
+  /** Chassis center in world cells (10 cm). Subtracted from `view.eye` in f64 on CPU. */
+  readonly center: readonly [number, number, number]
+  /** Unit right axis of the vehicle in world space. */
+  readonly right: readonly [number, number, number]
+  /** Unit up axis of the vehicle in world space. */
+  readonly up: readonly [number, number, number]
+  /** Unit forward axis of the vehicle in world space. */
+  readonly forward: readonly [number, number, number]
+  /** Chassis half-extents `[halfW, halfH, halfL]` in cells (10 cm). */
+  readonly halfExtents: readonly [number, number, number]
+  /** Optional silhouette protection margin in cells (default `1.2`). */
+  readonly margin?: number
+  /** Optional up to 4 wheel spheres `[wx, wy, wz, radiusCells]` excluded from the chassis mask so spinning wheels still streak. */
+  readonly wheels?: readonly (readonly [number, number, number, number])[]
+}
+
 /** Optional per-frame Look Themes, McGuire motion blur, and halo-free DoF parameters accepted by `glow.ts`. */
 export interface GlowLookInput {
   /** Active stylised theme (default `'natural'`). */
@@ -293,6 +315,8 @@ export interface GlowLookInput {
   readonly motionBlur?: number
   /** Max motion blur radius in pixels (default `24`, clamped `[4, 48]`). */
   readonly motionBlurMaxPx?: number
+  /** Optional tracked hero vehicle chassis OBB so velocity blur masks out the player car while wheels & world streak (#1567). */
+  readonly heroMask?: HeroChassisMask | null
   /** Honours `prefers-reduced-motion`: forces motion blur and anime speed-lines to `0`. */
   readonly reducedMotion?: boolean
   /** Camera cut guard: forces motion blur to `0` on cut frames so camera cuts never smear. */
@@ -344,10 +368,63 @@ export function isLookCompositeActive(look: GlowLookInput | null | undefined): b
 export const MOTION_TILE_K = 16
 export const LOOK_UNIFORM_FLOATS = 56 // 14 vec4f = 224 bytes
 export const LOOK_UNIFORM_BYTES = LOOK_UNIFORM_FLOATS * 4
-export const MOTION_UNIFORM_FLOATS = 16 // 4 vec4f = 64 bytes
+export const MOTION_UNIFORM_FLOATS = 60 // 15 vec4f = 240 bytes (includes tracked hero chassis mask + 4 wheel exclusions, #1567)
 export const MOTION_UNIFORM_BYTES = MOTION_UNIFORM_FLOATS * 4
 export const DOF_UNIFORM_FLOATS = 20 // 5 vec4f = 80 bytes
 export const DOF_UNIFORM_BYTES = DOF_UNIFORM_FLOATS * 4
+
+/** Packs `MotionU` (15 `vec4f`, zero allocations) with camera-relative f64->f32 tracked hero chassis OBB & wheel exclusions (#1567). */
+export function packMotionUniforms(
+  out: Float32Array,
+  srcW: number,
+  srcH: number,
+  auxW: number,
+  auxH: number,
+  activeTileW: number,
+  activeTileH: number,
+  strength: number,
+  maxPx: number,
+  srcUvMaxX: number,
+  srcUvMaxY: number,
+  time: number,
+  view: View | null | undefined,
+  aspect: number,
+  heroMask: HeroChassisMask | null | undefined,
+): void {
+  out[0] = srcW; out[1] = srcH; out[2] = auxW; out[3] = auxH
+  out[4] = activeTileW; out[5] = activeTileH; out[6] = strength; out[7] = maxPx
+  out[8] = srcUvMaxX; out[9] = srcUvMaxY; out[10] = 1 / Math.max(1, srcW); out[11] = 1 / Math.max(1, srcH)
+  out[12] = 6.0; out[13] = time; out[14] = 0; out[15] = 0
+  if (view && heroMask) {
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : srcW / Math.max(1, srcH)
+    const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
+    out[16] = view.right[0]; out[17] = view.right[1]; out[18] = view.right[2]; out[19] = view.tanHalf * safeAspect
+    out[20] = view.up[0]; out[21] = view.up[1]; out[22] = view.up[2]; out[23] = view.tanHalf
+    out[24] = view.forward[0]; out[25] = view.forward[1]; out[26] = view.forward[2]; out[27] = 1.0
+    out[28] = heroMask.center[0] - ex
+    out[29] = heroMask.center[1] - ey
+    out[30] = heroMask.center[2] - ez
+    out[31] = heroMask.margin ?? 1.2
+    out[32] = heroMask.right[0]; out[33] = heroMask.right[1]; out[34] = heroMask.right[2]; out[35] = Math.max(0.5, heroMask.halfExtents[0])
+    out[36] = heroMask.up[0]; out[37] = heroMask.up[1]; out[38] = heroMask.up[2]; out[39] = Math.max(0.5, heroMask.halfExtents[1])
+    out[40] = heroMask.forward[0]; out[41] = heroMask.forward[1]; out[42] = heroMask.forward[2]; out[43] = Math.max(0.5, heroMask.halfExtents[2])
+    const wheels = heroMask.wheels
+    for (let i = 0; i < 4; i++) {
+      const base = 44 + i * 4
+      const w = wheels && i < wheels.length ? wheels[i] : null
+      if (w && w[3] > 0) {
+        out[base] = w[0] - ex
+        out[base + 1] = w[1] - ey
+        out[base + 2] = w[2] - ez
+        out[base + 3] = w[3] * w[3]
+      } else {
+        out[base] = 0; out[base + 1] = 0; out[base + 2] = 0; out[base + 3] = 0
+      }
+    }
+  } else {
+    for (let i = 16; i < MOTION_UNIFORM_FLOATS; i++) out[i] = 0
+  }
+}
 
 /** Packs the `LookU` uniform buffer (14 `vec4f`, zero allocations). */
 export function packLookUniforms(
@@ -1253,6 +1330,26 @@ struct MotionU {
   uvInfo: vec4f,
   // x: softZExtent (cells), y: time/frameSeed, z: pad, w: pad
   extra: vec4f,
+  // Tracked hero vehicle chassis OBB & spinning-wheel exclusion spheres (#1567)
+  // xyz: camRight, w: tanHalf * aspect
+  camRight: vec4f,
+  // xyz: camUp, w: tanHalf
+  camUp: vec4f,
+  // xyz: camFwd, w: heroMaskActive (0 or 1)
+  camFwd: vec4f,
+  // xyz: heroCenter - camEye (cells), w: margin (cells)
+  heroCenterCam: vec4f,
+  // xyz: heroRight, w: halfW
+  heroRight: vec4f,
+  // xyz: heroUp, w: halfH
+  heroUp: vec4f,
+  // xyz: heroFwd, w: halfL
+  heroFwd: vec4f,
+  // xyz: wheelCenter - camEye (cells), w: wheelRadiusSq (0 = unused)
+  wheel0: vec4f,
+  wheel1: vec4f,
+  wheel2: vec4f,
+  wheel3: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> mu: MotionU;
@@ -1265,6 +1362,59 @@ struct MotionU {
 
 var<workgroup> sharedTileVel: array<vec2f, 256>;
 
+fn loadLinearZ(srcPx: vec2i) -> f32 {
+  let srcSize = max(mu.sizes.xy, vec2f(1.0));
+  let auxSize = max(mu.sizes.zw, vec2f(1.0));
+  let auxMax = vec2i(auxSize) - vec2i(1, 1);
+  let uv = (vec2f(srcPx) + 0.5) / srcSize;
+  let apx = clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
+  return lookLinearDepth(textureLoad(depthTex, apx, 0));
+}
+
+// Single-exit wheel-sphere check matching the 4 spinning wheels excluded from the hero chassis OBB (#1567).
+fn isHeroWheel(pCam: vec3f) -> bool {
+  let d0 = pCam - mu.wheel0.xyz;
+  let d1 = pCam - mu.wheel1.xyz;
+  let d2 = pCam - mu.wheel2.xyz;
+  let d3 = pCam - mu.wheel3.xyz;
+  return (mu.wheel0.w > 0.0 && dot(d0, d0) <= mu.wheel0.w)
+    || (mu.wheel1.w > 0.0 && dot(d1, d1) <= mu.wheel1.w)
+    || (mu.wheel2.w > 0.0 && dot(d2, d2) <= mu.wheel2.w)
+    || (mu.wheel3.w > 0.0 && dot(d3, d3) <= mu.wheel3.w);
+}
+
+fn reconstructCamPos(srcPx: vec2i, linearZ: f32) -> vec3f {
+  let srcSize = max(mu.sizes.xy, vec2f(1.0));
+  let uv = (vec2f(srcPx) + 0.5) / srcSize;
+  let ndc = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  let ray = mu.camFwd.xyz + mu.camRight.xyz * (ndc.x * mu.camRight.w) + mu.camUp.xyz * (ndc.y * mu.camUp.w);
+  return ray * linearZ;
+}
+
+// Single-exit OBB + 4-wheel exclusion check keeping the tracked hero car chassis crisp while wheels & world streak (#1567).
+fn isHeroChassis(srcPx: vec2i, linearZ: f32) -> bool {
+  var masked = false;
+  if (mu.camFwd.w > 0.5 && linearZ > 0.5 && linearZ < 600.0) {
+    let pCam = reconstructCamPos(srcPx, linearZ);
+    let d = pCam - mu.heroCenterCam.xyz;
+    let margin = mu.heroCenterCam.w;
+    if (abs(dot(d, mu.heroRight.xyz)) <= mu.heroRight.w + margin
+      && abs(dot(d, mu.heroUp.xyz)) <= mu.heroUp.w + margin
+      && abs(dot(d, mu.heroFwd.xyz)) <= mu.heroFwd.w + margin) {
+      masked = !isHeroWheel(pCam);
+    }
+  }
+  return masked;
+}
+
+fn isHeroWheelPx(srcPx: vec2i, linearZ: f32) -> bool {
+  var hit = false;
+  if (mu.camFwd.w > 0.5 && linearZ > 0.5 && linearZ < 600.0) {
+    hit = isHeroWheel(reconstructCamPos(srcPx, linearZ));
+  }
+  return hit;
+}
+
 fn loadVelPx(srcPx: vec2i) -> vec2f {
   let srcSize = max(mu.sizes.xy, vec2f(1.0));
   let auxSize = max(mu.sizes.zw, vec2f(1.0));
@@ -1273,25 +1423,16 @@ fn loadVelPx(srcPx: vec2i) -> vec2f {
   let apx = clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
   let raw = textureLoad(velTex, apx, 0).xy;
   var vPx = vec2f(0.0);
-  // Reject sentinel (2, 2) and non-finite velocity values so overlays/cuts never smear.
+  // Reject sentinel (2, 2) and non-finite (NaN/Inf) velocity values so overlays/cuts never smear or poison tiles.
   if (abs(raw.x) < 1.45 && abs(raw.y) < 1.45) {
     let scaled = raw * srcSize * mu.tileInfo.z;
     let len = length(scaled);
     let maxR = max(mu.tileInfo.w, 1.0);
-    if (len > 1e-4) {
+    if (len > 1e-4 && len < 1e6) {
       vPx = scaled * (min(len, maxR) / len);
     }
   }
   return vPx;
-}
-
-fn loadLinearZ(srcPx: vec2i) -> f32 {
-  let srcSize = max(mu.sizes.xy, vec2f(1.0));
-  let auxSize = max(mu.sizes.zw, vec2f(1.0));
-  let auxMax = vec2i(auxSize) - vec2i(1, 1);
-  let uv = (vec2f(srcPx) + 0.5) / srcSize;
-  let apx = clamp(vec2i(floor(uv * auxSize)), vec2i(0), auxMax);
-  return lookLinearDepth(textureLoad(depthTex, apx, 0));
 }
 
 // Stage 1 (McGuire TileMax): exact 16x16 workgroup reduction finding the dominant velocity per tile.
@@ -1305,7 +1446,15 @@ fn cs_tile_max(
   let px = vec2i(gid.xy);
   var v = vec2f(0.0);
   if (px.x <= srcMax.x && px.y <= srcMax.y) {
-    v = loadVelPx(px);
+    let z = loadLinearZ(px);
+    if (!isHeroChassis(px, z)) {
+      v = loadVelPx(px);
+      // Cap spinning wheel tile velocity so dark tire rubber blurs inside the wheel arch without smearing halos onto surrounding road/sky.
+      if (isHeroWheelPx(px, z)) {
+        let vl = length(v);
+        if (vl > 8.0) { v = v * (8.0 / vl); }
+      }
+    }
   }
   sharedTileVel[lid] = v;
   workgroupBarrier();
@@ -1385,6 +1534,13 @@ fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
   let srcMax = srcSizeI - vec2i(1, 1);
   let cX = lookCleanRgb(textureLoad(srcColorTex, px, 0).rgb);
 
+  let zX = loadLinearZ(px);
+  // Tracked hero car chassis stays 100% crisp: zero self-blur and zero background-tile bleed (#1567).
+  if (isHeroChassis(px, zX)) {
+    textureStore(outStorage, px, vec4f(cX, 1.0));
+    return;
+  }
+
   let tileDims = vec2i(mu.tileInfo.xy);
   let tpx = clamp(px / vec2i(${MOTION_TILE_K}, ${MOTION_TILE_K}), vec2i(0), tileDims - vec2i(1, 1));
   let vn = textureLoad(neighborMaxTex, tpx, 0).xy;
@@ -1396,9 +1552,13 @@ fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
     return;
   }
 
-  let vX = loadVelPx(px);
+  let xIsWheel = isHeroWheelPx(px, zX);
+  var vX = loadVelPx(px);
+  if (xIsWheel) {
+    let xl = length(vX);
+    if (xl > 8.0) { vX = vX * (8.0 / xl); }
+  }
   let speedX = length(vX);
-  let zX = loadLinearZ(px);
   let softExtent = max(mu.extra.x, zX * 0.06);
 
   // Center sample weight (McGuire 2012): large weight when static so static pixels stay sharp unless covered by foreground mover.
@@ -1413,15 +1573,24 @@ fn cs_motion_blur(@builtin(global_invocation_id) gid: vec3u) {
   for (var i = -HALF_TAPS; i <= HALF_TAPS; i++) {
     if (i == 0) { continue; }
     let t = (f32(i) + jitter) * invHalf;
-    // Sample along dominant tile velocity vn (or center velocity vX on alternating taps for smooth curved motion).
-    let dirVec = select(vn, vX, (abs(i) & 1) == 1 && speedX > 0.75);
+    // Sample along dominant tile velocity vn (or center velocity vX on alternating taps; wheels strictly self-blur along vX).
+    let dirVec = select(vn, vX, xIsWheel || ((abs(i) & 1) == 1 && speedX > 0.75));
     let yF = vec2f(px) + dirVec * (t * 0.5);
     let yPx = clamp(vec2i(round(yF)), vec2i(0), srcMax);
     let dist = length(vec2f(yPx - px));
 
-    let vY = loadVelPx(yPx);
-    let speedY = length(vY);
     let zY = loadLinearZ(yPx);
+    // Never bleed tracked hero car chassis paint onto fast-moving background asphalt/guardrails behind it.
+    if (isHeroChassis(yPx, zY)) { continue; }
+    let yIsWheel = isHeroWheelPx(yPx, zY);
+    // Keep spinning wheel blur strictly inside the wheel silhouette so dark tire rubber never creates halos outside the car outline.
+    if (xIsWheel != yIsWheel) { continue; }
+    var vY = loadVelPx(yPx);
+    if (yIsWheel) {
+      let yl = length(vY);
+      if (yl > 8.0) { vY = vY * (8.0 / yl); }
+    }
+    let speedY = length(vY);
 
     // f = 1 when Y is in front of X; b = 1 when X is in front of Y.
     let f = softDepthCompare(zY, zX, softExtent);

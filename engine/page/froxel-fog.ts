@@ -198,7 +198,7 @@ struct FroxelWake {
   dirLen: vec4f,
   // x: carveStrength (0..1); y: swirlStrength (0..2); z: agePhase (rad); w: invRadius (1 / cells)
   params: vec4f,
-  // x: kind (0=vehicle, 1=explosion, 2=eddy); y: rimScatterBoost; z: rimWidth (0.2..0.8); w: weight (0..1)
+  // x: kind (0=vehicle, 1=explosion, 2=eddy, 3=drift-smoke additive volume); y: rimScatterBoost; z: rimWidth (0.2..0.8); w: weight (0..1)
   extra: vec4f,
 }
 
@@ -386,10 +386,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   let relPos = rayOffset * dSample;
   let worldPos = u.eyeTan.xyz + relPos;
 
-  // 0. Dynamic vehicle & explosion wake tunnels (hollowed core + helical swirling rim).
+  // 0. Dynamic vehicle, explosion & volumetric drift-smoke wakes (hollowed core + helical rim, or additive smoke volume #1567).
   var wakeCarve = 1.0;
   var wakeRimBoost = 0.0;
   var wakeScatterBoost = 0.0;
+  var driftSmokeSigmaT = 0.0;
   var wispWarp = vec3f(0.0);
   let wakeCount = min(wakes.info.x, ${MAX_FROXEL_WAKES}u);
   for (var wi = 0u; wi < wakeCount; wi++) {
@@ -410,18 +411,26 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       continue;
     }
     let coreMask = 1.0 - smoothstep(0.12, 0.92, uNorm);
-    wakeCarve *= (1.0 - coreMask * clamp(w.params.x, 0.0, 0.98) * wt);
+    if (w.extra.x >= 2.5) {
+      // Kind 3 ('smoke'): additive volumetric drift-smoke plume lit from inside by nearby taillights & streetlamps (#1567).
+      let billow = 0.62 + 0.38 * sin(w.params.z + along * 0.14 + radLen * 0.22);
+      driftSmokeSigmaT += coreMask * clamp(w.params.x, 0.0, 1.0) * 0.032 * billow * wt;
+      wakeScatterBoost += coreMask * w.extra.y * wt;
+      wakeRimBoost += coreMask * 0.25 * wt;
+    } else {
+      wakeCarve *= (1.0 - coreMask * clamp(w.params.x, 0.0, 0.98) * wt);
 
-    let rimMask = smoothstep(0.45, 0.95, uNorm) * (1.0 - smoothstep(0.95, rimOuter, uNorm));
-    let swirl = w.params.y * wt;
-    if (rimMask > 0.001 && swirl > 0.001) {
-      let cCross = cross(axis, radVec);
-      let cLen = length(cCross);
-      let tang = select(vec3f(0.0, 1.0, 0.0), cCross / max(cLen, 1e-4), cLen > 1e-4);
-      let helical = sin(w.params.z + along * 0.12 + uNorm * 3.14159);
-      wispWarp += tang * (rimMask * swirl * w.posRadius.w * 0.48) + vec3f(0.0, helical * rimMask * swirl * 8.0, 0.0);
-      wakeRimBoost += rimMask * (0.30 * swirl + 0.20 * w.extra.y * wt);
-      wakeScatterBoost += rimMask * w.extra.y * wt;
+      let rimMask = smoothstep(0.45, 0.95, uNorm) * (1.0 - smoothstep(0.95, rimOuter, uNorm));
+      let swirl = w.params.y * wt;
+      if (rimMask > 0.001 && swirl > 0.001) {
+        let cCross = cross(axis, radVec);
+        let cLen = length(cCross);
+        let tang = select(vec3f(0.0, 1.0, 0.0), cCross / max(cLen, 1e-4), cLen > 1e-4);
+        let helical = sin(w.params.z + along * 0.12 + uNorm * 3.14159);
+        wispWarp += tang * (rimMask * swirl * w.posRadius.w * 0.48) + vec3f(0.0, helical * rimMask * swirl * 8.0, 0.0);
+        wakeRimBoost += rimMask * (0.30 * swirl + 0.20 * w.extra.y * wt);
+        wakeScatterBoost += rimMask * w.extra.y * wt;
+      }
     }
   }
 
@@ -482,7 +491,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   if (sigmaT > 0.0) {
     sigmaT = sigmaT * wakeCarve + (hDens + u.depthBase.w) * wakeRimBoost * 0.45;
   }
-  sigmaT *= max(u.fwdScale.w, 0.0);
+  sigmaT = sigmaT * max(u.fwdScale.w, 0.0) + driftSmokeSigmaT;
 
   // 2. In-scattering from directional sun/moon, ambient sky/city glow, and local volumetric lights.
   var inScatter = vec3f(0.0);
@@ -871,7 +880,7 @@ export interface FroxelLightInput {
   volumetricScale?: number
 }
 
-export type FroxelWakeKind = 'vehicle' | 'explosion' | 'eddy'
+export type FroxelWakeKind = 'vehicle' | 'explosion' | 'eddy' | 'smoke'
 
 export interface FroxelWakeInput {
   kind: FroxelWakeKind
@@ -1105,6 +1114,14 @@ export interface FroxelFogPass {
   pushExplosionWake(
     pos: V3,
     radius: number,
+    strength?: number,
+    ttl?: number,
+  ): number
+  /** Convenience helper: injects a volumetric drift-smoke plume lit from inside by red taillights & streetlamps (#1567). */
+  pushDriftSmokeWake(
+    pos: V3,
+    vel: V3,
+    radius?: number,
     strength?: number,
     ttl?: number,
   ): number
@@ -1579,7 +1596,7 @@ export async function createFroxelFog(
   const wgY = Math.ceil(height / 8)
 
   const wakeKindNum = (kind: FroxelWakeKind): number =>
-    kind === 'explosion' ? 1 : kind === 'eddy' ? 2 : 0
+    kind === 'explosion' ? 1 : kind === 'eddy' ? 2 : kind === 'smoke' ? 3 : 0
 
   const packOneWake = (
     slot: number,
@@ -1776,6 +1793,25 @@ export async function createFroxelFog(
         rimWidth: 0.65,
         expandRate: Math.max(16, radius * 0.45),
         spinRate: 5.5,
+        ttl,
+      })
+    },
+
+    pushDriftSmokeWake(pos, vel, radius = 22, strength = 0.75, ttl = 1.9) {
+      const spd = Math.hypot(vel[0], vel[1], vel[2])
+      const dir: V3 = spd > 1e-3 ? [vel[0] / spd, vel[1] / spd, vel[2] / spd] : [0, 1, 0]
+      return self.pushWake({
+        kind: 'smoke',
+        position: [pos[0], pos[1], pos[2]],
+        direction: dir,
+        radius: Math.max(10, radius),
+        halfLength: Math.min(28, 8 + spd * 0.12),
+        carveStrength: Math.max(0.05, Math.min(1, strength)),
+        swirlStrength: 0.85,
+        rimScatterBoost: Math.min(2, 1.35 * strength),
+        rimWidth: 0.45,
+        expandRate: 9.5,
+        spinRate: 3.2,
         ttl,
       })
     },
