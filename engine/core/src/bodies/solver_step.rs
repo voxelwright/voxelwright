@@ -288,8 +288,8 @@ impl Bodies {
         self.stir_about_moved();
         let max_steps = most as u32;
         let mut rest_budget = self.rest_budget;
-        let has_cables = !self.joints.cables().is_empty();
-        while self.owed >= STEP && self.steps < max_steps && (has_cables || self.list.iter().any(|b| !b.asleep)) {
+        let has_cables_or_sensors = !self.joints.cables().is_empty() || !self.joints.sensors().is_empty();
+        while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
             self.owed -= STEP;
             self.step(STEP, &mut rest_budget);
             self.steps += 1;
@@ -298,7 +298,7 @@ impl Bodies {
         if self.steps == max_steps && self.owed >= STEP {
             self.owed = 0.0;
         }
-        if !has_cables && !self.list.iter().any(|b| !b.asleep) {
+        if !has_cables_or_sensors && !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
         let any_held = !held.is_empty();
@@ -1060,6 +1060,7 @@ impl Bodies {
                     continue;
                 }
                 // Leaves are gone through, not touched (#1447): no push out of them, only the drag they make below.
+                // Still run swept TOI CCD when fast so a point starting inside foliage cannot tunnel an adjacent wall.
                 let gives = self.ground.yields(at[0], at[1], at[2]);
                 if gives > 0.0 {
                     give += gives;
@@ -1079,12 +1080,52 @@ impl Bodies {
                             }
                         }
                     }
+                    if do_sweep {
+                        let v_pt = add(v_pred, cross(spin_cur, r));
+                        let disp = scale(v_pt, h);
+                        if dot(disp, disp) >= 1.05 * 1.05 {
+                            if let Some((n, sep, _toi)) = sweep_world_point(
+                                p,
+                                cell,
+                                disp,
+                                r,
+                                rides_body,
+                                felled_body,
+                                ploughs_rubble,
+                                origin,
+                                &mut self.ground,
+                            ) {
+                                let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
+                                found.push((r_use, [0.0; 3], n, -sep));
+                            }
+                        }
+                    }
                     continue;
                 }
                 // A living thing that is told to go ploughs through loose rubble, from standing too: a car that broke a wall sat on the heap
                 // with its belly caught on it, and could go neither on nor back.
                 if self.list[i].live.as_ref().is_some_and(|live| live.going() && !live.figure) && ploughed.len() < 48 && rubble(self.ground.kind(at[0], at[1], at[2])) {
                     ploughed.push(at);
+                    if do_sweep {
+                        let v_pt = add(v_pred, cross(spin_cur, r));
+                        let disp = scale(v_pt, h);
+                        if dot(disp, disp) >= 1.05 * 1.05 {
+                            if let Some((n, sep, _toi)) = sweep_world_point(
+                                p,
+                                cell,
+                                disp,
+                                r,
+                                rides_body,
+                                felled_body,
+                                ploughs_rubble,
+                                origin,
+                                &mut self.ground,
+                            ) {
+                                let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
+                                found.push((r_use, [0.0; 3], n, -sep));
+                            }
+                        }
+                    }
                     continue;
                 }
                 // What rides on feet goes up over the top of a step it meets low down, as a wheel would: pushed back
@@ -1380,12 +1421,16 @@ impl Bodies {
         if !woke {
             break;
         }
-        // Query incremental BVH ONLY for the newly woken bodies to cascade pairs in the same step.
+        // Query incremental BVH ONLY for the newly woken bodies to cascade pairs in the same step (O(1) dedup).
         if !sc.active_queries.is_empty() {
-            let mut extra_pairs = Vec::new();
-            self.broadphase.bvh.query_active_pairs(&sc.active_queries, &mut extra_pairs);
-            for p in extra_pairs {
-                if !pairs.contains(&p) {
+            if wake_pass == 0 {
+                sc.seen_pairs.clear();
+                sc.seen_pairs.extend(pairs.iter().copied());
+            }
+            sc.extra_pairs.clear();
+            self.broadphase.bvh.query_active_pairs(&sc.active_queries, &mut sc.extra_pairs);
+            for &p in &sc.extra_pairs {
+                if sc.seen_pairs.insert(p) {
                     pairs.push(p);
                     tried_pair.push(false);
                 }
@@ -1411,32 +1456,31 @@ impl Bodies {
             sc.island_joint_slots.clear();
             sc.list_to_joint_slot.clear();
             sc.list_to_joint_slot.resize(self.list.len(), usize::MAX);
-            let add_slot = |bid: u32,
-                                list: &[Body],
-                                id_to_idx: &Map<u32, usize>,
-                                list_to_slot: &mut [usize],
-                                slots: &mut Vec<usize>,
-                                jbodies: &mut Vec<crate::joints::SolverBody>| {
-                if bid == 0 {
-                    return;
+            if has_sensors {
+                // Proximity sensors can detect any body in the world (including jointed bodies and cable endpoints),
+                // so pack all bodies when sensors are present; normal scenes without sensors pay zero cost.
+                for (idx, b) in self.list.iter().enumerate() {
+                    sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                    sc.island_joint_slots.push(idx);
+                    joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                        b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                    ));
                 }
-                if let Some(&idx) = id_to_idx.get(&bid) {
-                    if list_to_slot[idx] == usize::MAX {
-                        list_to_slot[idx] = slots.len();
-                        slots.push(idx);
-                        let b = &list[idx];
-                        jbodies.push(crate::joints::SolverBody::from_local_inertia(
-                            b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
-                        ));
+            } else {
+                for t in self.joints.thrusters() {
+                    if t.body_id == 0 {
+                        continue;
                     }
-                }
-            };
-            for s in self.joints.sensors() {
-                add_slot(s.body_id, &self.list, &self.id_to_idx, &mut sc.list_to_joint_slot, &mut sc.island_joint_slots, &mut joint_bodies);
-            }
-            for t in self.joints.thrusters() {
-                if t.active {
-                    add_slot(t.body_id, &self.list, &self.id_to_idx, &mut sc.list_to_joint_slot, &mut sc.island_joint_slots, &mut joint_bodies);
+                    if let Some(&idx) = self.id_to_idx.get(&t.body_id) {
+                        if sc.list_to_joint_slot[idx] == usize::MAX {
+                            sc.list_to_joint_slot[idx] = sc.island_joint_slots.len();
+                            sc.island_joint_slots.push(idx);
+                            let b = &self.list[idx];
+                            joint_bodies.push(crate::joints::SolverBody::from_local_inertia(
+                                b.id, b.pos, b.rot, b.vel, b.spin, b.inv_mass, b.inv_inertia, b.asleep,
+                            ));
+                        }
+                    }
                 }
             }
             if has_sensors && !joint_bodies.is_empty() {
@@ -1455,10 +1499,17 @@ impl Bodies {
             }
             if has_thrusters && !joint_bodies.is_empty() {
                 self.joints.step_thrusters(&mut joint_bodies, h);
+                let mut thruster_woken = Vec::new();
                 for (slot, &idx) in sc.island_joint_slots.iter().enumerate() {
                     let sb = &joint_bodies[slot];
+                    if self.list[idx].asleep && !sb.asleep {
+                        thruster_woken.push(sb.id);
+                    }
                     self.list[idx].vel = sb.vel;
                     self.list[idx].spin = sb.spin;
+                }
+                for bid in thruster_woken {
+                    self.wake_body_id(bid);
                 }
             }
             joint_bodies.clear();
@@ -1762,9 +1813,11 @@ impl Bodies {
             } else {
                 8
             };
-            // Hard per-island work ceiling so dense vehicle pileups stay O(1)-bounded per step (#354, #1496)
+            // Hard per-island work ceiling (<= 4096 pushes/step) so dense vehicle pileups stay O(1)-bounded (#354, #1496)
             // while tiny high-mass-ratio chains (e.g. car -> crate -> wall or 200:1 stacks) get full convergence.
-            let max_iters_for_budget = (4096 / (substeps * isl_touches.len().max(1))).max(3);
+            let n_isl_touches = isl_touches.len().max(1);
+            let substeps = substeps.min((4096 / (n_isl_touches * 2)).max(1));
+            let max_iters_for_budget = (4096 / (substeps * n_isl_touches)).max(1);
             let vel_iters = base_vel_iters.min(max_iters_for_budget);
             let h_sub = h / substeps as f32;
 
@@ -1963,7 +2016,7 @@ impl Bodies {
                     t.pushed += st.sub_jn;
                     t.rubbed[0] += st.sub_jt[0];
                     t.rubbed[1] += st.sub_jt[1];
-                    if sc.rebounds[ti] > 0.0 && st.sub_jn > 0.0 && (st.sep <= 0.0 || last_substep) {
+                    if sc.rebounds[ti] > 0.0 && st.sub_jn > 0.0 && (st.sep <= 0.0 || (last_substep && st.sep <= CONTACT_SLOP)) {
                         st.bounced = true;
                     }
                 }
@@ -2690,10 +2743,17 @@ impl Bodies {
                 }
             }
             self.cable_live_wires = keep_wires;
+            let mut cable_woken = Vec::new();
             for (slot, &idx) in cable_slots.iter().enumerate() {
                 let sb = &joint_bodies[slot];
+                if self.list[idx].asleep && !sb.asleep {
+                    cable_woken.push(sb.id);
+                }
                 self.list[idx].vel = sb.vel;
                 self.list[idx].spin = sb.spin;
+            }
+            for bid in cable_woken {
+                self.wake_body_id(bid);
             }
         }
         // Finalize struck ghosts and tally stillness timers for awake bodies (integration ran per substep above).
@@ -2717,9 +2777,10 @@ impl Bodies {
             i += 1;
         }
         self.joint_bodies_buf = joint_bodies;
-        self.settle(rest_budget);
-        // Incrementally refresh ONLY awake bodies' BVH proxies so sleeping bodies stay at zero broadphase cost (#1496).
+        // Refresh awake bodies' BVH proxies BEFORE `settle()` marks any of them asleep so newly sleeping
+        // bodies keep exact final-pose bounds while already-sleeping bodies stay at zero broadphase cost (#1496).
         self.update_awake_broadphase(h);
+        self.settle(rest_budget);
         self.stepping = false;
         #[cfg(test)]
         mark(5);
@@ -2763,7 +2824,9 @@ impl Bodies {
             let is_spec = st.sep > 0.0 && (st.speculative || st.sep > 0.01);
             let target = if is_spec {
                 let spec_target = -st.sep / h_sub;
-                if rebound > 0.0 && last_substep && t.closing < spec_target {
+                // Only fire restitution on a speculative contact once within `CONTACT_SLOP` (5 mm) of the surface;
+                // at larger gaps strictly glide to the surface (`spec_target`) so bodies never bounce in mid-air.
+                if rebound > 0.0 && last_substep && st.sep <= CONTACT_SLOP && t.closing < spec_target {
                     rebound.max(spec_target)
                 } else {
                     spec_target

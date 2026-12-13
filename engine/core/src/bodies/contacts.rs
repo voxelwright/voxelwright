@@ -1258,3 +1258,142 @@ fn unified_joint_and_contact_contraption_settles_without_fighting() {
     }
     assert_eq!(bodies.asleep_unsupported(), 0, "sleeping contraption must be fully supported");
 }
+
+/// Regression (#1496 review): fast body whose collision points start inside yielding foliage (`LEAVES`)
+/// directly adjacent to a 1-cell steel wall still runs swept TOI CCD and cannot tunnel through the wall.
+#[test]
+fn fast_body_starting_inside_foliage_cannot_tunnel_adjacent_10cm_wall() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let wall_x = low[0] + 60;
+    let foliage: Vec<Run> = (ROAD..ROAD + 16)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x - 4, x1: wall_x, y, z, kind: kind(LEAVES, OWN) }))
+        .collect();
+    let wall: Vec<Run> = (ROAD..ROAD + 16)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(foliage), false, None);
+    bodies.ground.push(Edit::Runs(wall), false, None);
+
+    // Place 3x3x3 steel block wholly inside the foliage strip, 1 cell shy of the 1-cell steel wall, at 150 km/h.
+    let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 4, ROAD + 4, low[2] + 10]);
+    {
+        let b = of(&mut bodies, proj);
+        b.persist_sleep = true;
+        b.broken = 10;
+        b.vel = [417.0, 0.0, 0.0];
+    }
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..10 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, proj).pos)[0] + 1.5;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x < wall_x as f32 + 1.0,
+        "fast body starting inside foliage tunneled through adjacent 1-cell steel wall (max front_x={max_front_x:.2}, wall_x={wall_x})"
+    );
+}
+
+/// Regression (#1496 review): speculative contacts must glide to the wall surface before firing restitution
+/// instead of reversing velocity in mid-air ~0.7 cells before impact.
+#[test]
+fn speculative_contact_glides_to_wall_before_bouncing() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let wall_x = low[0] + 60;
+    let wall: Vec<Run> = (ROAD..ROAD + 20)
+        .flat_map(|y| (low[2]..low[2] + 30).map(move |z| Run { x0: wall_x, x1: wall_x + 1, y, z, kind: kind(STEEL, OWN) }))
+        .collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+
+    // 3x3x3 steel block whose leading face starts 2.9 cells short of the wall at 360 cells/s (3.0 cells/step).
+    let proj = body(&mut bodies, [3, 3, 3], STEEL, [wall_x - 6, ROAD + 4, low[2] + 10]);
+    {
+        let b = of(&mut bodies, proj);
+        b.persist_sleep = true;
+        b.broken = 10;
+        b.pos[0] += 0.1; // leading face at wall_x - 2.9
+        b.vel = [360.0, 0.0, 0.0];
+    }
+    let mut max_front_x = f32::NEG_INFINITY;
+    for _ in 0..4 {
+        steps(&mut bodies, 1);
+        let front_x = bodies.origin.told(the(&bodies, proj).pos)[0] + 1.5;
+        max_front_x = max_front_x.max(front_x);
+    }
+    assert!(
+        max_front_x >= wall_x as f32 - 0.15 && max_front_x < wall_x as f32 + 1.0,
+        "fast body bounced early in mid-air or tunneled instead of reaching wall at x={wall_x} (max front_x={max_front_x:.3})"
+    );
+}
+
+/// Regression (#1496 review): proximity sensors still see non-sensor/non-thruster bodies in `Bodies::list`,
+/// and a sensor-triggered thruster wakes its sleeping owner body so it actually accelerates and moves.
+#[test]
+fn sensor_triggered_thruster_and_proximity_target_wake_sleeping_bodies() {
+    use crate::joints::{SensorAction, SensorKind, Thruster};
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let owner = body(&mut bodies, [6, 4, 6], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    let target = body(&mut bodies, [6, 6, 6], STEEL, [low[0] + 34, ROAD, low[2] + 20]);
+    of(&mut bodies, owner).persist_sleep = true;
+    of(&mut bodies, target).persist_sleep = true;
+    steps(&mut bodies, 180);
+    assert!(the(&bodies, owner).asleep && the(&bodies, target).asleep, "both bodies start asleep");
+
+    let thruster_id = bodies.joints.add_thruster(
+        Thruster::new(owner, [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 800_000.0).with_fuel(5.0),
+    );
+    let _sensor_id = bodies.joints.add_sensor(
+        owner,
+        SensorKind::Proximity {
+            local_origin: [3.0, 0.0, 0.0],
+            local_dir: [1.0, 0.0, 0.0],
+            range: 25.0,
+            cone_cos: 0.7,
+        },
+        SensorAction::SetThrusterThrottle {
+            thruster_id,
+            on_throttle: 1.0,
+            off_throttle: 0.0,
+        },
+    );
+    let start_x = spot(&bodies, owner)[0];
+    steps(&mut bodies, 15);
+    assert!(
+        !the(&bodies, owner).asleep && spot(&bodies, owner)[0] > start_x + 0.5,
+        "sensor must detect unrelated target body, fire thruster, wake sleeping owner, and move it (asleep={}, dx={:.3})",
+        the(&bodies, owner).asleep,
+        spot(&bodies, owner)[0] - start_x
+    );
+}
+
+/// Regression (#1496 review): bodies that move during their final settling step update their BVH proxy
+/// before `settle()` puts them to sleep so BVH AABB queries match their exact resting pose.
+#[test]
+fn newly_sleeping_body_keeps_exact_final_bvh_bounds() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let b = body(&mut bodies, [4, 4, 4], STEEL, [low[0] + 20, ROAD, low[2] + 20]);
+    of(&mut bodies, b).persist_sleep = true;
+    of(&mut bodies, b).vel = [4.0, 0.0, 0.0];
+    for _ in 0..300 {
+        steps(&mut bodies, 1);
+        if the(&bodies, b).asleep {
+            break;
+        }
+    }
+    assert!(the(&bodies, b).asleep, "body must fall asleep");
+    let final_aabb = the(&bodies, b).aabb();
+    let idx = bodies.list.iter().position(|x| x.id == b).unwrap();
+    let mut hits = Vec::new();
+    // Query a razor-thin 0.02-cell slice right inside the leading face of the final resting AABB.
+    let thin = crate::broadphase::Aabb::new(
+        [final_aabb.max[0] - 0.02, final_aabb.min[1] + 0.5, final_aabb.min[2] + 0.5],
+        [final_aabb.max[0] - 0.005, final_aabb.max[1] - 0.5, final_aabb.max[2] - 0.5],
+    );
+    bodies.broadphase_query_aabb(thin, &mut hits);
+    assert!(hits.contains(&idx), "newly sleeping body's BVH bounds must match exact final pose (hits={hits:?}, idx={idx})");
+}

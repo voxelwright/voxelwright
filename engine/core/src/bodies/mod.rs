@@ -1830,6 +1830,9 @@ pub(super) struct StepScratch {
     pub(super) ragdoll_unready: Vec<bool>,
     /// Reusable active-body swept query buffer for incremental `DynamicBvh::query_active_pairs` (#1496).
     pub(super) active_queries: Vec<(usize, Aabb)>,
+    /// Reusable O(1) pair deduplication set and cascade query buffer for wake passes (#1496).
+    pub(super) seen_pairs: crate::hash::FastSet<(usize, usize)>,
+    pub(super) extra_pairs: Vec<(usize, usize)>,
     /// Per-touch substep state parallel to `Bodies::touches`.
     pub(super) sub_touches: Vec<SubTouch>,
     /// Per-body solver island slot (`usize::MAX` if sleeping/unassigned).

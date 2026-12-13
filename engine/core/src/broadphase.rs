@@ -780,9 +780,12 @@ impl DynamicBvh {
         self.stats.proxy_moves += 1;
         let node = &mut self.nodes[proxy as usize];
         node.tight_aabb = tight_aabb;
+        let required = tight_aabb.fat(0.0, displacement, 1.0, BVH_MAX_PREDICT);
         let fat = tight_aabb.fat(BVH_FAT_MARGIN, displacement, BVH_DISP_PREDICT, BVH_MAX_PREDICT);
-        // Fast O(1) path: stay in place while tight bounds remain inside the fat box without excess bloat.
-        if node.aabb.contains(&tight_aabb) {
+        // Fast O(1) path: stay in place only while BOTH current tight bounds AND this step's swept
+        // displacement remain inside the stored fat box (without excess bloat), so sudden velocity
+        // jumps or reversals immediately expand the leaf AABB for head-on swept CCD (#1496).
+        if node.aabb.contains(&required) {
             let huge = fat.expand(BVH_FAT_MARGIN * 3.0);
             if huge.contains(&node.aabb) {
                 return false;
@@ -1711,5 +1714,27 @@ mod tests {
         assert_eq!(hits, vec![1], "and after");
         bp.raycast([1.0, 10.0, 1.0], down, 20.0, &mut hits);
         assert_eq!(hits, vec![0], "and the one that was there is there yet");
+    }
+
+    /// Regression (#1496 review): `move_proxy` must reinsert when a sudden velocity jump pushes the
+    /// current-step swept displacement outside the old fat AABB, so head-on fast slabs never miss each other.
+    #[test]
+    fn move_proxy_expands_fat_box_on_sudden_head_on_acceleration() {
+        let mut bvh = DynamicBvh::new();
+        let a = Aabb::new([0.0, 0.0, 0.0], [1.0, 4.0, 4.0]);
+        let b = Aabb::new([6.5, 0.0, 0.0], [7.5, 4.0, 4.0]); // 5.5 cells apart
+        let pa = bvh.create_proxy(0, 1, a, [0.0; 3]);
+        let pb = bvh.create_proxy(1, 2, b, [0.0; 3]);
+        // Both suddenly accelerate head-on at 480 cells/s (4.0 cells/step at 120 Hz -> 8 cells closing).
+        let moved_a = bvh.move_proxy(pa, a, [4.0, 0.0, 0.0]);
+        let moved_b = bvh.move_proxy(pb, b, [-4.0, 0.0, 0.0]);
+        assert!(moved_a && moved_b, "sudden head-on displacement must expand fat boxes");
+        let queries = vec![
+            (0usize, a.fat(0.15, [4.0, 0.0, 0.0], 1.0, 24.0)),
+            (1usize, b.fat(0.15, [-4.0, 0.0, 0.0], 1.0, 24.0)),
+        ];
+        let mut pairs = Vec::new();
+        bvh.query_active_pairs(&queries, &mut pairs);
+        assert_eq!(pairs, vec![(0, 1)], "head-on fast slabs must be paired by incremental BVH");
     }
 }
