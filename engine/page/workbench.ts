@@ -336,6 +336,9 @@ export interface AssetWorkbench {
   getHuskName?(): string
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
+  previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>
+  cancelMaterial?(clear?: boolean): void
+  materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskLamps?(head: number, brake: number): boolean
 }

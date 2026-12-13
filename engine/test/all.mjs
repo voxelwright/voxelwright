@@ -115,6 +115,7 @@ let checks = [
   ['shader-material', 'node', ['--test', 'test/shader-material.mjs'], false, here, { noCore: true }],
   ['shader-authoring', 'node', ['--test', 'test/shader-authoring.mjs'], false, here, { noCore: true }],
   ['shader-gpu-parity', 'node', ['test/shader-gpu-parity.mjs'], true, here, { noCore: true }],
+  ['shader-preview', 'node', ['test/shader-preview.mjs'], true],
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['brickmap-spike', 'node', ['test/brickmap-spike.mjs'], true, here, { noCore: true }],
   ['reversed-z-depth', 'node', ['test/reversed-z-depth.mjs'], true],

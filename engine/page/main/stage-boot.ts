@@ -42,6 +42,8 @@ export interface StudioBootDeps {
   readonly query: URLSearchParams
   readonly canvas: HTMLCanvasElement
   readonly device: GPUDevice
+  readonly sceneFormat: GPUTextureFormat
+  readonly addLifecycleHook: (hook: import('./services.ts').GpuLifecycleHook) => void
   readonly core: Pick<Core, 'ground_at' | 'world_forget'>
   readonly getInner: () => Pick<Core, 'world_podium'>
   readonly world: World
@@ -330,15 +332,21 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.resetTaa()
         return true
       }
+      let mesh = { device, march, format: deps.sceneFormat }
+      let accepted: HuskView['appliedMaterial']
+      let meshRequest = 0, materialRequest = 0
       const huskMod = ['../husk-view', 'ts'].join('.')
       let husk: Promise<HuskView> | null = null
       let huskView: HuskView | null = null
       let huskName = ''
       let huskLoad: Awaited<ReturnType<HuskView['load']>> | null = null
       const ensureHusk = () => husk ??= (import(huskMod) as Promise<typeof import('../husk-view.ts')>)
-        .then((m) => m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer))
-        .then((hv) => { huskView = hv; return hv })
+        .then((m) => {
+          const { device, march, format } = mesh
+          return m.createHuskView(device, () => ({ globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }), march.tubeLights.buffer, format)
+        })
       setHuskDisplay = async (on: boolean, name?: string, reload = false) => {
+        const request = ++meshRequest
         if (!on) {
           huskOn = false
           if (husk) (await husk).setDisplay(false)
@@ -350,14 +358,19 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         const want = name ?? (huskName || huskParam)
         if (!/^[a-z0-9_-]{1,80}$/i.test(want)) throw new Error('no husk pack named: open the workbench with ?husk=<name>')
         const h = await ensureHusk()
+        if (request !== meshRequest) return false
+        huskView = h
         if (want !== huskName || reload) {
-          huskLoad = await h.load(`/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`)
+          const loaded = await h.load(`/workbench/asset/husk/${want}.bin${reload ? `?t=${Date.now()}` : ''}`, () => request === meshRequest)
+          if (request !== meshRequest) return false
+          huskLoad = loaded
+          accepted = undefined
           huskName = want
         }
         // The staged car's middle: its pieces' own centres of mass need not be (a hero is a cropped skin).
         const origin = (workbench.status().asset as { origin?: readonly number[] } | null)?.origin
         // (No staged car: the podium's middle.)
-        const mid = march.tubeLights.stageCenter
+        const mid = mesh.march.tubeLights.stageCenter
         h.setAnchor(origin ? [origin[0], origin[2]] : [mid[0], mid[2]])
         h.setDisplay(true)
         huskOn = true
@@ -365,6 +378,41 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         deps.resetTaa()
         return true
       }
+      const previewMaterial = async (edit: import('../../shader/preview.ts').PreviewEdit) => {
+        const h = huskView
+        if (!huskOn || !h?.active) throw new Error('Show a mesh car before previewing a material')
+        materialRequest++
+        const result = await h.previewMaterial(edit)
+        if (result.status === 'applied' && h === huskView) {
+          accepted = h.appliedMaterial
+          deps.resetTaa()
+        }
+        return result
+      }
+      deps.addLifecycleHook({
+        destroy() {
+          meshRequest++
+          huskView?.unload()
+          huskView = husk = huskLoad = null
+        },
+        async rebind(next) {
+          mesh = { device: next.device, march: next.march, format: next.gpu.sceneFormat }
+          const name = huskName, edit = accepted, request = materialRequest
+          huskName = ''
+          if (!huskOn || !name) { accepted = undefined; return }
+          try {
+            if (await setHuskDisplay!(true, name) && edit && request === materialRequest) {
+              const result = await previewMaterial(edit)
+              if (result.status === 'error') console.warn('Material restore failed', result.diagnostics)
+            }
+          } catch (error) {
+            // A missing local pack must not abort recovery of the whole game.
+            huskOn = false
+            accepted = undefined
+            console.warn('Mesh restore failed', error)
+          }
+        },
+      })
       deps.compat.attach({
         oracle: ensureOracle,
         // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
@@ -372,6 +420,12 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
         husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
       })
       Object.assign(workbench, {
+        previewMaterial,
+        materialRevision: () => accepted?.revision ?? null,
+        cancelMaterial(clear = false) {
+          huskView?.cancelMaterial(clear)
+          if (clear) { materialRequest++; accepted = undefined; deps.resetTaa() }
+        },
         getHuskDisplay: () => huskOn,
         getHuskName: () => huskName,
         setHuskDisplay,

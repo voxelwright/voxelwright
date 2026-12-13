@@ -56,7 +56,7 @@ try {
       import('/page/normal-oct.ts'),
     ])
 
-    const { device } = await openGpu()
+    const { device, faults } = await openGpu()
     const W = 256, H = 128
     const FORMAT = 'rgba16float'
 
@@ -117,6 +117,8 @@ try {
       }
 
       const globalsBuf = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      // Globals.day = 1 isolates the selected light from the blue night fill.
+      device.queue.writeBuffer(globalsBuf, 26 * 4, new Float32Array([1]))
       const sunMapTex = device.createTexture({ size: [1, 1, 4], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
       const sunMapView = sunMapTex.createView({ dimension: '2d-array' })
       const tubeBuf = device.createBuffer({ size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
@@ -254,6 +256,8 @@ try {
           { binding: 9, resource: gpu.dummyOccView },
           { binding: 10, resource: gpu.dummyCrashView },
           { binding: 11, resource: gpu.crashSampler },
+          { binding: 12, resource: { buffer: gpu.dummyVisibleIds } },
+          { binding: 13, resource: { buffer: gpu.dummyMaterials } },
         ],
       })
       const bg0 = makeBg0(albedoTex.createView(), matTex.createView())
@@ -345,7 +349,7 @@ try {
         pass.setPipeline(pipe)
         pass.setBindGroup(1, worldGroup)
         for (const d of drawList) {
-          pass.setBindGroup(0, d.bg)
+          pass.setBindGroup(0, d.bg, [0])
           pass.setVertexBuffer(0, d.strip.vb)
           pass.setVertexBuffer(1, d.strip.fb)
           pass.setIndexBuffer(d.strip.ib, 'uint32')
@@ -559,7 +563,7 @@ try {
       colorTex.destroy(); depthTex.destroy(); readBuf.destroy()
 
       return {
-        noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
+        faults: faults.slice(), noProbe, withProbe, specProbe, glassNoProbe, glassWithProbe,
         perPart, fallbackMat,
         goldDiel, goldMetal, clearcoatPeak,
         trims, trimAux, cloth, leather, recolour, shadeLit, shadeDarkBase, matteOverride, auxTinted,
@@ -571,6 +575,7 @@ try {
     }
   })
 
+  check(!results.faults.length, results.faults[0] ?? 'stock mesh draws without GPU validation faults')
   const cyanExcess = (rgb) => (rgb[1] + rgb[2]) * 0.5 - rgb[0]
   const lum = (rgb) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
   const diff3 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]))
