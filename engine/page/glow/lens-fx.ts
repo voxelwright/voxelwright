@@ -4,7 +4,7 @@ import type { View } from '../march.ts'
 import type { GlowState } from './state.ts'
 import type { FxPass } from './types.ts'
 import { createRenderPipelineAsync } from '../pipeline-registry.ts'
-import { variantLabel, compositeConstants, pass } from './composite.ts'
+import { variantLabel, compositeConstants } from './composite.ts'
 import { HEAD, DISPLAY } from './tonemap.ts'
 
 export const FX = /* wgsl */ `

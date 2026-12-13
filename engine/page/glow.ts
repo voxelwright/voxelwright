@@ -6,9 +6,9 @@
 // stopped time do to the whole picture (`PostFx`). It is a second shader module and pipeline, used only in a frame
 // some effect is on: with none, or with no `fx` given, the plain pass below draws exactly as it always has.
 import { type GlowLookInput, LOOK_UNIFORM_FLOATS, MOTION_UNIFORM_FLOATS, DOF_UNIFORM_FLOATS } from './looks.ts'
-import type { CombatOpticsInput, CombatOpticsStats } from './combat-optics.ts'
-import type { DrivingOpticsInput, DrivingOpticsStats } from './driving-optics.ts'
-import type { AtmosphereOpticsInput, AtmosphereOpticsStats } from './atmosphere-optics.ts'
+import type { CombatOpticsInput } from './combat-optics.ts'
+import type { DrivingOpticsInput } from './driving-optics.ts'
+import type { AtmosphereOpticsInput } from './atmosphere-optics.ts'
 import { type Gpu, withShader, DEPTH } from '../probe/gpu.ts'
 import type { GlowPass, GlowSource, PortalMask } from './glow/types.ts'
 import { GlowState } from './glow/state.ts'
