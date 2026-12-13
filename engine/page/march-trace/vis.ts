@@ -87,7 +87,7 @@ fn beamMarch(ro: vec3f, rd: vec3f, t0: f32, most: u32) -> f32 {
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { L += 1u; fresh = true; continue; }
-      if (rd.y < 0.0) {
+      if (rd.y < 0.0 && (lv.reach & 0x40000000u) == 0u) {
         let tRoof = (roof - ro.y) * inv.y;
         let rPad = max(2.0 * lvInvScale, beamSpread * max(tRoof, 0.0) * 1.25);
         if (ro.y + rd.y * t > roof + rPad) {

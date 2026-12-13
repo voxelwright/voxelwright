@@ -3386,8 +3386,12 @@ bumper, though every sector down the road was made (`engine/test/stream-reach.mj
   (`wholeFrom`), GI, particles and smoke read `boxMin` and `boxSize`, which are `whole` as before, so none of them
   can meet the word. Shading's neighbour probes (`sectorOf`) are counted from `whole`'s corner but take the whole
   box's bounds and read `UNREADY` as air, so a face the march met past `whole` still has its corners and trims.
-- **What it costs**: a column with an unmade sector loses its roof skip, and a box with any loses its level roof
-  (`Level.roof`, `roofs`) until it is made, in every reader. At speed the finest box always has some.
+- **Roofs**: a column with an unmade sector has its roof at the box's top, so no ray steps over it (in every
+  reader: those inside `whole` lose that column's skip until it is made). The box's own roofs (`Level.roof`,
+  `roofs`) stay those of what is made: a ray rising over them goes on in the next coarser box, which holds whatever
+  the unmade sector will. Raising them to the box's top while anything was unmade kept every rising look, the sun
+  tiles' among them, walking to the top of every box during streaming. Only the march's jump down to them is unsafe
+  (an unmade tower may stand over them), so bit 30 of the reach word (`Level.unmade`) turns that jump off.
 - **The box's edge is a band** (`CASCADE_BAND`, a sector and a half; `?cascadeband=0` for the hard edge). A look
   from the eye leaves a box at its sides by a 4 x 4 Bayer threshold read at the pixel moved by TAA's jitter
   (`cascadePx`), so the threshold changes from frame to frame and TAA's history blends the two boxes. A still

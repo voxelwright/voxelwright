@@ -139,6 +139,8 @@ for (const [dx, dz] of around) {
     }
     const roof = top[slots + (slots / 64) * 2 + w[0] + gx * w[1]] | 0
     assert.equal(roof, (level.origin[1] + GRID[1]) * SIDE, 'its column reaches the box top')
+    assert.ok(reachWord(level.whole.low, level.topOrigin, level.unmade) & 0x40000000, 'the march is told not to jump down to the box roof')
+    assert.ok(level.roof < (level.origin[1] + GRID[1]) * SIDE, 'the box roof stays that of what is made (rays rising over it go on coarser)')
     const toward = [Math.sign(dx), 0, Math.sign(dz)]
     if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) assert.equal(marchAhead(world, uploads, eyeSector, toward), 0, 'a look straight at it leaves the box there')
   })

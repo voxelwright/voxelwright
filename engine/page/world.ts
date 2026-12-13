@@ -475,6 +475,8 @@ class Level {
    * another frame's words.
    */
   topOrigin: [number, number, number] | null = null
+  /** Whether any of the box's sectors was unmade at the last upload (#1616): its `roof` and `roofs` are then only of what is made. */
+  unmade = false
   readonly index: number
   readonly grid: readonly [number, number, number]
   private readonly gx: number
@@ -3587,18 +3589,23 @@ export class World {
     // origin shifts never drop tall buildings ahead of the eye out of the forward roof quadrants (#1613).
     const eyeSx = this.lastEye ? Math.max(o[0], Math.min(o[0] + gx - 1, Math.floor(this.lastEye[0] / size))) : o[0] + (gx >> 1)
     const eyeSz = this.lastEye ? Math.max(o[2], Math.min(o[2] + gz - 1, Math.floor(this.lastEye[2] / size))) : o[2] + (gz >> 1)
-    // A sector not made yet may hold anything up to the box's top (#1616): a ray must not step over its column.
+    // A sector not made yet may hold anything up to the box's top (#1616): its column's roof is the top, so a ray
+    // never steps over it. The box's own roofs are of what is made: a ray that leaves a box over them goes on in
+    // the next coarser one, which holds whatever the unmade sector will, and the march does not jump down to them
+    // while any sector is unmade (march/globals.ts `reachWord`, bit 30).
     const boxTop = (o[1] + gy) * SIDE
+    let unmade = false
     for (let wz = 0; wz < gz; wz++) for (let wx = 0; wx < gx; wx++) {
-      let high = NONE
+      let high = NONE, open = false
       for (let wy = 0; wy < gy; wy++) {
         const slot = wx + gx * (wz + gz * wy)
-        if (level.state[slot] < READY) { high = boxTop; break }
-        if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
+        if (level.state[slot] < READY) open = true
+        else if (level.high[slot]) high = Math.max(high, level.key[slot * 3 + 1] * SIDE + level.high[slot])
       }
-      roofs[wx + gx * wz] = high
+      if (open) unmade = true
+      roofs[wx + gx * wz] = open ? boxTop : high
       const block = blocks - columns + (wx >> 2) + (gx >> 2) * (wz >> 2)
-      roofs[block] = Math.max(roofs[block], high)
+      roofs[block] = Math.max(roofs[block], open ? boxTop : high)
       roof = Math.max(roof, high)
       // Which quarters the column is in relative to the eye's sector; its own row and column belong to both sides.
       const sx = o[0] + mod(wx - o[0], gx), sz = o[2] + mod(wz - o[2], gz)
@@ -3607,6 +3614,7 @@ export class World {
     }
     level.roof = roof === NONE ? -1e9 : roof * scale
     for (let q = 0; q < 4; q++) level.roofs[q] = quarters[q] === NONE ? -1e9 : quarters[q] * scale
+    level.unmade = unmade
   }
 
   /**

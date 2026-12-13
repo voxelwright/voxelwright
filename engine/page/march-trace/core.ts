@@ -304,7 +304,9 @@ fn march(ro: vec3f, rd: vec3f, t0: f32, level0: u32, most: u32, wide: f32, sprea
       supAt = 0xffffffffu;
       fresh = false;
       if (comeAt > t || leaveAt <= t) { if (t >= seaOut) { break; } L += select(1u, 2u, rough && L > level0); fresh = true; continue; }
-      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain) {
+      // (Not while a sector of the box is unmade: the box's roof is then of what is made, and an unmade tower may stand
+      // over it. The roofs of columns, which count it at the box's top, still bring the look down.)
+      if (rd.y < 0.0 && ro.y + rd.y * t > roof && !plain && (lv.reach & 0x40000000u) == 0u) {
         let roofT = (roof - ro.y) * inv.y;
         if (roofT < leaveAt) { n = vec3f(0.0, 1.0, 0.0); }
         t = min(roofT, leaveAt) + eps;
