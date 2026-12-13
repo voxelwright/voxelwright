@@ -315,7 +315,7 @@ async function bootGame(fromColdStudio = false): Promise<GameRuntime> {
     getFastestMs: () => frameLoop?.fastestMs ?? (1000 / 60),
     getTelemetry: () => slots.telemetry, getSettingsOpen: () => slots.isSettingsOpen(),
     getNearPainted: () => pipelines.nearPainted, getFirstDrawn: () => pipelines.firstDrawn,
-    isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { if (frameLoop) frameLoop.paused = v },
+    isLost: () => deviceLoss?.isLost() ?? false, setPaused: (v) => { appHsm.setPauseReason('graphics-probe', Boolean(v)); simClock.setPaused(appHsm.simPaused) },
     getWorkCpuMs: () => frameLoop?.workCpuMs ?? 0, getFlags: () => flags, setFlags: (v) => { flags = v },
     getGiOverride: () => pipelines.giOverride, getRestirOverride: () => pipelines.restirOverride,
     getTaaPass: () => pipelines.taaPass, getTaaFailed: () => pipelines.taaFailed,

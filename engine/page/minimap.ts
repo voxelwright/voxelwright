@@ -2624,9 +2624,16 @@ export function createMapSystem(opts: MapSystemOptions): MapSystem {
         kind: 'map',
         priority: 10,
         pausesSim: false,
-        opaque: true,
+        opaque: () => !diveState && isOpen && !!map && performance.now() - openedAt > 220,
         releasesPointerLock: true,
         blocksSettingsEscape: true,
+        onEscape: () => {
+          if (!isOpen) return false
+          if (searchOpen || searchCommitted) closeSearch(true)
+          else if (entrySession) cancelEntry()
+          else toggle(false)
+          return true
+        },
       })
     } else {
       leaveMapModal?.()

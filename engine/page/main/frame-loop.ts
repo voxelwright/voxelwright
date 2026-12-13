@@ -531,6 +531,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     }
   }
   const isMenuPaused = () => {
+    const farLink = getPlayHooks()?.getFar() ?? null
+    hsm.setShared(Boolean(farLink ?? joined))
     hsm.setEngaged(!first || first.engaged)
     return hsm.menuPaused
   }
@@ -870,12 +872,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // Riding a thing, the eye goes where it goes; otherwise where the keys take it.
       const ph = getPlayHooks()
       if (!headlessSession) controls.poll?.(dt)
-      const menuPaused = isMenuPaused()
-      // Never on a server's line (`?shared`, `?realm=`, which `isMenuPaused` counts as alone): its world goes on, so others' clips and a knockdown's end must too.
       const farLink = ph?.getFar() ?? null
-      simClock.setShared(Boolean(farLink ?? joined), farLink?.clock ?? null, now)
+      const isShared = Boolean(farLink ?? joined)
+      hsm.setShared(isShared)
+      const menuPaused = isMenuPaused()
+      simClock.setShared(isShared, farLink?.clock ?? null, now)
       simClock.setPaused(menuPaused, now)
-      playClock.hold(menuPaused && !farLink, now)
+      playClock.hold(menuPaused && !isShared, now)
       getEars()?.setPaused(hsm.audioPaused)
       if (wasMenuPaused && !menuPaused && getTicking() && getTickSentAt() > 0) setTickSentAt(began)
       wasMenuPaused = menuPaused
@@ -919,9 +922,11 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const rewind = getRewind()
       if (rewind) {
-        if (rewindPrevClock !== null) simClock.applyRewindDelta(rewind.clock - rewindPrevClock)
+        const delta = rewindPrevClock !== null ? rewind.clock - rewindPrevClock : 0
+        simClock.applyRewindDelta(delta, dt, now)
         rewindPrevClock = rewind.clock
       } else {
+        rewindPrevClock = null
         simClock.step(dt, now)
       }
       rainTime += dt * worldRate
@@ -1578,7 +1583,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get giCascadeMs() { return getSceneRenderer().giCascadeMs },
     get giTraceMs() { return getSceneRenderer().giTraceMs },
     get giSvgfMs() { return getSceneRenderer().giSvgfMs },
-    get soloSimTime() { return simClock.simTime },
+    get soloSimTime() { return simClock.worldCursor },
     get rainTime() { return rainTime },
     get paused() { return hsm.hasPauseReason('manual') },
     set paused(v: boolean) { hsm.setPauseReason('manual', Boolean(v)); simClock.setPaused(hsm.simPaused) },

@@ -325,6 +325,107 @@ await check('reverse browser order (Escape keydown before pointerlockchange) nev
   hsm.destroy()
 })
 
+await check('Escape keydown + keyup or rAF before deferred pointer-unlock task never opens and immediately closes Settings', () => {
+  for (const interleave of ['keyup', 'raf']) {
+    const m = makeMockHost()
+    const hsm = createAppHsm({ host: m.host, defaultLockTarget: m.canvas })
+    let settingsOpen = false
+    let popSettings = null
+    let openCalls = 0
+    let closeCalls = 0
+    hsm.setSettingsEscapeHandler(() => {
+      if (settingsOpen) return false
+      settingsOpen = true
+      openCalls++
+      popSettings = hsm.pushModal({
+        id: 'settings', kind: 'settings', priority: 30, pausesSim: true,
+        onEscape: () => {
+          settingsOpen = false
+          closeCalls++
+          popSettings?.()
+          popSettings = null
+          return true
+        },
+      })
+      return true
+    })
+
+    m.setLocked(m.canvas)
+    // Browser unlocks first (schedules deferred task), then sends Escape keydown, then keyup or animation frame BEFORE deferred task runs.
+    m.browserUnlock()
+    m.keydown('Escape')
+    assert.equal(settingsOpen, true, `[${interleave}] Escape keydown opened Settings`)
+    if (interleave === 'keyup') m.keyup('Escape')
+    else m.flushFrames()
+    m.flushTasks()
+    assert.equal(settingsOpen, true, `[${interleave}] deferred pointer-unlock task did not close Settings`)
+    assert.equal(openCalls, 1, `[${interleave}] Settings opened exactly once`)
+    assert.equal(closeCalls, 0, `[${interleave}] Settings closed zero times`)
+    hsm.destroy()
+  }
+})
+
+await check('stacked modals enforce Escape & key ownership across capture/bubble phases and support dynamic opaque predicates', () => {
+  const m = makeMockHost()
+  const hsm = createAppHsm({ host: m.host, defaultLockTarget: m.canvas })
+
+  // 1. Capture-phase Phone underneath bubble-phase Map -> Escape closes Map, leaves Phone open!
+  let phoneOpen = true
+  let mapOpen = true
+  let mapReady = false
+  let popPhone = hsm.pushModal({
+    id: 'phone', kind: 'phone', priority: 10, captureKeys: true, releasesPointerLock: false,
+    onEscape: () => { phoneOpen = false; popPhone?.(); popPhone = null; return true },
+  })
+  let popMap = hsm.pushModal({
+    id: 'map', kind: 'map', priority: 10, opaque: () => mapOpen && mapReady,
+    onEscape: () => { mapOpen = false; popMap?.(); popMap = null; return true },
+  })
+  assert.equal(hsm.opaqueCover, false, 'dynamic opaque predicate stays false until map is ready')
+  mapReady = true
+  assert.equal(hsm.opaqueCover, true, 'dynamic opaque predicate turns true once map is ready')
+
+  m.keydown('Escape')
+  m.keyup('Escape')
+  assert.equal(mapOpen, false, 'Escape closed topmost Map')
+  assert.equal(phoneOpen, true, 'lower capture-phase Phone did NOT steal Escape from Map')
+  assert.equal(hsm.opaqueCover, false, 'opaqueCover clears once Map closes')
+
+  // 2. Bubble-phase Settings (priority 30) above Phone (priority 10) -> Escape closes Settings, leaves Phone open!
+  let settingsOpen = true
+  let popSettings = hsm.pushModal({
+    id: 'settings', kind: 'settings', priority: 30, pausesSim: true,
+    onEscape: () => { settingsOpen = false; popSettings?.(); popSettings = null; return true },
+  })
+  // 3. Terminal Lost modal (priority 100) above Settings -> Escape is blocked, Settings underneath stays open!
+  const popLost = hsm.pushModal({ id: 'lost', kind: 'terminal', priority: 100, pausesSim: true })
+  m.keydown('Escape')
+  m.keyup('Escape')
+  assert.equal(settingsOpen, true, 'terminal modal blocks Escape from closing Settings underneath')
+  assert.equal(phoneOpen, true, 'terminal modal blocks Escape from reaching Phone underneath')
+  popLost()
+
+  m.keydown('Escape')
+  m.keyup('Escape')
+  assert.equal(settingsOpen, false, 'Settings closed once terminal modal popped')
+  assert.equal(phoneOpen, true, 'Phone stayed open beneath Settings')
+
+  // Next Escape closes Phone.
+  m.keydown('Escape')
+  m.keyup('Escape')
+  assert.equal(phoneOpen, false, 'next Escape closed Phone')
+
+  // Radial wheel pointer-unlock cancellation path: non-programmatic unlock cancels wheel cleanly.
+  let wheelActive = true
+  const offCancel = hsm.onPointerUnlockCancel(() => { wheelActive = false })
+  m.setLocked(m.canvas)
+  m.browserUnlock()
+  assert.equal(wheelActive, false, 'non-programmatic pointer unlock cancels active radial wheel')
+  m.flushTasks()
+  offCancel()
+  hsm.destroy()
+})
+
 await check('programmatic releasePointerLock (Radio Tuner, Phone, Quick Menu, Map) never fires cancel or opens Settings', () => {
   const m = makeMockHost()
   const hsm = createAppHsm({ host: m.host, defaultLockTarget: m.canvas })
@@ -529,9 +630,29 @@ await check('SimClock composes tempo, spell, racing, wheel, and custom rate chan
   assert.equal(clock.now(), 1234.5)
   assert.equal(clock.playNowMs(), play0 + 500, 'shared world keeps play clock running')
 
-  // Rewind delta clamps cleanly at 0.
-  clock.applyRewindDelta(-999)
-  assert.equal(clock.simTime, 0)
+  // Rewind delta moves `worldCursor` / `worldTime` while keeping monotonic `simTime` / `nowMs()` non-decreasing and updating frame delta telemetry.
+  const simBeforeRewind = clock.simTime
+  const msBeforeRewind = clock.nowMs()
+  clock.setShared(false, null, wall)
+  clock.setPaused(false, wall)
+  clock.setRate('tempo', 1)
+  clock.setRate('spell', 1)
+  clock.setRate('racing', 1)
+  clock.setRate('wheel', 1)
+  clock.step(0.1, (wall += 100))
+  const afterStepSim = clock.simTime
+  const afterStepCursor = clock.worldCursor
+  clock.applyRewindDelta(-0.06, 0.016, (wall += 16))
+  assert.equal(clock.simTime, afterStepSim, 'simTime never goes backwards during rewind')
+  assert.equal(clock.nowMs(), afterStepSim * 1000, 'nowMs() stays strictly monotonic during rewind')
+  assert.ok(clock.simTime > simBeforeRewind && clock.nowMs() > msBeforeRewind)
+  assert.ok(Math.abs(clock.worldCursor - (afterStepCursor - 0.06)) < 1e-9, 'worldCursor moves backwards during rewind')
+  assert.ok(Math.abs(clock.rawDt - 0.016) < 1e-9, 'rewind updates rawDt telemetry')
+  assert.equal(clock.dt, 0, 'rewind resets stale positive step dt to 0')
+
+  clock.applyRewindDelta(-999, 0.016, (wall += 16))
+  assert.equal(clock.worldCursor, 0, 'worldCursor clamps cleanly at 0 on large rewind')
+  assert.equal(clock.simTime, afterStepSim, 'monotonic simTime remains untouched even when worldCursor clamps at 0')
 })
 
 console.log(failures.length ? `runtime-hsm-clock: ${failures.length} of ${checks} failed: ${failures.join('; ')}` : `runtime-hsm-clock: ${checks} checks passed`)

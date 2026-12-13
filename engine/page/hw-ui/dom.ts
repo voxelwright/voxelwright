@@ -327,8 +327,11 @@ export interface HwAdapterOptions {
 const STRUCTURE_ATTRS = new Set([
   'data-vx-hw', 'data-vx-surface', GPU_READY_ATTR, 'data-vx-color', 'data-vx-kind',
   'data-vx-chamfer', 'data-vx-depth', 'data-vx-paint-finish', 'data-vx-zone',
+  'data-vx-ring', 'data-vx-hw-clip', 'aria-orientation',
 ])
-const LAYOUT_ATTRS = new Set(['class', 'hidden', 'style', 'open'])
+/** Attributes whose mutation can alter roles, radii, colors, chamfers, or overflow clip chains. */
+const STYLE_STRUCTURE_ATTRS = new Set(['class', 'style'])
+const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open'])
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
   'data-on', 'data-vx-led', 'data-vx-value', 'data-vx-press',
@@ -342,7 +345,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   let structureDirty = true
   let layoutDirty = true
   let stateDirty = true
-  let activeTransitions = 0
+  /** Per-element active CSS transition counts; disconnected elements are pruned on `sync()` so removed nodes never jam the cache. */
+  const activeTransitions = new Map<Element, number>()
   let lastScale = 1
   let lastCanvasW = -1
   let lastCanvasH = -1
@@ -362,8 +366,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   let markedRoots = new Set<Element>()
   /** A swatch's last readable paint: once its chrome is stripped, its computed background is transparent. */
   const lastColor = new WeakMap<Element, [number, number, number]>()
-  /** Cached overflow clipping checks per element; cleared only on style/class/structure changes (#1493). */
-  const overflowCache = new WeakMap<Element, boolean>()
+  /** Cached overflow clipping checks per element; replaced on `collect()` when styles/classes/structure change (#1493). */
+  let overflowCache = new WeakMap<Element, boolean>()
   const noteStyleRead = () => { computedStyleReads++ }
 
   const hasObservers = typeof MutationObserver === 'function' && typeof ResizeObserver === 'function'
@@ -385,11 +389,17 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     return Boolean(el.querySelector?.('[data-vx-surface="hardware"], [data-vx-hw]'))
   }
 
-  const observeRoot = instrument ?? doc.body ?? doc.documentElement
+  const observeRoot = instrument ?? doc.documentElement ?? doc.body
   // Retained dirty-invalidation (#1493): ignore mutations outside hardware roots so per-frame HUD text/class
   // updates never trigger `collect()` or `getComputedStyle`.
   const observer = typeof MutationObserver === 'undefined' || !observeRoot ? null : new MutationObserver((records) => {
     for (const r of records) {
+      if (r.type === 'characterData') {
+        if (touchesHardware(r.target.parentNode)) {
+          layoutDirty = true
+        }
+        continue
+      }
       if (r.type === 'childList') {
         if (touchesHardware(r.target)) {
           structureDirty = true; layoutDirty = true; stateDirty = true
@@ -412,9 +422,16 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         }
         continue
       }
-      if (!touchesHardware(r.target)) continue
+      const isDocRoot = !instrument && r.target === doc.documentElement
+      if (!isDocRoot && !touchesHardware(r.target)) continue
+      if (STYLE_STRUCTURE_ATTRS.has(attr)) {
+        // Class or inline-style changes on hardware nodes/ancestors can alter roles, radii, colors, or clip chains.
+        structureDirty = true
+        layoutDirty = true
+        stateDirty = true
+        return
+      }
       if (LAYOUT_ATTRS.has(attr)) {
-        if (typeof (r.target as Element).matches === 'function') overflowCache.delete(r.target as Element)
         layoutDirty = true
         stateDirty = true
       } else if (STATE_ATTRS.has(attr)) {
@@ -423,8 +440,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     }
   })
   observer?.observe(observeRoot, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: [...STRUCTURE_ATTRS, ...LAYOUT_ATTRS, ...STATE_ATTRS],
+    subtree: true, childList: true, attributes: true, characterData: true,
+    attributeFilter: [...STRUCTURE_ATTRS, ...STYLE_STRUCTURE_ATTRS, ...LAYOUT_ATTRS, ...STATE_ATTRS],
   })
 
   const observedResize = new Set<Element>()
@@ -452,13 +469,27 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
   const onResize = () => { layoutDirty = true }
   const onStateEvent = () => { stateDirty = true }
   const onTransitionStart = (e: Event) => {
-    if (touchesHardware(e.target as Node | null)) { activeTransitions++; layoutDirty = true }
-  }
-  const onTransitionEnd = (e: Event) => {
-    if (touchesHardware(e.target as Node | null)) {
-      if (activeTransitions > 0) activeTransitions--
+    const target = e.target as Element | null
+    if (target && typeof target.matches === 'function' && touchesHardware(target)) {
+      activeTransitions.set(target, (activeTransitions.get(target) ?? 0) + 1)
       layoutDirty = true
     }
+  }
+  const onTransitionEnd = (e: Event) => {
+    const target = e.target as Element | null
+    if (target && activeTransitions.has(target)) {
+      const next = (activeTransitions.get(target) ?? 1) - 1
+      if (next <= 0) activeTransitions.delete(target)
+      else activeTransitions.set(target, next)
+      layoutDirty = true
+    }
+  }
+  const hasActiveTransitions = (): boolean => {
+    if (activeTransitions.size === 0) return false
+    for (const el of activeTransitions.keys()) {
+      if (el.isConnected === false) activeTransitions.delete(el)
+    }
+    return activeTransitions.size > 0
   }
   const win = doc.defaultView
   const eventTarget = instrument ?? doc
@@ -489,6 +520,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
 
   const collect = () => {
     structureDirty = false
+    overflowCache = new WeakMap<Element, boolean>()
     const seen = new Set<Element>()
     parts = []
     visibleParts = []
@@ -604,7 +636,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         canvas.height !== lastCanvasH ||
         overlayRoot !== lastOverlayRoot ||
         zoom !== lastZoom ||
-        activeTransitions > 0
+        hasActiveTransitions()
       ) {
         layoutDirty = true
         lastCanvasW = canvas.width
@@ -720,6 +752,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
       observer?.disconnect()
       resizeObserver?.disconnect()
       observedResize.clear()
+      activeTransitions.clear()
       if (hasEvents) {
         eventTarget.removeEventListener('scroll', onScroll, true)
         eventTarget.removeEventListener('pointerdown', onStateEvent, true)

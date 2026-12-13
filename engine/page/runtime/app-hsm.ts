@@ -16,27 +16,11 @@ export type PauseReason =
 
 export type AppModalKind =
   | 'settings'
-  | 'settings-rebind'
-  | 'phone'
-  | 'map'
-  | 'radio-tuner'
-  | 'quick-menu'
-  | 'wheel'
-  | 'car-entry'
-  | 'recovery'
-  | 'studio'
-  | 'race-menu'
-  | 'lobbies'
-  | 'feedback'
-  | 'connect'
-  | 'radio-picker'
-  | 'garage'
-  | 'auto-store'
-  | 'typing'
-  | 'saying'
-  | 'boards'
-  | 'lost'
-  | 'custom'
+  | 'overlay'
+  | 'dialog'
+  | 'shell'
+  | 'terminal'
+  | (string & {})
 
 export type EscapeSource = 'keydown' | 'pointer-unlock'
 
@@ -68,8 +52,8 @@ export interface AppModalSpec {
   readonly priority?: number
   /** Freezes solo simulation & audio while active (e.g. settings, race-menu, lobbies, feedback, connect, radio-picker). */
   readonly pausesSim?: boolean
-  /** Covers the viewport opaquely so 3D rendering pauses while background streaming continues (e.g. world map). */
-  readonly opaque?: boolean
+  /** Covers the viewport opaquely so 3D rendering pauses while background streaming continues (e.g. full-screen map). */
+  readonly opaque?: boolean | (() => boolean)
   /** Releases pointer lock on push if locked (default true). */
   readonly releasesPointerLock?: boolean
   /** Prevents Escape from opening Settings while this modal is active (default true). */
@@ -290,6 +274,8 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
   let awaitingCompanionEscapeKeydown = false
   /** True after a `keydown(Escape)` already handled Escape, suppressing a companion `pointerlockchange` in the same press. */
   let escapeHandledOnKeyDown = false
+  /** Token bound to the most recent non-programmatic pointer-unlock's deferred callback so Escape consumption survives keyup/rAF. */
+  let pendingUnlock: { consumed: boolean } | null = null
   let companionClearScheduled = false
   let destroyed = false
 
@@ -313,7 +299,10 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     pauseReasons.has('graphics-probe') || pauseReasons.has('settings-apply') || pauseReasons.has('manual')
   const isOpaqueCover = (): boolean => {
     if (pauseReasons.has('opaque-map')) return true
-    for (let i = 0; i < modals.length; i++) if (modals[i].spec.opaque) return true
+    for (let i = 0; i < modals.length; i++) {
+      const op = modals[i].spec.opaque
+      if (typeof op === 'function' ? op() : Boolean(op)) return true
+    }
     return false
   }
   const isMenuPaused = (): boolean => {
@@ -377,6 +366,22 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     }
     if (host?.scheduleFrame) host.scheduleFrame(clear)
     else if (host?.scheduleTask) host.scheduleTask(clear)
+  }
+
+  const markEscapeHandledOnKeyDown = (): void => {
+    if (pendingUnlock) {
+      pendingUnlock.consumed = true
+      pendingUnlock = null
+    }
+    escapeHandledOnKeyDown = true
+    scheduleCompanionClear()
+  }
+
+  const cancelPendingUnlock = (): void => {
+    if (pendingUnlock) {
+      pendingUnlock.consumed = true
+      pendingUnlock = null
+    }
   }
 
   const canOpenSettingsOnEscape = (): boolean => {
@@ -549,30 +554,29 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     }
 
     // Layer 1 (capture): Capture-phase modals (e.g. settings-rebind, phone, quick-menu), top-most first.
+    // Enforce modal stack ownership across phases: a higher blocking modal stops lower capture modals from stealing keys/Escape.
     for (let i = modals.length - 1; i >= 0; i--) {
       const m = modals[i].spec
-      if (!m.captureKeys) continue
-      if (m.onKeyDown) {
-        const handled = m.onKeyDown(e)
-        if (handled === true || e.cancelBubble) {
-          if (esc) {
-            escapeHandledOnKeyDown = true
-            scheduleCompanionClear()
+      if (m.captureKeys) {
+        if (m.onKeyDown) {
+          const handled = m.onKeyDown(e)
+          if (handled === true || e.cancelBubble) {
+            if (esc) markEscapeHandledOnKeyDown()
+            lastCaptureConsumed = true
+            return
           }
-          lastCaptureConsumed = true
-          return
+        }
+        if (esc && !e.repeat && !e.defaultPrevented && m.onEscape) {
+          if (m.onEscape('keydown', e) === true) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            markEscapeHandledOnKeyDown()
+            lastCaptureConsumed = true
+            return
+          }
         }
       }
-      if (esc && !e.repeat && !e.defaultPrevented && m.onEscape) {
-        if (m.onEscape('keydown', e) === true) {
-          e.preventDefault()
-          e.stopImmediatePropagation()
-          escapeHandledOnKeyDown = true
-          scheduleCompanionClear()
-          lastCaptureConsumed = true
-          return
-        }
-      }
+      if (m.blocksSettingsEscape !== false) break
     }
   }
 
@@ -589,28 +593,33 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
 
     const esc = isEscapeKey(e)
 
-    // Layer 2 (bubble): Bubble-phase modals (e.g. Settings console), top-most first.
+    // Layer 2 (bubble): Bubble-phase modals (e.g. Settings console, map, terminal lost), top-most first.
+    // Enforce modal stack ownership across phases: a higher blocking modal prevents lower modals (and on Escape, lower layers) from stealing ownership.
     for (let i = modals.length - 1; i >= 0; i--) {
       const m = modals[i].spec
-      if (m.captureKeys) continue
-      if (m.onKeyDown) {
-        const handled = m.onKeyDown(e)
-        if (handled === true || e.cancelBubble) {
-          if (esc) {
-            escapeHandledOnKeyDown = true
-            scheduleCompanionClear()
+      if (!m.captureKeys) {
+        if (m.onKeyDown) {
+          const handled = m.onKeyDown(e)
+          if (handled === true || e.cancelBubble) {
+            if (esc) markEscapeHandledOnKeyDown()
+            return
           }
-          return
+        }
+        if (esc && !e.repeat && !e.defaultPrevented && m.onEscape) {
+          if (m.onEscape('keydown', e) === true) {
+            e.preventDefault()
+            e.stopPropagation()
+            markEscapeHandledOnKeyDown()
+            return
+          }
         }
       }
-      if (esc && !e.repeat && !e.defaultPrevented && m.onEscape) {
-        if (m.onEscape('keydown', e) === true) {
-          e.preventDefault()
-          e.stopPropagation()
-          escapeHandledOnKeyDown = true
-          scheduleCompanionClear()
+      if (m.blocksSettingsEscape !== false) {
+        if (esc) {
+          if (!e.repeat) markEscapeHandledOnKeyDown()
           return
         }
+        break
       }
     }
 
@@ -620,8 +629,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       if (handled === true) {
         if (esc) {
           e.preventDefault()
-          escapeHandledOnKeyDown = true
-          scheduleCompanionClear()
+          markEscapeHandledOnKeyDown()
         }
         return
       }
@@ -631,8 +639,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     if (esc && !e.repeat && !e.defaultPrevented && !e.cancelBubble) {
       if (dispatchEscape('keydown', e)) {
         e.preventDefault()
-        escapeHandledOnKeyDown = true
-        scheduleCompanionClear()
+        markEscapeHandledOnKeyDown()
       }
     }
   }
@@ -659,6 +666,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       pendingProgrammaticUnlock = false
       awaitingCompanionEscapeKeydown = false
       escapeHandledOnKeyDown = false
+      cancelPendingUnlock()
       for (const fn of [...pointerLockChangeListeners]) {
         try { fn(true, false) } catch (err) { console.warn('app-hsm: pointerlockchange listener failed', err) }
       }
@@ -687,8 +695,19 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
       try { fn() } catch (err) { console.warn('app-hsm: pointer unlock cancel failed', err) }
     }
 
+    // If a companion `keydown(Escape)` already ran before this `pointerlockchange`, consume it now.
+    if (escapeHandledOnKeyDown) {
+      escapeHandledOnKeyDown = false
+      return
+    }
+
+    cancelPendingUnlock()
+    const unlockToken = { consumed: false }
+    pendingUnlock = unlockToken
+
     const afterTurn = () => {
-      if (destroyed) return
+      if (destroyed || unlockToken.consumed) return
+      if (pendingUnlock === unlockToken) pendingUnlock = null
       if (host?.isHidden?.() || (host?.hasFocus && !host.hasFocus())) return
       if (host?.getPointerLockElement?.()) return
       if (escapeHandledOnKeyDown) {
@@ -705,6 +724,7 @@ export function createAppHsm(options: AppHsmOptions = {}): AppHsm {
     awaitingCompanionEscapeKeydown = false
     escapeHandledOnKeyDown = false
     pendingProgrammaticUnlock = false
+    cancelPendingUnlock()
   }
 
   const handleUserPointerDown = (): void => {

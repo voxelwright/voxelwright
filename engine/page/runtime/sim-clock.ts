@@ -15,11 +15,13 @@ export interface SimClockOptions {
 }
 
 export interface SimClockSnapshot {
-  /** Monotonic simulation time in seconds (f64). Frozen while paused; scales by active rate channels. */
+  /** Monotonic simulation time in seconds (f64). Frozen while paused; never decreases on rewind; scales by active rate channels. */
   readonly simTime: number
   /** Monotonic simulation time in milliseconds (f64, `simTime * 1000`). */
   readonly simTimeMs: number
-  /** Epoch-offset world time in seconds (`epochSec + simTime` solo, or authoritative external clock when shared). */
+  /** Rewindable solo temporal cursor in seconds (f64). Advances with `dt` on normal steps and moves with `applyRewindDelta`. */
+  readonly worldCursor: number
+  /** Epoch-offset world time in seconds (`epochSec + worldCursor` solo, or authoritative external clock when shared). */
   readonly worldTime: number
   /** Play/animation time in milliseconds (held while solo-paused so clips freeze in mid-stride; runs live when shared). */
   readonly playTimeMs: number
@@ -40,6 +42,7 @@ export interface SimClockSnapshot {
 export interface SimClock {
   readonly simTime: number
   readonly simTimeMs: number
+  readonly worldCursor: number
   readonly worldTime: number
   readonly playTimeMs: number
   readonly rawDt: number
@@ -79,10 +82,11 @@ export interface SimClock {
    */
   step(rawDtSec: number, wallNowMs?: number): number
   /**
-   * Synchronizes `simTime` by an explicit rewind delta (seconds) when a time-rewind subsystem
-   * owns the temporal cursor. Ignores non-finite deltas.
+   * Synchronizes the rewindable `worldCursor` by an explicit rewind delta (seconds) when a time-rewind subsystem
+   * owns the temporal cursor, while keeping monotonic `simTime` / `nowMs()` non-decreasing and updating frame delta
+   * telemetry (`rawDt`, `dt = 0`). Ignores non-finite deltas.
    */
-  applyRewindDelta(deltaSec: number): void
+  applyRewindDelta(deltaSec: number, rawDtSec?: number, wallNowMs?: number): void
   /** Resets accumulated time, channels, and pause state (primarily for world resets and tests). */
   reset(options?: { readonly epochSec?: number; readonly wallNowMs?: number }): void
   /** Returns an immutable point-in-time snapshot (for telemetry, assertions, and debugging). */
@@ -110,6 +114,7 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
 
   let epochSec = Number.isFinite(options.epochSec) ? (options.epochSec as number) : 0
   let simTime = 0
+  let worldCursor = 0
   let rawDt = 0
   let dt = 0
   let paused = false
@@ -199,7 +204,7 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
       const ext = externalClockSec()
       if (Number.isFinite(ext)) return ext
     }
-    return epochSec + simTime
+    return epochSec + worldCursor
   }
 
   const step = (rawDtSec: number, wallNowMs?: number): number => {
@@ -207,18 +212,25 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
     rawDt = sanitizeDt(rawDtSec, maxDt)
     const effectiveRate = paused ? 0 : getUnpausedRate()
     dt = rawDt * effectiveRate
-    if (dt > 0) simTime += dt
+    if (dt > 0) {
+      simTime += dt
+      worldCursor += dt
+    }
     return dt
   }
 
-  const applyRewindDelta = (deltaSec: number): void => {
+  const applyRewindDelta = (deltaSec: number, rawDtSec?: number, wallNowMs?: number): void => {
+    if (wallNowMs !== undefined) holdPlay(paused && !shared, wallNowMs)
+    if (rawDtSec !== undefined) rawDt = sanitizeDt(rawDtSec, maxDt)
+    dt = 0
     if (!Number.isFinite(deltaSec) || deltaSec === 0) return
-    simTime = Math.max(0, simTime + deltaSec)
+    worldCursor = Math.max(0, worldCursor + deltaSec)
   }
 
   const reset = (opts?: { readonly epochSec?: number; readonly wallNowMs?: number }): void => {
     if (opts?.epochSec !== undefined && Number.isFinite(opts.epochSec)) epochSec = opts.epochSec
     simTime = 0
+    worldCursor = 0
     rawDt = 0
     dt = 0
     paused = false
@@ -236,6 +248,7 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
   return {
     get simTime() { return simTime },
     get simTimeMs() { return simTime * 1000 },
+    get worldCursor() { return worldCursor },
     get worldTime() { return getWorldTime() },
     get playTimeMs() { return playAtMs(nowWallMs()) },
     get rawDt() { return rawDt },
@@ -264,6 +277,7 @@ export function createSimClock(options: SimClockOptions = {}): SimClock {
       return {
         simTime,
         simTimeMs: simTime * 1000,
+        worldCursor,
         worldTime: getWorldTime(),
         playTimeMs: playAtMs(nowWallMs()),
         rawDt,

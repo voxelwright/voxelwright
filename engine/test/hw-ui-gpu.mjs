@@ -25,7 +25,7 @@ import { HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-the
 import { DEFAULT_DEPTH, HW_FINISH, HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives } from '../page/hw-ui/primitives.ts'
 import { CENTER_THICKNESS, ENCLOSURES, FINISHES, KEYCAPS, THEME_BYTES, THEME_VEC4S, WALL_THICKNESS, absorptionFrom, hexToLinear, missingMaterials, themeFromBuild } from '../page/hw-ui/theme.ts'
 import { COVER_TILE, DEFAULT_DISPLAY_WGSL, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from '../page/hw-ui/wgsl.ts'
-import { PRIM_ATTRIBUTES, createHwUiRenderer, pyramidSize } from '../page/hw-ui/gpu.ts'
+import { PRIM_ATTRIBUTES, createHwUiRenderer, disjointCoverRects, pyramidSize } from '../page/hw-ui/gpu.ts'
 import { CLIP_HOLDER, CRAFT_ROLES, HW_ROLES, buildOf, clipChain, createHwUiAdapter, cssColorToLinear, hwGpuDecision, hwPreviewBuild, hwUiSwitch } from '../page/hw-ui/dom.ts'
 import { HWUI_PAGE_ATTR, mountHwUi } from '../page/hw-ui/mount.ts'
 import { DISPLAY_TRANSFORM_WGSL } from '../page/glow.ts'
@@ -1150,7 +1150,7 @@ await check('retained dirty-layout adapter performs zero getComputedStyle and ze
   globalThis.ResizeObserver = FakeResizeObserver
   const adapter = createHwUiAdapter({ canvas, doc })
   try {
-    adapter.sync()
+    const initialCount = adapter.sync().length
     const stylesAfterBoot = styleReads
     const rectsAfterBoot = rectReads
     assert.ok(stylesAfterBoot > 0 && rectsAfterBoot > 0, 'initial collect measures once')
@@ -1179,6 +1179,61 @@ await check('retained dirty-layout adapter performs zero getComputedStyle and ze
     assert.equal(afterResize[0].x, 580 * 2, 'ResizeObserver updates layout rect')
     assert.equal(styleReads, stylesAfterBoot, 'ResizeObserver triggers zero getComputedStyle')
     assert.ok(rectReads > rectsAfterBoot, 'ResizeObserver re-reads layout')
+
+    // Style/class mutations on hardware parts re-collect roles, radii, and clip chains (no stale retained state).
+    const beforeStyleCollect = styleReads
+    const origGetComputed = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (el) => {
+      styleReads++
+      if (el === rail) return { borderTopLeftRadius: '18px', overflowX: 'hidden', overflowY: 'hidden', getPropertyValue: () => '' }
+      return { borderTopLeftRadius: '4px', overflowX: 'visible', overflowY: 'visible', getPropertyValue: () => '' }
+    }
+    key.removeAttribute('class')
+    key.removeAttribute('data-vx-hw')
+    mutCb([
+      { type: 'attributes', target: rail, attributeName: 'style', addedNodes: [], removedNodes: [] },
+      { type: 'attributes', target: key, attributeName: 'class', addedNodes: [], removedNodes: [] },
+    ])
+    const afterStyleClass = adapter.sync()
+    assert.ok(styleReads > beforeStyleCollect, 'style/class change re-collects computed styles')
+    assert.equal(afterStyleClass.length, initialCount - 1, 'removing craft class drops removed key from retained primitives')
+    assert.equal(afterStyleClass[0].radius, 18 * 2, 'updated border-radius reflected after style mutation')
+    assert.ok(afterStyleClass[1].clip !== undefined, 'new overflow clip on rail reflected on child primitives')
+    globalThis.getComputedStyle = origGetComputed
+
+    // Document-element class change and hardware characterData mutation invalidate layout cleanly.
+    const rectsBeforeDocMut = rectReads
+    mutCb([{ type: 'attributes', target: doc.documentElement, attributeName: 'data-vx-modal-open', addedNodes: [], removedNodes: [] }])
+    adapter.sync()
+    assert.ok(rectReads > rectsBeforeDocMut, 'documentElement modal attribute invalidates layout')
+
+    const rectsBeforeTextMut = rectReads
+    mutCb([{ type: 'characterData', target: { parentNode: rail }, attributeName: null, addedNodes: [], removedNodes: [] }])
+    adapter.sync()
+    assert.ok(rectReads > rectsBeforeTextMut, 'characterData mutation inside hardware root invalidates layout')
+
+    // Removing a transitioning element without transitionend/transitioncancel must not permanently disable caching.
+    const listeners = new Map()
+    doc.addEventListener = (type, fn) => { listeners.set(type, fn) }
+    doc.removeEventListener = (type) => { listeners.delete(type) }
+    const transient = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [10, 10, 100, 50])
+    doc.body.append(transient)
+    const adapter2 = createHwUiAdapter({ canvas, doc })
+    try {
+      adapter2.sync()
+      const hits0 = adapter2.stats().cacheHits
+      listeners.get('transitionrun')?.({ target: transient })
+      adapter2.sync()
+      assert.equal(adapter2.stats().cacheHits, hits0, 'active transition bypasses steady cache')
+      // Detach element without firing transitionend/transitioncancel.
+      doc.body.children.splice(doc.body.children.indexOf(transient), 1)
+      transient.parentElement = null
+      adapter2.sync() // prunes disconnected element
+      adapter2.sync() // steady-state cache recovers!
+      assert.ok(adapter2.stats().cacheHits > hits0, 'detached transitioning element is pruned so steady cache recovers')
+    } finally {
+      adapter2.destroy()
+    }
   } finally {
     adapter.destroy()
     El.prototype.getBoundingClientRect = origRect
@@ -1220,6 +1275,60 @@ await check('coverLayout and coverBlendLayout GPUBindGroups are cached by GPUTex
   assert.equal(enc.passes[0].ops.find(o => o[0] === 'pipeline')[1].label, 'hw-ui-cover-blend')
   assert.ok(enc.passes[0].ops.some(o => o[0] === 'scissor'), 'main-swapchain composite is scissored to HUD cover rects')
   assert.ok(!device.log.textures.some(t => t.label === 'hw-ui-pyramid'), 'retained main-swapchain path builds no pyramid')
+  r.destroy()
+})
+
+await check('disjointCoverRects prevents double-blending on overlapping or contained cover boxes', async () => {
+  const assertPairwiseDisjoint = (rects, label) => {
+    for (let i = 0; i < rects.length; i++) {
+      const [ax, ay, aw, ah] = rects[i]
+      assert.ok(aw > 0 && ah > 0, `${label}: rect ${i} has positive area`)
+      for (let j = i + 1; j < rects.length; j++) {
+        const [bx, by, bw, bh] = rects[j]
+        const overlapX = Math.max(0, Math.min(ax + aw, bx + bw) - Math.max(ax, bx))
+        const overlapY = Math.max(0, Math.min(ay + ah, by + bh) - Math.max(ay, by))
+        assert.equal(overlapX * overlapY, 0, `${label}: rects ${i} and ${j} must not overlap`)
+      }
+    }
+  }
+  const unionAreaOfTwo = (a, b) => {
+    const ix = Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]))
+    const iy = Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]))
+    return a[2] * a[3] + b[2] * b[3] - ix * iy
+  }
+
+  // 1. Contained box (centered modal panel + left-side key inside it -> collapses to 1 scissor rect).
+  // Tiles: (15, 8, 23, 13) -> px (480, 256, 256, 160); (12, 5, 48, 29) -> px (384, 160, 1152, 768)
+  const contained = disjointCoverRects([15, 8, 23, 13, 12, 5, 48, 29], 1920, 1080)
+  assert.equal(contained.length, 1, 'contained box collapses to 1 scissor draw')
+  assert.deepEqual(contained[0], [384, 160, 1152, 768])
+
+  // 2. Partial overlap (cross-shaped / corner overlap -> pairwise disjoint with exact union area).
+  const partial = disjointCoverRects([2, 2, 12, 10, 8, 6, 20, 16], 1920, 1080)
+  assertPairwiseDisjoint(partial, 'partial overlap')
+  const partialArea = partial.reduce((s, r) => s + r[2] * r[3], 0)
+  const expectedPartial = unionAreaOfTwo([64, 64, 320, 256], [256, 192, 384, 320])
+  assert.equal(partialArea, expectedPartial, 'disjoint strips preserve exact union pixel area')
+
+  // 3. Disjoint boxes (opposite HUD corners -> 2 rects unchanged).
+  const apart = disjointCoverRects([0, 20, 10, 34, 48, 0, 60, 12], 1920, 1080)
+  assert.equal(apart.length, 2)
+  assertPairwiseDisjoint(apart, 'disjoint HUD corners')
+
+  // 4. End-to-end renderer check with centered panel + left-side key: scissor ops must be pairwise disjoint!
+  const device = fakeDevice()
+  const r = await createHwUiRenderer(device, { format: 'bgra8unorm' })
+  r.setTheme(HARDWARE_PRESETS['atomic-jade'].build)
+  r.setPrimitives([
+    { kind: 'panel', x: 460, y: 200, w: 1000, h: 680 },
+    { kind: 'keycap', x: 500, y: 260, w: 120, h: 48 },
+  ])
+  const enc = fakeEncoder()
+  r.encode(enc, scene, target, [1920, 1080], { ...frame, retained: true })
+  const uiPass = enc.passes.find(p => p.label === 'hw-ui')
+  const scissors = uiPass.ops.filter(o => o[0] === 'scissor').map(o => o.slice(1))
+  assert.equal(scissors.length, 1, 'centered panel + left-side key composites with 1 non-overlapping scissor')
+  assertPairwiseDisjoint(scissors, 'renderer scissor ops')
   r.destroy()
 })
 

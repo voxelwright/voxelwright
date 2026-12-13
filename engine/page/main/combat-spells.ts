@@ -380,7 +380,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     traceFirearmImpact(from, dir, reach, rayInput(), folkSeen.values(), (seed) => ragdolls.poseFor(seed))
 
   let combatHitmarkers = loadShooterPrefs().combatHitmarkers
-  let lastLaserHitmarkerAt = 0
+  let lastLaserHitmarkerAt = -1000
   const triggerHitmarker = (headshot = false) => {
     if (!combatHitmarkers) return
     getPlayedHud()?.flashHitmarker(headshot)
@@ -393,8 +393,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
       streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
       policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
-      if (weapon !== 'laser' || performance.now() - lastLaserHitmarkerAt > 360) {
-        lastLaserHitmarkerAt = performance.now()
+      if (weapon !== 'laser' || simClock.nowMs() - lastLaserHitmarkerAt > 360) {
+        lastLaserHitmarkerAt = simClock.nowMs()
         triggerHitmarker(false)
       }
       return true
@@ -403,7 +403,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     const th = alive.things.find((t) => t.id === hit.bodyId)
     if (!th || (th.controls ?? 'drive') !== 'drive') return false
     if (weapon === 'laser') {
-      const tNow = performance.now()
+      const tNow = simClock.nowMs()
       if (tNow - (livingLaserAt.get(th) ?? -9999) < 160) return true
       livingLaserAt.set(th, tNow)
       if (tNow - lastLaserHitmarkerAt > 360) { lastLaserHitmarkerAt = tNow; triggerHitmarker(false) }

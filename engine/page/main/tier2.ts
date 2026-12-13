@@ -422,7 +422,7 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
     }).catch((e) => { console.warn(`huskCar boot failed: ${e instanceof Error ? e.message : String(e)}`) })
   }
 
-  const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => frameLoop.soloSimTime * 1000 })
+  const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => simClock.nowMs() })
   pipelines.ragdolls = ragdolls
 
   let inTheWayFn = (): readonly (readonly [number, number, number])[] => []
