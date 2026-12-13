@@ -1394,6 +1394,137 @@ struct DvOut {
     taaReactYes.destroy()
     taaReactNo.destroy()
 
+    // Test 9d (#1492): Continuous translucent/VFX reactive mask (`input.reactive` r8unorm, with surfaceAux.a = 0
+    // and disableDemod held constant) eliminates temporal smearing across BOTH prepared and legacy resolve paths,
+    // plus verifies internal `reactiveTarget` + `setFrameReactive` activation, auto-reset, and exact shrink reallocation.
+    const vfxReactTex = device.createTexture({
+      size: [OUT_W, OUT_H],
+      format: taaMod.REACTIVE_FORMAT,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    })
+    {
+      const bytes = new Uint8Array(OUT_W * OUT_H)
+      for (let y = 120; y < 240; y++) {
+        for (let x = 240; x < 360; x++) {
+          bytes[y * OUT_W + x] = 220 // ~0.86 continuous VFX reactive weight inside the translucent patch
+        }
+      }
+      device.queue.writeTexture({ texture: vfxReactTex }, bytes, { bytesPerRow: OUT_W }, [OUT_W, OUT_H])
+    }
+    const vfxReactView = vfxReactTex.createView()
+    const runVfxReactiveCheck = async (prepared) => {
+      const taaYes = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: true, prepared })
+      const taaNo = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: true, prepared })
+      for (let f = 0; f <= 8; f++) {
+        const enc = device.createCommandEncoder()
+        encodePillarScene(enc, 2, f, 0.0, 0.0)
+        taaYes.resolve(enc, {
+          color: pColorView, depth: depthView, velocity: velView,
+          vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+          reactive: vfxReactView,
+          renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+          jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+        })
+        device.queue.submit([enc.finish()])
+
+        const enc0 = device.createCommandEncoder()
+        encodePillarScene(enc0, 2, f, 0.0, 0.0)
+        taaNo.resolve(enc0, {
+          color: pColorView, depth: depthView, velocity: velView,
+          vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+          reactive: null,
+          renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+          jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+        })
+        device.queue.submit([enc0.finish()])
+      }
+      const yesPx = await readRgba16f(taaYes.texture)
+      const noPx = await readRgba16f(taaNo.texture)
+      let yesErr = 0, noErr = 0, samples = 0, bgDiff = 0, bgN = 0, nonFinite = 0
+      for (let y = 140; y < 220; y++) {
+        for (let x = 260; x < 340; x++) {
+          if (x % 3 !== 1 || y % 3 !== 1) continue
+          const i = (y * OUT_W + x) * 4
+          const v = yesPx[i]
+          if (!Number.isFinite(v)) { nonFinite++; continue }
+          yesErr += Math.abs(v - 0.15)
+          noErr += Math.abs(noPx[i] - 0.15)
+          samples++
+        }
+      }
+      for (let y = 20; y < 80; y += 4) {
+        for (let x = 20; x < 140; x += 4) {
+          const i = (y * OUT_W + x) * 4
+          bgDiff += Math.abs(yesPx[i] - noPx[i])
+          bgN++
+        }
+      }
+      const reallocs = taaYes.stats().reallocs
+      taaYes.destroy()
+      taaNo.destroy()
+      return { yesErr: yesErr / Math.max(1, samples), noErr: noErr / Math.max(1, samples), bgDiff: bgDiff / Math.max(1, bgN), nonFinite, reallocs }
+    }
+    const vfxPrep = await runVfxReactiveCheck(true)
+    const vfxLeg = await runVfxReactiveCheck(false)
+
+    // Exercise internal `reactiveTarget` + `setFrameReactive(true)` activation, automatic per-frame reset, and exact shrink.
+    const taaInt = await taaMod.createTaa(device, [OUT_W, OUT_H], { depthHistory: true, prepared: true })
+    const intView1 = taaInt.reactiveTarget([OUT_W, OUT_H])
+    const intStable = intView1 === taaInt.reactiveTarget([OUT_W, OUT_H])
+    const intShrunkView = taaInt.reactiveTarget([OUT_W >> 1, OUT_H >> 1])
+    const intShrank = intShrunkView !== intView1
+    const intViewFull = taaInt.reactiveTarget([OUT_W, OUT_H])
+    for (let f = 0; f <= 8; f++) {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 2, f, 0.0, 0.0)
+      // Clear internal reactive target to 0.86 on frames 0..8 and arm `setFrameReactive(true)`.
+      const rPass = enc.beginRenderPass({
+        colorAttachments: [{ view: intViewFull, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.86, g: 0, b: 0, a: 1 } }],
+      })
+      rPass.end()
+      taaInt.setFrameReactive(true)
+      taaInt.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: f === 0, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    const intActivePx = await readRgba16f(taaInt.texture)
+    let intActiveErr = 0, intSamples = 0
+    for (let y = 140; y < 220; y++) {
+      for (let x = 260; x < 340; x++) {
+        if (x % 3 !== 1 || y % 3 !== 1) continue
+        intActiveErr += Math.abs(intActivePx[(y * OUT_W + x) * 4] - 0.15)
+        intSamples++
+      }
+    }
+    intActiveErr /= Math.max(1, intSamples)
+    // Next frame WITHOUT calling `setFrameReactive(true)` must auto-clear `frameReactiveActive` without errors.
+    {
+      const enc = device.createCommandEncoder()
+      encodePillarScene(enc, 2, 9, 0.0, 0.0)
+      taaInt.resolve(enc, {
+        color: pColorView, depth: depthView, velocity: velView,
+        vis0: pVis0View, vis1: pVis1View, surfaceAux: pSurfView,
+        renderSize: [OUT_W, OUT_H], allocSize: [OUT_W, OUT_H], outputSize: [OUT_W, OUT_H],
+        jitter: [0, 0], reset: false, sharpness: 0, disableDemod: true,
+      })
+      device.queue.submit([enc.finish()])
+    }
+    await device.queue.onSubmittedWorkDone()
+    const vfxYesErr = vfxPrep.yesErr
+    const vfxNoErr = vfxPrep.noErr
+    const vfxBgDiff = vfxPrep.bgDiff
+    const vfxNonFinite = vfxPrep.nonFinite + vfxLeg.nonFinite
+    const vfxReallocs = vfxPrep.reallocs + vfxLeg.reallocs
+    const vfxLegYesErr = vfxLeg.yesErr
+    const vfxLegNoErr = vfxLeg.noErr
+    const internalReactStable = intStable && intShrank && intActiveErr < 0.04
+    taaInt.destroy()
+    vfxReactTex.destroy()
+
     // Pure `usesNativeDemod` unit invariant (#1129): unjittered 1:1 TSR enables demodulation,
     // while every Halton(2, 3) jitter phase (all 64 phases) and every upscaled/non-TSR mode disables it.
     const demodBase = { depthHistory: true, hasSurfAux: true, hasVis: true, mode: 'tsr', renderW: OUT_W, renderH: OUT_H, outW: OUT_W, outH: OUT_H, jitter: [0, 0] }
@@ -1654,7 +1785,7 @@ struct DvOut {
         phoneReallocs: phoneStats.reallocs,
       },
       test8: { planeYesErr, planeNoErr },
-      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
+      test9: { demodBrickErr, noDemodBrickErr, maxSkyHaloErr, reactYesErr, reactNoErr, vfxYesErr, vfxNoErr, vfxLegYesErr, vfxLegNoErr, vfxBgDiff, vfxNonFinite, vfxReallocs, internalReactStable, intActiveErr, checkerMeanDiff, checkerEdgeMean, checkerMaxDiff, checkerEdgeN, jitterCheckerPath, demodUnitOk },
       test10: { sparseRmse, denseMs: denseRes.medianMs, sparseMs: sparseRes.medianMs },
       test11: { prepParityRmse, prepNonFinite, prepPaths, prepCost },
       test12: { qualMotion, nativeMotion },
@@ -1743,6 +1874,13 @@ struct DvOut {
   check(
     t9.demodUnitOk && t9.checkerEdgeN > 10_000 && t9.checkerEdgeMean < 0.025 && t9.checkerMaxDiff < 0.12 && t9.jitterCheckerPath === 'prepared',
     `Test 9c (#1129 jittered 1:1 TSR Native checker stability): demodUnit=${t9.demodUnitOk}, edgeN=${t9.checkerEdgeN}, edgeMean=${t9.checkerEdgeMean.toFixed(4)}, mean=${t9.checkerMeanDiff.toFixed(4)}, max=${t9.checkerMaxDiff.toFixed(4)}, path=${t9.jitterCheckerPath}`,
+  )
+  check(
+    t9.vfxNonFinite === 0 && t9.vfxReallocs === 0 && t9.internalReactStable
+      && t9.vfxYesErr < t9.vfxNoErr * 0.45 && t9.vfxYesErr < 0.04
+      && t9.vfxLegYesErr < t9.vfxLegNoErr * 0.45 && t9.vfxLegYesErr < 0.04
+      && t9.vfxBgDiff < 0.005,
+    `Test 9d (#1492 continuous VFX reactive mask r8unorm): prep ${t9.vfxNoErr.toFixed(4)} -> ${t9.vfxYesErr.toFixed(4)}, legacy ${t9.vfxLegNoErr.toFixed(4)} -> ${t9.vfxLegYesErr.toFixed(4)}, internal=${t9.intActiveErr.toFixed(4)}, bgDiff=${t9.vfxBgDiff.toFixed(5)}, reallocs=${t9.vfxReallocs}, nonFinite=${t9.vfxNonFinite}`,
   )
   const t10 = report.test10
   check(

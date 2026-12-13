@@ -190,6 +190,7 @@ interface MutableFroxelApplyParams {
   skyWeight: number
   view?: View
   aspect?: number
+  withReactive?: boolean
 }
 
 const FOUR_PI = 12.5663706
@@ -538,6 +539,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   const postOverlayPassDesc: GPURenderPassDescriptor = {
     label: 'post-overlays-color',
     colorAttachments: postOverlayColorAttach,
+  }
+  // 2-target post-overlay pass (colour + continuous r8unorm TAA reactive mask) for puffs and froxel-fog (#1492).
+  const postOverlayReactAttach: [GPURenderPassColorAttachment, GPURenderPassColorAttachment] = [
+    { view: null as unknown as GPUTextureView, loadOp: 'load', storeOp: 'store' },
+    { view: null as unknown as GPUTextureView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+  ]
+  const postOverlayReactPassDesc: GPURenderPassDescriptor = {
+    label: 'post-overlays-color-react',
+    colorAttachments: postOverlayReactAttach,
   }
 
   // Pre-allocated catenary and froxel fog parameter blocks.
@@ -1422,12 +1432,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         census.pieceFaces = drawPieces ? ps.faces : 0
       }
       // Before the fog: smoke's solid flames write depth, and the fog's composite finds its depth edges in `prepareApply`.
+      const reactiveView = taaActive && taaPass ? taaPass.reactiveTarget(to.allocSize ?? to.size) : null
+      let reactiveWritten = false
       let drawPuffs = false
       if (smoke) {
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
         if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
-          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal)
+          drawPuffs = smoke.prepare(encoder, to, v, taaActive ? march.velocityView : null, overlayTemporal, reactiveView, true)
+          if (smoke.billowsWroteReactive) reactiveWritten = true
         }
       }
 
@@ -1555,6 +1568,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelApplyParamsScratch.depth = to.depth; froxelApplyParamsScratch.farDepth = farModel.depth
           froxelApplyParamsScratch.viewportSize = to.size; froxelApplyParamsScratch.skyWeight = fogSkyWeight
           froxelApplyParamsScratch.view = v; froxelApplyParamsScratch.aspect = aspect
+          froxelApplyParamsScratch.withReactive = Boolean(reactiveView)
           drawFroxel = froxelFog.prepareApply(encoder, froxelApplyParamsScratch as FroxelFogApplyParams)
         }
         // (Timed only when refreshed: a carried frame writes no froxel stamps.)
@@ -1563,15 +1577,62 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
 
       const drawCombat = Boolean(combat && !off.has('combat') && combat.prepare(to, v, seconds))
       if (drawPuffs || drawCombat || drawFroxel) {
-        postOverlayColorAttach[0].view = to.color
-        const postPass = encoder.beginRenderPass(postOverlayPassDesc)
-        postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
-        postPass.setScissorRect(0, 0, to.size[0], to.size[1])
-        if (drawPuffs && smoke) smoke.record(postPass)
-        if (drawCombat && combat) combat.record(postPass)
-        if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
-        postPass.end()
+        if (reactiveView && (drawPuffs || drawFroxel)) {
+          if (!drawCombat) {
+            // Fast path: merge puffs + froxel-fog into ONE colour+reactive render pass (#1182, #1492).
+            postOverlayReactAttach[0].view = to.color
+            postOverlayReactAttach[1].view = reactiveView
+            postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
+            const postPass = encoder.beginRenderPass(postOverlayReactPassDesc)
+            postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            postPass.setScissorRect(0, 0, to.size[0], to.size[1])
+            if (drawPuffs && smoke) smoke.record(postPass, true)
+            if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
+            postPass.end()
+            reactiveWritten = true
+          } else {
+            // Preserve exact puffs -> combat -> froxel draw order while keeping reactive writes on puffs & froxel.
+            if (drawPuffs && smoke) {
+              postOverlayReactAttach[0].view = to.color
+              postOverlayReactAttach[1].view = reactiveView
+              postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
+              const pPass = encoder.beginRenderPass(postOverlayReactPassDesc)
+              pPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+              pPass.setScissorRect(0, 0, to.size[0], to.size[1])
+              smoke.record(pPass, true)
+              pPass.end()
+              reactiveWritten = true
+            }
+            postOverlayColorAttach[0].view = to.color
+            const cPass = encoder.beginRenderPass(postOverlayPassDesc)
+            cPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+            cPass.setScissorRect(0, 0, to.size[0], to.size[1])
+            if (combat) combat.record(cPass)
+            cPass.end()
+            if (drawFroxel && froxelFog) {
+              postOverlayReactAttach[0].view = to.color
+              postOverlayReactAttach[1].view = reactiveView
+              postOverlayReactAttach[1].loadOp = reactiveWritten ? 'load' : 'clear'
+              const fPass = encoder.beginRenderPass(postOverlayReactPassDesc)
+              fPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+              fPass.setScissorRect(0, 0, to.size[0], to.size[1])
+              froxelFog.recordApply(fPass)
+              fPass.end()
+              reactiveWritten = true
+            }
+          }
+        } else {
+          postOverlayColorAttach[0].view = to.color
+          const postPass = encoder.beginRenderPass(postOverlayPassDesc)
+          postPass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
+          postPass.setScissorRect(0, 0, to.size[0], to.size[1])
+          if (drawPuffs && smoke) smoke.record(postPass)
+          if (drawCombat && combat) combat.record(postPass)
+          if (drawFroxel && froxelFog) froxelFog.recordApply(postPass)
+          postPass.end()
+        }
       }
+      taaPass?.setFrameReactive(reactiveWritten)
 
       // What the engine's plugins draw (plugins.ts `passes`): after the world and whoever is in it, before the wand's marker.
       if (!podiumActive) pluginDraws.draw(encoder, to, v, seconds)

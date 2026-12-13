@@ -1802,6 +1802,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 5, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 6, visibility: F, texture: { sampleType: 'unfilterable-float' } },
       { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 10, visibility: F, texture: { sampleType: 'unfilterable-float' } },
     ],
   })
   // Pass 1.6 compacted material-split reflection compute layouts (#601).
@@ -2531,6 +2532,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   let shadeBind1Refl: [GPUBindGroup, GPUBindGroup] | null = null
   let boundGiView: GPUTextureView = zeroHalfView
   let boundRestirView: GPUTextureView = zeroHalfView
+  let boundRestirSpecView: GPUTextureView = zeroHalfView
 
   // Grow-only Pass 1.6 compacted reflection resources (allocated lazily ONLY when splitRefl runs -> 0 bytes on phones).
   const reflParamsRaw = new ArrayBuffer(48)
@@ -2569,6 +2571,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       { binding: 5, resource: boundRestirView },
       { binding: 6, resource: halfGeomView ?? zeroHalfView },
       { binding: 7, resource: reflView },
+      { binding: 10, resource: boundRestirSpecView },
     ],
   })
 
@@ -3889,6 +3892,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             { binding: 7, visibility: F, texture: { sampleType: 'unfilterable-float' } },
             { binding: 8, visibility: F, buffer: { type: 'uniform' } },
             { binding: 9, visibility: F, storageTexture: { access: 'write-only', format: 'rgba32float' } },
+            { binding: 10, visibility: F, texture: { sampleType: 'unfilterable-float' } },
           ],
         })
         probeShadeLayout = device.createPipelineLayout({ bindGroupLayouts: [shadeLayout0, probeShadeLayout1, shadeLayout2, shadeLayout3] })
@@ -3941,6 +3945,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
           { binding: 7, resource: reflView },
           { binding: 8, resource: { buffer: queryBuf } },
           { binding: 9, resource: worldTexView },
+          { binding: 10, resource: boundRestirSpecView },
         ],
       })
       const pass = encoder.beginRenderPass({
@@ -4492,6 +4497,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       if (ext.restir !== undefined && ext.restir !== extRestir) {
         extRestir = ext.restir ?? null
         boundRestirView = extRestir?.outputView ?? zeroHalfView
+        boundRestirSpecView = extRestir?.specOutputView ?? zeroHalfView
         changedBind1 = true
         if (extRestir && !behind) ensureHalfGbuf()
         if (extRestir && !behind && lightsNow() > 0) {
@@ -5454,8 +5460,10 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
                 dt: extra?.restirDt,
               },
             )
-            if (restirOut !== boundRestirView) {
+            const restirSpecOut = extRestir.specOutputView
+            if (restirOut !== boundRestirView || restirSpecOut !== boundRestirSpecView) {
               boundRestirView = restirOut
+              boundRestirSpecView = restirSpecOut
               bind1Dirty = true
             }
             paceRan(PACE_GPU_RESTIR)

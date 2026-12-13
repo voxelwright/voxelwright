@@ -97,12 +97,15 @@ our code where it is wrong and change this file. What does not bend: float spaci
    `NEAR`/`FAR`; comparing raw depths from two buffers. *Does not apply:* the march itself, which knows its own t.
 
 5. **Every pixel in a temporal pass has a true motion vector, or says it has none.** Karis: "Need velocity (motion
-   vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, and a sentinel
-   that switches history off where raster draws in front. *Broken:* anything new that moves but writes neither
-   (smoke, rubble drawn without depth) inherits the surface behind's vector and ghosts (water blends the sentinel in
-   itself, `water.ts`); anything given the
-   sentinel is never anti-aliased and shimmers. *Spot:* a new draw into `to.color` before TAA; ask what velocity
-   its pixels end with. *Does not apply:* passes drawn after TAA, which then must not need anti-aliasing.
+   vectors) for everything – Motion without correct velocity will smear". Ours: camera-only vectors, a sentinel
+   that switches history off where raster draws in front, and a continuous `r8unorm` VFX/translucent reactive mask
+   (`TaaPass.reactiveTarget`, max-blended by `puffs.ts`, `billows.ts`, and `froxel-fog.ts`, #1492) that weakens TAA
+   history continuously over smoke, fire, explosions, and moving volumetric beams while `billows.ts` writes analytic
+   prev-frame motion vectors for 3D flame tongues. *Broken:* anything new that moves but writes neither velocity nor
+   a reactive weight (smoke, rubble drawn without depth) inherits the surface behind's vector and ghosts (water blends
+   the sentinel in itself, `water.ts`); anything given the sentinel is never anti-aliased and shimmers. *Spot:* a new
+   draw into `to.color` before TAA; ask what velocity and reactive weight its pixels end with. *Does not apply:*
+   passes drawn after TAA, which then must not need anti-aliasing.
 
 6. **Everything in the jittered image is jittered the same way.** Karis used Halton(2, 3); we use 16 of them.
    A pass that draws unjittered over a jittered one disagrees with it by up to half a pixel, every frame
@@ -169,17 +172,21 @@ our code where it is wrong and change this file. What does not bend: float spaci
 
 13. **Many lights: one falloff, one BRDF, everywhere.** Karis's windowed inverse square
     `saturate(1 − (d/R)⁴)² / (d² + 1)` keeps a light's brightness when its radius changes and was "likely the largest
-    bang for buck takeaway". Ours keeps one falloff in two copies: `localLightsEval` divides by `1 + d²/dHalf²`, the
-    march's `evalClusteredLocalLights` by `srcR² + d²`, and they agree only because `lights.ts` multiplies each
-    clustered light's colour by `dHalf²` before upload. Local-light specular is Blinn-Phong while the sun's is GGX,
-    and the GGX helper `evalClusterLightGGX` has a third falloff and serves only tests. The wet-road streak
-    (`wetLightSheen`) and the headlight return off paint and signs (`retroReturn`) live once, in `restir.ts`'s
-    `NIGHT_SURFACE_WGSL`, shared by the march and ReSTIR; the march's `retroLocalLights` uses the clustered
-    `srcR² + d²` falloff, and `localLightsEval` still has its own wet streak (#662). *Broken:* a change to one copy
-    makes a lamp light a wall one way and a car beside it another, or changes the street's brightness with the
-    preset; a lamp's highlight on wet asphalt has a different shape from the sun's. *Spot:* a new light evaluation
-    not shared from one WGSL function, or a scale applied on the CPU to match a shader. *Does not apply:* never;
-    share the function.
+    bang for buck takeaway". All local-light paths (`lights.ts` `localLightsEval`, `march-shade.ts`
+    `evalClusteredLocalLights`, `march-shade-wgsl.ts` `evalClusterLightGGX`, and `restir.ts` `evalRestirLightScene` /
+    `evalRestirLightGGX`, #1492) now share `localPbrGgxWgsl` in `engine/page/march-shade-wgsl.ts`: unified
+    windowed inverse-square attenuation `localLightAttenuation`, dual-lobe spotlight `localLightSpot`, energy-conserving
+    multiscattering GGX (`evalLocalGgxBrdf` + `ggxMultiScatterComp`), unified wet-beam boost `localLightSpecBoost`,
+    and separated diffuse/specular HDR soft-shoulder `compressLocalLightHdr` (diffuse knee 0.26 -> ceiling 1.14;
+    specular knee 1.80 -> ceiling 7.14 so headlights, taillights, and neon clear night bloom while pale walls stay
+    below lit windows). ReSTIR-DI outputs full RGB specular (`specOutputView`) alongside demodulated diffuse and
+    re-validates temporal reuse visibility (`cs_temporal_reuse`, propagating transitions into the scene denoiser) so
+    newly occluded lights never bleed through walls. The wet-road streak (`wetLightSheen`) and headlight return off
+    paint and signs (`retroReturn`) live once, in `restir.ts`'s `NIGHT_SURFACE_WGSL`, shared by the march, ReSTIR,
+    and `localLightsEval`. *Broken:* a change to one copy makes a lamp light a wall one way and a car beside it
+    another, or changes the street's brightness with the preset; a lamp's highlight on wet asphalt has a different
+    shape from the sun's. *Spot:* a new light evaluation not shared from `localPbrGgxWgsl`, or a scale applied on the
+    CPU to match a shader. *Does not apply:* never; share the function.
 
 14. **Sky, aerial perspective, fog and clouds are one medium.** Hillaire builds aerial perspective "32 × 32 over the
     screen and 32 depth slices over a depth range of 32 kilometers" so that distant things and the sky behind them

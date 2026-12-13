@@ -35,7 +35,7 @@
 // Screen UV: (0, 0) top-left -> (1, 1) bottom-right.
 import { FAR, NEAR, shader } from '../probe/gpu.ts'
 import { dtBlendAlpha, dtSampleCap } from './taa-config.ts'
-import { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
+import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from './march-shade-wgsl.ts'
 export { NIGHT_SURFACE_WGSL } from './march-shade-wgsl.ts'
 
 export type RestirVec3 = readonly [number, number, number]
@@ -100,6 +100,7 @@ const SPATIAL_PASS_DESC: GPUComputePassDescriptor = { label: 'restir-spatial-sha
  */
 export const RESTIR_STRUCTS_WGSL = /* wgsl */ `
 ${NIGHT_SURFACE_WGSL}
+${localPbrGgxWgsl('')}
 const RESTIR_PI: f32 = 3.14159265359;
 const RESTIR_INV_PI: f32 = 0.31830988618;
 const RESTIR_INVALID_LIGHT: u32 = 0xffffffffu;
@@ -243,23 +244,24 @@ fn evalRestirLightGGX(
 
   // Trowbridge-Reitz GGX normal distribution
   let denomD = NdotH * NdotH * (a2 - 1.0) + 1.0;
-  let D = a2 / max(RESTIR_PI * denomD * denomD, 1e-7);
+  let D = a2 / max(RESTIR_PI * denomD * denomD, 1e-12);
 
   // Height-correlated Smith-GGX visibility (G / (4 * NdotV * NdotL))
   let visV = NdotL * sqrt(NdotV * NdotV * (1.0 - a2) + a2);
   let visL = NdotV * sqrt(NdotL * NdotL * (1.0 - a2) + a2);
-  let Vis = 0.5 / max(visV + visL, 1e-5);
+  let Vis = 0.5 / max(visV + visL, 1e-7);
 
-  // Schlick Fresnel with dielectric F0 = 0.04
+  // Schlick Fresnel with dielectric F0 = 0.04 + analytic multiscattering compensation
   let m = clamp(metallic, 0.0, 1.0);
   let f0 = mix(vec3f(0.04), albedo, m);
   let oneMinusVH = 1.0 - VdotH;
   let f2 = oneMinusVH * oneMinusVH;
   let F = f0 + (vec3f(1.0) - f0) * (f2 * f2 * oneMinusVH);
+  let msComp = ggxMultiScatterComp(NdotV, r, f0);
 
   let kD = (vec3f(1.0) - F) * (1.0 - m);
   let diffuse = kD * albedo * RESTIR_INV_PI;
-  let specular = (D * Vis) * F;
+  let specular = (D * Vis) * F * msComp;
 
   let radiance = light.colorType.rgb * (att * spot);
   return (diffuse + specular) * radiance * NdotL;
@@ -280,19 +282,22 @@ fn restirTargetPdf(
 
 struct RestirSceneEval {
   diffuse: vec3f,
-  specLuma: f32,
+  specular: vec3f,
 }
 
 // Scene-calibrated local-light evaluator matching lights.ts / march-shade.ts evalClusteredLocalLights:
 //   - lights.ts scales colorType.rgb by dHalf^2 and packs dHalf in extra.x, kind in extra.z, beam focus in extra.w.
-//   - Returns albedo-demodulated diffuse irradiance (.diffuse) and specular+wet streak luma (.specLuma) so full-res
-//     march-shade.ts preserves razor-sharp procedural paint/road marks after bilateral upsampling.
+//   - Shares evalLocalGgxBrdf + localLightAttenuation + localLightSpot + wetLightSheen with clustered lights (#1492).
+//   - Returns albedo-demodulated diffuse irradiance (.diffuse) and full RGB specular+wet streak (.specular) so
+//     colored taillight, emergency-light, and neon reflections keep full chromaticity on dark wet asphalt.
 fn evalRestirLightScene(
   light: ClusterLight,
   worldPos: vec3f,
   N: vec3f,
   V: vec3f,
+  albedo: vec3f,
   roughness: f32,
+  metallic: f32,
   wetSurface: f32,
   wetness: f32,
 ) -> RestirSceneEval {
@@ -300,53 +305,34 @@ fn evalRestirLightScene(
   let d2 = dot(toL, toL);
   let radius = max(light.posRange.w, 1e-4);
   let r2 = radius * radius;
-  if (d2 <= 1e-6 || d2 >= r2) { return RestirSceneEval(vec3f(0.0), 0.0); }
+  if (d2 <= 1e-6 || d2 >= r2) { return RestirSceneEval(vec3f(0.0), vec3f(0.0)); }
 
   let invD = inverseSqrt(d2);
   let L = toL * invD;
-  var spot = 1.0;
-  let cosOuter = light.colorType.w;
-  if (cosOuter > -1.5) {
-    let cosAngle = dot(-L, light.dirInner.xyz);
-    if (cosAngle <= cosOuter) { return RestirSceneEval(vec3f(0.0), 0.0); }
-    let invSpan = 1.0 / max(light.dirInner.w - cosOuter, 0.001);
-    let u = clamp((cosAngle - cosOuter) * invSpan, 0.0, 1.0);
-    let cone = u * u * (3.0 - 2.0 * u);
-    spot = mix(cone, cone * (0.38 + 0.62 * cone * cone), light.extra.w);
+  let spot = localLightSpot(L, light.dirInner.xyz, light.colorType.w, light.dirInner.w, light.extra.w);
+  if (spot <= 0.0) { return RestirSceneEval(vec3f(0.0), vec3f(0.0)); }
+
+  let att = localLightAttenuation(d2, r2, light.extra.x);
+  if (att <= 0.0) { return RestirSceneEval(vec3f(0.0), vec3f(0.0)); }
+
+  let brdf = evalLocalGgxBrdf(N, V, L, albedo, roughness, metallic, 0.0);
+  if (dot(brdf.diffFactor + brdf.specFactor, vec3f(1.0)) <= 0.0) {
+    return RestirSceneEval(vec3f(0.0), vec3f(0.0));
   }
 
-  let norm2 = d2 / r2;
-  let win = clamp(1.0 - norm2 * norm2, 0.0, 1.0);
-  let dHalf = max(light.extra.x, 1.0);
-  let att = (win * win) / (dHalf * dHalf + d2);
-  let ndl = dot(N, L);
-  if (ndl <= -0.04) { return RestirSceneEval(vec3f(0.0), 0.0); }
-
-  let diff = pow(max(ndl, 0.0), 0.72);
   let rad = light.colorType.rgb * (att * spot);
-  let diffuseIrr = rad * diff;
+  let diffuseIrr = rad * brdf.diffFactor;
 
-  var specRgb = vec3f(0.0);
-  if (ndl > 0.0) {
+  let specBoost = localLightSpecBoost(light.extra.w);
+  var specRgb = rad * (brdf.specFactor * specBoost);
+  let wet = wetness * wetSurface;
+  if (wet > 0.02 && dot(N, L) > 0.0) {
     let rd = -V;
-    let hRaw = L + V;
-    let hLen = length(hRaw);
-    let H = select(N, hRaw / hLen, hLen > 1e-5);
-    let ndh = max(dot(N, H), 0.0);
-    let specBoost = select(1.0, 1.15, light.extra.w > 0.5);
-    let smoothness = max(1.0 - roughness, 0.0);
-    let shininess = mix(8.0, 64.0, smoothness);
-    let spec = pow(ndh, shininess) * smoothness * smoothness * 0.38;
-    specRgb += rad * (spec * specBoost);
-
-    let wet = wetness * wetSurface;
-    if (wet > 0.02) {
-      let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
-      let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
-      specRgb += rad * (wetLightSheen(back, side, L, ndh, wet) * specBoost);
-    }
+    let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
+    let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
+    specRgb += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
   }
-  return RestirSceneEval(diffuseIrr, restirLuma(specRgb));
+  return RestirSceneEval(diffuseIrr, specRgb);
 }
 
 fn restirTargetPdfMode(
@@ -362,8 +348,8 @@ fn restirTargetPdfMode(
   isScene: bool,
 ) -> f32 {
   if (isScene) {
-    let ev = evalRestirLightScene(light, worldPos, N, V, roughness, wetSurface, wetness);
-    return restirLuma(ev.diffuse * albedo) * 0.55 + ev.specLuma;
+    let ev = evalRestirLightScene(light, worldPos, N, V, albedo, roughness, metallic, wetSurface, wetness);
+    return restirLuma(ev.diffuse * albedo) * 0.55 + restirLuma(ev.specular);
   }
   return restirTargetPdf(light, worldPos, N, V, albedo, roughness, metallic);
 }
@@ -869,10 +855,11 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   var prevY = rPrev.y;
   var prevW = restirCleanWeight(bitcast<f32>(rPrev.wSum));
-  var prevM = min(rPrev.M, maxM);
+  var prevM = min(rPrev.M & 0x7fffffffu, maxM);
   var prevVis = restirUnpackVisible(rPrev.ageFlags);
   var prevSampleId = restirUnpackFrameTag(rPrev.ageFlags);
   var prevLightHash = restirUnpackLightHash24(rPrev.ageFlags);
+  var visInvalidated: bool = false;
 
   // Detect moving or altered lights via the 24-bit light hash packed into ageFlags.
   if (prevY != RESTIR_INVALID_LIGHT) {
@@ -893,7 +880,14 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
 
   let curY = rCur.y;
   let curW = restirCleanWeight(bitcast<f32>(rCur.wSum));
-  let curM = max(rCur.M, 1u);
+  let curM = max(rCur.M & 0x7fffffffu, 1u);
+  // Confirmed visibility recovery: the same light was occluded last frame (!prevVis, prevW == 0)
+  // and is now directly visible in rCur (curW > 0). Drop stale occluded confidence prevM so the
+  // reopened light recovers immediately instead of taking 1/(1 + prevM) on the first frame (#1492).
+  if (curY != RESTIR_INVALID_LIGHT && curY == prevY && curW > 0.0 && !prevVis && prevW <= 0.0) {
+    prevM = 0u;
+    visInvalidated = true;
+  }
   let cCur = f32(curM);
   let cPrev = f32(prevM);
 
@@ -906,6 +900,7 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
   var outVis: bool = false;
   var outSampleId: u32 = restirUnpackFrameTag(rCur.ageFlags);
   var outHash: u32 = 0u;
+  var fromPrev: bool = false;
 
   if (curY != RESTIR_INVALID_LIGHT && curY < lightCount && curW > 0.0) {
     let lCur = lights[curY];
@@ -947,6 +942,7 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
           outVis = prevVis;
           outSampleId = prevSampleId;
           outHash = prevLightHash;
+          fromPrev = true;
         }
       }
     }
@@ -961,9 +957,33 @@ fn cs_temporal_reuse(@builtin(global_invocation_id) gid: vec3u) {
     outW = restirCleanWeight(wSum / outPHat);
   }
 
+  // Temporal visibility re-validation (#1492): when a previous-frame light wins temporal reuse,
+  // re-verify visibility at the current world position so newly occluded lights (moving camera,
+  // shadow-edge crossings, or newly placed walls) never leak through occluders.
+  if (fromPrev && outY != RESTIR_INVALID_LIGHT && outY < lightCount && outW > 0.0) {
+    let winLight = lights[outY];
+    let hasArea = restirSourceRadius(winLight, isScene) > 1e-4;
+    let curVerifiedSame = restirUnpackVisible(rCur.ageFlags)
+      && outY == curY
+      && (!hasArea || outSampleId == restirUnpackFrameTag(rCur.ageFlags));
+    if (!curVerifiedSame) {
+      let vis = traceLightVisibility(curWorldPos, curN, winLight, params.tuning.x, outSampleId, isScene);
+      if (vis <= 0.001) {
+        outW = 0.0;
+        outVis = false;
+        prevM = 0u;
+        visInvalidated = true;
+      } else {
+        outW = restirCleanWeight(outW * vis);
+        outVis = true;
+      }
+    }
+  }
+
   let outM = min(curM + prevM, maxM);
+  let packedM = outM | select(0u, 0x80000000u, visInvalidated);
   let outFlags = restirPackAgeFlags(outVis && outW > 0.0, outSampleId, outHash);
-  reservoirOut[idx] = Reservoir(outY, bitcast<u32>(outW), outM, outFlags);
+  reservoirOut[idx] = Reservoir(outY, bitcast<u32>(outW), packedM, outFlags);
 }
 `
 }
@@ -981,6 +1001,7 @@ ${occlusionWgsl}
 @group(0) @binding(5) var albedoTex: texture_2d<f32>;
 @group(0) @binding(6) var materialTex: texture_2d<f32>;
 @group(0) @binding(7) var outputTex: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var specOutputTex: texture_storage_2d<rgba16float, write>;
 
 const MAX_SPATIAL_K: u32 = 8u;
 
@@ -1002,6 +1023,9 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
   if (curZ <= 0.0 || lightCount == 0u) {
     reservoirOut[idx] = rCenter;
     textureStore(outputTex, px, vec4f(0.0, 0.0, 0.0, select(1.0, 0.0, isScene)));
+    if (isScene) {
+      textureStore(specOutputTex, px, vec4f(0.0, 0.0, 0.0, 0.0));
+    }
     return;
   }
 
@@ -1036,7 +1060,8 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
 
   let curY = rCenter.y;
   let curW = restirCleanWeight(bitcast<f32>(rCenter.wSum));
-  let curM = max(rCenter.M, 1u);
+  let curVisInvalidated = (rCenter.M & 0x80000000u) != 0u;
+  let curM = max(rCenter.M & 0x7fffffffu, 1u);
   let c0 = f32(curM);
   let curVis = restirUnpackVisible(rCenter.ageFlags);
   let curSampleId = restirUnpackFrameTag(rCenter.ageFlags);
@@ -1131,10 +1156,12 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
       }
 
       var rNb: Reservoir;
+      var nbM: u32 = 0u;
       if (slotValid) {
         let nbIdx = u32(nPx.y) * params.sizeU.x + u32(nPx.x);
         rNb = reservoirIn[nbIdx];
-        if (rNb.M == 0u) {
+        nbM = rNb.M & 0x7fffffffu;
+        if (nbM == 0u) {
           slotValid = false;
         }
       }
@@ -1144,8 +1171,8 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
         continue;
       }
 
-      totalM += rNb.M;
-      let ci = f32(rNb.M);
+      totalM += nbM;
+      let ci = f32(nbM);
       let nbV = normalize(params.eyeTanHalf.xyz - nbWorldPos);
       let nbAlbedo = select(max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.0)), max(textureLoad(albedoTex, min(nPx, albLim), 0).rgb, vec3f(0.04)), isScene);
       let nbMetal = clamp(nbMat.g, 0.0, 1.0);
@@ -1245,14 +1272,17 @@ fn cs_spatial_reuse_and_shade(@builtin(global_invocation_id) gid: vec3u) {
 
   if (isScene) {
     var diffIrr = vec3f(0.0);
-    var specLum = 0.0;
+    var specRgb = vec3f(0.0);
     if (outY != RESTIR_INVALID_LIGHT && outY < lightCount && outW > 0.0) {
       let effW = min(outW, 64.0);
-      let ev = evalRestirLightScene(lights[outY], curWorldPos, curN, curV, curRough, curWet, wetness);
+      let ev = evalRestirLightScene(lights[outY], curWorldPos, curN, curV, curAlbedo, curRough, curMetal, curWet, wetness);
       diffIrr = restirCleanRgb(ev.diffuse * effW);
-      specLum = min(max(ev.specLuma * effW, 0.0), 65000.0);
+      specRgb = restirCleanRgb(ev.specular * effW);
     }
+    let specLum = min(max(restirLuma(specRgb), 0.0), 65000.0);
     textureStore(outputTex, px, vec4f(diffIrr, specLum));
+    // Encode confirmed temporal visibility transition in specOutputTex.a (0 = reject denoiser history, 1 = normal EMA).
+    textureStore(specOutputTex, px, vec4f(specRgb, select(1.0, 0.0, curVisInvalidated)));
     return;
   }
 
@@ -1370,6 +1400,10 @@ export interface RestirDIPass {
   readonly outputView: GPUTextureView
   /** Underlying `GPUTexture` of `outputView`. */
   readonly outputTexture: GPUTexture
+  /** Persistent linear HDR `rgba16float` full-RGB specular output view (scene mode; 1x1 dummy in physical mode). */
+  readonly specOutputView: GPUTextureView
+  /** Underlying `GPUTexture` of `specOutputView`. */
+  readonly specOutputTexture: GPUTexture
   /** Releases all GPU resources owned by this ReSTIR-DI pass. */
   destroy(): void
 }
@@ -1388,6 +1422,9 @@ ${DEFAULT_OCCLUSION_WGSL}
 @group(0) @binding(6) var histOut: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var tagCurrTex: texture_2d<f32>;
 @group(0) @binding(8) var tagPrevTex: texture_2d<f32>;
+@group(0) @binding(9) var rawSpecTex: texture_2d<f32>;
+@group(0) @binding(10) var histSpecIn: texture_2d<f32>;
+@group(0) @binding(11) var histSpecOut: texture_storage_2d<rgba16float, write>;
 
 @compute @workgroup_size(8, 8, 1)
 fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
@@ -1400,15 +1437,21 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
   let curZ = gC.w;
   if (curZ <= 0.0) {
     textureStore(histOut, px, vec4f(0.0));
+    textureStore(histSpecOut, px, vec4f(0.0));
     return;
   }
   let curN = gC.xyz;
   let curTag = decodeSurfTagNorm(textureLoad(tagCurrTex, px, 0).r);
   let rawC = max(textureLoad(rawTex, px, 0), vec4f(0.0));
+  let rawSpecFull = textureLoad(rawSpecTex, px, 0);
+  let visInvalidated = rawSpecFull.a < 0.5;
+  let rawS = max(rawSpecFull.rgb, vec3f(0.0));
 
-  // Fast 3x3 same-plane neighborhood firefly clamp (kills single-pixel high-weight spikes without losing energy).
-  var meanV = rawC;
-  var wMean = 1.0;
+  // Center-excluding 3x3 same-plane neighborhood firefly clamp (kills isolated high-weight spikes
+  // without letting the spike contaminate its own threshold or shifting colored specular chromaticity).
+  var meanV = vec4f(0.0);
+  var meanS = vec3f(0.0);
+  var wMean = 0.0;
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
       if (dx == 0 && dy == 0) { continue; }
@@ -1420,24 +1463,34 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
       if (curTag > 0u && qTag > 0u && curTag != qTag) { continue; }
       if (abs(gQ.w - curZ) / max(curZ, 1.0) > 0.045) { continue; }
       meanV += max(textureLoad(rawTex, q, 0), vec4f(0.0));
+      meanS += max(textureLoad(rawSpecTex, q, 0).rgb, vec3f(0.0));
       wMean += 1.0;
     }
   }
-  let avgV = meanV / wMean;
-  let avgL = restirLuma(avgV.rgb);
-  let curL = restirLuma(rawC.rgb);
-  let maxL = avgL * 8.5 + 1.5;
-  let maxSpec = avgV.a * 8.5 + 1.5;
   var curV = rawC;
-  if (curL > maxL && curL > 1e-4) {
-    curV = vec4f(rawC.rgb * (maxL / curL), min(rawC.a, maxSpec));
-  } else if (curV.a > maxSpec) {
-    curV.a = maxSpec;
+  var curSpec = rawS;
+  if (wMean >= 2.0) {
+    let avgV = meanV / wMean;
+    let avgS = meanS / wMean;
+    let avgL = restirLuma(avgV.rgb);
+    let curL = restirLuma(rawC.rgb);
+    let maxL = avgL * 5.0 + 0.5;
+    let avgSL = restirLuma(avgS);
+    let curSL = restirLuma(rawS);
+    let maxSL = avgSL * 5.0 + 1.0;
+    if (curL > maxL && curL > 1e-4) {
+      curV = vec4f(rawC.rgb * (maxL / curL), rawC.a);
+    }
+    if (curSL > maxSL && curSL > 1e-4) {
+      curSpec = rawS * (maxSL / curSL);
+    }
+    curV.a = min(curV.a, maxSL);
   }
 
   let hasHistory = (params.configU.w & ${FLAG_HAS_HISTORY}u) != 0u;
-  if (!hasHistory || params.prevRenderInfo.x < 0.5 || params.prevRenderInfo.y < 0.5) {
+  if (!hasHistory || visInvalidated || params.prevRenderInfo.x < 0.5 || params.prevRenderInfo.y < 0.5) {
     textureStore(histOut, px, curV);
+    textureStore(histSpecOut, px, vec4f(curSpec, 1.0));
     return;
   }
 
@@ -1447,6 +1500,7 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
   let prevUV = curUV + select(vec2f(0.0), velRaw, velOk);
   if (any(prevUV < vec2f(0.0)) || any(prevUV >= vec2f(1.0))) {
     textureStore(histOut, px, curV);
+    textureStore(histSpecOut, px, vec4f(curSpec, 1.0));
     return;
   }
 
@@ -1463,6 +1517,7 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
   );
   let offs = array<vec2i, 4>(vec2i(0, 0), vec2i(1, 0), vec2i(0, 1), vec2i(1, 1));
   var sumH = vec4f(0.0);
+  var sumHS = vec3f(0.0);
   var sumW = 0.0;
   for (var i = 0u; i < 4u; i++) {
     let tc = baseI + offs[i];
@@ -1474,15 +1529,21 @@ fn cs_restir_denoise_temp(@builtin(global_invocation_id) gid: vec3u) {
     if (abs(gP.w - curZ) / max(curZ, 1.0) > 0.05) { continue; }
     let w = bW[i];
     sumH += max(textureLoad(histIn, tc, 0), vec4f(0.0)) * w;
+    sumHS += max(textureLoad(histSpecIn, tc, 0).rgb, vec3f(0.0)) * w;
     sumW += w;
   }
   if (sumW > 0.01) {
     let prevV = sumH / sumW;
-    // Fast EMA (0.24 a frame at 60 Hz, held to the same wall-clock time constant at any rate) smooths 1-spp chromatic
-    // variance while keeping moving headlights crisp and ghost-free.
-    textureStore(histOut, px, mix(prevV, curV, params.clusterFloat.z));
+    let prevS = sumHS / sumW;
+    // Fast EMA (0.24 a frame at 60 Hz for diffuse, 1.25x faster for specular) smooths 1-spp chromatic
+    // variance while keeping moving headlights, taillights, and wet-asphalt streaks crisp and ghost-free.
+    let diffAlpha = params.clusterFloat.z;
+    let specAlpha = min(1.0, diffAlpha * 1.25);
+    textureStore(histOut, px, mix(prevV, curV, diffAlpha));
+    textureStore(histSpecOut, px, vec4f(mix(prevS, curSpec, specAlpha), 1.0));
   } else {
     textureStore(histOut, px, curV);
+    textureStore(histSpecOut, px, vec4f(curSpec, 1.0));
   }
 }
 `
@@ -1500,6 +1561,8 @@ struct DenoiseCfg {
 @group(0) @binding(2) var geomCurr: texture_2d<f32>;
 @group(0) @binding(3) var dstTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(4) var tagCurrTex: texture_2d<f32>;
+@group(0) @binding(5) var srcSpecTex: texture_2d<f32>;
+@group(0) @binding(6) var dstSpecTex: texture_storage_2d<rgba16float, write>;
 
 fn decodeAtrousTagNorm(val: f32) -> u32 {
   return u32(floor(clamp(val, 0.0, 1.0) * 255.0 + 0.5));
@@ -1517,6 +1580,7 @@ fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
   let curZ = gC.w;
   if (curZ <= 0.0) {
     textureStore(dstTex, px, vec4f(0.0));
+    textureStore(dstSpecTex, px, vec4f(0.0));
     return;
   }
   let curN = gC.xyz;
@@ -1525,8 +1589,11 @@ fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
   let k1d = array<f32, 3>(0.375, 0.25, 0.0625);
 
   let c0 = max(textureLoad(srcTex, px, 0), vec4f(0.0));
-  var sumV = c0 * (k1d[0] * k1d[0]);
-  var sumW = k1d[0] * k1d[0];
+  let s0 = max(textureLoad(srcSpecTex, px, 0).rgb, vec3f(0.0));
+  let w0 = k1d[0] * k1d[0];
+  var sumV = c0 * w0;
+  var sumS = s0 * w0;
+  var sumW = w0;
 
   for (var dy = -2; dy <= 2; dy++) {
     let ky = k1d[abs(dy)];
@@ -1549,13 +1616,17 @@ fn cs_restir_denoise_atrous(@builtin(global_invocation_id) gid: vec3u) {
       let w = k1d[abs(dx)] * ky * wN * wZ;
       if (w > 1e-5) {
         sumV += max(textureLoad(srcTex, q, 0), vec4f(0.0)) * w;
+        sumS += max(textureLoad(srcSpecTex, q, 0).rgb, vec3f(0.0)) * w;
         sumW += w;
       }
     }
   }
 
-  let outV = sumV / max(sumW, 1e-6);
+  let invW = 1.0 / max(sumW, 1e-6);
+  let outV = sumV * invW;
+  let outS = sumS * invW;
   textureStore(dstTex, px, min(max(outV, vec4f(0.0)), vec4f(65000.0)));
+  textureStore(dstSpecTex, px, vec4f(min(max(outS, vec3f(0.0)), vec3f(65000.0)), 1.0));
 }
 `
 }
@@ -1857,6 +1928,7 @@ export async function createRestirDI(
       { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
     ],
   })
 
@@ -1873,6 +1945,9 @@ export async function createRestirDI(
           { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
           { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 8, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 10, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 11, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
         ],
       })
     : null
@@ -1885,6 +1960,8 @@ export async function createRestirDI(
           { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
           { binding: 3, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
           { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 6, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
         ],
       })
     : null
@@ -1984,6 +2061,10 @@ export async function createRestirDI(
   let surfTagView: [GPUTextureView, GPUTextureView] = [surfTagTex[0].createView(), surfTagTex[1].createView()]
   let outputTex = makeOutputTex(capW, capH)
   let outputView = outputTex.createView()
+  const makeSpecTex = (label: string, w: number, h: number) =>
+    device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
+  let specOutputTex = sceneEval ? makeSpecTex('restir-spec-output', capW, capH) : makeSpecTex('restir-spec-dummy', 1, 1)
+  let specOutputView = specOutputTex.createView()
   const makeDenoiseTex = (label: string, w: number, h: number) =>
     device.createTexture({ label, size: [w, h], format: 'rgba16float', usage: OUTPUT_USAGE })
   let denoiseHistTex: [GPUTexture, GPUTexture] | null = sceneEval
@@ -1996,6 +2077,16 @@ export async function createRestirDI(
   let denoiseTmpView: GPUTextureView | null = denoiseTmpTex ? denoiseTmpTex.createView() : null
   let denoiseOutTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-out', capW, capH) : null
   let denoiseOutView: GPUTextureView | null = denoiseOutTex ? denoiseOutTex.createView() : null
+  let denoiseSpecHistTex: [GPUTexture, GPUTexture] | null = sceneEval
+    ? [makeDenoiseTex('restir-denoise-spec-h0', capW, capH), makeDenoiseTex('restir-denoise-spec-h1', capW, capH)]
+    : null
+  let denoiseSpecHistView: [GPUTextureView, GPUTextureView] | null = denoiseSpecHistTex
+    ? [denoiseSpecHistTex[0].createView(), denoiseSpecHistTex[1].createView()]
+    : null
+  let denoiseSpecTmpTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-spec-tmp', capW, capH) : null
+  let denoiseSpecTmpView: GPUTextureView | null = denoiseSpecTmpTex ? denoiseSpecTmpTex.createView() : null
+  let denoiseSpecOutTex: GPUTexture | null = sceneEval ? makeDenoiseTex('restir-denoise-spec-out', capW, capH) : null
+  let denoiseSpecOutView: GPUTextureView | null = denoiseSpecOutTex ? denoiseSpecOutTex.createView() : null
 
   // Cached bind groups (ping=0 and ping=1) for zero steady-state allocations.
   let cachedRis: [GPUBindGroup, GPUBindGroup] | null = null
@@ -2063,9 +2154,13 @@ export async function createRestirDI(
     surfTagTex[0].destroy()
     surfTagTex[1].destroy()
     outputTex.destroy()
+    if (sceneEval) specOutputTex.destroy()
     if (denoiseHistTex) { denoiseHistTex[0].destroy(); denoiseHistTex[1].destroy() }
     denoiseTmpTex?.destroy()
     denoiseOutTex?.destroy()
+    if (denoiseSpecHistTex) { denoiseSpecHistTex[0].destroy(); denoiseSpecHistTex[1].destroy() }
+    denoiseSpecTmpTex?.destroy()
+    denoiseSpecOutTex?.destroy()
     resInitial = makeReservoirBuf('restir-res-initial', capW, capH)
     resTemporal = [
       makeReservoirBuf('restir-res-temporal-0', capW, capH),
@@ -2079,12 +2174,20 @@ export async function createRestirDI(
     outputTex = makeOutputTex(capW, capH)
     outputView = outputTex.createView()
     if (sceneEval) {
+      specOutputTex = makeSpecTex('restir-spec-output', capW, capH)
+      specOutputView = specOutputTex.createView()
       denoiseHistTex = [makeDenoiseTex('restir-denoise-h0', capW, capH), makeDenoiseTex('restir-denoise-h1', capW, capH)]
       denoiseHistView = [denoiseHistTex[0].createView(), denoiseHistTex[1].createView()]
       denoiseTmpTex = makeDenoiseTex('restir-denoise-tmp', capW, capH)
       denoiseTmpView = denoiseTmpTex.createView()
       denoiseOutTex = makeDenoiseTex('restir-denoise-out', capW, capH)
       denoiseOutView = denoiseOutTex.createView()
+      denoiseSpecHistTex = [makeDenoiseTex('restir-denoise-spec-h0', capW, capH), makeDenoiseTex('restir-denoise-spec-h1', capW, capH)]
+      denoiseSpecHistView = [denoiseSpecHistTex[0].createView(), denoiseSpecHistTex[1].createView()]
+      denoiseSpecTmpTex = makeDenoiseTex('restir-denoise-spec-tmp', capW, capH)
+      denoiseSpecTmpView = denoiseSpecTmpTex.createView()
+      denoiseSpecOutTex = makeDenoiseTex('restir-denoise-spec-out', capW, capH)
+      denoiseSpecOutView = denoiseSpecOutTex.createView()
     }
     invalidateBindGroups()
     historyValid = false
@@ -2218,6 +2321,7 @@ export async function createRestirDI(
           { binding: 5, resource: albedo },
           { binding: 6, resource: material },
           { binding: 7, resource: outputView },
+          { binding: 8, resource: specOutputView },
         ],
       })
     cachedSpatial = [make(0), make(1)]
@@ -2225,7 +2329,7 @@ export async function createRestirDI(
   }
 
   const getDenoiseBindGroups = (velocity: GPUTextureView) => {
-    if (!denoiseTempBgl || !denoiseAtrousBgl || !denoiseHistView || !denoiseTmpView || !denoiseOutView || !denoiseCfgUbos) return null
+    if (!denoiseTempBgl || !denoiseAtrousBgl || !denoiseHistView || !denoiseTmpView || !denoiseOutView || !denoiseSpecHistView || !denoiseSpecTmpView || !denoiseSpecOutView || !denoiseCfgUbos) return null
     if (!cachedDenoiseTemp || cachedDenoiseKeyVel !== velocity) {
       cachedDenoiseKeyVel = velocity
       const makeT = (currIdx: 0 | 1) => {
@@ -2243,6 +2347,9 @@ export async function createRestirDI(
             { binding: 6, resource: denoiseHistView![currIdx] },
             { binding: 7, resource: surfTagView[currIdx] },
             { binding: 8, resource: surfTagView[prevIdx] },
+            { binding: 9, resource: specOutputView },
+            { binding: 10, resource: denoiseSpecHistView![prevIdx] },
+            { binding: 11, resource: denoiseSpecHistView![currIdx] },
           ],
         })
       }
@@ -2259,6 +2366,8 @@ export async function createRestirDI(
             { binding: 2, resource: geomView[currIdx] },
             { binding: 3, resource: denoiseTmpView! },
             { binding: 4, resource: surfTagView[currIdx] },
+            { binding: 5, resource: denoiseSpecHistView![currIdx] },
+            { binding: 6, resource: denoiseSpecTmpView! },
           ],
         })
       cachedDenoiseA1 = [makeA1(0), makeA1(1)]
@@ -2274,6 +2383,8 @@ export async function createRestirDI(
             { binding: 2, resource: geomView[currIdx] },
             { binding: 3, resource: denoiseOutView! },
             { binding: 4, resource: surfTagView[currIdx] },
+            { binding: 5, resource: denoiseSpecTmpView! },
+            { binding: 6, resource: denoiseSpecOutView! },
           ],
         })
       cachedDenoiseA2 = [makeA2(0), makeA2(1)]
@@ -2284,6 +2395,8 @@ export async function createRestirDI(
   return {
     get outputView() { return denoiseOutView ?? outputView },
     get outputTexture() { return denoiseOutTex ?? outputTex },
+    get specOutputView() { return denoiseSpecOutView ?? specOutputView },
+    get specOutputTexture() { return denoiseSpecOutTex ?? specOutputTex },
 
     dispatch(encoder, input, timing) {
       if (destroyed) throw new Error('RestirDIPass was destroyed')
@@ -2522,9 +2635,13 @@ export async function createRestirDI(
       surfTagTex[0].destroy()
       surfTagTex[1].destroy()
       outputTex.destroy()
+      specOutputTex.destroy()
       if (denoiseHistTex) { denoiseHistTex[0].destroy(); denoiseHistTex[1].destroy() }
       denoiseTmpTex?.destroy()
       denoiseOutTex?.destroy()
+      if (denoiseSpecHistTex) { denoiseSpecHistTex[0].destroy(); denoiseSpecHistTex[1].destroy() }
+      denoiseSpecTmpTex?.destroy()
+      denoiseSpecOutTex?.destroy()
       if (denoiseCfgUbos) { denoiseCfgUbos[0].destroy(); denoiseCfgUbos[1].destroy() }
       paramsBuffer.destroy()
       dummyClusterGrid.destroy()

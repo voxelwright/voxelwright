@@ -63,6 +63,9 @@ export {
   type UpscalePresetSpec,
 } from './taa-config.ts'
 
+/** Format of the continuous `[0, 1]` translucent/VFX TAA reactive mask (`r8unorm`, max-blended). */
+export const REACTIVE_FORMAT: GPUTextureFormat = 'r8unorm'
+
 export interface TaaOptions {
   /** Allocate `rgba8unorm` 16-bit depth + luma-stability history textures (default `true`; disable on phones to save VRAM). */
   depthHistory?: boolean
@@ -96,6 +99,8 @@ export interface TaaInput {
   vis1?: GPUTextureView | null
   /** Optional `surfaceAux` (`march.surfaceAuxView`: linear demodulation albedo rgb, property reactive weight a). */
   surfaceAux?: GPUTextureView | null
+  /** Optional continuous `[0, 1]` translucent/VFX reactive mask (`r8unorm`, active `renderSize` inside `allocSize`). */
+  reactive?: GPUTextureView | null
   /** Disable albedo/lighting demodulation (e.g. when additive 3D froxel fog is composited over the frame). */
   disableDemod?: boolean
   /** Hard history reset on teleport, camera cut, or realm switch. */
@@ -169,6 +174,13 @@ export interface TaaPass {
   readonly texture: GPUTexture
   /** Underlying `GPUTexture` of the most recently interpolated frame (null until `interpolateFrame` is called). */
   readonly interpTexture: GPUTexture | null
+  /**
+   * Lazily allocates (and grows as needed, zero-GC) a persistent `r8unorm` continuous VFX/translucent
+   * reactive mask matching `allocSize` so puffs, billows, and froxel-fog write reactive weights into it.
+   */
+  reactiveTarget(allocSize: readonly [number, number]): GPUTextureView
+  /** Marks whether the internal `reactiveTarget` contains fresh VFX/froxel reactive weights for this frame's `resolve()`. */
+  setFrameReactive(active: boolean): void
   /** Marks temporal history invalid so the next `resolve()` starts fresh without blending stale history. */
   reset(): void
   /** Returns allocation and frame statistics. */
@@ -209,7 +221,8 @@ struct TaaParams {
   jitterFlags: vec4f,
   // x: hasMeta (1 = depth/plane/luma history active, 0 = off), y: hasVis (vis0/vis1 bound), z: hasSurfAux (surfaceAux bound), w: demodMode (1 = native 1:1 irradiance demodulation active)
   metaFlags: vec4f,
-  // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it; yzw: pad
+  // x: frame ratio (dt * 60, clamped [0.25, 4]): every per-frame keep-factor below is raised to it;
+  // y: hasReactive (1 = continuous VFX/translucent reactive mask bound, 0 = off); zw: pad
   timeInfo: vec4f,
 }
 ${DT_BLEND_WGSL}
@@ -586,6 +599,7 @@ ${COMMON_WGSL}
 @group(0) @binding(9) var vis0Tex: texture_2d<u32>;
 @group(0) @binding(10) var vis1Tex: texture_2d<f32>;
 @group(0) @binding(11) var surfaceAuxTex: texture_2d<f32>;
+@group(0) @binding(12) var reactiveTex: texture_2d<f32>;
 
 fn loadKarisClamped(coord: vec2i, maxI: vec2i) -> vec3f {
   return karisFwd(cleanRgb(textureLoad(colorTex, clamp(coord, vec2i(0), maxI), 0).rgb));
@@ -647,6 +661,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let hasVis = params.metaFlags.y > 0.5;
   let hasSurfAux = params.metaFlags.z > 0.5;
   let demodMode = params.metaFlags.w > 0.5;
+  let hasReactive = params.timeInfo.y > 0.5;
 
   // Unjittered pixel coordinate in render-res space.
   let renderPos = curUV * renderSizeF;
@@ -684,6 +699,8 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   var tagD = 0u;
   var centerMarched = false;
   var surfReactive = 0.0;
+  var centerVfxReact = 0.0;
+  var maxNbrVfxReact = 0.0;
   if (hasVis) {
     let centerMarchD = textureLoad(vis1Tex, centerI, 0).w;
     centerMarched = isMarchedDepth(centerDepthRaw, centerMarchD);
@@ -707,6 +724,9 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (hasSurfAux && centerMarched) {
     surfReactive = clamp(textureLoad(surfaceAuxTex, centerI, 0).a, 0.0, 0.90);
+  }
+  if (hasReactive) {
+    centerVfxReact = clamp(textureLoad(reactiveTex, centerI, 0).r, 0.0, 1.0);
   }
 
   // Single 3x3 render-space pass:
@@ -744,6 +764,9 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
       let tc = clamp(centerI + vec2i(dx, dy), vec2i(0), renderMaxI);
 
       let d = textureLoad(depthTex, tc, 0);
+      if (hasReactive) {
+        maxNbrVfxReact = max(maxNbrVfxReact, clamp(textureLoad(reactiveTex, tc, 0).r, 0.0, 1.0));
+      }
       if (d < closestDepth) {
         closestDepth = d;
         closestCoord = tc;
@@ -935,8 +958,10 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let rBoxMin = select(boxMin, 0.5 * (boxMin + cMin), crossCount > 0.5);
   let rBoxMax = select(boxMax, 0.5 * (boxMax + cMax), crossCount > 0.5);
 
+  let vfxReactive = max(centerVfxReact, 0.75 * maxNbrVfxReact);
+  let effReactive = max(surfReactive, vfxReactive);
   let motionT = clamp(velPx * 0.16, 0.0, 1.0);
-  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
+  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc) * (1.0 - effReactive);
   var gamma = mix(1.28, 0.78, motionT);
   gamma = mix(gamma, 1.48, staticLock * 0.65);
   if (hasSurfAux && !demodMode && centerMarched) {
@@ -944,7 +969,7 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
     let albSpan = max(albDiff.r, max(albDiff.g, albDiff.b));
     gamma *= mix(1.0, 0.82, clamp(albSpan * 2.0, 0.0, 1.0) * motionT);
   }
-  gamma = mix(gamma, 0.55, surfReactive * 0.75);
+  gamma = mix(gamma, 0.45, effReactive * 0.85);
   gamma = mix(gamma, 0.30, disocc);
 
   // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
@@ -972,17 +997,17 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
-  hPrev *= (1.0 - 0.80 * surfReactive);
+  hPrev *= (1.0 - 0.88 * effReactive);
 
   let invalidT = max(clipped.amount, disocc);
   let baseFloor = mix(0.42, 0.018, upscaleT);
   let motionFloor = mix(0.46, 0.11, upscaleT);
   var wFloor = mix(baseFloor, motionFloor, motionT);
   wFloor = mix(wFloor, 0.52, invalidT);
-  wFloor = max(wFloor, surfReactive * 0.65);
+  wFloor = max(wFloor, effReactive * 0.75);
   let wIn = max(sharpW, wFloor);
 
-  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
+  let reactFloor = dtAlpha(min(0.95, effReactive * effReactive * 1.45), fr);
   let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
   let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
   let hNew = min(hPrev + wIn, maxSamples);
@@ -991,9 +1016,9 @@ fn cs_resolve(@builtin(global_invocation_id) gid: vec3u) {
   let lCur = ycocgLuma(incomingKaris);
   let lHist = ycocgLuma(hist.rgb);
   let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
-  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
+  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - effReactive);
   let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
-  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, effReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
 
   textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
   storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
@@ -1024,6 +1049,7 @@ ${COMMON_WGSL}
 @group(0) @binding(6) var<uniform> params: TaaParams;
 @group(0) @binding(7) var prepOut: texture_storage_2d<rgba32uint, write>;
 @group(0) @binding(8) var statOut: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(9) var reactiveTex: texture_2d<f32>;
 
 var<workgroup> shCol: array<vec3f, 100>;
 var<workgroup> shDepth: array<f32, 100>;
@@ -1042,6 +1068,7 @@ fn cs_prepare(
   let renderMaxI = renderSizeI - vec2i(1, 1);
   let hasVis = params.metaFlags.y > 0.5;
   let hasSurfAux = params.metaFlags.z > 0.5;
+  let hasReactive = params.timeInfo.y > 0.5;
   let tileOrigin = vec2i(wid.xy) * 8 - vec2i(1, 1);
 
   // Cooperatively load the 10x10 render-space tile (8x8 workgroup + 1-texel halo) once into shared memory.
@@ -1065,17 +1092,21 @@ fn cs_prepare(
       }
     }
     var alb = vec4f(0.0);
-    var react7 = 0u;
+    var surfReact7 = 0u;
     if (hasSurfAux && marched) {
       let aux = textureLoad(surfaceAuxTex, q, 0);
       alb = vec4f(clamp(aux.rgb, vec3f(0.25), vec3f(1.0)), 1.0);
-      react7 = u32(floor(clamp(aux.a, 0.0, 0.90) * (127.0 / 0.90) + 0.5));
+      surfReact7 = u32(floor(clamp(aux.a, 0.0, 0.90) * 127.0 + 0.5));
+    }
+    var vfxReact8 = 0u;
+    if (hasReactive) {
+      vfxReact8 = u32(floor(clamp(textureLoad(reactiveTex, q, 0).r, 0.0, 1.0) * 255.0 + 0.5));
     }
     shCol[i] = karisFwd(cleanRgb(textureLoad(colorTex, q, 0).rgb));
     shDepth[i] = depthToLogNorm(linearizeDepth(d));
     shVel[i] = textureLoad(velTex, q, 0).xy;
     shAlb[i] = alb;
-    shMeta[i] = face | (tag << 3u) | (react7 << 11u) | (select(0u, 1u, marched) << 18u);
+    shMeta[i] = face | (tag << 3u) | (surfReact7 << 11u) | (select(0u, 1u, marched) << 18u) | (vfxReact8 << 19u);
   }
   workgroupBarrier();
 
@@ -1107,6 +1138,7 @@ fn cs_prepare(
   var albMin = vec3f(1.0);
   var albMax = vec3f(0.0);
   var anyAlb = false;
+  var maxNbrVfx8 = 0u;
 
   for (var dy: i32 = -1; dy <= 1; dy++) {
     let row = u32(i32(cy) + dy) * 10u;
@@ -1118,6 +1150,9 @@ fn cs_prepare(
         closestVel = shVel[ti];
       }
       farthestNorm = max(farthestNorm, dNorm);
+      if (hasReactive) {
+        maxNbrVfx8 = max(maxNbrVfx8, (shMeta[ti] >> 19u) & 255u);
+      }
       let a = shAlb[ti];
       if (a.w > 0.5) {
         albMin = min(albMin, a.rgb);
@@ -1136,6 +1171,17 @@ fn cs_prepare(
         cMax = max(cMax, cYcc);
       }
     }
+  }
+
+  let baseMeta = centerMeta & 0x7ffffu;
+  var mergedMeta = baseMeta;
+  if (hasReactive) {
+    let surfReact = f32((baseMeta >> 11u) & 127u) * (1.0 / 127.0);
+    let centerVfx = f32((centerMeta >> 19u) & 255u) * (1.0 / 255.0);
+    let nbrVfx = f32(maxNbrVfx8) * (1.0 / 255.0);
+    let vfxReact = max(centerVfx, 0.75 * nbrVfx);
+    let effReact7 = u32(floor(clamp(max(surfReact, vfxReact), 0.0, 1.0) * 127.0 + 0.5));
+    mergedMeta = (baseMeta & ~(127u << 11u)) | (effReact7 << 11u);
   }
 
   // Rounded (3x3 + 5-tap cross) moments and AABB: tightens diagonal silhouette ghosts with zero extra reads.
@@ -1163,7 +1209,7 @@ fn cs_prepare(
   let dStore = select(closestNorm, centerNorm, centerBypass);
   let d16 = u32(floor(clamp(dStore, 0.0, 1.0) * 65535.0 + 0.5));
   let maxDepthDelta8 = u32(floor(clamp((farthestNorm - closestNorm) * 4.0, 0.0, 1.0) * 255.0 + 0.5));
-  let flags = centerMeta
+  let flags = mergedMeta
     | (select(0u, 1u, centerBypass) << 19u)
     | (select(0u, 1u, depthDiff) << 20u)
     | (albSpan3 << 21u)
@@ -1288,7 +1334,7 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let centerFace = cFlags & 7u;
   let centerTag = (cFlags >> 3u) & 255u;
   let centerMarched = ((cFlags >> 18u) & 1u) != 0u;
-  let surfReactive = select(0.0, f32((cFlags >> 11u) & 127u) * (0.90 / 127.0), hasSurfAux && centerMarched);
+  let effReactive = f32((cFlags >> 11u) & 127u) * (1.0 / 127.0);
   let minDepthNorm = f32(centerQ.y >> 16u) / 65535.0;
   let maxDepthNorm = min(1.0, minDepthNorm + f32((cFlags >> 24u) & 255u) * (0.25 / 255.0));
 
@@ -1457,14 +1503,14 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let boxMax = mu + hiR * sigma;
 
   let motionT = clamp(velPx * 0.16, 0.0, 1.0);
-  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc);
+  let staticLock = prevLock * (1.0 - motionT) * (1.0 - disocc) * (1.0 - effReactive);
   var gamma = mix(1.28, 0.78, motionT);
   gamma = mix(gamma, 1.48, staticLock * 0.65);
   if (hasSurfAux && !demodMode && centerMarched) {
     let albT = f32((cFlags >> 21u) & 7u) * (1.0 / 7.0);
     gamma *= mix(1.0, 0.82, albT * motionT);
   }
-  gamma = mix(gamma, 0.55, surfReactive * 0.75);
+  gamma = mix(gamma, 0.45, effReactive * 0.85);
   gamma = mix(gamma, 0.30, disocc);
 
   // Guard zero-span / collinear-chroma axes against rgba16float history quantization (~5e-4 ULP),
@@ -1492,17 +1538,17 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   hPrev = min(hPrev, motionCap);
   hPrev *= (1.0 - 0.72 * clipped.amount);
   hPrev *= (1.0 - 0.94 * disocc);
-  hPrev *= (1.0 - 0.80 * surfReactive);
+  hPrev *= (1.0 - 0.88 * effReactive);
 
   let invalidT = max(clipped.amount, disocc);
   let baseFloor = mix(0.42, 0.018, upscaleT);
   let motionFloor = mix(0.46, 0.11, upscaleT);
   var wFloor = mix(baseFloor, motionFloor, motionT);
   wFloor = mix(wFloor, 0.52, invalidT);
-  wFloor = max(wFloor, surfReactive * 0.65);
+  wFloor = max(wFloor, effReactive * 0.75);
   let wIn = max(sharpW, wFloor);
 
-  let reactFloor = dtAlpha(min(0.88, surfReactive * surfReactive * 1.45), fr);
+  let reactFloor = dtAlpha(min(0.95, effReactive * effReactive * 1.45), fr);
   let alpha = max(clamp(wIn / max(hPrev + wIn, 1e-4), 0.005, 1.0), reactFloor);
   let resolvedKaris = mix(clippedKaris, incomingKaris, alpha);
   let hNew = min(hPrev + wIn, maxSamples);
@@ -1511,9 +1557,9 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let lCur = ycocgLuma(incomingKaris);
   let lHist = ycocgLuma(hist.rgb);
   let lRelDiff = abs(lCur - lHist) / max(0.08, max(lCur, lHist));
-  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - surfReactive);
+  let stableNow = (1.0 - smoothstep(0.08, 0.25, lRelDiff)) * (1.0 - motionT) * (1.0 - disocc) * (1.0 - clipped.amount) * (1.0 - effReactive);
   let newLock = clamp(mix(prevLock * dtKeep(0.92, fr), stableNow, dtAlpha(select(0.32, 0.70, stableNow < prevLock), fr)), 0.0, 1.0);
-  let newReactive = clamp(max(max(disocc, surfReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
+  let newReactive = clamp(max(max(disocc, effReactive), prevReactive * dtKeep(0.5, fr)), 0.0, 1.0);
 
   textureStore(historyOut, px, vec4f(karisInv(resolvedKaris), clamp(hNew / maxSamples, 0.01, 1.0)));
   storeMeta(px, hasMeta, minDepthNorm, centerTag, newLock, newReactive);
@@ -1834,6 +1880,7 @@ export async function createTaa(
       { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       { binding: 7, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
       { binding: 8, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba32uint' } },
+      { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
     ],
   })
 
@@ -1867,6 +1914,7 @@ export async function createTaa(
       { binding: 9, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'uint' } },
       { binding: 10, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'unfilterable-float' } },
       { binding: 11, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
+      { binding: 12, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
     ],
   })
 
@@ -1982,6 +2030,38 @@ export async function createTaa(
   device.queue.writeTexture({ texture: dummySurfAuxTex }, new Uint16Array([0x3c00, 0x3c00, 0x3c00, 0]), { bytesPerRow: 8 }, [1, 1])
   const dummySurfAuxView = dummySurfAuxTex.createView()
 
+  const dummyReactiveTex = device.createTexture({ label: 'taa-dummy-reactive', size: [1, 1], format: REACTIVE_FORMAT, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+  device.queue.writeTexture({ texture: dummyReactiveTex }, new Uint8Array([0]), { bytesPerRow: 1 }, [1, 1])
+  const dummyReactiveView = dummyReactiveTex.createView()
+
+  // Lazy-allocated continuous VFX/translucent reactive mask (`r8unorm`, 0 VRAM unless puffs/billows/froxels write to it).
+  // Must match the active scene allocation dimensions exactly so targetFit shrink never mismatches render attachments.
+  let reactiveTex: GPUTexture | null = null
+  let reactiveView: GPUTextureView | null = null
+  let reactiveCapW = 0
+  let reactiveCapH = 0
+  let frameReactiveActive = false
+  const ensureReactiveTarget = (w: number, h: number): GPUTextureView => {
+    const rw = Math.max(1, Math.round(w))
+    const rh = Math.max(1, Math.round(h))
+    if (!reactiveTex || !reactiveView || rw !== reactiveCapW || rh !== reactiveCapH) {
+      reactiveTex?.destroy()
+      reactiveCapW = rw
+      reactiveCapH = rh
+      reactiveTex = device.createTexture({
+        label: 'taa-vfx-reactive',
+        size: [reactiveCapW, reactiveCapH],
+        format: REACTIVE_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      reactiveView = reactiveTex.createView()
+      prepBind = null
+      resolveBinds = null
+      cachedReactive = null
+    }
+    return reactiveView
+  }
+
   // Lazy-allocate `taa-sharp` only when RCAS sharpening or 1:1 demodulation is actually used (saves 10+ MB on phones, #255).
   let sharpTex: GPUTexture | null = null
   let sharpView: GPUTextureView | null = null
@@ -2037,6 +2117,7 @@ export async function createTaa(
   let cachedVis0: GPUTextureView | null = null
   let cachedVis1: GPUTextureView | null = null
   let cachedSurfAux: GPUTextureView | null = null
+  let cachedReactive: GPUTextureView | null = null
   let resolveBinds: [GPUBindGroup, GPUBindGroup] | null = null
 
   // The prepared path's render-size texture (16 B a render texel), grown to the largest render allocation seen; its
@@ -2082,8 +2163,8 @@ export async function createTaa(
     return { prep: prepView!, stat: statView! }
   }
 
-  const getPrepBind = (prep: GPUTextureView, stat: GPUTextureView, color: GPUTextureView, depth: GPUTextureView, vis0: GPUTextureView, vis1: GPUTextureView, surfAux: GPUTextureView, velocity: GPUTextureView): GPUBindGroup => {
-    const key = [prep, stat, color, depth, vis0, vis1, surfAux, velocity]
+  const getPrepBind = (prep: GPUTextureView, stat: GPUTextureView, color: GPUTextureView, depth: GPUTextureView, vis0: GPUTextureView, vis1: GPUTextureView, surfAux: GPUTextureView, velocity: GPUTextureView, reactive: GPUTextureView): GPUBindGroup => {
+    const key = [prep, stat, color, depth, vis0, vis1, surfAux, velocity, reactive]
     if (prepBind && key.every((v, i) => v === prepBindKey[i])) return prepBind
     prepBindKey = key
     prepBind = device.createBindGroup({
@@ -2099,6 +2180,7 @@ export async function createTaa(
         { binding: 6, resource: { buffer: uniformBuffer } },
         { binding: 7, resource: prep },
         { binding: 8, resource: stat },
+        { binding: 9, resource: reactive },
       ],
     })
     return prepBind
@@ -2173,6 +2255,7 @@ export async function createTaa(
     cachedVis0 = null
     cachedVis1 = null
     cachedSurfAux = null
+    cachedReactive = null
     historyValid = false
     reallocs++
   }
@@ -2184,6 +2267,7 @@ export async function createTaa(
     vis0: GPUTextureView,
     vis1: GPUTextureView,
     surfAux: GPUTextureView,
+    reactive: GPUTextureView,
   ): [GPUBindGroup, GPUBindGroup] => {
     if (
       resolveBinds &&
@@ -2192,7 +2276,8 @@ export async function createTaa(
       cachedVelocity === velocity &&
       cachedVis0 === vis0 &&
       cachedVis1 === vis1 &&
-      cachedSurfAux === surfAux
+      cachedSurfAux === surfAux &&
+      cachedReactive === reactive
     ) {
       return resolveBinds
     }
@@ -2202,6 +2287,7 @@ export async function createTaa(
     cachedVis0 = vis0
     cachedVis1 = vis1
     cachedSurfAux = surfAux
+    cachedReactive = reactive
     resolveBinds = [
       device.createBindGroup({
         label: 'taa-resolve-0to1',
@@ -2219,6 +2305,7 @@ export async function createTaa(
           { binding: 9, resource: vis0 },
           { binding: 10, resource: vis1 },
           { binding: 11, resource: surfAux },
+          { binding: 12, resource: reactive },
         ],
       }),
       device.createBindGroup({
@@ -2237,6 +2324,7 @@ export async function createTaa(
           { binding: 9, resource: vis0 },
           { binding: 10, resource: vis1 },
           { binding: 11, resource: surfAux },
+          { binding: 12, resource: reactive },
         ],
       }),
     ]
@@ -2290,6 +2378,12 @@ export async function createTaa(
     },
     get interpTexture() {
       return interpOutTex
+    },
+    reactiveTarget(allocSize) {
+      return ensureReactiveTarget(allocSize[0], allocSize[1])
+    },
+    setFrameReactive(active) {
+      frameReactiveActive = Boolean(active)
     },
     interpolateFrame(encoder, input, timing) {
       if (destroyed) throw new Error('TaaPass was destroyed')
@@ -2393,6 +2487,9 @@ export async function createTaa(
       const mode: 'tsr' | 'easu' = input.mode === 'easu' ? 'easu' : 'tsr'
       const hasVis = Boolean(input.vis0 && input.vis1)
       const hasSurfAux = Boolean(input.surfaceAux)
+      const activeReactiveView = input.reactive !== undefined ? input.reactive : (frameReactiveActive ? reactiveView : null)
+      const hasReactive = Boolean(activeReactiveView)
+      frameReactiveActive = false
       const demodMode = usesNativeDemod({
         depthHistory: useDepthHistory,
         hasSurfAux,
@@ -2403,7 +2500,7 @@ export async function createTaa(
         outW,
         outH,
         jitter: input.jitter,
-        disableDemod: input.disableDemod,
+        disableDemod: input.disableDemod || hasReactive,
       })
 
       ensureCapacity(outW, outH)
@@ -2440,11 +2537,13 @@ export async function createTaa(
       uniformF32[22] = hasSurfAux ? 1 : 0
       uniformF32[23] = demodMode ? 1 : 0
       uniformF32[24] = frameRatio(input.dt ?? 0)
+      uniformF32[25] = hasReactive ? 1 : 0
       device.queue.writeBuffer(uniformBuffer, 0, uniformRaw)
 
       const vis0 = input.vis0 ?? dummyVis0View
       const vis1 = input.vis1 ?? dummyVis1View
       const surfAux = input.surfaceAux ?? dummySurfAuxView
+      const reactive = activeReactiveView ?? dummyReactiveView
       const writeIdx: 0 | 1 = readIdx === 0 ? 1 : 0
       const groupsX = (outW + 7) >> 3
       const groupsY = (outH + 7) >> 3
@@ -2462,7 +2561,7 @@ export async function createTaa(
             : PREPARE_PASS_DESC,
         )
         prepPass.setPipeline(preparePipeline)
-        prepPass.setBindGroup(0, getPrepBind(prep, stat, input.color, input.depth, vis0, vis1, surfAux, input.velocity))
+        prepPass.setBindGroup(0, getPrepBind(prep, stat, input.color, input.depth, vis0, vis1, surfAux, input.velocity, reactive))
         prepPass.dispatchWorkgroups((renderW + 7) >> 3, (renderH + 7) >> 3)
         prepPass.end()
         const accumPass = encoder.beginComputePass(
@@ -2487,7 +2586,7 @@ export async function createTaa(
             : passDesc,
         )
         resolvePass.setPipeline(mode === 'easu' ? easuPipeline : resolvePipeline)
-        resolvePass.setBindGroup(0, getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux)[readIdx])
+        resolvePass.setBindGroup(0, getResolveBinds(input.color, input.depth, input.velocity, vis0, vis1, surfAux, reactive)[readIdx])
         resolvePass.dispatchWorkgroups(groupsX, groupsY)
         resolvePass.end()
       }
@@ -2551,6 +2650,11 @@ export async function createTaa(
       dummyVis0Tex.destroy()
       dummyVis1Tex.destroy()
       dummySurfAuxTex.destroy()
+      dummyReactiveTex.destroy()
+      reactiveTex?.destroy()
+      reactiveTex = null
+      reactiveView = null
+      cachedReactive = null
       sharpTex?.destroy()
       sharpTex = null
       sharpView = null

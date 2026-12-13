@@ -138,6 +138,7 @@ ${TUBE_LIGHTS_EVAL_WGSL}
 @group(1) @binding(5) var restirTex: texture_2d<f32>;
 @group(1) @binding(6) var halfGeomTex: texture_2d<f32>;
 @group(1) @binding(7) var reflTex: texture_2d<f32>;
+@group(1) @binding(10) var restirSpecTex: texture_2d<f32>;
 ${probe ? `${SHADER_PROBE_STRUCTS_WGSL}
 @group(1) @binding(8) var<uniform> probeQuery: ProbeQuery;
 @group(1) @binding(9) var probeWorldTex: texture_storage_2d<rgba32float, write>;
@@ -621,6 +622,70 @@ fn sampleHalfBilateral(tex: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, 
   return best;
 }
 
+struct HalfPair {
+  a: vec4f,
+  b: vec4f,
+}
+
+// Joint 4-tap depth + normal + voxel plane-ID bilateral upsample for ReSTIR diffuse + RGB specular (#1492),
+// reusing one set of geometry weights across both half-res textures (single-exit for Metal compile speed).
+fn sampleHalfBilateralPair(texA: texture_2d<f32>, texB: texture_2d<f32>, px: vec2i, n: vec3f, linearZ: f32, v0Center: vec4u) -> HalfPair {
+  let hDim = vec2i(shadeExtra.moonshotInfo.xy);
+  let maxH = max(hDim - vec2i(1), vec2i(0));
+  let maxFull = max(vec2i(g.res) - vec2i(1), vec2i(0));
+  let f = vec2f(px) * 0.5;
+  let b0 = clamp(vec2i(floor(f)), vec2i(0), maxH);
+  let b1 = min(b0 + vec2i(1), maxH);
+  let frac = clamp(f - vec2f(b0), vec2f(0.0), vec2f(1.0));
+  let c00 = b0;
+  let c10 = vec2i(b1.x, b0.y);
+  let c01 = vec2i(b0.x, b1.y);
+  let c11 = b1;
+  let g00 = textureLoad(halfGeomTex, c00, 0);
+  let g10 = textureLoad(halfGeomTex, c10, 0);
+  let g01 = textureLoad(halfGeomTex, c01, 0);
+  let g11 = textureLoad(halfGeomTex, c11, 0);
+  let p00 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c00 * 2, maxFull), 0));
+  let p10 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c10 * 2, maxFull), 0));
+  let p01 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c01 * 2, maxFull), 0));
+  let p11 = sameVoxelPlane(v0Center, textureLoad(vis0Tex, min(c11 * 2, maxFull), 0));
+  let invSig = 1.0 / max(linearZ * 0.08, 1.0);
+  let n00 = pow(max(dot(g00.xyz, n), 0.0), 6.0);
+  let n10 = pow(max(dot(g10.xyz, n), 0.0), 6.0);
+  let n01 = pow(max(dot(g01.xyz, n), 0.0), 6.0);
+  let n11 = pow(max(dot(g11.xyz, n), 0.0), 6.0);
+  let w00 = select(0.0, (1.0 - frac.x) * (1.0 - frac.y) * exp(-abs(g00.w - linearZ) * invSig) * n00 * p00, g00.w > 0.0);
+  let w10 = select(0.0, frac.x * (1.0 - frac.y) * exp(-abs(g10.w - linearZ) * invSig) * n10 * p10, g10.w > 0.0);
+  let w01 = select(0.0, (1.0 - frac.x) * frac.y * exp(-abs(g01.w - linearZ) * invSig) * n01 * p01, g01.w > 0.0);
+  let w11 = select(0.0, frac.x * frac.y * exp(-abs(g11.w - linearZ) * invSig) * n11 * p11, g11.w > 0.0);
+  let wSum = w00 + w10 + w01 + w11;
+  let a00 = textureLoad(texA, c00, 0);
+  let a10 = textureLoad(texA, c10, 0);
+  let a01 = textureLoad(texA, c01, 0);
+  let a11 = textureLoad(texA, c11, 0);
+  let b00 = textureLoad(texB, c00, 0);
+  let b10 = textureLoad(texB, c10, 0);
+  let b01 = textureLoad(texB, c01, 0);
+  let b11 = textureLoad(texB, c11, 0);
+  var outA = a00;
+  var outB = b00;
+  if (wSum > 1e-5) {
+    let invW = 1.0 / wSum;
+    outA = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11) * invW;
+    outB = (b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) * invW;
+  } else {
+    let d00 = select(1e9, abs(g00.w - linearZ) + select(50.0, 0.0, p00 > 0.5), g00.w > 0.0);
+    let d10 = select(1e9, abs(g10.w - linearZ) + select(50.0, 0.0, p10 > 0.5), g10.w > 0.0);
+    let d01 = select(1e9, abs(g01.w - linearZ) + select(50.0, 0.0, p01 > 0.5), g01.w > 0.0);
+    let d11 = select(1e9, abs(g11.w - linearZ) + select(50.0, 0.0, p11 > 0.5), g11.w > 0.0);
+    var bestD = d00;
+    if (d10 < bestD) { outA = a10; outB = b10; bestD = d10; }
+    if (d01 < bestD) { outA = a01; outB = b01; bestD = d01; }
+    if (d11 < bestD) { outA = a11; outB = b11; }
+  }
+  return HalfPair(outA, outB);
+}
+
 // 4-tap depth + visSurfTag voxel plane-ID bilateral upsample from compacted half-res reflTex (#601).
 fn reflBayerOff(phase: u32) -> vec2i {
   let k = phase & 3u;
@@ -1094,7 +1159,8 @@ ${NIGHT_SURFACE_WGSL}
 
 ${WET_LAMP_WGSL}
 
-// 512-light 3D frustum-clustered local-light evaluator calibrated identically to PR #192/#208 HDR GGX
+// 512-light 3D frustum-clustered local-light evaluator using unified GGX + multiscattering PBR,
+// unified attenuation/spot cone, and separated diffuse/specular HDR compression (#1492).
 // (lights.ts scales cluster radiance by dHalf^2 and stores dHalf in extra.x, shadow in extra.y, focus in extra.w).
 fn evalClusteredLocalLights(
   p: vec3f,
@@ -1102,6 +1168,7 @@ fn evalClusteredLocalLights(
   rd: vec3f,
   albedo: vec3f,
   rough: f32,
+  metallic: f32,
   clearcoat: f32,
   wetSurface: f32,
   allowOcclude: bool,
@@ -1115,17 +1182,13 @@ fn evalClusteredLocalLights(
   let cell = clusterGrid[cIdx];
   if (cell.count == 0u) { return vec3f(0.0); }
   let quality = localLights.info.y;
-  let omv = 1.0 - clamp(dot(-rd, n), 0.0, 1.0);
-  let omv2 = omv * omv;
-  let coatFres = (0.35 + 0.75 * (0.06 + 0.94 * (omv2 * omv2))) * clearcoat;
-  let smoothness = max(1.0 - rough, 0.0);
-  let shininess = mix(8.0, 64.0, smoothness);
-  let specScale = smoothness * smoothness * 0.38;
+  let V = -rd;
   let occOn = LOCAL_OCCLUDE && allowOcclude && viewDist < 600.0 && (localLights.info.z & 1u) != 0u;
   let wet = localLights.grid.w * wetSurface;
   let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
   let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
-  var sum = vec3f(0.0);
+  var diffSum = vec3f(0.0);
+  var specSum = vec3f(0.0);
   let lim = min(cell.count, clusterParams.counts.y);
   let poolCap = clusterParams.counts.z;
   for (var i = 0u; i < lim; i = i + 1u) {
@@ -1141,56 +1204,36 @@ fn evalClusteredLocalLights(
     if (d2 >= r2 || d2 <= 1e-6) { continue; }
     let invD = inverseSqrt(d2);
     let L = toL * invD;
-    var spot = 1.0;
-    if (l.colorType.w > -1.5) {
-      let cosA = dot(-L, l.dirInner.xyz);
-      if (cosA <= l.colorType.w) { continue; }
-      let invSpan = 1.0 / max(l.dirInner.w - l.colorType.w, 0.001);
-      let u = clamp((cosA - l.colorType.w) * invSpan, 0.0, 1.0);
-      let cone = u * u * (3.0 - 2.0 * u);
-      spot = mix(cone, cone * (0.38 + 0.62 * cone * cone), l.extra.w);
-    }
-    let norm2 = d2 / r2;
-    let win = 1.0 - norm2 * norm2;
-    let srcR = max(l.extra.x, 1.0);
-    let att = (win * win) / (srcR * srcR + d2);
+    let spot = localLightSpot(L, l.dirInner.xyz, l.colorType.w, l.dirInner.w, l.extra.w);
+    if (spot <= 0.0) { continue; }
+    let att = localLightAttenuation(d2, r2, l.extra.x);
     let ndl = dot(n, L);
     if (ndl <= -0.04) { continue; }
-    var diff = max(ndl, 0.0);
-    if (!FAST_SHADE) { diff = pow(diff, 0.72); }
     var rad = l.colorType.rgb * (att * spot);
     if (USE_CLUSTER_GOBO) {
       rad *= sampleClusterGobo(l, clusterGobos[li], p);
     }
-    if (occOn && l.extra.y > 0.5 && (abs(n.y) < 0.5 || d2 > 10000.0) && d2 > 900.0 && (rad.r + rad.g + rad.b) * max(diff, 0.12) > 0.10) {
+    if (occOn && l.extra.y > 0.5 && (abs(n.y) < 0.5 || d2 > 10000.0) && d2 > 900.0 && (rad.r + rad.g + rad.b) * max(max(ndl, 0.0), 0.12) > 0.10) {
       let vis = worldClear(p, n, l.posRange.xyz);
       if (vis <= 0.01) { continue; }
       rad *= vis;
     }
-    sum += albedo * rad * diff;
-    if (!FAST_SHADE && quality >= 1u && ndl > 0.0) {
-      let hv = normalize(L - rd);
-      let ndh = max(dot(n, hv), 0.0);
-      let specBoost = select(1.0, 1.15, l.extra.w > 0.5);
-      if (clearcoat > 0.05) {
-        let n2 = ndh * ndh;
-        let n4 = n2 * n2;
-        let n8 = n4 * n4;
-        let n16 = n8 * n8;
-        let n32 = n16 * n16;
-        let sharp = (n32 * n32) * 0.28 + n16 * 0.055;
-        sum += rad * sharp * coatFres * specBoost;
-      } else {
-        let spec = pow(ndh, shininess) * specScale;
-        sum += rad * spec * specBoost;
+    if (!FAST_SHADE && quality >= 1u) {
+      let brdf = evalLocalGgxBrdf(n, V, L, albedo, rough, metallic, clearcoat);
+      diffSum += albedo * rad * brdf.diffFactor;
+      if (ndl > 0.0) {
+        let specBoost = localLightSpecBoost(l.extra.w);
+        specSum += rad * (brdf.specFactor * specBoost);
+        if (wet > 0.02) {
+          specSum += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+        }
       }
-      if (wet > 0.02) {
-        sum += rad * (wetLightSheen(back, side, L, ndh, wet) * specBoost);
-      }
+    } else {
+      let diff = select(pow(max(ndl, 0.0), 0.72), max(ndl, 0.0), FAST_SHADE);
+      diffSum += albedo * rad * diff;
     }
   }
-  let peak = max(sum.r, max(sum.g, sum.b));
-  return sum / (1.0 + max(peak - 0.12, 0.0) * 1.55);
+  return compressLocalLightHdr(diffSum, specSum);
 }
 
 // Light the clustered local lights send back along -rd off a retroreflective surface (lane paint, sign sheeting):
@@ -1960,14 +2003,10 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let ptGain = select(1.0, wbKnobs.lighting1.x, wbKnobs.fx1.y > 0.5);
     if (USE_RESTIR && !bwSmooth) {
       if (shadeExtra.anchorInfo.w < 0.5 && shadeExtra.moonshotInfo.w > 0.5 && hit.t < 4000.0) {
-        let rs = sampleHalfBilateral(restirTex, px, n, linZPrimary, v0Center);
-        let diffIrr = max(rs.rgb, vec3f(0.0));
-        let specLum = max(rs.a, 0.0);
-        let dLuma = dot(diffIrr, vec3f(0.2126, 0.7152, 0.0722));
-        let specTint = select(vec3f(1.0), min(diffIrr / max(dLuma, 1e-4), vec3f(3.0)), dLuma > 1e-4);
-        let rawSum = albedo * diffIrr + specTint * specLum;
-        let peak = max(rawSum.r, max(rawSum.g, rawSum.b));
-        let localAdd = (rawSum / (1.0 + max(peak - 0.12, 0.0) * 1.55)) * ptGain;
+        let rs = sampleHalfBilateralPair(restirTex, restirSpecTex, px, n, linZPrimary, v0Center);
+        let diffIrr = max(rs.a.rgb, vec3f(0.0));
+        let specRgb = max(rs.b.rgb, vec3f(0.0));
+        let localAdd = compressLocalLightHdr(albedo * diffIrr, specRgb) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
@@ -1975,7 +2014,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && hit.t < 4000.0) {
         let wetSurf = select(0.0, 1.0, (stuff == 6u || stuff == 7u) && n.y > 0.5);
         let linZ = max(hit.t * dot(rd, g.forward), NEAR);
-        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ) * ptGain;
+        let localAdd = evalClusteredLocalLights(select(p, at, bwSmooth), n, rd, albedo, surfRough, surfMet, 0.0, wetSurf, shadows == 1u && !bwSmooth, hit.t, screenUv, linZ) * ptGain;
         ${useF16 ? 'col += vec3<f16>(min(max(localAdd, vec3f(0.0)), vec3f(60000.0)));' : 'col += localAdd;'}
         ${probe ? 'probeDiffuse += localAdd;' : ''}
       }
@@ -2083,7 +2122,7 @@ fn litPane(rd: vec3f, p: vec3f, n: vec3f, kind: u32, level: u32, cell: vec3i, t:
     if (USE_CLUSTER_LIGHTS) {
       if (shadeExtra.anchorInfo.w < 0.5 && clusterParams.counts.x > 0u && t < 4000.0) {
         let linZ = max(t * dot(rd, g.forward), NEAR);
-        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
+        col += evalClusteredLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, 0.0, shadows == 1u, t, screenUv, linZ)${STYLE_C ? ' * paneSurface' : ''};
       }
     } else if (shadeExtra.anchorInfo.w < 0.5 && localLights.info.x > 0u && t < 1600.0) {
       col += evalLocalLights(p, n, rd, albedo, m.rough, 0.0, 0.0, shadows == 1u, t)${STYLE_C ? ' * paneSurface' : ''};
