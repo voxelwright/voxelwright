@@ -52,6 +52,7 @@ import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
 import { bundlePage } from './bundle.mjs'
+import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
@@ -75,7 +76,7 @@ const SHELF = join(VILLAGE, 'kept-cars', 'shelf')
 const PYTHON = join(VILLAGE, 'bay', 'venv', 'bin', 'python')
 const quality = Number(arg('quality', '11'))
 const fast = process.argv.includes('--fast')
-const browserCore = process.argv.includes('--browser-core')
+const browserCore = process.argv.includes('--browser-core') || (!fast && !process.argv.includes('--full-core'))
 const reuse = arg('reuse', null) ? resolve(arg('reuse', null)) : null
 if (reuse && !fast) { console.error('--reuse goes with --fast'); process.exit(1) }
 const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
@@ -247,7 +248,7 @@ if (browserCore) {
   installedTempBrowserCore = true
 }
 
-const sheet = readFileSync(join(root, 'kit/voxelmorphism.css'), 'utf8')
+const sheet = assembleGameCss(join(root, 'kit'))
 let mainScriptHref = '../page/main.js'
 let coreAssetHref = '../page/core.wasm'
 /** The landing's bundle under assets/ (#708): written only where the page is bundled. */

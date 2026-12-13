@@ -34,8 +34,7 @@ import { cleanInterior, cleanShell, clipInteriorToShell, fillPockets, groundClea
 import { DETAIL_SIZE, detailOf, readPng } from './detail.mjs'
 import { brandForCar } from './badges.mjs'
 import { cabinOf } from './cabin.mjs'
-import { assertPageDrawsLooks, bakeGlbToCar, WHEEL_PRESETS, writeBakedCar, writeProvenance } from './bake-mesh.mjs'
-import { HERO_VEHICLES, heroBakeOptions, heroVehicle } from './hero-vehicles.mjs'
+import { HERO_VEHICLES, heroVehicle, WHEEL_PRESETS } from './hero-vehicles.mjs'
 import { paintBase, paintColour } from './paints.mjs'
 
 const hereDir = dirname(fileURLToPath(import.meta.url))
@@ -243,14 +242,7 @@ function runCli(argv = process.argv.slice(2)) {
 
   const library = []
   const missingShelf = []
-  // Hero cars publish their exterior HMS1, its coarse far exterior (`heroLod1`) and any independent sub-mesh
-  // buffers (`heroSubMeshes`) as sidecars.
-  const wrote = (id, record, heroBytes, heroSubMeshes = null, heroLod1Bytes = null, heroSurfaceMaskBytes = null) => {
-    if (heroBytes) {
-      library.push(writeBakedCar(out, id, record, { heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes }))
-      return
-    }
-    assertPageDrawsLooks(record, id)
+  const wrote = (id, record) => {
     const body = JSON.stringify(record)
     mkdirSync(out, { recursive: true })
     writeFileSync(join(out, `${id}.json`), body)
@@ -259,63 +251,8 @@ function runCli(argv = process.argv.slice(2)) {
 
   function kept(id, file, name, kind, colours) {
     if (!wantsCar(id)) return
-    if (bakedDir && BAKED_SPECS[id]) {
-      const spec = BAKED_SPECS[id]
-      const glbPath = spec.glbs.map((g) => join(bakedDir, g)).find((p) => existsSync(p))
-      if (glbPath) {
-        const sheet = file.replace(/\.json$/, '.sheet.png'), mats = file.replace(/\.json$/, '.materials.png')
-        const hasSheet = existsSync(sheet) && existsSync(mats)
-        const maskDir = resolveMaskDir(id)
-        const exportMasksDir = exportMasksRoot ? join(resolve(exportMasksRoot), id) : ''
-        const existingCabin = primaryOnly ? loadExistingCabin(out, id) : null
-        if (primaryOnly && !existingCabin) {
-          console.log(`  ${id}: --primary-only fallback to full build (no existing per=8 cabin in ${join(out, `${id}.json`)})`)
-        }
-        const skipCabin = Boolean(existingCabin)
-        const hero = heroBakeOptions(id)
-        const cabin = hero?.cabin ?? id
-        const t0 = performance.now()
-        const { record: rawRecord, provenance, stats, heroBytes, heroSubMeshes, heroLod1Bytes, heroSurfaceMaskBytes } = bakeGlbToCar({
-          glbPath,
-          id,
-          ...(hero ?? { long: 184, fitTall: spec.fitTall, fitWide: spec.fitWide, bilateralIters: spec.bilateralIters, panoramicRoof: spec.panoramicRoof }),
-          name,
-          kind,
-          cabin: skipCabin ? '__skip__' : cabin,
-          ...(skipCabin ? { wheels: WHEEL_PRESETS[cabin] ?? WHEEL_PRESETS.saloon, powertrain: hero?.powertrain ?? (id === 'saloon' ? 'electric' : 'combustion') } : {}),
-          colours,
-          badges: !noBadges && hero?.badges !== false,
-          brand: brandForCar(id),
-          tail: hero?.tail,
-          cache: useCache,
-          cacheDir,
-          ...(maskDir ? { maskDir } : {}),
-          ...(exportMasksDir ? { exportMasksDir } : {}),
-          provenance: wantProvenance,
-          ...(hasSheet ? { sheetPath: sheet, matsPath: mats } : {}),
-        })
-        let record = rawRecord
-        if (skipCabin && !stats.coarseOnly) {
-          const arch = HANDLING[id] ?? HANDLING.saloon
-          if (record.motor && arch) {
-            record = { ...record, motor: { ...record.motor, grip: arch.grip, power: arch.power, top: arch.top, steer: arch.steer, tough: arch.tough } }
-          }
-          record = mergePrimaryWithExistingCabin(record, existingCabin)
-        }
-        const totalMs = Math.round(performance.now() - t0)
-        if (stats.coarseOnly) {
-          console.log(`  ${id}: baked from GLB ${glbPath}: coarse ${stats.bodySize.join('x')} (${stats.coarseCells} cells, no fine skin) (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
-        } else {
-          const cabinSummary = skipCabin
-            ? `reused per=8 cabin (${existingCabin.look.size.join('x')}, skipped cabin rebuild)`
-            : `${stats.cabinCells} cabin cells`
-          console.log(`  ${id}: baked from GLB ${glbPath}${skipCabin ? ' [--primary-only]' : ''}: ${stats.size.join('x')}, ${stats.surfaceCorners} surface corners, ${cabinSummary} (${totalMs} ms; ${stats.cacheHit ? 'cache hit' : 'cold'}: stage1 ${stats.stage1Ms} ms, stage2 ${stats.stage2Ms} ms${maskDir ? `, masks=${maskDir}` : ''})`)
-        }
-        wrote(id, record, heroBytes, heroSubMeshes ?? null, heroLod1Bytes ?? null, heroSurfaceMaskBytes ?? null)
-        if (provenance) writeProvenance(join(out, id), provenance)
-        return
-      }
-      throw new Error(`${id}: --baked ${bakedDir} is missing GLB (checked ${spec.glbs.join(', ')})`)
+    if (bakedDir) {
+      throw new Error(`${id}: --baked Gen 2 HMS1 baking is retired (#1601); build HSK1 mesh cars in Car Factory (engine/factory/)`)
     }
     if (!existsSync(file)) { missingShelf.push(id); console.error(`  ${id}: ${file} is not on this machine: left out`); return }
     const record = JSON.parse(readFileSync(file, 'utf8')), t = read(record.made, { joined: true })

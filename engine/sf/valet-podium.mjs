@@ -12,20 +12,20 @@
 // ImageMagick (`magick`) or `ffmpeg` (the check does not).
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readPng } from './detail.mjs'
-import { DEFAULT_ASSETS_DIR } from './workbench.mjs'
 import { palette } from '../page/palette.ts'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 
+export const DEFAULT_ASSETS_DIR = join(tmpdir(), 'vw-workbench')
 export const PORTRAIT = Object.freeze([600, 273])
 const here = fileURLToPath(new URL('.', import.meta.url))
 const workbench = join(here, 'workbench.mjs')
 const valetDir = fileURLToPath(new URL('../page/valet/', import.meta.url))
 const rolesDir = fileURLToPath(new URL('../test/fixtures/valet-roles/', import.meta.url))
-const view = ['--env', 'podium', '--scenario', 'pristine', '--preset', 'three-quarter', '--variant', 'white']
 const huskView = ['--env', 'podium', '--scenario', 'pristine', '--preset', 'three-quarter']
 
 /** The linear tint a Valet car in `colour` (a carColors name) spawns with: the palette's colour of its paint. */
@@ -125,7 +125,7 @@ function findSideCore(binPath, id) {
   return null
 }
 
-/** Resolves whether `id` is photographed from an HMS1 hero record (`<id>.json`) or an HSK1 pack (`<id>.bin`). */
+/** Resolves the HSK1 pack (`<id>.bin` or release `<id>.json` referencing `husk.desktop`) to photograph for `id`. */
 export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDirs = [], explicitHusk = null, explicitCore = null } = {}) {
   if (explicitHusk) {
     const binPath = resolve(explicitHusk)
@@ -137,19 +137,18 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
     const binPath = join(resolve(dir), `${id}.bin`)
     if (existsSync(binPath)) return { kind: 'husk', binPath, corePath: explicitCore ? resolve(explicitCore) : findSideCore(binPath, id) }
   }
-  const hmsAsset = join(resolve(assets), `${id}.json`)
-  if (existsSync(hmsAsset)) {
-    const parsed = JSON.parse(readFileSync(hmsAsset, 'utf8'))
+  const releaseRecord = join(resolve(assets), `${id}.json`)
+  if (existsSync(releaseRecord)) {
+    const parsed = JSON.parse(readFileSync(releaseRecord, 'utf8'))
     if (parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url)) {
-      return { kind: 'husk', binPath: join(resolve(assets), parsed.husk.desktop.url), corePath: explicitCore ? resolve(explicitCore) : hmsAsset }
+      return { kind: 'husk', binPath: join(resolve(assets), parsed.husk.desktop.url), corePath: explicitCore ? resolve(explicitCore) : releaseRecord }
     }
-    if (parsed?.heroMesh) return { kind: 'hms1', path: hmsAsset }
   }
   for (const cand of [join(resolve(assets), `${id}.bin`), join(resolve(assets), 'husk', `${id}.bin`)]) {
     if (existsSync(cand)) return { kind: 'husk', binPath: cand, corePath: explicitCore ? resolve(explicitCore) : findSideCore(cand, id) }
   }
-  if (existsSync(hmsAsset)) throw new Error(`${hmsAsset} has no heroMesh and no ${id}.bin was found`)
-  throw new Error(`no baked ${id} at ${hmsAsset} (or ${id}.bin in ${assets}): bake it or pass --husk / --husk-dir`)
+  if (existsSync(releaseRecord)) throw new Error(`${releaseRecord} has no husk.desktop pack and no ${id}.bin was found`)
+  throw new Error(`no HSK1 pack for ${id} in ${assets}: pass --husk / --husk-dir or build in Car Factory`)
 }
 
 export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
@@ -234,27 +233,24 @@ async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
 }
 
 function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encoder }) {
-  const isHusk = target.kind === 'husk'
-  if (isHusk) wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(explicitWheel ? ['--wheel', explicitWheel] : []))
-  else wb('load', target.path, '--id', id, '--variant', 'white')
-  const shotView = isHusk ? huskView : view
+  wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(explicitWheel ? ['--wheel', explicitWheel] : []))
   // The shader's knobs as they ship, whatever a tuning session left on this daemon.
   wb('knobs', '--reset')
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.
   wb('light', 'nfs-white', '--gloss', '0')
   const rolePng = join(tmp, `${id}-role.png`)
-  wb('shot', rolePng, ...shotView, '--debug', 'role')
+  wb('shot', rolePng, ...huskView, '--debug', 'role')
   const crop = portraitCrop(readPng(readFileSync(rolePng)))
   // A car's fixture and its portraits are written together, once every shot is taken: a failed shot leaves the old set.
   const done = [[join(tmp, `${id}.png`), join(rolesOutDir, `${id}.png`)]]
   cut(encoder, rolePng, crop, done[0][0], { nearest: true })
   for (const colour of Object.keys(carColors)) {
     const png = join(tmp, `${id}-${colour}.png`), webp = join(tmp, `${id}-${colour}.webp`)
-    wb('shot', png, ...shotView, '--light', 'nfs-white', ...(isHusk ? ['--lamps', '1,0'] : []), '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
+    wb('shot', png, ...huskView, '--light', 'nfs-white', '--lamps', '1,0', '--paint', valetTint(colour).map((v) => v.toFixed(5)).join(','))
     cut(encoder, png, crop, webp, { quality: 84 })
     done.push([webp, join(outDir, `${id}-${colour}.webp`)])
   }
-  wb('shot', join(tmp, 'reset.png'), ...shotView, '--light', 'nfs-white', ...(isHusk ? ['--lamps', '0,0'] : []))
+  wb('shot', join(tmp, 'reset.png'), ...huskView, '--light', 'nfs-white', '--lamps', '0,0')
   mkdirSync(outDir, { recursive: true })
   mkdirSync(rolesOutDir, { recursive: true })
   for (const [from, to] of done) copyFileSync(from, to)

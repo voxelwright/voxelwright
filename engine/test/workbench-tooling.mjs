@@ -20,15 +20,6 @@ import {
   mergePrimaryWithExistingCabin,
   parseCarsArgs,
 } from '../sf/cars.mjs'
-import {
-  bakeGlbToCar,
-  decodeRuns,
-  readProvenance,
-  VOXEL_RULE_ID,
-  VOXEL_RULE_NAMES,
-  writeBakedCar,
-  writeProvenance,
-} from '../sf/bake-mesh.mjs'
 import { readPng, writePng } from '../sf/detail.mjs'
 import {
   assertCleanTrimSeams,
@@ -660,43 +651,7 @@ try {
     assert.equal(summary.channels.roughness.median, 0.22)
     assert.equal(summary.channels.roughness.max, 0.22)
 
-    // Provenance v2 round-trip with per-voxel tagger rule + fairing bits.
-    const provStem = join(tmp, 'test-prov-v2')
-    const voxelRule = new Uint8Array(2 * 2 * 2)
-    voxelRule[0] = VOXEL_RULE_ID['trim-guard']
-    voxelRule[1] = VOXEL_RULE_ID['detail-mask-glass'] | 64 // + glass-corner-fair bit
-    voxelRule[2] = VOXEL_RULE_ID['cabin-shell'] | 128 // + cabin-interior-fair bit
-    voxelRule[3] = VOXEL_RULE_ID['chassis-fill']
-    writeProvenance(provStem, {
-      id: 'suv',
-      size: [2, 2, 2],
-      per: 4,
-      hasMR: true,
-      ruleNames: ['none', 'paint-body'],
-      voxelRuleNames: VOXEL_RULE_NAMES,
-      voxelRule,
-      views: {
-        front: {
-          W: 2,
-          H: 2,
-          rgba: new Uint8Array(16).fill(128),
-          mr: new Uint8Array(16).fill(64),
-          cls: new Uint8Array([1, 2, 3, 4]),
-          ruleId: new Uint8Array([0, 1, 1, 0]),
-        },
-      },
-    })
-    const loadedProv = readProvenance(provStem)
-    assert.ok(loadedProv, 'readProvenance loads v2 sidecar')
-    assert.equal(loadedProv.version, 2, 'sidecar version is 2 when voxelRule is present')
-    assert.deepEqual([...loadedProv.voxelRule], [...voxelRule], 'per-voxel rule array survives round-trip')
-    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[0] & 63], 'trim-guard')
-    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[1] & 63], 'detail-mask-glass')
-    assert.equal((loadedProv.voxelRule[1] & 64) !== 0, true, 'glass-corner-fair flag preserved')
-    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[2] & 63], 'cabin-shell')
-    assert.equal((loadedProv.voxelRule[2] & 128) !== 0, true, 'cabin-interior-fair flag preserved')
-    assert.equal(loadedProv.voxelRuleNames[loadedProv.voxelRule[3] & 63], 'chassis-fill')
-    console.log('  ok   box/pixel pick schema, shader probe unpack, and v2 voxelRule provenance round-trip')
+    console.log('  ok   box/pixel pick schema and shader probe unpack')
   }
 
   // ── 8. Canonical Richter K3 17-shot suite resolution & JSON spec loading ──
@@ -1098,49 +1053,6 @@ try {
     console.log('  ok   batched stageShot skips redundant env/pristine and never skips reset after night/wreck')
   }
 
-  // ── 13. decodeRuns inverse + --hero-only SHA-256 identity parity ──
-  {
-    const sample = Uint16Array.from([0, 0, 12, 12, 12, 3081, 0, 1676, 1676])
-    const enc = encodeRuns(sample)
-    assert.deepEqual([...decodeRuns(enc, sample.length)], [...sample], 'decodeRuns is exact inverse of encodeRuns')
-
-    if (existsSync(DEFAULT_HERO_GLB)) {
-      const heroDir = join(tmp, 'hero-only-parity')
-      mkdirSync(heroDir, { recursive: true })
-      const suvOpts = {
-        glbPath: DEFAULT_HERO_GLB,
-        id: 'suv',
-        name: 'Richter K3',
-        kind: 'car',
-        long: 184,
-        hero: true,
-        fitTall: 0.357,
-        fitWide: 0.4013,
-        bilateralIters: 5,
-        panoramicRoof: false,
-        tail: 'loop',
-        cabin: 'suv',
-        colours: ['white', 'black', 'green', 'beige', 'navy'],
-        cache: true,
-        outDir: heroDir,
-      }
-      const full = bakeGlbToCar(suvOpts)
-      writeBakedCar(heroDir, 'suv', full.record, { heroBytes: full.heroBytes })
-      const fullSha = createHash('sha256').update(full.heroBytes).digest('hex')
-
-      const repack = bakeGlbToCar({ ...suvOpts, heroOnly: true })
-      assert.equal(repack.stats.heroOnly, true, '--hero-only takes fast repack path when suv.json exists')
-      assert.equal(repack.stats.cacheHit, true, '--hero-only hits Stage-1 hero geometry cache')
-      const repackSha = createHash('sha256').update(repack.heroBytes).digest('hex')
-      assert.equal(repackSha, fullSha, '--hero-only produces byte-for-byte identical .hms SHA-256')
-      assert.deepEqual(repack.record.heroCharts, full.record.heroCharts, '--hero-only preserves identical heroCharts')
-      assert.deepEqual(repack.record.heroWheels, full.record.heroWheels, '--hero-only preserves identical heroWheels')
-      console.log(`  ok   --hero-only SHA-256 identity parity (${repackSha.slice(0, 12)}..., full=${full.stats.ms}ms, heroOnly=${repack.stats.ms}ms)`)
-    } else {
-      console.log('  ok   decodeRuns round-trip verified (skipping Richter GLB --hero-only parity; GLB absent)')
-    }
-  }
-
   // ── 14. Expanded focal ROI crops (headlight-l, grille, taillight-l) + --refs ref-compare.png generator ──
   {
     const frontRois = resolveShotRoiCrops('suv', 'podium-white-front', 1280, 720).map((r) => r.roi)
@@ -1297,7 +1209,7 @@ try {
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'ts', error: 'ENOENT core.wasm' }), /npm --prefix engine run core/)
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, ''), /rejected the mesh \(no triangles/)
     assert.match(describeCoreFailure('wasmBakeMesh', { mode: 'wasm', error: null }, 'mesh is too large: 1 vertices'), /rejected the mesh: mesh is too large/)
-    for (const file of ['bake-mesh.mjs', 'source-fair.mjs', 'generate-car-glb.mjs', 'hero-mask-draft.mjs']) {
+    for (const file of ['source-fair.mjs', 'generate-car-glb.mjs']) {
       const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'sf', file), 'utf8')
       assert.ok(!/new Error\(['`]wasmBakeMesh failed/.test(src), `${file} throws describeCoreFailure, not a bare wasmBakeMesh failed`)
     }

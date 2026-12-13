@@ -1325,30 +1325,7 @@ async function cmdBake(opts = {}) {
     return res
   }
 
-  const outDir = resolve(opts.outDir ?? flag('out-dir', DEFAULT_ASSETS_DIR))
-  const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import(join(here, 'bake-mesh.mjs'))
-  const hero = heroBakeOptions(id)
-  const baked = bakeGlbToCar({
-    glbPath: glb,
-    id,
-    name: id,
-    long: 184,
-    ...(hero ?? {}),
-    kind: 'car',
-    ...(body.targetLen !== undefined ? { long: body.targetLen } : {}),
-    ...(body.style ? { cabin: body.style } : {}),
-    ...(body.maskDir ? { maskDir: body.maskDir } : {}),
-    ...(body.exportMasksDir ? { exportMasksDir: body.exportMasksDir } : {}),
-    heroOnly,
-    outDir,
-    cache: body.cache,
-    provenance: body.provenance,
-  })
-  writeBakedCar(outDir, id, baked.record, { heroBytes: baked.heroBytes, heroSubMeshes: baked.heroSubMeshes ?? null, heroLod1Bytes: baked.heroLod1Bytes ?? null, heroSurfaceMaskBytes: baked.heroSurfaceMaskBytes ?? null })
-  const prov = baked.provenance && body.provenance ? writeProvenance(join(outDir, id), baked.provenance) : null
-  const out = { ok: true, id, outDir, jsonPath: join(outDir, `${id}.json`), prov, stats: baked.stats }
-  if (!opts.quiet) console.log(JSON.stringify(out, null, 2))
-  return out
+  throw new Error('workbench bake (Gen 2 HMS1 bake-mesh) is retired (#1601); build HSK1 cars in Car Factory (engine/factory/)')
 }
 
 /** Minimal vehicle core record derived from an HSK1 `.bin` header so the workbench stages its dimensions and presets. */

@@ -4,7 +4,6 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { MASK_ID } from '../sf/asset-masks.mjs'
-import { tracedViews } from '../sf/hero-mask-draft.mjs'
 import { MIN_LAMP_MIRROR, lampMirror, lampMirrorFault, lampMirrorLimit, lampSides, readMasksDir } from '../sf/lamp-mirror.mjs'
 
 let passed = 0
@@ -53,13 +52,6 @@ test('a reviewed allowance lowers one view\'s limit and needs a reason', () => {
   assert.throws(() => lampMirrorLimit({ front: { min: 0.4 } }, 'front'), /needs a min between 0 and 1 and a why/)
   assert.throws(() => lampMirrorLimit({ front: { min: 0.4, why: '  ' } }, 'front'), /needs a min/)
   assert.equal(lampMirrorLimit(null, 'front'), MIN_LAMP_MIRROR)
-})
-
-test('a trace on one side view is applied to the other', () => {
-  assert.deepEqual(tracedViews(['left']).sort(), ['left', 'right'])
-  assert.deepEqual(tracedViews(['right']).sort(), ['left', 'right'])
-  assert.deepEqual(tracedViews(['front', 'top']), ['front', 'top'])
-  assert.deepEqual(tracedViews(['left', 'top']).sort(), ['left', 'right', 'top'])
 })
 
 const fixture = (name) => readMasksDir(new URL(`./fixtures/lamp-mirror/${name}/`, import.meta.url).pathname)

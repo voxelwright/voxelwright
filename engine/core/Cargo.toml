@@ -10,11 +10,13 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = ["offline-tools", "test-ffi"]
+default = ["offline-tools", "test-ffi", "sports"]
 # Offline Node-only mesh baking, hero mesh topology/QEM/packing, source gates, and far-bake helpers.
 offline-tools = []
 # Test-only FFI exports (ABI layout JSON, water_ffi, and harness-only nav/eqs/perception/pillars inspection exports).
 test-ffi = []
+# 480 Hz tennis/sports physics and rollback exports (disabled in v1 browser core.wasm, #1601).
+sports = []
 
 [profile.release]
 opt-level = 3

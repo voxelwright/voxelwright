@@ -1024,16 +1024,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         made.light(s.sun, s.day)
       }))
 
-  const openCombatToolsPass = () => Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts'), import('../sports-court.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }, { SportsWasm }]) => {
+  const openCombatToolsPass = () => Promise.all([import('../combat-tools.ts'), import('../weapon-pose.ts'), import('../weapon-mesh.ts')]).then(([{ createCombatTools, hasMeleeExports }, { weaponPose }, { WEAPON_MESHES }]) => {
     weaponPoseFn = weaponPose
     weaponMeshes = WEAPON_MESHES
     return createCombatTools(device, gpu.sceneFormat, {
       holder: weaponHolder,
       viewWeaponMesh: () => firstPersonWeapon !== null,
       melee: hasMeleeExports(core) ? core : null,
-      sports: (() => {
-        try { return new SportsWasm(core as never) } catch { return null }
-      })(),
+      sports: null,
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       emitImpactDust: (at, normal, material, caliber) => smoke.combatImpactDust(at, normal, material, caliber),

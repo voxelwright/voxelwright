@@ -94,45 +94,8 @@ export function glbBaseColorPng(glbBytes) {
  * flag marks every triangle outside the body component (`selectHeroBody`). Cached beside the workbench assets by the
  * GLB's hash and the pose.
  */
-export async function buildOraclePack({ glbPath, outDir, id = 'suv', pose }) {
-  const glbBytes = readFileSync(glbPath)
-  const glbSha = createHash('sha256').update(glbBytes).digest('hex')
-  const poseKey = createHash('sha256').update(JSON.stringify(pose)).digest('hex').slice(0, 12)
-  const file = `oracle-${glbSha.slice(0, 16)}-${poseKey}.bin`
-  const path = join(outDir, file)
-  if (existsSync(path)) return { path, file, cached: true }
-  const { bakeGlbGeometryStage } = await import('./bake-mesh.mjs')
-  const { inspectHeroTopology } = await import('./hero-mesh.mjs')
-  const stage = bakeGlbGeometryStage({ glbPath, ...pose, needViews: false, heroOnly: true, id, hero: true, cache: true })
-  const glb = stage.hero?.glb
-  const { posedVerts, normalAxes, size } = stage.baked
-  if (!glb?.hero?.normals || !posedVerts || !normalAxes) throw new Error(`${glbPath} did not give a hero pose (no reviewed recipe for "${id}"?)`)
-  const n = posedVerts.length / 3
-  const { membership } = inspectHeroTopology(posedVerts, glb.indices)
-  const wheel = new Uint8Array(n)
-  for (let f = 0; f < membership.length; f++) if (membership[f] !== 0) for (let k = 0; k < 3; k++) wheel[glb.indices[f * 3 + k]] = 1
-  const ax = [0, 1, 2].map((i) => normalAxes.subarray(i * 3, i * 3 + 3))
-  const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
-  for (let i = 0; i < n; i++) {
-    const o = i * PACK_VERTEX_FLOATS
-    const r = glb.hero.normals.subarray(i * 3, i * 3 + 3)
-    const p = ax.map((a) => a[0] * r[0] + a[1] * r[1] + a[2] * r[2])
-    const len = Math.hypot(p[0], p[1], p[2]) || 1
-    vertex.set([posedVerts[i * 3], posedVerts[i * 3 + 1], posedVerts[i * 3 + 2], p[0] / len, p[1] / len, p[2] / len,
-      glb.uvs[i * 2], glb.uvs[i * 2 + 1], wheel[i]], o)
-  }
-  const png = glbBaseColorPng(glbBytes)
-  if (!png) throw new Error(`${glbPath} has no PNG base-colour texture`)
-  const header = {
-    version: 1, glbSha256: glbSha, pose, size, vertexCount: n, indexCount: glb.indices.length,
-    wheelTriangles: membership.reduce((s, m) => s + (m !== 0 ? 1 : 0), 0),
-    texture: glb.baseTex ? { width: glb.baseTex.width, height: glb.baseTex.height } : null,
-  }
-  mkdirSync(outDir, { recursive: true })
-  const tmp = `${path}.${process.pid}.part`
-  writeFileSync(tmp, writeContainer(PACK_MAGIC, header, { vertex, index: glb.indices, png }))
-  renameSync(tmp, path)
-  return { path, file, cached: false, header }
+export async function buildOraclePack() {
+  throw new Error('buildOraclePack (Gen 2 HMS1 bake-mesh) is retired (#1601); use Car Factory HSK1 packs')
 }
 
 /** The reduced game-weight copies of a source (#947), by level name: `<source dir>/../gameweight/body-<level>-2k.glb`. */
@@ -271,49 +234,8 @@ export function vertexTangentFrames(positions, normals, uvs, indices) {
  * section: T, B, N per vertex, 9 floats) by that affine's inverse-transpose; base colour (`png`) and the tangent-space
  * normal map (`normalPng`, linear, glTF +Y up). No wheel flags: the copies are body only.
  */
-export async function buildLevelPack({ glbPath, sourceGlbPath, outDir, id, pose, level }) {
-  const glbBytes = readFileSync(glbPath)
-  const glbSha = createHash('sha256').update(glbBytes).digest('hex')
-  const srcBytes = readFileSync(sourceGlbPath)
-  const srcSha = createHash('sha256').update(srcBytes).digest('hex')
-  const key = createHash('sha256').update(JSON.stringify({ v: 1, pose, srcSha })).digest('hex').slice(0, 12)
-  const file = `oracle-level-${level}-${glbSha.slice(0, 16)}-${key}.bin`
-  const path = join(outDir, file)
-  if (existsSync(path)) return { path, file, cached: true }
-  const { bakeGlbGeometryStage } = await import('./bake-mesh.mjs')
-  const stage = bakeGlbGeometryStage({ glbPath: sourceGlbPath, ...pose, needViews: false, heroOnly: true, id, hero: true, cache: true })
-  const srcGlb = stage.hero?.glb, posedVerts = stage.baked?.posedVerts
-  if (!srcGlb?.verts || !posedVerts) throw new Error(`${sourceGlbPath} did not give a hero pose (no reviewed recipe for "${id}"?)`)
-  const fit = fitAffine(srcGlb.verts, posedVerts)
-  const { m: it, det } = inverseTranspose3(fit.A)
-  const low = readSimpleGlb(glbBytes)
-  if (!low.basePng) throw new Error(`${glbPath} has no PNG base-colour texture`)
-  if (!low.normalPng) throw new Error(`${glbPath} has no PNG normal map`)
-  const n = low.positions.length / 3
-  const frames = vertexTangentFrames(low.positions, low.normals, low.uvs, low.indices)
-  const A = fit.A
-  const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
-  const frame = new Float32Array(n * 9)
-  const carry = (x, y, z) => [it[0] * x + it[1] * y + it[2] * z, it[3] * x + it[4] * y + it[5] * z, it[6] * x + it[7] * y + it[8] * z]
-  for (let i = 0; i < n; i++) {
-    const [x, y, z] = [low.positions[i * 3], low.positions[i * 3 + 1], low.positions[i * 3 + 2]]
-    const P = [0, 1, 2].map((k) => A[k * 4] * x + A[k * 4 + 1] * y + A[k * 4 + 2] * z + A[k * 4 + 3])
-    const f = frames.subarray(i * 9, i * 9 + 9)
-    const T = carry(f[0], f[1], f[2]), B = carry(f[3], f[4], f[5]), N = carry(f[6], f[7], f[8])
-    const nl = Math.hypot(...N) || 1
-    vertex.set([P[0], P[1], P[2], N[0] / nl, N[1] / nl, N[2] / nl, low.uvs[i * 2], low.uvs[i * 2 + 1], 0], i * PACK_VERTEX_FLOATS)
-    // Unnormalised on purpose: the page sums x T + y B + z N, then normalises, which is the carried perturbed normal.
-    frame.set([...T, ...B, ...N], i * 9)
-  }
-  const header = {
-    version: 1, level, glbSha256: glbSha, sourceSha256: srcSha, pose, size: stage.baked.size, vertexCount: n, indexCount: low.indices.length,
-    wheelTriangles: 0, fit: { rms: fit.rms, max: fit.max, det }, frameFloats: 9,
-  }
-  mkdirSync(outDir, { recursive: true })
-  const tmp = `${path}.${process.pid}.part`
-  writeFileSync(tmp, writeContainer(PACK_MAGIC, header, { vertex, index: low.indices, png: low.basePng, frame, normalPng: low.normalPng }))
-  renameSync(tmp, path)
-  return { path, file, cached: false, header }
+export async function buildLevelPack() {
+  throw new Error('buildLevelPack (Gen 2 HMS1 bake-mesh) is retired (#1601); use Car Factory HSK1 packs')
 }
 
 /** Fine cells a coarse cell (the car's frame, `motor.feet`, `heroWheels`, is coarse; a pack is fine). */

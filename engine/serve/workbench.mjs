@@ -18,79 +18,7 @@ import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
  * }} opts
  */
 export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbenchOn, send, readJsonBody, isLoopbackReq }) {
-  /** The last `/workbench/bake` request: `{ running, id, started, ended?, ok?, result?, error? }`. */
-  let lastBake = null
-
-  async function runWorkbenchBake(body) {
-    const glb = typeof body.glb === 'string' ? resolve(body.glb) : ''
-    const id = typeof body.id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(body.id) ? body.id : ''
-    if (!id) throw Object.assign(new Error('invalid or missing asset id'), { status: 400 })
-    if (!glb || !glb.toLowerCase().endsWith('.glb') || !existsSync(glb)) throw Object.assign(new Error('glb file not found'), { status: 400 })
-    const outDir = body.outDir ? resolve(String(body.outDir)) : workbenchDir
-    if (!isInsideDir(workbenchDir, outDir, true)) throw Object.assign(new Error('outDir outside workbenchDir'), { status: 403 })
-    const sfMasksRoot = join(root, 'sf', 'masks')
-    const checkMaskPath = (p, label) => {
-      if (!p) return null
-      const rp = resolve(String(p))
-      if (!isInsideDir(workbenchDir, rp, true) && !isInsideDir(sfMasksRoot, rp, true)) {
-        throw Object.assign(new Error(`${label} outside allowed mask roots`), { status: 403 })
-      }
-      return rp
-    }
-    const maskDir = checkMaskPath(body.maskDir ?? body.masks, 'maskDir')
-    const exportMasksDir = checkMaskPath(body.exportMasksDir ?? body.exportMasks, 'exportMasksDir')
-    mkdirSync(outDir, { recursive: true })
-    const { bakeGlbToCar, writeBakedCar, writeProvenance } = await import('../sf/bake-mesh.mjs')
-    const useProvenance = body.provenance !== false
-    // The presets (pose, cabin, paints, handling) by asset id, else by style, are sf/hero-vehicles.mjs's (`bakeDefaults`).
-    const { bakeDefaults, heroBakeOptions } = await import('../sf/hero-vehicles.mjs')
-    const styleKey = String(body.cabin ?? body.style ?? id).toLowerCase()
-    const hero = heroBakeOptions(id)
-    const styleDefaults = bakeDefaults(id, styleKey)
-    const heroOnly = Boolean(body.heroOnly)
-    const baked = bakeGlbToCar({
-      ...styleDefaults,
-      hero: Boolean(hero),
-      heroOnly,
-      outDir,
-      glbPath: glb,
-      id,
-      name: typeof body.name === 'string' ? body.name : hero?.name ?? id,
-      kind: typeof body.kind === 'string' ? body.kind : 'car',
-      ...(typeof body.long === 'number' || typeof body.targetLen === 'number' ? { long: Number(body.long ?? body.targetLen) } : {}),
-      ...(typeof body.cabin === 'string' || typeof body.style === 'string' ? { cabin: String(body.cabin ?? body.style) } : {}),
-      ...(typeof body.brand === 'string' ? { brand: body.brand } : {}),
-      ...(Array.isArray(body.colours) ? { colours: body.colours } : {}),
-      ...(body.cacheDir ? { cacheDir: resolve(String(body.cacheDir)) } : {}),
-      ...(body.preset && typeof body.preset === 'object' ? body.preset : {}),
-      ...(maskDir ? { maskDir } : {}),
-      ...(exportMasksDir ? { exportMasksDir } : {}),
-      cache: body.cache !== false,
-      provenance: useProvenance,
-    })
-    writeBakedCar(outDir, id, baked.record, {
-      heroBytes: baked.heroBytes,
-      heroSubMeshes: baked.heroSubMeshes ?? null,
-      heroLod1Bytes: baked.heroLod1Bytes ?? null,
-      heroSurfaceMaskBytes: baked.heroSurfaceMaskBytes ?? null,
-    })
-    if (baked.provenance && useProvenance) writeProvenance(join(outDir, id), baked.provenance)
-    const hasExistingProv = existsSync(join(outDir, `${id}.prov.json`)) && existsSync(join(outDir, `${id}.prov.bin`))
-    const relOut = relative(workbenchDir, outDir)
-    const prefix = relOut ? `/workbench/asset/${relOut.split(sep).join('/')}` : '/workbench/asset'
-    return {
-      ok: true,
-      id,
-      heroOnly: Boolean(baked.stats.heroOnly),
-      assetUrl: `${prefix}/${id}.json`,
-      ...((baked.provenance || hasExistingProv) && useProvenance ? { provenanceUrl: `${prefix}/${id}.json` } : {}),
-      stats: baked.stats,
-      cacheHit: baked.stats.cacheHit,
-      stage1Ms: baked.stats.stage1Ms,
-      stage2Ms: baked.stats.stage2Ms,
-      totalMs: baked.stats.ms,
-    }
-  }
+  const RETIRED_GEN2_MSG = 'Gen 2 HMS1 workbench baking/oracle packing is retired (#1601); use Car Factory (engine/factory/) for HSK1 cars.'
 
   async function handleWorkbenchCharactersRoute(req, res, url) {
     if (url.pathname !== '/workbench/characters' && url.pathname !== '/workbench/characters/import') return false
@@ -241,58 +169,10 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
       return true
     }
 
-    if (req.method === 'POST' && url.pathname === '/workbench/bake') {
-      const body = await readJsonBody(req, res)
-      if (!body) return true
-      lastBake = { running: true, id: String(body.id ?? ''), started: Date.now() }
-      try {
-        const result = await runWorkbenchBake(body)
-        lastBake = { running: false, id: lastBake.id, started: lastBake.started, ended: Date.now(), ok: true, result }
-        send(res, 200, JSON.stringify(result), MIME_TYPES['.json'])
-      } catch (e) {
-        const status = typeof e?.status === 'number' ? e.status : 500
-        const error = e instanceof Error ? e.message : String(e)
-        lastBake = { running: false, id: lastBake.id, started: lastBake.started, ended: Date.now(), ok: false, error }
-        send(res, status, JSON.stringify({ ok: false, error }), MIME_TYPES['.json'])
-      }
-      return true
-    }
-
-    // How the last bake ended, for a CLI whose connection dropped mid-bake (`bakeThroughDaemon` in sf/workbench.mjs).
-    // The bake is synchronous, so this answers only once it has ended.
-    if (req.method === 'GET' && url.pathname === '/workbench/bake/last') {
-      send(res, 200, JSON.stringify({ ok: true, bake: lastBake }), MIME_TYPES['.json'])
-      return true
-    }
-
-    // Dev-only source GLB pack (`ORC1`) for the workbench diff-oracle and lit source-mesh view (#939).
-    if (req.method === 'GET' && url.pathname === '/workbench/oracle/pack') {
-      try {
-        const id = url.searchParams.get('id') ?? 'rove'
-        if (!/^[a-z0-9_-]{1,80}$/i.test(id)) throw Object.assign(new Error('invalid asset id'), { status: 400 })
-        const [{ heroVehicle }, { buildOraclePack }] = await Promise.all([
-          import('../sf/hero-vehicles.mjs'),
-          import('../sf/oracle-diff.mjs'),
-        ])
-        const hero = heroVehicle(id)
-        if (!hero?.glb || !existsSync(hero.glb)) throw Object.assign(new Error(`source GLB not found for "${id}"`), { status: 404 })
-        // `level` picks a reduced game-weight copy (#947) beside the source; absent or `full` is the source itself.
-        const level = url.searchParams.get('level') ?? 'full'
-        if (level !== 'full') {
-          const { SOURCE_LEVELS, sourceLevelPath, buildLevelPack } = await import('../sf/oracle-diff.mjs')
-          if (!SOURCE_LEVELS.includes(level)) throw Object.assign(new Error(`unknown level "${level}" (full, ${SOURCE_LEVELS.join(', ')})`), { status: 400 })
-          const glbPath = sourceLevelPath(hero.glb, level)
-          if (!existsSync(glbPath)) throw Object.assign(new Error(`no ${level} copy for "${id}": expected ${glbPath}`), { status: 404 })
-          const pack = await buildLevelPack({ glbPath, sourceGlbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose, level })
-          send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), MIME_TYPES['.json'])
-          return true
-        }
-        const pack = await buildOraclePack({ glbPath: hero.glb, outDir: workbenchDir, id, pose: hero.pose })
-        send(res, 200, JSON.stringify({ ok: true, id, level, packUrl: `/workbench/asset/${pack.file}`, cached: pack.cached }), MIME_TYPES['.json'])
-      } catch (e) {
-        const status = typeof e?.status === 'number' ? e.status : 500
-        send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), MIME_TYPES['.json'])
-      }
+    if ((req.method === 'POST' && url.pathname === '/workbench/bake') ||
+        (req.method === 'GET' && url.pathname === '/workbench/bake/last') ||
+        (req.method === 'GET' && url.pathname === '/workbench/oracle/pack')) {
+      send(res, 410, JSON.stringify({ ok: false, error: RETIRED_GEN2_MSG }), MIME_TYPES['.json'])
       return true
     }
 
@@ -319,10 +199,11 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
           radius: body.radius,
           ...(body.viewDims ? { viewDims: body.viewDims } : {}),
         })
-        const rebake = body.rebake && typeof body.rebake === 'object'
-          ? await runWorkbenchBake({ ...body.rebake, maskDir: resolvedMaskDir })
-          : null
-        send(res, 200, JSON.stringify({ ok: true, ...patchRes, ...(rebake ?? {}) }), MIME_TYPES['.json'])
+        if (body.rebake && typeof body.rebake === 'object') {
+          send(res, 410, JSON.stringify({ ok: false, error: RETIRED_GEN2_MSG }), MIME_TYPES['.json'])
+          return true
+        }
+        send(res, 200, JSON.stringify({ ok: true, ...patchRes }), MIME_TYPES['.json'])
       } catch (e) {
         const status = typeof e?.status === 'number' ? e.status : 400
         send(res, status, JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) }), MIME_TYPES['.json'])

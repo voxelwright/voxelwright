@@ -16,9 +16,29 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
+import { palette } from '../page/palette.ts'
 import { carveWheelWells, fillTyres, stripTyres } from '../page/wheels.ts'
-import { tyreKindsOf } from '../sf/bake-mesh.mjs'
 import { here } from './kit.mjs'
+
+const MAT_PLASTER = 4, MAT_STEEL = 12, MAT_ROOFING = 14, PLACEHOLDER_STEEL = MAT_STEEL | (5 << 8)
+function tyreKindsOf(wheels, paintKind) {
+  const lin = palette()
+  const [r, g, b] = (wheels?.rim ?? [0.76, 0.77, 0.8]).map((c) => c * 255)
+  let best = 1, bestD = Infinity
+  for (let i = 1; i < 256; i++) {
+    const pr = Math.pow(Math.max(0, lin[i * 4]), 1 / 2.2) * 255
+    const pg = Math.pow(Math.max(0, lin[i * 4 + 1]), 1 / 2.2) * 255
+    const pb = Math.pow(Math.max(0, lin[i * 4 + 2]), 1 / 2.2) * 255
+    const d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+    if (d < bestD) { bestD = d; best = i }
+  }
+  const mat = (wheels?.rimFinish?.[0] ?? 0.78) > 0 ? MAT_STEEL : MAT_PLASTER
+  let col = best
+  if ((mat | (col << 8)) === PLACEHOLDER_STEEL) col++
+  let rim = mat | (col << 8)
+  if (rim === paintKind) rim = MAT_PLASTER | (col << 8)
+  return { tyre: MAT_ROOFING | (14 << 8), rim, rimShare: wheels?.size ?? 0.72 }
+}
 
 /** The share of each wheel's tyre cylinder a look must fill. */
 const FILLED = 0.5

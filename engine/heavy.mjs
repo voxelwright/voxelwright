@@ -124,7 +124,6 @@ const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
 export const KINDS = {
   bake: { cls: 'cpu', argv: (args) => [...script('engine/sf/workbench.mjs')(['bake', ...args]), '--offline'] },
   capture: { cls: 'gpu', argv: (args) => script('engine/sf/workbench.mjs')(['run', ...args]) },
-  cut: { cls: 'cpu', argv: script('engine/sf/hero-mask-draft.mjs') },
   fair: { cls: 'cpu', argv: script('engine/sf/source-fair.mjs') },
   split: { cls: 'cpu', argv: (args) => args },
   cpu: { cls: 'cpu', argv: (args) => args },

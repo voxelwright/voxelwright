@@ -64,6 +64,7 @@ pub mod simd;
 pub mod solver;
 #[cfg(feature = "offline-tools")]
 mod source_gate;
+#[cfg(feature = "sports")]
 pub mod sports;
 pub mod support;
 pub mod tree;
