@@ -242,7 +242,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_perf',
-    description: 'Read live CPU/GPU/frame timings, world sector cache/pool pressure, and optionally run paced() or passes() GPU timestamp benchmarks.',
+    description: 'Read live CPU/GPU/frame timings (including totalGpuMs and per-pass gpuPassMs breakdown across marchVis, marchShade, gtao, froxelFog, volClouds, water, heroMesh, glow, taa, groundTrails, windField, brickSurface, optics, overlays), world sector cache/pool pressure, and optionally run paced() or passes() GPU timestamp benchmarks.',
     inputSchema: {
       type: 'object',
       properties: {

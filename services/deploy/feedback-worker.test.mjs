@@ -854,6 +854,63 @@ test('context_json keeps the hardware and pacing facts of a report, and never th
   assert.ok(!raw.includes('leak'), 'only the named resolution keys are kept')
 })
 
+test('context_json preserves sanitized per-pass gpuPassMs timings within 8 KiB (#1596)', () => {
+  const spatial = { build: 'city-4@1234abcd5678', release_sha: '02c622eb00f28811', tile: null, street: null, lat: null, lon: null }
+  const meta = {
+    version: 1,
+    sessionId: 's-gpu-pass-breakdown',
+    meta: {
+      viewport: [1920, 1080],
+      dpr: 1,
+      settings: { graphics: 'high', scale: 0.75 },
+      gpuPassMs: {
+        supported: true,
+        mode: 'full',
+        totalGpuMs: 11.42,
+        marchMs: 4.15,
+        spanMs: 11.8,
+        stampedPasses: 34,
+        marchVis: 1.65,
+        marchShade: 1.72,
+        gtao: 0.42,
+        froxelFog: 0.68,
+        volClouds: 0.51,
+        water: 0.44,
+        heroMesh: 0.62,
+        glow: 0.95,
+        taa: 0.78,
+        groundTrails: 0.14,
+        windField: 0.11,
+        brickSurface: 0.19,
+        optics: 0.25,
+        overlays: 1.61,
+        gi: 0.85,
+        restir: 0.31,
+        dynShadows: 0.19,
+        negativeBad: -5,
+        untrustedKey: 'drop-me',
+        nanBad: Number.NaN,
+      },
+    },
+    summary: { fpsP50: 60 },
+  }
+  const raw = buildBoundedContextJson(meta, spatial, [])
+  assert.ok(new TextEncoder().encode(raw).byteLength <= FEEDBACK_CONTEXT_MAX_BYTES)
+  const parsed = JSON.parse(raw)
+  assert.equal(parsed.client.gpuPassMs.supported, true)
+  assert.equal(parsed.client.gpuPassMs.mode, 'full')
+  assert.equal(parsed.client.gpuPassMs.totalGpuMs, 11.42)
+  assert.equal(parsed.client.gpuPassMs.marchMs, 4.15)
+  assert.equal(parsed.client.gpuPassMs.froxelFog, 0.68)
+  assert.equal(parsed.client.gpuPassMs.water, 0.44)
+  assert.equal(parsed.client.gpuPassMs.heroMesh, 0.62)
+  assert.equal(parsed.client.gpuPassMs.glow, 0.95)
+  assert.equal(parsed.client.gpuPassMs.optics, 0.25)
+  assert.equal(parsed.client.gpuPassMs.overlays, 1.61)
+  assert.ok(!raw.includes('drop-me'), 'unlisted keys in gpuPassMs never reach context_json')
+  assert.ok(!('negativeBad' in parsed.client.gpuPassMs) && !('nanBad' in parsed.client.gpuPassMs))
+})
+
 test('context_json keeps critical/high anomalies and previousCrash ahead of medium repeats under the 12-item cap (#1282)', () => {
   const spatial = { build: 'city-4@097b85232b93', release_sha: '4ed220c98c840a22', tile: '0/208_265', street: 'Columbus Ave', lat: 37.799, lon: -122.408 }
   const anomalies = [

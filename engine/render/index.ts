@@ -84,10 +84,16 @@ export {
 } from '../page/res-governor.ts'
 
 export {
+  GPU_PASS_KEYS,
+  classifyGpuPassLabel,
   createFrameCost,
+  createGpuPassBreakdown,
   passesInOrder,
   type FrameCost,
   type FrameCostState,
+  type GpuPassBreakdown,
+  type GpuPassKey,
+  type GpuPassMode,
 } from '../page/gpu-frame-cost.ts'
 
 export {

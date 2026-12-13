@@ -22,7 +22,7 @@ import { isDofActive, isLookCompositeActive, type GlowLookInput, type HeroChassi
 import type { AtmosphereOpticsInput, DrivingOpticsInput, GlowPass, GlowSource, PortalMask } from '../glow.ts'
 import type { SpeedOpticsLevel } from '../hud-shell.ts'
 import type { HwUiMount } from '../hw-ui/mount.ts'
-import { createFrameCost, passesInOrder, type FrameCost } from '../gpu-frame-cost.ts'
+import { createFrameCost, createGpuPassBreakdown, passesInOrder, type FrameCost, type GpuPassBreakdown } from '../gpu-frame-cost.ts'
 import type { GraphicsSetupChoice } from '../graphics-setup.ts'
 import type { HeroFrame } from '../hero-mesh.ts'
 import type { Hud } from '../hud.ts'
@@ -341,6 +341,8 @@ export interface FrameLoopController {
   readonly screenMs: number
   readonly fastestMs: number
   readonly gpuMs: number
+  readonly totalGpuMs: number
+  readonly gpuPassMs: GpuPassBreakdown
   readonly marchMs: number
   readonly windowMs: number
   readonly cpuMs: number
@@ -1841,6 +1843,54 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     }
   }
 
+  const r3NonNeg = (v: number): number => (Number.isFinite(v) && v > 0 ? Math.round(v * 1000) / 1000 : 0)
+  const computeTotalGpuMs = (): number => {
+    if (!gpu.canTime) return 0
+    if (frameCost?.on && frameCost.hasReading) return r3NonNeg(Math.max(frameCost.smoothSumMs, gpuMs))
+    if (!clock) return 0
+    const marchVal = r3NonNeg(gpuMs)
+    const taaVal = r3NonNeg(taaMs)
+    const froxelVal = r3NonNeg(froxelFogMs)
+    const cloudsVal = r3NonNeg(volCloudsMs)
+    const dynShVal = r3NonNeg(dynShadowsMs)
+    const clusterVal = r3NonNeg(clusterLightsMs)
+    const portalVal = r3NonNeg(windowMs)
+    return r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
+  }
+  const snapshotGpuPassMs = (): GpuPassBreakdown => {
+    if (!gpu.canTime) return createGpuPassBreakdown(false, 'none')
+    if (frameCost?.on && frameCost.hasReading) {
+      const out = frameCost.passBreakdown()
+      const marchFloor = r3NonNeg(gpuMs)
+      if (out.totalGpuMs < marchFloor) out.totalGpuMs = marchFloor
+      return out
+    }
+    const out = createGpuPassBreakdown(true, clock ? 'clock' : 'none')
+    if (!clock) return out
+    const sceneGi = getSceneRenderer()?.giMs ?? 0
+    const gtaoVal = r3NonNeg(gtaoMs)
+    const giVal = r3NonNeg(sceneGi)
+    const taaVal = r3NonNeg(taaMs)
+    const froxelVal = r3NonNeg(froxelFogMs)
+    const cloudsVal = r3NonNeg(volCloudsMs)
+    const dynShVal = r3NonNeg(dynShadowsMs)
+    const clusterVal = r3NonNeg(clusterLightsMs)
+    const portalVal = r3NonNeg(windowMs)
+    const marchVal = r3NonNeg(gpuMs)
+    out.marchMs = marchVal
+    out.marchShade = r3NonNeg(Math.max(0, gpuMs - gtaoVal - giVal))
+    out.gtao = gtaoVal
+    out.gi = giVal
+    out.taa = taaVal
+    out.froxelFog = froxelVal
+    out.volClouds = cloudsVal
+    out.dynShadows = dynShVal
+    out.clusterLights = clusterVal
+    out.overlays = portalVal
+    out.totalGpuMs = r3NonNeg(Math.max(marchVal, marchVal + taaVal + froxelVal + cloudsVal + dynShVal + clusterVal + portalVal))
+    return out
+  }
+
   return {
     started,
     clock,
@@ -1862,6 +1912,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
     get screenMs() { return screenMs },
     get fastestMs() { return fastestMs },
     get gpuMs() { return gpuMs },
+    get totalGpuMs() { return computeTotalGpuMs() },
+    get gpuPassMs() { return snapshotGpuPassMs() },
     get marchMs() { return marchMs },
     get windowMs() { return windowMs },
     get cpuMs() { return cpuMs },
@@ -1904,6 +1956,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       cancelScheduledFrame()
       removeVisibilityListeners?.()
       removeVisibilityListeners = null
+      if (frameCost) {
+        try { frameCost.destroy() } catch { /* ignore */ }
+      }
       if (clock) {
         try { clock.set.destroy() } catch { /* ignore */ }
         try { clock.resolved.destroy() } catch { /* ignore */ }

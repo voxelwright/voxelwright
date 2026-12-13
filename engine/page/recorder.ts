@@ -3,6 +3,7 @@
 // and deduplicated anomalies) with zero network traffic during play. Exposes a clean API on `engine.recorder`
 // for human feedback (feedback.ts), local session flushes (POST /api/session), deterministic replay (replay.mjs),
 // and GTA-style automated / AI playtest runners (playtest.mjs).
+import type { GpuPassBreakdown } from './gpu-frame-cost.ts'
 import type { Input } from './input.ts'
 import type { Living } from './living.ts'
 import type { Marcher, View } from './march.ts'
@@ -162,6 +163,7 @@ export interface Keyframe {
   perf: {
     frameMs: number
     gpuMs: number
+    totalGpuMs?: number
     cpuMs: number
     workCpuMs?: number
     presentWaitMs?: number
@@ -297,6 +299,7 @@ export interface CrashBreadcrumb {
   perf: {
     frameMs: number
     gpuMs: number
+    totalGpuMs?: number
     scale: number
     graphics: string
   }
@@ -379,6 +382,8 @@ export interface SessionTrace {
     targetFps?: number
     /** The resolution setup tools read at `engine.graphics.resolution`, trimmed to what says how it was chosen. */
     resolution?: ResolutionFacts | null
+    /** Per-pass GPU timestamp breakdown at snapshot time (`engine.gpuPassMs`, #1596). */
+    gpuPassMs?: GpuPassBreakdown | null
     /** Optional metadata attached by automated soak runners (seed, route, GPU quietness, etc.). */
     soak?: Record<string, unknown>
   }
@@ -925,12 +930,14 @@ export interface RecorderDeps {
   /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
   tileLastError?: () => string
   /** `targetFps`: frames a second the pacer aims at (absent or 0: every refresh, judged against 60). */
-  perf: () => { frameMs: number; gpuMs: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
+  perf: () => { frameMs: number; gpuMs: number; totalGpuMs?: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
   /** The dynamic resolution governor's state (res-governor.ts), read when `low_frame_rate` fires and in reports. */
   governor?: () => GovernorFacts | null
   /** `engine.graphics.resolution` (graphics-settings.ts), read only for reports; trimmed to `ResolutionFacts`. */
   resolution?: () => ResolutionFacts | null
+  /** Per-pass GPU timing breakdown (`engine.gpuPassMs`, #1596), read lazily for snapshots and feedback reports. */
+  gpuPassMs?: () => GpuPassBreakdown | null
   clock: () => number
   groundAt: (x: number, z: number) => number
   tunnelY?: (x: number, z: number) => number
@@ -1570,6 +1577,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       perf: {
         frameMs: r1(p.frameMs),
         gpuMs: r1(p.gpuMs),
+        ...(p.totalGpuMs !== undefined ? { totalGpuMs: r1(p.totalGpuMs) } : {}),
         scale: r2(p.scale),
         graphics: s.graphics,
       },
@@ -2933,7 +2941,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
               dents: dmg?.impactCount ?? 0,
             } : null,
             perf: {
-              frameMs: r1(p.frameMs), gpuMs: r1(p.gpuMs), cpuMs: r1(p.cpuMs),
+              frameMs: r1(p.frameMs), gpuMs: r1(p.gpuMs),
+              ...(p.totalGpuMs !== undefined ? { totalGpuMs: r1(p.totalGpuMs) } : {}),
+              cpuMs: r1(p.cpuMs),
               ...(p.workCpuMs !== undefined ? { workCpuMs: r1(p.workCpuMs) } : {}),
               ...(p.presentWaitMs !== undefined ? { presentWaitMs: r1(p.presentWaitMs) } : {}),
               scale: r2(p.scale),
@@ -3292,6 +3302,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           governor: governorOf(deps.governor?.()),
           targetFps: r1(targetFpsOf(p.targetFps)),
           resolution: resolutionOf(deps.resolution?.()),
+          ...(deps.gpuPassMs ? { gpuPassMs: deps.gpuPassMs() } : {}),
         },
         summary: self.summary(),
         pick: options.pick ?? null,

@@ -3338,6 +3338,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
       if (sharedPass && !timing) { if (ready) { self.record(sharedPass); self.recordGlass(sharedPass) } return }
       const pass = encoder.beginRenderPass({
+        label: 'pieces',
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
         ...(timing ? { timestampWrites: timing } : {}),

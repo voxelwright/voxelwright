@@ -613,6 +613,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       const count = box[2] * box[3]
       // Pass 1: depth-only pre-pass into persistent `waterDepth` while testing against `to.depth`.
       const prepass = encoder.beginRenderPass({
+        label: 'water-depth-prepass',
         colorAttachments: [],
         depthStencilAttachment: {
           view: wDepth,
@@ -630,6 +631,7 @@ export async function flowing(device: GPUDevice, format: GPUTextureFormat, march
       // Pass 2: shade only the single front-most water surface per pixel (depthCompare: 'less-equal'),
       // keeping `to.depth` bound as texture_depth_2d for smoothed Beer-Lambert depth absorption.
       const shadePass = encoder.beginRenderPass({
+        label: 'water-shade',
         colorAttachments: velocity
           ? [{ view: to.color, loadOp: 'load', storeOp: 'store' }, { view: velocity, loadOp: 'load', storeOp: 'store' }]
           : [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
@@ -1168,7 +1170,7 @@ export async function brickForest(device: GPUDevice, format: GPUTextureFormat): 
       device.queue.writeBuffer(uniforms, 0, block)
       // No depth is attached: the world's is read, and a ray stops where the world stands.
       const colour: GPURenderPassColorAttachment = { view: to.color, loadOp: 'load', storeOp: 'store' }
-      const pass = encoder.beginRenderPass({ colorAttachments: velocity ? [colour, { view: velocity, loadOp: 'load', storeOp: 'store' }] : [colour] })
+      const pass = encoder.beginRenderPass({ label: 'water-bricks', colorAttachments: velocity ? [colour, { view: velocity, loadOp: 'load', storeOp: 'store' }] : [colour] })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(velocity ? velPipeline : pipeline)

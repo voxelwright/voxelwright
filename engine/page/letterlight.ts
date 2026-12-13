@@ -241,7 +241,7 @@ export async function letterLight(device: GPUDevice, format: GPUTextureFormat, l
       drawUniforms[12] = view.eye[0] - anchor[0]; drawUniforms[13] = view.eye[1] - anchor[1]; drawUniforms[14] = view.eye[2] - anchor[2]; drawUniforms[15] = (2 * view.tanHalf) / to.size[1]
       drawUniforms.set(powers, 16)
       device.queue.writeBuffer(uniforms, 0, drawUniforms)
-      const pass = encoder.beginRenderPass({ colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthReadOnly: true } })
+      const pass = encoder.beginRenderPass({ label: 'letterlight', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: { view: to.depth, depthReadOnly: true } })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       pass.setPipeline(pipeline)

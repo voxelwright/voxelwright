@@ -791,7 +791,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
     applyHeroSurfaceMask: (on) => pipelines.applyHeroSurfaceMask(on),
     getPaused: () => frameLoop.paused, setPaused: (on) => { frameLoop.paused = on },
     isMenuPaused: () => frameLoop.isMenuPaused(),
-    getGpuMs: () => frameLoop.gpuMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
+    getGpuMs: () => frameLoop.gpuMs, getTotalGpuMs: () => frameLoop.totalGpuMs, getGpuPassMs: () => frameLoop.gpuPassMs, getFrameCost: () => frameLoop.frameCost, getDrawnFrames: () => frameLoop.drawnFrames, getDrawnAt: () => frameLoop.drawnAt, getWindowMs: () => frameLoop.windowMs, getCpuMs: () => frameLoop.cpuMs, getFrameMs: () => frameLoop.frameMs,
     getTaaEnabled: () => graphics.taaEnabled, getTaaSharpness: () => graphics.taaSharpness,
     getTaaPass: () => pipelines.taaPass, getTaaMs: () => frameLoop.taaMs,
     getUpscaleMode: () => graphics.upscaleMode,
@@ -1111,11 +1111,12 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       moverFailure: moverBridge.lastMoverFailure, shadowReason: personShadow.lastShadowReason, smootherReason: smoother.lastReason,
     }),
     getFrameState: () => ({
-      frameMs: frameLoop.frameMs, gpuMs: frameLoop.gpuMs, cpuMs: frameLoop.cpuMs,
+      frameMs: frameLoop.frameMs, gpuMs: frameLoop.gpuMs, totalGpuMs: frameLoop.totalGpuMs, cpuMs: frameLoop.cpuMs,
       workCpuMs: frameLoop.workCpuMs, presentWaitMs: frameLoop.presentWaitMs, scale: graphics.scale,
       bodies: sim.bodies, burning: moverBridge.burning, resting: camera.resting,
       paused: frameLoop.paused, asleepUnsupported: moverBridge.asleepUnsupported,
     }),
+    getGpuPassMs: () => frameLoop.gpuPassMs,
     getMoverState: () => ({
       ticking: sim.ticking, tickSentAt: sim.tickSentAt,
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,

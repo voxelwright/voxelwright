@@ -4744,7 +4744,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         new Uint32Array(tileBlock)[3] = tile.level
         device.queue.writeBuffer(buffer, 0, tileBlock)
         const first = timing && i === 0, last = timing && i === tiles.length - 1
-        const pass = encoder.beginRenderPass({ colorAttachments: [{ view: sunMaps.layers[tile.level], loadOp: 'load', storeOp: 'store' }], ...(first || last ? { timestampWrites: { querySet: timing!.querySet, ...(first ? { beginningOfPassWriteIndex: timing!.begin } : {}), ...(last ? { endOfPassWriteIndex: timing!.end } : {}) } } : {}) })
+        const pass = encoder.beginRenderPass({ label: 'sun-map-tile', colorAttachments: [{ view: sunMaps.layers[tile.level], loadOp: 'load', storeOp: 'store' }], ...(first || last ? { timestampWrites: { querySet: timing!.querySet, ...(first ? { beginningOfPassWriteIndex: timing!.begin } : {}), ...(last ? { endOfPassWriteIndex: timing!.end } : {}) } } : {}) })
         pass.setPipeline(activeSun)
         pass.setBindGroup(0, sunBind0)
         pass.setBindGroup(1, tileBind)
@@ -5955,7 +5955,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             if (!isReadback) {
               if (mirrors) panesWritten.add(aux.panes)
               else if (panesWritten.has(aux.panes)) {
-                enc.beginRenderPass({ colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
+                enc.beginRenderPass({ label: 'march-panes-clear', colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
                 panesWritten.delete(aux.panes)
               }
             }
@@ -5974,6 +5974,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
                 : undefined
               : undefined
             const pass = enc.beginRenderPass({
+              label: 'march-shade',
               colorAttachments,
               depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
               ...(passTiming ? { timestampWrites: passTiming } : {}),
@@ -6098,7 +6099,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         if (!isReadback) {
           if (mirrors) panesWritten.add(aux.panes)
           else if (panesWritten.has(aux.panes)) {
-            encoder.beginRenderPass({ colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
+            encoder.beginRenderPass({ label: 'march-panes-clear', colorAttachments: [{ view: aux.panesView, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }] }).end()
             panesWritten.delete(aux.panes)
           }
         }
@@ -6110,6 +6111,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
             ]
         if (!isReadback) paceRan(PACE_GPU_SHADE)
         const pass = encoder.beginRenderPass({
+          label: 'march-shade',
           colorAttachments,
           depthStencilAttachment: { view: to.depth, depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 0 },
           ...(timing ? { timestampWrites: timing } : {}),

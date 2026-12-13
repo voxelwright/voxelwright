@@ -2424,6 +2424,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       if (!self.prepare(to, view)) return
       if (sharedPass) { self.record(sharedPass); return }
       const pass = encoder.beginRenderPass({
+        label: 'wheels',
         colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }],
         depthStencilAttachment: { view: to.depth, depthLoadOp: 'load', depthStoreOp: 'store' },
       })

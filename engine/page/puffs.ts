@@ -1520,7 +1520,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
             { view: reactiveView!, loadOp: (reactiveClear && !lastBillowsWroteReactive) ? 'clear' : 'load', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
           ]
         : [{ view: to.color, loadOp: 'load', storeOp: 'store' }]
-      const pass = encoder.beginRenderPass({ colorAttachments })
+      const pass = encoder.beginRenderPass({ label: 'puffs', colorAttachments })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass, useReact)

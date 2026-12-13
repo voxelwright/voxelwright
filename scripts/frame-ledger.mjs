@@ -128,8 +128,16 @@ function renderLedger(l) {
   if (x.calibrate) lines.push('## What a burst itself costs', '', `At ${x.calibrate.station}, scale ${x.calibrate.scale}: a burst of n frames took ${f(x.calibrate.fixedMs)} + ${f(x.calibrate.perFrameMs)} x n ms (bursts of 6, 12, 24 and 48, ${l.options.reps} times). The slope between a burst of 6 and one of 30 gave ${f(x.calibrate.slopeMs)} ms a frame, of which this thread ${f(x.calibrate.burstCpuMs)}; the page as it runs drew a frame every ${f(x.calibrate.asRunIntervalMean)} ms.`, '')
   for (const [title, rows] of [['Scale sweep', x.sweep], ['Other backbuffer sizes (embarcadero)', x.sizes]]) {
     if (!rows?.length) continue
-    lines.push(`## ${title}`, '', '| station | canvas | scale | render MP | burst | spread | least | burst cpu | march | TAA | GI | GTAO | clouds | dyn shadows | interval as run | cpu work as run |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
-    for (const r of rowsOf(rows)) lines.push(`| ${r.station}${C(r)} | ${r.canvas.join('x')} | ${r.scale} | ${f(r.renderMP)} | ${f(r.burstMs)} | ${f(r.burstSpread)} | ${f(r.burstMin)} | ${f(r.burstCpuMs)} | ${f(r.marchMs)} | ${f(r.clock.taa)} | ${f(r.clock.gi)} | ${f(r.clock.gtao)} | ${f(r.clock.volClouds)} | ${f(r.clock.dynShadows)} | ${f(r.intervalMean, 1)} | ${f(r.cpuWorkMs)} |`)
+    lines.push(`## ${title}`, '', '| station | canvas | scale | render MP | burst | spread | least | burst cpu | total GPU | march | TAA | GI | GTAO | clouds | dyn shadows | interval as run | cpu work as run |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    for (const r of rowsOf(rows)) lines.push(`| ${r.station}${C(r)} | ${r.canvas.join('x')} | ${r.scale} | ${f(r.renderMP)} | ${f(r.burstMs)} | ${f(r.burstSpread)} | ${f(r.burstMin)} | ${f(r.burstCpuMs)} | ${f(r.totalGpuMs ?? r.gpuPassMs?.totalGpuMs)} | ${f(r.marchMs)} | ${f(r.clock.taa)} | ${f(r.clock.gi)} | ${f(r.clock.gtao)} | ${f(r.clock.volClouds)} | ${f(r.clock.dynShadows)} | ${f(r.intervalMean, 1)} | ${f(r.cpuWorkMs)} |`)
+    const passRows = rowsOf(rows).filter((r) => r.gpuPassMs)
+    if (passRows.length) {
+      lines.push('', `### ${title} — Per-pass GPU breakdown (ms)`, '', '| station | scale | mode | total GPU | marchVis | marchShade | gtao | froxelFog | volClouds | water | heroMesh | glow | taa | groundTrails | windField | brickSurface | optics | overlays | gi | restir | dynShadows | other |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+      for (const r of passRows) {
+        const gp = r.gpuPassMs
+        lines.push(`| ${r.station}${C(r)} | ${r.scale} | ${gp.mode ?? '-'} | ${f(gp.totalGpuMs)} | ${f(gp.marchVis)} | ${f(gp.marchShade)} | ${f(gp.gtao)} | ${f(gp.froxelFog)} | ${f(gp.volClouds)} | ${f(gp.water)} | ${f(gp.heroMesh)} | ${f(gp.glow)} | ${f(gp.taa)} | ${f(gp.groundTrails)} | ${f(gp.windField)} | ${f(gp.brickSurface)} | ${f(gp.optics)} | ${f(gp.overlays)} | ${f(gp.gi)} | ${f(gp.restir)} | ${f(gp.dynShadows)} | ${f(gp.other)} |`)
+      }
+    }
     lines.push('', '| station | canvas | burst = fixed + per render MP | least burst = fixed + per MP | march = fixed + per MP |', '|---|---|---|---|---|')
     for (const r of rows.filter((r) => r.fit)) lines.push(`| ${r.station} | ${r.canvas.join('x')} | ${f(r.fit.burst.fixedMs)} + ${f(r.fit.burst.perMP)} x MP | ${f(r.fit.burstMin.fixedMs)} + ${f(r.fit.burstMin.perMP)} x MP | ${f(r.fit.march.fixedMs)} + ${f(r.fit.march.perMP)} x MP |`)
     lines.push('')
@@ -147,7 +155,8 @@ function renderLedger(l) {
   }
   for (const a of [...(x.ablate ?? []), ...(x.cars ? [x.cars] : [])]) {
     const b = a.baseline
-    lines.push(`## Parts left out at ${a.at}${a.scale ? `, scale ${a.scale}` : ''}${a.racing ? ` (the grid held: ${a.racing.rivalsOnStreet} rivals, ${a.racing.cops} police)` : ''}`, '', `Baseline: burst ${f(b.burstMs)} ms (spread ${f(b.burstSpread)} over ${b.all.length} baselines${b.unsettled ? `, ${b.unsettled} of them unsettled` : ''}, this thread ${f(b.burstCpuMs)}), march ${f(b.marchMs)}, at ${b.render?.join('x') ?? '?'} of ${b.canvas.join('x')}${b.look ? `, hour ${b.look.hour}, fog ${b.look.fog}, lights ${b.look.lights}` : ''}. Clock: ${Object.entries(b.clock).map(([k, v]) => `${k} ${f(v)}`).join(', ')}. Running: ${Object.entries(b.active).filter(([, v]) => v).map(([k, v]) => (v === true ? k : `${k} ${v}`)).join(', ')}. Overlay stages: ${b.overlay.stages.join(', ') || 'none'}.`, '', '| part left out | burst saved | spread | each repeat | march span saved | unsettled | this thread a frame without it |', '|---|---|---|---|---|---|---|')
+    const passSummary = b.gpuPassMs ? ` Per-pass GPU (${b.gpuPassMs.mode ?? '-'}, total ${f(b.gpuPassMs.totalGpuMs)} ms): ${Object.entries(b.gpuPassMs).filter(([k, v]) => typeof v === 'number' && v > 0 && k !== 'totalGpuMs' && k !== 'marchMs' && k !== 'spanMs' && k !== 'stampedPasses').map(([k, v]) => `${k} ${f(v)}`).join(', ') || 'none'}.` : ''
+    lines.push(`## Parts left out at ${a.at}${a.scale ? `, scale ${a.scale}` : ''}${a.racing ? ` (the grid held: ${a.racing.rivalsOnStreet} rivals, ${a.racing.cops} police)` : ''}`, '', `Baseline: burst ${f(b.burstMs)} ms (spread ${f(b.burstSpread)} over ${b.all.length} baselines${b.unsettled ? `, ${b.unsettled} of them unsettled` : ''}, this thread ${f(b.burstCpuMs)}), total GPU ${f(b.totalGpuMs ?? b.gpuPassMs?.totalGpuMs)}, march ${f(b.marchMs)}, at ${b.render?.join('x') ?? '?'} of ${b.canvas.join('x')}${b.look ? `, hour ${b.look.hour}, fog ${b.look.fog}, lights ${b.look.lights}` : ''}. Clock: ${Object.entries(b.clock).map(([k, v]) => `${k} ${f(v)}`).join(', ')}.${passSummary} Running: ${Object.entries(b.active).filter(([, v]) => v).map(([k, v]) => (v === true ? k : `${k} ${v}`)).join(', ')}. Overlay stages: ${b.overlay.stages.join(', ') || 'none'}.`, '', '| part left out | burst saved | spread | each repeat | march span saved | unsettled | this thread a frame without it |', '|---|---|---|---|---|---|---|')
     for (const p of [...a.parts].sort((p, q) => q.burstDeltaMs - p.burstDeltaMs)) lines.push(`| ${p.part}${C(p)} | ${f(p.burstDeltaMs)} | ${f(p.burstDeltaSpread)} | ${p.reps.map((v) => f(v)).join(', ')} | ${f(p.marchDeltaMs)} | ${p.unsettled ?? '-'} | ${f(p.burstCpuMs)} |`)
     lines.push('')
   }
@@ -277,12 +286,22 @@ function installLedgerProbe(rail) {
       const laps = {}
       LAPS.forEach((name, k) => { laps[name] = r3(mean(L.laps.map((r) => r[k]))) })
       const work = L.laps.map((r) => r[0] + r[1] + r[2] + r[3] + r[4] + r[5] + r[6] + r[7] - r[8])
-      const t = e.taa.stats?.(), g = e.gpu
+      const t = e.taa.stats?.(), g = e.gpu, gp = e.gpuPassMs ?? null
       return {
         frames: L.gaps.length + 1, intervalMean: r3(mean(L.gaps)), intervalP50: r3(mid(L.gaps)), intervalP95: r3(pct(L.gaps, 0.95)),
         doneP50: r3(mid(L.done)), doneMean: r3(mean(L.done)), doneP90: r3(pct(L.done, 0.9)), doneN: L.done.length,
         cpuWorkMean: r3(mean(work)), cpuWorkP95: r3(pct(work, 0.95)), laps,
-        clock: { march: r3(mid(L.march)), marchReadings: L.march.length, gi: r3(e.gi.ms), giCascade: r3(e.gi.cascadeMs), giTrace: r3(e.gi.traceMs), giSvgf: r3(e.gi.svgfMs), gtao: r3(e.gtao.ms), taa: r3(e.taa.ms), cluster: r3(e.clusterLights.ms), dynShadows: r3(e.dynShadows.ms), volClouds: r3(e.volClouds.ms), froxelFog: r3(e.froxelFog.ms) },
+        clock: {
+          march: r3(mid(L.march)), marchReadings: L.march.length, totalGpu: r3(gp?.totalGpuMs ?? e.totalGpuMs ?? null),
+          marchVis: r3(gp?.marchVis ?? null), marchShade: r3(gp?.marchShade ?? null),
+          gi: r3(e.gi.ms), giCascade: r3(e.gi.cascadeMs), giTrace: r3(e.gi.traceMs), giSvgf: r3(e.gi.svgfMs),
+          gtao: r3(e.gtao.ms), taa: r3(e.taa.ms), cluster: r3(e.clusterLights.ms), dynShadows: r3(e.dynShadows.ms),
+          volClouds: r3(e.volClouds.ms), froxelFog: r3(e.froxelFog.ms),
+          water: r3(gp?.water ?? null), heroMesh: r3(gp?.heroMesh ?? null), glow: r3(gp?.glow ?? null),
+          groundTrails: r3(gp?.groundTrails ?? null), windField: r3(gp?.windField ?? null),
+          brickSurface: r3(gp?.brickSurface ?? null), optics: r3(gp?.optics ?? null), overlays: r3(gp?.overlays ?? null),
+        },
+        gpuPassMs: gp,
         active: { gi: e.gi.active, restir: e.restir.active, restirLights: e.restir.lights, cluster: e.clusterLights.active, lights: e.clusterLights.count, dynShadows: e.dynShadows.active, volClouds: e.volClouds.active, froxelFog: e.froxelFog.active, skyLut: e.skyLut.active },
         overlay: { passes: e.overlayPasses.passes, stages: e.overlayPasses.stages },
         scale: e.scale, render: t?.renderSize ? Array.from(t.renderSize) : null, canvas: canvasSize(),
@@ -399,9 +418,10 @@ try {
       const mine = []
       for (const scale of scales) {
         const ms = at[scale], f = ms[0], mp = f.render ? (f.render[0] * f.render[1]) / 1e6 : (f.canvas[0] * f.canvas[1] * scale * scale) / 1e6
-        const row = { station, scale, canvas: f.canvas, render: f.render, renderMP: r2(mp), outputMP: r2((f.canvas[0] * f.canvas[1]) / 1e6), burstMs: r2(mean(ms.map((m) => m.burstMs))), burstSpread: r2(spread(ms.map((m) => m.burstMs))), burstMin: r2(Math.min(...ms.map((m) => m.burstMin))), burstCpuMs: r2(mean(ms.map((m) => m.burstCpuMs))), marchMs: r2(mean(ms.map((m) => m.clock.march))), marchSpread: r2(spread(ms.map((m) => m.clock.march))), intervalMean: r2(mean(ms.map((m) => m.intervalMean))), doneP50: r2(mean(ms.map((m) => m.doneP50))), clock: f.clock, active: f.active, look: f.look, overlay: f.overlay, cpuWorkMs: r2(mean(ms.map((m) => m.cpuWorkMean))), laps: f.laps, contended: ms.some((m) => m.contended), unsettled: ms.filter((m) => !m.burstClean).length, reps: ms.map((m) => ({ burstMs: r2(m.burstMs), burstMin: r2(m.burstMin), pairs: m.burstPairs, march: m.clock.march, taa: m.clock.taa, gi: m.clock.gi, loadavg: m.loadavg })) }
+        const totalGpus = ms.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v) => typeof v === 'number' && Number.isFinite(v))
+        const row = { station, scale, canvas: f.canvas, render: f.render, renderMP: r2(mp), outputMP: r2((f.canvas[0] * f.canvas[1]) / 1e6), burstMs: r2(mean(ms.map((m) => m.burstMs))), burstSpread: r2(spread(ms.map((m) => m.burstMs))), burstMin: r2(Math.min(...ms.map((m) => m.burstMin))), burstCpuMs: r2(mean(ms.map((m) => m.burstCpuMs))), totalGpuMs: totalGpus.length ? r2(mean(totalGpus)) : null, marchMs: r2(mean(ms.map((m) => m.clock.march))), marchSpread: r2(spread(ms.map((m) => m.clock.march))), intervalMean: r2(mean(ms.map((m) => m.intervalMean))), doneP50: r2(mean(ms.map((m) => m.doneP50))), clock: f.clock, gpuPassMs: f.gpuPassMs ?? null, active: f.active, look: f.look, overlay: f.overlay, cpuWorkMs: r2(mean(ms.map((m) => m.cpuWorkMean))), laps: f.laps, contended: ms.some((m) => m.contended), unsettled: ms.filter((m) => !m.burstClean).length, reps: ms.map((m) => ({ burstMs: r2(m.burstMs), burstMin: r2(m.burstMin), pairs: m.burstPairs, totalGpu: r2(m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu), march: m.clock.march, taa: m.clock.taa, gi: m.clock.gi, loadavg: m.loadavg })) }
         rows.push(row); mine.push(row)
-        say(`  ${station} ${f.canvas[0]}x${f.canvas[1]} scale ${scale} (${row.renderMP} MP): burst ${row.burstMs} ms (spread ${row.burstSpread}, least ${row.burstMin}, cpu ${row.burstCpuMs}), march ${row.marchMs}, taa ${f.clock.taa}, gi ${f.clock.gi}, gtao ${f.clock.gtao}, interval ${row.intervalMean}, cpu work ${row.cpuWorkMs}${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
+        say(`  ${station} ${f.canvas[0]}x${f.canvas[1]} scale ${scale} (${row.renderMP} MP): burst ${row.burstMs} ms (spread ${row.burstSpread}, least ${row.burstMin}, cpu ${row.burstCpuMs}), totalGpu ${row.totalGpuMs}, march ${row.marchMs}, taa ${f.clock.taa}, gi ${f.clock.gi}, gtao ${f.clock.gtao}, interval ${row.intervalMean}, cpu work ${row.cpuWorkMs}${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
       }
       const fb = fit(mine.map((r) => r.renderMP), mine.map((r) => r.burstMs)), fl = fit(mine.map((r) => r.renderMP), mine.map((r) => r.burstMin)), fm = fit(mine.map((r) => r.renderMP), mine.map((r) => r.marchMs))
       rows.push({ station, canvas: mine[0].canvas, fit: { burst: fb, burstMin: fl, march: fm } })
@@ -473,7 +493,8 @@ try {
       say(`  ${label} without ${part}: ${sign(row.burstDeltaMs)} ms of burst (spread ${row.burstDeltaSpread}; ${row.reps.join(', ')}), march span ${sign(row.marchDeltaMs)} ms${row.contended ? ' CONTENDED' : ''}${row.unsettled ? ` UNSETTLED x${row.unsettled}` : ''}`)
     }
     const b = base[0]
-    const baseline = { look: b.look, burstMs: r2(mean(base.map((m) => m.burstMs))), burstSpread: r2(spread(base.map((m) => m.burstMs))), burstMin: r2(Math.min(...base.map((m) => m.burstMin))), burstCpuMs: r2(mean(base.map((m) => m.burstCpuMs))), marchMs: r2(mean(base.map((m) => m.clock.march))), intervalMean: r2(mean(base.map((m) => m.intervalMean))), clock: b.clock, active: b.active, overlay: b.overlay, render: b.render, canvas: b.canvas, cpuWorkMs: b.cpuWorkMean, laps: b.laps, all: base.map((m) => r2(m.burstMs)), unsettled: base.filter((m) => !m.burstClean).length, pairs: base.map((m) => m.burstPairs) }
+    const baseTotalGpus = base.map((m) => m.gpuPassMs?.totalGpuMs ?? m.clock?.totalGpu).filter((v) => typeof v === 'number' && Number.isFinite(v))
+    const baseline = { look: b.look, burstMs: r2(mean(base.map((m) => m.burstMs))), burstSpread: r2(spread(base.map((m) => m.burstMs))), burstMin: r2(Math.min(...base.map((m) => m.burstMin))), burstCpuMs: r2(mean(base.map((m) => m.burstCpuMs))), totalGpuMs: baseTotalGpus.length ? r2(mean(baseTotalGpus)) : null, marchMs: r2(mean(base.map((m) => m.clock.march))), intervalMean: r2(mean(base.map((m) => m.intervalMean))), clock: b.clock, gpuPassMs: b.gpuPassMs ?? null, active: b.active, overlay: b.overlay, render: b.render, canvas: b.canvas, cpuWorkMs: b.cpuWorkMean, laps: b.laps, all: base.map((m) => r2(m.burstMs)), unsettled: base.filter((m) => !m.burstClean).length, pairs: base.map((m) => m.burstPairs) }
     say(`  ${label} baseline: burst ${baseline.burstMs} ms (spread ${baseline.burstSpread} over ${base.length}, least ${baseline.burstMin}, cpu ${baseline.burstCpuMs}), march ${baseline.marchMs}, clock ${JSON.stringify(b.clock)}, active ${JSON.stringify(b.active)}`)
     return { at: label, baseline, parts: result }
   }
