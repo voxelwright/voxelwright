@@ -19,8 +19,8 @@ import { pilotDirectory } from './studio.mjs'
  */
 export function createBayAssetsHandler({ root, ground, earth, send, streamFile }) {
   let earthRequests = 0, earthSince = Date.now()
-  /** The road's marks (/bay/marks.bin), surveyed kerbs (/bay/kerbs.bin), elevated bridges (/bay/bridges.bin), neighborhood places (/bay/places.json) and 3D map binary (/bay/map.bin), once made. */
-  let roadMarks = null, roadKerbs = null, roadBridges = null, navMap = null, bayPlaces = null
+  /** The road's marks (/bay/marks.bin), surveyed kerbs (/bay/kerbs.bin), elevated bridges (/bay/bridges.bin), streamed landmarks (/bay/landmarks.bin), tunnels (/bay/tunnels.bin), rules (/bay/rules.bin), neighborhood places (/bay/places.json) and 3D map binary (/bay/map.bin), once made. */
+  let roadMarks = null, roadKerbs = null, roadBridges = null, placeLandmarks = null, placeLandmarksBr = null, placeTunnels = null, placeRules = null, navMap = null, bayPlaces = null
 
   async function handleCharacterOrWeaponRoute(req, res, url) {
     if (req.method === 'GET' && url.pathname.startsWith('/characters/')) {
@@ -99,11 +99,19 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
       done(Promise.resolve().then(() => ground.object(decodeURIComponent(url.pathname.slice(9)))).then((bytes) => (bytes ? send(res, 200, bytes, url.pathname.endsWith('.json') ? MIME_TYPES['.json'] : 'application/octet-stream') : send(res, 404, 'not of the release this world holds'))))
       return true
     }
-    // Its landmarks, road's marks, surveyed kerbs, elevated bridges and 3D map binary are the ones its worlds hold, for every page here.
-    if (ground && ['/bay/heroes.json', '/bay/marks.bin', '/bay/marks-squares.bin', '/bay/kerbs.bin', '/bay/bridges.bin', '/bay/map.bin'].includes(url.pathname)) {
-      const bytes = url.pathname === '/bay/heroes.json' ? ground.heroes : url.pathname === '/bay/marks.bin' ? ground.marks : url.pathname === '/bay/marks-squares.bin' ? ground.squares : url.pathname === '/bay/kerbs.bin' ? ground.kerbs : url.pathname === '/bay/bridges.bin' ? ground.bridges : ground.map
+    // Its landmarks, road's marks, surveyed kerbs, elevated bridges, tunnels, rules and 3D map binary are the ones its worlds hold, for every page here.
+    if (ground && ['/bay/heroes.json', '/bay/marks.bin', '/bay/marks-squares.bin', '/bay/kerbs.bin', '/bay/bridges.bin', '/bay/landmarks.bin', '/bay/tunnels.bin', '/bay/rules.bin', '/bay/map.bin'].includes(url.pathname)) {
+      const bytes = url.pathname === '/bay/heroes.json' ? ground.heroes
+        : url.pathname === '/bay/marks.bin' ? ground.marks
+          : url.pathname === '/bay/marks-squares.bin' ? ground.squares
+            : url.pathname === '/bay/kerbs.bin' ? ground.kerbs
+              : url.pathname === '/bay/bridges.bin' ? ground.bridges
+                : url.pathname === '/bay/landmarks.bin' ? ground.landmarks
+                  : url.pathname === '/bay/tunnels.bin' ? ground.tunnels
+                    : url.pathname === '/bay/rules.bin' ? ground.rules
+                      : ground.map
       if (bytes) { send(res, 200, bytes, url.pathname.endsWith('.json') ? MIME_TYPES['.json'] : 'application/octet-stream'); return true }
-      if (url.pathname !== '/bay/map.bin' && url.pathname !== '/bay/kerbs.bin' && url.pathname !== '/bay/bridges.bin') { send(res, 404, 'no road marks'); return true }
+      if (!['/bay/map.bin', '/bay/kerbs.bin', '/bay/bridges.bin', '/bay/landmarks.bin', '/bay/tunnels.bin', '/bay/rules.bin'].includes(url.pathname)) { send(res, 404, 'no road marks'); return true }
     }
     // Neighborhood storefronts & plazas (/bay/places.json), lazily compiled from sf/places-raw.json.br + brands.json + plazas.json.
     if (url.pathname === '/bay/places.json') {
@@ -142,6 +150,30 @@ export function createBayAssetsHandler({ root, ground, earth, send, streamFile }
     if (url.pathname === '/bay/bridges.bin') {
       roadBridges ??= import('../sf/bridges.mjs').then((m) => m.bridgesBin())
       roadBridges.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { roadBridges = null; console.error(`no surveyed bridges: ${e.message}`); send(res, 404, 'no surveyed bridges') })
+      return true
+    }
+    if (url.pathname === '/bay/landmarks.bin') {
+      const wantsBr = String(req.headers['accept-encoding'] ?? '').includes('br')
+      if (wantsBr) {
+        placeLandmarksBr ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBrotliBin())
+        placeLandmarksBr.then(
+          (bytes) => send(res, 200, bytes, 'application/octet-stream', { 'Content-Encoding': 'br', Vary: 'Accept-Encoding' }),
+          (e) => { placeLandmarksBr = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') },
+        )
+        return true
+      }
+      placeLandmarks ??= import('../sf/landmarks.mjs').then((m) => m.landmarksBin())
+      placeLandmarks.then((bytes) => send(res, 200, bytes, 'application/octet-stream', { Vary: 'Accept-Encoding' }), (e) => { placeLandmarks = null; console.error(`no streamed landmarks: ${e.message}`); send(res, 404, 'no streamed landmarks') })
+      return true
+    }
+    if (url.pathname === '/bay/tunnels.bin') {
+      placeTunnels ??= import('../sf/tunnels.mjs').then((m) => m.tunnelsBin())
+      placeTunnels.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { placeTunnels = null; console.error(`no streamed tunnels: ${e.message}`); send(res, 404, 'no streamed tunnels') })
+      return true
+    }
+    if (url.pathname === '/bay/rules.bin') {
+      placeRules ??= import('../sf/place-rules.mjs').then((m) => m.placeRulesBin())
+      placeRules.then((bytes) => send(res, 200, bytes, 'application/octet-stream'), (e) => { placeRules = null; console.error(`no streamed place rules: ${e.message}`); send(res, 404, 'no streamed place rules') })
       return true
     }
     // The Bay's packs and their names (#373): baked outside the repo by bay/bake.py, read by page/bay.ts.

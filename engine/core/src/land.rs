@@ -385,12 +385,12 @@ fn overgrown(x: i32, z: i32) -> f32 {
 
 /// How high the ground is at a column: its top cell.
 pub fn ground(x: i32, z: i32) -> i32 {
+    use crate::world_source::{StreamedPackSource, VoxelWorldSource};
     if crate::podium::on() {
         return crate::podium::ground(x, z);
     }
-    // Where packs of the Bay are loaded (#373) the land is theirs.
-    if crate::bay::on() {
-        return crate::bay::ground(x, z);
+    if crate::bay::on() || crate::world_source::has_brickmaps() {
+        return StreamedPackSource.ground(x, z);
     }
     let town = noise(x, z, 9000, 11) * 1200.0 + noise(x, z, 2600, 12) * 300.0 + noise(x, z, 700, 13) * 50.0 - 560.0;
     if open(x, z) == 0.0 {

@@ -26,6 +26,7 @@ const WANTED = [
 const BLOCK = 409.6
 
 const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
+{ const { loadLandmarksInto } = await import('../../sf/landmarks.mjs'); loadLandmarksInto(core) }
 const listed = JSON.parse(readFileSync(join(here, 'bay', 'heroes.json'), 'utf8'))
 const table = existsSync(join(lane, 'data', 'buildings.json')) ? JSON.parse(readFileSync(join(lane, 'data', 'buildings.json'), 'utf8')) : []
 const colours = palette(), stuff = materials()

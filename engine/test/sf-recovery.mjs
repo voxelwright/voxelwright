@@ -1,6 +1,6 @@
 // Checks recovery landings against the shipped map and actual SF collision geometry.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { place } from '../page/bay.ts'
 import { Route, START_M } from '../page/intro/chase.ts'
@@ -21,6 +21,9 @@ const give = (file, load) => {
   assert.ok(load() >= 0, `core rejected ${file}`)
 }
 core.bay_begin()
+for (const [file, load] of [['landmarks.bin', core.world_landmark_load], ['tunnels.bin', core.world_tunnel_load], ['rules.bin', core.world_rules_load]]) {
+  if (load && existsSync(join(dist, 'bay', file))) give(join(dist, 'bay', file), load)
+}
 for (const h of JSON.parse(readFileSync(join(dist, 'bay/heroes.json')))) {
   if (h.only === 'night') continue
   const at = place(...h.at), toward = place(...h.toward)

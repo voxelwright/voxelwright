@@ -27,6 +27,45 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { place } from '../page/bay.ts'
 
+// Read the single-source Golden Gate probe table emitted by `engine/sf/landmark-baker` directly from `heroes.rs`
+// (no JS formula mirror).
+const ggTable = JSON.parse(readFileSync(join(dirname(dirname(fileURLToPath(import.meta.url))), 'sf', 'landmarks', 'golden-gate-table.json'), 'utf8'))
+function sampleGgRow(u) {
+  const f = (u - ggTable.u0) / ggTable.du
+  const last = ggTable.samples.length - 1
+  if (f <= 0) return ggTable.samples[0]
+  if (f >= last) return ggTable.samples[last]
+  const i = Math.floor(f), t = f - i
+  const a = ggTable.samples[i], b = ggTable.samples[i + 1]
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
+}
+const SCALAR_KEYS = { 8: 'SOUTH', 9: 'NORTH', 10: 'PLANE', 11: 'BAY_D', 12: 'BAY_RO', 13: 'BAY_RI', 14: 'BAR_TOP', 15: 'MOUTH_OUT', 16: 'ABUT', 17: 'MOUTH_U' }
+function ggProbe(which, u = 0, w = 0) {
+  if (which in SCALAR_KEYS) return ggTable.scalars[SCALAR_KEYS[which]]
+  const { NORTH, PLANE, BAY_D, BAY_RO, MOUTH_U } = ggTable.scalars
+  const [dx, dy] = ggTable.gtDir
+  const du = u - NORTH, dw = w - ggTable.gtP0w
+  const a = du * dx + dw * dy, o = du * -dy + dw * dx
+  if (which === 3) return a
+  if (which === 4) return o
+  if (which === 5) {
+    if (u < NORTH - 1) return -Infinity
+    const conn = a <= BAY_D ? PLANE - Math.abs(o) : -Infinity
+    return Math.max(conn, BAY_RO - Math.hypot(a - BAY_D, o))
+  }
+  if (which === 6 || which === 7) {
+    const long = Math.hypot(1, ggTable.mouthTurn)
+    const along = ((u - MOUTH_U) + (w - ggTable.mouthW0) * ggTable.mouthTurn) / long
+    const out = Math.abs(((w - ggTable.mouthW0) - (u - MOUTH_U) * ggTable.mouthTurn) / long) - PLANE - 0.2
+    return which === 6 ? along : out
+  }
+  const [lw, slope, roadCenter, plazaSlopeW] = sampleGgRow(u)
+  if (which === 2) return lw
+  if (which === 1) return (w - lw) / Math.hypot(1, slope)
+  if (which === 0) return roadCenter + plazaSlopeW * (w - lw)
+  return NaN
+}
+
 const ENGINE = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const failures = []
@@ -43,12 +82,10 @@ const release = join(dist, 'sf', dirname(pointer.manifest))
 const level0 = JSON.parse(readFileSync(join(release, 'manifest.json'), 'utf8')).levels.find((l) => l.level === 0)
 
 const load = async (path) => (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(path)))).exports
-const geo = await load(join(ENGINE, 'page', 'core.wasm'))
-if (!geo.hero_gg) { console.error('golden-gate: page/core.wasm has no hero_gg: npm run core'); process.exit(1) }
 const worldPath = resolve(ENGINE, arg('world', join(ENGINE, 'page', 'core.wasm')))
-const api = worldPath === join(ENGINE, 'page', 'core.wasm') ? geo : await load(worldPath)
-console.log(`golden-gate: ${dist}${api === geo ? '' : `, cells from ${worldPath}`}`)
-const gg = (which, u = 0, w = 0) => geo.hero_gg(which, u, w)
+const api = await load(worldPath)
+console.log(`golden-gate: ${dist}, cells from ${worldPath}`)
+const gg = (which, u = 0, w = 0) => ggProbe(which, u, w)
 const [SOUTH, NORTH, PLANE, BAY_D, BAY_RO, BAY_RI, BAR_TOP, MOUTH_OUT, ABUT, MOUTH_U] = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map((k) => gg(k))
 
 // ── The world, as the page makes it.
@@ -58,6 +95,9 @@ const give = (bytes, call, what) => {
   if (call() < 0) throw Error(`${what}: this core does not read it (npm run core)`)
 }
 api.bay_begin()
+for (const [file, call] of [['landmarks.bin', api.world_landmark_load], ['tunnels.bin', api.world_tunnel_load], ['rules.bin', api.world_rules_load]]) {
+  if (call && existsSync(join(dist, 'bay', file))) give(readFileSync(join(dist, 'bay', file)), call, file)
+}
 let frame = null
 for (const h of JSON.parse(readFileSync(join(dist, 'bay', 'heroes.json'), 'utf8'))) {
   if (h.only === 'night') continue

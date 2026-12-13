@@ -1,6 +1,6 @@
-//! San Francisco Style-C palette, roof/facade/foliage/grass/road tinting, and photo-evidence colour rules (#1499).
+//! Place-agnostic stylized palette, roof/facade/foliage/grass/road tinting, and photo-evidence rules (#1499, #1505).
 //!
-//! Isolated on the SF-specific side of the `bay/` seam for Wave 3C (#1505) extraction.
+//! Palette tables and hue remaps are read from the active Place's streamed `WRL1` rules pack (`STATE.rules`).
 
 use super::*;
 
@@ -27,7 +27,7 @@ impl Evidence {
 /// plates paint them. Every other hue, gold (3, 171, 148, 77 at mid) and orange and coral, cyan and blue and pink,
 /// stays at mid.
 pub(super) fn style_c_loud(hue: u8) -> bool {
-    matches!(hue, 4..=11 | 17..=19)
+    STATE.with(|st| st.rules.borrow().is_loud(hue))
 }
 
 /// Style C's roofs: a deck colour and the lighter step its edge takes (the lip, `style_c_deck`, and the roofline trim,
@@ -35,6 +35,7 @@ pub(super) fn style_c_loud(hue: u8) -> bool {
 /// brown, red-brown), about the mix the roofs and copings in day plates C-00 and DR-02 show. A flat top under a high
 /// sun displays about half again over its palette value, so the decks are the dusty tones; the deep ones drew tomato
 /// red beside the plates' soft terracotta. The lip is always lighter than its deck, as the plates' copings are.
+#[cfg(test)]
 pub(super) const STYLE_C_ROOFS: [(u8, u8); 12] = [
     (grey(8), grey(7)),
     (grey(10), grey(7)),
@@ -50,10 +51,11 @@ pub(super) const STYLE_C_ROOFS: [(u8, u8); 12] = [
     (colour(1, 9), colour(1, 8)), // red-brown
 ];
 
-/// The pair of `STYLE_C_ROOFS` a building's key draws.
+/// The pair of roof deck & lip colours a building's key draws from the active `PlaceRules`.
 #[inline]
 pub(super) fn style_c_roof(key: u32) -> (u8, u8) {
-    STYLE_C_ROOFS[(hash(key as i32, 0, 0x2007_70e5) % STYLE_C_ROOFS.len() as u32) as usize]
+    let h = hash(key as i32, 0, 0x2007_70e5);
+    STATE.with(|st| st.rules.borrow().roof_pair(h))
 }
 
 /// The colour a roof is drawn in. The bake's roof tints are aerial greys (colour bytes 1 to 11, sRGB 0.86 to 0.29,
@@ -144,7 +146,11 @@ pub(super) fn style_c_pale(k: Kind) -> bool {
 /// and `tone = [...][(seed >> 8) % 9]`): 8,155 of 8,232 plaster buildings on the 40 densest tiles (#1060). page/far.ts
 /// reads both lists to know the same guess on a far face (`farStyleCWall`), and test/style-c-walls.mjs holds all three
 /// copies equal.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(super) const STYLE_C_GUESS_HUES: [u8; 12] = [3, 3, 4, 2, 4, 3, 16, 14, 9, 22, 1, 5];
+#[cfg(test)]
+#[allow(dead_code)]
 pub(super) const STYLE_C_GUESS_TONES: [u8; 9] = [0, 0, 7, 0, 1, 7, 0, 7, 1];
 
 /// Whether a wall's kind is one the bake's guess gives (a guessed hue in a guessed tone, on plaster). A surveyed,
@@ -152,33 +158,22 @@ pub(super) const STYLE_C_GUESS_TONES: [u8; 9] = [0, 0, 7, 0, 1, 7, 0, 7, 1];
 /// (`read_bay1`: photographs as evidence or painted cells); a coarse pack's sample has only its kind.
 pub(super) fn style_c_guessed(k: Kind) -> bool {
     let c = (k >> 8) as u8;
-    material(k) == PLASTER && c >= 16 && STYLE_C_GUESS_HUES.contains(&((c - 16) / 10)) && STYLE_C_GUESS_TONES.contains(&((c - 16) % 10))
+    if material(k) != PLASTER || c < 16 {
+        return false;
+    }
+    let hue = (c - 16) / 10;
+    let tone = (c - 16) % 10;
+    STATE.with(|st| st.rules.borrow().is_guessed_hue_tone(hue, tone))
 }
 
-/// Hues no day plate paints a wall in (#1103): lemon and lime (4, 5: 60 and 75 degrees), azure to indigo (15, 16: 225
-/// and 240) and lavender to magenta (17 to 22: 255 to 330). A guessed wall is never drawn in one, nor nudged into one.
 #[inline]
 pub(super) fn style_c_off_plate(hue: u8) -> bool {
-    matches!(hue, 4 | 5 | 15..=22)
+    STATE.with(|st| st.rules.borrow().is_off_plate(hue))
 }
 
-/// The hue a guessed wall is drawn in (#1103). The hues of the bake's guess that no plate paints
-/// move onto the plates: royal blue (16) to aqua (12; bay blue 14 drew at 230 degrees under a blue sky), magenta (22, and 20 and 21) and lime (5) to strawberry pink
-/// (23), lemon (4) to cerulean (13); and the dusty pale third of the gold guesses (hue 3 in tone 7) to coral (1). The
-/// bake gives hue 3 to three of its twelve slots and lemon to two (`STYLE_C_GUESS_HUES`), so before this every other
-/// guessed wall was gold or orange, and a street of guesses read as one amber (hill-day-car, Wave 7A-1). Now no hue
-/// holds more than two slots' worth (a sixth of the guesses): gold, coral, cerulean and pink a sixth each, aqua, bay blue,
-/// orange and green a twelfth. Every other hue is its own. The far (page/far.ts `FAR_STYLE_C_WALL_BYTES`) follows by
-/// slot, which it knows, and not by tone, which it does not: its gold slots stay gold for the coral third.
 #[inline]
 pub(super) fn style_c_in_family(hue: u8, tone: u8) -> u8 {
-    match (hue, tone) {
-        (16, _) => 12,
-        (20..=22 | 5, _) => 23,
-        (4, _) => 13,
-        (3, 7) => 1,
-        (h, _) => h,
-    }
+    STATE.with(|st| st.rules.borrow().remap_hue(hue, tone))
 }
 
 /// Style C (#1057, #1103): a plaster wall is made more vivid. A pale painted tone (kinds.rs tones 0, 1, 2 and 7: cream,

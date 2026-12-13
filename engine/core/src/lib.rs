@@ -14,8 +14,19 @@ pub mod bake;
 pub mod ballistics;
 pub mod bay;
 pub mod beams;
+pub mod brickmap;
 pub mod bridges;
-pub mod heroes;
+pub mod landmarks;
+pub mod place_rules;
+pub mod tunnels;
+pub mod world_source;
+/// Minimal test-only landmark ID constants for untouched `bodies/tests/streaming.rs` (#1505).
+/// Never compiled into `core.wasm` or release `rlib`.
+#[cfg(test)]
+pub mod heroes {
+    pub const SALESFORCE: u32 = 1;
+    pub const TRANSAMERICA: u32 = 3;
+}
 #[cfg(feature = "offline-tools")]
 mod hero_topology;
 #[cfg(feature = "offline-tools")]
@@ -1482,17 +1493,35 @@ mod tests {
     #[cfg(feature = "offline-tools")]
     #[test]
     fn hero_faces_rejects_nonpositive_and_oversized_volumes() {
+        landmarks::clear();
+        // Load a small synthetic LND1 landmark pack (zero hardcoded SF landmarks in core.wasm).
+        let mut cells = [0u16; 64];
+        cells[0] = kinds::kind(kinds::CONCRETE, kinds::grey(4));
+        cells[1] = kinds::kind(kinds::CONCRETE, kinds::grey(4));
+        let pack = landmarks::LandmarkPack {
+            id: 99,
+            flags: landmarks::FLAG_OWNS_ALL,
+            reach: [-10.0, 0.0, -10.0, 10.0, 20.0, 10.0],
+            night: [0.0; 12],
+            volumes: vec![landmarks::LandmarkVolume::from_bricks(4, [([0, 0, 0], cells)])],
+            owns_grid: None,
+            surface_grid: None,
+            tread_grid: None,
+            mask_grid: None,
+            decks: Vec::new(),
+        };
+        assert_eq!(landmarks::load(&pack.encode_lnd1()), 1);
         // Non-positive dimensions or step must return 0 cleanly.
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 0, -5, 0, -5, 10, 10, 10), 0);
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, -10, -5, 0, -5, 10, 10, 10), 0);
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 0, 4, 4), 0);
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, -4, 4, 4), 0);
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, -4, 4), 0);
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, 0, 0, 0, 4, 4, -4), 0);
+        assert_eq!(hero_faces(99, 0, -5, 0, -5, 10, 10, 10), 0);
+        assert_eq!(hero_faces(99, -10, -5, 0, -5, 10, 10, 10), 0);
+        assert_eq!(hero_faces(99, 10, 0, 0, 0, 0, 4, 4), 0);
+        assert_eq!(hero_faces(99, 10, 0, 0, 0, -4, 4, 4), 0);
+        assert_eq!(hero_faces(99, 10, 0, 0, 0, 4, -4, 4), 0);
+        assert_eq!(hero_faces(99, 10, 0, 0, 0, 4, 4, -4), 0);
         // Oversized volume: (512+2)^3 = 135,796,744 > MAX_HERO_FACE_CELLS (67,108,864) must return 0 without allocating.
-        assert_eq!(hero_faces(heroes::TRANSAMERICA, 10, -10, 0, -10, 512, 512, 512), 0);
-        // Real far-bake landmark call shape (City Hall at step=4, ~23.5M padded cells) must still succeed.
-        let r = heroes::reach(heroes::CITY_HALL).expect("City Hall reach");
+        assert_eq!(hero_faces(99, 10, -10, 0, -10, 512, 512, 512), 0);
+        // Valid streamed landmark pack must emit faces.
+        let r = landmarks::reach(99).expect("streamed landmark reach");
         let s = 4.0 * 0.1;
         let u0 = (r[0] / s).floor() as i32;
         let y0 = (r[1] / s).floor() as i32;
@@ -1500,7 +1529,8 @@ mod tests {
         let nu = (r[3] / s).ceil() as i32 - u0;
         let ny = (r[4] / s).ceil() as i32 - y0;
         let nw = (r[5] / s).ceil() as i32 - w0;
-        assert!(hero_faces(heroes::CITY_HALL, 4, u0, y0, w0, nu, ny, nw) > 0, "City Hall far-bake shape must emit faces");
+        assert!(hero_faces(99, 4, u0, y0, w0, nu, ny, nw) > 0, "streamed landmark must emit faces");
+        landmarks::clear();
     }
 
     #[test]

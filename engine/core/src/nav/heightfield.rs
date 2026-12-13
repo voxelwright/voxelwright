@@ -256,7 +256,7 @@ impl VoxelSource for Ground {
         y_hi: i32,
         min_foot: i32,
     ) -> Option<(Vec<NavSpan>, [u8; TILE_COL_COUNT])> {
-        if !crate::bay::on() {
+        if !crate::bay::on() || crate::world_source::has_brickmaps() {
             return None;
         }
         let lo = [tx * TILE_CELLS, (y_lo - 64).min(min_foot - 1), tz * TILE_CELLS];
@@ -284,7 +284,12 @@ impl VoxelSource for Ground {
                 g_min = g_min.min(g);
                 let mut f = g;
                 if bay_on {
-                    let by = crate::bay::bridge_y(wx, wz, 1);
+                    let by = crate::world_source::VoxelWorldSource::bridge_y(
+                        &crate::world_source::StreamedPackSource,
+                        wx,
+                        wz,
+                        1,
+                    );
                     if by != i32::MIN && by <= g + 180 {
                         f = f.max(by);
                     }

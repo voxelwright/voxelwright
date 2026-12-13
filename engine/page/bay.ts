@@ -205,6 +205,7 @@ type Core = CoreSubset<
   | 'bay_room' | 'bay_load' | 'bay_load_staged' | 'bay_marks' | 'bay_begin'
   | 'bay_drop' | 'bay_hero' | 'bay_landmarks' | 'bay_style',
   'bay_cook' | 'bay_cooked' | 'bay_kerbs' | 'bay_bridges'
+  | 'world_landmark_load' | 'world_tunnel_load' | 'world_rules_load'
 >
 
 /** A level of the tiles: `size` cells a side, with a ground sample every `gstep`. */
@@ -1860,6 +1861,7 @@ let toldLevels: Level[] = LEVELS, toldKeep = HOLD.keep
 /** The sizes of tile this world is cut in, the finest first. */
 export const levels = (): readonly Level[] => toldLevels
 let toldHeroes: Landmark[] | undefined, toldSquares: TileBuffer | null | undefined, toldKerbs: TileBuffer | null | undefined, toldBridges: TileBuffer | null | undefined
+let toldLandmarks: TileBuffer | null | undefined, toldTunnels: TileBuffer | null | undefined, toldRules: TileBuffer | null | undefined
 const waiting = new Map<number, (s: Said) => void>()
 let asks = 0
 /** The cores this context opened: what they hold is reported to the page (`memory`). */
@@ -1869,7 +1871,7 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
   // These belong to this module alone: the worker's own handler (worker.ts, mover.ts) never sees them,
   // since this listener was added first, when this module was evaluated.
   self.addEventListener('message', (e: MessageEvent) => {
-    const told = e.data as { wasm?: WebAssembly.Module | null; build?: string; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null } | null
+    const told = e.data as { wasm?: WebAssembly.Module | null; build?: string; tiles?: MessagePort; levels?: Level[]; keep?: number[]; heroes?: Landmark[]; squares?: TileBuffer | null; kerbs?: TileBuffer | null; bridges?: TileBuffer | null; landmarks?: TileBuffer | null; tunnels?: TileBuffer | null; rules?: TileBuffer | null } | null
     if (!told) return
     if ('wasm' in told && !told.tiles) {
       e.stopImmediatePropagation()
@@ -1882,6 +1884,7 @@ if (typeof document === 'undefined' && typeof self !== 'undefined') {
     if ('wasm' in told) deliverWasm(told.wasm ?? null)
     port = told.tiles; toldLevels = told.levels ?? LEVELS; toldKeep = clampWorkerKeep(told.keep ?? HOLD.keep)
     toldHeroes = told.heroes; toldSquares = told.squares; toldKerbs = told.kerbs; toldBridges = told.bridges
+    toldLandmarks = told.landmarks; toldTunnels = told.tunnels; toldRules = told.rules
     port.onmessage = (m: MessageEvent<Said | { memory: true } | { ping: number }>) => {
       // Answered at once, whatever this worker is waiting on: the page knows it is there (`silent`).
       if ('ping' in m.data) return port!.postMessage({ pong: m.data.ping })
@@ -2074,9 +2077,9 @@ export function share(worker: Worker, roadContacts = false, source?: {
       try { port1.postMessage({ id, body } satisfies Said) } finally { release() }
     } catch (e) { port1.postMessage({ id, error: String((e as Error).message ?? e) } satisfies Said) }
   }
-  const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null) =>
-    worker.postMessage({ tiles: port2, ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br }, [port2])
-  // Hand levels, landmarks, marked squares, surveyed kerbs and elevated bridges once from the page so workers never duplicate /bay/ fetches (#82, #228).
+  const give = (levels: Level[], h: Landmark[], sq: TileBuffer | null, kb: TileBuffer | null, br: TileBuffer | null, lm: TileBuffer | null, tn: TileBuffer | null, rl: TileBuffer | null) =>
+    worker.postMessage({ tiles: port2, ...(sentWasm ? {} : { wasm: null }), levels, keep: HOLD.keep, heroes: h, squares: sq, kerbs: kb, bridges: br, landmarks: lm, tunnels: tn, rules: rl }, [port2])
+  // Hand levels, landmarks, marked squares, surveyed kerbs, bridges, streamed landmark/tunnel/rule packs once from the page so workers never duplicate /bay/ fetches (#82, #228, #1505).
   // Start the 1 Hz ping watchdog only after `port2` is transferred so slow bootstrap or metadata fetches never kill healthy workers (#330).
   void Promise.all([
     STREAM ? where().then((s) => s.levels, () => LEVELS) : Promise.resolve(LEVELS),
@@ -2084,9 +2087,12 @@ export function share(worker: Worker, roadContacts = false, source?: {
     ON && FRAME === '10n4250' ? markedSquares() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedKerbs() : Promise.resolve(null),
     ON && FRAME === '10n4250' ? surveyedBridges() : Promise.resolve(null),
-  ]).then(([levels, h, sq, kb, br]) => {
+    ON && FRAME === '10n4250' ? streamedLandmarks() : Promise.resolve(null),
+    ON && FRAME === '10n4250' ? streamedTunnels() : Promise.resolve(null),
+    ON && FRAME === '10n4250' ? streamedRules() : Promise.resolve(null),
+  ]).then(([levels, h, sq, kb, br, lm, tn, rl]) => {
     if (terminated) return
-    give(levels, h, sq, kb, br)
+    give(levels, h, sq, kb, br, lm, tn, rl)
     // Silence is counted in pings gone unanswered, a second apart, not in time: a page whose timers slept (a tab in the
     // background) or whose own thread stalled sends none meanwhile, so it does not take its workers for gone.
     ping = setInterval(() => { if (entry.owed) entry.missed++; entry.owed = true; port1.postMessage({ ping: 1 }) }, 1000)
@@ -2226,6 +2232,27 @@ function applyBridges(core: Core, bridges: TileBuffer | null): void {
   if (core.bay_bridges() < 0) throw new Error('bridges this core does not read')
 }
 
+function applyLandmarksPack(core: Core, bytes: TileBuffer | null): void {
+  if (!opened.includes(core) || !bytes || !core.world_landmark_load) return
+  const at = core.bay_room(bytes.byteLength)
+  wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+  if (core.world_landmark_load() < 0) console.warn('streamed landmarks pack rejected by core')
+}
+
+function applyTunnelsPack(core: Core, bytes: TileBuffer | null): void {
+  if (!opened.includes(core) || !bytes || !core.world_tunnel_load) return
+  const at = core.bay_room(bytes.byteLength)
+  wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+  if (core.world_tunnel_load() < 0) console.warn('streamed tunnels pack rejected by core')
+}
+
+function applyRulesPack(core: Core, bytes: TileBuffer | null): void {
+  if (!opened.includes(core) || !bytes || !core.world_rules_load) return
+  const at = core.bay_room(bytes.byteLength)
+  wasmView(Uint8Array, core.memory, at, bytes.byteLength).set(new Uint8Array(bytes))
+  if (core.world_rules_load() < 0) console.warn('streamed place rules pack rejected by core')
+}
+
 function applySurvey(core: Core, kerbs: TileBuffer | null, bridges: TileBuffer | null): void {
   let kerbErr: unknown = null
   try {
@@ -2260,10 +2287,19 @@ async function prepareRegistered(core: Core, opts?: PrepareOptions) {
   if (query.get('heroes') === '0') core.bay_landmarks(0)
   // Visual style flag (#1042): set before packs/sectors load so workers and main core agree on Style C rules.
   core.bay_style(STYLE_C ? 1 : 0)
-  // Start kerbs.bin + bridges.bin fetches immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
+  // Start kerbs.bin + bridges.bin + streamed Place packs immediately so they overlap heroes/marks, GPU pipelines, and worker spin-up.
   const kerbsP = surveyedKerbs()
   const bridgesP = surveyedBridges()
-  const [hList, lines] = await untilCancelled(Promise.all([heroes(), markedSquares()]), opts?.signal)
+  const landmarksP = streamedLandmarks()
+  const tunnelsP = streamedTunnels()
+  const rulesP = streamedRules()
+  const [hList, lines, lndBytes, tunBytes, rulBytes] = await untilCancelled(
+    Promise.all([heroes(), markedSquares(), landmarksP, tunnelsP, rulesP]),
+    opts?.signal,
+  )
+  applyRulesPack(core, rulBytes)
+  applyTunnelsPack(core, tunBytes)
+  applyLandmarksPack(core, lndBytes)
   for (const h of hList) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); core.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
   // A server has the full graph up front. If it is damaged, keep the
   // independent coverage file so the world can still start and swap cores.
@@ -2356,6 +2392,70 @@ const surveyedBridges = () => (bridging ??= (
           await new Promise((r) => setTimeout(r, 1000))
         }
       })()
+))
+/**
+ * Loads streamed Place packs (`rules.bin`, `tunnels.bin`, `landmarks.bin`) into a standalone core instance
+ * (e.g. `maker.ts` validation cores not registered via `prepare`).
+ */
+export async function applyPlacePacks(core: unknown): Promise<void> {
+  if (!ON || FRAME !== '10n4250') return
+  const c = core as Partial<Core>
+  if (!c.memory || !c.bay_room) return
+  const [rulBytes, tunBytes, lndBytes] = await Promise.all([streamedRules(), streamedTunnels(), streamedLandmarks()])
+  const stage = (bytes: TileBuffer | null, fn: (() => number) | undefined, label: string) => {
+    if (!bytes || !fn) return
+    const at = c.bay_room!(bytes.byteLength)
+    wasmView(Uint8Array, c.memory!, at, bytes.byteLength).set(new Uint8Array(bytes))
+    if (fn() < 0) console.warn(`streamed ${label} pack rejected by core`)
+  }
+  stage(rulBytes, c.world_rules_load, 'place rules')
+  stage(tunBytes, c.world_tunnel_load, 'tunnels')
+  stage(lndBytes, c.world_landmark_load, 'landmarks')
+}
+
+/** Streamed Place data pack (`landmarks.bin`, `tunnels.bin`, `rules.bin`, #1505). Retries 3× on transient errors, fast-null on 404. */
+const placePackFileOnce = async (name: string, without: string): Promise<{ ok: boolean; missing?: boolean; buf: ArrayBuffer | null }> => {
+  if (!(ON && FRAME === '10n4250')) return { ok: true, buf: null }
+  try {
+    return await readTimed(`${BASE}${name}`, async (r) => {
+      if (r.ok) return { ok: true, buf: await r.arrayBuffer() }
+      if (r.status === 404) return { ok: true, missing: true, buf: null }
+      console.error(`streamed place pack failed (${BASE}${name}: ${r.status}): ${without}`)
+      return { ok: false, buf: null }
+    }, fetchTimeout)
+  } catch (e) {
+    console.error(`streamed place pack failed (${BASE}${name}: ${(e as Error).message}): ${without}`)
+    return { ok: false, buf: null }
+  }
+}
+const placePackFile = async (name: string, without: string, onTransientFail: () => void): Promise<TileBuffer | null> => {
+  for (let tries = 3; ; tries--) {
+    const res = await placePackFileOnce(name, tries > 1 ? 'retrying' : without)
+    if (res.ok || !(ON && FRAME === '10n4250')) return toShared(res.buf)
+    if (tries <= 1) {
+      onTransientFail()
+      return null
+    }
+    await new Promise((r) => setTimeout(r, 1000))
+  }
+}
+let landmarksPack: Promise<TileBuffer | null> | null = null
+const streamedLandmarks = () => (landmarksPack ??= (
+  !(ON && FRAME === '10n4250') ? Promise.resolve(null)
+    : !owns ? portReady.then(() => (toldLandmarks !== undefined ? toldLandmarks : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })))
+      : placePackFile('landmarks.bin', 'streamed landmarks are unavailable', () => { landmarksPack = null })
+))
+let tunnelsPack: Promise<TileBuffer | null> | null = null
+const streamedTunnels = () => (tunnelsPack ??= (
+  !(ON && FRAME === '10n4250') ? Promise.resolve(null)
+    : !owns ? portReady.then(() => (toldTunnels !== undefined ? toldTunnels : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })))
+      : placePackFile('tunnels.bin', 'streamed tunnels are unavailable', () => { tunnelsPack = null })
+))
+let rulesPack: Promise<TileBuffer | null> | null = null
+const streamedRules = () => (rulesPack ??= (
+  !(ON && FRAME === '10n4250') ? Promise.resolve(null)
+    : !owns ? portReady.then(() => (toldRules !== undefined ? toldRules : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })))
+      : placePackFile('rules.bin', 'streamed place rules are unavailable', () => { rulesPack = null })
 ))
 /**
  * The marks themselves (marks.bin, 1.5 MB, 0.4 MB as Brotli), for the march (marks.ts): asked for once the place is
@@ -2719,7 +2819,7 @@ export function dropped(core: object) {
  * holds no tile bytes beside its core's; and lets go by time (`forget`), not by count. `heroes` and `squares` are the
  * landmarks and the squares the road's marks cover, the same the server gives its pages.
  */
-export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
+export async function hold(o: { pointer: string; read: typeof get; passed?: (url: string, body: ArrayBuffer) => void; heroes: Landmark[]; squares: ArrayBuffer | null; kerbs?: ArrayBuffer | null; bridges?: ArrayBuffer | null; landmarks?: ArrayBuffer | null; tunnels?: ArrayBuffer | null; rules?: ArrayBuffer | null; taken?: (core: object, x0: number, z0: number, size: number) => void; most?: number }): Promise<Source> {
   get = o.read; passed = o.passed ?? passed; owns = true; taken = o.taken ?? taken; most = o.most ?? most
   verifiedTiles.clear()
   asked = '1'; STREAM = true; ON = true
@@ -2731,6 +2831,9 @@ export async function hold(o: { pointer: string; read: typeof get; passed?: (url
   squaring = Promise.resolve(o.squares)
   kerbing = Promise.resolve(o.kerbs ?? null)
   bridging = Promise.resolve(o.bridges ?? null)
+  landmarksPack = Promise.resolve(o.landmarks ?? null)
+  tunnelsPack = Promise.resolve(o.tunnels ?? null)
+  rulesPack = Promise.resolve(o.rules ?? null)
   const p = released(new URL(o.pointer))
   source = p
   p.catch(() => { if (source === p) source = null })

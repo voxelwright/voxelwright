@@ -10,7 +10,7 @@ The faces ship in the release as its `far` section and `.far` objects. Their for
 | --- | --- | --- |
 | The Ina wedge | Bearings 87 to 152 degrees from the eye of the photograph the first view is rebuilt from, out to 3.3 km | `landing/ina/matte.py` (place `ina-all`). Faces are 25 cm out to 700 m from the apex and 50 cm past that, laid out along the streets. Colours are fitted to the photograph. |
 | The squares | Everywhere else | `bake.py`, from each square's retained archive. Faces are 1 m. |
-| Landmarks | Each landmark in `sf/heroes.json` | `heroes.mjs`, from the core's own rule (`core/src/heroes.rs`) |
+| Landmarks | Each landmark in `sf/heroes.json` | `heroes.mjs`, from streamed `LND1`/`LNDB` packs (`sf/landmark-baker`, `core/src/landmarks.rs`) |
 
 `pack.mjs` gives each place one owner. Inside the wedge the wedge's faces win; a tile the wedge holds only in part takes each face by where its middle is. Lidar faces are left out wherever a landmark rule owns the place.
 

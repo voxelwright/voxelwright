@@ -57,7 +57,7 @@ const TYPES = MIME_TYPES
 const HEADERS = { 'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'Expires': '0', 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' }
 const BODY_MOST = 2 << 20
 
-const send = (res, code, body, type = 'text/plain; charset=utf-8') => { res.writeHead(code, { ...HEADERS, 'Content-Type': type }); res.end(body) }
+const send = (res, code, body, type = 'text/plain; charset=utf-8', extra = null) => { res.writeHead(code, extra ? { ...HEADERS, ...extra, 'Content-Type': type } : { ...HEADERS, 'Content-Type': type }); res.end(body) }
 const streamFile = (res, fullPath, contentType, opts = {}) => streamFileWithHeaders(res, fullPath, contentType, { ...opts, headers: HEADERS, send })
 const handleInbox = createInboxRoutes(inboxDir, { send: (res, code, body, type) => send(res, code, body, type), foreign })
 

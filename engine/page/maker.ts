@@ -26,7 +26,7 @@ import type { Edit } from './edits.ts'
 import type { Hud } from './hud.ts'
 import type { Living, Making as Spawned, Thing as Alive } from './living.ts'
 import type { Things } from './things.ts'
-import { STREAM, heroes, need, place } from './bay.ts'
+import { STREAM, applyPlacePacks, heroes, need, place } from './bay.ts'
 import * as maker from '../make/maker.mjs'
 import * as words from '../make/meant.mjs'
 import * as seen from '../make/shown.mjs'
@@ -314,6 +314,7 @@ export function pageMaker(seam: Seam): PageMaker {
   const fresh = async (rows: Row[]) => {
     const c = new WebAssembly.Instance(await compiled(seam.core_url), {}).exports as unknown as { bay_begin(): void; bay_hero(sort: number, x: number, z: number, foot: number, turn: number): number }
     if (STREAM) c.bay_begin()
+    await applyPlacePacks(c)
     for (const h of await heroes()) { if (h.only === 'night') continue; const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1]); c.bay_hero(h.sort, Math.round(at.x), Math.round(at.z), Math.round(h.foot * 10), Math.round(Math.atan2(toward.z - at.z, toward.x - at.x) * 1e6)) }
     const [lo, hi] = bounds(rows)
     // Tiles that did not come would be judged as water: nothing would stand, and the model would be asked again for nothing.

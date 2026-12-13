@@ -230,9 +230,10 @@ test('openSteps: an open side with a deck a step away beside it, and a level mer
 })
 const wasm = join(here, 'page', 'core.wasm')
 if (existsSync(wasm)) {
-  const { place } = await import('../page/bay.ts'), { bridgesBin } = await import('../sf/bridges.mjs')
+  const { place } = await import('../page/bay.ts'), { bridgesBin } = await import('../sf/bridges.mjs'), { loadLandmarksInto } = await import('../sf/landmarks.mjs')
   const api = (await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(process.env.INTRO_ROUTE_CORE ?? wasm)))).exports
   api.bay_begin()
+  loadLandmarksInto(api)
   for (const h of JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8'))) {
     if (h.only === 'night') continue
     const at = place(h.at[0], h.at[1]), toward = place(h.toward[0], h.toward[1])

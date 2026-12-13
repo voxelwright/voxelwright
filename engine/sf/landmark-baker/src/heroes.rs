@@ -1155,9 +1155,9 @@ fn fine_arts(u: f32, y: f32, w: f32, s: f32) -> Kind {
 const GG_TOWER: f32 = 640.0;
 const GG_PYLON: f32 = 983.0;
 /// Road contact on the Golden Gate Toll Plaza on the surveyed midpoint of the two US 101 carriageways (#249).
-const GG_SOUTH: f32 = -1316.0;
+pub(crate) const GG_SOUTH: f32 = -1316.0;
 /// Road contact in tile 0/182_250 on the mapped midpoint of the two US 101 carriageways.
-const GG_NORTH: f32 = 1413.0;
+pub(crate) const GG_NORTH: f32 = 1413.0;
 const GG_TOP: f32 = 227.0;
 /// The cables, the trusses and the legs' middles: this far either side of the centre line.
 const GG_PLANE: f32 = 13.7;
@@ -1170,8 +1170,8 @@ const GG_ANCHOR_S: f32 = -1150.0;
 const GG_SOUTH_LANDING_Y: f32 = 55.2;
 /// The plaza's lanes fall 3% across, towards the bay; the deck takes the same fall where it leaves them and loses it
 /// over this far, so no lane meets a step at the joint (#1120).
-const GG_PLAZA_FALL: f32 = 0.03;
-const GG_PLAZA_FALL_RUN: f32 = 60.0;
+pub(crate) const GG_PLAZA_FALL: f32 = 0.03;
+pub(crate) const GG_PLAZA_FALL_RUN: f32 = 60.0;
 /// US 101's middle line over the south approach, (u, w): surveyed midpoint of OSM ways 537838948 and 595194543,
 /// leaving the bridge's axis at u = -1140 m and curving smoothly east onto the Toll Plaza (#249).
 const GG_101_SOUTH: [(f32, f32); 11] = [
@@ -1193,7 +1193,7 @@ const GG_101: [(f32, f32); 9] =
 
 /// Where 101's middle line is across the frame (w) at `u`, and how it turns there (dw/du): straight between anchorages,
 /// curving east onto the San Francisco Toll Plaza south of -1140 m and west towards Marin north of 1220 m (#249).
-fn gg_line(u: f32) -> (f32, f32) {
+pub(crate) fn gg_line(u: f32) -> (f32, f32) {
     if u < 0.0 { gg_bend(&GG_101_SOUTH, u, None, Some(0.0)) } else { gg_bend(&GG_101, u, Some(0.0), None) }
 }
 
@@ -1227,7 +1227,7 @@ fn gg_bend(pts: &[(f32, f32)], u: f32, before: Option<f32>, after: Option<f32>) 
 }
 
 /// Perpendicular distance from the carriageway centre, measured in metres.
-fn gg_offset(u: f32, w: f32) -> f32 {
+pub(crate) fn gg_offset(u: f32, w: f32) -> f32 {
     let (centre, slope) = gg_line(u);
     (w - centre) / (1.0 + slope * slope).sqrt()
 }
@@ -1319,7 +1319,7 @@ fn gg_road(u: f32) -> f32 {
 
 /// How high the roadway is at `off` from 101's line: as `gg_road`, with the Toll Plaza's fall across it where it leaves
 /// the plaza.
-fn gg_road_at(u: f32, off: f32) -> f32 {
+pub(crate) fn gg_road_at(u: f32, off: f32) -> f32 {
     gg_road(u) - GG_PLAZA_FALL * (1.0 - smooth01((u - GG_SOUTH) / GG_PLAZA_FALL_RUN)) * off
 }
 
@@ -1562,8 +1562,8 @@ fn golden_gate(u: f32, y: f32, w: f32, s: f32) -> Kind {
 const GG_ABUTMENT: f32 = 40.0;
 /// 101's line at the north landing (its w at u = GG_NORTH) and which way it runs there, (du, dw) unit: the last
 /// segment of `GG_101`, which `gg_line` carries on past its end.
-const GT_P0W: f32 = -72.0;
-const GT_DIR: (f32, f32) = (0.8, -0.6);
+pub(crate) const GT_P0W: f32 = -72.0;
+pub(crate) const GT_DIR: (f32, f32) = (0.8, -0.6);
 /// The turning bay: its middle this far along 101 from the landing, the outer barrier's face and the island's.
 const GT_D: f32 = 60.0;
 const GT_RO: f32 = 28.0;
@@ -1946,9 +1946,9 @@ fn transamerica(u: f32, y: f32, w: f32, s: f32) -> Kind {
 // roadways, one over the other, in a truss 20 m wide; towers braced with crossed diagonals; all steel in a silver
 // grey. The roadway's height (66 m), the cables' sag and the towers' bracing are as remembered and by eye from
 // photographs, not surveyed. The approaches past the anchorages are not built.
-const BB_WEST: f32 = -1436.4;
-const BB_EAST: f32 = 1436.4;
-const BB_PLANE: f32 = 10.1;
+pub(crate) const BB_WEST: f32 = -1436.4;
+pub(crate) const BB_EAST: f32 = 1436.4;
+pub(crate) const BB_PLANE: f32 = 10.1;
 const BB_PANEL: f32 = 9.14;
 const BB_ROAD: f32 = 66.0;
 /// A lane's width, and where a roadway's edge lines are: five lanes of 3.3 m, the street's own lane (street.ts
@@ -1963,7 +1963,7 @@ const BB_EDGE: f32 = 8.6;
 const BB_WEST_ROAD: f32 = 52.9;
 /// How far past its west end the upper roadway runs on, in its cells and in the height it answers with (m): the
 /// surveyed span begins 1.1 m on.
-const BB_WEST_REACH: f32 = 2.0;
+pub(crate) const BB_WEST_REACH: f32 = 2.0;
 /// Half a tower leg's width across the bridge (m), about the cable's plane: its inner face stands 0.3 m outside the
 /// roadway's edge line. At 2.2 the legs stood 0.35 m into each outer lane, over the edge line (#712).
 const BB_LEG: f32 = 1.2;
@@ -1980,7 +1980,7 @@ const BB_WEST_GRADE: f32 = 0.012;
 /// to BB_ROAD, level from BB_CREST_PAST metres past the Rincon tower, on one cubic (#249). The straight 3.75% it was
 /// broke 3.75% at the tower and 2.7% at the west joint, each within a metre: a crest and a dip a car at 160 km/h goes
 /// light or bottoms out over (#712).
-fn bb_road(u: f32) -> f32 {
+pub(crate) fn bb_road(u: f32) -> f32 {
     let end = BB_TOWERS[0].0 + BB_CREST_PAST;
     if u >= end {
         return BB_ROAD;
@@ -2023,7 +2023,7 @@ fn bay_bridge(u: f32, y: f32, w: f32, s: f32) -> Kind {
 }
 
 /// The Bay Bridge's cell `s` wide at (u, y, w), on a grid its frame is turned against by `slant` (kind_at_world_on).
-fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
+pub(crate) fn bay_bridge_on(u: f32, y: f32, w: f32, s: f32, slant: f32) -> Kind {
     let steel = kind(STEEL, grey(6));
     let concrete = kind(CONCRETE, grey(5));
     let aw = w.abs();
@@ -3175,7 +3175,7 @@ fn valley_palms(u: f32, y: f32, w: f32, s: f32) -> Kind {
 
 /// Low leaves carry the mass of the border. A 10 cm cell already represents a
 /// whole cluster of bells, so apply flower colour sparingly to the spike itself.
-fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
+pub(crate) fn valley_planting(u: f32, y: f32, w: f32, s: f32) -> Option<Kind> {
     if y > 1.30 || !valley_bed(u, w) { return None; }
     const STEP: f32 = 0.48;
     let (pu, pw) = ((u / STEP).floor() as i32, (w / STEP).floor() as i32);

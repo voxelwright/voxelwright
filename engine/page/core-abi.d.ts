@@ -303,6 +303,20 @@ export interface CoreBrowserExports {
   bay_furniture_told(): number
   hero_reach(sort: number, which: number): number
   hero_night(sort: number, which: number): number
+  world_set_origin(ox: number, oy: number, oz: number): void
+  world_origin_axis(axis: number): number
+  world_source_kind(): number
+  world_source_caps(): number
+  world_brickmap_load(): number
+  world_brickmap_drop(sx: number, sy: number, sz: number, lod: number): number
+  world_brickmap_apply_bmd1(sx: number, sy: number, sz: number, lod: number): number
+  world_brickmap_count(): number
+  world_landmark_load(): number
+  world_landmark_drop(id: number): number
+  world_landmark_count(): number
+  world_tunnel_load(): number
+  world_tunnel_count(): number
+  world_rules_load(): number
   world_podium(on: number): void
   town_shop_front(x: number, z: number, shop: number): number
   ground_at(x: number, z: number): number
@@ -479,8 +493,6 @@ export interface CoreTestExports {
   ragdoll_hand_tip(id: number, hand_bone: number): number
   // ffi/systemic.rs
   joints_count(): number
-  // ffi/world.rs
-  hero_gg(which: number, u: number, w: number): number
   // water_ffi.rs
   water_layer_count(): number
   water_layers_stacked(): number

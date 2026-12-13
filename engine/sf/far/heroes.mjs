@@ -13,9 +13,11 @@ import { join } from 'node:path'
 import { place } from '../../page/bay.ts'
 import { materials, palette } from '../../page/march.ts'
 import { arg, here } from '../../test/kit.mjs'
+import { loadLandmarksInto } from '../landmarks.mjs'
 
 const out = arg('out', join(homedir(), '.village', 'engine', 'sf', 'far', 'heroes'))
 const core = (await WebAssembly.instantiate(readFileSync(join(here, 'page', 'core.wasm')), {})).instance.exports
+loadLandmarksInto(core)
 // (One whose light by night alone is by rule, `only`, is the map's building: no faces of its own.)
 const listed = JSON.parse(readFileSync(join(here, 'sf', 'heroes.json'), 'utf8')).filter((h) => h.only !== 'night')
 const colours = palette(), stuff = materials()
