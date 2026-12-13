@@ -108,7 +108,7 @@ check('primary text inputs declare >= 16px font size unconditionally', () => {
   const dsPx = ruleFontPx(dsTs, /\.ds-chat-input\s*\{([^}]+)\}/)
   assert.ok(dsPx >= 16, `.ds-chat-input font is ${dsPx}px`)
 
-  const mmTs = read('page/minimap.ts')
+  const mmTs = (read('page/minimap/minimap.css') + read('page/minimap/system.ts'))
   const wmPx = ruleFontPx(mmTs, /#world-map\s+\.wm-search-input\s*\{([^}]+)\}/)
   assert.ok(wmPx >= 16, `.wm-search-input font is ${wmPx}px`)
 })
@@ -150,13 +150,13 @@ check('legacy neon pink (#ff4fa0) removed from rebuilt UI modules and hollow gim
   for (const rel of ALL_SURFACES) {
     assert.doesNotMatch(read(rel), /#ff4fa0/i, `legacy pink #ff4fa0 found in ${rel}`)
   }
-  const ph = read('page/play-hud.ts')
+  const ph = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.match(ph, /#realm \.float\s*\{[^}]*background:\s*transparent\s*!important/)
   assert.match(ph, /\.gimbal-ring \.gr-outer\s*\{[^}]*fill:\s*none\s*!important/)
 })
 
 check('Settings console matches e.code === Escape, yields to Phone OS, hides .fold when open, and respects safe-area insets', () => {
-  const rui = read('page/realm-ui.ts')
+  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts'))
   assert.match(rui, /e\.key\s*===\s*'Escape'\s*\|\|\s*e\.code\s*===\s*'Escape'/)
   assert.match(rui, /if\s*\(!panel\.hidden\s*&&\s*html\.classList\.contains\('phone-open'\)\)/)
   assert.match(rui, /html:not\(\.first\)\s+#realm\.open\s*>\s*\.fold\s*\{[^}]*pointer-events:\s*none/)
@@ -196,7 +196,7 @@ check('save.ts PREFS declares UI overhaul keys and play-hud.ts persists cue reti
   for (const k of ['vw.uiFinish', 'vw.keybinds.v1', 'vw.cuesRetired.v1', 'vw.uiAccess.v1', 'vw.mousePrefs.v1', 'vw.shooterPrefs.v1', 'vw.experimentalTools.v1', 'vw.experimentalDriverCam.v1']) {
     assert.ok(Object.hasOwn(PREFS, k), `PREFS missing ${k}`)
   }
-  const playHudTs = read('page/play-hud.ts')
+  const playHudTs = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.match(playHudTs, /vw\.cuesRetired\.v1/)
 })
 
@@ -875,7 +875,7 @@ check('the world pace multiplies in the wheel, and every way out closes it', () 
   assert.match(spells, /const worldPace = \(\) => \{\s*syncPaceChannels\(\)\s*return isMenuPaused\(\) \? 0 : simClock\.unpausedRate\s*\}/)
   assert.match(read('page/main/tier2.ts'), /isPlayerDead: \(\) => playerHealth\.health === 0/)
   assert.match(read('page/main/tier2.ts'), /new PlayerHealth\(\(death\) => \{[^}]*playedHud\?\.choose\(false\)[^}]*recovery\?\.onDeath\(death\)/, 'death closes the wheel')
-  const play = read('page/play-hud.ts')
+  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.match(play, /addEventListener\('blur', \(\) => \{[^\n]*\bif \(open\) choose\(false\) \}\)/, 'window blur closes the wheel, whatever else holds')
   assert.match(play, /visibilitychange[^\n]*choose\(false\)/, 'a hidden tab closes the wheel')
   assert.match(play, /if \(open && !o\.input\.live\('choosing'\)\) choose\(false\)/, 'a pause or menu over the wheel closes it')
@@ -886,7 +886,7 @@ check('every clock stepSpells keeps slows with the wheel too (rewind\'s is the f
   assert.match(spells, /const simStep = dt \* simClock\.unpausedRate/)
 })
 check('the wheel offers the Wand only with experimental tools on, Fists is no wand without one, and a pad\'s d-pad goes through a slot', () => {
-  const play = read('page/play-hud.ts')
+  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.match(play, /slotGroups\(choices, \(i\) => experimentalEnabled \|\| !EXPERIMENTAL_TOOLS\.has\(choices\[i\]\)\)/)
   assert.match(play, /const take = \(i: number\) => \{ if \(WAND >= 0 && i === WAND\)/)
   const cycled = []
@@ -935,16 +935,16 @@ check('Escape closing the open radial wheel marks the event handled so Settings 
   assert.equal(handled, true, 'choosing mode consumes Escape')
   assert.deepEqual(closed, [false], 'Escape closes the wheel without picking a new slot')
   assert.equal(ev.defaultPrevented, true, 'Escape calls preventDefault() so realm-ui.ts does not open Settings')
-  const play = read('page/play-hud.ts')
+  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.match(play, /name:\s*'choosing'[\s\S]*?key:\s*\(code,\s*e\)\s*=>\s*handleWheelKey\(code,\s*e,/)
-  const rui = read('page/realm-ui.ts')
+  const rui = (read('page/realm-ui/realm-ui.css') + read('page/realm-ui/controls.ts'))
   assert.match(rui, /setSettingsEscapeHandler\(\(source, ev\) => \{[\s\S]*?!e \|\| e\.repeat \|\| e\.defaultPrevented/)
 })
 check('the street line over the map goes only while the map and its header are up', () => {
-  assert.match(stripCssComments(read('page/minimap.ts')), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
+  assert.match(stripCssComments((read('page/minimap/minimap.css') + read('page/minimap/system.ts'))), /html\.mm-headed[^{]*:has\(#minimap:not\(\[hidden\]\)\) #where > :first-child \{ opacity: 0/)
 })
 check('the weapon pod has no [TAB] key and no ACC readout, and hides when holstered', () => {
-  const play = read('page/play-hud.ts')
+  const play = (read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts'))
   assert.doesNotMatch(play, /['"`]ACC['"`]|av-state[^\n]*ACC/, 'no ACC state word')
   assert.doesNotMatch(play, /className = 'kbd'[^\n]*held|held\.append\([^)]*kbd/, 'no key badge in the pod')
   assert.match(play, /html\.classList\.toggle\('holstered', t < 0\)/)
@@ -972,7 +972,7 @@ check('the health pod is wired to show only on damage', () => {
   assert.match(police, /import \{ createHealthVisibility \} from '\.\/hud-shell\.ts'/)
   assert.match(police, /healthShown\.hurt\(now\)/)
   assert.match(police, /v\.showHealth && healthShown\.update\(snap\.health, snap\.maxHealth, now\)/)
-  assert.doesNotMatch(stripCssComments(read('page/minimap.ts')), /ph-health/, 'nothing lifts the minimap for a health bar that is no longer under it')
+  assert.doesNotMatch(stripCssComments((read('page/minimap/minimap.css') + read('page/minimap/system.ts'))), /ph-health/, 'nothing lifts the minimap for a health bar that is no longer under it')
 })
 check('the next turn: north then east is a right, then a left, a U-turn, and none on a straight', () => {
   const cum = new Float32Array([0, 100, 200])

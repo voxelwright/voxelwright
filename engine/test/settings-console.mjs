@@ -327,8 +327,8 @@ check('the typed FPS limit field is wide enough for its placeholder ("20 to 360"
 })
 
 // ── The panel's source: what realm-ui.ts actually builds and styles ──
-const rui = readFileSync(join(here, 'page/realm-ui.ts'), 'utf8')
-const css = rui.slice(rui.indexOf('const STYLE = /* css */ `'), rui.indexOf('`\n', rui.indexOf('const STYLE = /* css */ `') + 30))
+const rui = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8') + readFileSync(join(here, 'page/realm-ui/options.ts'), 'utf8') + readFileSync(join(here, 'page/realm-ui/controls.ts'), 'utf8')
+const css = readFileSync(join(here, 'page/realm-ui/realm-ui.css'), 'utf8')
 const rules = (selRe) => [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] })).filter((r) => selRe.test(r.sel))
 
 check('all six panes are built, each a tabpanel labelled by its tab, with their controls', () => {

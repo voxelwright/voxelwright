@@ -930,9 +930,9 @@ await check('game instruments opt in with a painted plate or lens and keep a CSS
   for (const file of ['podium-ui', 'settings-console', 'feedback', 'garage-ui', 'radio-tuner', 'play-hud']) {
     assert.match(read(`page/${file}.ts`), /setAttribute\('data-vx-gpu-ready', ''\)/)
   }
-  assert.match(read('page/realm-ui.ts'), /id="realm-sky" data-vx-hw="panel"/)
+  assert.match(read('page/realm-ui/controls.ts'), /id="realm-sky" data-vx-hw="panel"/)
   assert.match(read('page/feedback.ts'), /card.setAttribute\('data-vx-hw', 'panel'\)/)
-  assert.match(read('page/play-hud.ts'), /lens.setAttribute\('data-vx-hw', 'touch-glass'\)/)
+  assert.match(read('page/play-hud/hud.ts'), /lens.setAttribute\('data-vx-hw', 'touch-glass'\)/)
 })
 
 await check('paint swatches are cut by the sideways grid and the scrolling rail they sit in (Wave 7D)', () => {

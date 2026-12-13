@@ -193,7 +193,7 @@ check('an electric car sweeps the same dial smoothly: one gear, revs with speed,
 
 console.log('\n3. the top corners at rest, on a desk')
 const html = read('page/index.html')
-const play = read('page/play-hud.ts')
+const play = read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts')
 /** The bodies of every `@media (pointer: fine) { … }` block (and of the instrument's, which touch shares, #1333), and the text outside them. */
 const splitFine = (css) => {
   const inside = []
@@ -249,7 +249,7 @@ check('health: a smaller maximum is no hit, a restore to full hides it, one fadi
   assert.match(police, /if \(v\.hitFlash > lastFlash \+ 0\.02\) healthShown\.hurt\(now\)\n\s*lastFlash = v\.hitFlash/, 'only the flash rising is a hit, not each frame it fades over')
 })
 check('the health LEDs stay Signal Emerald at every level: only the + glyph takes the warning tones', () => {
-  for (const src of [read('page/police-ui.ts'), read('page/play-hud.ts'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
+  for (const src of [read('page/police-ui.ts'), read('page/play-hud/play-hud.css'), html]) assert.doesNotMatch(src, /data-tone="(warn|low)"\][^{]*\.ph-health-seg/)
 })
 
 console.log('\n4. the stunt combo in the event banner')
@@ -328,7 +328,7 @@ check('a notice is told to stand clear under the combo while both are up', () =>
 
 console.log('\n5. what is left of the picture')
 const size = Number(/--dh-size:\s*(\d+)px/.exec(html)?.[1])
-const map = read('page/minimap.ts')
+const map = read('page/minimap/minimap.css') + read('page/minimap/system.ts')
 const mapW = Number(/--mm-w:\s*min\((\d+)px/.exec(map)?.[1]), head = Number(/--mm-head-h:\s*(\d{2,})px/.exec(map)?.[1])
 for (const [w, h] of [[1280, 720], [1920, 1080], [2560, 1440]]) {
   check(`${w} x ${h}: the minimap and the tachometer leave more than 95%`, () => {
@@ -511,7 +511,7 @@ check('the needle: a matte cap, a short dark counterweight behind it, a tapered 
   assert.match(fine, /\.tc-blade \{ fill: var\(--vx-vermilion/)
   assert.ok(needleMarkup.includes('tc-core'), 'a bright warm core along the blade')
   assert.ok(html.indexOf('.dh-hub {') > 0 && tachNeedle().length > 0)
-  assert.match(read('page/living.ts'), /tachNeedle\(\) \+ '<i class="dh-hub"><\/i>/, 'the cap is laid over the needle')
+  assert.match((read('page/living/readout.ts') + read('page/living/controller.ts')), /tachNeedle\(\) \+ '<i class="dh-hub"><\/i>/, 'the cap is laid over the needle')
 })
 check('the stepped digital bay: inside the face in the lower right, gear slot over a wider speed slot, on no figure or tick', () => {
   const pts = pathPoints(pathsOf(face, 'tc-bay')[0])
@@ -565,7 +565,7 @@ check('an electric motor has no fuel cut: at the top of the dial its needle hold
   const before = counts.transform
   for (let i = 0; i < 60; i++) { clock += 1000 / 60; r.update(160, 1, 1, false, 1, false, 0, true) }
   assert.equal(counts.transform, before, 'a steady electric car at full revs writes no needle')
-  assert.match(read('page/living.ts'), /updateDriveHud\(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
+  assert.match((read('page/living/readout.ts') + read('page/living/controller.ts')), /updateDriveHud\(kmh, gear, rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric'\)/)
 })
 check('a new drive after a pause starts the needle at its revs, not swinging on from the last one (review of #1387)', () => {
   let clock = 0
@@ -668,7 +668,7 @@ check('the HUD takes its enclosure from a ?hw= preview, else a saved build, else
   const e = new Event('storage'); e.key = 'vw.hwBuild'
   ev.dispatchEvent(e)
   assert.equal(attrs.get('data-vx-enclosure'), 'glazed-ceramic')
-  assert.match(read('page/realm-ui.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
+  assert.match(read('page/realm-ui/controls.ts'), /html\.dataset\.vxFinish = currentFinish\n[^\n]*\n\s*applyHudEnclosure\(html\)/)
 })
 check('driving, health is a slim strip under the minimap, its width, and the minimap stands up while it shows', () => {
   assert.match(playFine, /html\[data-hud\]\.driving \.police-hud \.ph-health \{ top: auto !important; left: max\(18px, env\(safe-area-inset-left\)\); bottom: max\(18px, env\(safe-area-inset-bottom\)\); width: var\(--mm-w\); height: (\d+)px;/)
@@ -676,7 +676,7 @@ check('driving, health is a slim strip under the minimap, its width, and the min
   assert.ok(strip <= 14, `${strip} px tall`)
   assert.ok(lift >= strip + 2 && lift <= strip + 6, `the minimap lifts ${lift} px over a ${strip} px strip`)
   // (The minimap sits at max(18px, safe bottom), left the same: minimap.ts. The strip shares both, so it is under it.)
-  assert.match(read('page/minimap.ts'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
+  assert.match(read('page/minimap/minimap.css'), /#minimap \{\n  position: fixed;\n  left: max\(18px, env\(safe-area-inset-left\)\);\n  bottom: max\(18px, env\(safe-area-inset-bottom\)\);/)
   assert.match(read('page/police-ui.ts'), /background: var\(--vx-signal-emerald, #2ee578\);/, 'Signal Emerald LEDs')
   assert.match(read('kit/css/hardware-v2.css'), /--vx-signal-emerald: #2ee578;/)
 })

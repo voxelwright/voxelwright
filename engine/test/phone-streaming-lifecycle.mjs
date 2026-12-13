@@ -1523,7 +1523,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   heat.release()
   check(heat.values === undefined && rawHeatBuf.byteLength === 0,
     `HeroHeat.release() detaches backing ArrayBuffer immediately (byteLength=${rawHeatBuf.byteLength})`)
-  const heroSrc = readFileSync(new URL('../page/hero-mesh.ts', import.meta.url), 'utf8')
+  const heroSrc = readFileSync(new URL('../page/hero-mesh/occupancy.ts', import.meta.url), 'utf8') + readFileSync(new URL('../page/hero-mesh/renderer.ts', import.meta.url), 'utf8')
   check(heroSrc.includes("const carveSubDepth = DEVICE === 'phone' ? 2 : 5")
     && heroSrc.includes("const keepFrames = DEVICE === 'phone' ? 180 : 600")
     && heroSrc.includes("DEVICE === 'phone' && freeSlots.length >= 8"),
@@ -1544,7 +1544,7 @@ console.log('\n10. Wave 7B-1: phone storefront atlas rows, rewind budget, HeroHe
   const baySrc2 = readFileSync(new URL('../page/bay.ts', import.meta.url), 'utf8')
   const piecesSrc = readFileSync(new URL('../page/pieces.ts', import.meta.url), 'utf8')
   const streetSrc = readFileSync(new URL('../page/street.ts', import.meta.url), 'utf8')
-  const livingSrc = readFileSync(new URL('../page/living.ts', import.meta.url), 'utf8')
+  const livingSrc = readFileSync(new URL('../page/living/controller.ts', import.meta.url), 'utf8')
   check(bootSrc.includes('need(c, x, z, x + 1, z + 1, 16)') && moverSrc.includes('need(core, target[0], target[1], target[0] + 1, target[1] + 1, 16, 8000)'),
     'boot.ts & mover.ts load single L1 tile on phone (avoiding 2x2=4 L1 corner spikes)')
   check(baySrc2.includes('if (took && level === 0) taken(core, entry.x0, entry.z0, size)'),

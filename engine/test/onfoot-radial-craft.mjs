@@ -219,8 +219,8 @@ check('the wheel opens in 0 ms, and blurs the whole picture behind it', () => {
 })
 
 console.log('\n3. The top corners on foot on a desk')
-const play = read('page/play-hud.ts')
-const playCss = cssOf(play, 'STYLE')
+const play = read('page/play-hud/play-hud.css') + read('page/play-hud/hud.ts')
+const playCss = stripComments(read('page/play-hud/play-hud.css'))
 check('health and the weapon strip are one height, --hud-strip-h', () => {
   assert.match(playCss, /html\[data-hud\] \{[^}]*--hud-strip-h: (\d+)px;/)
   const h = Number(/--hud-strip-h: (\d+)px/.exec(playCss)[1])
@@ -265,8 +265,8 @@ check('on foot every housing wears the chosen enclosure, opaque under reduced tr
 console.log('\n4. The minimap\'s header and the district toast')
 const { crossStreet, TOAST_MS } = await import('../page/minimap.ts')
 const { gpsHeaderView } = await import('../page/hud-shell.ts')
-const mapSrc = read('page/minimap.ts')
-const mapCss = cssOf(mapSrc, 'STYLE')
+const mapSrc = read('page/minimap/minimap.css') + read('page/minimap/system.ts')
+const mapCss = stripComments(read('page/minimap/minimap.css'))
 check('the header is the street and its cross street, never a house number', () => {
   const line = 'Columbus Ave · 626 Vallejo St'
   assert.equal(crossStreet(line), 'Vallejo St')
