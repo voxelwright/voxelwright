@@ -1,6 +1,7 @@
 // npm run core && node test/far-delta.mjs [--release <legacy SF release directory> [--wire]]
 // --wire recompresses the entire city at production quality, including R4 packs.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync, constants } from 'node:zlib'
@@ -69,6 +70,8 @@ words.set([0xffffffff, 0xffff0000, 0xffffffff, 0x87654321, 0xffffffff], 5)
 const old = packFaces(head, new Uint8Array(words.buffer), false)
 const encoded = await verify(head, words)
 floor('fixture', wire(old), wire(encoded))
+const cli = execFileSync(process.execPath, [join(import.meta.dirname, '../sf/far/codec.mjs')], { input: encoded })
+assert.ok(cli.equals(Buffer.from(readFaces(encoded).words.buffer)), 'the water checker must receive every decoded face')
 assert.ok(Buffer.from(readFaces(old).words.buffer).equals(Buffer.from(words.buffer)))
 await assert.rejects(unpackFar(Uint8Array.from(encoded.subarray(0, -1)).buffer), /length/)
 const unknown = Buffer.from(encoded)

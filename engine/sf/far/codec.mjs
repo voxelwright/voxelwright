@@ -1,5 +1,5 @@
 // The baker and offline readers use the same FAR1 codec as the unpack worker.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { farFaces, farHeader } from '../../page/far-faces.ts'
 
 let wasm
@@ -42,4 +42,6 @@ export function packFaces(head, flat, delta) {
 }
 
 // check_water.py needs the same interleaved face words.
-if (import.meta.main) process.stdout.write(new Uint8Array(readFaces(readFileSync(0)).words.buffer))
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
+  process.stdout.write(new Uint8Array(readFaces(readFileSync(0)).words.buffer))
+}
