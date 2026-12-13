@@ -679,13 +679,14 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     const wantMirrors = features.mirrors && query.get('mirrors') !== '0'
     setFlags((getFlags() & ~(SHADOWS | MIRRORS)) | (wantShadows ? SHADOWS : 0) | (wantMirrors ? MIRRORS : 0))
     const wantVol = features.volumetrics && !features.fastShade
+    const volForced = !phone && wantVol && !spec.volumetrics
     const wantGi = phone ? (features.gi && !features.fastShade && spec.gi) : (features.gi && !features.fastShade)
     const wantRestir = wantGi && (phone ? spec.restir : (features.gi === spec.gi ? spec.restir : true))
     const gtaoFromFeatures = phone ? spec.gtao : (features.volumetrics === spec.volumetrics ? spec.gtao : features.volumetrics)
     const wantGtao = !features.fastShade && gtaoFromFeatures
     const nextDynShadowsEnabled = dynShadowsParam !== null ? dynShadowsParam !== '0' : (features.shadows && !features.fastShade && spec.dynShadows)
-    const nextVolCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && spec.volClouds))
-    const nextFroxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && spec.froxelFog))
+    const nextVolCloudsEnabled = hasCompute && (volCloudsParam !== null ? volCloudsParam !== '0' : (wantVol && (spec.volClouds || volForced)))
+    const nextFroxelFogEnabled = hasCompute && (froxelFogParam !== null ? froxelFogParam !== '0' : (wantVol && (spec.froxelFog || volForced)))
     setDynShadowsEnabled(nextDynShadowsEnabled)
     setVolCloudsEnabled(nextVolCloudsEnabled)
     setFroxelFogEnabled(nextFroxelFogEnabled)
@@ -747,8 +748,8 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     )
 
     const applyGpu = (): Promise<unknown> | null => {
-      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : spec.marchDetail
-      if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : spec.farDetail
+      if (!query.has('detail')) march.detail = features.fastShade ? QUALITY_SPECS.min.marchDetail : (spec.fastShade ? 1 : spec.marchDetail)
+      if (farModel && !query.has('fardetail')) farModel.detail = features.fastShade ? QUALITY_SPECS.min.farDetail : (spec.fastShade ? 0.75 : spec.farDetail)
       // Set `gtao`, `autotile`, `sparseVis`, `splitRefl`, and Track C shader toggles BEFORE `fastShade` (#1272, #1600):
       // `set fastShade` immediately warms `march-shade` using current state, so switching tiers never compiles wasted pipelines.
       if (gtaoParam === null) march.gtao = wantGtao

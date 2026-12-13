@@ -81,6 +81,7 @@ export interface SceneOverlayPasses {
 }
 
 export interface SceneRendererDeps {
+  readonly query?: URLSearchParams
   readonly gpu: Pick<Gpu, 'sceneFormat'>
   readonly canvas: Pick<HTMLCanvasElement, 'width'>
   readonly world: World
@@ -340,7 +341,7 @@ interface MutableMarchExtra {
  */
 export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   const {
-    gpu, canvas, world, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
+    query, gpu, canvas, world, march, farModel, pose, shown, seen, off, started, phone, eagerAll,
     spaceY, clock, overlayPasses, folkSeen, carplay, shedding, updateLocalLights,
     ensurePlanet, ensureFroxelFog, ensureVolCloudsSize, resetTaa,
     getPendingShaderProbe, clearPendingShaderProbe, getLost, getActiveFeatures, getActiveSpec,
@@ -354,6 +355,11 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     getWindField, ensureWindField, getClothBanners, ensureClothBanners, getShallowWaterWakes, ensureShallowWaterWakes, getFolk, getFalling, getHeroRenderer, getShaderProbeGpu,
     getPortalDraw, getPillars, getPlayHooks,
   } = deps
+
+  const windForced = query?.get('wind') === '1'
+  const trailsForced = query?.get('trails') === '1'
+  const brickSurfForced = query?.get('bricksurf') === '1'
+  const bannersForced = query?.get('banners') === '1'
 
   const prevOverlayEye: [number, number, number] = [0, 0, 0]
   const prevOverlayFwd: [number, number, number] = [0, 0, 1]
@@ -1389,7 +1395,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const windField = getWindField?.() ?? null
       // On phones `windField` is only created when explicitly opted in (`?wind=1`), so gating `ensureWindField` on `!phone`
       // keeps normal phone play at 0 ms while allowing explicit `?wind=1` profiling on phones (#1594).
-      const suppressWind = !activeSpec.windField || activeFeatures.fastShade || podiumActive || indoors || isDebugOrPlain || off.has('wind')
+      const suppressWind = (!activeSpec.windField && !windForced) || activeFeatures.fastShade || podiumActive || indoors || isDebugOrPlain || off.has('wind')
       if (!windField && !phone && !suppressWind) ensureWindField?.()
       const simDt = Math.min(dt * worldRate, 1 / 20)
       if (windField) {
@@ -1442,7 +1448,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
 
       // 5d. GPU spring-mass overhead wire dynamics & shadow map (#1561): skipped on Mobile/Low (`0 ms`).
       if (catenaryWires) {
-        const wirePhysicsOn = catenaryWanted && activeSpec.windField && !phone && !activeFeatures.fastShade && !off.has('wind')
+        const wirePhysicsOn = catenaryWanted && (activeSpec.windField || windForced) && !phone && !activeFeatures.fastShade && !off.has('wind')
         catenaryWires.setPhysicsEnabled(wirePhysicsOn)
         if (wirePhysicsOn && catenaryWires.count > 0) {
           catenaryWires.stepPhysics(encoder, simDt, seconds, windField)
@@ -1465,7 +1471,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       //     completely skipped (`0 ms`) on Mobile/Low or when `?wind=0` / `?banners=0`.
       const clothBanners = getClothBanners?.() ?? null
       const bannersWanted = Boolean(
-        activeSpec.windField && !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !isDebugOrPlain
+        (activeSpec.windField || windForced || bannersForced) && !phone && !activeFeatures.fastShade && !podiumActive && !indoors && !isDebugOrPlain
         && march.tubeLights.darkBackdrop <= 0.01 && !off.has('wind') && !off.has('banners'),
       )
       if (!clothBanners && bannersWanted) ensureClothBanners?.()
@@ -1624,7 +1630,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.restirFrame = state.restirFrame
       marchExtraScratch.restirDt = dt
       const groundTrails = getGroundTrails?.() ?? null
-      const suppressTrails = activeSpec.groundTrails === 'off' || activeFeatures.fastShade || podiumActive || indoors || off.has('trails')
+      const suppressTrails = (activeSpec.groundTrails === 'off' && !trailsForced) || activeFeatures.fastShade || podiumActive || indoors || off.has('trails')
       if (!groundTrails && !phone && !suppressTrails) ensureGroundTrails?.()
       if (groundTrails) {
         groundTrails.setSuppressed(suppressTrails)
@@ -1636,7 +1642,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         }
       }
       const brickSurface = getBrickSurface?.() ?? null
-      const suppressBrickSurf = activeSpec.brickSurface === 'off' || podiumActive || activeFeatures.fastShade || off.has('brickSurface')
+      const suppressBrickSurf = (activeSpec.brickSurface === 'off' && !brickSurfForced) || podiumActive || activeFeatures.fastShade || off.has('brickSurface')
       if (!brickSurface && !phone && !suppressBrickSurf) ensureBrickSurface?.()
       if (brickSurface) {
         brickSurface.setSuppressed(suppressBrickSurf)

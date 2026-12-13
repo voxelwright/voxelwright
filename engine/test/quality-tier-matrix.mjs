@@ -371,6 +371,27 @@ await checkAsync('4a. marcher() compiles exact Track C WGSL override constants f
   assert.ok(shadeConstants.some((c) => c.USE_BRICK_SURFACE === 1 && c.USE_FOLIAGE_SHADE === 1 && c.USE_UPPER_WINDOW === 1),
     'live switch med -> high compiles new shade variant with USE_BRICK_SURFACE=1 & USE_FOLIAGE_SHADE=1')
 
+  // Toggling detailedRain via roadWeather() without changing layeredAsphalt MUST NOT compile duplicate shade variants.
+  shadeConstants.length = 0
+  m.roadWeather(0.6, true)
+  m.draw(
+    makeMockEncoder(),
+    { color: { __view: true }, depth: { __view: true }, size: [640, 360], allocSize: [640, 360], format: 'rg11b10ufloat' },
+    { eye: [10, 20, 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 },
+    0,
+    1.0,
+  )
+  m.roadWeather(0.6, false)
+  m.draw(
+    makeMockEncoder(),
+    { color: { __view: true }, depth: { __view: true }, size: [640, 360], allocSize: [640, 360], format: 'rg11b10ufloat' },
+    { eye: [10, 20, 10], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.5 },
+    0,
+    1.0,
+  )
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(shadeConstants.length, 0, 'flipping detailedRain without changing layeredAsphalt compiles 0 duplicate shade pipelines')
+
   // Live switch to min: disable upperWindow + layeredAsphalt + groundTrails + brickSurface + foliageShade.
   shadeConstants.length = 0
   m.brickSurface = false
@@ -563,6 +584,24 @@ await checkAsync('4b. createGraphicsSettings() toggles Track C march/character k
       assert.equal(pacing.governor.role, 'off', `desktop ${tier} keeps governor role off when Dynamic Resolution OFF`)
     }
 
+    // Custom mode from med base: toggling Volumetrics ON enables both volClouds and froxelFog on desktop.
+    desk.ctrl.graphics.set('med')
+    await desk.waitApply()
+    assert.equal(desk.getVolCloudsOn(), false)
+    assert.equal(desk.getFroxelFogOn(), false)
+    desk.ctrl.graphics.resolution.set({ features: { volumetrics: true } })
+    await desk.waitApply()
+    assert.equal(desk.getVolCloudsOn(), true, 'Custom from med with volumetrics=true enables volClouds')
+    assert.equal(desk.getFroxelFogOn(), true, 'Custom from med with volumetrics=true enables froxelFog')
+
+    // Custom mode from min base: disabling fastShade restores crisp march.detail === 1 (not min 2.25).
+    desk.ctrl.graphics.set('min')
+    await desk.waitApply()
+    assert.equal(desk.march.detail, QUALITY_SPECS.min.marchDetail)
+    desk.ctrl.graphics.resolution.set({ features: { fastShade: false } })
+    await desk.waitApply()
+    assert.equal(desk.march.detail, 1, 'Custom from min with fastShade=false restores crisp march.detail === 1')
+
     // Phone: cycle min -> med -> high -> ultra -> med and verify sparseVis ALWAYS true and pixel caps <= 1.6M.
     const mob = await runHarness({ phone: true, budgetTier: 'phone', cssW: 440, cssH: 956, dpr: 3 })
     for (const tier of ['min', 'med', 'high', 'ultra', 'med']) {
@@ -626,6 +665,20 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'frame-scene.ts gates contactShadowsActive on activeSpec.contactShadows')
   assert.doesNotMatch(sceneSrc, /const contactShadowsActive\s*=[^\n]*activeFeatures\.volumetrics/,
     'frame-scene.ts no longer kills contactShadows when volumetrics is false (e.g. desktop med)')
+  assert.match(sceneSrc, /const windForced = query\?\.get\('wind'\) === '1'/, 'frame-scene.ts honors ?wind=1 override')
+  assert.match(sceneSrc, /const trailsForced = query\?\.get\('trails'\) === '1'/, 'frame-scene.ts honors ?trails=1 override')
+  assert.match(sceneSrc, /const brickSurfForced = query\?\.get\('bricksurf'\) === '1'/, 'frame-scene.ts honors ?bricksurf=1 override')
+
+  const avatarSrc = readPage('avatar-ctrl.ts')
+  assert.match(avatarSrc, /const initialLod = deps\.getCharPbrLod\?\.\(\)\s*\n\s*if \(initialLod\) r\.setPbrLod\(initialLod\)/,
+    'avatar-ctrl.ts applies active charPbrLod when CharacterRenderer is lazily created or recreated after device loss')
+  const tier2Src = readPage('main/tier2.ts')
+  assert.match(tier2Src, /getCharPbrLod:\s*\(\)\s*=>\s*\(graphics\.activeFeatures\.fastShade \? 'low' : graphics\.activeSpec\.charPbrLod\)/,
+    'tier2.ts wires getCharPbrLod into createAvatarController')
+
+  const pipeSrc = readPage('main/pipelines.ts')
+  assert.match(pipeSrc, /heroSurfaceMaskOn:\s*query\.get\('surfaceMask'\) !== '0' && bootSpec\.heroSurface !== 'basic'/,
+    'pipelines.ts initializes heroSurfaceMaskOn from bootSpec.heroSurface so min boots disable the surface mask')
 })
 
 console.log(`quality-tier-matrix: ${passed} passed`)

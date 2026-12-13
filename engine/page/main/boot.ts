@@ -895,10 +895,11 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const dynShadowsParam = query.get('dyn_shadows')
   const dynShadowsAsked = dynShadowsParam !== null ? dynShadowsParam !== '0' : bootFeatures.shadows && !bootFeatures.fastShade && bootSpec.dynShadows
   const skyLutAsked = query.get('sky_lut') !== '0'
+  const bootVolForced = !phone && bootFeatures.volumetrics && !bootFeatures.fastShade && !bootSpec.volumetrics
   const volCloudsParam = query.get('vol_clouds')
-  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.volClouds
+  const volCloudsAsked = volCloudsParam !== null ? volCloudsParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.volClouds || bootVolForced)
   const froxelFogParam = query.get('froxel_fog')
-  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && bootSpec.froxelFog
+  const froxelFogAsked = froxelFogParam !== null ? froxelFogParam !== '0' : bootFeatures.volumetrics && !bootFeatures.fastShade && (bootSpec.froxelFog || bootVolForced)
   const giParam = query.get('gi')
   const restirParam = query.get('restir')
   const gtaoParam = query.get('gtao')

@@ -1526,7 +1526,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const bannersWanted = Boolean(
         !podiumActive && !indoors && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain
         && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners')
-        && (frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)).windField,
+        && ((frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)).windField || query.get('wind') === '1' || query.get('banners') === '1'),
       )
       if ((catenaryWanted && catenaryWires && catenaryWires.count > 0) || bannersWanted) {
         const sunC = march.overlaySun

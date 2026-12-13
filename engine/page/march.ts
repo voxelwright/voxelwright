@@ -2161,7 +2161,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     | (layeredAsphaltEnabled && !isUnder && !readback && !fastShadeOn ? 8 : 0)
     | (upperWindowEnabled && !isUnder && !readback && !fastShadeOn ? 16 : 0)
   const shadeKeyOf = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ = false, targetFormat: GPUTextureFormat = format, readback = false, useGtao = false, useCluster = false, useGi = false, useRestir = false, useSplitRefl = false, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) =>
-    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (detailedRain && !fastShadeOn && !isUnder && !readback ? 16384 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}:tc${trackCShadeMask(isUnder, readback)}`
+    `${targetFormat}:${readback ? 'rb:' : ''}${(mirrors ? 1 : 0) | (foggy ? 2 : 0) | (night ? 4 : 0) | (isUnder ? 8 : 0) | (occ ? 16 : 0) | (useGtao ? 32 : 0) | (useCluster ? 64 : 0) | (useGi ? 128 : 0) | (useRestir ? 256 : 0) | (mirrors && useSplitRefl && !isUnder && !readback ? 512 : 0) | (useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn ? 1024 : 0) | (useCaustics && !isUnder && !readback ? 2048 : 0) | (fastShadeOn ? 4096 : 0) | (autotileOn ? 8192 : 0) | (useStudioPodium && !isUnder && !readback ? 32768 : 0)}:tc${trackCShadeMask(isUnder, readback)}`
   const shadeLabel = (mirrors: boolean, foggy: boolean, night: boolean, isUnder: boolean, occ: boolean, targetFormat: GPUTextureFormat, readback: boolean, useGtao: boolean, useCluster: boolean, useGi: boolean, useRestir: boolean, useSplitRefl: boolean, useClusterGobo = false, useCaustics = false, useStudioPodium = podiumBoot) => {
     const sr = mirrors && useSplitRefl && !isUnder && !readback
     const cg = useCluster && useClusterGobo && night && !isUnder && !readback && !fastShadeOn
@@ -2565,7 +2565,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     useCaustics: boolean
     useFastShade: boolean
     useAutotile: boolean
-    useDetailedRain: boolean
+    trackCMask: number
     useStudioPodium: boolean
     format: GPUTextureFormat
   } | null = null
@@ -5248,6 +5248,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
       }
       const wantShadeKey = shadeKeyOf(mirrors, useFog, useNight, wantUnder, useOcc, targetFormat, isReadback, shadeUseGtao, useCluster, useGi, useRestir, useSplitRefl, useClusterGobo, useCaustics, wantStudioPodium)
       let activeShade = shadePipelines.get(wantShadeKey)
+      const curTrackCMask = trackCShadeMask(wantUnder, isReadback)
       const canReuseLast = !isReadback
         && !wantUnder
         && lastDrawnShade !== null
@@ -5255,7 +5256,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
         && (!runCompute || !lastDrawnShade.mirrors || visPipelines.has(visKeyOf(true, useFar, wantUnder)))
         && (
           !activeShade
-          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.useDetailedRain === detailedRain && lastDrawnShade.useStudioPodium === wantStudioPodium)
+          || (coldShadePending && lastDrawnShade.useFastShade === fastShadeOn && lastDrawnShade.useAutotile === autotileOn && lastDrawnShade.trackCMask === curTrackCMask && lastDrawnShade.useStudioPodium === wantStudioPodium)
         )
       if (canReuseLast && (!activeShade || !drawnShadePipelines.has(activeShade))) {
         // Pace cold `march-shade` Metal specialization to one pipeline per GPU drain and compile missing
@@ -5294,7 +5295,7 @@ ${DECAL_WGSL.replace(/\bmeta\b/g, 'decalMeta')}
               })
             }
           }
-          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, useDetailedRain: detailedRain, useStudioPodium: wantStudioPodium, format: targetFormat }
+          lastDrawnShade = { pipeline: activeShade, mirrors, foggy: useFog, night: useNight, isUnder: wantUnder, occ: useOcc, useGtao: shadeUseGtao, useCluster, useClusterGobo, useGi, useRestir, useSplitRefl: mirrors && useSplitRefl, useCaustics, useFastShade: fastShadeOn, useAutotile: autotileOn, trackCMask: curTrackCMask, useStudioPodium: wantStudioPodium, format: targetFormat }
         }
       }
 

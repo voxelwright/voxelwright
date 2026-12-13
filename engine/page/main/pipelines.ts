@@ -1667,7 +1667,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     get soundVoice() { return audioOwner.soundVoice },
     set soundVoice(v) { audioOwner.soundVoice = v },
 
-    heroSurfaceMaskOn: query.get('surfaceMask') !== '0',
+    heroSurfaceMaskOn: query.get('surfaceMask') !== '0' && bootSpec.heroSurface !== 'basic',
     catenaryEnabled: Boolean(BAY_ON && CATENARY_WIRES_ON),
     catenaryShadowsEnabled: query.get('wire_shadows') !== '0',
     upscaleMode: deps.initialUpscaleMode,
