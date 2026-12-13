@@ -1,4 +1,4 @@
-// Tone mapping and display: the SDR curve (GT7 or ACES), grade, vignette, rain and the composite shader text (#163, #1603).
+// Tone mapping and display: the SDR curve (the calibrated filmic default, AgX or ACES), grade, vignette, rain and the composite shader text (#163, #1603).
 import { NEAR, BLOOM_DAY_MATTE_OVER, BLOOM_NIGHT_OVER, BLOOM_MATTE_KNEE } from '../../probe/gpu.ts'
 
 export const query = typeof location === 'undefined' ? null : new URLSearchParams(location.search)
