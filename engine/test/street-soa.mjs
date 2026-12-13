@@ -139,6 +139,7 @@ console.log('1. VehicleTable, Generational Handles & VehicleLifecycle')
   check(!table.isValid(oldHandle) && table.get(oldHandle) === null, 'stale VehicleHandle is invalidated immediately')
   check(table.getById(101) === null, 'freed vehicle is removed from getById index')
   check(!canTransitionVehicleLifecycle('evicted', 'driving'), 'evicted is terminal (cannot transition back to driving)')
+  check(!table.transition(c1, { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false }) && isEvicted(c1.lifecycle), 'transition() on freed vehicle returns false without mutating terminal evicted lifecycle')
   check(!canTransitionVehicleLifecycle('rail', 'driving'), 'rail cannot transition to road driving')
 
   const c3 = table.alloc({
@@ -220,6 +221,16 @@ console.log('3. SpatialHashGrid Accuracy, Deduplication & Scaling')
   grid.insertAabb(7, -500, -500, -100, -100)
   const negCount = grid.queryAabb(-300, -300, -200, -200, out)
   check(negCount === 1 && out[0] === 7, 'SpatialHashGrid handles negative coordinates and multi-cell AABB deduplication')
+
+  // Oversized AABB (> 64 cells on an axis) must still match edge queries
+  grid.clear()
+  grid.insertAabb(9, 0, 0, 12000, 100)
+  const edgeHit = grid.queryAabb(11950, 10, 12050, 90, out)
+  check(edgeHit === 1 && out[0] === 9, 'SpatialHashGrid oversized AABB (>64 cells) matches edge query')
+  const missHit = grid.queryAabb(12100, 10, 12200, 90, out)
+  check(missHit === 0, 'SpatialHashGrid oversized AABB does not falsely match disjoint query')
+  grid.clear()
+  check(grid.queryAabb(11950, 10, 12050, 90, out) === 0, 'SpatialHashGrid clear() removes oversized AABBs')
 }
 
 // ── 4. PlaceManifest activityProfile, speedUnit & Synthetic Left-Hand Drive ──

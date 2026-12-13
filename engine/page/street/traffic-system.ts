@@ -771,7 +771,7 @@ export function createTrafficSystem(
     return null
   }
 
-  const pose = (c: Car) => {
+  const pose = (c: Car, keepGridClean = false) => {
     const r = c.road!, s = c.s!, lane = c.lane!
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
@@ -811,7 +811,8 @@ export function createTrafficSystem(
       c.heading = Math.atan2(P.tz, P.tx) + steerYaw
     }
     settle(c)
-    syncVehicle(c)
+    if (keepGridClean) indexVehicleImmediate(c)
+    else syncVehicle(c)
   }
 
   const limit = (r: Road) => (r.highway === 'motorway' ? 240 : r.highway === 'motorway_link' ? 140 : r.flags & 4 ? SLOW : r.lanes >= 2 ? FAST : ORDINARY)
@@ -1114,8 +1115,14 @@ export function createTrafficSystem(
       const postToDrive = vehicleToDriveOf(c.lifecycle)
       if (isEvicted(c.lifecycle) || !thing.alive) {
         if (thing.alive) o.alive.vanish(thing)
-        hide(c)
         if (postToDrive) postToDrive(null)
+        if (isEvicted(c.lifecycle)) {
+          hide(c)
+        } else if (prevInner.kind !== 'evicted' && (c.slot !== undefined || traffic.includes(c) || depotCars.includes(c))) {
+          vehicles.transition(c, isEntryHeld(c.lifecycle) ? { kind: 'entry_hold', prev: prevInner } : prevInner)
+        } else {
+          freeVehicle(c)
+        }
         return false
       }
       const at = o.alive.where(thing), com = at ? [at.at[0] - low[0], at.at[1] - low[1], at.at[2] - low[2]] : [m.size[0] / 2, m.size[1] / 3, m.size[2] / 2]
@@ -1179,6 +1186,7 @@ export function createTrafficSystem(
     const wasLanding = isLanding(c.lifecycle)
     living.delete(c)
     if (wasLanding || c.slot === undefined || isEvicted(c.lifecycle) || parked.get(c.slot) !== c) {
+      if (c.slot !== undefined && parked.get(c.slot) === c) { parked.delete(c.slot); c.slot = undefined }
       freeVehicle(c)
     } else {
       vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
@@ -1236,6 +1244,7 @@ export function createTrafficSystem(
         living.delete(c)
         if (!retiredUnmoved) releaseParkedSlot(c, true)
         if (wasLanding || !retiredUnmoved || c.slot === undefined || isEvicted(c.lifecycle) || parked.get(c.slot) !== c) {
+          if (c.slot !== undefined && parked.get(c.slot) === c) { parked.delete(c.slot); c.slot = undefined }
           freeVehicle(c)
         } else {
           vehicles.transition(c, { kind: 'parked', slot: c.slot, slotKey: c.slotKey, fineGround: true })
@@ -1375,6 +1384,7 @@ export function createTrafficSystem(
     const ambShare = 0.42
     const emergencyShare = EMERGENCY_SPAWN_SHARE * (policeShare + ambShare)
 
+    ensureAllVehicleGrid()
     for (let tries = 0; tries < (any ? 300 : 6) && traffic.length < want; tries++) {
       const pick = random() * total
       let lo = 0, hi = shares.length - 1
@@ -1389,7 +1399,13 @@ export function createTrafficSystem(
       const spawnY = by > -1_000_000 ? by : sg + 1
       const d = Math.hypot(P.x - eye[0], P.z - eye[2])
       if (d > TRAFFIC_DRIVEN || (!any && (d < 1200 || !unseen(P.x, P.z, view)))) continue
-      if (traffic.some((c) => c.road === r && c.lane === lane && Math.abs(c.s! - s) < 120)) continue
+      const nearSlots = allVehicleGrid.queryRadius(P.x, P.z, 150, vehSlotScratch)
+      let laneCrowd = false
+      for (let k = 0; k < nearSlots; k++) {
+        const oc = vehicles.records[vehSlotScratch[k]]
+        if (oc && oc.kind === 'traffic' && oc.road === r && oc.lane === lane && Math.abs(oc.s! - s) < 120) { laneCrowd = true; break }
+      }
+      if (laneCrowd) continue
       const m0 = cars.length ? mixOf(r, cars) : firstRobotaxi!
       let emergency: EmergencyKind | undefined
       let m = m0
@@ -1415,18 +1431,17 @@ export function createTrafficSystem(
       c.profile = prof; c.emergency = emergency
       setSirenFlag(c, emergency === 'ambulance')
       c.next = choose(r, m.kind)
-      pose(c)
-      indexVehicleImmediate(c)
+      pose(c, true)
       traffic.push(c)
     }
   }
 
   // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
-    const count = trafficGrid.queryRadius(jx, jz, 450, trIdxScratch)
+    const count = trafficGrid.queryRadius(jx, jz, 1100, trIdxScratch)
     for (let k = 0; k < count; k++) {
-      const oCar = traffic[trIdxScratch[k]]
-      if (!oCar || oCar === c || !oCar.road) continue
+      const oCar = vehicles.records[trIdxScratch[k]]
+      if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) continue
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, Q)
@@ -1485,8 +1500,7 @@ export function createTrafficSystem(
         c.road = on.r; c.prev = null; c.next = null; c.lane = lane; c.s = s
         c.hold = null; c.stuck = 0; c.route = { piece: p, i: on.i, served: s }
         c.next = nextOf(c, on.r)
-        pose(c)
-        indexVehicleImmediate(c)
+        pose(c, true)
         traffic.push(c)
       }
     }
@@ -1835,7 +1849,7 @@ export function createTrafficSystem(
       const nearGate = (pt: readonly [number, number]) => {
         for (const c of depotCars) if (vehicleDepotOf(c.lifecycle)?.phase !== 'charging' && Math.hypot(c.x - pt[0], c.z - pt[1]) < 95) return true
         const nTr = trafficGrid.queryRadius(pt[0], pt[1], 80, trIdxScratch)
-        for (let k = 0; k < nTr; k++) { const c = traffic[trIdxScratch[k]]; if (c && Math.hypot(c.x - pt[0], c.z - pt[1]) < 75) return true }
+        for (let k = 0; k < nTr; k++) { const c = vehicles.records[trIdxScratch[k]]; if (c && c.kind === 'traffic' && !isEvicted(c.lifecycle) && Math.hypot(c.x - pt[0], c.z - pt[1]) < 75) return true }
         const f = o.feet()
         if (f && Math.hypot(f[0] - pt[0], f[2] - pt[1]) < 65) return true
         for (const t of o.alive.things) { const w = o.alive.where(t); if (w && Math.hypot(w.at[0] - pt[0], w.at[2] - pt[1]) < 85) return true }
@@ -1952,8 +1966,7 @@ export function createTrafficSystem(
     c.hold = null; c.stuck = 0; c.profile = prof
     dress(c)
     c.next = nextOf(c, r)
-    pose(c)
-    indexVehicleImmediate(c)
+    pose(c, true)
     traffic.push(c)
     if (c.racer !== undefined || c.emergency) mark(BODY_SPAWN)
     return c
@@ -2040,7 +2053,7 @@ export function createTrafficSystem(
       const hl = c.model.long / 2, hw = c.model.wide / 2
       pushObstacle({ x: c.x, y: c.y, z: c.z, long: hl, wide: hw, v: c.v, hx: ch, hz: sh, id: c.id, car: c, stalled, offLane: isOffLane(c) })
       pushAiObstacle({ x: c.x, y: c.y, z: c.z, halfL: hl, halfW: hw, v: c.v, hx: ch, hz: sh, id: c.id, stalled })
-      trafficGrid.insertPoint(ti, c.x, c.z)
+      trafficGrid.insertPoint(c.slotIdx, c.x, c.z)
       pushLiveEntry(c.x, c.y, c.z, c.heading, ch, sh, hl, hw, c.v, c)
       if (c.road && (Math.abs(c.laneShift ?? 0) > 2 || c.overtake)) {
         lanePoint(c.road, c.lane!, c.s!, P)
@@ -2324,8 +2337,8 @@ export function createTrafficSystem(
               if (!priority && j.stops && !j.allway) {
                 const nNear = trafficGrid.queryRadius(j.x, j.z, 260, trIdxScratch)
                 for (let k = 0; k < nNear; k++) {
-                  const o2 = traffic[trIdxScratch[k]]
-                  if (o2 && o2 !== c && o2.road && o2.road.b === r.b && o2.road.ctl === 0 && o2.road.len - o2.s! < 200 && o2.v > 5) {
+                  const o2 = vehicles.records[trIdxScratch[k]]
+                  if (o2 && o2 !== c && o2.kind === 'traffic' && !isEvicted(o2.lifecycle) && o2.road && o2.road.b === r.b && o2.road.ctl === 0 && o2.road.len - o2.s! < 200 && o2.v > 5) {
                     yielding = true; break
                   }
                 }
@@ -2437,8 +2450,8 @@ export function createTrafficSystem(
             const nNear = trafficGrid.queryRadius(c.x, c.z, 185, trIdxScratch)
             let nearOtherRT = false
             for (let k = 0; k < nNear; k++) {
-              const o2 = traffic[trIdxScratch[k]]
-              if (o2 && o2 !== c && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180) { nearOtherRT = true; break }
+              const o2 = vehicles.records[trIdxScratch[k]]
+              if (o2 && o2 !== c && o2.kind === 'traffic' && !isEvicted(o2.lifecycle) && o2.model.kind === 'robotaxi' && Math.hypot(o2.x - c.x, o2.z - c.z) < 180) { nearOtherRT = true; break }
             }
             if (random() < (nearOtherRT ? 0.42 : 0.15)) {
               const st = { stuckKind: 'intersection' as const, at: nowDrive, until: nowDrive + 24 + random() * 14, stutter: nowDrive + 3.2 + random() * 2.4, microEnd: 0, nextChime: nowDrive + 5.2 }
@@ -2454,8 +2467,8 @@ export function createTrafficSystem(
             const nNear = trafficGrid.queryRadius(c.x, c.z, 185, trIdxScratch)
             let tight = false
             for (let k = 0; k < nNear; k++) {
-              const o2 = traffic[trIdxScratch[k]]
-              if (o2 && o2 !== c && Math.hypot(o2.x - c.x, o2.z - c.z) < 180) { tight = true; break }
+              const o2 = vehicles.records[trIdxScratch[k]]
+              if (o2 && o2 !== c && o2.kind === 'traffic' && !isEvicted(o2.lifecycle) && Math.hypot(o2.x - c.x, o2.z - c.z) < 180) { tight = true; break }
             }
             if (random() < (tight ? 0.24 : 0.14)) {
               const st = { stuckKind: 'narrow' as const, at: nowDrive, until: nowDrive + 22 + random() * 14, stutter: nowDrive + 3.6 + random() * 2.6, microEnd: 0, nextChime: nowDrive + 5.2 }
@@ -3883,8 +3896,8 @@ export function createTrafficSystem(
           let responder: Car | null = null, bestScore = Infinity
           const nTr = trafficGrid.queryRadius(rx, rz, HORN_CAR_REACH + 20, trIdxScratch)
           for (let k = 0; k < nTr; k++) {
-            const c = traffic[trIdxScratch[k]]
-            if (!c || vehicleThingOf(c.lifecycle) || isWaking(c.lifecycle)) continue
+            const c = vehicles.records[trIdxScratch[k]]
+            if (!c || c.kind !== 'traffic' || isEvicted(c.lifecycle) || vehicleThingOf(c.lifecycle) || isWaking(c.lifecycle)) continue
             const dx = c.x - rx, dz = c.z - rz
             if (Math.abs(dx) > HORN_CAR_REACH || Math.abs(dz) > HORN_CAR_REACH) continue
             const d = Math.hypot(dx, dz)

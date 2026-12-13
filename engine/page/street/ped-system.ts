@@ -476,7 +476,6 @@ export function createPedSystem(
     const depotCars = hooks.getDepotCars()
     const trams = hooks.getTrams()
     const cables = hooks.getCables()
-    const parked = hooks.getParked()
     const living = hooks.getLiving()
     const ejectedDrivers = hooks.getEjectedDrivers()
     const nearMissCues = hooks.getNearMissCues()
@@ -524,7 +523,7 @@ export function createPedSystem(
     if (stuckRT.length) {
       for (let i = 0; i < traffic.length; i++) if (Math.hypot(traffic[i].x - eye[0], traffic[i].z - eye[2]) < 380) nearCars.push(traffic[i])
       for (let i = 0; i < depotCars.length; i++) if (Math.hypot(depotCars[i].x - eye[0], depotCars[i].z - eye[2]) < 380) nearCars.push(depotCars[i])
-      for (const c of parked) if (Math.hypot(c.x - eye[0], c.z - eye[2]) < 380) nearCars.push(c)
+      for (const c of hooks.getParked()) if (Math.hypot(c.x - eye[0], c.z - eye[2]) < 380) nearCars.push(c)
     }
     const bubblePts: [number, number, number, number][] = []
     const rayFree = (tx: number, ty: number, tz: number, pull: number) => {
@@ -627,7 +626,7 @@ export function createPedSystem(
     for (let ci = 0; ci < depotCars.length; ci++) pushPedCar(depotCars[ci])
     for (let ci = 0; ci < trams.length; ci++) pushPedCar(trams[ci])
     for (let ci = 0; ci < cables.length; ci++) pushPedCar(cables[ci])
-    for (const pc of parked) { if (!vehicleThingOf(pc.lifecycle)) pushPedCar(pc) }
+    for (const pc of hooks.getParked()) { if (!vehicleThingOf(pc.lifecycle)) pushPedCar(pc) }
 
     const separateFromBodies = (px: number, py: number, pz: number, seed: number, minR: number, maxStep = Infinity): [number, number] => {
       let tx = px, tz = pz

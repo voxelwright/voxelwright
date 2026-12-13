@@ -473,10 +473,7 @@ export class VehicleTable {
   /** Transitions a vehicle's lifecycle union with validation and updates the dense `lifecycleTag` column. */
   transition(car: Car, next: VehicleLifecycle): boolean {
     const slot = this.slotOfHandle(car.handle)
-    if (slot < 0) {
-      car.lifecycle = next
-      return false
-    }
+    if (slot < 0) return false
     const ok = car.lifecycle.kind === 'entry_hold' && next.kind === 'entry_hold'
       ? canTransitionVehicleLifecycle(car.lifecycle.prev.kind, next.prev.kind)
       : canTransitionVehicleLifecycle(car.lifecycle.kind, next.kind)

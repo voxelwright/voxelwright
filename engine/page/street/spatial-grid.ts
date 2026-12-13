@@ -32,6 +32,7 @@ export class SpatialHashGrid {
   private queryStamp = 1
   private nodeCount = 0
   private _itemCount = 0
+  private readonly oversizedItems: { id: number; minX: number; minZ: number; maxX: number; maxZ: number }[] = []
 
   constructor(cellSize: number, bucketCount = 4096, initialNodeCapacity = 1024, initialItemCapacity = 1024) {
     if (!Number.isFinite(cellSize) || cellSize <= 0) {
@@ -62,6 +63,7 @@ export class SpatialHashGrid {
   clear(): void {
     this.nodeCount = 0
     this._itemCount = 0
+    this.oversizedItems.length = 0
     const next = (this.clearStamp + 1) >>> 0
     if (next === 0) {
       this.bucketStamp.fill(0)
@@ -95,14 +97,13 @@ export class SpatialHashGrid {
     const gz0 = Math.floor(minZ * this.invCellSize)
     const gz1 = Math.floor(maxZ * this.invCellSize)
     this.ensureItemCapacity(itemId)
-    // Cap absurdly huge degenerate AABBs to prevent runaway cell spam.
+    // Oversized AABBs (> 64 cells on either axis) go into a small fallback list checked by exact AABB overlap
+    // during queryAabb, avoiding cell-grid flood while preserving 100% query accuracy on edges.
     const spanX = gx1 - gx0
     const spanZ = gz1 - gz0
     if (spanX < 0 || spanZ < 0) return
     if (spanX > 64 || spanZ > 64) {
-      const cx = Math.floor(((minX + maxX) * 0.5) * this.invCellSize)
-      const cz = Math.floor(((minZ + maxZ) * 0.5) * this.invCellSize)
-      this.pushNode(cx, cz, itemId)
+      this.oversizedItems.push({ id: itemId, minX, minZ, maxX, maxZ })
       this._itemCount++
       return
     }
@@ -129,7 +130,7 @@ export class SpatialHashGrid {
    */
   queryAabb(minX: number, minZ: number, maxX: number, maxZ: number, out: number[]): number {
     out.length = 0
-    if (this.nodeCount === 0) return 0
+    if (this.nodeCount === 0 && this.oversizedItems.length === 0) return 0
     if (!Number.isFinite(minX) || !Number.isFinite(minZ) || !Number.isFinite(maxX) || !Number.isFinite(maxZ)) return 0
     const gx0 = Math.floor(minX * this.invCellSize)
     const gx1 = Math.floor(maxX * this.invCellSize)
@@ -144,28 +145,39 @@ export class SpatialHashGrid {
     }
     this.queryStamp = qStamp
 
-    const cStamp = this.clearStamp
-    const mask = this.tableMask
-    const bStamp = this.bucketStamp
-    const bHead = this.bucketHead
-    const nItem = this.nodeItem
-    const nNext = this.nodeNext
     const iStamp = this.itemStamp
+    if (this.nodeCount > 0) {
+      const cStamp = this.clearStamp
+      const mask = this.tableMask
+      const bStamp = this.bucketStamp
+      const bHead = this.bucketHead
+      const nItem = this.nodeItem
+      const nNext = this.nodeNext
 
-    for (let gx = gx0; gx <= gx1; gx++) {
-      const hx = Math.imul(gx, HASH_X)
-      for (let gz = gz0; gz <= gz1; gz++) {
-        const bucket = ((hx ^ Math.imul(gz, HASH_Z)) >>> 0) & mask
-        if (bStamp[bucket] !== cStamp) continue
-        let node = bHead[bucket]
-        while (node >= 0) {
-          const id = nItem[node]
-          if (iStamp[id] !== qStamp) {
-            iStamp[id] = qStamp
-            out.push(id)
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const hx = Math.imul(gx, HASH_X)
+        for (let gz = gz0; gz <= gz1; gz++) {
+          const bucket = ((hx ^ Math.imul(gz, HASH_Z)) >>> 0) & mask
+          if (bStamp[bucket] !== cStamp) continue
+          let node = bHead[bucket]
+          while (node >= 0) {
+            const id = nItem[node]
+            if (iStamp[id] !== qStamp) {
+              iStamp[id] = qStamp
+              out.push(id)
+            }
+            node = nNext[node]
           }
-          node = nNext[node]
         }
+      }
+    }
+    const oversized = this.oversizedItems
+    for (let i = 0; i < oversized.length; i++) {
+      const ov = oversized[i]
+      if (ov.maxX < minX || ov.minX > maxX || ov.maxZ < minZ || ov.minZ > maxZ) continue
+      if (iStamp[ov.id] !== qStamp) {
+        iStamp[ov.id] = qStamp
+        out.push(ov.id)
       }
     }
     return out.length
