@@ -211,27 +211,75 @@ export async function bootTier2(tier1: Tier1State): Promise<void> {
   const EMPTY_PEOPLE: readonly Person[] = []
   // People walk back to their place on the street after a ragdoll lets go far from it (#1059).
   const walkBack = createWalkBack()
-  const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => (v: View, s: number) => {
-    if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
-    const list = src(v, s)
-    playFeat?.social?.observeLocal(list)
-    for (let i = 0; i < list.length; i++) {
-      const p = list[i]
-      if (p.inCar) folkSeen.delete(p.seed)
-      else folkSeen.set(p.seed, p)
+  const observeNpcFolk = (src: (v: View, s: number) => readonly Person[], outdoorOnly = false) => {
+    // Reusable scratch output array + per-seed patched Person pool: avoids `list.map(p => ({ ...p }))` every frame
+    // once any NPC has been shot (`shotFolkSeeds.size > 0`), returning `list` untouched when nothing in it changes (#1491).
+    const out: Person[] = []
+    const patched = new Map<number, Person>()
+    return (v: View, s: number): readonly Person[] => {
+      if (outdoorOnly && playFeat?.interiors?.active) return EMPTY_PEOPLE
+      const list = src(v, s)
+      playFeat?.social?.observeLocal(list)
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i]
+        if (p.inCar) folkSeen.delete(p.seed)
+        else folkSeen.set(p.seed, p)
+      }
+      const r = pipelines.ragdolls
+      const limpSize = combatSpells?.limp.size ?? 0
+      if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) {
+        if (patched.size) patched.clear()
+        return list
+      }
+      let dirty = false
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i]
+        let next: Person = p
+        if (!p.inCar) {
+          const ragdollPose = r.poseFor(p.seed)
+          const shot = shotFolkSeeds.has(p.seed)
+          const walked = walkBack.step(p, ragdollPose, s)
+          if (walked !== p) {
+            folkSeen.set(p.seed, walked)
+            next = walked
+          } else if (ragdollPose || (shot && (p.filming || p.says !== undefined))) {
+            let w = patched.get(p.seed)
+            if (!w) {
+              w = { ...p, ragdollPose: undefined, filming: 0, says: undefined }
+              patched.set(p.seed, w)
+            } else {
+              for (const k in w) {
+                if (!(k in p) && k !== 'ragdollPose' && k !== 'filming' && k !== 'says') {
+                  ;(w as unknown as Record<string, unknown>)[k] = undefined
+                }
+              }
+              Object.assign(w, p)
+            }
+            w.ragdollPose = ragdollPose
+            ;(w as { filming?: number }).filming = 0
+            ;(w as { says?: string }).says = undefined
+            next = w
+          }
+        }
+        if (next !== p) {
+          if (!dirty) {
+            dirty = true
+            for (let j = 0; j < i; j++) out[j] = list[j]
+          }
+          out[i] = next
+        } else if (dirty) {
+          out[i] = p
+        }
+      }
+      if (patched.size > 64) {
+        for (const seed of patched.keys()) {
+          if (!shotFolkSeeds.has(seed) && !r.poseFor(seed)) patched.delete(seed)
+        }
+      }
+      if (!dirty) return list
+      out.length = list.length
+      return out
     }
-    const r = pipelines.ragdolls
-    const limpSize = combatSpells?.limp.size ?? 0
-    if (!r || (!limpSize && !r.activeCount && !shotFolkSeeds.size && !walkBack.active)) return list
-    return list.map((p) => {
-      if (p.inCar) return p
-      const ragdollPose = r.poseFor(p.seed)
-      const shot = shotFolkSeeds.has(p.seed)
-      const walked = walkBack.step(p, ragdollPose, s)
-      if (walked !== p) { folkSeen.set(p.seed, walked); return walked }
-      if (!ragdollPose && !shot) return p
-      return { ...p, ...(ragdollPose ? { ragdollPose } : {}), ...(shot || ragdollPose ? { filming: 0, says: undefined } : {}) }
-    })
   }
   const lively = !!LOCAL?.street && query.get('street') !== '0'
   const jumped = () => combatSpells?.cleave?.clear()

@@ -5,7 +5,8 @@
 // each change, and none between.
 //
 //   node test/hud-style-reads.mjs
-import { keptRead } from '../page/play-hud.ts'
+import { readFileSync } from 'node:fs'
+import { cachedLayoutRead, keptRead } from '../page/play-hud.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -30,6 +31,36 @@ win.fire('orientationchange')
 doc.fire('fullscreenchange')
 for (let i = 0; i < FRAMES; i++) safe()
 check(reads === 3, `turned and full screen in one frame: one more read (${reads - 2})`)
+
+// #1491: cue layout reads (`offsetWidth`/`getBoundingClientRect`/`getComputedStyle`) are cached across steady frames
+// and batched strictly before class/style writes so active cues do not force synchronous reflows every frame.
+const win2 = target(), doc2 = target()
+let cueReads = 0, curW = 120
+const cueCache = cachedLayoutRead(() => { cueReads++; return { w: curW } }, 500, win2, doc2)
+for (let f = 0; f < 25; f++) cueCache.get('1920x1080|0|0|0|0|-1|2|BFly|1', f * 16)
+check(cueReads === 1, `25 steady cue frames (400 ms < 500 ms TTL): ${cueReads} layout read (want 1)`)
+curW = 144
+cueCache.get('1920x1080|0|0|0|0|-1|2|BFly|1', 516)
+check(cueReads === 2, `TTL expiry (516 ms >= 500 ms) refreshes cue layout once (${cueReads})`)
+cueCache.get('1920x1080|0|0|0|0|0|2|BFly|1', 532)
+check(cueReads === 3, `state key change refreshes cue layout immediately (${cueReads})`)
+win2.fire('resize')
+cueCache.get('1920x1080|0|0|0|0|0|2|BFly|1', 548)
+check(cueReads === 4, `resize invalidates cue layout cache (${cueReads})`)
+cueCache.invalidate()
+cueCache.get('1920x1080|0|0|0|0|0|2|BFly|1', 564)
+check(cueReads === 5, `explicit invalidate() forces a fresh read (${cueReads})`)
+
+const hudSrc = readFileSync(new URL('../page/play-hud.ts', import.meta.url), 'utf8')
+const readIdx = hudSrc.indexOf('cueGeom = cueLayout.get(')
+const aimWriteIdx = hudSrc.indexOf("html.classList.toggle('aim-body', wantAimBody)")
+const drawerWriteIdx = hudSrc.indexOf("html.classList.toggle('drawer', drawer)")
+const onWriteIdx = hudSrc.indexOf("el.classList.toggle('on', want)")
+check(
+  readIdx > 0 && aimWriteIdx > readIdx && drawerWriteIdx > readIdx && onWriteIdx > readIdx,
+  `play-hud.ts batches cue layout reads before classList writes (read=${readIdx}, aim=${aimWriteIdx}, drawer=${drawerWriteIdx}, on=${onWriteIdx})`,
+)
+check(hudSrc.includes('place(cues, drawX, drawY, cueZoom)'), 'play-hud.ts passes cached cueZoom into place(cues, ...) to avoid post-write currentCSSZoom read')
 
 console.log(failures.length ? `hud-style-reads: ${failures.length} failed` : 'hud-style-reads: ok')
 process.exit(failures.length ? 1 : 0)

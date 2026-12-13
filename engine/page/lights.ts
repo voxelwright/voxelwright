@@ -319,7 +319,9 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
       diffSum += albedo * rad * diff;
       // Specular & clearcoat reflections on Medium/High: car paint, wet asphalt, metallic rims, leather.
       if (quality >= 1u && ndl > 0.0) {
-        let hv = normalize(L - rd);
+        let hRaw = L - rd;
+        let hLen2 = dot(hRaw, hRaw);
+        let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
         let ndh = max(dot(n, hv), 0.0);
         if (clearcoat > 0.05) {
           let n2 = ndh * ndh;

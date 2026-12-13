@@ -351,6 +351,13 @@ const PORTAL_CODE = /* wgsl */ `${HEAD}${DISPLAY}${LAST_RGB}
   let a = clamp(textureSampleLevel(maskTex, smooth_, mUv, 0.0).r, 0.0, 1.0);
   return vec4f(min(vec3f(1.0), rgb * a + rainStreak(in.uv)), a);
 }
+// Multiplicative portal cutout pass (loadOp: 'load') so active Look Themes or FX passes never drop skyscraper portals (#1491).
+@fragment fn applyPortalMask(in: Out) -> @location(0) vec4f {
+  let mLo = vec2f(0.0005);
+  let mUv = clamp(lensUv(in.uv) * maskU.xy, mLo, max(mLo, maskU.zw));
+  let a = clamp(textureSampleLevel(maskTex, smooth_, mUv, 0.0).r, 0.0, 1.0);
+  return vec4f(0.0, 0.0, 0.0, a);
+}
 `
 
 const codeOf = (useF16: boolean) => /* wgsl */ `${useF16 ? 'enable f16;\n' : ''}
@@ -1021,6 +1028,49 @@ fn tone1(uv: vec2f) -> f32 { let l = luma(scene(uv)); return 1.5 * l / (1.0 + l)
   }
   return vec4f(clamp(o * u.tint.rgb + vec3f(dither8Bit(in.pos.xy)) + rainStreak(in.uv), vec3f(0.0), vec3f(1.0)), 1.0);
 }
+
+// Lightweight premultiplied display-space FX overlay for transient flashes/tints/shocks over active Look Themes (#1491).
+@fragment fn lastFxOverlay(in: Out) -> @location(0) vec4f {
+  let vUv = lensUv(vec2f(in.uv.x, 1.0 - in.uv.y));
+  let asp0 = vec2f(fx.camR.w, 1.0);
+  var col = vec3f(0.0);
+  var alpha = 0.0;
+  if (fx.doom.x > 0.0) {
+    let dist = length((vUv - 0.5) * 1.45);
+    let a = clamp(fx.doom.x * (0.28 + 0.52 * dist * dist), 0.0, 0.85);
+    col = fx.doomCol.rgb * a;
+    alpha = a;
+  }
+  if (fx.ink.z > 0.0) {
+    let a = clamp(fx.ink.z * 0.42, 0.0, 0.85);
+    let c = vec3f(1.0, 0.33, 0.08);
+    col = col * (1.0 - a) + c * a;
+    alpha = alpha * (1.0 - a) + a;
+  }
+  if (fx.shock.w > 0.0) {
+    let sd = (vUv - fx.shock.xy) * asp0;
+    let sl = length(sd);
+    let so = (sl - fx.shock.z) / (0.02 + fx.shock.z * 0.08);
+    let ring = exp(-so * so) * fx.shock.w;
+    let a = clamp(ring * 0.35, 0.0, 0.65);
+    let c = vec3f(1.0, 0.94, 0.86);
+    col = col * (1.0 - a) + c * a;
+    alpha = alpha * (1.0 - a) + a;
+  }
+  if (fx.cutStep.y > 0.0) {
+    let a = clamp(fx.cutStep.y * 0.35, 0.0, 0.75);
+    let c = vec3f(0.95, 0.96, 1.0);
+    col = col * (1.0 - a) + c * a;
+    alpha = alpha * (1.0 - a) + a;
+  }
+  if (fx.ink.y > 0.0) {
+    let a = clamp(fx.ink.y, 0.0, 1.0);
+    let c = vec3f(1.0, 0.97, 0.9);
+    col = col * (1.0 - a) + c * a;
+    alpha = alpha * (1.0 - a) + a;
+  }
+  return vec4f(col, clamp(alpha, 0.0, 1.0));
+}
 `
 
 const UNIFORM_BYTES = 96
@@ -1115,6 +1165,16 @@ export function postFx(): PostFx {
 export function fxLive(fx: PostFx): boolean {
   return fx.focus > 0 || fx.mode > 0 || fx.circle > 0 || fx.split > 0 || fx.fringe > 0 || fx.rings.age > 0 || fx.haze > 0 || fx.seam.glow > 0.001
     || fx.ink !== 0 || fx.white > 0 || fx.blaze > 0 || fx.shock.power > 0 || fx.hole.power > 0 || fx.doom > 0 || fx.rewind > 0 || fx.wave < 8
+}
+/**
+ * Whether `fx` requires the full linear-HDR spell compositor (`lastFx`) rather than a display-space overlay on top of an
+ * active Look Theme: full-screen Cleave beats/rings/seams, Rewind time-warp/wave, singularities, or ink inversion frames.
+ * Transient hit flashes (`doom`), blast glow (`blaze`), `white`, `haze`, and `shock` rings composite over active Look Themes
+ * so brief combat hits do not drop stylised looks (#1491).
+ */
+export function fxNeedsFullPass(fx: PostFx): boolean {
+  return fx.focus > 0 || fx.fringe > 0 || fx.mode > 0 || fx.circle > 0 || fx.split > 0 || fx.rings.age > 0 || fx.seam.glow > 0.001
+    || fx.ink !== 0 || fx.hole.power > 0 || fx.rewind > 0 || fx.wave < 8
 }
 
 /** Minimum wall-clock seconds between full-screen ink inversions from any source (blast or rewind), keeping flashes under WCAG 2.3.1 (<= 2/s < 3/s). */
@@ -1304,8 +1364,10 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     ])
     return { glowMod: module, bright, blur, lastPlain, lastRcas, down, add }
   })
-  const lastPipes: (GPURenderPipeline | null)[] = [lastPlain, lastRcas, null, null]
-  const lastMaking = [false, false, false, false]
+  const COMP_VARIANTS = 8
+  const lastPipes: (GPURenderPipeline | null)[] = [lastPlain, lastRcas, null, null, null, null, null, null]
+  const lastMaking: boolean[] = Array.from({ length: COMP_VARIANTS }, () => false)
+  let destroyed = false
   const lastPipeFor = (mask: number): GPURenderPipeline => {
     const ready = lastPipes[mask]
     if (ready) return ready
@@ -1328,8 +1390,31 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
   const portalScratch = new Float32Array(4)
   // Portal pipelines compile lazily via createRenderPipelineAsync on first use so boot pays zero extra modules.
   let portalMod: GPUShaderModule | null = null, portalModMaking = false
-  const portalPipes: (GPURenderPipeline | null)[] = [null, null, null, null]
-  const portalMaking = [false, false, false, false]
+  const portalPipes: (GPURenderPipeline | null)[] = Array.from({ length: COMP_VARIANTS }, () => null)
+  const portalMaking: boolean[] = Array.from({ length: COMP_VARIANTS }, () => false)
+  const portalMaskPipes: (GPURenderPipeline | null)[] = [null, null]
+  const portalMaskMaking: boolean[] = [false, false]
+  const warmPortalMaskVariant = (scoped: 0 | 1) => {
+    if (!portalMod || portalMaskPipes[scoped] || portalMaskMaking[scoped]) return
+    portalMaskMaking[scoped] = true
+    void device.createRenderPipelineAsync({
+      label: `glow applyPortalMask${scoped ? ' scope' : ''}`,
+      layout: portalPipeLayout,
+      vertex: { module: portalMod, entryPoint: 'vs' },
+      fragment: {
+        module: portalMod,
+        entryPoint: 'applyPortalMask',
+        constants: { SCOPE: scoped },
+        targets: [{
+          format: gpu.format,
+          blend: {
+            color: { srcFactor: 'zero', dstFactor: 'src-alpha', operation: 'add' },
+            alpha: { srcFactor: 'one', dstFactor: 'zero', operation: 'add' },
+          },
+        }],
+      },
+    }).then((p) => { portalMaskPipes[scoped] = p }, (e) => { portalMaskMaking[scoped] = false; console.error('glow applyPortalMask pipeline failed', e) })
+  }
   const warmPortalVariant = (mask: number) => {
     if (!portalMod || portalPipes[mask]) return
     // A failed fallback can retry while the scoped pipeline is still pending.
@@ -1344,14 +1429,16 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     }).then((p) => { portalPipes[mask] = p }, (e) => { portalMaking[mask] = false; console.error('glow lastPortal pipeline failed', e) })
   }
   const warmPortal = (mask = 0) => {
-    if (portalMod) { warmPortalVariant(mask); return }
+    if (portalMod) { warmPortalVariant(mask); warmPortalMaskVariant((mask & 4) ? 1 : 0); return }
     if (portalModMaking) return
     portalModMaking = true
     void shader(device, 'glow portal', PORTAL_CODE)
       .then((mod) => {
         portalMod = mod
         warmPortalVariant(0)
+        warmPortalMaskVariant(0)
         if (mask !== 0) warmPortalVariant(mask)
+        if (mask & 4) warmPortalMaskVariant(1)
       }, (e) => { portalModMaking = false; console.error('glow portal shader failed', e) })
   }
   const portalPipeFor = (mask: number): GPURenderPipeline | null => {
@@ -1359,6 +1446,13 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     if (p) return p
     warmPortal(mask)
     return portalPipes[mask & 3] ?? portalPipes[mask & 1] ?? portalPipes[0]
+  }
+  const portalMaskPipeFor = (mask: number): GPURenderPipeline | null => {
+    const scoped: 0 | 1 = (mask & 4) ? 1 : 0
+    const p = portalMaskPipes[scoped]
+    if (p) return p
+    warmPortal(mask)
+    return portalMaskPipes[0]
   }
   const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' })
 
@@ -1492,14 +1586,43 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
     pipeLayout: GPUPipelineLayout
     pipes: (GPURenderPipeline | null)[]
     making: boolean[]
+    overlayPipes: (GPURenderPipeline | null)[]
+    overlayMaking: boolean[]
     layout: GPUBindGroupLayout
     block: GPUBuffer
+    runeTex: GPUTexture
     runes: GPUTextureView
     none: GPUTextureView
     binds: WeakMap<GPUTextureView, GPUBindGroup>
   }
   let fxPass: FxPass | null = null, fxBuilding: Promise<boolean> | null = null
   const fxData = new Float32Array(FX_VEC4S * 4)
+  const fxOverlayPipeFor = (fp: FxPass, mask: number): GPURenderPipeline => {
+    const scoped: 0 | 1 = (mask & 4) ? 1 : 0
+    const ready = fp.overlayPipes[scoped]
+    if (ready) return ready
+    if (!fp.overlayMaking[scoped]) {
+      fp.overlayMaking[scoped] = true
+      void device.createRenderPipelineAsync({
+        label: `glow lastFxOverlay${scoped ? ' scope' : ''}`,
+        layout: fp.pipeLayout,
+        vertex: { module: fp.module, entryPoint: 'vs' },
+        fragment: {
+          module: fp.module,
+          entryPoint: 'lastFxOverlay',
+          constants: { SCOPE: scoped },
+          targets: [{
+            format: gpu.format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          }],
+        },
+      }).then((p) => { fp.overlayPipes[scoped] = p }, (e) => { fp.overlayMaking[scoped] = false; console.error('glow lastFxOverlay variant failed', e) })
+    }
+    return fp.overlayPipes[0]!
+  }
   const fxPipeFor = (fp: FxPass, mask: number): GPURenderPipeline => {
     const ready = fp.pipes[mask]
     if (ready) return ready
@@ -1525,17 +1648,40 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       ],
     })
     const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout, fxLayout] })
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'glow lastFx', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
-      fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(0), targets: [{ format: gpu.format }] },
-    })
+    const [pipeline, overlayPipe] = await Promise.all([
+      device.createRenderPipelineAsync({
+        label: 'glow lastFx', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
+        fragment: { module: fxModule, entryPoint: 'lastFx', constants: compositeConstants(0), targets: [{ format: gpu.format }] },
+      }),
+      device.createRenderPipelineAsync({
+        label: 'glow lastFxOverlay', layout: pipeLayout, vertex: { module: fxModule, entryPoint: 'vs' },
+        fragment: {
+          module: fxModule,
+          entryPoint: 'lastFxOverlay',
+          constants: { SCOPE: 0 },
+          targets: [{
+            format: gpu.format,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          }],
+        },
+      }),
+    ])
+    if (destroyed) return false
     const atlas = runeAtlas()
     const runeTex = device.createTexture({ label: 'runes', size: [atlas.width, atlas.height], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
     device.queue.writeTexture({ texture: runeTex }, atlas.data, { bytesPerRow: atlas.width }, [atlas.width, atlas.height])
+    const block = device.createBuffer({ label: 'glow fx', size: fxData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
     fxPass = {
-      module: fxModule, pipeLayout, pipes: [pipeline, null, null, null], making: [false, false, false, false],
-      layout: fxLayout, block: device.createBuffer({ label: 'glow fx', size: fxData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
-      runes: runeTex.createView(), none: noDepth, binds: new WeakMap(),
+      module: fxModule, pipeLayout,
+      pipes: [pipeline, null, null, null, null, null, null, null],
+      making: Array.from({ length: COMP_VARIANTS }, () => false),
+      overlayPipes: [overlayPipe, null],
+      overlayMaking: [false, false],
+      layout: fxLayout, block,
+      runeTex, runes: runeTex.createView(), none: noDepth, binds: new WeakMap(),
     }
     return true
   }
@@ -1725,8 +1871,8 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       lookMod,
       lookPipeLayout,
       lookLayout,
-      lookPipes: [lookPipe, null, null, null],
-      lookMaking: [false, false, false, false],
+      lookPipes: [lookPipe, null, null, null, null, null, null, null],
+      lookMaking: Array.from({ length: COMP_VARIANTS }, () => false),
       lookUbo: device.createBuffer({ label: 'glow-look-u', size: LOOK_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       brightAuxLayout,
       brightAlbedoPipe,
@@ -1874,7 +2020,7 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       device.createComputePipelineAsync({ label: 'glow dofCoc', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_coc' } }),
       device.createComputePipelineAsync({ label: 'glow dofGather', layout: dofPipeLayout, compute: { module: dofMod, entryPoint: 'cs_dof_gather' } }),
     ])
-    if (!lookState) {
+    if (!lookState && !destroyed) {
       lookState = makeLookResources(
         lookMod, lookPipeLayout, lookLayout, lookPipe, brightAuxLayout, brightAlbedoPipe,
         motionLayout, tileMaxPipe, neighborMaxPipe, motionBlurPipe,
@@ -2294,42 +2440,75 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       composite = group
     }
 
-    // The spells' pass in place of the plain one, in a frame some effect is on and once it is built.
+    // Composite priority (#1491):
+    // - Full spell takeovers (`fxNeedsFullPass`) run `lastFx`;
+    // - Active Look Themes run `lastLook`, layering transient FX (`doom` hit flashes, `white`, `blaze`, `haze`, `shock`) via `lastFxOverlay` so brief hits never drop the look;
+    // - Skyscraper portals (`portal`) use the single-pass `lastPortal` fast path when neither FX nor Look ran, or apply `applyPortalMask` on top so portals are never silently dropped.
     if (fx && !fxBuilding) void warmFx()
-    if (fx && fxPass && fxLive(fx)) {
-      const view = effDepth ?? fxPass.none
-      let bg = fxPass.binds.get(view)
-      if (!bg) { bg = device.createBindGroup({ layout: fxPass.layout, entries: [{ binding: 0, resource: { buffer: fxPass.block } }, { binding: 1, resource: view }, { binding: 2, resource: fxPass.runes }] }); fxPass.binds.set(view, bg) }
-      writeFx(fxPass, fx, srcW, srcH, !!effDepth)
+    const hasLiveFx = Boolean(fx && fxPass && fxLive(fx))
+    const hasLook = Boolean(ls && look && wantLookComposite)
+    const runFullFx = hasLiveFx && (!hasLook || fxNeedsFullPass(fx!))
+    const getFxBind = (fp: FxPass): GPUBindGroup => {
+      const view = effDepth ?? fp.none
+      let bg = fp.binds.get(view)
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: fp.layout,
+          entries: [{ binding: 0, resource: { buffer: fp.block } }, { binding: 1, resource: view }, { binding: 2, resource: fp.runes }],
+        })
+        fp.binds.set(view, bg)
+      }
+      return bg
+    }
+    const getPortalBind = (pm: PortalMask): GPUBindGroup => {
+      let bg = portalBinds.get(pm.view)
+      if (!bg) {
+        bg = device.createBindGroup({
+          layout: portalLayout,
+          entries: [{ binding: 0, resource: pm.view }, { binding: 1, resource: { buffer: portalBlock } }],
+        })
+        portalBinds.set(pm.view, bg)
+      }
+      portalScratch[0] = pm.uvMax[0]; portalScratch[1] = pm.uvMax[1]
+      portalScratch[2] = pm.uvClamp[0]; portalScratch[3] = pm.uvClamp[1]
+      device.queue.writeBuffer(portalBlock, 0, portalScratch)
+      return bg
+    }
+
+    if (runFullFx) {
+      const fp = fxPass!
+      const bg = getFxBind(fp)
+      writeFx(fp, fx!, srcW, srcH, !!effDepth)
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
-      if (scope === 'warm') fxPipeFor(fxPass, compMask | 4)
-      p.setPipeline(fxPipeFor(fxPass, compMask))
+      if (scope === 'warm') fxPipeFor(fp, compMask | 4)
+      p.setPipeline(fxPipeFor(fp, compMask))
       p.setBindGroup(0, composite)
       p.setBindGroup(1, bg)
       p.draw(3)
       p.end()
-    } else if (ls && look && wantLookComposite) {
+    } else if (hasLook) {
+      const l = ls!
       const hasVis = Boolean(buffers?.vis0 && buffers?.vis1)
       const hasSurfAux = Boolean(buffers?.surfaceAux)
       const hasVel = Boolean(buffers?.velocity)
       const hasDepth = Boolean(effDepth)
-      packLookUniforms(lookScratch, look, srcW, srcH, auxW, auxH, hasVis, hasSurfAux, hasVel, hasDepth, look.time ?? time)
-      device.queue.writeBuffer(ls.lookUbo, 0, lookScratch)
-      const lVis0 = buffers?.vis0 ?? ls.dummyVis0
-      const lVis1 = buffers?.vis1 ?? ls.dummyVis1
-      const lSurfAux = buffers?.surfaceAux ?? ls.dummySurfAux
-      const lVel = buffers?.velocity ?? ls.dummyVel
-      const lDepth = effDepth ?? ls.dummyDepth
-      if (!ls.lBind || ls.lVis0 !== lVis0 || ls.lVis1 !== lVis1 || ls.lSurfAux !== lSurfAux || ls.lVel !== lVel || ls.lDepth !== lDepth) {
-        ls.lVis0 = lVis0
-        ls.lVis1 = lVis1
-        ls.lSurfAux = lSurfAux
-        ls.lVel = lVel
-        ls.lDepth = lDepth
-        ls.lBind = device.createBindGroup({
-          layout: ls.lookLayout,
+      packLookUniforms(lookScratch, look!, srcW, srcH, auxW, auxH, hasVis, hasSurfAux, hasVel, hasDepth, look!.time ?? time)
+      device.queue.writeBuffer(l.lookUbo, 0, lookScratch)
+      const lVis0 = buffers?.vis0 ?? l.dummyVis0
+      const lVis1 = buffers?.vis1 ?? l.dummyVis1
+      const lSurfAux = buffers?.surfaceAux ?? l.dummySurfAux
+      const lVel = buffers?.velocity ?? l.dummyVel
+      const lDepth = effDepth ?? l.dummyDepth
+      if (!l.lBind || l.lVis0 !== lVis0 || l.lVis1 !== lVis1 || l.lSurfAux !== lSurfAux || l.lVel !== lVel || l.lDepth !== lDepth) {
+        l.lVis0 = lVis0
+        l.lVis1 = lVis1
+        l.lSurfAux = lSurfAux
+        l.lVel = lVel
+        l.lDepth = lDepth
+        l.lBind = device.createBindGroup({
+          layout: l.lookLayout,
           entries: [
-            { binding: 0, resource: { buffer: ls.lookUbo } },
+            { binding: 0, resource: { buffer: l.lookUbo } },
             { binding: 1, resource: lVis0 },
             { binding: 2, resource: lVis1 },
             { binding: 3, resource: lSurfAux },
@@ -2339,21 +2518,29 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
         })
       }
       const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
-      if (scope === 'warm') lookPipeFor(ls, compMask | 4)
-      p.setPipeline(lookPipeFor(ls, compMask))
+      if (scope === 'warm') lookPipeFor(l, compMask | 4)
+      p.setPipeline(lookPipeFor(l, compMask))
       p.setBindGroup(0, composite)
-      p.setBindGroup(1, ls.lBind)
+      p.setBindGroup(1, l.lBind)
       p.draw(3)
       p.end()
+      if (hasLiveFx) {
+        const fp = fxPass!
+        const bg = getFxBind(fp)
+        writeFx(fp, fx!, srcW, srcH, !!effDepth)
+        if (scope === 'warm') fxOverlayPipeFor(fp, compMask | 4)
+        const po = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'load', storeOp: 'store' }] })
+        po.setPipeline(fxOverlayPipeFor(fp, compMask))
+        po.setBindGroup(0, composite)
+        po.setBindGroup(1, bg)
+        po.draw(3)
+        po.end()
+      }
     } else if (portal) {
       if (scope === 'warm') warmPortal(compMask | 4)
       const pPipe = portalPipeFor(compMask)
       if (pPipe) {
-        let bg = portalBinds.get(portal.view)
-        if (!bg) { bg = device.createBindGroup({ layout: portalLayout, entries: [{ binding: 0, resource: portal.view }, { binding: 1, resource: { buffer: portalBlock } }] }); portalBinds.set(portal.view, bg) }
-        portalScratch[0] = portal.uvMax[0]; portalScratch[1] = portal.uvMax[1]
-        portalScratch[2] = portal.uvClamp[0]; portalScratch[3] = portal.uvClamp[1]
-        device.queue.writeBuffer(portalBlock, 0, portalScratch)
+        const bg = getPortalBind(portal)
         const p = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
         p.setPipeline(pPipe)
         p.setBindGroup(0, composite)
@@ -2367,15 +2554,36 @@ export async function glow(gpu: Gpu): Promise<GlowPass> {
       if (scope === 'warm') lastPipeFor(compMask | 4)
       pass(encoder, lastPipeFor(compMask), composite, to)
     }
+
+    // Preserve active skyscraper portal cutout after `lastFx` or `lastLook` rendered to `to`.
+    if (portal && (runFullFx || hasLook)) {
+      if (scope === 'warm') warmPortal(compMask | 4)
+      const pmPipe = portalMaskPipeFor(compMask)
+      if (pmPipe) {
+        const bg = getPortalBind(portal)
+        const pm = encoder.beginRenderPass({ colorAttachments: [{ view: to, loadOp: 'load', storeOp: 'store' }] })
+        pm.setPipeline(pmPipe)
+        pm.setBindGroup(0, composite)
+        pm.setBindGroup(1, bg)
+        pm.draw(3)
+        pm.end()
+      }
+    }
   }
 
   const destroy = () => {
+    destroyed = true
     for (const t of kept?.textures ?? []) t.destroy()
     kept = null
     for (const b of blocks) b.destroy()
     eye?.destroy()
     portalBlock.destroy()
     emptyDepth.destroy()
+    if (fxPass) {
+      fxPass.block.destroy()
+      fxPass.runeTex.destroy()
+      fxPass = null
+    }
     if (lookState) {
       lookState.lookUbo.destroy()
       lookState.brightAuxUbo.destroy()

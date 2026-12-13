@@ -51,12 +51,19 @@ fn cover(xz: vec2f) -> f32 {
   if (rd.y > -0.0005 && f.eye.y > HIGH) { return vec4f(0.0); }
   // How far the look goes: to the nearer of what the march met and what the far model drew.
   var reach = 60000.0;
-  let z = textureLoad(marched, vec2i(at.xy), 0);
+  let px = vec2i(at.xy);
+  let mDims = vec2i(textureDimensions(marched));
+  let z = textureLoad(marched, clamp(px, vec2i(0), mDims - vec2i(1)), 0);
   if (z < 1.0) { reach = min(reach, NEAR / max(1.0 - z * (FAR - NEAR) / FAR, 1e-6) / max(dot(rd, f.forward), 1e-3)); }
-  let w = textureLoad(faced, vec2i(at.xy), 0);
-  if (w > 0.0) { reach = min(reach, 1.0 / w / max(dot(rd, f.forward), 1e-3)); }
+  let fDims = vec2i(textureDimensions(faced));
+  if (fDims.x > 1 || fDims.y > 1) {
+    let w = textureLoad(faced, clamp(px, vec2i(0), fDims - vec2i(1)), 0);
+    if (w > 0.0) { reach = min(reach, 1.0 / w / max(dot(rd, f.forward), 1e-3)); }
+  }
   // Into the bank from above, or from where the eye is in it.
-  let enter = select(0.0, max(0.0, (HIGH - f.eye.y) / rd.y), f.eye.y > HIGH);
+  // Line 51 already returned when f.eye.y > HIGH && rd.y > -0.0005, so rd.y <= -0.0005 whenever selected;
+  // clamp the denominator because WGSL select() evaluates both branches (preventing / 0.0 when rd.y == 0).
+  let enter = select(0.0, max(0.0, (HIGH - f.eye.y) / min(rd.y, -1e-4)), f.eye.y > HIGH);
   // The near streets stay clear: the bank begins 420 m out.
   let start = max(enter, 4200.0);
   if (start >= reach) { return vec4f(0.0); }
@@ -116,6 +123,7 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
   }
   if (!options?.defer) await warm()
   const uniforms = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniformData = new Float32Array(20)
   // Where there is no far model: a depth that says nothing was drawn.
   const nothing = device.createTexture({ size: [1, 1], format: 'depth32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })
   const enc = device.createCommandEncoder()
@@ -135,8 +143,13 @@ export async function fog(device: GPUDevice, format: GPUTextureFormat, march: Ma
         held = { a: to.depth, b, bind: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: march.globals } }, { binding: 1, resource: to.depth }, { binding: 2, resource: b }, { binding: 3, resource: { buffer: uniforms } }] }) }
         binds.set('last', held)
       }
-      // The faced depth must be the picture's size: where it is not (none), the 1 x 1 is read at its corner only.
-      device.queue.writeBuffer(uniforms, 0, new Float32Array([...view.eye, view.tanHalf, ...view.right, to.size[0] / to.size[1], ...view.up, time, ...view.forward, self.strength, to.size[0], to.size[1], 10, 0]))
+      // The faced depth is guarded in the shader against the 1 x 1 fallback texture.
+      uniformData[0] = view.eye[0]; uniformData[1] = view.eye[1]; uniformData[2] = view.eye[2]; uniformData[3] = view.tanHalf
+      uniformData[4] = view.right[0]; uniformData[5] = view.right[1]; uniformData[6] = view.right[2]; uniformData[7] = to.size[0] / to.size[1]
+      uniformData[8] = view.up[0]; uniformData[9] = view.up[1]; uniformData[10] = view.up[2]; uniformData[11] = time
+      uniformData[12] = view.forward[0]; uniformData[13] = view.forward[1]; uniformData[14] = view.forward[2]; uniformData[15] = self.strength
+      uniformData[16] = to.size[0]; uniformData[17] = to.size[1]; uniformData[18] = 10; uniformData[19] = 0
+      device.queue.writeBuffer(uniforms, 0, uniformData)
       const pass = encoder.beginRenderPass({ label: 'fog', colorAttachments: [{ view: to.color, loadOp: 'load', storeOp: 'store' }] })
       pass.setViewport(0, 0, to.size[0], to.size[1], 0, 1)
       pass.setScissorRect(0, 0, to.size[0], to.size[1])

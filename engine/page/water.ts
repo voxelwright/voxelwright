@@ -856,7 +856,9 @@ fn shadeBricks(in: VOut) -> vec4f {
   let mirrored = reflect(rd, n);
   let env = mix(f.sky * 0.72, f.sky * 1.15, pow(clamp(mirrored.y, 0.0, 1.0), 0.55)) * dayLight;
   // The sun's glint: the heights pass's own two lobes, so that a pool drawn either way glints alike.
-  let h = normalize(f.sun + look);
+  let hRaw = f.sun + look;
+  let hLen2 = dot(hRaw, hRaw);
+  let h = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
   let NdotH = max(dot(n, h), 0.0);
   let VdotH = max(dot(look, h), 0.0);
   let glint = sunCol * (min(lobe(NdotH, NdotV, NdotL, VdotH, 0.12), 6.0) * 1.75 + min(lobe(NdotH, NdotV, NdotL, VdotH, 0.24), 2.5) * 1.25);

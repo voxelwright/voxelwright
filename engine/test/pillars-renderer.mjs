@@ -476,12 +476,15 @@ try {
     const sculpt = new sculptMod.SdfSculpt(device)
     sculpt.set(0, { center: [116, 30, 96], shape: { type: 'sphere', radius: 9 }, operation: 'union' })
     m.setSdfSculpt(sculpt)
-    // First draw warms the lazy SDF clay pipeline; wait a tick and draw again so clay renders over scene.
-    await drawMain(SHADOWS | MIRRORS, 1.3, { resetHistory: true })
-    await new Promise((r) => setTimeout(r, 80))
-    await drawMain(SHADOWS | MIRRORS, 1.3, { resetHistory: true })
-    const clayBuf = await m.captureBuffers()
-    const clayCenterDiff = meanAbsDiffSamples(baselineBuf.samples, clayBuf.samples, 135, 65, 185, 115, W)
+    // First draw warms the lazy SDF clay pipeline; retry briefly until async compilation completes.
+    let clayCenterDiff = 0
+    for (let attempt = 0; attempt < 10; attempt++) {
+      await drawMain(SHADOWS | MIRRORS, 1.3, { resetHistory: true })
+      const clayBuf = await m.captureBuffers()
+      clayCenterDiff = meanAbsDiffSamples(baselineBuf.samples, clayBuf.samples, 135, 65, 185, 115, W)
+      if (clayCenterDiff > 0.005) break
+      await new Promise((r) => setTimeout(r, 100))
+    }
     m.setSdfSculpt(null)
     sculpt.destroy()
 
@@ -574,8 +577,14 @@ try {
     m.setWaterCaustics(false)
     const causticsOff = await drawPier(1.7)
     m.setWaterCaustics({ seaLevelCells: 12, intensity: 1.4, wallBounceGain: 1.2 })
-    const causticsOn = await drawPier(1.7)
-    const causticsDiff = meanAbsDiffSamples(causticsOff.samples, causticsOn.samples, 80, 50, 240, 150, W)
+    // First draw triggers async USE_WATER_CAUSTICS shade variant compile (#903); retry briefly until ready.
+    let causticsDiff = 0
+    for (let attempt = 0; attempt < 15; attempt++) {
+      const causticsOn = await drawPier(1.7)
+      causticsDiff = meanAbsDiffSamples(causticsOff.samples, causticsOn.samples, 80, 50, 240, 150, W)
+      if (causticsDiff > 0.001) break
+      await new Promise((r) => setTimeout(r, 100))
+    }
     m.setWaterCaustics(false)
 
     // ── 6. 2B Multi-View Auxiliary Camera / Portal Targets & 6B Buffer-QA Readback ──

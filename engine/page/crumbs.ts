@@ -218,7 +218,7 @@ fn cs_step_crumbs(
           let gravity = select(98.0, 72.0, pt.kind == 4u);
           pt.vel.y -= gravity * dt;
           if (isSpark) {
-            let airDrag = max(0.0, 1.0 - 0.65 * dt);
+            let airDrag = exp(-0.65 * dt);
             pt.vel *= airDrag;
           }
           var nextPos = prevPos + pt.vel * dt;
@@ -411,8 +411,11 @@ fn evalFs(in: Out) -> vec4f {
   let above = 0.5 + 0.5 * in.n.y;
   var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day * u.direct + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
   if (in.glossy > 0.5) {
-    let rd = normalize(in.seen);
-    let hv = normalize(u.sun - rd);
+    let rdLen2 = dot(in.seen, in.seen);
+    let rd = select(vec3f(0.0, 0.0, 1.0), in.seen * inverseSqrt(max(rdLen2, 1e-10)), rdLen2 > 1e-10);
+    let hRaw = u.sun - rd;
+    let hLen2 = dot(hRaw, hRaw);
+    let hv = select(vec3f(0.0), hRaw * inverseSqrt(max(hLen2, 1e-10)), hLen2 > 1e-10);
     col += vec3f(1.0, 0.96, 0.88) * pow(max(dot(in.n, hv), 0.0), 42.0) * 1.4 * u.day * u.direct;
   }
   return vec4f(max(col, vec3f(0.0)), 1.0);
@@ -1105,7 +1108,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
         const isSpark = cpuKind[i] === KIND_SPARK || cpuKind[i] === KIND_PLASMA
         cpuV[i * 3 + 1] -= (cpuKind[i] === KIND_PLASMA ? 72 : 98) * dt
         if (isSpark) {
-          const drag = Math.max(0, 1 - 0.65 * dt)
+          const drag = Math.exp(-0.65 * dt)
           cpuV[i * 3] *= drag; cpuV[i * 3 + 1] *= drag; cpuV[i * 3 + 2] *= drag
         }
         for (let a = 0; a < 3; a++) cpuP[i * 3 + a] += cpuV[i * 3 + a] * dt
