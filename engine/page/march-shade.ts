@@ -217,6 +217,7 @@ override USE_BRICK_SURFACE: bool = false;
 override USE_GROUND_TRAILS: bool = false;
 override USE_FOLIAGE_SHADE: bool = false;
 override USE_LAYERED_ASPHALT: bool = true;
+override USE_UPPER_WINDOW: bool = true;
 override USE_STUDIO_PODIUM: bool = false;
 override AUTOTILE: bool = true;
 override TERRACE_SUN: bool = true;
@@ -2178,7 +2179,7 @@ fn litPrimary(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32, px: vec2i, screenUv:
     let fine = hit.cell * i32(1u << hit.level);
     let block = inBlock(fine);
     let lot = (block.x >= 140.0 && block.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
-    if (windowGlass(hit.kind) && lot && !(UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
+    if (windowGlass(hit.kind) && lot && !(USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && isSealedUpperWindow(hit.kind))) {
       let wg = windowGlow(ci, fine);
       let paneMod = nightPanePattern(p, n, fine, hit.t, ci);
       let vGrad = select(1.0 - 0.33 * f32(fine.y % 30) / 30.0, 0.92, ci >= ${UPPER_WINDOW_CI_MIN}u);
@@ -2807,7 +2808,7 @@ fn depthOf(t: f32, rd: vec3f) -> f32 {
         let lot = inBlock(fine);
         let ciG = (hit.kind >> 8u) & 255u;
         // Hard #1443 gate: parallax ray-box runs ONLY on sealed upper-story glass (ci 242..247, !POLISHED, !hasPane).
-        upperParallax = UPPER_PARALLAX_ENABLED && !hasPane && isSealedUpperWindow(hit.kind);
+        upperParallax = USE_UPPER_WINDOW && UPPER_PARALLAX_ENABLED && !hasPane && isSealedUpperWindow(hit.kind);
         if (NIGHT && g.weather.z > 0.0 && ((lot.x >= 140.0 && lot.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'})) {
           upperWg = windowGlow(ciG, fine);
           if (upperWg.power > 0.0) { lamp = clamp(g.weather.z * 3.0, 0.0, 1.0); }

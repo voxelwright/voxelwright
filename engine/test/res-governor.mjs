@@ -349,7 +349,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
     assert.equal(phoneUltraRange.driveMin, 0.9, `phone ultra driveMin enforces crisp 0.90 floor (got ${phoneUltraRange.driveMin})`)
     setBudgetTier('ultra')
     const deskUltraRange = scaleRangeFor('tsr', 'ultra', false, false)
-    assert.equal(deskUltraRange.min, 0.8, `desktop ultra enforces crisp 0.80 min scale (got ${deskUltraRange.min})`)
+    assert.equal(deskUltraRange.min, 0.85, `desktop ultra enforces crisp 0.85 min scale (got ${deskUltraRange.min})`)
     setBudgetTier('desktop')
 
     const phoneSpec = qualitySpecFor('ultra', true)

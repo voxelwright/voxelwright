@@ -747,8 +747,8 @@ fn evalCharacter(in: VertOut, front: bool) -> vec4f {
   var albedo = baseSample.rgb * (1.0 - metal * 0.45);
 
   let rd = seen / dist;
-  let low = u.low > 0.5;
-  let lod = characterLod(dist, low);
+  let low = u.low > 0.75;
+  let lod = characterLod(dist, u.low);
   let rain = characterRain(in);
 
   var n = normalize(in.worldNrm) * select(-1.0, 1.0, front);
@@ -1108,6 +1108,8 @@ export interface CharacterRenderer {
    * the bodies keep the scene-wide ambient and night fill. The probe pipeline is built on first use.
    */
   recordGiProbe(encoder: GPUCommandEncoder, gi: VoxelGIPass | null): void
+  /** Sets the active Track C character PBR LOD tier (`'low' | 'med' | 'high'`, #1600). */
+  setPbrLod(lod: 'low' | 'med' | 'high'): void
   /** Current status & diagnostics. */
   stats(): CharacterRendererStats
   /** The animation state drawn for a person (by seed) last frame, for Studio and check probes that measure the drawn joints (#1059); read only. */
@@ -1302,6 +1304,7 @@ export function createCharacterRenderer(
   const shadowSelData = new Float32Array(4)
   let shadowCasterCount = 0
 
+  let pbrLodOverride: 'low' | 'med' | 'high' | null = null
   const frameUniformData = new Float32Array(FRAME_UNIFORM_FLOATS)
   const instanceData = new Float32Array(MAX_CHAR_INSTANCES * INSTANCE_FLOATS)
   const instanceDataU32 = new Uint32Array(instanceData.buffer)
@@ -2636,7 +2639,8 @@ export function createCharacterRenderer(
       // Off until this frame's probes are traced: `recordGiProbe` turns it on after the march's GI inject.
       frameUniformData[FRAME_GI_ON] = 0
       frameUniformData[FRAME_GI_ON + 1] = CHAR_GI_GAIN
-      frameUniformData[FRAME_GI_ON + 2] = DEVICE === 'phone' || march.fastShade ? 1 : 0
+      const pbrLodNow = pbrLodOverride ?? (DEVICE === 'phone' || march.fastShade ? 'low' : 'high')
+      frameUniformData[FRAME_GI_ON + 2] = pbrLodNow === 'low' ? 1 : pbrLodNow === 'med' ? 0.5 : 0
       giProbedCount = 0
 
       device.queue.writeBuffer(gpu.frameUniform, 0, frameUniformData)
@@ -2841,6 +2845,7 @@ export function createCharacterRenderer(
       frameUniformData[FRAME_GI_ON] = live ? 1 : 0
       device.queue.writeBuffer(g.frameUniform, FRAME_GI_ON * 4, frameUniformData, FRAME_GI_ON, 1)
     },
+    setPbrLod(lod) { pbrLodOverride = lod },
     stats() {
       return {
         loadedModels: [...models.values()].map(modelInfo),

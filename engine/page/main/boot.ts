@@ -905,12 +905,14 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   const fastShadeParam = query.get('fast_shade')
   const autotileParam = query.get('autotile')
   const splitReflParam = query.get('split_refl')
-  const bootGi = bootFeatures.gi && !bootFeatures.fastShade
+  const bootGi = phone ? (bootFeatures.gi && !bootFeatures.fastShade && bootSpec.gi) : (bootFeatures.gi && !bootFeatures.fastShade)
   const giAlloc = giParam === '1' || (giParam !== '0' && bootGi)
-  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootGi && budgetTier !== 'xr')
-  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && bootFeatures.volumetrics && !bootFeatures.fastShade)
-  const sparseVisAlloc = bootGi && !phone
-  const splitReflAlloc = splitReflParam !== '0' && sparseVisAlloc && bootFeatures.mirrors
+  const bootRestir = bootGi && (phone ? bootSpec.restir : (bootFeatures.gi === bootSpec.gi ? bootSpec.restir : true))
+  const restirAlloc = restirParam === '1' || (restirParam !== '0' && bootRestir && budgetTier !== 'xr')
+  const gtaoFromFeatures = phone ? bootSpec.gtao : (bootFeatures.volumetrics === bootSpec.volumetrics ? bootSpec.gtao : bootFeatures.volumetrics)
+  const gtaoAlloc = gtaoParam === '1' || (gtaoParam !== '0' && gtaoFromFeatures && !bootFeatures.fastShade)
+  const sparseVisAlloc = bootSpec.sparseVis && (!bootFeatures.fastShade || phone)
+  const splitReflAlloc = splitReflParam !== '0' && bootSpec.splitRefl && bootFeatures.mirrors && !bootFeatures.fastShade
   const bootFastShade = fastShadeParam === '1' ? true : fastShadeParam === '0' ? false : bootFeatures.fastShade
   const bootAutotile = autotileParam === '1' ? true : autotileParam === '0' ? false : !bootFastShade
   const giOverride: boolean | null = giParam === '1' ? true : giParam === '0' ? false : null

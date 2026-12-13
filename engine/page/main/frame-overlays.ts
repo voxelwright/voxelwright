@@ -43,6 +43,7 @@ import type { Puffs } from '../puffs.ts'
 import { createRenderGraph } from '../render-graph.ts'
 import { createHiZPyramid, type HiZSnapshot } from '../hiz-cull.ts'
 import { createContactShadowPass } from '../gtao.ts'
+import { qualitySpecFor } from '../perf-mode.ts'
 import type { QualityStep } from '../res-governor.ts'
 import type { ShaderProbeGpu } from '../shader-probe.ts'
 import type { SkyLut } from '../sky-lut.ts'
@@ -1524,7 +1525,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       let drawBanners = false
       const bannersWanted = Boolean(
         !podiumActive && !indoors && march.tubeLights.darkBackdrop <= 0.01 && !isDebugOrPlain
-        && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners'),
+        && clothBanners && clothBanners.count > 0 && !phone && !off.has('wind') && !off.has('banners')
+        && (frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)).windField,
       )
       if ((catenaryWanted && catenaryWires && catenaryWires.count > 0) || bannersWanted) {
         const sunC = march.overlaySun
@@ -1855,15 +1857,16 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           froxelUpdateParamsScratch.reset = taaReset || froxelFogNeedsReset
           // Coastal atmosphere polish (#1568): advected marine-layer drift, rolling volumetric cloud shadows,
           // coloured neon/taillight fog bleed, night urban light-pollution dome, and distant rain curtains.
+          const specNow = frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)
           const vcNow = getVolClouds?.() ?? null
-          const useCloudShadow = Boolean(vcNow && vcNow.cloudShadowActive && !phone && qualityTier !== 'min')
+          const useCloudShadow = Boolean(vcNow && vcNow.cloudShadowActive && specNow.gpuFluids === 'full' && !phone && qualityTier !== 'min')
           froxelUpdateParamsScratch.cloudShadowMap = useCloudShadow ? vcNow!.cloudShadowView : null
           froxelUpdateParamsScratch.cloudShadowStrength = useCloudShadow ? 1.0 : 0.0
           froxelUpdateParamsScratch.rainCurtains = march.rain > 0.05 ? Math.min(1, march.rain) : 0
           froxelUpdateParamsScratch.nightUrbanDome = march.day < 0.30 ? Math.max(0, Math.min(1, (0.30 - march.day) / 0.25)) : 0
           // Strictly zero in bright clear #1407 daylight so calibrated daytime height fog stays untouched.
           froxelUpdateParamsScratch.neonBleedGain = march.day < 0.55 ? Math.max(0, Math.min(1, (0.55 - march.day) / 0.45)) * 0.95 : 0
-          froxelUpdateParamsScratch.coastalDrift = (!phone && qualityTier !== 'min' && heightDens > 0 && (fogLvl > 0.08 || march.cloud > 0.45)) ? 0.65 : 0
+          froxelUpdateParamsScratch.coastalDrift = (specNow.gpuFluids === 'full' && !phone && qualityTier !== 'min' && heightDens > 0 && (fogLvl > 0.08 || march.cloud > 0.45)) ? 0.65 : 0
           if ((timedBase || timedPace) && clock) {
             froxelInjectTsScratch.querySet = clock.set
             froxelIntegrateTsScratch.querySet = clock.set
@@ -1934,10 +1937,11 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         contactPrepScratch.jitter = jitter
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
+      const activeSpec = frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)
       const lowTier = phone || qualityTier === 'min'
       const ambientAir = getAmbientAir?.() ?? null
       let drawAmbientAir = false
-      if (ambientAir && ambientAir.ready && (!lowTier || query.get('ambient_air') === '1') && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
+      if (ambientAir && ambientAir.ready && (!lowTier || query.get('ambient_air') === '1') && (activeSpec.ambientAir || query.get('ambient_air') === '1') && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under && !off.has('ambientAir') && (falling?.debugView ?? 'beauty') === 'beauty') {
         ambientAirParamsScratch.view = v
         ambientAirParamsScratch.target = to
         ambientAirParamsScratch.dt = dt
@@ -1990,11 +1994,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         }
       }
 
-      // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567).
+      // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567, #1600).
       let drawDrivingVfx = false
       const drivingVfx = getDrivingVfx?.() ?? null
-      if (!indoors && !podiumActive && !march.under && !off.has('drivingVfx')) {
-        const wantVfxBoot = Boolean(dv && ((!lowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
+      const drivingOpticsMode = activeSpec.drivingOptics
+      const drivingVfxLowTier = lowTier || drivingOpticsMode !== 'full'
+      if (drivingOpticsMode !== 'off' && !indoors && !podiumActive && !march.under && !off.has('drivingVfx')) {
+        const wantVfxBoot = Boolean(dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
         if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
         if (drivingVfx) {
           drivingExhaustScratch.length = 0
@@ -2022,17 +2028,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           drivingVfxInputScratch.aeroAnchors = dv?.aeroAnchors ?? null
           drivingVfxInputScratch.carForward = dv?.forward ?? null
           drivingVfxInputScratch.cornerLoad = dv?.slip ?? 0
-          drivingVfxInputScratch.lowTier = lowTier
+          drivingVfxInputScratch.lowTier = drivingVfxLowTier
           drivingVfxInputScratch.reducedMotion = reducedMotionNow
           drivingVfxInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
           drawDrivingVfx = drivingVfx.prepare(drivingVfxInputScratch as DrivingVfxInput)
         }
       }
 
-      // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle, #1567).
+      // Velocity-scaled GPU rain tire rooster-tails (0 compute dispatches & 0 draws when dry/idle or off, #1567, #1600).
       const roosterParticles = getRoosterParticles?.() ?? null
       let drawRooster = false
-      if (roosterParticles && roosterParticles.active && !indoors && !podiumActive && !march.under && !off.has('roosterTails')) {
+      if (drivingOpticsMode === 'full' && roosterParticles && roosterParticles.active && !indoors && !podiumActive && !march.under && !off.has('roosterTails')) {
         roosterParticles.step(encoder, {
           dt: worldRate > 0 ? Math.min(0.1, dt * worldRate) : 0,
           camera: v,
@@ -2049,7 +2055,9 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       }
 
       // Shared L0 voxel octree handle + wind vector for #1568 GPU compute world simulations (zero GC).
-      const lowTierV4 = phone || qualityTier === 'min'
+      const gpuFluidsMode = activeSpec.gpuFluids
+      const lowTierV4 = phone || qualityTier === 'min' || gpuFluidsMode === 'off'
+      const fullFluidsV4 = !lowTierV4 && gpuFluidsMode === 'full'
       const worldRef = getWorld?.() ?? null
       let voxWorldNow: typeof v4VoxelWorldScratch | null = null
       if (worldRef && worldRef.poolBuffer && worldRef.topBuffer && worldRef.levels.length > 0) {
@@ -2130,12 +2138,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawDebrisGpu = true
       }
 
-      // 3. GPU compute 32^3 buoyant fire/smoke advection & volumetric raymarch (0 ms when idle or Mobile/Low, #1568).
+      // 3. GPU compute 32^3 buoyant fire/smoke advection & volumetric raymarch (Ultra `'full'` only; 0 ms when idle/paced/off, #1568, #1600).
       const gpuSmoke = getGpuSmokeGrid?.() ?? null
       let drawGpuSmoke = false
       if (gpuSmoke && !podiumActive && !march.under && !off.has('smokeGrid')) {
-        gpuSmoke.setEnabled(!lowTierV4)
-        if (!lowTierV4 && gpuSmoke.active) {
+        gpuSmoke.setEnabled(fullFluidsV4)
+        if (fullFluidsV4 && gpuSmoke.active) {
           v4SmokeStepScratch.eye = v.eye
           v4SmokeStepScratch.dt = v4WorldDt
           v4SmokeStepScratch.time = seconds

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 
 const { pacingFeature: pacing } = await import('../page/features/pacing.ts')
 const { activeStepMask, createGraphicsSetup, LEVEL_SHED, featuresShed, levelSheds } = await import('../page/graphics-setup.ts')
-const { PHONE_MED_MAX_CANVAS_PIXELS, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, readResolutionPrefs } = await import('../page/perf-mode.ts')
+const { PHONE_MED_MAX_CANVAS_PIXELS, QUALITY_SPECS, detectQualityTier, qualityFeaturesOf, qualitySpecFor, readResolutionPrefs } = await import('../page/perf-mode.ts')
 const { QUALITY_STEPS } = await import('../page/res-governor.ts')
 const { BUDGETS, setBudgetTier } = await import('../page/bay.ts')
 const { CRISP_DESKTOP_MIN_SCALE, CRISP_PHONE_MED_MIN_SCALE, CRISP_PHONE_MIN_SCALE, createCoreHandle, scaleRangeFor } = await import('../page/main/boot.ts')
@@ -150,7 +150,7 @@ ok('each preset (min, med, high, ultra) applies its feature profile without over
   assert.equal(choice.autoDetected, false)
   assert.equal(picture.tier, 'med')
   assert.equal(picture.features.fastShade, false)
-  assert.equal(picture.features.volumetrics, true)
+  assert.equal(picture.features.volumetrics, false)
   assert.equal(picture.features.gi, false)
   assert.equal(picture.dynamic, false, 'Screen dynamic resolution untouched')
   assert.equal(picture.upscaler, 'off', 'Screen upscaler untouched')
@@ -232,7 +232,7 @@ ok('persistence (v4): keeps setup, autoDetect, Custom base/features, and Screen 
     setup: 'custom',
     autoDetect: false,
     base: 'med',
-    features: { shadows: true, mirrors: true, volumetrics: true, gi: true, fastShade: false },
+    features: { shadows: true, mirrors: true, volumetrics: false, gi: true, fastShade: false },
     limit: { fps: 100 },
   })
 
@@ -439,7 +439,7 @@ ok('locked-30 boot default, session-only lowerRate, and min emergency floor (#94
   // activeStepMask skips already-disabled steps on med/phone/min so shedding hits real passes immediately (#1598).
   assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', false), (1 << QUALITY_STEPS.length) - 1)
   assert.equal(activeStepMask(qualityFeaturesOf('med'), 'med', false), (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget')))
-  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', true), ((1 << QUALITY_STEPS.length) - 1) & ~(1 << QUALITY_STEPS.indexOf('fogHalfRate')))
+  assert.equal(activeStepMask(qualityFeaturesOf('high'), 'high', true), (1 << QUALITY_STEPS.indexOf('sunTilesHalfShare')) | (1 << QUALITY_STEPS.indexOf('lightsBudget')))
   assert.equal(activeStepMask(qualityFeaturesOf('min'), 'min', false), 0)
 })
 
@@ -666,10 +666,11 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
       }
       const device = { lost: new Promise(() => {}), queue: { onSubmittedWorkDone: async () => {} } }
       let flags = 0, dynShadowsOn = false, volCloudsOn = false, froxelFogOn = false
+      const spec = qualitySpecFor(tier, phone)
       const march = {
-        detail: 1, taaMeta: true, fastShade: features.fastShade, autotile: !features.fastShade, gtao: features.volumetrics,
-        sparseVis: features.gi && !phone, splitRefl: features.gi && features.mirrors && !phone,
-        envProbeStats: { size: phone ? 64 : 256 },
+        detail: spec.marchDetail, taaMeta: spec.taaMeta, fastShade: features.fastShade, autotile: !features.fastShade, gtao: spec.gtao,
+        sparseVis: spec.sparseVis, splitRefl: spec.splitRefl,
+        envProbeStats: { size: spec.envProbeSize },
         whenWarm: () => Promise.resolve(),
         setEnvProbeSize: () => Promise.resolve(),
       }

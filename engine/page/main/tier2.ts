@@ -80,7 +80,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>): Promise<void>
       void pipelines.heroRenderer.warmMode({
         velocityMode: 'colour',
         mirrored: true,
-        detailAtlas: pipelines.heroSurfaceMaskOn && !phone,
+        detailAtlas: pipelines.heroSurfaceMaskOn && !phone && graphics.activeSpec.heroSurface === 'full',
       })
     }
   }
